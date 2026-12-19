@@ -155,8 +155,12 @@ const WIDGET_PREVIEW_WAIT: Duration = Duration::from_secs(30);
 /// setting it up when its app asks them to.
 pub const WIDGET_ADD_WAIT: Duration = Duration::from_secs(600);
 
-/// One user's Android, as the service drives it.
-pub trait UserAndroid: Send + Sync {
+/// One user's guest, as the service drives it: what the service asks of every guest, whatever
+/// its kind.
+pub trait UserGuest: Send + Sync {
+    /// The subsystem the guest belongs to, whose apps its tasks show.
+    type Subsystem: Subsystem;
+
     fn state(&self) -> SessionState;
     /// Why it last stopped, in words a person can act on.
     fn last_reason(&self) -> Option<String>;
@@ -165,7 +169,7 @@ pub trait UserAndroid: Send + Sync {
         None
     }
     fn start(&self);
-    /// As [`UserAndroid::start`], and `reason` says who asked, for the log.
+    /// As [`UserGuest::start`], and `reason` says who asked, for the log.
     fn start_because(&self, reason: &str) {
         let _ = reason;
         self.start();
@@ -187,45 +191,18 @@ pub trait UserAndroid: Send + Sync {
     fn program_update(&self) -> Option<ProgramProgress> {
         None
     }
-    /// The update alerts `user`'s desktop has not shown yet: for the Android image and for
-    /// DSA, the latest news about each. The watch of `user`'s notifications carries them.
-    fn untold_update_alerts(&self, user: &str) -> Vec<UpdateAlert> {
-        let _ = user;
-        Vec::new()
-    }
-    /// `user`'s desktop was given `alert` to show, so it is not given it again.
-    fn update_alert_told(&self, user: &str, alert: &UpdateAlert) {
-        let _ = (user, alert);
-    }
-    /// Rings `bell` whenever what [`UserAndroid::untold_update_alerts`] says may have changed:
-    /// an alert was raised, or what decides which are told changed. The watch of the user's
-    /// notifications waits on it instead of asking every so often. Nothing rings it for an
-    /// Android that raises no alerts.
-    fn ring_on_update_alerts(&self, bell: &Bell) {
-        let _ = bell;
-    }
     /// Lets this Android restart by itself into an Android image downloaded while it runs
     /// (`on`), or leaves the image for its next start, as the user's image auto-restart
     /// setting says.
     fn image_auto_restart(&self, on: bool) {
         let _ = on;
     }
-    /// The Android image this running Android waits to restart into, if one does.
-    fn restart_pending(&self) -> Option<String> {
-        None
-    }
-    /// Restarts this Android now into the image that waits for it, and returns that image;
-    /// `None` when none waits, and nothing restarts. The restart happens on its own after the
-    /// answer. An error says why it cannot.
-    fn restart_for_update(&self) -> Result<Option<String>, String> {
-        Ok(None)
-    }
     /// The runtime ID of the VM (such as a GUID on Windows), if running.
     fn vm_id(&self) -> Option<String> {
         None
     }
-    /// Rings `bell` whenever what [`UserAndroid::state`], [`UserAndroid::last_reason`] or
-    /// [`UserAndroid::vm_id`] says may have changed. The watch of the status waits on it
+    /// Rings `bell` whenever what [`UserGuest::state`], [`UserGuest::last_reason`] or
+    /// [`UserGuest::vm_id`] says may have changed. The watch of the status waits on it
     /// instead of asking every so often. Nothing rings it for an Android whose state never
     /// changes.
     fn ring_on_status_change(&self, bell: &Bell) {
@@ -252,12 +229,6 @@ pub trait UserAndroid: Send + Sync {
     fn window_manager_watching(&self, watching: bool) {
         let _ = watching;
     }
-    /// Whether this Android's device is in deep idle (Doze) now, and from now on each change of
-    /// that and each report of its memory: what the idle VM trim waits on. `None` when this
-    /// Android does not tell.
-    fn watch_guest_idle(&self) -> Option<GuestIdleWatch> {
-        None
-    }
     /// Asks this Android to close a task or to launch an app.
     fn request(&self, request: TaskRequest) -> Result<(), TaskRequestError> {
         let _ = request;
@@ -276,35 +247,6 @@ pub trait UserAndroid: Send + Sync {
     /// Passes the mouse of a task that holds pointer capture, or the end of the capture, to
     /// this Android.
     fn captured(&self, event: &CaptureInput) -> Result<(), TaskRequestError>;
-    /// Hands keys `dsa key` presses (or releases) to the window of their task, which runs them
-    /// through its app's key map as the keyboard's keys: through the watches of the tasks, as
-    /// the window manager watches them. False when this Android has no such task, so the keys
-    /// went nowhere. An Android that cannot says so.
-    fn window_keys(&self, keys: &WindowKeys) -> Result<bool, TaskRequestError> {
-        let _ = keys;
-        Err(TaskRequestError::Failed(
-            "this Android cannot press keys in its windows".into(),
-        ))
-    }
-    /// The last report of how this Android uses its memory, if it has sent one since it
-    /// started.
-    fn guest_memory(&self) -> Option<GuestMemoryReport> {
-        None
-    }
-    /// Asks this Android for a memory report now.
-    fn request_guest_memory(&self) -> Result<(), TaskRequestError> {
-        Err(TaskRequestError::Failed(
-            "this Android does not report its memory".into(),
-        ))
-    }
-    /// Rings `bell` whenever what the memory report says of this Android may have changed:
-    /// a new report of the guest's memory, the VM's memory growing or given back, a change of
-    /// state (Doze among them), an app window opening or closing. The watch of the memory, and
-    /// a request that waits for a new report, wait on it instead of asking every so often. An
-    /// Android that tells nothing more rings it where its state changes.
-    fn ring_on_memory_change(&self, bell: &Bell) {
-        self.ring_on_status_change(bell);
-    }
     /// Lets this Android be frozen once it has been in Doze a while (`on`), or never, as the
     /// user's freeze setting says.
     fn freeze_when_idle(&self, on: bool) {
@@ -319,22 +261,6 @@ pub trait UserAndroid: Send + Sync {
     /// Shares the user's clipboard with this Android (`on`) or stops, as the user's clipboard
     /// setting says.
     fn share_clipboard(&self, on: bool);
-    /// The user's host clipboard got `text`, for this Android to take while it is shared.
-    fn host_clipboard(&self, text: String);
-    /// The text this Android copies from now on, while the clipboard is shared. `None` when
-    /// this Android does not share its clipboard at all.
-    fn watch_clipboard(&self) -> Option<Receiver<String>>;
-    /// The user's host clipboard got an image, as PNG, for this Android to take while the
-    /// clipboard is shared. An Android that shares only text drops it.
-    fn host_clipboard_image(&self, png: Vec<u8>) {
-        let _ = png;
-    }
-    /// The text and the images this Android copies from now on, while the clipboard is
-    /// shared. `None` when this Android shares only text, or nothing; its text then comes from
-    /// [`UserAndroid::watch_clipboard`].
-    fn watch_clips(&self) -> Option<Receiver<crate::clipboard::Clip>> {
-        None
-    }
     /// The host has just started listening on this Android's device port `port`, so a HAL in
     /// it that could not reach the port tries again.
     fn device_port_listening(&self, port: u32) {
@@ -369,13 +295,6 @@ pub trait UserAndroid: Send + Sync {
     fn dns_answered_by_host(&self) -> Option<bool> {
         None
     }
-    /// Sends a file to this Android, which asks the user which app opens or takes it.
-    fn open_file(&self, file: &FileTransfer) -> Result<(), TaskRequestError> {
-        let _ = file;
-        Err(TaskRequestError::Failed(
-            "this Android does not take files".into(),
-        ))
-    }
     /// Shows the user's host folders named in `folders` in this Android's shared storage
     /// while `on`, as the user's file sharing setting says.
     fn share_folders(&self, on: bool, folders: Vec<String>) {
@@ -390,22 +309,6 @@ pub trait UserAndroid: Send + Sync {
     /// setting is on. Empty when this Android reads no trust store.
     fn host_certificates(&self) -> Vec<crate::host_certificates::ImportedCertificate> {
         Vec::new()
-    }
-    /// The address (a WebDAV URL on the loopback address) the host's file manager opens this
-    /// Android's shared storage at. It starts this Android when it is stopped.
-    fn android_files(&self) -> Result<String, String> {
-        Err("this Android does not show its files on the host".into())
-    }
-    /// As [`UserAndroid::android_files`], with the shared storage served under `token`, the
-    /// first segment of every path, instead of one the session makes up. The files door uses
-    /// the user's own key here, so the address it keeps does not change between sessions.
-    fn android_files_with_token(&self, token: &str) -> Result<String, String> {
-        let _ = token;
-        Err("this Android does not show its files on the host".into())
-    }
-    /// The notifications of this Android from now on. `None` when it does not report them.
-    fn watch_notifications(&self) -> Option<Receiver<NotificationEvent>> {
-        None
     }
     /// The print jobs this Android's apps start from now on, and their documents. `None` when
     /// it does not print on the host.
@@ -453,97 +356,14 @@ pub trait UserAndroid: Send + Sync {
             "this Android does not look addresses up on the host".into(),
         ))
     }
-    /// What this Android's apps share with the host from now on. `None` when it does not
-    /// share with the host.
-    fn watch_shares(&self) -> Option<Receiver<ShareRequest>> {
-        None
-    }
-    /// Tells this Android what became of one of its shares.
-    fn share_result(&self, share_id: u32, outcome: &ShareOutcome) -> Result<(), TaskRequestError> {
-        let _ = (share_id, outcome);
-        Err(TaskRequestError::Failed(
-            "this Android does not share with the host".into(),
-        ))
-    }
     /// Whether this Android wants the host's location, from what it wants now on. `None`
     /// when it takes no location from the host.
     fn watch_location(&self) -> Option<Receiver<Wanted>> {
         None
     }
-    /// The user's app data backup the host keeps, if this Android has one. It answers while
-    /// Android is stopped too.
-    fn backup(&self) -> Option<Arc<BackupService>> {
-        None
-    }
-    /// Has this Android back up every app now, and waits until it has.
-    fn backup_now(&self) -> Result<control::BackupRunResult, TaskRequestError> {
-        Err(TaskRequestError::Failed(
-            "this Android keeps no backups on the host".into(),
-        ))
-    }
-    /// Installs the apps of the backup this Android does not have, then restores every app's
-    /// data from the backup.
-    fn restore_backup(&self) -> Result<RestoreOutcome, TaskRequestError> {
-        Err(TaskRequestError::Failed(
-            "this Android keeps no backups on the host".into(),
-        ))
-    }
-    /// Turns this Android's backup on or off, telling Android at once; off with
-    /// `delete_backups`, removes the backups made so far and their key.
-    fn set_backup(&self, on: bool, delete_backups: bool) -> Result<BackupReport, TaskRequestError> {
-        let _ = (on, delete_backups);
-        Err(TaskRequestError::Failed(
-            "this Android keeps no backups on the host".into(),
-        ))
-    }
-    /// How this Android's KeyMint root key is protected on the host. `None` when its KeyMint
-    /// takes no root key from the host.
-    fn keymint_key_state(&self) -> Option<KeyMintKeyState> {
-        None
-    }
-    /// This Android's KeyMint root key, encrypted under the user's backup key, to carry to
-    /// another computer.
-    fn export_keys(&self) -> Result<Vec<u8>, String> {
-        Err("this Android's KeyMint takes no root key from the host".into())
-    }
-    /// Takes the KeyMint root key from a key backup made on another computer, opened with the
-    /// user's recovery key.
-    fn import_keys(&self, recovery_key: &str, data: &[u8]) -> Result<(), String> {
-        let _ = (recovery_key, data);
-        Err("this Android's KeyMint takes no root key from the host".into())
-    }
-    /// This Android's data was reset: its KeyMint root key goes, and the next start makes a
-    /// new one.
-    fn forget_keymint_root_key(&self) {}
-    /// The passkey ceremonies of this Android from now on. `None` when it uses no passkeys of
-    /// the host.
-    fn watch_passkeys(&self) -> Option<Receiver<PasskeyEvent>> {
-        None
-    }
-    /// Tells this Android what became of a passkey ceremony.
-    fn passkey_result(&self, id: u64, result: CeremonyResult) -> Result<(), TaskRequestError> {
-        let _ = (id, result);
-        Err(TaskRequestError::Failed(
-            "this Android uses no passkeys of the host".into(),
-        ))
-    }
     /// What the host's location service reported, for this Android while it wants a location.
     fn host_location(&self, event: LocationEvent) {
         let _ = event;
-    }
-    /// Serves this Android's speech and spelling from now on. `None` when it takes none from
-    /// the host.
-    fn serve_language(&self) -> Option<crate::language::relay::Served> {
-        None
-    }
-    /// An answer of client `server`'s for this Android's speech and spelling.
-    fn language_answer(&self, server: u64, envelope: control::Envelope) -> Result<(), String> {
-        let _ = (server, envelope);
-        Err("this Android takes no speech or spelling from the host".into())
-    }
-    /// Client `server` no longer serves this Android's speech and spelling.
-    fn language_server_gone(&self, server: u64) {
-        let _ = server;
     }
     /// Serves this Android's Bluetooth from now on. `None` when it takes none from the host.
     fn serve_bluetooth(&self) -> Option<crate::bluetooth::relay::Served> {
@@ -558,47 +378,10 @@ pub trait UserAndroid: Send + Sync {
     fn bluetooth_server_gone(&self, server: u64) {
         let _ = server;
     }
-    /// The user's host system settings, which this Android follows: its time zone, languages,
-    /// regional format, theme and accent color.
-    fn set_system_settings(&self, settings: SystemSettings) {
-        let _ = settings;
-    }
-    /// A change to the user's game controllers, which this Android shows its apps as gamepads.
-    fn gamepad(&self, event: GamepadEvent) {
-        let _ = event;
-    }
-    /// The rumble effects apps in this Android play on the user's controllers, from now on.
-    /// `None` when this Android takes no controllers.
-    fn watch_gamepad_rumble(&self) -> Option<Receiver<GamepadRumble>> {
-        None
-    }
-    /// The apps that run in the background in this Android and every change to them.
-    /// `None` when it does not report them.
-    fn watch_background(&self) -> Option<BackgroundWatch> {
-        None
-    }
-    /// The apps that run in the background in this Android now, and its media sessions.
-    fn background_apps(&self) -> (Vec<BackgroundApp>, Vec<MediaSession>) {
-        (Vec::new(), Vec::new())
-    }
-    /// Passes what the user did with an app that runs in the background to this Android.
-    fn background_action(&self, request: BackgroundRequest) -> Result<(), TaskRequestError> {
-        let _ = request;
-        Err(TaskRequestError::Failed(
-            "this Android does not report the apps that run in the background".into(),
-        ))
-    }
     /// Which app each output of this Android's sound plays and its volume, now and every list
     /// after it. `None` when it says nothing of its outputs.
     fn watch_app_audio(&self) -> Option<AppAudioWatch> {
         None
-    }
-    /// Gives this Android the volume the user set for one of its apps on the host.
-    fn set_app_volume(&self, change: &VolumeChange) -> Result<(), TaskRequestError> {
-        let _ = change;
-        Err(TaskRequestError::Failed(
-            "this Android takes no app volumes from the host".into(),
-        ))
     }
     /// The widgets this Android hosts now and every change to them. `None` when it hosts none.
     fn watch_widgets(&self) -> Option<crate::session::WidgetWatch> {
@@ -673,13 +456,6 @@ pub trait UserAndroid: Send + Sync {
             "this Android does not host widgets".into(),
         ))
     }
-    /// Passes what the user did with a notification on the host to this Android.
-    fn notification_action(&self, action: NotificationAction) -> Result<(), TaskRequestError> {
-        let _ = action;
-        Err(TaskRequestError::Failed(
-            "this Android does not show its notifications on the host".into(),
-        ))
-    }
     /// Asks this Android to read its installed apps again, sizes included, and waits for the
     /// fresh list, which the watch of its tasks then carries.
     fn refresh_apps(&self) -> Result<(), TaskRequestError> {
@@ -705,14 +481,6 @@ pub trait UserAndroid: Send + Sync {
         let _ = (drag_id, dropped);
         Ok(())
     }
-    /// Opens Android's own settings of `package` in a window of its own, or the list of every
-    /// app when it is `None`.
-    fn open_app_settings(&self, package: Option<&str>) -> Result<(), TaskRequestError> {
-        let _ = package;
-        Err(TaskRequestError::Failed(
-            "this Android cannot open its app settings".into(),
-        ))
-    }
     /// Opens one of Android's settings pages of `package` (`page`), or the list of every app
     /// when it is `None`. An Android that only has the app's info page opens that one.
     fn open_app_settings_page(
@@ -728,13 +496,6 @@ pub trait UserAndroid: Send + Sync {
                 "this Android cannot open that settings page of an app".into(),
             )),
         }
-    }
-    /// Uninstalls the user app `package` and says how it went.
-    fn uninstall_app(&self, package: &str) -> Result<UninstallOutcome, TaskRequestError> {
-        let _ = package;
-        Err(TaskRequestError::Failed(
-            "this Android cannot uninstall apps".into(),
-        ))
     }
     /// Watches a task's accessibility tree; Android reads it while any watch of the task
     /// lasts. `None` when this Android does not export its accessibility tree.
@@ -771,6 +532,254 @@ pub trait UserAndroid: Send + Sync {
         let _ = (widget_id, action);
         Err(TaskRequestError::Failed(
             "this Android does not export its widgets' accessibility trees".into(),
+        ))
+    }
+    /// Opens Android's own settings of `package` in a window of its own, or the list of every
+    /// app when it is `None`.
+    fn open_app_settings(&self, package: Option<&str>) -> Result<(), TaskRequestError> {
+        let _ = package;
+        Err(TaskRequestError::Failed(
+            "this Android cannot open its app settings".into(),
+        ))
+    }
+}
+
+/// One user's Android, as the service drives it: what Android's part of the service asks of
+/// it beyond what every guest does ([`UserGuest`]).
+pub trait UserAndroid: UserGuest<Subsystem = Dsa> {
+    /// The update alerts `user`'s desktop has not shown yet: for the Android image and for
+    /// DSA, the latest news about each. The watch of `user`'s notifications carries them.
+    fn untold_update_alerts(&self, user: &str) -> Vec<UpdateAlert> {
+        let _ = user;
+        Vec::new()
+    }
+    /// `user`'s desktop was given `alert` to show, so it is not given it again.
+    fn update_alert_told(&self, user: &str, alert: &UpdateAlert) {
+        let _ = (user, alert);
+    }
+    /// Rings `bell` whenever what [`UserAndroid::untold_update_alerts`] says may have changed:
+    /// an alert was raised, or what decides which are told changed. The watch of the user's
+    /// notifications waits on it instead of asking every so often. Nothing rings it for an
+    /// Android that raises no alerts.
+    fn ring_on_update_alerts(&self, bell: &Bell) {
+        let _ = bell;
+    }
+    /// The Android image this running Android waits to restart into, if one does.
+    fn restart_pending(&self) -> Option<String> {
+        None
+    }
+    /// Restarts this Android now into the image that waits for it, and returns that image;
+    /// `None` when none waits, and nothing restarts. The restart happens on its own after the
+    /// answer. An error says why it cannot.
+    fn restart_for_update(&self) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    /// Whether this Android's device is in deep idle (Doze) now, and from now on each change of
+    /// that and each report of its memory: what the idle VM trim waits on. `None` when this
+    /// Android does not tell.
+    fn watch_guest_idle(&self) -> Option<GuestIdleWatch> {
+        None
+    }
+    /// Hands keys `dsa key` presses (or releases) to the window of their task, which runs them
+    /// through its app's key map as the keyboard's keys: through the watches of the tasks, as
+    /// the window manager watches them. False when this Android has no such task, so the keys
+    /// went nowhere. An Android that cannot says so.
+    fn window_keys(&self, keys: &WindowKeys) -> Result<bool, TaskRequestError> {
+        let _ = keys;
+        Err(TaskRequestError::Failed(
+            "this Android cannot press keys in its windows".into(),
+        ))
+    }
+    /// The last report of how this Android uses its memory, if it has sent one since it
+    /// started.
+    fn guest_memory(&self) -> Option<GuestMemoryReport> {
+        None
+    }
+    /// Asks this Android for a memory report now.
+    fn request_guest_memory(&self) -> Result<(), TaskRequestError> {
+        Err(TaskRequestError::Failed(
+            "this Android does not report its memory".into(),
+        ))
+    }
+    /// Rings `bell` whenever what the memory report says of this Android may have changed:
+    /// a new report of the guest's memory, the VM's memory growing or given back, a change of
+    /// state (Doze among them), an app window opening or closing. The watch of the memory, and
+    /// a request that waits for a new report, wait on it instead of asking every so often. An
+    /// Android that tells nothing more rings it where its state changes.
+    fn ring_on_memory_change(&self, bell: &Bell) {
+        self.ring_on_status_change(bell);
+    }
+    /// The user's host clipboard got `text`, for this Android to take while it is shared.
+    fn host_clipboard(&self, text: String);
+    /// The text this Android copies from now on, while the clipboard is shared. `None` when
+    /// this Android does not share its clipboard at all.
+    fn watch_clipboard(&self) -> Option<Receiver<String>>;
+    /// The user's host clipboard got an image, as PNG, for this Android to take while the
+    /// clipboard is shared. An Android that shares only text drops it.
+    fn host_clipboard_image(&self, png: Vec<u8>) {
+        let _ = png;
+    }
+    /// The text and the images this Android copies from now on, while the clipboard is
+    /// shared. `None` when this Android shares only text, or nothing; its text then comes from
+    /// [`UserAndroid::watch_clipboard`].
+    fn watch_clips(&self) -> Option<Receiver<crate::clipboard::Clip>> {
+        None
+    }
+    /// Sends a file to this Android, which asks the user which app opens or takes it.
+    fn open_file(&self, file: &FileTransfer) -> Result<(), TaskRequestError> {
+        let _ = file;
+        Err(TaskRequestError::Failed(
+            "this Android does not take files".into(),
+        ))
+    }
+    /// The address (a WebDAV URL on the loopback address) the host's file manager opens this
+    /// Android's shared storage at. It starts this Android when it is stopped.
+    fn android_files(&self) -> Result<String, String> {
+        Err("this Android does not show its files on the host".into())
+    }
+    /// As [`UserAndroid::android_files`], with the shared storage served under `token`, the
+    /// first segment of every path, instead of one the session makes up. The files door uses
+    /// the user's own key here, so the address it keeps does not change between sessions.
+    fn android_files_with_token(&self, token: &str) -> Result<String, String> {
+        let _ = token;
+        Err("this Android does not show its files on the host".into())
+    }
+    /// The notifications of this Android from now on. `None` when it does not report them.
+    fn watch_notifications(&self) -> Option<Receiver<NotificationEvent>> {
+        None
+    }
+    /// What this Android's apps share with the host from now on. `None` when it does not
+    /// share with the host.
+    fn watch_shares(&self) -> Option<Receiver<ShareRequest>> {
+        None
+    }
+    /// Tells this Android what became of one of its shares.
+    fn share_result(&self, share_id: u32, outcome: &ShareOutcome) -> Result<(), TaskRequestError> {
+        let _ = (share_id, outcome);
+        Err(TaskRequestError::Failed(
+            "this Android does not share with the host".into(),
+        ))
+    }
+    /// The user's app data backup the host keeps, if this Android has one. It answers while
+    /// Android is stopped too.
+    fn backup(&self) -> Option<Arc<BackupService>> {
+        None
+    }
+    /// Has this Android back up every app now, and waits until it has.
+    fn backup_now(&self) -> Result<control::BackupRunResult, TaskRequestError> {
+        Err(TaskRequestError::Failed(
+            "this Android keeps no backups on the host".into(),
+        ))
+    }
+    /// Installs the apps of the backup this Android does not have, then restores every app's
+    /// data from the backup.
+    fn restore_backup(&self) -> Result<RestoreOutcome, TaskRequestError> {
+        Err(TaskRequestError::Failed(
+            "this Android keeps no backups on the host".into(),
+        ))
+    }
+    /// Turns this Android's backup on or off, telling Android at once; off with
+    /// `delete_backups`, removes the backups made so far and their key.
+    fn set_backup(&self, on: bool, delete_backups: bool) -> Result<BackupReport, TaskRequestError> {
+        let _ = (on, delete_backups);
+        Err(TaskRequestError::Failed(
+            "this Android keeps no backups on the host".into(),
+        ))
+    }
+    /// How this Android's KeyMint root key is protected on the host. `None` when its KeyMint
+    /// takes no root key from the host.
+    fn keymint_key_state(&self) -> Option<KeyMintKeyState> {
+        None
+    }
+    /// This Android's KeyMint root key, encrypted under the user's backup key, to carry to
+    /// another computer.
+    fn export_keys(&self) -> Result<Vec<u8>, String> {
+        Err("this Android's KeyMint takes no root key from the host".into())
+    }
+    /// Takes the KeyMint root key from a key backup made on another computer, opened with the
+    /// user's recovery key.
+    fn import_keys(&self, recovery_key: &str, data: &[u8]) -> Result<(), String> {
+        let _ = (recovery_key, data);
+        Err("this Android's KeyMint takes no root key from the host".into())
+    }
+    /// This Android's data was reset: its KeyMint root key goes, and the next start makes a
+    /// new one.
+    fn forget_keymint_root_key(&self) {}
+    /// The passkey ceremonies of this Android from now on. `None` when it uses no passkeys of
+    /// the host.
+    fn watch_passkeys(&self) -> Option<Receiver<PasskeyEvent>> {
+        None
+    }
+    /// Tells this Android what became of a passkey ceremony.
+    fn passkey_result(&self, id: u64, result: CeremonyResult) -> Result<(), TaskRequestError> {
+        let _ = (id, result);
+        Err(TaskRequestError::Failed(
+            "this Android uses no passkeys of the host".into(),
+        ))
+    }
+    /// Serves this Android's speech and spelling from now on. `None` when it takes none from
+    /// the host.
+    fn serve_language(&self) -> Option<crate::language::relay::Served> {
+        None
+    }
+    /// An answer of client `server`'s for this Android's speech and spelling.
+    fn language_answer(&self, server: u64, envelope: control::Envelope) -> Result<(), String> {
+        let _ = (server, envelope);
+        Err("this Android takes no speech or spelling from the host".into())
+    }
+    /// Client `server` no longer serves this Android's speech and spelling.
+    fn language_server_gone(&self, server: u64) {
+        let _ = server;
+    }
+    /// The user's host system settings, which this Android follows: its time zone, languages,
+    /// regional format, theme and accent color.
+    fn set_system_settings(&self, settings: SystemSettings) {
+        let _ = settings;
+    }
+    /// A change to the user's game controllers, which this Android shows its apps as gamepads.
+    fn gamepad(&self, event: GamepadEvent) {
+        let _ = event;
+    }
+    /// The rumble effects apps in this Android play on the user's controllers, from now on.
+    /// `None` when this Android takes no controllers.
+    fn watch_gamepad_rumble(&self) -> Option<Receiver<GamepadRumble>> {
+        None
+    }
+    /// The apps that run in the background in this Android and every change to them.
+    /// `None` when it does not report them.
+    fn watch_background(&self) -> Option<BackgroundWatch> {
+        None
+    }
+    /// The apps that run in the background in this Android now, and its media sessions.
+    fn background_apps(&self) -> (Vec<BackgroundApp>, Vec<MediaSession>) {
+        (Vec::new(), Vec::new())
+    }
+    /// Passes what the user did with an app that runs in the background to this Android.
+    fn background_action(&self, request: BackgroundRequest) -> Result<(), TaskRequestError> {
+        let _ = request;
+        Err(TaskRequestError::Failed(
+            "this Android does not report the apps that run in the background".into(),
+        ))
+    }
+    /// Gives this Android the volume the user set for one of its apps on the host.
+    fn set_app_volume(&self, change: &VolumeChange) -> Result<(), TaskRequestError> {
+        let _ = change;
+        Err(TaskRequestError::Failed(
+            "this Android takes no app volumes from the host".into(),
+        ))
+    }
+    /// Passes what the user did with a notification on the host to this Android.
+    fn notification_action(&self, action: NotificationAction) -> Result<(), TaskRequestError> {
+        let _ = action;
+        Err(TaskRequestError::Failed(
+            "this Android does not show its notifications on the host".into(),
+        ))
+    }
+    /// Uninstalls the user app `package` and says how it went.
+    fn uninstall_app(&self, package: &str) -> Result<UninstallOutcome, TaskRequestError> {
+        let _ = package;
+        Err(TaskRequestError::Failed(
+            "this Android cannot uninstall apps".into(),
         ))
     }
     /// Reads this Android's log: the records the host holds that pass `filter`, then each new
@@ -810,13 +819,17 @@ pub trait UserAndroid: Send + Sync {
     }
 }
 
-impl UserAndroid for Session {
+impl UserGuest for Session {
+    type Subsystem = crate::host_api::Dsa;
+
     fn state(&self) -> SessionState {
         Session::state(self)
     }
+
     fn last_reason(&self) -> Option<String> {
         Session::last_reason(self).map(|reason| reason.to_string())
     }
+
     /// What keeps the guest from being ready; while nothing does, what the last start left out
     /// (a device that ended the VM's host process), so the status says Android runs without it.
     fn problem(&self) -> Option<String> {
@@ -824,13 +837,15 @@ impl UserAndroid for Session {
             .map(|problem| problem.to_string())
             .or_else(|| Session::left_out(self))
     }
+
     /// On a stopped session, returns once it has moved on, so that what the caller reads
     /// next is the start's progress or its failure, never the state from before it.
     fn start(&self) {
         // Named through the trait: `self.start_because` would pick Session's own method,
         // which only sends the request and returns before the session has moved on.
-        UserAndroid::start_because(self, "a start request");
+        UserGuest::start_because(self, "a start request");
     }
+
     fn start_because(&self, reason: &str) {
         if Session::state(self) != SessionState::Stopped {
             return Session::start_because(self, reason);
@@ -839,21 +854,27 @@ impl UserAndroid for Session {
         Session::start_because(self, reason);
         let _ = events.recv_timeout(Duration::from_secs(5));
     }
+
     fn stop(&self) {
         Session::stop(self)
     }
+
     fn guest_part(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }
+
     fn vm_id(&self) -> Option<String> {
         Session::vm_id(self)
     }
+
     fn ring_on_status_change(&self, bell: &Bell) {
         Session::ring_on_change(self, bell)
     }
+
     fn watch_tasks(&self) -> Option<TaskWatch> {
         Some(Session::watch_tasks(self))
     }
+
     fn keep_installed(
         &self,
         kept: crate::session::KeptApps,
@@ -861,86 +882,51 @@ impl UserAndroid for Session {
     ) {
         Session::keep_installed(self, kept, keeper)
     }
+
     fn window_manager_watching(&self, watching: bool) {
         Session::window_manager_watching(self, watching)
     }
-    fn watch_guest_idle(&self) -> Option<GuestIdleWatch> {
-        Some(Session::watch_guest_idle(self))
-    }
-    fn watch_log(&self, filter: LogFilter) -> Option<LogWatch> {
-        Some(Session::watch_log(self, filter))
-    }
-    fn log_problem(&self) -> Option<String> {
-        Session::log_problem(self)
-    }
-    fn dump_log(
-        &self,
-        filter: LogFilter,
-    ) -> Result<std::sync::mpsc::Receiver<LogDumpEvent>, TaskRequestError> {
-        Session::dump_log(self, filter).map_err(request_error)
-    }
-    fn recent_log(&self) -> Vec<LogEntry> {
-        Session::recent_log(self)
-    }
-    fn collect_diagnostics(
-        &self,
-    ) -> Result<std::sync::mpsc::Receiver<DiagnosticsEvent>, TaskRequestError> {
-        Session::collect_diagnostics(self).map_err(request_error)
-    }
+
     fn request(&self, request: TaskRequest) -> Result<(), TaskRequestError> {
         Session::request(self, request).map_err(request_error)
     }
+
     fn pointer(&self, event: &PointerEvent) -> Result<(), TaskRequestError> {
         Session::pointer(self, event).map_err(request_error)
     }
+
     fn key(&self, event: &KeyEvent) -> Result<(), TaskRequestError> {
         Session::key(self, event).map_err(request_error)
     }
+
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
         Session::ime(self, event).map_err(request_error)
     }
+
     fn captured(&self, event: &CaptureInput) -> Result<(), TaskRequestError> {
         Session::captured(self, event).map_err(request_error)
     }
-    fn window_keys(&self, keys: &WindowKeys) -> Result<bool, TaskRequestError> {
-        Ok(Session::window_keys(self, keys))
-    }
+
     fn freeze(&self) -> Result<(), TaskRequestError> {
         Session::freeze(self).map_err(request_error)
     }
+
     fn freeze_when_idle(&self, on: bool) {
         Session::freeze_when_idle(self, on)
     }
-    fn guest_memory(&self) -> Option<GuestMemoryReport> {
-        Session::guest_memory(self)
-    }
-    fn request_guest_memory(&self) -> Result<(), TaskRequestError> {
-        Session::request_guest_memory(self).map_err(request_error)
-    }
-    fn ring_on_memory_change(&self, bell: &Bell) {
-        Session::ring_on_memory_change(self, bell)
-    }
+
     fn share_clipboard(&self, on: bool) {
         Session::share_clipboard(self, on)
     }
-    fn host_clipboard(&self, text: String) {
-        Session::host_clipboard(self, text)
-    }
-    fn watch_clipboard(&self) -> Option<Receiver<String>> {
-        Some(Session::watch_clipboard(self))
-    }
-    fn host_clipboard_image(&self, png: Vec<u8>) {
-        Session::host_clipboard_image(self, png)
-    }
-    fn watch_clips(&self) -> Option<Receiver<crate::clipboard::Clip>> {
-        Some(Session::watch_clips(self))
-    }
+
     fn watch_location(&self) -> Option<Receiver<Wanted>> {
         Some(Session::watch_location(self))
     }
+
     fn watch_geocoding(&self) -> Option<Receiver<GeocodeQuery>> {
         Some(Session::watch_geocoding(self))
     }
+
     fn geocode_result(
         &self,
         query_id: u32,
@@ -948,87 +934,63 @@ impl UserAndroid for Session {
     ) -> Result<(), TaskRequestError> {
         Session::geocode_result(self, query_id, outcome).map_err(request_error)
     }
-    fn watch_shares(&self) -> Option<Receiver<ShareRequest>> {
-        Some(Session::watch_shares(self))
-    }
-    fn share_result(&self, share_id: u32, outcome: &ShareOutcome) -> Result<(), TaskRequestError> {
-        Session::share_result(self, share_id, outcome).map_err(request_error)
-    }
+
     fn host_location(&self, event: LocationEvent) {
         Session::host_location(self, event)
     }
-    fn serve_language(&self) -> Option<crate::language::relay::Served> {
-        Some(Session::serve_language(self))
-    }
-    fn language_answer(&self, server: u64, envelope: control::Envelope) -> Result<(), String> {
-        Session::language_answer(self, server, envelope)
-    }
-    fn language_server_gone(&self, server: u64) {
-        Session::language_server_gone(self, server)
-    }
+
     fn serve_bluetooth(&self) -> Option<crate::bluetooth::relay::Served> {
         Some(Session::serve_bluetooth(self))
     }
+
     fn bluetooth_answer(&self, server: u64, envelope: control::Envelope) -> Result<(), String> {
         Session::bluetooth_answer(self, server, envelope)
     }
+
     fn bluetooth_server_gone(&self, server: u64) {
         Session::bluetooth_server_gone(self, server)
     }
-    fn set_system_settings(&self, settings: SystemSettings) {
-        Session::set_system_settings(self, settings)
-    }
-    fn gamepad(&self, event: GamepadEvent) {
-        Session::gamepad(self, event)
-    }
-    fn watch_gamepad_rumble(&self) -> Option<Receiver<GamepadRumble>> {
-        Some(Session::watch_gamepad_rumble(self))
-    }
+
     fn device_port_listening(&self, port: u32) {
         Session::device_port_listening(self, port)
     }
+
     fn graphics_memory(&self) -> Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
         Session::graphics_memory(self)
     }
+
     fn graphics_memory_unavailable(&self) -> Option<String> {
         Session::graphics_memory_unavailable(self)
     }
+
     fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
         Session::fixed_graphics_memory(self)
     }
+
     fn dns_answered_by_host(&self) -> Option<bool> {
         Session::dns_answered_by_host(self)
     }
+
     fn watch_links(&self) -> Option<Receiver<String>> {
         Some(Session::watch_links(self))
     }
-    fn open_file(&self, file: &FileTransfer) -> Result<(), TaskRequestError> {
-        Session::open_file(self, file).map_err(request_error)
-    }
+
     fn share_folders(&self, on: bool, folders: Vec<String>) {
         Session::share_folders(self, on, folders)
     }
+
     fn trust_host_certificates(&self, on: bool) {
         Session::trust_host_certificates(self, on)
     }
+
     fn host_certificates(&self) -> Vec<crate::host_certificates::ImportedCertificate> {
         Session::host_certificates(self)
     }
-    fn android_files(&self) -> Result<String, String> {
-        Session::android_files(self)
-    }
-    fn android_files_with_token(&self, token: &str) -> Result<String, String> {
-        Session::android_files_with_token(self, token)
-    }
-    fn watch_notifications(&self) -> Option<Receiver<NotificationEvent>> {
-        Some(Session::watch_notifications(self))
-    }
-    fn notification_action(&self, action: NotificationAction) -> Result<(), TaskRequestError> {
-        Session::notification_action(self, action).map_err(request_error)
-    }
+
     fn watch_print_jobs(&self) -> Option<Receiver<PrintEvent>> {
         Some(Session::watch_print_jobs(self))
     }
+
     fn lay_out_print_job(
         &self,
         job_id: u32,
@@ -1037,106 +999,79 @@ impl UserAndroid for Session {
     ) -> Result<(), TaskRequestError> {
         Session::lay_out_print_job(self, job_id, layout_id, layout).map_err(request_error)
     }
+
     fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), TaskRequestError> {
         Session::print_result(self, job_id, outcome).map_err(request_error)
     }
+
     fn release_print_document(&self, job_id: u32, layout_id: u32) {
         Session::release_print_document(self, job_id, layout_id)
     }
-    fn backup(&self) -> Option<Arc<BackupService>> {
-        Session::backup(self)
-    }
-    fn backup_now(&self) -> Result<control::BackupRunResult, TaskRequestError> {
-        Session::backup_now(self).map_err(request_error)
-    }
-    fn restore_backup(&self) -> Result<RestoreOutcome, TaskRequestError> {
-        Session::restore_backup(self).map_err(request_error)
-    }
-    fn set_backup(&self, on: bool, delete_backups: bool) -> Result<BackupReport, TaskRequestError> {
-        Session::set_backup(self, on, delete_backups).map_err(request_error)
-    }
-    fn keymint_key_state(&self) -> Option<KeyMintKeyState> {
-        Session::keymint_key_state(self)
-    }
-    fn export_keys(&self) -> Result<Vec<u8>, String> {
-        Session::export_keys(self)
-    }
-    fn import_keys(&self, recovery_key: &str, data: &[u8]) -> Result<(), String> {
-        Session::import_keys(self, recovery_key, data)
-    }
-    fn forget_keymint_root_key(&self) {
-        Session::forget_keymint_root_key(self)
-    }
-    fn watch_passkeys(&self) -> Option<Receiver<PasskeyEvent>> {
-        Session::watch_passkeys(self)
-    }
-    fn passkey_result(&self, id: u64, result: CeremonyResult) -> Result<(), TaskRequestError> {
-        Session::passkey_result(self, id, result).map_err(TaskRequestError::Failed)
-    }
+
     fn watch_widgets(&self) -> Option<crate::session::WidgetWatch> {
         Some(Session::watch_widgets(self))
     }
-    fn watch_background(&self) -> Option<BackgroundWatch> {
-        Some(Session::watch_background(self))
-    }
+
     fn watch_app_audio(&self) -> Option<AppAudioWatch> {
         Some(Session::watch_app_audio(self))
     }
-    fn set_app_volume(&self, change: &VolumeChange) -> Result<(), TaskRequestError> {
-        Session::set_app_volume(self, change);
-        Ok(())
-    }
-    fn background_apps(&self) -> (Vec<BackgroundApp>, Vec<MediaSession>) {
-        Session::background_apps(self)
-    }
-    fn background_action(&self, request: BackgroundRequest) -> Result<(), TaskRequestError> {
-        Session::background_action(self, request).map_err(request_error)
-    }
+
     fn widgets(&self) -> Vec<(i32, WidgetProvider)> {
         Session::widgets(self)
     }
+
     fn announce_widgets(&self, ids: &[i32]) {
         Session::announce_widgets(self, ids)
     }
+
     fn widget_providers(&self) -> Result<Vec<WidgetProvider>, WidgetError> {
         Session::widget_providers(self, WIDGET_LIST_WAIT).map_err(widget_error)
     }
+
     fn widget_gallery(&self, lazy_previews: bool) -> Result<WidgetGallery, WidgetError> {
         Session::widget_gallery(self, lazy_previews, WIDGET_LIST_WAIT).map_err(widget_error)
     }
+
     fn widget_previews(&self, providers: &[String]) -> Result<Vec<WidgetPreview>, WidgetError> {
         Session::widget_previews(self, providers, WIDGET_PREVIEW_WAIT).map_err(widget_error)
     }
+
     fn add_widget(&self, provider: &str) -> Result<i32, WidgetError> {
         Session::add_widget(self, provider, WIDGET_ADD_WAIT).map_err(widget_error)
     }
+
     fn remove_widget(&self, widget_id: i32) -> Result<(), TaskRequestError> {
         Session::remove_widget(self, widget_id).map_err(request_error)
     }
+
     fn reconfigure_widget(&self, widget_id: i32) -> Result<(), WidgetError> {
         Session::reconfigure_widget(self, widget_id, WIDGET_ADD_WAIT).map_err(widget_error)
     }
+
     fn resize_widget(&self, widget_id: i32, size: WidgetSize) -> Result<(), TaskRequestError> {
         Session::resize_widget(self, widget_id, size).map_err(request_error)
     }
+
     fn widget_pointer(&self, pointer: control::WidgetPointer) -> Result<(), TaskRequestError> {
         Session::widget_pointer(self, pointer).map_err(request_error)
     }
+
     fn drag_out(&self, out: DragOut) -> Result<Option<DragOffer>, TaskRequestError> {
         Session::drag_out(self, out, DRAG_OUT_WAIT).map_err(request_error)
     }
+
     fn read_drag(&self, read: DragRead) -> Result<DragChunk, TaskRequestError> {
         Session::read_drag(self, read, DRAG_READ_WAIT).map_err(request_error)
     }
+
     fn end_drag(&self, drag_id: u32, dropped: bool) -> Result<(), TaskRequestError> {
         Session::end_drag(self, drag_id, dropped).map_err(request_error)
     }
+
     fn refresh_apps(&self) -> Result<(), TaskRequestError> {
         Session::refresh_apps(self, apps::REFRESH_WAIT).map_err(request_error)
     }
-    fn open_app_settings(&self, package: Option<&str>) -> Result<(), TaskRequestError> {
-        Session::open_app_settings(self, package).map_err(request_error)
-    }
+
     fn open_app_settings_page(
         &self,
         package: Option<&str>,
@@ -1144,12 +1079,11 @@ impl UserAndroid for Session {
     ) -> Result<(), TaskRequestError> {
         Session::open_app_settings_page(self, package, page).map_err(request_error)
     }
-    fn uninstall_app(&self, package: &str) -> Result<UninstallOutcome, TaskRequestError> {
-        Session::uninstall_app(self, package, apps::UNINSTALL_WAIT).map_err(request_error)
-    }
+
     fn watch_accessibility(&self, task_id: i32) -> Option<AccessibilityWatch> {
         Some(Session::watch_accessibility(self, task_id))
     }
+
     fn accessibility_action(
         &self,
         task_id: i32,
@@ -1157,15 +1091,197 @@ impl UserAndroid for Session {
     ) -> Result<(), TaskRequestError> {
         Session::accessibility_action(self, task_id, action).map_err(request_error)
     }
+
     fn watch_widget_accessibility(&self, widget_id: i32) -> Option<AccessibilityWatch> {
         Some(Session::watch_widget_accessibility(self, widget_id))
     }
+
     fn widget_accessibility_action(
         &self,
         widget_id: i32,
         action: &ActionRequest,
     ) -> Result<(), TaskRequestError> {
         Session::widget_accessibility_action(self, widget_id, action).map_err(request_error)
+    }
+
+    fn open_app_settings(&self, package: Option<&str>) -> Result<(), TaskRequestError> {
+        Session::open_app_settings(self, package).map_err(request_error)
+    }
+}
+
+impl UserAndroid for Session {
+    fn watch_guest_idle(&self) -> Option<GuestIdleWatch> {
+        Some(Session::watch_guest_idle(self))
+    }
+
+    fn watch_log(&self, filter: LogFilter) -> Option<LogWatch> {
+        Some(Session::watch_log(self, filter))
+    }
+
+    fn log_problem(&self) -> Option<String> {
+        Session::log_problem(self)
+    }
+
+    fn dump_log(
+        &self,
+        filter: LogFilter,
+    ) -> Result<std::sync::mpsc::Receiver<LogDumpEvent>, TaskRequestError> {
+        Session::dump_log(self, filter).map_err(request_error)
+    }
+
+    fn recent_log(&self) -> Vec<LogEntry> {
+        Session::recent_log(self)
+    }
+
+    fn collect_diagnostics(
+        &self,
+    ) -> Result<std::sync::mpsc::Receiver<DiagnosticsEvent>, TaskRequestError> {
+        Session::collect_diagnostics(self).map_err(request_error)
+    }
+
+    fn window_keys(&self, keys: &WindowKeys) -> Result<bool, TaskRequestError> {
+        Ok(Session::window_keys(self, keys))
+    }
+
+    fn guest_memory(&self) -> Option<GuestMemoryReport> {
+        Session::guest_memory(self)
+    }
+
+    fn request_guest_memory(&self) -> Result<(), TaskRequestError> {
+        Session::request_guest_memory(self).map_err(request_error)
+    }
+
+    fn ring_on_memory_change(&self, bell: &Bell) {
+        Session::ring_on_memory_change(self, bell)
+    }
+
+    fn host_clipboard(&self, text: String) {
+        Session::host_clipboard(self, text)
+    }
+
+    fn watch_clipboard(&self) -> Option<Receiver<String>> {
+        Some(Session::watch_clipboard(self))
+    }
+
+    fn host_clipboard_image(&self, png: Vec<u8>) {
+        Session::host_clipboard_image(self, png)
+    }
+
+    fn watch_clips(&self) -> Option<Receiver<crate::clipboard::Clip>> {
+        Some(Session::watch_clips(self))
+    }
+
+    fn watch_shares(&self) -> Option<Receiver<ShareRequest>> {
+        Some(Session::watch_shares(self))
+    }
+
+    fn share_result(&self, share_id: u32, outcome: &ShareOutcome) -> Result<(), TaskRequestError> {
+        Session::share_result(self, share_id, outcome).map_err(request_error)
+    }
+
+    fn serve_language(&self) -> Option<crate::language::relay::Served> {
+        Some(Session::serve_language(self))
+    }
+
+    fn language_answer(&self, server: u64, envelope: control::Envelope) -> Result<(), String> {
+        Session::language_answer(self, server, envelope)
+    }
+
+    fn language_server_gone(&self, server: u64) {
+        Session::language_server_gone(self, server)
+    }
+
+    fn set_system_settings(&self, settings: SystemSettings) {
+        Session::set_system_settings(self, settings)
+    }
+
+    fn gamepad(&self, event: GamepadEvent) {
+        Session::gamepad(self, event)
+    }
+
+    fn watch_gamepad_rumble(&self) -> Option<Receiver<GamepadRumble>> {
+        Some(Session::watch_gamepad_rumble(self))
+    }
+
+    fn open_file(&self, file: &FileTransfer) -> Result<(), TaskRequestError> {
+        Session::open_file(self, file).map_err(request_error)
+    }
+
+    fn android_files(&self) -> Result<String, String> {
+        Session::android_files(self)
+    }
+
+    fn android_files_with_token(&self, token: &str) -> Result<String, String> {
+        Session::android_files_with_token(self, token)
+    }
+
+    fn watch_notifications(&self) -> Option<Receiver<NotificationEvent>> {
+        Some(Session::watch_notifications(self))
+    }
+
+    fn notification_action(&self, action: NotificationAction) -> Result<(), TaskRequestError> {
+        Session::notification_action(self, action).map_err(request_error)
+    }
+
+    fn backup(&self) -> Option<Arc<BackupService>> {
+        Session::backup(self)
+    }
+
+    fn backup_now(&self) -> Result<control::BackupRunResult, TaskRequestError> {
+        Session::backup_now(self).map_err(request_error)
+    }
+
+    fn restore_backup(&self) -> Result<RestoreOutcome, TaskRequestError> {
+        Session::restore_backup(self).map_err(request_error)
+    }
+
+    fn set_backup(&self, on: bool, delete_backups: bool) -> Result<BackupReport, TaskRequestError> {
+        Session::set_backup(self, on, delete_backups).map_err(request_error)
+    }
+
+    fn keymint_key_state(&self) -> Option<KeyMintKeyState> {
+        Session::keymint_key_state(self)
+    }
+
+    fn export_keys(&self) -> Result<Vec<u8>, String> {
+        Session::export_keys(self)
+    }
+
+    fn import_keys(&self, recovery_key: &str, data: &[u8]) -> Result<(), String> {
+        Session::import_keys(self, recovery_key, data)
+    }
+
+    fn forget_keymint_root_key(&self) {
+        Session::forget_keymint_root_key(self)
+    }
+
+    fn watch_passkeys(&self) -> Option<Receiver<PasskeyEvent>> {
+        Session::watch_passkeys(self)
+    }
+
+    fn passkey_result(&self, id: u64, result: CeremonyResult) -> Result<(), TaskRequestError> {
+        Session::passkey_result(self, id, result).map_err(TaskRequestError::Failed)
+    }
+
+    fn watch_background(&self) -> Option<BackgroundWatch> {
+        Some(Session::watch_background(self))
+    }
+
+    fn set_app_volume(&self, change: &VolumeChange) -> Result<(), TaskRequestError> {
+        Session::set_app_volume(self, change);
+        Ok(())
+    }
+
+    fn background_apps(&self) -> (Vec<BackgroundApp>, Vec<MediaSession>) {
+        Session::background_apps(self)
+    }
+
+    fn background_action(&self, request: BackgroundRequest) -> Result<(), TaskRequestError> {
+        Session::background_action(self, request).map_err(request_error)
+    }
+
+    fn uninstall_app(&self, package: &str) -> Result<UninstallOutcome, TaskRequestError> {
+        Session::uninstall_app(self, package, apps::UNINSTALL_WAIT).map_err(request_error)
     }
 }
 
@@ -1209,7 +1325,7 @@ pub trait UserAndroids: Send + Sync {
         Vec::new()
     }
     /// Rings `bell` whenever any user's Android changes its state or VM
-    /// ([`UserAndroid::ring_on_status_change`]), and when a user's Android is made, so the
+    /// ([`UserGuest::ring_on_status_change`]), and when a user's Android is made, so the
     /// service's own work that follows every Android sleeps until then.
     fn ring_on_change(&self, bell: &Bell) {
         let _ = bell;
@@ -1290,7 +1406,7 @@ pub fn stop_every(
 
 /// Does `act`, then sleeps until `done` holds or `deadline` passes, and says whether `done`
 /// held. `done` is asked first and again each time one of `androids` says its status may have
-/// changed ([`UserAndroid::ring_on_status_change`]), so nothing looks on a timer. The bell is
+/// changed ([`UserGuest::ring_on_status_change`]), so nothing looks on a timer. The bell is
 /// given to each Android before `act`, so a change `act` causes is never missed.
 pub fn wait_for_status(
     androids: &[&dyn UserAndroid],

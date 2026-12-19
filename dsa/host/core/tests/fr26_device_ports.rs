@@ -133,46 +133,61 @@ struct Listening {
     ports: Mutex<Vec<u32>>,
 }
 
-impl dsa_host_core::host_api::UserAndroid for Listening {
+impl dsa_host_core::host_api::UserGuest for Listening {
+    type Subsystem = dsa_host_core::host_api::Dsa;
+
     fn state(&self) -> dsa_host_core::session::SessionState {
         dsa_host_core::session::SessionState::Starting
     }
+
     fn last_reason(&self) -> Option<String> {
         None
     }
+
     fn start(&self) {}
+
     fn stop(&self) {}
+
     fn pointer(
         &self,
         _: &dsa_host_core::input::PointerEvent,
     ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
         Ok(())
     }
+
     fn key(
         &self,
         _: &dsa_host_core::keys::KeyEvent,
     ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
         Ok(())
     }
+
     fn ime(
         &self,
         _: &dsa_host_core::ime::ImeEvent,
     ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
         Ok(())
     }
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
     ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
         Ok(())
     }
+
     fn share_clipboard(&self, _: bool) {}
-    fn host_clipboard(&self, _: String) {}
-    fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
-        None
-    }
+
     fn device_port_listening(&self, port: u32) {
         self.ports.lock().unwrap().push(port);
+    }
+}
+
+impl dsa_host_core::host_api::UserAndroid for Listening {
+    fn host_clipboard(&self, _: String) {}
+
+    fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
+        None
     }
 }
 

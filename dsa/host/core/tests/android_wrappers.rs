@@ -1,12 +1,12 @@
 //! The service never hands the local API the session itself: it wraps it in the Android that
 //! follows image updates (`UpdatingAndroid`), and, where DSA updates itself, in the one that
-//! adds the program's status (`WithProgramStatus`). Most of `UserAndroid`'s methods have a
-//! default that says "this Android does not do that", so a method the session answers and a
+//! adds the program's status (`WithProgramStatus`). Most of the methods of `UserGuest` and
+//! `UserAndroid` have a default that says "this Android does not do that", so a method the session answers and a
 //! wrapper does not forward is refused on every installed build while tests of the session
 //! alone pass. This happened to Bluetooth and to widget stacks.
 //!
-//! The check reads the source: every method the session's `UserAndroid` implementation
-//! defines must be defined in each wrapper's implementation too. The behaviour of each such
+//! The check reads the source: every method the session's `UserGuest` and `UserAndroid`
+//! implementations define must be defined in each wrapper's implementations too. The behaviour of each such
 //! method is tested where it belongs; this keeps a new one from being left behind.
 
 use std::collections::BTreeSet;
@@ -36,12 +36,22 @@ fn methods(source: &str, header: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// The methods of both the `UserGuest` and the `UserAndroid` implementation of `type_name`.
+fn both(source: &str, type_name: &str) -> BTreeSet<String> {
+    let mut defined = methods(source, &format!("impl UserGuest for {type_name} {{"));
+    defined.extend(methods(
+        source,
+        &format!("impl UserAndroid for {type_name} {{"),
+    ));
+    defined
+}
+
 fn session_answers() -> BTreeSet<String> {
-    let answered = methods(SESSION, "impl UserAndroid for Session {");
+    let answered = both(SESSION, "Session");
     // The check would pass with nothing to compare: make sure the block was read.
     assert!(
         answered.contains("serve_bluetooth") && answered.len() > 50,
-        "the session's UserAndroid methods were not read: {answered:?}"
+        "the session's UserGuest and UserAndroid methods were not read: {answered:?}"
     );
     answered
 }
@@ -57,16 +67,10 @@ fn assert_forwards(wrapper: &str, forwarded: BTreeSet<String>) {
 
 #[test]
 fn fr26_updating_android_forwards_every_method_the_session_answers() {
-    assert_forwards(
-        "UpdatingAndroid",
-        methods(UPDATING, "impl UserAndroid for UpdatingAndroid {"),
-    );
+    assert_forwards("UpdatingAndroid", both(UPDATING, "UpdatingAndroid"));
 }
 
 #[test]
 fn fr26_with_program_status_forwards_every_method_the_session_answers() {
-    assert_forwards(
-        "WithProgramStatus",
-        methods(PROGRAM, "impl UserAndroid for WithProgramStatus {"),
-    );
+    assert_forwards("WithProgramStatus", both(PROGRAM, "WithProgramStatus"));
 }

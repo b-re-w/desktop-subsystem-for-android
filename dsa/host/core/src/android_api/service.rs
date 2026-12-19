@@ -152,8 +152,10 @@ pub fn service(androids: Arc<dyn crate::host_api::UserAndroids>, build: &str) ->
 /// Sets up the Android part of a service while it is built. Each builder plugs the part in
 /// when the service has none yet.
 pub trait AndroidService {
-    /// Also finds the Android part of a guest whose [`UserAndroid::guest_part`] is a `T`, as a
+    /// Also finds the Android part of a guest whose [`UserGuest::guest_part`] is a `T`, as a
     /// test's fake Android is.
+    ///
+    /// [`UserGuest::guest_part`]: crate::host_api::UserGuest::guest_part
     fn with_android_part<T: AndroidUser + 'static>(self) -> HostApiService;
 
     /// Reports the default ARM translation package of the image each user's Android starts

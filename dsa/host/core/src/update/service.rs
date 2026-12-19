@@ -25,7 +25,7 @@ use super::UpdateError;
 use crate::accessibility::{AccessibilityWatch, ActionRequest};
 use crate::apps::UninstallOutcome;
 use crate::background::{BackgroundApp, BackgroundWatch, MediaSession};
-use crate::host_api::UserAndroid;
+use crate::host_api::{UserAndroid, UserGuest};
 use crate::host_config::UpdateSettings;
 use crate::ime::ImeEvent;
 use crate::input::PointerEvent;
@@ -1131,7 +1131,9 @@ impl UpdatingAndroid {
     }
 }
 
-impl UserAndroid for UpdatingAndroid {
+impl UserGuest for UpdatingAndroid {
+    type Subsystem = crate::host_api::Dsa;
+
     /// While a rollback runs, Android is starting: the failed image's stall and the stop
     /// between the two boots are steps of that start, not where it ended.
     fn state(&self) -> SessionState {
@@ -1145,6 +1147,7 @@ impl UserAndroid for UpdatingAndroid {
             _ => state,
         }
     }
+
     fn last_reason(&self) -> Option<String> {
         if self.no_image_yet() {
             // A computer whose virtualization is off cannot run any image: that is what the
@@ -1172,19 +1175,22 @@ impl UserAndroid for UpdatingAndroid {
                 }
             }
         }
-        UserAndroid::last_reason(&*self.session)
+        UserGuest::last_reason(&*self.session)
     }
+
     fn problem(&self) -> Option<String> {
         if self.rollback.running() {
             return Some(ROLLING_BACK.into());
         }
-        UserAndroid::problem(&*self.session)
+        UserGuest::problem(&*self.session)
     }
+
     fn stop(&self) {
         if !self.rollback.put_off_stop() {
             self.session.stop()
         }
     }
+
     fn update_notice(&self) -> Option<String> {
         if let Some(version) = self.image_restart.asked() {
             return Some(format!(
@@ -1194,74 +1200,25 @@ impl UserAndroid for UpdatingAndroid {
         }
         self.notices.get()
     }
-    fn untold_update_alerts(&self, user: &str) -> Vec<UpdateAlert> {
-        let mut alerts = self.notices.alerts().untold(user);
-        // A running Android that restarts by itself does not use a downloaded image at its
-        // next start, as that news says: it restarts into it, or asks first.
-        let up = self.session.state() != SessionState::Stopped
-            || self.image_restart.restarting()
-            || self.rollback.running();
-        if self.image_restart.auto() && up {
-            alerts.retain(|alert| {
-                !(alert.subject == Subject::Android && alert.kind == AlertKind::Ready)
-            });
-        }
-        for alert in self.image_restart.untold() {
-            if !alerts.iter().any(|known| known.key() == alert.key()) {
-                alerts.push(alert);
-            }
-        }
-        alerts
-    }
-    fn update_alert_told(&self, user: &str, alert: &UpdateAlert) {
-        self.notices.alerts().told(user, alert);
-        self.image_restart.told(alert);
-    }
-    /// What `untold_update_alerts` reads: the alerts raised, the restart's question and news,
-    /// a rollback, and whether Android runs.
-    fn ring_on_update_alerts(&self, bell: &crate::queue::Bell) {
-        self.notices.alerts().ring_on(bell);
-        self.image_restart.ring_on(bell);
-        self.rollback.ring_on(bell);
-        self.session.ring_on_change(bell);
-    }
+
     fn image_auto_restart(&self, on: bool) {
         self.image_restart.set_auto(on)
     }
-    fn restart_pending(&self) -> Option<String> {
-        if self.trying_image() || self.image_restart.restarting() {
-            return None;
-        }
-        self.follow_booted();
-        self.waiting_image()
-    }
-    fn restart_for_update(&self) -> Result<Option<String>, String> {
-        if self.trying_image() || self.image_restart.restarting() {
-            return Err(
-                "a new Android image is starting for its first time now; try again once it \
-                 has started"
-                    .into(),
-            );
-        }
-        self.follow_booted();
-        let Some(version) = self.waiting_image() else {
-            return Ok(None);
-        };
-        // The follower restarts it within a moment, so two restarts never run at once.
-        self.image_restart.ask_restart_now(&version);
-        Ok(Some(version))
-    }
+
     fn program_update(&self) -> Option<crate::host_api::ProgramProgress> {
-        UserAndroid::program_update(&*self.session)
+        UserGuest::program_update(&*self.session)
     }
+
     fn vm_id(&self) -> Option<String> {
-        UserAndroid::vm_id(&*self.session)
+        UserGuest::vm_id(&*self.session)
     }
+
     /// The session's own part, as it is: what it holds is the guest's business, not the image
     /// updates'.
     fn guest_part(&self) -> Option<&dyn std::any::Any> {
-        UserAndroid::guest_part(&*self.session)
+        UserGuest::guest_part(&*self.session)
     }
+
     /// What `state` and `last_reason` read besides the session: a rollback, which shows as a
     /// start, and the images (an image put in place raises an alert, and so does the boot
     /// that tried it, which also records it with the restart).
@@ -1271,147 +1228,95 @@ impl UserAndroid for UpdatingAndroid {
         self.image_restart.ring_on(bell);
         self.notices.alerts().ring_on(bell);
     }
+
     fn watch_tasks(&self) -> Option<TaskWatch> {
-        UserAndroid::watch_tasks(&*self.session)
+        UserGuest::watch_tasks(&*self.session)
     }
+
     fn keep_installed(
         &self,
         kept: crate::session::KeptApps,
         keeper: crate::session::InstalledKeeper,
     ) {
-        UserAndroid::keep_installed(&*self.session, kept, keeper)
+        UserGuest::keep_installed(&*self.session, kept, keeper)
     }
+
     fn window_manager_watching(&self, watching: bool) {
-        UserAndroid::window_manager_watching(&*self.session, watching)
+        UserGuest::window_manager_watching(&*self.session, watching)
     }
-    fn watch_guest_idle(&self) -> Option<crate::session::GuestIdleWatch> {
-        UserAndroid::watch_guest_idle(&*self.session)
-    }
-    fn watch_log(&self, filter: crate::guest_log::LogFilter) -> Option<crate::guest_log::LogWatch> {
-        UserAndroid::watch_log(&*self.session, filter)
-    }
-    fn log_problem(&self) -> Option<String> {
-        UserAndroid::log_problem(&*self.session)
-    }
-    fn dump_log(
-        &self,
-        filter: crate::guest_log::LogFilter,
-    ) -> Result<std::sync::mpsc::Receiver<crate::guest_log::LogDumpEvent>, TaskRequestError> {
-        UserAndroid::dump_log(&*self.session, filter)
-    }
-    fn recent_log(&self) -> Vec<crate::guest_log::LogEntry> {
-        UserAndroid::recent_log(&*self.session)
-    }
-    fn collect_diagnostics(
-        &self,
-    ) -> Result<std::sync::mpsc::Receiver<crate::guest_log::DiagnosticsEvent>, TaskRequestError>
-    {
-        UserAndroid::collect_diagnostics(&*self.session)
-    }
+
     fn request(&self, request: TaskRequest) -> Result<(), TaskRequestError> {
-        UserAndroid::request(&*self.session, request)
+        UserGuest::request(&*self.session, request)
     }
+
     fn freeze(&self) -> Result<(), TaskRequestError> {
-        UserAndroid::freeze(&*self.session)
+        UserGuest::freeze(&*self.session)
     }
+
     fn freeze_when_idle(&self, on: bool) {
-        UserAndroid::freeze_when_idle(&*self.session, on)
+        UserGuest::freeze_when_idle(&*self.session, on)
     }
+
     fn graphics_memory(
         &self,
     ) -> Option<std::sync::Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
-        UserAndroid::graphics_memory(&*self.session)
+        UserGuest::graphics_memory(&*self.session)
     }
+
     fn graphics_memory_unavailable(&self) -> Option<String> {
-        UserAndroid::graphics_memory_unavailable(&*self.session)
+        UserGuest::graphics_memory_unavailable(&*self.session)
     }
+
     fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
-        UserAndroid::fixed_graphics_memory(&*self.session)
+        UserGuest::fixed_graphics_memory(&*self.session)
     }
+
     fn dns_answered_by_host(&self) -> Option<bool> {
-        UserAndroid::dns_answered_by_host(&*self.session)
+        UserGuest::dns_answered_by_host(&*self.session)
     }
+
     fn watch_links(&self) -> Option<crate::queue::Receiver<String>> {
-        UserAndroid::watch_links(&*self.session)
+        UserGuest::watch_links(&*self.session)
     }
-    fn open_file(&self, file: &crate::files::FileTransfer) -> Result<(), TaskRequestError> {
-        UserAndroid::open_file(&*self.session, file)
-    }
+
     fn share_folders(&self, on: bool, folders: Vec<String>) {
-        UserAndroid::share_folders(&*self.session, on, folders)
+        UserGuest::share_folders(&*self.session, on, folders)
     }
+
     fn trust_host_certificates(&self, on: bool) {
-        UserAndroid::trust_host_certificates(&*self.session, on)
+        UserGuest::trust_host_certificates(&*self.session, on)
     }
+
     fn host_certificates(&self) -> Vec<crate::host_certificates::ImportedCertificate> {
-        UserAndroid::host_certificates(&*self.session)
+        UserGuest::host_certificates(&*self.session)
     }
-    fn android_files(&self) -> Result<String, String> {
-        UserAndroid::android_files(&*self.session)
-    }
-    fn android_files_with_token(&self, token: &str) -> Result<String, String> {
-        UserAndroid::android_files_with_token(&*self.session, token)
-    }
-    fn guest_memory(&self) -> Option<GuestMemoryReport> {
-        UserAndroid::guest_memory(&*self.session)
-    }
-    fn request_guest_memory(&self) -> Result<(), TaskRequestError> {
-        UserAndroid::request_guest_memory(&*self.session)
-    }
+
     fn pointer(&self, event: &PointerEvent) -> Result<(), TaskRequestError> {
-        UserAndroid::pointer(&*self.session, event)
+        UserGuest::pointer(&*self.session, event)
     }
+
     fn key(&self, event: &KeyEvent) -> Result<(), TaskRequestError> {
-        UserAndroid::key(&*self.session, event)
+        UserGuest::key(&*self.session, event)
     }
+
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
-        UserAndroid::ime(&*self.session, event)
+        UserGuest::ime(&*self.session, event)
     }
+
     fn captured(&self, event: &crate::input::CaptureInput) -> Result<(), TaskRequestError> {
-        UserAndroid::captured(&*self.session, event)
+        UserGuest::captured(&*self.session, event)
     }
+
     fn share_clipboard(&self, on: bool) {
-        UserAndroid::share_clipboard(&*self.session, on)
+        UserGuest::share_clipboard(&*self.session, on)
     }
-    fn host_clipboard(&self, text: String) {
-        UserAndroid::host_clipboard(&*self.session, text)
-    }
-    fn watch_clipboard(&self) -> Option<crate::queue::Receiver<String>> {
-        UserAndroid::watch_clipboard(&*self.session)
-    }
-    fn host_clipboard_image(&self, png: Vec<u8>) {
-        UserAndroid::host_clipboard_image(&*self.session, png)
-    }
-    fn watch_clips(&self) -> Option<crate::queue::Receiver<crate::clipboard::Clip>> {
-        UserAndroid::watch_clips(&*self.session)
-    }
-    fn watch_notifications(
-        &self,
-    ) -> Option<crate::queue::Receiver<crate::notifications::NotificationEvent>> {
-        UserAndroid::watch_notifications(&*self.session)
-    }
+
     fn watch_location(&self) -> Option<crate::queue::Receiver<crate::location::Wanted>> {
-        UserAndroid::watch_location(&*self.session)
+        UserGuest::watch_location(&*self.session)
     }
+
     fn host_location(&self, event: crate::location::LocationEvent) {
-        UserAndroid::host_location(&*self.session, event)
-    }
-    fn set_system_settings(&self, settings: crate::system_settings::SystemSettings) {
-        UserAndroid::set_system_settings(&*self.session, settings)
-    }
-    fn gamepad(&self, event: crate::gamepads::GamepadEvent) {
-        UserAndroid::gamepad(&*self.session, event)
-    }
-    fn watch_gamepad_rumble(
-        &self,
-    ) -> Option<crate::queue::Receiver<crate::gamepads::GamepadRumble>> {
-        UserAndroid::watch_gamepad_rumble(&*self.session)
-    }
-    fn notification_action(
-        &self,
-        action: crate::notifications::NotificationAction,
-    ) -> Result<(), TaskRequestError> {
-        UserAndroid::notification_action(&*self.session, action)
+        UserGuest::host_location(&*self.session, event)
     }
 
     fn start_because(&self, reason: &str) {
@@ -1454,7 +1359,7 @@ impl UserAndroid for UpdatingAndroid {
             || !on_trial
             || self.trial_running.swap(true, Ordering::SeqCst)
         {
-            return UserAndroid::start(&*self.session);
+            return UserGuest::start(&*self.session);
         }
         let events = self.session.events();
         let session = Arc::clone(&self.session);
@@ -1556,44 +1461,347 @@ impl UserAndroid for UpdatingAndroid {
         // Answer once the session has moved on, as a plain start does.
         let _ = events.recv_timeout(Duration::from_secs(5));
     }
+
     fn watch_print_jobs(&self) -> Option<crate::queue::Receiver<PrintEvent>> {
-        UserAndroid::watch_print_jobs(&*self.session)
+        UserGuest::watch_print_jobs(&*self.session)
     }
+
     fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), TaskRequestError> {
-        UserAndroid::print_result(&*self.session, job_id, outcome)
+        UserGuest::print_result(&*self.session, job_id, outcome)
     }
+
     fn lay_out_print_job(
         &self,
         job_id: u32,
         layout_id: u32,
         layout: &crate::print::PrintLayout,
     ) -> Result<(), TaskRequestError> {
-        UserAndroid::lay_out_print_job(&*self.session, job_id, layout_id, layout)
+        UserGuest::lay_out_print_job(&*self.session, job_id, layout_id, layout)
     }
+
     fn release_print_document(&self, job_id: u32, layout_id: u32) {
-        UserAndroid::release_print_document(&*self.session, job_id, layout_id)
+        UserGuest::release_print_document(&*self.session, job_id, layout_id)
     }
+
+    fn device_port_listening(&self, port: u32) {
+        UserGuest::device_port_listening(&*self.session, port)
+    }
+
+    fn watch_geocoding(&self) -> Option<crate::queue::Receiver<crate::geocode::GeocodeQuery>> {
+        UserGuest::watch_geocoding(&*self.session)
+    }
+
+    fn geocode_result(
+        &self,
+        query_id: u32,
+        outcome: &crate::geocode::GeocodeOutcome,
+    ) -> Result<(), TaskRequestError> {
+        UserGuest::geocode_result(&*self.session, query_id, outcome)
+    }
+
+    fn serve_bluetooth(&self) -> Option<crate::bluetooth::relay::Served> {
+        UserGuest::serve_bluetooth(&*self.session)
+    }
+
+    fn bluetooth_answer(
+        &self,
+        server: u64,
+        envelope: dsa_protocol::control::Envelope,
+    ) -> Result<(), String> {
+        UserGuest::bluetooth_answer(&*self.session, server, envelope)
+    }
+
+    fn bluetooth_server_gone(&self, server: u64) {
+        UserGuest::bluetooth_server_gone(&*self.session, server)
+    }
+
+    fn watch_app_audio(&self) -> Option<crate::app_audio::AppAudioWatch> {
+        UserGuest::watch_app_audio(&*self.session)
+    }
+
+    fn watch_widgets(&self) -> Option<crate::session::WidgetWatch> {
+        UserGuest::watch_widgets(&*self.session)
+    }
+
+    fn widgets(&self) -> Vec<(i32, WidgetProvider)> {
+        UserGuest::widgets(&*self.session)
+    }
+
+    fn announce_widgets(&self, ids: &[i32]) {
+        UserGuest::announce_widgets(&*self.session, ids)
+    }
+
+    fn widget_providers(&self) -> Result<Vec<WidgetProvider>, WidgetError> {
+        UserGuest::widget_providers(&*self.session)
+    }
+
+    fn widget_gallery(&self, lazy_previews: bool) -> Result<WidgetGallery, WidgetError> {
+        UserGuest::widget_gallery(&*self.session, lazy_previews)
+    }
+
+    fn widget_previews(&self, providers: &[String]) -> Result<Vec<WidgetPreview>, WidgetError> {
+        UserGuest::widget_previews(&*self.session, providers)
+    }
+
+    fn add_widget(&self, provider: &str) -> Result<i32, WidgetError> {
+        UserGuest::add_widget(&*self.session, provider)
+    }
+
+    fn remove_widget(&self, widget_id: i32) -> Result<(), TaskRequestError> {
+        UserGuest::remove_widget(&*self.session, widget_id)
+    }
+
+    fn reconfigure_widget(&self, widget_id: i32) -> Result<(), WidgetError> {
+        UserGuest::reconfigure_widget(&*self.session, widget_id)
+    }
+
+    fn resize_widget(&self, widget_id: i32, size: WidgetSize) -> Result<(), TaskRequestError> {
+        UserGuest::resize_widget(&*self.session, widget_id, size)
+    }
+
+    fn widget_pointer(
+        &self,
+        pointer: dsa_protocol::control::WidgetPointer,
+    ) -> Result<(), TaskRequestError> {
+        UserGuest::widget_pointer(&*self.session, pointer)
+    }
+
+    fn refresh_apps(&self) -> Result<(), TaskRequestError> {
+        UserGuest::refresh_apps(&*self.session)
+    }
+
+    fn drag_out(
+        &self,
+        out: crate::drag::DragOut,
+    ) -> Result<Option<crate::drag::DragOffer>, TaskRequestError> {
+        UserGuest::drag_out(&*self.session, out)
+    }
+
+    fn read_drag(
+        &self,
+        read: crate::drag::DragRead,
+    ) -> Result<crate::drag::DragChunk, TaskRequestError> {
+        UserGuest::read_drag(&*self.session, read)
+    }
+
+    fn end_drag(&self, drag_id: u32, dropped: bool) -> Result<(), TaskRequestError> {
+        UserGuest::end_drag(&*self.session, drag_id, dropped)
+    }
+
+    fn open_app_settings_page(
+        &self,
+        package: Option<&str>,
+        page: AppSettingsPage,
+    ) -> Result<(), TaskRequestError> {
+        UserGuest::open_app_settings_page(&*self.session, package, page)
+    }
+
+    fn watch_accessibility(&self, task_id: i32) -> Option<AccessibilityWatch> {
+        UserGuest::watch_accessibility(&*self.session, task_id)
+    }
+
+    fn accessibility_action(
+        &self,
+        task_id: i32,
+        action: &ActionRequest,
+    ) -> Result<(), TaskRequestError> {
+        UserGuest::accessibility_action(&*self.session, task_id, action)
+    }
+
+    fn watch_widget_accessibility(&self, widget_id: i32) -> Option<AccessibilityWatch> {
+        UserGuest::watch_widget_accessibility(&*self.session, widget_id)
+    }
+
+    fn widget_accessibility_action(
+        &self,
+        widget_id: i32,
+        action: &ActionRequest,
+    ) -> Result<(), TaskRequestError> {
+        UserGuest::widget_accessibility_action(&*self.session, widget_id, action)
+    }
+
+    fn open_app_settings(&self, package: Option<&str>) -> Result<(), TaskRequestError> {
+        UserGuest::open_app_settings(&*self.session, package)
+    }
+}
+
+impl UserAndroid for UpdatingAndroid {
+    fn untold_update_alerts(&self, user: &str) -> Vec<UpdateAlert> {
+        let mut alerts = self.notices.alerts().untold(user);
+        // A running Android that restarts by itself does not use a downloaded image at its
+        // next start, as that news says: it restarts into it, or asks first.
+        let up = self.session.state() != SessionState::Stopped
+            || self.image_restart.restarting()
+            || self.rollback.running();
+        if self.image_restart.auto() && up {
+            alerts.retain(|alert| {
+                !(alert.subject == Subject::Android && alert.kind == AlertKind::Ready)
+            });
+        }
+        for alert in self.image_restart.untold() {
+            if !alerts.iter().any(|known| known.key() == alert.key()) {
+                alerts.push(alert);
+            }
+        }
+        alerts
+    }
+
+    fn update_alert_told(&self, user: &str, alert: &UpdateAlert) {
+        self.notices.alerts().told(user, alert);
+        self.image_restart.told(alert);
+    }
+
+    /// What `untold_update_alerts` reads: the alerts raised, the restart's question and news,
+    /// a rollback, and whether Android runs.
+    fn ring_on_update_alerts(&self, bell: &crate::queue::Bell) {
+        self.notices.alerts().ring_on(bell);
+        self.image_restart.ring_on(bell);
+        self.rollback.ring_on(bell);
+        self.session.ring_on_change(bell);
+    }
+
+    fn restart_pending(&self) -> Option<String> {
+        if self.trying_image() || self.image_restart.restarting() {
+            return None;
+        }
+        self.follow_booted();
+        self.waiting_image()
+    }
+
+    fn restart_for_update(&self) -> Result<Option<String>, String> {
+        if self.trying_image() || self.image_restart.restarting() {
+            return Err(
+                "a new Android image is starting for its first time now; try again once it \
+                 has started"
+                    .into(),
+            );
+        }
+        self.follow_booted();
+        let Some(version) = self.waiting_image() else {
+            return Ok(None);
+        };
+        // The follower restarts it within a moment, so two restarts never run at once.
+        self.image_restart.ask_restart_now(&version);
+        Ok(Some(version))
+    }
+
+    fn watch_guest_idle(&self) -> Option<crate::session::GuestIdleWatch> {
+        UserAndroid::watch_guest_idle(&*self.session)
+    }
+
+    fn watch_log(&self, filter: crate::guest_log::LogFilter) -> Option<crate::guest_log::LogWatch> {
+        UserAndroid::watch_log(&*self.session, filter)
+    }
+
+    fn log_problem(&self) -> Option<String> {
+        UserAndroid::log_problem(&*self.session)
+    }
+
+    fn dump_log(
+        &self,
+        filter: crate::guest_log::LogFilter,
+    ) -> Result<std::sync::mpsc::Receiver<crate::guest_log::LogDumpEvent>, TaskRequestError> {
+        UserAndroid::dump_log(&*self.session, filter)
+    }
+
+    fn recent_log(&self) -> Vec<crate::guest_log::LogEntry> {
+        UserAndroid::recent_log(&*self.session)
+    }
+
+    fn collect_diagnostics(
+        &self,
+    ) -> Result<std::sync::mpsc::Receiver<crate::guest_log::DiagnosticsEvent>, TaskRequestError>
+    {
+        UserAndroid::collect_diagnostics(&*self.session)
+    }
+
+    fn open_file(&self, file: &crate::files::FileTransfer) -> Result<(), TaskRequestError> {
+        UserAndroid::open_file(&*self.session, file)
+    }
+
+    fn android_files(&self) -> Result<String, String> {
+        UserAndroid::android_files(&*self.session)
+    }
+
+    fn android_files_with_token(&self, token: &str) -> Result<String, String> {
+        UserAndroid::android_files_with_token(&*self.session, token)
+    }
+
+    fn guest_memory(&self) -> Option<GuestMemoryReport> {
+        UserAndroid::guest_memory(&*self.session)
+    }
+
+    fn request_guest_memory(&self) -> Result<(), TaskRequestError> {
+        UserAndroid::request_guest_memory(&*self.session)
+    }
+
+    fn host_clipboard(&self, text: String) {
+        UserAndroid::host_clipboard(&*self.session, text)
+    }
+
+    fn watch_clipboard(&self) -> Option<crate::queue::Receiver<String>> {
+        UserAndroid::watch_clipboard(&*self.session)
+    }
+
+    fn host_clipboard_image(&self, png: Vec<u8>) {
+        UserAndroid::host_clipboard_image(&*self.session, png)
+    }
+
+    fn watch_clips(&self) -> Option<crate::queue::Receiver<crate::clipboard::Clip>> {
+        UserAndroid::watch_clips(&*self.session)
+    }
+
+    fn watch_notifications(
+        &self,
+    ) -> Option<crate::queue::Receiver<crate::notifications::NotificationEvent>> {
+        UserAndroid::watch_notifications(&*self.session)
+    }
+
+    fn set_system_settings(&self, settings: crate::system_settings::SystemSettings) {
+        UserAndroid::set_system_settings(&*self.session, settings)
+    }
+
+    fn gamepad(&self, event: crate::gamepads::GamepadEvent) {
+        UserAndroid::gamepad(&*self.session, event)
+    }
+
+    fn watch_gamepad_rumble(
+        &self,
+    ) -> Option<crate::queue::Receiver<crate::gamepads::GamepadRumble>> {
+        UserAndroid::watch_gamepad_rumble(&*self.session)
+    }
+
+    fn notification_action(
+        &self,
+        action: crate::notifications::NotificationAction,
+    ) -> Result<(), TaskRequestError> {
+        UserAndroid::notification_action(&*self.session, action)
+    }
+
     fn window_keys(&self, keys: &crate::keys::WindowKeys) -> Result<bool, TaskRequestError> {
         UserAndroid::window_keys(&*self.session, keys)
     }
+
     fn ring_on_memory_change(&self, bell: &crate::queue::Bell) {
         UserAndroid::ring_on_memory_change(&*self.session, bell)
     }
-    fn device_port_listening(&self, port: u32) {
-        UserAndroid::device_port_listening(&*self.session, port)
-    }
+
     fn backup(&self) -> Option<std::sync::Arc<crate::backup::BackupService>> {
         UserAndroid::backup(&*self.session)
     }
+
     fn backup_now(&self) -> Result<dsa_protocol::control::BackupRunResult, TaskRequestError> {
         UserAndroid::backup_now(&*self.session)
     }
+
     fn restore_backup(&self) -> Result<crate::session::RestoreOutcome, TaskRequestError> {
         UserAndroid::restore_backup(&*self.session)
     }
+
     fn watch_passkeys(&self) -> Option<crate::queue::Receiver<crate::passkeys::PasskeyEvent>> {
         UserAndroid::watch_passkeys(&*self.session)
     }
+
     fn passkey_result(
         &self,
         id: u64,
@@ -1601,19 +1809,11 @@ impl UserAndroid for UpdatingAndroid {
     ) -> Result<(), TaskRequestError> {
         UserAndroid::passkey_result(&*self.session, id, result)
     }
-    fn watch_geocoding(&self) -> Option<crate::queue::Receiver<crate::geocode::GeocodeQuery>> {
-        UserAndroid::watch_geocoding(&*self.session)
-    }
-    fn geocode_result(
-        &self,
-        query_id: u32,
-        outcome: &crate::geocode::GeocodeOutcome,
-    ) -> Result<(), TaskRequestError> {
-        UserAndroid::geocode_result(&*self.session, query_id, outcome)
-    }
+
     fn watch_shares(&self) -> Option<crate::queue::Receiver<crate::share::ShareRequest>> {
         UserAndroid::watch_shares(&*self.session)
     }
+
     fn share_result(
         &self,
         share_id: u32,
@@ -1621,6 +1821,7 @@ impl UserAndroid for UpdatingAndroid {
     ) -> Result<(), TaskRequestError> {
         UserAndroid::share_result(&*self.session, share_id, outcome)
     }
+
     fn set_backup(
         &self,
         on: bool,
@@ -1628,21 +1829,27 @@ impl UserAndroid for UpdatingAndroid {
     ) -> Result<crate::backup::BackupReport, TaskRequestError> {
         UserAndroid::set_backup(&*self.session, on, delete_backups)
     }
+
     fn keymint_key_state(&self) -> Option<crate::session::KeyMintKeyState> {
         UserAndroid::keymint_key_state(&*self.session)
     }
+
     fn forget_keymint_root_key(&self) {
         UserAndroid::forget_keymint_root_key(&*self.session)
     }
+
     fn export_keys(&self) -> Result<Vec<u8>, String> {
         UserAndroid::export_keys(&*self.session)
     }
+
     fn import_keys(&self, recovery_key: &str, data: &[u8]) -> Result<(), String> {
         UserAndroid::import_keys(&*self.session, recovery_key, data)
     }
+
     fn serve_language(&self) -> Option<crate::language::relay::Served> {
         UserAndroid::serve_language(&*self.session)
     }
+
     fn language_answer(
         &self,
         server: u64,
@@ -1650,126 +1857,32 @@ impl UserAndroid for UpdatingAndroid {
     ) -> Result<(), String> {
         UserAndroid::language_answer(&*self.session, server, envelope)
     }
+
     fn language_server_gone(&self, server: u64) {
         UserAndroid::language_server_gone(&*self.session, server)
     }
-    fn serve_bluetooth(&self) -> Option<crate::bluetooth::relay::Served> {
-        UserAndroid::serve_bluetooth(&*self.session)
-    }
-    fn bluetooth_answer(
-        &self,
-        server: u64,
-        envelope: dsa_protocol::control::Envelope,
-    ) -> Result<(), String> {
-        UserAndroid::bluetooth_answer(&*self.session, server, envelope)
-    }
-    fn bluetooth_server_gone(&self, server: u64) {
-        UserAndroid::bluetooth_server_gone(&*self.session, server)
-    }
+
     fn watch_background(&self) -> Option<BackgroundWatch> {
         UserAndroid::watch_background(&*self.session)
     }
-    fn watch_app_audio(&self) -> Option<crate::app_audio::AppAudioWatch> {
-        UserAndroid::watch_app_audio(&*self.session)
-    }
+
     fn set_app_volume(
         &self,
         change: &crate::app_audio::VolumeChange,
     ) -> Result<(), TaskRequestError> {
         UserAndroid::set_app_volume(&*self.session, change)
     }
+
     fn background_apps(&self) -> (Vec<BackgroundApp>, Vec<MediaSession>) {
         UserAndroid::background_apps(&*self.session)
     }
+
     fn background_action(&self, request: BackgroundRequest) -> Result<(), TaskRequestError> {
         UserAndroid::background_action(&*self.session, request)
     }
-    fn watch_widgets(&self) -> Option<crate::session::WidgetWatch> {
-        UserAndroid::watch_widgets(&*self.session)
-    }
-    fn widgets(&self) -> Vec<(i32, WidgetProvider)> {
-        UserAndroid::widgets(&*self.session)
-    }
-    fn announce_widgets(&self, ids: &[i32]) {
-        UserAndroid::announce_widgets(&*self.session, ids)
-    }
-    fn widget_providers(&self) -> Result<Vec<WidgetProvider>, WidgetError> {
-        UserAndroid::widget_providers(&*self.session)
-    }
-    fn widget_gallery(&self, lazy_previews: bool) -> Result<WidgetGallery, WidgetError> {
-        UserAndroid::widget_gallery(&*self.session, lazy_previews)
-    }
-    fn widget_previews(&self, providers: &[String]) -> Result<Vec<WidgetPreview>, WidgetError> {
-        UserAndroid::widget_previews(&*self.session, providers)
-    }
-    fn add_widget(&self, provider: &str) -> Result<i32, WidgetError> {
-        UserAndroid::add_widget(&*self.session, provider)
-    }
-    fn remove_widget(&self, widget_id: i32) -> Result<(), TaskRequestError> {
-        UserAndroid::remove_widget(&*self.session, widget_id)
-    }
-    fn reconfigure_widget(&self, widget_id: i32) -> Result<(), WidgetError> {
-        UserAndroid::reconfigure_widget(&*self.session, widget_id)
-    }
-    fn resize_widget(&self, widget_id: i32, size: WidgetSize) -> Result<(), TaskRequestError> {
-        UserAndroid::resize_widget(&*self.session, widget_id, size)
-    }
-    fn widget_pointer(
-        &self,
-        pointer: dsa_protocol::control::WidgetPointer,
-    ) -> Result<(), TaskRequestError> {
-        UserAndroid::widget_pointer(&*self.session, pointer)
-    }
-    fn refresh_apps(&self) -> Result<(), TaskRequestError> {
-        UserAndroid::refresh_apps(&*self.session)
-    }
-    fn drag_out(
-        &self,
-        out: crate::drag::DragOut,
-    ) -> Result<Option<crate::drag::DragOffer>, TaskRequestError> {
-        UserAndroid::drag_out(&*self.session, out)
-    }
-    fn read_drag(
-        &self,
-        read: crate::drag::DragRead,
-    ) -> Result<crate::drag::DragChunk, TaskRequestError> {
-        UserAndroid::read_drag(&*self.session, read)
-    }
-    fn end_drag(&self, drag_id: u32, dropped: bool) -> Result<(), TaskRequestError> {
-        UserAndroid::end_drag(&*self.session, drag_id, dropped)
-    }
-    fn open_app_settings(&self, package: Option<&str>) -> Result<(), TaskRequestError> {
-        UserAndroid::open_app_settings(&*self.session, package)
-    }
-    fn open_app_settings_page(
-        &self,
-        package: Option<&str>,
-        page: AppSettingsPage,
-    ) -> Result<(), TaskRequestError> {
-        UserAndroid::open_app_settings_page(&*self.session, package, page)
-    }
+
     fn uninstall_app(&self, package: &str) -> Result<UninstallOutcome, TaskRequestError> {
         UserAndroid::uninstall_app(&*self.session, package)
-    }
-    fn watch_accessibility(&self, task_id: i32) -> Option<AccessibilityWatch> {
-        UserAndroid::watch_accessibility(&*self.session, task_id)
-    }
-    fn accessibility_action(
-        &self,
-        task_id: i32,
-        action: &ActionRequest,
-    ) -> Result<(), TaskRequestError> {
-        UserAndroid::accessibility_action(&*self.session, task_id, action)
-    }
-    fn watch_widget_accessibility(&self, widget_id: i32) -> Option<AccessibilityWatch> {
-        UserAndroid::watch_widget_accessibility(&*self.session, widget_id)
-    }
-    fn widget_accessibility_action(
-        &self,
-        widget_id: i32,
-        action: &ActionRequest,
-    ) -> Result<(), TaskRequestError> {
-        UserAndroid::widget_accessibility_action(&*self.session, widget_id, action)
     }
 }
 

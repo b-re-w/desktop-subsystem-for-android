@@ -35,7 +35,7 @@ use crate::files::{FileAction, FileTransfer, MAX_FILE_BYTES};
 use crate::host_api::{
     running_of, stop_every, ClientError, GuestApi, GuestSettingsWire, HostApiClient,
     HostApiService, NoGuestSettings, ProgramUpdate, ServiceFacts, UpdateProgram, UserAndroid,
-    UserAndroids,
+    UserAndroids, UserGuest,
 };
 use crate::ime::{ImeCursor, ImeEvent};
 use crate::input::{
@@ -89,7 +89,7 @@ pub struct FakeGuest<P> {
     /// How many times its state was read: a watch of the status reads it each time it wakes.
     pub state_looks: Mutex<usize>,
     tasks: Mutex<(TaskTable, Vec<Sender<TaskEvent>>)>,
-    /// Who keeps its installed apps, as a session has one ([`UserAndroid::keep_installed`]).
+    /// Who keeps its installed apps, as a session has one ([`UserGuest::keep_installed`]).
     installed_keeper: Mutex<Option<crate::session::InstalledKeeper>>,
     /// How many times it was asked for the update alerts a desktop has not shown: the watch of
     /// its notifications asks each time it wakes.
@@ -605,29 +605,38 @@ impl Drop for Closed<'_> {
     }
 }
 
-impl<P: Send + Sync + 'static> UserAndroid for FakeGuest<P> {
+impl<P: Send + Sync + 'static> UserGuest for FakeGuest<P> {
+    type Subsystem = crate::host_api::Dsa;
+
     fn guest_part(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }
+
     fn state(&self) -> SessionState {
         *self.state_looks.lock().unwrap() += 1;
         *self.state.lock().unwrap()
     }
+
     fn last_reason(&self) -> Option<String> {
         (self.state() == SessionState::Stopped).then(|| "stopped on request".into())
     }
+
     fn start(&self) {
         self.set_state(SessionState::Active);
     }
+
     fn stop(&self) {
         self.set_state(SessionState::Stopped);
     }
+
     fn vm_id(&self) -> Option<String> {
         (self.state() == SessionState::Active).then(|| "fake-vm-id-1234".into())
     }
+
     fn ring_on_status_change(&self, bell: &crate::queue::Bell) {
         self.state_bells.add(bell.clone());
     }
+
     fn keep_installed(
         &self,
         kept: crate::session::KeptApps,
@@ -652,6 +661,7 @@ impl<P: Send + Sync + 'static> UserAndroid for FakeGuest<P> {
                 .retain(|watcher| watcher.send(event.clone()).is_ok());
         }
     }
+
     fn watch_tasks(&self) -> Option<TaskWatch> {
         let (tx, events) = crate::queue::channel();
         let mut tasks = self.tasks.lock().unwrap();
@@ -664,42 +674,35 @@ impl<P: Send + Sync + 'static> UserAndroid for FakeGuest<P> {
         self.told();
         Some(watch)
     }
+
     fn window_manager_watching(&self, watching: bool) {
         self.window_manager_watching
             .change(|told| told.push(watching));
     }
+
     fn freeze_when_idle(&self, on: bool) {
         self.freeze_when_idle.lock().unwrap().push(on);
     }
+
     fn image_auto_restart(&self, on: bool) {
         self.image_auto_restart.lock().unwrap().push(on);
     }
-    fn restart_pending(&self) -> Option<String> {
-        self.restart_pending.lock().unwrap().clone()
-    }
-    fn restart_for_update(&self) -> Result<Option<String>, String> {
-        let waiting = self.restart_pending.lock().unwrap().take();
-        if let Some(version) = &waiting {
-            self.restarted_into.lock().unwrap().push(version.clone());
-        }
-        Ok(waiting)
-    }
+
     fn dns_answered_by_host(&self) -> Option<bool> {
         *self.dns_answered_by_host.lock().unwrap()
     }
+
     fn watch_links(&self) -> Option<crate::queue::Receiver<String>> {
         let (tx, rx) = crate::queue::channel();
         self.link_watchers.lock().unwrap().push(tx);
         self.told();
         Some(rx)
     }
+
     fn share_folders(&self, on: bool, folders: Vec<String>) {
         self.shared_folders.lock().unwrap().push((on, folders));
     }
-    fn android_files(&self) -> Result<String, String> {
-        self.start();
-        Ok("http://127.0.0.1:50000/token/".into())
-    }
+
     fn drag_out(
         &self,
         out: crate::drag::DragOut,
@@ -726,6 +729,7 @@ impl<P: Send + Sync + 'static> UserAndroid for FakeGuest<P> {
             ],
         }))
     }
+
     fn read_drag(
         &self,
         read: crate::drag::DragRead,
@@ -741,20 +745,12 @@ impl<P: Send + Sync + 'static> UserAndroid for FakeGuest<P> {
             end: end == DRAGGED_FILE.len(),
         })
     }
+
     fn end_drag(&self, drag_id: u32, dropped: bool) -> Result<(), TaskRequestError> {
         self.ended_drags.lock().unwrap().push((drag_id, dropped));
         Ok(())
     }
-    fn open_file(&self, file: &FileTransfer) -> Result<(), TaskRequestError> {
-        if self.state() != SessionState::Active {
-            return Err(TaskRequestError::NotRunning(format!(
-                "Android is {}, not running",
-                self.state()
-            )));
-        }
-        self.files.lock().unwrap().push(file.clone());
-        Ok(())
-    }
+
     fn watch_accessibility(&self, task_id: i32) -> Option<AccessibilityWatch> {
         let (tx, rx) = crate::queue::channel();
         self.accessibility_watchers
@@ -781,6 +777,7 @@ impl<P: Send + Sync + 'static> UserAndroid for FakeGuest<P> {
             }),
         )
     }
+
     fn accessibility_action(
         &self,
         task_id: i32,
@@ -799,45 +796,18 @@ impl<P: Send + Sync + 'static> UserAndroid for FakeGuest<P> {
         self.told();
         Ok(())
     }
+
     fn share_clipboard(&self, on: bool) {
         self.clipboard_shared.lock().unwrap().push(on);
     }
-    fn host_clipboard(&self, text: String) {
-        self.host_clipboard.lock().unwrap().push(text);
-        self.told();
-    }
-    fn watch_clipboard(&self) -> Option<crate::queue::Receiver<String>> {
-        let (tx, rx) = crate::queue::channel();
-        self.clipboard_watchers.lock().unwrap().push(tx);
-        self.told();
-        Some(rx)
-    }
-    fn host_clipboard_image(&self, png: Vec<u8>) {
-        self.host_clipboard_images.lock().unwrap().push(png);
-        self.told();
-    }
-    fn watch_clips(&self) -> Option<crate::queue::Receiver<crate::clipboard::Clip>> {
-        let (tx, rx) = crate::queue::channel();
-        self.clip_watchers.lock().unwrap().push(tx);
-        self.told();
-        Some(rx)
-    }
-    fn untold_update_alerts(&self, _user: &str) -> Vec<crate::update::alerts::UpdateAlert> {
-        *self.update_alert_looks.lock().unwrap() += 1;
-        self.told();
-        Vec::new()
-    }
-    fn watch_notifications(&self) -> Option<crate::queue::Receiver<NotificationEvent>> {
-        let (tx, rx) = crate::queue::channel();
-        self.notification_watchers.lock().unwrap().push(tx);
-        Some(rx)
-    }
+
     fn watch_print_jobs(&self) -> Option<crate::queue::Receiver<PrintEvent>> {
         let (tx, rx) = crate::queue::channel();
         self.print_watchers.lock().unwrap().push(tx);
         self.told();
         Some(rx)
     }
+
     fn lay_out_print_job(
         &self,
         job_id: u32,
@@ -851,6 +821,7 @@ impl<P: Send + Sync + 'static> UserAndroid for FakeGuest<P> {
         self.told();
         Ok(())
     }
+
     fn release_print_document(&self, job_id: u32, layout_id: u32) {
         self.print_releases
             .lock()
@@ -858,6 +829,7 @@ impl<P: Send + Sync + 'static> UserAndroid for FakeGuest<P> {
             .push((job_id, layout_id));
         self.told();
     }
+
     fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), TaskRequestError> {
         // As a session does, it takes an outcome in any state: one for a job it no longer has
         // is left alone there.
@@ -868,40 +840,11 @@ impl<P: Send + Sync + 'static> UserAndroid for FakeGuest<P> {
         self.told();
         Ok(())
     }
-    fn notification_action(&self, action: NotificationAction) -> Result<(), TaskRequestError> {
-        if !matches!(
-            self.state(),
-            SessionState::Active | SessionState::Dozing | SessionState::Frozen
-        ) {
-            return Err(TaskRequestError::NotRunning(format!(
-                "Android is {}, not running",
-                self.state()
-            )));
-        }
-        self.notification_actions.lock().unwrap().push(action);
-        Ok(())
-    }
-    fn watch_background(&self) -> Option<BackgroundWatch> {
-        Some(self.background.lock().unwrap().watch())
-    }
-    fn background_apps(&self) -> (Vec<BackgroundApp>, Vec<MediaSession>) {
-        let hub = self.background.lock().unwrap();
-        (hub.apps(), hub.media())
-    }
-    fn background_action(&self, request: BackgroundRequest) -> Result<(), TaskRequestError> {
-        self.running_or().map_err(TaskRequestError::NotRunning)?;
-        self.background_requests.lock().unwrap().push(request);
-        Ok(())
-    }
+
     fn watch_app_audio(&self) -> Option<AppAudioWatch> {
         Some(self.app_audio.lock().unwrap().watch())
     }
-    fn set_app_volume(&self, change: &VolumeChange) -> Result<(), TaskRequestError> {
-        self.running_or().map_err(TaskRequestError::NotRunning)?;
-        self.app_volumes.lock().unwrap().push(change.clone());
-        self.told();
-        Ok(())
-    }
+
     fn watch_widgets(&self) -> Option<crate::session::WidgetWatch> {
         let (tx, events) = crate::queue::channel();
         let mut widgets = self.widgets.lock().unwrap();
@@ -919,6 +862,7 @@ impl<P: Send + Sync + 'static> UserAndroid for FakeGuest<P> {
         widgets.1.push(tx);
         Some(crate::session::WidgetWatch { current, events })
     }
+
     fn widgets(&self) -> Vec<(i32, WidgetProvider)> {
         self.widgets
             .lock()
@@ -928,6 +872,7 @@ impl<P: Send + Sync + 'static> UserAndroid for FakeGuest<P> {
             .map(|(id, provider)| (*id, provider.clone()))
             .collect()
     }
+
     fn announce_widgets(&self, ids: &[i32]) {
         let placed: Vec<Widget> = {
             let widgets = self.widgets.lock().unwrap();
@@ -945,10 +890,12 @@ impl<P: Send + Sync + 'static> UserAndroid for FakeGuest<P> {
             self.widget_event(WidgetEvent::Placed(widget));
         }
     }
+
     fn widget_providers(&self) -> Result<Vec<WidgetProvider>, WidgetError> {
         self.running_or().map_err(WidgetError::NotRunning)?;
         Ok(self.widget_offer.lock().unwrap().clone())
     }
+
     fn widget_gallery(&self, lazy_previews: bool) -> Result<WidgetGallery, WidgetError> {
         self.running_or().map_err(WidgetError::NotRunning)?;
         let offer = self.widget_offer.lock().unwrap().clone();
@@ -982,6 +929,7 @@ impl<P: Send + Sync + 'static> UserAndroid for FakeGuest<P> {
             app_icons,
         })
     }
+
     fn widget_previews(&self, providers: &[String]) -> Result<Vec<WidgetPreview>, WidgetError> {
         self.running_or().map_err(WidgetError::NotRunning)?;
         self.widget_preview_requests
@@ -994,6 +942,7 @@ impl<P: Send + Sync + 'static> UserAndroid for FakeGuest<P> {
             .filter_map(|provider| drawn.iter().find(|p| &p.provider == provider).cloned())
             .collect())
     }
+
     fn add_widget(&self, provider: &str) -> Result<i32, WidgetError> {
         self.running_or().map_err(WidgetError::NotRunning)?;
         let offered = self
@@ -1019,11 +968,13 @@ impl<P: Send + Sync + 'static> UserAndroid for FakeGuest<P> {
         }));
         Ok(widget_id)
     }
+
     fn remove_widget(&self, widget_id: i32) -> Result<(), TaskRequestError> {
         self.running_or().map_err(TaskRequestError::NotRunning)?;
         self.widget_event(WidgetEvent::Removed { widget_id });
         Ok(())
     }
+
     fn reconfigure_widget(&self, widget_id: i32) -> Result<(), WidgetError> {
         self.running_or().map_err(WidgetError::NotRunning)?;
         self.widget_reconfigures.lock().unwrap().push(widget_id);
@@ -1033,12 +984,14 @@ impl<P: Send + Sync + 'static> UserAndroid for FakeGuest<P> {
             Some(why) => Err(WidgetError::Refused(why)),
         }
     }
+
     fn resize_widget(&self, widget_id: i32, size: WidgetSize) -> Result<(), TaskRequestError> {
         self.running_or().map_err(TaskRequestError::NotRunning)?;
         self.widget_sizes.lock().unwrap().push((widget_id, size));
         self.told();
         Ok(())
     }
+
     fn widget_pointer(
         &self,
         pointer: dsa_protocol::control::WidgetPointer,
@@ -1048,6 +1001,7 @@ impl<P: Send + Sync + 'static> UserAndroid for FakeGuest<P> {
         self.told();
         Ok(())
     }
+
     fn refresh_apps(&self) -> Result<(), TaskRequestError> {
         self.running_or().map_err(TaskRequestError::NotRunning)?;
         *self.app_refreshes.lock().unwrap() += 1;
@@ -1057,6 +1011,92 @@ impl<P: Send + Sync + 'static> UserAndroid for FakeGuest<P> {
         ));
         Ok(())
     }
+
+    fn freeze(&self) -> Result<(), TaskRequestError> {
+        let mut state = self.state.lock().unwrap();
+        match *state {
+            SessionState::Active | SessionState::Dozing | SessionState::Frozen => {
+                *state = SessionState::Frozen;
+                Ok(())
+            }
+            other => Err(TaskRequestError::NotRunning(format!(
+                "Android is {other}, not running"
+            ))),
+        }
+    }
+
+    fn request(&self, request: TaskRequest) -> Result<(), TaskRequestError> {
+        if let TaskRequest::WindowsShown { shown } = request {
+            self.shown.lock().unwrap().push(shown);
+            self.told();
+            return Ok(());
+        }
+        if let TaskRequest::TasksShown { task_ids } = &request {
+            self.tasks_shown.lock().unwrap().push(task_ids.clone());
+            self.told();
+            return Ok(());
+        }
+        if self.state() != SessionState::Active {
+            return Err(TaskRequestError::NotRunning(format!(
+                "Android is {}, not running",
+                self.state()
+            )));
+        }
+        self.requests.lock().unwrap().push(request);
+        self.told();
+        Ok(())
+    }
+
+    fn pointer(&self, event: &PointerEvent) -> Result<(), TaskRequestError> {
+        if self.state() != SessionState::Active {
+            *self.pointers_refused.lock().unwrap() += 1;
+            self.told();
+            return Err(TaskRequestError::NotRunning(format!(
+                "Android is {}, not running",
+                self.state()
+            )));
+        }
+        self.pointers.lock().unwrap().push(*event);
+        self.told();
+        Ok(())
+    }
+
+    fn key(&self, event: &KeyEvent) -> Result<(), TaskRequestError> {
+        if self.state() != SessionState::Active {
+            return Err(TaskRequestError::NotRunning(format!(
+                "Android is {}, not running",
+                self.state()
+            )));
+        }
+        self.keys.lock().unwrap().push(*event);
+        self.told();
+        Ok(())
+    }
+
+    fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
+        if self.state() != SessionState::Active {
+            return Err(TaskRequestError::NotRunning(format!(
+                "Android is {}, not running",
+                self.state()
+            )));
+        }
+        self.text.lock().unwrap().push(event.clone());
+        self.told();
+        Ok(())
+    }
+
+    fn captured(&self, event: &CaptureInput) -> Result<(), TaskRequestError> {
+        if self.state() != SessionState::Active {
+            return Err(TaskRequestError::NotRunning(format!(
+                "Android is {}, not running",
+                self.state()
+            )));
+        }
+        self.captured.lock().unwrap().push(*event);
+        self.told();
+        Ok(())
+    }
+
     fn open_app_settings(&self, package: Option<&str>) -> Result<(), TaskRequestError> {
         self.running_or().map_err(TaskRequestError::NotRunning)?;
         self.app_settings
@@ -1065,6 +1105,109 @@ impl<P: Send + Sync + 'static> UserAndroid for FakeGuest<P> {
             .push(package.map(str::to_string));
         Ok(())
     }
+}
+
+impl<P: Send + Sync + 'static> UserAndroid for FakeGuest<P> {
+    fn restart_pending(&self) -> Option<String> {
+        self.restart_pending.lock().unwrap().clone()
+    }
+
+    fn restart_for_update(&self) -> Result<Option<String>, String> {
+        let waiting = self.restart_pending.lock().unwrap().take();
+        if let Some(version) = &waiting {
+            self.restarted_into.lock().unwrap().push(version.clone());
+        }
+        Ok(waiting)
+    }
+
+    fn android_files(&self) -> Result<String, String> {
+        self.start();
+        Ok("http://127.0.0.1:50000/token/".into())
+    }
+
+    fn open_file(&self, file: &FileTransfer) -> Result<(), TaskRequestError> {
+        if self.state() != SessionState::Active {
+            return Err(TaskRequestError::NotRunning(format!(
+                "Android is {}, not running",
+                self.state()
+            )));
+        }
+        self.files.lock().unwrap().push(file.clone());
+        Ok(())
+    }
+
+    fn host_clipboard(&self, text: String) {
+        self.host_clipboard.lock().unwrap().push(text);
+        self.told();
+    }
+
+    fn watch_clipboard(&self) -> Option<crate::queue::Receiver<String>> {
+        let (tx, rx) = crate::queue::channel();
+        self.clipboard_watchers.lock().unwrap().push(tx);
+        self.told();
+        Some(rx)
+    }
+
+    fn host_clipboard_image(&self, png: Vec<u8>) {
+        self.host_clipboard_images.lock().unwrap().push(png);
+        self.told();
+    }
+
+    fn watch_clips(&self) -> Option<crate::queue::Receiver<crate::clipboard::Clip>> {
+        let (tx, rx) = crate::queue::channel();
+        self.clip_watchers.lock().unwrap().push(tx);
+        self.told();
+        Some(rx)
+    }
+
+    fn untold_update_alerts(&self, _user: &str) -> Vec<crate::update::alerts::UpdateAlert> {
+        *self.update_alert_looks.lock().unwrap() += 1;
+        self.told();
+        Vec::new()
+    }
+
+    fn watch_notifications(&self) -> Option<crate::queue::Receiver<NotificationEvent>> {
+        let (tx, rx) = crate::queue::channel();
+        self.notification_watchers.lock().unwrap().push(tx);
+        Some(rx)
+    }
+
+    fn notification_action(&self, action: NotificationAction) -> Result<(), TaskRequestError> {
+        if !matches!(
+            self.state(),
+            SessionState::Active | SessionState::Dozing | SessionState::Frozen
+        ) {
+            return Err(TaskRequestError::NotRunning(format!(
+                "Android is {}, not running",
+                self.state()
+            )));
+        }
+        self.notification_actions.lock().unwrap().push(action);
+        Ok(())
+    }
+
+    fn watch_background(&self) -> Option<BackgroundWatch> {
+        Some(self.background.lock().unwrap().watch())
+    }
+
+    fn background_apps(&self) -> (Vec<BackgroundApp>, Vec<MediaSession>) {
+        let hub = self.background.lock().unwrap();
+        (hub.apps(), hub.media())
+    }
+
+    fn background_action(&self, request: BackgroundRequest) -> Result<(), TaskRequestError> {
+        self.running_or().map_err(TaskRequestError::NotRunning)?;
+        self.background_requests.lock().unwrap().push(request);
+        Ok(())
+    }
+
+    fn set_app_volume(&self, change: &VolumeChange) -> Result<(), TaskRequestError> {
+        self.running_or().map_err(TaskRequestError::NotRunning)?;
+        self.app_volumes.lock().unwrap().push(change.clone());
+        self.told();
+        Ok(())
+    }
+
     fn uninstall_app(
         &self,
         package: &str,
@@ -1101,85 +1244,7 @@ impl<P: Send + Sync + 'static> UserAndroid for FakeGuest<P> {
             },
         })
     }
-    fn freeze(&self) -> Result<(), TaskRequestError> {
-        let mut state = self.state.lock().unwrap();
-        match *state {
-            SessionState::Active | SessionState::Dozing | SessionState::Frozen => {
-                *state = SessionState::Frozen;
-                Ok(())
-            }
-            other => Err(TaskRequestError::NotRunning(format!(
-                "Android is {other}, not running"
-            ))),
-        }
-    }
-    fn request(&self, request: TaskRequest) -> Result<(), TaskRequestError> {
-        if let TaskRequest::WindowsShown { shown } = request {
-            self.shown.lock().unwrap().push(shown);
-            self.told();
-            return Ok(());
-        }
-        if let TaskRequest::TasksShown { task_ids } = &request {
-            self.tasks_shown.lock().unwrap().push(task_ids.clone());
-            self.told();
-            return Ok(());
-        }
-        if self.state() != SessionState::Active {
-            return Err(TaskRequestError::NotRunning(format!(
-                "Android is {}, not running",
-                self.state()
-            )));
-        }
-        self.requests.lock().unwrap().push(request);
-        self.told();
-        Ok(())
-    }
-    fn pointer(&self, event: &PointerEvent) -> Result<(), TaskRequestError> {
-        if self.state() != SessionState::Active {
-            *self.pointers_refused.lock().unwrap() += 1;
-            self.told();
-            return Err(TaskRequestError::NotRunning(format!(
-                "Android is {}, not running",
-                self.state()
-            )));
-        }
-        self.pointers.lock().unwrap().push(*event);
-        self.told();
-        Ok(())
-    }
-    fn key(&self, event: &KeyEvent) -> Result<(), TaskRequestError> {
-        if self.state() != SessionState::Active {
-            return Err(TaskRequestError::NotRunning(format!(
-                "Android is {}, not running",
-                self.state()
-            )));
-        }
-        self.keys.lock().unwrap().push(*event);
-        self.told();
-        Ok(())
-    }
-    fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
-        if self.state() != SessionState::Active {
-            return Err(TaskRequestError::NotRunning(format!(
-                "Android is {}, not running",
-                self.state()
-            )));
-        }
-        self.text.lock().unwrap().push(event.clone());
-        self.told();
-        Ok(())
-    }
-    fn captured(&self, event: &CaptureInput) -> Result<(), TaskRequestError> {
-        if self.state() != SessionState::Active {
-            return Err(TaskRequestError::NotRunning(format!(
-                "Android is {}, not running",
-                self.state()
-            )));
-        }
-        self.captured.lock().unwrap().push(*event);
-        self.told();
-        Ok(())
-    }
+
     fn window_keys(&self, keys: &WindowKeys) -> Result<bool, TaskRequestError> {
         // As a session does: through the watches of the tasks, in any state.
         self.window_keys

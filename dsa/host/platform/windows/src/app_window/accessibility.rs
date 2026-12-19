@@ -2959,7 +2959,7 @@ mod tests {
     fn nfr5_a_window_taken_over_after_a_gpu_reset_watches_and_acts_on_the_new_tasks_tree() {
         use dsa_host_core::android_api::conformance::{FakeAndroids, RunningService};
         use dsa_host_core::compositor::window_hosts::ToHost;
-        use dsa_host_core::host_api::{UserAndroid, UserAndroids};
+        use dsa_host_core::host_api::{UserAndroids, UserGuest};
         let (listener, connector) = dsa_transport::local::pair();
         let androids = Arc::new(FakeAndroids::default());
         let android = {
@@ -3031,7 +3031,7 @@ mod tests {
         dsa_host_core::android_api::conformance::RunningService,
     ) {
         use dsa_host_core::android_api::conformance::{FakeAndroids, RunningService};
-        use dsa_host_core::host_api::{UserAndroid, UserAndroids};
+        use dsa_host_core::host_api::{UserAndroids, UserGuest};
         let (listener, connector) = dsa_transport::local::pair();
         let androids = Arc::new(FakeAndroids::default());
         let android = {

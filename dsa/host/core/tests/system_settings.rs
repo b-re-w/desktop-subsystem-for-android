@@ -11,7 +11,7 @@ use dsa_host_core::app_windows::AppWindowSettings;
 use dsa_host_core::gamepads::{buttons, GamepadEvent, GamepadInfo, GamepadRumble, GamepadState};
 use dsa_host_core::host_api::{
     ClientError, GamepadList, GamepadListStream, HostApiClient, HostApiService, PerUser,
-    ServiceFacts, UserAndroid,
+    ServiceFacts, UserAndroid, UserGuest,
 };
 use dsa_host_core::ime::ImeEvent;
 use dsa_host_core::input::PointerEvent;
@@ -78,43 +78,60 @@ fn wait_until(bell: &Bell, check: impl Fn() -> bool) {
     }
 }
 
-impl UserAndroid for Following {
+impl UserGuest for Following {
+    type Subsystem = dsa_host_core::host_api::Dsa;
+
     fn state(&self) -> SessionState {
         SessionState::Active
     }
+
     fn last_reason(&self) -> Option<String> {
         None
     }
+
     fn start(&self) {}
+
     fn stop(&self) {}
+
     fn pointer(&self, _: &PointerEvent) -> Result<(), TaskRequestError> {
         Ok(())
     }
+
     fn key(&self, _: &KeyEvent) -> Result<(), TaskRequestError> {
         Ok(())
     }
+
     fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
         Ok(())
     }
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
     ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
         Ok(())
     }
+
     fn share_clipboard(&self, _: bool) {}
+}
+
+impl UserAndroid for Following {
     fn host_clipboard(&self, _: String) {}
+
     fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
         None
     }
+
     fn set_system_settings(&self, settings: SystemSettings) {
         self.settings.lock().unwrap().push(settings);
         self.told.ring();
     }
+
     fn gamepad(&self, event: GamepadEvent) {
         self.gamepads.lock().unwrap().push(event);
         self.told.ring();
     }
+
     fn watch_gamepad_rumble(&self) -> Option<dsa_host_core::queue::Receiver<GamepadRumble>> {
         let (tx, rx) = dsa_host_core::queue::channel();
         self.rumble.lock().unwrap().push(tx);

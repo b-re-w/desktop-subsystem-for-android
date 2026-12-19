@@ -29,7 +29,7 @@ use crate::android_api::{
 use crate::apk::{self, InstallOutcome, InstallPart, InstallStatus, InstalledPackage};
 use crate::arm_translation::{GuestArmTranslation, Package};
 use crate::gapps::{self, GuestGapps};
-use crate::host_api::{ClientError, HostApiService, UpdateProgram, UserAndroid, UserAndroids};
+use crate::host_api::{ClientError, HostApiService, UpdateProgram, UserAndroids, UserGuest};
 use crate::host_api_conformance::{connect, facts, WAIT};
 use crate::session::SessionState;
 use crate::settings::{MemorySettings, Settings, SettingsStore};

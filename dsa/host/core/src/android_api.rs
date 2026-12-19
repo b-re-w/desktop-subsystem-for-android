@@ -2,10 +2,11 @@
 //! what every guest does.
 //!
 //! The local API ([`crate::host_api`]) drives every user's guest through
-//! [`UserAndroid`], which names nothing a single kind of guest has. What only Android has
+//! [`UserGuest`], which names nothing a single kind of guest has, and an Android's through
+//! [`UserAndroid`] too, for the requests its part of the service answers. What only Android has
 //! (APKs, adb, root approval, the install policy, ARM translation, Google's apps, the add-on
 //! disk) is [`AndroidUser`], implemented here for the session and by the test fakes. A guest
-//! hands this part out through [`UserAndroid::guest_part`], and [`AndroidParts`] finds the
+//! hands this part out through [`UserGuest::guest_part`], and [`AndroidParts`] finds the
 //! [`AndroidUser`] in it. The wrappers around a session (image updates, the program's status)
 //! forward that part as it is, so they never name what is in it.
 //!
@@ -14,6 +15,9 @@
 //! Android's own settings to the service's, and looks after each boot's add-ons.
 //! [`AndroidService`] sets it up as the service is built, and [`AndroidClient`] is what a
 //! client asks of it.
+//!
+//! [`UserGuest`]: crate::host_api::UserGuest
+//! [`UserGuest::guest_part`]: crate::host_api::UserGuest::guest_part
 
 use std::any::Any;
 use std::io::{self, Read};
@@ -228,8 +232,10 @@ impl AndroidUser for NoAndroid {}
 static NO_ANDROID: NoAndroid = NoAndroid;
 
 /// Finds the [`AndroidUser`] in a user's guest: one cast for each type that implements it and
-/// is handed out by [`UserAndroid::guest_part`]. The session is always among them; a test adds
+/// is handed out by [`UserGuest::guest_part`]. The session is always among them; a test adds
 /// its fakes with [`AndroidParts::with`].
+///
+/// [`UserGuest::guest_part`]: crate::host_api::UserGuest::guest_part
 #[derive(Clone)]
 pub struct AndroidParts(Vec<Cast>);
 

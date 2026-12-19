@@ -686,7 +686,7 @@ mod tests {
     fn nfr5_a_drag_out_of_a_window_taken_over_after_a_gpu_reset_asks_the_new_task() {
         use dsa_host_core::android_api::conformance::{FakeAndroids, RunningService};
         use dsa_host_core::compositor::window_hosts::ToHost;
-        use dsa_host_core::host_api::{UserAndroid, UserAndroids};
+        use dsa_host_core::host_api::{UserAndroids, UserGuest};
         // The task the fake Android has something to drag out of.
         const DRAGGING: i32 = 7;
         let (listener, connector) = dsa_transport::local::pair();
