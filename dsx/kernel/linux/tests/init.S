@@ -151,7 +151,10 @@
  * for a name, in a datagram and in a stream, and the host's resolver answers, unless a program of
  * the guest answers names itself.
  * A program of its control group is shown all of that as packets: it finds each byte counted, and
- * when it says no, nothing goes and nothing comes.
+ * when it says no, nothing goes and nothing comes. A connection to a program of the host that runs
+ * in the kernel's own process, the sensors, has memory that both share: it reads as zeros, keeps
+ * what is written, also after the connection is closed, and is made only once. Where the host has
+ * no such program it passes over that.
  *
  * Then it checks memory that comes and goes: 38. again and again it maps a megabyte, shared and
  * then its own by turns, finds every page zeros, writes each, has the kernel free half of them,
@@ -217,6 +220,10 @@
 /* Room for all of /proc/cpuinfo. */
 #define TEXT_SIZE	65536
 #define HOSTED_LINK_CONNECT	0x48d0	/* asm/hosted_link.h */
+/* The memory a connection shares with a program of the host, and a word to write there. */
+#define SHARED_SIZE	(128 << 10)
+#define SHARED_WORD	0x6465726168732121
+#define EBUSY		16
 /* The thirty-seventh check. */
 #define AF_INET6	10
 #define O_NONBLOCK	0x800
@@ -3933,6 +3940,7 @@ far_away:
 	call	count_packets
 	call	connect_seen
 	call	ask_proxy
+	call	share_with_host
 	leaq	far_path(%rip), %rdi
 	call	read_whole
 	js	1f
@@ -4842,6 +4850,117 @@ connect_seen:
 	jnz	not_outside
 	movl	$3, %eax		/* close */
 	movl	connect_attach + 4(%rip), %edi
+	syscall
+	ret
+
+/*
+ * Memory a connection shares with the host's sensors, a program of the host in the kernel's own
+ * process. The number of its device is in /proc/misc, as in the thirty-fifth check.
+ */
+share_with_host:
+	leaq	misc_path(%rip), %rdi
+	call	read_whole
+	js	9f
+	leaq	text(%rip), %rdi
+	leaq	(%rdi,%r15), %r13	/* where what was read ends */
+	movb	$'%', %r15b
+1:	xorl	%edx, %edx
+2:	cmpq	%r13, %rdi
+	jae	9f			/* the host has no such program */
+	movzbl	(%rdi), %eax
+	incq	%rdi
+	cmpb	$'\n', %al
+	je	1b
+	subl	$'0', %eax
+	cmpl	$9, %eax
+	ja	3f
+	imull	$10, %edx, %edx
+	addl	%eax, %edx
+	jmp	2b
+3:	cmpl	$0x74736f68, (%rdi)	/* "host" */
+	jne	2b
+	cmpl	$0x6e65732d, 4(%rdi)	/* "-sen" */
+	jne	2b
+	cmpl	$0x73726f73, 8(%rdi)	/* "sors" */
+	jne	2b
+	movl	%edx, %eax		/* the minor number, in two parts */
+	andl	$0xff, %eax
+	andl	$~0xff, %edx
+	shll	$12, %edx
+	leal	(10 << 8)(%rax,%rdx), %edx
+	movl	$133, %eax		/* mknod */
+	leaq	sensors_path(%rip), %rdi
+	movl	$(0020000 | 0600), %esi
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movl	$2, %eax		/* open */
+	leaq	sensors_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	syscall
+	testq	%rax, %rax
+	js	not_outside
+	movq	%rax, %rbx
+	movq	%rax, %rdi
+	movl	$16, %eax		/* ioctl */
+	movl	$HOSTED_LINK_CONNECT, %esi
+	syscall
+	testq	%rax, %rax
+	js	not_outside
+	movq	%rax, %r12
+	movl	$3, %eax		/* close, the device */
+	movq	%rbx, %rdi
+	syscall
+
+	/* Mapped, it reads as zeros, and what is written stays. */
+	movb	$'&', %r15b
+	call	map_shared
+	cmpq	$-4095, %rax
+	jae	not_outside
+	movq	%rax, %r14
+	cmpq	$0, (%r14)
+	jne	not_outside
+	cmpq	$0, SHARED_SIZE - 8(%r14)
+	jne	not_outside
+	movabsq	$SHARED_WORD, %rax
+	movq	%rax, (%r14)
+	movq	%rax, SHARED_SIZE - 8(%r14)
+
+	/* A connection has it once. */
+	movb	$'*', %r15b
+	call	map_shared
+	cmpq	$-EBUSY, %rax
+	jne	not_outside
+
+	/* It stays as long as it is mapped, also once the connection is closed. */
+	movb	$'=', %r15b
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movabsq	$SHARED_WORD, %rax
+	cmpq	%rax, (%r14)
+	jne	not_outside
+	cmpq	%rax, SHARED_SIZE - 8(%r14)
+	jne	not_outside
+	movl	$11, %eax		/* munmap */
+	movq	%r14, %rdi
+	movl	$SHARED_SIZE, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+9:	ret
+
+/* Maps SHARED_SIZE bytes of the connection r12, shared. rax: where, or the error. */
+map_shared:
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$SHARED_SIZE, %esi
+	movl	$3, %edx		/* PROT_READ | PROT_WRITE */
+	movl	$1, %r10d		/* MAP_SHARED */
+	movq	%r12, %r8
+	xorl	%r9d, %r9d
 	syscall
 	ret
 
@@ -6142,6 +6261,8 @@ misc_path:
 	.asciz	"/proc/misc"
 link_path:
 	.asciz	"/to-host"
+sensors_path:
+	.asciz	"/to-sensors"
 peer_path:
 	.asciz	"/host/peer.addr"
 far_path:

@@ -240,7 +240,7 @@ fn packet(frame_index: u64, data: Vec<u8>) -> Body {
     Body::VideoPacket(VideoPacket {
         frame_index,
         timestamp_us: frame_index as i64 * 40_000,
-        data,
+        data: data.into(),
         codec_config: false,
         end_of_stream: false,
     })
@@ -308,13 +308,13 @@ fn pr4_firefox_inline_parameter_sets_are_found_in_its_first_key_frame() {
 fn pr4_firefox_inline_parameter_sets_become_the_streams_configuration() {
     let picture = |id: u64, data: Vec<u8>| Packet {
         id,
-        data,
+        data: data.into(),
         codec_config: false,
         timestamp_us: id as i64,
     };
     let sets = |id: u64, data: Vec<u8>| Packet {
         id,
-        data,
+        data: data.into(),
         codec_config: true,
         timestamp_us: id as i64,
     };

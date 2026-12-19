@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "output_stream_logic.h"
+#include "shared_frames.h"
 
 namespace dsa::audio {
 
@@ -22,6 +23,10 @@ std::vector<uint8_t> encodeHello(const std::string& build);
 // The stream's format: 48 kHz, stereo, 16-bit, `framesPerBurst` frames at a time.
 std::vector<uint8_t> encodeOpen(const std::string& name, uint32_t framesPerBurst);
 std::vector<uint8_t> encodePcm(uint64_t position, const uint8_t* data, size_t size);
+// The message encodePcm makes, encoded straight into `shared` where the host reads it, with
+// `mark` filled for the stream. False when it goes on the stream instead.
+bool putPcm(device_ports::SharedFrames& shared, uint64_t position, const uint8_t* data, size_t size,
+            uint8_t (&mark)[device_ports::kMarkLength]);
 std::vector<uint8_t> encodeControl(HostCommand command);
 // An input stream's format: 48 kHz, stereo, 16-bit, read ramesPerBurst frames at a time.
 std::vector<uint8_t> encodeInputOpen(const std::string& name, uint32_t framesPerBurst);

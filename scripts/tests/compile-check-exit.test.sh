@@ -42,4 +42,14 @@ grep -Fq -- '-nodeReuse:false' <<<"$code" ||
 grep -Fq 'compile-check.lock' <<<"$code" && grep -Fq "'None')" <<<"$code" ||
     fail 'the exclusive lock across worktrees is gone'
 
+# The kernel's kind compiles in its own WSL distribution: at the lowest priority there, on four
+# cores, and the distribution stops when the check ends, so WSL does not keep its memory.
+helper="$(sed -e 's/\r$//' -e '/^[[:space:]]*#/d' "$repo_root/scripts/kernel-toolchain.sh")"
+grep -Fq "'kernel-c'" <<<"$code" || fail 'the kernel-c kind is gone'
+grep -Fq 'wsl.exe --terminate $distro' <<<"$code" ||
+    fail 'the kernel check leaves its WSL distribution running'
+grep -Fq 'nice -n 19 make' <<<"$helper" || fail 'the kernel is not compiled at the lowest priority'
+grep -Fq -- '-j4)' <<<"$helper" || fail 'the kernel is not compiled on four cores'
+grep -Fq 'OMP_NUM_THREADS=4' <<<"$helper" || fail 'build.sh may use every core'
+
 echo "ok    compile check exits with the tool's code and waits on the tool alone"

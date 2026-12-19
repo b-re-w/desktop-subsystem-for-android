@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Builds and runs the audio module's tests on the build machine: the app outputs and their
 # volume gain, the output and input streams' commands and pacing, the shared queues, the
-# bytes waiting for the host's socket, the queue of the host's recorded sound, the input
-# stream's connection to a fake host, and the audio port's messages through the generated
-# codec.
+# bytes waiting for the host's socket, the frames in memory shared with the host, the queue of
+# the host's recorded sound, the input stream's connection to a fake host, and the audio
+# port's messages through the generated codec.
 #
 #   dsa/guest/audio/test.sh
 #
@@ -49,6 +49,9 @@ mkdir -p "$out"
 "$cxx" "${flags[@]}" "$here/src/capture_queue.cpp" "$here/tests/capture_queue_test.cpp" -pthread \
     -o "$out/capture_queue_test"
 "$out/capture_queue_test"
+
+"$cxx" "${flags[@]}" "$here/tests/shared_frames_test.cpp" -o "$out/shared_frames_test"
+"$out/shared_frames_test"
 
 # The generated codec is not ours to warn about.
 "$cxx" -std=c++17 -I"$protocol/cpp/generated" "${protobuf[@]}" -c \

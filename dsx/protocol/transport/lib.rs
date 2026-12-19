@@ -22,6 +22,8 @@ use std::fmt;
 use std::io;
 use std::time::Duration;
 
+pub use bytes::Bytes;
+
 pub mod accept_wait;
 // The wait a listener on Linux or Android sleeps in, ended by an eventfd.
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -29,6 +31,7 @@ pub mod accept_wait;
 pub mod listen_wake;
 pub mod local;
 pub mod memory;
+pub mod shared;
 pub mod stop;
 pub mod stream;
 
@@ -116,11 +119,27 @@ pub trait Connection: Send {
     /// Sends one frame. Returns once the frame is handed to the transport.
     fn send(&mut self, frame: &[u8]) -> Result<(), TransportError>;
 
+    /// Sends one frame made of `parts` one after the other, as [`send`](Connection::send) sends
+    /// their concatenation. A transport that has memory both ends map writes each part there
+    /// straight from where it is, so a large part (a picture, a piece of sound) is copied once,
+    /// into that memory, and never gathered into a frame first.
+    fn send_parts(&mut self, parts: &[&[u8]]) -> Result<(), TransportError> {
+        self.send(&parts.concat())
+    }
+
     /// Receives the next frame, waiting at most `timeout` (forever when `None`).
     ///
     /// A [`TransportError::Timeout`] leaves the connection usable: a frame that was partly
     /// received is kept and completed by a later call.
     fn recv(&mut self, timeout: Option<Duration>) -> Result<Vec<u8>, TransportError>;
+
+    /// Receives the next frame as [`recv`](Connection::recv) does, as shared bytes. Where the
+    /// frame lies in memory both ends map ([`Connection::shared_memory`]) they are that memory,
+    /// not a copy: the peer does not write there again until every holder of the bytes (and of
+    /// any slice of them) has dropped them. Elsewhere they are the received frame itself.
+    fn recv_bytes(&mut self, timeout: Option<Duration>) -> Result<Bytes, TransportError> {
+        self.recv(timeout).map(Bytes::from)
+    }
 
     /// Receives what has come into `buffer`, waiting with no time limit until at least one
     /// byte has, and returns how many bytes it wrote there. Only a transport that carries raw
@@ -147,12 +166,45 @@ pub trait Connection: Send {
     /// every later one. A `send` that waits for a peer that takes nothing more fails at once
     /// too, on this handle and on a sender's. An error when the platform cannot make one (out of handles).
     fn closer(&self) -> Result<Closer, TransportError>;
+
+    /// The memory this connection's peer maps too, once it has some: where large data goes
+    /// instead of through the connection. `None` for a transport that has no such memory, or
+    /// before the peer has made it.
+    fn shared_memory(&self) -> Option<std::sync::Arc<dyn SharedMemory>> {
+        None
+    }
+}
+
+/// Memory that both ends of a connection map, so that what one writes there the other reads
+/// without a copy through the connection. Its layout is for the two ends to agree on.
+pub trait SharedMemory: Send + Sync {
+    /// The memory's first byte in this process. It stays there for as long as this lives.
+    fn as_ptr(&self) -> *mut u8;
+    /// How many bytes it has.
+    fn len(&self) -> usize;
+    /// Whether it has none; never, for memory that was shared.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 /// The sending half of a [`Connection`], from [`Connection::try_clone_sender`].
 pub trait FrameSender: Send {
     /// Sends one frame, as [`Connection::send`] does.
     fn send(&mut self, frame: &[u8]) -> Result<(), TransportError>;
+
+    /// Sends one frame made of `parts`, as [`Connection::send_parts`] does.
+    fn send_parts(&mut self, parts: &[&[u8]]) -> Result<(), TransportError> {
+        self.send(&parts.concat())
+    }
+
+    /// Sends one frame made of `parts` only if that needs no wait for the peer: `Ok(false)`, and
+    /// nothing sent, when it would have to wait. For a sender that must never be held up, such as
+    /// a capture device's thread, which drops what the peer has no room for. A transport that
+    /// cannot tell sends and waits as [`FrameSender::send_parts`] does.
+    fn try_send_parts(&mut self, parts: &[&[u8]]) -> Result<bool, TransportError> {
+        self.send_parts(parts).map(|()| true)
+    }
 }
 
 /// The accepting side: where the host waits for the guest to connect.

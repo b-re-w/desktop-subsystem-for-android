@@ -23,6 +23,8 @@ namespace {
 constexpr size_t kTargetFrames = 48000 / 50;
 // 100 ms: past this the oldest sound goes, so the delay never grows.
 constexpr size_t kMaxFrames = 48000 / 10;
+// The sound that may wait in the memory shared with the host, with its framing.
+constexpr size_t kSharedSound = 64 * 1024 - 64;
 
 void setTimeouts(int fd, int seconds) {
     timeval timeout{seconds, 0};
@@ -88,7 +90,11 @@ bool InputLink::handshake(int fd, std::string* error) {
         *error = "the host answered the hello with something else";
         return false;
     }
-    if (!writeAll(fd, withLength(encodeInputOpen(mName, mFramesPerBurst))) || !readFrame(fd, &frame)) {
+    // The sound comes through memory the host maps too, where the connection has some, and
+    // only its place on the stream. It is there before the host is asked for any.
+    mShared.map(fd, 0, kSharedSound);
+    if (!writeAll(fd, withLength(encodeInputOpen(mName, mFramesPerBurst))) ||
+        !readFrame(fd, &frame, mShared)) {
         *error = "the host did not answer the open";
         return false;
     }
@@ -109,18 +115,20 @@ bool InputLink::handshake(int fd, std::string* error) {
 }
 
 void InputLink::readInto(int fd) {
-    std::vector<uint8_t> frame;
-    for (;;) {
-        if (!readFrame(fd, &frame)) {
-            return;
-        }
-        const HostMessage message = decodeHostFrame(frame.data(), frame.size());
+    // Sound in the memory the host maps too is decoded where it lies, and that memory is the
+    // host's again once its piece is queued.
+    std::vector<uint8_t> scratch;
+    const auto readSome = [fd](uint8_t* to, size_t size) { return readAll(fd, to, size); };
+    const auto take = [this](const uint8_t* bytes, size_t size) {
+        const HostMessage message = decodeHostFrame(bytes, size);
         if (const auto* pcm = std::get_if<Pcm>(&message)) {
-            const auto* bytes = reinterpret_cast<const uint8_t*>(pcm->data.data());
-            if (!mQueue.push(pcm->position, bytes, pcm->data.size())) {
+            const auto* data = reinterpret_cast<const uint8_t*>(pcm->data.data());
+            if (!mQueue.push(pcm->position, data, pcm->data.size())) {
                 AUDIO_LOGW("the %s input got a piece that is not whole frames", mName.c_str());
             }
         }
+    };
+    while (mShared.read(readSome, kMaxHostFrame, scratch, take)) {
     }
 }
 
@@ -134,6 +142,7 @@ void InputLink::run(int fd) {
             if (mStopping) return;
         }
         socket.reset();
+        mShared.unmap();
         AUDIO_LOGW("the %s input lost the host; it is silent until the host records again",
                    mName.c_str());
         // A new host connection is a new timeline.

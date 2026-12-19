@@ -30,6 +30,12 @@ bool readAll(int fd, uint8_t* out, size_t size) {
 
 }  // namespace
 
+bool readFramed(int fd, device_ports::SharedFrames& shared, std::vector<uint8_t>& scratch,
+                const std::function<void(const uint8_t*, size_t)>& use) {
+    return shared.read([fd](uint8_t* to, size_t size) { return readAll(fd, to, size); }, kMaxHostFrame, scratch,
+                       use);
+}
+
 bool readFramed(int fd, std::vector<uint8_t>* frame) {
     uint8_t header[4];
     if (!readAll(fd, header, sizeof(header))) return false;

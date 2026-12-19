@@ -102,6 +102,34 @@ dsx/kernel/linux/build.sh vmlinux   # the kernel as an ELF file
 `DSX_KERNEL_SRC` names an existing checkout to use instead of fetching, and `DSX_KERNEL_OUT`
 the output folder.
 
+### A compile check on Windows
+
+On a Windows machine with WSL 2, the files a change touched compile in seconds, without
+waiting for the "Core kernel test":
+
+```powershell
+pwsh scripts/kernel-toolchain.ps1                  # once: makes the build environment
+pwsh scripts/compile-check.ps1 kernel-c            # the files this worktree changed
+pwsh scripts/compile-check.ps1 kernel-c <worktree> -All   # every file of arch/hosted
+```
+
+`kernel-toolchain.ps1` makes a WSL distribution of its own, `dsx-kernel-build`, from Canonical's
+Ubuntu 24.04 image (checked against Canonical's SHA256SUMS), with the packages the workflow
+installs. It checks out the pinned revision from `.scratch/kernel-core/src.git` when that clone
+is there, and runs `build.sh config` and `build.sh prepare` once. All of it, the distribution's
+disk included, is in `.scratch/kernel-toolchain/`; the user's own WSL distributions and
+`.wslconfig` are not touched. Run again, it does only what is missing, and configures the kernel
+again when the revision or the architecture's configuration changed. `-Remove` unregisters the
+distribution and deletes the folder.
+
+`compile-check.ps1 kernel-c` takes the files the worktree changed against `upstream/develop`,
+copies its `dsx/kernel/linux/` into the build environment, and compiles those objects with
+`make <file>.o` on four cores at the lowest priority. A changed header compiles all of
+`arch/hosted/` and the kernel's files that use its headers most. A changed configuration
+configures the kernel again first. The exit code is the compiler's, and the errors are listed
+again at the end. The distribution stops when the check ends, so WSL gives its memory back. It
+does not link the kernel: whether `vmlinux` links is still the workflow's to say.
+
 ## Licence
 
 The files here that become part of the kernel are "GPL-2.0-only OR Apache-2.0", each with its

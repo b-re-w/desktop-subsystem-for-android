@@ -355,7 +355,7 @@ fn packet(frame_index: u64, data: &[u8]) -> Body {
     Body::VideoPacket(VideoPacket {
         frame_index,
         timestamp_us: frame_index as i64 * 33_333,
-        data: data.to_vec(),
+        data: data.to_vec().into(),
         codec_config: false,
         end_of_stream: false,
     })

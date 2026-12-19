@@ -90,7 +90,7 @@ impl Restore {
             self.lost();
             return;
         }
-        self.config.push(packet.clone());
+        self.config.push(owned(packet));
         if self.anchored {
             // Configuration that came between pictures, in its place among them.
             self.keep(packet, Access::Unknown);
@@ -120,7 +120,7 @@ impl Restore {
             return;
         }
         self.config_bytes += sets.data.len();
-        self.config.push(sets);
+        self.config.push(owned(&sets));
     }
 
     /// The decoder took `packet`, which is `access` to a decoder that starts at it.
@@ -213,8 +213,18 @@ impl Restore {
         }
         self.bytes = bytes;
         self.since_key.push(Kept {
-            packet: packet.clone(),
+            packet: owned(packet),
             access,
         });
+    }
+}
+
+/// A copy of `packet` with bytes of its own: what is kept outlives the packet, and the bytes it
+/// came in (memory the guest shares, which it writes again once they are let go) are let go of
+/// as soon as the decoder has read them.
+fn owned(packet: &Packet) -> Packet {
+    Packet {
+        data: packet.data.to_vec().into(),
+        ..packet.clone()
     }
 }
