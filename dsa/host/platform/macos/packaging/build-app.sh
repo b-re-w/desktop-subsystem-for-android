@@ -24,7 +24,7 @@
 # DSA-v<version>-a<major>-macos-arm64.pkg and .dmg.
 #
 # DSA_IMAGES names a folder of Android image folders (each with its image.json, as
-# dsa/guest/image/make-image.py makes them and a release publishes them). With it, each
+# subsystems/dsa/guest/image/make-image.py makes them and a release publishes them). With it, each
 # package also installs into the computer's DSA folder (/Library/Application Support/DSA) the
 # image of its Android major, under images/<image version>, and the service's configuration,
 # dsa-hostd.json, which names that image as the first one: the agent reads both when it

@@ -113,7 +113,7 @@ Các phần khác có cách xây dựng riêng, được mô tả bên cạnh ch
 - trình cài đặt: `dsa/host/platform/windows/installer/README.md`
 - máy chủ Windows: `dsa/host/platform/windows/README.md`
 - kernel khách: `dsa/kernel/`
-- ảnh Android và các thành phần khách: `dsa/guest/`
+- ảnh Android và các thành phần khách: `subsystems/dsa/guest/`
 - đường đồ họa: `dsa/graphics/`
 
 Các dự án upstream (AOSP, gfxstream, kernel) không được đưa thẳng vào kho: các script tải về một
@@ -451,7 +451,7 @@ trên [Discord của DSA](https://discord.gg/MtpQnR4eQQ).
 | `dsa/host/platform/windows/` | Máy chủ Windows, trình quản lý cửa sổ, trình cài đặt và DSA Settings |
 | `dsa/host/platform/linux/`, `macos/`, `unix/` | Máy chủ Linux và macOS, và phần chúng dùng chung |
 | `dsa/graphics/` | Vulkan remoting, bắt đầu từ gfxstream |
-| `dsa/guest/` | Agent, hwcomposer, dịch vụ HAL và cấu hình ảnh |
+| `subsystems/dsa/guest/` | Agent, hwcomposer, dịch vụ HAL và cấu hình ảnh |
 | `dsa/kernel/` | Cấu hình và bản dựng kernel khách |
 | `scripts/tests/` | Các kiểm tra của kho mã |
 | `.github/` | Quy trình CI, script phát hành và tài nguyên của README |

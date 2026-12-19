@@ -17,7 +17,7 @@ fi
 # The functions bionic keeps in libm.so. sqrt, fabs, floor and the like are left out: the NDK's
 # compiler makes them instructions, since Android's libm sets no errno.
 libm_call='(^|[^A-Za-z0-9_.>])(std::)?(a?sinh?|a?cosh?|a?tanh?|atan2|exp2?|expm1|log2?|log10|log1p|pow|hypot|cbrt|fmod|remainder)f?[[:space:]]*\('
-sources=("$root"/dsa/guest/sensors/src/*.cpp "$root"/dsa/guest/sensors/src/*.h "$root"/dsa/guest/device_ports/*.cpp)
+sources=("$root"/subsystems/dsa/guest/sensors/src/*.cpp "$root"/subsystems/dsa/guest/sensors/src/*.h "$root"/subsystems/dsa/guest/device_ports/*.cpp)
 
 if grep -Eq "$libm_call" "${sources[@]}"; then
   if [[ "$expected" != *" libm.so"* ]]; then

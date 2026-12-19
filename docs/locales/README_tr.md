@@ -114,7 +114,7 @@ Diğer parçaların, yanlarında açıklanan kendi derlemeleri vardır:
 - yükleyici: `dsa/host/platform/windows/installer/README.md`
 - Windows ana bilgisayarı: `dsa/host/platform/windows/README.md`
 - konuk çekirdeği: `dsa/kernel/`
-- Android görüntüsü ve konuk bileşenleri: `dsa/guest/`
+- Android görüntüsü ve konuk bileşenleri: `subsystems/dsa/guest/`
 - grafik yolu: `dsa/graphics/`
 
 Yukarı akış projeleri (AOSP, gfxstream, çekirdek) depoya dahil edilmez: betikler sabitlenmiş bir
@@ -462,7 +462,7 @@ beklediğinizle birlikte bir
 | `dsa/host/platform/windows/` | Windows ana bilgisayarı, pencere yöneticisi, yükleyici ve DSA Settings |
 | `dsa/host/platform/linux/`, `macos/`, `unix/` | Linux ve macOS ana bilgisayarları ve paylaştıkları |
 | `dsa/graphics/` | gfxstream'den başlayan Vulkan uzaktan çalıştırma |
-| `dsa/guest/` | Aracı, hwcomposer, HAL hizmetleri ve görüntü yapılandırması |
+| `subsystems/dsa/guest/` | Aracı, hwcomposer, HAL hizmetleri ve görüntü yapılandırması |
 | `dsa/kernel/` | Konuk çekirdeği yapılandırması ve derlemesi |
 | `scripts/tests/` | Depo denetimleri |
 | `.github/` | CI iş akışları, sürüm betikleri ve README'nin varlıkları |

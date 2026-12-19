@@ -6,7 +6,7 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
-image=dsa/guest/image
+image=subsystems/dsa/guest/image
 
 work="$repo_root/.scratch/image-keys-test"
 rm -rf "$work"

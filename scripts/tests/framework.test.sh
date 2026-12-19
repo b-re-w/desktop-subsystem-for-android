@@ -4,40 +4,40 @@
 # tool applies them exactly or stops, the collector describes the files for their image, and
 # the recovery policy itself (a C++ test, built with the host's compiler). Building the
 # framework is the "Framework build" workflow's job and is not run here; the image's half is in
-# dsa/guest/image/test_make_image.py.
+# subsystems/dsa/guest/image/test_make_image.py.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
 
-uv run dsa/guest/framework/test_framework_lock.py
-uv run dsa/guest/framework/test_forced_density_patches.py
-uv run dsa/guest/framework/test_forced_density_views_patches.py
-uv run dsa/guest/framework/test_keep_focus_patches.py
-uv run dsa/guest/framework/test_overlay_density_patches.py
-uv run dsa/guest/framework/test_hidden_trim_patches.py
-uv run dsa/guest/framework/test_idle_window_patches.py
-uv run dsa/guest/framework/test_idle_renderengine_patches.py
-uv run dsa/guest/framework/test_idle_virtual_display_patches.py
-uv run dsa/guest/framework/test_webview_zygote_patches.py
-uv run dsa/guest/framework/test_microg_signature_patches.py
-uv run dsa/guest/framework/test_verifier_timeout_patches.py
-uv run dsa/guest/framework/test_mouse_wheel_patches.py
-uv run dsa/guest/framework/test_scrollbar_thumb_patches.py
-uv run dsa/guest/framework/test_keyboard_device_patches.py
-uv run dsa/guest/framework/test_pointer_capture_patches.py
-uv run dsa/guest/framework/test_return_size_patches.py
-uv run dsa/guest/framework/test_turn_size_patches.py
-uv run dsa/guest/framework/test_task_density_display_patches.py
-uv run dsa/guest/framework/test_caption_band_patches.py
-uv run dsa/guest/framework/test_lost_renderer_patches.py
-uv run dsa/guest/framework/test_computers_memory_patches.py
-uv run dsa/guest/framework/test_client_target_patches.py
+uv run subsystems/dsa/guest/framework/test_framework_lock.py
+uv run subsystems/dsa/guest/framework/test_forced_density_patches.py
+uv run subsystems/dsa/guest/framework/test_forced_density_views_patches.py
+uv run subsystems/dsa/guest/framework/test_keep_focus_patches.py
+uv run subsystems/dsa/guest/framework/test_overlay_density_patches.py
+uv run subsystems/dsa/guest/framework/test_hidden_trim_patches.py
+uv run subsystems/dsa/guest/framework/test_idle_window_patches.py
+uv run subsystems/dsa/guest/framework/test_idle_renderengine_patches.py
+uv run subsystems/dsa/guest/framework/test_idle_virtual_display_patches.py
+uv run subsystems/dsa/guest/framework/test_webview_zygote_patches.py
+uv run subsystems/dsa/guest/framework/test_microg_signature_patches.py
+uv run subsystems/dsa/guest/framework/test_verifier_timeout_patches.py
+uv run subsystems/dsa/guest/framework/test_mouse_wheel_patches.py
+uv run subsystems/dsa/guest/framework/test_scrollbar_thumb_patches.py
+uv run subsystems/dsa/guest/framework/test_keyboard_device_patches.py
+uv run subsystems/dsa/guest/framework/test_pointer_capture_patches.py
+uv run subsystems/dsa/guest/framework/test_return_size_patches.py
+uv run subsystems/dsa/guest/framework/test_turn_size_patches.py
+uv run subsystems/dsa/guest/framework/test_task_density_display_patches.py
+uv run subsystems/dsa/guest/framework/test_caption_band_patches.py
+uv run subsystems/dsa/guest/framework/test_lost_renderer_patches.py
+uv run subsystems/dsa/guest/framework/test_computers_memory_patches.py
+uv run subsystems/dsa/guest/framework/test_client_target_patches.py
 
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
-c++ -std=c++17 -Wall -Wextra -Werror -I dsa/guest/framework/recovery \
-  dsa/guest/framework/recovery/test_device_loss_recovery.cpp -o "$out/test_device_loss_recovery"
+c++ -std=c++17 -Wall -Wextra -Werror -I subsystems/dsa/guest/framework/recovery \
+  subsystems/dsa/guest/framework/recovery/test_device_loss_recovery.cpp -o "$out/test_device_loss_recovery"
 "$out/test_device_loss_recovery"
 
 # The image release takes the artifacts the build keeps, by the same names.

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Builds the patched SurfaceFlinger, libhwui, libEGL and libandroid_runtime, and DSA's KeyMint (dsa-keymint, whose
 # root key of key blobs comes from the DSA host, with the libssl it needs), in a tree
-# fetch-source.py made from dsa/guest/framework/framework-lock.json.
+# fetch-source.py made from subsystems/dsa/guest/framework/framework-lock.json.
 #
 #   build.sh <tree> <android16|android17> <x86_64|arm64>
 #
-# It applies DSA's patches (dsa/guest/framework/apply-patches.py), adds the build's product
+# It applies DSA's patches (subsystems/dsa/guest/framework/apply-patches.py), adds the build's product
 # (device/dsa/dsa_framework, from ./device, with the board of the architecture), and builds
 # exactly the install paths the image takes, with the published build's own release
 # configuration. The tree holds only the projects those need, so a module elsewhere may name
@@ -19,7 +19,7 @@ android="$2"
 arch="$3"
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
-lock="$repo/dsa/guest/framework/framework-lock.json"
+lock="$repo/subsystems/dsa/guest/framework/framework-lock.json"
 product=dsa_framework
 device="$top/device/dsa/$product"
 
@@ -32,7 +32,7 @@ release="$(jq -r --arg a "$android" '.versions[] | select(.android == $a) | .rel
 
 # The patches to Java sources are for services.jar, which build-services.sh builds in a tree of
 # its own.
-uv run "$repo/dsa/guest/framework/apply-patches.py" --android "$android" --top "$top" --native
+uv run "$repo/subsystems/dsa/guest/framework/apply-patches.py" --android "$android" --top "$top" --native
 
 rm -rf "$device"
 mkdir -p "$device"
@@ -65,7 +65,7 @@ for stand_ins in "$here/stand-ins/common" "$here/stand-ins/$android"; do
 done
 
 targets=()
-for installed in $(uv run "$repo/dsa/guest/framework/framework_lock.py" outputs); do
+for installed in $(uv run "$repo/subsystems/dsa/guest/framework/framework_lock.py" outputs); do
   targets+=("out/target/product/$product/$installed")
 done
 printf '%s\n' "${targets[@]}" > "$top/.dsa-targets"

@@ -20,6 +20,6 @@ run_py dsa/host/platform/windows/installer/check-no-wsa.py --self-test
 # Check repository files
 run_py dsa/host/platform/windows/installer/check-no-wsa.py \
     --manifests dsa/host/platform/windows/installer/dsa.wxs dsa/host/platform/windows/installer/bundle.wxs \
-    --image-inputs dsa/guest/image/inputs.json
+    --image-inputs subsystems/dsa/guest/image/inputs.json
 
 echo "ok    no Microsoft WSA binaries in payload or image inputs"

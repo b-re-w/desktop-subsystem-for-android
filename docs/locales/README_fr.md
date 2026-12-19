@@ -118,7 +118,7 @@ Les autres parties ont leur propre build, décrit à côté d'elles :
 - le programme d'installation : `dsa/host/platform/windows/installer/README.md`
 - l'hôte Windows : `dsa/host/platform/windows/README.md`
 - le noyau invité : `dsa/kernel/`
-- l'image Android et les composants invités : `dsa/guest/`
+- l'image Android et les composants invités : `subsystems/dsa/guest/`
 - le chemin graphique : `dsa/graphics/`
 
 Les projets amont (AOSP, gfxstream, le noyau) ne sont pas intégrés au dépôt : des scripts
@@ -507,7 +507,7 @@ aussi ouvert aux questions.
 | `dsa/host/platform/windows/` | L'hôte Windows, le gestionnaire de fenêtres, le programme d'installation et DSA Settings |
 | `dsa/host/platform/linux/`, `macos/`, `unix/` | Les hôtes Linux et macOS et ce qu'ils partagent |
 | `dsa/graphics/` | Le déport de Vulkan, à partir de gfxstream |
-| `dsa/guest/` | L'agent, le hwcomposer, les services HAL et la configuration de l'image |
+| `subsystems/dsa/guest/` | L'agent, le hwcomposer, les services HAL et la configuration de l'image |
 | `dsa/kernel/` | La configuration et le build du noyau invité |
 | `scripts/tests/` | Les vérifications du dépôt |
 | `.github/` | Les workflows de CI, les scripts de publication et les ressources du README |

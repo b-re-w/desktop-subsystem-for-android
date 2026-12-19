@@ -1,5 +1,5 @@
-# The Rust workspace. It lives here rather than at the repository root because a root
-# manifest has not been approved; every Rust crate in the project is a member.
+# The Rust workspace of the code that has not moved to `subsystems/dsa/` yet. It lives here
+# rather than at the repository root because a root manifest has not been approved.
 [workspace]
 resolver = "2"
 members = [
@@ -12,9 +12,6 @@ members = [
     "host/platform/linux/settings",
     "host/platform/macos",
     "host/cli",
-    "guest/ext4",
-    "guest/transport",
-    "guest/channeld",
 ]
 
 [workspace.package]
@@ -38,7 +35,7 @@ dsx-window = { path = "../dsx/window" }
 dsa-transport = { path = "../dsx/protocol/transport", package = "dsx-transport" }
 dsa-protocol-schema = { path = "../dsx/protocol/schema", package = "dsx-protocol-schema" }
 dsa-protocol = { path = "../dsx/protocol", package = "dsx-protocol" }
-dsa-ext4 = { path = "guest/ext4" }
+dsa-ext4 = { path = "../subsystems/dsa/guest/ext4" }
 dsa-host-core = { path = "host/core" }
 dsa-gfx-sys = { path = "graphics/host/sys" }
 prost = "0.14"

@@ -1,0 +1,27 @@
+# The Rust workspace of what only DSA needs. It lives here rather than at the repository
+# root because a root manifest has not been approved. The code that has not moved here yet
+# is in the workspace in `dsa/`, and the shared core has its own in `dsx/`; this workspace
+# depends on both by path.
+[workspace]
+resolver = "2"
+members = [
+    "guest/ext4",
+    "guest/transport",
+    "guest/channeld",
+]
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.85"
+publish = false
+
+[workspace.dependencies]
+dsx-files = { path = "../../dsx/files" }
+# The protocol moved to the shared core. These keep their old names here, so the code that
+# names them does not change until it moves too.
+dsa-transport = { path = "../../dsx/protocol/transport", package = "dsx-transport" }
+dsa-protocol-schema = { path = "../../dsx/protocol/schema", package = "dsx-protocol-schema" }
+dsa-protocol = { path = "../../dsx/protocol", package = "dsx-protocol" }
+dsa-ext4 = { path = "guest/ext4" }
+dsa-host-core = { path = "../../dsa/host/core" }

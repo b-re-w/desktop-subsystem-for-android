@@ -13,7 +13,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PATCH = next((HERE / "patches").glob("0040-*.patch"))
 HEADER = (HERE / "include/dsa_shared_color_buffer.h").read_text(encoding="utf-8")
-POLICY = (HERE.parent / "guest/hwcomposer/src/cpu_upload_policy.cpp").read_text(encoding="utf-8")
+POLICY = (HERE.parents[1] / "subsystems/dsa/guest/hwcomposer/src/cpu_upload_policy.cpp").read_text(encoding="utf-8")
 
 
 class YuvCompositionPatchTests(unittest.TestCase):
@@ -38,7 +38,7 @@ class YuvCompositionPatchTests(unittest.TestCase):
         # Marker 'Y' in alpha; red 1, 2, 3 is BT.601, BT.709, BT.2020; green 1 full, 2 limited.
         self.assertIn("kDsaYuvColorMarker = 0x59;", self.added)
         self.assertIn("kYuvColorMarker = 0x59;",
-                      (HERE.parent / "guest/hwcomposer/src/cpu_upload_policy.h")
+                      (HERE.parents[1] / "subsystems/dsa/guest/hwcomposer/src/cpu_upload_policy.h")
                       .read_text(encoding="utf-8"))
         self.assertIn("color.r == 1   ? VK_SAMPLER_YCBCR_MODEL_CONVERSION_YCBCR_601\n"
                       "                : color.r == 2 ? VK_SAMPLER_YCBCR_MODEL_CONVERSION_YCBCR_709\n"
@@ -46,10 +46,10 @@ class YuvCompositionPatchTests(unittest.TestCase):
                       self.added)
         self.assertIn("range = color.g == 1 ? VK_SAMPLER_YCBCR_RANGE_ITU_FULL : "
                       "VK_SAMPLER_YCBCR_RANGE_ITU_NARROW;", self.added)
-        self.assertIn("Bt601 = 1, Bt709 = 2, Bt2020 = 3", (HERE.parent /
-                      "guest/hwcomposer/src/cpu_upload_policy.h").read_text(encoding="utf-8"))
-        self.assertIn("Full = 1, Limited = 2", (HERE.parent /
-                      "guest/hwcomposer/src/cpu_upload_policy.h").read_text(encoding="utf-8"))
+        self.assertIn("Bt601 = 1, Bt709 = 2, Bt2020 = 3", (HERE.parents[1] /
+                      "subsystems/dsa/guest/hwcomposer/src/cpu_upload_policy.h").read_text(encoding="utf-8"))
+        self.assertIn("Full = 1, Limited = 2", (HERE.parents[1] /
+                      "subsystems/dsa/guest/hwcomposer/src/cpu_upload_policy.h").read_text(encoding="utf-8"))
         self.assertIn("out[3] = kYuvColorMarker;", POLICY)
 
     def test_pr3_v_then_u_chroma_swaps_red_and_blue_in_the_conversion(self):

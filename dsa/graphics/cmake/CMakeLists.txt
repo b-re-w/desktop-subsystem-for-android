@@ -58,7 +58,7 @@ target_include_directories(OpenglSystemCommon PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     # DSA's own headers, for the patched stream (dsa_spare_pages.h).
     ${CMAKE_CURRENT_SOURCE_DIR}/../include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../guest/device_ports
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../subsystems/dsa/guest/device_ports
     ${GFXSTREAM_DIR}/guest/OpenglSystemCommon
     ${GFXSTREAM_DIR}/guest/renderControl_enc
     ${GFXSTREAM_DIR}/guest/GLESv1_enc

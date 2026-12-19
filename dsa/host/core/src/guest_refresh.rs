@@ -15,7 +15,7 @@
 //! new size waits behind them. A 60 Hz monitor sees no change.
 //!
 //! The guest's display offers a fixed set of rates ([`GUEST_RATES_HZ`]): the guest's
-//! hwcomposer (`dsa/guest/hwcomposer/src/refresh_rates.h`) lists the same ones, one display
+//! hwcomposer (`subsystems/dsa/guest/hwcomposer/src/refresh_rates.h`) lists the same ones, one display
 //! configuration each. A monitor's rate is lowered to the nearest of them at or below it, so a
 //! 59.94 Hz monitor, which Windows reports as 59 Hz, is 60 and an 85 Hz one is 75.
 
