@@ -341,9 +341,10 @@ jobs:
       # edited with its menu under it, in both themes at 100% and 150%, kept with the run.
       - name: Draw the widget menu pictures
         if: ${{ !cancelled() && runner.os == 'Windows' }}
+        working-directory: dsx
         env:
-          DSA_WIDGET_MENU_PICTURES: ${{ github.workspace }}/.scratch/widget-menu-pictures
-        run: cargo test -p dsa-host-windows --lib fr12_pictures_of_the_widget_menu
+          DSX_WIDGET_MENU_PICTURES: ${{ github.workspace }}/.scratch/widget-menu-pictures
+        run: cargo test -p dsx-window --lib fr12_pictures_of_the_widget_menu
 
       - name: Keep the widget menu pictures
         if: ${{ !cancelled() && runner.os == 'Windows' }}

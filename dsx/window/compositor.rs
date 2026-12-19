@@ -142,6 +142,9 @@ pub mod widget_card;
 #[cfg(windows)]
 #[path = "compositor/widget_menu.mingw.rs"]
 pub mod widget_menu;
+#[cfg(windows)]
+#[path = "compositor/widgets.mingw.rs"]
+pub mod widgets;
 pub mod window_buffers;
 pub mod window_hosts;
 pub mod window_manager;

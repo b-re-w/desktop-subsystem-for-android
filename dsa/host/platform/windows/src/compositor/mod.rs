@@ -1295,8 +1295,12 @@ impl Compositor {
         thread::Builder::new()
             .name("dsa-wm-widgets".into())
             .spawn(move || {
-                let opened =
-                    widgets::WindowsWidgetWindows::open(logger.clone(), Some(trees), Some(removed));
+                let opened = widgets::WindowsWidgetWindows::open(
+                    widgets::DSA_WIDGET_LOOKS,
+                    logger.clone(),
+                    Some(trees),
+                    Some(removed),
+                );
                 let mut windows = match opened {
                     Ok(windows) => windows,
                     Err(why) => {
