@@ -1732,7 +1732,21 @@ impl Compositor {
             covers: hosts::ManagerWake::covers(&events_tx),
             monitors: hosts::ManagerWake::monitors(&events_tx),
             accept_again: accept_again.clone(),
-            idle: Arc::clone(&idle),
+            shown: {
+                let idle = Arc::clone(&idle);
+                Box::new(move |shown| {
+                    idle.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .windows_shown(shown, Instant::now());
+                })
+            },
+            looks: hosts::DSA_HOSTS_LOOKS,
+            // Beside the apps' window programs, in the user's own DSA folder.
+            places: crate::paths::UserRoot::current().map(|root| {
+                Arc::new(crate::app_window::PlacesIn(root.apps()))
+                    as Arc<dyn dsx_window::records::AppPlaces>
+            }),
+            open_app_page: hosts::open_app_page,
             device,
             trim_wake: Arc::clone(&self.trim_wake),
             fronts,
@@ -1764,6 +1778,7 @@ impl Compositor {
             .spawn(move || {
                 hosts::accept_hosts(
                     listener,
+                    hosts::DSA_HOSTS_LOOKS,
                     accept_events,
                     move || luid(),
                     accept_gpu,

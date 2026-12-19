@@ -42,15 +42,13 @@ use dsa_host_core::compositor::window_hosts::{
     accept_window_host, answer_attached, report_from_wire, to_wire, HostId, ToHost,
 };
 use dsa_host_core::compositor::window_manager::{Focus, Manager, Platform, Route};
-use dsa_host_core::compositor::window_monitor::{
-    remember_closed_size, remembered_closed_size, remembered_monitor, ClosedSize, DesktopMonitor,
-};
-use dsa_host_core::memory::IdleTrim;
+use dsa_host_core::compositor::window_monitor::{ClosedSize, DesktopMonitor};
 use dsa_host_core::queue::Bell;
 use dsa_host_core::tasks::{AppInfo, PinShortcutRequest, TaskRequest};
 use dsa_protocol::window_host::types::{envelope::Body, Frame, SurfaceAnswer, SurfaceCall};
 use dsa_protocol::window_host::{decode, encode_body};
 use dsa_transport::{Closer, Connection, FrameSender, Listener, Stop, TransportError};
+use dsx_window::records::AppPlaces;
 use windows_sys::Win32::Foundation::{CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetExitCodeProcess, OpenProcess, WaitForSingleObject, PROCESS_DUP_HANDLE,
@@ -66,8 +64,21 @@ use super::present::{Gpu, SharedTexture};
 use super::surfaces::{Surfaces, WindowSurfaces};
 use dsa_host_core::resize_trace::millis;
 
-/// The build the window manager names itself by to the window hosts.
-const BUILD: &str = "dsa-wm";
+/// What the window manager's side of the window hosts goes by: the build it names itself by
+/// to the window hosts, the names of the task windows and the guest's display numbers.
+#[derive(Clone, Copy)]
+pub struct HostsLooks {
+    pub build: &'static str,
+    pub names: &'static crate::window_names::WindowNames,
+    pub model: &'static dsx_window::compositor::display_model::DisplayModel,
+}
+
+/// DSA's window manager: `dsa-wm`, DSA's window names and DSA's display model.
+pub const DSA_HOSTS_LOOKS: HostsLooks = HostsLooks {
+    build: "dsa-wm",
+    names: &crate::window_names::DSA_WINDOW_NAMES,
+    model: &dsa_host_core::DISPLAY_MODEL,
+};
 
 /// How long a window host may take over its handshake.
 const HANDSHAKE: Duration = Duration::from_secs(5);
@@ -261,6 +272,8 @@ pub trait HostLauncher: Send {
 /// The window manager's end of one window host's connection.
 pub struct HostLink {
     id: HostId,
+    /// The guest's display numbers, which a window's swapchains are sized by.
+    model: &'static dsx_window::compositor::display_model::DisplayModel,
     sender: Mutex<Option<Box<dyn FrameSender>>>,
     /// Ends the connection's reading thread's wait, at once.
     closer: Closer,
@@ -294,11 +307,18 @@ impl Drop for ProcessHandle {
 }
 
 impl HostLink {
-    fn new(id: HostId, sender: Box<dyn FrameSender>, closer: Closer, process_id: u32) -> HostLink {
+    fn new(
+        id: HostId,
+        sender: Box<dyn FrameSender>,
+        closer: Closer,
+        process_id: u32,
+        model: &'static dsx_window::compositor::display_model::DisplayModel,
+    ) -> HostLink {
         // SAFETY: opened only to place handles in it, closed by ProcessHandle.
         let process = unsafe { OpenProcess(PROCESS_DUP_HANDLE, 0, process_id) };
         HostLink {
             id,
+            model,
             sender: Mutex::new(Some(sender)),
             closer,
             process: (!process.is_null()).then_some(ProcessHandle(process)),
@@ -395,12 +415,8 @@ impl HostLink {
         let window = match surfaces.entry(call.task_id) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                match WindowSurfaces::new(
-                    call.task_id,
-                    Arc::clone(gpu),
-                    logger.clone(),
-                    &dsa_host_core::DISPLAY_MODEL,
-                ) {
+                match WindowSurfaces::new(call.task_id, Arc::clone(gpu), logger.clone(), self.model)
+                {
                     Ok(window) => entry.insert(window),
                     Err(why) => {
                         return vec![SurfaceAnswer {
@@ -846,8 +862,10 @@ impl FrameTarget for RemoteWindow {
 /// between, may be the listener itself failing (no pipe instance can be made, which fails at
 /// once and would only fail again): the next try then waits for `again`, when a connection
 /// that ended has freed what it held, or a new window program is about to dial.
+#[allow(clippy::too_many_arguments)]
 pub fn accept_hosts(
     mut listener: Box<dyn Listener>,
+    looks: HostsLooks,
     events: Sender<ManagerEvent>,
     adapter_luid: impl Fn() -> Option<[u8; 8]>,
     gpu: Option<Arc<Gpu>>,
@@ -890,7 +908,16 @@ pub fn accept_hosts(
         let _ = thread::Builder::new()
             .name("dsa-wm-host".into())
             .spawn(move || {
-                serve_host(connection, id, events, adapter_luid, gpu, stop, logger);
+                serve_host(
+                    connection,
+                    id,
+                    events,
+                    adapter_luid,
+                    gpu,
+                    stop,
+                    logger,
+                    looks,
+                );
                 ended.ring();
             });
     }
@@ -938,6 +965,7 @@ impl Drop for ProgramProcess {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn serve_host(
     mut connection: Box<dyn Connection>,
     id: HostId,
@@ -946,8 +974,9 @@ fn serve_host(
     gpu: Option<Arc<Gpu>>,
     stop: Stop,
     logger: Option<Arc<CompositorLogger>>,
+    looks: HostsLooks,
 ) {
-    let attach = match accept_window_host(&mut *connection, BUILD, HANDSHAKE) {
+    let attach = match accept_window_host(&mut *connection, looks.build, HANDSHAKE) {
         Ok(attach) => attach,
         Err(why) => {
             note(
@@ -981,7 +1010,13 @@ fn serve_host(
         }
     };
     let _closing = stop.close_on_stop(closer.clone());
-    let link = Arc::new(HostLink::new(id, sender, closer, attach.process_id));
+    let link = Arc::new(HostLink::new(
+        id,
+        sender,
+        closer,
+        attach.process_id,
+        looks.model,
+    ));
     let package = attach.package_name.clone();
     // Held from now, so the exit code read when the connection ends is this program's.
     let process = ProgramProcess::open(attach.process_id);
@@ -1107,12 +1142,18 @@ pub struct ManagerSetup {
     /// connection tries again then ([`accept_hosts`]).
     pub accept_again: Bell,
     /// Told whether any window is shown, for the trim of idle memory.
-    pub idle: Arc<Mutex<IdleTrim>>,
+    pub shown: Box<dyn FnMut(bool) + Send>,
+    /// The build, names and display numbers the manager goes by.
+    pub looks: HostsLooks,
+    /// Where what is remembered of each app's last window is kept. `None` remembers none.
+    pub places: Option<Arc<dyn AppPlaces>>,
+    /// Opens the subsystem's settings at an app's page, as the system menu's App info does.
+    pub open_app_page: fn(&str) -> Result<(), String>,
     /// Told how many task windows and window programs exist, which says when the task
     /// windows' Direct3D device goes and when it is made ahead of a window. None when there is
     /// no device.
     pub device: Option<Arc<Mutex<IdleDevice>>>,
-    /// Rung after `idle` or `device` is told something, so the trim looks again then rather
+    /// Rung after `shown` or `device` is told something, so the trim looks again then rather
     /// than on a timer.
     pub trim_wake: Arc<dsa_host_core::queue::Bells>,
     /// Told, on each change, whether a task window is the active window, for Windows' touch
@@ -1149,7 +1190,10 @@ struct Desktop {
     look: ManagerWake,
     covers: ManagerWake,
     accept_again: Bell,
-    idle: Arc<Mutex<IdleTrim>>,
+    shown: Box<dyn FnMut(bool) + Send>,
+    looks: HostsLooks,
+    places: Option<Arc<dyn AppPlaces>>,
+    open_app_page: fn(&str) -> Result<(), String>,
     device: Option<Arc<Mutex<IdleDevice>>>,
     trim_wake: Arc<dsa_host_core::queue::Bells>,
     fronts: Option<Sender<bool>>,
@@ -1184,7 +1228,10 @@ pub fn manage(setup: ManagerSetup) {
         covers,
         monitors,
         accept_again,
-        idle,
+        shown,
+        looks,
+        places,
+        open_app_page,
         device,
         trim_wake,
         fronts,
@@ -1206,7 +1253,10 @@ pub fn manage(setup: ManagerSetup) {
         look: look.clone(),
         covers: covers.clone(),
         accept_again,
-        idle,
+        shown,
+        looks,
+        places,
+        open_app_page,
         device,
         trim_wake,
         fronts,
@@ -1265,7 +1315,7 @@ impl Platform for Desktop {
     type App = AppInfo;
     type PinRequest = PinShortcutRequest;
     type Link = Arc<HostLink>;
-    type Records = std::path::PathBuf;
+    type Records = Arc<dyn AppPlaces>;
 
     fn now(&mut self) -> Instant {
         Instant::now()
@@ -1312,9 +1362,11 @@ impl Platform for Desktop {
         };
         let opener = link.process_id();
         let links = &self.links;
-        crate::foreground::take_from_foreground_task_window(opener, |process| {
-            links.values().any(|other| other.process_id() == process)
-        });
+        crate::foreground::take_from_foreground_task_window_of(
+            self.looks.names,
+            opener,
+            |process| links.values().any(|other| other.process_id() == process),
+        );
         crate::foreground::pass_to(opener);
     }
 
@@ -1362,7 +1414,7 @@ impl Platform for Desktop {
     fn pin_requested(&mut self, _request: &PinShortcutRequest) {}
 
     fn open_app_page(&mut self, package: &str) -> Result<(), String> {
-        open_app_page(package)
+        (self.open_app_page)(package)
     }
 
     fn media_pressed(&mut self, package: String, command: MediaCommand) -> bool {
@@ -1512,10 +1564,8 @@ impl Platform for Desktop {
     }
 
     fn start_cover_events(&mut self) -> Result<(), String> {
-        let events = super::occlusion::CoverEvents::start(
-            &crate::window_names::DSA_WINDOW_NAMES,
-            self.covers.callback(),
-        )?;
+        let events =
+            super::occlusion::CoverEvents::start(self.looks.names, self.covers.callback())?;
         self.cover_events = Some(events);
         Ok(())
     }
@@ -1526,7 +1576,7 @@ impl Platform for Desktop {
 
     /// The window marks name windows.
     fn covered_windows(&mut self) -> BTreeSet<i32> {
-        super::occlusion::hidden_task_windows(&crate::window_names::DSA_WINDOW_NAMES)
+        super::occlusion::hidden_task_windows(self.looks.names)
     }
 
     fn desktop_monitors(&mut self) -> Vec<DesktopMonitor> {
@@ -1534,32 +1584,32 @@ impl Platform for Desktop {
     }
 
     fn caption_band_at(&mut self, dpi: u32) -> CaptionBand {
-        crate::app_window::window::caption_band_at(dpi, &dsa_host_core::DISPLAY_MODEL)
+        crate::app_window::window::caption_band_at(dpi, self.looks.model)
     }
 
-    fn records(&mut self) -> Option<std::path::PathBuf> {
-        crate::paths::UserRoot::current().map(|root| root.apps())
+    fn records(&mut self) -> Option<Arc<dyn AppPlaces>> {
+        self.places.clone()
     }
 
-    fn remembered_monitor(&mut self, apps: &std::path::PathBuf, package: &str) -> Option<String> {
-        remembered_monitor(apps, package)
+    fn remembered_monitor(&mut self, places: &Arc<dyn AppPlaces>, package: &str) -> Option<String> {
+        places.monitor(package)
     }
 
     fn remembered_closed_size(
         &mut self,
-        apps: &std::path::PathBuf,
+        places: &Arc<dyn AppPlaces>,
         package: &str,
     ) -> Option<ClosedSize> {
-        remembered_closed_size(apps, package)
+        places.closed_size(package)
     }
 
     fn remember_closed_size(
         &mut self,
-        apps: &std::path::PathBuf,
+        places: &Arc<dyn AppPlaces>,
         package: &str,
         closed: ClosedSize,
     ) -> Result<(), String> {
-        remember_closed_size(apps, package, closed)
+        places.remember_closed_size(package, closed)
     }
 
     /// Publishes which task windows are the active window, for the game controllers, which
@@ -1590,10 +1640,7 @@ impl Platform for Desktop {
     }
 
     fn windows_shown(&mut self, shown: bool) {
-        self.idle
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .windows_shown(shown, Instant::now());
+        (self.shown)(shown);
         self.trim_wake.ring();
     }
 
@@ -1737,7 +1784,16 @@ mod tests {
             let stop = stop.clone();
             let again = again.clone();
             std::thread::spawn(move || {
-                accept_hosts(Box::new(listener), tx, || None, None, stop, again, None)
+                accept_hosts(
+                    Box::new(listener),
+                    super::DSA_HOSTS_LOOKS,
+                    tx,
+                    || None,
+                    None,
+                    stop,
+                    again,
+                    None,
+                )
             })
         };
         // A failure is tried again at once: it may have been one client's.
