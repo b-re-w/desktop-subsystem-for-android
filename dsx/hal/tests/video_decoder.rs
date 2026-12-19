@@ -285,7 +285,7 @@ fn pr4_a_short_h264_stream_gives_its_pictures_before_its_picture_buffer_fills() 
         let pictures = decoder
             .decode(Packet {
                 id,
-                data,
+                data: data.into(),
                 codec_config: true,
                 timestamp_us: 0,
             })
@@ -299,7 +299,7 @@ fn pr4_a_short_h264_stream_gives_its_pictures_before_its_picture_buffer_fills() 
         let came = decoder
             .decode(Packet {
                 id,
-                data,
+                data: data.into(),
                 codec_config: false,
                 timestamp_us: n as i64 * 33_333,
             })

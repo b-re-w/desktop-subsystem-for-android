@@ -78,14 +78,15 @@ HostMessage decodeHostFrame(const uint8_t* data, size_t size) {
             return Opened{opened.ok(), opened.error(), opened.width(), opened.height(), opened.fps()};
         }
         case v1::Envelope::kCameraFrame: {
-            const v1::CameraFrame& f = envelope.camera_frame();
+            v1::CameraFrame* f = envelope.mutable_camera_frame();
             Picture picture;
-            picture.sequence = f.sequence();
-            picture.timestampNs = f.timestamp_ns();
-            picture.width = f.width();
-            picture.height = f.height();
-            picture.stride = f.stride();
-            picture.nv12 = f.nv12();
+            picture.sequence = f->sequence();
+            picture.timestampNs = f->timestamp_ns();
+            picture.width = f->width();
+            picture.height = f->height();
+            picture.stride = f->stride();
+            // The picture is handed on, not copied again.
+            picture.nv12 = std::move(*f->mutable_nv12());
             return picture;
         }
         case v1::Envelope::kCameraStillTaken: {

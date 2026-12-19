@@ -9,12 +9,18 @@
  *
  * The host interrupts when there is something to look at. Whoever sleeps on the socket looks
  * again then, and asks the host what state the connection is in.
+ *
+ * A program of the host that runs in this process can also share memory with the program of the
+ * guest (link_mmap): what is too large to send goes there, and neither the kernel nor a stream
+ * copies it.
  */
 
 #include <linux/file.h>
 #include <linux/in6.h>
 #include <linux/init.h>
+#include <linux/log2.h>
 #include <linux/miscdevice.h>
+#include <linux/mm.h>
 #include <linux/net.h>
 #include <linux/security.h>
 #include <linux/signal.h>
@@ -34,7 +40,32 @@
 struct link_sock {
 	struct sock sk;		/* the first field, as the networking code has it */
 	unsigned long link;	/* the host's number for it */
+	unsigned long mapped;	/* bit 0: the memory shared with the host is made */
 };
+
+/*
+ * Memory a connection shares with the host: pieces of HOSTED_SHARE_PIECE bytes, which the host
+ * maps side by side and the program of the guest maps through the socket. Each page has a hold
+ * for the host and one for each mapping of it, so it is free once both have let go.
+ */
+struct link_shared {
+	unsigned long count;		/* pieces */
+	struct page *pieces[];
+};
+
+#define SHARE_ORDER	(ilog2(HOSTED_SHARE_PIECE) - PAGE_SHIFT)
+#define SHARE_PAGES	(1UL << SHARE_ORDER)
+
+/* Lets go of the hold for the host. In an interrupt too. */
+static void shared_free(struct link_shared *shared)
+{
+	unsigned long piece, page;
+
+	for (piece = 0; piece < shared->count; piece++)
+		for (page = 0; page < SHARE_PAGES; page++)
+			put_page(shared->pieces[piece] + page);
+	kvfree(shared);
+}
 
 /*
  * The sockets by the host's numbers. The interrupt holds its lock while it looks at one, so a
@@ -124,6 +155,13 @@ void hosted_link_interrupt(void)
 {
 	unsigned long numbers[16], count, i;
 	struct sock *sk;
+
+	/* What the host let go of. */
+	do {
+		count = hosted_host->link_shares_gone(numbers, ARRAY_SIZE(numbers));
+		for (i = 0; i < count; i++)
+			shared_free((struct link_shared *)numbers[i]);
+	} while (count == ARRAY_SIZE(numbers));
 
 	do {
 		count = hosted_host->link_news(numbers, ARRAY_SIZE(numbers));
@@ -347,6 +385,69 @@ static int link_shutdown(struct socket *sock, int how)
 	return 0;
 }
 
+/*
+ * Makes the memory the connection shares with the host, and maps it (asm/hosted_link.h). The
+ * pieces are the host's once it has them: they are freed when it says it let go, however this
+ * goes on. The socket's lock is not taken, since one who holds it may wait for this mapping.
+ */
+static int link_mmap(struct file *file, struct socket *sock, struct vm_area_struct *vma)
+{
+	struct link_sock *link = container_of(sock->sk, struct link_sock, sk);
+	unsigned long length = vma->vm_end - vma->vm_start;
+	unsigned long count = DIV_ROUND_UP(length, HOSTED_SHARE_PIECE);
+	unsigned long piece, page, pages = length >> PAGE_SHIFT;
+	struct link_shared *shared;
+	struct page **each;
+	unsigned long *at;
+	long error;
+
+	if (vma->vm_pgoff || !length || length > HOSTED_LINK_SHARED_MOST ||
+	    !(vma->vm_flags & VM_SHARED))
+		return -EINVAL;
+	if (test_and_set_bit(0, &link->mapped))
+		return -EBUSY;
+	error = -ENOMEM;
+	shared = kvzalloc(struct_size(shared, pieces, count), GFP_KERNEL);
+	at = kvmalloc_array(count, sizeof(*at), GFP_KERNEL);
+	if (!shared || !at)
+		goto fail;
+	for (piece = 0; piece < count; piece++) {
+		struct page *first = alloc_pages(GFP_KERNEL | __GFP_ZERO, SHARE_ORDER);
+
+		if (!first)
+			goto fail;
+		/* Each page held on its own, as a mapping holds them. */
+		split_page(first, SHARE_ORDER);
+		shared->pieces[piece] = first;
+		shared->count = piece + 1;
+		at[piece] = page_to_phys(first);
+	}
+	error = hosted_host->link_share(link->link, at, count, (unsigned long)shared);
+	kvfree(at);
+	at = NULL;
+	if (error) {
+		/* -EOPNOTSUPP: nobody here would read it. */
+		if (error == -EOPNOTSUPP)
+			error = -ENODEV;
+		goto fail;
+	}
+	vm_flags_set(vma, VM_DONTCOPY | VM_DONTEXPAND | VM_DONTDUMP);
+	each = kvmalloc_array(pages, sizeof(*each), GFP_KERNEL);
+	if (!each)
+		return -ENOMEM;
+	for (page = 0; page < pages; page++)
+		each[page] = shared->pieces[page / SHARE_PAGES] + page % SHARE_PAGES;
+	error = vm_insert_pages(vma, vma->vm_start, each, &pages);
+	kvfree(each);
+	return error;
+fail:
+	kvfree(at);
+	if (shared)
+		shared_free(shared);
+	clear_bit(0, &link->mapped);
+	return error;
+}
+
 static int link_release(struct socket *sock)
 {
 	struct sock *sk = sock->sk;
@@ -380,7 +481,7 @@ static const struct proto_ops link_ops = {
 	.shutdown	= link_shutdown,
 	.sendmsg	= link_sendmsg,
 	.recvmsg	= link_recvmsg,
-	.mmap		= sock_no_mmap,
+	.mmap		= link_mmap,
 };
 
 /* A socket to the host's program `name`, that the program answered. */

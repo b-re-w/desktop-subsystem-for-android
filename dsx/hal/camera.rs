@@ -44,7 +44,7 @@ use dsx_protocol::control::{
     CameraStillTaken, Envelope, Role,
 };
 use dsx_protocol::handshake::{host_accept_open, local_hello};
-use dsx_protocol::{decode, encode};
+use dsx_protocol::{decode, encode, encode_parts, with_borrowed};
 use dsx_transport::{Connection, FrameSender, Listener, Stop, TransportError};
 
 /// The vsock port the guest's camera provider HAL connects to.
@@ -867,26 +867,28 @@ fn capture(
     }
 }
 
-/// Sends `frame` to the guest, and gives it back to be kept as the newest picture.
+/// Sends `frame` to the guest, and gives it back to be kept as the newest picture. The picture
+/// goes from where the camera's frame has it straight to where the transport puts it (memory
+/// both sides map, when the connection has some), not through an encoded message: the
+/// generated encoder writes the message's other bytes around it.
 fn send_frame(
     sender: &mut dyn FrameSender,
-    mut frame: Frame,
+    frame: Frame,
     sequence: u64,
 ) -> (Result<(), TransportError>, Frame) {
-    let envelope = Envelope {
-        body: Some(Body::CameraFrame(CameraFrame {
-            sequence,
-            timestamp_ns: frame.timestamp_ns,
-            width: frame.width,
-            height: frame.height,
-            stride: frame.stride,
-            nv12: std::mem::take(&mut frame.nv12),
-        })),
-    };
-    let sent = sender.send(&encode(&envelope));
-    if let Some(Body::CameraFrame(message)) = envelope.body {
-        frame.nv12 = message.nv12;
-    }
+    let sent = with_borrowed(&frame.nv12, |nv12| {
+        let parts = encode_parts(&Envelope {
+            body: Some(Body::CameraFrame(CameraFrame {
+                sequence,
+                timestamp_ns: frame.timestamp_ns,
+                width: frame.width,
+                height: frame.height,
+                stride: frame.stride,
+                nv12,
+            })),
+        });
+        sender.send_parts(&parts.slices())
+    });
     (sent, frame)
 }
 

@@ -20,6 +20,7 @@
 
 #include "message_reader.h"
 #include "send_queue.h"
+#include "shared_frames.h"
 #include "video_messages.h"
 
 namespace dsa::codec2 {
@@ -43,8 +44,12 @@ class HostDecoder {
                                              MessageHandler onMessage, std::string* error);
 
     // A link over `fd`, a socket already past the open: the reader and the writer start at
-    // once. What open() makes, and what the tests make over a socket pair.
-    static std::unique_ptr<HostDecoder> adopt(int fd, MessageHandler onMessage);
+    // once. What open() makes, and what the tests make over a socket pair. `shared` is the
+    // memory the connection maps with the host, or null for none: the pictures and the large
+    // packets go there.
+    static std::unique_ptr<HostDecoder> adopt(
+        int fd, MessageHandler onMessage,
+        std::shared_ptr<device_ports::SharedFrames> shared = nullptr);
 
     // Queues one encoded Envelope for the host, in order, without waiting for the host to
     // read it, unless what waits unsent is at its bound: then it waits at most `wait`. A
@@ -75,10 +80,13 @@ class HostDecoder {
     };
 
    private:
-    HostDecoder(int fd, MessageHandler onMessage);
+    HostDecoder(int fd, MessageHandler onMessage, std::shared_ptr<device_ports::SharedFrames> shared);
     void write();
 
     int mFd;
+    // The memory the connection maps with the host. Each picture in it holds it too, so it is
+    // unmapped only once the link and the last of them are gone.
+    std::shared_ptr<device_ports::SharedFrames> mShared;
     SendQueue mOutgoing;
     std::atomic<bool> mClosed{false};
     std::atomic<bool> mWriteFailed{false};
@@ -91,7 +99,14 @@ class HostDecoder {
 
 // `onMessage`, given each frame whose picture is in a slot of the shared memory with the
 // picture's bytes (Frame::shared) and with the slot's way back to the host through `returns`.
+// The slots are in the device's own part of `shared` where it has one, and otherwise in the
+// memory the whole process shares with the host (PictureRegion).
 MessageReader::Handler withSharedPictures(MessageReader::Handler onMessage,
-                                          std::shared_ptr<HostDecoder::SlotReturns> returns);
+                                          std::shared_ptr<HostDecoder::SlotReturns> returns,
+                                          std::shared_ptr<device_ports::SharedFrames> shared = nullptr);
+
+// The bytes the pictures' part of a connection's memory needs for a stream of `width` by
+// `height`: the header's 64 KiB and room for as many pictures as the host lends at once.
+size_t connectionPictureBytes(uint32_t width, uint32_t height);
 
 }  // namespace dsa::codec2
