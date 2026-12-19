@@ -15,7 +15,7 @@ use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
 use objc2::sel;
 
 use super::window_menu::{
-    android_items, app_menu, from_tag, key_equivalent, label, menu_text, system_action, tag,
+    app_menu, from_tag, guest_items, key_equivalent, label, menu_text, system_action, tag,
     window_menu, with_app, AppMenuItem, MenuText, WindowMenuItem,
 };
 use crate::objc::{class, ns_string, string_of};
@@ -289,7 +289,7 @@ pub fn pop_up(view: &AnyObject, event: *mut AnyObject) {
                     WindowMenuItem::Zoom,
                     WindowMenuItem::Separator,
                 ];
-                entries.extend(android_items(bar.new_window));
+                entries.extend(guest_items(bar.new_window));
                 for entry in entries {
                     // A context menu has no key equivalents to show.
                     let item = window_item(&bar.text, entry, &bar.target)?;
