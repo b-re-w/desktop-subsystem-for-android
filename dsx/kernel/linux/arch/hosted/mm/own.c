@@ -648,6 +648,34 @@ void hosted_own_pieces_end(struct mm_struct *mm)
 		let_go(piece);
 }
 
+#define PIECE_GFP	(GFP_HIGHUSER | __GFP_NORETRY | __GFP_NOWARN)
+
+/*
+ * The pages of a piece that are not given yet are committed, but nothing touches them: nothing
+ * zeroes them when the block is split, and a page is written only when it is given, by the move
+ * that copies a whole page into it. So the host backs them with no memory, and the piece's
+ * commitment is a charge only. Where something did touch them (an allocator that fills or checks
+ * new pages, init_on_alloc or page poisoning, or a move that copied and then failed), the host
+ * forgets what is in them, and they read as zeros and take no memory again.
+ */
+static void untouched(unsigned long pfn, unsigned long pages)
+{
+	hosted_host->memory_free(pfn << PAGE_SHIFT, pages << PAGE_SHIFT);
+}
+
+/*
+ * Has the part of the kernel's memory that the page `pfn` is in be ready before a move writes
+ * the page, as arch_alloc_page() does: a piece whose pages were all not given may not be.
+ */
+static void ready_to_give(unsigned long pfn)
+{
+	const unsigned long *ready = hosted_host->memory_ready;
+	unsigned long at = pfn << PAGE_SHIFT;
+
+	if (ready && !test_bit(at >> HOSTED_READY_SHIFT, ready))
+		hosted_host->memory_commit(at, PAGE_SIZE);
+}
+
 /* A page of a piece of `mm`'s, for a page of `mm`'s to move to. NULL when there is none. */
 static struct folio *own_piece_page(struct mm_struct *mm)
 {
@@ -674,12 +702,15 @@ static struct folio *own_piece_page(struct mm_struct *mm)
 	if (!piece)
 		return NULL;
 	/* A block of the allocator starts where a piece does, as its size is a power of two. */
-	pages = alloc_pages(GFP_HIGHUSER | __GFP_NORETRY | __GFP_NOWARN, PIECE_ORDER);
+	pages = alloc_pages(PIECE_GFP, PIECE_ORDER);
 	if (!pages) {
 		kfree(piece);
 		return NULL;
 	}
 	split_page(pages, PIECE_ORDER);
+	/* The first is given now, and the move writes all of it. */
+	if (want_init_on_alloc(PIECE_GFP) || page_poisoning_enabled_static())
+		untouched(page_to_pfn(pages) + 1, PIECE_PAGES - 1);
 	piece->mm = mm;
 	piece->pfn = page_to_pfn(pages);
 	piece->kept = PIECE_PAGES == BITS_PER_LONG ? ~0UL : BIT(PIECE_PAGES) - 1;
@@ -699,6 +730,7 @@ give:
 	piece->kept &= ~BIT(index);
 	set_bit(index, &piece->given);
 	spin_unlock_irqrestore(&own_pieces_lock, flags);
+	ready_to_give(piece->pfn + index);
 	folio = pfn_folio(piece->pfn + index);
 	/* A page that moves here was lent again; it is still one when the piece is let go. */
 	set_bit(PG_arch_1, &folio->flags.f);
@@ -714,6 +746,8 @@ static void own_piece_page_back(struct folio *folio)
 	bool kept = false;
 
 	clear_bit(PG_arch_1, &folio->flags.f);
+	/* A move may have copied into it before it failed; nobody else has it yet. */
+	untouched(pfn, 1);
 	rcu_read_lock();
 	spin_lock_irqsave(&own_pieces_lock, flags);
 	piece = xa_load(&own_pieces, pfn >> PIECE_ORDER);
