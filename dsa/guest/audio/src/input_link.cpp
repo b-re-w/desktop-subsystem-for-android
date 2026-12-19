@@ -115,18 +115,20 @@ bool InputLink::handshake(int fd, std::string* error) {
 }
 
 void InputLink::readInto(int fd) {
-    std::vector<uint8_t> frame;
-    for (;;) {
-        if (!readFrame(fd, &frame, mShared)) {
-            return;
-        }
-        const HostMessage message = decodeHostFrame(frame.data(), frame.size());
+    // Sound in the memory the host maps too is decoded where it lies, and that memory is the
+    // host's again once its piece is queued.
+    std::vector<uint8_t> scratch;
+    const auto readSome = [fd](uint8_t* to, size_t size) { return readAll(fd, to, size); };
+    const auto take = [this](const uint8_t* bytes, size_t size) {
+        const HostMessage message = decodeHostFrame(bytes, size);
         if (const auto* pcm = std::get_if<Pcm>(&message)) {
-            const auto* bytes = reinterpret_cast<const uint8_t*>(pcm->data.data());
-            if (!mQueue.push(pcm->position, bytes, pcm->data.size())) {
+            const auto* data = reinterpret_cast<const uint8_t*>(pcm->data.data());
+            if (!mQueue.push(pcm->position, data, pcm->data.size())) {
                 AUDIO_LOGW("the %s input got a piece that is not whole frames", mName.c_str());
             }
         }
+    };
+    while (mShared.read(readSome, kMaxHostFrame, scratch, take)) {
     }
 }
 

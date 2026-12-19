@@ -32,6 +32,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <vector>
 
 namespace dsa::device_ports {
 
@@ -149,6 +150,33 @@ class SharedFrames {
     // The host's frames are taken up to the end of the one at `at` of `size` bytes: it may
     // write that memory again.
     void taken(size_t size, uint64_t at) { store(48, at + size); }
+
+    // Reads the next frame of the stream with `readAll` (to, size: false when the stream
+    // failed or ended) and hands its bytes to `use` (bytes, size) where they lie: a frame in
+    // the memory is read there, not copied out, and the host may write there again only once
+    // `use` returns; a frame on the stream is read into `scratch`. False when the stream ended,
+    // a frame was longer than `most` or its place was none in the memory.
+    template <typename ReadAll, typename Use>
+    bool read(ReadAll&& readAll, size_t most, std::vector<uint8_t>& scratch, Use&& use) {
+        uint8_t header[4];
+        if (!readAll(header, sizeof(header))) return false;
+        size_t size = 0;
+        if (!inMemory(header, &size)) {
+            if (size > most) return false;
+            scratch.resize(size);
+            if (size != 0 && !readAll(scratch.data(), size)) return false;
+            use(static_cast<const uint8_t*>(scratch.data()), size);
+            return true;
+        }
+        uint8_t place[kMarkLength - 4];
+        if (!readAll(place, sizeof(place))) return false;
+        const uint64_t at = position(place);
+        const uint8_t* bytes = find(size, at);
+        if (bytes == nullptr) return false;
+        use(bytes, size);
+        taken(size, at);
+        return true;
+    }
 
     // Whether the first four bytes of a frame on the stream say it is in the memory, and how
     // long it is.

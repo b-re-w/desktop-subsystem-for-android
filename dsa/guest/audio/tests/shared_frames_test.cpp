@@ -115,6 +115,57 @@ TEST(d5_the_hosts_frame_is_found_where_it_put_it_and_nowhere_else) {
     close(fd);
 }
 
+TEST(d5_the_hosts_frame_is_read_where_it_lies_and_given_back_after) {
+    const int fd = connection(kSharedPiece);
+    SharedFrames shared;
+    EXPECT_TRUE(shared.map(fd, 4096, 16384));
+    auto* host = static_cast<uint8_t*>(
+        mmap(nullptr, kSharedPiece, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+    const std::vector<uint8_t> sound = pattern(3840, 4);
+    std::memcpy(host + 64 + 4096, sound.data(), sound.size());
+    // The stream as the host writes it: the frame's mark, then a small frame of its own.
+    std::vector<uint8_t> stream;
+    const uint32_t word0 = static_cast<uint32_t>(sound.size()) | dsa::device_ports::kInMemory;
+    for (int i = 0; i < 4; ++i) stream.push_back(static_cast<uint8_t>(word0 >> (8 * i)));
+    for (int i = 0; i < 8; ++i) stream.push_back(0);
+    const uint8_t small[] = {4, 0, 0, 0, 'h', 'o', 's', 't'};
+    stream.insert(stream.end(), small, small + sizeof(small));
+    size_t at = 0;
+    const auto readAll = [&](uint8_t* to, size_t size) {
+        if (at + size > stream.size()) return false;
+        std::memcpy(to, stream.data() + at, size);
+        at += size;
+        return true;
+    };
+    std::vector<uint8_t> scratch;
+    const uint8_t* where = nullptr;
+    uint64_t givenBackWhileRead = 1;
+    size_t length = 0;
+    const bool first = shared.read(readAll, 65536, scratch, [&](const uint8_t* bytes, size_t size) {
+        where = bytes;
+        length = size;
+        givenBackWhileRead = word(host, 48);
+    });
+    EXPECT_TRUE(first);
+    EXPECT_EQ(length, sound.size());
+    // Not a copy: the bytes the host wrote, which it gets back only once they were used.
+    EXPECT_TRUE(where == static_cast<const uint8_t*>(shared.find(sound.size(), 0)));
+    EXPECT_EQ(givenBackWhileRead, 0u);
+    EXPECT_EQ(word(host, 48), sound.size());
+    std::vector<uint8_t> second;
+    const bool next = shared.read(readAll, 65536, scratch, [&](const uint8_t* bytes, size_t size) {
+        second.assign(bytes, bytes + size);
+    });
+    EXPECT_TRUE(next);
+    const std::vector<uint8_t> said = {'h', 'o', 's', 't'};
+    EXPECT_TRUE(second == said);
+    // The stream ended.
+    const bool more = shared.read(readAll, 65536, scratch, [](const uint8_t*, size_t) {});
+    EXPECT_TRUE(!more);
+    munmap(host, kSharedPiece);
+    close(fd);
+}
+
 TEST(d5_a_socket_that_maps_nothing_leaves_every_frame_on_the_stream) {
     int pair[2];
     EXPECT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);

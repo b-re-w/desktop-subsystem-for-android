@@ -104,11 +104,15 @@ bool HostCameraLink::send(const std::vector<uint8_t>& frame) {
 }
 
 void HostCameraLink::read() {
-    std::vector<uint8_t> frame;
-    while (readFramed(mFd, &frame, mShared)) {
-        HostMessage message = decodeHostFrame(frame.data(), frame.size());
+    // A picture in the memory the host maps too is decoded where it lies, and that memory is
+    // the host's again once it is.
+    std::vector<uint8_t> scratch;
+    bool closed = false;
+    const auto take = [&](const uint8_t* bytes, size_t size) {
+        HostMessage message = decodeHostFrame(bytes, size);
         std::lock_guard<std::mutex> lock(mLock);
         if (mClosed) {
+            closed = true;
             return;
         }
         if (auto* opened = std::get_if<Opened>(&message)) {
@@ -124,6 +128,11 @@ void HostCameraLink::read() {
             mFailure = failed->error;
         }
         mChanged.notify_all();
+    };
+    while (readFramed(mFd, mShared, scratch, take)) {
+        if (closed) {
+            return;
+        }
     }
     std::lock_guard<std::mutex> lock(mLock);
     if (!mClosed) {

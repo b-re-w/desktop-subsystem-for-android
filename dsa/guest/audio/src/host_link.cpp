@@ -190,13 +190,13 @@ void HostLink::sendLocked(const std::vector<uint8_t>& frame, bool isPcm, size_t 
 
 void HostLink::pcm(uint64_t position, const uint8_t* data, size_t size) {
     std::lock_guard<std::mutex> lock(mLock);
-    const std::vector<uint8_t> frame = encodePcm(position, data, size);
+    // Encoded straight into the memory the host reads it from, where there is room.
     uint8_t mark[device_ports::kMarkLength];
-    if (mLive && mShared.put(frame.data(), frame.size(), mark)) {
+    if (mLive && putPcm(mShared, position, data, size, mark)) {
         sendLocked(std::vector<uint8_t>(mark, mark + sizeof(mark)), true, size / 4);
         return;
     }
-    sendLocked(withLength(frame), true, size / 4);
+    sendLocked(withLength(encodePcm(position, data, size)), true, size / 4);
 }
 
 void HostLink::command(HostCommand command) {

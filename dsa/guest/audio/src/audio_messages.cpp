@@ -61,6 +61,20 @@ std::vector<uint8_t> encodePcm(uint64_t position, const uint8_t* data, size_t si
     return encode(envelope);
 }
 
+bool putPcm(device_ports::SharedFrames& shared, uint64_t position, const uint8_t* data, size_t size,
+            uint8_t (&mark)[device_ports::kMarkLength]) {
+    if (!shared.mapped()) {
+        return false;
+    }
+    v1::Envelope envelope;
+    v1::AudioPcm* pcm = envelope.mutable_audio_pcm();
+    pcm->set_position(position);
+    pcm->set_data(data, size);
+    const size_t length = envelope.ByteSizeLong();
+    return shared.put(
+        length, [&](uint8_t* to) { envelope.SerializeWithCachedSizesToArray(to); }, mark);
+}
+
 std::vector<uint8_t> encodeControl(HostCommand command) {
     v1::Envelope envelope;
     v1::AudioOutputCommand value = v1::AUDIO_OUTPUT_COMMAND_UNSPECIFIED;
@@ -109,8 +123,11 @@ HostMessage decodeHostFrame(const uint8_t* data, size_t size) {
         case v1::Envelope::kAudioInputOpened:
             return InputOpened{envelope.audio_input_opened().error(),
                                envelope.audio_input_opened().device_frames()};
-        case v1::Envelope::kAudioPcm:
-            return Pcm{envelope.audio_pcm().position(), envelope.audio_pcm().data()};
+        case v1::Envelope::kAudioPcm: {
+            // The sound is handed on, not copied again.
+            v1::AudioPcm* pcm = envelope.mutable_audio_pcm();
+            return Pcm{pcm->position(), std::move(*pcm->mutable_data())};
+        }
         default:
             return std::monostate{};
     }
