@@ -1595,7 +1595,7 @@ impl Compositor {
             }
             gestures
         });
-        let router = Arc::new(FrameRouter::new());
+        let router = Arc::new(FrameRouter::new(dsa_host_core::memory::QUIET_TRIM_DELAY));
         if let Some(presenter) = &self.presenter {
             let presenter = Arc::clone(presenter);
             router.on_forget(Box::new(move |display| presenter.forget_display(display)));

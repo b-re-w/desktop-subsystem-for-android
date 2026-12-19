@@ -17,8 +17,6 @@ use windows_sys::Win32::System::Threading::{
     WaitForThreadpoolTimerCallbacks, PTP_CALLBACK_INSTANCE, PTP_TIMER,
 };
 
-use super::adapter::DisplaySink;
-
 /// The frames' clock and when the last came, shared by the frame path and the alarm's
 /// callback.
 struct FrameClock {
@@ -151,22 +149,23 @@ pub struct FrameRouter<T: FrameTarget> {
     /// has a compositor that did not recover.
     frames_shown: AtomicU64,
     /// Rung by the next frame once, when the trim asked for it ([`FrameRouter::wake_on_next_frame`]).
-    next_frame: Mutex<Option<dsa_host_core::queue::Bell>>,
+    next_frame: Mutex<Option<Bell>>,
     /// Whether `next_frame` waits for a frame, so the frames in between cost one load.
     next_frame_wanted: AtomicBool,
     /// Rings the trim once the frames have stopped for a while ([`FrameRouter::ring_when_still`]).
     still: OnceLock<QuietAlarm>,
 }
 
-impl<T: FrameTarget> Default for FrameRouter<T> {
-    fn default() -> Self {
+impl<T: FrameTarget> FrameRouter<T> {
+    /// A router whose frames count as still once none has come for `quiet`.
+    pub fn new(quiet: Duration) -> FrameRouter<T> {
         FrameRouter {
             routes: Mutex::new(HashMap::new()),
             given: Mutex::new(HashMap::new()),
             forget: Mutex::new(None),
             clock: Arc::new(FrameClock {
                 start: Instant::now(),
-                still: StillFrames::new(dsa_host_core::memory::QUIET_TRIM_DELAY),
+                still: StillFrames::new(quiet),
             }),
             frames_shown: AtomicU64::new(0),
             next_frame: Mutex::new(None),
@@ -177,10 +176,6 @@ impl<T: FrameTarget> Default for FrameRouter<T> {
 }
 
 impl<T: FrameTarget> FrameRouter<T> {
-    pub fn new() -> FrameRouter<T> {
-        FrameRouter::default()
-    }
-
     /// How long ago the last frame arrived (since the router was made, before any frame).
     pub fn quiet_for(&self) -> Duration {
         let last = Duration::from_millis(self.clock.still.last_ms());
@@ -189,13 +184,13 @@ impl<T: FrameTarget> FrameRouter<T> {
 
     /// Rings `bell` when the next frame arrives, once: the trim, which has given back what a
     /// still screen did not need, learns of the end of the quiet that way and not by looking.
-    pub fn wake_on_next_frame(&self, bell: &dsa_host_core::queue::Bell) {
+    pub fn wake_on_next_frame(&self, bell: &Bell) {
         *self.next_frame.lock().unwrap_or_else(|e| e.into_inner()) = Some(bell.clone());
         self.next_frame_wanted.store(true, Ordering::SeqCst);
     }
 
     /// Rings `bell` once no frame has come for the quiet span
-    /// ([`dsa_host_core::memory::QUIET_TRIM_DELAY`]): once when the frames stop, and once the
+    /// (the span given to [`FrameRouter::new`]): once when the frames stop, and once the
     /// span from now passes if none comes. The trim learns that the shown windows are still
     /// this way, and is not woken while they draw; a frame costs no call to Windows
     /// ([`StillFrames`]). The first bell given stays.
@@ -279,6 +274,25 @@ impl<T: FrameTarget> FrameRouter<T> {
     }
 }
 
+/// Where each display's frames go.
+///
+/// Both calls come from the renderer's presentation thread, one display at a time: first
+/// [`DisplaySink::target`] for a frame, then, once the frame has been copied,
+/// [`DisplaySink::frame`].
+pub trait DisplaySink: Send + Sync {
+    /// The shared NT handle of a Direct3D 11 texture of exactly `width` x `height` pixels in
+    /// `DXGI_FORMAT_R8G8B8A8_UNORM` to copy the display's new frame into, or `None` to drop
+    /// the frame. The size is the guest's buffer's, which stays at the largest size the task
+    /// can have while its window is resized. The handle must stay open until a later call
+    /// for the same display returns something else.
+    fn target(&self, display_id: u32, width: u32, height: u32) -> Option<isize>;
+
+    /// The frame is in the texture, filling its top-left `content` pixels, and the GPU has
+    /// finished copying it. The texture is not written again for this display until this
+    /// returns.
+    fn frame(&self, display_id: u32, content: (u32, u32));
+}
+
 impl<T: FrameTarget + 'static> DisplaySink for FrameRouter<T> {
     fn target(&self, display_id: u32, width: u32, height: u32) -> Option<isize> {
         let window = self
@@ -341,6 +355,9 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// The quiet span the window manager gives its router.
+    const QUIET: Duration = Duration::from_secs(5);
+
     struct Texture {
         handle: isize,
         size: (u32, u32),
@@ -402,7 +419,7 @@ mod tests {
 
     #[test]
     fn fr3_a_frame_goes_only_to_the_window_of_its_display() {
-        let router = FrameRouter::new();
+        let router = FrameRouter::new(QUIET);
         let clock = Window::new(1000);
         let maps = Window::new(2000);
         router.set_routes([(3, Arc::clone(&clock)), (4, Arc::clone(&maps))]);
@@ -423,7 +440,7 @@ mod tests {
 
     #[test]
     fn nfr5_only_frames_shown_in_a_window_count_as_the_guest_drawing() {
-        let router = FrameRouter::new();
+        let router = FrameRouter::new(QUIET);
         let clock = Window::new(1000);
         router.set_routes([(3, Arc::clone(&clock))]);
         assert_eq!(router.frames_shown(), 0);
@@ -438,7 +455,7 @@ mod tests {
 
     #[test]
     fn fr3_frames_of_a_display_without_a_window_are_dropped() {
-        let router = FrameRouter::new();
+        let router = FrameRouter::new(QUIET);
         let clock = Window::new(1000);
         router.set_routes([(3, Arc::clone(&clock))]);
         assert_eq!(router.target(0, 1920, 1080), None);
@@ -451,7 +468,7 @@ mod tests {
 
     #[test]
     fn nfr2_a_closed_windows_texture_goes_at_once_and_the_renderer_is_told() {
-        let router = FrameRouter::new();
+        let router = FrameRouter::new(QUIET);
         let forgotten = Arc::new(Mutex::new(Vec::new()));
         let told = Arc::clone(&forgotten);
         router.on_forget(Box::new(move |display| told.lock().unwrap().push(display)));
@@ -479,7 +496,7 @@ mod tests {
 
     #[test]
     fn fr3_a_frame_is_shown_in_the_window_it_was_copied_for() {
-        let router = FrameRouter::new();
+        let router = FrameRouter::new(QUIET);
         let clock = Window::new(1000);
         let maps = Window::new(2000);
         router.set_routes([(3, Arc::clone(&clock))]);
@@ -493,7 +510,7 @@ mod tests {
 
     #[test]
     fn fr4_frames_of_a_resizing_task_share_one_texture_and_carry_their_size() {
-        let router = FrameRouter::new();
+        let router = FrameRouter::new(QUIET);
         let clock = Window::new(1000);
         router.set_routes([(3, Arc::clone(&clock))]);
         // The guest's buffer stays at its display's size; only the content changes.
