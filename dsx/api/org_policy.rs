@@ -23,10 +23,10 @@
 
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
-use crate::app_windows::AppWindowSettings;
 use crate::settings::{
     Decided, MachineSettings, Section, Settings, SettingsStore, Stored, StoredBytes,
 };
+use dsx_window::app_windows::AppWindowSettings;
 
 /// One value as the host OS keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,8 +107,8 @@ pub struct MachineField {
 pub struct PolicyEntry {
     /// The value's name in every host's policy store, such as `DeveloperMode`.
     pub name: &'static str,
-    /// The setting it decides, as `dsa settings` and the settings apps know it, such as
-    /// `developer-mode`.
+    /// The setting it decides, as the subsystem's settings command and settings apps know it,
+    /// such as `developer-mode`.
     pub setting: &'static str,
     /// What the value must be.
     pub kind: PolicyKind,

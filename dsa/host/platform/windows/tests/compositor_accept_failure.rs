@@ -9,7 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 use dsa_host_core::compositor::{FakeRenderer, GraphicsRenderer};
-use dsa_host_core::host_api::{PerUser, UserAndroid};
+use dsa_host_core::host_api::{PerUser, UserAndroid, UserGuest};
 use dsa_host_core::ime::ImeEvent;
 use dsa_host_core::input::PointerEvent;
 use dsa_host_core::keys::KeyEvent;
@@ -50,45 +50,61 @@ impl FakeAndroid {
     }
 }
 
-impl UserAndroid for FakeAndroid {
+impl UserGuest for FakeAndroid {
+    type Subsystem = dsa_host_core::host_api::Dsa;
+
     fn state(&self) -> SessionState {
         *self.state.lock().unwrap()
     }
+
     fn last_reason(&self) -> Option<String> {
         None
     }
+
     fn start(&self) {
         *self.state.lock().unwrap() = SessionState::Active;
         self.changed.ring();
     }
+
     fn stop(&self) {
         *self.state.lock().unwrap() = SessionState::Stopped;
         *self.vm_id.lock().unwrap() = None;
         self.changed.ring();
     }
+
     fn vm_id(&self) -> Option<String> {
         self.vm_id.lock().unwrap().clone()
     }
+
     fn ring_on_status_change(&self, bell: &dsa_host_core::queue::Bell) {
         self.changed.add(bell.clone());
     }
+
     fn pointer(&self, _: &PointerEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn key(&self, _: &KeyEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
     ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
         Ok(())
     }
+
     fn share_clipboard(&self, _: bool) {}
+}
+
+impl UserAndroid for FakeAndroid {
     fn host_clipboard(&self, _: String) {}
+
     fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
         None
     }

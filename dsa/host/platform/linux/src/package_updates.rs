@@ -408,8 +408,11 @@ mod tests {
             ..Default::default()
         }];
         store.set_last_apps("uid:1000", &apps).unwrap();
-        assert_eq!(store.last_apps("uid:1000").unwrap(), Some(apps.clone()));
-        assert_eq!(inner.last_apps("uid:1000").unwrap(), Some(apps));
+        assert_eq!(
+            store.last_apps::<AppInfo>("uid:1000").unwrap(),
+            Some(apps.clone())
+        );
+        assert_eq!(inner.last_apps::<AppInfo>("uid:1000").unwrap(), Some(apps));
         let _ = std::fs::remove_dir_all(&root);
     }
 

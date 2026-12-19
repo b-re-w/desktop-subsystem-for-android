@@ -819,6 +819,13 @@ pub struct TaskWatch<A> {
     pub events: dsx_protocol::queue::Receiver<TaskEvent<A, PinShortcutRequest>>,
 }
 
+/// Keeps the list of a guest's installed apps (`A`, as the subsystem knows them), so the next
+/// start of the host can show it before the guest lists its apps again.
+pub type InstalledKeeper<A> = std::sync::Arc<dyn Fn(&[A]) + Send + Sync>;
+
+/// Reads a guest's installed apps the host kept from before, when they are wanted.
+pub type KeptApps<A> = Box<dyn FnOnce() -> Vec<A> + Send>;
+
 /// Why a [`TaskRequest`] was not carried out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskRequestError {

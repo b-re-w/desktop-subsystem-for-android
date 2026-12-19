@@ -1,14 +1,11 @@
 //! DSA's widgets (the shared core's), with the sizes Android's density gives a window's pixels
-//! ([`dp_of`], [`WidgetSize`]) and where each user's widget windows are kept on disk
+//! ([`dp_of`], [`WidgetSizeOf`]) and where each user's widget windows are kept on disk
 //! ([`FileWidgetPlacements`]).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use dsa_protocol::control;
-
-use crate::compositor::window_sizing::DENSITY_AT_BASE_DPI;
 use crate::settings::{read_json, user_file_stem, write_json};
 
 pub use dsx_window::widgets::*;
@@ -16,47 +13,18 @@ pub use dsx_window::widgets::*;
 /// The density at which a dp is one pixel: a dp is 1/160 inch.
 pub const BASE_DPI: u32 = 160;
 
-/// The size a widget window asks for: its pixels on its monitor, the monitor's density,
-/// and the same size in dp, which the widget's app is told.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WidgetSize {
-    pub width: u32,
-    pub height: u32,
-    pub density_dpi: u32,
-    pub width_dp: u32,
-    pub height_dp: u32,
-}
-
-impl WidgetSize {
+/// The size of a widget window of so many pixels on a monitor of so much density, in Android's
+/// dp ([`WidgetSize::of_pixels_in`] with DSA's display model).
+pub trait WidgetSizeOf {
     /// The size of a window of `width` by `height` pixels on a monitor of `density_dpi`
     /// (0 is taken as the density at 100%, 130), with each side kept between 1 and
     /// [`MAX_SIDE`].
-    pub fn of_pixels(width: u32, height: u32, density_dpi: u32) -> WidgetSize {
-        let density_dpi = if density_dpi == 0 {
-            DENSITY_AT_BASE_DPI
-        } else {
-            density_dpi.clamp(40, 1280)
-        };
-        let width = width.clamp(1, MAX_SIDE);
-        let height = height.clamp(1, MAX_SIDE);
-        WidgetSize {
-            width,
-            height,
-            density_dpi,
-            width_dp: dp_of(width, density_dpi),
-            height_dp: dp_of(height, density_dpi),
-        }
-    }
+    fn of_pixels(width: u32, height: u32, density_dpi: u32) -> WidgetSize;
+}
 
-    pub fn to_control(self, widget_id: i32) -> control::ResizeWidget {
-        control::ResizeWidget {
-            widget_id,
-            width: self.width,
-            height: self.height,
-            density_dpi: self.density_dpi,
-            width_dp: self.width_dp,
-            height_dp: self.height_dp,
-        }
+impl WidgetSizeOf for WidgetSize {
+    fn of_pixels(width: u32, height: u32, density_dpi: u32) -> WidgetSize {
+        WidgetSize::of_pixels_in(&crate::DISPLAY_MODEL, width, height, density_dpi)
     }
 }
 

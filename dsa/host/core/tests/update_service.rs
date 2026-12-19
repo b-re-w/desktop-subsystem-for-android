@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::handshake::ControlHandshake;
-use dsa_host_core::host_api::UserAndroid;
+use dsa_host_core::host_api::{UserAndroid, UserGuest};
 use dsa_host_core::session::{GuestLauncher, Session, SessionConfig, SessionState};
 use dsa_host_core::start_failure::{host_problem_reason, FailureSide};
 use dsa_host_core::ui_language::UiLanguage;
@@ -498,7 +498,7 @@ fn fr14_a_host_side_start_failure_does_not_blame_the_image() {
     assert!(state.on_trial, "still on trial");
     assert!(state.failed.is_empty(), "not marked as failed");
     assert_eq!(android.session.state(), SessionState::Stopped);
-    let reason = UserAndroid::last_reason(&android).unwrap();
+    let reason = UserGuest::last_reason(&android).unwrap();
     assert_eq!(
         host_problem_reason(&reason),
         Some("16.0.2 does not boot"),
@@ -592,7 +592,7 @@ fn fr14_nfr5_a_trial_the_vm_worker_ended_stays_open_and_the_next_start_tries_the
     assert_eq!(state.current.version, "16.0.2", "not rolled back");
     assert!(state.on_trial, "still on trial");
     assert!(state.failed.is_empty(), "not marked as failed");
-    let reason = UserAndroid::last_reason(&android).unwrap();
+    let reason = UserGuest::last_reason(&android).unwrap();
     assert!(
         host_problem_reason(&reason).is_some_and(|why| why.contains("VM worker")),
         "the status says it is a host problem, with its reason: {reason}"
@@ -655,7 +655,7 @@ fn fr14_a_boot_whose_guest_never_ran_does_not_blame_the_image() {
         store.image_dir("16.0.2").is_dir(),
         "the image is kept, not discarded"
     );
-    let reason = UserAndroid::last_reason(&android).unwrap();
+    let reason = UserGuest::last_reason(&android).unwrap();
     let why =
         host_problem_reason(&reason).unwrap_or_else(|| panic!("not a host problem: {reason}"));
     assert!(why.contains("printed nothing"), "{why}");
@@ -690,7 +690,7 @@ fn fr14_a_boot_whose_guest_never_ran_is_retried_once_with_the_same_image() {
     assert_eq!(state.current.version, "16.0.2");
     assert!(state.on_trial, "still on trial");
     assert!(state.failed.is_empty(), "not marked as failed");
-    let reason = UserAndroid::last_reason(&android).unwrap();
+    let reason = UserGuest::last_reason(&android).unwrap();
     let why =
         host_problem_reason(&reason).unwrap_or_else(|| panic!("not a host problem: {reason}"));
     assert!(why.contains("printed nothing"), "{why}");

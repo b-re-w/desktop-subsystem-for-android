@@ -23,6 +23,8 @@ dsx-process.workspace = true
 # The local API's messages, handshake and codec.
 dsx-protocol.workspace = true
 dsx-transport.workspace = true
+# The kept list of a guest's apps is the local API's own message, encoded with prost.
+prost.workspace = true
 # The lists the project publishes are signed with Ed25519.
 ed25519-dalek = "2"
 # The program list and the settings files are JSON.

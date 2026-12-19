@@ -29,7 +29,9 @@ use crate::android_api::{
 use crate::apk::{self, InstallOutcome, InstallPart, InstallStatus, InstalledPackage};
 use crate::arm_translation::{GuestArmTranslation, Package};
 use crate::gapps::{self, GuestGapps};
-use crate::host_api::{ClientError, HostApiService, UpdateProgram, UserAndroid, UserAndroids};
+use crate::host_api::{
+    ClientError, HostApiService, UpdateProgram, UserAndroid, UserAndroids, UserGuest, UserGuests,
+};
 use crate::host_api_conformance::{connect, facts, WAIT};
 use crate::session::SessionState;
 use crate::settings::{MemorySettings, Settings, SettingsStore};
@@ -352,7 +354,10 @@ pub struct RunningService {
 }
 
 impl RunningService {
-    pub fn start(listener: Box<dyn LocalListener>, androids: Arc<dyn UserAndroids>) -> Self {
+    pub fn start(
+        listener: Box<dyn LocalListener>,
+        androids: Arc<dyn UserGuests<dyn UserAndroid>>,
+    ) -> Self {
         Self::start_service(
             listener,
             HostApiService::new(androids, "test service").with_android_part::<FakeAndroid>(),
@@ -362,7 +367,7 @@ impl RunningService {
     /// A service that answers `dsa update` with `program`.
     pub fn start_updating(
         listener: Box<dyn LocalListener>,
-        androids: Arc<dyn UserAndroids>,
+        androids: Arc<dyn UserGuests<dyn UserAndroid>>,
         program: Arc<dyn UpdateProgram>,
     ) -> Self {
         let service = HostApiService::new(androids, "test service")

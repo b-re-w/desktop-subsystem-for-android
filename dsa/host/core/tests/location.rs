@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::android_api::conformance::RunningService;
-use dsa_host_core::host_api::{HostApiClient, PerUser, UserAndroid};
+use dsa_host_core::host_api::{HostApiClient, PerUser, UserAndroid, UserGuest};
 use dsa_host_core::ime::ImeEvent;
 use dsa_host_core::input::PointerEvent;
 use dsa_host_core::keys::KeyEvent;
@@ -372,41 +372,57 @@ impl Locating {
     }
 }
 
-impl UserAndroid for Locating {
+impl UserGuest for Locating {
+    type Subsystem = dsa_host_core::host_api::Dsa;
+
     fn state(&self) -> SessionState {
         SessionState::Active
     }
+
     fn last_reason(&self) -> Option<String> {
         None
     }
+
     fn start(&self) {}
+
     fn stop(&self) {}
+
     fn pointer(&self, _: &PointerEvent) -> Result<(), TaskRequestError> {
         Ok(())
     }
+
     fn key(&self, _: &KeyEvent) -> Result<(), TaskRequestError> {
         Ok(())
     }
+
     fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
         Ok(())
     }
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
     ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
         Ok(())
     }
+
     fn share_clipboard(&self, _: bool) {}
-    fn host_clipboard(&self, _: String) {}
-    fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
-        None
-    }
+
     fn watch_location(&self) -> Option<dsa_host_core::queue::Receiver<Wanted>> {
         Some(self.hub.lock().unwrap().watch())
     }
+
     fn host_location(&self, event: LocationEvent) {
         self.received.lock().unwrap().push(event);
         self.told.ring();
+    }
+}
+
+impl UserAndroid for Locating {
+    fn host_clipboard(&self, _: String) {}
+
+    fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
+        None
     }
 }
 

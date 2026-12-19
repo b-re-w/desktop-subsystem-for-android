@@ -28,7 +28,7 @@ use dsa_host_core::device_identity::{BootIdentity, FileDeviceIdentities, ImageBu
 use dsa_host_core::diagnostics::HostFile;
 use dsa_host_core::direct_mapped_disk::{DirectMappedImages, Store};
 use dsa_host_core::handshake::ControlHandshake;
-use dsa_host_core::host_api::{NetworkStatus, PerUser, ServiceFacts, UserAndroid, UserAndroids};
+use dsa_host_core::host_api::{NetworkStatus, PerUser, ServiceFacts, UserAndroid, UserGuests};
 use dsa_host_core::host_config::{service_file_settings, updates_config, HostConfigFile};
 use dsa_host_core::host_paths::HostPaths;
 use dsa_host_core::input_trace::guest_traces_input;
@@ -888,7 +888,7 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
             dsa_host_core::arm_translation::default_package(&dir)
         }));
     if let Some(source) = android_version {
-        service = service.with_android_version(source);
+        service = service.with_guest_version(source);
     }
     // Whether this computer's polkit records the administrator who approved a root request:
     // read from polkit when the service starts and again when polkit is upgraded.
