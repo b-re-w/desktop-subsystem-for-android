@@ -112,7 +112,8 @@ fn fr2_crosvm_starts_resizes_freezes_and_stops_the_vm() {
         .start(&secret)
         .unwrap_or_else(|why| panic!("{why}\n{:?}", launcher.diagnostics()));
     assert!(launcher.vm_id().is_some());
-    assert_eq!(launcher.memory_range_mb(), Some((512, 1024)));
+    let growth = launcher.memory_growth().expect("the VM grows");
+    assert_eq!((growth.current_mb(), growth.max_mb()), (512, 1024));
     // Retried while the guest's drivers come up; crosvm takes a virtio-mem request at once.
     let deadline = Instant::now() + Duration::from_secs(60);
     while let Err(why) = launcher.set_memory_mb(768) {

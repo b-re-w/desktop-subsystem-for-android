@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use dsa_host_core::host_config::HostConfigFile;
-use dsa_host_core::memory::start_mb;
+use dsa_host_vm::vm_memory::start_mb;
 use dsa_host_windows::host_config::{
     expand_locations, page_reporting_order_for_build, profile_disk, HostConfig,
 };

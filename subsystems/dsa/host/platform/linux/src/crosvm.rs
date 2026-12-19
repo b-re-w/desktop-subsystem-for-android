@@ -135,7 +135,7 @@ pub struct VmConfig {
     /// The user's add-on disk, attached read only: the images of the add-ons they installed.
     pub addon_disk: Option<PathBuf>,
     /// The disk the guest's zram writes its coldest pages to (a sparse raw file the host makes
-    /// new at each start, `dsa_host_core::disk::zram_backing`), attached writable after every
+    /// new at each start, `dsa_host_vm::disk::zram_backing`), attached writable after every
     /// other disk. With none zram keeps all it holds in memory.
     pub zram_disk: Option<PathBuf>,
     /// The guest's vsock address. Unique on the machine while the VM runs.
@@ -211,11 +211,11 @@ pub fn guest_phys_bits(arch: GuestArch, cpuinfo: &str) -> Option<u32> {
     }
 }
 
-/// How a direct-mapped boot attaches the read-only disks (`dsa_host_core::direct_mapped`).
+/// How a direct-mapped boot attaches the read-only disks (`dsa_host_vm::direct_mapped`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectMapped {
     /// The image's support for the mode: the mount table it boots with.
-    pub support: dsa_host_core::direct_mapped::ImageSupport,
+    pub support: dsa_host_vm::direct_mapped::ImageSupport,
     /// Whether the add-on disk is persistent memory too: only one in the layout the mode maps,
     /// with a partition over each image.
     pub addons: bool,
@@ -243,7 +243,7 @@ impl std::error::Error for ConfigError {}
 
 /// The pstore/blk settings for the kernel command line: the partition by its UUID, the same
 /// disk layout as on every host.
-pub use dsa_host_core::disk::pstore::KERNEL_CMDLINE as PSTORE_CMDLINE;
+pub use dsa_host_vm::disk::pstore::KERNEL_CMDLINE as PSTORE_CMDLINE;
 
 /// What the host writes to the console's input so the guest's kernel leaves its file systems
 /// clean, for a guest whose Android does not shut itself down. On the virtio console (`hvc0`) a
@@ -359,9 +359,9 @@ impl VmConfig {
         // crosvm takes back each reported range by itself, so there is no fault cluster.
         let mut cmdline = format!(
             "panic=-1 sysrq_always_enabled=1 {} {} {}",
-            dsa_host_core::memory::page_reporting_cmdline(self.page_reporting_order, 0),
+            dsa_host_vm::vm_memory::page_reporting_cmdline(self.page_reporting_order, 0),
             MEMORY_HOTPLUG_CMDLINE,
-            dsa_host_core::memory::guest_boot_memory_cmdline(self.arch.core())
+            dsa_host_vm::vm_memory::guest_boot_memory_cmdline(self.arch.core())
         );
         if self.pstore_disk.is_some() {
             cmdline.push(' ');
@@ -372,7 +372,7 @@ impl VmConfig {
             &self.arch.boot_devices(&self.disk_slots()),
         );
         if let Some(mapped) = &self.direct_mapped {
-            image = dsa_host_core::direct_mapped::kernel_cmdline(
+            image = dsa_host_vm::direct_mapped::kernel_cmdline(
                 &image,
                 PERSISTENT_MEMORY_BOOT_DEVICE,
                 &mapped.support,
@@ -678,10 +678,10 @@ mod tests {
 
     fn direct_mapped(addons: bool) -> DirectMapped {
         DirectMapped {
-            support: dsa_host_core::direct_mapped::ImageSupport {
+            support: dsa_host_vm::direct_mapped::ImageSupport {
                 fstab_suffix: "dsa_dax".into(),
-                system_disk: dsa_host_core::direct_mapped_disk::SystemDisk {
-                    format: dsa_host_core::direct_mapped_disk::FORMAT,
+                system_disk: dsa_host_vm::direct_mapped_disk::SystemDisk {
+                    format: dsa_host_vm::direct_mapped_disk::FORMAT,
                     bytes: 2304 << 20,
                     sha256: "ab".repeat(32),
                     super_bytes: 2048 << 20,

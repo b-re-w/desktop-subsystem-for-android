@@ -1,10 +1,10 @@
 //! The disks of the host's direct-mapped mode on Windows: the uncompressed system disk the
 //! service makes, and the add-on disk, attached as Hyper-V virtual persistent memory (see
-//! `dsa_host_core::direct_mapped`).
+//! `dsa_host_vm::direct_mapped`).
 //!
 //! Virtual persistent memory maps its file into the VM as it is, so it takes a flat image: a
 //! fixed VHD (HCS's `Vhd1`), the disk's bytes followed by a 512-byte footer. The add-on disk is
-//! one already. The system disk is the copy `dsa_host_core::direct_mapped_disk` makes from the
+//! one already. The system disk is the copy `dsa_host_vm::direct_mapped_disk` makes from the
 //! image's `system.vhdx` in the background, after the image's download was checked, with its
 //! read-only partitions uncompressed, and checks against the hash the image's signed
 //! `image.json` gives. It is kept in the machine's DSA folder, in `direct-mapped`
@@ -19,7 +19,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Arc;
 
-use dsa_host_core::direct_mapped_disk::{
+use dsa_host_vm::direct_mapped_disk::{
     worker::{image_version, CurrentImage},
     DirectMappedImages, Store,
 };
@@ -94,7 +94,7 @@ pub fn lower_this_thread() -> Result<(), String> {
 pub fn start(
     folder: &Path,
     current: CurrentImage,
-    log: dsa_host_core::direct_mapped_disk::worker::Log,
+    log: dsa_host_vm::direct_mapped_disk::worker::Log,
 ) -> Arc<DirectMappedImages> {
     if let Err(why) = fs::create_dir_all(folder) {
         log(&format!(

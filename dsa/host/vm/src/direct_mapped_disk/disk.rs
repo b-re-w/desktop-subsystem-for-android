@@ -24,7 +24,7 @@ use std::io::Write;
 use super::erofs_read::Reader;
 use super::erofs_write;
 use super::ReadAt;
-use crate::diagnostics::crc32;
+use dsa_host_core::diagnostics::crc32;
 
 const SECTOR: u64 = 512;
 /// The disk is a whole number of these: Linux maps persistent memory in 2 MiB sections.

@@ -3361,7 +3361,7 @@ fn nfr1_nfr2_the_direct_mapped_disks_are_measured_against_the_cached_ones_on_the
         ));
     }
     let made_in = waited.elapsed();
-    let (_, before) = dsa_host_core::direct_mapped_disk::file_sha256(&copy).unwrap();
+    let (_, before) = dsa_host_vm::direct_mapped_disk::file_sha256(&copy).unwrap();
     let made = format!(
         "{} bytes, ready {} s after Android first booted with Google Play; SHA-256 {before}",
         std::fs::metadata(&copy).map(|m| m.len()).unwrap_or(0),
@@ -3476,7 +3476,7 @@ fn nfr1_nfr2_the_direct_mapped_disks_are_measured_against_the_cached_ones_on_the
     }
     let mapped = one_window_readings(&mut boot, "direct-mapped");
     let mapped_crosvm = crosvm_resident();
-    let (_, after_boot) = dsa_host_core::direct_mapped_disk::file_sha256(&copy).unwrap();
+    let (_, after_boot) = dsa_host_vm::direct_mapped_disk::file_sha256(&copy).unwrap();
     if after_boot != before {
         boot.fail(format!(
             "the direct-mapped system disk changed while the guest mapped it: SHA-256 {before} \

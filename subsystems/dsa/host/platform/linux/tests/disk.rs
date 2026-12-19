@@ -37,9 +37,9 @@ use std::time::{Duration, Instant};
 use boot_check::adb::Adb;
 use boot_check::{lock, Process as Service, Watchdog};
 use dsa_host_core::android_settings::{AndroidOptions, AndroidOptionsOf};
-use dsa_host_core::disk::gpt;
 use dsa_host_core::guest_log::LogFilter;
 use dsa_host_core::host_api::HostApiClient;
+use dsa_host_vm::disk::gpt;
 
 const GIB: u64 = 1 << 30;
 const MIB: u64 = 1 << 20;

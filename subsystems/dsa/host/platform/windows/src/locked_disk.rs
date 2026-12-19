@@ -1,5 +1,5 @@
 //! The user's disk file opened so that nobody else can change it: the file calls behind
-//! `dsa_host_core::disk::free_space`.
+//! `dsa_host_vm::disk::free_space`.
 //!
 //! Opening it fails while anything else has the file open, such as a VM or an attached disk,
 //! and nothing else can open it until this is dropped. So what was read is what is there.
@@ -10,7 +10,7 @@ use std::os::windows::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 
-use dsa_host_core::disk::free_space::{DiskFile, FreeRange};
+use dsa_host_vm::disk::free_space::{DiskFile, FreeRange};
 
 use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SHARING_VIOLATION, HANDLE};
 use windows_sys::Win32::Storage::FileSystem::{

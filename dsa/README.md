@@ -8,7 +8,7 @@ shares is in `dsx/`.
 | Folder | Language | What it holds |
 |---|---|---|
 | `kernel/` | config, shell | The guest kernel of the VM: its configuration, with binder built in, the patches it takes and its build |
-| `host/vm/` | Rust | `dsa-host-vm`: what the host does only for the VM, on every host: the boot plan, the boot files, the bootconfig and the idle VM trim |
+| `host/vm/` | Rust | `dsa-host-vm`: what the host does only for the VM, on every host: the boot plan, the boot files, the bootconfig, the idle VM trim, the VM's memory sizing and growth, the user's disk and its VHDX, the direct-mapped system disk, verified boot and the release tool (`dsa-release`) |
 
 The host's crates, which used to be here, are in `subsystems/dsa/host/`. They form one Rust
 workspace with the guest's crates and `host/vm/`, `subsystems/dsa/Cargo.toml`. Build and test them from that

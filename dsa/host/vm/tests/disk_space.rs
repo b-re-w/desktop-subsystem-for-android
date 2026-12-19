@@ -7,15 +7,15 @@ use std::fs::{File, OpenOptions};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use dsa_host_core::disk::gpt::{grow_last_partition, partitions};
-use dsa_host_core::disk::space::{
+use dsa_host_vm::disk::gpt::{grow_last_partition, partitions};
+use dsa_host_vm::disk::space::{
     after_stop, compact_decision, data_space_bootconfig, disk_room, grow_step_bytes, limit_bytes,
     plan_data_disk, room_bytes, room_changed, target_disk_bytes, volume_moved, DataDiskPlan,
     GuestSpace, HostVolume, Released, Returned, SpaceFollower, COMPACT_SLACK, DATA_DISK_OVERHEAD,
     DATA_SPACE_BOOTCONFIG_KEY, FOLLOW_STEP, GIB, GROW_BELOW, GROW_STEP_MAX, GROW_STEP_MIN,
     HOST_MARGIN, LARGEST_DATA_DISK, MIB, RELEASE_SLACK, ROOM_STEP,
 };
-use dsa_host_core::disk::{fit_data_disk, fitted_sizes, DiskBackend, DATA_PARTITION};
+use dsa_host_vm::disk::{fit_data_disk, fitted_sizes, DiskBackend, DATA_PARTITION};
 
 const SECTOR: u64 = 512;
 

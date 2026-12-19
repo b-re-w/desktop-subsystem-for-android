@@ -24,42 +24,6 @@ use crate::update::program::ReleaseChannel;
 use crate::update::service::UpdatesConfig;
 use crate::update::store::ImageStore;
 
-/// The VM's memory when the configuration names none and the user set no limit, in MiB: what
-/// it boots with, before it grows. 1.5 GiB rather than 2 or 3: the guest kernel keeps 64 bytes
-/// of page records for every 4 KiB page it boots with, resident for as long as the VM runs
-/// (48 MiB for 3 GiB, 32 MiB for 2 GiB, 24 MiB for 1.5 GiB), and the first zram device is sized
-/// to the boot memory, so its slot table shrinks with it too. Memory added later costs its page
-/// records only once it is added. A guest with Google Play grows once or twice after boot
-/// instead, and keeps the records of what it added until the VM stops.
-pub const DEFAULT_MEMORY_MB: u32 = 1536;
-
-/// Whether "automatic" sizes the VM to the computer (its memory less what the host keeps, see
-/// [`automatic_vm_memory_mb`]) rather than [`DEFAULT_MEMORY_MB`]. Off for now: the guest
-/// kernel keeps its page records for the VM's whole maximum resident, about 1.6% of it (some
-/// 460 MiB for a 29.5 GiB VM), so a large maximum raises idle memory until that cost is
-/// measured and accepted.
-///
-/// [`automatic_vm_memory_mb`]: crate::memory::automatic_vm_memory_mb
-pub const SIZE_TO_COMPUTER: bool = false;
-
-/// The VM's memory in MiB for a user whose limit is `limit_mb` (0 for automatic), on a
-/// computer with `total_mb` of memory when that is known: their limit, never more than the
-/// computer has, else [`DEFAULT_MEMORY_MB`] (or the computer's size, with
-/// [`SIZE_TO_COMPUTER`]).
-pub fn sized_memory_mb(limit_mb: u32, total_mb: Option<u64>) -> u32 {
-    if limit_mb == 0 && !SIZE_TO_COMPUTER {
-        return DEFAULT_MEMORY_MB;
-    }
-    match total_mb {
-        Some(total_mb) => {
-            let sized = crate::memory::vm_memory_mb(total_mb, limit_mb);
-            u32::try_from(sized).unwrap_or(u32::MAX)
-        }
-        None if limit_mb > 0 => limit_mb,
-        None => DEFAULT_MEMORY_MB,
-    }
-}
-
 pub fn default_vm_name() -> String {
     "dsa-android".into()
 }

@@ -381,7 +381,7 @@ pub fn signed_disk(top_key: &TestKey) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 
 /// The SHA-256 of `data`, in hexadecimal.
 pub fn hex_sha256(data: &[u8]) -> String {
-    crate::hex::encode(&Sha256::digest(data))
+    dsa_host_core::hex::encode(&Sha256::digest(data))
 }
 
 /// What the image build records of the host's copy of `disk`, the direct-mapped mode's disk.

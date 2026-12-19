@@ -11,7 +11,7 @@ use dsa_host_core::android_settings::{AndroidMachineOptions, AndroidSettings};
 use dsa_host_core::apk::{self, InstallPart, InstallStatus};
 use dsa_host_core::apps::UninstallStatus;
 use dsa_host_core::background::{BackgroundCommand, BackgroundEvent, MediaCommand, Playback};
-use dsa_host_core::disk::space::{
+use dsa_host_core::disk_room::{
     disk_room, DiskFacts, GuestSpace, HostVolume, VolumeChanged, GIB, HOST_MARGIN,
 };
 use dsa_host_core::handshake::ControlHandshake;
@@ -315,8 +315,11 @@ impl GuestLauncher for FakeLauncher {
         missing
     }
 
-    fn memory_range_mb(&self) -> Option<(u64, u64)> {
-        self.0.lock().unwrap().memory_range
+    fn memory_growth(&self) -> Option<Box<dyn dsa_host_core::memory::GuestMemoryGrowth>> {
+        let (base, max) = self.0.lock().unwrap().memory_range?;
+        Some(Box::new(dsa_host_vm::vm_memory::MemoryGrowth::new(
+            base, max,
+        )))
     }
 
     fn set_memory_mb(&mut self, mb: u64) -> Result<(), String> {

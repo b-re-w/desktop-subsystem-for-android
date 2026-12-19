@@ -6,8 +6,8 @@ use std::cell::RefCell;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
-use dsa_host_core::disk::gpt::partitions;
-use dsa_host_core::disk::{
+use dsa_host_vm::disk::gpt::partitions;
+use dsa_host_vm::disk::{
     bring_disk_to, disk_image_version, record_disk_image_version, version_file, DiskBackend,
 };
 

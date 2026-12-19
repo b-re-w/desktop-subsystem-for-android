@@ -2,9 +2,7 @@
 
 use std::path::Path;
 
-use dsa_host_core::host_config::{
-    check_image_sources, expand_locations, sized_memory_mb, UpdateSettings, DEFAULT_MEMORY_MB,
-};
+use dsa_host_core::host_config::{check_image_sources, expand_locations, UpdateSettings};
 use dsa_host_core::update::program::ReleaseChannel;
 
 fn update(program_list_url: Option<&str>) -> UpdateSettings {
@@ -34,23 +32,6 @@ fn fr19_updates_need_a_store_and_a_folder_for_setup_files() {
     assert!(check_image_sources(system, None, None, Some(&update(None))).is_err());
     let program = update(Some("https://example.invalid/program.json"));
     assert!(check_image_sources(system, None, None, Some(&program)).is_err());
-}
-
-#[test]
-fn fr19_automatic_memory_is_the_default_size() {
-    assert_eq!(sized_memory_mb(0, Some(65536)), DEFAULT_MEMORY_MB);
-    assert_eq!(sized_memory_mb(2048, None), 2048);
-}
-
-#[test]
-fn nfr2_the_vm_boots_at_one_and_a_half_gib_and_grows_from_there() {
-    // The page records the guest kernel keeps for its boot memory stay resident while the VM
-    // runs, so the VM boots small and grows instead.
-    assert_eq!(DEFAULT_MEMORY_MB, 1536);
-    assert_eq!(sized_memory_mb(0, Some(32768)), 1536);
-    assert_eq!(sized_memory_mb(0, None), 1536);
-    // A user's limit is how far the VM grows, never less than the least a VM is given.
-    assert_eq!(sized_memory_mb(2048, None), 2048);
 }
 
 #[test]

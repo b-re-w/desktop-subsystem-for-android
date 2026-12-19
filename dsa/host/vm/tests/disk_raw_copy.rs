@@ -4,8 +4,8 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-use dsa_host_core::direct_mapped_disk::file_sha256;
-use dsa_host_core::disk::raw_copy::{
+use dsa_host_vm::direct_mapped_disk::file_sha256;
+use dsa_host_vm::disk::raw_copy::{
     checked_raw_copy, expected_raw, raw_copy_is_checked, raw_record, verify_raw_copy,
 };
 

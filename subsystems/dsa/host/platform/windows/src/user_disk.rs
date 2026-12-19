@@ -10,7 +10,7 @@
 use std::io;
 use std::path::Path;
 
-use dsa_host_core::disk::DiskBackend;
+use dsa_host_vm::disk::DiskBackend;
 
 use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS, HANDLE, HLOCAL};
 use windows_sys::Win32::Security::Authorization::{
@@ -125,14 +125,14 @@ pub fn prepare_user_disk_folder(disk: &Path, protect: bool) -> Result<(), String
 }
 
 /// Brings the user's disk to `version`, from the image's disk `template`: the rules are the
-/// host core's ([`dsa_host_core::disk::bring_disk_to`]), run on attached VHDX disks.
+/// host core's ([`dsa_host_vm::disk::bring_disk_to`]), run on attached VHDX disks.
 pub fn bring_disk_to(disk: &Path, template: &Path, version: &str) -> Result<(), String> {
-    dsa_host_core::disk::bring_disk_to(&VhdxBackend, disk, template, version)
+    dsa_host_vm::disk::bring_disk_to(&VhdxBackend, disk, template, version)
 }
 
 /// Whether `path` is a VHDX file, which starts with its signature.
 fn is_vhdx(path: &Path) -> Result<bool, String> {
-    dsa_host_core::vhdx::is_vhdx(path).map_err(|e| format!("opening {}: {e}", path.display()))
+    dsa_host_vm::vhdx::is_vhdx(path).map_err(|e| format!("opening {}: {e}", path.display()))
 }
 
 /// The user's disks as attached VHDX files: the disk core's backend on Windows.

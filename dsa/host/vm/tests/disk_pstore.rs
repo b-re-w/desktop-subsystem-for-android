@@ -3,8 +3,8 @@
 use std::io::Cursor;
 use std::path::PathBuf;
 
-use dsa_host_core::disk::gpt::{partitions, SECTOR};
-use dsa_host_core::disk::pstore::{
+use dsa_host_vm::disk::gpt::{partitions, SECTOR};
+use dsa_host_vm::disk::pstore::{
     ensure, ensure_raw, image, raw_image, DISK_BYTES, FILE_BYTES, KERNEL_CMDLINE,
     PARTITION_FIRST_SECTOR, PARTITION_LAST_SECTOR, PARTITION_NAME, PARTITION_UUID,
 };

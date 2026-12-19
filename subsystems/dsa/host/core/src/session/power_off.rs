@@ -139,7 +139,7 @@ pub(super) fn android_share(timeout: Duration) -> Duration {
 #[derive(Debug, PartialEq, Eq)]
 enum Outcome {
     /// The VM ended by itself, and how, as the launcher tells it. Whether Android left `/data`
-    /// clean is another matter, which its disk says ([`crate::disk::left_clean`]).
+    /// clean is another matter, which its disk says (the VM structure's `disk::left_clean`).
     Ended(String),
     /// It did not within the time.
     TooLate,
