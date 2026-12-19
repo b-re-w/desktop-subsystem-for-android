@@ -12,11 +12,15 @@
 struct hosted_left {
 	unsigned long reason;
 	/*
-	 * HOSTED_LEFT_MEMORY: the address that was touched. HOSTED_LEFT_FAULT with the debug
-	 * exception (1): what the processor says of it, as the bits of DR6 (0 when it said nothing).
+	 * HOSTED_LEFT_MEMORY: the address that was touched. HOSTED_LEFT_FAULT on x86-64 with the
+	 * debug exception (1): what the processor says of it, as the bits of DR6 (0 when it said
+	 * nothing). HOSTED_LEFT_FAULT on ARM64: the address the exception was about (FAR), or 0.
 	 */
 	unsigned long address;
-	/* HOSTED_LEFT_MEMORY: HOSTED_ACCESS_* of the touch. HOSTED_LEFT_FAULT: the vector. */
+	/*
+	 * HOSTED_LEFT_MEMORY: HOSTED_ACCESS_* of the touch. HOSTED_LEFT_FAULT: the vector on x86-64,
+	 * the syndrome (ESR) on ARM64.
+	 */
 	unsigned long detail;
 };
 

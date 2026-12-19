@@ -1582,6 +1582,12 @@ extern "sysv64" fn guest_debug(thread: u64, registers: *const u64) -> u64 {
 /// How many words `guest_debug` reads: DR0 to DR3, then DR7 (`HOSTED_DEBUG_WORDS`).
 const DEBUG_WORDS: usize = 5;
 
+/// An x86-64 kernel reads its processor with `cpuid` itself, so the host writes no ID
+/// registers for it.
+extern "sysv64" fn processor_ids(_ids: *mut u64) -> u64 {
+    0
+}
+
 /// An interrupt waits for the kernel's `processor`: a thread whose code runs on it is brought
 /// back for it, and the processor is brought to it if it runs the kernel's own code. The
 /// kernel's timer calls this from its own thread.
