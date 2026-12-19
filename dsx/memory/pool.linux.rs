@@ -297,10 +297,9 @@ impl PoolFile {
     fn check(&self, at: u64, len: u64) -> Result<()> {
         match at.checked_add(len) {
             Some(end) if end <= self.len => Ok(()),
-            _ => Err(Error::new(
-                ErrorKind::InvalidInput,
-                "the range is not inside the pool",
-            )),
+            // No message: a guest process reads the pool from a signal handler, which takes nothing
+            // from the program's allocator.
+            _ => Err(ErrorKind::InvalidInput.into()),
         }
     }
 

@@ -74,7 +74,7 @@ fn fr51_a_mapped_file_is_the_hosts_own_pages_of_it() {
     };
     // From inside the first view of the file to its end in the third.
     space
-        .apply(&compartment, &[code_page, map(31, 3, Access::READ)])
+        .apply(&compartment, [code_page, map(31, 3, Access::READ)])
         .unwrap();
     let run = |page: u64| {
         let mut thread = compartment.thread(CODE_AT, DATA_AT + page * PAGE).unwrap();
@@ -91,7 +91,7 @@ fn fr51_a_mapped_file_is_the_hosts_own_pages_of_it() {
     space
         .apply(
             &compartment,
-            &[
+            [
                 map(2, 15, Access::READ_WRITE),
                 map(1, 33, Access::READ_WRITE),
             ],
@@ -121,12 +121,12 @@ fn fr51_a_mapped_file_is_the_hosts_own_pages_of_it() {
 
     // A page the file does not have is refused, and so is every page once none is mapped.
     assert!(space
-        .apply(&compartment, &[map(1, 34, Access::READ)])
+        .apply(&compartment, [map(1, 34, Access::READ)])
         .is_err());
     space
         .apply(
             &compartment,
-            &[Change::Unmap {
+            [Change::Unmap {
                 guest: DATA_AT,
                 pages: 64,
             }],
@@ -134,7 +134,7 @@ fn fr51_a_mapped_file_is_the_hosts_own_pages_of_it() {
         .unwrap();
     assert_eq!(run(15), refused(15));
     assert!(space
-        .apply(&compartment, &[map(1, 34, Access::READ)])
+        .apply(&compartment, [map(1, 34, Access::READ)])
         .is_err());
     // Nothing of the file is held then: it can be made shorter once its memory is let go.
     assert!(file.set_len(PAGE).is_err());
