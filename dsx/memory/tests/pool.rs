@@ -361,43 +361,87 @@ fn fr52_a_process_the_owner_starts_does_not_inherit_the_pool() {
 }
 
 /// What the host set aside for a piece goes back once the kernel gave the piece back and the last
-/// process that was given it took it back: nothing holds a piece nobody maps.
+/// process that was given it took it back: nothing holds a piece nobody maps. A section's commit
+/// is the system's, not a process's, so the test asks the section itself who holds it: a handle
+/// kept to watch it is the only one left, and no view of it is mapped, so closing that handle
+/// ends the section and its commit.
 #[test]
 fn nfr1_a_pieces_commit_goes_back_when_the_last_process_lets_go_of_it() {
-    const PIECES: u64 = 1024;
+    const PIECES: u64 = 4;
     let pool = Pool::create(PIECES * VIEW).unwrap();
-    let before = commit_total();
     pool.commit(0, PIECES * VIEW).unwrap();
     let there = opened(&pool);
-    let made = commit_total().saturating_sub(before);
-    assert!(made >= PIECES * VIEW / 2, "{made} bytes set aside");
+    let watched: Vec<HANDLE> = (0..PIECES)
+        .map(|piece| duplicate(pool.piece(piece * VIEW).expect("committed").0 as HANDLE))
+        .collect();
+    for &one in &watched {
+        assert_eq!(
+            handles(one),
+            3,
+            "the maker's, the process's and the watcher's"
+        );
+    }
+    assert_eq!(mapped(&there, PIECES), PIECES as usize);
     let gone = pool.give_back(0, PIECES * VIEW).unwrap();
     assert_eq!(gone.len(), PIECES as usize);
     assert_eq!(pool.committed(), 0);
-    assert!(
-        commit_total() > before + made / 2,
-        "the process that was given the pieces still holds them"
-    );
+    assert_eq!(mapped(&pool, PIECES), 0, "the maker has no view left");
+    for &one in &watched {
+        assert_eq!(
+            handles(one),
+            2,
+            "the process that was given it still holds it"
+        );
+    }
     let mut read = [1; 1];
     there.read(VIEW, &mut read).unwrap();
     assert_eq!(read, [0]);
     for (at, _) in gone {
         there.take(at).unwrap();
     }
-    assert!(
-        commit_total() < before + made / 2,
-        "taken back by the last process, the pieces are gone"
-    );
+    assert_eq!(mapped(&there, PIECES), 0);
+    for one in watched {
+        assert_eq!(handles(one), 1, "nobody but the watcher holds the piece");
+        // SAFETY: the handle was made above for this test alone.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(one) };
+    }
 }
 
-/// How much memory the host has set aside for all its processes now, in bytes.
-fn commit_total() -> u64 {
-    use windows_sys::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
-    // SAFETY: zeros are a value of the type, and the call fills it.
-    let mut about: PERFORMANCE_INFORMATION = unsafe { std::mem::zeroed() };
-    // SAFETY: the structure is the size given.
-    let done =
-        unsafe { GetPerformanceInfo(&mut about, size_of::<PERFORMANCE_INFORMATION>() as u32) };
+/// A second handle of this process to the object of `handle`.
+fn duplicate(handle: HANDLE) -> HANDLE {
+    use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS};
+    let mut own: HANDLE = std::ptr::null_mut();
+    // SAFETY: a second handle of this process to the same object.
+    let done = unsafe {
+        DuplicateHandle(
+            GetCurrentProcess(),
+            handle,
+            GetCurrentProcess(),
+            &mut own,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+    };
     assert_ne!(done, 0);
-    about.CommitTotal as u64 * about.PageSize as u64
+    own
+}
+
+/// How many handles, of any process, the object of `handle` has.
+fn handles(handle: HANDLE) -> u32 {
+    use windows_sys::Wdk::Foundation::{NtQueryObject, ObjectBasicInformation};
+    use windows_sys::Win32::System::WindowsProgramming::PUBLIC_OBJECT_BASIC_INFORMATION;
+    let mut about = PUBLIC_OBJECT_BASIC_INFORMATION::default();
+    // SAFETY: the structure is the size given, and the handle is this process's.
+    let status = unsafe {
+        NtQueryObject(
+            handle,
+            ObjectBasicInformation,
+            (&raw mut about).cast(),
+            size_of::<PUBLIC_OBJECT_BASIC_INFORMATION>() as u32,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(status, 0);
+    about.HandleCount
 }
