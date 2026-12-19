@@ -128,6 +128,11 @@ impl PipeStream {
         })
     }
 
+    /// The pipe itself, to be given to another process. Dropping it closes this process's end.
+    fn into_handle(mut self) -> Option<OwnedHandle> {
+        self.handle.take()
+    }
+
     /// Runs one overlapped read or write and waits for it, at most `timeout`, or until the
     /// closer is used.
     fn overlapped(
@@ -810,8 +815,9 @@ impl LinkListener {
     }
 }
 
-impl Listener for LinkListener {
-    fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
+impl LinkListener {
+    /// Waits for the kernel to open the pipe for a program of the guest.
+    fn accept_stream(&mut self, timeout: Option<Duration>) -> Result<PipeStream, TransportError> {
         let deadline = timeout.map(|timeout| Instant::now() + timeout);
         loop {
             let left = deadline.map(|at| at.saturating_duration_since(Instant::now()));
@@ -839,16 +845,63 @@ impl Listener for LinkListener {
                     continue;
                 }
             }
-            return Ok(match self.form {
-                LinkForm::Messages => Box::new(FramedConnection::new(pipe)),
-                LinkForm::Bytes => Box::new(RawStreamConnection::new(pipe)),
-            });
+            return Ok(pipe);
         }
+    }
+}
+
+impl Listener for LinkListener {
+    fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
+        let pipe = self.accept_stream(timeout)?;
+        Ok(match self.form {
+            LinkForm::Messages => Box::new(FramedConnection::new(pipe)),
+            LinkForm::Bytes => Box::new(RawStreamConnection::new(pipe)),
+        })
     }
 
     fn closer(&self) -> Closer {
         LocalListener::closer(&self.pipe)
     }
+}
+
+/// Takes the guest's connections as [`LinkListener`] does and passes each on as the handle it is,
+/// for another process to serve. Its accept never gives a connection.
+pub struct PassingListener {
+    link: LinkListener,
+    pass: Box<dyn FnMut(OwnedHandle) + Send>,
+}
+
+impl PassingListener {
+    pub fn new(
+        link: LinkListener,
+        pass: impl FnMut(OwnedHandle) + Send + 'static,
+    ) -> PassingListener {
+        PassingListener {
+            link,
+            pass: Box::new(pass),
+        }
+    }
+}
+
+impl Listener for PassingListener {
+    fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
+        let deadline = timeout.map(|timeout| Instant::now() + timeout);
+        loop {
+            let left = deadline.map(|at| at.saturating_duration_since(Instant::now()));
+            if let Some(handle) = self.link.accept_stream(left)?.into_handle() {
+                (self.pass)(handle);
+            }
+        }
+    }
+
+    fn closer(&self) -> Closer {
+        Listener::closer(&self.link)
+    }
+}
+
+/// Serves the bytes of a guest's connection that another process took and gave to this one.
+pub fn given_stream(handle: OwnedHandle) -> Result<Box<dyn Connection>, TransportError> {
+    Ok(Box::new(RawStreamConnection::new(PipeStream::new(handle)?)))
 }
 
 /// The client end.

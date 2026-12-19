@@ -1847,6 +1847,7 @@ impl Compositor {
         let watch_stop = stop.clone();
         let watch_logger = self.logger.clone();
         let task_trim_wake = Arc::clone(&self.trim_wake);
+        let task_presence = self.presence.clone();
         let watcher = thread::Builder::new()
             .name("dsa-wm-tasks".into())
             .spawn(move || {
@@ -1860,6 +1861,11 @@ impl Compositor {
                             let _ = tx.send((request, Instant::now()));
                         }
                         note_tasks(&idle, &event);
+                        if let (Some(presence), ManagerEvent::Task(event)) =
+                            (&task_presence, &event)
+                        {
+                            presence.task_event(event);
+                        }
                         task_trim_wake.ring();
                         watch_events.send(event).is_ok()
                     },

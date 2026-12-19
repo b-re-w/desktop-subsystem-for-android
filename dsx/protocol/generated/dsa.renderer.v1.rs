@@ -112,6 +112,27 @@ pub struct GuestVm {
     #[prost(string, tag = "1")]
     pub vm_id: ::prost::alloc::string::String,
 }
+/// Window manager to renderer: a program of the guest connected, and the renderer serves it
+/// from now on. Where the guest's kernel is a program of the host, the window manager takes
+/// these connections, so that they wait for a renderer that is not running.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GuestStream {
+    #[prost(enumeration = "GuestStreamKind", tag = "1")]
+    pub kind: i32,
+    /// Names the connection in GuestStreamTaken.
+    #[prost(uint64, tag = "2")]
+    pub stream: u64,
+    /// The connection, as a handle in the renderer's process (Windows).
+    #[prost(uint64, tag = "3")]
+    pub handle: u64,
+}
+/// Renderer to window manager: the renderer has the connection. One it never says this of goes
+/// to the next renderer.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GuestStreamTaken {
+    #[prost(uint64, tag = "1")]
+    pub stream: u64,
+}
 /// Renderer to window manager: display `display_id` has a new frame in a color buffer of
 /// `width` x `height` pixels; where does it go? The renderer waits for the Target with the
 /// same `request`.
@@ -304,7 +325,7 @@ pub struct DeviceState {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -350,6 +371,10 @@ pub mod envelope {
         Stop(super::Stop),
         #[prost(message, tag = "19")]
         DeviceState(super::DeviceState),
+        #[prost(message, tag = "20")]
+        GuestStream(super::GuestStream),
+        #[prost(message, tag = "21")]
+        GuestStreamTaken(super::GuestStreamTaken),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.
@@ -629,6 +654,35 @@ impl FramePath {
             "FRAME_PATH_GPU" => Some(Self::Gpu),
             "FRAME_PATH_READ_BACK" => Some(Self::ReadBack),
             "FRAME_PATH_NOWHERE" => Some(Self::Nowhere),
+            _ => None,
+        }
+    }
+}
+/// What a program of the guest connected for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum GuestStreamKind {
+    /// Its graphics commands.
+    Commands = 0,
+    /// The pipe it keeps open for as long as it lives.
+    Process = 1,
+}
+impl GuestStreamKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Commands => "GUEST_STREAM_KIND_COMMANDS",
+            Self::Process => "GUEST_STREAM_KIND_PROCESS",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "GUEST_STREAM_KIND_COMMANDS" => Some(Self::Commands),
+            "GUEST_STREAM_KIND_PROCESS" => Some(Self::Process),
             _ => None,
         }
     }

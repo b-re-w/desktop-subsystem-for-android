@@ -23,12 +23,14 @@ use dsa_host_core::accept_wait::{accept_until_stopped, Hold};
 use dsa_host_core::compositor::{GraphicsRenderer, GraphicsStreamKind};
 use dsa_host_core::loaded_modules::ModuleWatch;
 use dsa_host_core::renderer::{
-    address_from, adopted_started, adoption_refusal, adoption_wait, follow_device_state,
+    address_from, adopted_started, adoption_refusal, adoption_wait, follow_device_state, kind_told,
     open_renderer, HeldTargets, RendererProcessMemory, ServedVm, WindowManagerLeft,
     WindowManagerLink, WINDOW_MANAGER_ARGUMENT,
 };
 use dsa_host_core::vsock_ports::device;
-use dsa_protocol::renderer::types::{envelope::Body, FrameDone, FramePath, Note, Start, Started};
+use dsa_protocol::renderer::types::{
+    envelope::Body, FrameDone, FramePath, GuestStream, GuestStreamTaken, Note, Start, Started,
+};
 use dsa_protocol::renderer::{decode_body, send};
 use dsa_transport::local::LocalListener;
 use dsa_transport::{Connection, Connector, Stop, TransportError};
@@ -43,7 +45,9 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess}
 use super::{adoption_pipe, report_gpu, report_vulkan_driver, request_of, vulkan_driver_of};
 use crate::compositor::adapter::{DisplayPresenter, DisplaySink, GfxstreamAdapter};
 use crate::guest_address::{self, GuestAddress};
-use crate::pipe::{current_user_only_sddl, NamedPipeListener, SameUserPipeConnector};
+use crate::pipe::{
+    current_user_only_sddl, given_stream, NamedPipeListener, OwnedHandle, SameUserPipeConnector,
+};
 use crate::vm_listener::{BindFn, VmBoundListener, VmIdSlot};
 use crate::vulkan_driver::{self, DriverOutcome};
 
@@ -298,6 +302,43 @@ fn serve_port(
             // manager does.
             let _ = accept_until_stopped(&mut listener, &Stop::new(), failed, serve);
         });
+}
+
+/// Serves a connection of the guest's that the window manager took and gave to this process.
+fn serve_given(
+    renderer: &Arc<GfxstreamAdapter>,
+    given: GuestStream,
+    link: &Arc<WindowManagerLink>,
+) {
+    // SAFETY: the window manager duplicated the handle into this process for it to own.
+    let handle = OwnedHandle(given.handle as usize as _);
+    let connection = match given_stream(handle) {
+        Ok(connection) => connection,
+        // Not said to be taken: the next renderer gets it.
+        Err(why) => {
+            link.note(&format!(
+                "a stream of the guest's could not be taken: {why}"
+            ));
+            return;
+        }
+    };
+    let kind = kind_told(given.kind());
+    let (renderer, noting) = (Arc::clone(renderer), Arc::clone(link));
+    let served = thread::Builder::new()
+        .name("dsa-gfx-stream".into())
+        .spawn(move || {
+            if let Err(why) = renderer.serve_stream(kind, connection) {
+                noting.note(&format!("a stream of the guest's ended: {why}"));
+            }
+        });
+    match served {
+        Ok(_) => {
+            link.send(Body::GuestStreamTaken(GuestStreamTaken {
+                stream: given.stream,
+            }));
+        }
+        Err(why) => link.note(&format!("a stream of the guest's has no thread: {why}")),
+    }
 }
 
 /// Runs the renderer for the window manager `args` names, with `renderer` the gfxstream
@@ -672,8 +713,11 @@ fn serve_window_manager(
                 if let Some(id) = id {
                     adapter.serve(id);
                 }
-                vm.set(id);
+                // Where the guest's kernel is a program of the host, the window manager takes
+                // the guest's connections and gives them here.
+                vm.set(id.filter(|id| matches!(id, GuestAddress::Vm(_))));
             }
+            Body::GuestStream(given) => serve_given(adapter, given, link),
             Body::ForgetDisplay(forget) => {
                 DisplayPresenter::forget_display(&**adapter, forget.display_id);
                 sink.forget(forget.display_id);
