@@ -225,6 +225,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fr22_app_info_opens_the_settings_at_the_apps_page() {
+        let package = "org.mozilla.firefox";
+        assert_eq!(
+            app_page_arguments(package),
+            ["--page", "apps", "--app", package].map(String::from)
+        );
+    }
+
+    #[test]
     fn fr12_create_widget_stack_opens_the_widget_picker_for_the_stack() {
         let args = widget_picker_arguments(42);
         assert_eq!(args, ["--page", "widgets", "--stack-with", "42"]);

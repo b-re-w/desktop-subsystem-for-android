@@ -48,6 +48,8 @@ dsa-transport.workspace = true
 dsa-host-core.workspace = true
 dsx-files.workspace = true
 dsx-base.workspace = true
+# The window layer the compositor's window parts come from.
+dsx-window.workspace = true
 dsx-hal.workspace = true
 dsx-memory.workspace = true
 dsa-protocol.workspace = true

@@ -8,7 +8,7 @@
 //! cell shows a back arrow instead, which sends the task Back; at the first screen it shows
 //! the icon again and opens the window menu.
 //!
-//! An app may draw its own title bar (a transparent caption bar background, as on Android's
+//! An app may draw its own title bar (a transparent caption bar background, as on the guest's
 //! desktop windows). The window then draws no name and no fill, only the icon's cell and the
 //! buttons over the app, and the points of the band on the app's controls go to the app. The
 //! guest gives the controls' rectangles in the task's pixels, and the window manager turns
@@ -33,7 +33,7 @@ pub struct CaptionIcon {
     /// whole icon ([`caption_icon`]).
     logo: bool,
     /// For an adaptive icon, the whole icon (its background layer under its foreground, as
-    /// Android composed it), drawn where the foreground alone would vanish into the band.
+    /// the guest composed it), drawn where the foreground alone would vanish into the band.
     whole: Option<Rgba>,
     /// The icon at the side it was last drawn at, read once for that side.
     scaled: Option<TitleIcon>,
@@ -401,18 +401,20 @@ mod tests {
     }
     use dsa_host_core::compositor::caption::{CaptionButton, CaptionHit};
     use dsa_host_core::compositor::caption_icon::{caption_icon_source, CaptionIconSource};
-    use dsa_host_core::tasks::AppInfo;
+    /// An app's launcher icon and the foreground layer of its adaptive icon, as PNG images.
+    struct AppIcons {
+        icon_png: Vec<u8>,
+        caption_icon_png: Vec<u8>,
+    }
 
-    fn app(icon: &[u8], caption_icon: &[u8]) -> AppInfo {
-        AppInfo {
-            package_name: "com.example.notes".into(),
+    fn app(icon: &[u8], caption_icon: &[u8]) -> AppIcons {
+        AppIcons {
             icon_png: icon.to_vec(),
             caption_icon_png: caption_icon.to_vec(),
-            ..AppInfo::default()
         }
     }
 
-    fn source(app: &AppInfo) -> CaptionIconSource {
+    fn source(app: &AppIcons) -> CaptionIconSource {
         caption_icon_source(app.icon_png.clone(), app.caption_icon_png.clone()).unwrap()
     }
 

@@ -5,7 +5,7 @@
 //! on the title bar, and from Alt+Space, where the desktop's window menu would open and as the
 //! system menu opens on Windows. It carries the window's own items in the order of the Windows
 //! system menu (Restore, Move, Size, Minimize, Maximize, Close), then, after a separator, the
-//! items an Android desktop window offers in its window menu: Full screen (on and off, as F11
+//! items a guest desktop window offers in its window menu: Full screen (on and off, as F11
 //! does), New window (only for an app that supports several windows), Screenshot, Aspect ratio, Open by default and App info, as the
 //! Windows host puts them in the system menu. Last, after another separator, More window
 //! options opens the desktop's own window menu (`xdg_toplevel.show_window_menu`, or
@@ -20,19 +20,21 @@
 //! the pointer at once (`_NET_WM_MOVERESIZE_MOVE_KEYBOARD` and `_SIZE_KEYBOARD`).
 //!
 //! The window takes the screenshot itself, since it has the window's frames. The other
-//! Android items go to the window rules as `FromHost::MenuChosen` and become requests to the
-//! guest ([`menu_work`]), or open DSA Settings at the app's page.
+//! guest items go to the window rules as `FromHost::MenuChosen` and become requests to the
+//! guest ([`menu_work`]), or open the subsystem's settings at the app's page.
 //!
 //! The items speak the session's interface language (`crate::interface_language`), English
-//! when DSA has no translation for it.
+//! when the subsystem has no translation for it.
 
 use dsa_host_core::compositor::caption::scaled;
-use dsa_host_core::compositor::window_hosts::{MenuAction, MenuWork};
-use dsa_host_core::compositor::window_menu::{android_items, AndroidItem};
+use dsa_host_core::compositor::window_hosts::MenuAction;
+pub use dsa_host_core::compositor::window_hosts::{menu_work, MenuWork};
+use dsa_host_core::compositor::window_menu::{guest_items, GuestItem};
 use dsa_host_core::key_map_windows::EditorCommand;
-use dsa_host_core::tasks::{AppSettingsPage, TaskRequest};
 use dsa_host_core::ui_language::UiLanguage;
-use dsa_host_core::ui_text::window_menu::{dsa_menu_text, DsaMenuText};
+use dsa_host_core::ui_text::window_menu::{
+    menu_text as guest_menu_text, MenuText as GuestMenuText,
+};
 
 use super::title_bar::Coverage;
 
@@ -63,7 +65,7 @@ pub enum MenuItem {
 }
 
 /// The menu's entries in order: the window's own items as Windows orders them in the system
-/// menu, a separator, Android's and Key mapping, a separator and More window options. Restore takes
+/// menu, a separator, the guest's and Key mapping, a separator and More window options. Restore takes
 /// Maximize's place while the window is maximized, and Size is left out then and for a window
 /// the user may not resize, where Windows greys them out. New window is left out for an app
 /// that does not support several windows, since its second task would only bring the first to
@@ -83,7 +85,7 @@ pub fn items(maximized: bool, resizable: bool, new_window: bool) -> Vec<MenuItem
     }
     items.extend([MenuItem::Close, MenuItem::Separator]);
     items.extend(
-        android_items(true, new_window)
+        guest_items(true, new_window)
             .into_iter()
             .map(MenuItem::from),
     );
@@ -92,30 +94,30 @@ pub fn items(maximized: bool, resizable: bool, new_window: bool) -> Vec<MenuItem
     items
 }
 
-impl From<AndroidItem> for MenuItem {
-    fn from(item: AndroidItem) -> MenuItem {
+impl From<GuestItem> for MenuItem {
+    fn from(item: GuestItem) -> MenuItem {
         match item {
-            AndroidItem::FullScreen => MenuItem::FullScreen,
-            AndroidItem::NewWindow => MenuItem::NewWindow,
-            AndroidItem::Screenshot => MenuItem::Screenshot,
-            AndroidItem::AspectRatio => MenuItem::AspectRatio,
-            AndroidItem::OpenByDefault => MenuItem::OpenByDefault,
-            AndroidItem::AppInfo => MenuItem::AppInfo,
+            GuestItem::FullScreen => MenuItem::FullScreen,
+            GuestItem::NewWindow => MenuItem::NewWindow,
+            GuestItem::Screenshot => MenuItem::Screenshot,
+            GuestItem::AspectRatio => MenuItem::AspectRatio,
+            GuestItem::OpenByDefault => MenuItem::OpenByDefault,
+            GuestItem::AppInfo => MenuItem::AppInfo,
         }
     }
 }
 
 impl MenuItem {
-    /// The Android item this entry is; `None` for the window's own items, the separator and
+    /// The guest item this entry is; `None` for the window's own items, the separator and
     /// More window options.
-    pub fn android(self) -> Option<AndroidItem> {
+    pub fn guest(self) -> Option<GuestItem> {
         match self {
-            MenuItem::FullScreen => Some(AndroidItem::FullScreen),
-            MenuItem::NewWindow => Some(AndroidItem::NewWindow),
-            MenuItem::Screenshot => Some(AndroidItem::Screenshot),
-            MenuItem::AspectRatio => Some(AndroidItem::AspectRatio),
-            MenuItem::OpenByDefault => Some(AndroidItem::OpenByDefault),
-            MenuItem::AppInfo => Some(AndroidItem::AppInfo),
+            MenuItem::FullScreen => Some(GuestItem::FullScreen),
+            MenuItem::NewWindow => Some(GuestItem::NewWindow),
+            MenuItem::Screenshot => Some(GuestItem::Screenshot),
+            MenuItem::AspectRatio => Some(GuestItem::AspectRatio),
+            MenuItem::OpenByDefault => Some(GuestItem::OpenByDefault),
+            MenuItem::AppInfo => Some(GuestItem::AppInfo),
             _ => None,
         }
     }
@@ -153,8 +155,8 @@ pub enum WindowWork {
     /// Full screen on or off, as F11.
     FullScreen,
     Screenshot,
-    /// An Android item, for the window rules.
-    Android(MenuAction),
+    /// A guest item, for the window rules.
+    Guest(MenuAction),
     Nothing,
 }
 
@@ -171,7 +173,7 @@ pub fn work(item: MenuItem) -> WindowWork {
         MenuItem::FullScreen => WindowWork::FullScreen,
         MenuItem::MoreOptions => WindowWork::DesktopMenu,
         MenuItem::Separator => WindowWork::Nothing,
-        other => action(other).map_or(WindowWork::Nothing, WindowWork::Android),
+        other => action(other).map_or(WindowWork::Nothing, WindowWork::Guest),
     }
 }
 
@@ -267,7 +269,7 @@ pub enum MenuPlace {
 }
 
 /// Where the desktop's own window menu opens for More window options, in the window's
-/// logical units: where DSA's menu opened, its top left corner.
+/// logical units: where the window's own menu opened, its top left corner.
 pub fn desktop_menu_point(place: MenuPlace) -> (i32, i32) {
     match place {
         MenuPlace::Below(left, top, _, height) => (left, top + height),
@@ -278,30 +280,7 @@ pub fn desktop_menu_point(place: MenuPlace) -> (i32, i32) {
 /// What the window rules do for an entry; `None` for the window's own items, the separator
 /// and Screenshot, which the window carries out itself.
 pub fn action(item: MenuItem) -> Option<MenuAction> {
-    item.android().and_then(AndroidItem::action)
-}
-
-/// What the window manager does for `action`, chosen in a window of the app `package`; `None`
-/// for New window of an app that does not support several windows, which its menu never
-/// offers.
-pub fn menu_work(action: MenuAction, package: &str, multiple_windows: bool) -> Option<MenuWork> {
-    let settings = |page| {
-        MenuWork::Request(TaskRequest::OpenAppSettings {
-            package_name: package.to_string(),
-            page,
-        })
-    };
-    Some(match action {
-        MenuAction::NewWindow if multiple_windows => MenuWork::Request(TaskRequest::NewWindow {
-            package_name: package.to_string(),
-        }),
-        MenuAction::NewWindow => return None,
-        MenuAction::AspectRatio => settings(AppSettingsPage::AspectRatio),
-        MenuAction::OpenByDefault => settings(AppSettingsPage::OpenByDefault),
-        MenuAction::AppInfo => MenuWork::AppPage {
-            package: package.to_string(),
-        },
-    })
+    item.guest().and_then(GuestItem::action)
 }
 
 /// The menu's words in one language.
@@ -313,8 +292,8 @@ pub struct MenuText {
     pub move_window: &'static str,
     pub size: &'static str,
     pub close: &'static str,
-    /// DSA's own items, whose words every host shares.
-    pub dsa: DsaMenuText,
+    /// The guest's items, whose words every host shares.
+    pub guest: GuestMenuText,
 }
 
 /// The menu's words in `language`, with the desktop's own words for the window's items.
@@ -327,7 +306,7 @@ pub fn menu_text(language: UiLanguage) -> MenuText {
             move_window: "Move",
             size: "Size",
             close: "Close",
-            dsa: dsa_menu_text(language),
+            guest: guest_menu_text(language),
         },
         UiLanguage::Korean => MenuText {
             minimize: "최소화",
@@ -336,7 +315,7 @@ pub fn menu_text(language: UiLanguage) -> MenuText {
             move_window: "이동",
             size: "크기 조정",
             close: "닫기",
-            dsa: dsa_menu_text(language),
+            guest: guest_menu_text(language),
         },
         UiLanguage::Japanese => MenuText {
             minimize: "最小化",
@@ -345,7 +324,7 @@ pub fn menu_text(language: UiLanguage) -> MenuText {
             move_window: "移動",
             size: "サイズ変更",
             close: "閉じる",
-            dsa: dsa_menu_text(language),
+            guest: guest_menu_text(language),
         },
         UiLanguage::ChineseSimplified => MenuText {
             minimize: "最小化",
@@ -354,7 +333,7 @@ pub fn menu_text(language: UiLanguage) -> MenuText {
             move_window: "移动",
             size: "大小",
             close: "关闭",
-            dsa: dsa_menu_text(language),
+            guest: guest_menu_text(language),
         },
         UiLanguage::ChineseTraditional => MenuText {
             minimize: "最小化",
@@ -363,7 +342,7 @@ pub fn menu_text(language: UiLanguage) -> MenuText {
             move_window: "移動",
             size: "大小",
             close: "關閉",
-            dsa: dsa_menu_text(language),
+            guest: guest_menu_text(language),
         },
         UiLanguage::Spanish => MenuText {
             minimize: "Minimizar",
@@ -372,7 +351,7 @@ pub fn menu_text(language: UiLanguage) -> MenuText {
             move_window: "Mover",
             size: "Tamaño",
             close: "Cerrar",
-            dsa: dsa_menu_text(language),
+            guest: guest_menu_text(language),
         },
         UiLanguage::French => MenuText {
             minimize: "Réduire",
@@ -381,7 +360,7 @@ pub fn menu_text(language: UiLanguage) -> MenuText {
             move_window: "Déplacer",
             size: "Taille",
             close: "Fermer",
-            dsa: dsa_menu_text(language),
+            guest: guest_menu_text(language),
         },
         UiLanguage::German => MenuText {
             minimize: "Minimieren",
@@ -390,7 +369,7 @@ pub fn menu_text(language: UiLanguage) -> MenuText {
             move_window: "Verschieben",
             size: "Größe ändern",
             close: "Schließen",
-            dsa: dsa_menu_text(language),
+            guest: guest_menu_text(language),
         },
         UiLanguage::PortugueseBrazil => MenuText {
             minimize: "Minimizar",
@@ -399,7 +378,7 @@ pub fn menu_text(language: UiLanguage) -> MenuText {
             move_window: "Mover",
             size: "Tamanho",
             close: "Fechar",
-            dsa: dsa_menu_text(language),
+            guest: guest_menu_text(language),
         },
         UiLanguage::Russian => MenuText {
             minimize: "Свернуть",
@@ -408,7 +387,7 @@ pub fn menu_text(language: UiLanguage) -> MenuText {
             move_window: "Переместить",
             size: "Размер",
             close: "Закрыть",
-            dsa: dsa_menu_text(language),
+            guest: guest_menu_text(language),
         },
         UiLanguage::Italian => MenuText {
             minimize: "Riduci a icona",
@@ -417,7 +396,7 @@ pub fn menu_text(language: UiLanguage) -> MenuText {
             move_window: "Sposta",
             size: "Ridimensiona",
             close: "Chiudi",
-            dsa: dsa_menu_text(language),
+            guest: guest_menu_text(language),
         },
         UiLanguage::Vietnamese => MenuText {
             minimize: "Thu nhỏ",
@@ -426,7 +405,7 @@ pub fn menu_text(language: UiLanguage) -> MenuText {
             move_window: "Di chuyển",
             size: "Kích thước",
             close: "Đóng",
-            dsa: dsa_menu_text(language),
+            guest: guest_menu_text(language),
         },
         UiLanguage::Indonesian => MenuText {
             minimize: "Minimalkan",
@@ -435,7 +414,7 @@ pub fn menu_text(language: UiLanguage) -> MenuText {
             move_window: "Pindahkan",
             size: "Ubah ukuran",
             close: "Tutup",
-            dsa: dsa_menu_text(language),
+            guest: guest_menu_text(language),
         },
         UiLanguage::Turkish => MenuText {
             minimize: "Simge durumuna küçült",
@@ -444,7 +423,7 @@ pub fn menu_text(language: UiLanguage) -> MenuText {
             move_window: "Taşı",
             size: "Boyutlandır",
             close: "Kapat",
-            dsa: dsa_menu_text(language),
+            guest: guest_menu_text(language),
         },
     }
 }
@@ -459,7 +438,7 @@ pub fn label(text: &MenuText, item: MenuItem) -> Option<&'static str> {
         MenuItem::Move => text.move_window,
         MenuItem::Size => text.size,
         MenuItem::Close => text.close,
-        MenuItem::MoreOptions => text.dsa.more_options,
+        MenuItem::MoreOptions => text.guest.more_options,
         // Their words come from the key map's own.
         MenuItem::KeyMapping | MenuItem::Editor(_) => return None,
         MenuItem::FullScreen
@@ -467,7 +446,7 @@ pub fn label(text: &MenuText, item: MenuItem) -> Option<&'static str> {
         | MenuItem::Screenshot
         | MenuItem::AspectRatio
         | MenuItem::OpenByDefault
-        | MenuItem::AppInfo => return item.android().map(|android| android.label(&text.dsa)),
+        | MenuItem::AppInfo => return item.guest().map(|guest| guest.label(&text.guest)),
     })
 }
 
@@ -659,12 +638,12 @@ pub fn paint_menu(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dsa_host_core::links::app_page_arguments;
+    use dsa_host_core::tasks::{AppSettingsPage, TaskRequest};
 
     #[test]
-    fn fr22_the_window_menu_carries_the_android_window_menu() {
+    fn fr22_the_window_menu_carries_the_guest_window_menu() {
         use MenuItem::*;
-        // The window's own items in the order of the Windows system menu, then Android's, then
+        // The window's own items in the order of the Windows system menu, then the guest's, then
         // the desktop's own window menu.
         assert_eq!(
             items(false, true, true),
@@ -743,7 +722,7 @@ mod tests {
         // Full screen works as F11 does, whatever the app's full screen setting.
         assert_eq!(work(FullScreen), WindowWork::FullScreen);
         assert_eq!(work(Separator), WindowWork::Nothing);
-        assert_eq!(work(AppInfo), WindowWork::Android(MenuAction::AppInfo));
+        assert_eq!(work(AppInfo), WindowWork::Guest(MenuAction::AppInfo));
         // On X11 the menu's choice comes with no button held, so the window manager is asked
         // for its keyboard move and size, which follow the pointer too.
         assert_eq!(
@@ -803,7 +782,7 @@ mod tests {
     }
 
     #[test]
-    fn fr22_each_window_menu_item_does_what_android_s_does() {
+    fn fr22_each_window_menu_item_does_what_the_guest_s_does() {
         let package = "com.example.notes";
         assert_eq!(
             menu_work(MenuAction::NewWindow, package, true),
@@ -831,10 +810,6 @@ mod tests {
             Some(MenuWork::AppPage {
                 package: package.into()
             })
-        );
-        assert_eq!(
-            app_page_arguments(package),
-            ["--page", "apps", "--app", package].map(String::from)
         );
     }
 
@@ -872,20 +847,23 @@ mod tests {
                 );
                 assert!(!words.contains('{'), "{language:?} {item:?}");
             }
-            assert!(!text.dsa.screenshot_file.trim().is_empty(), "{language:?}");
+            assert!(
+                !text.guest.screenshot_file.trim().is_empty(),
+                "{language:?}"
+            );
             // A screenshot's file name is a name, with no folder in it.
-            assert!(!text.dsa.screenshot_file.contains('/'), "{language:?}");
+            assert!(!text.guest.screenshot_file.contains('/'), "{language:?}");
             if language != UiLanguage::English {
-                assert_ne!(text.dsa.app_info, english.dsa.app_info, "{language:?}");
+                assert_ne!(text.guest.app_info, english.guest.app_info, "{language:?}");
                 assert_ne!(
-                    text.dsa.more_options, english.dsa.more_options,
+                    text.guest.more_options, english.guest.more_options,
                     "{language:?}"
                 );
             }
         }
         assert_eq!(menu_text(UiLanguage::Japanese).close, "閉じる");
         assert_eq!(
-            menu_text(UiLanguage::ChineseTraditional).dsa.full_screen,
+            menu_text(UiLanguage::ChineseTraditional).guest.full_screen,
             "全螢幕"
         );
         assert_eq!(menu_text(UiLanguage::German).close, "Schließen");
@@ -896,13 +874,13 @@ mod tests {
     fn fr22_the_window_menu_speaks_korean_and_english() {
         let english = menu_text(UiLanguage::English);
         let korean = menu_text(UiLanguage::Korean);
-        assert_eq!(english.dsa.new_window, "New window");
-        assert_eq!(korean.dsa.app_info, "앱 정보");
-        assert_eq!(english.dsa.more_options, "More window options");
-        assert_eq!(korean.dsa.more_options, "창 메뉴 더 보기");
+        assert_eq!(english.guest.new_window, "New window");
+        assert_eq!(korean.guest.app_info, "앱 정보");
+        assert_eq!(english.guest.more_options, "More window options");
+        assert_eq!(korean.guest.more_options, "창 메뉴 더 보기");
         assert_eq!(korean.move_window, "이동");
         assert_eq!(korean.size, "크기 조정");
-        assert_eq!(korean.dsa.screenshot_file, "스크린샷");
+        assert_eq!(korean.guest.screenshot_file, "스크린샷");
     }
 
     #[test]

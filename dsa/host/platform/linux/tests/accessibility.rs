@@ -121,7 +121,13 @@ fn change(epoch: u32, nodes: Vec<Node>) -> TreeUpdate {
 
 /// A Settings window, 400 x 600 pixels at `scale`, that shows the back arrow when `back`.
 fn model(scale: u32) -> Toplevel {
-    let mut model = Toplevel::new(TASK, "com.android.settings", "Settings", (400, 600));
+    let mut model = Toplevel::new(
+        &dsa_host_core::DISPLAY_MODEL,
+        TASK,
+        "com.android.settings",
+        "Settings",
+        (400, 600),
+    );
     model.scale = scale;
     model
 }

@@ -592,7 +592,7 @@ impl State {
                 self.desktop_window_menu_at(task_id, serial, desktop_menu_point(place));
             }
             WindowWork::Screenshot | WindowWork::Nothing | WindowWork::FullScreen => {}
-            WindowWork::Android(action) => {
+            WindowWork::Guest(action) => {
                 self.report(FromHost::MenuChosen { task_id, action });
             }
         }
@@ -621,7 +621,7 @@ impl State {
                 self.report(FromHost::Closed { task_id });
                 Ok(())
             }
-            WindowWork::Android(action) => {
+            WindowWork::Guest(action) => {
                 self.report(FromHost::MenuChosen { task_id, action });
                 Ok(())
             }
@@ -713,7 +713,7 @@ impl State {
             png: OnceLock::new(),
         });
         self.set_clipboard_shot(Arc::clone(&shot), serial);
-        let prefix = menu_text(self.language).dsa.screenshot_file;
+        let prefix = menu_text(self.language).guest.screenshot_file;
         let spawned = std::thread::Builder::new()
             .name("dsa-screenshot".into())
             .spawn(move || match screenshot::save(shot.png(), prefix) {

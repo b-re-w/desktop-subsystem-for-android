@@ -1276,7 +1276,10 @@ impl Main {
                     .into_iter()
                     .map(|scale| {
                         let dpi = dsa_host_core::compositor::window_sizing::BASE_DPI * scale;
-                        (dpi, super::toplevel::caption_band_at(dpi))
+                        (
+                            dpi,
+                            super::toplevel::caption_band_at(&dsa_host_core::DISPLAY_MODEL, dpi),
+                        )
                     })
                     .collect();
                 self.windows.set_caption_geometry(bands);
