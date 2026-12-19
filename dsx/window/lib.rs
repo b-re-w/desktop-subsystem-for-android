@@ -3,6 +3,8 @@
 //!
 //! - [`accessibility`]: the accessibility tree of a task's window, as a host accessibility
 //!   client reads it.
+//! - `app_window` (Windows): what passes from the user to the guest through a task's window:
+//!   keys, text input and the pointer lock.
 //! - [`app_windows`]: a user's window settings for each app, and what a task's window does
 //!   with them.
 //! - [`compositor`]: the rules a task window's frames follow on their way to the screen.
@@ -53,6 +55,9 @@
 //! subsystem and moves here a piece at a time.
 
 pub mod accessibility;
+#[cfg(windows)]
+#[path = "app_window.mingw.rs"]
+pub mod app_window;
 pub mod app_windows;
 pub mod compositor;
 pub mod drag;
