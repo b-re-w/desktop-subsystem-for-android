@@ -11,29 +11,37 @@
 //!   back.
 //! - [`compartment`]: a compartment, the memory attached to it, and the threads that run in
 //!   it.
+//! - [`pass`]: the calls a host whose kernel is Linux carries out itself, once the guest's kernel
+//!   allowed what they use, and the filters that send every other call to the guest's kernel.
 //! - [`stop`]: the way the kernel's process asks a guest process to stop some of its threads.
+//! - [`trap`]: a guest thread's calls on a host with no compartment: what reaches the guest's
+//!   kernel, and how its answers are carried out.
 //! - [`x86_64`]: what an x86-64 processor needs before it runs 64-bit user code with no
 //!   kernel beside it, the same under every hypervisor.
 
 // A compartment exists on the hosts whose hypervisor this package drives so far, and for x86-64
 // processors: one of ARM64 starts, traps and describes itself otherwise. A Linux host
-// needs none: there the guest's kernel checks each call and passes it to the host's kernel.
+// needs none: there the guest's kernel checks each call, and the host's kernel carries out those
+// it allows (`pass`, `trap`).
 // The channel and the line of stops are memory two processes share, the same on every processor,
 // so they are built and tested on ARM64 too, which orders what others see of it less strictly.
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod blocks;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod channel;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod compartment;
 pub mod extended;
+pub mod pass;
 #[cfg(windows)]
 pub mod stop;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod tables;
+#[cfg(any(windows, target_os = "linux"))]
+pub mod trap;
 pub mod x86_64;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use channel::{Call, Channel, Frame, Reply, Request};
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use compartment::{Access, Compartment, Error, Exit, Pages, SyscallTrap, Thread};
