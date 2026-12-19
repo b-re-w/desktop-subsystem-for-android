@@ -152,7 +152,7 @@ jobs:
               /usr/share/mime/packages/io.github.thisisthepy.DSA.apk-bundles.xml \
               /etc/dsa/dsa-hostd.json /var/lib/dsa/images/17.0.0-1/image.json \
               /usr/lib/dsa/bin/crosvm /usr/lib/dsa/bin/passt \
-              /etc/apparmor.d/dsa-vm \
+              /etc/apparmor.d/dsa-vm /etc/apparmor.d/dsa-container \
               /usr/share/polkit-1/actions/io.github.thisisthepy.DSA.policy \
               /usr/share/doc/desktop-subsystem-for-android/crosvm-crates.txt \
               /usr/share/doc/desktop-subsystem-for-android/passt-source.tar.gz \
