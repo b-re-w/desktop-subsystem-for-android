@@ -18,3 +18,21 @@ pub trait RecordStore {
     /// sees half of it.
     fn write<T: Serialize>(&self, name: &str, value: &T) -> Result<(), String>;
 }
+
+/// What a window host remembers of its app between runs: the monitor the app's last window
+/// closed on, and where the user left the app's overlay windows. The subsystem keeps them with
+/// its own records of the app.
+pub trait AppPlaces: Send + Sync {
+    /// The monitor `package`'s last window closed on, if one was remembered and can be read.
+    fn monitor(&self, package: &str) -> Option<String>;
+    /// Remembers that `package`'s last window closed on the monitor `id`.
+    fn remember_monitor(&self, package: &str, id: &str) -> Result<(), String>;
+    /// Where `package`'s overlays were left, if that was remembered and can be read.
+    fn overlay_plane(&self, package: &str) -> Option<crate::compositor::overlay_windows::Anchor>;
+    /// Remembers `anchor` as where `package`'s overlays are.
+    fn remember_overlay_plane(
+        &self,
+        package: &str,
+        anchor: crate::compositor::overlay_windows::Anchor,
+    ) -> Result<(), String>;
+}

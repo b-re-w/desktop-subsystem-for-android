@@ -1366,6 +1366,7 @@ mod tests {
         pass_to_window_manager: "TestPassForeground",
         quit_event: r"Local\test-quit",
         thread_prefix: "test",
+        class_prefix: "Test",
     };
     use crate::accessibility::{NodeStates, TreeUpdate};
     use crate::tasks::Bounds;

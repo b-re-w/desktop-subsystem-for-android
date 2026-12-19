@@ -103,6 +103,9 @@ pub type ViewHasMouse = unsafe fn(HWND) -> bool;
 /// limits an app's map must meet.
 static MODEL: std::sync::OnceLock<&'static KeyMapModel> = std::sync::OnceLock::new();
 
+/// The names of this program's windows, as [`start`] was given them.
+static NAMES: std::sync::OnceLock<&'static WindowNames> = std::sync::OnceLock::new();
+
 /// The key map windows' owner: the subsystem's key maps ([`MODEL`]).
 struct ProgramKeyMaps;
 
@@ -192,6 +195,7 @@ pub fn start(
     model: &'static KeyMapModel,
 ) {
     let _ = MODEL.set(model);
+    let _ = NAMES.set(names);
     CAPTION_REPAINT.with(|repaint| repaint.set(Some(caption_repaint)));
     let Some(maps) = maps else {
         return;
@@ -825,7 +829,7 @@ struct Overlay {
 
 impl Overlay {
     unsafe fn create(owner: HWND) -> Option<Overlay> {
-        let class: Vec<u16> = "DsaKeyMapOverlay".encode_utf16().chain([0]).collect();
+        let class = NAMES.get()?.class("KeyMapOverlay");
         thread_local! {
             static REGISTERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         }
