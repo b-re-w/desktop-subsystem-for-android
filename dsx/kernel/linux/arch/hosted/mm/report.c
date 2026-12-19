@@ -57,12 +57,25 @@ static bool waited;
 static DECLARE_WAIT_QUEUE_HEAD(waited_for);
 
 /*
- * The test (report_test.c) has the first report keep its blocks until an allocation waits for
- * them, so that the allocation needs them.
+ * The test (report_test.c) has the first report of at least this much keep its blocks until an
+ * allocation waits for them, so that the allocation needs them. Less would not do: once the test
+ * has taken every other page, the zone is below its reserve (8 MiB at 4 GiB) by what the CPUs'
+ * lists of free pages took past it, some MiB, and blocks that do not make up for both cannot let
+ * the allocation through, whether it waits for them or not. Reports before it go on as usual.
  */
-static void hold_first(void)
+#define HOLD_AT	SZ_64M
+
+static void hold_first(struct scatterlist *list, unsigned int count)
 {
+	struct scatterlist *one;
+	unsigned long length = 0;
+	unsigned int at;
+
 	if (READ_ONCE(hold_done))
+		return;
+	for_each_sg(list, one, count, at)
+		length += one->length;
+	if (length < HOLD_AT)
 		return;
 	WRITE_ONCE(hold_done, true);
 	complete(&holding);
@@ -95,7 +108,7 @@ void hosted_report_test_release(void)
 	someone_waits();
 }
 #else
-static void hold_first(void)
+static void hold_first(struct scatterlist *list, unsigned int count)
 {
 }
 
@@ -110,7 +123,7 @@ static int give_back(struct page_reporting_dev_info *info, struct scatterlist *l
 	struct scatterlist *one;
 	unsigned int at;
 
-	hold_first();
+	hold_first(list, count);
 	/* Pages the host kept are offered again when more are freed. */
 	for_each_sg(list, one, count, at) {
 		if (!hosted_host->memory_free(sg_phys(one), one->length))
