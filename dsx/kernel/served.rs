@@ -13,15 +13,17 @@
 //! The pages stay the kernel's own: it frees them once the host says it has let go of them,
 //! which is once the program and the connection both have.
 //!
-//! A frame the program sends is not copied here: it waits where the program has it until the
-//! kernel has taken it into the connection's room, and the program waits for that, as it would
-//! for a full pipe. What the guest sends is copied once out of the room, and given to the program
-//! frame by frame.
+//! A frame the program sends is not copied here: one in the shared memory is written there
+//! straight from the program's parts, and one on the stream waits where the program has it until
+//! the kernel has taken it into the connection's room, as it would for a full pipe. A frame the
+//! guest put in the shared memory reaches the program where it lies, not copied, and the guest
+//! may write there again once the program drops it. What the guest sends on the stream is
+//! copied once out of the room, and given to the program frame by frame.
 
 use super::{Link, Shared, Weak};
-use dsx_transport::shared::{self as frames, End, Layout, Sending, IN_MEMORY, MARK_LEN};
+use dsx_transport::shared::{self as frames, End, Layout, Sending, Taking, IN_MEMORY, MARK_LEN};
 use dsx_transport::{
-    check_frame_len, Closer, Connection, FrameSender, Listener, SharedMemory, TransportError,
+    check_frame_len, Bytes, Closer, Connection, FrameSender, Listener, SharedMemory, TransportError,
 };
 use std::collections::VecDeque;
 use std::fmt;
@@ -165,12 +167,13 @@ impl Drop for Region {
 /// Bytes of the kernel's that the program reads, there until it says it has, and the link whose
 /// room they are in, which is kept until then too: the guest may have closed the connection
 /// meanwhile, and what it sent still goes.
-struct Bytes(*const u8, usize, Arc<Link>);
+struct Came(*const u8, usize, Arc<Link>);
 
 // SAFETY: the bytes are the connection's room, which the link keeps for them until `went`.
-unsafe impl Send for Bytes {}
+unsafe impl Send for Came {}
 
-/// A frame the program sends, where the program has it, until the kernel has taken all of it.
+/// A frame the program sends, where the program has it, until the kernel has taken all of it; or
+/// only the mark of one in the shared memory, which is all head.
 struct Piece {
     number: u64,
     head: [u8; MARK_LEN],
@@ -181,7 +184,8 @@ struct Piece {
 }
 
 // SAFETY: `body` is the sender's frame, which it keeps and does not change until the piece is
-// gone from the queue: it waits for that.
+// gone from the queue: it waits for that. A piece that is only a mark has no body (null, and no
+// length), so its sender does not wait.
 unsafe impl Send for Piece {}
 
 impl Piece {
@@ -192,7 +196,7 @@ impl Piece {
 
 struct Flow {
     /// What the guest sent and the program has not read yet.
-    incoming: Option<Bytes>,
+    incoming: Option<Came>,
     queue: VecDeque<Piece>,
     numbers: u64,
     /// The kernel has room for what the program sends, and waits to hear of it.
@@ -262,38 +266,65 @@ impl Pipe {
         Some((region, flow.layout.clone()?))
     }
 
-    /// Sends `frame`, and returns once the kernel has all of it.
-    fn send(&self, frame: &[u8]) -> Result<(), TransportError> {
-        check_frame_len(frame.len())?;
+    /// Sends the frame `parts` make. One that goes in the memory the guest shares is written
+    /// there straight from the parts, and only its mark is queued, which is the queue's own, so
+    /// nothing waits for the kernel to take it. One that goes on the stream waits where it is
+    /// until the kernel has all of it, as the program would wait for a full pipe, or, when `wait`
+    /// is false, is not sent: `Ok(false)`.
+    fn send_parts(&self, parts: &[&[u8]], wait: bool) -> Result<bool, TransportError> {
+        let length = parts.iter().map(|part| part.len()).sum::<usize>();
+        check_frame_len(length)?;
         let mut flow = self.flow();
         if flow.host_gone || flow.guest_gone {
             return Err(TransportError::Closed);
         }
+        let mark = Self::shared(&mut flow).and_then(|(region, layout)| {
+            (flow.sending).put_parts(&*region, &layout, End::Other, parts)
+        });
+        if let Some(mark) = mark {
+            let number = flow.numbers;
+            flow.numbers += 1;
+            flow.queue.push_back(Piece {
+                number,
+                head: mark,
+                head_length: MARK_LEN,
+                body: std::ptr::null(),
+                body_length: 0,
+                taken: 0,
+            });
+            let wanted = std::mem::take(&mut flow.wanted);
+            drop(flow);
+            if let Some(link) = self.link.upgrade().filter(|_| wanted) {
+                link.stirred();
+            }
+            return Ok(true);
+        }
+        if !wait {
+            return Ok(false);
+        }
+        let joined;
+        let frame: &[u8] = match parts {
+            [one] => one,
+            _ => {
+                joined = parts.concat();
+                &joined
+            }
+        };
         let mut head = [0u8; MARK_LEN];
-        let mut piece = Piece {
-            number: flow.numbers,
+        head[..4].copy_from_slice(&(frame.len() as u32).to_le_bytes());
+        let number = flow.numbers;
+        flow.numbers += 1;
+        flow.queue.push_back(Piece {
+            number,
             head,
             head_length: 4,
             body: frame.as_ptr(),
             body_length: frame.len(),
             taken: 0,
-        };
-        let mark = Self::shared(&mut flow)
-            .and_then(|(region, layout)| (flow.sending).put(&*region, &layout, End::Other, frame));
-        if let Some(mark) = mark {
-            piece.head = mark;
-            piece.head_length = MARK_LEN;
-            piece.body_length = 0;
-        } else {
-            head[..4].copy_from_slice(&(frame.len() as u32).to_le_bytes());
-            piece.head = head;
-        }
-        let number = piece.number;
-        flow.numbers += 1;
-        flow.queue.push_back(piece);
+        });
         loop {
             if (flow.queue.front()).is_none_or(|first| first.number > number) {
-                return Ok(());
+                return Ok(true);
             }
             if flow.host_gone || flow.guest_gone {
                 flow.queue.retain(|piece| piece.number != number);
@@ -323,7 +354,7 @@ impl Pipe {
         let wanted = std::mem::take(&mut flow.wanted);
         drop(flow);
         self.changed.notify_all();
-        if let Some(Bytes(_, _, link)) = unread {
+        if let Some(Came(_, _, link)) = unread {
             link.went(0);
         }
         if let Some(link) = self.link.upgrade().filter(|_| wanted) {
@@ -353,7 +384,7 @@ impl super::Carrier for ServedCarrier {
         if flow.host_gone {
             return Err(GONE);
         }
-        flow.incoming = Some(Bytes(from, length, Arc::clone(link)));
+        flow.incoming = Some(Came(from, length, Arc::clone(link)));
         drop(flow);
         self.0.changed.notify_all();
         Ok(())
@@ -457,11 +488,43 @@ impl Pipe {
     }
 }
 
+/// A frame of the guest's where it lies in the memory both sides map, for as long as someone
+/// holds it. Once nobody does, the guest hears it may write there again.
+struct Lying {
+    region: Arc<Region>,
+    taking: Arc<Mutex<Taking>>,
+    at: u64,
+    offset: usize,
+    length: usize,
+}
+
+impl AsRef<[u8]> for Lying {
+    fn as_ref(&self) -> &[u8] {
+        // SAFETY: inside the guest's part of the memory, as `frames::locate` checked, which stays
+        // mapped while `region` lives, and which the guest does not write before this is dropped
+        // and it hears so. A guest that writes there anyway spoils only its own frame.
+        unsafe { std::slice::from_raw_parts(self.region.as_ptr().add(self.offset), self.length) }
+    }
+}
+
+impl Drop for Lying {
+    fn drop(&mut self) {
+        let upto = (self.taking.lock())
+            .unwrap_or_else(|held| held.into_inner())
+            .release(self.at);
+        if let Some(upto) = upto {
+            frames::set_taken(&*self.region, End::Other, upto);
+        }
+    }
+}
+
 /// The program's side of a connection.
 pub(super) struct ServedConnection {
     pipe: Arc<Pipe>,
     /// What came and is not a whole frame yet.
     pending: Vec<u8>,
+    /// The guest's frames in the shared memory that are held where they lie.
+    taking: Arc<Mutex<Taking>>,
 }
 
 impl ServedConnection {
@@ -469,11 +532,13 @@ impl ServedConnection {
         ServedConnection {
             pipe,
             pending: Vec::new(),
+            taking: Arc::default(),
         }
     }
 
-    /// The next whole frame among what came, if there is one.
-    fn frame(&mut self) -> Result<Option<Vec<u8>>, TransportError> {
+    /// The next whole frame among what came, if there is one. One in the shared memory stays
+    /// where it is: the bytes are that memory, held until they are dropped.
+    fn frame(&mut self) -> Result<Option<Bytes>, TransportError> {
         let Some(word) = self.pending.get(..4) else {
             return Ok(None);
         };
@@ -485,9 +550,22 @@ impl ServedConnection {
             let at = u64::from_le_bytes(at.try_into().unwrap_or_default());
             let length = (word & !IN_MEMORY) as usize;
             let shared = Pipe::shared(&mut self.pipe.flow());
+            let taking = &self.taking;
             let frame = shared
                 .and_then(|(region, layout)| {
-                    frames::take(&*region, &layout, End::Other, length, at)
+                    let offset = frames::locate(&layout, End::Other, length, at)?;
+                    let held = (taking.lock())
+                        .unwrap_or_else(|held| held.into_inner())
+                        .hold(at, length);
+                    held.then(|| {
+                        Bytes::from_owner(Lying {
+                            region,
+                            taking: Arc::clone(taking),
+                            at,
+                            offset,
+                            length,
+                        })
+                    })
                 })
                 .ok_or_else(|| TransportError::Io {
                     kind: std::io::ErrorKind::InvalidData,
@@ -501,7 +579,7 @@ impl ServedConnection {
         if self.pending.len() < 4 + length {
             return Ok(None);
         }
-        let frame = self.pending[4..4 + length].to_vec();
+        let frame = Bytes::from(self.pending[4..4 + length].to_vec());
         self.pending.drain(..4 + length);
         Ok(Some(frame))
     }
@@ -509,10 +587,18 @@ impl ServedConnection {
 
 impl Connection for ServedConnection {
     fn send(&mut self, frame: &[u8]) -> Result<(), TransportError> {
-        self.pipe.send(frame)
+        self.pipe.send_parts(&[frame], true).map(drop)
+    }
+
+    fn send_parts(&mut self, parts: &[&[u8]]) -> Result<(), TransportError> {
+        self.pipe.send_parts(parts, true).map(drop)
     }
 
     fn recv(&mut self, timeout: Option<Duration>) -> Result<Vec<u8>, TransportError> {
+        self.recv_bytes(timeout).map(Vec::from)
+    }
+
+    fn recv_bytes(&mut self, timeout: Option<Duration>) -> Result<Bytes, TransportError> {
         let until = timeout.map(|timeout| Instant::now() + timeout);
         loop {
             if let Some(frame) = self.frame()? {
@@ -528,7 +614,7 @@ impl Connection for ServedConnection {
                 }
                 flow = self.pipe.wait(flow, until)?;
             }
-            let Some(Bytes(from, length, link)) = flow.incoming.take() else {
+            let Some(Came(from, length, link)) = flow.incoming.take() else {
                 return Err(TransportError::Closed);
             };
             drop(flow);
@@ -568,7 +654,15 @@ struct ServedSender(Arc<Pipe>);
 
 impl FrameSender for ServedSender {
     fn send(&mut self, frame: &[u8]) -> Result<(), TransportError> {
-        self.0.send(frame)
+        self.0.send_parts(&[frame], true).map(drop)
+    }
+
+    fn send_parts(&mut self, parts: &[&[u8]]) -> Result<(), TransportError> {
+        self.0.send_parts(parts, true).map(drop)
+    }
+
+    fn try_send_parts(&mut self, parts: &[&[u8]]) -> Result<bool, TransportError> {
+        self.0.send_parts(parts, false)
     }
 }
 

@@ -29,6 +29,7 @@
 //! The other end's numbers are never trusted. A header or a position that does not fit the memory
 //! is no frame, and the connection fails as one whose stream broke.
 
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -183,10 +184,23 @@ impl Sending {
         end: End,
         frame: &[u8],
     ) -> Option<[u8; MARK_LEN]> {
+        self.put_parts(memory, layout, end, &[frame])
+    }
+
+    /// [`Sending::put`] for the frame that `parts` make one after the other: each is written
+    /// into the memory straight from where it is, so the frame is never gathered anywhere else.
+    pub fn put_parts(
+        &mut self,
+        memory: &dyn SharedMemory,
+        layout: &Layout,
+        end: End,
+        parts: &[&[u8]],
+    ) -> Option<[u8; MARK_LEN]> {
         let part = layout.own(end);
         let ring = part.len() as u64;
-        let len = frame.len() as u64;
-        if frame.len() < LARGE || len > ring || frame.len() > MAX_FRAME_LEN {
+        let length = parts.iter().map(|part| part.len()).sum::<usize>();
+        let len = length as u64;
+        if length < LARGE || len > ring || length > MAX_FRAME_LEN {
             return None;
         }
         let taken = taken_word(memory, end).load(Ordering::Acquire);
@@ -201,17 +215,100 @@ impl Sending {
         if at + len - taken > ring {
             return None;
         }
-        let offset = part.start + (at % ring) as usize;
-        // SAFETY: `offset..offset + len` is inside this end's part, which the other end does not
-        // read before it has the mark, and which it has taken all of before `taken`.
-        unsafe {
-            std::ptr::copy_nonoverlapping(frame.as_ptr(), memory.as_ptr().add(offset), frame.len())
-        };
+        let mut offset = part.start + (at % ring) as usize;
+        for piece in parts {
+            // SAFETY: `offset..offset + piece.len()` lies in the frame's place, inside this end's
+            // part, which the other end does not read before it has the mark, and which it has
+            // taken all of before `taken`.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    piece.as_ptr(),
+                    memory.as_ptr().add(offset),
+                    piece.len(),
+                )
+            };
+            offset += piece.len();
+        }
         self.next = at + len;
         let mut mark = [0u8; MARK_LEN];
-        mark[..4].copy_from_slice(&(frame.len() as u32 | IN_MEMORY).to_le_bytes());
+        mark[..4].copy_from_slice(&(length as u32 | IN_MEMORY).to_le_bytes());
         mark[4..].copy_from_slice(&at.to_le_bytes());
         Some(mark)
+    }
+}
+
+/// The end that sends what `taker` takes.
+fn sender_of(taker: End) -> End {
+    match taker {
+        End::Maker => End::Other,
+        End::Other => End::Maker,
+    }
+}
+
+/// Where the frame of `len` bytes that the end that is not `taker` put at `at` begins, counted
+/// from the memory's first byte. `None` when that is not a place in the memory where a frame can
+/// be.
+pub fn locate(layout: &Layout, taker: End, len: usize, at: u64) -> Option<usize> {
+    let part = layout.own(sender_of(taker));
+    let ring = part.len() as u64;
+    if len == 0 || len > MAX_FRAME_LEN || len as u64 > ring {
+        return None;
+    }
+    let offset = at % ring;
+    if offset + len as u64 > ring {
+        return None;
+    }
+    Some(part.start + offset as usize)
+}
+
+/// Says that `taker` has taken the other end's frames up to `upto`, so it may write there again.
+pub fn set_taken(memory: &dyn SharedMemory, taker: End, upto: u64) {
+    taken_word(memory, sender_of(taker)).store(upto, Ordering::Release);
+}
+
+/// The other end's frames that one end holds where they lie, until each is let go of. They may
+/// be let go of in any order; the other end hears how far they are taken only up to the first
+/// one still held, so it never writes over a frame someone reads.
+#[derive(Debug, Default)]
+pub struct Taking {
+    /// Each frame held, where it is and where it ends, and whether it was let go of.
+    held: VecDeque<(u64, u64, bool)>,
+    /// Where the last frame held ends.
+    last: u64,
+}
+
+impl Taking {
+    /// Holds the frame of `len` bytes at `at`. `false` when it lies before the end of one held
+    /// earlier: frames come in order, so the other end named a place that is not one.
+    pub fn hold(&mut self, at: u64, len: usize) -> bool {
+        let Some(end) = at.checked_add(len as u64) else {
+            return false;
+        };
+        if at < self.last {
+            return false;
+        }
+        self.held.push_back((at, end, false));
+        self.last = end;
+        true
+    }
+
+    /// Lets go of the frame held at `at`. Returns how far the frames are taken now, when that
+    /// moved: up to the end of the last frame let go of before the first one still held.
+    pub fn release(&mut self, at: u64) -> Option<u64> {
+        if let Some(frame) = self.held.iter_mut().find(|frame| frame.0 == at && !frame.2) {
+            frame.2 = true;
+        }
+        let mut taken = None;
+        while let Some(&(_, end, true)) = self.held.front() {
+            taken = Some(end);
+            self.held.pop_front();
+        }
+        taken
+    }
+
+    /// How many frames are held.
+    pub fn held(&self) -> usize {
+        self.held.len()
     }
 }
 
@@ -224,25 +321,12 @@ pub fn take(
     len: usize,
     at: u64,
 ) -> Option<Vec<u8>> {
-    let sender = match taker {
-        End::Maker => End::Other,
-        End::Other => End::Maker,
-    };
-    let part = layout.own(sender);
-    let ring = part.len() as u64;
-    if len == 0 || len > MAX_FRAME_LEN || len as u64 > ring {
-        return None;
-    }
-    let offset = at % ring;
-    if offset + len as u64 > ring {
-        return None;
-    }
-    let offset = part.start + offset as usize;
+    let offset = locate(layout, taker, len, at)?;
     let mut frame = vec![0u8; len];
     // SAFETY: inside the sender's part, as checked; what the sender writes there meanwhile is its
     // own fault and only spoils this frame.
     unsafe { std::ptr::copy_nonoverlapping(memory.as_ptr().add(offset), frame.as_mut_ptr(), len) };
-    taken_word(memory, sender).store(at.wrapping_add(len as u64), Ordering::Release);
+    set_taken(memory, taker, at.wrapping_add(len as u64));
     Some(frame)
 }
 
@@ -344,5 +428,38 @@ mod tests {
         assert_eq!(layout.rest, HEADER + 8192..HEADER + 3 * 4096);
         let whole = Memory::new(HEADER + 2 * 4096);
         assert!(Layout::write(&whole, 4096, 4096).unwrap().rest.is_empty());
+    }
+
+    #[test]
+    fn d5_a_frame_of_parts_is_written_once_where_it_goes() {
+        let memory = Memory::new(HEADER + 2 * 8192);
+        let layout = Layout::write(&memory, 8192, 8192).unwrap();
+        let (head, body) = (frame(7, 1), frame(3000, 2));
+        let mut sending = Sending::default();
+        let (len, at) = mark(
+            sending
+                .put_parts(&memory, &layout, End::Other, &[&head, &body])
+                .unwrap(),
+        );
+        assert_eq!(len, head.len() + body.len());
+        assert_eq!(
+            take(&memory, &layout, End::Maker, len, at).unwrap(),
+            [head, body].concat()
+        );
+    }
+
+    #[test]
+    fn d5_frames_held_where_they_lie_are_taken_only_up_to_the_first_still_held() {
+        let mut taking = Taking::default();
+        assert!(taking.hold(0, 100));
+        assert!(taking.hold(100, 50));
+        // A skip to the next lap is a place after the last.
+        assert!(taking.hold(4096, 10));
+        // Before the end of one held: not a place a frame can be.
+        assert!(!taking.hold(120, 10));
+        assert_eq!(taking.release(100), None);
+        assert_eq!(taking.release(0), Some(150));
+        assert_eq!(taking.release(4096), Some(4106));
+        assert_eq!(taking.held(), 0);
     }
 }

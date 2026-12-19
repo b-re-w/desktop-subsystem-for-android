@@ -482,6 +482,26 @@ impl Link {
             state.finished = true;
             carrier.finish();
         }
+        if !state.ended && !state.reading && state.back.length < ROOM && carrier.watches() {
+            // What the program queued while nobody read is taken now: it does not wait for the
+            // program's next frame to say so.
+            let (to, room) = state.back.space();
+            match carrier.take(to, room) {
+                Ok(None) => {}
+                Ok(Some(0)) => state.ended = true,
+                Ok(Some(count)) => {
+                    state.back.put(count);
+                    // Only the kernel's news, which takes no connection's state.
+                    if let Some(links) = self.links.upgrade() {
+                        links.tell(self.number);
+                    }
+                }
+                Err(error) => {
+                    state.ended = true;
+                    state.fail(error);
+                }
+            }
+        }
         if !state.ended && !state.reading && state.back.length < ROOM {
             let (to, room) = if carrier.watches() {
                 (ptr::null_mut(), 0)

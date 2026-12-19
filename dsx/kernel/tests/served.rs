@@ -232,3 +232,51 @@ fn fr26_a_device_that_takes_no_connections_ends_the_guests_at_once() {
     let link = guest.links.open(b"video").unwrap();
     assert_ne!(guest.wait(link, ENDED) & BROKEN, 0);
 }
+
+#[test]
+fn d5_a_frame_in_the_memory_reaches_the_device_where_it_lies_and_is_taken_once_dropped() {
+    use std::sync::atomic::Ordering;
+    let bytes = 2 * 64 * 1024;
+    let (guest, mut listener) = Guest::new("audio", bytes);
+    let link = guest.links.open(b"audio").unwrap();
+    let mut connection = listener.accept(Some(SOON)).unwrap();
+    guest.links.share(link, &[0, 65536], 0xcafe).unwrap();
+    let layout = Layout::write(&guest.memory(), 60 * 1024, 60 * 1024).unwrap();
+    let shared = connection.shared_memory().unwrap();
+    let span = shared.as_ptr() as usize..shared.as_ptr() as usize + shared.len();
+
+    let sound = pattern(3840, 5);
+    let mut sending = Sending::default();
+    let mark = sending
+        .put(&guest.memory(), &layout, End::Maker, &sound)
+        .unwrap();
+    guest.send(link, &mark);
+    let came = connection.recv_bytes(Some(SOON)).unwrap();
+    assert_eq!(&came[..], &sound[..]);
+    // Not a copy: the bytes are the memory the guest wrote them in.
+    assert!(span.contains(&(came.as_ptr() as usize)));
+    // The guest hears it may write there again only once the device has dropped them.
+    let maker_taken = || guest.pages[5].load(Ordering::Acquire);
+    assert_eq!(maker_taken(), 0);
+    let kept = came.slice(100..200);
+    drop(came);
+    assert_eq!(maker_taken(), 0);
+    drop(kept);
+    assert_eq!(maker_taken(), sound.len() as u64);
+
+    // A frame of parts from the device is written into the memory straight from them, and one
+    // that could only go on the stream, where it would wait for the guest, is not sent by a sender
+    // that must not wait.
+    let (head, picture) = (b"head".to_vec(), pattern(20_000, 6));
+    let mut sender = connection.try_clone_sender().unwrap();
+    assert!(sender.try_send_parts(&[&head, &picture]).unwrap());
+    assert_eq!(
+        guest.frame(link, Some(&layout)),
+        [head.clone(), picture.clone()].concat()
+    );
+    assert!(!sender.try_send_parts(&[b"small"]).unwrap());
+    drop(sender);
+    drop(connection);
+    drop(shared);
+    guest.links.close(link);
+}

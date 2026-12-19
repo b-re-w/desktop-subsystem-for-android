@@ -10,6 +10,11 @@ publish.workspace = true
 [lib]
 path = "lib.rs"
 
+[dependencies]
+# Frames as shared byte strings: one that lies in memory both ends map is handed on where it
+# lies, and let go of when its last holder drops it.
+bytes = "1.9"
+
 [features]
 # The transport conformance suite, for the crates that implement a real transport.
 conformance = []
