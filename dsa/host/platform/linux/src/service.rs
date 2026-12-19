@@ -706,7 +706,7 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
         // The release channel chooses which of DSA's package repositories the entries point at.
         update_channel_available: true,
         image_updates_available: updates.is_some() && config.update.is_some(),
-        android_version: config.first_image.as_ref().map(|i| i.version.clone()),
+        guest_version: config.first_image.as_ref().map(|i| i.version.clone()),
     };
     let android_version: Option<dsa_host_core::host_api::AndroidVersionSource> =
         updates.as_ref().map(|updates| {

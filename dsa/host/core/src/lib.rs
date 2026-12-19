@@ -102,6 +102,8 @@ pub use dsa_transport::accept_wait;
 pub use dsx_base::{clock_trace, color, hex, loaded_modules, percent, png};
 pub use dsx_files::paths as host_paths;
 pub use dsx_files::{file_share, file_write};
+// The settings store moved to the shared core; it keeps its old path here.
+pub use dsx_api::settings;
 pub use dsx_hal::{
     audio, boundaries, connection, dns, graphics_memory, graphics_state, host_certificates, print,
     print_region, render_gpu, sensors, video, video_keyframe, video_layout, video_restore,
@@ -211,10 +213,9 @@ pub use dsx_process::awake;
 /// What the programs that follow the user's Android for a host share: the shared core's
 /// followers, and the watch of the status through the local API.
 pub mod follower {
-    pub use crate::follow_status::follow_status;
+    pub use dsx_api::follow_status::follow_status;
     pub use dsx_process::follower::*;
 }
-mod follow_status;
 
 pub mod accessibility;
 pub mod adb_bridge;
@@ -307,7 +308,6 @@ pub mod root_approval;
 pub mod root_elevation;
 pub mod root_requester;
 pub mod session;
-pub mod settings;
 pub mod share;
 pub mod stack_tray;
 pub mod start_button;

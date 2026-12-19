@@ -571,7 +571,8 @@ use dsa_host_core::files::{FileAction, FileTransfer};
 use dsa_host_core::gapps;
 use dsa_host_core::graphics_state::GraphicsState;
 use dsa_host_core::host_api::{
-    ClientError, HostApiClient, NetworkStatus, Status, StatusNews, StatusStream, TaskList,
+    ClientError, HostApiClient, NetworkStatus, ProgramPhase, Status, StatusNews, StatusStream,
+    TaskList,
 };
 use dsa_host_core::memory::MemorySnapshot;
 use dsa_host_core::native_abi;
@@ -999,8 +1000,11 @@ impl Change {
         }
         match name {
             "render-gpu" => Ok(Change::RenderGpu(value.to_string())),
-            "vulkan-driver" => dsa_host_core::settings::normalise_vulkan_driver(value)
-                .map(Change::VulkanDriver),
+            "vulkan-driver" => dsa_host_core::settings::normalise_vulkan_driver(
+                value,
+                dsa_host_core::IDENTITY.short,
+            )
+            .map(Change::VulkanDriver),
             "freeze" => switch().map(Change::Freeze),
             "clipboard" => switch().map(Change::Clipboard),
             "links-in-android" => switch().map(Change::LinksInAndroid),
@@ -3657,6 +3661,18 @@ pub fn describe_background(apps: &[BackgroundApp], media: &[MediaSession]) -> St
     lines.join("\n")
 }
 
+/// The name of `phase` as `dsa status --json` writes it, such as `stopping_android`.
+fn phase_name(phase: ProgramPhase) -> &'static str {
+    match phase {
+        ProgramPhase::Downloading => "downloading",
+        ProgramPhase::StoppingGuest => "stopping_android",
+        ProgramPhase::Installing => "installing",
+        ProgramPhase::Restarting => "restarting",
+        ProgramPhase::Applied => "applied",
+        ProgramPhase::Failed => "failed",
+    }
+}
+
 /// `status` as one JSON object.
 pub fn status_json(status: &Status) -> Value {
     json!({
@@ -3688,7 +3704,7 @@ pub fn status_json(status: &Status) -> Value {
         "update_notice": status.update_notice,
         "problem": status.problem,
         "program_update": status.program_update.as_ref().map(|progress| json!({
-            "phase": progress.phase.as_str(),
+            "phase": phase_name(progress.phase),
             "version": progress.version,
             "in_progress": progress.phase.in_progress(),
         })),
@@ -3760,7 +3776,7 @@ fn settings_json_fields(report: &SettingsReport) -> Value {
         "image_updates_available": report.facts.image_updates_available,
         "version": report.facts.version,
         "log_dir": report.facts.log_dir,
-        "android_version": report.facts.android_version,
+        "android_version": report.facts.guest_version,
     })
 }
 
@@ -4754,7 +4770,7 @@ pub fn describe_settings(report: &SettingsReport) -> String {
         }
     }
     lines.push(format!("Service version: {}", facts.version));
-    if let Some(version) = &facts.android_version {
+    if let Some(version) = &facts.guest_version {
         lines.push(format!("Android image: {version}"));
     }
     if let Some(dir) = &facts.log_dir {
@@ -6446,7 +6462,7 @@ fn android_major(client: &mut HostApiClient) -> u32 {
     let settings = client
         .settings(&dsa_host_core::android_api::SETTINGS_WIRE)
         .ok();
-    let named = settings.and_then(|report| report.facts.android_version);
+    let named = settings.and_then(|report| report.facts.guest_version);
     named
         .as_deref()
         .and_then(dsa_host_core::update::versions::major_of_version)
@@ -7612,7 +7628,7 @@ pub fn follow_status_json(
                     line
                 }
                 StatusNews::SettingsChanged => json!({ "event": "settings" }),
-                StatusNews::AndroidVersionsChanged => json!({ "event": "android_versions" }),
+                StatusNews::VersionsChanged => json!({ "event": "android_versions" }),
             };
             (*said.borrow_mut())(line);
         },

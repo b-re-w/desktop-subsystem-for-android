@@ -982,7 +982,7 @@ impl ProgramUpdates {
         };
         self.status.set_installing(Some(pending.version.clone()));
         self.status
-            .set_progress(ProgramPhase::StoppingAndroid, &pending.version);
+            .set_progress(ProgramPhase::StoppingGuest, &pending.version);
         let not_stopped = self.androids.stop_all(self.settings.stop_timeout);
         if !not_stopped.is_empty() {
             self.status.set_installing(None);
