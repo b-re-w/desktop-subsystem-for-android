@@ -70,3 +70,33 @@ fn fr29_dsa_files_has_no_start_menu_shortcut_and_an_old_one_is_removed() {
         "the shortcut an earlier version made would stay after an upgrade"
     );
 }
+
+#[test]
+fn fr29_setup_installs_the_pinned_winfsp_and_never_removes_it() {
+    const BUNDLE: &str = include_str!("../installer/bundle.wxs");
+    const BUILD: &str = include_str!("../installer/build.ps1");
+    const PIN: &str = include_str!("../installer/winfsp.json");
+    // The pin names WinFsp's own release, with the hash the build checks it against.
+    assert!(PIN.contains(r#""url": "https://github.com/winfsp/winfsp/releases/download/"#));
+    let hash = PIN
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(r#""sha256": ""#))
+        .and_then(|rest| rest.strip_suffix('"'))
+        .expect("winfsp.json pins no SHA-256");
+    assert_eq!(hash.len(), 64);
+    assert!(hash
+        .chars()
+        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+    assert!(BUILD.contains("Get-FileHash -Algorithm SHA256 $winfspMsi"));
+    assert!(BUILD.contains("$winfspHash -ne $winfspPin.sha256"));
+    // It goes before DSA's own package, stays when DSA is removed, and an installed WinFsp of
+    // that version or newer is kept as it is.
+    let winfsp = BUNDLE
+        .find(r#"<MsiPackage Id="WinFsp""#)
+        .expect("setup.exe does not install WinFsp");
+    let dsa = BUNDLE.find(r#"<MsiPackage Id="DsaPackage""#).unwrap();
+    assert!(winfsp < dsa);
+    let package = &BUNDLE[winfsp..dsa];
+    assert!(package.contains(r#"Permanent="yes""#));
+    assert!(package.contains("NOT WinFspDllVersion OR WinFspDllVersion &lt; v$(WinFspVersion)"));
+}
