@@ -22,4 +22,14 @@ unsigned long hosted_perf_ip(struct pt_regs *regs);
 #define perf_arch_misc_flags(regs)						\
 	(user_mode(regs) ? PERF_RECORD_MISC_USER : PERF_RECORD_MISC_KERNEL)
 
+/*
+ * The registers a BPF program of an event reads are those a program of the host processor's
+ * Linux knows (bpf_user_pt_regs_t). On ARM64 they are struct user_pt_regs, which struct pt_regs
+ * begins with (asm/ptrace_arm64.h); on x86-64 they are struct pt_regs itself, as the kernel has
+ * them without this.
+ */
+#ifdef CONFIG_HOSTED_ARM64
+#define perf_arch_bpf_user_pt_regs(regs)	(&(regs)->user_regs)
+#endif
+
 #endif
