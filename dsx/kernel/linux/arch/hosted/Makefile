@@ -25,8 +25,10 @@ ifdef CONFIG_HOSTED_ARM64
 # exclusive loads and stores, inline and not calls into a library.
 #
 # x18 is the host's: Windows keeps the thread's own block in it, and macOS reserves it. The
-# kernel's code runs on the host's threads, so it never uses it.
-KBUILD_CFLAGS += -march=armv8-a -mno-outline-atomics -ffixed-x18
+# kernel's code runs on the host's threads, so it never uses it. x15 carries the address an
+# interrupt of the kernel's code returns to (kernel/interrupt_arm64.S), so no code keeps a value
+# there either.
+KBUILD_CFLAGS += -march=armv8-a -mno-outline-atomics -ffixed-x18 -ffixed-x15
 KBUILD_LDFLAGS += -m aarch64elf
 else
 KBUILD_CFLAGS += -m64 -mno-red-zone

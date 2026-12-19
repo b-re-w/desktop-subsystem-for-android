@@ -46,7 +46,7 @@ static inline void hosted_debug_give(struct task_struct *task) { }
 #endif
 
 struct perf_sample_data;
-/* What a debugger's breakpoint does when the code meets it (kernel/ptrace.c). */
+/* What a debugger's breakpoint does when the code meets it (kernel/ptrace_<cpu>.c). */
 void hosted_ptrace_triggered(struct perf_event *bp, struct perf_sample_data *data,
 			     struct pt_regs *regs);
 

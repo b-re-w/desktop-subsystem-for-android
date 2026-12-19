@@ -38,4 +38,14 @@
 	struct perf_event *ptrace_wps[HOSTED_WATCHPOINTS_MOST];		\
 	unsigned long debug_given[HOSTED_DEBUG_WORDS];
 
+#ifndef __ASSEMBLY__
+struct pt_regs;
+/*
+ * Does the system register instruction a program's code trapped on, as ARM64's Linux does for
+ * the ID registers a program may read: the host processor's own values (kernel/cpu_arm64.c).
+ * False when it is not one of those.
+ */
+bool hosted_emulate_system(struct pt_regs *regs, unsigned long esr);
+#endif
+
 #endif

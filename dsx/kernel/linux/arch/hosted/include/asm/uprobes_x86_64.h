@@ -26,7 +26,7 @@ struct arch_uprobe {
 	/* The instruction as it is run from its other place. */
 	u8 ixol[HOSTED_INSTRUCTION_MOST];
 	u8 length;
-	/* How the instruction is done (kernel/uprobes.c). */
+	/* How the instruction is done (kernel/uprobes_x86_64.c). */
 	u8 way;
 	/* When a jump is taken, as the low four bits of x86-64's opcodes say it. */
 	u8 condition;

@@ -11,7 +11,7 @@
  * that names memory by its distance, a register that takes the place of the instruction's own.
  *
  * Which bytes are what in an instruction, the kernel's own reader of x86-64's instructions says
- * (instructions.c).
+ * (instructions_x86_64.c).
  */
 
 #include <linux/build_bug.h>
