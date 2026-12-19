@@ -103,7 +103,7 @@ class BackendTests(unittest.TestCase):
         self.assertIn("dsx_gfx_shared_memory.cpp", read(HERE.parents[2] / "dsx/hal/graphics/renderer" / "CMakeLists.txt"))
 
     def test_pr7_a_grant_is_backed_before_its_key_and_dropped_after_the_guest_lets_go(self):
-        windows = HERE.parent.parent / "host" / "platform" / "windows" / "src"
+        windows = HERE.parent / "host" / "platform" / "windows" / "src"
         # Each piece is a section committed whole, so dropping it gives the commit back.
         region = read(windows / "graphics_region.rs")
         self.assertIn("PAGE_READWRITE | SEC_COMMIT", region)

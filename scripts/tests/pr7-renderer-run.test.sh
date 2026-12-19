@@ -57,8 +57,8 @@ echo 'mFree.emplace(ackBytes, mWindowLength - ackBytes);' > "$repo/dsx/hal/graph
 fixed="$(commit 'allocator that keeps the release slots out')"
 # A change outside the renderer's sources does not ask for another renderer.
 echo 'test 2' > "$repo/subsystems/dsa/graphics/tests/graphics_memory_test.cpp"
-mkdir -p "$repo/dsa/host"
-echo 'fn main() {}' > "$repo/dsa/host/main.rs"
+mkdir -p "$repo/subsystems/dsa/host"
+echo 'fn main() {}' > "$repo/subsystems/dsa/host/main.rs"
 head="$(commit 'a test and the host change')"
 
 # A stand-in gh that answers from files: $RUNS/<workflow> holds "<run> <sha>" lines, $JOBS/<run>

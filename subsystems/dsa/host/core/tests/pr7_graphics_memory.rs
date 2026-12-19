@@ -602,7 +602,8 @@ fn pr7_the_grants_header_is_the_one_the_renderer_and_the_kernel_read() {
         assert!(header.contains(line), "{line}");
     }
     let kernel =
-        std::fs::read_to_string(root.join("kernel/patches/dsa-shared-memory.patch")).unwrap();
+        std::fs::read_to_string(root.join("../../dsa/kernel/patches/dsa-shared-memory.patch"))
+            .unwrap();
     for line in [
         "+#define DSA_GRANTS_MAGIC \"DSAGRNT3\"",
         "+#define DSA_UNIT_SLOTS 8192ULL",

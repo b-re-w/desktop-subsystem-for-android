@@ -66,7 +66,7 @@ printf 'APPL????' > "$app/Contents/PkgInfo"
 # this folder unless the programs folder already holds it.
 settings_package="$here/../settings"
 if [[ ! -x "$programs/dsa-settings" ]]; then
-    scratch="$root/dsa/target/dsa-settings"
+    scratch="$root/subsystems/dsa/target/dsa-settings"
     swift build -c release --package-path "$settings_package" --scratch-path "$scratch" \
         --product dsa-settings
     swift_bin="$(swift build -c release --package-path "$settings_package" --scratch-path "$scratch" --show-bin-path)"
@@ -443,7 +443,7 @@ dmg_background() {
         local art="$out/dmg-art"
         rm -rf "$art"
         swift "$here/installer/make-dmg-art.swift" \
-            "$root/dsa/host/platform/windows/installer/setup-ui/assets/logo.png" "$art"
+            "$root/subsystems/dsa/host/platform/windows/installer/setup-ui/assets/logo.png" "$art"
         tiffutil -cathidpicheck "$art/dmg-background.png" "$art/dmg-background@2x.png" \
             -out "$art/background.tiff"
         dmg_background="$art/background.tiff"

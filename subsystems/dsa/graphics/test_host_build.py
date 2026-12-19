@@ -44,7 +44,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
         self.assertIn("set(DSX_GFX_DEBUG_INFO -g1)", cmake)
         self.assertLess(cmake.index("add_compile_options(${DSX_GFX_DEBUG_INFO})"),
                         cmake.index('add_subdirectory("${AEMU_DIR}" aemu_build)'))
-        build_rs = (HERE.parent.parent / "host" / "platform" / "windows" / "build.rs").read_text(
+        build_rs = (HERE.parent / "host" / "platform" / "windows" / "build.rs").read_text(
             encoding="utf-8")
         self.assertIn('for arg in ["/DEBUG", "/OPT:REF", "/OPT:ICF"]', build_rs)
 
@@ -100,7 +100,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
         self.assertNotIn('extern "C" {', lib[:lib.index("macro_rules! linked {")])
         self.assertNotIn("pub fn linked()", lib)
         for host in ("windows", "linux", "macos"):
-            platform = HERE.parent.parent / "host" / "platform" / host
+            platform = HERE.parent / "host" / "platform" / host
             with self.subTest(host):
                 build_rs = (platform / "build.rs").read_text(encoding="utf-8")
                 self.assertIn('include!("../../../../dsx/hal/graphics/renderer/sys/link_renderer.rs");',
