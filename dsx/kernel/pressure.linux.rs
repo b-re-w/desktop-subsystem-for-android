@@ -139,10 +139,65 @@ fn opener() -> Option<&'static Mutex<OwnedFd>> {
 /// The pressure file `which` ([`super::OPEN_GROUP`], [`super::OPEN_HOST`]), as the opener opened
 /// it.
 fn opened(socket: &Mutex<OwnedFd>, which: u8) -> io::Result<File> {
+    let (errno, given) = asked(socket, which, None)?;
+    match given {
+        Some(file) => Ok(File::from(file)),
+        None => Err(io::Error::from_raw_os_error(if errno > 0 {
+            errno
+        } else {
+            libc::EIO
+        })),
+    }
+}
+
+/// Whether the other end of the connected Unix socket `fd` is the host's own service, as the
+/// program that started this process's container sees it from outside the container's user
+/// namespace ([`super::CHECK_SERVICE`]). `None` where no such program gave a socket to ask it
+/// over; `false` where it says no, or cannot be asked.
+pub(crate) fn service_at(fd: RawFd) -> Option<bool> {
+    let socket = opener()?;
+    Some(matches!(
+        asked(socket, super::CHECK_SERVICE, Some(fd)),
+        Ok((0, None))
+    ))
+}
+
+/// Asks the opener `which`, with the descriptor `give` where there is one, and returns the
+/// error number it answered and the descriptor it gave, where it gave one. One question is
+/// answered at a time.
+fn asked(
+    socket: &Mutex<OwnedFd>,
+    which: u8,
+    give: Option<RawFd>,
+) -> io::Result<(i32, Option<OwnedFd>)> {
     let socket = socket.lock().unwrap_or_else(PoisonError::into_inner);
     let fd = socket.as_raw_fd();
-    // SAFETY: one byte of this frame's own.
-    if unsafe { libc::send(fd, std::ptr::from_ref(&which).cast(), 1, libc::MSG_NOSIGNAL) } != 1 {
+    let mut byte = which;
+    let mut asking = libc::iovec {
+        iov_base: std::ptr::from_mut(&mut byte).cast(),
+        iov_len: 1,
+    };
+    let mut giving = [0u64; 4];
+    // SAFETY: a zeroed header is valid; its pointers are set below to this frame's own.
+    let mut question: libc::msghdr = unsafe { std::mem::zeroed() };
+    question.msg_iov = &mut asking;
+    question.msg_iovlen = 1;
+    if let Some(give) = give {
+        question.msg_control = giving.as_mut_ptr().cast();
+        // SAFETY: plain arithmetic of the header's size.
+        question.msg_controllen =
+            unsafe { libc::CMSG_SPACE(std::mem::size_of::<RawFd>() as u32) } as _;
+        // SAFETY: the control buffer is this frame's own and has room for one descriptor.
+        unsafe {
+            let header = libc::CMSG_FIRSTHDR(&question);
+            (*header).cmsg_level = libc::SOL_SOCKET;
+            (*header).cmsg_type = libc::SCM_RIGHTS;
+            (*header).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<RawFd>() as u32) as _;
+            std::ptr::write_unaligned(libc::CMSG_DATA(header).cast::<RawFd>(), give);
+        }
+    }
+    // SAFETY: every pointer of `question` is to this frame's own, as long as it says.
+    if unsafe { libc::sendmsg(fd, &question, libc::MSG_NOSIGNAL) } != 1 {
         return Err(io::Error::last_os_error());
     }
     let mut errno: i32 = 0;
@@ -178,15 +233,9 @@ fn opened(socket: &Mutex<OwnedFd>, which: u8) -> io::Result<File> {
         && unsafe { (*header).cmsg_level == libc::SOL_SOCKET }
         && unsafe { (*header).cmsg_type == libc::SCM_RIGHTS })
     .then(|| unsafe { std::ptr::read_unaligned(libc::CMSG_DATA(header).cast::<RawFd>()) });
-    match given {
-        // SAFETY: the descriptor the message gave this process, which nothing else holds.
-        Some(file) => Ok(unsafe { File::from_raw_fd(file) }),
-        None => Err(io::Error::from_raw_os_error(if errno > 0 {
-            errno
-        } else {
-            libc::EIO
-        })),
-    }
+    // SAFETY: the descriptor the message gave this process, which nothing else holds.
+    let given = given.map(|file| unsafe { OwnedFd::from_raw_fd(file) });
+    Ok((errno, given))
 }
 
 /// Opens a pressure file with `stall` written into it: the group's own first, then the host's.
@@ -466,5 +515,75 @@ mod tests {
         assert_eq!(limit_of("max\n"), None);
         assert_eq!(limit_of("1073741824\n"), Some(1 << 30));
         assert_eq!(untag(tag(7, 12)), (7, 12));
+    }
+
+    /// Both ends of a connected pair of Unix sockets of `kind`.
+    fn pair(kind: libc::c_int) -> (OwnedFd, OwnedFd) {
+        let mut ends = [0; 2];
+        // SAFETY: `ends` has room for both.
+        let made = unsafe {
+            libc::socketpair(
+                libc::AF_UNIX,
+                kind | libc::SOCK_CLOEXEC,
+                0,
+                ends.as_mut_ptr(),
+            )
+        };
+        assert_eq!(made, 0);
+        // SAFETY: made just now, and this test's own.
+        unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) }
+    }
+
+    #[test]
+    fn fr49_the_kernel_asks_its_starter_who_the_service_is_with_the_connection() {
+        let (kernel, starter) = pair(libc::SOCK_SEQPACKET);
+        let (connection, _service) = pair(libc::SOCK_STREAM);
+        let answering = std::thread::spawn(move || {
+            let mut which = 0u8;
+            let mut part = libc::iovec {
+                iov_base: std::ptr::from_mut(&mut which).cast(),
+                iov_len: 1,
+            };
+            let mut control = [0u64; 4];
+            // SAFETY: a zeroed header is valid; its pointers are this frame's own.
+            let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+            message.msg_iov = &mut part;
+            message.msg_iovlen = 1;
+            message.msg_control = control.as_mut_ptr().cast();
+            message.msg_controllen = std::mem::size_of_val(&control) as _;
+            // SAFETY: as above.
+            let got = unsafe { libc::recvmsg(starter.as_raw_fd(), &mut message, 0) };
+            assert_eq!(got, 1);
+            // SAFETY: the header the call filled.
+            let header = unsafe { libc::CMSG_FIRSTHDR(&message) };
+            assert!(
+                !header.is_null(),
+                "the connection did not come with the question"
+            );
+            // SAFETY: a message of rights with one descriptor.
+            let given = unsafe {
+                assert_eq!((*header).cmsg_type, libc::SCM_RIGHTS);
+                OwnedFd::from_raw_fd(std::ptr::read_unaligned(
+                    libc::CMSG_DATA(header).cast::<RawFd>(),
+                ))
+            };
+            drop(given);
+            // The starter's word: the service.
+            let errno = 0i32;
+            // SAFETY: four bytes of this frame's own.
+            let sent =
+                unsafe { libc::send(starter.as_raw_fd(), std::ptr::from_ref(&errno).cast(), 4, 0) };
+            assert_eq!(sent, 4);
+            which
+        });
+        let opener = Mutex::new(kernel);
+        let (errno, given) = asked(
+            &opener,
+            super::super::CHECK_SERVICE,
+            Some(connection.as_raw_fd()),
+        )
+        .unwrap();
+        assert_eq!((errno, given.is_none()), (0, true));
+        assert_eq!(answering.join().unwrap(), super::super::CHECK_SERVICE);
     }
 }
