@@ -36,7 +36,10 @@ mod tests {
             let before = host_monotonic();
             let kernel = monotonic();
             let after = host_monotonic();
-            assert!(before <= kernel && kernel <= after, "{before} {kernel} {after}");
+            assert!(
+                before <= kernel && kernel <= after,
+                "{before} {kernel} {after}"
+            );
         }
     }
 }
