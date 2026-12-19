@@ -26,6 +26,8 @@
 
 #include <asm/pgtable.h>
 
+#include "bpf_jit.h"
+
 /* The processor's registers, by their numbers in its instructions. */
 enum native {
 	N_AX, N_CX, N_DX, N_BX, N_SP, N_BP, N_SI, N_DI,
@@ -110,28 +112,6 @@ static const u8 native_of[] = {
 
 #define LOCK	0xf0
 #define SIZE16	0x66
-
-struct jit {
-	const struct bpf_prog *prog;
-	/* Where the code is written, or nothing while it is only measured. */
-	u8 *out;
-	/* How many bytes there are so far. */
-	u32 at;
-	/* Where the code of each instruction begins, and at the end what leaves the program. */
-	u32 *start;
-	/* Each function of the program has its address now. */
-	bool placed;
-};
-
-/* What is kept of a program between the two times the kernel asks for its code. */
-struct bpf_jit_kept {
-	u32 *start;
-	struct bpf_binary_header *header;
-	struct bpf_binary_header *copy;
-	/* Where the code begins after the header's start, and its bytes. */
-	u32 place;
-	u32 len;
-};
 
 static void put(struct jit *jit, u64 bytes, unsigned int count)
 {
@@ -753,8 +733,7 @@ static bool one(struct jit *jit, const struct bpf_insn *insn, u32 index)
 	return false;
 }
 
-/* The whole program, or false when it has something that only the interpreter knows. */
-static bool whole(struct jit *jit)
+bool hosted_jit_program(struct jit *jit)
 {
 	const struct bpf_prog *prog = jit->prog;
 	u32 index;
@@ -777,154 +756,4 @@ static bool whole(struct jit *jit)
 	jit->start[prog->len] = jit->at;
 	leave(jit);
 	return true;
-}
-
-void *bpf_jit_alloc_exec(unsigned long size)
-{
-	return __vmalloc_node_range(size, 1, VMALLOC_START, VMALLOC_END, GFP_KERNEL,
-				    PAGE_READONLY_EXEC, VM_FLUSH_RESET_PERMS, NUMA_NO_NODE,
-				    __builtin_return_address(0));
-}
-
-void bpf_jit_free_exec(void *addr)
-{
-	vfree(addr);
-}
-
-/* Writes pages of code, at the address where the kernel has all of its memory. */
-static void write_code(void *to, const void *from, size_t len)
-{
-	while (len) {
-		size_t part = min_t(size_t, len, PAGE_SIZE - offset_in_page(to));
-
-		memcpy(page_address(vmalloc_to_page(to)) + offset_in_page(to), from, part);
-		to += part;
-		from += part;
-		len -= part;
-	}
-}
-
-/* Pages for the code, and what will be written there: instructions that no one may run. */
-static bool place(struct bpf_jit_kept *kept)
-{
-	u32 size = round_up(sizeof(*kept->header) + kept->len + 128, PAGE_SIZE);
-	u32 hole;
-
-	if (bpf_jit_charge_modmem(size))
-		return false;
-	kept->copy = kvmalloc(size, GFP_KERNEL);
-	kept->header = kept->copy ? bpf_jit_alloc_exec(size) : NULL;
-	if (!kept->header) {
-		kvfree(kept->copy);
-		kept->copy = NULL;
-		bpf_jit_uncharge_modmem(size);
-		return false;
-	}
-	memset(kept->copy, 0xcc, size);
-	kept->copy->size = size;
-	/* Where it begins in the first page is not told. */
-	hole = min_t(u32, size - (kept->len + sizeof(*kept->header)),
-		     PAGE_SIZE - sizeof(*kept->header));
-	kept->place = sizeof(*kept->header) + (get_random_u32_below(hole) & ~15U);
-	return true;
-}
-
-static void forget(struct bpf_prog *prog)
-{
-	struct bpf_jit_kept *kept = prog->aux->jit_data;
-
-	if (!kept)
-		return;
-	kvfree(kept->copy);
-	kvfree(kept->start);
-	kfree(kept);
-	prog->aux->jit_data = NULL;
-}
-
-void bpf_jit_free(struct bpf_prog *prog)
-{
-	if (prog->jited) {
-		unsigned long header = (unsigned long)prog->bpf_func & PAGE_MASK;
-
-		forget(prog);
-		bpf_jit_binary_free((void *)header);
-		WARN_ON_ONCE(!bpf_prog_kallsyms_verify_off(prog));
-	}
-	bpf_prog_unlock_free(prog);
-}
-
-/*
- * Makes the code of `prog`. The kernel asks twice for a program of several functions: at the
- * first time no function knows where the others are.
- */
-static bool compile(struct bpf_prog *prog)
-{
-	struct bpf_jit_kept *kept = prog->aux->jit_data;
-	struct jit jit = { .prog = prog, .placed = kept };
-
-	if (!kept) {
-		kept = kzalloc(sizeof(*kept), GFP_KERNEL);
-		if (!kept)
-			return false;
-		prog->aux->jit_data = kept;
-		kept->start = kvcalloc(prog->len + 1, sizeof(*kept->start), GFP_KERNEL);
-		if (!kept->start)
-			return false;
-		jit.start = kept->start;
-		if (!whole(&jit))
-			return false;
-		kept->len = jit.at;
-		if (!place(kept))
-			return false;
-	}
-	jit.start = kept->start;
-	jit.out = (u8 *)kept->copy + kept->place;
-	if (!whole(&jit) || WARN_ON_ONCE(jit.at != kept->len))
-		return false;
-	write_code(kept->header, kept->copy, kept->copy->size);
-	if (bpf_jit_enable > 1)
-		bpf_jit_dump(prog->len, kept->len, 2, jit.out);
-
-	prog->bpf_func = (void *)kept->header + kept->place;
-	prog->jited = 1;
-	prog->jited_len = kept->len;
-	if (!prog->is_func || jit.placed) {
-		bpf_prog_fill_jited_linfo(prog, kept->start + 1);
-		forget(prog);
-	}
-	return true;
-}
-
-struct bpf_prog *bpf_int_jit_compile(struct bpf_prog *prog)
-{
-	struct bpf_prog *blinded, *given = prog;
-
-	if (!prog->jit_requested)
-		return prog;
-	/* The same program with its constants hidden, where the administrator asks for that. */
-	blinded = bpf_jit_blind_constants(prog);
-	if (IS_ERR(blinded))
-		return prog;
-	prog = blinded;
-	if (!compile(prog)) {
-		struct bpf_jit_kept *kept = prog->aux->jit_data;
-
-		if (kept && kept->header) {
-			u32 size = kept->copy->size;
-
-			bpf_jit_free_exec(kept->header);
-			bpf_jit_uncharge_modmem(size);
-			/* Until its code was there, the program had the interpreter's entry. */
-			if (prog->jited) {
-				prog->bpf_func = NULL;
-				prog->jited = 0;
-				prog->jited_len = 0;
-			}
-		}
-		forget(prog);
-		prog = given;
-	}
-	if (blinded != given)
-		bpf_jit_prog_release_other(prog, prog == given ? blinded : given);
-	return prog;
 }
