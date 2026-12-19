@@ -8,11 +8,12 @@
 //! - [`evdev`]: the game controllers under `/dev/input` (Linux only).
 
 pub use dsx_hal::gamepads::evdev as gamepad;
-pub mod keymap;
-pub mod pointer;
-pub mod text_input;
+// The seat's keys, buttons and input method are the shared window layer's.
+pub use dsx_window::input::{
+    seat_keys as keymap, seat_pointer as pointer, text_input_v3 as text_input,
+};
 
 #[cfg(target_os = "linux")]
 pub mod evdev;
 #[cfg(target_os = "linux")]
-pub mod xkb;
+pub use dsx_window::input::xkb;

@@ -330,6 +330,29 @@ pub enum MenuWork {
     AppPage { package: String },
 }
 
+/// What the window manager does for `action`, chosen in a window of the app `package`; `None`
+/// for New window of an app that does not support several windows (`multiple_windows`), which
+/// its menu never offers.
+pub fn menu_work(action: MenuAction, package: &str, multiple_windows: bool) -> Option<MenuWork> {
+    let settings = |page| {
+        MenuWork::Request(TaskRequest::OpenAppSettings {
+            package_name: package.to_string(),
+            page,
+        })
+    };
+    Some(match action {
+        MenuAction::NewWindow if multiple_windows => MenuWork::Request(TaskRequest::NewWindow {
+            package_name: package.to_string(),
+        }),
+        MenuAction::NewWindow => return None,
+        MenuAction::AspectRatio => settings(AppSettingsPage::AspectRatio),
+        MenuAction::OpenByDefault => settings(AppSettingsPage::OpenByDefault),
+        MenuAction::AppInfo => MenuWork::AppPage {
+            package: package.to_string(),
+        },
+    })
+}
+
 /// What a window host reports the user did to one of its windows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FromHost {
@@ -687,26 +710,8 @@ impl<A: HostedApp> WindowHosts<A> {
     /// window. `None` for a window it does not know, and for New window of an app that does
     /// not support several windows, which its menu never offers.
     pub fn menu_chosen(&self, task_id: i32, action: MenuAction) -> Option<MenuWork> {
-        let package = self.packages.get(&task_id)?.clone();
-        let settings = |page| {
-            MenuWork::Request(TaskRequest::OpenAppSettings {
-                package_name: package.clone(),
-                page,
-            })
-        };
-        Some(match action {
-            MenuAction::NewWindow if self.offers_new_window(&package) => {
-                MenuWork::Request(TaskRequest::NewWindow {
-                    package_name: package.clone(),
-                })
-            }
-            MenuAction::NewWindow => return None,
-            MenuAction::AspectRatio => settings(AppSettingsPage::AspectRatio),
-            MenuAction::OpenByDefault => settings(AppSettingsPage::OpenByDefault),
-            MenuAction::AppInfo => MenuWork::AppPage {
-                package: package.clone(),
-            },
-        })
+        let package = self.packages.get(&task_id)?;
+        menu_work(action, package, self.offers_new_window(package))
     }
 
     /// The connection of the window host that shows `task_id`'s window, once it is connected.

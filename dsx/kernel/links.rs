@@ -30,6 +30,9 @@ pub(crate) mod host;
 /// Opens a pipe of the host for this process's own use, as the guest's connections are opened.
 #[cfg(windows)]
 pub use host::open_own;
+/// Says, for a program of the host, that it listens again ([`listens_name`]).
+#[cfg(windows)]
+pub use host::{listening_again, Inside};
 #[path = "served.rs"]
 pub mod served;
 #[cfg(windows)]
@@ -66,6 +69,13 @@ mod host {
 
     pub(super) fn over(_: usize) -> std::io::Result<Box<dyn super::Carrier>> {
         Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Nothing serves the guest on these hosts, so nothing comes back either.
+    pub(super) struct Returns;
+
+    pub(super) fn returns(_: &Program, _: &Arc<super::Presence>) -> Option<Returns> {
+        None
     }
 }
 
@@ -146,6 +156,101 @@ pub struct Program {
     /// Where it answers: on Windows, the whole name of a named pipe.
     pub place: String,
     pub keeper: Keeper,
+}
+
+/// What a program of the host that serves the guest at `place` is told to say it listens again
+/// by: the last part of its place, with `.listens` after it. The kernel's process has a pipe of
+/// that name among its own (on Windows, under `\\.\pipe\LOCAL\`), and the program opens it once
+/// and closes it right after it has begun to listen, also when it started again. `None` for a
+/// place that has no last part.
+pub fn listens_name(place: &str) -> Option<String> {
+    let last = place.rsplit(['\\', '/']).next()?;
+    (!last.is_empty()).then(|| format!("{last}.listens"))
+}
+
+/// Whether a program of the host is there for the guest to connect to, as far as the host
+/// knows, and how often it went away. The guest hears of each change by the same interrupt as
+/// of its connections ([`Links::presence_news`]), and asks [`Links::presence`].
+///
+/// It goes away when a connection to it ends from its side, or when it took no connection: what
+/// either says is news only while it says it of the program as it was when the connection
+/// began. It is there again when it says it listens again, or when it took a connection.
+pub(crate) struct Presence {
+    /// Its place among the programs, as [`Links::name`] counts them.
+    index: usize,
+    links: Weak<Shared>,
+    state: Mutex<PresenceState>,
+}
+
+struct PresenceState {
+    /// How often it said it listens again.
+    listened: u64,
+    here: bool,
+    /// How often it went away, also unseen: when it says it listens again while it was here.
+    gone: u64,
+}
+
+impl Presence {
+    fn state(&self) -> MutexGuard<'_, PresenceState> {
+        self.state.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    /// What a connection that begins now goes by.
+    fn listened(&self) -> u64 {
+        self.state().listened
+    }
+
+    /// The program said it listens again.
+    #[cfg_attr(
+        not(windows),
+        expect(dead_code, reason = "only Windows hears a program say so")
+    )]
+    pub(crate) fn listens(&self) {
+        let mut state = self.state();
+        state.listened += 1;
+        // It started again while the guest still had it as there: the program it had is gone.
+        if state.here {
+            state.gone += 1;
+        }
+        state.here = true;
+        drop(state);
+        self.tell();
+    }
+
+    /// A connection to it was made.
+    fn reached(&self) {
+        let mut state = self.state();
+        let was = std::mem::replace(&mut state.here, true);
+        drop(state);
+        if !was {
+            self.tell();
+        }
+    }
+
+    /// A connection that began when it had said it listens `listened` times ended from its side,
+    /// or was not taken.
+    fn lost(&self, listened: u64) {
+        let mut state = self.state();
+        if state.listened != listened || !state.here {
+            return;
+        }
+        state.here = false;
+        state.gone += 1;
+        drop(state);
+        self.tell();
+    }
+
+    /// How often it went away, times two, and 1 when it is there.
+    fn word(&self) -> u64 {
+        let state = self.state();
+        state.gone << 1 | u64::from(state.here)
+    }
+
+    fn tell(&self) {
+        if let Some(links) = self.links.upgrade() {
+            links.changed(self.index);
+        }
+    }
 }
 
 /// Takes the bytes of one connection between this process's memory and the host. Each call
@@ -264,6 +369,8 @@ struct State {
     ended: bool,
     broken: bool,
     closed: bool,
+    /// Its program was taken as gone for its end: once for each connection.
+    lost: bool,
 }
 
 impl State {
@@ -284,6 +391,7 @@ impl State {
             ended: false,
             broken: false,
             closed: false,
+            lost: false,
         }
     }
 
@@ -307,6 +415,9 @@ struct Link {
     way: Option<Way>,
     /// The connection this one asks its way for ([`Way`]), which is told of what comes here.
     asker: Weak<Link>,
+    /// The program of the host it goes to, and how often that program had said it listens again
+    /// when it began.
+    program: Option<(Arc<Presence>, u64)>,
 }
 
 /// A connection that goes where the beginning of what is sent over it says, as a proxy finds
@@ -348,7 +459,21 @@ impl Link {
     /// The host's program answered.
     fn answered(self: &Arc<Self>, carrier: Box<dyn Carrier>) {
         let _ = self.carrier.set(carrier);
+        if let Some((program, _)) = &self.program {
+            program.reached();
+        }
         self.reached(None);
+    }
+
+    /// The connection ended from the program's side, unless the guest's side was done already:
+    /// the program is not there any more, as far as the host knows.
+    fn lost(&self, state: &mut State) {
+        if state.over || std::mem::replace(&mut state.lost, true) {
+            return;
+        }
+        if let Some((program, listened)) = &self.program {
+            program.lost(*listened);
+        }
     }
 
     /// The other side answered, and this side's address is `here`.
@@ -367,6 +492,7 @@ impl Link {
         let mut state = self.state();
         state.ended = true;
         state.broken = true;
+        self.lost(&mut state);
         drop(state);
         self.tell();
     }
@@ -393,6 +519,7 @@ impl Link {
             state.writing = false;
         }
         state.fail(error);
+        self.lost(&mut state);
         let other = if reads { state.writing } else { state.reading };
         state.ended = true;
         if let Some(carrier) = self.carrier.get().filter(|_| other) {
@@ -411,6 +538,7 @@ impl Link {
         if count == 0 {
             state.ended = true;
             state.broken |= !(self.carrier.get()).is_some_and(|carrier| carrier.one_way());
+            self.lost(&mut state);
         }
         self.go_on(&mut state);
         drop(state);
@@ -448,6 +576,7 @@ impl Link {
         state.out.take(count);
         if count == 0 {
             state.broken = true;
+            self.lost(&mut state);
         }
         let broken = state.broken;
         self.go_on(&mut state);
@@ -519,6 +648,11 @@ impl Link {
                     state.fail(error);
                 }
             }
+        }
+        // However it ended from the program's side: also when a read or a write could not even
+        // begin, because the program had let go of the pipe already.
+        if state.ended || state.broken {
+            self.lost(state);
         }
         if state.ended && state.broken && !state.reading && !state.writing && !state.closed {
             state.closed = true;
@@ -700,6 +834,9 @@ pub(crate) struct Shared {
     news: Mutex<BTreeSet<u64>>,
     /// What the kernel knows memory it shared by, of memory the host has let go of.
     gone: Mutex<Vec<u64>>,
+    /// The programs whose [`Presence`] changed since the kernel last asked, a bit for each by its
+    /// place; the last bit also stands for those after it.
+    changed: Mutex<u64>,
     raise: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -734,6 +871,12 @@ impl Shared {
         self.gone().push(cookie);
         (self.raise)();
     }
+
+    /// The program at `index` is there again, or went away.
+    fn changed(&self, index: usize) {
+        *self.changed.lock().unwrap_or_else(|held| held.into_inner()) |= 1 << index.min(63);
+        (self.raise)();
+    }
 }
 
 /// Shows pieces of the kernel's memory, each a place in it that is a multiple of
@@ -753,25 +896,73 @@ pub struct Links {
     datagrams: Datagrams,
     echoes: Echoes,
     listens: Listens,
+    /// Whether each of `programs` is there, by the same place.
+    presences: Vec<Arc<Presence>>,
+    /// What hears each of `programs` say that it listens again, for those the host can hear.
+    _returns: Vec<host::Returns>,
 }
 
 impl Links {
-    /// `raise` is called, on any thread, when [`Links::news`] has something.
+    /// `raise` is called, on any thread, when [`Links::news`] or [`Links::presence_news`] has
+    /// something.
     pub fn new(programs: &[Program], raise: impl Fn() + Send + Sync + 'static) -> Self {
+        let shared = Arc::new(Shared {
+            open: Mutex::default(),
+            news: Mutex::default(),
+            gone: Mutex::default(),
+            changed: Mutex::default(),
+            raise: Box::new(raise),
+        });
+        let presences: Vec<_> = (0..programs.len())
+            .map(|index| {
+                Arc::new(Presence {
+                    index,
+                    links: Arc::downgrade(&shared),
+                    // Taken as there until a connection says otherwise: it may have listened
+                    // before the kernel started.
+                    state: Mutex::new(PresenceState {
+                        listened: 0,
+                        here: true,
+                        gone: 0,
+                    }),
+                })
+            })
+            .collect();
+        let returns = (programs.iter().zip(&presences))
+            .filter_map(|(program, presence)| host::returns(program, presence))
+            .collect();
         Self {
             programs: programs.to_vec(),
             served: Vec::new(),
             gather: None,
-            shared: Arc::new(Shared {
-                open: Mutex::default(),
-                news: Mutex::default(),
-                gone: Mutex::default(),
-                raise: Box::new(raise),
-            }),
+            shared,
             datagrams: Datagrams::default(),
             echoes: Echoes::default(),
             listens: Listens::default(),
+            presences,
+            _returns: returns,
         }
+    }
+
+    /// Whether the host's program `index` is there, counted as [`Links::name`] counts: bit 0 is
+    /// set while the host takes it as listening, and the bits above count how often it went
+    /// away. A program that runs in this process is always there.
+    pub fn presence(&self, index: usize) -> u64 {
+        self.presences
+            .get(index)
+            .map_or(1, |presence| presence.word())
+    }
+
+    /// Takes which programs' [`Links::presence`] changed since this was last asked: a bit for
+    /// each by its place, the last bit for all from there on.
+    pub fn presence_news(&self) -> u64 {
+        std::mem::take(
+            &mut *self
+                .shared
+                .changed
+                .lock()
+                .unwrap_or_else(|held| held.into_inner()),
+        )
     }
 
     /// With the programs of the host in this process that the guest can reach as well, after
@@ -804,11 +995,12 @@ impl Links {
             served.hand(pipe);
             return Ok(link.number);
         }
-        let program = (self.programs.iter())
-            .find(|known| known.name.as_bytes() == name)
+        let index = (self.programs.iter())
+            .position(|known| known.name.as_bytes() == name)
             .ok_or(io::ErrorKind::NotFound)?;
-        let link = self.begin();
-        host::carry(&link, program);
+        let presence = &self.presences[index];
+        let link = self.begin_for(None, Some((presence.clone(), presence.listened())));
+        host::carry(&link, &self.programs[index]);
         Ok(link.number)
     }
 
@@ -824,10 +1016,10 @@ impl Links {
     }
 
     fn begin(&self) -> Arc<Link> {
-        self.begin_with(None)
+        self.begin_for(None, None)
     }
 
-    fn begin_with(&self, way: Option<Way>) -> Arc<Link> {
+    fn begin_for(&self, way: Option<Way>, program: Option<(Arc<Presence>, u64)>) -> Arc<Link> {
         let link = Arc::new(Link {
             number: self.shared.number(),
             links: Arc::downgrade(&self.shared),
@@ -835,6 +1027,7 @@ impl Links {
             state: Mutex::new(State::fresh()),
             way,
             asker: Weak::new(),
+            program,
         });
         self.shared.open().1.insert(link.number, link.clone());
         link
@@ -852,11 +1045,12 @@ impl Links {
     /// and that. Numbers are written lowest byte first.
     pub fn through(&self, pipe: usize, fetch: Fetch) -> io::Result<u64> {
         let carrier = host::over(pipe)?;
-        let link = self.begin_with(Some(Way {
+        let way = Way {
             asked: Mutex::new(None),
             fetch,
             settings: Mutex::new(Vec::new()),
-        }));
+        };
+        let link = self.begin_for(Some(way), None);
         let asked = Arc::new(Link {
             number: 0,
             links: Weak::new(),
@@ -864,6 +1058,7 @@ impl Links {
             state: Mutex::new(State::fresh()),
             way: None,
             asker: Arc::downgrade(&link),
+            program: None,
         });
         if let Some(way) = &link.way {
             *way.asked.lock().unwrap_or_else(|held| held.into_inner()) = Some(asked.clone());

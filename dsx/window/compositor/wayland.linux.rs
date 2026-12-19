@@ -1,26 +1,42 @@
-//! The Wayland client: one `xdg_toplevel` per Android task, and the seat's input.
+//! The Wayland client: one `xdg_toplevel` per guest task, and the seat's input.
 //!
 //! Each task window is a toplevel with the app's `app_id` (its launcher entry) and title. It
 //! shows the task's frames one to one in shared memory buffers, with the title bar drawn over
 //! the app's top inset as on Windows (the app's icon or a back arrow, its name and the caption
 //! buttons), and asks the desktop for client-side decorations so no second title bar stacks
 //! above it. The icon's cell and a right click on the title bar open the window's menu, a
-//! popup with the window's and Android's items. What the user does goes out as [`Event`]s:
+//! popup with the window's and the guest's items. What the user does goes out as [`Event`]s:
 //! reports for the window rules, input for the guest, the desktop's clipboard and dropped
 //! files.
 //!
 //! The widgets placed on the desktop are surfaces of their own on the desktop's layer
 //! (`widgets`), which the platform-neutral widget desk drives.
 
+#[path = "wayland/data.linux.rs"]
 mod data;
+#[path = "wayland/drag_files.linux.rs"]
+pub mod drag_files;
+#[path = "wayland/dropped_files.linux.rs"]
+pub mod dropped_files;
+#[path = "wayland/gpu.linux.rs"]
 mod gpu;
+#[path = "wayland/key_map.linux.rs"]
 mod key_map;
+#[path = "wayland/menu.linux.rs"]
 mod menu;
+#[path = "wayland/pip.linux.rs"]
 pub mod pip;
+#[path = "wayland/pointer_lock.linux.rs"]
 mod pointer_lock;
+#[path = "wayland/screenshot_folder.linux.rs"]
+pub mod screenshot_folder;
+#[path = "wayland/seat.linux.rs"]
 mod seat;
+#[path = "wayland/shm.linux.rs"]
 mod shm;
-mod widgets;
+#[path = "wayland/widgets.linux.rs"]
+pub mod widgets;
+#[path = "wayland/window.linux.rs"]
 mod window;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -28,11 +44,14 @@ use std::os::fd::{AsFd, AsRawFd};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use dsa_host_core::compositor::window_hosts::FromHost;
-use dsa_host_core::input::InputEvent;
+use crate::compositor::display_model::DisplayModel;
+use crate::compositor::window_hosts::FromHost;
+use crate::input::InputEvent;
+use crate::key_map::KeyMapModel;
+use dsx_base::ui_language::UiLanguage;
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
 use wayland_client::protocol::{
@@ -68,6 +87,7 @@ use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1;
 
 use crate::input::xkb::Keyboard;
+use crate::program_names::names;
 
 pub use window::{AppLook, Window};
 
@@ -79,11 +99,11 @@ pub enum Event {
     /// Input for the guest.
     Input(InputEvent),
     /// The desktop's clipboard has this text or image.
-    HostClipboard(dsa_host_core::clipboard::Clip),
+    HostClipboard(dsx_hal::clipboard::Clip),
     /// Pointer input on a task's picture-in-picture window outside Wayland (X11).
     PipInput {
         task_id: i32,
-        input: dsa_host_core::input::WindowInput,
+        input: crate::input::WindowInput,
     },
     /// The window menu of a picture-in-picture window outside Wayland (X11): Alt+Space, or
     /// input on the open menu.
@@ -102,7 +122,7 @@ pub enum Event {
     /// A press of the left button left a task's window (`out`), maybe carrying an app's drag;
     /// `serial` is the press's, which a drag on the desktop starts with.
     DragOut {
-        out: dsa_host_core::drag::DragOut,
+        out: crate::drag::DragOut,
         serial: u32,
     },
     /// The outputs came, went or changed their scale: the scale of each now, so the guest is
@@ -132,6 +152,57 @@ impl Events {
             self.waker.wake();
         }
     }
+}
+
+/// Records what the subsystem learns from the desktop's outputs, for its service: the outputs'
+/// refresh rates, which set the guest display's, and each output's scale, which the guest
+/// starts at the density of.
+pub trait OutputRecords {
+    /// The refresh rates of the outputs now, in millihertz.
+    fn refresh(&mut self, rates_mhz: Vec<i32>) -> Result<(), String>;
+    /// Each output's name and scale now.
+    fn density(&mut self, outputs: Vec<(u32, i32)>) -> Result<(), String>;
+}
+
+/// What a subsystem names its desktop's surfaces and windows by, and what it opens for them.
+#[derive(Clone, Copy)]
+pub struct DesktopNames {
+    /// What the desktop's surfaces of the subsystem and its threads are named after
+    /// (`<namespace>-widget`, `<namespace>-overlay` and so on).
+    pub namespace: &'static str,
+    /// The `app_id` of an app's windows: its launcher entry's.
+    pub app_id: fn(&str) -> String,
+    /// The `app_id` of a widget's window.
+    pub widget_app_id: &'static str,
+    /// The name of the subsystem's settings, where a widget is removed when its menu cannot be
+    /// drawn.
+    pub settings: &'static str,
+    /// The guest's display numbers.
+    pub model: &'static DisplayModel,
+    /// The guest's key maps: their format, the controls and the guest's keys.
+    pub key_maps: &'static KeyMapModel,
+    /// The guest's name, for what is read of a dragged file.
+    pub guest: &'static str,
+    /// Opens the widget picker to stack a widget on the widget `stack_with`.
+    pub open_widget_picker: fn(i32) -> Result<(), String>,
+}
+
+static NAMES: OnceLock<DesktopNames> = OnceLock::new();
+
+/// The names [`Desktop::connect`] was given; the first desktop's, as a process has one.
+pub(crate) fn desktop_names() -> DesktopNames {
+    *NAMES
+        .get()
+        .expect("the desktop's names are set before it is connected")
+}
+
+/// What a subsystem hands its desktop.
+pub struct DesktopSetup {
+    pub names: DesktopNames,
+    /// The session's interface language, for the window menu's words.
+    pub language: UiLanguage,
+    /// Records what the outputs say for the subsystem's service.
+    pub outputs: Box<dyn OutputRecords>,
 }
 
 /// The state every Wayland event is dispatched to.
@@ -179,11 +250,9 @@ pub struct State {
     pub(crate) outputs: HashMap<u32, (i32, (i32, i32))>,
     /// Each output's current refresh rate, in millihertz.
     pub(crate) output_refresh: HashMap<u32, i32>,
-    /// Records the fastest output's rate for the service, which sets the guest display's.
-    pub(crate) refresh_recorder: crate::monitor_refresh::RefreshRecorder,
-    /// Records the main output's DPI for the service, which starts Android at its density.
-    pub(crate) density_recorder: crate::monitor_density::DensityRecorder,
-    pub(crate) windows: BTreeMap<i32, Window>,
+    /// Records the outputs' rates and scales for the subsystem's service.
+    pub(crate) output_records: Box<dyn OutputRecords>,
+    pub windows: BTreeMap<i32, Window>,
     pub(crate) seat_state: seat::SeatState,
     pub(crate) data_state: data::DataState,
     pub(crate) xkb: Option<Keyboard>,
@@ -198,12 +267,12 @@ pub struct State {
     /// The window menu while it is open.
     pub(crate) menu: Option<menu::Menu>,
     /// The widget windows on the desktop.
-    pub(crate) widgets: widgets::Widgets,
+    pub widgets: widgets::Widgets,
     /// The session's interface language, for the window menu's words.
-    pub(crate) language: dsa_host_core::ui_language::UiLanguage,
+    pub(crate) language: UiLanguage,
     /// Where each app's overlay windows lie on the desktop, by package.
     pub(crate) overlay_planes:
-        HashMap<String, dsa_host_core::compositor::overlay_windows::OverlayPlane>,
+        HashMap<String, crate::compositor::overlay_windows::OverlayPlane>,
     /// The keyboard to touch maps of the task windows.
     pub(crate) key_maps: key_map::KeyMaps,
     /// The tasks whose windows take no input: a dialog of the system about the task is open
@@ -219,7 +288,8 @@ pub struct Desktop {
 
 impl Desktop {
     /// Connects to the Wayland display the session names (`WAYLAND_DISPLAY`).
-    pub fn connect(events: Events) -> Result<Desktop, String> {
+    pub fn connect(events: Events, setup: DesktopSetup) -> Result<Desktop, String> {
+        let _ = NAMES.set(setup.names);
         let connection = Connection::connect_to_env()
             .map_err(|error| format!("cannot reach the Wayland display: {error}"))?;
         let (globals, queue) = registry_queue_init::<State>(&connection)
@@ -266,13 +336,13 @@ impl Desktop {
         let text = match crate::compositor::text::Text::load() {
             Ok(text) => Some(text),
             Err(why) => {
-                crate::compositor::session::log(&format!(
+                names().log(&format!(
                     "title bars show no names, and windows use the desktop's window menu: {why}"
                 ));
                 None
             }
         };
-        let language = crate::interface_language::ui_language();
+        let language = setup.language;
         let widgets = widgets::Widgets::new(layer_shell.is_some(), x11.is_some(), language);
         let mut state = State {
             qh: qh.clone(),
@@ -304,12 +374,7 @@ impl Desktop {
             text_input_enabled: false,
             outputs: HashMap::new(),
             output_refresh: HashMap::new(),
-            refresh_recorder: crate::monitor_refresh::RefreshRecorder::new(
-                dsa_host_unix::paths::current_user_tmp(dsa_host_unix::paths::Layout::Linux).ok(),
-            ),
-            density_recorder: crate::monitor_density::DensityRecorder::new(
-                dsa_host_unix::paths::current_user_tmp(dsa_host_unix::paths::Layout::Linux).ok(),
-            ),
+            output_records: setup.outputs,
             windows: BTreeMap::new(),
             seat_state: seat::SeatState::default(),
             data_state: data::DataState::default(),
@@ -505,8 +570,8 @@ impl State {
     /// Records the fastest output's refresh rate for the service.
     fn record_refresh(&mut self) {
         let rates: Vec<i32> = self.output_refresh.values().copied().collect();
-        if let Err(why) = self.refresh_recorder.record(rates) {
-            crate::compositor::session::log(&why);
+        if let Err(why) = self.output_records.refresh(rates) {
+            names().log(&why);
         }
     }
 
@@ -524,8 +589,8 @@ impl State {
             .iter()
             .map(|(name, (scale, _))| (*name, *scale))
             .collect();
-        if let Err(why) = self.density_recorder.record(outputs) {
-            crate::compositor::session::log(&why);
+        if let Err(why) = self.output_records.density(outputs) {
+            names().log(&why);
         }
     }
 }

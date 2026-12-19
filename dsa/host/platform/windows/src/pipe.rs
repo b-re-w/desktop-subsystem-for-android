@@ -750,10 +750,17 @@ pub type OnlyProcess = Box<dyn FnMut(u32) -> bool + Send>;
 /// right to serve it too (`FILE_CREATE_PIPE_INSTANCE`).
 const USE_PIPE: u32 = 0x12_019b;
 
+/// Where the kernel's process runs: in the host's container with this SID, in this session.
+pub use dsx_kernel::links::Inside;
+
 /// Takes the guest's connections where the guest's kernel is a program of this host: the kernel
 /// opens the pipe for a program of the guest, and what that program writes comes out here. Only
 /// the user the listener is for may open the pipe, which Windows sees to, and the pipe is that
 /// user's, which the kernel checks before it hands a connection to the guest.
+///
+/// Once it listens, it tells the kernel's process so, which wakes the guest's programs that
+/// wait for it: a program that started again is connected to at once, and nobody tries on a
+/// timer meanwhile.
 pub struct LinkListener {
     pipe: NamedPipeListener,
     /// Says of a process whether it may connect, where not every one of the user's may.
@@ -765,27 +772,27 @@ pub struct LinkListener {
 impl LinkListener {
     /// Listens on `\\.\pipe\<name>` for the kernel `user` (a SID) runs, or that the service runs
     /// for nobody but itself: `S-1-5-18`, SYSTEM. A kernel in a container of the host is let in
-    /// with `container`, the container's SID.
+    /// with `inside`, where it runs; without, the kernel runs as this process does.
     pub fn bind(
         name: &str,
         user: &str,
-        container: Option<&str>,
+        inside: Option<Inside<'_>>,
         form: LinkForm,
     ) -> Result<LinkListener, TransportError> {
-        Self::bind_as(name, user, user, container, form)
+        Self::bind_as(name, user, user, inside, form)
     }
 
     /// Listens as `own`, this process's user, for the one process of the user `user` that `only`
-    /// says yes to: the kernel, which runs in `container`.
+    /// says yes to: the kernel, which runs `inside` a container.
     pub fn bind_for_process(
         name: &str,
         own: &str,
         user: &str,
-        container: &str,
+        inside: Inside<'_>,
         form: LinkForm,
         only: OnlyProcess,
     ) -> Result<LinkListener, TransportError> {
-        let mut listener = Self::bind_as(name, own, user, Some(container), form)?;
+        let mut listener = Self::bind_as(name, own, user, Some(inside), form)?;
         listener.only = Some(only);
         Ok(listener)
     }
@@ -794,7 +801,7 @@ impl LinkListener {
         name: &str,
         own: &str,
         user: &str,
-        container: Option<&str>,
+        inside: Option<Inside<'_>>,
         form: LinkForm,
     ) -> Result<LinkListener, TransportError> {
         let mut who = format!("O:{own}D:P(A;;GA;;;{own})");
@@ -802,16 +809,26 @@ impl LinkListener {
         // container may. So this lets in no other user.
         let others = (Some(user).filter(|user| *user != own))
             .into_iter()
-            .chain(container);
+            .chain(inside.map(|inside| inside.container));
         for other in others {
             who.push_str(&format!("(A;;{USE_PIPE:#x};;;{other})"));
         }
-        Ok(LinkListener {
+        let listener = LinkListener {
             pipe: NamedPipeListener::bind(name, &who)?,
             only: None,
             user: user.to_owned(),
             form,
-        })
+        };
+        // The pipe takes connections from here on: the kernel's process hears so, and its guest
+        // connects again where it lost the program. No kernel's process that hears it is one that
+        // has not started yet, and its guest connects when it does.
+        match dsx_kernel::links::listening_again(&pipe_path(name), inside) {
+            Err(why) if why.kind() != io::ErrorKind::NotFound => {
+                eprintln!("the guest is not told that {name} listens again: {why}");
+            }
+            _ => {}
+        }
+        Ok(listener)
     }
 }
 

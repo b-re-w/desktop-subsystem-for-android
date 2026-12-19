@@ -155,7 +155,13 @@ fn fr18_a_client_reads_the_settings_window_and_activates_its_nodes_and_buttons()
             Arc::new(|line: &str| eprintln!("{line}")),
         )
     };
-    let model = Toplevel::new(TASK, "com.android.settings", "Settings", (400, 600));
+    let model = Toplevel::new(
+        &dsa_host_core::DISPLAY_MODEL,
+        TASK,
+        "com.android.settings",
+        "Settings",
+        (400, 600),
+    );
     let mut bar = TitleBar::default();
     bar.set_back(true);
     shared.sync(TASK, window_facts(&model, &bar, None));

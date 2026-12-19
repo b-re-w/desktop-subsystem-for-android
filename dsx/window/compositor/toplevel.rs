@@ -7,12 +7,12 @@
 //! Windows. Sizes on the wire are in the desktop's logical units, which the output's scale
 //! turns into pixels.
 
-use dsa_host_core::compositor::caption::{
-    scaled, window_band, AppTitleBar, CaptionBand, CaptionLayout,
-};
-use dsa_host_core::compositor::window_mode::{caption_revealed, ModeState, WindowMode};
-use dsa_host_core::compositor::window_sizing::{to_task_length, window_size_of, BASE_DPI};
-use dsa_host_core::input::WindowGeometry;
+use crate::compositor::caption::window_band;
+use crate::compositor::caption::{scaled, AppTitleBar, CaptionBand, CaptionLayout};
+use crate::compositor::display_model::DisplayModel;
+use crate::compositor::window_mode::{caption_revealed, ModeState, WindowMode};
+use crate::compositor::window_sizing::{to_task_length, window_size_of, BASE_DPI};
+use crate::input::WindowGeometry;
 
 /// The title bar's height at 100%, in pixels: the height of a caption with its top border
 /// on Windows 11, so the apps lay out the same on both hosts.
@@ -51,6 +51,9 @@ pub enum Reported {
 /// One task window.
 #[derive(Debug, Clone)]
 pub struct Toplevel {
+    /// The guest's display numbers, which the title bar's band of an app that draws its own
+    /// is measured with.
+    pub model: &'static DisplayModel,
     pub task_id: i32,
     pub package: String,
     pub title: String,
@@ -81,8 +84,15 @@ pub struct Toplevel {
 }
 
 impl Toplevel {
-    pub fn new(task_id: i32, package: &str, title: &str, size: (u32, u32)) -> Toplevel {
+    pub fn new(
+        model: &'static DisplayModel,
+        task_id: i32,
+        package: &str,
+        title: &str,
+        size: (u32, u32),
+    ) -> Toplevel {
         Toplevel {
+            model,
             task_id,
             package: package.into(),
             title: title.into(),
@@ -193,7 +203,7 @@ impl Toplevel {
     /// of an app that draws its own title bar.
     fn band_height(&self) -> u32 {
         CaptionLayout::new(0, self.standard_height(), self.dpi(), 0)
-            .for_app(self.app, self.dpi(), &dsa_host_core::DISPLAY_MODEL)
+            .for_app(self.app, self.dpi(), self.model)
             .height
     }
 
@@ -229,7 +239,7 @@ impl Toplevel {
         CaptionLayout::new(self.shown.0, height, self.dpi(), border).for_app(
             self.app,
             self.dpi(),
-            &dsa_host_core::DISPLAY_MODEL,
+            self.model,
         )
     }
 
@@ -242,7 +252,12 @@ impl Toplevel {
         // is given no band for it.
         let shown = self.mode.effective() == WindowMode::Normal && self.has_caption();
         let band = if shown {
-            window_band(self.standard_height(), self.dpi(), self.app.forced)
+            window_band(
+                self.standard_height(),
+                self.dpi(),
+                self.app.forced,
+                self.model,
+            )
         } else {
             CaptionBand::default()
         };
@@ -318,10 +333,10 @@ impl Toplevel {
 
 /// The title bar band a window with a title bar shows on an output of `dpi` (96 is scale 1), in
 /// its pixels, with its height over an app that draws its own title bar: what
-/// [`Toplevel::caption_change`] reports for a window there, which the session tells the guest
-/// for each output before any window opens on it.
-pub fn caption_band_at(dpi: u32) -> CaptionBand {
-    window_band(scaled(CAPTION_AT_100, dpi), dpi, false)
+/// [`Toplevel::caption_change`] reports for a window there, measured with `model`, which the
+/// session tells the guest for each output before any window opens on it.
+pub fn caption_band_at(model: &DisplayModel, dpi: u32) -> CaptionBand {
+    window_band(scaled(CAPTION_AT_100, dpi), dpi, false, model)
 }
 
 #[cfg(test)]
@@ -329,12 +344,18 @@ mod tests {
     use super::*;
 
     fn window() -> Toplevel {
-        Toplevel::new(7, "com.example", "Example", (400, 600))
+        Toplevel::new(
+            &crate::compositor::display_model::TRACED,
+            7,
+            "com.example",
+            "Example",
+            (400, 600),
+        )
     }
 
     #[test]
     fn fr4_a_scaled_frame_of_the_proposed_size_fills_exactly_that_size() {
-        use dsa_host_core::compositor::window_sizing::{to_task_size, to_window_size};
+        use crate::compositor::window_sizing::{to_task_size, to_window_size};
         let mut window = window();
         // A task kept at 130 dpi on a 200% output: 262 window pixels per 130 task pixels.
         window.frame_scale = (131, 65);
@@ -484,18 +505,19 @@ mod tests {
 
     #[test]
     fn fr22_a_screenshot_of_a_window_at_another_scale_leaves_out_the_bands_rows_of_the_frame() {
-        use dsa_host_core::compositor::window_sizing::{density_for_dpi, scale_between};
+        use crate::compositor::window_sizing::{density_for_dpi, scale_between};
+        let model = &crate::compositor::display_model::TRACED;
         let mut window = window();
         assert_eq!(window.caption_rows_in_frame(), 32);
         // A task kept at 100% (130 dpi) shown at 125% (164 dpi): the 32 window pixels of the
         // band cover 25 rows of the task's frame, not 32.
-        window.frame_scale = scale_between(density_for_dpi(120), density_for_dpi(96));
+        window.frame_scale = scale_between(density_for_dpi(model, 120), density_for_dpi(model, 96));
         assert_eq!(window.frame_scale, (82, 65));
         assert_eq!(window.caption_height(), 32);
         assert_eq!(window.caption_rows_in_frame(), 25);
         // At 200% a task kept at 100% is shown at 262 per 130: 64 window pixels, 32 rows.
         window.rescale(2);
-        window.frame_scale = scale_between(density_for_dpi(192), density_for_dpi(96));
+        window.frame_scale = scale_between(density_for_dpi(model, 192), density_for_dpi(model, 96));
         assert_eq!(window.caption_rows_in_frame(), 32);
         window.mode.toggle_fullscreen();
         assert_eq!(window.caption_rows_in_frame(), 0);

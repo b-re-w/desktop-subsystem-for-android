@@ -22,11 +22,13 @@
 #include <linux/miscdevice.h>
 #include <linux/mm.h>
 #include <linux/net.h>
+#include <linux/poll.h>
 #include <linux/security.h>
 #include <linux/signal.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/uio.h>
+#include <linux/wait.h>
 #include <linux/xarray.h>
 #include <net/sock.h>
 
@@ -151,10 +153,15 @@ static void link_wake(struct sock *sk)
 	rcu_read_unlock();
 }
 
+static void link_devices_changed(unsigned long changed);
+
 void hosted_link_interrupt(void)
 {
 	unsigned long numbers[16], count, i;
 	struct sock *sk;
+
+	/* Programs that went away or are there again. */
+	link_devices_changed(hosted_host->link_presence_news());
 
 	/* What the host let go of. */
 	do {
@@ -536,18 +543,90 @@ fail:
 	return error;
 }
 
-/* A program of the host, as the device that leads to it. */
+/*
+ * A program of the host, as the device that leads to it.
+ *
+ * Polled, the device says whether the program is there to connect to: EPOLLIN while the host
+ * takes it as listening. Once the program went away after the device was opened, by a
+ * connection that it ended or did not take, or by starting again, the file says EPOLLHUP from
+ * then on, as a terminal that was hung up does: who waits for the program to come back opens
+ * the device again and waits for EPOLLIN. Nobody looks on a timer: the host says when a program
+ * changes (link_presence_news), and the device's waiters are woken then.
+ */
 struct link_device {
 	struct miscdevice misc;
+	unsigned long index;	/* the program's place, as link_name counts */
+	wait_queue_head_t wait;	/* who polls the device */
 	char path[];		/* "host-" and what the guest calls the program */
+};
+
+/* One opening of the device: how often its program had gone away by then. */
+struct link_file {
+	struct link_device *device;
+	unsigned long gone;
 };
 
 #define LINK_PREFIX	"host-"
 #define LINK_NAME_MOST	64
+/* The bits of link_presence_news(), one for each device by its place; the last for the rest. */
+#define LINK_DEVICES_TOLD	BITS_PER_LONG
+
+/* The devices by their places. Each is set once, and none goes. */
+static struct link_device *link_devices[LINK_NAME_MOST * 4];
+
+static void link_devices_changed(unsigned long changed)
+{
+	struct link_device *device;
+	unsigned long index;
+
+	for (index = 0; changed && index < ARRAY_SIZE(link_devices); index++) {
+		if (!(changed & BIT(min_t(unsigned long, index, LINK_DEVICES_TOLD - 1))))
+			continue;
+		device = smp_load_acquire(&link_devices[index]);
+		if (!device)
+			break;
+		wake_up_interruptible_poll(&device->wait, EPOLLIN | EPOLLRDNORM | EPOLLHUP);
+		if (index < LINK_DEVICES_TOLD - 1)
+			changed &= ~BIT(index);
+	}
+}
+
+static int link_open(struct inode *inode, struct file *file)
+{
+	struct link_device *device = container_of(file->private_data, struct link_device, misc);
+	struct link_file *opened;
+
+	opened = kmalloc(sizeof(*opened), GFP_KERNEL);
+	if (!opened)
+		return -ENOMEM;
+	opened->device = device;
+	opened->gone = hosted_host->link_presence(device->index) >> 1;
+	file->private_data = opened;
+	return nonseekable_open(inode, file);
+}
+
+static int link_file_release(struct inode *inode, struct file *file)
+{
+	kfree(file->private_data);
+	return 0;
+}
+
+static __poll_t link_device_poll(struct file *file, poll_table *wait)
+{
+	struct link_file *opened = file->private_data;
+	unsigned long presence;
+
+	/* Waited on first, so a change after the host was asked wakes the waiter. */
+	poll_wait(file, &opened->device->wait, wait);
+	presence = hosted_host->link_presence(opened->device->index);
+	if (presence >> 1 != opened->gone)
+		return EPOLLHUP;
+	return presence & 1 ? EPOLLIN | EPOLLRDNORM : 0;
+}
 
 static long link_ioctl(struct file *file, unsigned int command, unsigned long argument)
 {
-	struct link_device *device = container_of(file->private_data, struct link_device, misc);
+	struct link_device *device = ((struct link_file *)file->private_data)->device;
 	struct socket *sock;
 	struct file *made;
 	int fd, error;
@@ -574,7 +653,9 @@ static long link_ioctl(struct file *file, unsigned int command, unsigned long ar
 
 static const struct file_operations link_file_ops = {
 	.owner		= THIS_MODULE,
-	.open		= nonseekable_open,
+	.open		= link_open,
+	.release	= link_file_release,
+	.poll		= link_device_poll,
 	.unlocked_ioctl	= link_ioctl,
 };
 
@@ -586,6 +667,12 @@ static int __init link_init(void)
 	int error;
 
 	for (index = 0; (length = hosted_host->link_name(index, name, sizeof(name))); index++) {
+		/* One whose comings and goings nobody would hear of is not made. */
+		if (index >= ARRAY_SIZE(link_devices)) {
+			pr_warn("hosted: only %zu programs of the host get a device\n",
+				ARRAY_SIZE(link_devices));
+			break;
+		}
 		device = kzalloc(struct_size(device, path, strlen(LINK_PREFIX) + length + 1),
 				 GFP_KERNEL);
 		if (!device)
@@ -596,11 +683,16 @@ static int __init link_init(void)
 		device->misc.name = device->path;
 		device->misc.fops = &link_file_ops;
 		device->misc.mode = 0600;
+		device->index = index;
+		init_waitqueue_head(&device->wait);
+		/*
+		 * The interrupt finds it from now on, before anybody can open it, so no change
+		 * is missed. It stays, also when it could not be made: the interrupt may hold it.
+		 */
+		smp_store_release(&link_devices[index], device);
 		error = misc_register(&device->misc);
-		if (error) {
-			kfree(device);
+		if (error)
 			return error;
-		}
 	}
 	return 0;
 }

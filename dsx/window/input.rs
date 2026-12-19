@@ -30,6 +30,17 @@ pub mod text_input;
 #[path = "input/view.macos.rs"]
 pub mod view;
 
+// A Linux seat's input: the kernel's key codes and the seat's buttons, as `wl_keyboard`, evdev and
+// `wl_pointer` give them, and an input method's text-input-v3 calls, all named here on every
+// host so their rules run in tests anywhere; the keyboard layout comes from libxkbcommon, Linux
+// only.
+pub mod seat_keys;
+pub mod seat_pointer;
+pub mod text_input_v3;
+#[cfg(target_os = "linux")]
+#[path = "input/xkb.linux.rs"]
+pub mod xkb;
+
 /// The buttons held down, as bits of [`PointerEvent::buttons`]. The values are the guest's
 /// own, so they pass through unchanged.
 pub mod buttons {

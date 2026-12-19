@@ -1,5 +1,5 @@
 //! The keyboard to touch map on the task windows: the compositor's side of
-//! [`dsa_host_core::key_map_windows::KeyMapWindows`].
+//! [`KeyMapWindows`].
 //!
 //! What the map does with each key and mouse button, the shortcuts (Ctrl+Shift+K, H, E and M),
 //! the editor and what shows over the game are core's; this is the Wayland part. The seat
@@ -16,22 +16,22 @@
 //! later (a swipe's steps, a repeat's taps) and a note's end are due at the times core says,
 //! which the compositor's loop waits for ([`State::key_map_due`]).
 //!
-//! `dsa key` presses keys in a window through the window manager
+//! the subsystem's key command presses keys in a window through the window manager
 //! ([`State::key_map_press_keys`]): through the same map, without its shortcuts, whether or
 //! not the window is activated, and without activating it.
 
 use std::collections::HashMap;
 use std::time::Instant;
 
-use dsa_host_core::input::InputEvent;
-use dsa_host_core::key_map::{KeyMap, MapEnd, Modifiers, PadInput, ShortcutStyle};
-use dsa_host_core::key_map_follow::KeyMapSaver;
-use dsa_host_core::key_map_overlay::{paint_prims, TextImage};
-use dsa_host_core::key_map_windows::{
-    EditorCommand, EditorMenu, Effects, KeyMapWindows, MouseState, TaskFrame,
+use crate::input::InputEvent;
+use crate::key_map::{
+    KeyMap, KeyMapModel, KeyMapOwner, MapEnd, Modifiers, PadInput, ShortcutStyle,
 };
-use dsa_host_core::ui_language::UiLanguage;
-use dsa_host_core::ui_text::key_map::{hud_text, key_map_text};
+use crate::key_map_overlay::{paint_prims, TextImage};
+use crate::key_map_windows::KeyMapWindows;
+use crate::key_map_windows::{EditorCommand, EditorMenu, Effects, MouseState, TaskFrame};
+use dsx_base::ui_language::UiLanguage;
+use dsx_base::ui_text::key_map::{hud_text, key_map_text};
 use wayland_client::delegate_noop;
 use wayland_client::protocol::wl_region::WlRegion;
 use wayland_client::protocol::wl_shm::Format;
@@ -40,9 +40,9 @@ use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::shm::ShmBuffer;
 use super::State;
-use crate::compositor::session::log;
-use crate::compositor::window_menu::MenuPlace;
-use crate::input::pointer::{evdev_button, key_map_button};
+use crate::compositor::drawn_window_menu::MenuPlace;
+use crate::input::seat_pointer::{evdev_button, key_map_button};
+use crate::program_names::names;
 
 /// The subsurface over one window.
 struct Overlay {
@@ -62,11 +62,23 @@ impl Overlay {
     }
 }
 
+/// What keeps a map the user made on a game.
+pub type KeyMapSave = Box<dyn Fn(KeyMap) + Send>;
+
+/// The key maps of the guest the desktop was given.
+pub struct DesktopKeyMaps;
+
+impl KeyMapOwner for DesktopKeyMaps {
+    fn model() -> &'static KeyMapModel {
+        super::desktop_names().key_maps
+    }
+}
+
 /// The task windows' maps.
 pub struct KeyMaps {
-    host: KeyMapWindows<i32>,
+    host: KeyMapWindows<i32, DesktopKeyMaps>,
     overlays: HashMap<i32, Overlay>,
-    saver: Option<KeyMapSaver>,
+    saver: Option<KeyMapSave>,
     /// The overlay the pointer is on while its editor is open, and where, in logical units.
     pointer_on: Option<(i32, (f64, f64))>,
 }
@@ -101,26 +113,26 @@ fn frame_of(
 
 impl State {
     /// Keeps the maps the user makes on the game through `saver`.
-    pub fn set_key_map_saver(&mut self, saver: KeyMapSaver) {
+    pub fn set_key_map_saver(&mut self, saver: KeyMapSave) {
         self.key_maps.saver = Some(saver);
     }
 
     /// Does what the map asked for after a call.
     fn key_map_apply(&mut self, out: Effects<i32>) {
         for line in &out.log {
-            log(line);
+            names().log(line);
         }
         for event in out.input {
             self.input(InputEvent::Pointer(event));
         }
-        // The keys of `dsa key` the map did not take, after its touches.
+        // The keys of the subsystem's key command the map did not take, after its touches.
         for event in out.keys {
             self.input(InputEvent::Key(event));
         }
         if let Some(map) = out.save {
             match &self.key_maps.saver {
-                Some(saver) => saver.save(map),
-                None => log("key map: the map is not kept: no service to keep it"),
+                Some(saver) => saver(map),
+                None => names().log("key map: the map is not kept: no service to keep it"),
             }
         }
         // The touches the mouse view lifted are out first; then its pointer lock follows.
@@ -147,7 +159,7 @@ impl State {
     pub(crate) fn key_map_caption_click(
         &mut self,
         task_id: i32,
-        cell: dsa_host_core::key_map_hud::KeyMapCell,
+        cell: crate::key_map_hud::KeyMapCell,
     ) {
         let windows = &self.windows;
         let frame = |task_id: i32| frame_of(windows, task_id);
@@ -199,9 +211,9 @@ impl State {
             return false;
         }
         let button = if notches > 0.0 {
-            dsa_host_core::key_map::WHEEL_UP
+            crate::key_map::WHEEL_UP
         } else {
-            dsa_host_core::key_map::WHEEL_DOWN
+            crate::key_map::WHEEL_DOWN
         };
         if self.key_maps.host.editing(task_id) {
             let out = self.key_maps.host.editor_button(task_id, button);
@@ -294,11 +306,11 @@ impl State {
         taken
     }
 
-    /// Keys `dsa key` presses in task `task_id`'s window (`down`), or releases, as the keyboard's
-    /// would there: the map touches for a key it takes and sends the others to the app as key
-    /// events. Every task window has its map from the moment it opens. Nothing activates the
-    /// window. A press (`down`) is answered at once with how the window took it, or that it has
-    /// none.
+    /// Keys the subsystem's key command presses in task `task_id`'s window (`down`), or
+    /// releases, as the keyboard's would there: the map touches for a key it takes and sends
+    /// the others to the app as key events. Every task window has its map from the moment it
+    /// opens. Nothing activates the window. A press (`down`) is answered at once with how the
+    /// window took it, or that it has none.
     pub(crate) fn key_map_press_keys(
         &mut self,
         task_id: i32,
@@ -314,13 +326,11 @@ impl State {
                 .press_keys(task_id, key_codes, down, &frame, Instant::now());
         self.key_map_apply(out);
         if down {
-            self.report(
-                dsa_host_core::compositor::window_hosts::FromHost::KeysAnswered {
-                    task_id,
-                    press_id,
-                    outcome,
-                },
-            );
+            self.report(crate::compositor::window_hosts::FromHost::KeysAnswered {
+                task_id,
+                press_id,
+                outcome,
+            });
         }
     }
 
@@ -500,7 +510,7 @@ impl State {
             overlay.buffer = match ShmBuffer::with_format(&shm, &qh, size, Format::Argb8888) {
                 Ok(buffer) => Some(buffer),
                 Err(why) => {
-                    log(&format!("key map: cannot draw over the game: {why}"));
+                    names().log(&format!("key map: cannot draw over the game: {why}"));
                     None
                 }
             };
@@ -619,7 +629,7 @@ impl State {
                 };
                 let place = MenuPlace::At(position.0 as i32, position.1 as i32);
                 if !self.open_editor_menu(task_id, menu, place, serial) {
-                    log("key map: the editor's menu cannot be drawn without Pango");
+                    names().log("key map: the editor's menu cannot be drawn without Pango");
                 }
             }
             (code, true) => {

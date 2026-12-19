@@ -13,14 +13,14 @@
 //! - [`text`]: text for the title bar and the menu, drawn with Pango (Linux only).
 //! - [`session`]: what ties them to the DSA service (Linux only).
 
+// A task window's parts with no Wayland in them, and the frames' and the text's own Linux code,
+// are the shared window layer's.
 #[cfg(target_os = "linux")]
-pub mod dmabuf_read;
-pub mod frames;
-pub mod title_bar;
-pub mod toplevel;
-pub mod widget_menu;
-pub mod widget_windows;
-pub mod window_menu;
+pub use dsx_window::compositor::{dmabuf_read, text};
+pub use dsx_window::compositor::{
+    drawn_title_bar as title_bar, drawn_widget_menu as widget_menu,
+    drawn_window_menu as window_menu, task_frames as frames, toplevel, widget_windows,
+};
 
 #[cfg(target_os = "linux")]
 pub mod gfxstream;
@@ -28,9 +28,6 @@ pub mod gfxstream;
 pub mod session;
 #[cfg(target_os = "linux")]
 pub mod starting_splash;
+// The Wayland desktop and the X11 picture-in-picture windows are the shared window layer's.
 #[cfg(target_os = "linux")]
-pub mod text;
-#[cfg(target_os = "linux")]
-pub mod wayland;
-#[cfg(target_os = "linux")]
-pub mod x11_pip;
+pub use dsx_window::compositor::{wayland, x11_pip};

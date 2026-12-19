@@ -4,7 +4,7 @@
 //! and takes text from an offer under the first of those it has, preferring UTF-8. Images
 //! cross as PNG (`image/png`), both ways; an offer with text and an image gives its text.
 
-use dsa_host_core::clipboard;
+use dsx_hal::clipboard;
 
 /// The names text goes by, best first.
 pub const TEXT_TYPES: [&str; 5] = [
@@ -88,14 +88,15 @@ mod tests {
 
     #[test]
     fn fr13_an_image_larger_than_the_cap_does_not_cross() {
-        let mut dib = vec![0u8; 40];
-        dib[0] = 40;
-        dib[4] = 1;
-        dib[8] = 1;
-        dib[12] = 1;
-        dib[14] = 24;
-        dib.extend_from_slice(&[0, 0, 255, 0]);
-        let png = clipboard::dib_to_png(&dib).unwrap();
+        // One red pixel.
+        let png = dsx_base::png::encode(
+            &dsx_base::png::Rgba {
+                width: 1,
+                height: 1,
+                pixels: vec![255, 0, 0, 255],
+            },
+            false,
+        );
         assert_eq!(host_image(png.clone()), Some(png.clone()));
         let mut huge = png;
         huge.resize(clipboard::MAX_IMAGE_BYTES + 1, 0);

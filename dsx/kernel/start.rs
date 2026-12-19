@@ -416,6 +416,14 @@ extern "sysv64" fn link_shares_gone(cookies: *mut u64, capacity: u64) -> u64 {
     links().map_or(0, |links| links.shares_gone(cookies) as u64)
 }
 
+extern "sysv64" fn link_presence(index: u64) -> u64 {
+    links().map_or(1, |links| links.presence(index as usize))
+}
+
+extern "sysv64" fn link_presence_news() -> u64 {
+    links().map_or(0, Links::presence_news)
+}
+
 /// Shows pieces of the kernel's memory side by side, for memory the guest shares with a program
 /// of the host in this process.
 #[cfg(windows)]

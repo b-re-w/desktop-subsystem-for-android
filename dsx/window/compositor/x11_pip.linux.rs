@@ -7,7 +7,7 @@
 //! composites it onto the window, which also puts its R, G, B order into the window's. The
 //! window's pointer input goes to the task as from its Wayland window.
 //!
-//! Alt+Space in the window opens DSA's window menu as an override-redirect window that takes
+//! Alt+Space in the window opens the window's own menu as an override-redirect window that takes
 //! the pointer and the keyboard while it is open. Its Move and Size ask the window manager for
 //! its keyboard move and size (`_NET_WM_MOVERESIZE`), and More window options for its own
 //! window menu (`_GTK_SHOW_WINDOW_MENU`), each only when the window manager lists it in
@@ -26,8 +26,8 @@ use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex};
 
-use dsa_host_core::compositor::window_hosts::FromHost;
-use dsa_host_core::input::WindowInput;
+use crate::compositor::window_hosts::FromHost;
+use crate::input::WindowInput;
 use x11rb::connection::Connection;
 use x11rb::protocol::dri3::ConnectionExt as _;
 use x11rb::protocol::render::{ConnectionExt as _, PictOp};
@@ -40,7 +40,7 @@ use x11rb::protocol::Event as XEvent;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
-use super::frames::{Frame, GpuFrame, GpuImage};
+use super::task_frames::{Frame, GpuFrame, GpuImage};
 use super::wayland::{Event, Events};
 
 /// The margin from the screen's corner, in pixels.
@@ -855,7 +855,7 @@ impl X11Pip {
             .map_or((0, 0), |reply| {
                 (i32::from(reply.root_x), i32::from(reply.root_y))
             });
-        let data = crate::compositor::window_menu::moveresize_message(at, direction, 0);
+        let data = crate::compositor::drawn_window_menu::moveresize_message(at, direction, 0);
         self.ask_wm(task_id, kind, data)
             .then_some(())
             .ok_or_else(|| "the window is gone".into())
@@ -868,7 +868,7 @@ impl X11Pip {
             .wm
             .supported(self.wm.show_menu)
             .ok_or("the window manager has no window menu to open (_GTK_SHOW_WINDOW_MENU)")?;
-        let data = crate::compositor::window_menu::show_window_menu_message(at);
+        let data = crate::compositor::drawn_window_menu::show_window_menu_message(at);
         self.ask_wm(task_id, kind, data)
             .then_some(())
             .ok_or_else(|| "the window is gone".into())
@@ -982,7 +982,7 @@ fn read_events(
             .ok()
             .and_then(|map| map.get(&window).copied())
     };
-    let button = crate::input::pointer::x11_button;
+    let button = crate::input::seat_pointer::x11_button;
     while let Ok(event) = connection.wait_for_event() {
         // The window menu, while it is open, takes every event on its window (and, grabbed,
         // every press and key).
@@ -1008,7 +1008,7 @@ fn read_events(
                 let alt = state & u16::from(KeyButMask::MOD1) != 0;
                 let ctrl = state & u16::from(KeyButMask::CONTROL) != 0;
                 let code = u32::from(e.detail.saturating_sub(X11_KEYCODE_OFFSET));
-                if crate::compositor::window_menu::opens_window_menu(code, alt, ctrl) {
+                if crate::compositor::drawn_window_menu::opens_window_menu(code, alt, ctrl) {
                     events.send(Event::X11Menu(MenuInput::Open { task_id }));
                 }
                 continue;

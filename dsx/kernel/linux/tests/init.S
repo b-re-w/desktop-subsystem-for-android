@@ -209,6 +209,12 @@
  * word, and DR6 says which breakpoint it was; 48. a breakpoint on an instruction stops the child
  * before it runs it, and once the child goes on, it runs the instruction and ends as it should.
  *
+ * Then it checks a program of the host that starts again: 49. the program of the thirty-fifth
+ * check, asked to, lets the connection go and makes its pipe anew. The device opened before says
+ * that the program went away, and one opened after says when it listens again, where it is
+ * reached. Nobody tries on a timer meanwhile. Where the host gave no such program it passes over
+ * the check.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -2834,6 +2840,7 @@ probed_fault_after:
 	syscall
 	testq	%rax, %rax
 	jnz	failed
+
 9:
 	/* 36. In a child, so that what it has mapped goes with it. */
 	leaq	bringer(%rip), %rbx
@@ -3954,6 +3961,109 @@ sampled_return:
 	cmpl	$(WATCHED_STATUS << 8), %eax
 	jne	check_failed
 
+	movl	$49, check_now(%rip)
+	/*
+	 * 49. The device of the thirty-fifth check, which is there only when the host gave the
+	 * program. Then the program starts again.
+	 */
+	movl	$2, %eax		/* open */
+	leaq	link_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	syscall
+	cmpq	$-ENOENT, %rax
+	je	again_done
+	movl	$60, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r13		/* the device, opened before the program went */
+	movq	%rax, %rdi
+	movl	$16, %eax		/* ioctl */
+	movl	$HOSTED_LINK_CONNECT, %esi
+	syscall
+	movl	$61, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r12
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	link_again(%rip), %rsi
+	movl	$8, %edx
+	syscall
+	movl	$62, %ebx
+	cmpq	$8, %rax
+	jne	check_failed
+	movl	%r13d, link_wait(%rip)
+	movw	$1, link_wait + 4(%rip)	/* POLLIN */
+	movl	$7, %eax		/* poll, for as long as it takes */
+	leaq	link_wait(%rip), %rdi
+	movl	$1, %esi
+	movl	$-1, %edx
+	syscall
+	movl	$63, %ebx
+	cmpq	$1, %rax
+	jne	check_failed
+	testw	$0x10, link_wait + 6(%rip)	/* POLLHUP: the program went away */
+	jz	check_failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movl	$3, %eax		/* close */
+	movq	%r13, %rdi
+	syscall
+	movl	$2, %eax		/* open */
+	leaq	link_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	syscall
+	movl	$64, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r13
+	movl	%r13d, link_wait(%rip)
+	movw	$1, link_wait + 4(%rip)	/* POLLIN */
+	movl	$7, %eax		/* poll, for as long as it takes */
+	leaq	link_wait(%rip), %rdi
+	movl	$1, %esi
+	movl	$-1, %edx
+	syscall
+	movl	$65, %ebx
+	cmpq	$1, %rax
+	jne	check_failed
+	cmpw	$1, link_wait + 6(%rip)	/* POLLIN, and no POLLHUP: it listens again */
+	jne	check_failed
+	/* And it is reached there. */
+	movl	$16, %eax		/* ioctl */
+	movq	%r13, %rdi
+	movl	$HOSTED_LINK_CONNECT, %esi
+	syscall
+	movl	$66, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r12
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$8, %edx
+	syscall
+	movl	$67, %ebx
+	cmpq	$8, %rax
+	jne	check_failed
+	xorl	%eax, %eax		/* read */
+	syscall
+	movl	$68, %ebx
+	cmpq	$8, %rax
+	jne	check_failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movl	$3, %eax		/* close */
+	movq	%r13, %rdi
+	syscall
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	link_back(%rip), %rsi
+	movl	$(link_back_end - link_back), %edx
+	syscall
+again_done:
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -8160,6 +8270,11 @@ ran_cost:
 ran_digits_end:
 	.ascii	" ns\n"
 ran_cost_end:
+link_again:
+	.ascii	"again!!!"		/* what has the program start again */
+link_back:
+	.ascii	"init: a program of the host that started again was waited for and reached\n"
+link_back_end:
 link_cost:
 	.ascii	"init: a word to a program of the host and back took            "
 link_digits_end:

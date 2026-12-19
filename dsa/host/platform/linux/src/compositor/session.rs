@@ -42,7 +42,7 @@ use dsa_transport::Connector;
 
 use super::frames::{LatestFrames, Shown};
 use super::gfxstream::{self, FrameSink};
-use super::wayland::{Desktop, Event, Events, Wake};
+use super::wayland::{Desktop, DesktopNames, DesktopSetup, Event, Events, OutputRecords, Wake};
 use super::window_menu::menu_work;
 use crate::accessibility::objects::{widget_facts, window_facts, TitleCommand, WindowFacts};
 use crate::accessibility::watch::{ApiConnect, Shared as Accessibility};
@@ -58,6 +58,7 @@ use dsa_host_core::gamepads::{controllers_reach_guest, PadSignals, PadWaits};
 use dsa_host_core::renderer::{spawn_supervisor_for, RendererHandler};
 use dsa_host_core::update::alerts::is_update_key;
 use dsa_host_unix::renderer_launch::{CurrentFds, UnixLauncher};
+use dsx_window::program_names::ProgramNames;
 
 /// The build this program reports to the service.
 pub const BUILD: &str = env!("CARGO_PKG_VERSION");
@@ -1188,7 +1189,7 @@ impl Main {
             } => self
                 .desktop
                 .state
-                .start_drag_out(task_id, offer, client, serial),
+                .start_drag_out(task_id, offer, Box::new(client), serial),
             Message::TitleBar(command) => self
                 .desktop
                 .state
@@ -1276,7 +1277,10 @@ impl Main {
                     .into_iter()
                     .map(|scale| {
                         let dpi = dsa_host_core::compositor::window_sizing::BASE_DPI * scale;
-                        (dpi, super::toplevel::caption_band_at(dpi))
+                        (
+                            dpi,
+                            super::toplevel::caption_band_at(&dsa_host_core::DISPLAY_MODEL, dpi),
+                        )
                     })
                     .collect();
                 self.windows.set_caption_geometry(bands);
@@ -1561,12 +1565,60 @@ impl Main {
     }
 }
 
+/// The program's names: its log lines and threads start with `dsa-compositor`.
+const NAMES: ProgramNames = ProgramNames {
+    class_prefix: "DSA",
+    program: "dsa-compositor",
+};
+
+/// What the outputs say, recorded for the service: the fastest output's refresh rate, which
+/// sets the guest display's, and the main output's DPI, which Android starts at the density
+/// of.
+struct ServiceOutputs {
+    refresh: crate::monitor_refresh::RefreshRecorder,
+    density: crate::monitor_density::DensityRecorder,
+}
+
+impl OutputRecords for ServiceOutputs {
+    fn refresh(&mut self, rates_mhz: Vec<i32>) -> Result<(), String> {
+        self.refresh.record(rates_mhz)
+    }
+
+    fn density(&mut self, outputs: Vec<(u32, i32)>) -> Result<(), String> {
+        self.density.record(outputs)
+    }
+}
+
+/// What DSA's desktop is named by and opens, in the session's interface language, with the
+/// outputs recorded in the user's temporary folder.
+fn desktop_setup() -> DesktopSetup {
+    let tmp = || dsa_host_unix::paths::current_user_tmp(dsa_host_unix::paths::Layout::Linux).ok();
+    DesktopSetup {
+        names: DesktopNames {
+            namespace: "dsa",
+            app_id: crate::shell::desktop_entry::app_id,
+            widget_app_id: "io.github.thisisthepy.DSA.Widget",
+            settings: "DSA Settings",
+            model: &dsa_host_core::DISPLAY_MODEL,
+            guest: dsa_host_core::IDENTITY.guest,
+            key_maps: &dsa_host_core::key_map::KEY_MAPS,
+            open_widget_picker,
+        },
+        language: crate::interface_language::ui_language(),
+        outputs: Box::new(ServiceOutputs {
+            refresh: crate::monitor_refresh::RefreshRecorder::new(tmp()),
+            density: crate::monitor_density::DensityRecorder::new(tmp()),
+        }),
+    }
+}
+
 /// Runs the compositor until the Wayland display goes away.
 pub fn run() -> Result<(), String> {
+    dsx_window::program_names::set(NAMES);
     let (wake_read, waker) = wake_pipe()?;
     let (event_sender, event_receiver) = mpsc::channel();
     let events = Events::new(event_sender, waker.clone());
-    let desktop = Desktop::connect(events)?;
+    let desktop = Desktop::connect(events, desktop_setup())?;
 
     let (message_sender, messages) = mpsc::channel();
     let to_main = ToMain {
@@ -1653,7 +1705,9 @@ pub fn run() -> Result<(), String> {
         frames_shown: 0,
         drawn,
     };
-    main.desktop.state.set_key_map_saver(key_map_saver);
+    main.desktop
+        .state
+        .set_key_map_saver(Box::new(move |map| key_map_saver.save(map)));
     // A window that opens with no frame asks the guest for its task's frame until one arrives.
     main.windows.watch_frames(main.drawn.clone());
     // The user's window settings for apps come as a message (`start_renderer`).

@@ -48,6 +48,7 @@ pub mod audio;
 pub mod bluetooth;
 pub mod boundaries;
 pub mod camera;
+pub mod clipboard;
 // The user's privacy switches for a device, which Windows keeps in the registry.
 #[cfg(windows)]
 #[path = "capability_access.mingw.rs"]

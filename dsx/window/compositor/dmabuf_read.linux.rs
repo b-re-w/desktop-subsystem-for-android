@@ -17,7 +17,7 @@ use std::os::fd::{AsRawFd, BorrowedFd};
 
 use libloading::Library;
 
-use super::frames::{
+use super::task_frames::{
     fourcc, rgba_to_xrgb, row_runs, GpuImage, DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR,
 };
 

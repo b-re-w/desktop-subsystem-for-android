@@ -14,7 +14,7 @@ use std::ffi::{c_char, c_int, c_void, CStr, CString};
 
 use libloading::Library;
 
-use super::title_bar::Coverage;
+use super::drawn_title_bar::Coverage;
 
 type Surface = c_void;
 type Cairo = c_void;
