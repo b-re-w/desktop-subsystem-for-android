@@ -297,7 +297,7 @@ jobs:
             exit 0
           }
           Write-Host "Host Network Service: $($hns.Status)"
-          cargo test --release --target $env:RUST_TARGET -p dsa-host-windows --test hcn_network -- --ignored --test-threads 1 --nocapture
+          cargo test --release --target $env:RUST_TARGET -p dsa-host-vm-windows --test hcn_network -- --ignored --test-threads 1 --nocapture
           if ($LASTEXITCODE -ne 0) { throw "the VM's network was not made, removed or routed as it must be" }
           # Windows takes the host's adapter of a removed network away shortly after. It names
           # the adapter after the network cut short ("vEthernet (DSA dsa-test-fr)" for

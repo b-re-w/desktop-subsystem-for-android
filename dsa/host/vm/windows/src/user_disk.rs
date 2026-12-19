@@ -12,16 +12,9 @@ use std::path::Path;
 
 use dsa_host_vm::disk::DiskBackend;
 
-use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS, HANDLE, HLOCAL};
-use windows_sys::Win32::Security::Authorization::{
-    ConvertSecurityDescriptorToStringSecurityDescriptorW,
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW,
-    SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
-};
-use windows_sys::Win32::Security::{
-    GetSecurityDescriptorDacl, ACL, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR,
-};
+use crate::folder_access::{protect_folder_as, wide, win32};
+
+use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Storage::Vhd::{
     CreateVirtualDisk, CREATE_VIRTUAL_DISK_FLAG_NONE, CREATE_VIRTUAL_DISK_PARAMETERS,
     CREATE_VIRTUAL_DISK_VERSION_2, VIRTUAL_DISK_ACCESS_NONE, VIRTUAL_STORAGE_TYPE,
@@ -31,25 +24,6 @@ use windows_sys::Win32::Storage::Vhd::{
 /// SYSTEM, Administrators and Hyper-V's virtual machines (`S-1-5-83-0`), inherited by
 /// everything in the folder, and nobody else.
 pub const USER_FOLDER_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;S-1-5-83-0)";
-
-fn wide(path: &Path) -> Vec<u16> {
-    path.as_os_str()
-        .to_string_lossy()
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect()
-}
-
-fn win32(code: u32, what: &str) -> Result<(), String> {
-    if code == ERROR_SUCCESS {
-        Ok(())
-    } else {
-        Err(format!(
-            "{what}: {}",
-            io::Error::from_raw_os_error(code as i32)
-        ))
-    }
-}
 
 /// Makes sure `disk` exists. A new disk is a dynamic VHDX that may grow to `size_gb`; an
 /// existing one is left as it is.
@@ -81,33 +55,6 @@ pub fn prepare_user_disk(disk: &Path, size_gb: u32, template: Option<&Path>) -> 
         }
         None => create_vhdx(disk, u64::from(size_gb) << 30),
     }
-}
-
-/// The access list of a user's backup folder: the user, SYSTEM and Administrators, inherited
-/// by everything in it. The service writes the backup as SYSTEM, and the user still owns what
-/// is there: they can open, copy and remove it.
-pub fn backup_folder_sddl(sid: &str) -> String {
-    format!("D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
-}
-
-/// Makes sure the backup folder of the user with SID `sid` exists. A folder made here gets
-/// [`backup_folder_sddl`], so it is the user's whatever their profile folder passes down; a
-/// folder that is there already (one the user made or set up) keeps its own. A link is
-/// refused, so the service never changes the access list of another folder.
-pub fn prepare_backup_folder(folder: &Path, sid: &str) -> Result<(), String> {
-    if std::fs::symlink_metadata(folder).is_ok() {
-        crate::safe_fs::GuardedDir::open(folder)?;
-        return Ok(());
-    }
-    if let Some(parent) = folder
-        .parent()
-        .filter(|p| std::fs::symlink_metadata(p).is_ok())
-    {
-        crate::safe_fs::GuardedDir::open(parent)?;
-    }
-    std::fs::create_dir_all(folder).map_err(|e| format!("creating {}: {e}", folder.display()))?;
-    let _guard = crate::safe_fs::GuardedDir::open(folder)?;
-    protect_folder_as(folder, &backup_folder_sddl(sid))
 }
 
 /// Creates the folder of a user's disk, without the disk. With `protect`, for a folder in a
@@ -304,58 +251,6 @@ fn protect_folder(folder: &Path) -> Result<(), String> {
 /// only look into the folder itself, and each VM is let into the one file it boots from.
 pub const MACHINE_TMP_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;;;S-1-5-83-0)";
 
-/// Replaces the folder's access list with `sddl`, protected from what it would inherit.
-pub fn protect_folder_as(folder: &Path, sddl: &str) -> Result<(), String> {
-    let sddl: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
-    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-    // SAFETY: a NUL-terminated SDDL string; the descriptor is freed below.
-    if unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl.as_ptr(),
-            SDDL_REVISION_1,
-            &mut descriptor,
-            std::ptr::null_mut(),
-        )
-    } == 0
-    {
-        return Err(format!(
-            "parsing the folder's access list: {}",
-            io::Error::last_os_error()
-        ));
-    }
-    let result = (|| {
-        let mut present = 0;
-        let mut defaulted = 0;
-        let mut dacl: *mut ACL = std::ptr::null_mut();
-        // SAFETY: a valid descriptor; the DACL points into it.
-        if unsafe { GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted) }
-            == 0
-        {
-            return Err(format!(
-                "reading the folder's access list: {}",
-                io::Error::last_os_error()
-            ));
-        }
-        let path = wide(folder);
-        // SAFETY: a NUL-terminated path and a DACL that outlives the call.
-        let code = unsafe {
-            SetNamedSecurityInfoW(
-                path.as_ptr(),
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                dacl,
-                std::ptr::null(),
-            )
-        };
-        win32(code, &format!("restricting access to {}", folder.display()))
-    })();
-    // SAFETY: allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW.
-    unsafe { LocalFree(descriptor as HLOCAL) };
-    result
-}
-
 fn create_vhdx(disk: &Path, max_bytes: u64) -> Result<(), String> {
     let storage = VIRTUAL_STORAGE_TYPE {
         DeviceId: VIRTUAL_STORAGE_TYPE_DEVICE_VHDX,
@@ -388,55 +283,4 @@ fn create_vhdx(disk: &Path, max_bytes: u64) -> Result<(), String> {
     // SAFETY: the handle CreateVirtualDisk returned, closed once.
     unsafe { windows_sys::Win32::Foundation::CloseHandle(handle) };
     Ok(())
-}
-
-/// The access list of `path` as SDDL, for checks and diagnostics.
-pub fn access_list(path: &Path) -> Result<String, String> {
-    let wide_path = wide(path);
-    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-    // SAFETY: a NUL-terminated path; the descriptor is freed below.
-    let code = unsafe {
-        GetNamedSecurityInfoW(
-            wide_path.as_ptr(),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &mut descriptor,
-        )
-    };
-    win32(
-        code,
-        &format!("reading the access list of {}", path.display()),
-    )?;
-    let mut text: *mut u16 = std::ptr::null_mut();
-    // SAFETY: a valid descriptor; the string is freed below.
-    let ok = unsafe {
-        ConvertSecurityDescriptorToStringSecurityDescriptorW(
-            descriptor,
-            SDDL_REVISION_1,
-            DACL_SECURITY_INFORMATION,
-            &mut text,
-            std::ptr::null_mut(),
-        )
-    };
-    let result = if ok == 0 {
-        Err(format!(
-            "formatting an access list: {}",
-            io::Error::last_os_error()
-        ))
-    } else {
-        // SAFETY: a NUL-terminated string from LocalAlloc, freed once.
-        Ok(unsafe {
-            let len = (0..).take_while(|&i| *text.add(i) != 0).count();
-            let value = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
-            LocalFree(text as HLOCAL);
-            value
-        })
-    };
-    // SAFETY: allocated by GetNamedSecurityInfoW.
-    unsafe { LocalFree(descriptor as HLOCAL) };
-    result
 }

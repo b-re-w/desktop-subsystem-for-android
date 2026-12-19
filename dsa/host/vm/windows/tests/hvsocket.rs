@@ -8,8 +8,8 @@
 
 use std::sync::atomic::{AtomicU16, Ordering};
 
-use dsa_host_windows::guid::Guid;
-use dsa_host_windows::hvsocket::{HvSocketConnector, HvSocketListener};
+use dsa_host_vm_windows::hvsocket::{HvSocketConnector, HvSocketListener};
+use dsa_host_windows_base::guid::Guid;
 use dsa_transport::{Connector, Listener};
 
 /// A service ID no other test (or test process) is using.

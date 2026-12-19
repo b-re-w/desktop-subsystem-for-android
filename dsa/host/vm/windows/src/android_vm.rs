@@ -55,6 +55,10 @@ pub type ConfigSource = Box<dyn FnMut() -> Result<AndroidVmConfig, String> + Sen
 pub struct AndroidVmLauncher {
     /// The user's name for the VM: its network, its console and the log go by it.
     id: String,
+    /// Reads what keeps the computer's hypervisor from running, when a start is refused
+    /// because none runs. The host hands it in ([`AndroidVmLauncher::with_host_virtualization`]);
+    /// without it nothing is read, and the user is told every cause.
+    host_virtualization: fn() -> dsa_host_core::host_virtualization::HostVirtualization,
     /// The name HCS knows the VM by: `id`, unless Hyper-V kept a partition with its VM ID after
     /// a worker ended (see `crate::compute_id`).
     compute_id: crate::compute_id::ComputeId,
@@ -347,6 +351,7 @@ impl AndroidVmLauncher {
         dsa_host_core::awake::use_clock(crate::power::awake_time);
         AndroidVmLauncher {
             id: id.to_string(),
+            host_virtualization: dsa_host_core::host_virtualization::HostVirtualization::unknown,
             compute_id: crate::compute_id::ComputeId::new(id),
             config,
             users_disk,
@@ -404,7 +409,7 @@ impl AndroidVmLauncher {
         self.guest_disk = None;
         self.volume_error_logged = false;
         let sparse = crate::disk_return::sparse_disk_files_supported_here();
-        let _guard = crate::service::guard_android_disk(self.user_root.as_deref(), disk)?;
+        let _guard = crate::android_disk::guard_android_disk(self.user_root.as_deref(), disk)?;
         if let Err(why) = crate::disk_return::prepare_data_disk(disk, sparse) {
             eprintln!(
                 "{}: {why}; Android starts with its disk as it is, and its free space is still \
@@ -768,6 +773,17 @@ impl AndroidVmLauncher {
         self
     }
 
+    /// Reads what keeps the hypervisor from running with `read` each time a start is refused
+    /// because none runs: the platform's reading of the firmware, the feature and the boot
+    /// configuration.
+    pub fn with_host_virtualization(
+        mut self,
+        read: fn() -> dsa_host_core::host_virtualization::HostVirtualization,
+    ) -> AndroidVmLauncher {
+        self.host_virtualization = read;
+        self
+    }
+
     /// Gives each boot a network adapter on the network `networking` makes for it.
     pub fn with_networking(mut self, networking: crate::hcn::VmNetworking) -> AndroidVmLauncher {
         self.networking = Some(networking);
@@ -1010,7 +1026,7 @@ impl AndroidVmLauncher {
         // Changing a file's access list as SYSTEM, in a folder its user can change, only on
         // the very file checked: the folders are held until the VM has it open.
         let _guard =
-            crate::service::guard_android_disk(self.user_root.as_deref(), &config.data_disk)?;
+            crate::android_disk::guard_android_disk(self.user_root.as_deref(), &config.data_disk)?;
         // The VM's account follows the name HCS made it under.
         let compute_id = self.compute_id.current().to_string();
         for path in &access {
@@ -1555,7 +1571,7 @@ impl GuestLauncher for AndroidVmLauncher {
     /// Read again at each refused start, not kept from the service's start: the user may have
     /// changed the boot configuration or a feature meanwhile.
     fn host_virtualization(&mut self) -> dsa_host_core::host_virtualization::HostVirtualization {
-        crate::host_virtualization::read()
+        (self.host_virtualization)()
     }
 
     fn vm_id(&self) -> Option<String> {
@@ -1766,4 +1782,4 @@ impl MemoryResizer for VmMemoryResizer {
     }
 }
 
-pub(crate) use crate::windows_build::windows_build;
+pub use crate::windows_build::windows_build;

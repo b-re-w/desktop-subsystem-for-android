@@ -68,43 +68,40 @@
 
 /// The DSA release this program belongs to. The installer build sets `DSA_VERSION` to the
 /// release's version; a plain `cargo build` falls back to the crate's version.
-pub const VERSION: &str = match option_env!("DSA_VERSION") {
-    Some(version) => version,
-    None => env!("CARGO_PKG_VERSION"),
-};
+pub use dsa_host_windows_base::VERSION;
 
 #[cfg(windows)]
-pub mod account;
+pub use dsa_host_windows_base::account;
 #[cfg(windows)]
 pub mod adb_discovery;
 pub mod android_files;
 #[cfg(windows)]
-pub mod android_vm;
+pub use dsa_host_vm_windows::android_vm;
 #[cfg(windows)]
 pub mod app_exe;
 #[cfg(windows)]
 pub mod app_window;
+pub use dsa_host_windows_base::com_security;
 pub use dsx_base::background_process;
 pub use dsx_base::child_probe;
 #[cfg(windows)]
 pub use dsx_base::com_apartment;
 #[cfg(windows)]
 pub use dsx_hal::capability_access;
-pub mod com_security;
 #[cfg(windows)]
 pub mod compositor;
-pub mod compute_id;
+pub use dsa_host_vm_windows::compute_id;
 pub mod computer_identity;
-pub mod console_log;
 #[cfg(windows)]
-pub mod console_pipe;
+pub use dsa_host_vm_windows::console_pipe;
+pub use dsa_host_windows_base::console_log;
 pub mod credential_store;
 #[cfg(windows)]
 pub mod data_reset;
 #[cfg(windows)]
 pub mod desktop_shortcuts;
 #[cfg(windows)]
-pub mod disk_return;
+pub use dsa_host_vm_windows::disk_return;
 #[cfg(windows)]
 pub use dsx_files::file_share::host as file_share;
 #[cfg(windows)]
@@ -112,15 +109,15 @@ pub use dsx_hal::dns::host as dns_resolver;
 #[cfg(windows)]
 pub mod foreground;
 #[cfg(windows)]
-pub mod graphics_device;
-pub mod graphics_region;
+pub use dsa_host_vm_windows::graphics_device;
+pub use dsa_host_vm_windows::graphics_region;
 pub mod guest_address;
-pub mod guest_performance;
-pub mod guid;
+pub use dsa_host_vm_windows::guest_performance;
 #[cfg(windows)]
-pub mod hcn;
+pub use dsa_host_vm_windows::hcn;
 #[cfg(windows)]
-pub mod hcs;
+pub use dsa_host_vm_windows::hcs;
+pub use dsa_host_windows_base::guid;
 #[cfg(windows)]
 pub use dsx_hal::host_certificates::host as host_certificates;
 pub mod host_config;
@@ -131,9 +128,9 @@ pub mod host_virtualization;
 #[cfg(windows)]
 pub mod https;
 #[cfg(windows)]
-pub mod hvsocket;
+pub use dsa_host_vm_windows::hvsocket;
 #[cfg(windows)]
-pub mod hvsocket_registration;
+pub use dsa_host_vm_windows::hvsocket_registration;
 #[cfg(windows)]
 pub mod installed_apps;
 pub mod installer_actions;
@@ -142,34 +139,34 @@ pub mod jump_list;
 #[cfg(windows)]
 pub mod kernel_process;
 #[cfg(windows)]
-pub mod locked_disk;
+pub use dsa_host_vm_windows::locked_disk;
 #[cfg(windows)]
 pub mod machine_user_folder;
 pub mod mapped_pages;
 pub mod monitors;
-pub mod network;
+pub use dsa_host_vm_windows::network;
 pub mod org_policy;
-pub mod paths;
-pub mod picture_region;
+pub use dsa_host_vm_windows::picture_region;
+pub use dsa_host_vm_windows::pmem_disk;
+pub use dsa_host_windows_base::paths;
 #[cfg(windows)]
-pub mod pipe;
-pub mod pmem_disk;
+pub use dsa_host_windows_base::pipe;
 #[cfg(windows)]
 pub mod portable;
-pub mod power;
-pub mod print_section;
+pub use dsa_host_vm_windows::print_section;
+pub use dsa_host_windows_base::power;
 #[cfg(windows)]
-pub mod profile;
+pub use dsa_host_windows_base::profile;
 pub mod render_gpu;
 pub mod renderer;
 pub mod root_approval;
+#[cfg(windows)]
+pub use dsa_host_windows_base::scm;
 #[cfg(windows)]
 pub use dsx_files::safe_fs;
 pub use dsx_files::safe_paths;
 #[cfg(windows)]
 pub use dsx_window::scheduling;
-#[cfg(windows)]
-pub mod scm;
 #[cfg(windows)]
 pub mod service;
 pub mod setup;
@@ -178,7 +175,7 @@ pub mod stack_tray;
 #[cfg(windows)]
 pub mod start_menu;
 #[cfg(windows)]
-pub(crate) mod stop_event;
+pub(crate) use dsa_host_windows_base::stop_event;
 pub mod ui_automation;
 /// The language DSA's own words are shown in: the shared core's, and on Windows how it is read
 /// from the user's display languages.
@@ -191,15 +188,19 @@ pub mod uninstall;
 #[cfg(windows)]
 pub mod user_data_folder;
 #[cfg(windows)]
-pub mod user_disk;
+pub use dsa_host_vm_windows::android_disk;
+#[cfg(windows)]
+pub use dsa_host_vm_windows::user_disk;
+#[cfg(windows)]
+pub use dsa_host_windows_base::folder_access;
 #[cfg(windows)]
 pub mod user_registry;
 pub mod virtualization_fix;
-pub mod vm;
-pub mod vm_exit;
-pub mod vm_listener;
+pub use dsa_host_vm_windows::vm;
+pub use dsa_host_vm_windows::vm_exit;
 #[cfg(windows)]
-pub mod vm_working_set;
+pub use dsa_host_vm_windows::vm_working_set;
+pub use dsa_host_windows_base::vm_listener;
 pub mod vulkan_driver;
 #[cfg(windows)]
 pub mod window_manager;

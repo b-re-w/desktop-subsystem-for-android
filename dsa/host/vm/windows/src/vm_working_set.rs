@@ -21,17 +21,33 @@ use std::sync::Mutex;
 
 use dsa_host_vm::idle_vm_trim::{EmptyRefused, VmMemoryLook, VmWorkingSet};
 
+/// How the host finds the processes of a VM and reads their memory: the Windows host's own
+/// process list, which it hands in.
+#[derive(Debug, Clone, Copy)]
+pub struct VmProcesses {
+    /// The IDs of the processes of the VM with this ID (its `vmmem` process).
+    pub find: fn(&str) -> std::io::Result<Vec<u32>>,
+    /// The private working set of the process with this ID, in KiB; `None` when it cannot be
+    /// read.
+    pub private_working_set_kb: fn(u32) -> Option<u64>,
+}
+
 /// The VM processes of the running VMs, found by their VM IDs.
-#[derive(Default)]
 pub struct WindowsVmWorkingSet {
+    /// How their processes are found and read.
+    processes: VmProcesses,
     /// The `vmmem` process of each VM seen, by VM ID. A boot has a new ID, so only the newest
     /// is kept.
     pids: Mutex<HashMap<String, u32>>,
 }
 
 impl WindowsVmWorkingSet {
-    pub fn new() -> WindowsVmWorkingSet {
-        WindowsVmWorkingSet::default()
+    /// Finds and reads the VMs' processes through `processes`.
+    pub fn new(processes: VmProcesses) -> WindowsVmWorkingSet {
+        WindowsVmWorkingSet {
+            processes,
+            pids: Mutex::default(),
+        }
     }
 
     /// The `vmmem` process of the VM `vm_id`: the one found before, or, when there is none or
@@ -43,10 +59,7 @@ impl WindowsVmWorkingSet {
                 return Some(*pid);
             }
         }
-        let pid = crate::host_memory::vm_processes(vm_id)
-            .ok()?
-            .into_iter()
-            .next()?;
+        let pid = (self.processes.find)(vm_id).ok()?.into_iter().next()?;
         pids.clear();
         pids.insert(vm_id.to_string(), pid);
         Some(pid)
@@ -65,7 +78,7 @@ impl WindowsVmWorkingSet {
 impl VmWorkingSet for WindowsVmWorkingSet {
     fn look(&self, vm_id: &str) -> VmMemoryLook {
         VmMemoryLook {
-            resident_kb: self.with_process(vm_id, crate::host_memory::private_working_set_kb),
+            resident_kb: self.with_process(vm_id, self.processes.private_working_set_kb),
             paged_out_kb: system::pages_output_kb(),
         }
     }

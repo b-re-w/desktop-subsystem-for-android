@@ -60,7 +60,7 @@ impl FromStr for GuestAddress {
 }
 
 #[cfg(windows)]
-pub use listen::{listen, listen_as_service, listening_again, pass_on, Form};
+pub use listen::{listen_kernel, listen_kernel_as_service, listening_again, pass_on, Form};
 
 #[cfg(windows)]
 mod listen {
@@ -69,27 +69,24 @@ mod listen {
 
     use super::{pipe_name, GuestAddress, KERNEL_CONTAINER};
     use crate::guid::Guid;
-    use crate::hvsocket::{HvSocketListener, RawHvSocketListener};
     pub use crate::pipe::LinkForm as Form;
     use crate::pipe::{
         current_user_sid, pipe_path, Inside, LinkListener, OwnedHandle, PassingListener,
     };
     use crate::vm_listener::VmIdSlot;
 
-    /// [`listen`] for what only the service may serve and only the guest itself may ask for.
-    /// `slot` is where the guest of the user `user` is published: in a VM no other program can
-    /// connect, and a kernel that is a program of this host is told by its process.
-    pub fn listen_as_service(
+    /// [`listen_kernel`] for what only the service may serve and only the guest itself may ask
+    /// for. `slot` is where the guest of the user `user` is published: the kernel process that
+    /// started under `kernel`, in the host's session `session`, is told by its process.
+    pub fn listen_kernel_as_service(
         slot: &VmIdSlot,
         user: &str,
-        guest: GuestAddress,
-        port: u32,
+        kernel: Guid,
+        session: u32,
         device: &str,
         form: Form,
     ) -> Result<Box<dyn Listener>, TransportError> {
-        let GuestAddress::Kernel(kernel, session) = guest else {
-            return listen(guest, port, device, form);
-        };
+        let guest = GuestAddress::Kernel(kernel, session);
         let slot = slot.clone();
         let container = Container::identity(KERNEL_CONTAINER)?;
         Ok(Box::new(LinkListener::bind_for_process(
@@ -141,35 +138,25 @@ mod listen {
         )
     }
 
-    /// Listens for the guest at `guest` as this process's user: on the vsock port `port` where
-    /// it is in a VM, and as its device `device` (`/dev/host-<device>`) where its kernel is a
-    /// program of this host.
-    pub fn listen(
-        guest: GuestAddress,
-        port: u32,
+    /// Listens as this process's user for the guest behind the kernel process `kernel`, in the
+    /// host's session `session`, as its device `device` (`/dev/host-<device>`). A guest in a VM
+    /// is listened for over Hyper-V sockets instead, which the VM structure's crate opens.
+    pub fn listen_kernel(
+        kernel: Guid,
+        session: u32,
         device: &str,
         form: Form,
     ) -> Result<Box<dyn Listener>, TransportError> {
-        Ok(match (guest, form) {
-            (GuestAddress::Vm(vm), Form::Messages) => {
-                Box::new(HvSocketListener::bind(vm, Guid::vsock_service(port))?)
-            }
-            (GuestAddress::Vm(vm), Form::Bytes) => {
-                Box::new(RawHvSocketListener::bind(vm, Guid::vsock_service(port))?)
-            }
-            (GuestAddress::Kernel(kernel, session), form) => {
-                let container = Container::identity(KERNEL_CONTAINER)?;
-                Box::new(LinkListener::bind(
-                    &pipe_name(kernel, device),
-                    &current_user_sid()?,
-                    Some(Inside {
-                        session,
-                        container: &container,
-                    }),
-                    form,
-                )?)
-            }
-        })
+        let container = Container::identity(KERNEL_CONTAINER)?;
+        Ok(Box::new(LinkListener::bind(
+            &pipe_name(kernel, device),
+            &current_user_sid()?,
+            Some(Inside {
+                session,
+                container: &container,
+            }),
+            form,
+        )?))
     }
 }
 

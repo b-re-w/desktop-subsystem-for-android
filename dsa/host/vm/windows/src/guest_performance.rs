@@ -99,9 +99,11 @@ mod system {
     }
 
     impl VmProcesses {
-        fn find(vm_id: &str) -> Result<VmProcesses, String> {
-            let pids = crate::host_memory::vm_processes(vm_id)
-                .map_err(|e| format!("cannot list the host's processes: {e}"))?;
+        fn find(
+            vm_id: &str,
+            list: fn(&str) -> std::io::Result<Vec<u32>>,
+        ) -> Result<VmProcesses, String> {
+            let pids = list(vm_id).map_err(|e| format!("cannot list the host's processes: {e}"))?;
             if pids.is_empty() {
                 return Err(format!("no process of the VM {vm_id} was found"));
             }
@@ -172,8 +174,14 @@ mod system {
 
     /// Follows the power hints of `session`'s guest until the session is gone, and runs the
     /// guest's processors as they ask. `user` names the user in the log, which says the first
-    /// time each VM runs at each performance, and the first failure for each.
-    pub fn follow(hints: Receiver<GuestPower>, session: Weak<Session>, user: String) {
+    /// time each VM runs at each performance, and the first failure for each. `vm_processes`
+    /// finds the processes of a VM by its ID, from the host's process list.
+    pub fn follow(
+        hints: Receiver<GuestPower>,
+        session: Weak<Session>,
+        user: String,
+        vm_processes: fn(&str) -> std::io::Result<Vec<u32>>,
+    ) {
         let mut policy = PowerHints::new();
         let mut processes: Option<VmProcesses> = None;
         let mut applied: Option<Performance> = None;
@@ -213,7 +221,7 @@ mod system {
                 continue;
             };
             if processes.as_ref().is_none_or(|found| found.vm_id != vm_id) {
-                processes = match VmProcesses::find(&vm_id) {
+                processes = match VmProcesses::find(&vm_id, vm_processes) {
                     Ok(found) => Some(found),
                     Err(why) => {
                         if failed.insert(wanted) {

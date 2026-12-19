@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use dsa_host_core::session::GuestLauncher;
-use dsa_host_windows::android_vm::{prepare_boot, AndroidVmLauncher};
-use dsa_host_windows::vm::{AndroidVmConfig, GuestArch};
+use dsa_host_vm_windows::android_vm::{prepare_boot, AndroidVmLauncher};
+use dsa_host_vm_windows::vm::{AndroidVmConfig, GuestArch};
 use dsa_protocol::auth::BootSecret;
 
 fn secret() -> BootSecret {
@@ -39,7 +39,7 @@ fn missing_files() -> AndroidVmConfig {
         addon_disk: None,
         zram_disk: None,
         socket_sids: Vec::new(),
-        socket_ports: dsa_host_windows::vm::SocketPorts::default(),
+        socket_ports: dsa_host_vm_windows::vm::SocketPorts::default(),
         page_reporting_order: 9,
         console_pipe: None,
         image_version: None,
@@ -70,7 +70,7 @@ fn fr2_a_vm_that_cannot_start_is_reported_and_nothing_is_left_running() {
 
 #[test]
 fn fr17_the_boot_initrd_carries_a_changed_device_identity_before_the_bootconfig() {
-    use dsa_host_windows::android_vm::write_boot_initrd;
+    use dsa_host_vm_windows::android_vm::write_boot_initrd;
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("boot-identity");
     std::fs::create_dir_all(&dir).unwrap();
     let initrd = dir.join("initrd.img");
@@ -288,7 +288,7 @@ fn fr14_an_initrd_missing_from_the_image_folder_is_the_images_failure() {
 #[test]
 fn nfr1_a_boot_falls_back_to_the_image_disk_while_the_direct_mapped_disk_is_made() {
     use dsa_host_vm::direct_mapped_disk::{DirectMappedImages, Store, FORMAT};
-    use dsa_host_windows::android_vm::direct_mapped_disks;
+    use dsa_host_vm_windows::android_vm::direct_mapped_disks;
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("direct-mapped-fallback");
     let _ = std::fs::remove_dir_all(&root);
     let image = root.join("images").join("17.0.0-1-1");

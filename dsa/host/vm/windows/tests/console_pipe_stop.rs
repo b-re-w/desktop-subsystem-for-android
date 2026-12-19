@@ -7,9 +7,9 @@ use std::fs::OpenOptions;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use dsa_host_windows::console_log::ConsoleLog;
-use dsa_host_windows::console_pipe::{ConsoleCapture, CONSOLE_PIPE_SDDL};
-use dsa_host_windows::pipe::current_user_sid;
+use dsa_host_vm_windows::console_pipe::{ConsoleCapture, CONSOLE_PIPE_SDDL};
+use dsa_host_windows_base::console_log::ConsoleLog;
+use dsa_host_windows_base::pipe::current_user_sid;
 
 /// Rounds per case. The middle time decides, so one round the test machine was slow in does
 /// not.

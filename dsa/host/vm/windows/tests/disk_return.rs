@@ -12,11 +12,11 @@ use dsa_host_vm::disk::{
     returned_file,
     space::{Released, Returned},
 };
-use dsa_host_windows::disk_return::{
+use dsa_host_vm_windows::disk_return::{
     check_disk, export_disk, file_bytes, held_bytes, make_sparse, release_free_space, volume,
     DiskCheck, VolumeWatch,
 };
-use dsa_host_windows::locked_disk::{identity, is_marked_released, LockedDisk};
+use dsa_host_vm_windows::locked_disk::{identity, is_marked_released, LockedDisk};
 
 const MIB: u64 = 1 << 20;
 
