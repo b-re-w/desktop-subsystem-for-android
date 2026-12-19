@@ -579,6 +579,14 @@ struct hosted_host {
 	 * Returns how many it wrote: 64 on ARM64, 0 on x86-64, whose processor the kernel asks itself.
 	 */
 	unsigned long (*processor_ids)(unsigned long *ids);
+	/*
+	 * The kernel wrote the instructions in the `length` bytes at `at`, of its own memory: a
+	 * processor runs them from now on, at that address or at another of the same memory, in the
+	 * kernel's code or in a guest process's. On ARM64, whose processors do not see their own writes
+	 * in the instructions they fetch, the host brings them in, as a program of the host does for
+	 * code it wrote; on x86-64 there is nothing to do.
+	 */
+	void (*code_written)(unsigned long at, unsigned long length);
 };
 
 #endif

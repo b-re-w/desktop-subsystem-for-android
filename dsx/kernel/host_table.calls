@@ -503,3 +503,9 @@ call guest_host_pages(thread: u64, address: u64)
 /// What the host cannot learn of the processor, and a register it does not have, is 0.
 /// Returns how many it wrote: 64 on ARM64, 0 on x86-64, whose processor the kernel asks itself.
 call processor_ids(ids: words_out) -> u64
+/// The kernel wrote the instructions in the `length` bytes at `at`, of its own memory: a
+/// processor runs them from now on, at that address or at another of the same memory, in the
+/// kernel's code or in a guest process's. On ARM64, whose processors do not see their own writes
+/// in the instructions they fetch, the host brings them in, as a program of the host does for
+/// code it wrote; on x86-64 there is nothing to do.
+call code_written(at: u64, length: u64)

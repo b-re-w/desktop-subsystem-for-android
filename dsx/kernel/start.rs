@@ -1806,6 +1806,22 @@ fn processor_ids(ids: *mut u64) -> u64 {
 }
 
 kernel_abi! {
+/// An x86-64 processor fetches what was written: nothing is left to do.
+#[cfg(target_arch = "x86_64")]
+fn code_written(_at: u64, _length: u64) {}
+}
+
+kernel_abi! {
+/// An ARM64 processor fetches instructions apart from what its writes leave in its caches: the
+/// bytes are cleaned to where instructions are fetched from and the instructions there
+/// forgotten, at every processor, as the host has a program do for code it wrote.
+#[cfg(target_arch = "aarch64")]
+fn code_written(at: u64, length: u64) {
+    crate::code::written(at as usize, length as usize);
+}
+}
+
+kernel_abi! {
 fn pass_file(thread: u64, fd: u64, open: u64, rights: u64) -> i64 {
     let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) else {
         return NOT_PASSED;

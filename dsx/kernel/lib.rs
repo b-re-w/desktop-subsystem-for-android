@@ -88,6 +88,8 @@ pub mod shown;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod spaces;
 
+#[cfg(all(target_arch = "aarch64", any(windows, target_os = "linux")))]
+mod code;
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
     any(windows, target_os = "linux")
