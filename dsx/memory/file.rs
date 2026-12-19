@@ -1,21 +1,28 @@
-//! A host file as memory: what a guest process attaches when its program maps a file.
+//! A host file as memory: what a guest process maps when its program maps a file.
 //!
 //! The pages of a [`FileMemory`] are the host's own cache of the file. Whoever reads or writes
 //! the file with the host's calls sees the same bytes, and reading a file this way takes no
 //! memory beyond that cache. The kernel's process opens the file and gives each guest process
-//! that maps it a handle of its own ([`crate::Peer::give`]).
+//! that maps it a handle of its own.
+//!
+//! On a host with compartments (Windows) the guest process attaches views of the file to its
+//! compartment. On Linux it maps the file's pages from the file's descriptor at the guest address
+//! itself, so there is nothing between the guest's code and the host's cache.
 
-use crate::{PAGE, VIEW};
 use std::fs::File;
 use std::io::Result;
 
-#[path = "file.mingw.rs"]
+#[cfg_attr(windows, path = "file.mingw.rs")]
+#[cfg_attr(target_os = "linux", path = "file.linux.rs")]
 mod host;
+#[cfg(target_os = "linux")]
+pub(crate) use host::{map_at, protection};
 
 /// A file that can be attached as memory.
 ///
-/// The host refuses to shorten the file while this, a handle given of it or a view of it is
-/// there.
+/// On a host that refuses to shorten a file while memory of it is in use (Windows), it refuses
+/// while this, a handle given of it or a view of it is there. Where the host lets the file be
+/// shortened meanwhile (Linux), a page past its new end faults when it is touched.
 pub struct FileMemory {
     section: host::Section,
     len: u64,
@@ -55,13 +62,16 @@ impl FileMemory {
     }
 }
 
-/// A part of a file in this process's memory: [`VIEW`] bytes, or what the file has of them.
+/// A part of a file in this process's memory: [`crate::VIEW`] bytes, or what the file has of
+/// them.
+#[cfg(windows)]
 pub(crate) struct View(host::View);
 
+#[cfg(windows)]
 impl View {
-    /// The view of `file` from byte `at`, a multiple of [`VIEW`].
+    /// The view of `file` from byte `at`, a multiple of [`crate::VIEW`].
     pub(crate) fn of(file: u32, at: u64, write: bool) -> Result<Self> {
-        debug_assert!(at % VIEW == 0);
+        debug_assert!(at % crate::VIEW == 0);
         host::View::of(file, at, write).map(Self)
     }
 
@@ -72,6 +82,6 @@ impl View {
 
     /// How many bytes it shows: whole pages, the last of which may go on past the file's end.
     pub(crate) fn len(&self) -> u64 {
-        self.0.len().div_ceil(PAGE) * PAGE
+        self.0.len().div_ceil(crate::PAGE) * crate::PAGE
     }
 }

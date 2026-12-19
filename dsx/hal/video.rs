@@ -45,6 +45,9 @@ pub mod host;
 #[cfg(target_os = "macos")]
 #[path = "video.macos.rs"]
 pub mod host;
+#[cfg(target_os = "linux")]
+#[path = "video.linux.rs"]
+pub mod host;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};

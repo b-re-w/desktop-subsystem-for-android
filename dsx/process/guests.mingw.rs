@@ -1,0 +1,49 @@
+//! The guest's processes on Windows: each is a run of the program that holds a compartment
+//! ([`crate::kernel::Guest`]), and maps the pieces of the kernel's memory it is given one at a
+//! time.
+
+use super::{Guests, Host};
+use crate::kernel::Guest;
+use dsx_memory::Pool;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// The Windows host: guest processes that are each a run of `program`.
+pub struct ThisHost {
+    /// The program that is the host process of a guest process.
+    program: PathBuf,
+}
+
+impl Host for ThisHost {
+    type Process = Guest;
+
+    fn start(
+        &self,
+        pool: &Arc<Pool>,
+        queue_at: u64,
+        queue_pages: u64,
+        // A compartment's process has no pages of the host's among the guest's.
+        _host_at: Option<u64>,
+    ) -> std::io::Result<Guest> {
+        Guest::start(&self.program, pool, queue_at, queue_pages)
+    }
+
+    fn file_at(pool: &Pool, at: u64) -> Option<(u32, u64)> {
+        pool.file_at(at)
+    }
+
+    fn pieces(pool: &Pool) -> Vec<u64> {
+        pool.pieces()
+    }
+
+    fn shut(pool: &Pool, at: u64, len: u64, shut: bool) -> std::io::Result<()> {
+        pool.shut(at, len, shut)
+    }
+}
+
+impl Guests<ThisHost> {
+    /// Guest processes that are each a run of `program`.
+    pub fn new(program: PathBuf) -> Self {
+        Self::with_host(ThisHost { program })
+    }
+}
