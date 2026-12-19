@@ -6,8 +6,9 @@ file the generator writes is a file the check looks for.
 from pathlib import Path
 
 BRAND = Path(__file__).resolve().parent
-DSA = BRAND.parent
-ROOT = DSA.parent
+# subsystems/dsa/: the brand folder is in its host/ folder.
+DSA = BRAND.parent.parent
+ROOT = DSA.parent.parent
 
 # The sizes a Windows .ico holds. 24 px and below are drawn from the small masters.
 ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 256]

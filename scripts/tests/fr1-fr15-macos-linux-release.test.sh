@@ -177,9 +177,9 @@ fi
 job_text="$(awk '$0 == "  macos-package:" { on = 1; next } on && /^  [A-Za-z0-9_-]+:$/ { exit } on' "$workflow")"
 grep -Fq 'macos-dmg.sh pairs "$out"' <<<"$job_text" || fail "the release does not check each disk image holds its package"
 grep -Fq 'macos-dmg.sh" pairs .' "$macos_test" || fail "the macOS package test does not check the disk image holds its package"
-grep -Eq '^make_image "\$package" ' "$root/dsa/host/platform/macos/packaging/build-app.sh" \
+grep -Eq '^make_image "\$package" ' "$root/subsystems/dsa/host/platform/macos/packaging/build-app.sh" \
     || fail "the default disk image is not made from its package"
-grep -Eq '^    make_image "\$preset_package" ' "$root/dsa/host/platform/macos/packaging/build-app.sh" \
+grep -Eq '^    make_image "\$preset_package" ' "$root/subsystems/dsa/host/platform/macos/packaging/build-app.sh" \
     || fail "a preset disk image is not made from its package"
 
 # fr1_the_release_notes_say_the_hosts_are_previews_and_how_to_open_the_macos_files
@@ -225,13 +225,13 @@ grep -Fq 'releases/download/images/images-arm64.json' <<<"$macos_job" || fail "t
 if grep -Eq '(a1[0-9]|"1[0-9] 1[0-9]"|--major 1[0-9])' <<<"$macos_job"; then
     fail "the macOS job writes an Android major by hand"
 fi
-grep -Fq 'DSA_IMAGES' "$root/dsa/host/platform/macos/packaging/build-app.sh" || fail "build-app.sh puts no image in the package"
+grep -Fq 'DSA_IMAGES' "$root/subsystems/dsa/host/platform/macos/packaging/build-app.sh" || fail "build-app.sh puts no image in the package"
 # fr14_the_macos_package_configures_image_updates (the macOS host's tests read the same file)
-grep -Fq '"$here/installer/dsa-hostd.json.in"' "$root/dsa/host/platform/macos/packaging/build-app.sh" \
+grep -Fq '"$here/installer/dsa-hostd.json.in"' "$root/subsystems/dsa/host/platform/macos/packaging/build-app.sh" \
     || fail "the macOS package does not write its configuration from dsa-hostd.json.in"
-grep -Fq '"list_url": "@IMAGE_LIST_URL@"' "$root/dsa/host/platform/macos/packaging/installer/dsa-hostd.json.in" \
+grep -Fq '"list_url": "@IMAGE_LIST_URL@"' "$root/subsystems/dsa/host/platform/macos/packaging/installer/dsa-hostd.json.in" \
     || fail "the macOS package's configuration names no image list"
-grep -Fq '@IMAGE_CHOICE@' "$root/dsa/host/platform/macos/packaging/installer/Distribution.xml" \
+grep -Fq '@IMAGE_CHOICE@' "$root/subsystems/dsa/host/platform/macos/packaging/installer/Distribution.xml" \
     || fail "the installer package has no place for the image component"
 
 # fr15_the_linux_packages_carry_the_kernel_and_image_for_each_architecture
@@ -248,7 +248,7 @@ grep -Fq -- '--no-repo' "$root/.github/actions/linux-packages/action.yml" \
     || fail "without the repository key the Linux packages are not built at all"
 
 # fr15_the_linux_packages_service_updates_the_image_from_its_architectures_list
-packaging="$root/dsa/host/platform/linux/packaging"
+packaging="$root/subsystems/dsa/host/platform/linux/packaging"
 grep -Fq '"$here/dsa-hostd.json.in"' "$packaging/build-packages.sh" || fail "the Linux package does not write its configuration from dsa-hostd.json.in"
 for key in '"images_dir": "/var/lib/dsa"' '"first_image"' '"list_url": "@IMAGE_LIST_URL@"' '"trusted_keys": ["@TRUSTED_KEY@"]' '"channel": "@CHANNEL@"'; do
     grep -Fq "$key" "$packaging/dsa-hostd.json.in" || fail "the Linux package's configuration lacks $key"
@@ -302,7 +302,7 @@ grep -Fq -- "--pattern '*.deb' --pattern '*.rpm'" "$root/.github/workflows/relea
     || fail "the site does not gather the .deb and .rpm files of every release"
 
 # fr15_a_development_build_orders_below_its_release
-grep -Fq '~dev.' "$root/dsa/host/platform/linux/packaging/build-packages.sh" \
+grep -Fq '~dev.' "$root/subsystems/dsa/host/platform/linux/packaging/build-packages.sh" \
     || fail "a Development build's Linux packages are not ordered below the release they lead up to"
 
 echo "fr1 fr15 macOS and Linux release: ok"
