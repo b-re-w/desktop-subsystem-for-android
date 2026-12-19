@@ -104,6 +104,8 @@ pub use dsx_files::paths as host_paths;
 pub use dsx_files::{file_share, file_write};
 // The settings store moved to the shared core; it keeps its old path here.
 pub use dsx_api::settings;
+// The organization's policy moved to the shared core; it keeps its old path here.
+pub use dsx_api::org_policy;
 pub use dsx_hal::{
     audio, boundaries, connection, dns, graphics_memory, graphics_state, host_certificates, print,
     print_region, render_gpu, sensors, video, video_keyframe, video_layout, video_restore,
@@ -295,7 +297,6 @@ pub mod log_file;
 pub mod memory;
 pub mod native_abi;
 pub mod notifications;
-pub mod org_policy;
 pub mod owner_proof;
 pub mod passkeys;
 pub mod pin_questions;

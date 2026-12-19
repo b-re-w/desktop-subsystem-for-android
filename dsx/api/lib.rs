@@ -7,6 +7,8 @@
 //!   stands, the requests that start and stop the guest, and the watch that follows it.
 //! - [`follow_status`]: a follower's watch of the status, kept up as long as the follower
 //!   runs.
+//! - [`org_policy`]: the policy an organization sets on the computers it manages, which wins
+//!   over what a user chooses: what each value decides, once for every host.
 //! - [`service`]: what the service end shares whatever its guest: the streams it carries with
 //!   a client, the answers every guest's clients get alike, and the settings and facts it
 //!   reports.
@@ -22,6 +24,7 @@
 
 pub mod client;
 pub mod follow_status;
+pub mod org_policy;
 pub mod service;
 pub mod settings;
 pub mod status;
