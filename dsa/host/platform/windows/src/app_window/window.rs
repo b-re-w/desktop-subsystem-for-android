@@ -3338,6 +3338,7 @@ impl Ui {
             hwnd as isize,
             client,
             self.setup.logger.clone(),
+            crate::compositor::present::DSA_WINDOW_LOOKS,
         ) {
             Ok(presenter) => Some(presenter),
             Err(why) => {

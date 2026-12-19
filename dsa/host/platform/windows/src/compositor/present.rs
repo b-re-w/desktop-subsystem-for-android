@@ -39,8 +39,8 @@
 //!
 //! Each presenter measures how long its window waited for a frame of its new size
 //! (`ResizeLatency`), and logs when its window presented its first frame and when that frame was
-//! shown, and says both on the window (`window_marks`), where `dsa launch --wait-first-frame`
-//! reads them. While the input trace is on, it logs `app.shown` for each present the frame
+//! shown, and says both on the window (`window_marks`), where a launcher that waits for the
+//! first frame reads them. While the input trace is on, it logs `app.shown` for each present the frame
 //! statistics show to be on the screen (see `PresentWatch`).
 
 use std::collections::HashMap;
@@ -53,6 +53,7 @@ use dsa_host_core::compositor::caption_pieces::{
     drawn_detail, CaptionFollow, CaptionImage, CaptionPlacement, CAPTION_DRAWN_STAGE,
     CAPTION_STAGE, FILL_COLUMN, FILL_STRETCH,
 };
+use dsa_host_core::compositor::display_model::DisplayModel;
 use dsa_host_core::compositor::frame_buffers::{
     buffers_after_frame, frame_keeps_pace, frame_scale, swapchain_buffers,
     wanted_swapchain_buffers, HiddenBuffers, HiddenFrame, IDLE_SWAPCHAIN_DELAY,
@@ -63,7 +64,6 @@ use dsa_host_core::compositor::grown_window::{
 };
 use dsa_host_core::compositor::present_watch::{FrameStatistics, PresentWatch};
 use dsa_host_core::compositor::resize_latency::ResizeLatency;
-use dsa_host_core::compositor::splash;
 use dsa_host_core::compositor::surface_calls::{
     assemble_read, band_from_answer, SURFACE_OP_CAPTION, SURFACE_OP_FILL, SURFACE_OP_PRESENT_FRAME,
     SURFACE_OP_PRESENT_KEPT, SURFACE_OP_READ_FRAME, SURFACE_OP_RELEASE_ALL,
@@ -74,6 +74,8 @@ use dsa_host_core::compositor::window_sizing::{
     FramePlacement, Scale,
 };
 use dsa_protocol::window_host::types::{SurfaceAnswer, SurfaceCall};
+use dsx_window::compositor::splash;
+use dsx_window::window_names::WindowNames;
 use windows::core::IUnknown;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
@@ -488,6 +490,28 @@ struct Shown {
     resize_buffers: Option<Duration>,
 }
 
+/// What a subsystem's windows are named by and show before and around their app's frames.
+#[derive(Clone, Copy)]
+pub struct WindowLooks {
+    /// The names other processes find the window's marks by.
+    pub names: &'static WindowNames,
+    /// The guest's display numbers, for its splash background.
+    pub model: &'static DisplayModel,
+    /// Whether the user's theme is dark now, read only when a fill needs it.
+    pub dark_mode: fn() -> bool,
+}
+
+/// DSA's windows: Android's splash colours, and the dark mode the system settings read.
+pub const DSA_WINDOW_LOOKS: WindowLooks = WindowLooks {
+    names: &crate::window_names::DSA_WINDOW_NAMES,
+    model: &dsa_host_core::DISPLAY_MODEL,
+    dark_mode: dsa_dark_mode,
+};
+
+fn dsa_dark_mode() -> bool {
+    super::system_settings::read().dark_mode
+}
+
 /// Shows one task's frames in its window.
 pub struct WindowPresenter {
     task_id: i32,
@@ -506,6 +530,7 @@ pub struct WindowPresenter {
     capture_done: Condvar,
     logger: Option<Arc<CompositorLogger>>,
     see_through: bool,
+    looks: WindowLooks,
 }
 
 // SAFETY: every COM object in the state is used under the state's lock.
@@ -521,8 +546,9 @@ impl WindowPresenter {
         hwnd: isize,
         view: (u32, u32),
         logger: Option<Arc<CompositorLogger>>,
+        looks: WindowLooks,
     ) -> Result<Arc<Self>, String> {
-        WindowPresenter::with_transparency(task_id, link, hwnd, view, logger, false)
+        WindowPresenter::with_transparency(task_id, link, hwnd, view, logger, false, looks)
     }
 
     /// As [`WindowPresenter::new`], for the window of an app overlay window: the frames keep
@@ -533,8 +559,9 @@ impl WindowPresenter {
         hwnd: isize,
         view: (u32, u32),
         logger: Option<Arc<CompositorLogger>>,
+        looks: WindowLooks,
     ) -> Result<Arc<Self>, String> {
-        WindowPresenter::with_transparency(task_id, link, hwnd, view, logger, true)
+        WindowPresenter::with_transparency(task_id, link, hwnd, view, logger, true, looks)
     }
 
     fn with_transparency(
@@ -544,6 +571,7 @@ impl WindowPresenter {
         view: (u32, u32),
         logger: Option<Arc<CompositorLogger>>,
         see_through: bool,
+        looks: WindowLooks,
     ) -> Result<Arc<Self>, String> {
         let tree = compose_window(hwnd)?;
         Ok(Arc::new(WindowPresenter {
@@ -608,6 +636,7 @@ impl WindowPresenter {
             capture_done: Condvar::new(),
             logger,
             see_through,
+            looks,
         }))
     }
 
@@ -1848,14 +1877,15 @@ impl WindowPresenter {
                 state.band_sample.fill,
                 state.title_bar_colour,
                 state.splash_background,
-                || splash::background(super::system_settings::read().dark_mode),
+                || splash::background(self.looks.model, (self.looks.dark_mode)()),
             )
         } else if state.follow.strips_filled(placement) {
             fill_colour(
+                self.looks.model,
                 self.see_through,
                 state.band_sample,
                 state.splash_background,
-                || super::system_settings::read().dark_mode,
+                self.looks.dark_mode,
             )
         } else {
             None
@@ -2180,7 +2210,8 @@ impl WindowPresenter {
 
     fn first_frame_presented(&self, (width, height): (u32, u32), count: Option<u32>) {
         let at = host_clock();
-        window_marks::mark_time(self.hwnd, window_marks::FIRST_FRAME_PROPERTY, at);
+        let names = self.looks.names;
+        window_marks::mark_time_of(names, self.hwnd, names.first_frame_property, at);
         note(
             self.logger.as_deref(),
             &format!(
@@ -2200,7 +2231,8 @@ impl WindowPresenter {
     }
 
     fn first_frame_shown(&self, present: u32, vblank: Duration, exact: bool) {
-        window_marks::mark_time(self.hwnd, window_marks::FIRST_SHOWN_PROPERTY, vblank);
+        let names = self.looks.names;
+        window_marks::mark_time_of(names, self.hwnd, names.first_shown_property, vblank);
         note(
             self.logger.as_deref(),
             &format!(
@@ -2312,6 +2344,7 @@ impl WindowPresenter {
 /// The colour under a window's frame, from core ([`uncovered_fill`]): the app's colours read
 /// from its frame, its splash background, else the theme's, `dark` asked only when needed.
 fn fill_colour(
+    model: &DisplayModel,
     see_through: bool,
     sample: BandSample,
     splash_background: Option<u32>,
@@ -2322,7 +2355,7 @@ fn fill_colour(
         sample.band,
         sample.fill,
         splash_background,
-        || splash::background(dark()),
+        || splash::background(model, dark()),
     )
 }
 
@@ -2419,7 +2452,13 @@ mod tests {
                 ..BandSample::default()
             };
             assert_eq!(
-                fill_colour(case.see_through, sample, case.splash, || case.dark),
+                fill_colour(
+                    &dsa_host_core::DISPLAY_MODEL,
+                    case.see_through,
+                    sample,
+                    case.splash,
+                    || case.dark
+                ),
                 case.expected,
                 "{case:?}"
             );
