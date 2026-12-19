@@ -56,7 +56,7 @@ fn fr54_code_runs_and_reaches_memory_at_both_ends_of_the_range() {
         pool.write(0, &code).unwrap();
         pool.write(PAGE, &41u64.to_le_bytes()).unwrap();
         space
-            .apply(&compartment, &[map(code_at, 0), map(data_at, 1)])
+            .apply(&compartment, [map(code_at, 0), map(data_at, 1)])
             .unwrap();
         let mut thread = compartment.thread(code_at, code_at).unwrap();
         assert_eq!(thread.run().unwrap(), Exit::Syscall);
@@ -78,7 +78,7 @@ fn fr54_a_touch_where_nothing_is_attached_says_the_process_s_address() {
         code.extend(address.to_le_bytes());
         code.extend([0x48, 0x89, 0x02]);
         pool.write(0, &code).unwrap();
-        space.apply(&compartment, &[map(code_at, 0)]).unwrap();
+        space.apply(&compartment, [map(code_at, 0)]).unwrap();
         let mut thread = compartment.thread(code_at, code_at).unwrap();
         let expected = Exit::Memory {
             address,
@@ -105,7 +105,7 @@ fn fr54_a_process_has_memory_all_over_the_range_at_once() {
     let code_at = 0x40_0000;
     let mut changes = vec![map(code_at, 0)];
     changes.extend((0..PLACES).map(|index| map(place(index), 1)));
-    space.apply(&compartment, &changes).unwrap();
+    space.apply(&compartment, changes).unwrap();
     let mut thread = compartment.thread(code_at, code_at).unwrap();
     for index in 0..PLACES {
         let there = Value::Word(place(index));
@@ -139,7 +139,7 @@ fn fr52_code_uses_a_page_only_as_the_kernel_says_and_never_its_neighbour_in_the_
             at: PAGE,
             access,
         };
-        space.apply(&compartment, &[map(code_at, 0), data]).unwrap();
+        space.apply(&compartment, [map(code_at, 0), data]).unwrap();
         [0, 5, 10].map(|at| {
             let to = [
                 (Reg::Rdx, Value::Word(address)),
@@ -182,7 +182,7 @@ fn fr48_the_kernel_is_told_which_address_had_no_memory_behind_it() {
     let (code_at, places) = (0x40_0000, [0x60_0000, 0x7F12_3456_7000]);
     let far = pages - 1;
     let changes = [map(code_at, 0), map(places[0], far), map(places[1], far)];
-    space.apply(&compartment, &changes).unwrap();
+    space.apply(&compartment, changes).unwrap();
     let mut thread = compartment.thread(code_at, code_at).unwrap();
     let mut reach = |address: u64, write: bool| {
         let start = code_at + if write { 5 } else { 0 };
@@ -229,7 +229,7 @@ fn fr48_a_thread_that_runs_is_out_of_a_page_once_the_page_was_taken_away() {
     let compartment = Compartment::new(SyscallTrap::Target).unwrap();
     let mut space = AddressSpace::new(pool.clone());
     let changes = [map(code_at, 0), map(data_at, 1)];
-    space.apply(&compartment, &changes).unwrap();
+    space.apply(&compartment, changes).unwrap();
     std::thread::scope(|scope| {
         let counting = scope.spawn(|| {
             let mut thread = compartment.thread(code_at, code_at).unwrap();
@@ -241,7 +241,7 @@ fn fr48_a_thread_that_runs_is_out_of_a_page_once_the_page_was_taken_away() {
             while count(here) < from + 100 {
                 std::hint::spin_loop();
             }
-            space.apply(&compartment, &[map(data_at, next)]).unwrap();
+            space.apply(&compartment, [map(data_at, next)]).unwrap();
             let (last, from) = (count(here), count(next));
             while count(next) < from + 100 {
                 std::hint::spin_loop();
@@ -252,7 +252,7 @@ fn fr48_a_thread_that_runs_is_out_of_a_page_once_the_page_was_taken_away() {
             guest: data_at,
             pages: 1,
         };
-        space.apply(&compartment, &[gone]).unwrap();
+        space.apply(&compartment, [gone]).unwrap();
         let expected = Exit::Memory {
             address: data_at,
             write: true,

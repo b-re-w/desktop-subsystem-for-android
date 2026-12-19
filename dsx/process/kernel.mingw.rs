@@ -268,11 +268,11 @@ impl crate::guests::Process for Guest {
         Guest::stop(self, place)
     }
 
-    fn own_read(&self, at: u64, into: &mut [u8]) -> Result<()> {
+    fn own_read(&self, at: u64, _guest: u64, into: &mut [u8]) -> Result<()> {
         Guest::own_read(self, at, into)
     }
 
-    fn own_write(&self, at: u64, bytes: &[u8]) -> Result<()> {
+    fn own_write(&self, at: u64, _guest: u64, bytes: &[u8]) -> Result<()> {
         Guest::own_write(self, at, bytes)
     }
 

@@ -13,8 +13,12 @@
 //!   own. The user's home and everything else of the host are not there at all.
 //! - **A PID namespace**: the first program is process 1 there, and sees no process outside;
 //!   when it ends, every program it started ends with it.
-//! - **A network namespace** with nothing but its own loopback: nothing inside reaches a network
-//!   by itself. A socket that the host makes outside and hands in is the way out.
+//! - **The host's network**, as every program of the host has it: a guest process makes the
+//!   sockets of its programs' connections, so the host sees each program go where it goes. Who
+//!   of the guest may use the network is for the guest's kernel to say. Where the host's
+//!   Landlock cannot keep the programs from the host's abstract Unix sockets, the container has
+//!   a network namespace of its own instead, with nothing but its own loopback
+//!   ([`network_namespace`]).
 //! - **An IPC namespace**, so no System V object of the host is shared.
 //! - **Landlock**, which holds the same file rules again where a mount namespace alone could be
 //!   got around, keeps programs inside from signalling anything outside the container, and from
@@ -377,6 +381,64 @@ const SYSTEM: &[&str] = &[
     "/etc/nsswitch.conf",
 ];
 
+/// The host's files that say how names are resolved, read only, where the host has them, for a
+/// container on the host's network ([`network_namespace`]): the resolver's settings and the
+/// folder of systemd-resolved, whose socket the name service switch asks and whose files
+/// `/etc/resolv.conf` often links to.
+const NETWORK: &[&str] = &[
+    "/etc/resolv.conf",
+    "/etc/hosts",
+    "/etc/host.conf",
+    "/etc/gai.conf",
+    "/etc/services",
+    "/etc/protocols",
+    "/run/systemd/resolve",
+];
+
+/// The Landlock ABI that keeps a program from reaching an abstract Unix socket outside its
+/// domain (`LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET`).
+const SCOPED_ABI: i64 = 6;
+
+/// Which ABI the host's Landlock has. The container needs one.
+fn landlock_abi() -> Result<i64> {
+    // SAFETY: a query with no ruleset: the host says which ABI its Landlock has.
+    let abi = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<landlock::RulesetAttr>(),
+            0usize,
+            landlock::CREATE_RULESET_VERSION,
+        )
+    };
+    if abi < 1 {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "the host's kernel has no Landlock, which the container needs",
+        ));
+    }
+    Ok(abi)
+}
+
+/// The flag of a network namespace of the container's own, or none where the container is on
+/// the host's network.
+///
+/// The guest's network is the host's: a guest process makes a socket of the host's for each
+/// connection of its programs, so that the host sees that program go there, as it sees any
+/// other. A network namespace with only its own loopback would leave those sockets reaching
+/// nobody. It also has the abstract Unix sockets of its own, which Linux ties to the network
+/// namespace and not to files, so Landlock's file rules do not hold them back. Where Landlock
+/// scopes them ([`SCOPED_ABI`]), the container is on the host's network and Landlock keeps its
+/// programs from the host's abstract sockets. Where it cannot, those sockets (a display
+/// server's among them) stay out of reach the only other way, and the container keeps a
+/// network namespace of its own, in which the guest has no network.
+fn network_namespace(abi: i64) -> libc::c_int {
+    if abi >= SCOPED_ABI {
+        0
+    } else {
+        libc::CLONE_NEWNET
+    }
+}
+
 /// The devices every program may use.
 const DEVICES: &[&str] = &[
     "/dev/null",
@@ -518,12 +580,18 @@ impl Plan {
         io: Option<(&File, &File)>,
     ) -> Result<Self> {
         let program = std::fs::canonicalize(program)?;
+        let abi = landlock_abi()?;
         let own = program
             .parent()
             .ok_or_else(|| Error::from(ErrorKind::InvalidInput))?
             .to_path_buf();
         let mut wanted: Vec<(PathBuf, Option<bool>)> = Vec::new();
-        for system in SYSTEM.iter().chain(DEVICES).chain([&DESCRIBED]) {
+        let network: &[&str] = if network_namespace(abi) == 0 {
+            NETWORK
+        } else {
+            &[]
+        };
+        for system in (SYSTEM.iter().chain(network).chain(DEVICES)).chain([&DESCRIBED]) {
             wanted.push((PathBuf::from(system), None));
         }
         // Found where they are a moment ago: one that went since is left out like a system
@@ -623,21 +691,6 @@ impl Plan {
         } else {
             groups_of(user)?
         };
-        // SAFETY: a query with no ruleset: the host says which ABI its Landlock has.
-        let abi = unsafe {
-            libc::syscall(
-                libc::SYS_landlock_create_ruleset,
-                std::ptr::null::<landlock::RulesetAttr>(),
-                0usize,
-                landlock::CREATE_RULESET_VERSION,
-            )
-        };
-        if abi < 1 {
-            return Err(Error::new(
-                ErrorKind::Unsupported,
-                "the host's kernel has no Landlock, which the container needs",
-            ));
-        }
         Ok(Plan {
             program: program_c,
             _arguments: argument_list,
@@ -686,8 +739,8 @@ impl Plan {
         let namespaces = libc::CLONE_NEWUSER
             | libc::CLONE_NEWNS
             | libc::CLONE_NEWPID
-            | libc::CLONE_NEWNET
-            | libc::CLONE_NEWIPC;
+            | libc::CLONE_NEWIPC
+            | network_namespace(self.abi);
         let args = CloneArgs {
             // Another user's container is made by a process that is that user first.
             flags: (libc::CLONE_PIDFD | if other_user { 0 } else { namespaces }) as u64,
@@ -934,7 +987,10 @@ unsafe fn child(plan: &Plan, report: i32, (waiting, letting): (i32, i32), other_
             // A change of user forgets the signal asked for at the parent's end.
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
             if libc::unshare(
-                libc::CLONE_NEWUSER | libc::CLONE_NEWNS | libc::CLONE_NEWNET | libc::CLONE_NEWIPC,
+                libc::CLONE_NEWUSER
+                    | libc::CLONE_NEWNS
+                    | libc::CLONE_NEWIPC
+                    | network_namespace(plan.abi),
             ) != 0
             {
                 fail(report, Step::Namespaces);
@@ -1210,7 +1266,7 @@ unsafe fn rules(plan: &Plan, report: i32, group: &[u8]) {
         let attr = RulesetAttr {
             handled_access_fs: handled,
             handled_access_net: 0,
-            scoped: if plan.abi >= 6 {
+            scoped: if plan.abi >= SCOPED_ABI {
                 SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL
             } else {
                 0

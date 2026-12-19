@@ -8,7 +8,10 @@
 //! the guest's kernel on that thread after all. The host's kernel runs every filter a thread has,
 //! and SIGSYS wins over letting a call run.
 
-use super::{arch_word, bpf, Instruction, List, Narrowed, Processor, Route, Test, VERDICT_ALLOW};
+use super::{
+    arch_word, bpf, Instruction, List, Narrowed, Processor, Route, Test, NARROWED_WORDS,
+    VERDICT_ALLOW,
+};
 use std::io::{Error, Result};
 use std::ops::Range;
 
@@ -260,51 +263,163 @@ pub fn filter(list: &List, processor: Processor, host: &Range<u64>) -> Result<Ve
     writer.finish()
 }
 
+/// The most instructions a filter of [`narrowing`] has: the check of the host's code, the load
+/// of the call's number, two for each call it may name, and the last answer.
+pub const NARROWING_MOST: usize = 2 * AT_LEAST_MOST + 2 + 2 * NARROWED_CALLS + 1;
+
+/// The most instructions [`at_least`] writes.
+const AT_LEAST_MOST: usize = 5;
+
+/// How many calls a [`Narrowed`] may name.
+const NARROWED_CALLS: usize = NARROWED_WORDS * 64;
+
+/// A program written into memory its caller gives, with the jumps' distances worked out as it
+/// goes: what a signal handler writes, since it takes nothing from the program's allocator.
+struct Fixed<'a> {
+    into: &'a mut [Instruction; NARROWING_MOST],
+    len: usize,
+}
+
+impl Fixed<'_> {
+    fn put(&mut self, instruction: Instruction) {
+        self.into[self.len] = instruction;
+        self.len += 1;
+    }
+
+    /// A conditional jump to the instructions at `yes` and `no`, which come after it.
+    fn jump(&mut self, op: u16, k: u32, yes: usize, no: usize) {
+        let next = self.len + 1;
+        let distance = |to: usize| (to - next) as u8;
+        self.put(Instruction::jump(
+            bpf::JMP | op | bpf::K,
+            k,
+            distance(yes),
+            distance(no),
+        ));
+    }
+
+    /// As [`at_least`] writes it, with `yes` and `no` where the instructions it goes on to are.
+    fn at_least(&mut self, value: u64, yes: usize, no: usize) {
+        let (high, low) = ((value >> 32) as u32, value as u32);
+        self.put(Instruction::statement(bpf::LD | bpf::W | bpf::ABS, IP_HIGH));
+        if low == 0 {
+            self.jump(bpf::JGE, high, yes, no);
+        } else {
+            let same = self.len + 1;
+            self.jump(bpf::JGT, high, yes, same);
+            let low_word = self.len + 1;
+            self.jump(bpf::JEQ, high, low_word, no);
+            self.put(Instruction::statement(bpf::LD | bpf::W | bpf::ABS, IP_LOW));
+            self.jump(bpf::JGE, low, yes, no);
+        }
+    }
+}
+
+/// How many instructions [`at_least`] writes for `value`.
+fn at_least_len(value: u64) -> usize {
+    if value as u32 == 0 {
+        2
+    } else {
+        AT_LEAST_MOST
+    }
+}
+
 /// The filter a thread gets on top of its first one when calls the list passes must reach the
 /// guest's kernel on that thread: those `narrowed` names raise SIGSYS, unless the host process's
-/// own code makes them.
-pub fn narrowing(
+/// own code makes them. It is written into `into`, and is the start of it.
+///
+/// The trap writes it from its signal handler, so nothing here takes memory from the program's
+/// allocator.
+pub fn narrowing<'a>(
     list: &List,
     processor: Processor,
     host: &Range<u64>,
     narrowed: &Narrowed,
-) -> Result<Vec<Instruction>> {
-    let mut writer = Writer::default();
-    allow_host_code(&mut writer, host);
-    writer.load(NR);
+    into: &'a mut [Instruction; NARROWING_MOST],
+) -> &'a [Instruction] {
+    let mut program = Fixed { into, len: 0 };
+    // As [`allow_host_code`] writes it.
+    let (start, end) = (host.start.saturating_add(1), host.end.saturating_add(1));
+    let below_end = at_least_len(start);
+    let allow = below_end + at_least_len(end);
+    let guest = allow + 1;
+    program.at_least(start, below_end, guest);
+    program.at_least(end, guest, allow);
+    program.put(Instruction::statement(bpf::RET | bpf::K, VERDICT_ALLOW));
+    program.put(Instruction::statement(bpf::LD | bpf::W | bpf::ABS, NR));
     if narrowed.is_all() {
-        writer.ret(TRAP);
-        return writer.finish();
+        program.put(Instruction::statement(bpf::RET | bpf::K, TRAP));
+    } else {
+        // A list names each number once, and a narrowing no more than it has room for.
+        for number in narrowed.of_list(list, processor).take(NARROWED_CALLS) {
+            let trap = program.len + 1;
+            program.jump(bpf::JEQ, number, trap, trap + 1);
+            program.put(Instruction::statement(bpf::RET | bpf::K, TRAP));
+        }
+        program.put(Instruction::statement(bpf::RET | bpf::K, VERDICT_ALLOW));
     }
-    for number in narrowed.of_list(list, processor) {
-        let trap = writer.label();
-        let next = writer.label();
-        writer.jump(bpf::JEQ, number, trap, next);
-        writer.here(trap);
-        writer.ret(TRAP);
-        writer.here(next);
-    }
-    writer.ret(VERDICT_ALLOW);
-    writer.finish()
+    let Fixed { into, len } = program;
+    &into[..len]
 }
 
 /// Gives the calling thread `program` as one more seccomp filter, and with `all_threads` every
 /// other thread of the process too. The thread may not gain privileges from then on, which a
 /// guest process never asks of the host.
 pub fn install(program: &[Instruction], all_threads: bool) -> Result<()> {
+    match install_now(program, all_threads) {
+        Ok(()) => Ok(()),
+        Err(Refused::TooLong) => Err(Error::other("the filter is too long")),
+        Err(Refused::Thread(id)) => Err(Error::other(format!(
+            "thread {id} of the process could not take the filter"
+        ))),
+        Err(Refused::Host(number)) => Err(Error::from_raw_os_error(number)),
+    }
+}
+
+/// Why a thread did not take a filter ([`install_now`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// The filter has more instructions than one may.
+    TooLong,
+    /// With every thread, the thread of this id could not take it.
+    Thread(i64),
+    /// The host's kernel refused it with this error number.
+    Host(i32),
+}
+
+impl Refused {
+    /// The error number a call that asked for the filter returns.
+    pub fn number(self) -> i32 {
+        match self {
+            Refused::Host(number) => number,
+            Refused::TooLong | Refused::Thread(_) => libc::EINVAL,
+        }
+    }
+}
+
+/// As [`install`], taking nothing from the program's allocator, so that a signal handler may
+/// call it.
+pub fn install_now(program: &[Instruction], all_threads: bool) -> std::result::Result<(), Refused> {
     #[repr(C)]
     struct Program {
         len: u16,
         filter: *const Instruction,
     }
-    let len = u16::try_from(program.len()).map_err(|_| Error::other("the filter is too long"))?;
+    let len = u16::try_from(program.len()).map_err(|_| Refused::TooLong)?;
     let program = Program {
         len,
         filter: program.as_ptr(),
     };
+    let last = || {
+        Refused::Host(
+            Error::last_os_error()
+                .raw_os_error()
+                .unwrap_or(libc::EINVAL),
+        )
+    };
     // SAFETY: plain values; the call changes nothing but this thread's flags.
     if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
-        return Err(Error::last_os_error());
+        return Err(last());
     }
     let flags = if all_threads {
         libc::SECCOMP_FILTER_FLAG_TSYNC
@@ -324,10 +439,8 @@ pub fn install(program: &[Instruction], all_threads: bool) -> Result<()> {
     match done {
         0 => Ok(()),
         // With TSYNC, a thread that could not take the filter: its id.
-        id if id > 0 => Err(Error::other(format!(
-            "thread {id} of the process could not take the filter"
-        ))),
-        _ => Err(Error::last_os_error()),
+        id if id > 0 => Err(Refused::Thread(id)),
+        _ => Err(last()),
     }
 }
 
@@ -412,5 +525,36 @@ mod tests {
         );
         assert_eq!(run(&program, Processor::X86_64, 39, host.end + 2), TRAP);
         assert_eq!(run(&program, Processor::X86_64, 39, host.start - 2), TRAP);
+    }
+
+    #[test]
+    fn fr49_a_narrowing_traps_the_narrowed_calls_of_the_guest_and_no_other() {
+        let host = 0x7f12_3456_7000..0x7f12_3466_7000;
+        let guest = 0x1000_0000;
+        let (read, write) = (0, 1);
+        let mut words = [0u64; NARROWED_WORDS];
+        words[0] = 1 << write;
+        let mut room = [Instruction::statement(0, 0); NARROWING_MOST];
+        let narrowed = Narrowed::from_words(words, false);
+        let program = narrowing(
+            &List::first(),
+            Processor::X86_64,
+            &host,
+            &narrowed,
+            &mut room,
+        );
+        assert_eq!(run(program, Processor::X86_64, write, guest), TRAP);
+        assert_eq!(run(program, Processor::X86_64, read, guest), VERDICT_ALLOW);
+        assert_eq!(
+            run(program, Processor::X86_64, write, host.start + 2),
+            VERDICT_ALLOW
+        );
+        let all = Narrowed::from_words([0; NARROWED_WORDS], true);
+        let program = narrowing(&List::first(), Processor::X86_64, &host, &all, &mut room);
+        assert_eq!(run(program, Processor::X86_64, read, guest), TRAP);
+        assert_eq!(
+            run(program, Processor::X86_64, read, host.end),
+            VERDICT_ALLOW
+        );
     }
 }

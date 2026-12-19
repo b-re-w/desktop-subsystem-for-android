@@ -372,6 +372,40 @@ impl Drop for Busy {
     }
 }
 
+/// What the host says of a descriptor each time it is ready to be read, for as long as this is
+/// kept: dropped, the descriptor is closed and nothing more is heard.
+pub struct Hearing(#[allow(dead_code)] Busy);
+
+/// What [`hear`] runs: with the descriptor, and `true` to go on hearing it.
+type Hears = Arc<Mutex<Box<dyn FnMut(RawFd) -> bool + Send>>>;
+
+/// Has `heard` run on the loop's thread with `fd` each time the host says it is ready to be read,
+/// until `heard` says `false` or the result is dropped: an eventfd that a process rings, or a
+/// process's pidfd, which is ready once when the process ends. No thread waits for it alone.
+pub fn hear(fd: OwnedFd, heard: impl FnMut(RawFd) -> bool + Send + 'static) -> io::Result<Hearing> {
+    let busy = Busy::new(fd)?;
+    let heard: Hears = Arc::new(Mutex::new(Box::new(heard)));
+    listen(busy.watch(), heard)?;
+    Ok(Hearing(busy))
+}
+
+fn listen(watch: Arc<Watch>, heard: Hears) -> io::Result<()> {
+    let again = watch.clone();
+    watch.when(
+        false,
+        Box::new(move |ready| {
+            if !ready {
+                return;
+            }
+            let more = again.with(|fd| (locked(&heard))(fd)).unwrap_or(false);
+            if more {
+                // Closed meanwhile: nothing more is heard.
+                let _ = listen(again, heard);
+            }
+        }),
+    )
+}
+
 /// Writes to a socket, or to another descriptor, without the signal Linux raises for one whose
 /// other side is gone.
 pub(crate) fn put(fd: RawFd, from: *const u8, length: usize) -> Result<usize, i32> {
@@ -389,6 +423,22 @@ pub(crate) fn put(fd: RawFd, from: *const u8, length: usize) -> Result<usize, i3
         Err(libc::ENOTSOCK) => checked(unsafe { libc::write(fd, from.cast(), length) }),
         sent => sent,
     }
+}
+
+/// A Unix socket's address for `path`, or an error that says why there is none: the path is
+/// empty, holds a zero byte, or is longer than the 107 bytes such an address holds.
+fn socket_address(path: &Path) -> io::Result<(libc::sockaddr_un, libc::socklen_t)> {
+    unix_address(path).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "{} cannot be a Unix socket's address: it is empty, holds a zero byte, or is \
+                 longer than the 107 bytes one holds ({} bytes)",
+                path.display(),
+                path.as_os_str().len()
+            ),
+        )
+    })
 }
 
 /// A Unix socket's address for `path`. `None` for a path longer than one holds.
@@ -421,7 +471,7 @@ fn unix_socket(at_once: bool) -> io::Result<OwnedFd> {
 }
 
 fn connect_to(fd: &OwnedFd, path: &Path) -> io::Result<()> {
-    let (address, length) = unix_address(path).ok_or(io::ErrorKind::InvalidInput)?;
+    let (address, length) = socket_address(path)?;
     // SAFETY: an address as long as is said.
     let made =
         unsafe { libc::connect(fd.as_raw_fd(), std::ptr::from_ref(&address).cast(), length) };
@@ -590,7 +640,7 @@ fn listens_path(place: &str) -> Option<PathBuf> {
 /// to, and the host's service, which every file lets in. A socket left there by a process that is
 /// gone is taken over; one that somebody listens at is not.
 fn listens_socket(path: &Path) -> io::Result<OwnedFd> {
-    let (address, length) = unix_address(path).ok_or(io::ErrorKind::InvalidInput)?;
+    let (address, length) = socket_address(path)?;
     let bind = |fd: &OwnedFd| {
         // SAFETY: an address as long as is said.
         unsafe { libc::bind(fd.as_raw_fd(), std::ptr::from_ref(&address).cast(), length) }
@@ -767,6 +817,14 @@ mod tests {
         );
         let long = "/".repeat(200);
         assert!(unix_address(Path::new(&long)).is_none());
+    }
+
+    #[test]
+    fn fr49_a_path_too_long_for_a_unix_socket_is_refused_with_why() {
+        let long = format!("/{}", "a".repeat(120));
+        let error = socket_address(Path::new(&long)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("121 bytes"));
     }
 
     #[test]
