@@ -98,6 +98,9 @@ pub mod idle_device;
 #[path = "compositor/log.mingw.rs"]
 pub mod log;
 pub mod manager_looks;
+#[cfg(windows)]
+#[path = "compositor/manager_start.mingw.rs"]
+pub mod manager_start;
 pub mod manager_wake;
 #[cfg(target_os = "macos")]
 #[path = "compositor/menu_bar.macos.rs"]
