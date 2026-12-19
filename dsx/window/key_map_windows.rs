@@ -2318,7 +2318,7 @@ mod tests {
     }
 
     #[test]
-    fn fr44_dsa_key_goes_through_the_key_map_without_moving_focus() {
+    fn fr44_the_key_command_goes_through_the_key_map_without_moving_focus() {
         let mut windows = host();
         windows.window_opened(1, GAME, 7);
         windows.set_maps(&[joystick_map(true)], &frame);
@@ -2357,7 +2357,7 @@ mod tests {
     }
 
     #[test]
-    fn fr44_dsa_key_without_a_map_is_a_key_event() {
+    fn fr44_the_key_command_without_a_map_is_a_key_event() {
         use crate::keys::KeyAction;
         let mut windows = host();
         windows.window_opened(1, GAME, 7);
@@ -2394,7 +2394,7 @@ mod tests {
     }
 
     #[test]
-    fn fr44_dsa_key_never_works_a_shortcut_and_holds_its_modifiers() {
+    fn fr44_the_key_command_never_works_a_shortcut_and_holds_its_modifiers() {
         use crate::keys::{meta, KeyAction};
         let mut windows = host();
         windows.window_opened(1, GAME, 7);
@@ -2422,7 +2422,7 @@ mod tests {
     }
 
     #[test]
-    fn fr44_dsa_key_is_refused_while_the_key_map_editor_is_open() {
+    fn fr44_the_key_command_is_refused_while_the_key_map_editor_is_open() {
         let mut windows = host();
         windows.window_opened(1, GAME, 7);
         windows.set_maps(&[joystick_map(true)], &frame);

@@ -530,6 +530,7 @@ dependencies = [
  "dsx-base",
  "dsx-files",
  "dsx-hal",
+ "dsx-process",
  "dsx-protocol",
  "dsx-transport",
  "libc",

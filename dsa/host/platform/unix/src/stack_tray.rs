@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use dsa_host_core::host_api::{HostApiClient, StatusNews};
 use dsa_host_core::session::SessionState;
-use dsa_host_core::stack_tray::{self, Stack, StatusBoard};
+use dsa_host_core::stack_tray::{self, Stack, StatusBoard, StopWait};
 use dsa_transport::Stop;
 
 use crate::socket::UnixLocalConnector;
@@ -61,7 +61,7 @@ impl<W: WindowManagerControl> Stack for UnixStack<W> {
         }
     }
 
-    fn stop_android(&mut self) -> Result<(), String> {
+    fn stop_guest(&mut self) -> Result<(), String> {
         if self.board.get() == Some(SessionState::Stopped) {
             return Ok(());
         }
@@ -87,7 +87,7 @@ impl<W: WindowManagerControl> Stack for UnixStack<W> {
         self.window_manager.start()
     }
 
-    fn start_android(&mut self) -> Result<(), String> {
+    fn start_guest(&mut self) -> Result<(), String> {
         connect(&self.socket, &self.build)?
             .start()
             .map(drop)

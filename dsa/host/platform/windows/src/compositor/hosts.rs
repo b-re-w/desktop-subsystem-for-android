@@ -108,7 +108,11 @@ pub(crate) fn open_widget_picker(stack_with: i32) -> Result<(), String> {
 
 /// What the other threads tell the manager: the shared window manager's events, with this
 /// host's connection to a window host.
-pub type ManagerEvent = dsa_host_core::compositor::window_manager::ManagerEvent<Arc<HostLink>>;
+pub type ManagerEvent = dsa_host_core::compositor::window_manager::ManagerEvent<
+    Arc<HostLink>,
+    AppInfo,
+    PinShortcutRequest,
+>;
 
 /// Tells the manager something changed that its looks read, as one [`ManagerEvent`] while the
 /// manager has not taken the last one: what rings it may ring many times a second. The shared
@@ -1253,6 +1257,8 @@ pub fn manage(setup: ManagerSetup) {
 }
 
 impl Platform for Desktop {
+    type App = AppInfo;
+    type PinRequest = PinShortcutRequest;
     type Link = Arc<HostLink>;
     type Records = std::path::PathBuf;
 

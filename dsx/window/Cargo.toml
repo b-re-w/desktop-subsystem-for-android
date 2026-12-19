@@ -17,6 +17,8 @@ dsx-base.workspace = true
 dsx-files.workspace = true
 # The buttons of a game controller, which a key map's controls take as well as keys.
 dsx-hal.workspace = true
+# A key map follower watches the service again when it starts listening.
+dsx-process.workspace = true
 # Text input arrives from the local API and goes to the guest as control messages.
 dsx-protocol.workspace = true
 dsx-transport.workspace = true

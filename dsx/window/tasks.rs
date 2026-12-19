@@ -6,6 +6,12 @@
 //! the ones still worth sending. Every change to the tasks reaches the window code as a
 //! [`TaskEvent`]. What a subsystem keeps about the apps themselves stays with the subsystem; the
 //! window code reads an app through [`AppLook`].
+//!
+//! What a subsystem keeps of the guest's tasks, to hand a window manager that connects late the
+//! tasks as they are now, is a [`TaskTable`], which reads and keeps an app through [`TableApp`].
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 /// A rectangle in guest display pixels: left and top inclusive, right and bottom exclusive.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -680,6 +686,607 @@ impl<A, P> TaskEvent<A, P> {
             | TaskEvent::PinShortcut(_)
             | TaskEvent::Launched { .. } => None,
         }
+    }
+}
+
+/// One of an app's launcher shortcuts in the guest: a static one from its manifest, a dynamic
+/// one it published, or one pinned at its request. The host shows the
+/// static and dynamic ones as tasks of the app's jump list, Dock menu or desktop entry, and a
+/// pinned one as a desktop shortcut.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AppShortcut {
+    /// Unique within its app.
+    pub id: String,
+    pub short_label: String,
+    /// Empty when the app gave none.
+    pub long_label: String,
+    /// A square PNG image; empty when the shortcut has none, and the app's icon stands in.
+    pub icon_png: Vec<u8>,
+    /// Lowest first.
+    pub rank: u32,
+    pub manifest: bool,
+    pub dynamic: bool,
+    pub pinned: bool,
+}
+
+impl AppShortcut {
+    /// Whether the app's jump list (Dock menu, desktop entry actions) shows it: a static or
+    /// dynamic shortcut, not one that is only pinned.
+    pub fn in_jump_list(&self) -> bool {
+        self.manifest || self.dynamic
+    }
+
+    /// The name to show: the short label, else the long one, else the ID.
+    pub fn label(&self) -> &str {
+        [&self.short_label, &self.long_label, &self.id]
+            .into_iter()
+            .map(|label| label.trim())
+            .find(|label| !label.is_empty())
+            .unwrap_or("")
+    }
+}
+
+/// The shortcuts of `shortcuts` an app's jump list shows, in the order it shows them: the
+/// static and dynamic ones by rank, at most [`MAX_JUMP_LIST_TASKS`], each ID once.
+pub fn jump_list_shortcuts(shortcuts: &[AppShortcut]) -> Vec<&AppShortcut> {
+    let mut listed: Vec<&AppShortcut> = shortcuts
+        .iter()
+        .filter(|shortcut| shortcut.in_jump_list() && is_valid_shortcut_id(&shortcut.id))
+        .collect();
+    listed.sort_by_key(|shortcut| (!shortcut.manifest, shortcut.rank));
+    let mut seen = std::collections::BTreeSet::new();
+    listed.retain(|shortcut| seen.insert(shortcut.id.as_str()));
+    listed.truncate(MAX_JUMP_LIST_TASKS);
+    listed
+}
+
+/// The most shortcuts of an app a jump list shows. A guest may let an app publish a few more,
+/// but a launcher shows about this many, and the taskbar's menu would outgrow the screen.
+pub const MAX_JUMP_LIST_TASKS: usize = 10;
+
+/// The most shortcuts the table keeps of one app. A guest caps the static and dynamic ones
+/// far lower; the rest are pinned ones, and a guest that reports more is broken or hostile.
+pub const MAX_SHORTCUTS: usize = 64;
+
+/// The largest shortcut icon the table keeps, in bytes; a larger one is dropped and the
+/// shortcut shows the app's icon.
+pub const MAX_SHORTCUT_ICON_BYTES: usize = 256 * 1024;
+
+/// An app's request to put one of its shortcuts on the desktop (`requestPinShortcut`). The
+/// window manager asks the user and answers with [`TaskRequest::AnswerPinShortcut`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PinShortcutRequest {
+    pub request_id: u32,
+    pub package_name: String,
+    /// The app's own name, for the question.
+    pub app_label: String,
+    pub shortcut: AppShortcut,
+}
+
+/// The task of `package` that input meant for the app as a whole goes to (a tap or a key press
+/// from the command line): the one that holds the input focus in the guest, else the newest,
+/// whose ID is the highest. `None` when the app has no task.
+pub fn app_task<'a>(tasks: impl IntoIterator<Item = &'a Task>, package: &str) -> Option<&'a Task> {
+    let tasks: Vec<&Task> = tasks
+        .into_iter()
+        .filter(|task| task.package_name == package)
+        .collect();
+    let newest = tasks.iter().copied().max_by_key(|task| task.task_id);
+    tasks.iter().copied().find(|task| task.focused).or(newest)
+}
+
+/// The name an app goes by: its label without the spaces around it, or its package when it has
+/// none.
+pub fn app_name<'a>(label: &'a str, package: &'a str) -> &'a str {
+    let label = label.trim();
+    if label.is_empty() {
+        package
+    } else {
+        label
+    }
+}
+
+impl PinShortcutRequest {
+    /// The app's name for the question: its label, or its package when it has none.
+    pub fn app_name(&self) -> &str {
+        app_name(&self.app_label, &self.package_name)
+    }
+}
+
+/// What the table of a guest's tasks ([`TaskTable`]) keeps of one of the guest's apps, besides
+/// what a window shows of it ([`AppLook`]).
+pub trait TableApp: AppLook + Clone + PartialEq + Default {
+    /// An installed app the guest named but never described: under its package as its name,
+    /// with no icon.
+    fn named(package: &str) -> Self;
+    /// The app's own name, as a launcher shows it; empty when the guest gave none.
+    fn label(&self) -> &str;
+    /// Gives the app `label` as its name.
+    fn set_label(&mut self, label: String);
+    /// Drops the app's launcher icon, so it shows none.
+    fn clear_icon(&mut self);
+    /// The app's launcher shortcuts, in the list of installed apps.
+    fn shortcuts(&self) -> &[AppShortcut];
+    /// Gives the app `shortcuts` as its launcher shortcuts.
+    fn set_shortcuts(&mut self, shortcuts: Vec<AppShortcut>);
+}
+
+/// The guest's tasks as they are now, and every change to them from then on.
+pub struct TaskWatch<A> {
+    /// The events that bring an empty list of tasks to the current one.
+    pub current: Vec<TaskEvent<A, PinShortcutRequest>>,
+    /// The changes after `current`, in order.
+    pub events: dsx_protocol::queue::Receiver<TaskEvent<A, PinShortcutRequest>>,
+}
+
+/// Why a [`TaskRequest`] was not carried out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskRequestError {
+    /// The guest is not running, so there is nothing to act on; the detail says so in
+    /// words a person can act on.
+    NotRunning(String),
+    /// The request could not be delivered; the detail says why.
+    Failed(String),
+}
+
+impl fmt::Display for TaskRequestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TaskRequestError::NotRunning(why) | TaskRequestError::Failed(why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for TaskRequestError {}
+
+/// The most tasks the table keeps. A guest that reports more is broken or hostile; the
+/// tasks past this are dropped rather than allowed to grow the host's memory without end.
+pub const MAX_TASKS: usize = 1024;
+
+/// The most apps the table keeps a name and icon for, for the same reason.
+pub const MAX_APPS: usize = MAX_TASKS;
+
+/// The largest icon the table keeps, in bytes. A launcher icon of 256 pixels on a side is far
+/// smaller; a larger one is dropped and the app keeps its name.
+pub const MAX_ICON_BYTES: usize = 1024 * 1024;
+
+/// The most installed apps the table keeps, for the same reason as [`MAX_TASKS`].
+pub const MAX_INSTALLED_APPS: usize = 4096;
+
+/// The most bytes of icons the installed apps keep in all. The icons past it are dropped and
+/// their apps keep their names, so a guest cannot fill the host's memory with icons.
+pub const MAX_INSTALLED_ICON_BYTES: usize = 64 * 1024 * 1024;
+
+/// `app` as the table keeps it: an icon larger than [`MAX_ICON_BYTES`] is dropped, and an
+/// empty name is the package's.
+fn kept<A: TableApp>(app: &A) -> A {
+    let mut app = app.clone();
+    if app.icon_png().len() > MAX_ICON_BYTES {
+        app.clear_icon();
+    }
+    if app.label().trim().is_empty() {
+        let package = app.package_name().to_string();
+        app.set_label(package);
+    }
+    app
+}
+
+/// `shortcuts` as the table keeps them: at most [`MAX_SHORTCUTS`], each ID once, with no icon
+/// past [`MAX_SHORTCUT_ICON_BYTES`] and none without an ID.
+fn kept_shortcuts(shortcuts: Vec<AppShortcut>) -> Vec<AppShortcut> {
+    let mut seen = std::collections::BTreeSet::new();
+    shortcuts
+        .into_iter()
+        .filter(|shortcut| !shortcut.id.is_empty() && seen.insert(shortcut.id.clone()))
+        .take(MAX_SHORTCUTS)
+        .map(|mut shortcut| {
+            if shortcut.icon_png.len() > MAX_SHORTCUT_ICON_BYTES {
+                shortcut.icon_png.clear();
+            }
+            shortcut
+        })
+        .collect()
+}
+
+/// `apps` in package order, each package once, within [`MAX_INSTALLED_APPS`] and
+/// [`MAX_INSTALLED_ICON_BYTES`].
+fn installed_list<A: TableApp>(apps: &[A]) -> Vec<A> {
+    let mut by_package = BTreeMap::new();
+    for app in apps {
+        if app.package_name().is_empty() {
+            continue;
+        }
+        if by_package.len() >= MAX_INSTALLED_APPS && !by_package.contains_key(app.package_name()) {
+            continue;
+        }
+        by_package.insert(app.package_name().to_string(), kept(app));
+    }
+    let mut icon_bytes = 0usize;
+    by_package
+        .into_values()
+        .map(|mut app| {
+            icon_bytes += app.icon_png().len();
+            if icon_bytes > MAX_INSTALLED_ICON_BYTES {
+                icon_bytes -= app.icon_png().len();
+                app.clear_icon();
+            }
+            app
+        })
+        .collect()
+}
+
+/// The latest state of each task.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaskTable<A> {
+    tasks: BTreeMap<i32, Task>,
+    frames: BTreeMap<i32, u32>,
+    /// The display each task posted to when the agent that reported it went away. The
+    /// hwcomposer, not the agent, made those pairings and keeps posting to them, and it says
+    /// nothing again for a task that outlived the agent. So a task the next agent reports
+    /// again takes its display back from here.
+    kept_frames: BTreeMap<i32, u32>,
+    /// The name and icon of each app, by package. An app is forgotten when its last task
+    /// ends; the guest describes it again before its next task.
+    apps: BTreeMap<String, A>,
+    /// Where the cursor of each task's focused editor last was, so a cursor that did not
+    /// move is not passed on again.
+    cursors: BTreeMap<i32, crate::ime::ImeCursor>,
+    /// The editor last focused in each task, so a description that did not change is not
+    /// passed on again.
+    editors: BTreeMap<i32, crate::ime::ImeEditor>,
+    /// The tasks a view of whose app holds pointer capture.
+    captures: BTreeSet<i32>,
+    /// The apps installed in the guest that a launcher lists, once the guest has said which.
+    /// They stay while the guest is stopped, because its apps stay installed.
+    installed: Option<Vec<A>>,
+    /// The name and icon of each installed app the guest described, by package, until the
+    /// list that names it arrives.
+    described: BTreeMap<String, A>,
+    /// The launcher shortcuts of each app, by package, as the guest last gave them. They come
+    /// apart from the app's description, and the list of installed apps carries them.
+    shortcuts: BTreeMap<String, Vec<AppShortcut>>,
+}
+
+impl<A: TableApp> TaskTable<A> {
+    pub fn new() -> TaskTable<A> {
+        TaskTable::default()
+    }
+
+    /// Records `event`. Returns false when the event changes nothing, or when it would take
+    /// the table past [`MAX_TASKS`] and was dropped.
+    pub fn apply(&mut self, event: &TaskEvent<A, PinShortcutRequest>) -> bool {
+        match event {
+            TaskEvent::Updated(task) => {
+                if self.tasks.get(&task.task_id) == Some(task) {
+                    return false;
+                }
+                if !self.knows(task.task_id) && self.len() >= MAX_TASKS {
+                    return false;
+                }
+                self.tasks.insert(task.task_id, task.clone());
+                true
+            }
+            TaskEvent::Removed { task_id } => {
+                let removed = self.tasks.remove(task_id);
+                let had_frames = self.frames.remove(task_id).is_some();
+                self.cursors.remove(task_id);
+                self.editors.remove(task_id);
+                self.captures.remove(task_id);
+                if let Some(task) = &removed {
+                    let package = &task.package_name;
+                    if !self.tasks.values().any(|t| &t.package_name == package) {
+                        self.apps.remove(package);
+                    }
+                }
+                removed.is_some() || had_frames
+            }
+            TaskEvent::App(app) => {
+                let mut app = app.clone();
+                if app.icon_png().len() > MAX_ICON_BYTES {
+                    app.clear_icon();
+                }
+                if self.apps.get(app.package_name()) == Some(&app) {
+                    return false;
+                }
+                if !self.apps.contains_key(app.package_name()) && self.apps.len() >= MAX_APPS {
+                    return false;
+                }
+                self.apps.insert(app.package_name().to_string(), app);
+                true
+            }
+            TaskEvent::Frames {
+                task_id,
+                display_id,
+            } => {
+                if self.frames.get(task_id) == Some(display_id) {
+                    return false;
+                }
+                if !self.knows(*task_id) && self.len() >= MAX_TASKS {
+                    return false;
+                }
+                // A display carries one task's frames at a time: a kept pairing of the
+                // display, or of the task, is out of date now.
+                self.kept_frames.retain(|kept_task, kept_display| {
+                    kept_task != task_id && kept_display != display_id
+                });
+                self.frames.insert(*task_id, *display_id);
+                true
+            }
+            TaskEvent::ImeCursor { task_id, cursor } => {
+                // Only for a task there is a window of.
+                if !self.knows(*task_id) || self.cursors.get(task_id) == Some(cursor) {
+                    return false;
+                }
+                self.cursors.insert(*task_id, *cursor);
+                true
+            }
+            TaskEvent::ImeEditor { task_id, editor } => {
+                // Only for a task there is a window of.
+                if !self.knows(*task_id) || self.editors.get(task_id) == Some(editor) {
+                    return false;
+                }
+                self.editors.insert(*task_id, editor.clone());
+                true
+            }
+            TaskEvent::PointerCapture { task_id, captured } => {
+                // Only for a task there is a window of; a task holds it or not.
+                if !self.knows(*task_id) {
+                    return false;
+                }
+                if *captured {
+                    self.captures.insert(*task_id)
+                } else {
+                    self.captures.remove(task_id)
+                }
+            }
+            TaskEvent::Installed(apps) => {
+                let list = installed_list(apps);
+                if self.installed.as_ref() == Some(&list) {
+                    return false;
+                }
+                self.installed = Some(list);
+                true
+            }
+            // Passed on as it comes; nothing of it is kept.
+            TaskEvent::PinShortcut(request) => !request.package_name.is_empty(),
+            // Passed on as it comes, for a task the guest has; nothing of it is kept.
+            TaskEvent::WindowKeys(keys) => {
+                self.tasks.contains_key(&keys.task_id) && !keys.key_codes.is_empty()
+            }
+            // Passed on as it comes; nothing of it is kept.
+            TaskEvent::Launched { package_name } => !package_name.is_empty(),
+        }
+    }
+
+    /// Records the shortcuts the guest gave `package`, and returns the list of installed
+    /// apps that carries them, when the app is in it and they changed. Past
+    /// [`MAX_SHORTCUTS`] the rest are dropped, and so is an icon past
+    /// [`MAX_SHORTCUT_ICON_BYTES`].
+    pub fn shortcuts_event(
+        &mut self,
+        package: &str,
+        shortcuts: Vec<AppShortcut>,
+    ) -> Option<TaskEvent<A, PinShortcutRequest>> {
+        if package.is_empty() {
+            return None;
+        }
+        let shortcuts = kept_shortcuts(shortcuts);
+        if shortcuts.is_empty() {
+            self.shortcuts.remove(package);
+        } else {
+            if !self.shortcuts.contains_key(package) && self.shortcuts.len() >= MAX_INSTALLED_APPS {
+                return None;
+            }
+            self.shortcuts
+                .insert(package.to_string(), shortcuts.clone());
+        }
+        if let Some(app) = self.described.get_mut(package) {
+            app.set_shortcuts(shortcuts.clone());
+        }
+        let installed = self.installed.as_ref()?;
+        let app = installed.iter().find(|app| app.package_name() == package)?;
+        if app.shortcuts() == shortcuts.as_slice() {
+            return None;
+        }
+        let apps: Vec<A> = installed
+            .iter()
+            .map(|app| {
+                let mut app = app.clone();
+                if app.package_name() == package {
+                    app.set_shortcuts(shortcuts.clone());
+                }
+                app
+            })
+            .collect();
+        Some(TaskEvent::Installed(apps))
+    }
+
+    /// Records the name and icon the guest gave an installed app, for the list that names it
+    /// next ([`TaskTable::installed_event`]). A guest that describes more than
+    /// [`MAX_INSTALLED_APPS`] apps without listing them has the rest dropped.
+    pub fn describe_installed(&mut self, app: &A) {
+        if app.package_name().is_empty() {
+            return;
+        }
+        if self.described.len() >= MAX_INSTALLED_APPS
+            && !self.described.contains_key(app.package_name())
+        {
+            return;
+        }
+        self.described
+            .insert(app.package_name().to_string(), kept(app));
+    }
+
+    /// The change that makes `packages` the installed apps, each with the name and icon the
+    /// guest last gave it. A package the guest never described goes under its own name with no
+    /// icon. Apply it to record it.
+    pub fn installed_event(&mut self, packages: &[String]) -> TaskEvent<A, PinShortcutRequest> {
+        let previous: BTreeMap<&str, &A> = self
+            .installed
+            .iter()
+            .flatten()
+            .map(|app| (app.package_name(), app))
+            .collect();
+        let apps: Vec<A> = packages
+            .iter()
+            .map(|package| {
+                self.described
+                    .get(package)
+                    .or_else(|| previous.get(package.as_str()).copied())
+                    .cloned()
+                    .unwrap_or_else(|| A::named(package))
+            })
+            .map(|mut app| {
+                let shortcuts = self
+                    .shortcuts
+                    .get(app.package_name())
+                    .cloned()
+                    .unwrap_or_default();
+                app.set_shortcuts(shortcuts);
+                app
+            })
+            .collect();
+        self.described
+            .retain(|package, _| packages.iter().any(|named| named == package));
+        // An app that is gone takes its shortcuts with it.
+        self.shortcuts
+            .retain(|package, _| packages.iter().any(|named| named == package));
+        TaskEvent::Installed(installed_list(&apps))
+    }
+
+    /// Takes `apps` as the installed apps while the guest has not listed its own yet, and
+    /// returns the event that says so. The host keeps the last list it saw, so the apps can be
+    /// shown and set up before the guest starts, even after the host restarted. The guest's own
+    /// list always wins: once it has listed its apps, a kept list changes nothing. An empty
+    /// list is no list: the apps stay unknown.
+    pub fn remember_installed(&mut self, apps: &[A]) -> Option<TaskEvent<A, PinShortcutRequest>> {
+        if self.installed.is_some() || apps.is_empty() {
+            return None;
+        }
+        let list = installed_list(apps);
+        self.installed = Some(list.clone());
+        Some(TaskEvent::Installed(list))
+    }
+
+    /// The apps installed in the guest that a launcher lists, in package order; `None` until
+    /// the guest has said which.
+    pub fn installed(&self) -> Option<Vec<A>> {
+        self.installed.clone()
+    }
+
+    /// Whether the table has heard of `task_id`, from the agent or from the hwcomposer.
+    pub fn knows(&self, task_id: i32) -> bool {
+        self.tasks.contains_key(&task_id) || self.frames.contains_key(&task_id)
+    }
+
+    /// Whether the guest has reported the task (or overlay) `task_id` and not ended it.
+    pub fn has_task(&self, task_id: i32) -> bool {
+        self.tasks.contains_key(&task_id)
+    }
+
+    /// How many tasks the table has heard of.
+    pub fn len(&self) -> usize {
+        self.tasks.len()
+            + self
+                .frames
+                .keys()
+                .filter(|task_id| !self.tasks.contains_key(task_id))
+                .count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tasks.is_empty() && self.frames.is_empty()
+    }
+
+    /// The tasks the agent has described, in task ID order.
+    pub fn tasks(&self) -> Vec<Task> {
+        self.tasks.values().cloned().collect()
+    }
+
+    /// Each task's display, in task ID order.
+    pub fn frames(&self) -> Vec<(i32, u32)> {
+        self.frames
+            .iter()
+            .map(|(task_id, display_id)| (*task_id, *display_id))
+            .collect()
+    }
+
+    /// The name and icon of each app the table knows, in package order.
+    pub fn apps(&self) -> Vec<A> {
+        self.apps.values().cloned().collect()
+    }
+
+    /// The events that bring an empty table to this one: the installed apps when they are
+    /// known, then every app, then every task, then every pairing of a task with its display,
+    /// then every task that holds pointer capture.
+    pub fn snapshot(&self) -> Vec<TaskEvent<A, PinShortcutRequest>> {
+        let installed = self.installed.clone().map(TaskEvent::Installed);
+        let apps = installed
+            .into_iter()
+            .chain(self.apps.values().cloned().map(TaskEvent::App));
+        let tasks = self.tasks.values().cloned().map(TaskEvent::Updated);
+        let frames = self
+            .frames
+            .iter()
+            .map(|(task_id, display_id)| TaskEvent::Frames {
+                task_id: *task_id,
+                display_id: *display_id,
+            });
+        let captures = self
+            .captures
+            .iter()
+            .map(|task_id| TaskEvent::PointerCapture {
+                task_id: *task_id,
+                captured: true,
+            });
+        apps.chain(tasks).chain(frames).chain(captures).collect()
+    }
+
+    /// Forgets every task, and returns the removals that say so. The installed apps stay:
+    /// they are still installed while the guest is stopped.
+    pub fn clear(&mut self) -> Vec<TaskEvent<A, PinShortcutRequest>> {
+        let mut ids: Vec<i32> = self
+            .tasks
+            .keys()
+            .chain(self.frames.keys())
+            .copied()
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        self.tasks.clear();
+        self.frames.clear();
+        self.kept_frames.clear();
+        self.apps.clear();
+        self.cursors.clear();
+        self.captures.clear();
+        ids.into_iter()
+            .map(|task_id| TaskEvent::Removed { task_id })
+            .collect()
+    }
+
+    /// Forgets every task because the agent that reported them went away, and returns the
+    /// removals that say so. The guest's hwcomposer is still there and still posts each task
+    /// to its display, so the pairings are kept aside: a task the next agent reports again
+    /// gets its display back through [`TaskTable::restore_frames`].
+    pub fn clear_reported(&mut self) -> Vec<TaskEvent<A, PinShortcutRequest>> {
+        let frames = std::mem::take(&mut self.frames);
+        let removed = self.clear();
+        self.kept_frames = frames;
+        removed
+    }
+
+    /// When `task_id` is a task the agent reported again after the last agent went away,
+    /// gives it back the display it posted to then, and returns the event that says so.
+    pub fn restore_frames(&mut self, task_id: i32) -> Option<TaskEvent<A, PinShortcutRequest>> {
+        if !self.tasks.contains_key(&task_id) || self.frames.contains_key(&task_id) {
+            return None;
+        }
+        let display_id = self.kept_frames.remove(&task_id)?;
+        self.frames.insert(task_id, display_id);
+        Some(TaskEvent::Frames {
+            task_id,
+            display_id,
+        })
     }
 }
 

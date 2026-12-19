@@ -15,6 +15,8 @@
 //! - [`keys`]: key input in a task's window, as the guest task receives it.
 //! - [`key_map`]: a user's map of keys, mouse buttons and controller buttons to touches on a
 //!   game's window, its profiles, its file and its editor.
+//! - [`key_map_follow`]: how a host's windows keep up with the user's key maps on the
+//!   subsystem's service.
 //! - [`key_map_hud`]: how the key map's hints, notes, title bar cells and editor look, as a
 //!   list of drawing primitives every host draws.
 //! - [`key_map_overlay`]: the key map's overlay painted as pixels, for a host that draws it
@@ -28,6 +30,8 @@
 //!   subsystem says.
 //! - [`screenshot`]: the picture a screenshot of a window takes, and the name it is saved
 //!   under.
+//! - [`stack_tray`]: the rules of the subsystem's own icon in the notification area: its menu,
+//!   its tooltip, and what [Stop all] and [Start] do.
 //! - [`still_frames`]: when a stream of frames has stopped, with one timer and no cost per
 //!   frame.
 //! - [`tasks`]: a guest's app tasks as their windows know them, and what the host asks of the
@@ -37,6 +41,9 @@
 //! - [`touch_gestures`]: whether the user's window manager can turn the host's own touch
 //!   gestures off while a task window is in front.
 //! - [`window_manager`]: keeping a user's window manager running while their guest runs.
+//! - [`widget_stacks`]: widgets placed one over another, one shown at a time.
+//! - [`widget_windows`]: the guest's widgets as borderless windows on the user's desktop.
+//! - [`widgets`]: the widgets and their frames as a host keeps them, and the checks they pass.
 //!
 //! This layer names no guest and no subsystem. The rest of the window code still lives in the
 //! subsystem and moves here a piece at a time.
@@ -49,6 +56,7 @@ pub mod guest_model;
 pub mod ime;
 pub mod input;
 pub mod key_map;
+pub mod key_map_follow;
 pub mod key_map_hud;
 pub mod key_map_overlay;
 pub mod key_map_windows;
@@ -57,8 +65,12 @@ pub mod media;
 pub mod pointer_lock;
 pub mod records;
 pub mod screenshot;
+pub mod stack_tray;
 pub mod still_frames;
 pub mod tasks;
 pub mod text_edit;
 pub mod touch_gestures;
+pub mod widget_stacks;
+pub mod widget_windows;
+pub mod widgets;
 pub mod window_manager;

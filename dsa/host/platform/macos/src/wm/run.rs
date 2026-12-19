@@ -17,7 +17,7 @@ use dsa_host_core::android_presence::{follow_in_background as follow_presence, S
 use dsa_host_core::app_windows::AppWindows;
 use dsa_host_core::background::MediaCommand;
 use dsa_host_core::compositor::caption::CaptionBand;
-use dsa_host_core::compositor::frame_stall::{restart_in_background, Stall};
+use dsa_host_core::compositor::frame_stall::{restart_in_background, Stall, StallNotice};
 use dsa_host_core::compositor::manager_looks::earliest;
 use dsa_host_core::compositor::manager_wake::ManagerWake;
 use dsa_host_core::compositor::resize_queue::{DrawnFrames, ResizeQueue};
@@ -120,7 +120,7 @@ pub fn bundled_vulkan_driver() -> Option<PathBuf> {
 }
 
 /// What the manager's events are on a Mac: each window host's connection is its link.
-pub type Event = ManagerEvent<Arc<HostLink>>;
+pub type Event = ManagerEvent<Arc<HostLink>, AppInfo, PinShortcutRequest>;
 
 /// What wakes the window manager's loop.
 pub enum Wake {
@@ -162,6 +162,8 @@ struct MacPlatform {
 }
 
 impl Platform for MacPlatform {
+    type App = AppInfo;
+    type PinRequest = PinShortcutRequest;
     type Link = Arc<HostLink>;
     type Records = PathBuf;
 

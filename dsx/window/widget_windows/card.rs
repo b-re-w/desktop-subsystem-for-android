@@ -770,8 +770,8 @@ pub fn card_appear(elapsed: std::time::Duration) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui_language::UiLanguage;
     use crate::widget_windows::menu::{choice_of, menu_text, MenuChoice};
+    use dsx_base::ui_language::UiLanguage;
 
     fn clock() -> WidgetProvider {
         WidgetProvider {

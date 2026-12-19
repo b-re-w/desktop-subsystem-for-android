@@ -875,6 +875,7 @@ mod win {
             let w = s.windows.get_mut(&key)?;
             w.editing?;
             w.keyboard = Some(KeyboardEdit::new(
+                &dsa_host_core::DISPLAY_MODEL,
                 mode,
                 widget,
                 &w.widget.provider,
@@ -2369,7 +2370,7 @@ mod win {
     fn do_step(hwnd: HWND, step: Step, lparam: LPARAM) {
         match step {
             Step::Nothing => {}
-            Step::Android(action) => {
+            Step::Guest(action) => {
                 if action == PointerAction::Down {
                     set_pressed(hwnd, true);
                 }
@@ -2623,7 +2624,7 @@ mod win {
                 // SAFETY: gives the mouse back; the gesture has ended, so losing it ends
                 // nothing.
                 unsafe { ReleaseCapture() };
-                if let (Some(forward), Step::Android(PointerAction::Up) | Step::Nothing) =
+                if let (Some(forward), Step::Guest(PointerAction::Up) | Step::Nothing) =
                     (swiped, step)
                 {
                     // The swipe was the stack's: the widget's own press is cancelled, so it
@@ -2653,7 +2654,7 @@ mod win {
                 // SAFETY: the hold timer of this window.
                 unsafe { KillTimer(hwnd, HOLD_TIMER) };
                 let step = gesture(hwnd, Gesture::cancel);
-                if step == Step::Android(PointerAction::Cancel) {
+                if step == Step::Guest(PointerAction::Cancel) {
                     // A press still in progress lost the mouse to another window: it never
                     // becomes a long press, which the log says.
                     with_state(|s| {
@@ -2927,7 +2928,7 @@ mod win {
         unsafe { SetCapture(hwnd) };
         let now = Instant::now();
         let step = gesture(hwnd, |g| g.press(press, at, now));
-        if matches!(step, Step::Android(_)) {
+        if matches!(step, Step::Guest(_)) {
             let hold = HOLD_TO_MOVE.as_millis() as u32;
             // SAFETY: a timer of this window, killed when the press ends.
             unsafe { SetTimer(hwnd, HOLD_TIMER, hold, None) };
@@ -3625,24 +3626,24 @@ mod tests {
         let mut gesture = Gesture::Idle;
         assert_eq!(
             gesture.down(false, (150, 150), start),
-            Step::Android(PointerAction::Down)
+            Step::Guest(PointerAction::Down)
         );
         // A tap: the press and the release go to Android.
-        assert_eq!(gesture.up(), Step::Android(PointerAction::Up));
+        assert_eq!(gesture.up(), Step::Guest(PointerAction::Up));
         assert_eq!(gesture, Gesture::Idle);
         // A drag that starts at once (a list scrolling) is the widget's, however long it lasts.
         gesture.down(false, (150, 150), start);
         let moved = gesture.moved((150, 170), origin, threshold);
-        assert_eq!(moved, Step::Android(PointerAction::Move));
+        assert_eq!(moved, Step::Guest(PointerAction::Move));
         let later = start + HOLD_TO_MOVE * 2;
         assert_eq!(
             gesture.held((150, 170), origin, later),
             Step::HoldRefused(HoldRefused::Slid)
         );
-        assert_eq!(gesture.up(), Step::Android(PointerAction::Up));
+        assert_eq!(gesture.up(), Step::Guest(PointerAction::Up));
         // The window losing the mouse cancels Android's press.
         gesture.down(false, (150, 150), start);
-        assert_eq!(gesture.cancel(), Step::Android(PointerAction::Cancel));
+        assert_eq!(gesture.cancel(), Step::Guest(PointerAction::Cancel));
     }
 
     /// A long press edits the widget as Android's home screen does: the hold's timing and
@@ -3660,11 +3661,11 @@ mod tests {
         let mut gesture = Gesture::Idle;
         assert_eq!(
             gesture.down(false, (150, 150), start),
-            Step::Android(PointerAction::Down)
+            Step::Guest(PointerAction::Down)
         );
         assert_eq!(
             gesture.moved((154, 153), origin, threshold),
-            Step::Android(PointerAction::Move),
+            Step::Guest(PointerAction::Move),
             "a wobble within the threshold is still a press"
         );
         let early = start + HOLD_TO_MOVE - Duration::from_millis(1);
@@ -3697,7 +3698,7 @@ mod tests {
             gesture.held((150, 155), origin, later),
             Step::HoldRefused(HoldRefused::Slid)
         );
-        assert_eq!(gesture.up(), Step::Android(PointerAction::Up));
+        assert_eq!(gesture.up(), Step::Guest(PointerAction::Up));
 
         // Lifted, then dragged past the threshold: the widget moves with the pointer, and
         // letting go ends the move (and the edit).
@@ -4098,7 +4099,7 @@ mod tests {
         };
         assert_eq!(
             gesture.press(press, (280, 120), Instant::now()),
-            Step::Android(PointerAction::Down)
+            Step::Guest(PointerAction::Down)
         );
 
         // A right click: WM_CONTEXTMENU at the pointer's place on the screen.
@@ -4178,7 +4179,7 @@ mod tests {
         for at in [(1301, 640), (1301, 641), (1300, 639), (1306, 646)] {
             assert_eq!(
                 gesture.moved(at, origin, threshold),
-                Step::Android(PointerAction::Move)
+                Step::Guest(PointerAction::Move)
             );
         }
         assert!(matches!(gesture, Gesture::Widget { slid: false, .. }));
