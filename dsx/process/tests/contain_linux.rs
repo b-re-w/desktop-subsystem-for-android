@@ -273,6 +273,95 @@ fn pipe() -> (File, File) {
     unsafe { (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1])) }
 }
 
+/// What the run waits for now, said when its bound ([`bound`]) passes.
+static WAITING: std::sync::Mutex<&str> = std::sync::Mutex::new("its start");
+/// How long the run inside and the run outside may take, each: the test's own bound, so that a
+/// run that stops ends with what it waited for instead of holding the job.
+const INSIDE_LIMIT: Duration = Duration::from_secs(90);
+const OUTSIDE_LIMIT: Duration = Duration::from_secs(150);
+
+/// Says what the run waits for from now on.
+fn waiting(what: &'static str) {
+    *WAITING.lock().unwrap_or_else(|held| held.into_inner()) = what;
+}
+
+/// Ends the run once `limit` passes before what is returned is let go of, saying what it waited
+/// for and where each thread of this process and of every process it started waits in the
+/// kernel.
+fn bound(limit: Duration) -> std::sync::mpsc::Sender<()> {
+    let (done, told) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if told.recv_timeout(limit) != Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            return;
+        }
+        let what = *WAITING.lock().unwrap_or_else(|held| held.into_inner());
+        eprintln!("the run waited more than {limit:?} for {what}; where its processes wait:");
+        for process in family(std::process::id()) {
+            let tasks = std::fs::read_dir(format!("/proc/{process}/task"));
+            for task in tasks.into_iter().flatten().flatten() {
+                let at = task.path();
+                let read = |name: &str| {
+                    std::fs::read_to_string(at.join(name))
+                        .map(|text| text.trim().to_string())
+                        .unwrap_or_else(|why| format!("({why})"))
+                };
+                eprintln!(
+                    "  process {process} thread {}: {} state {} waits in {} with call {}",
+                    task.file_name().to_string_lossy(),
+                    read("comm"),
+                    state(&read("stat")),
+                    read("wchan"),
+                    read("syscall"),
+                );
+            }
+        }
+        std::process::exit(1);
+    });
+    done
+}
+
+/// `pid` and every process that descends from it.
+fn family(pid: u32) -> Vec<u32> {
+    let mut parents: Vec<(u32, u32)> = Vec::new();
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Ok(process) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        // After the name in parentheses: the state, then the parent.
+        let after = stat.rsplit_once(')').map_or("", |(_, after)| after);
+        if let Some(parent) = after
+            .split_whitespace()
+            .nth(1)
+            .and_then(|it| it.parse().ok())
+        {
+            parents.push((process, parent));
+        }
+    }
+    let mut found = vec![pid];
+    let mut at = 0;
+    while at < found.len() {
+        let parent = found[at];
+        found.extend(
+            parents
+                .iter()
+                .filter(|(_, of)| *of == parent)
+                .map(|(process, _)| *process),
+        );
+        at += 1;
+    }
+    found
+}
+
+/// The state letter of a line of `/proc/<pid>/stat`.
+fn state(stat: &str) -> &str {
+    stat.rsplit_once(')')
+        .and_then(|(_, after)| after.split_whitespace().next())
+        .unwrap_or("?")
+}
+
 #[test]
 fn fr28_the_guest_reaches_the_network_and_none_of_the_hosts_own_services() {
     if std::env::var_os(INSIDE).is_some() {
@@ -285,6 +374,7 @@ fn fr28_the_guest_reaches_the_network_and_none_of_the_hosts_own_services() {
         eprintln!("{NETWORK_TEST} needs the host's administrator (sudo): not run");
         return;
     }
+    let _bound = bound(OUTSIDE_LIMIT);
     let user = std::env::var("SUDO_USER")
         .expect("run by sudo, which says whose container this is (SUDO_USER)");
     let listening = listen_abstract();
@@ -296,6 +386,7 @@ fn fr28_the_guest_reaches_the_network_and_none_of_the_hosts_own_services() {
     let (input, to_inside) = pipe();
     let (from_inside, output) = pipe();
     let container = Container::open_for("dsx-test-network", &user).unwrap();
+    waiting("the container to start");
     let program = std::env::current_exe().unwrap();
     let run = container
         .start_into(
@@ -307,11 +398,11 @@ fn fr28_the_guest_reaches_the_network_and_none_of_the_hosts_own_services() {
         .unwrap_or_else(|why| panic!("the container did not start: {why}"));
     drop((input, output));
     let mut to_inside = Some(to_inside);
-    let mut said = String::new();
+    waiting("the run inside to say it listens, or to end");
+    // What the run inside says is shown as it comes, so a run that stops shows how far it went.
     for line in BufReader::new(from_inside).lines() {
         let line = line.unwrap();
-        said.push_str(&line);
-        said.push('\n');
+        eprintln!("inside: {line}");
         let Some(ports) = line.strip_prefix(LISTENING) else {
             continue;
         };
@@ -342,6 +433,7 @@ fn fr28_the_guest_reaches_the_network_and_none_of_the_hosts_own_services() {
         let _ = to_inside
             .take()
             .map(|mut it| it.write_all(count.as_bytes()));
+        waiting("the guest's answers");
         // The guest's socket answers the host's programs it heard from, at each address.
         for (socket, to) in senders {
             socket.set_read_timeout(Some(REACHED)).unwrap();
@@ -357,14 +449,35 @@ fn fr28_the_guest_reaches_the_network_and_none_of_the_hosts_own_services() {
             );
         }
         drop(connections);
+        waiting("the run inside to end");
     }
     drop(to_inside);
+    waiting("the container to end");
     let ended = run.wait().unwrap();
-    eprintln!("{said}");
     assert_eq!(ended, 0, "the run inside failed");
     services.untouched();
     // SAFETY: the socket is this test's own.
     unsafe { libc::close(listening) };
+}
+
+/// Makes `listener`'s accept fail once `limit` passes without a connection.
+fn accepts_within(listener: &TcpListener, limit: Duration) {
+    use std::os::fd::AsRawFd;
+    let time = libc::timeval {
+        tv_sec: limit.as_secs() as libc::time_t,
+        tv_usec: libc::suseconds_t::from(limit.subsec_micros() as i32),
+    };
+    // SAFETY: the value lives through the call, as long as is said.
+    let set = unsafe {
+        libc::setsockopt(
+            listener.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_RCVTIMEO,
+            std::ptr::from_ref(&time).cast(),
+            std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+        )
+    };
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
 }
 
 /// Whether `result` is the guard's refusal, at once.
@@ -374,6 +487,7 @@ fn refused_at_once<T>(result: std::io::Result<T>, began: Instant) -> bool {
 }
 
 fn inside_network() {
+    let _bound = bound(INSIDE_LIMIT);
     assert_ne!(
         network(),
         std::env::var(HOST_NETWORK).unwrap(),
@@ -392,12 +506,14 @@ fn inside_network() {
         !makes(libc::AF_NETLINK, libc::SOCK_RAW, libc::NETLINK_SOCK_DIAG),
         "a socket that lists every socket of the host was made"
     );
+    waiting("the host's resolver, and a connection to the network");
     // The network, by a name the host's resolver answers.
     let reached = OUT_THERE
         .to_socket_addrs()
         .expect("the host's resolver answered no name")
         .any(|at| TcpStream::connect_timeout(&at, Duration::from_secs(10)).is_ok());
     assert!(reached, "{}:{} was not reached", OUT_THERE.0, OUT_THERE.1);
+    waiting("the guard's refusals");
     // None of the host's services, at its loopback or its own address, by any of their names:
     // each is refused when it is asked for.
     let (streams, datagrams) = Services::heard(&std::env::var(HOST_SERVICES).unwrap());
@@ -434,6 +550,7 @@ fn inside_network() {
             "the guest's datagram to the host's {at} was not refused"
         );
     }
+    waiting("the guest's sockets");
     // The host's programs reach the guest's sockets.
     let stream = TcpListener::bind("[::]:0").unwrap();
     let datagram = UdpSocket::bind("[::]:0").unwrap();
@@ -443,10 +560,13 @@ fn inside_network() {
         datagram.local_addr().unwrap()
     );
     std::io::stdout().flush().unwrap();
+    waiting("the host to say how many it sent");
     let mut count = String::new();
     std::io::stdin().read_line(&mut count).unwrap();
     let count: usize = count.trim().parse().expect("how many the host sent");
     datagram.set_read_timeout(Some(REACHED)).unwrap();
+    accepts_within(&stream, REACHED);
+    waiting("the host's connections and datagrams");
     for _ in 0..count {
         let _ = stream.accept().expect("the host's connection");
         let mut room = [0u8; 64];
