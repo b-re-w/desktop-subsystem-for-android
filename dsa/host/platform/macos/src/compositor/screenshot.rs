@@ -208,9 +208,10 @@ mod mac {
     use objc2::runtime::AnyObject;
 
     use super::{free_path, screenshot_folder, LocalTime, Shot};
-    use crate::devices::settings::is_24_hour;
     use crate::objc::{bytes_of, class, ns_data, ns_string, on_main, string_of};
     use dsa_host_core::ui_language::UiLanguage;
+    use dsx_base::hour_format::is_24_hour_pattern as is_24_hour;
+    use dsx_window::program_names::names;
 
     /// `NSBitmapImageFileTypePNG`.
     const FILE_TYPE_PNG: usize = 4;
@@ -219,14 +220,14 @@ mod mac {
     /// goes to the log.
     pub fn take(shot: Shot) {
         let spawned = std::thread::Builder::new()
-            .name("dsa-app-window-screenshot".into())
+            .name(names().thread("screenshot"))
             .spawn(move || {
                 if let Err(why) = autoreleasepool(|_| shoot(&shot)) {
-                    eprintln!("dsa-app-window: the screenshot was not taken: {why}");
+                    names().log(&format!("the screenshot was not taken: {why}"));
                 }
             });
         if let Err(e) = spawned {
-            eprintln!("dsa-app-window: could not start the screenshot: {e}");
+            names().log(&format!("could not start the screenshot: {e}"));
         }
     }
 
@@ -237,7 +238,7 @@ mod mac {
         let pasted = png.clone();
         on_main(move || {
             if let Err(why) = put_on_pasteboard(&pasted) {
-                eprintln!("dsa-app-window: the screenshot is not on the pasteboard: {why}");
+                names().log(&format!("the screenshot is not on the pasteboard: {why}"));
             }
         });
         let (lang, twenty_four_hour, location) = unsafe { preferences() };
@@ -255,7 +256,7 @@ mod mac {
 
     /// The user's language, clock and screenshot folder setting.
     unsafe fn preferences() -> (UiLanguage, bool, Option<String>) {
-        let lang = crate::ui_language::current();
+        let lang = dsx_base::ui_language::host::user_language();
         let mut twenty_four_hour = false;
         if let Ok(locale_class) = class(c"NSLocale") {
             let locale: *mut AnyObject = msg_send![locale_class, autoupdatingCurrentLocale];
