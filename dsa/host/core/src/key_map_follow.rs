@@ -18,6 +18,75 @@ use crate::follower::{Reconnect, ServiceStarts};
 use crate::host_api::{ClientError, HostApiClient};
 use crate::key_map::KeyMap;
 
+/// Why the service did not keep a map.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveError {
+    /// The service read the map and turned it down, with why: trying it again changes nothing.
+    Refused(String),
+    /// The map did not reach the service, with why: it is tried again once the service is there.
+    Unreached(String),
+}
+
+/// A watch of the user's key maps on the service.
+pub trait KeyMapChanges {
+    /// Waits for the next change and returns every map then; an error, in words for the log,
+    /// when the watch ended.
+    fn changed(&mut self) -> Result<Vec<KeyMap>, String>;
+}
+
+/// The service that keeps the user's key maps, as the subsystem reaches it.
+pub trait KeyMapService: Send + Sync + 'static {
+    /// The watch [`KeyMapService::watch`] begins.
+    type Changes: KeyMapChanges;
+    /// The name of the thread that keeps the maps the user makes.
+    const SAVE_THREAD: &'static str;
+    /// Connects through `connector` and begins a watch of the maps: every map now, and the
+    /// watch of their changes. An error, in words for the log, when the service cannot be
+    /// reached.
+    fn watch(&self, connector: &mut dyn Connector) -> Result<(Vec<KeyMap>, Self::Changes), String>;
+    /// Connects through `connector` and keeps `map` in the service.
+    fn save(&self, connector: &mut dyn Connector, map: &KeyMap) -> Result<(), SaveError>;
+}
+
+/// The user's key maps on DSA's service, reached through its local API as `build`.
+#[derive(Debug, Clone, Copy)]
+pub struct ServiceKeyMaps {
+    pub build: &'static str,
+}
+
+impl From<&'static str> for ServiceKeyMaps {
+    fn from(build: &'static str) -> ServiceKeyMaps {
+        ServiceKeyMaps { build }
+    }
+}
+
+impl KeyMapChanges for crate::host_api::KeyMapStream {
+    fn changed(&mut self) -> Result<Vec<KeyMap>, String> {
+        crate::host_api::KeyMapStream::changed(self).map_err(|why| why.to_string())
+    }
+}
+
+impl KeyMapService for ServiceKeyMaps {
+    type Changes = crate::host_api::KeyMapStream;
+    const SAVE_THREAD: &'static str = "dsa-key-map-save";
+
+    fn watch(&self, connector: &mut dyn Connector) -> Result<(Vec<KeyMap>, Self::Changes), String> {
+        HostApiClient::connect(connector, self.build, API_TIMEOUT)
+            .and_then(|client| client.watch_key_maps())
+            .map_err(|why| why.to_string())
+    }
+
+    fn save(&self, connector: &mut dyn Connector, map: &KeyMap) -> Result<(), SaveError> {
+        match HostApiClient::connect(connector, self.build, API_TIMEOUT)
+            .and_then(|mut client| client.set_key_map(map))
+        {
+            Ok(_) => Ok(()),
+            Err(ClientError::Service { detail, .. }) => Err(SaveError::Refused(detail)),
+            Err(why) => Err(SaveError::Unreached(why.to_string())),
+        }
+    }
+}
+
 /// Makes a connection to the service's local API.
 pub type Connect = Arc<dyn Fn() -> Box<dyn Connector> + Send + Sync>;
 
@@ -36,11 +105,32 @@ const API_TIMEOUT: Duration = Duration::from_secs(5);
 /// lives as long as the process.
 pub fn follow(
     connect: Connect,
-    mut starts: Box<dyn ServiceStarts>,
+    starts: Box<dyn ServiceStarts>,
     build: &'static str,
     thread: &str,
     on_maps: Box<dyn Fn(Vec<KeyMap>) + Send>,
     saver: KeyMapSaver,
+    log: Log,
+) -> std::io::Result<()> {
+    follow_service(
+        connect,
+        starts,
+        ServiceKeyMaps { build },
+        thread,
+        on_maps,
+        saver,
+        log,
+    )
+}
+
+/// Watches the user's key maps on `service` as [`follow`] does.
+pub fn follow_service<S: KeyMapService>(
+    connect: Connect,
+    mut starts: Box<dyn ServiceStarts>,
+    service: S,
+    thread: &str,
+    on_maps: Box<dyn Fn(Vec<KeyMap>) + Send>,
+    saver: KeyMapSaver<S>,
     log: Log,
 ) -> std::io::Result<()> {
     std::thread::Builder::new()
@@ -52,8 +142,7 @@ pub fn follow(
             let mut warned = false;
             while reach.next(&never) {
                 let mut connector = connect();
-                let watch = HostApiClient::connect(&mut *connector, build, API_TIMEOUT)
-                    .and_then(|client| client.watch_key_maps());
+                let watch = service.watch(&mut *connector);
                 let (maps, mut changes) = match watch {
                     Ok(watch) => watch,
                     Err(why) => {
@@ -94,19 +183,30 @@ struct Saving {
 
 /// Keeps the maps the user makes on the game in the service, in order, the latest of each app
 /// winning; a thread runs only while one waits.
-#[derive(Clone)]
-pub struct KeyMapSaver {
+pub struct KeyMapSaver<S = ServiceKeyMaps> {
     connect: Connect,
-    build: &'static str,
+    service: Arc<S>,
     log: Log,
     saving: Arc<Mutex<Saving>>,
 }
 
-impl KeyMapSaver {
-    pub fn new(connect: Connect, build: &'static str, log: Log) -> KeyMapSaver {
+impl<S> Clone for KeyMapSaver<S> {
+    fn clone(&self) -> Self {
+        KeyMapSaver {
+            connect: Arc::clone(&self.connect),
+            service: Arc::clone(&self.service),
+            log: Arc::clone(&self.log),
+            saving: Arc::clone(&self.saving),
+        }
+    }
+}
+
+impl<S: KeyMapService> KeyMapSaver<S> {
+    /// A saver that keeps maps on `service`, connecting through `connect`.
+    pub fn new(connect: Connect, service: impl Into<S>, log: Log) -> KeyMapSaver<S> {
         KeyMapSaver {
             connect,
-            build,
+            service: Arc::new(service.into()),
             log,
             saving: Arc::new(Mutex::new(Saving {
                 waiting: Vec::new(),
@@ -143,7 +243,7 @@ impl KeyMapSaver {
         drop(saving);
         let saver = self.clone();
         let started = std::thread::Builder::new()
-            .name("dsa-key-map-save".into())
+            .name(S::SAVE_THREAD.into())
             .spawn(move || saver.run());
         if let Err(why) = started {
             (self.log)(&format!("key map: could not start keeping the map: {why}"));
@@ -174,15 +274,14 @@ impl KeyMapSaver {
                 saving.waiting.remove(0)
             };
             let mut connector = (self.connect)();
-            let saved = HostApiClient::connect(&mut *connector, self.build, API_TIMEOUT)
-                .and_then(|mut client| client.set_key_map(&next));
+            let saved = self.service.save(&mut *connector, &next);
             match saved {
-                Ok(_) => {}
+                Ok(()) => {}
                 // The service read the map and turned it down: trying it again changes nothing.
-                Err(ClientError::Service { detail, .. }) => (self.log)(&format!(
+                Err(SaveError::Refused(detail)) => (self.log)(&format!(
                     "key map: the service did not keep the map: {detail}"
                 )),
-                Err(why) => {
+                Err(SaveError::Unreached(why)) => {
                     (self.log)(&format!("key map: the map was not kept yet: {why}"));
                     // Kept for when the watch of the maps says the service is there again,
                     // unless a newer map of the app came meanwhile; the thread ends until then.
