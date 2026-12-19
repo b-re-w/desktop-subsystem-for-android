@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 //! The ID registers on Linux: a program's `mrs` of one traps, and the host's kernel answers it
-//! with the value it lets programs see, when it says so with HWCAP_CPUID. It answers those of
-//! CRm 0 and of CRm 2 to 7, and a read of any other one ends the program, so CRm 1 (the
-//! registers of 32-bit code, which the kernel does not run) stays 0. Without HWCAP_CPUID, the
-//! files of sysfs give MIDR_EL1 and REVIDR_EL1.
+//! with the value it lets programs see, when it says so with HWCAP_CPUID. It answers every one of
+//! CRm 2 to 7, and of CRm 0 only MIDR_EL1, MPIDR_EL1 and REVIDR_EL1: a read of any other one,
+//! the rest of CRm 0 included, is an undefined instruction and ends the program with SIGILL. So
+//! the other places of CRm 0, which hold no register of their own, and CRm 1 (the registers of
+//! 32-bit code, which the kernel does not run) stay 0. Without HWCAP_CPUID, the files of sysfs
+//! give MIDR_EL1 and REVIDR_EL1.
 
 use std::arch::asm;
 
@@ -39,8 +41,10 @@ macro_rules! row {
     };
 }
 
-/// MIDR_EL1 and REVIDR_EL1 are at these places.
+/// MIDR_EL1, MPIDR_EL1 and REVIDR_EL1 are at these places, the only ones of CRm 0 that the
+/// host's kernel answers.
 const MIDR: usize = 0;
+const MPIDR: usize = 5;
 const REVIDR: usize = 6;
 
 pub(super) fn read() -> [u64; IDS] {
@@ -48,7 +52,9 @@ pub(super) fn read() -> [u64; IDS] {
     // SAFETY: no argument.
     let capabilities = unsafe { libc::getauxval(libc::AT_HWCAP) };
     if capabilities & libc::HWCAP_CPUID != 0 {
-        row!(ids, 0);
+        ids[MIDR] = id!(0, 0);
+        ids[MPIDR] = id!(0, 5);
+        ids[REVIDR] = id!(0, 6);
         row!(ids, 2);
         row!(ids, 3);
         row!(ids, 4);
@@ -66,4 +72,25 @@ pub(super) fn read() -> [u64; IDS] {
     ids[MIDR] = file("midr_el1").unwrap_or(0);
     ids[REVIDR] = file("revidr_el1").unwrap_or(0);
     ids
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fr48_the_linux_host_reads_the_id_registers_without_an_instruction_linux_refuses() {
+        // A read of a place of CRm 0 that Linux does not answer ended the host process with
+        // SIGILL, the first time the kernel asked (for its hardware breakpoints, as it starts).
+        let ids = read();
+        // Every ARM64 processor's MIDR_EL1 names its maker, and sysfs gives it where the reads
+        // are not answered.
+        assert_ne!((ids[MIDR] >> 24) & 0xff, 0, "MIDR_EL1 {:#x}", ids[MIDR]);
+        // CRm 0 has no register but those three, and CRm 1 is not read.
+        for (place, value) in ids.iter().enumerate().take(16) {
+            if ![MIDR, MPIDR, REVIDR].contains(&place) {
+                assert_eq!(*value, 0, "the ID register at {place}");
+            }
+        }
+    }
 }
