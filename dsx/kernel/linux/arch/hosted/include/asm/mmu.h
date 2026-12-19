@@ -24,6 +24,11 @@ typedef struct {
 	bool forked;
 	/* The pieces of memory that hold its pages alone (mm/own.c), under their own lock. */
 	struct list_head pieces;
+	/*
+	 * The descriptors whose calls the host's kernel carries out for the process, where it
+	 * does (kernel/pass.c). NULL until the first is passed.
+	 */
+	struct hosted_passes *passes;
 } mm_context_t;
 
 /* The pages of memory a space is given for the host's use: 2 to this power. */
