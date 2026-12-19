@@ -50,6 +50,13 @@
 //! and `fluent_dialog` are the Fluent menus and dialogs, and `widget_card` and `widget_menu` a
 //! widget window's card and menu in that look; `widget_automation` is a widget window's UI
 //! Automation tree.
+//!
+//! A desktop where the window draws its own title bar and menus (a Wayland or X11 desktop) has
+//! [`toplevel`], a task window's sizes, scale, mode and title bar, [`task_frames`], the frames
+//! on their way to its windows, [`drawn_title_bar`] what its title bar shows and what its points
+//! do, [`drawn_window_menu`] and [`drawn_widget_menu`] the menus it draws for a task window and
+//! a widget window, and [`widget_windows`] what a widget window is there. On Linux, `dmabuf_read`
+//! reads GPU frames back to memory and `text` draws text with Pango.
 
 #[cfg(windows)]
 #[path = "compositor/background.mingw.rs"]
@@ -64,9 +71,15 @@ pub mod caption_pieces;
 #[path = "compositor/device_recovery.mingw.rs"]
 pub mod device_recovery;
 pub mod display_model;
+#[cfg(target_os = "linux")]
+#[path = "compositor/dmabuf_read.linux.rs"]
+pub mod dmabuf_read;
 #[cfg(target_os = "macos")]
 #[path = "compositor/dock_menu.macos.rs"]
 pub mod dock_menu;
+pub mod drawn_title_bar;
+pub mod drawn_widget_menu;
+pub mod drawn_window_menu;
 pub mod early_frames;
 #[cfg(windows)]
 #[path = "compositor/fluent.mingw.rs"]
@@ -146,8 +159,13 @@ pub mod surface_port;
 #[cfg(windows)]
 #[path = "compositor/surfaces.mingw.rs"]
 pub mod surfaces;
+pub mod task_frames;
 pub mod task_windows;
+#[cfg(target_os = "linux")]
+#[path = "compositor/text.linux.rs"]
+pub mod text;
 pub mod title_bar;
+pub mod toplevel;
 #[cfg(windows)]
 #[path = "compositor/touch_gestures.mingw.rs"]
 pub mod touch_gestures;
@@ -161,6 +179,7 @@ pub mod widget_card;
 #[cfg(windows)]
 #[path = "compositor/widget_menu.mingw.rs"]
 pub mod widget_menu;
+pub mod widget_windows;
 #[cfg(windows)]
 #[path = "compositor/widgets.mingw.rs"]
 pub mod widgets;

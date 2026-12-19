@@ -8,22 +8,22 @@
 //! cell shows a back arrow instead, which sends the task Back; at the first screen it shows
 //! the icon again and opens the window menu.
 //!
-//! An app may draw its own title bar (a transparent caption bar background, as on Android's
+//! An app may draw its own title bar (a transparent caption bar background, as on the guest's
 //! desktop windows). The window then draws no name and no fill, only the icon's cell and the
 //! buttons over the app, and the points of the band on the app's controls go to the app. The
 //! guest gives the controls' rectangles in the task's pixels, and the window manager turns
 //! them into the window's (the task's at the window's frame scale) before they come here, so
 //! they are used as they come.
 
-use dsa_host_core::compositor::caption::{
+use crate::compositor::caption::{
     band_sample, below_title_bar_sample, caption_icon, caption_tone, paint_title_bar,
     title_bar_hit, BackButton, BandSample, CaptionLayout, CaptionPalette, CaptionState,
     CaptionTone, TitleBarContent, TitleBarHit, TitleBarMode,
 };
-use dsa_host_core::compositor::caption_icon::{IconLook, TitleIcon};
-use dsa_host_core::tasks::{Bounds, StatusBarAppearance};
+use crate::compositor::caption_icon::{IconLook, TitleIcon};
+use crate::tasks::{Bounds, StatusBarAppearance};
 
-use crate::shell::png::{self, Rgba};
+use dsx_base::png::{self, Rgba};
 
 /// An app's title bar icon, decoded once and kept at the side the window draws it.
 #[derive(Debug, Clone, Default)]
@@ -33,7 +33,7 @@ pub struct CaptionIcon {
     /// whole icon ([`caption_icon`]).
     logo: bool,
     /// For an adaptive icon, the whole icon (its background layer under its foreground, as
-    /// Android composed it), drawn where the foreground alone would vanish into the band.
+    /// the guest composed it), drawn where the foreground alone would vanish into the band.
     whole: Option<Rgba>,
     /// The icon at the side it was last drawn at, read once for that side.
     scaled: Option<TitleIcon>,
@@ -77,7 +77,7 @@ impl CaptionIcon {
     }
 
     /// How the icon, `side` pixels square, is drawn over a band of luminance `background`
-    /// ([`dsa_host_core::compositor::caption_icon::background_luminance`]): as it is while its
+    /// ([`crate::compositor::caption_icon::background_luminance`]): as it is while its
     /// picture stands out against the band, else whole or on a borderless plate at its own size
     /// ([`TitleIcon::look`]). The icon is read once for each side.
     pub fn look_on_band(&mut self, side: u32, background: f64) -> Option<IconLook> {
@@ -347,7 +347,8 @@ impl TitleBar {
 /// (blue, green, red, unused in memory), `width` x `height`, and the band is `band` rows
 /// high. The default when the frame has no band or its rows cannot be read.
 pub fn frame_band_sample(pixels: &[u8], width: u32, height: u32, band: u32) -> BandSample {
-    let Some([inside, below]) = crate::compositor::frames::band_probe_rows(band, height) else {
+    let Some([inside, below]) = crate::compositor::task_frames::band_probe_rows(band, height)
+    else {
         return BandSample::default();
     };
     let row = width as usize * 4;
@@ -359,7 +360,7 @@ pub fn frame_band_sample(pixels: &[u8], width: u32, height: u32, band: u32) -> B
 }
 
 /// The band's sample ([`BandSample`]) from the two rows
-/// [`crate::compositor::frames::band_probe_rows`] names, as `XRGB8888` rows `width` pixels
+/// [`crate::compositor::task_frames::band_probe_rows`] names, as `XRGB8888` rows `width` pixels
 /// wide: `inside` from the middle of the band, `below` from just under it. This is all a GPU
 /// frame reads back for the band.
 pub fn rows_band_sample(inside: &[u8], below: &[u8], width: u32) -> BandSample {
@@ -399,20 +400,22 @@ mod tests {
     fn rows_band_fill(inside: &[u8], below: &[u8], width: u32) -> Option<u32> {
         rows_band_sample(inside, below, width).fill
     }
-    use dsa_host_core::compositor::caption::{CaptionButton, CaptionHit};
-    use dsa_host_core::compositor::caption_icon::{caption_icon_source, CaptionIconSource};
-    use dsa_host_core::tasks::AppInfo;
+    use crate::compositor::caption::{CaptionButton, CaptionHit};
+    use crate::compositor::caption_icon::{caption_icon_source, CaptionIconSource};
+    /// An app's launcher icon and the foreground layer of its adaptive icon, as PNG images.
+    struct AppIcons {
+        icon_png: Vec<u8>,
+        caption_icon_png: Vec<u8>,
+    }
 
-    fn app(icon: &[u8], caption_icon: &[u8]) -> AppInfo {
-        AppInfo {
-            package_name: "com.example.notes".into(),
+    fn app(icon: &[u8], caption_icon: &[u8]) -> AppIcons {
+        AppIcons {
             icon_png: icon.to_vec(),
             caption_icon_png: caption_icon.to_vec(),
-            ..AppInfo::default()
         }
     }
 
-    fn source(app: &AppInfo) -> CaptionIconSource {
+    fn source(app: &AppIcons) -> CaptionIconSource {
         caption_icon_source(app.icon_png.clone(), app.caption_icon_png.clone()).unwrap()
     }
 
@@ -530,7 +533,7 @@ mod tests {
                 .count() as u32
         };
         for side in [16, 20, 24, 32] {
-            let padding = dsa_host_core::compositor::caption::logo_padding(side);
+            let padding = crate::compositor::caption::logo_padding(side);
             let logo = CaptionIcon::logo(&foreground, &[])
                 .at(side)
                 .unwrap()
@@ -662,7 +665,7 @@ mod tests {
 
     #[test]
     fn fr22_a_window_below_the_title_bar_fills_its_band_with_the_colour_the_app_painted_there() {
-        use dsa_host_core::compositor::caption::shown_tone;
+        use crate::compositor::caption::shown_tone;
         let (width, height, band) = (64u32, 48u32, 8u32);
         // A frame whose band is one grey and whose content below is dark.
         let mut pixels = Vec::new();
@@ -787,7 +790,7 @@ mod tests {
 
     #[test]
     fn fr22_a_frame_tells_how_light_its_band_is() {
-        use dsa_host_core::compositor::caption::shown_tone;
+        use crate::compositor::caption::shown_tone;
         let (width, height, band) = (64u32, 48u32, 16u32);
         // An app drawing edge to edge with a transparent status bar that expressed nothing
         // about it: its header runs under the band, light or dark, and decides.

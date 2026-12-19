@@ -194,7 +194,7 @@ impl State {
             decoration
         });
         let look = self.app_looks.get(package).cloned().unwrap_or_default();
-        let model = Toplevel::new(task_id, package, title, size);
+        let model = Toplevel::new(&dsa_host_core::DISPLAY_MODEL, task_id, package, title, size);
         let (width, height) = model.to_logical(size);
         xdg_surface.set_window_geometry(0, 0, width, height);
         // The first commit, with no buffer, asks the desktop for the first configure.
