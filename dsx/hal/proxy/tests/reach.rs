@@ -1,7 +1,8 @@
 //! Programs that speak to a proxy, to destinations that the host knows different ways to.
 
-use dsx_proxy::{end_of_head, reach, Way};
-use std::io::{Read, Write};
+use dsx_proxy::sign::{decode, encode, serve, Remote, Scheme, Signer, Signing, Token};
+use dsx_proxy::{end_of_head, reach, reach_signed, Way};
+use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::thread::{self, JoinHandle};
 
@@ -97,11 +98,9 @@ fn fr28_a_request_through_the_proxy_is_the_only_one_of_its_connection() {
         assert_eq!(url, "http://far.test:80/a?b");
         vec![http(proxy)]
     });
-    assert!(reached.told.is_empty());
-    assert_eq!(
-        rest_of(reached.stream.unwrap()),
-        "HTTP/1.1 204 Done\r\n\r\n"
-    );
+    // Its answer is read first, as it might have asked who the user is, and comes first.
+    assert_eq!(reached.told, b"HTTP/1.1 204 Done\r\n\r\n");
+    assert_eq!(rest_of(reached.stream.unwrap()), "");
     answered.join().unwrap();
 }
 
@@ -185,4 +184,204 @@ fn fr28_what_is_no_request_to_a_proxy_is_told_so() {
         assert!(reached.stream.is_none());
         assert!(reached.told.starts_with(b"HTTP/1.1 400 "), "{head:?}");
     }
+}
+
+/// Signs as NTLM does, in two steps: what it says first, then its answer to the proxy's
+/// challenge.
+struct Twice;
+
+struct Steps;
+
+impl Signing for Steps {
+    fn next(&mut self, said: &[u8]) -> io::Result<Token> {
+        match said {
+            b"" => Ok(Token {
+                bytes: b"first".to_vec(),
+                done: false,
+            }),
+            b"challenge" => Ok(Token {
+                bytes: b"answer".to_vec(),
+                done: true,
+            }),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+}
+
+impl Signer for Twice {
+    fn begin(&self, scheme: Scheme, proxy: &str) -> io::Result<Box<dyn Signing>> {
+        assert_eq!(scheme, Scheme::Ntlm);
+        assert!(proxy.starts_with("127.0.0."), "{proxy}");
+        Ok(Box::new(Steps))
+    }
+}
+
+/// What a proxy that wants the user's sign-in says to a request that has none of it yet, and
+/// the challenge that follows the first step.
+const ASKS: &[u8] = b"HTTP/1.1 407 Who\r\nProxy-Authenticate: Basic realm=\"x\"\r\n\
+    Proxy-Authenticate: NTLM\r\nConnection: close\r\nContent-Length: 3\r\n\r\nwho";
+fn challenge() -> String {
+    format!(
+        "HTTP/1.1 407 Who\r\nProxy-Authenticate: NTLM {}\r\nContent-Length: 0\r\n\r\n",
+        encode(b"challenge")
+    )
+}
+
+/// Asks who the user is for `request` on the next connection to `listener` and has it said in
+/// two steps on the one after, then answers with `fine`.
+fn asking(
+    listener: TcpListener,
+    request: &'static str,
+    fine: &'static [u8],
+    then: impl FnOnce(&mut TcpStream) + Send + 'static,
+) -> JoinHandle<TcpListener> {
+    thread::spawn(move || {
+        let mut first = listener.accept().unwrap().0;
+        let head = head_of(&mut first);
+        assert!(head.starts_with(request), "{head}");
+        assert!(!head.contains("Proxy-Authorization"), "{head}");
+        first.write_all(ASKS).unwrap();
+        drop(first);
+        let mut stream = listener.accept().unwrap().0;
+        let head = head_of(&mut stream);
+        let first = format!("Proxy-Authorization: NTLM {}\r\n", encode(b"first"));
+        assert!(head.contains(&first), "{head}");
+        assert!(!head.contains("Connection: close"), "{head}");
+        stream.write_all(challenge().as_bytes()).unwrap();
+        let head = head_of(&mut stream);
+        assert!(head.starts_with(request), "{head}");
+        let answer = format!("Proxy-Authorization: NTLM {}\r\n", encode(b"answer"));
+        assert!(head.contains(&answer), "{head}");
+        stream.write_all(fine).unwrap();
+        then(&mut stream);
+        listener
+    })
+}
+
+/// A proxy at an address of this computer's own that no other test has: this process
+/// remembers proxies that asked for the user's sign-in by their address.
+fn listening(own: u8) -> (TcpListener, SocketAddr) {
+    let listener = TcpListener::bind((Ipv4Addr::new(127, 0, 0, own), 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    (listener, address)
+}
+
+#[test]
+fn fr28_a_proxy_that_asks_for_the_users_sign_in_is_given_it() {
+    let (listener, proxy) = listening(71);
+    let fine = b"HTTP/1.1 200 Fine\r\n\r\n";
+    let answered = asking(listener, "CONNECT far.test:443 ", fine, |it| {
+        let mut said = [0; 4];
+        it.read_exact(&mut said).unwrap();
+        assert_eq!(&said, b"word");
+    });
+    // The tokens are made by another process, as for a program in a container.
+    let (maker, at) = listening(1);
+    let made = thread::spawn(move || serve(&mut maker.accept().unwrap().0, &Twice).unwrap());
+    let signer = Remote(move || TcpStream::connect(at));
+    let head = b"CONNECT far.test:443 HTTP/1.1\r\nHost: far.test:443\r\n\r\n";
+    let reached = reach_signed(head, |_| vec![http(proxy)], &signer);
+    assert_eq!(reached.told, fine);
+    reached.stream.unwrap().write_all(b"word").unwrap();
+    answered.join().unwrap();
+    made.join().unwrap();
+}
+
+#[test]
+fn fr28_what_a_program_sends_after_its_head_goes_once_the_proxy_has_the_users_sign_in() {
+    let (listener, proxy) = listening(72);
+    let fine = b"HTTP/1.1 200 Fine\r\n\r\n";
+    let answered = asking(listener, "GET http://far.test/ ", fine, |_| {});
+    let reached = reach_signed(
+        b"GET http://far.test/ HTTP/1.1\r\nHost: far.test\r\n\r\n",
+        |_| vec![http(proxy)],
+        &Twice,
+    );
+    assert_eq!(reached.told, fine);
+    let listener = answered.join().unwrap();
+
+    // The proxy is known to ask now, so a request with something after its head is not sent
+    // before it has the sign-in: one for the same without it stands in for the first step.
+    let answered = thread::spawn(move || {
+        let mut stream = listener.accept().unwrap().0;
+        let head = head_of(&mut stream);
+        assert!(head.starts_with("HEAD http://far.test/ "), "{head}");
+        assert!(!head.contains("Content-Length"), "{head}");
+        let first = format!("Proxy-Authorization: NTLM {}\r\n", encode(b"first"));
+        assert!(head.contains(&first), "{head}");
+        // An answer to HEAD has nothing after its head, whatever it says.
+        let challenge = challenge().replace("Length: 0", "Length: 9");
+        stream.write_all(challenge.as_bytes()).unwrap();
+        let head = head_of(&mut stream);
+        assert!(head.starts_with("POST http://far.test/ "), "{head}");
+        assert!(head.contains("Content-Length: 4\r\n"), "{head}");
+        let answer = format!("Proxy-Authorization: NTLM {}\r\n", encode(b"answer"));
+        assert!(head.contains(&answer), "{head}");
+        let mut body = [0; 4];
+        stream.read_exact(&mut body).unwrap();
+        assert_eq!(&body, b"body");
+        stream.write_all(b"HTTP/1.1 201 Made\r\n\r\n").unwrap();
+    });
+    let reached = reach_signed(
+        b"POST http://far.test/ HTTP/1.1\r\nHost: far.test\r\nContent-Length: 4\r\n\r\n",
+        |_| vec![http(proxy)],
+        &Twice,
+    );
+    assert!(reached.told.is_empty());
+    let mut stream = reached.stream.unwrap();
+    stream.write_all(b"body").unwrap();
+    assert_eq!(rest_of(stream), "HTTP/1.1 201 Made\r\n\r\n");
+    answered.join().unwrap();
+}
+
+#[test]
+fn fr28_a_token_is_written_as_a_header_has_it() {
+    for (bytes, text) in [
+        (&b""[..], ""),
+        (b"f", "Zg=="),
+        (b"fo", "Zm8="),
+        (b"foo", "Zm9v"),
+        (b"foob", "Zm9vYg=="),
+        (b"\xff\xfe\x00", "//4A"),
+    ] {
+        assert_eq!(encode(bytes), text);
+        assert_eq!(decode(text).unwrap(), bytes);
+    }
+    assert_eq!(decode("not base64!"), None);
+}
+
+#[test]
+fn fr28_a_proxy_that_refuses_the_users_sign_in_says_so_itself_to_the_program() {
+    let (listener, proxy) = listening(73);
+    let fine = b"HTTP/1.1 200 Fine\r\n\r\n";
+    let answered = asking(listener, "GET http://far.test/ ", fine, |_| {});
+    let get = b"GET http://far.test/ HTTP/1.1\r\nHost: far.test\r\n\r\n";
+    reach_signed(get, |_| vec![http(proxy)], &Twice);
+    let listener = answered.join().unwrap();
+
+    // It refuses the first step, which a request without a body stood in for.
+    let answered = thread::spawn(move || {
+        let mut stream = listener.accept().unwrap().0;
+        let head = head_of(&mut stream);
+        assert!(head.starts_with("HEAD http://far.test/ "), "{head}");
+        stream
+            .write_all(
+                b"HTTP/1.1 407 Not you\r\nProxy-Authenticate: Basic realm=\"x\"\r\n\
+                Content-Length: 12\r\nVia: it\r\n\r\n",
+            )
+            .unwrap();
+    });
+    let reached = reach_signed(
+        b"POST http://far.test/ HTTP/1.1\r\nHost: far.test\r\nContent-Length: 4\r\n\r\n",
+        |_| vec![http(proxy)],
+        &Twice,
+    );
+    answered.join().unwrap();
+    // The proxy's own answer, with no body to wait for, and the end of the connection.
+    assert_eq!(
+        String::from_utf8(reached.told).unwrap(),
+        "HTTP/1.1 407 Not you\r\nProxy-Authenticate: Basic realm=\"x\"\r\nVia: it\r\n\
+        Content-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    assert!(reached.stream.is_none());
 }

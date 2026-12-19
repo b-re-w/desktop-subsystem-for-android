@@ -22,6 +22,8 @@ typedef struct {
 	unsigned long queue;
 	/* Whether a process was made by fork from this one, and may share pages with it. */
 	bool forked;
+	/* The pieces of memory that hold its pages alone (mm/own.c), under their own lock. */
+	struct list_head pieces;
 } mm_context_t;
 
 /* The pages of memory a space is given for the host's use: 2 to this power. */

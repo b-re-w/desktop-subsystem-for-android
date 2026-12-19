@@ -1,8 +1,10 @@
-//! A socket of Windows, for a process that hands it to another.
+//! A socket of Windows, or the end of a pipe that carries echo requests of ICMP, for a process
+//! that hands it to another.
 
 use dsx_syscall::channel::Socket as Kind;
 use std::io::{Error, Result};
 use std::sync::OnceLock;
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::Networking::WinSock::{
     closesocket, WSAGetLastError, WSASocketW, WSAStartup, AF_INET, AF_INET6, INVALID_SOCKET,
     IPPROTO_TCP, IPPROTO_UDP, SOCKET, SOCK_DGRAM, SOCK_STREAM, WSADATA, WSA_FLAG_NO_HANDLE_INHERIT,
@@ -29,10 +31,16 @@ fn started() -> Result<()> {
     }
 }
 
-pub(crate) struct Socket(SOCKET);
+pub(crate) enum Socket {
+    Socket(SOCKET),
+    Echoes(HANDLE),
+}
 
 impl Socket {
     pub(crate) fn new(kind: Kind) -> Result<Self> {
+        if kind.echoes {
+            return echoes(kind.ipv6);
+        }
         started()?;
         let family = if kind.ipv6 { AF_INET6 } else { AF_INET };
         let (sort, protocol) = if kind.datagrams {
@@ -55,17 +63,37 @@ impl Socket {
             // SAFETY: nothing was called since.
             return Err(Error::from_raw_os_error(unsafe { WSAGetLastError() }));
         }
-        Ok(Self(socket))
+        Ok(Self::Socket(socket))
     }
 
     pub(crate) fn handle(&self) -> usize {
-        self.0
+        match *self {
+            Self::Socket(socket) => socket,
+            Self::Echoes(handle) => handle as usize,
+        }
     }
+}
+
+/// The host sends echo requests for any program, which has no socket for ICMP without privileges.
+/// This process sends its program's, and the kernel's process hands them over the pipe whose end
+/// this is.
+fn echoes(ipv6: bool) -> Result<Socket> {
+    let pipe = dsx_kernel::echoes::serve(ipv6)?;
+    Ok(Socket::Echoes(pipe as HANDLE))
 }
 
 impl Drop for Socket {
     fn drop(&mut self) {
         // SAFETY: this value's own, open.
-        unsafe { closesocket(self.0) };
+        unsafe {
+            match *self {
+                Self::Socket(socket) => {
+                    closesocket(socket);
+                }
+                Self::Echoes(pipe) => {
+                    CloseHandle(pipe);
+                }
+            }
+        }
     }
 }

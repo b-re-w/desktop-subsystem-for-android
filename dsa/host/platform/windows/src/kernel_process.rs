@@ -28,6 +28,7 @@ use dsa_host_core::start_failure::FailureSide;
 use dsa_host_core::vsock_ports::device;
 use dsa_protocol::auth::BootSecret;
 use dsx_process::contain::{Contained, Container};
+use dsx_process::sign::Signing;
 use windows_sys::Win32::System::Pipes::CreatePipe;
 
 use crate::android_vm::{write_boot_initrd, BootconfigSource, ConfigSource, TransientFile};
@@ -83,6 +84,8 @@ struct Running {
     kernel: Arc<Contained>,
     watch: Arc<Watch>,
     console: Arc<Mutex<ConsoleLog>>,
+    /// What makes the user's sign-in for a proxy that asks for it, as long as the kernel runs.
+    _signing: Signing,
     /// What lets the container into the folders it needs, taken back when this goes.
     _admitted: Admitted,
 }
@@ -348,6 +351,10 @@ impl KernelLauncher {
         if let Some(apps) = &apps {
             admitted.admit(apps, false)?;
         }
+        // A proxy that asks who the user is hears it from here, with the user's rights: the
+        // programs inside may not make it.
+        let signing = Signing::start(&admitted.container)
+            .map_err(|why| format!("the user's sign-in for proxies could not be offered: {why}"))?;
 
         let header = boot_header(
             SystemTime::now(),
@@ -409,6 +416,7 @@ impl KernelLauncher {
             kernel,
             watch,
             console,
+            _signing: signing,
             _admitted: admitted,
         })
     }

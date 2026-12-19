@@ -1468,7 +1468,7 @@ impl ProgramLauncher {
     }
 }
 
-impl crate::compositor::hosts::HostLauncher for ProgramLauncher {
+impl crate::compositor::hosts::HostLauncher<dsa_host_core::tasks::AppInfo> for ProgramLauncher {
     fn start(&mut self, package: &str, app: Option<&AppInfo>) -> Result<(), String> {
         self.start_showing(package, app).map(drop)
     }

@@ -85,6 +85,11 @@ pub trait Spaces: Sync {
         false
     }
 
+    /// The piece of the kernel's memory at `at` holds pages of the space `space` alone, which
+    /// only its process and the kernel map, or with `None` does not any more. The host counts
+    /// such a piece as that process's own memory while no other process was given it.
+    fn own_piece(&self, _at: u64, _space: Option<u64>) {}
+
     /// Has `thread`, which waits in the kernel, do a futex's atomic operation on the word at
     /// `address` of its process, where the word is ([`WORD_CMPXCHG`] or a `FUTEX_OP_*` with
     /// `operand`), and returns what the word held before. `None` when it did not, and the kernel
@@ -105,6 +110,13 @@ pub trait Spaces: Sync {
     /// kernel. The handle is this process's own, and the caller's to close. A guest process may
     /// have given any handle that it has.
     fn socket(&self, _thread: u64, _ipv6: bool, _datagrams: bool) -> std::io::Result<usize> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// A handle of the host's for echo requests of ICMP, for IPv6 or for IPv4, that the process
+    /// of `thread` opened: to the host, what is sent with it is sent by that process. `thread`
+    /// waits for the kernel. The handle is this process's own, and the caller's to close.
+    fn echoes(&self, _thread: u64, _ipv6: bool) -> std::io::Result<usize> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 

@@ -193,7 +193,7 @@ pub struct Compositor {
     /// Opens where the app window hosts connect.
     host_listener: Option<HostListenerFn>,
     /// Starts each app's window host.
-    launcher: Option<Box<dyn HostLauncher>>,
+    launcher: Option<Box<dyn HostLauncher<AppInfo>>>,
     windows: Arc<Mutex<Vec<i32>>>,
     /// Rung after `windows` and the frames' routes are set ([`Compositor::ring_when_listed`]).
     windows_listed: Arc<dsa_host_core::queue::Bells>,
@@ -418,7 +418,7 @@ impl Compositor {
             serve_bluetooth: true,
             host_services: true,
             show_background: true,
-            touch_gestures: touch_gestures::TouchGestureSetup::for_this_user(),
+            touch_gestures: touch_gestures::for_this_user(),
             media_windows: MediaWindows::new(),
             dsa_news: notifications::DsaNews::default(),
         }
@@ -531,7 +531,7 @@ impl Compositor {
     pub fn with_window_hosts(
         mut self,
         listener: HostListenerFn,
-        launcher: Box<dyn HostLauncher>,
+        launcher: Box<dyn HostLauncher<AppInfo>>,
     ) -> Compositor {
         self.host_listener = Some(listener);
         self.launcher = Some(launcher);
@@ -1295,8 +1295,12 @@ impl Compositor {
         thread::Builder::new()
             .name("dsa-wm-widgets".into())
             .spawn(move || {
-                let opened =
-                    widgets::WindowsWidgetWindows::open(logger.clone(), Some(trees), Some(removed));
+                let opened = widgets::WindowsWidgetWindows::open(
+                    widgets::DSA_WIDGET_LOOKS,
+                    logger.clone(),
+                    Some(trees),
+                    Some(removed),
+                );
                 let mut windows = match opened {
                     Ok(windows) => windows,
                     Err(why) => {
@@ -1339,21 +1343,26 @@ impl Compositor {
         thread::Builder::new()
             .name("dsa-wm-background".into())
             .spawn(move || {
-                let mut tray = match background::WindowsTray::open(logger.clone()) {
-                    Ok(tray) => tray,
-                    Err(why) => {
-                        note(
-                            logger.as_deref(),
-                            &format!("the apps that run in the background are not shown: {why}"),
-                        );
-                        return;
-                    }
-                };
+                let mut tray =
+                    match background::WindowsTray::open(background::DSA_TRAY_LOOKS, logger.clone())
+                    {
+                        Ok(tray) => tray,
+                        Err(why) => {
+                            note(
+                                logger.as_deref(),
+                                &format!(
+                                    "the apps that run in the background are not shown: {why}"
+                                ),
+                            );
+                            return;
+                        }
+                    };
                 let Some(pressed) = pressed else {
                     background::sync(
-                        connector,
+                        Box::new(background::ServiceBackground::new(connector)),
                         &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
                         &mut tray,
+                        background::DSA_TRAY_LOOKS.names,
                         stop,
                         logger,
                     );
@@ -1375,9 +1384,10 @@ impl Compositor {
                     pressed,
                 };
                 background::sync(
-                    connector,
+                    Box::new(background::ServiceBackground::new(connector)),
                     &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
                     &mut linked,
+                    background::DSA_TRAY_LOOKS.names,
                     stop,
                     logger,
                 );
@@ -1654,7 +1664,7 @@ impl Compositor {
                 }
             }
         };
-        let launcher: Box<dyn HostLauncher> = match self.launcher.take() {
+        let launcher: Box<dyn HostLauncher<AppInfo>> = match self.launcher.take() {
             Some(launcher) => launcher,
             None => match (
                 crate::app_exe::default_template(),
@@ -1693,7 +1703,10 @@ impl Compositor {
             let logger = self.logger.clone();
             thread::Builder::new()
                 .name("dsa-wm-touch-gestures".into())
-                .spawn(move || touch_gestures::follow(connector, fronts_rx, gestures, stop, logger))
+                .spawn(move || {
+                    let service = Box::new(touch_gestures::ServiceGestures::new(connector));
+                    touch_gestures::follow(service, fronts_rx, gestures, stop, logger)
+                })
                 .map_err(|e| log(&format!("could not start the touch gestures' thread: {e}")))
                 .ok()
         });
@@ -1732,7 +1745,21 @@ impl Compositor {
             covers: hosts::ManagerWake::covers(&events_tx),
             monitors: hosts::ManagerWake::monitors(&events_tx),
             accept_again: accept_again.clone(),
-            idle: Arc::clone(&idle),
+            shown: {
+                let idle = Arc::clone(&idle);
+                Box::new(move |shown| {
+                    idle.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .windows_shown(shown, Instant::now());
+                })
+            },
+            looks: hosts::DSA_HOSTS_LOOKS,
+            // Beside the apps' window programs, in the user's own DSA folder.
+            places: crate::paths::UserRoot::current().map(|root| {
+                Arc::new(crate::app_window::PlacesIn(root.apps()))
+                    as Arc<dyn dsx_window::records::AppPlaces>
+            }),
+            open_app_page: hosts::open_app_page,
             device,
             trim_wake: Arc::clone(&self.trim_wake),
             fronts,
@@ -1764,6 +1791,7 @@ impl Compositor {
             .spawn(move || {
                 hosts::accept_hosts(
                     listener,
+                    hosts::DSA_HOSTS_LOOKS,
                     accept_events,
                     move || luid(),
                     accept_gpu,

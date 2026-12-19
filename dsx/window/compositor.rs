@@ -51,6 +51,9 @@
 //! widget window's card and menu in that look; `widget_automation` is a widget window's UI
 //! Automation tree.
 
+#[cfg(windows)]
+#[path = "compositor/background.mingw.rs"]
+pub mod background;
 pub mod blank_frames;
 pub mod blank_windows;
 pub mod caption;
@@ -83,6 +86,9 @@ pub mod frames;
 pub mod gpu;
 pub mod gpu_reset;
 pub mod grown_window;
+#[cfg(windows)]
+#[path = "compositor/hosts.mingw.rs"]
+pub mod hosts;
 pub mod idle_device;
 #[cfg(windows)]
 #[path = "compositor/log.mingw.rs"]
@@ -123,6 +129,9 @@ pub mod surface_port;
 #[path = "compositor/surfaces.mingw.rs"]
 pub mod surfaces;
 pub mod task_windows;
+#[cfg(windows)]
+#[path = "compositor/touch_gestures.mingw.rs"]
+pub mod touch_gestures;
 pub mod visible_change;
 #[cfg(windows)]
 #[path = "compositor/widget_automation.mingw.rs"]
@@ -133,6 +142,9 @@ pub mod widget_card;
 #[cfg(windows)]
 #[path = "compositor/widget_menu.mingw.rs"]
 pub mod widget_menu;
+#[cfg(windows)]
+#[path = "compositor/widgets.mingw.rs"]
+pub mod widgets;
 pub mod window_buffers;
 pub mod window_hosts;
 pub mod window_manager;

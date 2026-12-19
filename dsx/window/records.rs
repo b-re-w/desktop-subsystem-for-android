@@ -20,13 +20,21 @@ pub trait RecordStore {
 }
 
 /// What a window host remembers of its app between runs: the monitor the app's last window
-/// closed on, and where the user left the app's overlay windows. The subsystem keeps them with
+/// closed on and at what size, and where the user left the app's overlay windows. The subsystem keeps them with
 /// its own records of the app.
 pub trait AppPlaces: Send + Sync {
     /// The monitor `package`'s last window closed on, if one was remembered and can be read.
     fn monitor(&self, package: &str) -> Option<String>;
     /// Remembers that `package`'s last window closed on the monitor `id`.
     fn remember_monitor(&self, package: &str, id: &str) -> Result<(), String>;
+    /// The size `package`'s last window closed at, if it was remembered and can be read.
+    fn closed_size(&self, package: &str) -> Option<crate::compositor::window_monitor::ClosedSize>;
+    /// Remembers that `package`'s last window closed at `closed`.
+    fn remember_closed_size(
+        &self,
+        package: &str,
+        closed: crate::compositor::window_monitor::ClosedSize,
+    ) -> Result<(), String>;
     /// Where `package`'s overlays were left, if that was remembered and can be read.
     fn overlay_plane(&self, package: &str) -> Option<crate::compositor::overlay_windows::Anchor>;
     /// Remembers `anchor` as where `package`'s overlays are.

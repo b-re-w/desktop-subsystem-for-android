@@ -582,7 +582,7 @@ fn fr7_the_window_manager_keeps_the_start_menu_in_step_with_androids_apps() {
 /// Starts no window host: this test has no tasks.
 struct NoHosts;
 
-impl dsa_host_windows::compositor::hosts::HostLauncher for NoHosts {
+impl dsa_host_windows::compositor::hosts::HostLauncher<dsa_host_core::tasks::AppInfo> for NoHosts {
     fn start(&mut self, _: &str, _: Option<&AppInfo>) -> Result<(), String> {
         Ok(())
     }

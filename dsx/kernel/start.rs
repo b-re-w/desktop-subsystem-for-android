@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use crate::datagrams::Wanted;
+use crate::echoes::{Request, What, OPTIONS};
 use crate::fault::{Fault, Watch};
 use crate::image::{Image, ImageError};
 use crate::links::served::Served;
@@ -220,6 +221,16 @@ pub struct HostTable {
     datagram_group: unsafe extern "sysv64" fn(link: u64, group: *const Address, join: u64) -> i64,
     names_open: unsafe extern "sysv64" fn(thread: u64, datagrams: u64) -> i64,
     proxy_open: unsafe extern "sysv64" fn(thread: u64) -> i64,
+    echo_open: unsafe extern "sysv64" fn(thread: u64, ipv6: u64) -> i64,
+    echo_send: unsafe extern "sysv64" fn(
+        link: u64,
+        thread: u64,
+        echo: *const Echo,
+        bytes: *const u8,
+        length: u64,
+    ) -> i64,
+    echo_receive:
+        unsafe extern "sysv64" fn(link: u64, echo: *mut Echo, to: *mut u8, room: u64) -> i64,
     /// The bytes of a page that one process alone uses, where they are ([`Spaces::own_bytes`]),
     /// and a copy of a page put into such a process's memory ([`Spaces::own_copy`]). 1 when the
     /// host did it, 0 when the kernel is to.
@@ -238,6 +249,9 @@ pub struct HostTable {
     /// A page the kernel is done with goes back to the one process that maps it
     /// ([`Spaces::own_home`]).
     page_home: unsafe extern "sysv64" fn(at: u64, space: u64, guest: u64) -> u64,
+    /// A piece of the kernel's memory holds pages of one process alone, or does not any more
+    /// ([`Spaces::own_piece`]).
+    piece_own: unsafe extern "sysv64" fn(at: u64, space: u64),
     link_share:
         unsafe extern "sysv64" fn(link: u64, pieces: *const u64, count: u64, cookie: u64) -> i64,
     link_shares_gone: unsafe extern "sysv64" fn(cookies: *mut u64, capacity: u64) -> u64,
@@ -856,6 +870,108 @@ extern "sysv64" fn names_open(thread: u64, datagrams: u64) -> i64 {
         .map_or(NO_SOCKET, |link| link as i64)
 }
 
+/// An echo request of ICMP, or what came back for one, as the kernel's `struct hosted_echo` lays
+/// it out.
+#[repr(C)]
+struct Echo {
+    peer: Address,
+    target: Address,
+    sequence: u16,
+    ttl: u8,
+    tos: u8,
+    dont_fragment: u8,
+    kind: u8,
+    code: u8,
+    options_length: u8,
+    info: u32,
+    room: u32,
+    options: [u8; OPTIONS],
+}
+
+/// The host's side of echo requests of IPv4 or of IPv6 (`ipv6`) for the guest thread `thread`
+/// (counted from 1): a handle that its process opens, so that to the host it is that program
+/// that sends them.
+fn asker(thread: u64, ipv6: bool) -> Result<Box<dyn crate::echoes::Asker>, i32> {
+    let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) else {
+        return Err(-NO_SOCKET as i32);
+    };
+    let handle = spaces.echoes(thread, ipv6).map_err(|_| -NO_SOCKET as i32)?;
+    crate::echoes::asker(handle, ipv6)
+}
+
+extern "sysv64" fn echo_open(thread: u64, ipv6: u64) -> i64 {
+    let Some(links) = links() else {
+        return NO_SOCKET;
+    };
+    match asker(thread, ipv6 != 0) {
+        Ok(asker) => links.echoes(asker) as i64,
+        Err(error) => -i64::from(error),
+    }
+}
+
+extern "sysv64" fn echo_send(
+    link: u64,
+    thread: u64,
+    echo: *const Echo,
+    bytes: *const u8,
+    length: u64,
+) -> i64 {
+    // SAFETY: the kernel passes a request and bytes it keeps until this returns.
+    let (echo, bytes) = unsafe { (&*echo, std::slice::from_raw_parts(bytes, length as usize)) };
+    let request = Request {
+        to: echo.peer.get(),
+        sequence: echo.sequence,
+        hops: echo.ttl,
+        tos: echo.tos,
+        whole: echo.dont_fragment != 0,
+        options: echo.options,
+        options_length: usize::from(echo.options_length).min(OPTIONS),
+        room: echo.room as usize,
+    };
+    let ipv6 = request.to.is_ipv6();
+    links()
+        .map_or(Ok(()), |links| {
+            links.echo(link, &request, bytes, &mut || asker(thread, ipv6))
+        })
+        .map_or_else(|error| -i64::from(error), |()| 0)
+}
+
+extern "sysv64" fn echo_receive(link: u64, echo: *mut Echo, to: *mut u8, room: u64) -> i64 {
+    let came = match links().map(|links| links.echoed(link)) {
+        Some(Ok(came)) => came,
+        Some(Err(error)) => return -i64::from(error),
+        None => return -i64::from(crate::echoes::AGAIN),
+    };
+    let (kind, code, info) = match came.what {
+        What::Reply => (What::reply_kind(came.to.is_ipv6()), 0, 0),
+        What::Error { kind, code, info } => (kind, code, info),
+    };
+    let length = came.bytes.len().min(room as usize);
+    let mut options = [0; OPTIONS];
+    let carried = came.options.len().min(OPTIONS);
+    options[..carried].copy_from_slice(&came.options[..carried]);
+    // SAFETY: the kernel passes room of its own that nothing else uses meanwhile, `room` bytes
+    // of it for the answer's.
+    unsafe {
+        std::ptr::copy_nonoverlapping(came.bytes.as_ptr(), to, length);
+        *echo = Echo {
+            peer: Address::of(came.from),
+            target: Address::of(came.to),
+            sequence: came.sequence,
+            ttl: came.hops,
+            tos: 0,
+            dont_fragment: 0,
+            kind,
+            code,
+            options_length: carried as u8,
+            info,
+            room: 0,
+            options,
+        };
+    }
+    length as i64
+}
+
 extern "sysv64" fn socket_accept(thread: u64, place: u64, from: *mut Address) -> i64 {
     let nobody = -i64::from(crate::listens::AGAIN);
     let Some(links) = links().filter(|links| links.state(place) & BYTES != 0) else {
@@ -1428,6 +1544,12 @@ extern "sysv64" fn page_home(at: u64, space: u64, guest: u64) -> u64 {
     u64::from(spaces.own_home(at, space, guest))
 }
 
+extern "sysv64" fn piece_own(at: u64, space: u64) {
+    if let Some(spaces) = spaces() {
+        spaces.own_piece(at, space.checked_sub(1));
+    }
+}
+
 extern "sysv64" fn user_word(
     thread: u64,
     address: u64,
@@ -1822,11 +1944,15 @@ on_the_hosts_stack! {
     table_datagram_group => datagram_group;
     table_names_open => names_open;
     table_proxy_open => proxy_open;
+    table_echo_open => echo_open;
+    table_echo_send => echo_send;
+    table_echo_receive => echo_receive;
     table_page_reach => page_reach;
     table_page_copy => page_copy;
     table_page_copy_for => page_copy_for;
     table_user_word => user_word;
     table_page_home => page_home;
+    table_piece_own => piece_own;
     table_link_share => link_share;
     table_link_shares_gone => link_shares_gone;
 }
@@ -1936,11 +2062,21 @@ extern "sysv64" {
     fn table_datagram_group(link: u64, group: *const Address, join: u64) -> i64;
     fn table_names_open(thread: u64, datagrams: u64) -> i64;
     fn table_proxy_open(thread: u64) -> i64;
+    fn table_echo_open(thread: u64, ipv6: u64) -> i64;
+    fn table_echo_send(
+        link: u64,
+        thread: u64,
+        echo: *const Echo,
+        bytes: *const u8,
+        length: u64,
+    ) -> i64;
+    fn table_echo_receive(link: u64, echo: *mut Echo, to: *mut u8, room: u64) -> i64;
     fn table_page_reach(at: u64, bytes: *mut u8, length: u64, write: u64) -> u64;
     fn table_page_copy(to: u64, from: u64, thread: u64) -> u64;
     fn table_page_copy_for(to: u64, from: u64, space: u64) -> u64;
     fn table_user_word(thread: u64, address: u64, op: u64, operand: u64, expected: u64) -> u64;
     fn table_page_home(at: u64, space: u64, guest: u64) -> u64;
+    fn table_piece_own(at: u64, space: u64);
     fn table_link_share(link: u64, pieces: *const u64, count: u64, cookie: u64) -> i64;
     fn table_link_shares_gone(cookies: *mut u64, capacity: u64) -> u64;
 }
@@ -2190,11 +2326,15 @@ pub fn run_with(
         datagram_group: table_datagram_group,
         names_open: table_names_open,
         proxy_open: table_proxy_open,
+        echo_open: table_echo_open,
+        echo_send: table_echo_send,
+        echo_receive: table_echo_receive,
         page_reach: table_page_reach,
         page_copy: table_page_copy,
         page_copy_for: table_page_copy_for,
         user_word: table_user_word,
         page_home: table_page_home,
+        piece_own: table_piece_own,
         link_share: table_link_share,
         link_shares_gone: table_link_shares_gone,
     };
