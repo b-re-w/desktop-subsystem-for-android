@@ -122,14 +122,8 @@ pub fn bundled_vulkan_driver() -> Option<PathBuf> {
 /// What the manager's events are on a Mac: each window host's connection is its link.
 pub type Event = ManagerEvent<Arc<HostLink>, AppInfo, PinShortcutRequest>;
 
-/// What wakes the window manager's loop.
-pub enum Wake {
-    /// An event for the manager.
-    Manager(Event),
-    /// A frame came to wait for its window host's answer with a deadline earlier than the loop
-    /// knew of ([`Presenter::next_due`]).
-    Frames,
-}
+/// What wakes the window manager's loop on a Mac.
+pub type Wake = hosts::Wake<AppInfo, PinShortcutRequest>;
 
 /// Wakes the loop, once while the loop has not taken the last wake of its kind.
 type Wakes = ManagerWake<Wake>;
@@ -641,7 +635,9 @@ fn serve(places: Places, stop: Stop) -> Result<(), String> {
     // The screens, which the main thread measures, wake the manager when they change.
     super::screens::listen(monitors.callback());
     hosts::listen(
-        &places.window_manager,
+        Box::new(hosts::bind(&places.window_manager)?),
+        format!("uid:{}", dsa_host_unix::socket::current_uid()),
+        BUILD,
         events.clone(),
         Arc::clone(&presenter),
         Arc::clone(&covers),

@@ -40,11 +40,11 @@ pub mod hosts;
 #[cfg(target_os = "macos")]
 pub mod notifications;
 #[cfg(target_os = "macos")]
-pub mod present;
+pub use dsx_window::wm::present;
 #[cfg(target_os = "macos")]
 pub mod run;
 #[cfg(target_os = "macos")]
-pub mod screens;
+pub use dsx_window::wm::screens;
 #[cfg(target_os = "macos")]
 pub mod widgets;
 

@@ -23,7 +23,7 @@
 //! is ([`Presenter::next_due`]), and wakes the window manager's loop when an earlier one
 //! appears, so the loop runs [`Presenter::tick`] then and at no other time.
 //!
-//! The renderer runs in a process of its own (`dsa-gfx`, see `crate::gfx`): its requests for
+//! The renderer runs in a process of its own (the subsystem's graphics renderer): its requests for
 //! a frame's surface, and its word that a frame is in it, reach [`Presenter::target_for`] and
 //! [`FrameSink::copied`] over its connection.
 
@@ -33,21 +33,21 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dsa_host_core::compositor::blank_frames::{BlankChanged, BlankFrames};
-use dsa_host_core::compositor::early_frames::EarlyFrames;
-use dsa_host_core::compositor::frame_buffers::{sample_points, uniform_colour};
-use dsa_host_core::compositor::resize_queue::DrawnFrames;
-use dsa_host_core::compositor::window_hosts::HostId;
-use dsa_host_core::compositor::window_manager::Route;
-use dsa_protocol::window_host::types::envelope::Body;
-use dsa_protocol::window_host::types::{Frame, FrameTexture};
+use crate::compositor::blank_frames::{BlankChanged, BlankFrames};
+use crate::compositor::early_frames::EarlyFrames;
+use crate::compositor::frame_buffers::{sample_points, uniform_colour};
+use crate::compositor::resize_queue::DrawnFrames;
+use crate::compositor::window_hosts::HostId;
+use crate::compositor::window_manager::Route;
+use dsx_protocol::window_host::types::envelope::Body;
+use dsx_protocol::window_host::types::{Frame, FrameTexture};
 
+use super::frame_sink::FrameSink;
 use super::frame_slots::{earlier_due, Announce, FrameSlots, SLOTS};
 use super::hosts::HostLink;
-use super::log;
-use crate::compositor::renderer::FrameSink;
 use crate::compositor::surface::Surface;
 use crate::compositor::surface_port::SurfacePorts;
+use crate::program_names::names;
 
 /// How long the handing of a surface to a window host waits for the window host's Mach port.
 ///
@@ -357,7 +357,7 @@ impl Presenter {
             if let Err(why) = self.hand_surface(&link, window, &mut shown.surfaces[0], next_texture)
             {
                 // The next frame makes a surface the window host can open.
-                log(&format!(
+                names().log(&format!(
                     "could not hand task window {window}'s first frames to it: {why}"
                 ));
                 shown.surfaces = [None, None];
@@ -515,7 +515,7 @@ impl Presenter {
                     shown.early.texture_made();
                 }
                 Err(why) => {
-                    log(&format!(
+                    names().log(&format!(
                         "task window {}'s frames cannot be shown: {why}",
                         shown.window
                     ));
@@ -756,7 +756,7 @@ impl FrameSink for Presenter {
             if let Err(why) = written {
                 shown.slots.abandon();
                 if !why.is_empty() {
-                    log(&format!(
+                    names().log(&format!(
                         "a frame of task window {} was dropped: {why}",
                         shown.window
                     ));
@@ -801,7 +801,7 @@ impl FrameSink for Presenter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dsa_protocol::window_host::decode;
+    use dsx_protocol::window_host::decode;
     use std::sync::atomic::AtomicUsize;
 
     const HOST: HostId = HostId(1);

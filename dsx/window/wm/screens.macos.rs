@@ -9,9 +9,9 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::compositor::caption::CaptionBand;
+use crate::compositor::window_monitor::DesktopMonitor;
 use block2::RcBlock;
-use dsa_host_core::compositor::caption::CaptionBand;
-use dsa_host_core::compositor::window_monitor::DesktopMonitor;
 use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
