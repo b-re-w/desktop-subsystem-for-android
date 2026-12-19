@@ -6,7 +6,10 @@
 use std::io::Write;
 use std::process::ExitCode;
 
-#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(windows, target_os = "linux")
+))]
 fn main() -> ExitCode {
     use dsx_kernel::spaces::Recorded;
     use dsx_kernel::start::{run_image, Ended, Options};
@@ -68,7 +71,10 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(not(all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
+#[cfg(not(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(windows, target_os = "linux")
+)))]
 fn main() -> ExitCode {
     let _ = writeln!(
         std::io::stderr(),

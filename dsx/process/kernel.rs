@@ -7,16 +7,19 @@
 //! Windows, `kernel.mingw.rs`, with `Guest`; on Linux, `kernel.linux.rs`.
 //!
 //! This file names no host's interface and is built wherever a guest thread's channel is; the
-//! host's files only on x86_64, where guest processes run now: in compartments on Windows, as
-//! the host processes themselves on Linux.
+//! host's files where guest processes run now: in compartments on Windows, on x86_64 and ARM64,
+//! and as the host processes themselves on Linux, on x86_64.
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "kernel.mingw.rs"]
 mod host;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "kernel.linux.rs"]
 mod host;
-#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 pub use host::*;
 
 use dsx_syscall::channel::Socket;

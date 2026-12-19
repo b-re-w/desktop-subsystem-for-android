@@ -19,7 +19,10 @@ void flush_cache_vmap(unsigned long start, unsigned long end);
  */
 void hosted_copy_for_other(void *to, const void *from, unsigned long count, bool read);
 #define copy_to_user_page(vma, page, address, to, from, count)		\
-	hosted_copy_for_other(to, from, count, false)
+do {									\
+	hosted_copy_for_other(to, from, count, false);			\
+	hosted_code_copied(vma, page, to, count);			\
+} while (0)
 #define copy_from_user_page(vma, page, address, to, from, count)	\
 	hosted_copy_for_other(to, from, count, true)
 
@@ -29,6 +32,27 @@ void hosted_copy_for_other(void *to, const void *from, unsigned long count, bool
  */
 struct vm_area_struct;
 struct page;
+
+/*
+ * On ARM64 a page the kernel writes is brought to the processors that fetch instructions before
+ * a process runs it (mm/code_arm64.c). An x86-64 processor sees every write in what it fetches.
+ */
+#ifdef CONFIG_HOSTED_ARM64
+#define ARCH_IMPLEMENTS_FLUSH_DCACHE_PAGE 1
+void flush_dcache_page(struct page *page);
+/* The folio is marked once, not page by page as mm/util.c's own definition would. */
+struct folio;
+void flush_dcache_folio(struct folio *folio);
+#define flush_dcache_folio flush_dcache_folio
+void hosted_code_copied(struct vm_area_struct *vma, struct page *page, void *to,
+			unsigned long count);
+#else
+static inline void hosted_code_copied(struct vm_area_struct *vma, struct page *page, void *to,
+				      unsigned long count)
+{
+}
+#endif
+
 #define ARCH_HAS_FLUSH_ANON_PAGE
 void flush_anon_page(struct vm_area_struct *vma, struct page *page, unsigned long address);
 

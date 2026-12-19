@@ -30,7 +30,7 @@ unsigned long hosted_starting_stack;
 
 static DECLARE_COMPLETION(hosted_cpu_running);
 
-/* Where the thread of a processor that starts enters the kernel (switch.S). */
+/* Where the thread of a processor that starts enters the kernel (switch_<cpu>.S). */
 void hosted_secondary_entry(const struct hosted_host *host);
 
 void __init smp_prepare_cpus(unsigned int max_cpus)

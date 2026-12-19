@@ -21,10 +21,11 @@
 //! [`Guests`]' default host, `ThisHost`: on Windows, `guests.mingw.rs`, with the process of
 //! `kernel.mingw.rs`; on Linux, `guests.linux.rs`, with the process of `kernel.linux.rs`.
 //!
-//! This file names no host's interface. It is built on x86_64 hosts, whose guest threads' code
-//! the host processes run: Windows' in a compartment, Linux's in the process itself.
+//! This file names no host's interface. It is built where the host processes run guest threads'
+//! code: Windows' in a compartment, on x86_64 and ARM64, and Linux's in the process itself, on
+//! x86_64. What differs between processors is in `registers`.
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "guests.mingw.rs"]
 mod host;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -32,11 +33,11 @@ mod host;
 mod host;
 pub use host::*;
 
+use crate::registers::{self, from_frame, to_frame};
 use dsx_kernel::owners::{Owner, Owners};
-use dsx_kernel::spaces::{self, Left, Registers, Spaces, NARROWED_WORDS};
+use dsx_kernel::spaces::{self, Left, Registers, Spaces, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS};
 use dsx_memory::{Access, Change, Changes, Pool, PAGE, VIEW};
 use dsx_syscall::channel::Socket;
-use dsx_syscall::x86_64::{self, FRAME as GUEST_FRAME};
 use dsx_syscall::{Channel, Frame, Reply, Request};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -307,61 +308,13 @@ pub trait Process: Send + Sync + 'static {
     fn renewed(&self) {}
 }
 
-/// Where each register of a guest thread's frame ([`x86_64::FRAME`]) is among the kernel's.
-const IN_KERNEL: [usize; GUEST_FRAME.len()] = [
-    spaces::AX,
-    spaces::CX,
-    spaces::DX,
-    spaces::BX,
-    spaces::SP,
-    spaces::BP,
-    spaces::SI,
-    spaces::DI,
-    spaces::R8,
-    spaces::R9,
-    spaces::R10,
-    spaces::R11,
-    spaces::R12,
-    spaces::R13,
-    spaces::R14,
-    spaces::R15,
-    spaces::IP,
-    spaces::FLAGS,
-    spaces::FS_BASE,
-    spaces::GS_BASE,
-];
-
-fn to_frame(registers: &Registers) -> Box<Frame> {
-    let mut frame: Frame = [0; dsx_syscall::channel::FRAME];
-    for (word, &place) in frame.iter_mut().zip(&IN_KERNEL) {
-        *word = registers[place];
-    }
-    Box::new(frame)
-}
-
-fn from_frame(frame: &Frame, registers: &mut Registers) {
-    for (&word, &place) in frame.iter().zip(&IN_KERNEL) {
-        registers[place] = word;
-    }
-}
-
-/// Writes a call the thread left its code with where the kernel reads it: the number at
-/// [`spaces::ORIG_AX`], the arguments, and where the thread goes on.
-fn write_call(call: &dsx_syscall::Call, registers: &mut Registers) {
-    registers[spaces::ORIG_AX] = call.number;
-    for (&place, argument) in spaces::ARGUMENTS.iter().zip(call.arguments) {
-        registers[place] = argument;
-    }
-    registers[spaces::IP] = call.next;
-}
-
 /// Why a thread left its code, as the kernel hears it, from the thread's `request`. It writes
 /// what the kernel reads of a call into `registers`, and what the thread is owed for its next
 /// run into `owed`.
 fn left(request: Option<Request>, registers: &mut Registers, owed: &mut Owed) -> Left {
     match request {
         Some(Request::Syscall(call)) => {
-            write_call(&call, registers);
+            registers::take_call(&call, registers);
             *owed = Owed::Result;
             Left::Syscall
         }
@@ -369,8 +322,8 @@ fn left(request: Option<Request>, registers: &mut Registers, owed: &mut Owed) ->
         // the call's instruction with the call's result, as Linux's do for a call a signal broke
         // off, and what the kernel answers with is the result, as for a call.
         Some(Request::Broke { call, result }) => {
-            write_call(&call, registers);
-            registers[spaces::AX] = result;
+            registers::take_call(&call, registers);
+            registers[registers::RESULT] = result;
             *owed = Owed::Result;
             Left::Broken {
                 number: call.number,
@@ -389,14 +342,12 @@ fn left(request: Option<Request>, registers: &mut Registers, owed: &mut Owed) ->
                 execute,
             },
         },
-        Some(Request::Fault { vector }) => Left::Fault {
-            vector: vector.into(),
-        },
-        Some(Request::Debug { status }) => Left::Debug { status },
         // An interrupt took it out, or one did a while ago and the thread had already
         // left for something else: the kernel looks at what waits and runs it again.
         Some(Request::Stopped) => Left::Interrupt,
-        _ => Left::Gone,
+        // The processor's own exception, as its kind of processor tells it.
+        Some(request) => registers::exception(&request).unwrap_or(Left::Gone),
+        None => Left::Gone,
     }
 }
 
@@ -1292,7 +1243,7 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn addresses(&self) -> (u64, u64) {
-        (x86_64::USER_START, x86_64::USER_END)
+        registers::ADDRESSES
     }
 
     fn open(&self, queue_at: u64, queue_pages: u64) -> Option<u64> {
@@ -1843,7 +1794,7 @@ impl<H: Host> Spaces for Guests<H> {
         if set {
             known.owed = Owed::Frame(to_frame(registers));
         } else if matches!(known.owed, Owed::Result) {
-            known.owed = Owed::Returned(registers[spaces::AX]);
+            known.owed = Owed::Returned(registers[registers::RESULT]);
         }
         // A thread that was let go and asked: what it asked is taken first, and nothing is
         // answered before.
@@ -1965,7 +1916,7 @@ impl<H: Host> Spaces for Guests<H> {
         };
         from_frame(&frame, registers);
         if let Owed::Returned(result) = known.owed {
-            registers[spaces::AX] = result;
+            registers[registers::RESULT] = result;
         }
         true
     }
@@ -1998,13 +1949,29 @@ impl<H: Host> Spaces for Guests<H> {
         known.channel.next() == Some(Request::ExtendedSet { taken: true })
     }
 
-    fn set_debug(&self, thread: u64, registers: [u64; 5]) -> bool {
+    fn set_debug(&self, thread: u64, words: [u64; DEBUG_WORDS]) -> bool {
         let Some((_, known)) = self.thread(thread) else {
             return false;
         };
         let known = locked(&known);
-        known.channel.reply(Reply::SetDebug(registers));
+        known.channel.reply(registers::debug_reply(words));
         known.channel.next() == Some(Request::DebugSet { taken: true })
+    }
+
+    fn set_keys(&self, thread: u64, keys: [u64; KEY_WORDS], enabled: u64) -> bool {
+        let Some(reply) = registers::keys_reply(keys, enabled) else {
+            return false;
+        };
+        let Some((_, known)) = self.thread(thread) else {
+            return false;
+        };
+        let known = locked(&known);
+        known.channel.reply(reply);
+        known.channel.next() == Some(Request::KeysSet { taken: true })
+    }
+
+    fn vector_length(&self) -> u64 {
+        registers::vector_length()
     }
 
     fn passes(&self) -> bool {
@@ -2188,11 +2155,12 @@ impl<H: Host> Spaces for Guests<H> {
     }
 }
 
-const _: () = assert!(x86_64::USER_START % PAGE == 0 && x86_64::USER_END % PAGE == 0);
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_arch = "x86_64")]
+    use dsx_kernel::spaces;
+    #[cfg(target_arch = "x86_64")]
     use dsx_syscall::Call;
 
     /// A host that starts no process: what these tests ask of a space needs none.
@@ -2251,26 +2219,6 @@ mod tests {
             space.queue = Some(Changes::new(pool, 0, 1));
         }
         space
-    }
-
-    #[test]
-    fn fr48_a_frame_carries_every_register_of_the_kernel_it_names_and_back() {
-        let registers: Registers = std::array::from_fn(|place| 0x100 + place as u64);
-        let frame = to_frame(&registers);
-        for (word, &place) in frame.iter().zip(&IN_KERNEL) {
-            assert_eq!(*word, registers[place]);
-        }
-        assert!(frame[IN_KERNEL.len()..].iter().all(|&word| word == 0));
-
-        let mut back: Registers = [0; spaces::REGISTERS];
-        from_frame(&frame, &mut back);
-        for place in 0..spaces::REGISTERS {
-            // The kernel says these itself: a guest thread's frame has none of them.
-            let kernels = [spaces::ORIG_AX, spaces::CS, spaces::SS].contains(&place);
-            assert_eq!(back[place], if kernels { 0 } else { registers[place] });
-        }
-        let named: BTreeSet<usize> = IN_KERNEL.iter().copied().collect();
-        assert_eq!(named.len(), IN_KERNEL.len(), "a register is named twice");
     }
 
     #[test]
@@ -2339,6 +2287,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_arch = "x86_64")]
     fn fr48_a_threads_request_is_why_it_left_its_code_for_the_kernel() {
         let call = Call {
             number: 202,

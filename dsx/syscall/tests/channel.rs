@@ -1,7 +1,7 @@
 //! A system call's way to the kernel's side of a channel and back.
 #![cfg(any(windows, target_os = "macos"))]
 
-use dsx_syscall::{Call, Channel, Reply, Request};
+use dsx_syscall::{Call, Channel, Reply, Request, DEBUG_PAIRS, KEYS};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -146,4 +146,52 @@ fn nfr1_a_long_wait_is_told_of_once_and_goes_on() {
     channel.answer(3);
     assert!(matches!(caller.join().unwrap(), Some(Reply::Return(3))));
     assert!(hears.recv().is_err(), "told of more than one long wait");
+}
+
+#[test]
+fn fr48_an_arm64_exception_and_its_debug_registers_pass_whole() {
+    let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+    let thread = {
+        let channel = channel.clone();
+        std::thread::spawn(move || {
+            channel.request(Request::Exception {
+                syndrome: 0x9600_0045,
+                address: 0xdead_beef_f000,
+            })
+        })
+    };
+    assert_eq!(
+        channel.next(),
+        Some(Request::Exception {
+            syndrome: 0x9600_0045,
+            address: 0xdead_beef_f000,
+        })
+    );
+    let pairs: [u64; DEBUG_PAIRS] = std::array::from_fn(|index| 0x1000 + index as u64);
+    channel.reply(Reply::SetDebugPairs(pairs));
+    assert_eq!(thread.join().unwrap(), Some(Reply::SetDebugPairs(pairs)));
+    channel.close();
+}
+
+#[test]
+fn fr48_an_arm64_threads_pointer_authentication_keys_pass_whole() {
+    let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+    let keys: [u64; KEYS] = std::array::from_fn(|index| 0x5eed_0000 + index as u64);
+    let thread = {
+        let channel = channel.clone();
+        std::thread::spawn(move || channel.request(Request::KeysSet { taken: true }))
+    };
+    assert_eq!(channel.next(), Some(Request::KeysSet { taken: true }));
+    channel.reply(Reply::SetKeys {
+        keys,
+        enabled: 0b0101,
+    });
+    assert_eq!(
+        thread.join().unwrap(),
+        Some(Reply::SetKeys {
+            keys,
+            enabled: 0b0101
+        })
+    );
+    channel.close();
 }

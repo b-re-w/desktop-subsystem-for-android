@@ -204,7 +204,7 @@ void machine_power_off(void)
 }
 
 /*
- * The first C code of the kernel, called by hosted_start (switch.S) on the first task's own
+ * The first C code of the kernel, called by hosted_start (switch_<cpu>.S) on the first task's own
  * stack, with the table the host process gave.
  */
 asmlinkage __visible void __init hosted_begin(const struct hosted_host *host)

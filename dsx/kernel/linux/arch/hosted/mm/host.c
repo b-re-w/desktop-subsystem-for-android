@@ -21,6 +21,7 @@
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
 
+#include <asm/elf.h>
 #include <asm/host.h>
 #include <asm/host_pages.h>
 #include <asm/mmu_context.h>
@@ -93,9 +94,10 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 	/* The host process goes on with this program (hosted_activate_mm). */
 	bool going_on = mm->context.host_at;
 	unsigned long address;
+	int error = hosted_sigpage_setup(mm);
 
-	if (!length)
-		return 0;
+	if (error || !length)
+		return error;
 	/* A new host process makes a new host thread, whose pages are set aside when it runs. */
 	if (!going_on)
 		thread->host_pages = 0;

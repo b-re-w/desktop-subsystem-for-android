@@ -22,6 +22,8 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 
 	if (!mm || faulthandler_disabled())
 		return -EFAULT;
+	/* A tag in the address (ARM64's top byte) is no part of where the memory is. */
+	address = untagged_addr(address);
 	if (own)
 		flags |= FAULT_FLAG_USER | FAULT_FLAG_INTERRUPTIBLE;
 	if (access & HOSTED_ACCESS_WRITE) {

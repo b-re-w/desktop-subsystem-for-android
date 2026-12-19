@@ -2,7 +2,10 @@
 #ifndef _UAPI_ASM_HOSTED_UNISTD_H
 #define _UAPI_ASM_HOSTED_UNISTD_H
 
-/* x86-64's numbers, generated from the kernel's own table. */
+/*
+ * The host processor's numbers, generated from the kernel's own table
+ * (kernel/Makefile.syscalls).
+ */
 #include <asm/unistd_64.h>
 
 #endif

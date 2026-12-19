@@ -3,21 +3,24 @@
 #define _ASM_HOSTED_HOST_H
 
 /*
- * What the host process gives the kernel when it starts it. The kernel is x86-64 System V
- * code whatever the host is, so every call here is a System V call that the host process
- * answers.
+ * What the host process gives the kernel when it starts it. The kernel is code of the host's
+ * processor in the calling convention Linux has there (System V on x86-64, AAPCS64 on ARM64)
+ * whatever the host's operating system is, so every call here is such a call that the host
+ * process answers.
  */
 /* Why a guest thread left its code. */
 struct hosted_left {
 	unsigned long reason;
 	/*
-	 * HOSTED_LEFT_MEMORY: the address that was touched. HOSTED_LEFT_FAULT with the debug
-	 * exception (1): what the processor says of it, as the bits of DR6 (0 when it said nothing).
+	 * HOSTED_LEFT_MEMORY: the address that was touched. HOSTED_LEFT_FAULT on x86-64 with the
+	 * debug exception (1): what the processor says of it, as the bits of DR6 (0 when it said
+	 * nothing). HOSTED_LEFT_FAULT on ARM64: the address the exception was about (FAR), or 0.
 	 */
 	unsigned long address;
 	/*
-	 * HOSTED_LEFT_MEMORY: HOSTED_ACCESS_* of the touch. HOSTED_LEFT_FAULT: the vector.
-	 * HOSTED_LEFT_BROKEN: what the call returned, and `address` holds its number.
+	 * HOSTED_LEFT_MEMORY: HOSTED_ACCESS_* of the touch. HOSTED_LEFT_FAULT: the vector on x86-64,
+	 * the syndrome (ESR) on ARM64. HOSTED_LEFT_BROKEN: what the call returned, and `address`
+	 * holds its number.
 	 */
 	unsigned long detail;
 };
@@ -58,9 +61,6 @@ struct hosted_left {
 #define HOSTED_PASS_WRITE_AT	8UL
 #define HOSTED_PASS_SYNC	16UL
 #define HOSTED_PASS_IOCTL	32UL
-
-/* What guest_debug gives a thread: DR0 to DR3, then DR7. */
-#define HOSTED_DEBUG_WORDS	5
 
 /*
  * What the host says of a file. The id and the moment it was made name it while it exists. A
@@ -165,8 +165,12 @@ struct hosted_network {
 #define HOSTED_NETWORK_TEMPORARY	1	/* made up for a while */
 #define HOSTED_NETWORK_DEPRECATED	2	/* not for new connections */
 
-/* struct pt_regs, then the FS base and the GS base. */
-#define HOSTED_REGISTERS	23
+/* HOSTED_REGISTERS and HOSTED_DEBUG_WORDS are the processor's. */
+#ifdef CONFIG_HOSTED_ARM64
+#include <asm/processor_arm64.h>
+#else
+#include <asm/processor_x86_64.h>
+#endif
 
 /*
  * The table itself: every value and call the host gives, in the order they lie in memory. It is

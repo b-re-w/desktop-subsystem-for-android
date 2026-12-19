@@ -101,7 +101,9 @@ pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Reques
             },
             // A program of the host cannot give its threads the processor's debug registers on
             // its own; the kernel hears that the processor did not take them.
-            Reply::SetDebug(_) => Request::DebugSet { taken: false },
+            Reply::SetDebug(_) | Reply::SetDebugPairs(_) => Request::DebugSet { taken: false },
+            // Nor its pointer authentication keys, which the host's kernel chooses for it.
+            Reply::SetKeys { .. } => Request::KeysSet { taken: false },
             Reply::Renew {
                 changes_at,
                 changes_pages,

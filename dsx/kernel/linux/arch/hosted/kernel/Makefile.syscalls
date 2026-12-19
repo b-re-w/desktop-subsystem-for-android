@@ -1,7 +1,16 @@
 # SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 #
-# A guest process runs x86-64 programs unchanged, so its system calls have x86-64's numbers.
-# The table is the kernel's own, read where it is.
+# A guest process runs the host processor's programs unchanged, so its system calls have that
+# processor's numbers: x86-64's or ARM64's. The table is the kernel's own, read where it is:
+# x86-64's own list, or the common one that ARM64 uses.
+#
+# The kernel's configuration is not read where this file is, so the processor is the one the
+# compiler targets, as in Kconfig (HOSTED_ARM64).
 
+ifneq ($(filter aarch64%,$(CLANG_TARGET_FLAGS_hosted)),)
+syscalltbl := $(srctree)/scripts/syscall.tbl
+syscall_abis_64 := common 64 renameat rlimit memfd_secret
+else
 syscalltbl := $(srctree)/arch/x86/entry/syscalls/syscall_64.tbl
 syscall_abis_64 := common 64
+endif

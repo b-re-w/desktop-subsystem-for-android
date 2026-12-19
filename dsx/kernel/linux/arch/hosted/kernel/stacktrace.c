@@ -48,9 +48,9 @@ noinline void arch_stack_walk(stack_trace_consume_fn consume, void *cookie,
 
 	if (regs && user_mode(regs))
 		return;
-	if (regs && regs->bp) {
+	if (regs && frame_pointer(regs)) {
 		task = current;
-		at = regs->bp;
+		at = frame_pointer(regs);
 	} else if (!task || task == current) {
 		task = current;
 		at = (unsigned long)__builtin_frame_address(0);
@@ -58,9 +58,10 @@ noinline void arch_stack_walk(stack_trace_consume_fn consume, void *cookie,
 		unsigned long sp = READ_ONCE(task->thread.sp);
 		const struct hosted_switch_frame *left = (void *)sp;
 
-		if (!on_stack(task, sp, sizeof(*left)) || !consume(cookie, READ_ONCE(left->ip)))
+		if (!on_stack(task, sp, sizeof(*left)) ||
+		    !consume(cookie, READ_ONCE(left->hosted_frame_lr)))
 			return;
-		at = READ_ONCE(left->bp);
+		at = READ_ONCE(left->hosted_frame_fp);
 	}
 	while (on_stack(task, at, sizeof(struct record))) {
 		const struct record *record = (void *)at;

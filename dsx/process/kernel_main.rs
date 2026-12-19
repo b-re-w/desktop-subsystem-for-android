@@ -47,18 +47,27 @@
 //! which is the kernel's own, and how much guest processes share. With the private memory of
 //! each guest process, that is all the guest uses, each page counted once.
 
-#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 #[cfg_attr(windows, path = "kernel_main.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "kernel_main.linux.rs")]
 mod host;
 
 use std::process::ExitCode;
 
-#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 use dsx_process::devices;
 
 /// Files of the host the kernel's process reads besides its own.
-#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 struct Reads<'a> {
     /// The archive of the guest's first files.
     first_files: Option<&'a std::path::Path>,
@@ -66,7 +75,10 @@ struct Reads<'a> {
     devices: Option<&'a std::path::Path>,
 }
 
-#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 fn inside(
     name: &str,
     machine: &[String],
@@ -146,7 +158,10 @@ fn inside(
     Ok(ended)
 }
 
-#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 fn main() -> ExitCode {
     use dsx_kernel::links::{Keeper, Program};
     use dsx_kernel::start::{run_image, Ended, Options};
@@ -369,7 +384,10 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(not(all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
+#[cfg(not(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "linux", target_arch = "x86_64")
+)))]
 fn main() -> ExitCode {
     eprintln!("this host has no compartments to run a guest's processes in yet");
     ExitCode::from(2)

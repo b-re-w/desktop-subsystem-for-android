@@ -109,9 +109,17 @@ pub(super) fn reach(thread: &Thread) {
 extern "C" fn taken(_signal: c_int, _info: *mut libc::siginfo_t, context: *mut c_void) {
     // SAFETY: the system passes a context that lives until this returns.
     let context = unsafe { &mut *context.cast::<libc::ucontext_t>() };
-    let registers = &mut context.uc_mcontext.gregs;
+    if let Some((at, sp)) = bring(&frame(context)) {
+        go_on(context, at, sp);
+    }
+}
+
+/// The registers of the thread the signal stopped, in the order of the kernel's `struct pt_regs`.
+#[cfg(target_arch = "x86_64")]
+fn frame(context: &libc::ucontext_t) -> Frame {
+    let registers = &context.uc_mcontext.gregs;
     let at = |register: c_int| registers[register as usize] as u64;
-    let frame: Frame = [
+    [
         at(libc::REG_R15),
         at(libc::REG_R14),
         at(libc::REG_R13),
@@ -133,9 +141,31 @@ extern "C" fn taken(_signal: c_int, _info: *mut libc::siginfo_t, context: *mut c
         at(libc::REG_EFL),
         at(libc::REG_RSP),
         0,
-    ];
-    if let Some((ip, sp)) = bring(&frame) {
-        registers[libc::REG_RIP as usize] = ip as i64;
+    ]
+}
+
+#[cfg(target_arch = "aarch64")]
+fn frame(context: &libc::ucontext_t) -> Frame {
+    let registers = &context.uc_mcontext;
+    let mut frame = [0; super::FRAME];
+    frame[..31].copy_from_slice(&registers.regs);
+    frame[super::SP] = registers.sp;
+    frame[super::PC] = registers.pc;
+    frame[super::PSTATE] = registers.pstate;
+    frame
+}
+
+/// Has the thread go on at `at` with its stack pointer at `sp` when the handler returns.
+fn go_on(context: &mut libc::ucontext_t, at: u64, sp: u64) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let registers = &mut context.uc_mcontext.gregs;
+        registers[libc::REG_RIP as usize] = at as i64;
         registers[libc::REG_RSP as usize] = sp as i64;
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        context.uc_mcontext.pc = at;
+        context.uc_mcontext.sp = sp;
     }
 }
