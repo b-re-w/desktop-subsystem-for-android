@@ -457,14 +457,12 @@ fn fr51_a_file_opened_direct_goes_past_the_host_cache() {
     assert!(on_host[..PAGE].iter().all(|&byte| byte == 0));
 
     // The host's cache is not between: it takes only whole sectors at their places, which a
-    // file read through the cache would take at any place.
+    // file read through the cache would take at any place. (Where in memory the bytes go is
+    // not checked: Linux takes any place a disk's controller can reach, one byte apart on
+    // some, and the kernel's pages begin at a page anyway.)
     assert!(
         folders.write(open, 1, &page[..PAGE]).is_err(),
         "a write at byte 1"
-    );
-    assert!(
-        folders.read(open, 0, &mut page[1..PAGE + 1]).is_err(),
-        "a read into byte 1"
     );
     assert!(
         folders.write(open, 0, &page[..100]).is_err(),
