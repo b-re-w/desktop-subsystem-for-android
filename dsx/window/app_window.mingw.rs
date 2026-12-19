@@ -8,11 +8,15 @@
 //! `splash` is what a window shows before its app's first frame, `live_icon` the app's icon as
 //! it changes while its windows are open, `thumb_bar` the media buttons under the window's
 //! taskbar thumbnail, and `screenshot` takes a picture of the window's app.
+//! `key_mapping` turns keys into touches on the app's window by the user's key map, and
+//! `system_menu` and `window_menu` are the window's menu, Windows' items and the guest's.
 
 #[path = "app_window/accessibility.mingw.rs"]
 pub mod accessibility;
 #[path = "app_window/ime.mingw.rs"]
 pub mod ime;
+#[path = "app_window/key_mapping.mingw.rs"]
+pub mod key_mapping;
 #[path = "app_window/keys.mingw.rs"]
 pub mod keys;
 #[path = "app_window/live_icon.mingw.rs"]
@@ -23,9 +27,13 @@ pub mod pointer_lock;
 pub mod screenshot;
 #[path = "app_window/splash.mingw.rs"]
 pub mod splash;
+#[path = "app_window/system_menu.mingw.rs"]
+pub mod system_menu;
 #[path = "app_window/text_store.mingw.rs"]
 pub mod text_store;
 #[path = "app_window/thumb_bar.mingw.rs"]
 pub mod thumb_bar;
 #[path = "app_window/tsf.mingw.rs"]
 pub mod tsf;
+#[path = "app_window/window_menu.mingw.rs"]
+pub mod window_menu;

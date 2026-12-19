@@ -16,10 +16,10 @@
 //! The items speak the user's display language when the subsystem has it, else English
 //! (`dsx_base::ui_language`).
 
-use dsa_host_core::compositor::window_hosts::MenuAction;
-use dsa_host_core::ui_language::UiLanguage;
+use crate::compositor::window_hosts::MenuAction;
+use crate::compositor::window_menu::{guest_items, GuestItem};
+use dsx_base::ui_language::UiLanguage;
 use dsx_base::ui_text::window_menu::menu_text as shared_menu_text;
-use dsx_window::compositor::window_menu::{guest_items, GuestItem};
 
 /// One entry of the guest part of the system menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -323,7 +323,7 @@ pub fn label(text: &MenuText, item: SystemMenuItem) -> Option<&'static str> {
 /// The menu's words in the user's display language.
 #[cfg(windows)]
 pub fn display_text() -> MenuText {
-    menu_text(crate::ui_language::user_language())
+    menu_text(dsx_base::ui_language::host::user_language())
 }
 
 /// Makes the guest part of `hwnd`'s system menu again: the entries [`items`] gives for
@@ -453,7 +453,7 @@ mod tests {
 
     #[test]
     fn fr17_the_system_menu_speaks_every_language() {
-        use crate::ui_language::assert_translation;
+        use dsx_base::ui_language::host::assert_translation;
         let english = menu_text(UiLanguage::English);
         for language in UiLanguage::ALL {
             let text = menu_text(language);

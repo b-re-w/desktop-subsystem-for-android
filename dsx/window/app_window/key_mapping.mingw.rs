@@ -1,8 +1,8 @@
 //! The keyboard to touch map on an app's windows: the window host's side of
-//! [`dsa_host_core::key_map`].
+//! [`crate::key_map`].
 //!
 //! The window host watches the user's maps on the service's local API
-//! ([`dsa_host_core::key_map_follow`]), so the Games page's switch, an import or a deletion
+//! ([`crate::key_map_follow`]), so the Games page's switch, an import or a deletion
 //! reaches open windows the moment it is made. What the map does with each key and mouse button, the shortcuts, the
 //! editor and what the overlay shows are [`KeyMapWindows`]'s; this file is the Windows part:
 //! the UI thread's message loop hands every key and mouse button message of a task window to
@@ -24,7 +24,7 @@
 //!
 //! While a text field of the app has the focus, the map takes no key, so the user can type.
 //!
-//! `dsa key` presses keys in a task window through the window manager ([`press_keys`]): they go
+//! The command line's key command presses keys in a task window through the window manager ([`press_keys`]): they go
 //! through the same map, without the shortcuts, whether or not the window has the focus, and
 //! the window is never activated for them.
 
@@ -34,19 +34,19 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use dsa_host_core::compositor::caption::CaptionLayout;
-use dsa_host_core::input::{InputEvent, PointerEvent};
-use dsa_host_core::key_map::{
+use crate::compositor::caption::CaptionLayout;
+use crate::input::{InputEvent, PointerEvent};
+use crate::key_map::{
     EditorPart, KeyMap, KeyMapModel, KeyMapOwner, MapEnd, Modifiers, PadInput, ShortcutStyle,
 };
-use dsa_host_core::key_map_follow::{self, KeyMapFeed};
-use dsa_host_core::key_map_hud::{self, Align, CaptionKeyMap, KeyMapCell, KeyMapCells, Prim};
-use dsa_host_core::key_map_windows::{
+use crate::key_map_follow::{self, KeyMapFeed};
+use crate::key_map_hud::{self, Align, CaptionKeyMap, KeyMapCell, KeyMapCells, Prim};
+use crate::key_map_windows::KeyMapWindows;
+use crate::key_map_windows::{
     EditorCommand, EditorMenuEntry, Effects, MouseCapture, MouseState, NOTE_TIME,
 };
-use dsa_host_core::keys::{KeyEvent, KeysOutcome};
-use dsa_host_core::ui_text::key_map::{hud_text, key_map_text, HudText, KeyMapText};
-use dsx_window::key_map_windows::KeyMapWindows;
+use crate::keys::{KeyEvent, KeysOutcome};
+use dsx_base::ui_text::key_map::{hud_text, key_map_text, HudText, KeyMapText};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
@@ -77,9 +77,9 @@ use crate::compositor::fluent_menu::{self, MenuEntry, MenuItem};
 use crate::compositor::log::{input_trace, input_trace_on, note, CompositorLogger};
 use crate::window_names::WindowNames;
 
-pub use dsa_host_core::key_map_windows::TaskFrame;
+pub use crate::key_map_windows::TaskFrame;
 
-/// The `WM_SYSCOMMAND` of the window menu's "Key mapping" item, beside the Android items'
+/// The `WM_SYSCOMMAND` of the window menu's "Key mapping" item, beside the guest's items'
 /// (which end at 0xE060), with its low four bits zero as Windows wants.
 pub const MENU_COMMAND: u32 = 0xE070;
 
@@ -156,11 +156,11 @@ pub fn map_changed_message(names: &WindowNames) -> u32 {
 }
 
 fn text() -> KeyMapText {
-    key_map_text(crate::ui_language::user_language())
+    key_map_text(dsx_base::ui_language::host::user_language())
 }
 
 fn words() -> HudText {
-    hud_text(crate::ui_language::user_language())
+    hud_text(dsx_base::ui_language::host::user_language())
 }
 
 /// Draws a task window's title bar again, for its key map cells.
@@ -416,7 +416,7 @@ pub fn text_field(window: isize, focused: bool) {
 /// The window can no longer count on hearing the releases of what the map holds (it lost the
 /// keyboard focus, a loop of the system's own took over its keys, another window took the
 /// mouse): the touches the map holds lift, as
-/// [`dsa_host_core::key_map::TouchMapper::end`] says for `why`.
+/// [`crate::key_map::TouchMapper::end`] says for `why`.
 pub fn ended(window: isize, why: MapEnd) {
     with_state(|state| {
         let frame_of = state.frame_of;
@@ -454,7 +454,7 @@ pub fn view_lost(window: isize) {
     });
 }
 
-/// Keys `dsa key` presses in a task window (`down`), or releases, as the keyboard's would
+/// Keys the command line's key command presses in a task window (`down`), or releases, as the keyboard's would
 /// there: through the window's key map, which touches for a key it takes and sends the others
 /// to the app as key events. Nothing activates or focuses the window. How the window took
 /// them, for the press's answer; `None` when no key map runs for the window, and the caller
@@ -612,9 +612,9 @@ unsafe fn wheel_message(hwnd: HWND, delta: i16) -> bool {
         return false;
     }
     let button = if delta > 0 {
-        dsa_host_core::key_map::WHEEL_UP
+        crate::key_map::WHEEL_UP
     } else {
-        dsa_host_core::key_map::WHEEL_DOWN
+        crate::key_map::WHEEL_DOWN
     };
     let editing = with_state(|state| {
         if !state.host.editing(hwnd as isize) {
@@ -684,7 +684,7 @@ impl State {
         }
     }
 
-    /// Sends the keys of `dsa key` the map did not take to the guest, after its touches.
+    /// Sends the keys of the key command the map did not take to the guest, after its touches.
     fn send_keys(&self, events: &[KeyEvent]) {
         for event in events {
             let _ = self.events.send(InputEvent::Key(*event));
@@ -1510,8 +1510,8 @@ mod tests {
 
     #[test]
     fn fr44_the_editor_is_opened_by_a_window_menu_command_windows_does_not_use() {
-        // An Android item's ID: low four bits zero, below Windows' own 0xF000 commands, and
-        // none of the Android items'.
+        // A guest item's ID: low four bits zero, below Windows' own 0xF000 commands, and
+        // none of the guest's items'.
         const { assert!(MENU_COMMAND & 0xF == 0 && MENU_COMMAND < 0xF000) };
         for item in super::super::system_menu::ALL {
             assert_ne!(super::super::system_menu::command(item), MENU_COMMAND);

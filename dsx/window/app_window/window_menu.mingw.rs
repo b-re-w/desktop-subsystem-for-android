@@ -24,7 +24,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::system_menu::{self, MenuText, SystemMenuItem};
 use crate::compositor::fluent_menu::{MenuEntry, MenuItem};
-use dsa_host_core::ui_language::UiLanguage;
+use dsx_base::ui_language::UiLanguage;
 
 /// `SC_MOUSEMENU`: the system menu opened by the mouse, which windows-sys does not name.
 const SC_MOUSEMENU: u32 = 0xF090;
@@ -450,16 +450,16 @@ pub unsafe fn show(hwnd: HWND, opening: Opening, cell: (i32, i32, u32, u32), res
         resizable,
         new_window: has_new_window(hwnd),
     };
-    let language = crate::ui_language::user_language();
+    let language = dsx_base::ui_language::host::user_language();
     let text = window_text(language);
     let mut menu = entries(&state, &text, &system_menu::menu_text(language));
     // The key map's editor, which opens over the game.
     menu.push(MenuEntry::Item(
         MenuItem::new(
             super::key_mapping::MENU_COMMAND,
-            dsa_host_core::ui_text::key_map::key_map_text(language).menu_item,
+            dsx_base::ui_text::key_map::key_map_text(language).menu_item,
         )
-        .with_shortcut(dsa_host_core::key_map::MapShortcut::Edit.keys()),
+        .with_shortcut(crate::key_map::MapShortcut::Edit.keys()),
     ));
     let (x, y) = anchor_point(hwnd, opening, cell_bottom_left);
     let chosen = crate::compositor::fluent_menu::show(crate::compositor::fluent_menu::Request {
@@ -747,7 +747,7 @@ mod tests {
 
     #[test]
     fn fr17_the_window_menu_speaks_every_language_with_one_key_per_item() {
-        use crate::ui_language::assert_translation;
+        use dsx_base::ui_language::host::assert_translation;
         let normal = WindowState {
             resizable: true,
             new_window: true,
