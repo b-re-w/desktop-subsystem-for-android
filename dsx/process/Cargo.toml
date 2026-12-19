@@ -57,6 +57,12 @@ windows-sys = { version = "0.61", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 # The container: namespaces, Landlock and seccomp.
 libc = "0.2"
+# The guest's devices that the kernel's process uses itself: sound, video, cameras, sensors;
+# and the names the camera's portal shows.
+dsx-base.workspace = true
+dsx-hal.workspace = true
+# The container's own scope in the user's service manager, made over the session bus.
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # The test of the container tries what is refused inside.
