@@ -7,4 +7,9 @@
 /* Whether the bytes of the page at `page` are in a process's memory: see mm/own.c. */
 bool hosted_page_elsewhere(const void *page);
 
+struct mm_struct;
+
+/* Lets go of the pieces of memory that held pages of `mm` alone, as it ends: see mm/own.c. */
+void hosted_own_pieces_end(struct mm_struct *mm);
+
 #endif

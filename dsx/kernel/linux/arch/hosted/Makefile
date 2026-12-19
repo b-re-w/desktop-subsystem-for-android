@@ -28,6 +28,11 @@ LDFLAGS_vmlinux += --error-limit=0
 # Who calls the one that answers gets ours instead, __wrap_dev_ifconf() in net/network.c.
 LDFLAGS_vmlinux += --wrap=dev_ifconf
 
+# The kernel's rtnetlink answers who asks for its links, or for its IPv4 or IPv6 addresses alone,
+# in functions of its own. The call that begins such an answer, and the one that goes through what
+# a program sent it, come to net/network.c first, which adds the host's networks to the answer.
+LDFLAGS_vmlinux += --wrap=__netlink_dump_start --wrap=netlink_rcv_skb
+
 # Reading and writing another process's memory reaches a page that is that process's own where it
 # is, in mm/uaccess.c, rather than bringing it into the kernel's memory for good.
 LDFLAGS_vmlinux += --wrap=access_remote_vm --wrap=access_process_vm
@@ -38,3 +43,7 @@ LDFLAGS_vmlinux += --wrap=unpin_user_page --wrap=unpin_user_pages \
 		   --wrap=unpin_user_pages_dirty_lock --wrap=unpin_user_page_range_dirty_lock \
 		   --wrap=unpin_user_folio --wrap=unpin_folio --wrap=unpin_folios \
 		   --wrap=sys_vmsplice
+
+# A page that a plain get_user_pages() brought goes home when the task that took it returns to its
+# program, in mm/own.c.
+LDFLAGS_vmlinux += --wrap=iov_iter_get_pages2 --wrap=iov_iter_get_pages_alloc2

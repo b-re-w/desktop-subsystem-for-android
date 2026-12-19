@@ -1127,8 +1127,12 @@ impl TaskWindow {
             let rect = CGRect {
                 origin: CGPoint::default(),
                 size: CGSize {
-                    width: points.0.max(min_content_points(scale, None, None).0),
-                    height: points.1.max(min_content_points(scale, None, None).1),
+                    width: points.0.max(
+                        min_content_points(&dsa_host_core::DISPLAY_MODEL, scale, None, None).0,
+                    ),
+                    height: points.1.max(
+                        min_content_points(&dsa_host_core::DISPLAY_MODEL, scale, None, None).1,
+                    ),
                 },
             };
             let allocated: Allocated<AnyObject> = msg_send![window_class, alloc];
@@ -1148,7 +1152,7 @@ impl TaskWindow {
             let _: () = msg_send![&*window, setTitleVisibility: TITLE_HIDDEN];
             let native_title = ns_string(title);
             let _: () = msg_send![&*window, setTitle: &*native_title];
-            let min = min_content_points(scale, None, None);
+            let min = min_content_points(&dsa_host_core::DISPLAY_MODEL, scale, None, None);
             let min = CGSize {
                 width: min.0,
                 height: min.1,
@@ -1401,7 +1405,13 @@ impl TaskWindow {
         // (FrameFollow::strips_filled): while a zoom waits for the app, the last frame is shown
         // with nothing drawn around it, as on every host.
         let fill = if !self.overlay && self.follow.strips_filled(placement) {
-            fill_colour(self.overlay, sample, None, system_dark)
+            fill_colour(
+                &dsa_host_core::DISPLAY_MODEL,
+                self.overlay,
+                sample,
+                None,
+                system_dark,
+            )
         } else {
             None
         };
@@ -1913,7 +1923,7 @@ impl TaskWindow {
         unsafe {
             let scale: f64 = msg_send![&*self.window, backingScaleFactor];
             // The smallest client area every host gives a task window.
-            let min = min_content_points(scale, max, min);
+            let min = min_content_points(&dsa_host_core::DISPLAY_MODEL, scale, max, min);
             let min = CGSize {
                 width: min.0,
                 height: min.1,

@@ -12,12 +12,10 @@
 //! of the frame's content and the layer never scales it, so while the guest catches up with
 //! a resize the window shows the last frame one to one rather than stretched ([`sizing`]).
 
-pub mod frame_gate;
+pub use dsx_window::compositor::{frame_gate, sizing, title_bar};
 // The frames read back, the frame surfaces and their Mach messages are the shared core's.
 pub use dsx_window::compositor::read_back_frames as frames;
 pub mod screenshot;
-pub mod sizing;
-pub mod title_bar;
 pub mod window_menu;
 
 #[cfg(target_os = "macos")]
@@ -27,7 +25,7 @@ pub mod key_map;
 #[cfg(target_os = "macos")]
 pub mod menu_bar;
 #[cfg(target_os = "macos")]
-pub mod metal;
+pub use dsx_window::compositor::metal;
 #[cfg(target_os = "macos")]
 pub mod renderer;
 #[cfg(target_os = "macos")]

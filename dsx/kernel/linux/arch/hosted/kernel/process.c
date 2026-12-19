@@ -90,6 +90,8 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 		if (args->flags & CLONE_SETTLS)
 			thread->fsbase = args->tls;
 		thread->guest = 0;
+		/* The parent's work to send pages home is its own (mm/own.c). */
+		thread->home_armed = false;
 		thread->whole = true;
 		thread->changed = true;
 		thread->in_syscall = false;

@@ -25,6 +25,8 @@ dsx-transport.workspace = true
 # A user's window settings for each app are kept as JSON, and a key map is exported as JSON.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Each background app's notification area icon has a GUID made from a SHA-256 of its package.
+sha2 = "0.11"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The frame surfaces (IOSurface) are made through Objective-C messages, and the Mach service
@@ -67,6 +69,13 @@ windows-sys = { version = "0.61", features = [
 windows-core = "0.62"
 windows-numerics = "0.3"
 windows = { version = "0.62", features = [
+    # The media controls of the apps that run in the background: SystemMediaTransportControls for
+    # a hidden window, with album art from a stream.
+    "Foundation",
+    "Media",
+    "Storage",
+    "Storage_Streams",
+    "Win32_System_WinRT",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Direct2D",

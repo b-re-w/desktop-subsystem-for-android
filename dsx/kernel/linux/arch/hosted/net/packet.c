@@ -16,6 +16,8 @@
  */
 
 #include <linux/bpf-cgroup.h>
+#include <linux/icmp.h>
+#include <linux/icmpv6.h>
 #include <linux/init.h>
 #include <linux/ip.h>
 #include <linux/ipv6.h>
@@ -64,11 +66,40 @@ static void put_v6(struct sk_buff *skb, const void *from, const void *to, u8 pro
 	skb->protocol = htons(ETH_P_IPV6);
 }
 
-static void put_ports(struct sk_buff *skb, u8 protocol, __be16 from, __be16 to, size_t length)
+/* How long the header after the IP header is. */
+static int ports_length(u8 protocol)
 {
+	switch (protocol) {
+	case IPPROTO_UDP:
+		return sizeof(struct udphdr);
+	case IPPROTO_ICMP:
+	case IPPROTO_ICMPV6:
+		return sizeof(struct icmphdr);
+	default:
+		return sizeof(struct tcphdr);
+	}
+}
+
+/*
+ * The header after the IP header. A ping socket's port is the number its echo requests have, and
+ * what comes to it is an answer.
+ */
+static void put_ports(struct sk_buff *skb, u8 protocol, bool out, __be16 from, __be16 to,
+		      size_t length)
+{
+	struct icmphdr *icmp;
 	struct tcphdr *tcp;
 	struct udphdr *udp;
 
+	if (protocol == IPPROTO_ICMP || protocol == IPPROTO_ICMPV6) {
+		icmp = skb_put_zero(skb, sizeof(*icmp));
+		if (protocol == IPPROTO_ICMP)
+			icmp->type = out ? ICMP_ECHO : ICMP_ECHOREPLY;
+		else
+			icmp->type = out ? ICMPV6_ECHO_REQUEST : ICMPV6_ECHO_REPLY;
+		icmp->un.echo.id = out ? from : to;
+		return;
+	}
 	if (protocol == IPPROTO_UDP) {
 		udp = skb_put_zero(skb, sizeof(*udp));
 		udp->source = from;
@@ -89,7 +120,7 @@ struct sk_buff *hosted_packet(struct sock *sk, const struct hosted_address *peer
 {
 	int head = peer->ipv6 ? sizeof(struct ipv6hdr) : sizeof(struct iphdr);
 	u8 protocol = sk->sk_protocol;
-	int ports = protocol == IPPROTO_UDP ? sizeof(struct udphdr) : sizeof(struct tcphdr);
+	int ports = ports_length(protocol);
 	struct sk_buff *skb = alloc_skb(head + ports + room, GFP_ATOMIC | __GFP_NOWARN);
 	__be16 here_port = inet_sk(sk)->inet_sport, peer_port = htons(peer->port);
 	const void *here = &inet_sk(sk)->inet_saddr;
@@ -102,7 +133,8 @@ struct sk_buff *hosted_packet(struct sock *sk, const struct hosted_address *peer
 	(peer->ipv6 ? put_v6 : put_v4)(skb, out ? here : peer->bytes, out ? peer->bytes : here,
 				       protocol, ports + length);
 	skb_set_transport_header(skb, head);
-	put_ports(skb, protocol, out ? here_port : peer_port, out ? peer_port : here_port, length);
+	put_ports(skb, protocol, out, out ? here_port : peer_port, out ? peer_port : here_port,
+		  length);
 	/* The host looks at the sums, and makes them. */
 	skb->ip_summed = CHECKSUM_UNNECESSARY;
 	skb->dev = hosted_network_device(here, peer->ipv6);

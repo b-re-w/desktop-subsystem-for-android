@@ -20,6 +20,7 @@
 //! with another processor needs a compartment for the kernel too, which is not written.
 
 pub mod datagrams;
+pub mod echoes;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 pub mod fault;
 pub mod image;

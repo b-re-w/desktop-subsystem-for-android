@@ -89,6 +89,32 @@ struct hosted_address {
 };
 
 /*
+ * An echo request of ICMP that goes through the host, or what came back for one. The host makes
+ * the request's header itself and has no socket for it, so the guest says the parts it numbers.
+ */
+struct hosted_echo {
+	struct hosted_address peer;	/* where it goes, or who answered or told of an error */
+	struct hosted_address target;	/* where the request that came back went */
+	unsigned short sequence;	/* the request's, as the program numbered it */
+	unsigned char ttl;		/* hops it may take, or the answer had left (0: unsaid) */
+	unsigned char tos;
+	unsigned char dont_fragment;
+	unsigned char type;		/* of the answer, as ICMP or ICMPv6 has it */
+	unsigned char code;
+	unsigned char options_length;	/* how many bytes of `options` are IPv4's options */
+	unsigned int info;		/* what an error says more: the size that fits, or 0 */
+	/*
+	 * How many bytes the requests of the socket that wait for their answers may keep: the
+	 * socket's send buffer, as its program set it. A request waits until its answer comes, or
+	 * until its socket is closed or its requests keep more than that: the oldest are given up
+	 * on then, and a send never fails for it.
+	 */
+	unsigned int room;
+	/* The options of IPv4 of the request, or of its answer, as the header has them. */
+	unsigned char options[40];
+};
+
+/*
  * An address of the host's on one of its networks. The network has the number `index` with the
  * host and is called `name` in the guest.
  */
@@ -506,6 +532,22 @@ struct hosted_host {
 	 */
 	long (*proxy_open)(unsigned long thread);
 	/*
+	 * Echo requests of ICMP (IPv4) or ICMPv6 (`ipv6`), which the process of the guest thread
+	 * `thread` sends to the host, any one there is. echo_open returns a number as for a
+	 * connection, or a negative error number; link_close is as for one, and the same interrupt
+	 * tells of news. echo_send sends `length` bytes after the request's header, as `echo` says,
+	 * for the guest thread `thread`, whose process opens the host another handle for the socket
+	 * when there is to be one: 0, or a negative error number. echo_receive takes what came
+	 * back for one into `echo`, and the bytes of an answer into `to`: their length, or a
+	 * negative error number. -EAGAIN when nothing is there; only such a call has the interrupt
+	 * tell of the next one.
+	 */
+	long (*echo_open)(unsigned long thread, unsigned long ipv6);
+	long (*echo_send)(unsigned long link, unsigned long thread, const struct hosted_echo *echo,
+			  const void *bytes, unsigned long length);
+	long (*echo_receive)(unsigned long link, struct hosted_echo *echo, void *to,
+			     unsigned long room);
+	/*
 	 * The bytes of a page that one process alone uses, where the host keeps them: in that
 	 * process's memory (page_owners). page_reach reads (`write` 0) or writes `length` bytes
 	 * at `bytes`, of the kernel's own, from byte `at` of the kernel's memory, inside one page.
@@ -538,11 +580,22 @@ struct hosted_host {
 	/*
 	 * The page at `at`, whose bytes are in the kernel's memory, goes into the memory of the
 	 * process of the address space `space`, the only one that maps it, at `address`: the kernel
-	 * pinned it to use it and is done. Its count is frozen meanwhile. 0 when the host did not,
-	 * and the page stays where it is.
+	 * took it to use it and is done. No table maps it meanwhile (a migration entry stands in
+	 * for it) and its count is frozen, so nothing touches it while the host waits for the
+	 * process to copy it. 0 when the host did not, and the page stays where it is.
 	 */
 	unsigned long (*page_home)(unsigned long at, unsigned long space, unsigned long address);
+	/*
+	 * The piece of the kernel's memory at `at` (HOSTED_PIECE_SHIFT) holds pages of the process
+	 * of the address space `space` alone, which only that process and the kernel map: the
+	 * host counts it as that process's own while no other process was given it. With `space`
+	 * 0 it does not any more.
+	 */
+	void (*piece_own)(unsigned long at, unsigned long space);
 };
+
+/* A piece of the kernel's memory, which the host gives a process as a whole. */
+#define HOSTED_PIECE_SHIFT	16
 
 #define HOSTED_WORD_CMPXCHG	16UL
 

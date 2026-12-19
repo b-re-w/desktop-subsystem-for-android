@@ -505,6 +505,7 @@ fn nfr1_the_kernels_own_pieces_are_told_apart_from_those_processes_share() {
     let shared = KernelMemory {
         alone: VIEW,
         shared: VIEW,
+        own: 0,
     };
     assert_eq!(
         guest.guests.memory(),
@@ -516,7 +517,48 @@ fn nfr1_the_kernels_own_pieces_are_told_apart_from_those_processes_share() {
         guest.guests.memory(),
         KernelMemory {
             alone: 0,
-            shared: VIEW
+            shared: VIEW,
+            own: 0
+        }
+    );
+}
+
+/// A piece that the kernel keeps for pages of one process alone counts as that process's own
+/// while no other process was given it, and as shared once one is; one the kernel lets go of
+/// counts as before.
+#[test]
+fn nfr1_a_piece_of_one_process_alone_counts_as_its_own() {
+    let Some(guest) = Adders::new() else { return };
+    let (space, thread) = guest.process(0);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    guest.guests.own_piece(0, Some(space));
+    assert_eq!(
+        guest.guests.memory(),
+        KernelMemory {
+            alone: 0,
+            shared: 0,
+            own: VIEW
+        },
+        "the piece holds the pages of the one process given it"
+    );
+    let (_, other) = guest.process(1);
+    assert_eq!(guest.add(other), Left::Syscall);
+    assert_eq!(
+        guest.guests.memory(),
+        KernelMemory {
+            alone: 0,
+            shared: VIEW,
+            own: 0
+        },
+        "another process was given the piece"
+    );
+    guest.guests.own_piece(0, None);
+    assert_eq!(
+        guest.guests.memory(),
+        KernelMemory {
+            alone: 0,
+            shared: VIEW,
+            own: 0
         }
     );
 }

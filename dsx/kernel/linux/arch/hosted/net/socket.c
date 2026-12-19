@@ -32,9 +32,11 @@
 #include <linux/tcp.h>
 #include <linux/uaccess.h>
 #include <net/addrconf.h>
+#include <net/fib_rules.h>
 #include <net/inet_common.h>
 #include <net/inet_hashtables.h>
 #include <net/ip.h>
+#include <net/ip6_fib.h>
 #include <net/ip6_route.h>
 #include <net/ip_fib.h>
 #include <net/ipv6.h>
@@ -101,7 +103,41 @@ static bool group_leaves(struct sock *sk, int number, int groups_on)
  * leads there, as a program's VPN does (TUN), or when its rules forbid it, as they do for a program
  * that may reach nothing but through a VPN: the kernel then takes it there, or says no. The host is
  * the way to everywhere else, which the guest has no route for.
+ *
+ * A rule that says "unreachable" is both. Android's netd ends its rules with one for everything
+ * that no network of the guest's own took, and that is the guest having no route. One that picks
+ * what it is for (a user, a mark, an interface, an address) forbids the way, and the program is
+ * told so as on any Linux. The kernel's own lookup gives the same error for either, so the rules
+ * are asked here, and the rule that answered is looked at.
  */
+#ifdef CONFIG_FIB_RULES
+static bool for_everything(struct fib_rules_ops *rules, struct fib_rule *rule)
+{
+	/* The rule writes what it picks by address into the header. It has no room for more. */
+	struct sk_buff nowhere = {};
+	struct fib_rule_hdr picks = {};
+
+	return rule->action == FR_ACT_UNREACHABLE && fib_rule_matchall(rule) &&
+	       !rules->fill(rule, &nowhere, &picks) && !picks.dst_len && !picks.src_len &&
+	       !picks.tos;
+}
+
+/* Whether the rules leave the way to the host: none ends the lookup, or the last one does. */
+static bool no_rule_here(struct fib_rules_ops *rules, struct flowi *flow,
+			 struct fib_lookup_arg *arg)
+{
+	bool none;
+	int error;
+
+	rcu_read_lock();
+	error = fib_rules_lookup(rules, flow, 0, arg);
+	none = error == -ESRCH ||
+	       (error == -ENETUNREACH && arg->rule && for_everything(rules, arg->rule));
+	rcu_read_unlock();
+	return none;
+}
+#endif
+
 static bool no_way_here(struct sock *sk, const struct hosted_address *to)
 {
 	struct net *net = sock_net(sk);
@@ -116,6 +152,7 @@ static bool no_way_here(struct sock *sk, const struct hosted_address *to)
 		.fl4_dport = htons(to->port),
 	};
 	struct flowi6 v6 = {
+		.flowi6_iif = LOOPBACK_IFINDEX,
 		.flowi6_mark = READ_ONCE(sk->sk_mark),
 		.flowi6_proto = sk->sk_protocol,
 		.flowi6_uid = sk_uid(sk),
@@ -127,9 +164,33 @@ static bool no_way_here(struct sock *sk, const struct hosted_address *to)
 		return hosted_network_index(device);
 	if (!to->ipv6) {
 		memcpy(&v4.daddr, to->bytes, sizeof(v4.daddr));
+#ifdef CONFIG_IP_MULTIPLE_TABLES
+		if (READ_ONCE(net->ipv4.fib_has_custom_rules)) {
+			struct fib_lookup_arg arg = {
+				.result = &found,
+				.flags = FIB_LOOKUP_NOREF,
+			};
+
+			return no_rule_here(net->ipv4.rules_ops, flowi4_to_flowi(&v4), &arg);
+		}
+#endif
 		return fib_lookup(net, &v4, &found, 0) == -ENETUNREACH;
 	}
 	memcpy(&v6.daddr, to->bytes, sizeof(v6.daddr));
+#ifdef CONFIG_IPV6_MULTIPLE_TABLES
+	if (READ_ONCE(net->ipv6.fib6_has_custom_rules)) {
+		struct fib6_result reached = {};
+		int any = 0;
+		struct fib_lookup_arg arg = {
+			.lookup_ptr = fib6_table_lookup,
+			.lookup_data = &any,
+			.result = &reached,
+			.flags = FIB_LOOKUP_NOREF,
+		};
+
+		return no_rule_here(net->ipv6.fib6_rules_ops, flowi6_to_flowi(&v6), &arg);
+	}
+#endif
 	way = ip6_route_output(net, sk, &v6);
 	error = way->error;
 	dst_release(way);

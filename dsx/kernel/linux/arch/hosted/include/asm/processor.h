@@ -53,6 +53,12 @@ struct thread_struct {
 	/* The trap flag in the registers is a debugger's doing, not the program's. */
 	bool stepped;
 	/*
+	 * Sends the pages a plain get_user_pages() of the task brought home when the task returns
+	 * to its program (mm/own.c), armed when home_armed.
+	 */
+	struct callback_head home_work;
+	bool home_armed;
+	/*
 	 * The pages that hold the extended state a new thread starts with, its maker's, and its
 	 * length there. 0 once the thread has it.
 	 */

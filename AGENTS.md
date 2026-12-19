@@ -345,12 +345,14 @@ These bind the agent and whoever dispatches it equally.
    tests. Run it in your own worktree only.
 7. **Check that your change compiles before you push, through `scripts/compile-check.ps1`
    only.** It is the other exception to (1), approved by the owner on 2026-11-08: `cargo
-   check`, `cargo clippy` and `dotnet build` of the crates and projects you changed. The
-   script runs them on four cores at the lowest priority and one at a time across all
-   worktrees, so the owner's work keeps the rest of the machine; never run those commands any
-   other way. Running tests, `cargo build` of binaries for use, Gradle, Swift, the Android
-   image, the guest kernel and gfxstream stay forbidden. A clean check is not a test result:
-   CI still decides.
+   check`, `cargo clippy` and `dotnet build` of the crates and projects you changed, and
+   (approved on 2026-12-19) its `kernel-c` kind, which compiles the kernel C and assembly
+   files you changed under `dsx/kernel/linux/` in the build environment that
+   `scripts/kernel-toolchain.ps1` makes inside `.scratch/`. The script runs them on four
+   cores at the lowest priority and one at a time across all worktrees, so the owner's work
+   keeps the rest of the machine; never run those commands any other way. Running tests,
+   `cargo build` of binaries for use, Gradle, Swift, the Android image, a link of the guest
+   kernel and gfxstream stay forbidden. A clean check is not a test result: CI still decides.
 8. **No avoidable cost, and none hidden.** Take the event the OS, the framework or the guest
    already gives over polling for the same fact; no timer, periodic query, cache or fixed
    delay that stands in for an event or papers over a cost; no extra thread, process, copy or

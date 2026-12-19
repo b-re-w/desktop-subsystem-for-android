@@ -88,7 +88,9 @@ fn inside(
                 .clone()
                 .try_for_each(|folder| container.admit_writing(folder))
         })
-        .and_then(|()| container.start(&own, &arguments)?.wait());
+        // A proxy that asks who the user is hears it from here, with the user's rights.
+        .and_then(|()| dsx_process::sign::Signing::start(&container))
+        .and_then(|_signing| container.start(&own, &arguments)?.wait());
     // The folders and the host are left as they were, however the run went.
     let dismissed: std::io::Result<Vec<()>> = folders
         .iter()
@@ -297,9 +299,11 @@ fn tell_memory_when_asked(guests: &'static dsx_process::guests::Guests) {
             while unsafe { WaitForSingleObject(event as _, INFINITE) } == WAIT_OBJECT_0 {
                 let held = guests.memory();
                 eprintln!(
-                    "memory: the kernel's own {} KiB, shared with guest processes {} KiB",
+                    "memory: the kernel's own {} KiB, shared with guest processes {} KiB, \
+                     in pieces of one guest process alone (its own) {} KiB",
                     held.alone >> 10,
-                    held.shared >> 10
+                    held.shared >> 10,
+                    held.own >> 10
                 );
             }
         });

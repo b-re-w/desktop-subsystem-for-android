@@ -487,6 +487,26 @@ static int datagram_bind(struct socket *sock, struct sockaddr *uaddr, int length
 	return error;
 }
 
+/*
+ * Another program ends the socket's connection, as a system does when a VPN begins (sock_diag).
+ * The kernel's UDP forgets the other side, and so does the host's socket beside it: what the
+ * program sends next has no way out that the connection had. A program that connected the socket
+ * again in between keeps what it has now.
+ */
+static int datagram_abort(struct sock *sk, int error)
+{
+	bool locked = !has_current_bpf_ctx();
+
+	udp_abort(sk, error);
+	if (locked)
+		lock_sock(sk);
+	if (!sock_flag(sk, SOCK_DEAD) && sk->sk_state != TCP_ESTABLISHED)
+		set_peer(sk, NULL);
+	if (locked)
+		release_sock(sk);
+	return 0;
+}
+
 static int datagram_ioctl(struct socket *sock, unsigned int cmd, unsigned long arg)
 {
 	int error = hosted_network_ioctl(sock, cmd, arg);
@@ -574,6 +594,7 @@ static void __init take(int which, struct proto *proto, const struct proto_ops *
 	kernel_init[which] = proto->init;
 	proto->init = init;
 	proto->obj_size = BESIDE_AT + sizeof(struct beside);
+	proto->diag_destroy = datagram_abort;
 }
 
 /* Before the kernel makes room for sockets by what is said here. */
