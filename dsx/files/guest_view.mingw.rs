@@ -5,7 +5,8 @@
 //! that made it: the account of the process that opens a file decides whose guest it reaches, and
 //! everything done with the open file after that goes to the same guest. So an account sees only
 //! its own Android there, and no other account reaches it. Opening a file of an account whose
-//! Android is not running starts it.
+//! Android is starting waits for it; one whose Android is stopped is refused and does not start it,
+//! since Explorer and indexers open the path as well as the user.
 //!
 //! What may be done with a file is the guest's to decide (see the module above), so the file
 //! system's own security lets everyone do everything, and the guest refuses what its user may
@@ -156,8 +157,6 @@ struct Opened {
     fid: Fid,
     folder: bool,
     access: Access,
-    /// Removed in the guest already, when its deletion was asked for.
-    removed: Mutex<bool>,
     /// A listing of the folder, made when a program begins to read it.
     listing: Mutex<Vec<(String, FileInfo)>>,
 }
@@ -357,6 +356,56 @@ impl Drop for GuestDrive {
     }
 }
 
+/// The file view for as long as the service runs: started at once when WinFsp is installed, and
+/// otherwise as soon as WinFsp's package is installed, which Windows says by the change of its
+/// registry key ([`winfsp::InstallWatch`]). `say` is told why it is not shown yet.
+pub struct ShownDrive {
+    // Ended first, so nothing starts the drive while it is let go of.
+    _watch: Option<winfsp::InstallWatch>,
+    drive: Arc<Mutex<Option<GuestDrive>>>,
+}
+
+impl ShownDrive {
+    pub fn start(guests: Arc<Guests>, say: Arc<dyn Fn(&str) + Send + Sync>) -> ShownDrive {
+        let drive: Arc<Mutex<Option<GuestDrive>>> = Arc::default();
+        let show = {
+            let (drive, say) = (Arc::clone(&drive), Arc::clone(&say));
+            move || {
+                let mut shown = lock(&drive);
+                if shown.is_some() || !winfsp::installed() {
+                    return;
+                }
+                match GuestDrive::start(Arc::clone(&guests)) {
+                    Ok(started) => *shown = Some(started),
+                    Err(why) => say(&format!(
+                        "Android's files cannot be shown at {LOCATION}: {why}"
+                    )),
+                }
+            }
+        };
+        show();
+        let watch = if lock(&drive).is_some() {
+            None
+        } else {
+            say(&format!(
+                "Android's files are shown at {LOCATION} once WinFsp is installed"
+            ));
+            winfsp::InstallWatch::start(Box::new(show))
+                .inspect_err(|why| say(&format!("WinFsp's installation cannot be watched: {why}")))
+                .ok()
+        };
+        ShownDrive {
+            _watch: watch,
+            drive,
+        }
+    }
+
+    /// Whether the file view is shown now.
+    pub fn shown(&self) -> bool {
+        lock(&self.drive).is_some()
+    }
+}
+
 unsafe fn state<'a>(fs: *mut FileSystem) -> &'a State {
     &*(*fs).user_context.cast::<State>()
 }
@@ -531,7 +580,6 @@ unsafe extern "system" fn create(
             } else {
                 Access::ReadWrite
             },
-            removed: Mutex::new(false),
             listing: Mutex::default(),
         }
         .into_info(attr))
@@ -609,7 +657,6 @@ unsafe extern "system" fn open_file(
             fid,
             folder: attr.is_folder(),
             access,
-            removed: Mutex::new(false),
             listing: Mutex::default(),
         }
         .into_info(attr))
@@ -683,15 +730,9 @@ unsafe extern "system" fn cleanup(
     if flags & winfsp::CLEANUP_DELETE == 0 {
         return;
     }
-    on_opened(fs, context, |client, opened| {
-        let mut removed = lock(&opened.removed);
-        if *removed {
-            return Ok(());
-        }
-        remove(client, opened)?;
-        *removed = true;
-        Ok(())
-    });
+    // WinFsp sets the flag only on the last cleanup of a file still marked for deletion, so a
+    // mark taken back never reaches here.
+    on_opened(fs, context, remove);
 }
 
 unsafe extern "system" fn close(fs: *mut FileSystem, context: *mut c_void) {
@@ -849,24 +890,34 @@ unsafe extern "system" fn set_file_size(
     })
 }
 
-/// Asked when a program marks the file for deletion: the guest removes it now, so a file the
-/// guest's user may not remove is refused to the program at once rather than staying after the
-/// program was told it went. A Linux file stays readable through the handles open on it, so
-/// those keep working until they close, as POSIX deletion does.
+/// Asked when a program marks the file for deletion. Nothing is removed yet: the mark can still
+/// be taken back, and the file goes only when the last handle is cleaned up with the mark set
+/// ([`cleanup`]). A folder that still holds names is refused now, as Windows refuses it.
 unsafe extern "system" fn can_delete(
     fs: *mut FileSystem,
     context: *mut c_void,
     _name: Pwstr,
 ) -> NtStatus {
     on_opened(fs, context, |client, opened| {
-        let mut removed = lock(&opened.removed);
-        if *removed {
-            return Ok(());
+        if opened.folder && !folder_is_empty(client, opened.fid)? {
+            return Err(errno::ENOTEMPTY);
         }
-        remove(client, opened)?;
-        *removed = true;
         Ok(())
     })
+}
+
+/// Whether the folder `fid` names holds nothing but `.` and `..`.
+fn folder_is_empty(
+    client: &mut super::Client<Box<dyn super::Stream>>,
+    fid: Fid,
+) -> Result<bool, Errno> {
+    let folder = client.clone_fid(fid)?;
+    let empty = client
+        .open(folder, open::READ | open::DIRECTORY)
+        .and_then(|()| client.readdir(folder, 0))
+        .map(|entries| entries.iter().all(|e| e.name == "." || e.name == ".."));
+    let _ = client.clunk(folder);
+    empty
 }
 
 unsafe extern "system" fn rename(
