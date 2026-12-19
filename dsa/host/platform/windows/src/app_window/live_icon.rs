@@ -23,12 +23,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SM_CXICON, SM_CXSMICON, WM_SETICON,
 };
 
-use dsa_exe_resources::{CAPTION_ICON_ID, SPLASH_ICON_ID};
 use dsa_host_core::compositor::caption_icon::{
     caption_icon_source, CaptionIconSource, MAX_ICON_SOURCE,
 };
 use dsa_host_core::compositor::window_hosts::keeps_caption_icon;
 
+use super::splash::ProgramIcons;
 use crate::compositor::widgets::png::{size, with_com, Decoder};
 
 /// The app's icon and its title bar's icon, as PNG images.
@@ -43,11 +43,11 @@ thread_local! {
 /// Records the app's new icon for every window of this program, on the windows' thread. An
 /// image that is not a PNG of a sensible size is ignored, and the windows keep the icon they
 /// have. Returns whether it was taken.
-pub fn set(icon_png: Vec<u8>, caption_icon_png: Vec<u8>) -> bool {
+pub fn set(icons: &ProgramIcons, icon_png: Vec<u8>, caption_icon_png: Vec<u8>) -> bool {
     let program = || {
         (
-            super::splash::rcdata(SPLASH_ICON_ID).unwrap_or_default(),
-            super::splash::rcdata(CAPTION_ICON_ID).unwrap_or_default(),
+            super::splash::rcdata(icons.splash).unwrap_or_default(),
+            super::splash::rcdata(icons.caption).unwrap_or_default(),
         )
     };
     set_knowing(icon_png, caption_icon_png, program)
@@ -289,7 +289,11 @@ mod tests {
 
     #[test]
     fn fr7_bytes_that_are_no_png_never_replace_the_icon() {
-        assert!(!set(vec![1, 2, 3], Vec::new()));
+        let icons = ProgramIcons {
+            splash: 1,
+            caption: 2,
+        };
+        assert!(!set(&icons, vec![1, 2, 3], Vec::new()));
     }
 
     /// The start of a PNG `side` pixels square, as far as its size is read, ending in `mark`

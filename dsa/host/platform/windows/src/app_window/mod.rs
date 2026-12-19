@@ -82,6 +82,12 @@ pub const PIPE_ARGUMENT: &str = "--pipe";
 
 pub use dsa_host_core::compositor::window_hosts::argument;
 
+/// The raw data resources DSA's app window programs carry the app's icons in.
+pub const DSA_PROGRAM_ICONS: splash::ProgramIcons = splash::ProgramIcons {
+    splash: dsa_exe_resources::SPLASH_ICON_ID,
+    caption: dsa_exe_resources::CAPTION_ICON_ID,
+};
+
 /// Which app a window host shows: the one `--package` names, else the package its folder is
 /// named after (`apps\<package>\<Label>.exe`), else the package its file is named after, as
 /// a program of the earlier layout (`apps\<package>.exe`) is. `None` when none names a valid
