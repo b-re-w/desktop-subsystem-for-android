@@ -3,7 +3,7 @@
 //! LegacyIAccessible; the context menu (long click); the loading item; and the events of
 //! text, live regions, opened windows and the app's announcements.
 //!
-//! A text range is a span of an editable node's text in UTF-16 code units, the way Android
+//! A text range is a span of an editable node's text in UTF-16 code units, the way the guest
 //! counts a selection, so a range's ends and a selection's ends are the same numbers. The
 //! text is the node's value: a password's is masked, so no range reads its characters.
 
@@ -346,7 +346,7 @@ impl ITextProvider_Impl for NodeProvider_Impl {
     }
 
     fn RangeFromPoint(&self, _: &UiaPoint) -> windows::core::Result<ITextRangeProvider> {
-        // Android gives no place for each character: the start of the text.
+        // The guest gives no place for each character: the start of the text.
         self.text()?;
         Ok(range_of(&self.shared, self.epoch, self.id, (0, 0)))
     }
@@ -468,7 +468,7 @@ impl ITextRangeProvider_Impl for TextRange_Impl {
     }
 
     fn GetBoundingRectangles(&self) -> windows::core::Result<*mut SAFEARRAY> {
-        // Android says where the node is, not where each line of its text is.
+        // The guest says where the node is, not where each line of its text is.
         empty_doubles()
     }
 
@@ -677,7 +677,7 @@ impl NodeProvider {
     fn headers(
         &self,
         grid: u32,
-        wanted: impl Fn(&dsa_host_core::accessibility::CollectionItem) -> bool,
+        wanted: impl Fn(&crate::accessibility::CollectionItem) -> bool,
     ) -> windows::core::Result<*mut SAFEARRAY> {
         let ids = {
             let state = self.shared.lock();
@@ -842,7 +842,7 @@ impl ILegacyIAccessibleProvider_Impl for NodeProvider_Impl {
     }
 
     fn Role(&self) -> windows::core::Result<u32> {
-        use dsa_host_core::accessibility::Role;
+        use crate::accessibility::Role;
         let role = self.shared.looks.role;
         self.with_node(|_, node| match role(node) {
             Role::Button | Role::Switch => 0x2b,
@@ -909,7 +909,7 @@ impl ILegacyIAccessibleProvider_Impl for NodeProvider_Impl {
 
 impl IRawElementProviderSimple2_Impl for NodeProvider_Impl {
     /// The context menu a client asks for (Shift+F10, the Applications key) is the node's long
-    /// click, which opens an Android app's context menu.
+    /// click, which opens a guest app's context menu.
     fn ShowContextMenu(&self) -> windows::core::Result<()> {
         self.act(NodeAction::LongClick, String::new())
     }
@@ -921,7 +921,7 @@ impl IRawElementProviderSimple2_Impl for NodeProvider_Impl {
 /// and the loading item's (two).
 const VIRTUAL_TAG: i32 = 0x5649_5254;
 
-/// An item of a virtualized list that is off the screen, so Android has not made it: a client
+/// An item of a virtualized list that is off the screen, so the guest has not made it: a client
 /// finds it through the list's ItemContainer pattern and realizes it, which scrolls the list
 /// to it. Once on the screen it is a node of the tree like any other.
 #[implement(
@@ -1166,7 +1166,7 @@ impl IRawElementProviderFragment_Impl for VirtualItem_Impl {
 }
 
 impl IVirtualizedItemProvider_Impl for VirtualItem_Impl {
-    /// Scrolls the list to the item, which Android then makes and the tree gains.
+    /// Scrolls the list to the item, which the guest then makes and the tree gains.
     fn Realize(&self) -> windows::core::Result<()> {
         let (columns, scrolls) = self.list_node(|_, node| {
             (
@@ -1194,7 +1194,7 @@ impl IVirtualizedItemProvider_Impl for VirtualItem_Impl {
 /// selection changes of editable nodes, live regions that changed, and dialogs and pop-ups
 /// that opened.
 pub(super) fn raise_node_events(shared: &Arc<Shared>, epoch: u32, changes: &Changes) {
-    use dsa_host_core::accessibility::LiveRegion;
+    use crate::accessibility::LiveRegion;
     let mut events: Vec<(u32, UIA_EVENT_ID)> = Vec::new();
     {
         let state = shared.lock();
