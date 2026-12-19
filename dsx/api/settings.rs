@@ -66,8 +66,9 @@ use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::app_windows::{AppWindowSettings, FullScreenDefaults};
-use crate::file_share;
+use dsx_files::file_share;
+use dsx_window::app_windows::{AppWindowSettings, FullScreenDefaults};
+
 use crate::update::program::ReleaseChannel;
 
 /// The longest render GPU value accepted, in characters.
@@ -761,7 +762,7 @@ pub fn normalise_render_gpu(value: &str) -> Result<String, String> {
 }
 
 /// Checks a render GPU value a user asks for against the GPUs of this computer, the names
-/// `dsa gpus` lists, and writes it the way it is kept. A keyword (`display`, the automatic
+/// the subsystem's command lists, and writes it the way it is kept. A keyword (`display`, the automatic
 /// choice, `integrated` or `discrete`) is always taken. A name must be part of one of `gpus`,
 /// ignoring case, as the renderer matches it: a value no GPU has would leave the renderer to
 /// rank the GPUs itself while the settings still showed the value as chosen. An empty `gpus`
@@ -791,7 +792,7 @@ pub fn check_render_gpu_choice<S: AsRef<str>>(value: &str, gpus: &[S]) -> Result
 
 /// The name a user's files in the service's folder start with. The identity becomes a file
 /// name, so only the characters SIDs and Unix user IDs use are accepted.
-pub(crate) fn user_file_stem(user: &str) -> Result<String, String> {
+pub fn user_file_stem(user: &str) -> Result<String, String> {
     if user.is_empty()
         || user.len() > 200
         || !user
@@ -1141,7 +1142,7 @@ impl FileSettings {
     }
 }
 
-pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, String> {
+pub fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, String> {
     read_json_with(path, std::marker::PhantomData::<T>)
 }
 
@@ -1164,9 +1165,9 @@ fn read_json_with<T>(
     }
 }
 
-/// A user's settings as their file `text` reads with the guest's keys in `layout`, for tests.
-#[cfg(test)]
-pub(crate) fn user_from_text(text: &str, layout: &GuestLayout) -> Result<UserSettings, String> {
+/// A user's settings as their file `text` reads with the guest's keys in `layout`, for a
+/// guest's tests of its own keys.
+pub fn user_from_text(text: &str, layout: &GuestLayout) -> Result<UserSettings, String> {
     let mut json = serde_json::Deserializer::from_str(text);
     Reading {
         layout: layout.user,
@@ -1192,7 +1193,7 @@ impl dsx_window::records::RecordStore for RecordsIn<'_> {
 }
 
 /// Writes `value` to `path` through a file beside it, so a reader never sees half a file.
-pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     write_text(
         path,
         &serde_json::to_string_pretty(value).expect("settings serialise"),
@@ -1539,7 +1540,7 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("dsa-settings-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("dsx-settings-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
@@ -1646,7 +1647,7 @@ mod tests {
                     image_auto_restart: true,
                     start_at_sign_in: true,
                     host_certificates: true,
-                    app_full_screen: crate::app_windows::FullScreenDefaults::default(),
+                    app_full_screen: dsx_window::app_windows::FullScreenDefaults::default(),
                     vulkan_driver: " Dozen ".into(),
                     guest: GuestSettings::default(),
                 },
@@ -1882,7 +1883,7 @@ mod tests {
 
     #[test]
     fn pr3_a_render_gpu_no_gpu_of_this_computer_has_is_rejected() {
-        // The GPUs `dsa gpus` listed on the reporter's laptop.
+        // The GPUs the subsystem's command listed on the reporter's laptop.
         let gpus = ["Intel(R) UHD Graphics"];
         let refused = check_render_gpu_choice("bogusvalue", &gpus).unwrap_err();
         assert!(refused.contains("\"bogusvalue\""), "{refused}");
@@ -2056,7 +2057,7 @@ mod tests {
 
     #[test]
     fn fr30_the_full_screen_defaults_are_kept_per_user() {
-        use crate::app_windows::FullScreenPlace;
+        use dsx_window::app_windows::FullScreenPlace;
         let dir = scratch("app-full-screen");
         let store = FileSettings::new(&dir, &GuestLayout::NONE);
         assert_eq!(
@@ -2199,7 +2200,7 @@ mod tests {
                 },
             )
             .unwrap();
-        // A pre-release installer upgrades DSA: the stable channel the user chose stays.
+        // A pre-release installer upgrades the program: the stable channel the user chose stays.
         let upgraded = FileSettings::new(&dir, &GuestLayout::NONE)
             .with_first_channel(ReleaseChannel::Prerelease);
         assert_eq!(
