@@ -148,6 +148,11 @@
  * A program of its control group is shown all of that as packets: it finds each byte counted, and
  * when it says no, nothing goes and nothing comes.
  *
+ * Then it checks memory that comes and goes: 38. again and again it maps a megabyte, shared and
+ * then its own by turns, finds every page zeros, writes each, has the kernel free half of them,
+ * finds that half zeros and the rest as written, and unmaps it all. Memory the kernel frees goes
+ * back to the host, and what the program sees stays what it wrote.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -292,6 +297,10 @@
 #define USAGE_FAULTS	64
 #define USAGE_SIZE	144
 #define READ_WRITE	3
+/* The thirty-eighth check: how often memory comes and goes, and how much each time. */
+#define CYCLES		64
+#define CYCLE_PAGES	256
+#define CYCLE_SIZE	(CYCLE_PAGES * PAGE)
 /* The eighteenth check: how often each thing is done, and where struct stat has what. */
 #define LOOKS		500
 #define O_DIRECTORY	0x10000
@@ -2730,6 +2739,89 @@ probed_fault_after:
 	movl	$70, %ebx
 	cmpl	$0x700, %eax
 	jne	failed
+	/* 38. Memory that is mapped, written, freed and unmapped, round after round. */
+	xorl	%r12d, %r12d
+2:
+	movl	$0x21, %r13d		/* SHARED, ANONYMOUS */
+	testl	$1, %r12d
+	jz	3f
+	movl	$0x22, %r13d		/* PRIVATE, ANONYMOUS */
+3:
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$CYCLE_SIZE, %esi
+	movl	$READ_WRITE, %edx
+	movl	%r13d, %r10d
+	movq	$-1, %r8
+	xorl	%r9d, %r9d
+	syscall
+	movl	$3, %ebx
+	cmpq	$-4095, %rax
+	jae	failed
+	movq	%rax, %r14
+	/* Each page is zeros at first, and then holds the round and its own number. */
+	xorl	%r15d, %r15d
+4:
+	movq	%r15, %rax
+	shlq	$12, %rax
+	addq	%r14, %rax
+	movl	$4, %ebx
+	cmpq	$0, (%rax)
+	jne	failed
+	cmpq	$0, (PAGE - 8)(%rax)
+	jne	failed
+	movq	%r12, %rdx
+	shlq	$32, %rdx
+	orq	%r15, %rdx
+	movq	%rdx, (%rax)
+	movq	%rdx, (PAGE - 8)(%rax)
+	incl	%r15d
+	cmpl	$CYCLE_PAGES, %r15d
+	jb	4b
+	/* The kernel frees the first half: shared memory is removed, its own let go. */
+	movl	$28, %eax		/* madvise */
+	movq	%r14, %rdi
+	movl	$(CYCLE_SIZE / 2), %esi
+	movl	$4, %edx		/* DONTNEED */
+	cmpl	$0x21, %r13d
+	jne	3f
+	movl	$9, %edx		/* REMOVE */
+3:
+	syscall
+	movl	$5, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	/* That half is zeros again, and the other half holds what was written. */
+	xorl	%r15d, %r15d
+5:
+	movq	%r15, %rax
+	shlq	$12, %rax
+	addq	%r14, %rax
+	movq	%r12, %rdx
+	shlq	$32, %rdx
+	orq	%r15, %rdx
+	cmpl	$(CYCLE_PAGES / 2), %r15d
+	jae	6f
+	xorl	%edx, %edx
+6:
+	movl	$6, %ebx
+	cmpq	%rdx, (%rax)
+	jne	failed
+	cmpq	%rdx, (PAGE - 8)(%rax)
+	jne	failed
+	incl	%r15d
+	cmpl	$CYCLE_PAGES, %r15d
+	jb	5b
+	movl	$11, %eax		/* munmap */
+	movq	%r14, %rdi
+	movl	$CYCLE_SIZE, %esi
+	syscall
+	movl	$8, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	incl	%r12d
+	cmpl	$CYCLES, %r12d
+	jb	2b
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
