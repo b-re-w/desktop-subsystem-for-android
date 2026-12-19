@@ -19,10 +19,12 @@ use std::thread::JoinHandle;
 use crate::datagrams::Wanted;
 use crate::echoes::{Request, What, OPTIONS};
 use crate::fault::{Fault, Watch};
+use crate::gpu::Gpu;
 use crate::image::{Image, ImageError};
 use crate::links::served::Served;
 use crate::links::{Group, KeepAlive, Links, Program, Setting, BYTES};
 use crate::networks::{Network, Networks};
+use crate::pressure::{Pressure, Stall};
 #[cfg(windows)]
 use crate::shown::Shown;
 use crate::spaces::{Left, NoSpaces, Registers, Spaces, NARROWED_WORDS};
@@ -511,6 +513,210 @@ extern "sysv64" fn networks(to: *mut NetworkWords, room: u64) -> u64 {
         unsafe { to.add(at).write(NetworkWords::of(network, name)) };
     }
     found.len() as u64
+}
+
+/// The interrupt that tells the kernel a watch of the host's memory pressure fired. Its first
+/// processor takes it.
+const IRQ_PRESSURE: u64 = 512;
+
+/// The memory pressure watches of the kernel in this process, found the same way as its output.
+static PRESSURE: AtomicPtr<Pressure> = AtomicPtr::new(std::ptr::null_mut());
+
+fn pressure() -> Option<&'static Pressure> {
+    // SAFETY: `PRESSURE` points at the watches of the `run` that the calling thread is inside,
+    // which outlive the kernel's call.
+    unsafe { PRESSURE.load(Ordering::Acquire).as_ref() }
+}
+
+/// How many figures `memory_figures` writes.
+const MEMORY_FIGURES: usize = 4;
+
+/// Writes the host's memory figures for the guest: all there is, what is free, what is
+/// available, what the guest uses. 1, or 0 when the host tells none.
+extern "sysv64" fn memory_figures(figures: *mut u64) -> u64 {
+    let Some(found) = crate::pressure::figures() else {
+        return 0;
+    };
+    let words: [u64; MEMORY_FIGURES] = [found.total, found.free, found.available, found.used];
+    // SAFETY: the kernel passes room of its own for so many words.
+    unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), figures, MEMORY_FIGURES) };
+    1
+}
+
+/// Writes how long the guest's programs stalled for memory, as `/proc/pressure/memory` says
+/// it, up to `room` bytes. How many bytes.
+extern "sysv64" fn pressure_read(to: *mut u8, room: u64) -> u64 {
+    let text = crate::pressure::stalls().unwrap_or_default();
+    let length = text.len().min(room as usize);
+    // SAFETY: the kernel passes room of its own for `room` bytes.
+    unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), to, length) };
+    length as u64
+}
+
+/// A new watch of the host's memory pressure, by its number, or a negative error number.
+extern "sysv64" fn pressure_watch(full: u64, stall: u64, window: u64) -> i64 {
+    let stall = Stall {
+        full: full != 0,
+        stall,
+        window,
+    };
+    if stall.stall == 0 || stall.stall > stall.window {
+        return -i64::from(libc_errno::EINVAL);
+    }
+    match pressure().map(|pressure| pressure.watch(stall)) {
+        Some(Ok(watch)) => watch as i64,
+        Some(Err(error)) if error.kind() == io::ErrorKind::Unsupported => {
+            -i64::from(libc_errno::EOPNOTSUPP)
+        }
+        Some(Err(error)) => -i64::from(error.raw_os_error().unwrap_or(libc_errno::EINVAL)),
+        None => -i64::from(libc_errno::ENODEV),
+    }
+}
+
+extern "sysv64" fn pressure_unwatch(watch: u64) {
+    if let Some(pressure) = pressure() {
+        pressure.unwatch(watch);
+    }
+}
+
+extern "sysv64" fn pressure_news(watches: *mut u64, capacity: u64) -> u64 {
+    // SAFETY: the kernel passes room of its own that nothing else uses meanwhile.
+    let watches = unsafe { std::slice::from_raw_parts_mut(watches, capacity as usize) };
+    pressure().map_or(0, |pressure| pressure.news(watches) as u64)
+}
+
+/// The interrupt that tells the kernel an object of the host's GPU it waits on is ready. Its first
+/// processor takes it.
+const IRQ_DEVICE: u64 = 1024;
+
+/// The host's GPU of the kernel in this process, found the same way as its output.
+static GPU: AtomicPtr<Gpu> = AtomicPtr::new(std::ptr::null_mut());
+
+fn gpu() -> Option<&'static Gpu> {
+    // SAFETY: `GPU` points at the GPU of the `run` that the calling thread is inside, which
+    // outlives the kernel's call.
+    unsafe { GPU.load(Ordering::Acquire).as_ref() }
+}
+
+/// An error of the host's as the guest's negative error number.
+fn errno_of(error: &io::Error) -> i64 {
+    if error.kind() == io::ErrorKind::Unsupported {
+        return -i64::from(libc_errno::EOPNOTSUPP);
+    }
+    -i64::from(error.raw_os_error().unwrap_or(libc_errno::EINVAL))
+}
+
+/// Writes the minor numbers of the host's render nodes, as many as `capacity`. How many there
+/// are; none where the host's kernel does not carry out calls of guest processes.
+extern "sysv64" fn device_find(minors: *mut u64, capacity: u64) -> u64 {
+    let found = match (gpu(), spaces()) {
+        (Some(gpu), Some(spaces)) if spaces.passes() => gpu.nodes(),
+        _ => Vec::new(),
+    };
+    for (at, minor) in found.iter().take(capacity as usize).enumerate() {
+        // SAFETY: the kernel passes room of its own for `capacity` words.
+        unsafe { minors.add(at).write(u64::from(*minor)) };
+    }
+    found.len() as u64
+}
+
+extern "sysv64" fn device_open(minor: u64) -> i64 {
+    let Some(gpu) = gpu() else {
+        return -i64::from(libc_errno::ENODEV);
+    };
+    match u32::try_from(minor) {
+        Ok(minor) => gpu
+            .open(minor)
+            .map_or_else(|e| errno_of(&e), |object| object as i64),
+        Err(_) => -i64::from(libc_errno::ENODEV),
+    }
+}
+
+extern "sysv64" fn device_close(object: u64) {
+    if let Some(gpu) = gpu() {
+        gpu.close(object);
+    }
+}
+
+/// The most bytes a device request's argument has: its size takes 14 bits.
+const COMMAND_ROOM: u64 = 1 << 14;
+
+extern "sysv64" fn device_command(
+    object: u64,
+    command: u64,
+    argument: *mut u8,
+    length: u64,
+    taken: u64,
+    made: u64,
+) -> i64 {
+    let (Some(gpu), Ok(command)) = (gpu(), u32::try_from(command)) else {
+        return -i64::from(libc_errno::EINVAL);
+    };
+    if length > COMMAND_ROOM {
+        return -i64::from(libc_errno::EINVAL);
+    }
+    // SAFETY: the kernel passes `length` bytes of its own that nothing else uses meanwhile.
+    let argument = unsafe { std::slice::from_raw_parts_mut(argument, length as usize) };
+    let at = |place: u64| usize::try_from(place).ok().filter(|_| place != u64::MAX);
+    gpu.command(object, command, argument, at(taken), at(made))
+        .unwrap_or_else(|e| errno_of(&e))
+}
+
+extern "sysv64" fn pass_device(thread: u64, fd: u64, object: u64, rights: u64) -> i64 {
+    let (Some(spaces), Some(gpu), Some(thread)) = (spaces(), gpu(), thread.checked_sub(1)) else {
+        return NOT_PASSED;
+    };
+    match gpu.file(object) {
+        Some(file) => spaces.pass_file(thread, fd, &file, rights as u8),
+        None => -i64::from(libc_errno::EBADF),
+    }
+}
+
+extern "sysv64" fn device_map(
+    thread: u64,
+    address: u64,
+    length: u64,
+    object: u64,
+    offset: u64,
+    access: u64,
+) -> i64 {
+    let (Some(spaces), Some(gpu), Some(thread)) = (spaces(), gpu(), thread.checked_sub(1)) else {
+        return NOT_PASSED;
+    };
+    match gpu.file(object) {
+        Some(file) => spaces.map_file(thread, address, length, &file, offset, access),
+        None => -i64::from(libc_errno::EBADF),
+    }
+}
+
+extern "sysv64" fn device_seek(object: u64, offset: i64, whence: u64) -> i64 {
+    match gpu() {
+        Some(gpu) => gpu
+            .seek(object, offset, whence as u32)
+            .unwrap_or_else(|e| errno_of(&e)),
+        None => -i64::from(libc_errno::EBADF),
+    }
+}
+
+extern "sysv64" fn device_ready(object: u64, events: u64, watch: u64) -> u64 {
+    gpu().map_or(0, |gpu| {
+        u64::from(gpu.ready(object, events as u32, watch != 0))
+    })
+}
+
+extern "sysv64" fn device_news(objects: *mut u64, capacity: u64) -> u64 {
+    // SAFETY: the kernel passes room of its own that nothing else uses meanwhile.
+    let objects = unsafe { std::slice::from_raw_parts_mut(objects, capacity as usize) };
+    gpu().map_or(0, |gpu| gpu.news(objects) as u64)
+}
+
+/// The guest's error numbers the memory pressure and device calls answer with, which are
+/// Linux's on every host.
+mod libc_errno {
+    pub const EBADF: i32 = 9;
+    pub const ENODEV: i32 = 19;
+    pub const EINVAL: i32 = 22;
+    pub const EOPNOTSUPP: i32 = 95;
 }
 
 /// An address of the network, as `struct hosted_address` has it.
@@ -2107,6 +2313,16 @@ fn run_from(
         move || time.raise(0, IRQ_NETWORK)
     });
     NETWORKS.store(std::ptr::from_ref(&networks).cast_mut(), Ordering::Release);
+    let pressure = Pressure::new({
+        let time = time.share();
+        move || time.raise(0, IRQ_PRESSURE)
+    });
+    PRESSURE.store(std::ptr::from_ref(&pressure).cast_mut(), Ordering::Release);
+    let gpu = Gpu::new({
+        let time = time.share();
+        move || time.raise(0, IRQ_DEVICE)
+    });
+    GPU.store(std::ptr::from_ref(&gpu).cast_mut(), Ordering::Release);
     // SAFETY: `placed.entry` is the entry point of an image that was checked and relocated
     // for the executable memory it sits in, and `table`, the memory, `time` and `output` live
     // until
@@ -2168,6 +2384,8 @@ fn run_from(
     FOLDERS.store(std::ptr::null_mut(), Ordering::Release);
     LINKS.store(std::ptr::null_mut(), Ordering::Release);
     NETWORKS.store(std::ptr::null_mut(), Ordering::Release);
+    PRESSURE.store(std::ptr::null_mut(), Ordering::Release);
+    GPU.store(std::ptr::null_mut(), Ordering::Release);
     #[cfg(windows)]
     SHOWN.store(std::ptr::null_mut(), Ordering::Release);
     TIME.store(std::ptr::null_mut(), Ordering::Release);
