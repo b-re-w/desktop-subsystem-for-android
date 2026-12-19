@@ -1,4 +1,4 @@
-//! The widgets of a user's Android, placed on the host's desktop.
+//! The widgets of a user's the guest, placed on the host's desktop.
 //!
 //! The guest's agent hosts each widget the user placed and draws it; the host shows each one
 //! in a window of its own on the desktop. This module holds what both sides of the host
@@ -9,8 +9,8 @@
 //! windows are ([`WidgetPlacements`]).
 //!
 //! A dp (density-independent pixel) is one pixel at a density of 160 dots per inch. A host
-//! device-independent pixel is 1/96 inch, and Android draws at 131 dpi at a scale of 100%
-//! (rounded to 130), so a dp is Android's desktop dp of 1/117.23 inch, a widget's size in dp
+//! device-independent pixel is 1/96 inch, and the guest draws at 131 dpi at a scale of 100%
+//! (rounded to 130), so a dp is the guest's desktop dp of 1/117.23 inch, a widget's size in dp
 //! is 1.22 times its window's size in the host's device-independent pixels, and the same
 //! physical size on a monitor of any scale.
 //!
@@ -26,6 +26,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use dsa_protocol::control;
+use dsx_window::compositor::display_model::DisplayModel;
 use serde::{Deserialize, Serialize};
 
 use crate::compositor::window_sizing::DENSITY_AT_BASE_DPI;
@@ -97,11 +98,11 @@ pub struct WidgetProvider {
 }
 
 /// Where a widget's preview comes from, best first: the layout its app gives for a preview,
-/// which Android draws at the widget's default size; the app's preview image; the app's icon,
+/// which the guest draws at the widget's default size; the app's preview image; the app's icon,
 /// for a widget that has neither.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PreviewSource {
-    /// Android did not say, or the widget has no preview.
+    /// The guest did not say, or the widget has no preview.
     #[default]
     None,
     Layout,
@@ -172,7 +173,7 @@ pub struct WidgetGallery {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WidgetApp {
     pub package_name: String,
-    /// The app's name; its package when Android did not say.
+    /// The app's name; its package when the guest did not say.
     pub app_label: String,
     /// A PNG image; empty for none.
     pub icon_png: Vec<u8>,
@@ -248,7 +249,7 @@ pub fn previews_to_ask(asked: &[String]) -> Vec<String> {
     wanted
 }
 
-/// The previews Android drew, in the order `asked` names them, each once: a preview of a
+/// The previews the guest drew, in the order `asked` names them, each once: a preview of a
 /// widget not asked for is dropped, and of two for the same widget the first is kept.
 pub fn previews_in_asked_order(asked: &[String], drawn: Vec<WidgetPreview>) -> Vec<WidgetPreview> {
     let mut by_provider: HashMap<String, WidgetPreview> = HashMap::new();
@@ -266,7 +267,7 @@ pub fn previews_in_asked_order(asked: &[String], drawn: Vec<WidgetPreview>) -> V
 }
 
 /// Checks a widget's preview from the guest: a provider that is no component is refused; an
-/// image too large or not a PNG is left out, and a source Android did not name becomes none.
+/// image too large or not a PNG is left out, and a source the guest did not name becomes none.
 pub fn checked_preview(message: control::WidgetPreview) -> Result<WidgetPreview, String> {
     if !valid_provider_name(&message.provider) {
         return Err(format!(
@@ -365,7 +366,7 @@ pub enum WidgetEvent {
     Frame(WidgetFrame),
     /// The widget is gone.
     Removed { widget_id: i32 },
-    /// Android said which widgets it has, as it does each time it connects: any other is
+    /// The guest said which widgets it has, as it does each time it connects: any other is
     /// gone. The service forgets the placements of the others.
     Listed(Vec<i32>),
 }
@@ -373,9 +374,9 @@ pub enum WidgetEvent {
 /// Why a request about widgets was not carried out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WidgetError {
-    /// The Android is not running; the detail says so in words a person can act on.
+    /// The the guest is not running; the detail says so in words a person can act on.
     NotRunning(String),
-    /// Android refused, or did not answer; the detail says why.
+    /// The guest refused, or did not answer; the detail says why.
     Refused(String),
 }
 
@@ -433,30 +434,43 @@ impl WidgetSize {
     }
 }
 
-/// `px` pixels at `density_dpi`, in dp, rounded to the nearest; at least 1 for any `px`
-/// above 0.
-pub fn dp_of(px: u32, density_dpi: u32) -> u32 {
+/// `px` pixels at `density_dpi`, in dp of a guest of `model`, rounded to the nearest; at least 1
+/// for any `px` above 0. A density of 0 counts as the density at 100%.
+pub fn dp_at(model: &DisplayModel, px: u32, density_dpi: u32) -> u32 {
     if px == 0 {
         return 0;
     }
     let dpi = u64::from(if density_dpi == 0 {
-        DENSITY_AT_BASE_DPI
+        model.density_at_base_dpi
     } else {
         density_dpi
     });
-    let dp = (u64::from(px) * u64::from(BASE_DPI) + dpi / 2) / dpi;
+    let dp = (u64::from(px) * u64::from(model.base_density) + dpi / 2) / dpi;
     dp.clamp(1, u64::from(u32::MAX)) as u32
+}
+
+/// `dp` of a guest of `model` at `density_dpi`, in pixels, rounded to the nearest. A density of
+/// 0 counts as the density at 100%.
+pub fn px_at(model: &DisplayModel, dp: u32, density_dpi: u32) -> u32 {
+    let dpi = u64::from(if density_dpi == 0 {
+        model.density_at_base_dpi
+    } else {
+        density_dpi
+    });
+    let base = u64::from(model.base_density);
+    let px = (u64::from(dp) * dpi + base / 2) / base;
+    px.min(u64::from(u32::MAX)) as u32
+}
+
+/// `px` pixels at `density_dpi`, in dp, rounded to the nearest; at least 1 for any `px`
+/// above 0.
+pub fn dp_of(px: u32, density_dpi: u32) -> u32 {
+    dp_at(&crate::DISPLAY_MODEL, px, density_dpi)
 }
 
 /// `dp` at `density_dpi`, in pixels, rounded to the nearest.
 pub fn px_of(dp: u32, density_dpi: u32) -> u32 {
-    let dpi = u64::from(if density_dpi == 0 {
-        DENSITY_AT_BASE_DPI
-    } else {
-        density_dpi
-    });
-    let px = (u64::from(dp) * dpi + u64::from(BASE_DPI) / 2) / u64::from(BASE_DPI);
-    px.min(u64::from(u32::MAX)) as u32
+    px_at(&crate::DISPLAY_MODEL, dp, density_dpi)
 }
 
 /// Whether `name` can be a provider's component: `package/class`, of printable characters,
@@ -629,9 +643,9 @@ pub const SIZE_SLACK_DP: u32 = 1;
 
 /// The placement `kept` becomes when its widget is described, as `provider`: within what the
 /// widget allows now and, until the user chose its size, grown to the widget's default size.
-/// Android describes a widget again with a larger default when the widget's content needs more
+/// The guest describes a widget again with a larger default when the widget's content needs more
 /// room than it was given, so its window grows until nothing of it is cut off. A window is
-/// never shrunk to a smaller default, so it does not jump back and forth as Android restarts,
+/// never shrunk to a smaller default, so it does not jump back and forth as the guest restarts,
 /// and a size the user chose is kept.
 pub fn refreshed_placement(provider: &WidgetProvider, kept: Placement) -> Placement {
     let (width, height) = if kept.resized {
@@ -1074,7 +1088,7 @@ mod tests {
             apps.iter().map(|app| app.widgets.len()).sum::<usize>(),
             providers.len()
         );
-        // The app's icon comes from the icons Android sent, once per app.
+        // The app's icon comes from the icons the guest sent, once per app.
         assert_eq!(apps[0].icon_png, b"\x89PNGclock");
         assert!(apps[1].icon_png.is_empty());
         assert!(group_by_app(&[], &icons).is_empty());
@@ -1278,13 +1292,13 @@ mod tests {
             resized: false,
             stack: None,
         };
-        // Android describes it again with a default that holds its content.
+        // The guest describes it again with a default that holds its content.
         let grown = refreshed_placement(&music(168), kept);
         assert_eq!((grown.width_dp, grown.height_dp), (369, 168));
         assert_eq!((grown.x, grown.y), (40, 50), "it stays where it is");
         assert!(!grown.resized);
         // Along a side the user may resize, a smaller default later never shrinks it back;
-        // along one they may not, it is the widget's default, which Android keeps.
+        // along one they may not, it is the widget's default, which the guest keeps.
         let resizable = WidgetProvider {
             resize_mode: RESIZE_HORIZONTAL | RESIZE_VERTICAL,
             ..music(132)
@@ -1333,7 +1347,7 @@ mod tests {
         );
         assert!(chosen.resized);
         assert_eq!((chosen.width_dp, chosen.height_dp), (420, 120));
-        // Android's larger default no longer moves it, and it stays sized by the user.
+        // The guest's larger default no longer moves it, and it stays sized by the user.
         let described = WidgetProvider {
             default_height_dp: 168,
             ..provider.clone()

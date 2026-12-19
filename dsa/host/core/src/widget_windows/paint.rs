@@ -317,7 +317,7 @@ pub fn draw_frame(
 }
 
 /// The picture of a widget being edited in a window of `width` by `height` pixels on a
-/// monitor of `dpi`: its `image` (as Android drew it) at its own size and in its own colors,
+/// monitor of `dpi`: its `image` (as the guest drew it) at its own size and in its own colors,
 /// just where the widget is when it is not edited ([`EditLayout::widget`]): never lifted,
 /// moved, scaled or dimmed, with no shadow and nothing drawn around it but its frame
 /// ([`draw_frame`]), bent at the widget's own corners ([`corner_radius`]). The widget's own

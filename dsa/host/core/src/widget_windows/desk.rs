@@ -3,9 +3,9 @@
 //! in it.
 //!
 //! The host makes one borderless window per widget on its desktop layer and passes on what
-//! happens in it: the pointer in the window's own pixels ([`Desk::down`], [`Desk::moved`],
-//! [`Desk::up`]), the keyboard ([`Desk::key`], [`Desk::focus`]), the time ([`Desk::tick`]),
-//! and the end of the widget's menu ([`Desk::menu_closed`]). The desk answers with
+//! happens in it: the pointer in the window's own pixels ([`GuestDesk::down`], [`GuestDesk::moved`],
+//! [`GuestDesk::up`]), the keyboard ([`GuestDesk::key`], [`GuestDesk::focus`]), the time ([`GuestDesk::tick`]),
+//! and the end of the widget's menu ([`GuestDesk::menu_closed`]). The desk answers with
 //! [`Effect`]s, which the host carries out: open, move, resize, draw or close a window, show
 //! the widget's menu as the desktop's own, take the keyboard. What goes to the service (where
 //! a window is, the pointer in the widget, Remove, Widget settings) comes out as the
@@ -20,32 +20,35 @@
 //! surface, an X11 desktop window and a borderless Mac panel have no edges of the desktop's
 //! own to drag. While it is resized its size goes to the service when the drag pauses and when
 //! it ends ([`ResizeReports`]), and the widget's last image shows unscaled meanwhile; the host
-//! keeps calling [`Desk::tick`] while [`Desk::busy`] says so.
+//! keeps calling [`GuestDesk::tick`] while [`GuestDesk::busy`] says so.
 //!
 //! A widget stack ([`crate::widget_stacks`]) has one window open: the one of the widget it
 //! shows. A hidden widget's window is closed and keeps only the last image its app drew, still
 //! compressed, so a stack holds no more pictures than the widgets placed apart would. Under
 //! the stack, its position dots are a window of their own, with no widget of its own: the
 //! desk names it with the stack's ID made negative ([`dots_window`]), and its picture is the
-//! dots ([`Desk::picture`]). The wheel ([`Desk::wheel`]), a horizontal swipe of a finger or a
+//! dots ([`GuestDesk::picture`]). The wheel ([`GuestDesk::wheel`]), a horizontal swipe of a finger or a
 //! pen and the arrow keys show the next or the previous widget, and dropping a widget being
 //! moved on another puts it in that widget's stack.
 
 use std::collections::BTreeMap;
+use std::marker::PhantomData;
 use std::time::Instant;
 
 use dsa_protocol::host_api::types::PointerAction;
+use dsx_window::compositor::display_model::DisplayModel;
 
 use super::geometry::{
-    all_clear, edit_layout, edit_margin, frame_overdue, hit_test, keep_clickable, max_window_size,
-    min_window_size, placeholder, placement_of, press_threshold, px_of_dip, reachable_origin,
-    to_frame, unscaled, window_size, Hit, ScreenRect, HOLD_TO_MOVE,
+    all_clear, edit_layout, edit_margin, frame_overdue, hit_test, keep_clickable,
+    max_window_size_for, min_window_size_for, placeholder, placement_for, press_threshold,
+    px_of_dip, reachable_origin, to_frame, unscaled, window_size_for, AndroidDisplay, GuestDisplay,
+    Hit, ScreenRect, HOLD_TO_MOVE,
 };
 use super::gesture::{menu_closed_by, Gesture, MenuClosed, Press, ResizePoll, ResizeReports, Step};
 use super::keyboard::{self, KeyStep, KeyboardEdit, KeyboardMode};
 use super::menu::{self, choice_of, size_choices, Entry, MenuChoice, MenuText};
 use super::paint::{draw_edited, Image, Look};
-use super::service::{placed_report, WindowCommand, WindowReport};
+use super::service::{placed_report_for, WindowCommand, WindowReport};
 use super::stack::{arrow_step, dots_rect, draw_dots, drop_target, swipe, WheelSteps};
 use crate::ui_language::UiLanguage;
 use crate::widget_stacks::{self, StackChange};
@@ -142,12 +145,12 @@ pub enum Effect {
         origin: (i32, i32),
         size: (i32, i32),
     },
-    /// Show the window's picture again ([`Desk::picture`]).
+    /// Show the window's picture again ([`GuestDesk::picture`]).
     Redraw { widget_id: i32 },
     /// Close the widget's window.
     Close { widget_id: i32 },
     /// Show the widget's menu where `anchor` says, as a menu of the desktop's own, and tell
-    /// [`Desk::menu_closed`] what the user chose. `name` is what assistive technology calls it.
+    /// [`GuestDesk::menu_closed`] what the user chose. `name` is what assistive technology calls it.
     Menu {
         widget_id: i32,
         anchor: Anchor,
@@ -185,6 +188,8 @@ pub struct DeskWindow {
     pub size: (i32, i32),
     /// Its monitor's density: 96 at a scale of 100%.
     pub dpi: u32,
+    /// The guest's display numbers, which the widget's size is measured in.
+    model: &'static DisplayModel,
     /// The latest frame, and the last one that had something in it.
     frame: Option<Image>,
     kept: Option<Image>,
@@ -200,7 +205,7 @@ pub struct DeskWindow {
     keyboard: Option<KeyboardEdit>,
     focused: bool,
     menu_open: bool,
-    /// Whether Android has a press of this window.
+    /// Whether the guest has a press of this window.
     pressed: bool,
     /// Where the pointer was last, on the screen, and whether a finger or a pen put it there.
     pointer: (i32, i32),
@@ -286,8 +291,8 @@ impl DeskWindow {
     fn size_limits(&self) -> ((i32, i32), (i32, i32)) {
         let provider = &self.widget.provider;
         let room = 2 * self.margin();
-        let (min_w, min_h) = min_window_size(provider, self.dpi);
-        let (max_w, max_h) = max_window_size(provider, self.dpi);
+        let (min_w, min_h) = min_window_size_for(self.model, provider, self.dpi);
+        let (max_w, max_h) = max_window_size_for(self.model, provider, self.dpi);
         (
             (min_w + room, min_h + room),
             (max_w.max(min_w) + room, max_h.max(min_h) + room),
@@ -302,11 +307,23 @@ impl DeskWindow {
     /// Where the window's widget is now, as the service keeps it.
     fn placement(&self) -> Placement {
         let (x, y, w, h) = self.widget_rect();
-        placement_of(self.origin.0 + x, self.origin.1 + y, w, h, self.dpi)
+        placement_for(
+            self.model,
+            self.origin.0 + x,
+            self.origin.1 + y,
+            w,
+            h,
+            self.dpi,
+        )
     }
 
     fn report(&self) -> WindowReport {
-        placed_report(self.widget.widget_id, self.widget_on_screen(), self.dpi)
+        placed_report_for(
+            self.model,
+            self.widget.widget_id,
+            self.widget_on_screen(),
+            self.dpi,
+        )
     }
 
     /// The outer edge of the widget's frame on the screen while it is edited, else the
@@ -329,7 +346,7 @@ impl DeskWindow {
     }
 
     /// The image the widget shows: its latest frame, or the last that had something in it
-    /// when Android sent one with nothing.
+    /// when the guest sent one with nothing.
     fn image(&self) -> Option<&Image> {
         match &self.frame {
             Some(frame) if !all_clear(&frame.pixels) => Some(frame),
@@ -338,8 +355,8 @@ impl DeskWindow {
     }
 }
 
-/// The widget windows of one host.
-pub struct Desk {
+/// The widget windows of one host, of the widgets of guest `G`.
+pub struct GuestDesk<G: GuestDisplay> {
     windows: BTreeMap<i32, DeskWindow>,
     effects: Vec<Effect>,
     reports: Vec<WindowReport>,
@@ -354,13 +371,17 @@ pub struct Desk {
     /// The position dots shown, by their window ([`dots_window`]): where, how many dots, the
     /// one shown, and the density they are drawn at.
     dots: BTreeMap<i32, (ScreenRect, usize, usize, u32)>,
+    guest: PhantomData<fn() -> G>,
 }
 
-impl Desk {
+/// DSA's widget windows, of Android's widgets.
+pub type Desk = GuestDesk<AndroidDisplay>;
+
+impl<G: GuestDisplay> GuestDesk<G> {
     /// A desk with no windows, drawn in `look`, opening windows at `dpi`, with its menu in
     /// `lang`, and its frames decoded by `decode`.
-    pub fn new(look: Look, dpi: u32, lang: UiLanguage, decode: Decode) -> Desk {
-        Desk {
+    pub fn new(look: Look, dpi: u32, lang: UiLanguage, decode: Decode) -> GuestDesk<G> {
+        GuestDesk {
             windows: BTreeMap::new(),
             effects: Vec::new(),
             reports: Vec::new(),
@@ -370,6 +391,7 @@ impl Desk {
             text: menu::menu_text(lang),
             decode,
             dots: BTreeMap::new(),
+            guest: PhantomData,
         }
     }
 
@@ -530,7 +552,7 @@ impl Desk {
         self.windows.keys().copied().collect()
     }
 
-    /// Whether the desk needs [`Desk::tick`] soon: a press may become a long press, or a
+    /// Whether the desk needs [`GuestDesk::tick`] soon: a press may become a long press, or a
     /// resize has a size to pass on.
     pub fn busy(&self, _now: Instant) -> bool {
         self.windows.values().any(|w| {
@@ -624,19 +646,19 @@ impl Desk {
         if let Some(window) = self.windows.get_mut(&widget_id) {
             if window.keyboard.is_some() {
                 // Described again while the user moves or resizes it with the keyboard, as
-                // Android does when it draws the widget at the size the keys gave it: the
+                // The guest does when it draws the widget at the size the keys gave it: the
                 // window stays where the keys put it.
                 window.widget = widget;
                 return;
             }
         }
         if !opened {
-            // Placed anew (described again, as when Android restarts): an edit ends, and the
+            // Placed anew (described again, as when the guest restarts): an edit ends, and the
             // window goes where the placement says.
             self.leave_edit(widget_id);
         }
         let dpi = self.windows.get(&widget_id).map_or(self.dpi, |w| w.dpi);
-        let size = window_size(&widget.placement, dpi);
+        let size = window_size_for(G::model(), &widget.placement, dpi);
         let origin = reachable_origin(
             widget.placement.x,
             widget.placement.y,
@@ -664,6 +686,7 @@ impl Desk {
                         origin,
                         size,
                         dpi,
+                        model: G::model(),
                         frame: None,
                         kept: None,
                         gesture: Gesture::Idle,
@@ -704,7 +727,7 @@ impl Desk {
     fn place_new(&mut self, widget: Widget, kept: DeskWindow, now: Instant) {
         let widget_id = widget.widget_id;
         let dpi = kept.dpi;
-        let size = window_size(&widget.placement, dpi);
+        let size = window_size_for(G::model(), &widget.placement, dpi);
         let origin = reachable_origin(
             widget.placement.x,
             widget.placement.y,
@@ -857,6 +880,7 @@ impl Desk {
         let widget = window.widget_on_screen();
         let area = area_of(&areas, widget);
         window.keyboard = Some(KeyboardEdit::new(
+            window.model,
             mode,
             widget,
             &window.widget.provider,
@@ -915,7 +939,7 @@ impl Desk {
                 self.show_widget_at(widget_id, to, now);
                 self.leave_edit(widget_id);
                 if resized {
-                    // Android drew it at the sizes the keys gave it: it is told the old one.
+                    // The guest drew it at the sizes the keys gave it: it is told the old one.
                     self.report(widget_id);
                 }
             }
@@ -967,7 +991,7 @@ impl Desk {
     }
 
     /// Reports pointer input inside the widget, at `local` in its window, in its frame's
-    /// pixels. Moves count only while Android has the press.
+    /// pixels. Moves count only while the guest has the press.
     fn pointer(&mut self, widget_id: i32, action: PointerAction, local: (i32, i32)) {
         let Some(window) = self.windows.get_mut(&widget_id) else {
             return;
@@ -1000,9 +1024,9 @@ impl Desk {
             // A hold checked early is checked again on the next tick; one that slid is the
             // widget's own drag.
             Step::Nothing | Step::HoldOn(_) | Step::HoldRefused(_) => {}
-            Step::Android(action) => self.pointer(widget_id, action, local),
+            Step::Guest(action) => self.pointer(widget_id, action, local),
             Step::Lift => {
-                // The long press is not the widget's: Android's press is cancelled, so it
+                // The long press is not the widget's: The guest's press is cancelled, so it
                 // never becomes a click, before the widget lifts.
                 self.pointer(widget_id, PointerAction::Cancel, local);
                 self.enter_edit(widget_id);
@@ -1154,7 +1178,7 @@ impl Desk {
             _ => None,
         };
         let step = window.gesture.up();
-        if let (Some(forward), Step::Android(PointerAction::Up) | Step::Nothing) = (swiped, step) {
+        if let (Some(forward), Step::Guest(PointerAction::Up) | Step::Nothing) = (swiped, step) {
             if window.pressed {
                 self.pointer(widget_id, PointerAction::Cancel, local);
             }
@@ -1179,7 +1203,7 @@ impl Desk {
 
     /// The pointer came into the window, at `local`. Nothing is drawn over the widget for it,
     /// so its own buttons stay free to click in every corner; the host shows the cursor of
-    /// [`Desk::hit`].
+    /// [`GuestDesk::hit`].
     pub fn entered(&mut self, widget_id: i32, local: (i32, i32)) {
         if let Some(window) = self.windows.get_mut(&widget_id) {
             window.pointer = window.screen(local);
@@ -1268,7 +1292,7 @@ impl Desk {
                         height_dp,
                         ..window.widget.placement
                     };
-                    window.size = window_size(&placement, window.dpi);
+                    window.size = window_size_for(G::model(), &placement, window.dpi);
                 }
                 self.place_effect(widget_id);
                 self.report(widget_id);
@@ -1335,7 +1359,7 @@ impl Desk {
         if let Some(window) = self.windows.get_mut(&widget_id) {
             let placement = window.placement();
             window.dpi = dpi;
-            window.size = window_size(&placement, dpi);
+            window.size = window_size_for(G::model(), &placement, dpi);
         }
         self.place_effect(widget_id);
         self.report(widget_id);
@@ -1383,7 +1407,8 @@ impl Desk {
             if frame_overdue(window.waiting_since, window.noted, now) {
                 window.noted = true;
                 self.effects.push(Effect::Log(format!(
-                    "widget {widget_id} has shown no picture from Android yet; its window shows its placeholder"
+                    "widget {widget_id} has shown no picture from {} yet; its window shows its placeholder",
+                    G::name()
                 )));
             }
             self.step(widget_id, step, local, now);
@@ -1402,9 +1427,9 @@ impl Desk {
     }
 
     /// The window's picture at its size now: the widget's image at its own size, never
-    /// scaled, from the window's top left corner (while a resize has not reached Android yet
+    /// scaled, from the window's top left corner (while a resize has not reached the guest yet
     /// it is the last one, and the room it does not fill stays clear), or its placeholder
-    /// until Android has drawn it; just where it is, with no shadow, inside its frame while
+    /// until the guest has drawn it; just where it is, with no shadow, inside its frame while
     /// it is edited. Every pixel takes the pointer, so the whole window can be pressed.
     pub fn picture(&self, widget_id: i32, _now: Instant) -> Option<Image> {
         if let Some((_, count, index, dpi)) = self.dots.get(&widget_id) {
@@ -1452,7 +1477,45 @@ mod tests {
     use crate::widgets::WidgetProvider;
     use std::time::Duration;
 
-    use super::super::geometry::{android_density, dp_of_px};
+    use super::super::geometry::{guest_density, guest_dp_of_px};
+
+    /// The display numbers the tests measure with.
+    const MODEL: &DisplayModel = &crate::DISPLAY_MODEL;
+
+    /// A guest with the tests' display numbers.
+    struct Shown;
+
+    impl GuestDisplay for Shown {
+        fn model() -> &'static DisplayModel {
+            MODEL
+        }
+
+        fn name() -> &'static str {
+            "Android"
+        }
+    }
+
+    type Desk = GuestDesk<Shown>;
+
+    fn density(dpi: u32) -> u32 {
+        guest_density(MODEL, dpi)
+    }
+
+    fn dp_of_px(px: i32, dpi: u32) -> u32 {
+        guest_dp_of_px(MODEL, px, dpi)
+    }
+
+    fn window_size(placement: &Placement, dpi: u32) -> (i32, i32) {
+        window_size_for(MODEL, placement, dpi)
+    }
+
+    fn min_window_size(provider: &WidgetProvider, dpi: u32) -> (i32, i32) {
+        min_window_size_for(MODEL, provider, dpi)
+    }
+
+    fn placement_of(x: i32, y: i32, width: i32, height: i32, dpi: u32) -> Placement {
+        placement_for(MODEL, x, y, width, height, dpi)
+    }
 
     fn clock(reconfigurable: bool) -> Widget {
         Widget {
@@ -1836,15 +1899,15 @@ mod tests {
 
     #[test]
     fn fr12_a_widget_window_opens_at_its_placement_sized_in_dp_at_its_monitors_scale() {
-        // At a scale of 150% (144 dpi) the window is the widget's size in dp at Android's
+        // At a scale of 150% (144 dpi) the window is the widget's size in dp at the guest's
         // density there, the same physical size as on any other monitor.
         let (mut desk, _) = placed(144, false);
         let size = clock_size(144);
         assert_eq!(
             size,
             (
-                crate::widgets::px_of(180, android_density(144)) as i32,
-                crate::widgets::px_of(110, android_density(144)) as i32
+                crate::widgets::px_at(MODEL, 180, density(144)) as i32,
+                crate::widgets::px_at(MODEL, 110, density(144)) as i32
             )
         );
         let effects = desk.take_effects();
@@ -1871,7 +1934,7 @@ mod tests {
                 },
                 width: size.0 as u32,
                 height: size.1 as u32,
-                density_dpi: android_density(144),
+                density_dpi: density(144),
             }]
         );
         // A window off every monitor comes back into view.
@@ -1957,7 +2020,7 @@ mod tests {
         let margin = edit_margin(160);
         let (w0, h0) = clock_size(160);
 
-        // A press held still for half a second lifts the widget: Android's press is
+        // A press held still for half a second lifts the widget: The guest's press is
         // cancelled, so the long press never clicks, and the window grows by the room for the
         // frame, keeping the widget where it was and as large, and takes the keyboard.
         desk.down(7, (50, 50), Button::Primary, false, now);
@@ -2187,7 +2250,7 @@ mod tests {
     #[test]
     fn fr12_a_widget_window_is_resized_by_its_edges_in_dp_within_what_the_widget_allows() {
         // At 200% (192 dpi) the window's right edge dragged 120 pixels makes the widget that
-        // much wider, in dp at Android's density there.
+        // much wider, in dp at the guest's density there.
         let (mut desk, now) = placed(192, false);
         desk.take_reports();
         let (w, h) = desk.window(7).unwrap().size;
@@ -2212,7 +2275,7 @@ mod tests {
                 },
                 width: (w + 120) as u32,
                 height: h as u32,
-                density_dpi: android_density(192),
+                density_dpi: density(192),
             }]
         );
         // From the left edge the right edge stays.
@@ -2229,13 +2292,13 @@ mod tests {
         assert_eq!(window.size, window_size(&before, 96));
         assert!(matches!(
             desk.take_reports().last(),
-            Some(WindowReport::Placed { density_dpi, .. }) if *density_dpi == android_density(96)
+            Some(WindowReport::Placed { density_dpi, .. }) if *density_dpi == density(96)
         ));
     }
 
     #[test]
     fn fr12_a_resized_widget_passes_its_size_on_when_the_drag_pauses() {
-        // Each size Android is told makes it draw the widget anew, so a size is passed on
+        // Each size the guest is told makes it draw the widget anew, so a size is passed on
         // when the drag pauses on it and when it ends, not at every step of the drag.
         let (mut desk, now) = placed(160, false);
         desk.take_reports();
@@ -2382,7 +2445,7 @@ mod tests {
     }
 
     /// Esc puts a widget moved or resized with the keyboard back where it was; a resize tells
-    /// Android its old size again.
+    /// The guest its old size again.
     #[test]
     fn fr18_escape_restores_the_placement_of_a_keyboard_move_and_size() {
         let (mut desk, now) = placed(96, false);
@@ -2423,7 +2486,7 @@ mod tests {
         assert_eq!(
             reported(&desk.take_reports()),
             1,
-            "the new size reaches Android"
+            "the new size reaches the guest"
         );
         desk.key(7, Key::Escape);
         let window = desk.window(7).unwrap();

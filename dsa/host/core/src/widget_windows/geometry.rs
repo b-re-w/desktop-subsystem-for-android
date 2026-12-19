@@ -4,10 +4,12 @@
 //!
 //! Every host measures its windows in device-independent pixels of 1/96 inch: Windows' DIPs,
 //! a Wayland output's logical pixels, a Mac's points. A monitor at a scale of `s` has
-//! `96 x s` of the host's pixels per inch, its `dpi` here. Android draws its desktop at its own
-//! density there ([`android_density`]).
+//! `96 x s` of the host's pixels per inch, its `dpi` here. The guest draws its desktop at its own
+//! density there ([`guest_density`]).
 
 use std::time::{Duration, Instant};
+
+use dsx_window::compositor::display_model::DisplayModel;
 
 use crate::widgets::{self, Placement};
 
@@ -19,7 +21,7 @@ pub const BORDER_DIP: i32 = 6;
 pub const HOLD_TO_MOVE: Duration = Duration::from_millis(500);
 
 /// How far a finger or a pen may wander, at least, before its press is a drag rather than a
-/// long press, in device-independent pixels: about Android's touch slop, as a finger is never
+/// long press, in device-independent pixels: about the guest's touch slop, as a finger is never
 /// as still as a mouse.
 pub const TOUCH_SLOP_DIP: u32 = 8;
 
@@ -129,58 +131,140 @@ pub fn dip_of_px(px: i32, dpi: u32) -> u32 {
     ((px * u64::from(HOST_BASE_DPI) + u64::from(dpi) / 2) / u64::from(dpi)) as u32
 }
 
-/// Android's density for a monitor of `dpi`: 130 at a scale of 100%, as Android's desktop dp
-/// is 1/117.23 inch and a device-independent pixel 1/96 inch.
-pub fn android_density(dpi: u32) -> u32 {
-    crate::compositor::window_sizing::density_for_dpi(dpi)
+/// The guest whose widgets a host's widget windows show, as far as their sizes go: the
+/// numbers its display is measured in.
+pub trait GuestDisplay: 'static {
+    /// The guest's display numbers.
+    fn model() -> &'static DisplayModel;
+    /// The guest's name, as the log says it.
+    fn name() -> &'static str;
 }
 
-/// `dp` of Android's at a monitor of `dpi`, in pixels, rounded to the nearest: 0.819 of a
-/// device-independent pixel each.
-pub fn px_of_dp(dp: u32, dpi: u32) -> i32 {
-    widgets::px_of(dp, android_density(dpi)).min(i32::MAX as u32) as i32
+/// The guest's density for a monitor of `dpi`: with a density of 131 per scale, 130 at a scale
+/// of 100%, as such a guest's desktop dp is 1/117.23 inch and a device-independent pixel 1/96
+/// inch.
+pub fn guest_density(model: &DisplayModel, dpi: u32) -> u32 {
+    dsx_window::compositor::window_sizing::density_for_dpi(model, dpi)
 }
 
-/// `px` pixels at a monitor of `dpi`, in Android's dp, rounded to the nearest.
-pub fn dp_of_px(px: i32, dpi: u32) -> u32 {
-    widgets::dp_of(px.max(0) as u32, android_density(dpi))
+/// `dp` of the guest's at a monitor of `dpi`, in pixels, rounded to the nearest: 0.819 of a
+/// device-independent pixel each at a density of 131 per scale.
+pub fn px_of_guest_dp(model: &DisplayModel, dp: u32, dpi: u32) -> i32 {
+    widgets::px_at(model, dp, guest_density(model, dpi)).min(i32::MAX as u32) as i32
+}
+
+/// `px` pixels at a monitor of `dpi`, in the guest's dp, rounded to the nearest.
+pub fn guest_dp_of_px(model: &DisplayModel, px: i32, dpi: u32) -> u32 {
+    widgets::dp_at(model, px.max(0) as u32, guest_density(model, dpi))
 }
 
 /// The size of a widget's window on a monitor of `dpi`, in pixels.
-pub fn window_size(placement: &Placement, dpi: u32) -> (i32, i32) {
+pub fn window_size_for(model: &DisplayModel, placement: &Placement, dpi: u32) -> (i32, i32) {
     (
-        px_of_dp(placement.width_dp, dpi).max(1),
-        px_of_dp(placement.height_dp, dpi).max(1),
+        px_of_guest_dp(model, placement.width_dp, dpi).max(1),
+        px_of_guest_dp(model, placement.height_dp, dpi).max(1),
     )
 }
 
 /// The placement of a window at `x`, `y` of `width` by `height` pixels on a monitor of `dpi`.
-pub fn placement_of(x: i32, y: i32, width: i32, height: i32, dpi: u32) -> Placement {
+pub fn placement_for(
+    model: &DisplayModel,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    dpi: u32,
+) -> Placement {
     Placement {
         x,
         y,
-        width_dp: dp_of_px(width, dpi).max(1),
-        height_dp: dp_of_px(height, dpi).max(1),
+        width_dp: guest_dp_of_px(model, width, dpi).max(1),
+        height_dp: guest_dp_of_px(model, height, dpi).max(1),
         resized: false,
         stack: None,
     }
 }
 
 /// The smallest a widget's window may be made on a monitor of `dpi`, in pixels.
-pub fn min_window_size(provider: &widgets::WidgetProvider, dpi: u32) -> (i32, i32) {
+pub fn min_window_size_for(
+    model: &DisplayModel,
+    provider: &widgets::WidgetProvider,
+    dpi: u32,
+) -> (i32, i32) {
     let (width, height) = widgets::clamp_size(provider, 0, 0);
-    (px_of_dp(width, dpi), px_of_dp(height, dpi))
+    (
+        px_of_guest_dp(model, width, dpi),
+        px_of_guest_dp(model, height, dpi),
+    )
+}
+
+/// The largest a widget's window may be made on a monitor of `dpi`, in pixels: the widget's
+/// maximum, and its default along a side it cannot be resized along.
+pub fn max_window_size_for(
+    model: &DisplayModel,
+    provider: &widgets::WidgetProvider,
+    dpi: u32,
+) -> (i32, i32) {
+    let (width, height) = widgets::clamp_size(provider, widgets::MAX_SIDE, widgets::MAX_SIDE);
+    (
+        px_of_guest_dp(model, width, dpi),
+        px_of_guest_dp(model, height, dpi),
+    )
+}
+
+/// Android's sizes for DSA's widget windows.
+pub struct AndroidDisplay;
+
+impl GuestDisplay for AndroidDisplay {
+    fn model() -> &'static DisplayModel {
+        &crate::DISPLAY_MODEL
+    }
+
+    fn name() -> &'static str {
+        crate::IDENTITY.guest
+    }
+}
+
+/// Android's density for a monitor of `dpi`: 130 at a scale of 100%, as Android's desktop dp
+/// is 1/117.23 inch and a device-independent pixel 1/96 inch.
+pub fn android_density(dpi: u32) -> u32 {
+    guest_density(&crate::DISPLAY_MODEL, dpi)
+}
+
+/// `dp` of Android's at a monitor of `dpi`, in pixels, rounded to the nearest: 0.819 of a
+/// device-independent pixel each.
+pub fn px_of_dp(dp: u32, dpi: u32) -> i32 {
+    px_of_guest_dp(&crate::DISPLAY_MODEL, dp, dpi)
+}
+
+/// `px` pixels at a monitor of `dpi`, in Android's dp, rounded to the nearest.
+pub fn dp_of_px(px: i32, dpi: u32) -> u32 {
+    guest_dp_of_px(&crate::DISPLAY_MODEL, px, dpi)
+}
+
+/// The size of a widget's window on a monitor of `dpi`, in pixels.
+pub fn window_size(placement: &Placement, dpi: u32) -> (i32, i32) {
+    window_size_for(&crate::DISPLAY_MODEL, placement, dpi)
+}
+
+/// The placement of a window at `x`, `y` of `width` by `height` pixels on a monitor of `dpi`.
+pub fn placement_of(x: i32, y: i32, width: i32, height: i32, dpi: u32) -> Placement {
+    placement_for(&crate::DISPLAY_MODEL, x, y, width, height, dpi)
+}
+
+/// The smallest a widget's window may be made on a monitor of `dpi`, in pixels.
+pub fn min_window_size(provider: &widgets::WidgetProvider, dpi: u32) -> (i32, i32) {
+    min_window_size_for(&crate::DISPLAY_MODEL, provider, dpi)
 }
 
 /// The largest a widget's window may be made on a monitor of `dpi`, in pixels: the widget's
 /// maximum, and its default along a side it cannot be resized along.
 pub fn max_window_size(provider: &widgets::WidgetProvider, dpi: u32) -> (i32, i32) {
-    let (width, height) = widgets::clamp_size(provider, widgets::MAX_SIDE, widgets::MAX_SIDE);
-    (px_of_dp(width, dpi), px_of_dp(height, dpi))
+    max_window_size_for(&crate::DISPLAY_MODEL, provider, dpi)
 }
 
-/// How long a widget window waits for its first image from Android, after it opened, before
-/// the window manager logs that it has none. Android draws a widget within a second of being
+/// How long a widget window waits for its first image from the guest, after it opened, before
+/// the window manager logs that it has none. The guest draws a widget within a second of being
 /// told its size, so a window still without an image after this shows only its
 /// placeholder, and the log says so.
 pub const NO_FRAME: Duration = Duration::from_secs(10);
@@ -207,10 +291,10 @@ pub fn frame_check_at(waiting_since: Option<Instant>, noted: bool) -> Option<Ins
 /// The corner radius of a widget window's placeholder, in device-independent pixels.
 const PLACEHOLDER_RADIUS_DIP: u32 = 12;
 
-/// What a widget window shows until its first image from Android comes, or while the image
+/// What a widget window shows until its first image from the guest comes, or while the image
 /// it has is all clear: a dark grey card with a lighter edge and rounded corners, as
 /// premultiplied BGRA rows of `width` by `height` pixels on a monitor of `dpi`. It is mostly
-/// opaque, so the user sees where the widget is and can grab it even when Android has not
+/// opaque, so the user sees where the widget is and can grab it even when the guest has not
 /// drawn it yet; a window that showed nothing would look like no widget at all.
 pub fn placeholder(width: usize, height: usize, dpi: u32) -> Vec<u8> {
     let mut pixels = vec![0u8; width * height * 4];
@@ -266,7 +350,7 @@ pub fn all_clear(pixels: &[u8]) -> bool {
 /// Where in a widget window a point is, which says what dragging it does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
-    /// Inside the widget: input goes to Android.
+    /// Inside the widget: input goes to the guest.
     Client,
     Left,
     Right,
@@ -626,7 +710,7 @@ impl Circle {
 }
 
 /// A widget's image of `from` (width and height) shown in `to` pixels, premultiplied BGRA:
-/// never scaled, as Android draws it at the size it was told, and an image of another size
+/// never scaled, as the guest draws it at the size it was told, and an image of another size
 /// is one drawn before a resize. Stretched to the new size it looked distorted until the
 /// next image came; instead it keeps its own pixels from the top left corner, and the room
 /// it does not fill stays clear. The next image, of the new size, fills it.
@@ -704,7 +788,7 @@ pub fn reachable_origin(
 }
 
 /// A point in a widget's window, in the pixels of its frame of `frame` pixels, which may be
-/// of another size than the window while a resize has not reached Android yet. The frame is
+/// of another size than the window while a resize has not reached the guest yet. The frame is
 /// shown unscaled from the window's top left corner ([`unscaled`]), so a point is the same
 /// pixel of it, kept inside it.
 pub fn to_frame(x: i32, y: i32, frame: (u32, u32)) -> (f32, f32) {

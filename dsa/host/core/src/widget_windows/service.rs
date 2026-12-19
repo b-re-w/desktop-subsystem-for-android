@@ -10,7 +10,9 @@ use std::time::Duration;
 use dsa_protocol::host_api::types::PointerAction;
 use dsa_transport::{Connector, Stop};
 
-use super::geometry::{android_density, placement_of, ScreenRect};
+use dsx_window::compositor::display_model::DisplayModel;
+
+use super::geometry::{guest_density, placement_for, ScreenRect};
 use crate::host_api::{HostApiClient, UNTIL_CLOSED};
 use crate::queue::Bell;
 use crate::session::SessionState;
@@ -36,8 +38,8 @@ pub enum WindowCommand {
 /// What the widget windows report to the window manager.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WindowReport {
-    /// The window is at `placement`, `width` by `height` pixels on a monitor where Android
-    /// draws at `density_dpi` ([`android_density`]).
+    /// The window is at `placement`, `width` by `height` pixels on a monitor where the guest
+    /// draws at `density_dpi` ([`guest_density`](super::geometry::guest_density)).
     Placed {
         widget_id: i32,
         placement: Placement,
@@ -67,17 +69,28 @@ pub enum WindowReport {
 
 /// What a widget window reports when its widget `widget_id` sits at `widget` on the screen
 /// (left, top, right and bottom; its own rectangle, without the room of an edit) on a monitor
-/// of `dpi`: where it is and how large, in pixels and in dp at Android's density there. The
-/// service keeps it and tells Android, which draws the widget at that size.
-pub fn placed_report(widget_id: i32, widget: ScreenRect, dpi: u32) -> WindowReport {
+/// of `dpi`: where it is and how large, in pixels and in dp at the guest's density there. The
+/// service keeps it and tells the guest, which draws the widget at that size.
+/// The guest's sizes are those of `model`.
+pub fn placed_report_for(
+    model: &DisplayModel,
+    widget_id: i32,
+    widget: ScreenRect,
+    dpi: u32,
+) -> WindowReport {
     let (width, height) = ((widget.2 - widget.0).max(1), (widget.3 - widget.1).max(1));
     WindowReport::Placed {
         widget_id,
-        placement: placement_of(widget.0, widget.1, width, height, dpi),
+        placement: placement_for(model, widget.0, widget.1, width, height, dpi),
         width: width as u32,
         height: height as u32,
-        density_dpi: android_density(dpi),
+        density_dpi: guest_density(model, dpi),
     }
+}
+
+/// [`placed_report_for`] Android's sizes.
+pub fn placed_report(widget_id: i32, widget: ScreenRect, dpi: u32) -> WindowReport {
+    placed_report_for(&crate::DISPLAY_MODEL, widget_id, widget, dpi)
 }
 
 /// The widget windows, as the watch drives them: a window manager's are windows on a thread
@@ -127,9 +140,9 @@ pub fn coalesce(reports: Vec<WindowReport>) -> Vec<WindowReport> {
     out
 }
 
-/// Whether the window manager starts Android at sign-in, seeing it in `state`: when the user
+/// Whether the window manager starts the guest at sign-in, seeing it in `state`: when the user
 /// wants it started at sign-in (`wanted`, their own setting, on by default) and it is not
-/// running. One that is starting, running or dozing is left as it is. Off, Android starts
+/// running. One that is starting, running or dozing is left as it is. Off, the guest starts
 /// when an app opens, from Start or from `dsa start`.
 pub fn starts_android_at_sign_in(state: SessionState, wanted: bool) -> bool {
     wanted && state == SessionState::Stopped
@@ -199,7 +212,7 @@ fn send_reports(
     Ok(())
 }
 
-/// Shows the widgets of the user's Android until `stop`, reconnecting to the service
+/// Shows the widgets of the user's the guest until `stop`, reconnecting to the service
 /// whenever the connection ends, as [`crate::follower::Reconnect`] says: a service that is
 /// away wakes nothing until `starts` says it listens. `build` is what the window manager
 /// calls itself to the service, and `log` is its log.
@@ -231,7 +244,7 @@ pub fn sync(
             }
         };
         last_error.clear();
-        // Android starts with the user's sign-in, so no app launch waits for it to boot, and
+        // The guest starts with the user's sign-in, so no app launch waits for it to boot, and
         // the widgets the service remembers come back once it runs.
         if !started_android {
             started_android = true;

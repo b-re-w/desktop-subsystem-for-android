@@ -8,14 +8,16 @@
 //!
 //! A step of a move is [`MOVE_STEP_DIP`] device-independent pixels, or one with Ctrl held
 //! ([`FINE_STEP_DIP`]), and a moved widget stays on its monitor's work area. A step of a resize
-//! is a cell of [`SIZE_CELL_DP`] of Android's dp, or one dp with Ctrl held, and the widget
+//! is a cell of [`SIZE_CELL_DP`] of the guest's dp, or one dp with Ctrl held, and the widget
 //! keeps to the sizes it allows ([`clamp_size`]) along the sides it may be resized along,
 //! and to its work area.
 //!
 //! The menu opens from the keyboard with the menu key, Shift+F10, Enter or Space while the
 //! window has the keyboard ([`opens_menu`]).
 
-use super::geometry::{dp_of_px, px_of_dip, px_of_dp, ScreenRect};
+use dsx_window::compositor::display_model::DisplayModel;
+
+use super::geometry::{guest_dp_of_px, px_of_dip, px_of_guest_dp, ScreenRect};
 use crate::widgets::{clamp_size, WidgetProvider, RESIZE_HORIZONTAL, RESIZE_VERTICAL};
 
 /// How far one arrow key moves a widget, in device-independent pixels.
@@ -24,11 +26,11 @@ pub const MOVE_STEP_DIP: u32 = 8;
 /// How far one arrow key moves a widget with Ctrl held, in device-independent pixels.
 pub const FINE_STEP_DIP: u32 = 1;
 
-/// How much one arrow key resizes a widget, in Android's dp: a cell of a grid of 16 dp, so a
+/// How much one arrow key resizes a widget, in the guest's dp: a cell of a grid of 16 dp, so a
 /// few presses take a widget from one launcher size to the next.
 pub const SIZE_CELL_DP: u32 = 16;
 
-/// How much one arrow key resizes a widget with Ctrl held, in Android's dp.
+/// How much one arrow key resizes a widget with Ctrl held, in the guest's dp.
 pub const FINE_SIZE_DP: u32 = 1;
 
 /// What a keyboard edit does with the arrow keys.
@@ -79,7 +81,7 @@ pub enum KeyStep {
     Finish(ScreenRect),
     /// Esc: the edit is over and the widget goes back to this rectangle, where it was when the
     /// edit began. `resized` says its size was changed meanwhile, so its size is passed on
-    /// again and Android draws it at its old size.
+    /// again and the guest draws it at its old size.
     Restore { to: ScreenRect, resized: bool },
 }
 
@@ -95,6 +97,8 @@ pub struct KeyboardEdit {
     /// never keeps a small step from changing it.
     size_dp: (u32, u32),
     dpi: u32,
+    /// The guest's display numbers, which its dp are measured in.
+    model: &'static DisplayModel,
     resize_mode: u32,
     provider: WidgetProvider,
     /// The work area of the widget's monitor, which it stays on.
@@ -106,8 +110,9 @@ pub struct KeyboardEdit {
 impl KeyboardEdit {
     /// An edit of the widget of `provider`, which is at `widget` on the screen (its own
     /// rectangle, without the room of an edit), on a monitor of `dpi` whose work area is
-    /// `area`.
+    /// `area`, in dp of a guest of `model`.
     pub fn new(
+        model: &'static DisplayModel,
         mode: KeyboardMode,
         widget: ScreenRect,
         provider: &WidgetProvider,
@@ -119,8 +124,12 @@ impl KeyboardEdit {
             mode,
             start: widget,
             now: widget,
-            size_dp: (dp_of_px(r - l, dpi).max(1), dp_of_px(b - t, dpi).max(1)),
+            size_dp: (
+                guest_dp_of_px(model, r - l, dpi).max(1),
+                guest_dp_of_px(model, b - t, dpi).max(1),
+            ),
             dpi: dpi.max(1),
+            model,
             resize_mode: provider.resize_mode,
             provider: provider.clone(),
             area,
@@ -220,12 +229,12 @@ impl KeyboardEdit {
         let width = if size.0 == w_dp {
             r - l
         } else {
-            px_of_dp(size.0, self.dpi).max(1)
+            px_of_guest_dp(self.model, size.0, self.dpi).max(1)
         };
         let height = if size.1 == h_dp {
             b - t
         } else {
-            px_of_dp(size.1, self.dpi).max(1)
+            px_of_guest_dp(self.model, size.1, self.dpi).max(1)
         };
         if let Some((_, _, ar, ab)) = self.area {
             // A widget does not grow past its work area.
@@ -242,6 +251,13 @@ impl KeyboardEdit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The display numbers the tests measure with.
+    const MODEL: &DisplayModel = &crate::DISPLAY_MODEL;
+
+    fn px_of_dp(dp: u32, dpi: u32) -> i32 {
+        px_of_guest_dp(MODEL, dp, dpi)
+    }
 
     fn clock() -> WidgetProvider {
         WidgetProvider {
@@ -270,7 +286,8 @@ mod tests {
     fn fr18_widget_keyboard_move_steps_and_clamps_to_the_work_area() {
         for dpi in [96, 144, 192] {
             let start = at_default(dpi);
-            let mut edit = KeyboardEdit::new(KeyboardMode::Move, start, &clock(), dpi, Some(AREA));
+            let mut edit =
+                KeyboardEdit::new(MODEL, KeyboardMode::Move, start, &clock(), dpi, Some(AREA));
             let step = px_of_dip(MOVE_STEP_DIP, dpi);
             let (w, h) = (start.2 - start.0, start.3 - start.1);
             assert_eq!(
@@ -318,7 +335,8 @@ mod tests {
     fn fr18_widget_keyboard_size_respects_min_and_cells() {
         let dpi = 96;
         let start = at_default(dpi);
-        let mut edit = KeyboardEdit::new(KeyboardMode::Size, start, &clock(), dpi, Some(AREA));
+        let mut edit =
+            KeyboardEdit::new(MODEL, KeyboardMode::Size, start, &clock(), dpi, Some(AREA));
         // One press is one cell of 16 dp, from the bottom right corner: the top left stays.
         match edit.key(Key::Right, false) {
             KeyStep::Show((l, t, r, b)) => {
@@ -352,7 +370,14 @@ mod tests {
             resize_mode: RESIZE_HORIZONTAL,
             ..clock()
         };
-        let mut edit = KeyboardEdit::new(KeyboardMode::Size, start, &wide_only, dpi, Some(AREA));
+        let mut edit = KeyboardEdit::new(
+            MODEL,
+            KeyboardMode::Size,
+            start,
+            &wide_only,
+            dpi,
+            Some(AREA),
+        );
         assert_eq!(edit.key(Key::Down, false), KeyStep::Nothing);
         assert!(matches!(edit.key(Key::Right, false), KeyStep::Show(_)));
         // A widget that cannot be resized offers no Size.
@@ -364,15 +389,22 @@ mod tests {
         assert!(KeyboardEdit::can_size(&clock()));
         // It never grows past its work area.
         let small_area = (0, 0, start.2 + 4, 1040);
-        let mut edit =
-            KeyboardEdit::new(KeyboardMode::Size, start, &clock(), dpi, Some(small_area));
+        let mut edit = KeyboardEdit::new(
+            MODEL,
+            KeyboardMode::Size,
+            start,
+            &clock(),
+            dpi,
+            Some(small_area),
+        );
         assert_eq!(edit.key(Key::Right, false), KeyStep::Nothing);
     }
 
     #[test]
     fn fr18_escape_restores_the_placement() {
         let start = at_default(144);
-        let mut edit = KeyboardEdit::new(KeyboardMode::Move, start, &clock(), 144, Some(AREA));
+        let mut edit =
+            KeyboardEdit::new(MODEL, KeyboardMode::Move, start, &clock(), 144, Some(AREA));
         edit.key(Key::Right, false);
         edit.key(Key::Down, false);
         assert_ne!(edit.rect(), start);
@@ -384,8 +416,9 @@ mod tests {
             }
         );
         assert_eq!(edit.rect(), start);
-        // After a resize, Esc says so, so Android is told the old size again.
-        let mut edit = KeyboardEdit::new(KeyboardMode::Size, start, &clock(), 144, Some(AREA));
+        // After a resize, Esc says so, so the guest is told the old size again.
+        let mut edit =
+            KeyboardEdit::new(MODEL, KeyboardMode::Size, start, &clock(), 144, Some(AREA));
         edit.key(Key::Right, false);
         assert_eq!(
             edit.key(Key::Escape, false),
@@ -399,7 +432,8 @@ mod tests {
     #[test]
     fn fr18_enter_saves_the_placement() {
         let start = at_default(96);
-        let mut edit = KeyboardEdit::new(KeyboardMode::Move, start, &clock(), 96, Some(AREA));
+        let mut edit =
+            KeyboardEdit::new(MODEL, KeyboardMode::Move, start, &clock(), 96, Some(AREA));
         edit.key(Key::Left, false);
         let moved = edit.rect();
         assert_eq!(edit.key(Key::Enter, false), KeyStep::Finish(moved));

@@ -218,7 +218,7 @@ fn show(next: &mut BTreeMap<i32, Placement>, widget_id: i32) {
 /// The placements in `all` made consistent, whatever wrote them: a stack of one widget is a
 /// plain widget; a stack's widgets are numbered from 0 in their order; it shows exactly one of
 /// them (the first marked shown, else its first); and each of them has the place and size of
-/// the one shown, kept as a size the user chose, so Android's own sizes never pull one apart.
+/// the one shown, kept as a size the user chose, so the guest's own sizes never pull one apart.
 pub fn normalized(all: &BTreeMap<i32, Placement>) -> BTreeMap<i32, Placement> {
     let mut next = all.clone();
     let ids: BTreeSet<u32> = all

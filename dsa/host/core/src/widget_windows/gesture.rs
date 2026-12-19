@@ -8,7 +8,7 @@ use dsa_protocol::host_api::types::PointerAction;
 
 use super::geometry::{resize_rect, Hit, ScreenRect, HOLD_TO_MOVE};
 
-/// How long a resize must rest before the size it has reached is passed on. Each size Android
+/// How long a resize must rest before the size it has reached is passed on. Each size the guest
 /// is told makes it lay out and draw the widget's views anew, which costs memory and time, so
 /// a size is passed on when the user pauses on it rather than at every step of the drag.
 pub const RESIZE_PAUSE: Duration = Duration::from_millis(150);
@@ -95,7 +95,7 @@ impl<T: Copy + PartialEq> ResizeReports<T> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Gesture {
     Idle,
-    /// Pressed inside the widget, at `down` on the screen, `since` then; Android has the
+    /// Pressed inside the widget, at `down` on the screen, `since` then; The guest has the
     /// press. Once it `slid` past the drag threshold it is the widget's own drag.
     Widget {
         down: (i32, i32),
@@ -103,14 +103,14 @@ pub enum Gesture {
         slid: bool,
     },
     /// A long press: held still for [`HOLD_TO_MOVE`], so the widget is lifted for editing and
-    /// Android's press was cancelled. The pointer is at `at` on the screen, `grab` pixels
+    /// The guest's press was cancelled. The pointer is at `at` on the screen, `grab` pixels
     /// from the window's top left corner; dragging past the threshold moves the widget, and
     /// letting go opens its menu.
     Lifted {
         at: (i32, i32),
         grab: (i32, i32),
     },
-    /// Pressed on a widget being edited, at `down` on the screen: Android never has it. A
+    /// Pressed on a widget being edited, at `down` on the screen: The guest never has it. A
     /// drag moves the widget and a click opens its menu.
     Editing {
         down: (i32, i32),
@@ -121,7 +121,7 @@ pub enum Gesture {
     },
     /// Resizing the window by `edge`, pressed at `down` on the screen when the window was
     /// `start`, within `min` and `max` (its width and height in pixels): an edge of the
-    /// widget, or a handle or edge of one being edited. Android never has it.
+    /// widget, or a handle or edge of one being edited. The guest never has it.
     Resizing {
         edge: Hit,
         down: (i32, i32),
@@ -153,9 +153,9 @@ impl HoldRefused {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Step {
     Nothing,
-    /// The pointer goes to Android as this action.
-    Android(PointerAction),
-    /// The press was held long enough: Android's press is cancelled, so it never becomes a
+    /// The pointer goes to the guest as this action.
+    Guest(PointerAction),
+    /// The press was held long enough: The guest's press is cancelled, so it never becomes a
     /// click, and the widget is lifted for editing.
     Lift,
     /// The press is still a long press, but the hold was checked before [`HOLD_TO_MOVE`] had
@@ -213,7 +213,7 @@ pub struct Press {
 impl Gesture {
     /// The button went down at `at` on the screen: on an edge that resizes the window, which
     /// starts a resize the same way for a widget and one being edited; on a widget being
-    /// edited, which it moves or opens the menu of; or on the widget, whose press Android
+    /// edited, which it moves or opens the menu of; or on the widget, whose press the guest
     /// has until it is a long press.
     pub fn press(&mut self, press: Press, at: (i32, i32), now: Instant) -> Step {
         if press.hit.sides().is_some() {
@@ -241,7 +241,7 @@ impl Gesture {
                 since: now,
                 slid: false,
             };
-            Step::Android(PointerAction::Down)
+            Step::Guest(PointerAction::Down)
         }
     }
 
@@ -257,7 +257,7 @@ impl Gesture {
                         slid: true,
                     };
                 }
-                Step::Android(PointerAction::Move)
+                Step::Guest(PointerAction::Move)
             }
             Gesture::Editing { down } if beyond(down, at, threshold) => {
                 let grab = (down.0 - origin.0, down.1 - origin.1);
@@ -317,7 +317,7 @@ impl Gesture {
     pub fn up(&mut self) -> Step {
         match std::mem::replace(self, Gesture::Idle) {
             Gesture::Idle => Step::Nothing,
-            Gesture::Widget { .. } => Step::Android(PointerAction::Up),
+            Gesture::Widget { .. } => Step::Guest(PointerAction::Up),
             Gesture::Lifted { .. } | Gesture::Editing { .. } => Step::EditMenu,
             Gesture::Moving { .. } => Step::EndMove,
             Gesture::Resizing { .. } => Step::EndResize,
@@ -328,7 +328,7 @@ impl Gesture {
     pub fn cancel(&mut self) -> Step {
         match std::mem::replace(self, Gesture::Idle) {
             Gesture::Idle | Gesture::Lifted { .. } | Gesture::Editing { .. } => Step::Nothing,
-            Gesture::Widget { .. } => Step::Android(PointerAction::Cancel),
+            Gesture::Widget { .. } => Step::Guest(PointerAction::Cancel),
             Gesture::Moving { .. } => Step::EndMove,
             Gesture::Resizing { .. } => Step::EndResize,
         }
