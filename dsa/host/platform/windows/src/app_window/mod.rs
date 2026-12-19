@@ -62,8 +62,10 @@ use self::window::{OpenWindow, Presenters, UiSetup};
 use crate::compositor::log::{input_trace, input_trace_on, note, trace_forget, CompositorLogger};
 use crate::compositor::present::SurfaceLink;
 use crate::compositor::tasks::serve_window_input;
+use crate::window_names::WindowNames;
 use dsa_host_core::compositor::window_tasks::WindowTasks;
 use dsa_host_core::resize_trace::millis;
+use dsx_window::input::InputEvent;
 
 /// The build the window host names itself by to the window manager.
 const BUILD: &str = "dsa-app-window";
@@ -193,23 +195,147 @@ pub struct HostSetup {
 
 /// Runs the window host until the window manager closes the connection. An error says why
 /// it could not start.
-pub fn run(mut setup: HostSetup) -> Result<(), String> {
-    let log = setup.logger.clone();
-    let mut connection = setup
-        .connector
-        .connect(CONNECT)
-        .map_err(|e| format!("could not reach the DSA Window Manager: {e}"))?;
-    let luid = connect_window_host(
-        &mut *connection,
-        BUILD,
-        Attach {
-            package_name: setup.package.clone(),
-            process_id: setup.process_id,
-            launch: setup.launch,
-            shortcut_id: setup.shortcut.clone().unwrap_or_default(),
+pub fn run(setup: HostSetup) -> Result<(), String> {
+    let HostSetup {
+        package,
+        launch,
+        shortcut,
+        connector,
+        input,
+        process_id,
+        logger,
+        listing,
+        listed,
+        first_window,
+        accessibility,
+    } = setup;
+    let input_logger = logger.clone();
+    let ui_logger = logger.clone();
+    let ui_package = package.clone();
+    run_host(HostRun {
+        connector,
+        attach: Attach {
+            package_name: package,
+            process_id,
+            launch,
+            shortcut_id: shortcut.unwrap_or_default(),
         },
-        CONNECT,
-    )?;
+        build: BUILD,
+        guest: dsa_host_core::IDENTITY.guest,
+        names: &crate::window_names::DSA_WINDOW_NAMES,
+        logger,
+        serve_input: Box::new(move |events, tasks| {
+            serve_window_input(input, events, tasks, input_logger)
+        }),
+        ui: Box::new(move |links: UiLinks| {
+            let log = ui_logger;
+            UiSetup {
+                report: links.report,
+                input: links.input,
+                surfaces: links.surfaces,
+                presenters: links.presenters,
+                logger: log.clone(),
+                listing,
+                listed,
+                first_window,
+                trees: accessibility.clone().map(|connect| {
+                    Arc::new(accessibility::ServiceTaskTrees::new(connect))
+                        as crate::ui_automation::AppTrees
+                }),
+                key_maps: accessibility.clone().map(|connect| {
+                    Box::new(dsa_host_core::key_map_follow::ServiceFeed {
+                        connect,
+                        service: dsa_host_core::key_map_follow::ServiceKeyMaps {
+                            build: KEY_MAP_BUILD,
+                        },
+                        // The watch is made again when the Service Control Manager says the
+                        // service started.
+                        starts: Box::new(crate::scm::ServiceStartWatch::new(
+                            crate::scm::SERVICE_NAME,
+                        )),
+                    }) as Box<dyn dsa_host_core::key_map_follow::KeyMapFeed>
+                }),
+                key_map_model: &dsa_host_core::key_map::KEY_MAPS,
+                looks: &DSA_APP_WINDOW_LOOKS,
+                give_back_minimized: crate::compositor::trim::give_back_minimized,
+                tasks: links.tasks.clone(),
+                drops: accessibility.clone().map(|api| {
+                    let log = log.clone();
+                    drop_target::handler(
+                        ui_package.clone(),
+                        api,
+                        Arc::new(move |line: &str| note(log.as_deref(), line)),
+                    )
+                }),
+                drags: accessibility.clone().map(|api| {
+                    let log = log.clone();
+                    drag_source::starter(
+                        Arc::new(drag_source::ServiceDrags::new(api)),
+                        links.tasks.clone(),
+                        Arc::new(move |line: &str| note(log.as_deref(), line)),
+                        &crate::window_names::DSA_WINDOW_NAMES,
+                    )
+                }),
+                package: ui_package,
+                // Beside the apps' window programs, in the user's own DSA folder.
+                places: crate::paths::UserRoot::current().map(|root| {
+                    Arc::new(PlacesIn(root.apps())) as Arc<dyn dsx_window::records::AppPlaces>
+                }),
+            }
+        }),
+    })
+}
+
+/// What the windows' thread is given from the connection to the window manager, to make its
+/// setup from.
+pub struct UiLinks {
+    /// Sends what a window reports to the window manager.
+    pub report: window::Report,
+    /// Where the windows' pointer and key input goes, to the input thread.
+    pub input: std::sync::mpsc::Sender<InputEvent>,
+    pub surfaces: Arc<SurfaceLink>,
+    pub presenters: Presenters,
+    /// The task each window shows.
+    pub tasks: WindowTasks,
+}
+
+/// What a subsystem gives its window host to run.
+pub struct HostRun {
+    /// Dials the window manager.
+    pub connector: Box<dyn Connector>,
+    /// What the window host says when it attaches: its app, its process, and whether the user
+    /// started it.
+    pub attach: Attach,
+    /// The build the window host names itself by to the window manager.
+    pub build: &'static str,
+    /// What the guest is called, in what the window host says while it has no window manager.
+    pub guest: &'static str,
+    /// The names its threads go by.
+    pub names: &'static WindowNames,
+    pub logger: Option<Arc<CompositorLogger>>,
+    /// Serves the windows' input, on a thread of its own, until the sender is dropped.
+    pub serve_input: Box<dyn FnOnce(std::sync::mpsc::Receiver<InputEvent>, WindowTasks) + Send>,
+    /// Makes the windows' setup from the links to the window manager.
+    pub ui: Box<dyn FnOnce(UiLinks) -> UiSetup>,
+}
+
+/// Runs a window host until the window manager closes the connection. An error says why it
+/// could not start.
+pub fn run_host(host: HostRun) -> Result<(), String> {
+    let HostRun {
+        mut connector,
+        attach,
+        build,
+        guest,
+        names,
+        logger: log,
+        serve_input,
+        ui: make_ui,
+    } = host;
+    let mut connection = connector
+        .connect(CONNECT)
+        .map_err(|e| format!("could not reach the window manager: {e}"))?;
+    let luid = connect_window_host(&mut *connection, build, attach.clone(), CONNECT)?;
     let sender: Arc<Mutex<Box<dyn FrameSender>>> =
         Arc::new(Mutex::new(connection.try_clone_sender().ok_or(
             "the connection to the window manager cannot be shared",
@@ -238,64 +364,19 @@ pub fn run(mut setup: HostSetup) -> Result<(), String> {
     // The task each window shows, which what the windows send Android itself goes to.
     let tasks = WindowTasks::new();
     let (input_tx, input_rx) = std::sync::mpsc::channel();
-    let input_connector = std::mem::replace(&mut setup.input, Box::new(NoConnector));
-    let input_logger = log.clone();
     let input_tasks = tasks.clone();
     let input = std::thread::Builder::new()
-        .name("dsa-app-window-input".into())
-        .spawn(move || serve_window_input(input_connector, input_rx, input_tasks, input_logger))
+        .name(names.thread("app-window-input"))
+        .spawn(move || serve_input(input_rx, input_tasks))
         .map_err(|e| format!("could not start the window input: {e}"))?;
     let presenters: Presenters = Arc::default();
-    let ui = window::start(UiSetup {
+    let ui = window::start(make_ui(UiLinks {
         report,
         input: input_tx,
         surfaces: Arc::clone(&surfaces),
         presenters: Arc::clone(&presenters),
-        logger: log.clone(),
-        listing: Arc::clone(&setup.listing),
-        listed: setup.listed.take(),
-        first_window: setup.first_window.take(),
-        trees: setup.accessibility.clone().map(|connect| {
-            Arc::new(accessibility::ServiceTaskTrees::new(connect))
-                as crate::ui_automation::AppTrees
-        }),
-        key_maps: setup.accessibility.clone().map(|connect| {
-            Box::new(dsa_host_core::key_map_follow::ServiceFeed {
-                connect,
-                service: dsa_host_core::key_map_follow::ServiceKeyMaps {
-                    build: KEY_MAP_BUILD,
-                },
-                // The watch is made again when the Service Control Manager says the service
-                // started.
-                starts: Box::new(crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME)),
-            }) as Box<dyn dsa_host_core::key_map_follow::KeyMapFeed>
-        }),
-        key_map_model: &dsa_host_core::key_map::KEY_MAPS,
-        looks: &DSA_APP_WINDOW_LOOKS,
-        give_back_minimized: crate::compositor::trim::give_back_minimized,
         tasks: tasks.clone(),
-        drops: setup.accessibility.clone().map(|api| {
-            let log = log.clone();
-            drop_target::handler(
-                setup.package.clone(),
-                api,
-                Arc::new(move |line: &str| note(log.as_deref(), line)),
-            )
-        }),
-        drags: setup.accessibility.clone().map(|api| {
-            let log = log.clone();
-            drag_source::starter(
-                Arc::new(drag_source::ServiceDrags::new(api)),
-                tasks.clone(),
-                Arc::new(move |line: &str| note(log.as_deref(), line)),
-                &crate::window_names::DSA_WINDOW_NAMES,
-            )
-        }),
-        package: setup.package.clone(),
-        // Beside the apps' window programs, in the user's own DSA folder.
-        places: crate::paths::UserRoot::current()
-            .map(|root| Arc::new(PlacesIn(root.apps())) as Arc<dyn dsx_window::records::AppPlaces>),
-    })?;
+    }))?;
 
     // Frames are shown on a thread of their own, which the renderer waits for: showing one
     // waits for the window manager's answer, which this thread reads.
@@ -308,7 +389,7 @@ pub fn run(mut setup: HostSetup) -> Result<(), String> {
     let present_log = log.clone();
     let present_epoch = Arc::clone(&epoch);
     let presenting = std::thread::Builder::new()
-        .name("dsa-app-window-present".into())
+        .name(names.thread("app-window-present"))
         .spawn(move || {
             crate::scheduling::raise_this_thread();
             show_frames(
@@ -327,10 +408,9 @@ pub fn run(mut setup: HostSetup) -> Result<(), String> {
     // What the window host says to a new window manager: the same app, never started by the
     // user.
     let reattach = Attach {
-        package_name: setup.package.clone(),
-        process_id: setup.process_id,
         launch: false,
         shortcut_id: String::new(),
+        ..attach
     };
     // The time without a window manager, from the loss to a window manager that shows the
     // windows again.
@@ -448,9 +528,7 @@ pub fn run(mut setup: HostSetup) -> Result<(), String> {
         // The window manager is gone with windows open: they keep their last frame and their
         // taskbar entries, and this process dials the next window manager.
         let now = Instant::now();
-        let mut lost = outage
-            .take()
-            .unwrap_or_else(|| Outage::new(now, dsa_host_core::IDENTITY.guest));
+        let mut lost = outage.take().unwrap_or_else(|| Outage::new(now, guest));
         if reattached && !kept.any_named() {
             // Taken on and turned away, so it does not know the app's tasks (yet).
             lost.refused(now);
@@ -468,8 +546,8 @@ pub fn run(mut setup: HostSetup) -> Result<(), String> {
             ),
         );
         let redialled = reconnect_window_host(
-            &mut *setup.connector,
-            BUILD,
+            &mut *connector,
+            build,
             &reattach,
             &lost,
             &|| false,
@@ -590,18 +668,6 @@ fn show_frames(
                 &format!("could not tell the window manager a frame was shown: {why}"),
             );
         }
-    }
-}
-
-/// Stands in for the input connector once it has been handed to its thread.
-struct NoConnector;
-
-impl Connector for NoConnector {
-    fn connect(
-        &mut self,
-        _: Duration,
-    ) -> Result<Box<dyn dsa_transport::Connection>, TransportError> {
-        Err(TransportError::Closed)
     }
 }
 
