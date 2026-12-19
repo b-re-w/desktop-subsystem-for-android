@@ -1,0 +1,186 @@
+//! The shared window manager on a Wayland desktop: the desktop's toplevels are the windows of
+//! [`OwnWindowsPlatform`], and what the desktop says goes to the manager or, when it is not the
+//! window manager's, back to the subsystem ([`ForSide`]). The subsystem's loop waits on the
+//! desktop, hands each of its events to [`desktop_event`], calls
+//! [`Manager::after_wake`](crate::compositor::window_manager::Manager::after_wake) and shows the
+//! renderer's frames with [`present`].
+
+use std::collections::BTreeMap;
+use std::os::fd::OwnedFd;
+use std::path::PathBuf;
+
+use crate::compositor::caption::CaptionBand;
+use crate::compositor::resize_queue::DrawnFrames;
+use crate::compositor::task_frames::{GpuImage, Shown};
+use crate::compositor::task_windows::WindowChange;
+use crate::compositor::wayland::{Desktop, Event};
+use crate::compositor::window_hosts::HostedApp;
+use crate::compositor::window_manager::ManagerEvent;
+use crate::compositor::window_monitor::DesktopMonitor;
+use crate::compositor::window_sizing::BASE_DPI;
+use crate::input::InputEvent;
+use crate::tasks::AppLook;
+
+use super::own_windows::{frame_target, report, OwnManager, OwnWindows, OwnWindowsPlatform};
+
+/// The window manager's platform on a Wayland desktop.
+pub type WaylandPlatform<A, P> = OwnWindowsPlatform<Desktop, A, P>;
+
+/// The window manager on a Wayland desktop.
+pub type WaylandManager<A, P> = OwnManager<Desktop, A, P>;
+
+impl<A: AppLook> OwnWindows<A> for Desktop {
+    fn change(&mut self, change: &WindowChange) {
+        self.state.change(change);
+    }
+
+    fn dpi(&self, window: i32) -> Option<u32> {
+        self.state
+            .windows
+            .get(&window)
+            .map(|window| window.model.dpi())
+    }
+
+    fn has_window(&self, window: i32) -> bool {
+        self.state.windows.contains_key(&window)
+    }
+
+    fn set_app(&mut self, app: &A) {
+        self.state.set_app(app);
+    }
+
+    /// Each output, at the DPI of its scale. Which one is the main output a Wayland client is
+    /// not told, and none is needed: a window's monitor is not known before it opens.
+    fn monitors(&self) -> Vec<DesktopMonitor> {
+        self.state
+            .outputs
+            .iter()
+            .map(|(name, (scale, (width, height)))| DesktopMonitor {
+                id: name.to_string(),
+                dpi: BASE_DPI * (*scale).max(1) as u32,
+                main: false,
+                work: (0, 0, *width, *height),
+            })
+            .collect()
+    }
+
+    fn caption_band_at(&self, dpi: u32) -> CaptionBand {
+        crate::compositor::toplevel::caption_band_at(
+            crate::compositor::wayland::desktop_names().model,
+            dpi,
+        )
+    }
+
+    /// The desktop places a new window, and a client hears which output it is on only once it
+    /// is shown.
+    fn knows_opening_monitor(&self) -> bool {
+        false
+    }
+}
+
+/// What the desktop said that is the subsystem's rather than the window manager's.
+#[derive(Debug)]
+pub enum ForSide {
+    /// Input for the guest, for the task the window shows now.
+    Input(InputEvent),
+    /// The desktop's clipboard has this text or image.
+    HostClipboard(dsx_hal::clipboard::Clip),
+    /// Files were dropped on a task's window.
+    Dropped {
+        task_id: i32,
+        package: String,
+        paths: Vec<PathBuf>,
+    },
+    /// A press left a task's window, for the task the window shows now, maybe carrying an
+    /// app's drag.
+    DragOut {
+        out: crate::drag::DragOut,
+        serial: u32,
+    },
+}
+
+/// Takes one of the desktop's events: a window's report and a change of the outputs go to the
+/// manager, input on the desktop's own surfaces to them, and the rest back to the subsystem,
+/// with input and drags naming the task the window shows now. A window that waits for its
+/// app's next task after a GPU reset sends nothing to the guest.
+pub fn desktop_event<A: HostedApp, P>(
+    manager: &mut WaylandManager<A, P>,
+    event: Event,
+) -> Option<ForSide> {
+    match event {
+        Event::Report(from) => {
+            report(manager, from);
+            None
+        }
+        // The title bar band a window shows on each output, by its density, is read again.
+        Event::Outputs(_) => {
+            manager.handle(ManagerEvent::MonitorsChanged);
+            None
+        }
+        Event::Input(input) => {
+            let task_id = manager.task_of(input.task_id())?;
+            Some(ForSide::Input(input.for_task(task_id)))
+        }
+        Event::DragOut { mut out, serial } => {
+            out.task_id = manager.task_of(out.task_id)?;
+            Some(ForSide::DragOut { out, serial })
+        }
+        Event::PipInput { task_id, input } => {
+            desktop(manager).state.pointer_input(task_id, input);
+            None
+        }
+        Event::X11Menu(input) => {
+            desktop(manager).state.x11_menu_input(input);
+            None
+        }
+        Event::X11Widget { widget_id, input } => {
+            desktop(manager).state.x11_widget_input(widget_id, input);
+            None
+        }
+        Event::HostClipboard(clip) => Some(ForSide::HostClipboard(clip)),
+        Event::Dropped {
+            task_id,
+            package,
+            paths,
+        } => Some(ForSide::Dropped {
+            task_id,
+            package,
+            paths,
+        }),
+    }
+}
+
+/// Shows the renderer's newest frames: its new GPU images become the desktop's buffers, and
+/// each display's frame goes to the window that shows its task, as the manager routes it. The
+/// task has drawn that size, so the next size of a drag may go to it (`drawn`).
+pub fn present<A: HostedApp, P>(
+    manager: &mut WaylandManager<A, P>,
+    frames: BTreeMap<u32, Shown>,
+    images: Vec<(GpuImage, OwnedFd)>,
+    drawn: &DrawnFrames,
+) {
+    for (image, fd) in images {
+        desktop(manager).state.add_gpu_image(image, fd);
+    }
+    for (display_id, frame) in frames {
+        let Some((window, task_id)) = frame_target(manager, display_id) else {
+            continue;
+        };
+        let size = match &frame {
+            Shown::Pixels(frame) => (frame.width, frame.height),
+            Shown::Gpu(frame) => (frame.width, frame.height),
+        };
+        drawn.frame_drawn(task_id, size);
+        let state = &mut desktop(manager).state;
+        match frame {
+            Shown::Pixels(frame) => state.present(window, frame),
+            Shown::Gpu(frame) => state.present_gpu(window, display_id, frame),
+        }
+    }
+    desktop(manager).state.draw_waiting();
+}
+
+/// The desktop the manager's windows are on.
+pub fn desktop<A: HostedApp, P>(manager: &mut WaylandManager<A, P>) -> &mut Desktop {
+    manager.platform_mut().windows_mut()
+}

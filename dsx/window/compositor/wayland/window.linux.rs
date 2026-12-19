@@ -98,7 +98,7 @@ pub struct Window {
     pub title_bar: TitleBar,
     /// What the title bar shows of the app's key map, and the words it shows it in: its cells
     /// stand left of the buttons while the app has a map.
-    pub key_map_caption: Option<(
+    pub(crate) key_map_caption: Option<(
         crate::key_map_hud::CaptionKeyMap,
         dsx_base::ui_text::key_map::HudText,
     )>,
@@ -600,6 +600,13 @@ impl State {
 }
 
 impl Window {
+    /// The profile of the app's key map the title bar shows, while the app has one.
+    pub fn key_map_profile(&self) -> Option<&str> {
+        self.key_map_caption
+            .as_ref()
+            .map(|(shown, _)| shown.profile.as_str())
+    }
+
     /// Sets the smallest and largest sizes the desktop may give the window, in logical
     /// units: the guest's limits for the task, none for a window the user may not resize
     /// but its own size.

@@ -7,7 +7,9 @@
 //! - [`frame_sink`]: where a renderer's frames go.
 //! - [`hosts`]: the window manager's end of the window hosts' connections; their listener is
 //!   its `.macos.rs` adapter.
-//! - `manager` (macOS only): the shared window manager's platform on a Mac, and its loop.
+//! - `manager` (macOS only): the shared window manager's platform on a Mac, and its loop;
+//!   (Linux only) the Wayland desktop's windows as that platform's, and what the loop hands the
+//!   manager from the desktop.
 //! - [`own_windows`]: the shared window manager's platform where the task windows are drawn in
 //!   the window manager's own process, with no window program.
 //! - `present`, `screens` (macOS only): each task window's frames on their way to its window
@@ -23,6 +25,9 @@ pub mod frame_slots;
 pub mod hosts;
 #[cfg(target_os = "macos")]
 #[path = "wm/manager.macos.rs"]
+pub mod manager;
+#[cfg(target_os = "linux")]
+#[path = "wm/manager.linux.rs"]
 pub mod manager;
 pub mod own_windows;
 #[cfg(target_os = "macos")]
