@@ -7,17 +7,102 @@
  * memory back until the page is used again. The kernel gathers what was freed for two seconds
  * first, so a page that is soon used again does not go to the host and back. The records of the
  * pages go back with them (records.c).
+ *
+ * While the host is told, the free blocks are off the allocator's lists, so that nobody uses them
+ * meanwhile: up to 32 blocks of 64 KiB to 32 MiB at once, which is all the free memory of a small
+ * kernel down to its last reserve. An allocation that may not fail and finds no memory then waits
+ * for those blocks to come back, as it would wait for memory being reclaimed, instead of the
+ * kernel being out of memory with most of it free.
  */
 
+#include <linux/atomic.h>
+#include <linux/completion.h>
 #include <linux/init.h>
 #include <linux/log2.h>
 #include <linux/mm.h>
+#include <linux/notifier.h>
+#include <linux/oom.h>
 #include <linux/page_reporting.h>
+#include <linux/sched.h>
 #include <linux/scatterlist.h>
 #include <linux/sizes.h>
+#include <linux/wait.h>
+#include <linux/workqueue.h>
 
 #include <asm/host.h>
 #include <asm/records.h>
+#include <asm/report.h>
+
+static int give_back(struct page_reporting_dev_info *info, struct scatterlist *list,
+		     unsigned int count);
+
+static struct page_reporting_dev_info reporting = {
+	.report	= give_back,
+	/* A call costs about as much for 64 KiB as for a page, and most that is freed joins up. */
+	.order	= ilog2(SZ_64K >> PAGE_SHIFT),
+};
+
+/* Pages of free blocks that reporting took off the allocator's lists and has not put back. */
+static atomic_long_t held = ATOMIC_LONG_INIT(0);
+/* Every page it put back so far, which wakes who waits for them. */
+static atomic_long_t returned = ATOMIC_LONG_INIT(0);
+static DECLARE_WAIT_QUEUE_HEAD(back);
+/* What of `returned` an allocation that found no memory was told of. Under the OOM lock. */
+static long told;
+
+#ifdef CONFIG_HOSTED_TEST_MEMORY
+static DECLARE_COMPLETION(holding);
+static bool hold_done;
+static bool waited;
+static DECLARE_WAIT_QUEUE_HEAD(waited_for);
+
+/*
+ * The test (report_test.c) has the first report keep its blocks until an allocation waits for
+ * them, so that the allocation needs them.
+ */
+static void hold_first(void)
+{
+	if (READ_ONCE(hold_done))
+		return;
+	WRITE_ONCE(hold_done, true);
+	complete(&holding);
+	wait_event(waited_for, READ_ONCE(waited));
+}
+
+static void someone_waits(void)
+{
+	WRITE_ONCE(waited, true);
+	wake_up_all(&waited_for);
+}
+
+bool hosted_report_test_holding(unsigned long timeout)
+{
+	return wait_for_completion_timeout(&holding, timeout);
+}
+
+long hosted_report_test_held(void)
+{
+	return atomic_long_read(&held);
+}
+
+bool hosted_report_test_waited(void)
+{
+	return READ_ONCE(waited);
+}
+
+void hosted_report_test_release(void)
+{
+	someone_waits();
+}
+#else
+static void hold_first(void)
+{
+}
+
+static void someone_waits(void)
+{
+}
+#endif
 
 static int give_back(struct page_reporting_dev_info *info, struct scatterlist *list,
 		     unsigned int count)
@@ -25,6 +110,7 @@ static int give_back(struct page_reporting_dev_info *info, struct scatterlist *l
 	struct scatterlist *one;
 	unsigned int at;
 
+	hold_first();
 	/* Pages the host kept are offered again when more are freed. */
 	for_each_sg(list, one, count, at) {
 		if (!hosted_host->memory_free(sg_phys(one), one->length))
@@ -34,14 +120,88 @@ static int give_back(struct page_reporting_dev_info *info, struct scatterlist *l
 	return 0;
 }
 
-static struct page_reporting_dev_info reporting = {
-	.report	= give_back,
-	/* A call costs about as much for 64 KiB as for a page, and most that is freed joins up. */
-	.order	= ilog2(SZ_64K >> PAGE_SHIFT),
+/*
+ * Whether the task takes or puts back a free block for reporting. Reclaim and compaction that the
+ * work's own allocation does take free pages as well, with PF_MEMALLOC, and give them back their
+ * own way: those are not reporting's.
+ */
+static bool reporting_now(void)
+{
+	return current_work() == &reporting.work.work && !(current->flags & PF_MEMALLOC);
+}
+
+/*
+ * Every block that reporting takes off the allocator's lists, and puts back, comes here first
+ * (--wrap in the Makefile), so the pages it holds are counted.
+ */
+int __real___isolate_free_page(struct page *page, unsigned int order);
+void __real___putback_isolated_page(struct page *page, unsigned int order, int mt);
+int __wrap___isolate_free_page(struct page *page, unsigned int order);
+void __wrap___putback_isolated_page(struct page *page, unsigned int order, int mt);
+
+int __wrap___isolate_free_page(struct page *page, unsigned int order)
+{
+	int pages = __real___isolate_free_page(page, order);
+
+	if (pages && reporting_now())
+		atomic_long_add(pages, &held);
+	return pages;
+}
+
+void __wrap___putback_isolated_page(struct page *page, unsigned int order, int mt)
+{
+	__real___putback_isolated_page(page, order, mt);
+	if (!reporting_now())
+		return;
+	atomic_long_sub(1L << order, &held);
+	/* Whoever sees the block in `returned` sees it gone from `held` (wait_for_reported()). */
+	smp_mb__after_atomic();
+	atomic_long_add(1L << order, &returned);
+	if (wq_has_sleeper(&back))
+		wake_up_all(&back);
+}
+
+/*
+ * The kernel is about to be out of memory for an allocation that may not fail. Blocks that
+ * reporting holds are free memory: the allocation waits until they are back, and the allocator
+ * then tries again with them, as it does after reclaim. Reporting allocates nothing while it
+ * holds any, so they come back. A block put back since the allocation last looked counts as
+ * well, so one that came back just before this is not missed.
+ */
+static int wait_for_reported(struct notifier_block *block, unsigned long event, void *freed)
+{
+	long start = atomic_long_read(&returned);
+	long pages;
+
+	/*
+	 * Read after `returned`: a block put back in between is in `returned` already or gone from
+	 * `held` already, never counted in both, so the wait is for blocks still out.
+	 */
+	smp_rmb();
+	pages = atomic_long_read(&held);
+	if (pages > 0) {
+		someone_waits();
+		wait_event(back, atomic_long_read(&returned) - start >= pages);
+	}
+	start = atomic_long_read(&returned);
+	*(unsigned long *)freed += start - told;
+	told = start;
+	return NOTIFY_OK;
+}
+
+static struct notifier_block reported_back = {
+	.notifier_call = wait_for_reported,
 };
 
 static int __init reporting_start(void)
 {
-	return page_reporting_register(&reporting);
+	int error = register_oom_notifier(&reported_back);
+
+	if (error)
+		return error;
+	error = page_reporting_register(&reporting);
+	if (error)
+		unregister_oom_notifier(&reported_back);
+	return error;
 }
 late_initcall(reporting_start);
