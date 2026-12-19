@@ -245,6 +245,10 @@ fn looks() -> &'static AppWindowLooks {
         .expect("the window thread starts with the looks of its windows")
 }
 
+/// What gives the process's idle memory back when a window is minimized, as [`start`] was
+/// given it.
+static GIVE_BACK_MINIMIZED: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
 const WM_APP_COMMANDS: u32 = WM_APP + 1;
 const WM_APP_QUIT: u32 = WM_APP + 2;
 /// Sent to a task window when a frame of another size than the window's is kept for it.
@@ -478,6 +482,8 @@ pub struct UiSetup {
     pub key_map_model: &'static KeyMapModel,
     /// The names, looks and icons of the program's windows.
     pub looks: &'static AppWindowLooks,
+    /// Gives the process's idle memory back, called when a window is minimized.
+    pub give_back_minimized: fn(),
     /// The task each window shows, which a window's accessibility tree is watched for.
     pub tasks: WindowTasks,
     /// What happens to files dropped on a task window. `None` takes no drops.
@@ -495,6 +501,7 @@ pub struct UiSetup {
 /// Starts the UI thread. Returns once its message window exists.
 pub fn start(setup: UiSetup) -> Result<UiHandle, String> {
     let _ = LOOKS.set(setup.looks);
+    let _ = GIVE_BACK_MINIMIZED.set(setup.give_back_minimized);
     let (ready_tx, ready_rx) = mpsc::channel();
     let (commands_tx, commands_rx) = mpsc::channel();
     let thread = thread::Builder::new()
@@ -933,7 +940,7 @@ unsafe fn key_map_view_lock(hwnd: HWND, on: bool) {
 /// a focused window in another window host.
 fn pass_foreground_message() -> u32 {
     thread_local! {
-        static MESSAGE: u32 = crate::foreground::pass_to_window_manager_message();
+        static MESSAGE: u32 = crate::foreground::pass_to_window_manager_message_of(looks().window.names);
     }
     MESSAGE.with(|message| *message)
 }
@@ -1110,7 +1117,7 @@ unsafe extern "system" fn task_window_proc(
         // The window manager is about to open, in another window host, a window that input
         // here asked for (an app this one opened). This window, in front, passes its right to
         // take the foreground to the window manager, which passes it to that window host.
-        return crate::foreground::pass_to_window_manager() as LRESULT;
+        return crate::foreground::pass_to_window_manager_of(looks().window.names) as LRESULT;
     }
     if message == WM_APP_DRAG_OUT {
         // An app's drag out of this window: the host's drag runs here until it is dropped.
@@ -1150,7 +1157,9 @@ unsafe extern "system" fn task_window_proc(
                         shown: !minimized,
                     });
                     if minimized {
-                        crate::compositor::trim::give_back_minimized();
+                        if let Some(give_back) = GIVE_BACK_MINIMIZED.get() {
+                            give_back();
+                        }
                     }
                 }
             }
@@ -1760,7 +1769,7 @@ unsafe fn menu_chosen(hwnd: HWND, data: &WindowData, item: SystemMenuItem) {
         // settings, DSA's settings), which the window manager opens or starts. The user asked
         // for it here, so this window passes its right to take the foreground to the window
         // manager, which passes it to the program that opens the window.
-        crate::foreground::pass_to_window_manager();
+        crate::foreground::pass_to_window_manager_of(looks().window.names);
         (data.report)(FromHost::MenuChosen {
             task_id: data.task_id,
             action,

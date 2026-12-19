@@ -272,6 +272,7 @@ pub fn run(mut setup: HostSetup) -> Result<(), String> {
         }),
         key_map_model: &dsa_host_core::key_map::KEY_MAPS,
         looks: &DSA_APP_WINDOW_LOOKS,
+        give_back_minimized: crate::compositor::trim::give_back_minimized,
         tasks: tasks.clone(),
         drops: setup.accessibility.clone().map(|api| {
             let log = log.clone();
