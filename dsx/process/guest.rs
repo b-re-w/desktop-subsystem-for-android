@@ -286,6 +286,11 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                 };
                 continue;
             }
+            // An ARM64 kernel's registers, which this processor has none of.
+            Reply::SetDebugPairs(_) => {
+                request = Request::DebugSet { taken: false };
+                continue;
+            }
             Reply::Renew {
                 changes_at,
                 changes_pages,

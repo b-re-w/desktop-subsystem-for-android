@@ -63,7 +63,7 @@ mod tables;
 pub mod x86_64;
 
 #[cfg(any(windows, target_os = "macos"))]
-pub use channel::{Call, Channel, Frame, Reply, Request};
+pub use channel::{Call, Channel, Frame, Reply, Request, DEBUG_PAIRS};
 #[cfg(any(
     all(windows, target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")

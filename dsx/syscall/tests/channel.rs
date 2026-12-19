@@ -1,7 +1,7 @@
 //! A system call's way to the kernel's side of a channel and back.
 #![cfg(any(windows, target_os = "macos"))]
 
-use dsx_syscall::{Call, Channel, Reply, Request};
+use dsx_syscall::{Call, Channel, Reply, Request, DEBUG_PAIRS};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -146,4 +146,32 @@ fn nfr1_a_long_wait_is_told_of_once_and_goes_on() {
     channel.answer(3);
     assert!(matches!(caller.join().unwrap(), Some(Reply::Return(3))));
     assert!(hears.recv().is_err(), "told of more than one long wait");
+}
+
+#[test]
+fn fr48_an_arm64_exception_and_its_debug_registers_pass_whole() {
+    let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+    let thread = {
+        let channel = channel.clone();
+        std::thread::spawn(move || {
+            channel.request(Request::Exception {
+                syndrome: 0x9600_0045,
+                address: 0xdead_beef_f000,
+            })
+        })
+    };
+    assert_eq!(
+        channel.next(),
+        Some(Request::Exception {
+            syndrome: 0x9600_0045,
+            address: 0xdead_beef_f000,
+        })
+    );
+    let pairs: [u64; DEBUG_PAIRS] = std::array::from_fn(|index| 0x1000 + index as u64);
+    channel.reply(Reply::SetDebugPairs(Box::new(pairs)));
+    assert_eq!(
+        thread.join().unwrap(),
+        Some(Reply::SetDebugPairs(Box::new(pairs)))
+    );
+    channel.close();
 }
