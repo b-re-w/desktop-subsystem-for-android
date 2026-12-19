@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   The widget probe: an ordinary third-party app whose widgets need a setup, for the widget
-  boot check (dsa/host/platform/linux/tests/widgets.rs). Its setup screen answers by itself,
+  boot check (subsystems/dsa/host/platform/linux/tests/widgets.rs). Its setup screen answers by itself,
   by the widget it sets up:
 
   - OkWidget: finishes with RESULT_OK two seconds after its window has the focus, so it is

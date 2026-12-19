@@ -12,12 +12,12 @@ on:
   # push:
   #   branches: [develop]
   #   paths:
-  #     - "dsa/host/platform/macos/**"
-  #     - "dsa/host/core/**"
-  #     - "dsa/host/platform/unix/**"
+  #     - "subsystems/dsa/host/platform/macos/**"
+  #     - "subsystems/dsa/host/core/**"
+  #     - "subsystems/dsa/host/platform/unix/**"
   #     - "dsx/protocol/**"
-  #     - "dsa/Cargo.toml"
-  #     - "dsa/Cargo.lock"
+  #     - "subsystems/dsa/Cargo.toml"
+  #     - "subsystems/dsa/Cargo.lock"
   #     - ".github/workflows/test-macos-package.yml"
   #     - ".github/actions/macos-package/**"
   workflow_dispatch:
@@ -49,7 +49,7 @@ jobs:
     timeout-minutes: 45
     defaults:
       run:
-        working-directory: dsa
+        working-directory: subsystems/dsa
     steps:
       - uses: actions/checkout@v4
 

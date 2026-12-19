@@ -13,7 +13,7 @@ HERE = Path(__file__).resolve().parent
 PATCHES = HERE.parents[2] / "patches" / "gfxstream"
 INCLUDE = HERE.parents[2] / "dsx/hal/graphics/include"
 HOST = HERE.parents[2] / "dsx/hal/graphics/renderer"
-WINDOWS = HERE.parents[2] / "dsa" / "host" / "platform" / "windows" / "src"
+WINDOWS = HERE.parent / "host" / "platform" / "windows" / "src"
 
 
 def read(path):

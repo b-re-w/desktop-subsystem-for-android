@@ -28,7 +28,7 @@ It takes the pinned target_files, otatools and dexpreopt_tools (fetch.sh downloa
    are dropped), checks that they hold the boot images, odex and boot class path jars it made
    (built_image_problems), and lays them out on the template of a user's Android disk.
 
-The results go to dsa/target/image/<version>/:
+The results go to subsystems/dsa/target/image/<version>/:
 
 - system.vhdx: the read-only system disk every user's VM shares (dynamic, so it holds only
   what is written): the super partition with Android itself and its verified boot data
@@ -10668,7 +10668,7 @@ def main():
                         help="make development build N: -dev.N follows the revision. The Development "
                              "build workflow passes its run number; such an image is never published")
     parser.add_argument("--inputs", type=Path, default=REPO / ".scratch/aosp-inputs")
-    parser.add_argument("--out", type=Path, default=REPO / "dsa/target/image")
+    parser.add_argument("--out", type=Path, default=REPO / "subsystems/dsa/target/image")
     parser.add_argument("--arch", choices=sorted(ARCHES), default=DEFAULT_ARCH,
                         help="the guest architecture: x86_64 (the default) or arm64, which is 64-bit only")
     parser.add_argument("--kernel", type=Path, help="the guest kernel the image boots with (bzImage on "

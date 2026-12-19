@@ -13,7 +13,7 @@ folder, DSA.app, or a Linux package's staged tree), this fails when:
   its ELF DT_NEEDED entries, or its Mach-O LC_LOAD_DYLIB commands), or does not hold the
   renderer's own code;
 - a macOS dsa-gfx is linked for another macOS than the one DSA's app declares
-  (LSMinimumSystemVersion in dsa/host/platform/macos/packaging/Info.plist): the renderer's
+  (LSMinimumSystemVersion in subsystems/dsa/host/platform/macos/packaging/Info.plist): the renderer's
   archive is built for that one, and a program linked for an older one made the linker warn on
   every object of it.
 
@@ -44,7 +44,7 @@ LIBRARY = re.compile(
 PROGRAMS = ("dsa-gfx.exe", "dsa-gfx")
 
 # The macOS app's own Info.plist, which says the oldest macOS DSA runs on.
-APP_PLIST = Path(__file__).resolve().parents[3] / "dsa/host/platform/macos/packaging/Info.plist"
+APP_PLIST = Path(__file__).resolve().parents[3] / "subsystems/dsa/host/platform/macos/packaging/Info.plist"
 
 
 def app_macos_version() -> str:

@@ -100,18 +100,18 @@ Mencopot pemasangan menghapus semua yang ditulis DSA kecuali data Android setiap
 <details>
 <summary><b>Membangun dari kode sumber</b></summary>
 
-Crate Rust membentuk satu workspace di `dsa/`:
+Crate Rust membentuk satu workspace di `subsystems/dsa/`:
 
 ```
-cd dsa
+cd subsystems/dsa
 cargo test --workspace
 cargo build -p dsa-host-windows --release
 ```
 
 Bagian lain memiliki proses build sendiri, yang dijelaskan di sampingnya:
 
-- penginstal: `dsa/host/platform/windows/installer/README.md`
-- host Windows: `dsa/host/platform/windows/README.md`
+- penginstal: `subsystems/dsa/host/platform/windows/installer/README.md`
+- host Windows: `subsystems/dsa/host/platform/windows/README.md`
 - kernel guest: `dsa/kernel/`
 - image Android dan komponen guest: `subsystems/dsa/guest/`
 - jalur grafis: `dsa/graphics/`
@@ -461,10 +461,10 @@ yang Anda harapkan. Paket diagnostik dari `dsa logs collect -o diag.zip` akan me
 | Path | Isinya |
 |---|---|
 | `dsx/protocol/` | Protokol kontrol guest-host dan pembuat kodenya |
-| `dsa/host/core/` | Host yang netral terhadap platform |
-| `dsa/host/cli/` | Perintah `dsa` |
-| `dsa/host/platform/windows/` | Host Windows, pengelola jendela, penginstal, dan DSA Settings |
-| `dsa/host/platform/linux/`, `macos/`, `unix/` | Host Linux dan macOS serta bagian yang mereka gunakan bersama |
+| `subsystems/dsa/host/core/` | Host yang netral terhadap platform |
+| `subsystems/dsa/host/cli/` | Perintah `dsa` |
+| `subsystems/dsa/host/platform/windows/` | Host Windows, pengelola jendela, penginstal, dan DSA Settings |
+| `subsystems/dsa/host/platform/linux/`, `macos/`, `unix/` | Host Linux dan macOS serta bagian yang mereka gunakan bersama |
 | `dsa/graphics/` | Vulkan remoting, berawal dari gfxstream |
 | `subsystems/dsa/guest/` | Agen, hwcomposer, layanan HAL, dan konfigurasi image |
 | `dsa/kernel/` | Konfigurasi dan build kernel guest |

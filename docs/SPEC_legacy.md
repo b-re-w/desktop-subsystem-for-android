@@ -368,7 +368,7 @@ Linux에서는 위의 서명된 프로그램 목록 대신 시스템 패키지 �
 INTENT D23을 따른다. 모든 운영체제가 같은 DSA 상징(모양과 색)을 쓰고, 그것을 그 운영체제의 디자인 언어로 그린다.
 
 - 상징: 둥근 모서리의 앱 창 하나와 그 위로 비스듬히 솟은 안테나 두 개다. 몸체는 짙은 초록 그라데이션(#1c8a63에서 #05392a), 제목 표시줄은 밝은 초록 그라데이션(#9af8c4, #47e08c, #1fb066)과 작은 그림자, 제목 표시줄 오른쪽의 짙은 점 두 개, 몸체 아래쪽의 반투명한 안쪽 판, 두 겹의 그림자로 이루어진다. 위쪽 가장자리의 흰 선은 없다.
-- 원본 SVG는 `dsa/brand/`에 있다: 공통 상징 [`symbol.svg`](../dsa/brand/symbol.svg), Windows의 작은 크기 [`symbol-small.svg`](../dsa/brand/symbol-small.svg), Linux [`linux.svg`](../dsa/brand/linux.svg)와 [`linux-symbolic.svg`](../dsa/brand/linux-symbolic.svg), macOS [`macos.svg`](../dsa/brand/macos.svg), 알림 영역과 메뉴 막대의 단색 그림. 같은 폴더의 생성 스크립트가 여기서 아래의 모든 파일과 크기를 만들고, CI가 그것을 돌린다.
+- 원본 SVG는 `subsystems/dsa/host/brand/`에 있다: 공통 상징 [`symbol.svg`](../subsystems/dsa/host/brand/symbol.svg), Windows의 작은 크기 [`symbol-small.svg`](../subsystems/dsa/host/brand/symbol-small.svg), Linux [`linux.svg`](../subsystems/dsa/host/brand/linux.svg)와 [`linux-symbolic.svg`](../subsystems/dsa/host/brand/linux-symbolic.svg), macOS [`macos.svg`](../subsystems/dsa/host/brand/macos.svg), 알림 영역과 메뉴 막대의 단색 그림. 같은 폴더의 생성 스크립트가 여기서 아래의 모든 파일과 크기를 만들고, CI가 그것을 돌린다.
 - Windows(Fluent 2 스타일, WSA를 베끼지 않고 Microsoft 상표를 쓰지 않는다):
   - 공통 상징을 쓰되 몸체 뒤의 두 겹 그림자는 뺀다. 그림자가 아이콘 바깥으로 번져 부자연스럽게 보였기 때문이다(2026-12-05 소유자 결정). 제목 표시줄의 작은 그림자는 둔다. `symbol.svg`와 `symbol-small.svg`가 이 모양이고, README 로고도 같은 그림에서 나온다.
   - `.ico`에 16, 20, 24, 32, 40, 48, 64, 256 px를 모두 담는다. 24 px 이하는 손으로 다듬은 단순한 그림이다: 점과 안쪽 판을 빼고 안테나를 굵게 한다.
@@ -483,7 +483,7 @@ DSA 자신의 창도 스크린 리더와 키보드만으로 쓸 수 있어야 �
 ### FR-19 저장 위치 (`Agreed`)
 DSA가 실행 중에 만드는 파일은 정해진 두 루트 아래 정해진 자리에만 둔다. 기능마다 경로를 따로 정하면 파일이 흩어지고, 제거할 때 무엇을 지울지 알 수 없기 때문이다.
 - 루트는 둘뿐이다. 기계 전체의 루트는 `%ProgramData%\DSA`(설치할 때 데이터 폴더를 다른 곳으로 고르면 그 폴더)이고, 사용자별 루트는 그 사용자의 `%LOCALAPPDATA%\DSA`다.
-- 경로는 Windows 호스트의 경로 모듈 하나가 만들고, 동반 서비스, 창 관리자, 앱 창, CLI가 모두 그것을 쓴다. 설정 앱(C#)과 설치 프로그램(WiX)은 아래 표를 그대로 따른다. `dsa/host/core`는 경로를 만들지 않고 주입받는다.
+- 경로는 Windows 호스트의 경로 모듈 하나가 만들고, 동반 서비스, 창 관리자, 앱 창, CLI가 모두 그것을 쓴다. 설정 앱(C#)과 설치 프로그램(WiX)은 아래 표를 그대로 따른다. `subsystems/dsa/host/core`는 경로를 만들지 않고 주입받는다.
 
 기계 루트(`%ProgramData%\DSA`): SYSTEM과 Administrators만 쓸 수 있다.
 
@@ -517,7 +517,7 @@ DSA가 실행 중에 만드는 파일은 정해진 두 루트 아래 정해진 �
 - 임시 파일은 되도록 만들지 않고 데이터를 메모리나 파이프로 넘긴다. 피할 수 없으면 해당 루트의 `tmp\` 안에만, 프로세스마다 겹치지 않는 이름으로 만들고, 쓴 쪽이 다 쓰면 지운다. 서비스는 시작할 때 이전 실행이 남긴 것을 지운다. 기계 루트의 `tmp\`는 SYSTEM과 Administrators만 쓸 수 있다. 제품 코드는 시스템이나 사용자의 `%TEMP%`, `std::env::temp_dir()`, `Path.GetTempPath()`를 쓰지 않는다(테스트는 예외).
 - 로그는 둘로 나눈다. SYSTEM으로 도는 서비스와 안드로이드(게스트 콘솔)의 로그는 기계 루트의 `logs\`에, 사용자 세션에서 도는 창 관리자와 앱 창의 로그는 사용자 루트의 `logs\`에 둔다. 설정 앱은 두 폴더를 모두 보여 주고 열 수 있다.
 - 추적 스위치(`input-trace`, `resize-trace`)는 설정 값이다. 빈 표시 파일로 켜지 않는다. 업그레이드할 때 예전 표시 파일이 있으면 그 값을 설정으로 옮기고 파일을 지운다.
-- 수용 기준: `dsa/host`의 제품 코드가 경로 모듈 밖에서 `LOCALAPPDATA`, `ProgramData`, 임시 폴더로 경로를 만들면 실패하는 테스트가 있고, 통과한다.
+- 수용 기준: `subsystems/dsa/host`의 제품 코드가 경로 모듈 밖에서 `LOCALAPPDATA`, `ProgramData`, 임시 폴더로 경로를 만들면 실패하는 테스트가 있고, 통과한다.
 - 수용 기준: 제거하면 안드로이드 디스크(`android.vhdx`와 `android.image-version`)를 뺀 DSA의 파일, 폴더, 레지스트리 키, 바로 가기가 모든 사용자 프로필에서 사라진다. (수동 확인)
 - 수용 기준: 예전 위치에 파일이 있는 PC에 설치하면 파일이 새 위치로 옮겨지고, 사용자의 안드로이드 디스크를 그대로 쓴다. 옮기기 전에 확인하고, 안드로이드 디스크는 지우거나 덮어쓰지 않으며, 옮기지 못하면 예전 위치에 두고 로그에 남긴다.
 - 수용 기준: 새로 설치하거나 이전 버전에서 올린 뒤, `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices`에 DSA의 서비스 GUID가 없다. (설치 시험)
@@ -1404,11 +1404,11 @@ DSA 설정에 "게임" 페이지를 둔다. 페이지는 게임 컨트롤러, �
 
 | 요구사항 | 지금 구현 (1.2.0까지) | 바꿀 것 | 지금 코드의 자리 |
 |---|---|---|---|
-| FR-28 네트워크 | Windows는 HCN NAT와 합성 어댑터(`hv_netvsc`), Linux는 passt와 고급 네트워킹의 macvtap, macOS는 Virtualization.framework의 네트워크 장치. 게스트 에이전트가 와이파이를 켜고 호스트 네트워크에 붙는다 | 앱의 소켓을 게스트 커널이 검사하고 그 앱의 호스트 프로세스가 호스트 소켓으로 연다. 네트워크 장치, NAT, 에이전트의 와이파이 연결, 고급 네트워킹 설정과 `network-mode`를 지운다. 연결 종류는 호스트를 따른다. 기기 찾기와 들어오는 연결을 더한다. DNS는 앱의 호스트 프로세스가 푼다 | `dsa/host/platform/windows/src/hcn.rs`, `network.rs`, `vm.rs`, `android_vm.rs`; `dsa/host/platform/linux/src/network.rs`, `crosvm.rs`; `dsa/host/platform/macos/src/vz.rs`; 고급 네트워킹 설정(`dsa/host/core/src/settings.rs`, `host_api.rs`, CLI, 세 설정 앱); `dsa/guest/agent/.../network/NetworkSetup.kt`; 커널 설정의 네트워크 장치(`dsa/kernel/android.config`, `android-arm64.config`); passt 빌드(`.github/scripts/linux-vm/`, `.github/actions/linux-packages/`) |
+| FR-28 네트워크 | Windows는 HCN NAT와 합성 어댑터(`hv_netvsc`), Linux는 passt와 고급 네트워킹의 macvtap, macOS는 Virtualization.framework의 네트워크 장치. 게스트 에이전트가 와이파이를 켜고 호스트 네트워크에 붙는다 | 앱의 소켓을 게스트 커널이 검사하고 그 앱의 호스트 프로세스가 호스트 소켓으로 연다. 네트워크 장치, NAT, 에이전트의 와이파이 연결, 고급 네트워킹 설정과 `network-mode`를 지운다. 연결 종류는 호스트를 따른다. 기기 찾기와 들어오는 연결을 더한다. DNS는 앱의 호스트 프로세스가 푼다 | `subsystems/dsa/host/platform/windows/src/hcn.rs`, `network.rs`, `vm.rs`, `android_vm.rs`; `subsystems/dsa/host/platform/linux/src/network.rs`, `crosvm.rs`; `subsystems/dsa/host/platform/macos/src/vz.rs`; 고급 네트워킹 설정(`subsystems/dsa/host/core/src/settings.rs`, `host_api.rs`, CLI, 세 설정 앱); `dsa/guest/agent/.../network/NetworkSetup.kt`; 커널 설정의 네트워크 장치(`dsa/kernel/android.config`, `android-arm64.config`); passt 빌드(`.github/scripts/linux-vm/`, `.github/actions/linux-packages/`) |
 | FR-29 파일 공유 | 호스트 파일 서버(Windows는 HCS의 9P 계열, macOS와 Linux는 virtiofs)를 게스트가 마운트한다 | 커널 프로세스의 파일 시스템이 공유 폴더를 호스트 파일 API로 직접 읽고 쓴다. 9P, virtiofs, 게스트의 공유 마운트를 지운다 | `dsa/guest/channeld/src/share_mount.rs`, `dsa/guest/image/dsa-channeld.rc`, `sepolicy/files.cil`; 호스트의 공유 설정(`android_vm.rs`, `vz.rs`, `crosvm.rs`) |
 | FR-26 일반 USB | 구현 없음 | 커널 프로세스의 usbfs 장치 파일이 앱이 열 때 호스트 장치를 열고 닫을 때 놓게 처음부터 만든다 | 없음 |
-| FR-26 블루투스, PR-4 호스트 HAL | 게스트 HAL이 제어 채널과 vsock(hvsocket) 포트로 호스트에 메시지를 보낸다 | HAL의 장치 일을 커널 프로세스가 호스트 API로 직접 부른다. 장치 포트와 메시지 중계를 지운다 | 호스트 HAL(`dsa/host/core`, `dsa/host/platform/*`)과 게스트 HAL 클라이언트(`dsa/guest/`) |
+| FR-26 블루투스, PR-4 호스트 HAL | 게스트 HAL이 제어 채널과 vsock(hvsocket) 포트로 호스트에 메시지를 보낸다 | HAL의 장치 일을 커널 프로세스가 호스트 API로 직접 부른다. 장치 포트와 메시지 중계를 지운다 | 호스트 HAL(`subsystems/dsa/host/core`, `subsystems/dsa/host/platform/*`)과 게스트 HAL 클라이언트(`dsa/guest/`) |
 | FR-27 ARM64 | x64와 같은 VM 구성(합성 네트워크 어댑터 포함) | VM과 합성 장치를 지우고 arm64 커널 프로세스와 WHP 격리 칸을 만든다 | FR-28과 같은 자리 |
-| PR-1 전송과 포트 권한 | vsock과 hvsocket, HCS 문서의 포트별 bind 규칙 | VM 포트와 bind 규칙을 지운다. 커널 프로세스와 서비스, 창 관리자, 렌더러 사이는 호스트의 로컬 연결이고, 운영체제가 확인한 같은 사용자의 프로세스만 잇는다(PR-5와 같은 규칙) | `dsa/host/platform/windows/src/android_vm.rs` |
+| PR-1 전송과 포트 권한 | vsock과 hvsocket, HCS 문서의 포트별 bind 규칙 | VM 포트와 bind 규칙을 지운다. 커널 프로세스와 서비스, 창 관리자, 렌더러 사이는 호스트의 로컬 연결이고, 운영체제가 확인한 같은 사용자의 프로세스만 잇는다(PR-5와 같은 규칙) | `subsystems/dsa/host/platform/windows/src/android_vm.rs` |
 | PR-7 공유 메모리 | HCS `SharedMemory` 영역과 게스트 커널 드라이버 | 앱 메모리가 호스트 프로세스의 메모리이므로, VM 영역과 HCS 속성 질의 대신 호스트의 공유 섹션을 앱과 렌더러, 창 관리자가 함께 붙인다. 파일 공유의 페이지 캐시는 후보에서 빠진다 | `android_vm.rs`, 게스트 공유 메모리 드라이버 |
 

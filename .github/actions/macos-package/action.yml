@@ -1,4 +1,4 @@
-# Builds the macOS host's programs and packages them (dsa/host/platform/macos/packaging/build-app.sh):
+# Builds the macOS host's programs and packages them (subsystems/dsa/host/platform/macos/packaging/build-app.sh):
 # DSA.app in an installer package and a disk image, and one preset pair per Android major it is
 # given. The macOS package test (test-macos-package.yml) checks what this builds, and the image
 # release (release-image.yml) publishes it, so the two cannot drift apart.
@@ -56,13 +56,13 @@ runs:
     - name: Keep the Rust build between runs
       uses: Swatinem/rust-cache@v2.9.3
       with:
-        workspaces: dsa -> target
+        workspaces: subsystems/dsa -> target
         key: ${{ inputs.cache-key }}
         save-if: ${{ github.ref == 'refs/heads/develop' }}
 
     - name: Build the macOS host's programs
       shell: bash
-      working-directory: dsa
+      working-directory: subsystems/dsa
       env:
         AVB_KEY: ${{ inputs.avb-key }}
         RENDERER: ${{ inputs.renderer }}
@@ -93,7 +93,7 @@ runs:
         DSA_TRUSTED_KEY: ${{ inputs.trusted-key }}
         DSA_CHANNEL: ${{ inputs.channel }}
       run: |
-        bash dsa/host/platform/macos/packaging/build-app.sh "$VERSION" dsa/target/release "$OUT" "$RENDERER"
+        bash subsystems/dsa/host/platform/macos/packaging/build-app.sh "$VERSION" subsystems/dsa/target/release "$OUT" "$RENDERER"
         # DSA.app carries no gfxstream library, and its dsa-gfx loads none; with the renderer,
         # dsa-gfx holds it.
         without=()

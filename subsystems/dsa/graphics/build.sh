@@ -8,7 +8,7 @@ set -euo pipefail
 # the macOS that DSA's app declares in its Info.plist.
 if [[ "${DSA_GRAPHICS_TARGET:-guest}" == host-macos ]]; then
     repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-    export DSX_GFX_APP_PLIST="$repo/dsa/host/platform/macos/packaging/Info.plist"
+    export DSX_GFX_APP_PLIST="$repo/subsystems/dsa/host/platform/macos/packaging/Info.plist"
     exec bash "$repo/dsx/hal/graphics/renderer/build-macos.sh" "$@"
 fi
 

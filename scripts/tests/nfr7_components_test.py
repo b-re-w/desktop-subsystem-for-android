@@ -1,10 +1,10 @@
 # /// script
 # requires-python = ">=3.11"
 # ///
-"""Tests for the licence rule on the components Cargo does not list (dsa/third-party.toml).
+"""Tests for the licence rule on the components Cargo does not list (subsystems/dsa/third-party.toml).
 
 They load installer/generate-licenses.py and check its rule on made-up components, then
-check the real dsa/third-party.toml against the real .csproj and Gradle files.
+check the real subsystems/dsa/third-party.toml against the real .csproj and Gradle files.
 """
 
 import importlib.util
@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-SCRIPT = REPO / "dsa/host/platform/windows/installer/generate-licenses.py"
+SCRIPT = REPO / "subsystems/dsa/host/platform/windows/installer/generate-licenses.py"
 spec = importlib.util.spec_from_file_location("generate_licenses", SCRIPT)
 gl = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gl)
@@ -162,17 +162,17 @@ class RealManifest(unittest.TestCase):
                        "Attribution License.")
         source = SCRIPT.read_text(encoding="utf-8")
         self.assertIn(attribution, " ".join(line.strip().strip('",') for line in source.splitlines()))
-        robot = [c for c in gl.load_components(REPO / "dsa")["component"] if c["name"] == "Android robot"]
+        robot = [c for c in gl.load_components(REPO / "subsystems" / "dsa")["component"] if c["name"] == "Android robot"]
         self.assertEqual(len(robot), 1)
         self.assertEqual(robot[0]["license"], "CC-BY-3.0")
         self.assertEqual(robot[0]["notice"], attribution)
-        self.assertIn(attribution, gl.components_notice(REPO / "dsa"))
+        self.assertIn(attribution, gl.components_notice(REPO / "subsystems" / "dsa"))
         for readme in ("README.md", "docs/locales/README_ko.md"):
             text = " ".join((REPO / readme).read_text(encoding="utf-8").split())
             self.assertIn(attribution, text, readme)
         # The settings apps' About pages show it word for word, from core's text or their
         # string tables, as one paragraph that the page wraps by its width.
-        settings = REPO / "dsa/host/platform/windows/settings/DsaSettings"
+        settings = REPO / "subsystems/dsa/host/platform/windows/settings/DsaSettings"
         tables = sorted(settings.glob("Strings*.resx"))
         self.assertEqual(len(tables), 14)
         for table in tables:
@@ -181,24 +181,24 @@ class RealManifest(unittest.TestCase):
             self.assertIn(f"<value>{attribution}</value>", text, table.name)
         self.assertIn("AboutRobotAttribution.Text",
                       (settings / "Pages/AboutPage.xaml").read_text(encoding="utf-8"))
-        mac = REPO / "dsa/host/platform/macos/settings"
+        mac = REPO / "subsystems/dsa/host/platform/macos/settings"
         self.assertIn('T("AboutRobotAttribution.Text")',
                       (mac / "Sources/DsaSettings/SystemPages.swift").read_text(encoding="utf-8"))
         catalog = json.loads((mac / "Resources/Localizable.xcstrings").read_text(encoding="utf-8"))
         texts = catalog["strings"]["AboutRobotAttribution.Text"]["localizations"]
         self.assertEqual(len(texts), 14)
         self.assertTrue(all(t["stringUnit"]["value"] == attribution for t in texts.values()))
-        self.assertIn("robot_head::ATTRIBUTION", (REPO / "dsa/host/platform/linux/settings/src/ui/status.rs")
+        self.assertIn("robot_head::ATTRIBUTION", (REPO / "subsystems/dsa/host/platform/linux/settings/src/ui/status.rs")
                       .read_text(encoding="utf-8"))
-        core = (REPO / "dsa/host/core/src/compositor/robot_head.rs").read_text(encoding="utf-8")
+        core = (REPO / "subsystems/dsa/host/core/src/compositor/robot_head.rs").read_text(encoding="utf-8")
         self.assertIn("shared by Google and used", core)
 
     def test_nfr7_every_shipped_component_follows_the_licence_rule(self):
-        self.assertEqual(gl.check_components(REPO / "dsa"), [])
+        self.assertEqual(gl.check_components(REPO / "subsystems" / "dsa"), [])
 
     def test_nfr7_kernel_source_notice_names_the_release_asset(self):
         tag = (REPO / "dsa/kernel/wsl-kernel.tag").read_text(encoding="utf-8").strip()
-        notice = gl.kernel_source_notice(REPO / "dsa", "v1.2.3")
+        notice = gl.kernel_source_notice(REPO / "subsystems" / "dsa", "v1.2.3")
         self.assertIn(tag, notice)
         self.assertIn("/releases/download/v1.2.3/kernel-source.tar.gz", notice)
         # The source goes with the binary; no time-limited promise stands in for it.
@@ -206,11 +206,11 @@ class RealManifest(unittest.TestCase):
         self.assertNotIn("written offer", notice)
 
     def test_nfr7_kernel_source_notice_without_a_release_still_names_the_asset(self):
-        self.assertIn("kernel-source.tar.gz", gl.kernel_source_notice(REPO / "dsa"))
+        self.assertIn("kernel-source.tar.gz", gl.kernel_source_notice(REPO / "subsystems" / "dsa"))
 
     def test_nfr7_components_notice_lists_every_component(self):
-        notice = gl.components_notice(REPO / "dsa")
-        for c in gl.load_components(REPO / "dsa")["component"]:
+        notice = gl.components_notice(REPO / "subsystems" / "dsa")
+        for c in gl.load_components(REPO / "subsystems" / "dsa")["component"]:
             self.assertIn(c["name"], notice)
 
 

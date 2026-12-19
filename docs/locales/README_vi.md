@@ -100,18 +100,18 @@ Gỡ cài đặt xóa mọi thứ DSA đã ghi, trừ dữ liệu Android của 
 <details>
 <summary><b>Xây dựng từ mã nguồn</b></summary>
 
-Các crate Rust tạo thành một workspace trong `dsa/`:
+Các crate Rust tạo thành một workspace trong `subsystems/dsa/`:
 
 ```
-cd dsa
+cd subsystems/dsa
 cargo test --workspace
 cargo build -p dsa-host-windows --release
 ```
 
 Các phần khác có cách xây dựng riêng, được mô tả bên cạnh chúng:
 
-- trình cài đặt: `dsa/host/platform/windows/installer/README.md`
-- máy chủ Windows: `dsa/host/platform/windows/README.md`
+- trình cài đặt: `subsystems/dsa/host/platform/windows/installer/README.md`
+- máy chủ Windows: `subsystems/dsa/host/platform/windows/README.md`
 - kernel khách: `dsa/kernel/`
 - ảnh Android và các thành phần khách: `subsystems/dsa/guest/`
 - đường đồ họa: `dsa/graphics/`
@@ -446,10 +446,10 @@ trên [Discord của DSA](https://discord.gg/MtpQnR4eQQ).
 | Đường dẫn | Nội dung |
 |---|---|
 | `dsx/protocol/` | Giao thức điều khiển giữa khách và máy chủ, và các trình sinh mã của nó |
-| `dsa/host/core/` | Máy chủ không phụ thuộc nền tảng |
-| `dsa/host/cli/` | Lệnh `dsa` |
-| `dsa/host/platform/windows/` | Máy chủ Windows, trình quản lý cửa sổ, trình cài đặt và DSA Settings |
-| `dsa/host/platform/linux/`, `macos/`, `unix/` | Máy chủ Linux và macOS, và phần chúng dùng chung |
+| `subsystems/dsa/host/core/` | Máy chủ không phụ thuộc nền tảng |
+| `subsystems/dsa/host/cli/` | Lệnh `dsa` |
+| `subsystems/dsa/host/platform/windows/` | Máy chủ Windows, trình quản lý cửa sổ, trình cài đặt và DSA Settings |
+| `subsystems/dsa/host/platform/linux/`, `macos/`, `unix/` | Máy chủ Linux và macOS, và phần chúng dùng chung |
 | `dsa/graphics/` | Vulkan remoting, bắt đầu từ gfxstream |
 | `subsystems/dsa/guest/` | Agent, hwcomposer, dịch vụ HAL và cấu hình ảnh |
 | `dsa/kernel/` | Cấu hình và bản dựng kernel khách |

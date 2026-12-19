@@ -40,7 +40,7 @@ subsystems/dsa/guest/audio/build.sh .scratch .scratch/build-audio
 uv run subsystems/dsa/guest/image/make-image.py --major 17 --keys .scratch/image-keys --channeld .scratch/channeld/dsa-channeld \
     --hwcomposer .scratch/build-hwcomposer/dsa-hwcomposer --audio .scratch/build-audio/dsa-audio \
     --agent subsystems/dsa/guest/agent/build/outputs/apk/release/dsa-agent-release-unsigned.apk
-uv run subsystems/dsa/guest/image/check-image.py dsa/target/image/17.0.0-16373615 .scratch/image-keys
+uv run subsystems/dsa/guest/image/check-image.py subsystems/dsa/target/image/17.0.0-16373615 .scratch/image-keys
 ```
 
 It needs `gdisk` and `qemu-utils` (Debian and Ubuntu package names), Java and OpenSSL, and
@@ -401,7 +401,7 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   was enforcing. `check-image.py` checks each of those rules
   (`make-image.py`'s `MEMFD_SHARING`), and the image workflow's boot check plays sound in an
   ordinary app with SELinux enforcing (`subsystems/dsa/guest/media-probe/`, run by
-  `dsa/host/platform/linux/tests/media.rs`).
+  `subsystems/dsa/host/platform/linux/tests/media.rs`).
 - `wifi.rc` no longer sets up its kernel trace instance when boot completes. The VM has no
   Wi-Fi device to trace, and on Hyper-V those tracefs writes hold up lmkd's own tracepoint
   setup past its two second watchdog, which then kills the app the user just opened.
@@ -573,7 +573,7 @@ To take a trace:
    change around the press point, and to the next screen.
 
 To click without moving the mouse, `dsa tap <package> <x> <y>` presses at a point of the app's
-task through the local API, and `measure.ps1 -Part click` in `dsa/host/platform/windows/tools`
+task through the local API, and `measure.ps1 -Part click` in `subsystems/dsa/host/platform/windows/tools`
 does the clicks and step 5 itself.
 
 Whether the trace is on or not, each task window logs when it presented its first frame and
@@ -586,7 +586,7 @@ it writes a line per stage and the agent reads the app's frame timings after eac
 
 ## What comes out
 
-In `dsa/target/image/<version>/`:
+In `subsystems/dsa/target/image/<version>/`:
 
 - `system.vhdx`: the read-only system disk (dynamic). It holds `super` with Android and
   its verified boot data, and every user's VM attaches it as it is.

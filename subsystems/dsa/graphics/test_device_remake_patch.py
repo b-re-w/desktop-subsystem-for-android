@@ -136,7 +136,7 @@ class DeviceRemakePatchTests(unittest.TestCase):
         self.assertIn("void dsx_gfx_set_device_state_callback(", header)
         table = (HERE.parents[2] / "dsx/hal/graphics/renderer/sys/src/lib.rs").read_text(encoding="utf-8")
         self.assertIn("set_device_state_callback: dsx_gfx_set_device_state_callback,", table)
-        core = (HERE.parents[2] / "dsa" / "host/core/src/renderer.rs").read_text(encoding="utf-8")
+        core = (HERE.parent / "host/core/src/renderer.rs").read_text(encoding="utf-8")
         follow = core[core.index("pub fn follow_device_state("):]
         follow = follow[: follow.index("\n}\n")]
         self.assertIn("looking.wait_device_change();", follow)

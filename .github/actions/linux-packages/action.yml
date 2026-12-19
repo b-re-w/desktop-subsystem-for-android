@@ -1,5 +1,5 @@
 # Builds the Linux host's programs and its packages, a .deb and an .rpm
-# (dsa/host/platform/linux/packaging/build-packages.sh), with crosvm, passt and gfxstream's host
+# (subsystems/dsa/host/platform/linux/packaging/build-packages.sh), with crosvm, passt and gfxstream's host
 # renderer built from their pinned revisions and the licence check of everything crosvm links.
 # The Linux package test (test-linux-package.yml) checks what this builds, and the image
 # release (release-image.yml) publishes it, so the two cannot drift apart.
@@ -54,7 +54,7 @@ runs:
       uses: actions/cache@v4
       with:
         path: .scratch/vm-programs
-        key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('dsa/host/platform/linux/crosvm/**', 'dsx/hal/graphics/renderer/**', 'patches/**', '.github/scripts/linux-vm/**') }}
+        key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('subsystems/dsa/host/platform/linux/crosvm/**', 'dsx/hal/graphics/renderer/**', 'patches/**', '.github/scripts/linux-vm/**') }}
 
     # Fails when anything crosvm links is GPL, LGPL or AGPL (check-licenses.py).
     - name: Build crosvm, passt and gfxstream's renderer, and check crosvm's licences
@@ -73,13 +73,13 @@ runs:
     - name: Keep the Rust build between runs
       uses: Swatinem/rust-cache@v2.9.3
       with:
-        workspaces: dsa -> target
+        workspaces: subsystems/dsa -> target
         key: package-${{ inputs.arch }}
         save-if: ${{ github.ref == 'refs/heads/develop' }}
 
     - name: Build the host programs
       shell: bash
-      working-directory: dsa
+      working-directory: subsystems/dsa
       env:
         AVB_KEY: ${{ inputs.avb-key }}
       run: |
@@ -95,7 +95,7 @@ runs:
     - name: Make the licence bundle with crosvm's crates
       shell: bash
       run: |
-        uv run dsa/host/platform/windows/installer/generate-licenses.py --workspace dsa \
+        uv run subsystems/dsa/host/platform/windows/installer/generate-licenses.py --workspace subsystems/dsa \
           --out-dir .scratch/licenses --crosvm-crates .scratch/vm-programs/crosvm-crates.txt
 
     - name: Build the packages
@@ -117,8 +117,8 @@ runs:
         if [[ -n "$IMAGE_DIR" ]]; then args+=(--image-dir "$IMAGE_DIR"); fi
         if [[ -n "$REPO_KEY" ]]; then args+=(--repo-key "$REPO_KEY"); else args+=(--no-repo); fi
         if [[ -n "$REPO_URL" ]]; then args+=(--repo-url "$REPO_URL"); fi
-        dsa/host/platform/linux/packaging/build-packages.sh \
-          --bin-dir dsa/target/release --version "$VERSION" --arch "$ARCH" --out "$OUT" \
+        subsystems/dsa/host/platform/linux/packaging/build-packages.sh \
+          --bin-dir subsystems/dsa/target/release --version "$VERSION" --arch "$ARCH" --out "$OUT" \
           --image-list-url "$IMAGE_LIST_URL" --trusted-key "$TRUSTED_KEY" \
           --channel "$CHANNEL" --vm-programs .scratch/vm-programs --licenses .scratch/licenses \
           "${args[@]}"

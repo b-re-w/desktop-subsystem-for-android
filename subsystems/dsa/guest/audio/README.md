@@ -27,7 +27,7 @@ records reaches apps that record, through the same port.
    `AudioOutputControl`. The messages are
    the ones `dsx/protocol/control.proto` defines, through the generated codec.
 5. On the host, the window manager plays each stream in the user's session (see
-   `dsa/host/platform/windows/src/compositor/audio.rs`), after a 40 ms queue that absorbs
+   `subsystems/dsa/host/platform/windows/src/compositor/audio.rs`), after a 40 ms queue that absorbs
    late deliveries.
 
 While the host is not there (the user signed out, the window manager restarts), the
