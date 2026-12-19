@@ -3,7 +3,8 @@
   setup.exe: the DSA package behind this project's own setup screens (setup-ui\).
 
   Build variables (-d): Version, ProductName, MsiPath, SetupUiDir (the built setup-ui\ program),
-  Arch (x64 or arm64, the platform of the package it carries), and
+  WinFspMsi and WinFspVersion (WinFsp's official package and its version, as winfsp.json pins
+  them),   Arch (x64 or arm64, the platform of the package it carries), and
   optionally AndroidMajor (the newest Android the release supports, shown on the first
   screen) and BundledImage (1 when the package carries an Android image).
 
@@ -21,11 +22,14 @@
 <!-- NativeMachine is the machine's own processor (0xAA64 is ARM64), not the one setup.exe
      may be emulating, so the ARM64 setup.exe refuses to run on any other PC. -->
 <?define BundleCondition = "NativeMachine = 43620" ?>
+<?define WinFspDll = "winfsp-a64.dll" ?>
 <?else?>
 <?define BundleCondition = "VersionNT64" ?>
+<?define WinFspDll = "winfsp-x64.dll" ?>
 <?endif?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
-     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
     <Bundle Name="$(ProductName)"
             Manufacturer="ThisIsThePy"
             Version="$(Version)"
@@ -72,7 +76,18 @@
         <Variable Name="BundledImage" Type="string" Value="1" />
         <?endif?>
 
+        <!-- WinFsp, which shows Android's files at \\dsx\Android. A computer that has it at this
+             version or a newer one keeps its own, whichever program installed it. It is never
+             removed with DSA (Permanent): other programs may use it, and its own entry in the
+             installed programs removes it. -->
+        <util:RegistrySearch Id="WinFspFolder" Root="HKLM" Key="SOFTWARE\WinFsp" Value="InstallDir"
+                             Bitness="always32" Variable="WinFspFolder" />
+        <util:FileSearch Id="WinFspDllVersion" After="WinFspFolder" Condition="WinFspFolder"
+                         Path="[WinFspFolder]bin\$(WinFspDll)" Result="version" Variable="WinFspDllVersion" />
+
         <Chain>
+            <MsiPackage Id="WinFsp" SourceFile="$(WinFspMsi)" Permanent="yes" Visible="yes" Vital="yes"
+                        InstallCondition="NOT WinFspDllVersion OR WinFspDllVersion &lt; v$(WinFspVersion)" />
             <MsiPackage Id="DsaPackage" SourceFile="$(MsiPath)" Visible="no">
                 <MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]" />
                 <MsiProperty Name="DATAFOLDER" Value="[DataFolder]" />

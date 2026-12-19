@@ -18,6 +18,7 @@ use dsx_hal::app_audio::{follow_service, AppVolumes};
 use dsx_hal::audio::host::{DefaultOutput, MixerNames};
 use dsx_hal::audio::AudioDevice;
 use dsx_hal::camera::host::MediaFoundationCameras;
+use dsx_hal::self_run::SelfRun;
 use dsx_hal::sensors::host::WindowsSensors;
 use dsx_hal::video::host::MediaFoundationDecoders;
 use dsx_kernel::links::served::{served, Served, ServedListener};
@@ -265,9 +266,46 @@ fn compact_heaps() {
     }
 }
 
-/// When the program is started to find which video formats this computer decodes: the answer,
-/// to print. The decoders ask that of a child, so a driver that fails takes only the child down.
-pub fn probe(arguments: &[std::ffi::OsString]) -> Option<String> {
-    let first = arguments.first()?.to_str()?;
-    (first == dsx_hal::video::PROBE_ARGUMENT).then(dsx_hal::video::host::probe_here)
+/// When the program is started by a HAL in it to ask a child something: the answer, to print.
+/// The video decoders ask which formats this computer decodes and the cameras ask what cameras
+/// it has, so a driver that fails takes only the child down and the drivers load into this
+/// process only once the guest uses a device.
+pub fn child_answer(arguments: &[std::ffi::OsString]) -> Option<String> {
+    let (run, arguments) = asked(arguments)?;
+    Some(match run {
+        SelfRun::VideoFormats => dsx_hal::video::host::probe_here(),
+        SelfRun::Cameras => {
+            dsx_hal::camera::host::list_here(&dsx_hal::camera::known_links(&arguments))
+        }
+    })
+}
+
+/// The question the program was started with, and its arguments as text.
+fn asked(arguments: &[std::ffi::OsString]) -> Option<(SelfRun, Vec<String>)> {
+    let arguments: Vec<String> = arguments
+        .iter()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect();
+    Some((SelfRun::asked(&arguments)?, arguments))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::asked;
+    use dsx_hal::self_run::SelfRun;
+
+    #[test]
+    fn fr26_the_kernels_process_answers_what_each_hal_asks_its_own_program() {
+        // Answering runs the device's drivers; what is checked here is that the program takes
+        // each question for one, before its own arguments, and that the cameras it is told it
+        // knows reach the answer.
+        for run in SelfRun::ALL {
+            let given = [run.argument().into(), r"\\?\usb#a".into()];
+            assert_eq!(asked(&given).map(|(asked, _)| asked), Some(run));
+        }
+        let (_, arguments) = asked(&[SelfRun::Cameras.argument().into(), "usb#a".into()]).unwrap();
+        assert_eq!(dsx_hal::camera::known_links(&arguments), ["usb#a"]);
+        assert!(asked(&["--memory".into(), "64".into()]).is_none());
+        assert!(asked(&[]).is_none());
+    }
 }

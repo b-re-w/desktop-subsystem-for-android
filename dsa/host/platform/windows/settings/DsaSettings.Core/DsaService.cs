@@ -371,6 +371,17 @@ public sealed partial class DsaService
         return String(json, "path");
     }
 
+    /// <summary>Whether WinFsp, which shows Android's files in Explorer, is installed, and
+    /// whether its package is beside DSA to install it from.</summary>
+    public async Task<WinFspInfo> WinFspAsync()
+    {
+        var json = await RunJsonAsync("files", "winfsp").ConfigureAwait(true);
+        return new WinFspInfo(Bool(json, "installed", true), OptionalString(json, "package") is { Length: > 0 });
+    }
+
+    /// <summary>What <c>dsa files install-winfsp</c> takes, run as an administrator.</summary>
+    public static IReadOnlyList<string> InstallWinFspArguments { get; } = new[] { "files", "install-winfsp" };
+
     private static ArmPackageInfo? ReadArmPackage(JsonElement json, string name) =>
         json.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Object
             ? new ArmPackageInfo(String(p, "name"), String(p, "version"), String(p, "library"), String(p, "license"))

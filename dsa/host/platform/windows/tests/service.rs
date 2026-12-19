@@ -366,8 +366,16 @@ fn fr14_a_new_image_that_does_not_boot_is_undone_by_the_service() {
         check_now: Default::default(),
     };
     let sid = current_user_sid().unwrap();
-    let android =
-        create_user_android(&config, "service test", &sid, Some(&updates), None, None).unwrap();
+    let android = create_user_android(
+        &config,
+        "service test",
+        &sid,
+        Some(&updates),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
     android.start();
     let deadline = Instant::now() + Duration::from_secs(60);
     let mut seen = 0;

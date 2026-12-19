@@ -180,7 +180,13 @@ pub mod start_menu;
 #[cfg(windows)]
 pub(crate) mod stop_event;
 pub mod ui_automation;
-pub use dsx_base::ui_language::host as ui_language;
+/// The language DSA's own words are shown in: the shared core's, and on Windows how it is read
+/// from the user's display languages.
+pub mod ui_language {
+    #[cfg(windows)]
+    pub use dsx_base::ui_language::host::*;
+    pub use dsx_base::ui_language::UiLanguage;
+}
 pub mod uninstall;
 #[cfg(windows)]
 pub mod user_data_folder;
@@ -199,5 +205,7 @@ pub mod vulkan_driver;
 pub mod window_manager;
 #[cfg(windows)]
 pub use dsx_window::window_monitors;
+#[cfg(windows)]
 pub mod window_names;
+#[cfg(windows)]
 pub use dsx_base::windows_build;

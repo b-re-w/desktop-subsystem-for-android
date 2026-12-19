@@ -64,7 +64,15 @@ public partial class AdvancedPage : Page
     }
 
     private async void OnOpenAndroidFiles(object sender, RoutedEventArgs e) =>
-        await ViewModel.OpenAndroidFilesAsync();
+        await ViewModel.OpenAndroidFilesAsync(new WinFspUi());
+
+    /// <summary>The dialog and the administrator prompt that installing WinFsp takes.</summary>
+    private sealed class WinFspUi : IWinFspUi
+    {
+        public Task<bool> ConfirmAsync(string title, string text, string action) => Shell.Confirm(title, text, action);
+
+        public Task<ElevatedRun> RunElevatedAsync(IReadOnlyList<string> args) => Shell.RunDsaElevatedForExitCode(args);
+    }
 
     private async void OnArmTranslationToggled(object sender, RoutedEventArgs e) =>
         await ViewModel.SetArmTranslationAsync(ArmTranslationSwitch.IsChecked == true);
