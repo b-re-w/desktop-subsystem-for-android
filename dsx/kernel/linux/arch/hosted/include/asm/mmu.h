@@ -32,7 +32,7 @@ typedef struct {
 	/*
 	 * Where the host's own pages of the process are (mm/host.c), 0 for none. Before a program
 	 * is loaded into a space that a host process goes on with, where they were for the old
-	 * program, which the new one has them at if it can.
+	 * program, which the new one has them at too: the host's code runs there.
 	 */
 	unsigned long host_at;
 } mm_context_t;
