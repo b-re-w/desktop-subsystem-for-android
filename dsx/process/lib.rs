@@ -49,9 +49,15 @@ pub mod guests;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod kernel;
 pub mod layout;
-#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 mod names;
-#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 mod proxy;
 #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 #[path = "registers_x86_64.rs"]
