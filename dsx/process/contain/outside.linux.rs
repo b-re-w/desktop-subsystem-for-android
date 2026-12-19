@@ -1,0 +1,370 @@
+//! What the program that started a container does for it from outside, for as long as it runs:
+//!
+//! - **The cameras the host gains and loses.** The container's `/dev` holds the host's devices
+//!   it was given one by one, so a Video4Linux2 or media controller node the host makes later is
+//!   not in it. The host's `/dev` tells of each node made, removed or given other access
+//!   (inotify), and a process that joins the container's namespaces shows the node there, or
+//!   takes it away, from the host's `/dev` the container holds out of its programs' reach. The
+//!   container's `/dev` then tells its own watchers that it changed.
+//! - **The pressure files.** Linux lets a pressure trigger have a window of any length only on
+//!   a file opened with the privilege to use more of the computer's resources
+//!   (`CAP_SYS_RESOURCE`). The container's user namespace is this program's (or, for another
+//!   user's container, one this program's administrator owns), so a process of this program's
+//!   that joins it has that privilege there, opens the file, and gives it to the kernel's
+//!   process, which writes its trigger into it.
+//!
+//! Both are told by the host's events: nothing is looked at on a timer. Each joining process is
+//! made for the one thing and ends with it, as a process with threads may not join a user
+//! namespace.
+
+use super::{served_node, User};
+use dsx_kernel::links::{hear, Hearing};
+use std::ffi::CString;
+use std::io::{Error, Result};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
+
+/// Where the container holds the host's `/dev`, out of its programs' reach: no Landlock rule
+/// lets them open or list anything there.
+pub(super) const HOST_DEVICES: &str = "/.host-devices";
+
+/// The host's pressure file of all its programs.
+const HOST_PRESSURE: &str = "/proc/pressure/memory";
+
+/// The host's word for each node made, removed or given other access under its `/dev`, from
+/// before the container is made, so no node made meanwhile is missed.
+pub(super) fn watch_devices() -> Result<OwnedFd> {
+    // SAFETY: plain flags; the result is checked.
+    let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+    if fd < 0 {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: made just now, and this function's own.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    let mask = libc::IN_CREATE
+        | libc::IN_DELETE
+        | libc::IN_ATTRIB
+        | libc::IN_MOVED_TO
+        | libc::IN_MOVED_FROM;
+    // SAFETY: an inotify descriptor and a path that ends in its zero byte.
+    if unsafe { libc::inotify_add_watch(fd.as_raw_fd(), c"/dev".as_ptr(), mask) } < 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok(fd)
+}
+
+/// The two ends of the socket over which the kernel's process asks for pressure files: the
+/// container's, which its program keeps, and this program's.
+pub(super) fn opener() -> Result<(OwnedFd, OwnedFd)> {
+    let mut ends = [0; 2];
+    // SAFETY: `ends` has room for both.
+    if unsafe {
+        libc::socketpair(
+            libc::AF_UNIX,
+            libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC,
+            0,
+            ends.as_mut_ptr(),
+        )
+    } != 0
+    {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: both were made just now and are this function's own.
+    Ok(unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) })
+}
+
+/// What a container's program has from outside until it ends.
+pub(super) struct Outside {
+    _heard: Vec<Hearing>,
+}
+
+/// Follows the container whose first process is `process` (a pidfd): the host's devices told of
+/// by `devices`, and the pressure files the kernel's process asks for over `opener`, of its
+/// control group `group` where it has one.
+pub(super) fn follow(
+    process: &OwnedFd,
+    user: User,
+    devices: Option<OwnedFd>,
+    opener: Option<OwnedFd>,
+    group: Option<PathBuf>,
+) -> Outside {
+    let mut heard = Vec::new();
+    if let Some(devices) = devices {
+        match process
+            .try_clone()
+            .and_then(|process| follow_devices(devices, process, user))
+        {
+            Ok(hearing) => heard.push(hearing),
+            Err(why) => eprintln!("cameras the host gains are not shown to the guest: {why}"),
+        }
+    }
+    if let Some(opener) = opener {
+        match process
+            .try_clone()
+            .and_then(|process| serve_pressure(opener, process, group))
+        {
+            Ok(hearing) => heard.push(hearing),
+            Err(why) => eprintln!("the guest's pressure files cannot be opened for it: {why}"),
+        }
+    }
+    Outside { _heard: heard }
+}
+
+fn follow_devices(devices: OwnedFd, process: OwnedFd, user: User) -> Result<Hearing> {
+    hear(devices, move |fd: RawFd| {
+        let mut buffer = [0u64; 512];
+        let bytes = std::mem::size_of_val(&buffer);
+        loop {
+            // SAFETY: the buffer is this frame's own and as long as `bytes`.
+            let read = unsafe { libc::read(fd, buffer.as_mut_ptr().cast(), bytes) };
+            if read <= 0 {
+                // Nothing more now (EAGAIN), or the watch ended with the host's `/dev`.
+                return read < 0 && Error::last_os_error().raw_os_error() == Some(libc::EAGAIN);
+            }
+            // SAFETY: the bytes the call wrote, as bytes.
+            let events =
+                unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), read as usize) };
+            for name in inotify_names(events) {
+                if !served_node(&String::from_utf8_lossy(name)) {
+                    continue;
+                }
+                // Whatever the event said, the node is shown while the host has it: one made,
+                // or given other access, is there afterwards, and one removed is not.
+                let host = PathBuf::from("/dev").join(std::ffi::OsStr::from_bytes(name));
+                if let Err(why) = show(&process, user, name, host.exists()) {
+                    eprintln!(
+                        "the host's {} cannot be shown to the guest: {why}",
+                        host.display()
+                    );
+                }
+            }
+        }
+    })
+}
+
+/// The name of each event of a buffer of inotify's.
+fn inotify_names(buffer: &[u8]) -> Vec<&[u8]> {
+    const HEADER: usize = std::mem::size_of::<libc::inotify_event>();
+    let mut events = Vec::new();
+    let mut at = 0;
+    while at + HEADER <= buffer.len() {
+        let word = |offset: usize| {
+            let mut bytes = [0; 4];
+            bytes.copy_from_slice(&buffer[at + offset..at + offset + 4]);
+            u32::from_ne_bytes(bytes)
+        };
+        // wd, mask, cookie, then the name's length, each four bytes.
+        let length = word(12) as usize;
+        let Some(name) = buffer.get(at + HEADER..at + HEADER + length) else {
+            break;
+        };
+        let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+        events.push(&name[..end]);
+        at += HEADER + length;
+    }
+    events
+}
+
+/// The waiting of this program for a joining process it made: what it ended with.
+fn joined(pid: libc::pid_t) -> Result<()> {
+    let mut status = 0;
+    loop {
+        // SAFETY: `status` is this frame's own; the process is this program's child.
+        if unsafe { libc::waitpid(pid, &mut status, 0) } == pid {
+            break;
+        }
+        let error = Error::last_os_error();
+        if error.raw_os_error() != Some(libc::EINTR) {
+            return Err(error);
+        }
+    }
+    match (libc::WIFEXITED(status), libc::WEXITSTATUS(status)) {
+        (true, 0) => Ok(()),
+        (true, errno) => Err(Error::from_raw_os_error(errno)),
+        _ => Err(Error::from_raw_os_error(libc::ECHILD)),
+    }
+}
+
+/// Shows the host's node `name` in the container whose process is `process` where it is not yet
+/// (`there`), or takes it away, and tells the container's watchers of `/dev` that it changed,
+/// from a process that joins the container's namespaces for this alone.
+fn show(process: &OwnedFd, user: User, name: &[u8], there: bool) -> Result<()> {
+    let mut inside = b"/dev/".to_vec();
+    inside.extend_from_slice(name);
+    let mut from = HOST_DEVICES.as_bytes().to_vec();
+    from.push(b'/');
+    from.extend_from_slice(name);
+    let inside = CString::new(inside).map_err(|_| Error::from_raw_os_error(libc::EINVAL))?;
+    let from = CString::new(from).map_err(|_| Error::from_raw_os_error(libc::EINVAL))?;
+    let pidfd = process.as_raw_fd();
+    // SAFETY: the child runs only the plain calls below on what was made before, and ends.
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        return Err(Error::last_os_error());
+    }
+    if pid > 0 {
+        return joined(pid);
+    }
+    // SAFETY: the child of fork, with one thread: plain calls on strings made before, then it
+    // ends with what failed.
+    unsafe {
+        let errno = || *libc::__errno_location();
+        if libc::setns(pidfd, libc::CLONE_NEWUSER | libc::CLONE_NEWNS) != 0 {
+            libc::_exit(errno());
+        }
+        // The container's `/dev` is its user's: what is made there is theirs.
+        libc::setfsgid(user.gid);
+        libc::setfsuid(user.uid);
+        let none = std::ptr::null::<libc::c_char>();
+        if there {
+            let fd = libc::open(
+                inside.as_ptr(),
+                libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY | libc::O_CLOEXEC,
+                0o644,
+            );
+            if fd >= 0 {
+                libc::close(fd);
+                if libc::mount(
+                    from.as_ptr(),
+                    inside.as_ptr(),
+                    none,
+                    libc::MS_BIND,
+                    std::ptr::null(),
+                ) != 0
+                {
+                    let why = errno();
+                    libc::unlink(inside.as_ptr());
+                    libc::_exit(why);
+                }
+            } else if errno() != libc::EEXIST {
+                libc::_exit(errno());
+            }
+        } else {
+            libc::umount2(inside.as_ptr(), libc::MNT_DETACH);
+            libc::unlink(inside.as_ptr());
+        }
+        // The container's watchers of `/dev` hear that it changed: a node made there was a
+        // plain file until the host's node was put over it.
+        if libc::utimensat(libc::AT_FDCWD, c"/dev".as_ptr(), std::ptr::null(), 0) != 0 {
+            libc::_exit(errno());
+        }
+        libc::_exit(0)
+    }
+}
+
+fn serve_pressure(opener: OwnedFd, process: OwnedFd, group: Option<PathBuf>) -> Result<Hearing> {
+    let group = group
+        .map(|group| CString::new(group.join("memory.pressure").as_os_str().as_bytes()))
+        .transpose()
+        .map_err(|_| Error::from_raw_os_error(libc::EINVAL))?;
+    let host = CString::new(HOST_PRESSURE).map_err(|_| Error::from_raw_os_error(libc::EINVAL))?;
+    hear(opener, move |fd: RawFd| {
+        loop {
+            let mut which = 0u8;
+            // SAFETY: one byte of this frame's own.
+            let got = unsafe { libc::recv(fd, std::ptr::from_mut(&mut which).cast(), 1, 0) };
+            if got <= 0 {
+                // Nothing more now, or the kernel's process ended.
+                return got < 0 && Error::last_os_error().raw_os_error() == Some(libc::EAGAIN);
+            }
+            let path = match which {
+                dsx_kernel::pressure::OPEN_GROUP => group.as_ref(),
+                dsx_kernel::pressure::OPEN_HOST => Some(&host),
+                _ => None,
+            };
+            let Some(path) = path else {
+                // SAFETY: a descriptor of this program's; the reply is made of plain values.
+                unsafe { reply(fd, -1, libc::ENOENT) };
+                continue;
+            };
+            if let Err(why) = open_pressure(fd, process.as_raw_fd(), path) {
+                // SAFETY: as above.
+                unsafe { reply(fd, -1, why.raw_os_error().unwrap_or(libc::EIO)) };
+            }
+        }
+    })
+}
+
+/// Opens `path` with the privilege the container's user namespace gives, in a process made for
+/// it, which gives the file to the kernel's process over `socket`.
+fn open_pressure(socket: RawFd, pidfd: RawFd, path: &CString) -> Result<()> {
+    // SAFETY: the child runs only the plain calls below on what was made before, and ends.
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        return Err(Error::last_os_error());
+    }
+    if pid > 0 {
+        return joined(pid);
+    }
+    // SAFETY: the child of fork, with one thread: plain calls on what was made before.
+    unsafe {
+        // The host's administrator has the privilege already; the user has it in the
+        // container's namespace, which is theirs.
+        if libc::geteuid() != 0 && libc::setns(pidfd, libc::CLONE_NEWUSER) != 0 {
+            reply(socket, -1, *libc::__errno_location());
+            libc::_exit(0);
+        }
+        let file = libc::open(
+            path.as_ptr(),
+            libc::O_RDWR | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        );
+        if file < 0 {
+            reply(socket, -1, *libc::__errno_location());
+        } else {
+            reply(socket, file, 0);
+        }
+        libc::_exit(0)
+    }
+}
+
+/// Sends the kernel's process the file `file`, or `errno` where there is none (`file` < 0).
+///
+/// # Safety
+///
+/// `socket` is open. Only plain calls on this frame's own: it runs in a child of fork too.
+unsafe fn reply(socket: RawFd, file: RawFd, errno: i32) {
+    let mut errno = errno;
+    let mut part = libc::iovec {
+        iov_base: std::ptr::from_mut(&mut errno).cast(),
+        iov_len: std::mem::size_of::<i32>(),
+    };
+    let mut control = [0u64; 4];
+    // SAFETY: the caller's contract; every pointer is to this frame's own.
+    unsafe {
+        let mut message: libc::msghdr = std::mem::zeroed();
+        message.msg_iov = &mut part;
+        message.msg_iovlen = 1;
+        if file >= 0 {
+            message.msg_control = control.as_mut_ptr().cast();
+            message.msg_controllen = libc::CMSG_SPACE(std::mem::size_of::<RawFd>() as u32) as _;
+            let header = libc::CMSG_FIRSTHDR(&message);
+            (*header).cmsg_level = libc::SOL_SOCKET;
+            (*header).cmsg_type = libc::SCM_RIGHTS;
+            (*header).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<RawFd>() as u32) as _;
+            std::ptr::write_unaligned(libc::CMSG_DATA(header).cast::<RawFd>(), file);
+        }
+        libc::sendmsg(socket, &message, libc::MSG_NOSIGNAL);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fr49_each_event_of_the_hosts_dev_says_its_name() {
+        let mut buffer = Vec::new();
+        for (mask, name) in [
+            (libc::IN_CREATE, &b"video3\0\0"[..]),
+            (libc::IN_ATTRIB, &b""[..]),
+        ] {
+            buffer.extend_from_slice(&1i32.to_ne_bytes());
+            buffer.extend_from_slice(&mask.to_ne_bytes());
+            buffer.extend_from_slice(&0u32.to_ne_bytes());
+            buffer.extend_from_slice(&(name.len() as u32).to_ne_bytes());
+            buffer.extend_from_slice(name);
+        }
+        assert_eq!(inotify_names(&buffer), [&b"video3"[..], &b""[..]]);
+    }
+}

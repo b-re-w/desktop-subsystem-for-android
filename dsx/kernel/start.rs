@@ -711,6 +711,141 @@ extern "sysv64" fn device_news(objects: *mut u64, capacity: u64) -> u64 {
     gpu().map_or(0, |gpu| gpu.news(objects) as u64)
 }
 
+extern "sysv64" fn device_give(thread: u64, object: u64) -> i64 {
+    let (Some(spaces), Some(gpu), Some(thread)) = (spaces(), gpu(), thread.checked_sub(1)) else {
+        return NOT_PASSED;
+    };
+    match gpu.file(object) {
+        Some(file) => spaces.give_file(thread, &file),
+        None => -i64::from(libc_errno::EBADF),
+    }
+}
+
+extern "sysv64" fn device_start(thread: u64, number: u64, arguments: *const u64) -> i64 {
+    let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) else {
+        return NOT_PASSED;
+    };
+    let mut words = [0u64; 6];
+    for (at, word) in words.iter_mut().enumerate() {
+        // SAFETY: the kernel passes 6 words of its own.
+        *word = unsafe { arguments.add(at).read() };
+    }
+    spaces.call_away(thread, number, words)
+}
+
+extern "sysv64" fn device_called(thread: u64) -> i64 {
+    match (spaces(), thread.checked_sub(1)) {
+        (Some(spaces), Some(thread)) => spaces.called(thread),
+        _ => NOT_PASSED,
+    }
+}
+
+extern "sysv64" fn device_drop(thread: u64, own: u64) {
+    if let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) {
+        spaces.drop_own(thread, own);
+    }
+}
+
+extern "sysv64" fn device_fetch(thread: u64, fd: u64) -> i64 {
+    let (Some(spaces), Some(gpu), Some(thread)) = (spaces(), gpu(), thread.checked_sub(1)) else {
+        return NOT_PASSED;
+    };
+    let file = match spaces.fetch_file(thread, fd) {
+        Ok(file) => file,
+        Err(error) => return errno_of(&error),
+    };
+    // Only a fence leaves the process: a descriptor another thread put at that number since is
+    // the guest's own, and stays.
+    match gpu.adopt_fence(file) {
+        Ok(object) => {
+            spaces.drop_own(thread, fd);
+            object as i64
+        }
+        Err(error) => errno_of(&error),
+    }
+}
+
+extern "sysv64" fn device_eventfd() -> i64 {
+    match gpu() {
+        Some(gpu) => gpu
+            .eventfd()
+            .map_or_else(|e| errno_of(&e), |object| object as i64),
+        None => -i64::from(libc_errno::ENODEV),
+    }
+}
+
+extern "sysv64" fn device_fenced(object: u64, commands: *mut u64, capacity: u64) -> u64 {
+    let fenced = gpu().map(|gpu| gpu.fenced(object)).unwrap_or_default();
+    let count = fenced.len().min(capacity as usize);
+    for (at, command) in fenced.iter().take(count).enumerate() {
+        // SAFETY: the kernel passes room of its own for `capacity` words.
+        unsafe { commands.add(at).write(u64::from(*command)) };
+    }
+    count as u64
+}
+
+extern "sysv64" fn device_fences(
+    object: u64,
+    command: u64,
+    argument: *const u8,
+    length: u64,
+    spots: *mut u64,
+) -> u64 {
+    let (Some(gpu), Ok(command)) = (gpu(), u32::try_from(command)) else {
+        return 0;
+    };
+    if length > COMMAND_ROOM {
+        return 0;
+    }
+    // SAFETY: the kernel passes `length` bytes of its own.
+    let argument = unsafe { std::slice::from_raw_parts(argument, length as usize) };
+    let Some(fences) = gpu.fences(object, command, argument) else {
+        return 0;
+    };
+    let word = |at: Option<usize>| at.map_or(u64::MAX, |at| at as u64);
+    let (pointer, field) = fences
+        .made_through
+        .map_or((None, None), |(pointer, field)| {
+            (Some(pointer), Some(field))
+        });
+    for (at, value) in [
+        word(fences.taken),
+        word(fences.made),
+        word(pointer),
+        word(field),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // SAFETY: the kernel passes room of its own for 4 words.
+        unsafe { spots.add(at).write(value) };
+    }
+    if fences.here {
+        2
+    } else {
+        1
+    }
+}
+
+extern "sysv64" fn device_facts(minor: u64, text: *mut u8, capacity: u64) -> i64 {
+    let Some(gpu) = gpu() else {
+        return -i64::from(libc_errno::ENODEV);
+    };
+    let facts = match u32::try_from(minor) {
+        Ok(minor) => gpu.facts(minor),
+        Err(_) => return -i64::from(libc_errno::ENODEV),
+    };
+    match facts {
+        Ok(facts) if facts.len() as u64 <= capacity => {
+            // SAFETY: the kernel passes room of its own for `capacity` bytes.
+            unsafe { std::ptr::copy_nonoverlapping(facts.as_ptr(), text, facts.len()) };
+            facts.len() as i64
+        }
+        Ok(_) => -i64::from(libc_errno::EINVAL),
+        Err(error) => errno_of(&error),
+    }
+}
+
 /// The guest's error numbers the memory pressure and device calls answer with, which are
 /// Linux's on every host.
 mod libc_errno {

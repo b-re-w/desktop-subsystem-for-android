@@ -259,6 +259,20 @@ pub trait Process: Send + Sync + 'static {
         NOT_SUPPORTED
     }
 
+    /// As [`Spaces::give_file`], for the thread on `thread`.
+    fn hold_file(&self, _thread: &Channel, _file: &std::fs::File) -> i64 {
+        NOT_SUPPORTED
+    }
+
+    /// As [`Spaces::drop_own`], for the thread on `thread`.
+    fn drop_own(&self, _thread: &Channel, _own: u64) {}
+
+    /// As [`Spaces::fetch_file`]: the process's descriptor `fd`, as a file of the kernel's
+    /// process.
+    fn fetch_file(&self, _fd: u64) -> std::io::Result<std::fs::File> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// As [`Spaces::pass_rights`].
     fn pass_rights(&self, _fd: u64, _rights: u8) {}
 
@@ -2019,6 +2033,75 @@ impl<H: Host> Spaces for Guests<H> {
         };
         let known = locked(&known);
         (known.guest).map_file(&known.channel, address, length, file, offset, access)
+    }
+
+    fn give_file(&self, thread: u64, file: &std::fs::File) -> i64 {
+        let Some((_, known)) = self.thread(thread) else {
+            return GONE;
+        };
+        let known = locked(&known);
+        known.guest.hold_file(&known.channel, file)
+    }
+
+    fn call_away(&self, thread: u64, number: u64, arguments: [u64; 6]) -> i64 {
+        let Some((_, known)) = self.thread(thread) else {
+            return GONE;
+        };
+        let known = locked(&known);
+        let Some(place) = known.place else {
+            return GONE;
+        };
+        let call = Reply::Host(dsx_syscall::Call {
+            number,
+            arguments,
+            next: 0,
+        });
+        if self.host.runs_free() {
+            // Kept before the thread can ask, so its bell finds it.
+            locked(&self.aways.held).threads.insert(
+                thread,
+                Away {
+                    channel: known.channel.clone(),
+                    guest: known.guest.clone(),
+                    place,
+                    task: None,
+                    asked: false,
+                },
+            );
+            known.channel.let_go(call);
+            1
+        } else {
+            // Its answer waits on the channel for `called`.
+            known.channel.reply(call);
+            0
+        }
+    }
+
+    fn called(&self, thread: u64) -> i64 {
+        locked(&self.aways.held).threads.remove(&thread);
+        let Some((_, known)) = self.thread(thread) else {
+            return GONE;
+        };
+        let known = locked(&known);
+        match known.channel.next() {
+            Some(Request::Done(result)) => result as i64,
+            _ => GONE,
+        }
+    }
+
+    fn drop_own(&self, thread: u64, own: u64) {
+        if let Some((_, known)) = self.thread(thread) {
+            let known = locked(&known);
+            known.guest.drop_own(&known.channel, own);
+        }
+    }
+
+    fn fetch_file(&self, thread: u64, fd: u64) -> std::io::Result<std::fs::File> {
+        let (_, known) = self
+            .thread(thread)
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
+        let guest = locked(&known).guest.clone();
+        guest.fetch_file(fd)
     }
 
     fn pass_rights(&self, space: u64, fd: u64, rights: u8) {

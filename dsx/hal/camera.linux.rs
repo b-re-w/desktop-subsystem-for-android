@@ -296,9 +296,11 @@ impl VideoNodeWatch {
                         if read <= 0 {
                             break;
                         }
+                        // An event of `/dev` itself, with no name, is a container's word
+                        // that a node was shown or taken away there.
                         camera |= inotify_names(&buffer[..read as usize])
                             .into_iter()
-                            .any(is_video_node);
+                            .any(|name| name.is_empty() || is_video_node(name));
                     }
                     if camera {
                         changed();

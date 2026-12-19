@@ -295,6 +295,44 @@ pub trait Spaces: Sync {
         NOT_SUPPORTED
     }
 
+    /// The process of guest thread `thread` holds `file` among its own descriptors, where no
+    /// descriptor of the guest's is, for a call the thread then makes with it
+    /// ([`Spaces::call_away`]): its number there, or the error's number negated. It is there
+    /// until [`Spaces::drop_own`].
+    fn give_file(&self, _thread: u64, _file: &std::fs::File) -> i64 {
+        NOT_SUPPORTED
+    }
+
+    /// Guest thread `thread`, which is in a system call the kernel carries out, makes the call
+    /// `number` with `arguments` on the host itself: one the kernel checked and that only the
+    /// host's kernel can carry out where the guest's code is, as a request on a device whose
+    /// argument points into the process's memory. 1 when the thread is let go meanwhile, as
+    /// after [`Spaces::run`] said [`Left::Away`]: the kernel's task waits for it with
+    /// [`Spaces::wait`], holding no processor, and then takes what the call returned with
+    /// [`Spaces::called`]. 0 when [`Spaces::called`] waits for it itself, on a host whose
+    /// threads are not let go. The error's number negated when the call was not made.
+    fn call_away(&self, _thread: u64, _number: u64, _arguments: [u64; 6]) -> i64 {
+        NOT_SUPPORTED
+    }
+
+    /// What the call that [`Spaces::call_away`] had guest thread `thread` make returned, as a
+    /// raw system call returns it. Called once the thread asked.
+    fn called(&self, _thread: u64) -> i64 {
+        NOT_SUPPORTED
+    }
+
+    /// The process of guest thread `thread` closes its own descriptor `own`
+    /// ([`Spaces::give_file`]), or one the host's kernel made for it in a call
+    /// ([`Spaces::fetch_file`]).
+    fn drop_own(&self, _thread: u64, _own: u64) {}
+
+    /// The file that the host's kernel made at descriptor `fd` of the process of guest thread
+    /// `thread`, in a call the thread made for the kernel ([`Spaces::call_away`]), as a file of
+    /// this process's. The process keeps its descriptor until [`Spaces::drop_own`].
+    fn fetch_file(&self, _thread: u64, _fd: u64) -> std::io::Result<std::fs::File> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// The rights descriptor `fd` of the process of `space` has from now on. Rights taken
     /// away are gone when this returns.
     fn pass_rights(&self, _space: u64, _fd: u64, _rights: u8) {}

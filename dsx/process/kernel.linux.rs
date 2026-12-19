@@ -677,6 +677,28 @@ impl crate::guests::Process for Guest {
         0
     }
 
+    fn hold_file(&self, thread: &Channel, file: &File) -> i64 {
+        self.take(thread, OWN_DESCRIPTOR, file.as_raw_fd())
+    }
+
+    fn drop_own(&self, thread: &Channel, own: u64) {
+        Self::host(thread, libc::SYS_close, [own, 0, 0, 0, 0, 0]);
+    }
+
+    fn fetch_file(&self, fd: u64) -> Result<File> {
+        let fd = i32::try_from(fd).map_err(|_| Error::from_raw_os_error(libc::EBADF))?;
+        // SAFETY: plain values; the call makes a descriptor of the process, or fails.
+        let process = checked(unsafe { libc::syscall(libc::SYS_pidfd_open, self.pid, 0) })?;
+        // SAFETY: made just now, and this function's own.
+        let process = unsafe { OwnedFd::from_raw_fd(process as RawFd) };
+        // SAFETY: plain values; the call makes a descriptor of this process's, or fails.
+        let got = checked(unsafe {
+            libc::syscall(libc::SYS_pidfd_getfd, process.as_raw_fd(), fd, 0u32)
+        })?;
+        // SAFETY: made just now, and this function's own.
+        Ok(unsafe { File::from_raw_fd(got as RawFd) })
+    }
+
     fn pass_rights(&self, fd: u64, rights: u8) {
         self.table.descriptors().set(fd, rights);
     }

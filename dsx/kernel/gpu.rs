@@ -58,6 +58,22 @@ mod host {
         0
     }
 
+    pub(super) fn driver(_file: &File) -> Option<String> {
+        None
+    }
+
+    pub(super) fn eventfd() -> io::Result<File> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    pub(super) fn is_sync_file(_file: &File) -> bool {
+        false
+    }
+
+    pub(super) fn facts(_minor: u32) -> io::Result<String> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     pub(super) struct Waiter;
 
     impl Waiter {
@@ -92,6 +108,8 @@ pub struct Gpu {
 #[derive(Default)]
 struct Objects {
     files: HashMap<u64, Arc<File>>,
+    /// The driver of each open render node, where its requests carry fences' descriptors.
+    drivers: HashMap<u64, &'static str>,
     next: u64,
 }
 
@@ -101,6 +119,7 @@ impl Gpu {
         Self {
             objects: Mutex::new(Objects {
                 files: HashMap::new(),
+                drivers: HashMap::new(),
                 next: 1,
             }),
             fired: Arc::new(fired),
@@ -144,17 +163,72 @@ impl Gpu {
         if !self.nodes().contains(&minor) {
             return Err(io::Error::from_raw_os_error(19));
         }
-        self.keep(host::open(minor)?)
+        let file = host::open(minor)?;
+        let driver = host::driver(&file).and_then(|name| fences::driver(&name));
+        let object = self.keep(file)?;
+        if let Some(driver) = driver {
+            self.objects
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .drivers
+                .insert(object, driver);
+        }
+        Ok(object)
+    }
+
+    fn driver(&self, object: u64) -> Option<&'static str> {
+        self.objects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drivers
+            .get(&object)
+            .copied()
+    }
+
+    /// The requests of the render node `object` whose arguments may hold descriptors of fences
+    /// ([`Gpu::fences`]): its driver's own submissions.
+    pub fn fenced(&self, object: u64) -> Vec<u32> {
+        self.driver(object).map(fences::fenced).unwrap_or_default()
+    }
+
+    /// Where the request `command` on the render node `object`, with `argument`, holds the
+    /// descriptors of fences, or `None` for a request that holds none.
+    pub fn fences(&self, object: u64, command: u32, argument: &[u8]) -> Option<fences::Fences> {
+        fences::fences(self.driver(object)?, command, argument)
+    }
+
+    /// A new eventfd of the host's, as an object: what a sync object signals for the guest.
+    pub fn eventfd(&self) -> io::Result<u64> {
+        self.keep(host::eventfd()?)
+    }
+
+    /// `file`, which a guest process's request made, as an object, when it is the fence the
+    /// request makes (a sync file).
+    pub fn adopt_fence(&self, file: File) -> io::Result<u64> {
+        if !host::is_sync_file(&file) {
+            return Err(io::Error::from_raw_os_error(9));
+        }
+        self.keep(file)
+    }
+
+    /// What the host says of the device behind its render node `minor`, as the guest's kernel
+    /// shows it under `/sys/dev/char/226:<minor>/device`: a line `device <subsystem> <name>` for
+    /// the device and each one it is part of that a program looks at, outermost first, and after
+    /// each, `attr <name> <value>` for its files and `event <KEY>=<value>` for its uevent.
+    pub fn facts(&self, minor: u32) -> io::Result<String> {
+        if !self.nodes().contains(&minor) {
+            return Err(io::Error::from_raw_os_error(19));
+        }
+        host::facts(minor)
     }
 
     /// Forgets the object `object`, and closes its host file once nothing uses it.
     pub fn close(&self, object: u64) {
-        let file = self
-            .objects
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .files
-            .remove(&object);
+        let file = {
+            let mut objects = self.objects.lock().unwrap_or_else(PoisonError::into_inner);
+            objects.drivers.remove(&object);
+            objects.files.remove(&object)
+        };
         if let (Some(file), Some(waiter)) = (
             file,
             self.waiter
@@ -268,9 +342,229 @@ impl Gpu {
     }
 }
 
+/// The drivers whose own submissions take or make a fence as a descriptor in their argument,
+/// as each driver's header in Linux's `include/uapi/drm` has them. Every other driver of a render
+/// node that Mesa drives (xe, panfrost, panthor, v3d, vc4, lima, nouveau, radeon, powervr, asahi)
+/// passes its fences as sync objects, by handle, and a handle means the same in every process.
+pub mod fences {
+    /// Where a request's argument holds descriptors of fences.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub struct Fences {
+        /// The request has no pointer into the caller's memory: the guest's kernel carries it
+        /// out on the host from its own process.
+        pub here: bool,
+        /// The byte of a fence's descriptor that the request takes.
+        pub taken: Option<usize>,
+        /// The byte where the request writes the descriptor of the fence it makes.
+        pub made: Option<usize>,
+        /// Where the request writes it instead through a pointer: the byte of the pointer in
+        /// the argument, and the byte of the descriptor in what it points at.
+        pub made_through: Option<(usize, usize)>,
+    }
+
+    /// What says that a field holds a descriptor.
+    #[derive(Clone, Copy)]
+    enum When {
+        /// Any of these bits of the 32-bit flags at this byte.
+        Bits(usize, u32),
+        /// The 32-bit word at this byte is one of these.
+        Is(usize, &'static [u32]),
+    }
+
+    impl When {
+        fn holds(self, argument: &[u8]) -> bool {
+            let word = |at: usize| {
+                argument.get(at..at + 4).map_or(0, |bytes| {
+                    u32::from_ne_bytes(bytes.try_into().expect("4 bytes"))
+                })
+            };
+            match self {
+                When::Bits(at, bits) => word(at) & bits != 0,
+                When::Is(at, values) => values.contains(&word(at)),
+            }
+        }
+    }
+
+    enum Made {
+        None,
+        At(When, usize),
+        Through(When, usize, usize),
+    }
+
+    struct Fenced {
+        driver: &'static str,
+        command: u32,
+        here: bool,
+        taken: Option<(When, usize)>,
+        made: Made,
+    }
+
+    /// A DRM request's number, as `DRM_IOW` and `DRM_IOWR` make it for a driver's own request
+    /// `number` (after `DRM_COMMAND_BASE`).
+    pub(crate) const fn drm(write_back: bool, number: u32, size: u32) -> u32 {
+        let direction = if write_back { 3 } else { 1 };
+        direction << 30 | size << 16 | (b'd' as u32) << 8 | (0x40 + number)
+    }
+
+    const I915_FENCE_IN: u32 = 1 << 16;
+    const I915_FENCE_OUT: u32 = 1 << 17;
+    const I915_FENCE_SUBMIT: u32 = 1 << 20;
+
+    const TABLE: &[Fenced] = &[
+        // DRM_IOCTL_I915_GEM_EXECBUFFER2 and its _WR: the in-fence in the low half of rsvd2,
+        // the out-fence in its high half.
+        Fenced {
+            driver: "i915",
+            command: drm(false, 0x29, 64),
+            here: false,
+            taken: Some((When::Bits(40, I915_FENCE_IN | I915_FENCE_SUBMIT), 56)),
+            made: Made::None,
+        },
+        Fenced {
+            driver: "i915",
+            command: drm(true, 0x29, 64),
+            here: false,
+            taken: Some((When::Bits(40, I915_FENCE_IN | I915_FENCE_SUBMIT), 56)),
+            made: Made::At(When::Bits(40, I915_FENCE_OUT), 60),
+        },
+        // DRM_IOCTL_MSM_GEM_SUBMIT: fence_fd, in with MSM_SUBMIT_FENCE_FD_IN, out with _OUT.
+        Fenced {
+            driver: "msm",
+            command: drm(true, 0x06, 72),
+            here: false,
+            taken: Some((When::Bits(0, 0x4000_0000), 32)),
+            made: Made::At(When::Bits(0, 0x2000_0000), 32),
+        },
+        // DRM_IOCTL_MSM_VM_BIND: fence_fd, in with MSM_VM_BIND_FENCE_FD_IN, out with _OUT.
+        Fenced {
+            driver: "msm",
+            command: drm(true, 0x0d, 88),
+            here: false,
+            taken: Some((When::Bits(0, 1), 8)),
+            made: Made::At(When::Bits(0, 2), 8),
+        },
+        // DRM_IOCTL_ETNAVIV_GEM_SUBMIT: fence_fd, with ETNA_SUBMIT_FENCE_FD_IN and _OUT.
+        Fenced {
+            driver: "etnaviv",
+            command: drm(true, 0x06, 72),
+            here: false,
+            taken: Some((When::Bits(48, 2), 52)),
+            made: Made::At(When::Bits(48, 4), 52),
+        },
+        // DRM_IOCTL_VIRTGPU_EXECBUFFER: fence_fd, with VIRTGPU_EXECBUF_FENCE_FD_IN and _OUT.
+        Fenced {
+            driver: "virtio_gpu",
+            command: drm(true, 0x02, 64),
+            here: false,
+            taken: Some((When::Bits(0, 1), 28)),
+            made: Made::At(When::Bits(0, 2), 28),
+        },
+        // DRM_IOCTL_VMW_EXECBUF, version 2: imported_fence_fd with
+        // DRM_VMW_EXECBUF_FLAG_IMPORT_FENCE_FD; with _EXPORT_FENCE_FD the fence's descriptor
+        // goes to the fd of the struct drm_vmw_fence_rep that fence_rep points at.
+        Fenced {
+            driver: "vmwgfx",
+            command: drm(false, 0x0c, 40),
+            here: false,
+            taken: Some((When::Bits(28, 1), 36)),
+            made: Made::Through(When::Bits(28, 2), 16, 16),
+        },
+        // DRM_IOCTL_AMDGPU_FENCE_TO_HANDLE: with AMDGPU_FENCE_TO_HANDLE_GET_SYNCOBJ_FD or
+        // _GET_SYNC_FILE_FD, the handle it answers is a descriptor. Its argument holds no
+        // pointer.
+        Fenced {
+            driver: "amdgpu",
+            command: drm(true, 0x14, 32),
+            here: true,
+            taken: None,
+            made: Made::At(When::Is(24, &[1, 2]), 0),
+        },
+    ];
+
+    /// The driver named `name` (as DRM_IOCTL_VERSION says it) when its requests carry fences'
+    /// descriptors.
+    pub fn driver(name: &str) -> Option<&'static str> {
+        TABLE
+            .iter()
+            .find(|fenced| fenced.driver == name)
+            .map(|fenced| fenced.driver)
+    }
+
+    /// The requests of `driver` that may carry them.
+    pub fn fenced(driver: &str) -> Vec<u32> {
+        TABLE
+            .iter()
+            .filter(|fenced| fenced.driver == driver)
+            .map(|fenced| fenced.command)
+            .collect()
+    }
+
+    /// Where the request `command` of `driver`, with `argument`, holds them. A request of the
+    /// table is never passed as it stands, so it is `Some` whatever its flags say.
+    pub fn fences(driver: &str, command: u32, argument: &[u8]) -> Option<Fences> {
+        let fenced = TABLE
+            .iter()
+            .find(|fenced| fenced.driver == driver && fenced.command == command)?;
+        let mut fences = Fences {
+            here: fenced.here,
+            ..Fences::default()
+        };
+        if let Some((when, at)) = fenced.taken {
+            fences.taken = when.holds(argument).then_some(at);
+        }
+        match fenced.made {
+            Made::None => {}
+            Made::At(when, at) => fences.made = when.holds(argument).then_some(at),
+            Made::Through(when, pointer, field) => {
+                fences.made_through = when.holds(argument).then_some((pointer, field));
+            }
+        }
+        Some(fences)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr49_a_submission_names_its_fences_by_its_drivers_flags() {
+        // DRM_IOCTL_MSM_GEM_SUBMIT and DRM_IOCTL_ETNAVIV_GEM_SUBMIT have the same number: the
+        // driver tells them apart.
+        assert_eq!(fences::drm(true, 0x06, 72), 0xc048_6446);
+        let mut submit = [0u8; 72];
+        submit[0..4].copy_from_slice(&0x6000_0000u32.to_ne_bytes());
+        let msm = fences::fences("msm", 0xc048_6446, &submit).unwrap();
+        assert_eq!((msm.taken, msm.made, msm.here), (Some(32), Some(32), false));
+        let etnaviv = fences::fences("etnaviv", 0xc048_6446, &submit).unwrap();
+        assert_eq!((etnaviv.taken, etnaviv.made), (None, None));
+        assert!(fences::fences("panfrost", 0xc048_6446, &submit).is_none());
+        // i915's out-fence comes only from the request that writes its argument back.
+        let mut execbuffer = [0u8; 64];
+        execbuffer[40..44].copy_from_slice(&(1u32 << 17 | 1 << 16).to_ne_bytes());
+        let written = fences::fences("i915", fences::drm(true, 0x29, 64), &execbuffer).unwrap();
+        assert_eq!((written.taken, written.made), (Some(56), Some(60)));
+        let read = fences::fences("i915", fences::drm(false, 0x29, 64), &execbuffer).unwrap();
+        assert_eq!((read.taken, read.made), (Some(56), None));
+        // vmwgfx writes its out-fence through fence_rep.
+        let mut execbuf = [0u8; 40];
+        execbuf[28..32].copy_from_slice(&2u32.to_ne_bytes());
+        let vmw = fences::fences("vmwgfx", fences::drm(false, 0x0c, 40), &execbuf).unwrap();
+        assert_eq!(vmw.made_through, Some((16, 16)));
+    }
+
+    #[test]
+    fn fr49_amdgpus_fence_descriptor_is_made_by_the_kernels_process() {
+        let command = fences::drm(true, 0x14, 32);
+        let mut argument = [0u8; 32];
+        let handle = fences::fences("amdgpu", command, &argument).unwrap();
+        assert_eq!((handle.here, handle.made), (true, None));
+        argument[24..28].copy_from_slice(&2u32.to_ne_bytes());
+        let file = fences::fences("amdgpu", command, &argument).unwrap();
+        assert_eq!((file.here, file.made), (true, Some(0)));
+        assert_eq!(fences::fenced("amdgpu"), vec![command]);
+        assert!(fences::driver("xe").is_none());
+    }
 
     #[test]
     fn fr49_an_object_unknown_to_the_host_is_a_bad_descriptor() {
