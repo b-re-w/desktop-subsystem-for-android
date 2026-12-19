@@ -1,4 +1,4 @@
-//! Input in a task window on macOS.
+//! Input in a task window on macOS: the shared core's.
 //!
 //! - [`drag_out`]: when an app's drag out of its window is over, with file promises.
 //! - [`keys`]: virtual key codes and modifier flags as the guest's keys and locks.
@@ -8,14 +8,7 @@
 //! - `drag_source` (macOS only): an app's drag out of its window as an AppKit drag.
 //! - `pointer_lock` (macOS only): hiding and holding the pointer for an app's pointer capture.
 
-pub mod drag_out;
-pub mod keys;
-pub mod pointer;
-pub mod text_input;
+pub use dsx_window::input::{drag_out, keys, pointer, text_input};
 
 #[cfg(target_os = "macos")]
-pub mod drag_source;
-#[cfg(target_os = "macos")]
-pub mod pointer_lock;
-#[cfg(target_os = "macos")]
-pub mod view;
+pub use dsx_window::input::{drag_source, pointer_lock, view};

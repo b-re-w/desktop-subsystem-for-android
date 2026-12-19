@@ -13,6 +13,23 @@ use dsx_protocol::host_api::types as wire;
 
 use crate::compositor::window_sizing::{to_task_position, to_window_position, Scale};
 
+// A Mac's window input: its keys, mouse, trackpad and pen, its input method's calls and an app's
+// drags out, as AppKit gives them. What names no AppKit call is here on every host, so its
+// rules run in tests anywhere; the view that receives the events is macOS only.
+pub mod drag_out;
+#[cfg(target_os = "macos")]
+#[path = "input/drag_source.macos.rs"]
+pub mod drag_source;
+pub mod keys;
+pub mod pointer;
+#[cfg(target_os = "macos")]
+#[path = "input/pointer_lock.macos.rs"]
+pub mod pointer_lock;
+pub mod text_input;
+#[cfg(target_os = "macos")]
+#[path = "input/view.macos.rs"]
+pub mod view;
+
 /// The buttons held down, as bits of [`PointerEvent::buttons`]. The values are the guest's
 /// own, so they pass through unchanged.
 pub mod buttons {

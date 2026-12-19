@@ -19,16 +19,16 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use dsa_host_core::drag::LeaveWatch;
-use dsa_host_core::ime::ImeCursor;
-use dsa_host_core::input::{
+use crate::drag::LeaveWatch;
+use crate::ime::ImeCursor;
+use crate::input::{
     ContactPhase, InputEvent, MouseButton, PointerMapper, PointerTool, WindowGeometry, WindowInput,
 };
-use dsa_host_core::key_map::MapEnd;
-use dsa_host_core::key_map_windows::TaskFrame;
-use dsa_host_core::keys::{chord_events, keycode, KeyInput, KeyMapper, KeysOutcome, PressedKeys};
-use dsa_host_core::pointer_lock::{LockStep, PointerLock, RawMouse};
-use dsa_host_core::tasks::Bounds;
+use crate::key_map::MapEnd;
+use crate::key_map_windows::TaskFrame;
+use crate::keys::{chord_events, keycode, KeyInput, KeyMapper, KeysOutcome, PressedKeys};
+use crate::pointer_lock::{LockStep, PointerLock, RawMouse};
+use crate::tasks::Bounds;
 use objc2::msg_send;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, AnyProtocol, Bool, ClassBuilder, Sel};
@@ -43,6 +43,7 @@ use super::text_input::TextInputClient;
 use crate::compositor::key_map::{self, EditorPointer};
 use crate::compositor::title_bar::{band_hit, double_click_action, BandHit, DoubleClick};
 use crate::objc::{class, ns_string, string_of, CGPoint, CGRect, CGSize, NSRange, NOT_FOUND};
+use crate::program_names::names;
 
 /// Where a task window's input goes.
 pub trait InputSink {
@@ -58,7 +59,7 @@ pub trait InputSink {
     fn ime_cursor(&self) -> Option<ImeCursor>;
     /// The editor focused in the task as the agent last described it; `None` when it has
     /// not.
-    fn ime_editor(&self) -> Option<dsa_host_core::ime::ImeEditor>;
+    fn ime_editor(&self) -> Option<crate::ime::ImeEditor>;
 }
 
 /// `NSEventModifierFlagControl` and `NSEventModifierFlagCommand`.
@@ -163,7 +164,7 @@ unsafe fn geometry(view: &AnyObject) -> WindowGeometry {
     let scale = frame_scale_of(view);
     WindowGeometry {
         client,
-        task: dsa_host_core::compositor::window_sizing::to_task_size(client, scale),
+        task: crate::compositor::window_sizing::to_task_size(client, scale),
         scale,
     }
 }
@@ -284,7 +285,7 @@ fn raw_motion(view: &AnyObject, dx: f32, dy: f32) {
     );
 }
 
-/// Takes a step of the view's pointer lock, sends what it sends Android, and does what it asks
+/// Takes a step of the view's pointer lock, sends what it sends the guest, and does what it asks
 /// of the system.
 fn lock_step(
     view: &AnyObject,
@@ -1038,7 +1039,7 @@ fn view_class() -> Result<&'static AnyClass, String> {
         .get_or_init(|| unsafe {
             type Event<'a> = unsafe extern "C-unwind" fn(&'a AnyObject, Sel, *mut AnyObject);
             let superclass = class(c"NSView")?;
-            let mut b = ClassBuilder::new(c"DSATaskView", superclass)
+            let mut b = ClassBuilder::new(&names().class("TaskView"), superclass)
                 .ok_or("the task view class is already defined")?;
             for selector in [
                 sel!(mouseDown:),
@@ -1254,7 +1255,7 @@ pub fn set_controls(view: &AnyObject, controls: Vec<Bounds>) {
 
 /// A dialog of the system about the view's task opened over its window (`blocked`), or the
 /// last one went: while one is open the view takes none of the user's input, as the core's
-/// rule says ([`dsa_host_core::compositor::overlay_windows::owner_takes_input`]). The dialog's
+/// rule says ([`crate::compositor::overlay_windows::owner_takes_input`]). The dialog's
 /// own window and every other task's window keep theirs.
 pub fn set_blocked(view: &AnyObject, blocked: bool) {
     with_state(view, |state| state.blocked = blocked);

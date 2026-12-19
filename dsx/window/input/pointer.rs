@@ -1,7 +1,7 @@
 //! The mouse, the trackpad and the pen on macOS, as the window input the platform-neutral
 //! pointer mapper takes.
 
-use dsa_host_core::input::MouseButton;
+use crate::input::MouseButton;
 
 /// A view's point (in points, from its bottom left, as AppKit gives it) as a client pixel
 /// from the top left, which is what the task's frames and the guest measure from.
@@ -83,7 +83,7 @@ pub const HID_Y: u32 = 0x31;
 ///
 /// A report's X and Y come as separate values, one after the other, in the same turn of the
 /// run loop; they are summed here and taken ([`HidMotion::take`]) once that turn's sources are
-/// done, so an app gets one captured motion per report with both axes, as Android's input
+/// done, so an app gets one captured motion per report with both axes, as the guest's input
 /// reader makes one per report of a real mouse. The counts are the mouse's own: positive X to
 /// the right, positive Y toward the user, with no scaling.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn fr5_the_mouses_back_and_forward_buttons_reach_the_guest_as_bits_8_and_16() {
-        use dsa_host_core::input::buttons;
+        use crate::input::buttons;
         // NSEvent numbers a mouse's fourth and fifth buttons 3 and 4.
         assert_eq!(button(3, false).map(MouseButton::bit), Some(buttons::BACK));
         assert_eq!(

@@ -17,7 +17,7 @@
 
 use std::collections::VecDeque;
 
-use dsa_host_core::ime::{utf16_len, EditorText, ImeEditor, ImeEvent, InputKind, TextInput};
+use crate::ime::{utf16_len, EditorText, ImeEditor, ImeEvent, InputKind, TextInput};
 
 /// How many of the states the events sent pass through are remembered, to tell a late
 /// description from a change in the guest.

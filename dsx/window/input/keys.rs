@@ -2,14 +2,7 @@
 //! where it sits on an ANSI keyboard, whatever the layout) as the guest's key code, and its
 //! modifier flags as the guest's locks.
 
-use dsa_host_core::keys::{keycode, meta};
-
-/// Android's `KEYCODE_CLEAR`, which the keypad's Clear key is.
-pub const ANDROID_CLEAR: u32 = 28;
-/// Android's `KEYCODE_FUNCTION`, the `fn` key.
-pub const ANDROID_FUNCTION: u32 = 119;
-/// Android's `KEYCODE_NUMPAD_EQUALS`.
-pub const ANDROID_NUMPAD_EQUALS: u32 = 161;
+use crate::keys::{keycode, meta};
 
 /// `NSEventModifierFlagCapsLock`.
 pub const FLAG_CAPS_LOCK: u64 = 1 << 16;
@@ -85,7 +78,7 @@ pub fn guest_key(code: u16) -> Option<u32> {
         0x30 => keycode::TAB,
         0x31 => keycode::SPACE,
         0x32 => keycode::GRAVE,
-        // The key labelled delete erases backward, as Android's DEL.
+        // The key labelled delete erases backward, as the guest's DEL.
         0x33 => keycode::DEL,
         0x35 => keycode::ESCAPE,
         0x36 => keycode::META_RIGHT,
@@ -97,18 +90,18 @@ pub fn guest_key(code: u16) -> Option<u32> {
         0x3C => keycode::SHIFT_RIGHT,
         0x3D => keycode::ALT_RIGHT,
         0x3E => keycode::CTRL_RIGHT,
-        0x3F => ANDROID_FUNCTION,
+        0x3F => keycode::FUNCTION,
         0x41 => keycode::NUMPAD_DOT,
         0x43 => keycode::NUMPAD_MULTIPLY,
         0x45 => keycode::NUMPAD_ADD,
-        0x47 => ANDROID_CLEAR,
+        0x47 => keycode::CLEAR,
         0x48 => keycode::VOLUME_UP,
         0x49 => keycode::VOLUME_DOWN,
         0x4A => keycode::VOLUME_MUTE,
         0x4B => keycode::NUMPAD_DIVIDE,
         0x4C => keycode::NUMPAD_ENTER,
         0x4E => keycode::NUMPAD_SUBTRACT,
-        0x51 => ANDROID_NUMPAD_EQUALS,
+        0x51 => keycode::NUMPAD_EQUALS,
         0x52 => numpad(0)?,
         0x53 => numpad(1)?,
         0x54 => numpad(2)?,
