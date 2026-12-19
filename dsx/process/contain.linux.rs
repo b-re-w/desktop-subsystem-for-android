@@ -801,6 +801,27 @@ impl Plan {
             unsafe { (OwnedFd::from_raw_fd(go[0]), OwnedFd::from_raw_fd(go[1])) };
         let mut pidfd: i32 = -1;
         let other_user = self.user != User::this();
+        // Another user's process asks over this socket for its ids once it made its user
+        // namespace, and this program gives them (`give_ids`).
+        let asking = if other_user {
+            let mut ends = [-1; 2];
+            // SAFETY: `ends` has room for both ends.
+            if unsafe {
+                libc::socketpair(
+                    libc::AF_UNIX,
+                    libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC,
+                    0,
+                    ends.as_mut_ptr(),
+                )
+            } != 0
+            {
+                return Err(Error::last_os_error());
+            }
+            // SAFETY: both ends were made just now and are this function's own.
+            Some(unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) })
+        } else {
+            None
+        };
         // Where the guard can be attached, the container may be on the host's network, and its
         // first process stays out of its network namespace to make the host's sockets.
         let guarded = guard::may_attach();
@@ -843,12 +864,13 @@ impl Plan {
                     writing.as_raw_fd(),
                     (waiting.as_raw_fd(), letting.as_raw_fd()),
                     split,
-                    other_user,
+                    asking.as_ref().map_or(-1, |(_, theirs)| theirs.as_raw_fd()),
                 )
             };
         }
         drop(writing);
         drop(waiting);
+        let asking = asking.map(|(ours, _)| ours);
         // SAFETY: the kernel wrote the pidfd of the new process.
         let process = unsafe { OwnedFd::from_raw_fd(pidfd) };
         let contained = Contained {
@@ -900,6 +922,35 @@ impl Plan {
         if told < 0 || told as usize != word.len() {
             return Err(Error::last_os_error());
         }
+        if let Some(asking) = asking {
+            let mut byte = 0u8;
+            let asked = loop {
+                // SAFETY: `byte` has room for the one byte asked for.
+                let got = unsafe {
+                    libc::read(asking.as_raw_fd(), std::ptr::from_mut(&mut byte).cast(), 1)
+                };
+                if got >= 0 || Error::last_os_error().kind() != ErrorKind::Interrupted {
+                    break got == 1;
+                }
+            };
+            // A process that ended before it asked says why over the report pipe below.
+            if asked {
+                if let Err(why) = give_ids(pid as libc::pid_t, &self) {
+                    // The process ends as it reads the socket's end.
+                    drop(asking);
+                    let _ = contained.wait();
+                    return Err(step_failed(Step::Maps as i32, why));
+                }
+                // SAFETY: one byte from a live value; the process reads it.
+                let sent = unsafe { libc::write(asking.as_raw_fd(), [1u8].as_ptr().cast(), 1) };
+                if sent != 1 {
+                    let why = Error::last_os_error();
+                    drop(asking);
+                    let _ = contained.wait();
+                    return Err(step_failed(Step::Maps as i32, why));
+                }
+            }
+        }
         let mut failure = [0i32; 2];
         // SAFETY: `failure` has room for the bytes asked for.
         let got = unsafe {
@@ -912,26 +963,153 @@ impl Plan {
         if got > 0 {
             let _ = contained.wait();
             let [step, errno] = failure;
-            let why = Error::from_raw_os_error(errno);
-            let what = STEPS.get(step as usize).copied().unwrap_or("the container");
-            // Ubuntu 23.10 and later give a program without an AppArmor profile that allows
-            // user namespaces one with no privilege in it, so writing its maps fails with
-            // EACCES; other hosts refuse the namespace itself with EPERM.
-            let hint = if matches!(errno, libc::EPERM | libc::EACCES) && step <= Step::Root as i32 {
-                " (the host may keep this program from making user namespaces: on Ubuntu 23.10 \
-                 and later, AppArmor allows them only to a program whose profile says so, as \
-                 the profile DSA's package installs for its service does)"
-            } else {
-                ""
-            };
-            return Err(Error::new(
-                why.kind(),
-                format!("{what} failed: {why}{hint}"),
-            ));
+            return Err(step_failed(step, Error::from_raw_os_error(errno)));
         }
         let folder = folder.filter(|_| !group.is_empty());
         Ok((contained, folder, guard))
     }
+}
+
+/// The error of a step of making a container that failed with `why`.
+fn step_failed(step: i32, why: Error) -> Error {
+    let what = STEPS.get(step as usize).copied().unwrap_or("the container");
+    // Ubuntu 23.10 and later give a program without an AppArmor profile that allows user
+    // namespaces one with no privilege in it, so writing its maps fails with EACCES; other
+    // hosts refuse the namespace itself with EPERM.
+    let refused = matches!(why.raw_os_error(), Some(libc::EPERM | libc::EACCES));
+    let hint = if refused && step <= Step::Root as i32 {
+        " (the host may keep this program from making user namespaces: on Ubuntu 23.10 and \
+         later, AppArmor allows them only to a program whose profile says so, as the profile \
+         DSA's package installs for its service does)"
+    } else {
+        ""
+    };
+    Error::new(why.kind(), format!("{what} failed: {why}{hint}"))
+}
+
+/// Gives the user namespace of another user's container process `pid` the user's own ids,
+/// from this program, which is the host's administrator.
+///
+/// The process cannot write its maps itself: it became the user from root, which makes it
+/// not dumpable, as it still holds a copy of this program's memory, and the files of a
+/// process that is not dumpable in `/proc` are root's. Making it dumpable would let the user
+/// read this program's memory through it until it runs a program again. The kernel lets the
+/// maps be written from outside by the namespace's owner, or by a process with
+/// `CAP_SYS_ADMIN`, which the service is not given. So this thread opens the three files as
+/// the owner: the user as effective ids, whose namespace it is, and root as file system id,
+/// whose files they are. The kernel checks the writes against whoever opened the files, so
+/// the thread is itself again before it writes.
+fn give_ids(pid: libc::pid_t, plan: &Plan) -> Result<()> {
+    let folder = PathBuf::from(format!("/proc/{pid}"));
+    let [setgroups, uid_map, gid_map] = as_owner(plan.user, || {
+        let open = |name: &str| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(folder.join(name))
+        };
+        Ok([open("setgroups")?, open("uid_map")?, open("gid_map")?])
+    })?;
+    // The user's groups stay as the host gave them: nothing inside may drop one to reach what
+    // a group is refused. The group map is written after this, as the kernel asks.
+    let write = |mut file: File, bytes: &[u8]| {
+        use std::io::Write;
+        file.write_all(bytes)
+    };
+    write(setgroups, b"deny")?;
+    write(uid_map, &plan.uid_map)?;
+    write(gid_map, &plan.gid_map)
+}
+
+/// The header of `capget` and `capset`.
+#[repr(C)]
+struct CapabilityHeader {
+    version: u32,
+    pid: libc::c_int,
+}
+
+/// One word of each capability set of `capget` and `capset`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CapabilityWords {
+    effective: u32,
+    permitted: u32,
+    inheritable: u32,
+}
+
+/// The version of `capget` and `capset` with two words for each set.
+const CAPABILITY_VERSION: u32 = 0x2008_0522;
+
+/// Runs `work` in this thread as the owner of a namespace `user` made: `user`'s effective ids
+/// with root as file system id, and makes the thread what it was afterwards.
+///
+/// The calls are the kernel's own, which change only the calling thread, where the C
+/// library's would change every thread of the program. This program is root here, as only
+/// the host's administrator starts another user's container.
+fn as_owner<T>(user: User, work: impl FnOnce() -> Result<T>) -> Result<T> {
+    let header = CapabilityHeader {
+        version: CAPABILITY_VERSION,
+        pid: 0,
+    };
+    let mut capabilities = [CapabilityWords::default(); 2];
+    // SAFETY: a whole header and room for both words of each set.
+    if unsafe {
+        libc::syscall(
+            libc::SYS_capget,
+            std::ptr::from_ref(&header),
+            capabilities.as_mut_ptr(),
+        )
+    } != 0
+    {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: plain calls about this thread.
+    let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    let keep = libc::uid_t::MAX;
+    // SAFETY: plain calls about this thread. The group goes first, while the thread may still
+    // change it.
+    if unsafe { libc::syscall(libc::SYS_setresgid, keep, user.gid, keep) } != 0 {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: as above.
+    let became = unsafe { libc::syscall(libc::SYS_setresuid, keep, user.uid, keep) } == 0;
+    // SAFETY: as above. The call answers with the file system id the thread had, so the second
+    // one, which changes nothing, says the id it has now.
+    let files_as_root = became
+        && unsafe {
+            libc::syscall(libc::SYS_setfsuid, 0);
+            libc::syscall(libc::SYS_setfsuid, keep) == 0
+        };
+    let result = if !became {
+        Err(Error::last_os_error())
+    } else if !files_as_root {
+        Err(Error::new(
+            ErrorKind::PermissionDenied,
+            "this thread could not keep root as its file system id",
+        ))
+    } else {
+        work()
+    };
+    // SAFETY: plain calls about this thread, which takes back the ids and capabilities it had.
+    // Its real and saved ids stayed root's, which lets it.
+    let back = unsafe {
+        libc::syscall(libc::SYS_setresuid, keep, uid, keep) == 0
+            && libc::syscall(libc::SYS_setresgid, keep, gid, keep) == 0
+            && libc::syscall(
+                libc::SYS_capset,
+                std::ptr::from_ref(&header),
+                capabilities.as_ptr(),
+            ) == 0
+    };
+    if !back {
+        // A thread of the host's service left as another user is worse than no service.
+        eprintln!(
+            "this thread could not become the host's administrator again after opening a \
+             container's id maps: {}",
+            Error::last_os_error()
+        );
+        std::process::abort();
+    }
+    result
 }
 
 /// `struct clone_args` of its first version.
@@ -1049,6 +1227,9 @@ unsafe fn write_file(path: &[u8], bytes: &[u8]) -> bool {
 /// host's network it is the one that stays in the host's network namespace and makes the
 /// program's sockets there.
 ///
+/// Another user's process (`asking` is a socket) asks the starter for its ids over `asking`
+/// once it made its user namespace, as it cannot write them itself (`give_ids`).
+///
 /// # Safety
 ///
 /// Called in the child of `clone3` without `CLONE_VM` only. Everything it uses was made before.
@@ -1057,8 +1238,9 @@ unsafe fn child(
     report: i32,
     (waiting, letting): (i32, i32),
     split: bool,
-    other_user: bool,
+    asking: i32,
 ) -> ! {
+    let other_user = asking >= 0;
     // SAFETY: the caller's contract; every call below is a plain system call.
     unsafe {
         // The program ends when whoever started it does.
@@ -1115,7 +1297,11 @@ unsafe fn child(
             {
                 fail(report, Step::Namespaces);
             }
-            maps(plan, report);
+            if other_user {
+                ask_ids(asking, report);
+            } else {
+                maps(plan, report);
+            }
             let mut ends = [-1; 2];
             if network
                 && libc::socketpair(
@@ -1191,6 +1377,32 @@ unsafe fn maps(plan: &Plan, report: i32) {
         {
             fail(report, Step::Maps);
         }
+    }
+}
+
+/// Asks the starter over `asking` to give the user namespace the user's ids, and waits until
+/// it did. The starter closes the socket instead where it could not.
+///
+/// # Safety
+///
+/// Called in another user's container process only, right after it made its user namespace.
+unsafe fn ask_ids(asking: i32, report: i32) {
+    // SAFETY: the caller's contract; one byte each way over a socket of the process's own.
+    unsafe {
+        let mut byte = 1u8;
+        if libc::write(asking, std::ptr::from_ref(&byte).cast(), 1) != 1 {
+            fail(report, Step::Maps);
+        }
+        let answered = loop {
+            let got = libc::read(asking, std::ptr::from_mut(&mut byte).cast(), 1);
+            if got >= 0 || *libc::__errno_location() != libc::EINTR {
+                break got == 1;
+            }
+        };
+        if !answered {
+            fail(report, Step::Maps);
+        }
+        libc::close(asking);
     }
 }
 
