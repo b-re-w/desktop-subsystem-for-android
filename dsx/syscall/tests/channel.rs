@@ -1,5 +1,5 @@
 //! A system call's way to the kernel's side of a channel and back.
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "macos"))]
 
 use dsx_syscall::{Call, Channel, Reply, Request};
 use std::sync::Arc;
@@ -92,6 +92,7 @@ fn fr48_another_end_opened_from_the_handles_shares_the_channel() {
     assert_eq!(kernel.join().unwrap(), 1);
 }
 
+#[cfg(windows)]
 #[test]
 fn fr52_a_process_the_owner_starts_does_not_inherit_a_channel() {
     use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
@@ -107,6 +108,21 @@ fn fr52_a_process_the_owner_starts_does_not_inherit_a_channel() {
             "a process is given its channels, they do not come with being started"
         );
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn fr52_a_process_the_owner_starts_does_not_inherit_a_channel() {
+    let channel = Channel::create(Duration::ZERO).unwrap();
+    let fd = channel.handles()[0] as i32;
+    // SAFETY: the descriptor is the channel's own and open.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    assert_ne!(flags, -1);
+    assert_ne!(
+        flags & libc::FD_CLOEXEC,
+        0,
+        "a process is given its channels, they do not come with being started"
+    );
 }
 
 #[test]

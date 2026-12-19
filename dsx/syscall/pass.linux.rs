@@ -1,0 +1,416 @@
+//! The seccomp filters of a guest process on Linux, made from the list of calls that pass.
+//!
+//! Every thread of a guest process has the first filter ([`filter`]) from before the guest's
+//! first instruction on: it lets the host's kernel carry out the calls the list sends there, and
+//! a call of the process's own host code, and has the host's kernel raise SIGSYS for every other
+//! call. A thread whose guest program adds a seccomp filter of its own, or that a debugger
+//! follows, gets one more ([`narrowing`]), which raises SIGSYS for the passed calls that must reach
+//! the guest's kernel on that thread after all. The host's kernel runs every filter a thread has,
+//! and SIGSYS wins over letting a call run.
+
+use super::{arch_word, bpf, Instruction, List, Narrowed, Processor, Route, Test, VERDICT_ALLOW};
+use std::io::{Error, Result};
+use std::ops::Range;
+
+/// The host's kernel raises SIGSYS on the thread, and the call does not run.
+const TRAP: u32 = 0x0003_0000;
+
+/// What `seccomp_data` holds, by its place.
+const NR: u32 = 0;
+const ARCH: u32 = 4;
+const IP_LOW: u32 = 8;
+const IP_HIGH: u32 = 12;
+
+fn argument_low(argument: usize) -> u32 {
+    16 + 8 * argument as u32
+}
+
+fn argument_high(argument: usize) -> u32 {
+    argument_low(argument) + 4
+}
+
+/// The bit of x86-64's calls numbered for x32, which the guest's kernel has none of.
+const X32: u32 = 0x4000_0000;
+
+/// A place in a program being written, which jumps name before it is known.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Label(usize);
+
+enum Op {
+    Plain(Instruction),
+    /// A conditional jump to two labels.
+    Jump {
+        code: u16,
+        k: u32,
+        yes: Label,
+        no: Label,
+    },
+    Here(Label),
+}
+
+/// A program written with labels, then laid out with the jumps' distances.
+#[derive(Default)]
+struct Writer {
+    ops: Vec<Op>,
+    labels: usize,
+}
+
+impl Writer {
+    fn label(&mut self) -> Label {
+        self.labels += 1;
+        Label(self.labels)
+    }
+
+    fn put(&mut self, instruction: Instruction) {
+        self.ops.push(Op::Plain(instruction));
+    }
+
+    fn load(&mut self, offset: u32) {
+        self.put(Instruction::statement(bpf::LD | bpf::W | bpf::ABS, offset));
+    }
+
+    fn and(&mut self, mask: u32) {
+        self.put(Instruction::statement(bpf::ALU | bpf::AND | bpf::K, mask));
+    }
+
+    fn ret(&mut self, verdict: u32) {
+        self.put(Instruction::statement(bpf::RET | bpf::K, verdict));
+    }
+
+    fn jump(&mut self, op: u16, k: u32, yes: Label, no: Label) {
+        self.ops.push(Op::Jump {
+            code: bpf::JMP | op | bpf::K,
+            k,
+            yes,
+            no,
+        });
+    }
+
+    fn here(&mut self, label: Label) {
+        self.ops.push(Op::Here(label));
+    }
+
+    /// The program, or an error when a jump reaches further than an instruction can say.
+    fn finish(self) -> Result<Vec<Instruction>> {
+        let mut places = vec![usize::MAX; self.labels + 1];
+        let mut at = 0;
+        for op in &self.ops {
+            match op {
+                Op::Here(label) => places[label.0] = at,
+                _ => at += 1,
+            }
+        }
+        let mut program = Vec::with_capacity(at);
+        for op in self.ops {
+            match op {
+                Op::Plain(instruction) => program.push(instruction),
+                Op::Jump { code, k, yes, no } => {
+                    let next = program.len() + 1;
+                    let distance = |label: Label| {
+                        places[label.0]
+                            .checked_sub(next)
+                            .and_then(|distance| u8::try_from(distance).ok())
+                            .ok_or_else(|| Error::other("a filter's jump reaches too far"))
+                    };
+                    program.push(Instruction::jump(code, k, distance(yes)?, distance(no)?));
+                }
+                Op::Here(_) => {}
+            }
+        }
+        Ok(program)
+    }
+}
+
+/// Lets a call made from the host process's own code through: from its pages, `host`. The filter
+/// sees the address after the call's instruction, which is in the pages or just past them.
+fn allow_host_code(writer: &mut Writer, host: &Range<u64>) {
+    let allow = writer.label();
+    let guest = writer.label();
+    let below_end = writer.label();
+    at_least(writer, host.start.saturating_add(1), below_end, guest);
+    writer.here(below_end);
+    at_least(writer, host.end.saturating_add(1), guest, allow);
+    writer.here(allow);
+    writer.ret(VERDICT_ALLOW);
+    writer.here(guest);
+}
+
+/// On to `yes` when the address of the call is `value` or above, to `no` when not.
+fn at_least(writer: &mut Writer, value: u64, yes: Label, no: Label) {
+    let (high, low) = ((value >> 32) as u32, value as u32);
+    writer.load(IP_HIGH);
+    if low == 0 {
+        writer.jump(bpf::JGE, high, yes, no);
+    } else {
+        let same = writer.label();
+        let low_word = writer.label();
+        writer.jump(bpf::JGT, high, yes, same);
+        writer.here(same);
+        writer.jump(bpf::JEQ, high, low_word, no);
+        writer.here(low_word);
+        writer.load(IP_LOW);
+        writer.jump(bpf::JGE, low, yes, no);
+    }
+}
+
+/// Checks the architecture: a call of another processor's kind goes to the guest's kernel's host
+/// code, which reports it as the fault it would be there.
+fn check_arch(writer: &mut Writer, processor: Processor) {
+    let native = writer.label();
+    let other = writer.label();
+    writer.load(ARCH);
+    writer.jump(bpf::JEQ, arch_word(processor), native, other);
+    writer.here(other);
+    writer.ret(TRAP);
+    writer.here(native);
+}
+
+/// One test: on to `pass` when it holds, to `fail` when not.
+fn test(writer: &mut Writer, test: &Test, pass: Label, fail: Label) {
+    match test {
+        Test::In {
+            argument,
+            mask,
+            values,
+        } => {
+            writer.load(argument_low(*argument));
+            if *mask != u32::MAX {
+                writer.and(*mask);
+            }
+            for value in values {
+                let next = writer.label();
+                writer.jump(bpf::JEQ, *value, pass, next);
+                writer.here(next);
+            }
+            // None of them: both ways lead to `fail`.
+            writer.jump(bpf::JEQ, 0, fail, fail);
+        }
+        Test::Is { argument, value } => {
+            let high = writer.label();
+            writer.load(argument_low(*argument));
+            writer.jump(bpf::JEQ, *value as u32, high, fail);
+            writer.here(high);
+            writer.load(argument_high(*argument));
+            writer.jump(bpf::JEQ, (*value >> 32) as u32, pass, fail);
+        }
+        Test::IsNot { argument, value } => {
+            let high = writer.label();
+            writer.load(argument_low(*argument));
+            writer.jump(bpf::JEQ, *value as u32, high, pass);
+            writer.here(high);
+            writer.load(argument_high(*argument));
+            writer.jump(bpf::JEQ, (*value >> 32) as u32, fail, pass);
+        }
+    }
+}
+
+/// The first filter of every thread of a guest process on `processor`: the list's calls that the
+/// host's kernel carries out whatever their descriptors are, and every call made from the host
+/// process's own pages `host`, run; every other call raises SIGSYS.
+pub fn filter(list: &List, processor: Processor, host: &Range<u64>) -> Result<Vec<Instruction>> {
+    let mut writer = Writer::default();
+    check_arch(&mut writer, processor);
+    allow_host_code(&mut writer, host);
+    writer.load(NR);
+    if processor == Processor::X86_64 {
+        let x32 = writer.label();
+        let native = writer.label();
+        writer.jump(bpf::JSET, X32, x32, native);
+        writer.here(x32);
+        writer.ret(TRAP);
+        writer.here(native);
+    }
+    for entry in list.entries() {
+        let (Route::Host, Some(number)) = (entry.route, entry.numbers[processor.column()]) else {
+            // A call that passes by its descriptor is the host process's own code's to decide.
+            continue;
+        };
+        let body = writer.label();
+        let next = writer.label();
+        writer.jump(bpf::JEQ, number, body, next);
+        writer.here(body);
+        if entry.when.is_empty() {
+            writer.ret(VERDICT_ALLOW);
+        } else {
+            for tests in &entry.when {
+                let allow = writer.label();
+                let alternative = writer.label();
+                for (index, one) in tests.iter().enumerate() {
+                    let pass = if index + 1 == tests.len() {
+                        allow
+                    } else {
+                        writer.label()
+                    };
+                    test(&mut writer, one, pass, alternative);
+                    if pass != allow {
+                        writer.here(pass);
+                    }
+                }
+                writer.here(allow);
+                writer.ret(VERDICT_ALLOW);
+                writer.here(alternative);
+            }
+            writer.ret(TRAP);
+        }
+        writer.here(next);
+        // Every entry starts with the call's number in the accumulator: a body that loaded an
+        // argument ended in a return.
+    }
+    writer.ret(TRAP);
+    writer.finish()
+}
+
+/// The filter a thread gets on top of its first one when calls the list passes must reach the
+/// guest's kernel on that thread: those `narrowed` names raise SIGSYS, unless the host process's
+/// own code makes them.
+pub fn narrowing(
+    list: &List,
+    processor: Processor,
+    host: &Range<u64>,
+    narrowed: &Narrowed,
+) -> Result<Vec<Instruction>> {
+    let mut writer = Writer::default();
+    allow_host_code(&mut writer, host);
+    writer.load(NR);
+    if narrowed.is_all() {
+        writer.ret(TRAP);
+        return writer.finish();
+    }
+    for number in narrowed.of_list(list, processor) {
+        let trap = writer.label();
+        let next = writer.label();
+        writer.jump(bpf::JEQ, number, trap, next);
+        writer.here(trap);
+        writer.ret(TRAP);
+        writer.here(next);
+    }
+    writer.ret(VERDICT_ALLOW);
+    writer.finish()
+}
+
+/// Gives the calling thread `program` as one more seccomp filter, and with `all_threads` every
+/// other thread of the process too. The thread may not gain privileges from then on, which a
+/// guest process never asks of the host.
+pub fn install(program: &[Instruction], all_threads: bool) -> Result<()> {
+    #[repr(C)]
+    struct Program {
+        len: u16,
+        filter: *const Instruction,
+    }
+    let len = u16::try_from(program.len()).map_err(|_| Error::other("the filter is too long"))?;
+    let program = Program {
+        len,
+        filter: program.as_ptr(),
+    };
+    // SAFETY: plain values; the call changes nothing but this thread's flags.
+    if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
+        return Err(Error::last_os_error());
+    }
+    let flags = if all_threads {
+        libc::SECCOMP_FILTER_FLAG_TSYNC
+    } else {
+        0
+    };
+    // SAFETY: `program` points at `len` instructions, which the host's kernel copies before the
+    // call returns.
+    let done = unsafe {
+        libc::syscall(
+            libc::SYS_seccomp,
+            libc::SECCOMP_SET_MODE_FILTER,
+            flags,
+            std::ptr::from_ref(&program),
+        )
+    };
+    match done {
+        0 => Ok(()),
+        // With TSYNC, a thread that could not take the filter: its id.
+        id if id > 0 => Err(Error::other(format!(
+            "thread {id} of the process could not take the filter"
+        ))),
+        _ => Err(Error::last_os_error()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the filter answers a call `number` made with the address `ip` after its instruction,
+    /// arguments all 0: a plain run of the few instructions the filters here are made of.
+    fn run(program: &[Instruction], processor: Processor, number: u32, ip: u64) -> u32 {
+        let mut data = [0u32; 16];
+        data[(NR / 4) as usize] = number;
+        data[(ARCH / 4) as usize] = arch_word(processor);
+        data[(IP_LOW / 4) as usize] = ip as u32;
+        data[(IP_HIGH / 4) as usize] = (ip >> 32) as u32;
+        let (mut a, mut at) = (0u32, 0usize);
+        loop {
+            let instruction = program[at];
+            at += 1;
+            match instruction.code & 0x07 {
+                bpf::LD => a = data[(instruction.k / 4) as usize],
+                bpf::ALU => a &= instruction.k,
+                bpf::JMP => {
+                    let taken = match instruction.code & 0xf0 {
+                        bpf::JEQ => a == instruction.k,
+                        bpf::JGT => a > instruction.k,
+                        bpf::JGE => a >= instruction.k,
+                        bpf::JSET => a & instruction.k != 0,
+                        other => panic!("no such jump here: {other:#x}"),
+                    };
+                    at += usize::from(if taken {
+                        instruction.jt
+                    } else {
+                        instruction.jf
+                    });
+                }
+                bpf::RET => return instruction.k,
+                other => panic!("no such instruction here: {other:#x}"),
+            }
+        }
+    }
+
+    #[test]
+    fn fr49_only_a_call_from_the_host_pages_runs_whatever_it_is() {
+        let host = 0x7f12_3456_7000..0x7f12_3466_7000;
+        let program = filter(&List::first(), Processor::X86_64, &host).unwrap();
+        let getpid = 39;
+        // From the host's pages, the address after the call's instruction is in them or just
+        // past their end.
+        for ip in [host.start + 2, host.start + 0x1234, host.end] {
+            assert_eq!(run(&program, Processor::X86_64, getpid, ip), VERDICT_ALLOW);
+        }
+        // From anywhere else, even right beside them, the guest's kernel gets it.
+        for ip in [
+            host.start,
+            host.start - 0x1000,
+            host.end + 1,
+            host.end + 0x1000,
+            0x1000_0000,
+            0x7ff0_0000_0000,
+        ] {
+            assert_eq!(
+                run(&program, Processor::X86_64, getpid, ip),
+                TRAP,
+                "{ip:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn fr49_host_pages_on_a_four_gib_line_are_found_as_well() {
+        // Pages whose ends have 0 in their low word: the high word alone decides.
+        let host = 0x7f00_0000_0000..0x7f01_0000_0000;
+        let program = filter(&List::first(), Processor::X86_64, &host).unwrap();
+        assert_eq!(
+            run(&program, Processor::X86_64, 39, host.start + 2),
+            VERDICT_ALLOW
+        );
+        assert_eq!(
+            run(&program, Processor::X86_64, 39, host.end),
+            VERDICT_ALLOW
+        );
+        assert_eq!(run(&program, Processor::X86_64, 39, host.end + 2), TRAP);
+        assert_eq!(run(&program, Processor::X86_64, 39, host.start - 2), TRAP);
+    }
+}

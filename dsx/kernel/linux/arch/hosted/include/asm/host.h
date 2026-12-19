@@ -15,7 +15,10 @@ struct hosted_left {
 	 * exception (1): what the processor says of it, as the bits of DR6 (0 when it said nothing).
 	 */
 	unsigned long address;
-	/* HOSTED_LEFT_MEMORY: HOSTED_ACCESS_* of the touch. HOSTED_LEFT_FAULT: the vector. */
+	/*
+	 * HOSTED_LEFT_MEMORY: HOSTED_ACCESS_* of the touch. HOSTED_LEFT_FAULT: the vector.
+	 * HOSTED_LEFT_BROKEN: what the call returned, and `address` holds its number.
+	 */
 	unsigned long detail;
 };
 
@@ -27,6 +30,23 @@ struct hosted_left {
 #define HOSTED_LEFT_INTERRUPT	4UL
 /* The host cannot run the thread any more. */
 #define HOSTED_LEFT_GONE	5UL
+/*
+ * The host's kernel broke off a call it carried out for the thread itself, to give the thread
+ * to the kernel (kernel/pass.c). The registers stand after the call's instruction.
+ */
+#define HOSTED_LEFT_BROKEN	6UL
+
+/*
+ * The calls on a passed descriptor that the host's kernel carries out (pass_file,
+ * pass_rights): reads and writes of a stream, reads and writes at a place the call names,
+ * fsync and fdatasync, and the device requests allowed one by one (pass_command).
+ */
+#define HOSTED_PASS_READ	1UL
+#define HOSTED_PASS_WRITE	2UL
+#define HOSTED_PASS_READ_AT	4UL
+#define HOSTED_PASS_WRITE_AT	8UL
+#define HOSTED_PASS_SYNC	16UL
+#define HOSTED_PASS_IOCTL	32UL
 
 /* What guest_debug gives a thread: DR0 to DR3, then DR7. */
 #define HOSTED_DEBUG_WORDS	5
