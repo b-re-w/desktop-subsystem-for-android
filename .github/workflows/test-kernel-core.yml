@@ -3,13 +3,33 @@
 #
 # The architecture is being written. Its configuration must pass; the steps after it show how
 # far the build gets and do not fail the job until the kernel links.
+#
+# Three kernels are built, each in a job of its own with its own compiler cache, and each
+# Windows job starts when the kernel it runs is built, not when all three are:
+#
+#   build (the kernel) -> linux, windows
+#   build-tests (the kernel that tests itself) -> windows-tests
+#   build-android (the kernel with Android's options) -> windows-binder
+#   windows-arm64 needs no kernel and starts at once.
 
 name: Core kernel test
 
 on:
   workflow_dispatch:
+    inputs:
+      keep_going:
+        description: "Go on past a file that does not compile, to list every error of the kernel"
+        type: boolean
+        required: false
+        default: false
   # Checks (checks.yml) runs it as one of its jobs when asked to.
   workflow_call:
+    inputs:
+      keep_going:
+        description: "Go on past a file that does not compile, to list every error of the kernel"
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   # A run in progress always finishes, and only the newest waiting run stays.
@@ -23,58 +43,65 @@ jobs:
   build:
     name: Build the core's kernel (x86_64)
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
+    env:
+      DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out
+      DSX_KERNEL_KEEP_GOING: ${{ inputs.keep_going && '1' || '' }}
+      # The kernel under test carries one program, tests/init.S, as its /init.
+      DSX_KERNEL_TEST_INIT: "1"
+      CCACHE_DIR: ${{ github.workspace }}/.scratch/kernel-core/ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "1"
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+      CCACHE_COMPRESS: "1"
+      CCACHE_MAXSIZE: 400M
+      # What kbuild writes into the kernel about who built it, and when, so that the same
+      # source is the same object on every run.
+      KBUILD_BUILD_TIMESTAMP: "2000-01-01 00:00:00 UTC"
+      KBUILD_BUILD_USER: dsx
+      KBUILD_BUILD_HOST: ci
     steps:
       - uses: actions/checkout@v4
 
       - name: Install the build tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q clang lld llvm flex bison bc libelf-dev erofs-utils cpio
+          sudo apt-get install -y -q clang lld llvm flex bison bc libelf-dev ccache erofs-utils cpio
 
       - name: Take the kernel's source from the cache
-        id: source
         uses: actions/cache@v4
         with:
           path: .scratch/kernel-core/src
           key: core-kernel-source-${{ hashFiles('dsx/kernel/linux/revision') }}
 
-      - name: Fetch the source if it is not there, and configure the kernel
-        env:
-          DSX_KERNEL_SRC_CACHE: ${{ github.workspace }}/.scratch/kernel-core/src
+      # The objects of an earlier build of this kernel. The key changes with what is written for
+      # the kernel, and then the newest cache of the same kernel is the start: only the files
+      # that the change reaches are compiled again. A cache made on develop is read by
+      # develop and by the branches that GitHub lets read it, and by no other.
+      - name: Take the compiler's cache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .scratch/kernel-core/ccache
+          key: core-kernel-ccache-build-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'dsa/kernel/**') }}
+          restore-keys: |
+            core-kernel-ccache-build-${{ hashFiles('dsx/kernel/linux/revision') }}-
+            core-kernel-ccache-build-
+
+      - name: Fetch the source if it is not there, and put the compiler cache to use
+        run: bash .github/scripts/kernel/core-build.sh setup
+
+      - name: Configure the kernel
         run: |
-          revision="$(grep -v '^#' dsx/kernel/linux/revision | tr -d '[:space:]')"
-          if [[ ! -e "$DSX_KERNEL_SRC_CACHE/Makefile" ]]; then
-            mkdir -p "$DSX_KERNEL_SRC_CACHE"
-            git -C "$DSX_KERNEL_SRC_CACHE" init -q
-            git -C "$DSX_KERNEL_SRC_CACHE" fetch -q --depth 1 https://android.googlesource.com/kernel/common "$revision"
-            git -C "$DSX_KERNEL_SRC_CACHE" checkout -q FETCH_HEAD
-          fi
-          echo "DSX_KERNEL_SRC=$DSX_KERNEL_SRC_CACHE" >> "$GITHUB_ENV"
-          echo "DSX_KERNEL_OUT=$GITHUB_WORKSPACE/.scratch/kernel-core/out" >> "$GITHUB_ENV"
-          # The kernel under test carries one program, tests/init.S, as its /init.
-          echo "DSX_KERNEL_TEST_INIT=1" >> "$GITHUB_ENV"
-          DSX_KERNEL_TEST_INIT=1 DSX_KERNEL_SRC="$DSX_KERNEL_SRC_CACHE" DSX_KERNEL_OUT="$GITHUB_WORKSPACE/.scratch/kernel-core/out" \
-            dsx/kernel/linux/build.sh config
-          grep -c '=y' "$GITHUB_WORKSPACE/.scratch/kernel-core/out/.config"
+          dsx/kernel/linux/build.sh config
+          grep -c '=y' "$DSX_KERNEL_OUT/.config"
 
-      # Not required yet: the architecture's headers and code are not all written.
-      - name: Generate the headers and compile the first files
-        run: dsx/kernel/linux/build.sh prepare
-
-      # When this fails, it has compiled every file it could, and lists each error once with
-      # how many files hit it, so that one run shows everything there is to fix.
+      # When this fails, it ends at the first error, with the end of the compiler's output
+      # last. With the input keep_going it has compiled every file it could, and lists each
+      # error once with how many files hit it, so that one run shows everything there is to fix.
       - name: Compile and link the kernel
-        run: |
-          if ! DSX_KERNEL_KEEP_GOING=1 dsx/kernel/linux/build.sh vmlinux > "$RUNNER_TEMP/vmlinux.log" 2>&1; then
-            grep -E "error:|undefined .*symbol|No rule to make" "$RUNNER_TEMP/vmlinux.log" \
-              | sed -E "s#^.*/(src|out)/##; s/:[0-9]+:[0-9]+: /: /" | sort | uniq -c | sort -rn | head -200
-            # Not every failure says "error:" (a section mismatch does not), so the end of
-            # the build's output is shown as it is.
-            echo "the end of the build's output:"
-            tail -n 40 "$RUNNER_TEMP/vmlinux.log"
-            exit 1
-          fi
+        run: bash .github/scripts/kernel/core-build.sh build
 
       # The host process loads this file: it has to be a position independent x86-64 image
       # with its entry point, and with nothing left for a dynamic linker to find.
@@ -99,6 +126,73 @@ jobs:
 
       - name: Make the disk and the first files for the first program
         run: bash dsx/kernel/linux/tests/disk.sh "$DSX_KERNEL_OUT/test-init/init" "$DSX_KERNEL_OUT/disk.erofs" "$DSX_KERNEL_OUT/first.cpio"
+
+      - name: Upload the configuration
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-kernel-config
+          path: .scratch/kernel-core/out/.config
+          include-hidden-files: true
+          if-no-files-found: error
+
+      # The same image is run on Windows by the jobs below.
+      - name: Upload the kernel
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-kernel-image
+          path: |
+            .scratch/kernel-core/out/vmlinux
+            .scratch/kernel-core/out/disk.erofs
+            .scratch/kernel-core/out/first.cpio
+          if-no-files-found: error
+          retention-days: 3
+
+      # Saved when the build failed too: what it compiled before the error is not compiled
+      # again by the run that fixes it.
+      - name: Keep the compiler's cache
+        if: ${{ !cancelled() && steps.ccache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .scratch/kernel-core/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+  # What the kernel does on Linux, from the image the build job made. The Windows jobs do not
+  # wait for it.
+  linux:
+    name: Start the core's kernel in a host process (linux, x86_64)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out
+    steps:
+      - uses: actions/checkout@v4
+
+      # Each job keeps its own target folder: jobs that run at once never share one. The
+      # newest cache of the same job is the start when Cargo.lock changed.
+      - name: Take the cargo cache
+        id: cargo
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: core-kernel-cargo-linux-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-${{ hashFiles('dsx/**/*.rs', 'dsx/**/Cargo.toml') }}
+          restore-keys: |
+            core-kernel-cargo-linux-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-
+            core-kernel-cargo-linux-${{ runner.os }}-
+
+      - name: Install the tools that read the kernel
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q llvm
+
+      - name: Download the kernel
+        uses: actions/download-artifact@v4
+        with:
+          name: core-kernel-image
+          path: .scratch/kernel-core/out
 
       # The host process places the kernel in its own memory and calls it.
       - name: Enter the kernel in a host process
@@ -170,19 +264,86 @@ jobs:
             exit 1
           fi
 
+      # The programs and test executables that the build linked are made again by the next run
+      # in seconds and are the large part of the folder; the compiled dependencies stay.
+      - name: Drop what the cache does not need
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        run: |
+          find dsx/target -type f \( -name '*.exe' -o -name '*.pdb' \) -delete 2>/dev/null || true
+          find dsx/target/*/deps dsx/target/*/examples dsx/target/*/ -maxdepth 1 -type f -perm -u+x ! -name '*.so' ! -name '*.d' -delete 2>/dev/null || true
+          du -sh dsx/target ~/.cargo/registry ~/.cargo/git 2>/dev/null || true
+
+      - name: Keep the cargo cache
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
+
+  build-tests:
+    name: Build the kernel that tests itself (x86_64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out-tests
+      DSX_KERNEL_KEEP_GOING: ${{ inputs.keep_going && '1' || '' }}
+      DSX_KERNEL_TEST_INIT: "1"
+      DSX_KERNEL_CONFIG: ${{ github.workspace }}/dsx/kernel/linux/tests/own-tests.config
+      CCACHE_DIR: ${{ github.workspace }}/.scratch/kernel-core/ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "1"
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+      CCACHE_COMPRESS: "1"
+      CCACHE_MAXSIZE: 400M
+      # What kbuild writes into the kernel about who built it, and when, so that the same
+      # source is the same object on every run.
+      KBUILD_BUILD_TIMESTAMP: "2000-01-01 00:00:00 UTC"
+      KBUILD_BUILD_USER: dsx
+      KBUILD_BUILD_HOST: ci
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the build tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q clang lld llvm flex bison bc libelf-dev ccache
+
+      - name: Take the kernel's source from the cache
+        uses: actions/cache@v4
+        with:
+          path: .scratch/kernel-core/src
+          key: core-kernel-source-${{ hashFiles('dsx/kernel/linux/revision') }}
+
+      # The objects of an earlier build of this kernel. The key changes with what is written for
+      # the kernel, and then the newest cache of the same kernel is the start: only the files
+      # that the change reaches are compiled again. A cache made on develop is read by
+      # develop and by the branches that GitHub lets read it, and by no other.
+      - name: Take the compiler's cache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .scratch/kernel-core/ccache
+          key: core-kernel-ccache-build-tests-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'dsa/kernel/**') }}
+          restore-keys: |
+            core-kernel-ccache-build-tests-${{ hashFiles('dsx/kernel/linux/revision') }}-
+            core-kernel-ccache-build-tests-
+
+      - name: Fetch the source if it is not there, and put the compiler cache to use
+        run: bash .github/scripts/kernel/core-build.sh setup
+
       # The kernel has tests of every instruction BPF's programs have, and of processors that
       # map and unmap memory at once. A kernel of their own runs them as it starts: only a few
-      # files differ from the one above.
-      - name: Build the kernel that tests itself
-        run: |
-          cp -r .scratch/kernel-core/out .scratch/kernel-core/out-tests
-          export DSX_KERNEL_OUT="$GITHUB_WORKSPACE/.scratch/kernel-core/out-tests"
-          export DSX_KERNEL_CONFIG="$GITHUB_WORKSPACE/dsx/kernel/linux/tests/own-tests.config"
-          if ! dsx/kernel/linux/build.sh vmlinux > "$RUNNER_TEMP/tests.log" 2>&1; then
-            grep -E "error:|undefined .*symbol|did not keep" "$RUNNER_TEMP/tests.log" | sort | uniq -c | head -50
-            tail -n 40 "$RUNNER_TEMP/tests.log"
-            exit 1
-          fi
+      # files differ from the one the build job makes, so what the compiler's cache holds of
+      # that one is mostly used here too.
+      - name: Configure the kernel
+        run: dsx/kernel/linux/build.sh config
+
+      - name: Compile and link the kernel
+        run: bash .github/scripts/kernel/core-build.sh build
 
       - name: Upload the kernel that tests itself
         uses: actions/upload-artifact@v4
@@ -192,20 +353,75 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+      # Saved when the build failed too: what it compiled before the error is not compiled
+      # again by the run that fixes it.
+      - name: Keep the compiler's cache
+        if: ${{ !cancelled() && steps.ccache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .scratch/kernel-core/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+  build-android:
+    name: Build the kernel with Android's options (x86_64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out-android
+      DSX_KERNEL_KEEP_GOING: ${{ inputs.keep_going && '1' || '' }}
+      DSX_KERNEL_CONFIG: ${{ github.workspace }}/dsa/kernel/hosted.config
+      DSX_KERNEL_TEST_INIT: ${{ github.workspace }}/dsa/kernel/tests/binder.S
+      CCACHE_DIR: ${{ github.workspace }}/.scratch/kernel-core/ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "1"
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+      CCACHE_COMPRESS: "1"
+      CCACHE_MAXSIZE: 400M
+      # What kbuild writes into the kernel about who built it, and when, so that the same
+      # source is the same object on every run.
+      KBUILD_BUILD_TIMESTAMP: "2000-01-01 00:00:00 UTC"
+      KBUILD_BUILD_USER: dsx
+      KBUILD_BUILD_HOST: ci
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the build tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q clang lld llvm flex bison bc libelf-dev ccache
+
+      - name: Take the kernel's source from the cache
+        uses: actions/cache@v4
+        with:
+          path: .scratch/kernel-core/src
+          key: core-kernel-source-${{ hashFiles('dsx/kernel/linux/revision') }}
+
+      # The objects of an earlier build of this kernel. The key changes with what is written for
+      # the kernel, and then the newest cache of the same kernel is the start: only the files
+      # that the change reaches are compiled again. A cache made on develop is read by
+      # develop and by the branches that GitHub lets read it, and by no other.
+      - name: Take the compiler's cache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .scratch/kernel-core/ccache
+          key: core-kernel-ccache-build-android-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'dsa/kernel/**') }}
+          restore-keys: |
+            core-kernel-ccache-build-android-${{ hashFiles('dsx/kernel/linux/revision') }}-
+            core-kernel-ccache-build-android-
+
+      - name: Fetch the source if it is not there, and put the compiler cache to use
+        run: bash .github/scripts/kernel/core-build.sh setup
+
       # The same kernel with what Android adds to it, and the program that calls another
       # process through binder as its /init.
-      - name: Build the kernel with Android's options
+      - name: Configure the kernel
+        run: dsx/kernel/linux/build.sh config
+
+      - name: Compile and link the kernel
         run: |
-          export DSX_KERNEL_OUT="$GITHUB_WORKSPACE/.scratch/kernel-core/out-android"
-          export DSX_KERNEL_CONFIG="$GITHUB_WORKSPACE/dsa/kernel/hosted.config"
-          export DSX_KERNEL_TEST_INIT="$GITHUB_WORKSPACE/dsa/kernel/tests/binder.S"
-          if ! DSX_KERNEL_KEEP_GOING=1 dsx/kernel/linux/build.sh vmlinux > "$RUNNER_TEMP/android.log" 2>&1; then
-            grep -E "error:|undefined .*symbol|No rule to make|did not keep" "$RUNNER_TEMP/android.log" \
-              | sed -E "s#^.*/(src|out-android)/##; s/:[0-9]+:[0-9]+: /: /" | sort | uniq -c | sort -rn | head -200
-            echo "the end of the build's output:"
-            tail -n 40 "$RUNNER_TEMP/android.log"
-            exit 1
-          fi
+          bash .github/scripts/kernel/core-build.sh build
           llvm-size "$DSX_KERNEL_OUT/vmlinux"
 
       - name: Upload the kernel with Android's options
@@ -216,25 +432,67 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-      - name: Upload the configuration
-        uses: actions/upload-artifact@v4
+      # Saved when the build failed too: what it compiled before the error is not compiled
+      # again by the run that fixes it.
+      - name: Keep the compiler's cache
+        if: ${{ !cancelled() && steps.ccache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
         with:
-          name: core-kernel-config
-          path: .scratch/kernel-core/out/.config
-          include-hidden-files: true
-          if-no-files-found: error
+          path: .scratch/kernel-core/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
 
-      # The same image is run on Windows by the job below.
-      - name: Upload the kernel
-        uses: actions/upload-artifact@v4
+  # The code of the host is made for Windows on ARM64 too. It needs no kernel.
+  windows-arm64:
+    name: Compile the code for Windows on ARM64 (windows, x64)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      # Each job keeps its own target folder: jobs that run at once never share one. The
+      # newest cache of the same job is the start when Cargo.lock changed.
+      - name: Take the cargo cache
+        id: cargo
+        uses: actions/cache/restore@v4
         with:
-          name: core-kernel-image
           path: |
-            .scratch/kernel-core/out/vmlinux
-            .scratch/kernel-core/out/disk.erofs
-            .scratch/kernel-core/out/first.cpio
-          if-no-files-found: error
-          retention-days: 3
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: core-kernel-cargo-windows-arm64-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-${{ hashFiles('dsx/**/*.rs', 'dsx/**/Cargo.toml') }}
+          restore-keys: |
+            core-kernel-cargo-windows-arm64-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-
+            core-kernel-cargo-windows-arm64-${{ runner.os }}-
+
+      # Guests run on x86-64 so far, and every program of the host's is made for Windows on ARM64
+      # too, with this code in it.
+      - name: Compile the code for Windows on ARM64
+        working-directory: dsx
+        run: |
+          rustup target add aarch64-pc-windows-msvc
+          cargo check -q --workspace --all-targets --target aarch64-pc-windows-msvc
+
+      # The programs and test executables that the build linked are made again by the next run
+      # in seconds and are the large part of the folder; the compiled dependencies stay.
+      - name: Drop what the cache does not need
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        run: |
+          find dsx/target -type f \( -name '*.exe' -o -name '*.pdb' \) -delete 2>/dev/null || true
+          find dsx/target/*/deps dsx/target/*/examples dsx/target/*/ -maxdepth 1 -type f -perm -u+x ! -name '*.so' ! -name '*.d' -delete 2>/dev/null || true
+          du -sh dsx/target ~/.cargo/registry ~/.cargo/git 2>/dev/null || true
+
+      - name: Keep the cargo cache
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
 
   windows:
     name: Start the core's kernel in a host process (windows, x64)
@@ -247,31 +505,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Each job keeps its own target folder: jobs that run at once never share one. The
+      # newest cache of the same job is the start when Cargo.lock changed.
+      - name: Take the cargo cache
+        id: cargo
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: core-kernel-cargo-windows-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-${{ hashFiles('dsx/**/*.rs', 'dsx/**/Cargo.toml') }}
+          restore-keys: |
+            core-kernel-cargo-windows-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-
+            core-kernel-cargo-windows-${{ runner.os }}-
+
       - name: Download the kernel
         uses: actions/download-artifact@v4
         with:
           name: core-kernel-image
           path: .scratch/kernel-core/out
-
-      - name: Download the kernel with Android's options
-        uses: actions/download-artifact@v4
-        with:
-          name: core-kernel-android-image
-          path: .scratch/kernel-core/out-android
-
-      - name: Download the kernel that tests itself
-        uses: actions/download-artifact@v4
-        with:
-          name: core-kernel-tests-image
-          path: .scratch/kernel-core/out-tests
-
-      # Guests run on x86-64 so far, and every program of the host's is made for Windows on ARM64
-      # too, with this code in it.
-      - name: Compile the code for Windows on ARM64
-        working-directory: dsx
-        run: |
-          rustup target add aarch64-pc-windows-msvc
-          cargo check -q --workspace --all-targets --target aarch64-pc-windows-msvc
 
       # The kernel is the image the build job made, not one built here: the same bytes start
       # on every host, and only the host process around them differs.
@@ -511,6 +764,57 @@ jobs:
             fi
           done
 
+      # The programs and test executables that the build linked are made again by the next run
+      # in seconds and are the large part of the folder; the compiled dependencies stay.
+      - name: Drop what the cache does not need
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        run: |
+          find dsx/target -type f \( -name '*.exe' -o -name '*.pdb' \) -delete 2>/dev/null || true
+          find dsx/target/*/deps dsx/target/*/examples dsx/target/*/ -maxdepth 1 -type f -perm -u+x ! -name '*.so' ! -name '*.d' -delete 2>/dev/null || true
+          du -sh dsx/target ~/.cargo/registry ~/.cargo/git 2>/dev/null || true
+
+      - name: Keep the cargo cache
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
+
+  windows-tests:
+    name: Run the kernel's own tests of BPF's programs, its memory and its mappings (windows, x64)
+    needs: build-tests
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      # Each job keeps its own target folder: jobs that run at once never share one. The
+      # newest cache of the same job is the start when Cargo.lock changed.
+      - name: Take the cargo cache
+        id: cargo
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: core-kernel-cargo-windows-tests-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-${{ hashFiles('dsx/**/*.rs', 'dsx/**/Cargo.toml') }}
+          restore-keys: |
+            core-kernel-cargo-windows-tests-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-
+            core-kernel-cargo-windows-tests-${{ runner.os }}-
+
+      - name: Download the kernel that tests itself
+        uses: actions/download-artifact@v4
+        with:
+          name: core-kernel-tests-image
+          path: .scratch/kernel-core/out-tests
+
       # Every program of the kernel's own tests is made into the processor's code and gives
       # what it should: none is left to the interpreter. Four threads then map and unmap memory of
       # the kernel at once, in the ways the mask names that fit in the memory there is.
@@ -544,6 +848,57 @@ jobs:
             exit 1
           fi
 
+      # The programs and test executables that the build linked are made again by the next run
+      # in seconds and are the large part of the folder; the compiled dependencies stay.
+      - name: Drop what the cache does not need
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        run: |
+          find dsx/target -type f \( -name '*.exe' -o -name '*.pdb' \) -delete 2>/dev/null || true
+          find dsx/target/*/deps dsx/target/*/examples dsx/target/*/ -maxdepth 1 -type f -perm -u+x ! -name '*.so' ! -name '*.d' -delete 2>/dev/null || true
+          du -sh dsx/target ~/.cargo/registry ~/.cargo/git 2>/dev/null || true
+
+      - name: Keep the cargo cache
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
+
+  windows-binder:
+    name: Call another guest process through binder (windows, x64)
+    needs: build-android
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      # Each job keeps its own target folder: jobs that run at once never share one. The
+      # newest cache of the same job is the start when Cargo.lock changed.
+      - name: Take the cargo cache
+        id: cargo
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: core-kernel-cargo-windows-binder-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-${{ hashFiles('dsx/**/*.rs', 'dsx/**/Cargo.toml') }}
+          restore-keys: |
+            core-kernel-cargo-windows-binder-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-
+            core-kernel-cargo-windows-binder-${{ runner.os }}-
+
+      - name: Download the kernel with Android's options
+        uses: actions/download-artifact@v4
+        with:
+          name: core-kernel-android-image
+          path: .scratch/kernel-core/out-android
+
       # Two guest processes call one another through binder. The host process is built as it
       # is shipped, since the program says how long a call took.
       - name: Call another guest process through binder
@@ -562,3 +917,22 @@ jobs:
             echo "the program did not say how long a call took" >&2
             exit 1
           fi
+
+      # The programs and test executables that the build linked are made again by the next run
+      # in seconds and are the large part of the folder; the compiled dependencies stay.
+      - name: Drop what the cache does not need
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        run: |
+          find dsx/target -type f \( -name '*.exe' -o -name '*.pdb' \) -delete 2>/dev/null || true
+          find dsx/target/*/deps dsx/target/*/examples dsx/target/*/ -maxdepth 1 -type f -perm -u+x ! -name '*.so' ! -name '*.d' -delete 2>/dev/null || true
+          du -sh dsx/target ~/.cargo/registry ~/.cargo/git 2>/dev/null || true
+
+      - name: Keep the cargo cache
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: ${{ steps.cargo.outputs.cache-primary-key }}

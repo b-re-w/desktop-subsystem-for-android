@@ -64,6 +64,9 @@ pub mod caption_pieces;
 #[path = "compositor/device_recovery.mingw.rs"]
 pub mod device_recovery;
 pub mod display_model;
+#[cfg(target_os = "macos")]
+#[path = "compositor/dock_menu.macos.rs"]
+pub mod dock_menu;
 pub mod early_frames;
 #[cfg(windows)]
 #[path = "compositor/fluent.mingw.rs"]
@@ -76,6 +79,7 @@ pub mod fluent_dialog;
 pub mod fluent_menu;
 pub mod frame_buffers;
 pub mod frame_follow;
+pub mod frame_gate;
 pub mod frame_requests;
 pub mod frame_stall;
 #[cfg(windows)]
@@ -95,6 +99,12 @@ pub mod idle_device;
 pub mod log;
 pub mod manager_looks;
 pub mod manager_wake;
+#[cfg(target_os = "macos")]
+#[path = "compositor/menu_bar.macos.rs"]
+pub mod menu_bar;
+#[cfg(target_os = "macos")]
+#[path = "compositor/metal.macos.rs"]
+pub mod metal;
 #[cfg(windows)]
 #[path = "compositor/occlusion.mingw.rs"]
 pub mod occlusion;
@@ -112,6 +122,7 @@ pub mod resize_latency;
 pub mod resize_pacing;
 pub mod resize_queue;
 pub mod shown_windows;
+pub mod sizing;
 pub mod splash;
 // The frame surfaces a window manager shares with its window hosts, and how they are handed
 // over, on the hosts that share them this way.
@@ -129,6 +140,7 @@ pub mod surface_port;
 #[path = "compositor/surfaces.mingw.rs"]
 pub mod surfaces;
 pub mod task_windows;
+pub mod title_bar;
 #[cfg(windows)]
 #[path = "compositor/touch_gestures.mingw.rs"]
 pub mod touch_gestures;
@@ -152,6 +164,7 @@ pub mod window_manager;
 #[path = "compositor/window_marks.mingw.rs"]
 pub mod window_marks;
 pub mod window_menu;
+pub mod window_menu_bar;
 pub mod window_mode;
 pub mod window_monitor;
 pub mod window_reconnect;

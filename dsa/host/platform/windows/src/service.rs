@@ -732,6 +732,14 @@ fn serve_android(
                 eprintln!("{sid}: Android cannot show this computer's connection: {why}");
             }
             session.names_are_the_processes();
+            // The kernel's process plays each app's sound as that app in the volume mixer, and
+            // hears from here which app each output plays.
+            let player = served_as(
+                0,
+                crate::kernel_process::APP_AUDIO,
+                guest_address::Form::Messages,
+            );
+            session.serve_app_audio_player(Box::new(player), build);
         }
         None => {
             reach_into_vm(&session, &guest, sid);

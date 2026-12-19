@@ -704,7 +704,6 @@ dependencies = [
  "dsx-kernel",
  "dsx-memory",
  "dsx-names",
- "dsx-process",
  "dsx-protocol",
  "dsx-proxy",
  "dsx-transport",
@@ -730,6 +729,7 @@ version = "0.1.0"
 dependencies = [
  "dsx-files",
  "dsx-memory",
+ "dsx-transport",
  "getrandom 0.2.17",
  "libc",
  "windows-sys 0.61.2",
@@ -756,6 +756,7 @@ name = "dsx-process"
 version = "0.1.0"
 dependencies = [
  "dsx-base",
+ "dsx-hal",
  "dsx-kernel",
  "dsx-memory",
  "dsx-names",
@@ -802,6 +803,7 @@ dependencies = [
 name = "dsx-transport"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "libc",
 ]
 

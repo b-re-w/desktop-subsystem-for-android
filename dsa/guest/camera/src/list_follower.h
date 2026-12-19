@@ -20,12 +20,19 @@
 
 #include "camera_messages.h"
 #include "port_news.h"
+#include "shared_frames.h"
 
 namespace dsa::camera {
 
 // Reads one length-prefixed frame (4 bytes little-endian, then the message) from `fd`. False
 // when the connection ended or the frame is larger than any the host sends.
 bool readFramed(int fd, std::vector<uint8_t>* frame);
+
+// As above, for a connection that maps `shared` with the host, handing each frame to `use`
+// where it lies: one the stream says is in that memory is read there, not copied out, and one
+// on the stream is read into `scratch`.
+bool readFramed(int fd, device_ports::SharedFrames& shared, std::vector<uint8_t>& scratch,
+                const std::function<void(const uint8_t*, size_t)>& use);
 
 class CameraListFollower {
    public:

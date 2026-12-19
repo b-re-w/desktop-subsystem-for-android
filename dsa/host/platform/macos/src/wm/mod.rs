@@ -26,10 +26,8 @@
 //! - [`widget_panels`]: what a widget's panel is on the desktop, its units, input and menu
 //!   (platform neutral); `widgets` (macOS only): the panels themselves.
 
-pub mod covers;
-pub mod frame_slots;
+pub use dsx_window::wm::{covers, frame_slots, program_end};
 pub mod launch;
-pub mod program_end;
 pub mod settings_links;
 pub mod widget_panels;
 

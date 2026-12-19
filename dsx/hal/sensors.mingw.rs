@@ -26,7 +26,9 @@
 //! the screen the sensors are built into. It is read once when the sensor port starts and
 //! again only when Windows announces a display change (`WM_DISPLAYCHANGE`, which Windows sends
 //! every top-level window when a display's mode changes, a rotation included), which the
-//! window manager's hidden settings window hears and hands to [`ScreenWatch`]. An external
+//! window manager's hidden settings window hears and hands to [`ScreenWatch`]; a process with no
+//! window of its own has the watch make one that only hears that
+//! ([`WindowsSensors::hearing_display_changes`]). An external
 //! monitor does not turn with the device, so its rotation is not asked. The two agree with
 //! Microsoft's own table for `ReadingTransform` and `DisplayOrientations`: a panel whose
 //! desktop is turned 90 degrees clockwise (`DISPLAYCONFIG_ROTATION_ROTATE90`, Portrait on a
@@ -671,14 +673,120 @@ mod system {
     pub struct WindowsSensors {
         screen: ScreenWatch,
         vendor: &'static str,
+        /// Whether the watch hears display changes with a window of its own.
+        hears: bool,
     }
 
     impl WindowsSensors {
         /// The sensors, following the screen through `screen`, which the window that hears of
         /// display changes also holds. The guest is told `vendor` made each of them.
         pub fn new(screen: ScreenWatch, vendor: &'static str) -> WindowsSensors {
-            WindowsSensors { screen, vendor }
+            WindowsSensors {
+                screen,
+                vendor,
+                hears: false,
+            }
         }
+
+        /// The sensors, for a process that has no window that hears of display changes: once
+        /// the guest first follows the screen, a thread of its own has a hidden window that
+        /// hears them ([`hear_display_changes`]).
+        pub fn hearing_display_changes(vendor: &'static str) -> WindowsSensors {
+            WindowsSensors {
+                screen: ScreenWatch::default(),
+                vendor,
+                hears: true,
+            }
+        }
+    }
+
+    /// Has `screen` told of each display change, from a hidden window on a thread of its own,
+    /// for as long as the process runs. Windows sends `WM_DISPLAYCHANGE` to every top-level
+    /// window, shown or not, and to no window that is only for messages, so this one is
+    /// top-level and never shown.
+    fn hear_display_changes(screen: ScreenWatch) -> Result<(), String> {
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, GetWindowLongPtrW,
+            RegisterClassW, SetWindowLongPtrW, GWLP_USERDATA, MSG, WM_DISPLAYCHANGE, WNDCLASSW,
+            WS_OVERLAPPED,
+        };
+
+        unsafe extern "system" fn heard(
+            window: windows_sys::Win32::Foundation::HWND,
+            message: u32,
+            wparam: usize,
+            lparam: isize,
+        ) -> isize {
+            if message == WM_DISPLAYCHANGE {
+                // SAFETY: the window's data is the watch the thread below leaked for it.
+                let screen =
+                    unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *const ScreenWatch;
+                // SAFETY: as above; it lives as long as the process.
+                if let Some(screen) = unsafe { screen.as_ref() } {
+                    screen.display_changed();
+                }
+            }
+            // SAFETY: what is not handled goes on as Windows would have it.
+            unsafe { DefWindowProcW(window, message, wparam, lparam) }
+        }
+
+        let (made, came) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("display changes".into())
+            .spawn(move || {
+                let name: Vec<u16> = "dsx display changes\0".encode_utf16().collect();
+                // SAFETY: this program's own module.
+                let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
+                let class = WNDCLASSW {
+                    lpfnWndProc: Some(heard),
+                    hInstance: instance,
+                    lpszClassName: name.as_ptr(),
+                    // SAFETY: the rest of the class is zeros, which Windows takes.
+                    ..unsafe { std::mem::zeroed() }
+                };
+                // SAFETY: the class names a procedure and a name that outlive it.
+                unsafe { RegisterClassW(&class) };
+                // SAFETY: a window of that class, never shown.
+                let window = unsafe {
+                    CreateWindowExW(
+                        0,
+                        name.as_ptr(),
+                        name.as_ptr(),
+                        WS_OVERLAPPED,
+                        0,
+                        0,
+                        0,
+                        0,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        instance,
+                        std::ptr::null(),
+                    )
+                };
+                if window.is_null() {
+                    let _ = made.send(Err(std::io::Error::last_os_error().to_string()));
+                    return;
+                }
+                let screen: &'static ScreenWatch = Box::leak(Box::new(screen));
+                // SAFETY: the window is this thread's, and the watch lives as long as it.
+                unsafe {
+                    SetWindowLongPtrW(window, GWLP_USERDATA, std::ptr::from_ref(screen) as isize)
+                };
+                // What changed before the window was there is read now.
+                screen.display_changed();
+                let _ = made.send(Ok(()));
+                // SAFETY: an empty message for the loop to fill.
+                let mut message: MSG = unsafe { std::mem::zeroed() };
+                // SAFETY: the message is this thread's.
+                while unsafe { GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) } > 0 {
+                    // SAFETY: a message the loop was given.
+                    unsafe { DispatchMessageW(&message) };
+                }
+            })
+            .map_err(|why| format!("no thread to hear display changes: {why}"))?;
+        came.recv()
+            .map_err(|_| "the thread to hear display changes ended".to_string())?
     }
 
     impl HostSensors for WindowsSensors {
@@ -722,6 +830,13 @@ mod system {
         /// of.
         fn follow_screen(&self, screen: ScreenOrientationCell) {
             self.screen.follow(screen);
+            if self.hears {
+                static HEARD: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+                if let Err(why) = HEARD.get_or_init(|| hear_display_changes(self.screen.clone())) {
+                    // The readings still go out, turned as the screen was when they began.
+                    eprintln!("sensors: display changes are not heard: {why}");
+                }
+            }
         }
     }
 }

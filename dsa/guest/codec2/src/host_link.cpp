@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <random>
 #include <utility>
 
 #include "host_socket.h"
@@ -33,6 +34,24 @@ void setTimeout(int fd, int seconds) {
     timeval timeout{seconds, 0};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+}
+
+// The bytes of packets that may wait in the memory shared with the host: a 4K keyframe.
+constexpr size_t kSharedPackets = 4 * 1024 * 1024;
+// The most pictures the host lends a stream at once, and the pictures' header.
+constexpr size_t kPicturesLent = 4;
+constexpr size_t kPicturesHeader = 64 * 1024;
+
+size_t roundUp(size_t value, size_t unit) { return (value + unit - 1) / unit * unit; }
+
+// A new id for a connection's pictures: never 0, which says there are none.
+uint64_t newPictureId() {
+    std::random_device random;
+    uint64_t id = 0;
+    while (id == 0) {
+        id = (uint64_t{random()} << 32) | random();
+    }
+    return id;
 }
 
 // Connects to the video port and does the handshake; the host's capabilities come next.
@@ -94,9 +113,19 @@ std::unique_ptr<HostDecoder> HostDecoder::open(Codec codec, uint32_t width, uint
         return nullptr;
     }
     std::vector<uint8_t> frame;
-    // The id of the memory shared with the host, which this process maps: the host sends the
-    // stream's pictures there when it writes to the same memory.
-    const uint64_t region = PictureRegion::instance().id();
+    // The memory this connection maps with the host, where the kernel's process decodes: the
+    // stream's pictures and its large packets go there. Elsewhere (a VM), the memory the whole
+    // process maps with the host, when it has some. Its id says to the host which one this is:
+    // the host sends the stream's pictures there when it writes to the same memory.
+    auto shared = std::make_shared<device_ports::SharedFrames>();
+    uint64_t region = 0;
+    if (shared->map(fd, kSharedPackets, 0, connectionPictureBytes(width, height))) {
+        region = newPictureId();
+        writePictureRegionHeader(shared->own(), shared->ownLength(), region);
+    } else {
+        shared.reset();
+        region = PictureRegion::instance().id();
+    }
     if (!writeAll(fd, withLength(encodeOpen(codec, width, height, region))) || !readHostFrame(fd, &frame)) {
         *error = "the host did not answer the request for a decoder";
         ::close(fd);
@@ -116,13 +145,21 @@ std::unique_ptr<HostDecoder> HostDecoder::open(Codec codec, uint32_t width, uint
     timeval none{0, 0};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &none, sizeof(none));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &none, sizeof(none));
-    const bool shared = opened->sharedPictures;
-    if (region != 0 && !shared) {
+    if (region != 0 && !opened->sharedPictures) {
         CODEC_LOGW("the host sends this stream's pictures through the video port, though shared memory is mapped");
     }
-    std::unique_ptr<HostDecoder> decoder = adopt(fd, std::move(onMessage));
-    decoder->mSharedPictures = shared;
+    std::unique_ptr<HostDecoder> decoder = adopt(fd, std::move(onMessage), std::move(shared));
+    decoder->mSharedPictures = opened->sharedPictures;
     return decoder;
+}
+
+size_t connectionPictureBytes(uint32_t width, uint32_t height) {
+    // As the host's decoder lays a picture out: its lines aligned, and NV12's half-height
+    // chroma below them.
+    const size_t stride = roundUp(width, 256);
+    const size_t rows = roundUp(height, 64);
+    const size_t picture = roundUp(stride * (rows + rows / 2), device_ports::kSharedPiece);
+    return kPicturesHeader + kPicturesLent * picture;
 }
 
 void HostDecoder::SlotReturns::giveBack(uint32_t slot) {
@@ -134,26 +171,39 @@ void HostDecoder::SlotReturns::giveBack(uint32_t slot) {
 }
 
 MessageReader::Handler withSharedPictures(MessageReader::Handler onMessage,
-                                          std::shared_ptr<HostDecoder::SlotReturns> returns) {
-    return [onMessage = std::move(onMessage), returns = std::move(returns)](HostMessage message) {
+                                          std::shared_ptr<HostDecoder::SlotReturns> returns,
+                                          std::shared_ptr<device_ports::SharedFrames> shared) {
+    if (shared != nullptr && shared->own() == nullptr) {
+        shared.reset();
+    }
+    return [onMessage = std::move(onMessage), returns = std::move(returns),
+            shared = std::move(shared)](HostMessage message) {
         if (auto* frame = std::get_if<Frame>(&message); frame != nullptr && frame->slot != 0) {
             auto picture = std::make_shared<SharedPicture>();
             const uint64_t rows = uint64_t{frame->height} + (uint64_t{frame->height} + 1) / 2;
             const size_t length = static_cast<size_t>(uint64_t{frame->stride} * rows);
             // A slot outside the memory has no bytes: the picture is not written, and its slot
             // still goes back.
-            picture->data = PictureRegion::instance().slice(frame->slotOffset, length);
+            picture->data =
+                shared != nullptr
+                    ? pictureRegionSlice(shared->own(), shared->ownLength(), frame->slotOffset, length)
+                    : PictureRegion::instance().slice(frame->slotOffset, length);
             picture->size = picture->data != nullptr ? length : 0;
             const uint32_t slot = frame->slot;
-            picture->giveBack = [returns, slot] { returns->giveBack(slot); };
+            // The picture keeps the memory it is in mapped for as long as it is held.
+            picture->giveBack = [returns, slot, keep = shared] {
+                static_cast<void>(keep);
+                returns->giveBack(slot);
+            };
             frame->shared = std::move(picture);
         }
         onMessage(std::move(message));
     };
 }
 
-std::unique_ptr<HostDecoder> HostDecoder::adopt(int fd, MessageHandler onMessage) {
-    std::unique_ptr<HostDecoder> decoder(new HostDecoder(fd, std::move(onMessage)));
+std::unique_ptr<HostDecoder> HostDecoder::adopt(int fd, MessageHandler onMessage,
+                                                std::shared_ptr<device_ports::SharedFrames> shared) {
+    std::unique_ptr<HostDecoder> decoder(new HostDecoder(fd, std::move(onMessage), std::move(shared)));
     decoder->mWriter = std::thread([raw = decoder.get()] { raw->write(); });
     return decoder;
 }
@@ -162,11 +212,13 @@ std::unique_ptr<HostDecoder> HostDecoder::adopt(int fd, MessageHandler onMessage
 // of works in flight, so this is reached only when the host has stopped reading.
 constexpr size_t kMaxQueuedBytes = 16 * 1024 * 1024;
 
-HostDecoder::HostDecoder(int fd, MessageHandler onMessage)
+HostDecoder::HostDecoder(int fd, MessageHandler onMessage,
+                         std::shared_ptr<device_ports::SharedFrames> shared)
     : mFd(fd),
+      mShared(std::move(shared)),
       mOutgoing(kMaxQueuedBytes),
       mReturns(std::make_shared<SlotReturns>(this)),
-      mReader(std::make_unique<MessageReader>(fd, withSharedPictures(std::move(onMessage), mReturns))) {}
+      mReader(std::make_unique<MessageReader>(fd, withSharedPictures(std::move(onMessage), mReturns, mShared))) {}
 
 HostDecoder::~HostDecoder() { close(); }
 
@@ -187,6 +239,13 @@ bool HostDecoder::sendFlush(const std::vector<uint8_t>& frame) {
 void HostDecoder::write() {
     std::vector<uint8_t> frame;
     while (mOutgoing.pop(&frame)) {
+        // A large packet goes into the memory shared with the host, and only its place on the
+        // stream. Only this thread puts frames there, in the stream's order.
+        uint8_t mark[device_ports::kMarkLength];
+        if (mShared != nullptr && frame.size() > 4 &&
+            mShared->put(frame.data() + 4, frame.size() - 4, mark)) {
+            frame.assign(mark, mark + sizeof(mark));
+        }
         if (!writeAll(mFd, frame)) {
             if (!mClosed.load()) {
                 CODEC_LOGW("a packet did not reach the host's decoder");

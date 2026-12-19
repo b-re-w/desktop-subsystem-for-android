@@ -1485,7 +1485,7 @@ impl Shared {
         drop(subscribers);
         self.state_bells.ring();
         // Doze and the VM's start and stop change how much memory the guest holds.
-        if let Some(moment) = crate::power::MemoryMoment::for_state_change(previous, state) {
+        if let Some(moment) = crate::power::memory_moment_of_change(previous, state) {
             self.memory_moment(moment);
         }
     }
@@ -5348,6 +5348,66 @@ impl Session {
             .spawn(move || accept_log_connections(listener, shared, commands, hello));
         if let Err(error) = spawned {
             eprintln!("guest log: the log port cannot be served: {error}");
+        }
+    }
+}
+
+impl Session {
+    /// Serves the process that plays the guest's sound as each app, where that is not this
+    /// one: a kernel that is a program of this host plays it in its own process, which has no
+    /// local API. Over each connection `listener` takes, it hears which app each output plays
+    /// and how loud, as the guest says it, and gives the guest the volumes the user sets in the
+    /// host's mixer ([`app_audio::serve_player`]). Accepts until the session ends.
+    pub fn serve_app_audio_player(&self, mut listener: Box<dyn Listener>, build: &str) {
+        let (shared, commands) = (Arc::clone(&self.shared), self.commands.clone());
+        let build = build.to_owned();
+        let spawned = thread::Builder::new()
+            .name("dsa-app-audio-player".into())
+            .spawn(move || {
+                let stop = shared.log_port_stop.clone();
+                let ended = crate::accept_wait::accept_until_stopped(
+                    &mut *listener,
+                    &stop,
+                    |error| eprintln!("app audio: the sound's player cannot connect: {error}"),
+                    |connection, hold| {
+                        let (shared, commands, build) =
+                            (Arc::clone(&shared), commands.clone(), build.clone());
+                        let spawned = thread::Builder::new()
+                            .name("dsa-app-audio-player-connection".into())
+                            .spawn(move || {
+                                let _hold = hold;
+                                let watch = shared
+                                    .app_audio
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .watch();
+                                let set = |change: &VolumeChange| {
+                                    send_quietly(
+                                        &shared,
+                                        &commands,
+                                        Body::SetAppVolume(change.to_control()),
+                                    )
+                                };
+                                app_audio::serve_player(
+                                    connection,
+                                    &build,
+                                    watch,
+                                    background::valid_package,
+                                    &set,
+                                    &|line: &str| eprintln!("{line}"),
+                                );
+                            });
+                        if let Err(error) = spawned {
+                            eprintln!("app audio: no thread for the sound's player: {error}");
+                        }
+                    },
+                );
+                if let Err(error) = ended {
+                    eprintln!("app audio: the sound's player can connect no more: {error}");
+                }
+            });
+        if let Err(error) = spawned {
+            eprintln!("app audio: the sound's player cannot be served: {error}");
         }
     }
 }

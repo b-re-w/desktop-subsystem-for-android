@@ -52,7 +52,7 @@ impl VideoDecoder for FakeDecoder {
             .lock()
             .unwrap()
             .push(format!("decode {}", packet.id));
-        if packet.data == b"bad" {
+        if packet.data[..] == b"bad"[..] {
             return Err("the stream is corrupt".into());
         }
         if packet.codec_config {
@@ -161,7 +161,7 @@ fn packet(frame_index: u64, data: &[u8]) -> Body {
     Body::VideoPacket(VideoPacket {
         frame_index,
         timestamp_us: frame_index as i64 * 33_333,
-        data: data.to_vec(),
+        data: data.to_vec().into(),
         codec_config: false,
         end_of_stream: false,
     })
@@ -187,7 +187,7 @@ fn pr4_a_guest_h264_stream_decodes_on_the_host_in_order() {
         Body::VideoPacket(VideoPacket {
             frame_index: 0,
             timestamp_us: 0,
-            data: vec![0, 0, 0, 1, 0x67],
+            data: vec![0, 0, 0, 1, 0x67].into(),
             codec_config: true,
             end_of_stream: false,
         }),
@@ -206,7 +206,7 @@ fn pr4_a_guest_h264_stream_decodes_on_the_host_in_order() {
         Body::VideoPacket(VideoPacket {
             frame_index: 3,
             timestamp_us: 99_999,
-            data: Vec::new(),
+            data: Vec::new().into(),
             codec_config: false,
             end_of_stream: true,
         }),

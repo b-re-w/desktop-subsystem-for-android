@@ -239,7 +239,7 @@ fn packet(frame_index: u64, data: Vec<u8>, codec_config: bool) -> Body {
     Body::VideoPacket(VideoPacket {
         frame_index,
         timestamp_us: frame_index as i64 * 33_333,
-        data,
+        data: data.into(),
         codec_config,
         end_of_stream: false,
     })
@@ -442,7 +442,7 @@ fn pr4_the_end_of_a_paused_stream_still_brings_out_the_picture_its_decoder_held(
         Body::VideoPacket(VideoPacket {
             frame_index: 3,
             timestamp_us: 99_999,
-            data: Vec::new(),
+            data: Vec::new().into(),
             codec_config: false,
             end_of_stream: true,
         }),
@@ -496,7 +496,7 @@ fn nfr5_a_decoder_that_does_not_open_again_fails_that_packet_only() {
 fn kept(id: u64, data: &[u8], codec_config: bool) -> Packet {
     Packet {
         id,
-        data: data.to_vec(),
+        data: data.to_vec().into(),
         codec_config,
         timestamp_us: id as i64,
     }

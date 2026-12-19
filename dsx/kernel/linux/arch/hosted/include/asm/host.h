@@ -587,12 +587,27 @@ struct hosted_host {
 	 * 0 it does not any more.
 	 */
 	void (*piece_own)(unsigned long at, unsigned long space);
+	/*
+	 * Memory that a connection's two sides both map. link_share has the host map the `count`
+	 * pieces of HOSTED_SHARE_PIECE bytes at the physical addresses in `pieces`, one after the
+	 * other, for the program of the host that serves connection `link`. 0, or a negative error
+	 * number: -EOPNOTSUPP for a program that runs elsewhere and maps nothing of the kernel's. The
+	 * pieces are the host's from then on, until it lets go of them: link_shares_gone then puts
+	 * `cookie`, as link_share was given it, among those it returns, up to `capacity`, and the
+	 * kernel may free the pieces. The host sets HOSTED_IRQ_LINK when there are any.
+	 */
+	long (*link_share)(unsigned long link, const unsigned long *pieces, unsigned long count,
+			   unsigned long cookie);
+	unsigned long (*link_shares_gone)(unsigned long *cookies, unsigned long capacity);
 };
 
 /* A piece of the kernel's memory, which the host gives a process as a whole. */
 #define HOSTED_PIECE_SHIFT	16
 
 #define HOSTED_WORD_CMPXCHG	16UL
+
+/* The pieces memory is shared with the host in: as many bytes as the host maps at a time. */
+#define HOSTED_SHARE_PIECE	(64UL << 10)
 
 #define HOSTED_LINK_BYTES	1UL	/* some came and wait */
 #define HOSTED_LINK_SPACE	2UL	/* more can be sent */

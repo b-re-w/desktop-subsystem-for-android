@@ -32,6 +32,7 @@ fn main() -> std::process::ExitCode {
     use dsa_host_macos::wm::run::{run, Places};
     use dsa_transport::Stop;
 
+    dsx_window::program_names::set(dsa_host_macos::program_names::WM_NAMES);
     dsa_host_macos::app_service::log_to_agent_file();
 
     if std::env::args().any(|arg| arg == "version") {

@@ -2611,8 +2611,8 @@ pub struct VideoPacket {
     pub frame_index: u64,
     #[prost(int64, tag = "2")]
     pub timestamp_us: i64,
-    #[prost(bytes = "vec", tag = "3")]
-    pub data: ::prost::alloc::vec::Vec<u8>,
+    #[prost(bytes = "bytes", tag = "3")]
+    pub data: ::prost::bytes::Bytes,
     /// Codec configuration (parameter sets) rather than a picture.
     #[prost(bool, tag = "4")]
     pub codec_config: bool,
@@ -3761,8 +3761,8 @@ pub struct AudioPcm {
     #[prost(uint64, tag = "1")]
     pub position: u64,
     /// Whole frames in the stream's format.
-    #[prost(bytes = "vec", tag = "2")]
-    pub data: ::prost::alloc::vec::Vec<u8>,
+    #[prost(bytes = "bytes", tag = "2")]
+    pub data: ::prost::bytes::Bytes,
 }
 /// Guest to host, first after the handshake on an input stream: the format to record in. The
 /// host opens the default capture device and answers AudioInputOpened. It closes the device
@@ -4171,8 +4171,8 @@ pub struct CameraFrame {
     pub height: u32,
     #[prost(uint32, tag = "5")]
     pub stride: u32,
-    #[prost(bytes = "vec", tag = "6")]
-    pub nv12: ::prost::alloc::vec::Vec<u8>,
+    #[prost(bytes = "bytes", tag = "6")]
+    pub nv12: ::prost::bytes::Bytes,
 }
 /// Guest to host: stop the camera and let it go. The connection stays open for a new
 /// CameraOpen.
