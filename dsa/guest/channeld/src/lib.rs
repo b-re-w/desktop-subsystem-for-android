@@ -43,7 +43,6 @@
 pub mod adb_link;
 pub mod agent_properties;
 pub mod aidl;
-pub mod android_files;
 pub mod app_cgroups;
 pub mod arm_translation;
 #[cfg(target_os = "android")]
@@ -59,6 +58,7 @@ pub mod gamepad;
 pub mod gapps;
 pub mod google_device_id;
 pub mod google_id_reader;
+pub mod guest_files;
 pub mod guest_keyboard;
 pub mod guest_mouse;
 pub mod host_memory;
@@ -87,7 +87,6 @@ pub mod su_process;
 pub mod su_relay;
 pub mod su_wire;
 pub mod to_host;
-pub mod webdav;
 pub mod writeback;
 pub mod zram_backing;
 pub mod zram_grow;
