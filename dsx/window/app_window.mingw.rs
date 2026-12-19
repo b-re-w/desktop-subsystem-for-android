@@ -2,6 +2,7 @@
 //!
 //! `accessibility` is the window's UI Automation tree, the guest task's nodes and the title bar's
 //! buttons.
+//! `caption` is the title bar a task window draws over its app.
 //! `drag_source` carries files and text an app drags out of its window to the host as an OLE
 //! drag, `drop_target` takes files dropped on the window, and `pointer` turns the window's mouse,
 //! touch and pen messages into the guest's pointer events.
@@ -16,6 +17,8 @@
 
 #[path = "app_window/accessibility.mingw.rs"]
 pub mod accessibility;
+#[path = "app_window/caption.mingw.rs"]
+pub mod caption;
 #[path = "app_window/drag_source.mingw.rs"]
 pub mod drag_source;
 #[path = "app_window/drop_target.mingw.rs"]

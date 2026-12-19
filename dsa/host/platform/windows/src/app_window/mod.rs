@@ -20,7 +20,7 @@
 
 pub mod accessibility;
 pub mod apk_install;
-pub mod caption;
+pub use dsx_window::app_window::caption;
 pub mod drag_source;
 pub mod drop_target;
 pub mod host_file;

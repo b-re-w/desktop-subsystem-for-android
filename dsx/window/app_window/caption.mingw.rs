@@ -7,14 +7,14 @@
 //! buttons over the app's top right corner in a visual of their own
 //! ([`WindowPresenter::show_caption`]).
 //!
-//! The title bar is Android's status bar. It keeps the height Windows gives a caption at the
+//! The title bar is the guest's status bar. It keeps the height Windows gives a caption at the
 //! window's DPI. The window reports it (`FromHost::Caption`) when it opens and whenever it
-//! changes, and Android gives the task a status bar inset of exactly that height, in the
+//! changes, and the guest gives the task a status bar inset of exactly that height, in the
 //! task's pixels, as a phone gives an app the height of its status bar. An app that draws
 //! edge to edge keeps its toolbar below the band and draws its own status bar background
-//! under it; an app that does not gets the status bar background Android draws in its status
+//! under it; an app that does not gets the status bar background the guest draws in its status
 //! bar colour there. Either way only what the app chooses to draw under the band is covered.
-//! The guest image also sets Android's status bar height resources to this height at each
+//! The guest image also sets its status bar height resources to this height at each
 //! scale's density, for the apps that read those instead of their insets.
 //!
 //! The band belongs to Windows, as the platform-neutral [`CaptionLayout`] decides:
@@ -33,7 +33,7 @@
 //!
 //! The glyphs are dark over a light band and light over a dark one. What the app asked its
 //! status bar's icons to be (`ToHost::CaptionTone`, from the appearance the guest's window
-//! manager reports as the app changes it) decides, as it does on Android's own status bar.
+//! manager reports as the app changes it) decides, as it does on the guest's own status bar.
 //! Only when the app expressed nothing does the presenter's reading of how light the app's
 //! pixels under the band are ([`WindowPresenter::on_band_colour`]) decide. A band the window
 //! fills takes the tone of its fill. Under a high contrast theme
@@ -50,7 +50,7 @@
 //! An icon drawn with nothing behind it can vanish into a band of its own colour, as a white
 //! logo on a white title bar. Core reads the icon once at each size, and for the band the
 //! window draws over it tells whether the icon's picture stands out; when it does not, the
-//! adaptive icon is drawn whole, its own background layer under its foreground as Android
+//! adaptive icon is drawn whole, its own background layer under its foreground as the guest
 //! composed it, and an icon without a background of its own on a borderless pale plate at its
 //! own size ([`caption_icon::TitleIcon`]).
 //!
@@ -60,7 +60,7 @@
 //! top color, with glyphs in the tone that color calls for.
 //!
 //! The icon is the one the title bar of an app's program carries: an adaptive icon's
-//! foreground layer alone (`CAPTION_ICON_ID`), so no square plate stands over the app, else
+//! foreground layer alone ([`ProgramIcons::caption`]), so no square plate stands over the app, else
 //! the program's own icon. The foreground alone keeps the margin the plate had, so its logo
 //! is cropped to what it draws and fitted to the box a whole icon fills; the program's own
 //! icon, which the taskbar and Alt+Tab show too, has its plate and is drawn as it is. While the task can go back (`ToHost::CaptionBack`), the icon's cell
@@ -81,20 +81,20 @@ use std::cell::{Cell, RefCell};
 
 use std::sync::mpsc::Sender;
 
-use dsa_host_core::compositor::caption_icon::{self, IconLook, TitleIcon};
-use dsa_host_core::compositor::caption_pieces::{buttons_slot, paint_caption_image};
-use dsa_host_core::compositor::window_hosts::FromHost;
-use dsa_host_core::compositor::window_sizing::{maximize_command, MaximizeCommand};
-use dsa_host_core::input::InputEvent;
-#[cfg(test)]
-use dsa_host_core::keys::KeyAction;
-use dsa_host_core::tasks::Bounds;
-use dsx_window::compositor::caption::{
+use crate::compositor::caption::{
     below_title_bar_sample, scaled, shown_band_fill, shown_tone, title_bar_hit, tone_reason,
     window_band, AppTitleBar, BackButton, BandSample, CaptionBand, CaptionButton, CaptionHit,
     CaptionLayout, CaptionPalette, CaptionState, CaptionTone, TitleBarContent, TitleBarHit,
     TitleBarMode, TITLE_TEXT_AT_100,
 };
+use crate::compositor::caption_icon::{self, IconLook, TitleIcon};
+use crate::compositor::caption_pieces::{buttons_slot, paint_caption_image};
+use crate::compositor::window_hosts::FromHost;
+use crate::compositor::window_sizing::{maximize_command, MaximizeCommand};
+use crate::input::InputEvent;
+#[cfg(test)]
+use crate::keys::KeyAction;
+use crate::tasks::Bounds;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -122,9 +122,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_SYSCOMMAND,
 };
 
+use crate::app_window::splash::ProgramIcons;
+use crate::app_window::AppWindowLooks;
 use crate::compositor::present::WindowPresenter;
-use dsx_window::app_window::splash::ProgramIcons;
-use dsx_window::app_window::AppWindowLooks;
 
 /// The borders Windows gives a window of `style` at `dpi`: how far its frame reaches past
 /// its client area on the left, at the top (the caption with the top border), on the right
@@ -185,7 +185,11 @@ unsafe fn system_color(index: SYS_COLOR_INDEX) -> u32 {
 
 /// The colors the buttons are drawn in: the theme's under high contrast, otherwise those of
 /// Windows' own caption buttons for glyphs of `tone`.
-pub(super) unsafe fn palette(tone: CaptionTone) -> CaptionPalette {
+///
+/// # Safety
+///
+/// Reads the system's colours and high contrast setting; any thread may call it.
+pub unsafe fn palette(tone: CaptionTone) -> CaptionPalette {
     if !high_contrast() {
         return CaptionPalette::of(tone);
     }
@@ -258,7 +262,7 @@ fn hit_code(layout: &CaptionLayout, x: i32, y: i32, mode: &TitleBarMode) -> u32 
 /// what `WM_GETTITLEBARINFOEX` answers. Windows works them out from a standard caption, which
 /// this window's client area has taken over, and so reported buttons one pixel high at the
 /// window's top edge to UI Automation and a title bar below the real one.
-pub(super) fn title_bar_rects(layout: &CaptionLayout, x: i32, y: i32) -> (RECT, [RECT; 3]) {
+pub fn title_bar_rects(layout: &CaptionLayout, x: i32, y: i32) -> (RECT, [RECT; 3]) {
     let rect = |(left, top, width, height): (i32, i32, u32, u32)| RECT {
         left: x + left,
         top: y + top,
@@ -295,10 +299,10 @@ fn withdraw_from_proxies(states: &mut [u32; 6]) {
     }
 }
 
-pub use dsa_host_core::keys::back_keys;
+pub use crate::keys::back_keys;
 
 /// How long after a Back the arrow sends no other, unless the task's state is told again
-/// first, in milliseconds. Android tells the new state once the screen has gone, which takes
+/// first, in milliseconds. The guest tells the new state once the screen has gone, which takes
 /// about as long as its transition; until then the arrow's state is stale, and a second Back
 /// on what is by then the first screen would close the app.
 pub const BACK_SETTLE_MS: u32 = 700;
@@ -470,7 +474,11 @@ unsafe fn smooth_title(dc: HDC, text: &[u16], size: (u32, u32), px: u32) -> bool
 /// `title` laid out in the caption font at `dpi` in a box of `size` pixels, vertically
 /// centred and cut with an ellipsis where it would run past the box, as one coverage byte
 /// per pixel. `None` when there is nothing to draw or GDI cannot draw it.
-pub(super) unsafe fn title_mask(title: &str, size: (u32, u32), dpi: u32) -> Option<Vec<u8>> {
+///
+/// # Safety
+///
+/// Draws with GDI objects of its own, made and freed here; any thread may call it.
+pub unsafe fn title_mask(title: &str, size: (u32, u32), dpi: u32) -> Option<Vec<u8>> {
     if title.trim().is_empty() || size.0 == 0 || size.1 == 0 {
         return None;
     }
@@ -561,7 +569,7 @@ type Drawn = (
     bool,
     Option<BackButton>,
     Option<IconLook>,
-    Option<dsa_host_core::key_map_hud::CaptionKeyMap>,
+    Option<crate::key_map_hud::CaptionKeyMap>,
 );
 
 /// The hit test code of the title bar's key map cells: a press there is the window's, and
@@ -569,11 +577,11 @@ type Drawn = (
 const HT_KEY_MAP: u32 = windows_sys::Win32::UI::WindowsAndMessaging::HTOBJECT;
 
 /// The app's icon `side` pixels square, as a title bar draws it: an adaptive icon's logo
-/// alone with the whole icon (its own background layer under the foreground, as Android
+/// alone with the whole icon (its own background layer under the foreground, as the guest
 /// composed it) for a band the logo would vanish into, else the whole icon alone. It is the
 /// one the window manager sent since the program started, else the adaptive icon's foreground
 /// the program carries with the program's own icon `icon_id`, else that icon alone.
-pub(super) fn title_icon(icons: &ProgramIcons, icon_id: usize, side: u32) -> Option<TitleIcon> {
+pub fn title_icon(icons: &ProgramIcons, icon_id: usize, side: u32) -> Option<TitleIcon> {
     let program_icon = || {
         super::splash::icon_pixels(icon_id, side)
             .filter(|(_, size)| *size == (side, side))
@@ -1226,7 +1234,7 @@ impl CaptionWindow {
         let mut image = paint_caption_image(&layout, dpi, &palette, &state, &content, slot);
         if let Some((_, cover, cells)) = &key_map {
             let (width, height) = image.pieces.size();
-            dsa_host_core::key_map_hud::cells_onto_band(
+            crate::key_map_hud::cells_onto_band(
                 &mut image.pixels,
                 width,
                 image.pieces.band_start(),
@@ -1488,6 +1496,41 @@ mod tests {
     use super::*;
     use windows_sys::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
 
+    /// The names of a test's window code.
+    const NAMES: crate::window_names::WindowNames = crate::window_names::WindowNames {
+        task_window_class: "TestAppWindow",
+        task_property: "TestTaskId",
+        first_frame_property: "TestFirstFramePresented",
+        first_shown_property: "TestFirstFrameShown",
+        trace_press_message: "TestTracePress",
+        marks_event: r"Local\test-window-marks",
+        window_manager_class: "TestWindowManager",
+        pass_to_window_manager: "TestPassForeground",
+        quit_event: r"Local\test-quit",
+        thread_prefix: "test",
+    };
+
+    /// A test's app windows, with the traced display model.
+    const LOOKS: AppWindowLooks = AppWindowLooks {
+        window: &crate::compositor::present::WindowLooks {
+            names: &NAMES,
+            model: &crate::compositor::display_model::TRACED,
+            dark_mode: || false,
+        },
+        tree: &crate::ui_automation::TreeLooks {
+            role: |_| crate::accessibility::Role::Text,
+            framework: "Guest",
+            description: "A guest",
+            toast_activity: "guest.toast",
+            announcement_activity: "guest.announcement",
+            names: &NAMES,
+        },
+        icons: ProgramIcons {
+            splash: 1,
+            caption: 2,
+        },
+    };
+
     #[test]
     fn fr22_the_title_text_is_smooth_at_every_monitor_scale() {
         // The owner's monitors: 100%, 125% (120 dpi), 150% and 200% (192 dpi).
@@ -1631,21 +1674,14 @@ mod tests {
     #[test]
     fn fr22_the_back_arrow_sends_back_only_while_the_task_can_go_back() {
         let (input, guest) = std::sync::mpsc::channel();
-        let caption = CaptionWindow::new(
-            7,
-            WS_OVERLAPPEDWINDOW,
-            0,
-            1,
-            input,
-            &crate::app_window::DSA_APP_WINDOW_LOOKS,
-        );
+        let caption = CaptionWindow::new(7, WS_OVERLAPPEDWINDOW, 0, 1, input, &LOOKS);
         let sent = || {
             let keys: Vec<InputEvent> = guest.try_iter().collect();
             keys.len()
         };
         let none = std::ptr::null_mut();
         // On the first screen the cell is the icon: a click there opens the window menu and
-        // sends Android nothing, even a release over the cell.
+        // sends the guest nothing, even a release over the cell.
         caption.press_back();
         assert!(!caption.release_back(1000));
         assert_eq!(sent(), 0);
@@ -1654,7 +1690,7 @@ mod tests {
         caption.press_back();
         assert!(caption.release_back(2000));
         assert_eq!(sent(), 2, "Back pressed and released");
-        // A second click before Android has told the task's new state sends nothing: that
+        // A second click before the guest has told the task's new state sends nothing: that
         // state is stale, and a Back on what may be the first screen by now closes the app.
         caption.press_back();
         assert!(!caption.release_back(2000 + BACK_SETTLE_MS - 1));
@@ -1686,14 +1722,7 @@ mod tests {
     #[test]
     fn fr22_the_title_bar_band_is_reported_again_when_full_screen_ends() {
         let (input, _guest) = std::sync::mpsc::channel();
-        let caption = CaptionWindow::new(
-            7,
-            WS_OVERLAPPEDWINDOW,
-            0,
-            1,
-            input,
-            &crate::app_window::DSA_APP_WINDOW_LOOKS,
-        );
+        let caption = CaptionWindow::new(7, WS_OVERLAPPEDWINDOW, 0, 1, input, &LOOKS);
         let reports = std::cell::RefCell::new(Vec::new());
         let report = |message: FromHost| reports.borrow_mut().push(message);
         let band = CaptionBand {
@@ -1769,7 +1798,7 @@ mod tests {
                     forced: false,
                 },
                 dpi,
-                &dsa_host_core::DISPLAY_MODEL,
+                &crate::compositor::display_model::TRACED,
             )
             .icon_rect()
             .unwrap();
@@ -1780,7 +1809,7 @@ mod tests {
                 forced: true,
             },
             dpi,
-            &dsa_host_core::DISPLAY_MODEL,
+            &crate::compositor::display_model::TRACED,
         );
         let first_tab = [Bounds {
             left: 20,
@@ -1813,14 +1842,7 @@ mod tests {
     #[test]
     fn fr22_a_forced_window_tells_the_guest_no_icon_cell() {
         let (input, _guest) = std::sync::mpsc::channel();
-        let caption = CaptionWindow::new(
-            7,
-            WS_OVERLAPPEDWINDOW,
-            0,
-            1,
-            input,
-            &crate::app_window::DSA_APP_WINDOW_LOOKS,
-        );
+        let caption = CaptionWindow::new(7, WS_OVERLAPPEDWINDOW, 0, 1, input, &LOOKS);
         let reports = std::cell::RefCell::new(Vec::new());
         let report = |message: FromHost| reports.borrow_mut().push(message);
         let none = std::ptr::null_mut();
@@ -1846,8 +1868,8 @@ mod tests {
         assert_eq!(
             reported,
             vec![
-                window_band(height, 96, false, &dsa_host_core::DISPLAY_MODEL),
-                window_band(height, 96, true, &dsa_host_core::DISPLAY_MODEL)
+                window_band(height, 96, false, &crate::compositor::display_model::TRACED),
+                window_band(height, 96, true, &crate::compositor::display_model::TRACED)
             ]
         );
         assert!(reported[0].start_width > 0);
