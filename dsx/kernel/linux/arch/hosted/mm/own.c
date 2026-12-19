@@ -19,6 +19,7 @@
 #include <linux/sched.h>
 
 #include <asm/host.h>
+#include <asm/records.h>
 
 /*
  * These read a process's pages in ways of their own: swap when it writes one out, and KSM when
@@ -62,9 +63,11 @@ void flush_anon_page(struct vm_area_struct *vma, struct page *page, unsigned lon
 }
 
 /*
- * Has the host make the pages ready before the kernel touches them. The host would do it on the
- * touch as well, but it reports that on the stack the kernel is on, which has no room for it:
- * what it writes there is larger than 10 KiB on a processor with large registers.
+ * Has the records of the pages say they are newly allocated, as their pages may have been given
+ * back to the host while they were free (records.c), and has the host make the pages ready before
+ * the kernel touches them. The host would do it on the touch as well, but it reports that on the
+ * stack the kernel is on, which has no room for it: what it writes there is larger than 10 KiB on
+ * a processor with large registers.
  */
 void arch_alloc_page(struct page *page, int order)
 {
@@ -73,6 +76,7 @@ void arch_alloc_page(struct page *page, int order)
 	unsigned long length = PAGE_SIZE << order;
 	unsigned long part;
 
+	hosted_records_ready(page, order);
 	if (!ready)
 		return;
 	/* What the allocation itself allocates, as it finds memory to free, is the kernel's. */

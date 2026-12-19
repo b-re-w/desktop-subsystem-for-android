@@ -57,6 +57,14 @@ config ARCH_SPARSEMEM_ENABLE
 	def_bool y
 	select SPARSEMEM_VMEMMAP_ENABLE
 
+# The largest free block is 32 MiB, so the records of a free block are 512 KiB, all of which
+# but the first 4 KiB go back to the host with it (mm/records.c): the records of memory nobody
+# uses hold a 128th of what they would. The blocks that kinds of pages are kept apart in stay
+# 4 MiB (PAGE_BLOCK_MAX_ORDER in hosted.config).
+config ARCH_FORCE_MAX_ORDER
+	int
+	default 13
+
 # A program's instruction can be a probe: what it does is told to who asked, and it is done.
 config ARCH_SUPPORTS_UPROBES
 	def_bool y
@@ -111,11 +119,10 @@ config HOSTED_TEST_BPF
 	  kernel that is made to be tested.
 
 config HOSTED_TEST_MEMORY
-	bool "Test that the kernel takes up memory as it needs it"
-	depends on MEMORY_HOTPLUG && TRACEPOINTS
+	bool "Test that the records of free memory go back to the host"
 	help
-	  Uses more memory than the kernel starts with, once, as it starts. For a kernel that is
-	  made to be tested, with at least 3 GiB of memory.
+	  Checks, once as the kernel starts, that it has all its memory from the start and that
+	  the records of a free block go back to the host. For a kernel that is made to be tested.
 
 source "kernel/Kconfig.hz"
 
