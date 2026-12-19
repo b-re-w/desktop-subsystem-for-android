@@ -17,12 +17,12 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH = next((HERE.parents[1] / "patches" / "gfxstream").glob("0035-*.patch"))
+PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0035-*.patch"))
 NATIVE = "host/vulkan/VkAndroidNativeBuffer.cpp"
 OPERATIONS = "host/vulkan/VkCommonOperations.cpp"
 HEADER = "host/vulkan/VkCommonOperations.h"
 DECODER = "host/vulkan/VkDecoderGlobalState.cpp"
-TILING = HERE / "include" / "dsa_color_buffer_tiling.h"
+TILING = HERE.parents[2] / "dsa/graphics/include" / "dsa_color_buffer_tiling.h"
 
 
 def sides(patch, name):
@@ -129,10 +129,10 @@ class RgbLinearColorBufferPatchTests(unittest.TestCase):
         self.assertIn("color_buffer_tiling_test.cpp", tests)
 
     def test_pr3_the_fetch_applies_it_after_the_patch_it_extends(self):
-        names = sorted(p.name for p in (HERE.parents[1] / "patches" / "gfxstream").glob("00*.patch"))
+        names = sorted(p.name for p in (HERE.parents[2] / "patches" / "gfxstream").glob("00*.patch"))
         self.assertEqual(names.index(PATCH.name),
                          names.index(next(n for n in names if n.startswith("0034-"))) + 1)
-        for script in (HERE / "host/fetch.ps1", HERE / "host/fetch.sh"):
+        for script in (HERE.parents[2] / "dsa/graphics/host/fetch.ps1", HERE.parents[2] / "dsa/graphics/host/fetch.sh"):
             self.assertIn("0035", script.read_text(encoding="utf-8"))
 
 

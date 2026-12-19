@@ -14,9 +14,9 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH_DIR = HERE.parents[1] / "patches/mesa/guest"
+PATCH_DIR = HERE.parents[2] / "patches/mesa/guest"
 PATCH = next(PATCH_DIR.glob("0012-*.patch"))
-HEADER = HERE / "include/dsa_memory_types.h"
+HEADER = HERE.parents[2] / "dsa/graphics/include/dsa_memory_types.h"
 TRACKER = "src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp"
 TRACKER_H = "src/gfxstream/guest/vulkan_enc/ResourceTracker.h"
 ENCODER = "src/gfxstream/guest/vulkan_enc/VkEncoder.cpp"
@@ -120,8 +120,8 @@ class NonCoherentMemoryPatchTests(unittest.TestCase):
                       (HERE / "fetch.sh").read_text(encoding="utf-8"))
         tests = (HERE / "tests/test.sh").read_text(encoding="utf-8")
         self.assertIn('"$here/memory_types_test.cpp"', tests)
-        gate = (HERE.parent.parent / "scripts/tests/graphics-source.test.sh").read_text(encoding="utf-8")
-        self.assertIn("uv run dsa/graphics/test_noncoherent_memory_patch.py", gate)
+        gate = (HERE.parents[2] / "scripts/tests/graphics-source.test.sh").read_text(encoding="utf-8")
+        self.assertIn("uv run subsystems/dsa/graphics/test_noncoherent_memory_patch.py", gate)
 
 
 if __name__ == "__main__":

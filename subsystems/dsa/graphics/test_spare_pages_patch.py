@@ -10,13 +10,13 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-STREAM_PATCH = next((HERE.parents[1] / "patches/gfxstream/guest").glob("0002-*.patch"))
-UPLOAD_PATCH = next((HERE.parents[1] / "patches/mesa/guest").glob("0011-*.patch"))
-HEADER = HERE / "include/dsa_spare_pages.h"
+STREAM_PATCH = next((HERE.parents[2] / "patches/gfxstream/guest").glob("0002-*.patch"))
+UPLOAD_PATCH = next((HERE.parents[2] / "patches/mesa/guest").glob("0011-*.patch"))
+HEADER = HERE.parents[2] / "dsa/graphics/include/dsa_spare_pages.h"
 TESTS = HERE / "tests/test.sh"
 CMAKE = HERE / "cmake/CMakeLists.txt"
-HWC_UPLOAD = HERE.parents[1] / "subsystems/dsa/guest/hwcomposer/src/cpu_upload.cpp"
-HWC_STREAM = HERE.parents[1] / "subsystems/dsa/guest/hwcomposer/src/host_stream.cpp"
+HWC_UPLOAD = HERE.parents[2] / "subsystems/dsa/guest/hwcomposer/src/cpu_upload.cpp"
+HWC_STREAM = HERE.parents[2] / "subsystems/dsa/guest/hwcomposer/src/host_stream.cpp"
 
 
 def added(patch, name):
@@ -44,8 +44,8 @@ class SparePagesTests(unittest.TestCase):
         self.assertLess(body.index("writeFully(buffer_, size)"),
                         body.index("dsa::releaseSparePages(buffer_, size)"))
         # Both guest builds of the stream find the header.
-        self.assertIn("${CMAKE_CURRENT_SOURCE_DIR}/../include", CMAKE.read_text(encoding="utf-8"))
-        self.assertIn('-I"$here/../include" -c', TESTS.read_text(encoding="utf-8"))
+        self.assertIn("${GRAPHICS_INCLUDE_DIR}", CMAKE.read_text(encoding="utf-8"))
+        self.assertIn('-I"$include" -c', TESTS.read_text(encoding="utf-8"))
 
     def test_nfr1_both_upload_copies_hand_back_their_spare_pages_once_the_host_has_them(self):
         lines = added(UPLOAD_PATCH, "src/gfxstream/guest/android/GrallocMinigbm.cpp")
@@ -70,7 +70,7 @@ class SparePagesTests(unittest.TestCase):
                         commit.index("dsa::releaseSparePages(mBuffer, size)"))
         # The image build finds the header.
         self.assertIn("${REPO_DIR}/dsa/graphics/include",
-                      (HERE.parents[1] / "subsystems/dsa/guest/hwcomposer/CMakeLists.txt").read_text(encoding="utf-8"))
+                      (HERE.parents[2] / "subsystems/dsa/guest/hwcomposer/CMakeLists.txt").read_text(encoding="utf-8"))
 
     def test_nfr1_the_rule_is_tested_on_the_build_machine(self):
         self.assertIn('"$here/spare_pages_test.cpp"', TESTS.read_text(encoding="utf-8"))

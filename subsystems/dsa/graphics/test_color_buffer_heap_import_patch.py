@@ -13,8 +13,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCHES = HERE.parents[1] / "patches" / "gfxstream"
-HOST = HERE / "host"
+PATCHES = HERE.parents[2] / "patches" / "gfxstream"
+HOST = HERE.parents[2] / "dsa/graphics/host"
 
 
 def read(path):

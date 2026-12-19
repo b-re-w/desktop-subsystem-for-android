@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCHES = HERE.parents[1] / "patches" / "gfxstream"
+PATCHES = HERE.parents[2] / "patches" / "gfxstream"
 PATCH = next(PATCHES.glob("0039-*.patch"))
 
 
@@ -39,9 +39,9 @@ class DmaBufFallbackPatchTests(unittest.TestCase):
                 self.assertTrue(line[:1] in (" ", "+", "-"), repr(line))
 
     def test_pr3_the_fetch_applies_it_after_0038(self):
-        self.assertIn(" 0038 0039 ", (HERE / "host/fetch.sh").read_text(encoding="utf-8"))
+        self.assertIn(" 0038 0039 ", (HERE.parents[2] / "dsa/graphics/host/fetch.sh").read_text(encoding="utf-8"))
         self.assertIn('-Filter "0039-*.patch"',
-                      (HERE / "host/fetch.ps1").read_text(encoding="utf-8"))
+                      (HERE.parents[2] / "dsa/graphics/host/fetch.ps1").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

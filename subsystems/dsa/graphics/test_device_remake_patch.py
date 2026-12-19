@@ -19,7 +19,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH = next((HERE.parents[1] / "patches" / "gfxstream").glob("0021-*.patch"))
+PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0021-*.patch"))
 SOURCE = "host/vulkan/VkCommonOperations.cpp"
 HEADER = "host/vulkan/VkCommonOperations.h"
 
@@ -115,11 +115,11 @@ class DeviceRemakePatchTests(unittest.TestCase):
         self.assertIn("            mRemaker.join();", self.added)
 
     def test_nfr5_the_fetch_applies_it_and_the_backend_reports_losses(self):
-        for script in (HERE / "host/fetch.ps1", HERE / "host/fetch.sh"):
+        for script in (HERE.parents[2] / "dsa/graphics/host/fetch.ps1", HERE.parents[2] / "dsa/graphics/host/fetch.sh"):
             self.assertIn("0021", script.read_text(encoding="utf-8"))
-        cmake = (HERE / "host/CMakeLists.txt").read_text(encoding="utf-8")
+        cmake = (HERE.parents[2] / "dsa/graphics/host/CMakeLists.txt").read_text(encoding="utf-8")
         self.assertIn("target_include_directories(gfxstream-vulkan-server PUBLIC", cmake)
-        backend = (HERE / "host/dsa_gfx_backend.cpp").read_text(encoding="utf-8")
+        backend = (HERE.parents[2] / "dsa/graphics/host/dsa_gfx_backend.cpp").read_text(encoding="utf-8")
         self.assertIn("uint64_t dsa_gfx_device_losses(void)", backend)
         tests = (HERE / "tests/test.sh").read_text(encoding="utf-8")
         self.assertIn('"$here/device_remake_test.cpp"', tests)
@@ -128,15 +128,15 @@ class DeviceRemakePatchTests(unittest.TestCase):
         # A quiet renderer's device-state thread sleeps until the renderer calls: the counts'
         # changes call the listener, the backend hands the embedder's call to it, and the host
         # thread waits for that call with no time limit.
-        remake = (HERE / "include/dsa_device_remake.h").read_text(encoding="utf-8")
+        remake = (HERE.parents[2] / "dsa/graphics/include/dsa_device_remake.h").read_text(encoding="utf-8")
         self.assertEqual(remake.count("DeviceStateListener::changed();"), 2)
-        backend = (HERE / "host/dsa_gfx_backend.cpp").read_text(encoding="utf-8")
+        backend = (HERE.parents[2] / "dsa/graphics/host/dsa_gfx_backend.cpp").read_text(encoding="utf-8")
         self.assertIn("dsa::DeviceStateListener::set(cb, context);", backend)
-        header = (HERE / "host/dsa_gfx_backend.h").read_text(encoding="utf-8")
+        header = (HERE.parents[2] / "dsa/graphics/host/dsa_gfx_backend.h").read_text(encoding="utf-8")
         self.assertIn("void dsa_gfx_set_device_state_callback(", header)
-        table = (HERE / "host/sys/src/lib.rs").read_text(encoding="utf-8")
+        table = (HERE.parents[2] / "dsa/graphics/host/sys/src/lib.rs").read_text(encoding="utf-8")
         self.assertIn("set_device_state_callback: dsa_gfx_set_device_state_callback,", table)
-        core = (HERE.parent / "host/core/src/renderer.rs").read_text(encoding="utf-8")
+        core = (HERE.parents[2] / "dsa" / "host/core/src/renderer.rs").read_text(encoding="utf-8")
         follow = core[core.index("pub fn follow_device_state("):]
         follow = follow[: follow.index("\n}\n")]
         self.assertIn("looking.wait_device_change();", follow)
@@ -150,7 +150,7 @@ class BoundedCopiesPatchTests(unittest.TestCase):
     window maximized on a 200% monitor (2880x2048 and more)."""
 
     def setUp(self):
-        self.patch = next((HERE.parents[1] / "patches" / "gfxstream").glob("0022-*.patch"))
+        self.patch = next((HERE.parents[2] / "patches" / "gfxstream").glob("0022-*.patch"))
         self.after = new_side(self.patch, SOURCE)
         self.added, _ = file_hunks(self.patch, SOURCE)
 
@@ -182,7 +182,7 @@ class BoundedCopiesPatchTests(unittest.TestCase):
         self.assertIn("            .size = chunk,", self.added)
 
     def test_nfr5_the_fetch_applies_it(self):
-        for script in (HERE / "host/fetch.ps1", HERE / "host/fetch.sh"):
+        for script in (HERE.parents[2] / "dsa/graphics/host/fetch.ps1", HERE.parents[2] / "dsa/graphics/host/fetch.sh"):
             self.assertIn("0022", script.read_text(encoding="utf-8"))
 
 
@@ -195,7 +195,7 @@ class ColorBufferDuringRemakePatchTests(unittest.TestCase):
     stream 15 ms before the new device was made."""
 
     def setUp(self):
-        self.patch = next((HERE.parents[1] / "patches" / "gfxstream").glob("0029-*.patch"))
+        self.patch = next((HERE.parents[2] / "patches" / "gfxstream").glob("0029-*.patch"))
         self.added, self.removed = file_hunks(self.patch, "host/FrameBuffer.cpp")
         self.after = new_side(self.patch, "host/FrameBuffer.cpp")
 
@@ -216,7 +216,7 @@ class ColorBufferDuringRemakePatchTests(unittest.TestCase):
         self.assertEqual(self.removed, [])
 
     def test_nfr5_the_fetch_applies_it(self):
-        for script in (HERE / "host/fetch.ps1", HERE / "host/fetch.sh"):
+        for script in (HERE.parents[2] / "dsa/graphics/host/fetch.ps1", HERE.parents[2] / "dsa/graphics/host/fetch.sh"):
             self.assertIn("0029", script.read_text(encoding="utf-8"))
 
 

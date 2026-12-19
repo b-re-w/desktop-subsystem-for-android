@@ -13,14 +13,14 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-HOST_PATCH = next((HERE.parents[1] / "patches" / "gfxstream").glob("0037-*.patch"))
-MESA_PATCH = next((HERE.parents[1] / "patches" / "mesa" / "guest").glob("0015-*.patch"))
-HEADER = HERE / "include" / "dsa_graphics_memory.h"
-DEVICE = HERE / "include" / "dsa_graphics_memory_device.h"
-BACKEND = HERE / "host" / "dsa_gfx_backend.cpp"
-SHARED = HERE / "host" / "dsa_gfx_shared_memory.cpp"
-MEMORY = HERE / "host" / "dsa_gfx_memory.cpp"
-HWC = HERE.parents[1] / "subsystems/dsa/guest" / "hwcomposer" / "src"
+HOST_PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0037-*.patch"))
+MESA_PATCH = next((HERE.parents[2] / "patches" / "mesa" / "guest").glob("0015-*.patch"))
+HEADER = HERE.parents[2] / "dsa/graphics/include" / "dsa_graphics_memory.h"
+DEVICE = HERE.parents[2] / "dsa/graphics/include" / "dsa_graphics_memory_device.h"
+BACKEND = HERE.parents[2] / "dsa/graphics/host" / "dsa_gfx_backend.cpp"
+SHARED = HERE.parents[2] / "dsa/graphics/host" / "dsa_gfx_shared_memory.cpp"
+MEMORY = HERE.parents[2] / "dsa/graphics/host" / "dsa_gfx_memory.cpp"
+HWC = HERE.parents[2] / "subsystems/dsa/guest" / "hwcomposer" / "src"
 
 
 def read(path):
@@ -38,7 +38,7 @@ def added(patch, path):
 
 class HostPatchTests(unittest.TestCase):
     def test_pr7_the_host_scripts_apply_the_patch(self):
-        for script in (HERE / "host" / "fetch.sh", HERE / "host" / "fetch.ps1"):
+        for script in (HERE.parents[2] / "dsa/graphics/host" / "fetch.sh", HERE.parents[2] / "dsa/graphics/host" / "fetch.ps1"):
             self.assertIn("0037", read(script), script)
 
     def test_pr7_host_visible_memory_is_imported_from_the_shared_region(self):
@@ -93,17 +93,17 @@ class HostPatchTests(unittest.TestCase):
 
 class BackendTests(unittest.TestCase):
     def test_pr7_the_embedder_hands_the_renderer_the_window_and_its_pieces(self):
-        self.assertIn("dsa_gfx_set_shared_graphics_memory4", read(HERE / "host" / "dsa_gfx_backend.h"))
+        self.assertIn("dsa_gfx_set_shared_graphics_memory4", read(HERE.parents[2] / "dsa/graphics/host" / "dsa_gfx_backend.h"))
         shared = read(SHARED)
         self.assertIn("memory.attach(grants, grants_length, slots, slots_length, table_units, window,", shared)
         self.assertIn("grow_table, shrink_table, context, &failure)", shared)
         # No scrub and no high-water mark: a new grant always gets new memory.
         self.assertNotIn("DiscardVirtualMemory", shared)
         self.assertNotIn("MEM_COMMIT", shared)
-        self.assertIn("dsa_gfx_shared_memory.cpp", read(HERE / "host" / "CMakeLists.txt"))
+        self.assertIn("dsa_gfx_shared_memory.cpp", read(HERE.parents[2] / "dsa/graphics/host" / "CMakeLists.txt"))
 
     def test_pr7_a_grant_is_backed_before_its_key_and_dropped_after_the_guest_lets_go(self):
-        windows = HERE.parent / "host" / "platform" / "windows" / "src"
+        windows = HERE.parents[2] / "dsa" / "host" / "platform" / "windows" / "src"
         # Each piece is a section committed whole, so dropping it gives the commit back.
         region = read(windows / "graphics_region.rs")
         self.assertIn("PAGE_READWRITE | SEC_COMMIT", region)
@@ -158,7 +158,7 @@ class GuestPatchTests(unittest.TestCase):
         self.assertIn("stored.sharedRegion = true;", branch[:600])
         self.assertIn("return host_res;", branch[:700])
         self.assertNotIn("shadowed = true", branch[:700])
-        tracker = read(HERE.parents[1] / "patches" / "mesa" / "0003-copy-host-visible-memory-without-shared-memory.patch")
+        tracker = read(HERE.parents[2] / "patches" / "mesa" / "0003-copy-host-visible-memory-without-shared-memory.patch")
         self.assertIn("if (!info.shadowed || info.device != device || !info.shadowBlocks) continue;", tracker)
         # Nor does the kernel track its pages: only a copy is tracked.
         self.assertIn("bool sharedRegion = false;",
@@ -197,7 +197,7 @@ class GuestPatchTests(unittest.TestCase):
         # addresses they lie in the guest's low RAM, so the first try fails with EINVAL, not
         # ENODEV: the driver must try the page numbers after any failure, as the picture
         # region's does, or no app ever maps the graphics memory.
-        patch = read(HERE.parent / "kernel" / "patches" / "dsa-shared-memory.patch")
+        patch = read(HERE.parents[2] / "dsa" / "kernel" / "patches" / "dsa-shared-memory.patch")
         body = patch[patch.index("+static int dsa_set_graphics_memory("):]
         body = body[:body.index("+static int dsa_get_graphics_memory(")]
         self.assertNotIn("err == -ENODEV", body)

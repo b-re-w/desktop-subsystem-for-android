@@ -15,7 +15,7 @@ user space with it. The mouse pointer's sprite is a BGRA_8888 buffer, which the 
 not describe, so every boot with a mouse ended that way. This check reads the driver's source
 after fetch.sh patched it, so the build stops before an image is made from it.
 
-    uv run dsa/graphics/check-hardware-buffer-formats.py .scratch/gfxstream/mesa3d
+    uv run subsystems/dsa/graphics/check-hardware-buffer-formats.py .scratch/gfxstream/mesa3d
 """
 
 import re
@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-HEADER = HERE / "include" / "dsa_shared_color_buffer.h"
+HEADER = HERE.parents[2] / "dsa/graphics/include" / "dsa_shared_color_buffer.h"
 DRIVER = Path("src/gfxstream/guest/vulkan_enc/AndroidHardwareBuffer.cpp")
 
 

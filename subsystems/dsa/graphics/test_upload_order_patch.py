@@ -18,7 +18,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH = next((HERE.parents[1] / "patches" / "gfxstream").glob("0030-*.patch"))
+PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0030-*.patch"))
 NAME = "host/vulkan/VkCommonOperations.cpp"
 
 
@@ -67,10 +67,10 @@ class UploadOrderPatchTests(unittest.TestCase):
         self.assertNotIn("readColorBufferToBytes", self.added + self.removed)
 
     def test_fr26_the_fetch_applies_it_after_the_copies_it_orders(self):
-        names = sorted(p.name for p in (HERE.parents[1] / "patches" / "gfxstream").glob("00*.patch"))
+        names = sorted(p.name for p in (HERE.parents[2] / "patches" / "gfxstream").glob("00*.patch"))
         self.assertGreater(names.index(PATCH.name),
                            names.index(next(n for n in names if n.startswith("0022-"))))
-        for script in (HERE / "host/fetch.ps1", HERE / "host/fetch.sh"):
+        for script in (HERE.parents[2] / "dsa/graphics/host/fetch.ps1", HERE.parents[2] / "dsa/graphics/host/fetch.sh"):
             self.assertIn("0030", script.read_text(encoding="utf-8"))
 
 

@@ -30,9 +30,9 @@ failed=0
 # unchecked.
 entries='gradlew|gradle [A-Za-z0-9:-]|\./kotlin '
 entries+='|apps/apps\.py build'
-entries+='|dsa/graphics/verify/build-test-apps\.sh'
+entries+='|subsystems/dsa/graphics/verify/build-test-apps\.sh'
 entries+='|\.github/scripts/gradle/kotlin-cli\.sh'
-known=$'apps/apps.py\ndsa/graphics/verify/build-test-apps.sh'
+known=$'apps/apps.py\nsubsystems/dsa/graphics/verify/build-test-apps.sh'
 scripts=$(grep -rlE '(^|[^[:alnum:]_])(gradlew|\./kotlin )' dsa .github/scripts \
   --include='*.sh' --include='*.py' \
   | grep -vE '(^|/)(tests?/|test_[^/]*\.py$|[^/]*_test\.py$|[^/]*\.test\.sh$)' \

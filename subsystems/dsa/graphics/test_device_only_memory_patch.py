@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH = next((HERE.parents[1] / "patches" / "gfxstream").glob("0052-*.patch"))
+PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0052-*.patch"))
 
 
 def read(path):
@@ -75,8 +75,8 @@ class DeviceOnlyMemoryTests(unittest.TestCase):
         self.assertIn("dsa::DeviceOnlyType mDsaDeviceOnly;", header)
 
     def test_pr7_the_fetch_applies_0052_after_0051(self):
-        self.assertIn(" 0051 0052", read(HERE / "host" / "fetch.sh"))
-        fetch = read(HERE / "host" / "fetch.ps1")
+        self.assertIn(" 0051 0052", read(HERE.parents[2] / "dsa/graphics/host" / "fetch.sh"))
+        fetch = read(HERE.parents[2] / "dsa/graphics/host" / "fetch.ps1")
         self.assertLess(fetch.index('"0051-*.patch"'), fetch.index('"0052-*.patch"'))
 
 

@@ -10,6 +10,7 @@ on:
   #   branches: [develop]
   #   paths:
   #     - "dsa/graphics/**"
+  #     - "subsystems/dsa/graphics/**"
   #     - "patches/**"
   #     - "dsa/host/platform/windows/**"
   #     - "dsa/host/platform/linux/**"
@@ -65,9 +66,9 @@ jobs:
 
       # Every pattern must still name cases of the pinned CTS. The Image test runs the cases,
       # and these apps in task windows, on its booted image with the renderer on Lavapipe;
-      # dsa/graphics/verify/README.md says how to run them on a PC's GPU.
+      # subsystems/dsa/graphics/verify/README.md says how to run them on a PC's GPU.
       - name: Check the Vulkan CTS subset against the pinned CTS
-        run: uv run dsa/graphics/verify/verify.py check-subset
+        run: uv run subsystems/dsa/graphics/verify/verify.py check-subset
 
       - name: Set up a JDK
         uses: actions/setup-java@v4
@@ -84,7 +85,7 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/.github/scripts/gradle/use-maven-mirror.sh"
 
       - name: Build the OpenGL ES and Vulkan test apps
-        run: bash dsa/graphics/verify/build-test-apps.sh .scratch/graphics-test-apps
+        run: bash subsystems/dsa/graphics/verify/build-test-apps.sh .scratch/graphics-test-apps
 
       - name: Keep the test apps and the expanded case list
         uses: actions/upload-artifact@v4
@@ -123,7 +124,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .scratch/ccache
-          key: ccache-guest-programs-x86_64-${{ hashFiles('dsa/graphics/fetch.sh', 'dsa/graphics/build.sh', 'patches/**', 'subsystems/dsa/guest/*/fetch.sh', 'subsystems/dsa/guest/*/build.sh') }}
+          key: ccache-guest-programs-x86_64-${{ hashFiles('subsystems/dsa/graphics/fetch.sh', 'subsystems/dsa/graphics/build.sh', 'patches/**', 'subsystems/dsa/guest/*/fetch.sh', 'subsystems/dsa/guest/*/build.sh') }}
           restore-keys: ccache-guest-programs-x86_64-
 
       - name: Set up Android NDK
@@ -132,14 +133,14 @@ jobs:
           ndk-version: r26b
 
       - name: Fetch gfxstream and guest build dependencies
-        run: bash dsa/graphics/fetch.sh .scratch/gfxstream
+        run: bash subsystems/dsa/graphics/fetch.sh .scratch/gfxstream
 
       - name: Test the guest transport on the build machine
-        run: bash dsa/graphics/tests/test.sh .scratch
+        run: bash subsystems/dsa/graphics/tests/test.sh .scratch
 
       - name: Build the guest transport
         run: |
-          bash dsa/graphics/build.sh .scratch .scratch/build
+          bash subsystems/dsa/graphics/build.sh .scratch .scratch/build
           ccache --show-stats
 
       - name: Verify ELF architecture and exported Hyper-V symbols
@@ -764,7 +765,7 @@ jobs:
         env:
           DSA_GRAPHICS_TARGET: host-macos
         run: |
-          bash dsa/graphics/build.sh .scratch .scratch/build-host-macos Release --test-library
+          bash subsystems/dsa/graphics/build.sh .scratch .scratch/build-host-macos Release --test-library
           ccache --show-stats
 
       - name: Keep the compiler cache

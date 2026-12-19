@@ -19,8 +19,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-GUEST_PATCH = next((HERE.parents[1] / "patches/mesa/guest").glob("0010-*.patch"))
-HOST_PATCH = next((HERE.parents[1] / "patches" / "gfxstream").glob("0020-*.patch"))
+GUEST_PATCH = next((HERE.parents[2] / "patches/mesa/guest").glob("0010-*.patch"))
+HOST_PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0020-*.patch"))
 TRACKER = "src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp"
 HEADER = "src/gfxstream/guest/vulkan_enc/ResourceTracker.h"
 ENCODER = "src/gfxstream/guest/vulkan_enc/VkEncoder.cpp"
@@ -53,12 +53,12 @@ class ReadBackPatchTests(unittest.TestCase):
         self.assertIn("dsa::shadowRecord().forget((uint64_t)memory);", text)
 
     def test_fr4_the_host_fetch_applies_it_and_the_decoder_finds_its_header(self):
-        for script in (HERE / "host/fetch.ps1", HERE / "host/fetch.sh"):
+        for script in (HERE.parents[2] / "dsa/graphics/host/fetch.ps1", HERE.parents[2] / "dsa/graphics/host/fetch.sh"):
             self.assertIn("0020", script.read_text(encoding="utf-8"))
-        cmake = (HERE / "host/CMakeLists.txt").read_text(encoding="utf-8")
+        cmake = (HERE.parents[2] / "dsa/graphics/host/CMakeLists.txt").read_text(encoding="utf-8")
         self.assertIn('target_include_directories(gfxstream-vulkan-server PUBLIC\n'
                       '        "${CMAKE_CURRENT_SOURCE_DIR}/../include")', cmake)
-        self.assertTrue((HERE / "include/dsa_shadow_record.h").is_file())
+        self.assertTrue((HERE.parents[2] / "dsa/graphics/include/dsa_shadow_record.h").is_file())
 
     def test_fr4_the_guest_asks_in_pieces_and_no_longer_takes_everything_as_the_hosts(self):
         added, removed = file_hunks(GUEST_PATCH, TRACKER)
@@ -85,7 +85,7 @@ class ReadBackPatchTests(unittest.TestCase):
         self.assertIn("sResourceTracker->receiveReadBack(memory, at, piece.data(), length);", text)
 
     def test_fr4_it_comes_after_the_patches_it_builds_on_and_its_tests_run(self):
-        names = sorted(p.name for p in (HERE.parents[1] / "patches/mesa/guest").glob("*.patch"))
+        names = sorted(p.name for p in (HERE.parents[2] / "patches/mesa/guest").glob("*.patch"))
         # After 0007, whose first-map read back and kept-in-step test it uses.
         self.assertGreater(names.index(GUEST_PATCH.name),
                            names.index(next(n for n in names if n.startswith("0007-"))))

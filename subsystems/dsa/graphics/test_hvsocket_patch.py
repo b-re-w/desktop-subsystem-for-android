@@ -4,17 +4,17 @@ import unittest
 from pathlib import Path
 
 
-PATCH_0001 = Path(__file__).resolve().parents[2] / "patches" / "gfxstream" / "0001-add-hyper-v-socket-transport.patch"
-PATCH_0002 = Path(__file__).resolve().parents[2] / "patches" / "mesa" / "0002-add-hyper-v-vulkan-and-gralloc.patch"
-PATCH_0003 = Path(__file__).resolve().parents[2] / "patches" / "mesa" / "0003-copy-host-visible-memory-without-shared-memory.patch"
-PATCH_0005 = Path(__file__).resolve().parents[2] / "patches" / "gfxstream" / "0005-give-each-task-window-a-display-and-share-color-buffers.patch"
-PATCH_0006 = Path(__file__).resolve().parents[2] / "patches" / "gfxstream" / "0006-reject-vulkan-handles-the-host-does-not-know.patch"
-PATCH_0008 = Path(__file__).resolve().parents[2] / "patches" / "mesa" / "0008-work-without-a-virtio-gpu-device.patch"
-HWC_HOST_RENDERER = Path(__file__).resolve().parents[2] / "subsystems/dsa/guest" / "hwcomposer" / "src" / "host_renderer.cpp"
-HOST_FETCH = Path(__file__).resolve().parent / "host" / "fetch.ps1"
-SHARED_HANDLE = Path(__file__).resolve().parent / "include" / "dsa_shared_color_buffer.h"
+PATCH_0001 = Path(__file__).resolve().parents[3] / "patches" / "gfxstream" / "0001-add-hyper-v-socket-transport.patch"
+PATCH_0002 = Path(__file__).resolve().parents[3] / "patches" / "mesa" / "0002-add-hyper-v-vulkan-and-gralloc.patch"
+PATCH_0003 = Path(__file__).resolve().parents[3] / "patches" / "mesa" / "0003-copy-host-visible-memory-without-shared-memory.patch"
+PATCH_0005 = Path(__file__).resolve().parents[3] / "patches" / "gfxstream" / "0005-give-each-task-window-a-display-and-share-color-buffers.patch"
+PATCH_0006 = Path(__file__).resolve().parents[3] / "patches" / "gfxstream" / "0006-reject-vulkan-handles-the-host-does-not-know.patch"
+PATCH_0008 = Path(__file__).resolve().parents[3] / "patches" / "mesa" / "0008-work-without-a-virtio-gpu-device.patch"
+HWC_HOST_RENDERER = Path(__file__).resolve().parents[3] / "subsystems/dsa/guest" / "hwcomposer" / "src" / "host_renderer.cpp"
+HOST_FETCH = Path(__file__).resolve().parents[3] / "dsa/graphics" / "host" / "fetch.ps1"
+SHARED_HANDLE = Path(__file__).resolve().parents[3] / "dsa/graphics" / "include" / "dsa_shared_color_buffer.h"
 VULKAN_CMAKE = Path(__file__).resolve().parent / "cmake" / "vulkan.cmake"
-HOST_BACKEND = Path(__file__).resolve().parent / "host" / "dsa_gfx_backend.cpp"
+HOST_BACKEND = Path(__file__).resolve().parents[3] / "dsa/graphics" / "host" / "dsa_gfx_backend.cpp"
 FETCH = Path(__file__).resolve().parent / "fetch.sh"
 
 
@@ -78,7 +78,7 @@ class HvSocketPatchTests(unittest.TestCase):
         self.assertIn("rcCreateColorBufferWithHandle(rcEnc, width, height, glFormat, hostHandle)", patch)
         header = SHARED_HANDLE.read_text()
         self.assertIn("DSA_SHARED_COLOR_BUFFER_BIT 0x80000000u", header)
-        self.assertIn("${CMAKE_CURRENT_SOURCE_DIR}/../include", VULKAN_CMAKE.read_text())
+        self.assertIn("${GRAPHICS_INCLUDE_DIR}", VULKAN_CMAKE.read_text())
 
     def test_fr3_imported_buffer_color_buffer_has_the_buffers_format(self):
         # The guest binds the buffer's VkImage, made in the buffer's format, to the

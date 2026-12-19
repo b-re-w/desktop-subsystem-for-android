@@ -9,8 +9,12 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+# The repository's root, and the headers the guest driver shares with the host renderer.
+get_filename_component(REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../.." ABSOLUTE)
+set(GRAPHICS_INCLUDE_DIR "${REPO_DIR}/dsa/graphics/include")
+
 if(NOT DEFINED SCRATCH_DIR)
-    set(SCRATCH_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../.scratch")
+    set(SCRATCH_DIR "${REPO_DIR}/.scratch")
 endif()
 
 get_filename_component(SCRATCH_DIR "${SCRATCH_DIR}" ABSOLUTE)
@@ -57,8 +61,8 @@ add_library(OpenglSystemCommon SHARED ${SOURCES})
 target_include_directories(OpenglSystemCommon PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     # DSA's own headers, for the patched stream (dsa_spare_pages.h).
-    ${CMAKE_CURRENT_SOURCE_DIR}/../include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../subsystems/dsa/guest/device_ports
+    ${GRAPHICS_INCLUDE_DIR}
+    ${REPO_DIR}/subsystems/dsa/guest/device_ports
     ${GFXSTREAM_DIR}/guest/OpenglSystemCommon
     ${GFXSTREAM_DIR}/guest/renderControl_enc
     ${GFXSTREAM_DIR}/guest/GLESv1_enc

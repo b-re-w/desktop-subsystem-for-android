@@ -14,13 +14,13 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH = next((HERE.parents[1] / "patches" / "gfxstream").glob("0050-*.patch"))
-BACKEND = HERE / "host" / "dsa_gfx_backend.cpp"
-HEADER = HERE / "host" / "dsa_gfx_backend.h"
-MEMORY = HERE / "host" / "dsa_gfx_memory.cpp"
-DISPLAY = HERE / "host" / "dsa_gfx_display.cpp"
-SHARED = HERE / "host" / "dsa_gfx_shared_memory.cpp"
-WAKE = HERE / "include" / "dsa_trim_wake.h"
+PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0050-*.patch"))
+BACKEND = HERE.parents[2] / "dsa/graphics/host" / "dsa_gfx_backend.cpp"
+HEADER = HERE.parents[2] / "dsa/graphics/host" / "dsa_gfx_backend.h"
+MEMORY = HERE.parents[2] / "dsa/graphics/host" / "dsa_gfx_memory.cpp"
+DISPLAY = HERE.parents[2] / "dsa/graphics/host" / "dsa_gfx_display.cpp"
+SHARED = HERE.parents[2] / "dsa/graphics/host" / "dsa_gfx_shared_memory.cpp"
+WAKE = HERE.parents[2] / "dsa/graphics/include" / "dsa_trim_wake.h"
 
 
 def read(path):
@@ -71,8 +71,8 @@ class TrimWakeTests(unittest.TestCase):
                 self.assertTrue(line[:1] in (" ", "+", "-"), repr(line))
 
     def test_pr3_the_fetch_applies_0050_after_0049(self):
-        self.assertIn(" 0049 0050", read(HERE / "host" / "fetch.sh"))
-        fetch = read(HERE / "host" / "fetch.ps1")
+        self.assertIn(" 0049 0050", read(HERE.parents[2] / "dsa/graphics/host" / "fetch.sh"))
+        fetch = read(HERE.parents[2] / "dsa/graphics/host" / "fetch.ps1")
         self.assertLess(fetch.index('"0049-*.patch"'), fetch.index('"0050-*.patch"'))
 
     def test_nfr3_the_serving_thread_waits_on_its_channel_with_no_time_limit(self):
@@ -135,7 +135,7 @@ class TrimWakeTests(unittest.TestCase):
         # It is no process: no puid, no registration, nothing written back.
         self.assertNotIn("puid", notes)
         self.assertNotIn("write_cb", notes)
-        header = read(HERE / "include" / "dsa_graphics_memory.h")
+        header = read(HERE.parents[2] / "dsa/graphics/include" / "dsa_graphics_memory.h")
         self.assertIn("inline constexpr int32_t kReleaseNotesHello = 101;", header)
         self.assertIn("inline constexpr uint32_t kReleasedNote = 0x31525344;  // \"DSR1\"", header)
 

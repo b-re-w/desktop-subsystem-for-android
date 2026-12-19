@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCHES = HERE.parents[1] / "patches" / "gfxstream"
+PATCHES = HERE.parents[2] / "patches" / "gfxstream"
 PATCH = next(PATCHES.glob("0036-*.patch"))
 OPERATIONS = "host/vulkan/VkCommonOperations.cpp"
 HEADER = "host/vulkan/VkCommonOperations.h"
@@ -65,7 +65,7 @@ class AstcGpuDecodingPatchTests(unittest.TestCase):
                 self.assertNotIn("astcLdrEmulationMode", line, patch.name)
                 self.assertNotIn("AstcEmulationMode::Cpu", line, patch.name)
                 self.assertNotIn("AstcCpuDecompressor", line, patch.name)
-        cmake = (HERE / "host/CMakeLists.txt").read_text(encoding="utf-8")
+        cmake = (HERE.parents[2] / "dsa/graphics/host/CMakeLists.txt").read_text(encoding="utf-8")
         self.assertIn('set(ASTC_CPU_DECODING OFF CACHE BOOL "" FORCE)', cmake)
         self.assertNotIn("ASTC_CPU_DECODING ON", cmake)
 
@@ -155,7 +155,7 @@ class AstcGpuDecodingPatchTests(unittest.TestCase):
         names = sorted(p.name for p in PATCHES.glob("00*.patch"))
         self.assertEqual(names.index(PATCH.name),
                          names.index(next(n for n in names if n.startswith("0035-"))) + 1)
-        for script in (HERE / "host/fetch.ps1", HERE / "host/fetch.sh"):
+        for script in (HERE.parents[2] / "dsa/graphics/host/fetch.ps1", HERE.parents[2] / "dsa/graphics/host/fetch.sh"):
             self.assertIn("0036", script.read_text(encoding="utf-8"))
 
 

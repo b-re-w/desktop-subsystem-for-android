@@ -4,12 +4,12 @@
 # ///
 """Checks the graphics path of a running DSA and measures it.
 
-    uv run dsa/graphics/verify/verify.py check-subset
-    uv run dsa/graphics/verify/verify.py fetch
-    uv run dsa/graphics/verify/verify.py fetch-cts
-    uv run dsa/graphics/verify/verify.py cts      [--serial S] [--software-vulkan] [--results DIR]
-    uv run dsa/graphics/verify/verify.py apps     [--serial S] [--yes]
-    uv run dsa/graphics/verify/verify.py measure  [--serial S] [--seconds 30]
+    uv run subsystems/dsa/graphics/verify/verify.py check-subset
+    uv run subsystems/dsa/graphics/verify/verify.py fetch
+    uv run subsystems/dsa/graphics/verify/verify.py fetch-cts
+    uv run subsystems/dsa/graphics/verify/verify.py cts      [--serial S] [--software-vulkan] [--results DIR]
+    uv run subsystems/dsa/graphics/verify/verify.py apps     [--serial S] [--yes]
+    uv run subsystems/dsa/graphics/verify/verify.py measure  [--serial S] [--seconds 30]
 
 check-subset needs only the network: it checks that every pattern in vk-cts-subset.txt
 still names cases of the pinned CTS and writes the expanded case list. fetch-cts does that
@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-REPO = HERE.parents[2]
+REPO = HERE.parents[3]
 WORK = REPO / ".scratch" / "graphics-verify"
 SUBSET = HERE / "vk-cts-subset.txt"
 

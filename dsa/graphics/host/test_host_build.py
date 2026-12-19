@@ -357,7 +357,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
         self.assertEqual(display.count("finish_copy(*emu, presenter.fence, &took_ns)"), 0)
         self.assertEqual(display.count("finish_copy(*emu, presenter.fence, &band_ns)"), 1)
         self.assertEqual(display.count("finish_copy(emu, presenter.fence, &band_ns)"), 1)
-        tests = (HERE.parent / "tests" / "test.sh").read_text(encoding="utf-8")
+        tests = (HERE.parents[2] / "subsystems/dsa/graphics/tests/test.sh").read_text(encoding="utf-8")
         self.assertIn("copy_wait_test.cpp", tests)
 
     def test_nfr5_no_copy_into_a_task_window_is_one_gpu_job_past_two_megapixels(self):
@@ -373,7 +373,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
         self.assertIn("[&] { return !emu.deviceUsable(); }, timeout_ns);", display)
         cmake = CMAKE_FILE.read_text(encoding="utf-8")
         self.assertIn('target_include_directories(gfxstream_backend PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")', cmake)
-        tests = (HERE.parent / "tests" / "test.sh").read_text(encoding="utf-8")
+        tests = (HERE.parents[2] / "subsystems/dsa/graphics/tests/test.sh").read_text(encoding="utf-8")
         self.assertIn("copy_bands_test.cpp", tests)
 
     def test_nfr5_linux_and_macos_copies_into_a_task_window_are_cut_into_bounded_jobs(self):

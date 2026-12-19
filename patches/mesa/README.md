@@ -10,7 +10,7 @@ DSA's patches to Mesa's gfxstream Vulkan driver, the guest's Vulkan driver (`vul
   without shared memory, and a guest without a virtio-gpu device.
 - `guest/`: the guest driver's own series, applied after them in number order.
 
-`dsa/graphics/fetch.sh` fetches the revision above into `.scratch/` and applies these patches.
+`subsystems/dsa/graphics/fetch.sh` fetches the revision above into `.scratch/` and applies these patches.
 The tests beside it check what each patch must hold.
 
 ## Upstream merge request

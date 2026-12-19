@@ -43,10 +43,10 @@ to `127.0.0.1:58526` themselves; `--serial` names another address, such as the o
 `dsa settings` shows when the `adb-port` setting picks another port:
 
 ```text
-uv run dsa/graphics/verify/verify.py fetch
-uv run dsa/graphics/verify/verify.py cts
-uv run dsa/graphics/verify/verify.py apps
-uv run dsa/graphics/verify/verify.py measure --seconds 30
+uv run subsystems/dsa/graphics/verify/verify.py fetch
+uv run subsystems/dsa/graphics/verify/verify.py cts
+uv run subsystems/dsa/graphics/verify/verify.py apps
+uv run subsystems/dsa/graphics/verify/verify.py measure --seconds 30
 ```
 
 - `fetch` downloads the Vulkan CTS APK (only that member of the pinned CTS archive, by range

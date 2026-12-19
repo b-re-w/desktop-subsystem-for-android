@@ -11,8 +11,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-GUEST = HERE.parents[1] / "subsystems/dsa/guest"
-HEADER = HERE / "include/dsa_hardware_buffer_import.h"
+GUEST = HERE.parents[2] / "subsystems/dsa/guest"
+HEADER = HERE.parents[2] / "dsa/graphics/include/dsa_hardware_buffer_import.h"
 # The platform's own header, as this repository keeps it for the guest driver's build.
 PLATFORM = HERE / "cmake/include/vndk/hardware_buffer.h"
 

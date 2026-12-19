@@ -236,10 +236,10 @@ subsystems/dsa/guest/hwcomposer/test.sh
 
 `build.sh` fetches the pinned sources (`fetch.sh`): the frozen composer3 AIDL definitions
 from `hardware/interfaces`, the binder NDK headers from `frameworks/native`, protobuf 3.21.12,
-and the gfxstream guest tree with DSA's patches (through `dsa/graphics/fetch.sh`). It
+and the gfxstream guest tree with DSA's patches (through `subsystems/dsa/graphics/fetch.sh`). It
 generates the binder code with the Android SDK's `aidl` and builds with the NDK. The
 binary links only `libc`, `libdl`, `liblog` and `libbinder_ndk`; C++ is linked in, because
-the NDK's libc++ is not the platform's. `dsa/graphics/check-guest-driver.py --executable`
+the NDK's libc++ is not the platform's. `subsystems/dsa/graphics/check-guest-driver.py --executable`
 checks every import resolves against the image.
 
 `test.sh` runs the task rules (`tests/task_layout_test.cpp`) and the channel messages

@@ -11,8 +11,8 @@ prove this: it resolves against stubs, and a C++ symbol built against the NDK's 
 is mangled differently from the platform's. This check resolves the driver's imports
 against the libraries in the image's own target_files.
 
-    uv run dsa/graphics/check-guest-driver.py vulkan.ranchu.so target_files.zip
-    uv run dsa/graphics/check-guest-driver.py --executable dsa-hwcomposer target_files.zip
+    uv run subsystems/dsa/graphics/check-guest-driver.py vulkan.ranchu.so target_files.zip
+    uv run subsystems/dsa/graphics/check-guest-driver.py --executable dsa-hwcomposer target_files.zip
 
 An executable (the hwcomposer) is held to the same rule: the dynamic linker binds its
 imports when it starts, and one that does not resolve stops it there.

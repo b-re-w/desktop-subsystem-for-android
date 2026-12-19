@@ -9,8 +9,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-INCLUDE = HERE / "include"
-HOST = HERE / "host"
+INCLUDE = HERE.parents[2] / "dsa/graphics/include"
+HOST = HERE.parents[2] / "dsa/graphics/host"
 
 
 def read(path):

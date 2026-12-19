@@ -21,8 +21,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-READ_BUFFER = next((HERE.parents[1] / "patches" / "gfxstream").glob("0027-*.patch"))
-BUMP_POOL = next((HERE.parents[1] / "patches" / "aemu").glob("0003-*.patch"))
+READ_BUFFER = next((HERE.parents[2] / "patches" / "gfxstream").glob("0027-*.patch"))
+BUMP_POOL = next((HERE.parents[2] / "patches" / "aemu").glob("0003-*.patch"))
 
 
 def added(patch, name):
@@ -66,12 +66,12 @@ class ReadBufferPatchTests(unittest.TestCase):
         self.assertIn("nfr1_steady_large_reads_keep_the_read_buffer();", test)
         self.assertIn("for (int frame = 1; frame <= 600; ++frame) {", test)
         # Both backends that may build ReadBuffer.cpp find the rule's header.
-        cmake = (HERE / "host/CMakeLists.txt").read_text(encoding="utf-8")
+        cmake = (HERE.parents[2] / "dsa/graphics/host/CMakeLists.txt").read_text(encoding="utf-8")
         static = cmake[cmake.index("if(TARGET gfxstream_backend_static)"):]
         self.assertIn('"${CMAKE_CURRENT_SOURCE_DIR}/../include"', static[:static.index("endif()")])
 
     def test_nfr1_the_fetch_applies_it(self):
-        for script in (HERE / "host/fetch.ps1", HERE / "host/fetch.sh"):
+        for script in (HERE.parents[2] / "dsa/graphics/host/fetch.ps1", HERE.parents[2] / "dsa/graphics/host/fetch.sh"):
             self.assertIn("0027", script.read_text(encoding="utf-8"))
 
 
@@ -82,7 +82,7 @@ class VulkanReplyBufferPatchTests(unittest.TestCase):
     include/dsa_reply_buffer.h, tested by tests/reply_buffer_test.cpp."""
 
     def setUp(self):
-        self.patch = next((HERE.parents[1] / "patches" / "gfxstream").glob("0028-*.patch"))
+        self.patch = next((HERE.parents[2] / "patches" / "gfxstream").glob("0028-*.patch"))
         self.source = added(self.patch, "host/vulkan/VulkanStream.cpp")
         self.header = added(self.patch, "host/vulkan/VulkanStream.h")
 
@@ -98,18 +98,18 @@ class VulkanReplyBufferPatchTests(unittest.TestCase):
         self.assertIn("bool mSeenLargeWrite = false;", self.header)
 
     def test_nfr1_the_rule_keeps_large_steady_replies_and_is_tested(self):
-        rule = (HERE / "include/dsa_reply_buffer.h").read_text(encoding="utf-8")
+        rule = (HERE.parents[2] / "dsa/graphics/include/dsa_reply_buffer.h").read_text(encoding="utf-8")
         self.assertIn("kReplyKeepBytes = 256 * 1024;", rule)
         self.assertIn("kReplyQuietFor{2000};", rule)
         self.assertIn('"$here/reply_buffer_test.cpp"',
                       (HERE / "tests/test.sh").read_text(encoding="utf-8"))
         # The decoder that compiles VulkanStream.cpp has the folder on its include path.
-        cmake = (HERE / "host/CMakeLists.txt").read_text(encoding="utf-8")
+        cmake = (HERE.parents[2] / "dsa/graphics/host/CMakeLists.txt").read_text(encoding="utf-8")
         server = cmake[cmake.index("if(TARGET gfxstream-vulkan-server)"):]
         self.assertIn('"${CMAKE_CURRENT_SOURCE_DIR}/../include"', server[:server.index("endif()")])
 
     def test_nfr1_the_fetch_applies_it(self):
-        for script in (HERE / "host/fetch.ps1", HERE / "host/fetch.sh"):
+        for script in (HERE.parents[2] / "dsa/graphics/host/fetch.ps1", HERE.parents[2] / "dsa/graphics/host/fetch.sh"):
             self.assertIn("0028", script.read_text(encoding="utf-8"))
 
 
@@ -122,9 +122,9 @@ class BumpPoolPatchTests(unittest.TestCase):
         self.assertIn("static constexpr size_t kShrinkAbove = 1024 * 1024;", text)
 
     def test_nfr1_both_fetches_apply_every_aemu_patch(self):
-        self.assertIn('Join-Path $RepoRoot "patches/aemu"', (HERE / "host/fetch.ps1").read_text(
+        self.assertIn('Join-Path $RepoRoot "patches/aemu"', (HERE.parents[2] / "dsa/graphics/host/fetch.ps1").read_text(
             encoding="utf-8"))
-        self.assertIn('"$root"/patches/aemu/*.patch', (HERE / "host/fetch.sh").read_text(
+        self.assertIn('"$root"/patches/aemu/*.patch', (HERE.parents[2] / "dsa/graphics/host/fetch.sh").read_text(
             encoding="utf-8"))
 
 

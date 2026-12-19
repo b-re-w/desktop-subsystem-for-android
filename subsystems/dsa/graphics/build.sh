@@ -6,7 +6,7 @@ set -euo pipefail
 # DSA_GRAPHICS_TARGET=host-macos builds the host renderer for macOS instead, on Vulkan
 # through MoltenVK; the guest libraries are the same for every host.
 if [[ "${DSA_GRAPHICS_TARGET:-guest}" == host-macos ]]; then
-    exec bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/host/build-macos.sh" "$@"
+    exec bash "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/dsa/graphics/host/build-macos.sh" "$@"
 fi
 
 # The guest architecture: x86_64 (default) or arm64. DSA_GUEST_ARCH selects it.
@@ -17,7 +17,7 @@ case "$guest_arch" in
     *) echo "DSA_GUEST_ARCH must be x86_64 or arm64, not $guest_arch" >&2; exit 1 ;;
 esac
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 scratch_arg="${1:-$root/.scratch}"
 mkdir -p "$scratch_arg"
 scratch="$(cd "$scratch_arg" && pwd)"
@@ -27,12 +27,12 @@ mkdir -p "$out_arg"
 out_dir="$(cd "$out_arg" && pwd)"
 
 # Ensure source trees and dependencies are fetched
-"$root/dsa/graphics/fetch.sh" "$scratch/gfxstream"
+"$root/subsystems/dsa/graphics/fetch.sh" "$scratch/gfxstream"
 
 # A buffer the driver describes in another format than its host ColorBuffer's cannot be
 # imported, and SurfaceFlinger ends on one it cannot wrap, so the build stops here instead of
 # an image that restarts Android's user space at every boot.
-uv run -q "$root/dsa/graphics/check-hardware-buffer-formats.py" "$scratch/mesa3d"
+uv run -q "$root/subsystems/dsa/graphics/check-hardware-buffer-formats.py" "$scratch/mesa3d"
 
 ndk_dir="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
 if [[ -z "$ndk_dir" && -d "/usr/local/lib/android/sdk/ndk" ]]; then
@@ -139,7 +139,7 @@ PATH="$mesa_bin:$PATH" ninja -C "$mesa_build/out" \
     src/android_stub/libcutils.so src/android_stub/libhardware.so src/android_stub/libsync.so \
     src/android_stub/liblog.so subprojects/libdrm/libdrm.so
 
-"$cmake_bin" -B "$out_dir" -S "$root/dsa/graphics/cmake" \
+"$cmake_bin" -B "$out_dir" -S "$root/subsystems/dsa/graphics/cmake" \
     "${generator[@]}" \
     -DCMAKE_TOOLCHAIN_FILE="$ndk_dir/build/cmake/android.toolchain.cmake" \
     -DANDROID_ABI="$android_abi" \

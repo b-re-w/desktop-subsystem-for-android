@@ -18,8 +18,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH = next((HERE.parents[1] / "patches" / "gfxstream").glob("0023-*.patch"))
-MEMORY = HERE / "host" / "dsa_gfx_memory.cpp"
+PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0023-*.patch"))
+MEMORY = HERE.parents[2] / "dsa/graphics/host" / "dsa_gfx_memory.cpp"
 
 
 def file_hunks(patch, name):
@@ -91,7 +91,7 @@ class MemoryCountTests(unittest.TestCase):
         self.assertIn("s_counting = false;", uninstall)
 
     def test_nfr1_the_fetch_applies_it(self):
-        for script in (HERE / "host/fetch.ps1", HERE / "host/fetch.sh"):
+        for script in (HERE.parents[2] / "dsa/graphics/host/fetch.ps1", HERE.parents[2] / "dsa/graphics/host/fetch.sh"):
             self.assertIn("0023", script.read_text(encoding="utf-8"))
 
 

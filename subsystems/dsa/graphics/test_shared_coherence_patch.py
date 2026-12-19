@@ -11,9 +11,9 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-HOST_PATCH = next((HERE.parents[1] / "patches" / "gfxstream").glob("0054-*.patch"))
-GUEST_PATCH = next((HERE.parents[1] / "patches" / "mesa" / "guest").glob("0020-*.patch"))
-HEADER = HERE / "include" / "dsa_shared_coherence.h"
+HOST_PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0054-*.patch"))
+GUEST_PATCH = next((HERE.parents[2] / "patches" / "mesa" / "guest").glob("0020-*.patch"))
+HEADER = HERE.parents[2] / "dsa/graphics/include" / "dsa_shared_coherence.h"
 
 
 def read(path):
@@ -49,8 +49,8 @@ class HostPatchTests(unittest.TestCase):
                                  "host/vulkan/VkDecoderInternalStructs.h"])
 
     def test_pr7_the_fetch_applies_0054_after_0053(self):
-        self.assertIn(" 0053 0054", read(HERE / "host" / "fetch.sh"))
-        fetch = read(HERE / "host" / "fetch.ps1")
+        self.assertIn(" 0053 0054", read(HERE.parents[2] / "dsa/graphics/host" / "fetch.sh"))
+        fetch = read(HERE.parents[2] / "dsa/graphics/host" / "fetch.ps1")
         self.assertLess(fetch.index('"0053-*.patch"'), fetch.index('"0054-*.patch"'))
 
 

@@ -12,8 +12,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH = next((HERE.parents[1] / "patches/mesa/guest").glob("0021-*.patch"))
-HEADER = HERE / "include/dsa_shared_color_buffer.h"
+PATCH = next((HERE.parents[2] / "patches/mesa/guest").glob("0021-*.patch"))
+HEADER = HERE.parents[2] / "dsa/graphics/include/dsa_shared_color_buffer.h"
 BUILD = HERE / "build.sh"
 
 SPEC = importlib.util.spec_from_file_location(
@@ -133,8 +133,8 @@ class HardwareBufferFormatTests(unittest.TestCase):
 
     def test_pr3_the_build_checks_the_driver_after_fetching_and_before_compiling_it(self):
         script = read(BUILD)
-        fetch = script.index('"$root/dsa/graphics/fetch.sh" "$scratch/gfxstream"')
-        run = script.index('uv run -q "$root/dsa/graphics/check-hardware-buffer-formats.py" "$scratch/mesa3d"')
+        fetch = script.index('"$root/subsystems/dsa/graphics/fetch.sh" "$scratch/gfxstream"')
+        run = script.index('uv run -q "$root/subsystems/dsa/graphics/check-hardware-buffer-formats.py" "$scratch/mesa3d"')
         meson = script.index("meson setup")
         self.assertLess(fetch, run)
         self.assertLess(run, meson)

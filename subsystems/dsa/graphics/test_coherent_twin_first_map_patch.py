@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH_DIR = HERE.parents[1] / "patches/mesa/guest"
+PATCH_DIR = HERE.parents[2] / "patches/mesa/guest"
 PATCH = next(PATCH_DIR.glob("0023-*.patch"))
 TRACKER = "src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp"
 TRANSFORM = "src/gfxstream/guest/vulkan_enc/goldfish_vk_transform_guest.cpp"
@@ -37,7 +37,7 @@ class CoherentTwinFirstMapPatchTests(unittest.TestCase):
         self.assertIn("        if (readBack) {", added)
 
     def test_pr3_the_header_reads_a_coherent_uncached_type_back_at_its_first_map(self):
-        header = (HERE / "include/dsa_memory_types.h").read_text(encoding="utf-8")
+        header = (HERE.parents[2] / "dsa/graphics/include/dsa_memory_types.h").read_text(encoding="utf-8")
         self.assertIn("((guestFlags & kMemoryHostCached) || (guestFlags & kMemoryHostCoherent))",
                       header)
 
@@ -52,9 +52,9 @@ class CoherentTwinFirstMapPatchTests(unittest.TestCase):
         for before in ("0007-", "0012-"):
             self.assertGreater(names.index(PATCH.name),
                                names.index(next(n for n in names if n.startswith(before))))
-        gate = (HERE.parent.parent / "scripts/tests/graphics-source.test.sh").read_text(
+        gate = (HERE.parents[2] / "scripts/tests/graphics-source.test.sh").read_text(
             encoding="utf-8")
-        self.assertIn("uv run dsa/graphics/test_coherent_twin_first_map_patch.py", gate)
+        self.assertIn("uv run subsystems/dsa/graphics/test_coherent_twin_first_map_patch.py", gate)
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCHES = HERE.parents[1] / "patches" / "gfxstream"
+PATCHES = HERE.parents[2] / "patches" / "gfxstream"
 PATCH = next((PATCHES.parent / "mesa" / "guest").glob("0017-*.patch"))
 TABLE = "src/gfxstream/guest/vulkan_enc/func_table.cpp"
 COMMANDS = "src/gfxstream/guest/vulkan/gfxstream_vk_cmd.cpp"

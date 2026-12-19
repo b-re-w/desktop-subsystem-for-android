@@ -4,12 +4,12 @@
 # into .scratch, not kept in this repository. The "Graphics test" workflow runs this and keeps
 # the APKs as the graphics-test-apps artifact, which verify.py downloads.
 #
-#   dsa/graphics/verify/build-test-apps.sh [<out dir>]
+#   subsystems/dsa/graphics/verify/build-test-apps.sh [<out dir>]
 #
 # Needs a JDK 21 and an Android SDK with CMake 4.1.0 (ANDROID_HOME).
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 source="$root/.scratch/ndk-samples"
 out="${1:-$root/.scratch/graphics-verify/apps}"
 revision="abb0d8ef36a5ee1be5cebc67025678f42970c393"

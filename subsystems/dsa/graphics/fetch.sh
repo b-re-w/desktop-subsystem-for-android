@@ -7,7 +7,7 @@
 # land on a different upstream API.
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 source="${1:-$root/.scratch/gfxstream}"
 revision="d047a57228332d995d36600792fa9ccc26cf8ae6"
 remote="https://android.googlesource.com/platform/hardware/google/gfxstream"

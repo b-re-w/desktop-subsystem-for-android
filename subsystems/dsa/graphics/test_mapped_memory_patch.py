@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH_DIR = HERE.parents[1] / "patches/mesa/guest"
+PATCH_DIR = HERE.parents[2] / "patches/mesa/guest"
 PATCH = next(PATCH_DIR.glob("0007-*.patch"))
 TRACKER = "src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp"
 HEADER = "src/gfxstream/guest/vulkan_enc/ResourceTracker.h"
@@ -79,7 +79,7 @@ class MappedMemoryPatchTests(unittest.TestCase):
         self.assertIn('#include "dsa_shadow_memory.h"', added)
         self.assertIn("        dsa::ShadowMapping shadowMapping;", added)
         self.assertIn("        uint64_t shadowSize = 0;", added)
-        policy = (HERE / "include/dsa_shadow_memory.h").read_text(encoding="utf-8")
+        policy = (HERE.parents[2] / "dsa/graphics/include/dsa_shadow_memory.h").read_text(encoding="utf-8")
         self.assertIn("MAP_PRIVATE | MAP_ANONYMOUS", policy)
         self.assertIn("bool firstMap() const { return !mMapped; }", policy)
 

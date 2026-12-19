@@ -24,7 +24,7 @@
 //! host-visible coherent type, each in a heap with a size. The answer stays in the folder as
 //! `vkjson.json`.
 //!
-//! The CTS subset runs through `dsa/graphics/verify/verify.py cts --software-vulkan`, the same
+//! The CTS subset runs through `subsystems/dsa/graphics/verify/verify.py cts --software-vulkan`, the same
 //! command a PC runs, which keeps each case's result and the dEQP log in the test's folder.
 //! It fails on any case that does not pass, except those the subset file excuses on Lavapipe
 //! with a reason.
@@ -862,7 +862,8 @@ fn run_cts(adb: &Adb, results: &Path, limit: Duration) -> Result<String, String>
     let verify = std::env::var_os("DSA_GRAPHICS_VERIFY")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../graphics/verify/verify.py")
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../../subsystems/dsa/graphics/verify/verify.py")
         });
     let uv = std::env::var_os("DSA_UV").unwrap_or_else(|| "uv".into());
     let cases = limit.saturating_sub(CTS_SETUP).max(Duration::from_secs(60));

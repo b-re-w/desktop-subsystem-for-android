@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH = next((HERE.parents[1] / "patches" / "gfxstream").glob("0031-*.patch"))
+PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0031-*.patch"))
 NAME = "host/vulkan/VkCommonOperations.cpp"
 
 
@@ -78,10 +78,10 @@ class GuestReleasePatchTests(unittest.TestCase):
                                           "VK_PIPELINE_STAGE_TRANSFER_BIT,"), 1)
 
     def test_pr3_the_fetch_applies_it_after_the_upload_it_changes(self):
-        names = sorted(p.name for p in (HERE.parents[1] / "patches" / "gfxstream").glob("00*.patch"))
+        names = sorted(p.name for p in (HERE.parents[2] / "patches" / "gfxstream").glob("00*.patch"))
         self.assertEqual(names.index(PATCH.name),
                          names.index(next(n for n in names if n.startswith("0030-"))) + 1)
-        for script in (HERE / "host/fetch.ps1", HERE / "host/fetch.sh"):
+        for script in (HERE.parents[2] / "dsa/graphics/host/fetch.ps1", HERE.parents[2] / "dsa/graphics/host/fetch.sh"):
             self.assertIn("0031", script.read_text(encoding="utf-8"))
 
 

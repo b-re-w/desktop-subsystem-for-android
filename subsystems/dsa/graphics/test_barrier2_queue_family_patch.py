@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH = next((HERE.parents[1] / "patches" / "gfxstream").glob("0033-*.patch"))
+PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0033-*.patch"))
 DECODER = "host/vulkan/VkDecoderGlobalState.cpp"
 
 
@@ -58,10 +58,10 @@ class Barrier2QueueFamilyPatchTests(unittest.TestCase):
                           body)
 
     def test_pr3_the_fetch_applies_it_after_0032(self):
-        names = sorted(p.name for p in (HERE.parents[1] / "patches" / "gfxstream").glob("00*.patch"))
+        names = sorted(p.name for p in (HERE.parents[2] / "patches" / "gfxstream").glob("00*.patch"))
         self.assertEqual(names.index(PATCH.name),
                          names.index(next(n for n in names if n.startswith("0032-"))) + 1)
-        for script in (HERE / "host/fetch.ps1", HERE / "host/fetch.sh"):
+        for script in (HERE.parents[2] / "dsa/graphics/host/fetch.ps1", HERE.parents[2] / "dsa/graphics/host/fetch.sh"):
             self.assertIn("0033", script.read_text(encoding="utf-8"))
 
 

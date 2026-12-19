@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH_DIR = HERE.parents[1] / "patches/mesa/guest"
+PATCH_DIR = HERE.parents[2] / "patches/mesa/guest"
 LOOKUP_PATCH = next(PATCH_DIR.glob("0003-*.patch"))
 EXTENSIONS_PATCH = next(PATCH_DIR.glob("0004-*.patch"))
 DEVICE = "src/gfxstream/guest/vulkan/gfxstream_vk_device.cpp"
