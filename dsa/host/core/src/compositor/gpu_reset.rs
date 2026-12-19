@@ -3,8 +3,8 @@
 //! A GPU reset (Windows' timeout detection and recovery, a driver update, a GPU that is
 //! taken away) loses every graphics device on the GPU. The host's own devices are made
 //! again, but an app in the guest may not survive it: its renderer thread can crash on the
-//! lost device, and Android then ends the app's task. Its window would close with it, and with
-//! the app's last window its window program, although the user did nothing.
+//! lost device, and the guest then ends the app's task. Its window would close with it, and
+//! with the app's last window its window program, although the user did nothing.
 //!
 //! So a task that ends within [`RESET_GRACE`] of a reset keeps its window: the window is not
 //! closed, the app is started again, and the first new task of the same app takes the kept
@@ -200,7 +200,7 @@ impl GpuResetWindows {
                             outcome
                                 .adopted
                                 .push((task_id, self.sizes.get(&window).copied()));
-                            // What the window sends Android itself goes to the new task.
+                            // What the window sends the guest itself goes to the new task.
                             outcome.changes.push(WindowChange::ShownTask {
                                 task_id: window,
                                 shown_task_id: task_id,

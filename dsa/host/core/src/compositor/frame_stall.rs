@@ -1,11 +1,11 @@
 //! Noticing a guest compositor that never comes back after a GPU reset, and restarting
-//! Android when it does not.
+//! the guest when it does not.
 //!
 //! A GPU reset loses every graphics device on the GPU, the guest's included. The renderer
-//! makes its own device again, and the guest's compositor (SurfaceFlinger) is meant to build
+//! makes its own device again, and the guest's compositor is meant to build
 //! its GPU context again once the renderer answers. When it does not, nothing in the guest
 //! ever draws again: every task window stays empty, and so does the window of every app
-//! opened after it, until Android is restarted. On one PC that lasted twelve hours, with the
+//! opened after it, until the guest is restarted. On one PC that lasted twelve hours, with the
 //! compositor saying every few seconds that it had no EGL context yet after the loss.
 //!
 //! The host cannot read the guest compositor's log, but it sees what that failure does: after
@@ -16,14 +16,13 @@
 //! a window that is shown (one open through the reset, or one opened since, as an app started
 //! by the user) has waited [`STALL_AFTER`] without a single frame in any window, the guest's
 //! compositor is taken not to recover: [`FrameStall::tick`] says so once, and the window
-//! manager restarts Android ([`restart_android`]), opens the apps that had windows again,
-//! and tells the user ([`Notice`]). The time counts from the latest GPU event, so a renderer
+//! manager restarts the guest, opens the apps that had windows again, and tells the user. The time counts from the latest GPU event, so a renderer
 //! that takes long to make its device again (24 s has been seen) is not mistaken for a guest
 //! that does not recover.
 //!
-//! Restarting Android is the whole guest: its compositor, the apps and the graphics streams
-//! all start fresh, which is what brought the frames back on that PC. A guest that stalls
-//! again and again would be restarted for ever, so Android is restarted at most
+//! Restarting the guest starts all of it fresh: its compositor, the apps and the graphics
+//! streams, which is what brought the frames back on that PC. A guest that stalls
+//! again and again would be restarted for ever, so the guest is restarted at most
 //! [`RESTARTS`] times in [`RESTART_WINDOW`]; past that the user is told to restart it.
 
 use std::collections::BTreeMap;
@@ -42,7 +41,7 @@ use crate::ui_language::UiLanguage;
 /// before the guest's compositor is taken not to recover.
 pub const STALL_AFTER: Duration = Duration::from_secs(30);
 
-/// How many times Android is restarted for a stalled compositor in [`RESTART_WINDOW`].
+/// How many times the guest is restarted for a stalled compositor in [`RESTART_WINDOW`].
 pub const RESTARTS: usize = 2;
 
 /// The time the restarts are counted over.
@@ -73,8 +72,8 @@ pub struct Stall {
 }
 
 impl Stall {
-    /// Why, in words for the log.
-    pub fn reason(&self) -> String {
+    /// Why, in words for the log, which call the guest `guest`.
+    pub fn reason(&self, guest: &str) -> String {
         let windows = self
             .windows
             .iter()
@@ -82,10 +81,10 @@ impl Stall {
             .collect::<Vec<_>>()
             .join(", ");
         let what = if self.restart {
-            "Android is restarted so its apps draw again".to_string()
+            format!("{guest} is restarted so its apps draw again")
         } else {
             format!(
-                "Android was restarted for this {RESTARTS} times in the last {} minutes \
+                "{guest} was restarted for this {RESTARTS} times in the last {} minutes \
                  already, so it is left as it is",
                 RESTART_WINDOW.as_secs() / 60
             )
@@ -97,9 +96,16 @@ impl Stall {
             self.waited.as_secs()
         )
     }
+}
 
+/// What the user is told of a stalled guest compositor ([`Stall`]).
+pub trait StallNotice {
     /// What the user is told of it.
-    pub fn notice(&self) -> Notice {
+    fn notice(&self) -> Notice;
+}
+
+impl StallNotice for Stall {
+    fn notice(&self) -> Notice {
         if self.restart {
             Notice::Restarting
         } else {
@@ -686,9 +692,11 @@ mod tests {
         assert_eq!(stall.notice(), Notice::Restarting);
         assert!(stall.waited >= STALL_AFTER);
         assert!(
-            stall.reason().contains("no task window has had a frame"),
+            stall
+                .reason("Android")
+                .contains("no task window has had a frame"),
             "{}",
-            stall.reason()
+            stall.reason("Android")
         );
         // Said once: the restart that follows does not start another.
         assert!(!watch.waiting());
@@ -792,9 +800,9 @@ mod tests {
         );
         assert_eq!(third.notice(), Notice::GaveUp);
         assert!(
-            third.reason().contains("left as it is"),
+            third.reason("Android").contains("left as it is"),
             "{}",
-            third.reason()
+            third.reason("Android")
         );
         // An hour after the first restarts, Android is restarted again.
         watch.gpu_reset(after(start, 3700), 0);

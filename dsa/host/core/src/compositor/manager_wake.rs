@@ -58,19 +58,19 @@ impl<E: Send + 'static> ManagerWake<E> {
     }
 }
 
-impl<L: Send + 'static> ManagerWake<ManagerEvent<L>> {
+impl<L: Send + 'static, A: Send + 'static, R: Send + 'static> ManagerWake<ManagerEvent<L, A, R>> {
     /// A wake that sends [`ManagerEvent::Look`].
-    pub fn look(events: &Sender<ManagerEvent<L>>) -> ManagerWake<ManagerEvent<L>> {
+    pub fn look(events: &Sender<ManagerEvent<L, A, R>>) -> ManagerWake<ManagerEvent<L, A, R>> {
         ManagerWake::new(events, || ManagerEvent::Look)
     }
 
     /// A wake that sends [`ManagerEvent::CoversChanged`].
-    pub fn covers(events: &Sender<ManagerEvent<L>>) -> ManagerWake<ManagerEvent<L>> {
+    pub fn covers(events: &Sender<ManagerEvent<L, A, R>>) -> ManagerWake<ManagerEvent<L, A, R>> {
         ManagerWake::new(events, || ManagerEvent::CoversChanged)
     }
 
     /// A wake that sends [`ManagerEvent::MonitorsChanged`].
-    pub fn monitors(events: &Sender<ManagerEvent<L>>) -> ManagerWake<ManagerEvent<L>> {
+    pub fn monitors(events: &Sender<ManagerEvent<L, A, R>>) -> ManagerWake<ManagerEvent<L, A, R>> {
         ManagerWake::new(events, || ManagerEvent::MonitorsChanged)
     }
 }
@@ -81,7 +81,7 @@ mod tests {
 
     #[test]
     fn nfr3_rings_before_the_loop_takes_its_wake_send_one_event() {
-        let (tx, rx) = std::sync::mpsc::channel::<ManagerEvent<()>>();
+        let (tx, rx) = std::sync::mpsc::channel::<ManagerEvent<(), (), ()>>();
         let wake = ManagerWake::look(&tx);
         wake.ring();
         wake.ring();
@@ -99,7 +99,7 @@ mod tests {
 
     #[test]
     fn nfr3_each_kind_of_wake_is_taken_on_its_own() {
-        let (tx, rx) = std::sync::mpsc::channel::<ManagerEvent<()>>();
+        let (tx, rx) = std::sync::mpsc::channel::<ManagerEvent<(), (), ()>>();
         let covers = ManagerWake::covers(&tx);
         let monitors = ManagerWake::monitors(&tx);
         covers.ring();

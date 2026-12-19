@@ -1,9 +1,9 @@
 //! How an app's window program ended, and whether its windows come back.
 //!
 //! A window program that ends because the user ended it (from Task Manager, say) or because
-//! its last window closed takes its windows with it, and Android ends their tasks, as any
+//! its last window closed takes its windows with it, and the guest ends their tasks, as any
 //! program's windows close with it. A window program that crashed is another matter: the
-//! user did nothing, and the app's tasks are still running in Android. So the window manager
+//! user did nothing, and the app's tasks are still running in the guest. So the window manager
 //! starts the program again and opens its windows for the same tasks, which keep running.
 //!
 //! A crash is told apart by the program's exit code: Windows ends a program that an exception

@@ -6,7 +6,7 @@ use super::*;
 use crate::app_windows::AppWindowSettings;
 use crate::compositor::window_hosts::{MediaButton, MenuAction};
 use crate::keys::KeysOutcome;
-use crate::tasks::{Bounds, Task};
+use crate::tasks::{AppInfo, Bounds, PinShortcutRequest, Task, TaskEvent};
 
 /// A platform that records what it is asked, with a clock the tests move.
 #[derive(Default)]
@@ -73,6 +73,8 @@ impl Fake {
 }
 
 impl Platform for Fake {
+    type App = AppInfo;
+    type PinRequest = PinShortcutRequest;
     type Link = ();
     type Records = ();
 
@@ -334,7 +336,7 @@ fn task(task_id: i32) -> Task {
 }
 
 /// One event, and the loop's wake after it, as the platform's loop does.
-fn step(manager: &mut Manager<Fake>, event: ManagerEvent<()>) {
+fn step(manager: &mut Manager<Fake>, event: ManagerEvent<(), AppInfo, PinShortcutRequest>) {
     manager.handle(event);
     manager.after_wake();
 }

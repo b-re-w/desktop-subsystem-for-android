@@ -87,7 +87,9 @@ use dsa_host_core::accept_wait::accept_until_stopped;
 use dsa_host_core::android_presence::SharedPresence;
 use dsa_host_core::app_audio::{self, AppStream, AppVolumes};
 use dsa_host_core::audio::{serve_port as serve_audio_port, AudioDevice, AUDIO_PORT};
-use dsa_host_core::compositor::frame_stall::{restart_in_background, SharedConnector, Stall};
+use dsa_host_core::compositor::frame_stall::{
+    restart_in_background, SharedConnector, Stall, StallNotice,
+};
 use dsa_host_core::compositor::idle_device::IdleDevice;
 use dsa_host_core::compositor::resize_queue::DrawnFrames;
 use dsa_host_core::compositor::{

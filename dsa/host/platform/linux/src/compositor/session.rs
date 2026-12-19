@@ -17,7 +17,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dsa_host_core::compositor::frame_stall::{restart_in_background, FrameStall, Stall};
+use dsa_host_core::compositor::frame_stall::{
+    restart_in_background, FrameStall, Stall, StallNotice,
+};
 use dsa_host_core::compositor::gpu_reset::{GpuResetWindows, Report};
 use dsa_host_core::compositor::resize_queue::{DrawnFrames, ResizeQueue};
 use dsa_host_core::compositor::shown_windows::ShownWindows;
@@ -1476,7 +1478,7 @@ impl Main {
         let Some(stall) = self.stall.tick(now, &shown, self.frames_shown) else {
             return;
         };
-        log(&stall.reason());
+        log(&stall.reason(dsa_host_core::IDENTITY.guest));
         let mut packages = self.windows.window_packages();
         for package in self.resets.kept_packages() {
             if !packages.contains(&package) {

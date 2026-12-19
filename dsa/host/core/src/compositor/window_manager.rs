@@ -25,8 +25,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
-use crate::app_windows::AppWindows;
-use crate::background::MediaCommand;
 use crate::compositor::blank_windows::BlankWatch;
 use crate::compositor::caption::CaptionBand;
 use crate::compositor::frame_stall::{FrameStall, Stall};
@@ -35,24 +33,42 @@ use crate::compositor::manager_looks::{earliest, ManagerLooks};
 use crate::compositor::program_exit::CrashRestarts;
 use crate::compositor::resize_queue::DrawnFrames;
 use crate::compositor::shown_windows::{CoverWatch, ShownWindows};
-use crate::compositor::task_windows::{TaskWindows, WindowChange};
-use crate::compositor::window_hosts::{
-    FromHost, HostAction, HostId, MediaButtons, MenuWork, ToHost, WindowHosts,
-};
+use crate::compositor::task_windows::WindowChange;
+use crate::compositor::window_hosts::{FromHost, HostId, MediaButtons, MenuWork, ToHost};
 use crate::compositor::window_monitor::{opening_monitor, ClosedSize, DesktopMonitor};
-use crate::tasks::{AppInfo, PinShortcutRequest, TaskEvent, TaskRequest};
+use dsx_window::app_windows::AppWindows;
+use dsx_window::compositor::window_hosts::HostedApp;
+use dsx_window::media::MediaCommand;
+use dsx_window::tasks::TaskRequest;
+
+/// The tasks of the platform's guest and their windows.
+type TaskWindows<P> = dsx_window::compositor::task_windows::TaskWindows<
+    <P as Platform>::App,
+    <P as Platform>::PinRequest,
+>;
+
+/// The window hosts of the platform's guest's apps.
+type WindowHosts<P> = dsx_window::compositor::window_hosts::WindowHosts<<P as Platform>::App>;
+
+/// What the platform must do for the window hosts of its guest's apps.
+type HostAction<P> = dsx_window::compositor::window_hosts::HostAction<<P as Platform>::App>;
+
+/// A change to the guest's tasks, with the apps and shortcut requests of the platform's guest.
+type TaskEvent<P> = dsx_window::tasks::TaskEvent<<P as Platform>::App, <P as Platform>::PinRequest>;
 
 /// The least time between two looks at which task windows are covered by other windows: a
 /// window dragged over them moves many times a second, and one look a second follows it.
 pub const COVERS_CHECK: Duration = Duration::from_secs(1);
 
 /// What the manager is told. `L` is what the platform keeps of a window host's connection,
-/// handed to it when the window host attaches ([`Platform::attached`]).
-pub enum ManagerEvent<L> {
+/// handed to it when the window host attaches ([`Platform::attached`]); `A` and `R` are the
+/// guest's apps and its apps' requests for a shortcut on the desktop ([`Platform::App`],
+/// [`Platform::PinRequest`]).
+pub enum ManagerEvent<L, A, R> {
     /// A new watch began; these are the guest's tasks now.
-    Sync(Vec<TaskEvent>),
+    Sync(Vec<dsx_window::tasks::TaskEvent<A, R>>),
     /// A change to the guest's tasks. Boxed, as an app's event carries its icons.
-    Task(Box<TaskEvent>),
+    Task(Box<dsx_window::tasks::TaskEvent<A, R>>),
     /// The service cannot be reached, so the guest's tasks are unknown.
     Lost,
     /// The request to end a task whose window the user closed did not reach the guest.
@@ -128,6 +144,10 @@ pub struct Focus {
 
 /// What the manager needs done outside itself, on the host's operating system.
 pub trait Platform {
+    /// What the guest says of one of its apps: its name and icons, which its windows show.
+    type App: HostedApp;
+    /// An app's request to put one of its shortcuts on the desktop.
+    type PinRequest;
     /// What the platform keeps of a window host's connection.
     type Link;
     /// Where the platform remembers each app's last window.
@@ -140,7 +160,8 @@ pub trait Platform {
 
     /// Starts the window program of `package`, named and drawn as `app` when it is known, and
     /// says which icon it shows. The program then connects by itself.
-    fn start_host(&mut self, package: &str, app: Option<&AppInfo>) -> Result<ProgramIcon, String>;
+    fn start_host(&mut self, package: &str, app: Option<&Self::App>)
+        -> Result<ProgramIcon, String>;
     /// A window program was started and is about to connect.
     fn host_starting(&mut self);
     /// The window host on `host` connected; `link` is its connection.
@@ -162,7 +183,7 @@ pub trait Platform {
     /// The window program of `package` no longer runs, and `app` is the app's name and icon as
     /// the guest last gave them: a program that could not take them while it ran takes them
     /// now.
-    fn host_ended(&mut self, package: &str, app: Option<&AppInfo>);
+    fn host_ended(&mut self, package: &str, app: Option<&Self::App>);
     /// The process of `package`'s last window program has ended.
     fn host_exited(&mut self, package: &str);
     /// Whether a window program that ended with `exit` crashed, `exit` being how the program
@@ -173,9 +194,9 @@ pub trait Platform {
     /// Sends `request` to the guest. False when requests no longer reach it.
     fn request(&mut self, request: TaskRequest) -> bool;
     /// The apps installed in the guest changed.
-    fn installed(&mut self, apps: &[AppInfo]);
+    fn installed(&mut self, apps: &[Self::App]);
     /// An app asks for one of its shortcuts on the desktop.
-    fn pin_requested(&mut self, request: &PinShortcutRequest);
+    fn pin_requested(&mut self, request: &Self::PinRequest);
     /// Opens the settings app on the Apps page at `package`, as a window's App Info does.
     fn open_app_page(&mut self, package: &str) -> Result<(), String>;
     /// A media button of one of `package`'s windows was pressed: `command` goes to the app's
@@ -270,7 +291,7 @@ pub trait Platform {
 
 /// The window manager's state.
 pub struct Manager<P: Platform> {
-    windows: TaskWindows,
+    windows: TaskWindows<P>,
     /// The windows kept through a GPU reset, and which task each shows.
     resets: GpuResetWindows,
     /// How often each app's window program started again after a crash lately.
@@ -283,7 +304,7 @@ pub struct Manager<P: Platform> {
     /// change is a GPU reset.
     gpu_generation: u64,
     renderer_generation: u64,
-    hosts: WindowHosts,
+    hosts: WindowHosts<P>,
     /// The package each window host that connected said it shows, until its connection ends.
     host_packages: HashMap<HostId, String>,
     shown: ShownWindows,
@@ -317,14 +338,14 @@ impl<P: Platform> Manager<P> {
         let covers_checked = platform.now();
         let looks = ManagerLooks::new(platform.now());
         Manager {
-            windows: TaskWindows::new(),
+            windows: TaskWindows::<P>::new(),
             resets: GpuResetWindows::new(),
             crashes: CrashRestarts::new(),
             stall: FrameStall::new(),
             blank,
             gpu_generation,
             renderer_generation,
-            hosts: WindowHosts::new(),
+            hosts: WindowHosts::<P>::new(),
             host_packages: HashMap::new(),
             shown: ShownWindows::new(),
             covers: CoverWatch::default(),
@@ -382,7 +403,7 @@ impl<P: Platform> Manager<P> {
     /// Takes one event. Then, since a window that closed or an app's setting that changed may
     /// change whether the last active window keeps its focus, the focus is told again, and
     /// the next look is armed.
-    pub fn handle(&mut self, event: ManagerEvent<P::Link>) {
+    pub fn handle(&mut self, event: ManagerEvent<P::Link, P::App, P::PinRequest>) {
         self.event(event);
         self.focus_changed();
         self.looks.arm();
@@ -418,14 +439,19 @@ impl<P: Platform> Manager<P> {
         self.platform.log(line);
     }
 
+    /// The guest's name as people call it, for the log.
+    fn guest_name() -> &'static str {
+        <P::App as HostedApp>::guest().name
+    }
+
     /// Tells the task rules the DPI of the monitor each new task's window opens on, and the
     /// size its app's last window closed at there, before they decide its window: the same
     /// monitor its window host puts it on.
-    fn note_opening_monitors(&mut self, events: &[TaskEvent]) {
+    fn note_opening_monitors(&mut self, events: &[TaskEvent<P>]) {
         let mut monitors: Option<Vec<DesktopMonitor>> = None;
         let records = self.platform.records();
         for event in events {
-            let TaskEvent::Updated(task) = event else {
+            let TaskEvent::<P>::Updated(task) = event else {
                 continue;
             };
             if task.is_overlay() || self.windows.package_of(task.task_id).is_some() {
@@ -468,19 +494,19 @@ impl<P: Platform> Manager<P> {
 
     /// What an app's event asks of the window hosts and the platform before the task rules
     /// take it.
-    fn app_event(&mut self, event: &TaskEvent, now: Instant) {
+    fn app_event(&mut self, event: &TaskEvent<P>, now: Instant) {
         match event {
-            TaskEvent::App(app) => {
+            TaskEvent::<P>::App(app) => {
                 let actions = self.hosts.app(app, now);
                 self.carry_out(actions);
             }
-            TaskEvent::Installed(apps) => self.platform.installed(apps),
-            TaskEvent::PinShortcut(request) => self.platform.pin_requested(request),
+            TaskEvent::<P>::Installed(apps) => self.platform.installed(apps),
+            TaskEvent::<P>::PinShortcut(request) => self.platform.pin_requested(request),
             _ => {}
         }
     }
 
-    fn event(&mut self, event: ManagerEvent<P::Link>) {
+    fn event(&mut self, event: ManagerEvent<P::Link, P::App, P::PinRequest>) {
         let now = self.platform.now();
         match event {
             ManagerEvent::Sync(current) => {
@@ -497,7 +523,7 @@ impl<P: Platform> Manager<P> {
             ManagerEvent::Task(event) => {
                 self.app_event(&event, now);
                 // An app opened again opens its windows that never showed.
-                if let TaskEvent::Launched { package_name } = &*event {
+                if let TaskEvent::<P>::Launched { package_name } = &*event {
                     let actions = self.hosts.launched(package_name);
                     self.carry_out(actions);
                 }
@@ -521,8 +547,9 @@ impl<P: Platform> Manager<P> {
             }
             ManagerEvent::CloseFailed(task_id) => {
                 self.log(&format!(
-                    "the request to end task {task_id} did not reach Android; its window \
-                     opens again"
+                    "the request to end task {task_id} did not reach {}; its window opens \
+                     again",
+                    Self::guest_name()
                 ));
                 let changes = self.windows.close_failed(task_id);
                 self.change(changes, now);
@@ -586,7 +613,7 @@ impl<P: Platform> Manager<P> {
         let crashed =
             exit.is_some_and(|exit| self.platform.ended_by_crash(exit)) && !tasks.is_empty();
         // A program that crashed did not mean its windows to close: it starts again and opens
-        // them for the same tasks, which go on in Android. A GPU reset is one way a window
+        // them for the same tasks, which go on in the guest. A GPU reset is one way a window
         // program can crash, and the app must not end with it.
         let restart = crashed
             && package
@@ -623,8 +650,9 @@ impl<P: Platform> Manager<P> {
         }
         if !tasks.is_empty() {
             self.log(&format!(
-                "a window program ended with task windows {tasks:?} open; they close, and \
-                 Android ends their tasks"
+                "a window program ended with task windows {tasks:?} open; they close, and {} \
+                 ends their tasks",
+                Self::guest_name()
             ));
         }
         for window in tasks {
@@ -639,7 +667,7 @@ impl<P: Platform> Manager<P> {
                 self.focus_changed();
             }
             // Ending an app's window program closes its windows, as ending any program does:
-            // Android ends their tasks.
+            // the guest ends their tasks.
             self.user_closed(task_id, now);
         }
         self.program_ended(host);
@@ -720,7 +748,7 @@ impl<P: Platform> Manager<P> {
                 ));
                 self.windows.window_held(task_id, held);
             }
-            // How large the window may turn on its monitor, for the size Android is told in
+            // How large the window may turn on its monitor, for the size the guest is told in
             // advance for an activity of the other orientation.
             FromHost::Room {
                 task_id,
@@ -739,7 +767,7 @@ impl<P: Platform> Manager<P> {
                     None => {}
                 }
             }
-            // How a window took the keys of `dsa key`: the service answers the press.
+            // How a window took the keys the command line pressed: the service answers the press.
             FromHost::KeysAnswered {
                 press_id, outcome, ..
             } => self.request(vec![TaskRequest::AnswerKeys { press_id, outcome }]),
@@ -749,9 +777,10 @@ impl<P: Platform> Manager<P> {
                     return;
                 };
                 if !self.platform.media_pressed(package, command) {
-                    self.log(
-                        "the media controls have ended; a media button does not reach Android",
-                    );
+                    self.log(&format!(
+                        "the media controls have ended; a media button does not reach {}",
+                        Self::guest_name()
+                    ));
                 }
             }
         }
@@ -784,7 +813,10 @@ impl<P: Platform> Manager<P> {
     fn request(&mut self, requests: Vec<TaskRequest>) {
         for request in requests {
             if !self.platform.request(request) {
-                self.log("the request thread has ended; a window's change does not reach Android");
+                self.log(&format!(
+                    "the request thread has ended; a window's change does not reach {}",
+                    Self::guest_name()
+                ));
                 return;
             }
         }
@@ -876,7 +908,7 @@ impl<P: Platform> Manager<P> {
             reset = true;
         }
         // It changes the moment the renderer finds its device lost, so the reset is followed
-        // long before the window manager's own device fails, and before Android ends a task
+        // long before the window manager's own device fails, and before the guest ends a task
         // that lost its rendering.
         let generation = self.platform.renderer_generation();
         if generation != self.renderer_generation {
@@ -893,14 +925,14 @@ impl<P: Platform> Manager<P> {
 
     /// After a GPU reset, looks whether the guest draws again: when no task window has had a
     /// frame for long, its compositor did not recover, and the platform tells the user and
-    /// restarts Android, with the apps that had windows opened again.
+    /// restarts the guest, with the apps that had windows opened again.
     fn follow_frame_stall(&mut self, now: Instant) {
         let shown = self.shown.shown_among(&self.windows.windows());
         let frames = self.platform.frames_shown();
         let Some(stall) = self.stall.tick(now, &shown, frames) else {
             return;
         };
-        self.log(&stall.reason());
+        self.log(&stall.reason(Self::guest_name()));
         let mut packages = self.windows.window_packages();
         for package in self.resets.kept_packages() {
             if !packages.contains(&package) {
@@ -1066,10 +1098,10 @@ impl<P: Platform> Manager<P> {
         self.platform.close_frames(window);
     }
 
-    fn carry_out(&mut self, actions: Vec<HostAction>) {
+    fn carry_out(&mut self, actions: Vec<HostAction<P>>) {
         for action in actions {
             match action {
-                HostAction::Start { package, app } => {
+                HostAction::<P>::Start { package, app } => {
                     match self.platform.start_host(&package, app.as_deref()) {
                         Err(why) => {
                             self.log(&format!(
@@ -1087,7 +1119,7 @@ impl<P: Platform> Manager<P> {
                         }
                     }
                 }
-                HostAction::Send { host, message } => {
+                HostAction::<P>::Send { host, message } => {
                     if !self.platform.connected(host) {
                         continue;
                     }
@@ -1129,7 +1161,7 @@ impl<P: Platform> Manager<P> {
                         self.platform.hand_over_frames(host, *task_id);
                     }
                 }
-                HostAction::Launch { package, shortcut } => {
+                HostAction::<P>::Launch { package, shortcut } => {
                     let request = match shortcut {
                         Some(shortcut_id) => TaskRequest::LaunchShortcut {
                             package_name: package,
@@ -1143,13 +1175,13 @@ impl<P: Platform> Manager<P> {
                         self.log("the request thread has ended; an app cannot be started");
                     }
                 }
-                HostAction::Disconnect { host, why } => {
+                HostAction::<P>::Disconnect { host, why } => {
                     if self.platform.connected(host) {
                         self.log(&format!("closing an app window program: {why}"));
                     }
                     self.platform.disconnect(host);
                 }
-                HostAction::Reopen { window } => {
+                HostAction::<P>::Reopen { window } => {
                     // A window kept through a GPU reset waits for its app's next task instead.
                     let Some(task_id) = self.resets.task_of(window) else {
                         continue;
@@ -1169,7 +1201,7 @@ impl<P: Platform> Manager<P> {
     /// Tells the guest when which windows are shown changed, so it can sleep or wake, and the
     /// platform where each display's frames go and which windows there are.
     fn publish(&mut self) {
-        // A press of `dsa key` that no window can take is answered so.
+        // A press from the command line that no window can take is answered so.
         let mut answers = self.windows.take_key_answers();
         answers.extend(self.hosts.take_key_answers());
         self.request(answers);
