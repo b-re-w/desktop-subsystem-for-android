@@ -72,7 +72,7 @@
 # downloads its pinned sources once into .scratch/geodata in the repository.
 #
 # --placeholder-kernel puts an empty kernel in the package, for testing the package before a
-# kernel is built. An image folder is one made by dsa/guest/image/make-image.py, with its
+# kernel is built. An image folder is one made by subsystems/dsa/guest/image/make-image.py, with its
 # image.json.
 #
 # The service updates the Android image itself, as on every host: the package itself is

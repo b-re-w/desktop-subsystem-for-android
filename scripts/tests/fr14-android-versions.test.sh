@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The supported Android versions are written once, in dsa/android-versions.json. The image
+# The supported Android versions are written once, in subsystems/dsa/android-versions.json. The image
 # inputs, both image workflows and the README rows that name the versions must say the same,
 # so a new major is added in one place and every other place is caught if it is left behind.
 set -euo pipefail
@@ -21,18 +21,18 @@ def fail(message):
     failed = True
 
 
-supported = sorted(set(json.load(open("dsa/android-versions.json"))["supported_majors"]))
+supported = sorted(set(json.load(open("subsystems/dsa/android-versions.json"))["supported_majors"]))
 if len(supported) != 2:
-    fail(f"dsa/android-versions.json names {supported}; DSA supports exactly the latest two majors")
+    fail(f"subsystems/dsa/android-versions.json names {supported}; DSA supports exactly the latest two majors")
 
 
 def check(where, found):
     if sorted(set(found)) != supported:
-        fail(f"{where} names Android {sorted(set(found))}, but dsa/android-versions.json says {supported}")
+        fail(f"{where} names Android {sorted(set(found))}, but subsystems/dsa/android-versions.json says {supported}")
 
 
-inputs = json.load(open("dsa/guest/image/inputs.json"))["images"]
-check("dsa/guest/image/inputs.json", [image["android_major"] for image in inputs])
+inputs = json.load(open("subsystems/dsa/guest/image/inputs.json"))["images"]
+check("subsystems/dsa/guest/image/inputs.json", [image["android_major"] for image in inputs])
 
 release = open(".github/workflows/release-image.yml").read()
 matrix = re.findall(r"^\s+android: \[([0-9, ]+)\]", release, re.M)
@@ -40,8 +40,8 @@ if not matrix:
     fail(".github/workflows/release-image.yml has no android matrix")
 for line in matrix:
     check(".github/workflows/release-image.yml (matrix)", [int(m) for m in line.split(",")])
-if "dsa/android-versions.json" not in release:
-    fail(".github/workflows/release-image.yml does not take the supported versions from dsa/android-versions.json")
+if "subsystems/dsa/android-versions.json" not in release:
+    fail(".github/workflows/release-image.yml does not take the supported versions from subsystems/dsa/android-versions.json")
 
 test = open(".github/workflows/test-image.yml").read()
 options = re.search(r"\n      android:\n(?:        .*\n)*?        options:\n((?:          - .*\n)+)", test)

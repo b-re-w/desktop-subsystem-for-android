@@ -136,7 +136,7 @@ fn nfr7_licence_bundle_lists_every_rust_crate_in_cargo_lock() {
 #[test]
 fn nfr7_no_wsa_binaries_in_payload_or_image_inputs() {
     let dsa_dir = dsa_root();
-    let inputs_path = dsa_dir.join("guest/image/inputs.json");
+    let inputs_path = dsa_dir.join("../subsystems/dsa/guest/image/inputs.json");
     let inputs_content = std::fs::read_to_string(&inputs_path)
         .unwrap_or_else(|e| panic!("reading {}: {e}", inputs_path.display()));
 

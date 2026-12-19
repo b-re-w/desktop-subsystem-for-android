@@ -116,7 +116,7 @@ cargo build -p dsa-host-windows --release
 - 安装程序：`dsa/host/platform/windows/installer/README.md`
 - Windows 主机：`dsa/host/platform/windows/README.md`
 - 客户机内核：`dsa/kernel/`
-- Android 映像和客户机组件：`dsa/guest/`
+- Android 映像和客户机组件：`subsystems/dsa/guest/`
 - 图形路径：`dsa/graphics/`
 
 上游项目（AOSP、gfxstream、内核）不会被直接收录到本仓库中：
@@ -460,7 +460,7 @@ Linux 版本尚未发布。macOS 主机目前还不导出应用树。
 | `dsa/host/platform/windows/` | Windows 主机、窗口管理器、安装程序和 DSA Settings |
 | `dsa/host/platform/linux/`、`macos/`、`unix/` | Linux 和 macOS 主机及其共享部分 |
 | `dsa/graphics/` | Vulkan 远程调用，以 gfxstream 为基础 |
-| `dsa/guest/` | 代理、hwcomposer、HAL 服务和映像配置 |
+| `subsystems/dsa/guest/` | 代理、hwcomposer、HAL 服务和映像配置 |
 | `dsa/kernel/` | 客户机内核配置和构建 |
 | `scripts/tests/` | 仓库检查 |
 | `.github/` | CI 工作流、发布脚本和 README 使用的资源 |

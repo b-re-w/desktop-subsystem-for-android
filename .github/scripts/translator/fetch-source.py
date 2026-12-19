@@ -1,9 +1,9 @@
 """Fetches the reduced AOSP tree one Digitalis version is built from, as
-dsa/guest/arm-translation/digitalis-lock.json pins it, or the tree the patched framework is
-built from, as dsa/guest/framework/framework-lock.json pins it (--lock).
+subsystems/dsa/guest/arm-translation/digitalis-lock.json pins it, or the tree the patched framework is
+built from, as subsystems/dsa/guest/framework/framework-lock.json pins it (--lock).
 
     fetch-source.py --android android17 --top <tree> [--jobs 8]
-    fetch-source.py --lock dsa/guest/framework/framework-lock.json --android android17 --top <tree>
+    fetch-source.py --lock subsystems/dsa/guest/framework/framework-lock.json --android android17 --top <tree>
 
 Instead of repo, each project is fetched at its pinned commit alone: one commit deep, and for
 a project the lock fetches in part, with blobs left on the server until git's sparse checkout
@@ -23,8 +23,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(REPO / "dsa/guest/arm-translation"))
-sys.path.insert(0, str(REPO / "dsa/guest/framework"))
+sys.path.insert(0, str(REPO / "subsystems/dsa/guest/arm-translation"))
+sys.path.insert(0, str(REPO / "subsystems/dsa/guest/framework"))
 import digitalis_lock  # noqa: E402
 import framework_lock  # noqa: E402
 

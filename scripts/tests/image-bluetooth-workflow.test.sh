@@ -5,7 +5,7 @@
 set -euo pipefail
 
 workflow="$(cd "$(dirname "$0")/../.." && pwd)/.github/workflows/test-image.yml"
-grep -Fq 'dsa/guest/bluetooth/build.sh' "$workflow"
+grep -Fq 'subsystems/dsa/guest/bluetooth/build.sh' "$workflow"
 grep -Fq 'guest-bluetooth-hal' "$workflow"
 grep -Fq 'Verify the Bluetooth HAL links only the platform' "$workflow"
 grep -Fq 'libbinder_ndk.so libc.so libcrypto.so libdl.so liblog.so' "$workflow"
@@ -13,7 +13,7 @@ grep -Fq -- '--executable .scratch/bluetooth-hal/dsa-bluetooth' "$workflow"
 grep -Fq -- '--bluetooth-hal .scratch/bluetooth-hal/dsa-bluetooth' "$workflow"
 
 release="$(dirname "$workflow")/release-image.yml"
-grep -Fq 'dsa/guest/bluetooth/build.sh' "$release"
+grep -Fq 'subsystems/dsa/guest/bluetooth/build.sh' "$release"
 grep -Fq 'guest-bluetooth-hal' "$release"
 grep -Fq -- '--executable .scratch/bluetooth-hal/dsa-bluetooth' "$release"
 grep -Fq -- '--bluetooth-hal .scratch/bluetooth-hal/dsa-bluetooth' "$release"

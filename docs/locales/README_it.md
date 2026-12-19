@@ -115,7 +115,7 @@ Le altre parti hanno una propria build, descritta accanto a esse:
 - il programma di installazione: `dsa/host/platform/windows/installer/README.md`
 - l'host Windows: `dsa/host/platform/windows/README.md`
 - il kernel guest: `dsa/kernel/`
-- l'immagine Android e i componenti guest: `dsa/guest/`
+- l'immagine Android e i componenti guest: `subsystems/dsa/guest/`
 - il percorso grafico: `dsa/graphics/`
 
 I progetti upstream (AOSP, gfxstream, il kernel) non sono inclusi nel repository: degli script
@@ -486,7 +486,7 @@ sentito e che cosa si aspettava. Un pacchetto di diagnostica creato con
 | `dsa/host/platform/windows/` | L'host Windows, il window manager, il programma di installazione e DSA Settings |
 | `dsa/host/platform/linux/`, `macos/`, `unix/` | Gli host Linux e macOS e ciò che hanno in comune |
 | `dsa/graphics/` | Il remoting Vulkan, a partire da gfxstream |
-| `dsa/guest/` | L'agente, l'hwcomposer, i servizi HAL e la configurazione dell'immagine |
+| `subsystems/dsa/guest/` | L'agente, l'hwcomposer, i servizi HAL e la configurazione dell'immagine |
 | `dsa/kernel/` | La configurazione e la build del kernel guest |
 | `scripts/tests/` | I controlli del repository |
 | `.github/` | Workflow di CI, script di rilascio e risorse del README |

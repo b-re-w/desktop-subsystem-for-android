@@ -1500,7 +1500,7 @@ mod tests {
         // the Google image may add one, as the Play Store does, and Android still starts.
         let manifest = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../guest/agent/src/main/AndroidManifest.xml"),
+                .join("../../../subsystems/dsa/guest/agent/src/main/AndroidManifest.xml"),
         )
         .unwrap();
         let action = format!(

@@ -37,7 +37,7 @@ while read -r dir; do
 done < "$here/device/headers/include-dirs.txt"
 
 cd "$top"
-uv run "$repo/dsa/guest/arm-translation/assemble-digitalis.py" targets \
+uv run "$repo/subsystems/dsa/guest/arm-translation/assemble-digitalis.py" targets \
   --config-mk frameworks/libs/binary_translation/berberis_config.mk \
   --product-out "out/target/product/$product" > "$top/.dsa-targets"
 echo "building $(wc -l < "$top/.dsa-targets") files and berberis_arm64_host_tests"

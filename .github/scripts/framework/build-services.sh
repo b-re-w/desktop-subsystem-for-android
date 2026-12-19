@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds services.jar with DSA's patches (the window manager, package manager and WebView
-# service changes in dsa/guest/framework/patches/frameworks/base), and framework.jar with the
+# service changes in subsystems/dsa/guest/framework/patches/frameworks/base), and framework.jar with the
 # change that rebuilds the views of a task set to forced system scaling at its new density, in a
 # tree fetch-source.py made from the services lock (framework_lock.py services-lock): every
 # project the published build's manifest syncs by default, each at the manifest's commit.
@@ -88,7 +88,7 @@ android="$2"
 out="$3"
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
-lock="$repo/dsa/guest/framework/framework-lock.json"
+lock="$repo/subsystems/dsa/guest/framework/framework-lock.json"
 minutes="${DSA_BUILD_MINUTES:-280}"
 deadline=$(( SECONDS + minutes * 60 ))
 jobs="${DSA_SERVICES_JOBS:-2}"
@@ -239,9 +239,9 @@ build() {
 }
 
 # Every patch, the ones to Java sources included: the whole tree has every file they change.
-uv run "$repo/dsa/guest/framework/apply-patches.py" --android "$android" --top "$top"
+uv run "$repo/subsystems/dsa/guest/framework/apply-patches.py" --android "$android" --top "$top"
 # soong_ui is built from this source when the build starts, so the change is in the first run.
-uv run "$repo/dsa/guest/framework/framework_lock.py" soong-memory-limit "$top/build/soong/ui/build/soong.go"
+uv run "$repo/subsystems/dsa/guest/framework/framework_lock.py" soong-memory-limit "$top/build/soong/ui/build/soong.go"
 # The apps built in the tree (DocumentsUI and the system screens) build only in an Android
 # tree, and this one is the published build's own. Their design files, their patches (and
 # SettingsLib's, which Settings and PermissionController build from, laid over once before them)
@@ -317,14 +317,14 @@ ninja=prebuilts/build-tools/linux-x86/bin/ninja
 
 # What each install rule copies: the module's own output, which the install path is a copy of.
 outputs=""
-[[ "$tree_part" == screens ]] || outputs="$(uv run "$repo/dsa/guest/framework/framework_lock.py" java-outputs)"
+[[ "$tree_part" == screens ]] || outputs="$(uv run "$repo/subsystems/dsa/guest/framework/framework_lock.py" java-outputs)"
 names=()
 jars=()
 while read -r name installed; do
   [[ -n "$name" ]] || continue
   query="$("$ninja" -f "$ninja_file" -t query "$product_out/$installed")" \
     || { echo "::error::ninja knows no rule for $product_out/$installed"; exit 1; }
-  if ! jar="$(uv run "$repo/dsa/guest/framework/framework_lock.py" install-source <<< "$query")"; then
+  if ! jar="$(uv run "$repo/subsystems/dsa/guest/framework/framework_lock.py" install-source <<< "$query")"; then
     head -40 <<< "$query"
     echo "::error::$installed: the build cannot make the module's own jar in place of the install path"
     exit 1
@@ -353,7 +353,7 @@ for app in "${tree_apps[@]}"; do
   else
     query="$("$ninja" -f "$ninja_file" -t query "$product_out/$installed")" \
       || { echo "::error::ninja knows no rule for $product_out/$installed"; exit 1; }
-    if ! apk="$(uv run "$repo/dsa/guest/framework/framework_lock.py" install-source --apk <<< "$query")"; then
+    if ! apk="$(uv run "$repo/subsystems/dsa/guest/framework/framework_lock.py" install-source --apk <<< "$query")"; then
       head -40 <<< "$query"
       echo "::error::$installed: the build cannot make $app's own APK in place of the install path"
       exit 1

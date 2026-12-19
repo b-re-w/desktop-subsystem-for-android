@@ -2,7 +2,7 @@
 # libandroid_runtime, which gives Google Play the computer's memory, and DSA's KeyMint, whose root key of key blobs comes from the DSA host, and
 # services.jar, whose window manager gives a dialog no caption bar inset, with framework.jar,
 # whose views a task set to forced system scaling rebuilds at a new density (the patches in
-# dsa/guest/framework/patches), for each Android version in dsa/guest/framework/framework-lock.json
+# subsystems/dsa/guest/framework/patches), for each Android version in subsystems/dsa/guest/framework/framework-lock.json
 # and each guest architecture, and keeps them as the artifacts the image release lays over the
 # published build (make-image.py --framework).
 #
@@ -59,8 +59,8 @@ on:
   # push:
   #   branches: [develop]
   #   paths:
-  #     - dsa/guest/framework/framework-lock.json
-  #     - dsa/guest/framework/patches/**
+  #     - subsystems/dsa/guest/framework/framework-lock.json
+  #     - subsystems/dsa/guest/framework/patches/**
   #     - dsa/apps/documentsui/**
   #     - dsa/apps/settingslib/**
   #     - dsa/apps/settings/**
@@ -100,7 +100,7 @@ jobs:
           ONLY_ARCH: ${{ inputs.arch }}
         run: |
           # The newest Android first, so its jobs start first.
-          all="$(uv run dsa/guest/framework/framework_lock.py versions | jq -c 'sort_by(ltrimstr("android") | tonumber) | reverse')"
+          all="$(uv run subsystems/dsa/guest/framework/framework_lock.py versions | jq -c 'sort_by(ltrimstr("android") | tonumber) | reverse')"
           if [[ -n "$ONLY_ANDROID" ]]; then
             echo "$all" | jq -e --arg v "$ONLY_ANDROID" 'index($v) != null' >/dev/null \
               || { echo "::error::the lock has no $ONLY_ANDROID; it has $all"; exit 1; }
@@ -119,15 +119,15 @@ jobs:
       # is not would build files that do not match the libraries beside them in the image.
       - name: Check the lock against each build's manifest
         run: |
-          for android in $(uv run dsa/guest/framework/framework_lock.py versions | jq -r '.[]'); do
-            url="$(jq -r --arg a "$android" '.versions[] | select(.android == $a) | .manifest.url' dsa/guest/framework/framework-lock.json)"
+          for android in $(uv run subsystems/dsa/guest/framework/framework_lock.py versions | jq -r '.[]'); do
+            url="$(jq -r --arg a "$android" '.versions[] | select(.android == $a) | .manifest.url' subsystems/dsa/guest/framework/framework-lock.json)"
             curl -fsSL --retry 8 --retry-all-errors -o "$RUNNER_TEMP/manifest-$android.xml" "$url"
-            uv run dsa/guest/framework/framework_lock.py check-manifest "$android" "$RUNNER_TEMP/manifest-$android.xml"
+            uv run subsystems/dsa/guest/framework/framework_lock.py check-manifest "$android" "$RUNNER_TEMP/manifest-$android.xml"
           done
 
       - name: Check the patches apply to the pinned source
         run: |
-          for android in $(uv run dsa/guest/framework/framework_lock.py versions | jq -r '.[]'); do
+          for android in $(uv run subsystems/dsa/guest/framework/framework_lock.py versions | jq -r '.[]'); do
             .github/scripts/framework/check-patches.sh "$android" "$RUNNER_TEMP/patch-check-$android"
           done
 
@@ -169,7 +169,7 @@ jobs:
       - name: Read the pins
         id: pins
         run: |
-          version="$(uv run dsa/guest/framework/framework_lock.py version "$ANDROID_BRANCH")"
+          version="$(uv run subsystems/dsa/guest/framework/framework_lock.py version "$ANDROID_BRANCH")"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "the framework $version for ${{ matrix.arch }}"
 
@@ -190,14 +190,14 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: /tmp/dsa-ccache
-          key: framework-ccache-${{ matrix.android }}-${{ matrix.arch }}-${{ hashFiles('dsa/guest/framework/framework-lock.json') }}-${{ github.run_id }}
+          key: framework-ccache-${{ matrix.android }}-${{ matrix.arch }}-${{ hashFiles('subsystems/dsa/guest/framework/framework-lock.json') }}-${{ github.run_id }}
           restore-keys: |
             framework-ccache-${{ matrix.android }}-${{ matrix.arch }}-
 
       - name: Fetch the pinned source
         run: |
           start=$SECONDS
-          uv run .github/scripts/translator/fetch-source.py --lock dsa/guest/framework/framework-lock.json \
+          uv run .github/scripts/translator/fetch-source.py --lock subsystems/dsa/guest/framework/framework-lock.json \
             --android "$ANDROID_BRANCH" --top "$DSA_TRANSLATOR_WORK/aosp"
           echo "fetched in $(( (SECONDS - start) / 60 )) minutes"
           du -sh "$DSA_TRANSLATOR_WORK/aosp"
@@ -252,7 +252,7 @@ jobs:
         id: collect
         run: |
           out="$DSA_TRANSLATOR_WORK/framework"
-          uv run dsa/guest/framework/collect.py --android "$ANDROID_BRANCH" --arch "${{ matrix.arch }}" \
+          uv run subsystems/dsa/guest/framework/collect.py --android "$ANDROID_BRANCH" --arch "${{ matrix.arch }}" \
             --product-out "$DSA_TRANSLATOR_WORK/aosp/out/target/product/dsa_framework" \
             --top "$DSA_TRANSLATOR_WORK/aosp" --out "$out"
           find "$out" -type f -exec ls -l {} +
@@ -439,14 +439,14 @@ jobs:
 
       - name: Read the pins
         id: pins
-        run: echo "version=$(uv run dsa/guest/framework/framework_lock.py version "$ANDROID_BRANCH")" >> "$GITHUB_OUTPUT"
+        run: echo "version=$(uv run subsystems/dsa/guest/framework/framework_lock.py version "$ANDROID_BRANCH")" >> "$GITHUB_OUTPUT"
 
       - name: Fetch the whole pinned tree
         run: |
           start=$SECONDS
-          url="$(jq -r --arg a "$ANDROID_BRANCH" '.versions[] | select(.android == $a) | .manifest.url' dsa/guest/framework/framework-lock.json)"
+          url="$(jq -r --arg a "$ANDROID_BRANCH" '.versions[] | select(.android == $a) | .manifest.url' subsystems/dsa/guest/framework/framework-lock.json)"
           curl -fsSL --retry 8 --retry-all-errors -o "$RUNNER_TEMP/manifest.xml" "$url"
-          uv run dsa/guest/framework/framework_lock.py services-lock "$ANDROID_BRANCH" "$RUNNER_TEMP/manifest.xml" "$RUNNER_TEMP/services-lock.json"
+          uv run subsystems/dsa/guest/framework/framework_lock.py services-lock "$ANDROID_BRANCH" "$RUNNER_TEMP/manifest.xml" "$RUNNER_TEMP/services-lock.json"
           uv run .github/scripts/translator/fetch-source.py --lock "$RUNNER_TEMP/services-lock.json" \
             --android "$ANDROID_BRANCH" --top "$DSA_TRANSLATOR_WORK/aosp" --jobs 8
           echo "fetched in $(( (SECONDS - start) / 60 )) minutes"
@@ -566,7 +566,7 @@ jobs:
 
       - name: Read the pins
         id: pins
-        run: echo "version=$(uv run dsa/guest/framework/framework_lock.py version "$ANDROID_BRANCH")" >> "$GITHUB_OUTPUT"
+        run: echo "version=$(uv run subsystems/dsa/guest/framework/framework_lock.py version "$ANDROID_BRANCH")" >> "$GITHUB_OUTPUT"
 
       - name: Download the native files
         id: native
@@ -597,7 +597,7 @@ jobs:
         run: |
           out="$RUNNER_TEMP/framework"
           if [[ "$HAVE_SERVICES" == true ]]; then
-            uv run dsa/guest/framework/collect.py --add-services "$RUNNER_TEMP/services" --out "$out"
+            uv run subsystems/dsa/guest/framework/collect.py --add-services "$RUNNER_TEMP/services" --out "$out"
           else
             echo "::warning::the services build made no services.jar, so the image edits the published build's and its dialogs keep the caption bar inset"
           fi

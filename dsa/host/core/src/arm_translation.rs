@@ -194,7 +194,7 @@ pub fn open_package(dir: &Path) -> Result<PackageDir, String> {
     if !is_erofs(&header) {
         return Err(format!(
             "the package's {IMAGE} is not an erofs image; make the package with \
-             dsa/guest/arm-translation/make-package.py"
+             subsystems/dsa/guest/arm-translation/make-package.py"
         ));
     }
     Ok(PackageDir {

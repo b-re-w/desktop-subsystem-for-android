@@ -29,7 +29,7 @@ part="${3:-documentsui}"
 branches="${FRAMEWORK_BRANCH:-develop preview}"
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 android="android$major"
-version="$(python3 "$repo_root/dsa/guest/framework/framework_lock.py" version "$android")"
+version="$(python3 "$repo_root/subsystems/dsa/guest/framework/framework_lock.py" version "$android")"
 name="default-app-$part-$android-$version"
 echo "looking for $name"
 for run in $(for branch in $branches; do

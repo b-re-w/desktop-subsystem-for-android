@@ -113,7 +113,7 @@ Other parts have their own build, described next to them:
 - the installer: `dsa/host/platform/windows/installer/README.md`
 - the Windows host: `dsa/host/platform/windows/README.md`
 - the guest kernel: `dsa/kernel/`
-- the Android image and guest components: `dsa/guest/`
+- the Android image and guest components: `subsystems/dsa/guest/`
 - the graphics path: `dsa/graphics/`
 
 Upstream projects (AOSP, gfxstream, the kernel) are not vendored: scripts fetch a pinned
@@ -470,7 +470,7 @@ belong in the DSX repository.
 | `dsa/host/platform/windows/` | The Windows host, window manager, installer and DSA Settings |
 | `dsa/host/platform/linux/`, `macos/`, `unix/` | The Linux and macOS hosts and what they share |
 | `dsa/graphics/` | Vulkan remoting, starting from gfxstream |
-| `dsa/guest/` | The agent, hwcomposer, HAL services and the image configuration |
+| `subsystems/dsa/guest/` | The agent, hwcomposer, HAL services and the image configuration |
 | `dsa/kernel/` | The guest kernel configuration and build |
 | `scripts/tests/` | Repository checks |
 | `.github/` | CI workflows, release scripts and the README's assets |

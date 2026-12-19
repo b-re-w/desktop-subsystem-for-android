@@ -11,7 +11,7 @@ grep -Fq 'echo "args=--arm-translation .scratch/arm-translation" >> "$GITHUB_OUT
 # release takes it. The booted image once carried the newest release's translator instead,
 # built before a fix to the translator's SHA-512 instructions, so the check kept failing on a
 # fault this commit had already fixed.
-grep -Fq 'name="arm-translation-$android-$(python3 dsa/guest/arm-translation/digitalis_lock.py version "$android")"' "$workflow"
+grep -Fq 'name="arm-translation-$android-$(python3 subsystems/dsa/guest/arm-translation/digitalis_lock.py version "$android")"' "$workflow"
 grep -Fq -- '--workflow translator.yml --branch develop' "$workflow"
 grep -Fq 'gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$name" --dir .scratch/arm-translation' "$workflow"
 if grep -Fq 'arm-translation.zip -D' "$workflow"; then
@@ -26,16 +26,16 @@ grep -Fq 'artifact: overlay-check-logs' "$workflow"
 grep -Fq '"dsa/host/platform/linux/tests/overlays.rs"' "$workflow"
 # The check starts an ARM app through the translator: a translator whose files were all in
 # place aborted every ARM app as it started, and only an app's start showed it.
-grep -Fq 'run: bash dsa/guest/arm-probe/build.sh .scratch/arm-probe' "$workflow"
+grep -Fq 'run: bash subsystems/dsa/guest/arm-probe/build.sh .scratch/arm-probe' "$workflow"
 grep -Fq 'name: guest-arm-probe' "$workflow"
 grep -Fq 'export DSA_ARM_PROBE="$GITHUB_WORKSPACE/.scratch/arm-probe/dsa-arm-probe.apk"' "$workflow"
-grep -Fq '"dsa/guest/arm-probe/**"' "$workflow"
+grep -Fq '"subsystems/dsa/guest/arm-probe/**"' "$workflow"
 # The check installs an app named as Play services, because the small Google apps build holds
 # no Play services that installs, and sees the agent keep its unused services off.
-grep -Fq 'run: bash dsa/guest/gms-probe/build.sh .scratch/gms-probe' "$workflow"
+grep -Fq 'run: bash subsystems/dsa/guest/gms-probe/build.sh .scratch/gms-probe' "$workflow"
 grep -Fq 'name: guest-gms-probe' "$workflow"
 grep -Fq 'export DSA_GMS_PROBE="$GITHUB_WORKSPACE/.scratch/gms-probe/dsa-gms-probe.apk"' "$workflow"
-grep -Fq '"dsa/guest/gms-probe/**"' "$workflow"
+grep -Fq '"subsystems/dsa/guest/gms-probe/**"' "$workflow"
 # The translator is downloaded before the image's inputs are named and the image is made, so
 # the image carries it and its cache entry names it.
 download=$(grep -n 'name: Download the default ARM translator' "$workflow" | head -1 | cut -d: -f1)
