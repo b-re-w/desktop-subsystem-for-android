@@ -8,6 +8,8 @@
 //!
 //! - [`awake`]: the time the computer was awake, which a guest's time follows.
 //! - [`contain`]: the host's container that the kernel's process and the guest processes run in.
+//! - [`devices`]: the guest's sound, video codecs, cameras and sensors, which the kernel's
+//!   process serves through the host's own interfaces.
 //! - [`follower`]: what the host programs that follow a guest share: the wait for the service
 //!   to be reachable again, the connection that runs both ways, and their threads.
 //! - [`guest`]: what runs inside the host process of a guest process.
@@ -23,6 +25,8 @@
 pub mod awake;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod contain;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod devices;
 pub mod follower;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod guest;
@@ -34,6 +38,9 @@ pub mod kernel;
 mod names;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod proxy;
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "service_pipe.mingw.rs"]
+mod service_pipe;
 pub mod session;
 #[cfg(windows)]
 pub mod sign;
