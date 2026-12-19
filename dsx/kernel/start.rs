@@ -30,233 +30,6 @@ use crate::time::{processor, set_processor, Shared, Time};
 use dsx_files::folder::{About, Errno, Folders};
 use dsx_memory::{Access, Pool, Window};
 
-/// What the host gives the kernel, as the kernel's `asm/host.h` lays it out. The kernel reads
-/// it; nothing here does.
-#[allow(dead_code)]
-#[repr(C)]
-pub struct HostTable {
-    /// The kernel's physical memory: where it begins in the host process, and its size. The
-    /// kernel's image is at its start.
-    memory_base: u64,
-    memory_size: u64,
-    /// The range of addresses the kernel may map other memory in.
-    map_start: u64,
-    map_end: u64,
-    command_line: *const u8,
-    print: unsafe extern "sysv64" fn(text: *const u8, length: u64),
-    halt: extern "sysv64" fn(code: i32) -> !,
-    /// The interrupts that wait for each of the kernel's processors, a word each and a bit
-    /// each in it, side by side from the first processor's.
-    pending: *const AtomicU64,
-    clock: unsafe extern "sysv64" fn() -> u64,
-    timer: unsafe extern "sysv64" fn(nanoseconds: u64),
-    idle: unsafe extern "sysv64" fn(),
-    /// The address spaces of the guest's processes ([`Spaces`]). A space is a number that
-    /// is never 0; 0 from `space_open` says the host has no room for one.
-    space_open: unsafe extern "sysv64" fn(queue_at: u64, queue_pages: u64) -> u64,
-    space_close: unsafe extern "sysv64" fn(space: u64, shared: u64),
-    space_map: unsafe extern "sysv64" fn(space: u64, guest: u64, pages: u64, at: u64, access: u32),
-    space_unmap: unsafe extern "sysv64" fn(space: u64, guest: u64, pages: u64),
-    /// The threads that run the code of the guest's processes ([`Spaces`]). A thread is a
-    /// number that is never 0, as a space is.
-    guest_open: unsafe extern "sysv64" fn(space: u64) -> u64,
-    guest_close: unsafe extern "sysv64" fn(thread: u64),
-    guest_run: unsafe extern "sysv64" fn(
-        thread: u64,
-        registers: *mut Registers,
-        set: u64,
-        left: *mut LeftWords,
-    ),
-    guest_registers: unsafe extern "sysv64" fn(thread: u64, registers: *mut Registers) -> u64,
-    /// The addresses a guest process has ([`Spaces::addresses`]).
-    user_start: u64,
-    user_end: u64,
-    guest_extended:
-        unsafe extern "sysv64" fn(thread: u64, at: u64, capacity: u64, features: *mut u64) -> u64,
-    guest_set_extended: unsafe extern "sysv64" fn(thread: u64, at: u64, len: u64) -> u64,
-    /// The kernel's own mappings in the range `map_start` to `map_end` ([`Mapped`]).
-    kernel_map: unsafe extern "sysv64" fn(address: u64, pages: u64, at: u64, access: u32) -> u64,
-    kernel_unmap: unsafe extern "sysv64" fn(address: u64, pages: u64),
-    /// How many processors the kernel may have. Each is a thread of the host process; the
-    /// thread that enters the kernel is the first.
-    processors: u64,
-    /// Starts processor `processor` on a new thread of the host process, which enters the
-    /// kernel at `entry` with this table, as the first did. 0 when it cannot.
-    processor_start: unsafe extern "sysv64" fn(processor: u64, entry: u64) -> u64,
-    /// The calling processor stops, for good: its thread leaves the kernel.
-    processor_stop: extern "sysv64" fn() -> !,
-    /// Sets `interrupts` in the word of waiting interrupts of `processor`, and brings it to
-    /// them: out of its idle wait, or out of the code of a guest thread it runs.
-    interrupt_send: unsafe extern "sysv64" fn(processor: u64, interrupts: u64),
-    /// Up to `capacity` of the bytes typed for the kernel's console into `buffer`, in order;
-    /// how many. 0 when none waits ([`give_input`]).
-    input: unsafe extern "sysv64" fn(buffer: *mut u8, capacity: u64) -> u64,
-    /// A process leaves one address space for another ([`Spaces::pass`]).
-    space_pass: unsafe extern "sysv64" fn(from: u64, to: u64, thread: u64),
-    /// What the kernel took from a space is gone for all its threads ([`Spaces::settle`]).
-    space_settle: unsafe extern "sysv64" fn(space: u64),
-    /// The host's folders and the files in them ([`Folders`]). A call that fails returns the
-    /// error's number, negative.
-    folder_find: unsafe extern "sysv64" fn(name: *const u8, length: u64) -> i64,
-    folder_space: unsafe extern "sysv64" fn(folder: u64, total: *mut u64, free: *mut u64) -> i64,
-    file_look: unsafe extern "sysv64" fn(
-        folder: u64,
-        path: *const u8,
-        length: u64,
-        about: *mut About,
-    ) -> i64,
-    file_open: unsafe extern "sysv64" fn(
-        folder: u64,
-        path: *const u8,
-        length: u64,
-        how: u64,
-        about: *mut About,
-        open: *mut u64,
-    ) -> i64,
-    file_close: unsafe extern "sysv64" fn(open: u64),
-    file_about: unsafe extern "sysv64" fn(open: u64, about: *mut About) -> i64,
-    file_read: unsafe extern "sysv64" fn(open: u64, at: u64, bytes: *mut u8, length: u64) -> i64,
-    file_list: unsafe extern "sysv64" fn(open: u64, from: u64, names: *mut u8, room: u64) -> i64,
-    /// Where the kernel goes on when its code from `from` up to `to` touches memory that is
-    /// not there.
-    fault_continue: unsafe extern "sysv64" fn(from: u64, to: u64, at: u64),
-    /// Changes to the files of the host's folders, which answer as the calls above do.
-    file_write: unsafe extern "sysv64" fn(open: u64, at: u64, bytes: *const u8, length: u64) -> i64,
-    file_resize: unsafe extern "sysv64" fn(open: u64, size: u64) -> i64,
-    file_sync: unsafe extern "sysv64" fn(open: u64) -> i64,
-    file_make: unsafe extern "sysv64" fn(
-        folder: u64,
-        path: *const u8,
-        length: u64,
-        kind: u64,
-        about: *mut About,
-    ) -> i64,
-    file_remove:
-        unsafe extern "sysv64" fn(folder: u64, path: *const u8, length: u64, kind: u64) -> i64,
-    file_rename: unsafe extern "sysv64" fn(
-        folder: u64,
-        from: *const u8,
-        from_length: u64,
-        to: *const u8,
-        to_length: u64,
-        replace: u64,
-    ) -> i64,
-    file_set_times: unsafe extern "sysv64" fn(
-        folder: u64,
-        path: *const u8,
-        length: u64,
-        id: u64,
-        read: i64,
-        changed: i64,
-    ) -> i64,
-    file_set_read_only: unsafe extern "sysv64" fn(
-        folder: u64,
-        path: *const u8,
-        length: u64,
-        id: u64,
-        on: u64,
-    ) -> i64,
-    file_is_spelled: unsafe extern "sysv64" fn(folder: u64, path: *const u8, length: u64) -> i64,
-    file_reserve: unsafe extern "sysv64" fn(open: u64, at: u64, length: u64) -> i64,
-    /// How many bytes of addresses follow the kernel's physical memory, for pages of files.
-    file_room: u64,
-    /// Pages of files there ([`crate::shown`]). `file_show` returns how many bytes it shows, or
-    /// fails as the calls above do.
-    file_show:
-        unsafe extern "sysv64" fn(open: u64, name: u64, from: u64, at: u64, write: u64) -> i64,
-    file_hide: unsafe extern "sysv64" fn(at: u64),
-    /// The kernel has no use for part of its memory now. 0 when the host kept it.
-    memory_free: unsafe extern "sysv64" fn(at: u64, len: u64) -> u64,
-    /// `count` words nobody can foresee. 0 when the host has none.
-    random: unsafe extern "sysv64" fn(words: *mut u64, count: u64) -> u64,
-    /// Where the bytes of each page are ([`crate::owners::Owners::address`]), 0 when all are in
-    /// the kernel's memory. The kernel has them there ([`Spaces::bring`]) before it touches
-    /// them, and says when pages are free ([`Spaces::drop_pages`]).
-    page_owners: u64,
-    page_bring: unsafe extern "sysv64" fn(at: u64, thread: u64),
-    page_drop: unsafe extern "sysv64" fn(at: u64, pages: u64),
-    /// The guest's first files ([`Options::first_files`]): where they are in the kernel's
-    /// memory, and how many bytes. 0 bytes when there are none.
-    first_files: u64,
-    first_files_size: u64,
-    file_clear: unsafe extern "sysv64" fn(open: u64, at: u64, length: u64) -> i64,
-    wall_clock: unsafe extern "sysv64" fn() -> u64,
-    /// Where the host keeps which parts of the memory are ready ([`Pool::parts`]), 0 when all
-    /// of it always is.
-    memory_ready: u64,
-    memory_commit: unsafe extern "sysv64" fn(at: u64, length: u64),
-    /// Connections to programs of the host ([`Links`]).
-    link_name: unsafe extern "sysv64" fn(index: u64, name: *mut u8, capacity: u64) -> u64,
-    link_open: unsafe extern "sysv64" fn(name: *const u8, length: u64) -> i64,
-    link_state: unsafe extern "sysv64" fn(link: u64) -> u64,
-    link_space: unsafe extern "sysv64" fn(link: u64, length: *mut u64) -> *mut u8,
-    link_sent: unsafe extern "sysv64" fn(link: u64, length: u64),
-    link_waiting: unsafe extern "sysv64" fn(link: u64, length: *mut u64) -> *const u8,
-    link_taken: unsafe extern "sysv64" fn(link: u64, length: u64),
-    link_end: unsafe extern "sysv64" fn(link: u64),
-    link_close: unsafe extern "sysv64" fn(link: u64),
-    link_news: unsafe extern "sysv64" fn(links: *mut u64, capacity: u64) -> u64,
-    socket_connect:
-        unsafe extern "sysv64" fn(thread: u64, from: *const Address, to: *const Address) -> i64,
-    socket_here: unsafe extern "sysv64" fn(link: u64, here: *mut Address) -> i64,
-    link_error: unsafe extern "sysv64" fn(link: u64) -> i64,
-    link_counts: unsafe extern "sysv64" fn(link: u64, came: *mut u64, waits: *mut u64),
-    link_finish: unsafe extern "sysv64" fn(link: u64),
-    link_set: unsafe extern "sysv64" fn(link: u64, which: u64, value: u64),
-    datagram_open: unsafe extern "sysv64" fn(thread: u64, at: *const Address, wanted: u64) -> i64,
-    datagram_peer: unsafe extern "sysv64" fn(link: u64, to: *const Address) -> i64,
-    datagram_send: unsafe extern "sysv64" fn(
-        link: u64,
-        to: *const Address,
-        bytes: *const u8,
-        length: u64,
-    ) -> i64,
-    datagram_receive:
-        unsafe extern "sysv64" fn(link: u64, to: *mut u8, room: u64, from: *mut Address) -> i64,
-    socket_bind: unsafe extern "sysv64" fn(thread: u64, at: *const Address, ipv6_alone: u64) -> i64,
-    socket_listen: unsafe extern "sysv64" fn(thread: u64, place: u64, backlog: u64) -> i64,
-    socket_accept: unsafe extern "sysv64" fn(thread: u64, place: u64, from: *mut Address) -> i64,
-    /// The host's addresses ([`Networks`]).
-    networks: unsafe extern "sysv64" fn(to: *mut NetworkWords, room: u64) -> u64,
-    datagram_group: unsafe extern "sysv64" fn(link: u64, group: *const Address, join: u64) -> i64,
-    names_open: unsafe extern "sysv64" fn(thread: u64, datagrams: u64) -> i64,
-    proxy_open: unsafe extern "sysv64" fn(thread: u64) -> i64,
-    echo_open: unsafe extern "sysv64" fn(thread: u64, ipv6: u64) -> i64,
-    echo_send: unsafe extern "sysv64" fn(
-        link: u64,
-        thread: u64,
-        echo: *const Echo,
-        bytes: *const u8,
-        length: u64,
-    ) -> i64,
-    echo_receive:
-        unsafe extern "sysv64" fn(link: u64, echo: *mut Echo, to: *mut u8, room: u64) -> i64,
-    /// The bytes of a page that one process alone uses, where they are ([`Spaces::own_bytes`]),
-    /// and a copy of a page put into such a process's memory ([`Spaces::own_copy`]). 1 when the
-    /// host did it, 0 when the kernel is to.
-    page_reach: unsafe extern "sysv64" fn(at: u64, bytes: *mut u8, length: u64, write: u64) -> u64,
-    page_copy: unsafe extern "sysv64" fn(to: u64, from: u64, thread: u64) -> u64,
-    /// A copy for a space whose process does not run ([`Spaces::own_copy_for`]), and a futex's
-    /// operation on a word, done by the waiting thread ([`Spaces::user_word`]).
-    page_copy_for: unsafe extern "sysv64" fn(to: u64, from: u64, space: u64) -> u64,
-    user_word: unsafe extern "sysv64" fn(
-        thread: u64,
-        address: u64,
-        op: u64,
-        operand: u64,
-        expected: u64,
-    ) -> u64,
-    /// A page the kernel is done with goes back to the one process that maps it
-    /// ([`Spaces::own_home`]).
-    page_home: unsafe extern "sysv64" fn(at: u64, space: u64, guest: u64) -> u64,
-    /// A piece of the kernel's memory holds pages of one process alone, or does not any more
-    /// ([`Spaces::own_piece`]).
-    piece_own: unsafe extern "sysv64" fn(at: u64, space: u64),
-    link_share:
-        unsafe extern "sysv64" fn(link: u64, pieces: *const u64, count: u64, cookie: u64) -> i64,
-    link_shares_gone: unsafe extern "sysv64" fn(cookies: *mut u64, capacity: u64) -> u64,
-}
-
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
 #[repr(C)]
 struct LeftWords {
@@ -1867,219 +1640,9 @@ macro_rules! on_the_hosts_stack {
     )*};
 }
 
-on_the_hosts_stack! {
-    table_print => print;
-    table_clock => clock;
-    table_wall_clock => wall_clock;
-    table_timer => timer;
-    table_idle => idle;
-    table_space_open => space_open;
-    table_space_close => space_close;
-    table_space_map => space_map;
-    table_space_unmap => space_unmap;
-    table_guest_open => guest_open;
-    table_guest_close => guest_close;
-    table_guest_run => guest_run;
-    table_guest_registers => guest_registers;
-    table_guest_extended => guest_extended;
-    table_guest_set_extended => guest_set_extended;
-    table_kernel_map => kernel_map;
-    table_kernel_unmap => kernel_unmap;
-    table_processor_start => processor_start;
-    table_interrupt_send => interrupt_send;
-    table_input => input;
-    table_space_pass => space_pass;
-    table_space_settle => space_settle;
-    table_folder_find => folder_find;
-    table_folder_space => folder_space;
-    table_file_look => file_look;
-    table_file_open => file_open;
-    table_file_close => file_close;
-    table_file_about => file_about;
-    table_file_read => file_read;
-    table_file_list => file_list;
-    table_fault_continue => fault_continue;
-    table_file_write => file_write;
-    table_file_resize => file_resize;
-    table_file_sync => file_sync;
-    table_file_make => file_make;
-    table_file_remove => file_remove;
-    table_file_rename => file_rename;
-    table_file_set_times => file_set_times;
-    table_file_set_read_only => file_set_read_only;
-    table_file_is_spelled => file_is_spelled;
-    table_file_reserve => file_reserve;
-    table_file_clear => file_clear;
-    table_file_show => file_show;
-    table_file_hide => file_hide;
-    table_memory_free => memory_free;
-    table_memory_commit => memory_commit;
-    table_random => random;
-    table_page_bring => page_bring;
-    table_page_drop => page_drop;
-    table_link_name => link_name;
-    table_link_open => link_open;
-    table_link_state => link_state;
-    table_link_space => link_space;
-    table_link_sent => link_sent;
-    table_link_waiting => link_waiting;
-    table_link_taken => link_taken;
-    table_link_end => link_end;
-    table_link_close => link_close;
-    table_link_news => link_news;
-    table_socket_connect => socket_connect;
-    table_socket_here => socket_here;
-    table_link_error => link_error;
-    table_link_counts => link_counts;
-    table_link_finish => link_finish;
-    table_link_set => link_set;
-    table_datagram_open => datagram_open;
-    table_datagram_peer => datagram_peer;
-    table_datagram_send => datagram_send;
-    table_datagram_receive => datagram_receive;
-    table_socket_bind => socket_bind;
-    table_socket_listen => socket_listen;
-    table_socket_accept => socket_accept;
-    table_networks => networks;
-    table_datagram_group => datagram_group;
-    table_names_open => names_open;
-    table_proxy_open => proxy_open;
-    table_echo_open => echo_open;
-    table_echo_send => echo_send;
-    table_echo_receive => echo_receive;
-    table_page_reach => page_reach;
-    table_page_copy => page_copy;
-    table_page_copy_for => page_copy_for;
-    table_user_word => user_word;
-    table_page_home => page_home;
-    table_piece_own => piece_own;
-    table_link_share => link_share;
-    table_link_shares_gone => link_shares_gone;
-}
-
-extern "sysv64" {
-    fn table_print(text: *const u8, length: u64);
-    fn table_clock() -> u64;
-    fn table_wall_clock() -> u64;
-    fn table_timer(nanoseconds: u64);
-    fn table_idle();
-    fn table_space_open(queue_at: u64, queue_pages: u64) -> u64;
-    fn table_space_close(space: u64, shared: u64);
-    fn table_space_map(space: u64, guest: u64, pages: u64, at: u64, access: u32);
-    fn table_space_unmap(space: u64, guest: u64, pages: u64);
-    fn table_guest_open(space: u64) -> u64;
-    fn table_guest_close(thread: u64);
-    fn table_guest_run(thread: u64, registers: *mut Registers, set: u64, left: *mut LeftWords);
-    fn table_guest_registers(thread: u64, registers: *mut Registers) -> u64;
-    fn table_guest_extended(thread: u64, at: u64, capacity: u64, features: *mut u64) -> u64;
-    fn table_guest_set_extended(thread: u64, at: u64, len: u64) -> u64;
-    fn table_kernel_map(address: u64, pages: u64, at: u64, access: u32) -> u64;
-    fn table_kernel_unmap(address: u64, pages: u64);
-    fn table_processor_start(processor: u64, entry: u64) -> u64;
-    fn table_interrupt_send(processor: u64, interrupts: u64);
-    fn table_input(buffer: *mut u8, capacity: u64) -> u64;
-    fn table_space_pass(from: u64, to: u64, thread: u64);
-    fn table_space_settle(space: u64);
-    fn table_folder_find(name: *const u8, length: u64) -> i64;
-    fn table_folder_space(folder: u64, total: *mut u64, free: *mut u64) -> i64;
-    fn table_file_look(folder: u64, path: *const u8, length: u64, about: *mut About) -> i64;
-    fn table_file_open(
-        folder: u64,
-        path: *const u8,
-        length: u64,
-        how: u64,
-        about: *mut About,
-        open: *mut u64,
-    ) -> i64;
-    fn table_file_close(open: u64);
-    fn table_file_about(open: u64, about: *mut About) -> i64;
-    fn table_file_read(open: u64, at: u64, bytes: *mut u8, length: u64) -> i64;
-    fn table_file_list(open: u64, from: u64, names: *mut u8, room: u64) -> i64;
-    fn table_fault_continue(from: u64, to: u64, at: u64);
-    fn table_file_write(open: u64, at: u64, bytes: *const u8, length: u64) -> i64;
-    fn table_file_resize(open: u64, size: u64) -> i64;
-    fn table_file_sync(open: u64) -> i64;
-    fn table_file_make(
-        folder: u64,
-        path: *const u8,
-        length: u64,
-        kind: u64,
-        about: *mut About,
-    ) -> i64;
-    fn table_file_remove(folder: u64, path: *const u8, length: u64, kind: u64) -> i64;
-    fn table_file_rename(
-        folder: u64,
-        from: *const u8,
-        from_length: u64,
-        to: *const u8,
-        to_length: u64,
-        replace: u64,
-    ) -> i64;
-    fn table_file_set_times(
-        folder: u64,
-        path: *const u8,
-        length: u64,
-        id: u64,
-        read: i64,
-        changed: i64,
-    ) -> i64;
-    fn table_file_set_read_only(folder: u64, path: *const u8, length: u64, id: u64, on: u64)
-        -> i64;
-    fn table_file_is_spelled(folder: u64, path: *const u8, length: u64) -> i64;
-    fn table_file_reserve(open: u64, at: u64, length: u64) -> i64;
-    fn table_file_clear(open: u64, at: u64, length: u64) -> i64;
-    fn table_file_show(open: u64, name: u64, from: u64, at: u64, write: u64) -> i64;
-    fn table_file_hide(at: u64);
-    fn table_memory_free(at: u64, len: u64) -> u64;
-    fn table_memory_commit(at: u64, length: u64);
-    fn table_random(words: *mut u64, count: u64) -> u64;
-    fn table_page_bring(at: u64, thread: u64);
-    fn table_page_drop(at: u64, pages: u64);
-    fn table_link_name(index: u64, name: *mut u8, capacity: u64) -> u64;
-    fn table_link_open(name: *const u8, length: u64) -> i64;
-    fn table_link_state(link: u64) -> u64;
-    fn table_link_space(link: u64, length: *mut u64) -> *mut u8;
-    fn table_link_sent(link: u64, length: u64);
-    fn table_link_waiting(link: u64, length: *mut u64) -> *const u8;
-    fn table_link_taken(link: u64, length: u64);
-    fn table_link_end(link: u64);
-    fn table_link_close(link: u64);
-    fn table_link_news(links: *mut u64, capacity: u64) -> u64;
-    fn table_socket_connect(thread: u64, from: *const Address, to: *const Address) -> i64;
-    fn table_socket_here(link: u64, here: *mut Address) -> i64;
-    fn table_link_error(link: u64) -> i64;
-    fn table_link_counts(link: u64, came: *mut u64, waits: *mut u64);
-    fn table_link_finish(link: u64);
-    fn table_link_set(link: u64, which: u64, value: u64);
-    fn table_datagram_open(thread: u64, at: *const Address, wanted: u64) -> i64;
-    fn table_datagram_peer(link: u64, to: *const Address) -> i64;
-    fn table_datagram_send(link: u64, to: *const Address, bytes: *const u8, length: u64) -> i64;
-    fn table_datagram_receive(link: u64, to: *mut u8, room: u64, from: *mut Address) -> i64;
-    fn table_socket_bind(thread: u64, at: *const Address, ipv6_alone: u64) -> i64;
-    fn table_socket_listen(thread: u64, place: u64, backlog: u64) -> i64;
-    fn table_socket_accept(thread: u64, place: u64, from: *mut Address) -> i64;
-    fn table_networks(to: *mut NetworkWords, room: u64) -> u64;
-    fn table_datagram_group(link: u64, group: *const Address, join: u64) -> i64;
-    fn table_names_open(thread: u64, datagrams: u64) -> i64;
-    fn table_proxy_open(thread: u64) -> i64;
-    fn table_echo_open(thread: u64, ipv6: u64) -> i64;
-    fn table_echo_send(
-        link: u64,
-        thread: u64,
-        echo: *const Echo,
-        bytes: *const u8,
-        length: u64,
-    ) -> i64;
-    fn table_echo_receive(link: u64, echo: *mut Echo, to: *mut u8, room: u64) -> i64;
-    fn table_page_reach(at: u64, bytes: *mut u8, length: u64, write: u64) -> u64;
-    fn table_page_copy(to: u64, from: u64, thread: u64) -> u64;
-    fn table_page_copy_for(to: u64, from: u64, space: u64) -> u64;
-    fn table_user_word(thread: u64, address: u64, op: u64, operand: u64, expected: u64) -> u64;
-    fn table_page_home(at: u64, space: u64, guest: u64) -> u64;
-    fn table_piece_own(at: u64, space: u64);
-    fn table_link_share(link: u64, pieces: *const u64, count: u64, cookie: u64) -> i64;
-    fn table_link_shares_gone(cookies: *mut u64, capacity: u64) -> u64;
-}
+// The table, the calls that move to the host thread's stack and `host_table!`, which fills
+// them in, are generated from host_table.calls when this crate builds.
+include!(concat!(env!("OUT_DIR"), "/host_table.rs"));
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
 // `kernel_enter` had it and returning from there. The registers a System V function must keep
@@ -2233,110 +1796,21 @@ pub fn run_with(
     SPACES.store(std::ptr::from_ref(&spaces).cast_mut(), Ordering::Release);
     spaces.begin(&memory);
     let (user_start, user_end) = spaces.addresses();
-    let table = HostTable {
+    let table = host_table! {
         memory_base: address,
         memory_size: memory.len(),
-        map_start: mapped.window.address() as u64,
-        map_end: mapped.window.address() as u64 + mapped.window.len(),
+        vmalloc_start: mapped.window.address() as u64,
+        vmalloc_end: mapped.window.address() as u64 + mapped.window.len(),
         command_line: command_line.as_ptr().cast(),
-        print: table_print,
-        halt,
         pending: time.shared().pending(),
-        clock: table_clock,
-        timer: table_timer,
-        idle: table_idle,
-        space_open: table_space_open,
-        space_close: table_space_close,
-        space_map: table_space_map,
-        space_unmap: table_space_unmap,
-        guest_open: table_guest_open,
-        guest_close: table_guest_close,
-        guest_run: table_guest_run,
-        guest_registers: table_guest_registers,
         user_start,
         user_end,
-        guest_extended: table_guest_extended,
-        guest_set_extended: table_guest_set_extended,
-        kernel_map: table_kernel_map,
-        kernel_unmap: table_kernel_unmap,
         processors: options.processors.max(1) as u64,
-        processor_start: table_processor_start,
-        processor_stop,
-        interrupt_send: table_interrupt_send,
-        input: table_input,
-        space_pass: table_space_pass,
-        space_settle: table_space_settle,
-        folder_find: table_folder_find,
-        folder_space: table_folder_space,
-        file_look: table_file_look,
-        file_open: table_file_open,
-        file_close: table_file_close,
-        file_about: table_file_about,
-        file_read: table_file_read,
-        file_list: table_file_list,
-        fault_continue: table_fault_continue,
-        file_write: table_file_write,
-        file_resize: table_file_resize,
-        file_sync: table_file_sync,
-        file_make: table_file_make,
-        file_remove: table_file_remove,
-        file_rename: table_file_rename,
-        file_set_times: table_file_set_times,
-        file_set_read_only: table_file_set_read_only,
-        file_is_spelled: table_file_is_spelled,
-        file_reserve: table_file_reserve,
         file_room: memory.room(),
-        file_show: table_file_show,
-        file_hide: table_file_hide,
-        memory_free: table_memory_free,
-        random: table_random,
         page_owners: spaces.owners().map_or(0, |owners| owners.address()),
-        page_bring: table_page_bring,
-        page_drop: table_page_drop,
         first_files: first_files_at,
         first_files_size: first_files as u64,
-        file_clear: table_file_clear,
-        wall_clock: table_wall_clock,
         memory_ready: memory.parts() as u64,
-        memory_commit: table_memory_commit,
-        link_name: table_link_name,
-        link_open: table_link_open,
-        link_state: table_link_state,
-        link_space: table_link_space,
-        link_sent: table_link_sent,
-        link_waiting: table_link_waiting,
-        link_taken: table_link_taken,
-        link_end: table_link_end,
-        link_close: table_link_close,
-        link_news: table_link_news,
-        socket_connect: table_socket_connect,
-        socket_here: table_socket_here,
-        link_error: table_link_error,
-        link_counts: table_link_counts,
-        link_finish: table_link_finish,
-        link_set: table_link_set,
-        datagram_open: table_datagram_open,
-        datagram_peer: table_datagram_peer,
-        datagram_send: table_datagram_send,
-        datagram_receive: table_datagram_receive,
-        socket_bind: table_socket_bind,
-        socket_listen: table_socket_listen,
-        socket_accept: table_socket_accept,
-        networks: table_networks,
-        datagram_group: table_datagram_group,
-        names_open: table_names_open,
-        proxy_open: table_proxy_open,
-        echo_open: table_echo_open,
-        echo_send: table_echo_send,
-        echo_receive: table_echo_receive,
-        page_reach: table_page_reach,
-        page_copy: table_page_copy,
-        page_copy_for: table_page_copy_for,
-        user_word: table_user_word,
-        page_home: table_page_home,
-        piece_own: table_piece_own,
-        link_share: table_link_share,
-        link_shares_gone: table_link_shares_gone,
     };
     #[cfg(windows)]
     let pages_of_files = Shown::new(memory.clone());
@@ -2423,4 +1897,73 @@ pub fn run_with(
         Some(fault) => Ended::Faulted(fault),
         None => Ended::Halted(code),
     })
+}
+
+#[cfg(test)]
+mod host_table_tests {
+    use super::{HostTable, HOST_TABLE_LAYOUT};
+
+    /// The names in the kernel's `struct hosted_host`, in their order, read from the header the
+    /// kernel builds with: the name in `(*name)` of a call, the last word of a value.
+    fn kernel_side() -> Vec<String> {
+        let header = include_str!("linux/arch/hosted/include/asm/host_table.h");
+        let mut names = Vec::new();
+        let mut inside = false;
+        let mut declaration = String::new();
+        for line in header.lines().map(str::trim) {
+            if line == "struct hosted_host {" {
+                inside = true;
+                continue;
+            }
+            if !inside {
+                continue;
+            }
+            if line == "};" {
+                break;
+            }
+            if line.starts_with("/*") || line.starts_with('*') {
+                continue;
+            }
+            declaration.push_str(line);
+            declaration.push(' ');
+            if !line.ends_with(';') {
+                continue;
+            }
+            let name = match declaration.split_once("(*") {
+                Some((_, rest)) => rest.split(')').next().unwrap_or_default(),
+                None => declaration
+                    .trim_end()
+                    .trim_end_matches(';')
+                    .rsplit([' ', '*'])
+                    .next()
+                    .unwrap_or_default(),
+            };
+            names.push(name.to_owned());
+            declaration.clear();
+        }
+        names
+    }
+
+    #[test]
+    fn fr48_the_kernel_and_the_host_lay_the_host_table_out_alike() {
+        let kernel = kernel_side();
+        let host: Vec<&str> = HOST_TABLE_LAYOUT.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            kernel, host,
+            "the kernel's header and the host's table list other entries"
+        );
+        // Every entry is one word on x86-64, so the n-th lies at 8 n on both sides.
+        for (index, (name, at)) in HOST_TABLE_LAYOUT.iter().enumerate() {
+            assert_eq!(
+                *at,
+                index * 8,
+                "the host has `{name}` at {at}, not {}",
+                index * 8
+            );
+        }
+        assert_eq!(
+            std::mem::size_of::<HostTable>(),
+            HOST_TABLE_LAYOUT.len() * 8
+        );
+    }
 }
