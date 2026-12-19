@@ -3,7 +3,7 @@
 //! Each request has an event that Windows sets when its answer came or it gave up, and the
 //! thread pool waits for that event: nothing here waits or looks again.
 
-use super::{Came, Place, Request, What, GONE};
+use super::{Came, Place, Request, What, GONE, OPTIONS};
 use crate::links::sockets::error_number;
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -23,10 +23,11 @@ use windows_sys::Win32::System::Threading::{
     PTP_CALLBACK_INSTANCE, PTP_WAIT,
 };
 
-/// How long Windows waits for an answer, in milliseconds: as long as a packet may live on the
-/// network by the rules of IP, at most 255 seconds. Its functions need some time to give up after,
-/// and an answer that comes later than that could not have come at all.
-const LONGEST_WAIT: u32 = 255_000;
+/// How long Windows waits for an answer, in milliseconds. A ping socket of the kernel's takes an
+/// answer whenever it comes, so a request waits until its socket is closed, which ends it: this
+/// is only the most that Windows' 32-bit count of milliseconds holds as a time (about 24 days),
+/// below `INFINITE`, which its ICMP functions do not take.
+const LONGEST_WAIT: u32 = i32::MAX as u32;
 
 /// The kernel's error numbers for a network or a computer that cannot be reached.
 const NETWORK_UNREACHABLE: i32 = 101;
@@ -51,14 +52,14 @@ struct Waiting {
 }
 
 /// Room for one answer: the answer's own head, the bytes, and what Windows says it needs more
-/// (an error's eight bytes, and the state of the call).
+/// (an error's eight bytes, and the state of the call), and the options of IPv4 it came with.
 fn answer_room(ipv6: bool, length: usize) -> usize {
     let head = if ipv6 {
         size_of::<ICMPV6_ECHO_REPLY_LH>()
     } else {
         size_of::<ICMP_ECHO_REPLY>()
     };
-    head + length + 8 + 2 * size_of::<usize>()
+    head + length + 8 + 2 * size_of::<usize>() + OPTIONS
 }
 
 fn v6(to: SocketAddr) -> SOCKADDR_IN6 {
@@ -92,7 +93,7 @@ impl Handle {
     ) -> Result<(), i32> {
         let length = bytes.len();
         let room = answer_room(self.ipv6, length);
-        place.wait(room)?;
+        place.wait(room, request.room)?;
         // SAFETY: the call takes values only. The event is reset by hand, so it stays set for
         // the wait that is set after the request went.
         let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
@@ -144,12 +145,21 @@ impl Handle {
             (it.event, it.answer.as_mut_ptr(), it.request)
         };
         let room = answer_room(self.ipv6, bytes.len()) as u32;
+        // Windows reads the options before the call returns. IPv6 has none for an echo request.
+        let mut carried = request.options;
+        let carried_length = match request.to {
+            SocketAddr::V4(_) => request.options_length.min(OPTIONS) as u8,
+            SocketAddr::V6(_) => 0,
+        };
         let options = IP_OPTION_INFORMATION {
             Ttl: request.hops,
             Tos: request.tos,
             Flags: if request.whole { IP_FLAG_DF as u8 } else { 0 },
-            OptionsSize: 0,
-            OptionsData: std::ptr::null_mut(),
+            OptionsSize: carried_length,
+            OptionsData: match carried_length {
+                0 => std::ptr::null_mut(),
+                _ => carried.as_mut_ptr(),
+            },
         };
         let length = u16::try_from(bytes.len()).map_err(|_| TOO_LONG)?;
         // SAFETY: the answer's room stays where it is until the event is set, which the thread
@@ -291,7 +301,14 @@ fn read(waiting: &mut Waiting) -> Option<Came> {
                 from,
                 to: SocketAddr::V6(to),
                 sequence: request.sequence,
+                // Windows does not say how many hops an answer of IPv6 had left: its answer
+                // (ICMPV6_ECHO_REPLY_LH) has the address, the status and the time alone, and
+                // Icmp6ParseReplies says only how many answers there are. The other way to
+                // see an answer's header is a raw socket for ICMPv6, which Windows gives to
+                // administrators only; the guest's processes run with a token without
+                // privileges in a container.
                 hops: 0,
+                options: Vec::new(),
                 what,
                 bytes,
             })
@@ -306,14 +323,22 @@ fn read(waiting: &mut Waiting) -> Option<Came> {
                 return None;
             }
             let what = what_v4(reply.Status)?;
+            // Windows puts what came after the answer's head in the room, and says where.
+            let within = |at: *const u8, length: usize| {
+                let at = (at as usize).wrapping_sub(answer as usize);
+                (waiting.answer.get(at..at + length))
+                    .map(<[u8]>::to_vec)
+                    .unwrap_or_default()
+            };
+            let options = match reply.Options.OptionsData.is_null() {
+                true => Vec::new(),
+                false => within(
+                    reply.Options.OptionsData,
+                    usize::from(reply.Options.OptionsSize).min(OPTIONS),
+                ),
+            };
             let bytes = match what {
-                What::Reply => {
-                    let at = (reply.Data as usize).wrapping_sub(answer as usize);
-                    let length = usize::from(reply.DataSize);
-                    (waiting.answer.get(at..at + length))
-                        .map(<[u8]>::to_vec)
-                        .unwrap_or_default()
-                }
+                What::Reply => within(reply.Data.cast(), usize::from(reply.DataSize)),
                 What::Error { .. } => Vec::new(),
             };
             Some(Came {
@@ -321,6 +346,7 @@ fn read(waiting: &mut Waiting) -> Option<Came> {
                 to: SocketAddr::V4(to),
                 sequence: request.sequence,
                 hops: reply.Options.Ttl,
+                options,
                 what,
                 bytes,
             })

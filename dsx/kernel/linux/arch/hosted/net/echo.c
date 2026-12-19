@@ -86,11 +86,32 @@ static int which(struct sock *sk)
 	return sk->sk_family == PF_INET6;
 }
 
+/*
+ * The options of IPv4 a request goes with, as its header has them. A route that the socket has
+ * keeps its first stop apart, as where the packet goes first: here it goes back into the route,
+ * as the program gave it.
+ */
+static void take_options(struct hosted_echo *echo, const struct ip_options *opt)
+{
+	unsigned char *route;
+
+	if (!opt->optlen || opt->optlen > sizeof(echo->options))
+		return;
+	memcpy(echo->options, opt->__data, opt->optlen);
+	if (opt->srr) {
+		route = echo->options + opt->srr - sizeof(struct iphdr);
+		memmove(route + 7, route + 3, route[1] - 7);
+		memcpy(route + 3, &opt->faddr, sizeof(opt->faddr));
+	}
+	echo->options_length = opt->optlen;
+}
+
 /* The hops a request may take and the rest the program said of it, as the socket has them. */
 static int options(struct sock *sk, struct msghdr *msg, const struct hosted_address *to,
 		   struct hosted_echo *echo)
 {
 	struct inet_sock *inet = inet_sk(sk);
+	struct ip_options_rcu *own;
 	struct ipcm_cookie ipc;
 	int hops, error;
 #if IS_ENABLED(CONFIG_IPV6)
@@ -104,9 +125,20 @@ static int options(struct sock *sk, struct msghdr *msg, const struct hosted_addr
 		ipcm_init_sk(&ipc, inet);
 		if (msg->msg_controllen) {
 			error = ip_cmsg_send(sk, msg, &ipc, false);
-			kfree(ipc.opt);
-			if (error)
+			if (error) {
+				kfree(ipc.opt);
 				return error;
+			}
+		}
+		if (ipc.opt) {
+			take_options(echo, &ipc.opt->opt);
+			kfree(ipc.opt);
+		} else {
+			rcu_read_lock();
+			own = rcu_dereference(inet->inet_opt);
+			if (own)
+				take_options(echo, &own->opt);
+			rcu_read_unlock();
 		}
 		hops = ipv4_is_multicast(*(__be32 *)to->bytes) ? READ_ONCE(inet->mc_ttl) :
 								  READ_ONCE(inet->uc_ttl);
@@ -175,7 +207,7 @@ static int reach_out(struct sock *sk)
 static int send_out(struct sock *sk, struct msghdr *msg, size_t len,
 		    const struct hosted_address *to)
 {
-	struct hosted_echo echo = { .peer = *to };
+	struct hosted_echo echo = { .peer = *to, .room = READ_ONCE(sk->sk_sndbuf) };
 	struct icmphdr header;
 	size_t length;
 	void *bytes;
@@ -310,16 +342,48 @@ static void sum(struct sk_buff *skb, bool ipv6, size_t length)
 	icmp->checksum = csum_fold(partial);
 }
 
+/*
+ * Puts the options of IPv4 that the answer came with into its IP header, before what follows
+ * the header, and has the kernel know them as it knows those of a packet that came, for
+ * IP_RECVOPTS and IP_RETOPTS. The packet has room for them.
+ */
+static void put_options(struct sock *sk, struct sk_buff *skb, const struct hosted_echo *echo)
+{
+	struct ip_options_data known = {};
+	int length = ALIGN(echo->options_length, 4);
+	unsigned char *after = skb_transport_header(skb);
+	struct iphdr *ip = ip_hdr(skb);
+
+	if (echo->peer.ipv6 || !length || length > sizeof(echo->options))
+		return;
+	skb_put(skb, length);
+	memmove(after + length, after, skb_tail_pointer(skb) - after - length);
+	memset(ip + 1, IPOPT_END, length);
+	memcpy(ip + 1, echo->options, echo->options_length);
+	ip->ihl += length / 4;
+	be16_add_cpu(&ip->tot_len, length);
+	skb_set_transport_header(skb, skb_transport_offset(skb) + length);
+	known.opt.opt.optlen = length;
+	memcpy(known.opt.opt.__data, ip + 1, length);
+	/* Without the packet, what is compiled is a copy: the header stays as it came. */
+	if (!ip_options_compile(sock_net(sk), &known.opt.opt, NULL))
+		IPCB(skb)->opt = known.opt.opt;
+}
+
 static void put_reply(struct sock *sk, const struct hosted_echo *echo, const void *bytes,
 		      int length)
 {
 	bool ipv6 = echo->peer.ipv6;
-	struct sk_buff *skb = hosted_packet(sk, &echo->peer, false, length, length);
+	struct sk_buff *skb = hosted_packet(sk, &echo->peer, false, length,
+					    length + sizeof(echo->options));
 
 	if (!skb)
 		return;
 	skb_put_data(skb, bytes, length);
+	put_options(sk, skb, echo);
 	set_hops(skb, ipv6, echo->ttl);
+	if (!ipv6)
+		ip_send_check(ip_hdr(skb));
 	icmp_hdr(skb)->un.echo.sequence = htons(echo->sequence);
 	sum(skb, ipv6, sizeof(struct icmphdr) + length);
 	if (enters(sk, skb, &echo->peer))

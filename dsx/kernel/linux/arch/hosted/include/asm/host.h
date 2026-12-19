@@ -96,8 +96,16 @@ struct hosted_echo {
 	unsigned char dont_fragment;
 	unsigned char type;		/* of the answer, as ICMP or ICMPv6 has it */
 	unsigned char code;
-	unsigned char unused;
+	unsigned char options_length;	/* how many bytes of `options` are IPv4's options */
 	unsigned int info;		/* what an error says more: the size that fits, or 0 */
+	/*
+	 * How many bytes the requests of the socket that wait for their answers may keep: the
+	 * socket's send buffer, as its program set it. A request waits until its answer comes or
+	 * the socket is closed, as the kernel's own ping socket takes an answer whenever it comes.
+	 */
+	unsigned int room;
+	/* The options of IPv4 of the request, or of its answer, as the header has them. */
+	unsigned char options[40];
 };
 
 /*

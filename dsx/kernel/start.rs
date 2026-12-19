@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use crate::datagrams::Wanted;
-use crate::echoes::{Request, What};
+use crate::echoes::{Request, What, OPTIONS};
 use crate::fault::{Fault, Watch};
 use crate::image::{Image, ImageError};
 use crate::links::{Group, KeepAlive, Links, Program, Setting, BYTES};
@@ -808,8 +808,10 @@ struct Echo {
     dont_fragment: u8,
     kind: u8,
     code: u8,
-    unused: u8,
+    options_length: u8,
     info: u32,
+    room: u32,
+    options: [u8; OPTIONS],
 }
 
 extern "sysv64" fn echo_open(thread: u64, ipv6: u64) -> i64 {
@@ -835,6 +837,9 @@ extern "sysv64" fn echo_send(link: u64, echo: *const Echo, bytes: *const u8, len
         hops: echo.ttl,
         tos: echo.tos,
         whole: echo.dont_fragment != 0,
+        options: echo.options,
+        options_length: usize::from(echo.options_length).min(OPTIONS),
+        room: echo.room as usize,
     };
     links()
         .map_or(Ok(()), |links| links.echo(link, &request, bytes))
@@ -852,6 +857,9 @@ extern "sysv64" fn echo_receive(link: u64, echo: *mut Echo, to: *mut u8, room: u
         What::Error { kind, code, info } => (kind, code, info),
     };
     let length = came.bytes.len().min(room as usize);
+    let mut options = [0; OPTIONS];
+    let carried = came.options.len().min(OPTIONS);
+    options[..carried].copy_from_slice(&came.options[..carried]);
     // SAFETY: the kernel passes room of its own that nothing else uses meanwhile, `room` bytes
     // of it for the answer's.
     unsafe {
@@ -865,8 +873,10 @@ extern "sysv64" fn echo_receive(link: u64, echo: *mut Echo, to: *mut u8, room: u
             dont_fragment: 0,
             kind,
             code,
-            unused: 0,
+            options_length: carried as u8,
             info,
+            room: 0,
+            options,
         };
     }
     length as i64

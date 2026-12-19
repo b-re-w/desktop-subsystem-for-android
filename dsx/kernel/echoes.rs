@@ -49,14 +49,8 @@ const GONE: i32 = 9;
 )]
 const FULL: i32 = 105;
 
-/// How many bytes the host keeps for the answers one socket waits for. A request waits for its
-/// answer until the host gives up on it, so a program that sends many to a computer that never
-/// answers is told that there is no room, as the kernel tells it of a socket whose buffer is full.
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only a host that sends waits for answers")
-)]
-const ROOM: usize = 1 << 20;
+/// The most bytes of options that an IPv4 header has.
+pub const OPTIONS: usize = 40;
 
 /// One echo request, as the kernel says it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +65,16 @@ pub struct Request {
     pub tos: u8,
     /// It goes whole or not at all.
     pub whole: bool,
+    /// The options of IPv4 it goes with, as its header has them: the first `options_length`
+    /// bytes. IPv6 has none for it.
+    pub options: [u8; OPTIONS],
+    pub options_length: usize,
+    /// How many bytes the requests of its socket that wait for their answers may keep: the
+    /// socket's send buffer, as its program set it. A request waits until its answer comes or
+    /// the socket is closed, as a ping socket of the kernel's own takes an answer whenever it
+    /// comes, so a program that sends more to a computer that never answers is told that there
+    /// is no room, as the kernel tells it of a socket whose buffer is full.
+    pub room: usize,
 }
 
 /// What came back for a request.
@@ -84,6 +88,8 @@ pub struct Came {
     /// How many networks the answer could still have crossed, 0 when the host does not say.
     pub hops: u8,
     pub what: What,
+    /// The options of IPv4 the answer came with, as its header has them.
+    pub options: Vec<u8>,
     /// What the answer brought back.
     pub bytes: Vec<u8>,
 }
@@ -138,13 +144,15 @@ impl Place {
         self.state.lock().unwrap_or_else(|held| held.into_inner())
     }
 
-    /// A request is to wait for its answer with `room` bytes. [`FULL`] when there are too many.
-    fn wait(&self, room: usize) -> Result<(), i32> {
+    /// A request is to wait for its answer with `room` bytes, of the `most` that the socket's
+    /// requests may keep. [`FULL`] when there are too many.
+    fn wait(&self, room: usize, most: usize) -> Result<(), i32> {
         let mut state = self.state();
         if state.over {
             return Err(GONE);
         }
-        if state.waiting + room > ROOM {
+        // As the kernel lets a socket send while what it sent before keeps less than its buffer.
+        if state.waiting >= most {
             return Err(FULL);
         }
         state.waiting += room;
