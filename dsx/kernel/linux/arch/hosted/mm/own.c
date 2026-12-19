@@ -15,8 +15,9 @@
  * (futexes) is done by the process's waiting thread, where the word is (uaccess.c), and so is
  * reading or writing another process's memory. A page the kernel pinned to use for longer
  * (process_vm_readv, a disk's transfer straight to a program, io_uring's buffers) goes back into
- * the process's memory once the last pin goes (see unpinned()), and vmsplice copies what it is
- * given rather than taking the program's pages into a pipe.
+ * the process's memory once the last pin goes (see unpinned()), and so does one a plain
+ * get_user_pages() took (see after_get()). vmsplice copies what it is given rather than taking
+ * the program's pages into a pipe.
  */
 
 #include <linux/cacheflush.h>
@@ -40,6 +41,7 @@
 #include <linux/splice.h>
 #include <linux/swap.h>
 #include <linux/syscalls.h>
+#include <linux/task_work.h>
 #include <linux/uio.h>
 #include <linux/workqueue.h>
 
@@ -478,6 +480,106 @@ void __wrap_unpin_folios(struct folio **folios, unsigned long nfolios)
 
 	for (at = 0; at < nfolios; at++)
 		__wrap_unpin_folio(folios[at]);
+}
+
+/*
+ * Pages that a plain get_user_pages() brought into the kernel's memory for a while (a FUSE
+ * server's buffer as it reads a request, a MSG_ZEROCOPY send, a socket map's message). Their
+ * holders let go with put_page(), which no code of this architecture sees, so the task that took
+ * them sends them home when it returns to its program: by then most holders are done. A page
+ * still held then is looked at again at its next return, only to see whether its count fell.
+ * A thread of the kernel and an I/O worker do not return to a program, so their pages wait
+ * for the next task that takes one.
+ */
+static LLIST_HEAD(held_by_get);
+
+static void after_get(struct callback_head *work);
+
+static void arm_after_get(void)
+{
+	struct thread_struct *thread = &current->thread;
+
+	if ((current->flags & (PF_KTHREAD | PF_IO_WORKER)) || thread->home_armed)
+		return;
+	init_task_work(&thread->home_work, after_get);
+	if (!task_work_add(current, &thread->home_work, TWA_RESUME))
+		thread->home_armed = true;
+}
+
+static void after_get(struct callback_head *work)
+{
+	struct llist_node *list = llist_del_all(&held_by_get);
+	struct going_home *one, *next;
+	bool left = false;
+
+	current->thread.home_armed = false;
+	llist_for_each_entry_safe(one, next, list, node) {
+		if (go_home_entry(one) == HOME_HELD) {
+			llist_add(&one->node, &held_by_get);
+			left = true;
+			continue;
+		}
+		folio_put(one->folio);
+		mempool_free(one, going_home_entries);
+	}
+	if (left)
+		arm_after_get();
+}
+
+/* Holds the pages that `count` pages from `pages` are, of a process alone, to send them home. */
+static void got(struct page **pages, unsigned long count)
+{
+	bool any = false;
+	unsigned long at;
+
+	for (at = 0; at < count; at++) {
+		struct folio *folio = page_folio(pages[at]);
+		struct going_home *one;
+
+		if (!one_process_here(folio))
+			continue;
+		one = mempool_alloc(going_home_entries, GFP_ATOMIC);
+		if (!one)
+			break;
+		folio_get(folio);
+		one->folio = folio;
+		one->drained = false;
+		llist_add(&one->node, &held_by_get);
+		any = true;
+	}
+	if (any)
+		arm_after_get();
+}
+
+ssize_t __real_iov_iter_get_pages2(struct iov_iter *i, struct page **pages, size_t maxsize,
+				   unsigned int maxpages, size_t *start);
+ssize_t __real_iov_iter_get_pages_alloc2(struct iov_iter *i, struct page ***pages,
+					 size_t maxsize, size_t *start);
+ssize_t __wrap_iov_iter_get_pages2(struct iov_iter *i, struct page **pages, size_t maxsize,
+				   unsigned int maxpages, size_t *start);
+ssize_t __wrap_iov_iter_get_pages_alloc2(struct iov_iter *i, struct page ***pages,
+					 size_t maxsize, size_t *start);
+
+ssize_t __wrap_iov_iter_get_pages2(struct iov_iter *i, struct page **pages, size_t maxsize,
+				   unsigned int maxpages, size_t *start)
+{
+	bool user = user_backed_iter(i);
+	ssize_t length = __real_iov_iter_get_pages2(i, pages, maxsize, maxpages, start);
+
+	if (user && length > 0 && going_home_entries)
+		got(pages, DIV_ROUND_UP(length + *start, PAGE_SIZE));
+	return length;
+}
+
+ssize_t __wrap_iov_iter_get_pages_alloc2(struct iov_iter *i, struct page ***pages,
+					 size_t maxsize, size_t *start)
+{
+	bool user = user_backed_iter(i);
+	ssize_t length = __real_iov_iter_get_pages_alloc2(i, pages, maxsize, start);
+
+	if (user && length > 0 && going_home_entries)
+		got(*pages, DIV_ROUND_UP(length + *start, PAGE_SIZE));
+	return length;
 }
 
 /*
