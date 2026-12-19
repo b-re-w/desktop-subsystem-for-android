@@ -1463,6 +1463,11 @@ unsafe extern "sysv64" fn guest_run(
             address: 0,
             detail: vector,
         },
+        Left::Debug { status } => LeftWords {
+            reason: LEFT_FAULT,
+            address: status,
+            detail: 1,
+        },
         Left::Interrupt => LeftWords {
             reason: LEFT_INTERRUPT,
             address: 0,
@@ -1519,6 +1524,21 @@ extern "sysv64" fn guest_set_extended(thread: u64, at: u64, len: u64) -> u64 {
         _ => 0,
     }
 }
+
+extern "sysv64" fn guest_debug(thread: u64, registers: *const u64) -> u64 {
+    // SAFETY: the kernel gives DEBUG_WORDS words in its own memory, which it does not change
+    // during the call.
+    let words = unsafe { std::slice::from_raw_parts(registers, DEBUG_WORDS) };
+    match (spaces(), thread.checked_sub(1)) {
+        (Some(spaces), Some(thread)) => {
+            u64::from(spaces.set_debug(thread, words.try_into().expect("five words")))
+        }
+        _ => 0,
+    }
+}
+
+/// How many words `guest_debug` reads: DR0 to DR3, then DR7 (`HOSTED_DEBUG_WORDS`).
+const DEBUG_WORDS: usize = 5;
 
 /// An interrupt waits for the kernel's `processor`: a thread whose code runs on it is brought
 /// back for it, and the processor is brought to it if it runs the kernel's own code. The

@@ -176,7 +176,8 @@ check() {
         # A header is checked by compiling what includes it: every file of the architecture,
         # and files of the kernel's own that include the architecture's headers most.
         ((headers)) && targets+=(arch/hosted/ init/main.o kernel/sched/core.o mm/memory.o fs/namei.o \
-            mm/huge_memory.o mm/khugepaged.o mm/pgtable-generic.o mm/pagewalk.o)
+            mm/huge_memory.o mm/khugepaged.o mm/pgtable-generic.o mm/pagewalk.o \
+            kernel/events/hw_breakpoint.o)
     fi
 
     log="$(mktemp)"

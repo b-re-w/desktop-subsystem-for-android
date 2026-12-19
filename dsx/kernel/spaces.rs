@@ -226,6 +226,13 @@ pub trait Spaces: Sync {
     /// the kernel's memory at offset `at`. `false`, with the thread as it was, when the
     /// thread is gone or the area is not one it can have.
     fn set_extended(&self, thread: u64, at: u64, len: u64) -> bool;
+
+    /// Gives the thread the debug registers `registers`: DR0 to DR3, then DR7. It has them
+    /// from its next run on. `false`, with the thread as it was, when the thread is gone or
+    /// its processor does not take them.
+    fn set_debug(&self, _thread: u64, _registers: [u64; 5]) -> bool {
+        false
+    }
 }
 
 /// A thread's registers as the kernel keeps them: its `struct pt_regs`, in the order x86-64
@@ -279,6 +286,9 @@ pub enum Left {
     Memory { address: u64, access: Access },
     /// The processor raised the exception `vector`.
     Fault { vector: u64 },
+    /// The processor raised the debug exception (vector 1), and said of it `status`, as the
+    /// bits of DR6: which breakpoint it met, or that it ran one instruction.
+    Debug { status: u64 },
     /// An interrupt waits for the kernel.
     Interrupt,
     /// The host cannot run the thread any more.

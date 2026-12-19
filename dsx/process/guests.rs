@@ -1355,6 +1355,7 @@ impl Spaces for Guests {
             Some(Request::Fault { vector }) => Left::Fault {
                 vector: vector.into(),
             },
+            Some(Request::Debug { status }) => Left::Debug { status },
             // An interrupt took it out, or one did a while ago and the thread had already
             // left for something else: the kernel looks at what waits and runs it again.
             Some(Request::Stopped) => Left::Interrupt,
@@ -1415,6 +1416,15 @@ impl Spaces for Guests {
         let known = locked(&known);
         known.channel.reply(Reply::SetExtended { at, len });
         known.channel.next() == Some(Request::ExtendedSet { taken: true })
+    }
+
+    fn set_debug(&self, thread: u64, registers: [u64; 5]) -> bool {
+        let Some((_, known)) = self.thread(thread) else {
+            return false;
+        };
+        let known = locked(&known);
+        known.channel.reply(Reply::SetDebug(registers));
+        known.channel.next() == Some(Request::DebugSet { taken: true })
     }
 }
 

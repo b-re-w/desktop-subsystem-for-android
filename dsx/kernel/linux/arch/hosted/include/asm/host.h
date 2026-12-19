@@ -10,7 +10,10 @@
 /* Why a guest thread left its code. */
 struct hosted_left {
 	unsigned long reason;
-	/* HOSTED_LEFT_MEMORY: the address that was touched. */
+	/*
+	 * HOSTED_LEFT_MEMORY: the address that was touched. HOSTED_LEFT_FAULT with the debug
+	 * exception (1): what the processor says of it, as the bits of DR6 (0 when it said nothing).
+	 */
 	unsigned long address;
 	/* HOSTED_LEFT_MEMORY: HOSTED_ACCESS_* of the touch. HOSTED_LEFT_FAULT: the vector. */
 	unsigned long detail;
@@ -24,6 +27,9 @@ struct hosted_left {
 #define HOSTED_LEFT_INTERRUPT	4UL
 /* The host cannot run the thread any more. */
 #define HOSTED_LEFT_GONE	5UL
+
+/* What guest_debug gives a thread: DR0 to DR3, then DR7. */
+#define HOSTED_DEBUG_WORDS	5
 
 /*
  * What the host says of a file. The id and the moment it was made name it while it exists. A

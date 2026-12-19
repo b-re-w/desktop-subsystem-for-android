@@ -410,3 +410,9 @@ call link_shares_gone(cookies: words_out, capacity: u64) -> u64
 /// instructions. A processor at one of those is not given a second record. The kernel says
 /// it once, before it first takes interrupts.
 call interrupt_entry(entry: u64, on: u64, out: u64, flags: u64, ret: u64)
+/// The debug registers of the guest thread `thread`, as the HOSTED_DEBUG_WORDS words at
+/// `registers`: DR0 to DR3, the addresses of its four breakpoints, and DR7, which of them are
+/// on and what each watches. The thread has them from its next run on, wherever it runs, and
+/// a thread starts with none. Returns 0, with the thread as it was, when the thread is gone
+/// or its processor does not take the values.
+call guest_debug(thread: u64, registers: words) -> u64

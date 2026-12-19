@@ -55,6 +55,12 @@ pub enum Request {
     },
     /// The processor raised an exception.
     Fault { vector: u8 },
+    /// The processor raised the debug exception, and said `status` of it, as the bits of DR6:
+    /// which breakpoint the code met, or that it ran one instruction.
+    Debug { status: u64 },
+    /// Whether the thread took the debug registers the kernel gave ([`Reply::SetDebug`]). It
+    /// does not when its processor refuses them, and is then as it was.
+    DebugSet { taken: bool },
     /// The changes to the address space that the kernel asked to have applied are applied.
     Applied,
     /// The frame the kernel asked for.
@@ -110,6 +116,9 @@ pub enum Reply {
     /// Replace the thread's extended state with the `len` bytes of a standard XSAVE area in
     /// the pool at `at`, and say [`Request::ExtendedSet`]: a signal's handler returned.
     SetExtended { at: u64, len: u64 },
+    /// Give the thread these debug registers, DR0 to DR3 and then DR7, from its next run on,
+    /// and say [`Request::DebugSet`]: a debugger set a breakpoint or a watchpoint.
+    SetDebug([u64; 5]),
     /// The process runs another program from here on, in an address space of its own: let go
     /// of everything attached, take changes from the empty queue in `changes_pages` pages of
     /// the pool from `changes_at`, and say [`Request::Renewed`]. The thread is the process's
@@ -180,6 +189,8 @@ const SOCKET_MADE: u32 = 12;
 const NO_SOCKET: u32 = 13;
 const WORD_HELD: u32 = 14;
 const NO_WORD: u32 = 15;
+const DEBUG: u32 = 16;
+const DEBUG_SET: u32 = 17;
 
 const RETURN: u32 = 1;
 const RESUME: u32 = 2;
@@ -196,6 +207,7 @@ const SOCKET: u32 = 12;
 const NAMES: u32 = 13;
 const PROXY: u32 = 14;
 const WORD: u32 = 15;
+const SET_DEBUG: u32 = 16;
 
 const IDLE: u32 = 0;
 const CALLED: u32 = 1;
@@ -314,6 +326,8 @@ impl Channel {
                 execute,
             } => self.put(MEMORY, &[*address, *write as u64, *execute as u64]),
             Request::Fault { vector } => self.put(FAULT, &[*vector as u64]),
+            Request::Debug { status } => self.put(DEBUG, &[*status]),
+            Request::DebugSet { taken } => self.put(DEBUG_SET, &[*taken as u64]),
             Request::Applied => self.put(APPLIED, &[]),
             Request::Frame(frame) => self.put(FRAME_SENT, &frame[..]),
             Request::Spawned => self.put(SPAWNED, &[]),
@@ -367,6 +381,7 @@ impl Channel {
                 datagrams: self.word(1) != 0,
             }),
             PROXY => Reply::Proxy(self.word(0) as usize),
+            SET_DEBUG => Reply::SetDebug(std::array::from_fn(|index| self.word(index))),
             WORD => Reply::Word {
                 address: self.word(0),
                 op: self.word(1) as u32,
@@ -425,6 +440,12 @@ impl Channel {
             NO_SOCKET => Request::Socket(Err(self.word(0) as i32)),
             WORD_HELD => Request::Word(Some(self.word(0) as u32)),
             NO_WORD => Request::Word(None),
+            DEBUG => Request::Debug {
+                status: self.word(0),
+            },
+            DEBUG_SET => Request::DebugSet {
+                taken: self.word(0) != 0,
+            },
             // A guest process writes what it likes into its own channel: what is no request
             // is treated as the fault it is.
             FAULT => Request::Fault {
@@ -453,6 +474,7 @@ impl Channel {
                 self.put(NAMES, &[names.pipe as u64, names.datagrams as u64]);
             }
             Reply::Proxy(pipe) => self.put(PROXY, &[*pipe as u64]),
+            Reply::SetDebug(registers) => self.put(SET_DEBUG, &registers[..]),
             Reply::Word {
                 address,
                 op,

@@ -458,6 +458,14 @@ struct hosted_host {
 	 * it once, before it first takes interrupts.
 	 */
 	void (*interrupt_entry)(unsigned long entry, unsigned long on, unsigned long out, unsigned long flags, unsigned long ret);
+	/*
+	 * The debug registers of the guest thread `thread`, as the HOSTED_DEBUG_WORDS words at
+	 * `registers`: DR0 to DR3, the addresses of its four breakpoints, and DR7, which of them are
+	 * on and what each watches. The thread has them from its next run on, wherever it runs, and
+	 * a thread starts with none. Returns 0, with the thread as it was, when the thread is gone
+	 * or its processor does not take the values.
+	 */
+	unsigned long (*guest_debug)(unsigned long thread, const unsigned long *registers);
 };
 
 #endif

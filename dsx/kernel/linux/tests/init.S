@@ -192,6 +192,11 @@
  * their own, none of those pages is in the kernel's memory either way. It says how much memory
  * the app's took each time, and where.
  *
+ * Then it checks the processor's breakpoints, which a debugger sets through the debug registers
+ * of the child it traces: 46. a watchpoint on a word stops the child right after it writes the
+ * word, and DR6 says which breakpoint it was; 47. a breakpoint on an instruction stops the child
+ * before it runs it, and once the child goes on, it runs the instruction and ends as it should.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -298,6 +303,13 @@
 #define REG_R12		24
 #define REG_CALL	120
 #define REG_RIP		128
+/* The forty-sixth and forty-seventh checks: struct user's debug registers, and what DR7 says. */
+#define PEEKUSR		3
+#define DEBUGREG	848
+#define DR(n)		(DEBUGREG + (n) * 8)
+#define WATCH_WRITE_4	0x000d0001	/* breakpoint 0 on, for a write of 4 bytes */
+#define BREAK_RUN_1	0x00000004	/* breakpoint 1 on, for an instruction */
+#define WATCHED_STATUS	43
 #define FP_XMM0		160
 #define AF_UNIX		1
 #define AF_NETLINK	16
@@ -3380,6 +3392,120 @@ sampled_return:
 	movl	$1, %edi
 	syscall
 
+	/* 46. The child stops itself, and its debugger watches the word it writes next. */
+	movl	$57, %eax		/* fork */
+	syscall
+	testq	%rax, %rax
+	jz	watched
+	movl	$42, %ebx
+	js	failed
+	movq	%rax, %r14
+	call	await
+	movl	$43, %ebx
+	cmpl	$STOPPED_BY_STOP, %eax
+	jne	failed
+	movl	$POKEUSR, %edi
+	movl	$DR(0), %edx
+	leaq	watch_word(%rip), %r10
+	call	ask
+	movl	$44, %ebx
+	jnz	failed
+	movl	$POKEUSR, %edi
+	movl	$DR(7), %edx
+	movl	$WATCH_WRITE_4, %r10d
+	call	ask
+	movl	$45, %ebx
+	jnz	failed
+	movl	$PEEKUSR, %edi
+	movl	$DR(7), %edx
+	leaq	peeked(%rip), %r10
+	call	ask
+	movl	$46, %ebx
+	jnz	failed
+	cmpq	$WATCH_WRITE_4, peeked(%rip)
+	jne	failed
+	movl	$CONT, %edi
+	xorl	%r10d, %r10d
+	call	ask
+	movl	$47, %ebx
+	jnz	failed
+	call	await
+	movl	$48, %ebx
+	cmpl	$STOPPED_BY_TRAP, %eax
+	jne	failed
+	/* Right after the write, with breakpoint 0 in DR6. */
+	call	look
+	movl	$49, %ebx
+	jnz	failed
+	leaq	watch_written(%rip), %rax
+	cmpq	%rax, seen_regs + REG_RIP(%rip)
+	jne	failed
+	movl	$PEEKUSR, %edi
+	movl	$DR(6), %edx
+	leaq	peeked(%rip), %r10
+	call	ask
+	movl	$50, %ebx
+	jnz	failed
+	movq	peeked(%rip), %rax
+	andl	$0xf, %eax
+	cmpl	$1, %eax
+	jne	failed
+
+	/* 47. Breakpoint 0 off and 1 on, at an instruction the child has not run yet. */
+	movl	$POKEUSR, %edi
+	movl	$DR(1), %edx
+	leaq	watch_run(%rip), %r10
+	call	ask
+	movl	$51, %ebx
+	jnz	failed
+	movl	$POKEUSR, %edi
+	movl	$DR(6), %edx
+	xorl	%r10d, %r10d
+	call	ask
+	movl	$52, %ebx
+	jnz	failed
+	movl	$POKEUSR, %edi
+	movl	$DR(7), %edx
+	movl	$BREAK_RUN_1, %r10d
+	call	ask
+	movl	$53, %ebx
+	jnz	failed
+	movl	$CONT, %edi
+	xorl	%r10d, %r10d
+	call	ask
+	movl	$54, %ebx
+	jnz	failed
+	call	await
+	movl	$55, %ebx
+	cmpl	$STOPPED_BY_TRAP, %eax
+	jne	failed
+	call	look
+	movl	$56, %ebx
+	jnz	failed
+	leaq	watch_run(%rip), %rax
+	cmpq	%rax, seen_regs + REG_RIP(%rip)
+	jne	failed
+	movl	$PEEKUSR, %edi
+	movl	$DR(6), %edx
+	leaq	peeked(%rip), %r10
+	call	ask
+	movl	$57, %ebx
+	jnz	failed
+	movq	peeked(%rip), %rax
+	andl	$0xf, %eax
+	cmpl	$2, %eax
+	jne	failed
+	/* It goes on past the breakpoint, which it meets once, and ends. */
+	movl	$CONT, %edi
+	xorl	%r10d, %r10d
+	call	ask
+	movl	$58, %ebx
+	jnz	failed
+	call	await
+	movl	$59, %ebx
+	cmpl	$(WATCHED_STATUS << 8), %eax
+	jne	failed
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -6253,6 +6379,30 @@ break_at:
 	addl	%r12d, %ebx
 	jmp	failed
 
+/*
+ * The process the forty-sixth and forty-seventh checks trace: it stops itself, writes the word
+ * its debugger watches, runs the instruction it has a breakpoint on, and ends.
+ */
+watched:
+	movl	$101, %eax		/* ptrace */
+	movl	$TRACEME, %edi
+	syscall
+	movl	$60, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$39, %eax		/* getpid */
+	syscall
+	movl	%eax, %edi
+	movl	$62, %eax		/* kill */
+	movl	$SIGSTOP, %esi
+	syscall
+	movl	$1, watch_word(%rip)
+watch_written:
+	nop
+watch_run:
+	movl	$WATCHED_STATUS, %ebx
+	jmp	failed
+
 /* The process the eleventh check made. */
 child:
 	call	whole
@@ -7605,6 +7755,11 @@ scan:
 	.quad	96, SCAN_AND_PROTECT, 0, 0, 0, 0, 4, 0, 0, IS_WRITTEN, 0, IS_WRITTEN
 	.bss
 	.balign	8
+/* The forty-sixth check: the word the child writes, and a word its debugger reads. */
+watch_word:
+	.skip	8
+peeked:
+	.skip	8
 /* The forty-fifth check: /proc/hosted_anon before the app, and what the app added each time. */
 anon_before:
 	.skip	ANON_SIZE
