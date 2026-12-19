@@ -249,3 +249,69 @@ fn nfr5_an_image_that_lies_about_its_sizes_never_writes_outside_the_memory_it_wa
         }
     );
 }
+
+/// An image of two parts: read-only bytes at address 0 from file offset 0x1000, two pieces of
+/// 0x1000 bytes, then a writable part at 0x2000 from file offset 0x3000 with room after it.
+fn two_parts(read_only_offset: u64) -> Vec<u8> {
+    let mut bytes = vec![0u8; 0x3100];
+    bytes[..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
+    bytes[4] = 2;
+    bytes[5] = 1;
+    bytes[6] = 1;
+    put16(&mut bytes, 16, 3);
+    put16(&mut bytes, 18, 62);
+    put64(&mut bytes, 24, 0);
+    put64(&mut bytes, 32, HEADER as u64);
+    put16(&mut bytes, 54, SEGMENT as u16);
+    put16(&mut bytes, 56, 2);
+    for (index, (flags, offset, address, file_size, size)) in [
+        (4, read_only_offset, 0u64, 0x2000u64, 0x2000u64),
+        (6, 0x3000, 0x2000, 0x100, 0x1000),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = HEADER + index * SEGMENT;
+        put32(&mut bytes, at, 1);
+        put32(&mut bytes, at + 4, flags);
+        put64(&mut bytes, at + 8, offset);
+        put64(&mut bytes, at + 16, address);
+        put64(&mut bytes, at + 32, file_size);
+        put64(&mut bytes, at + 40, size);
+    }
+    for (at, byte) in bytes.iter_mut().enumerate().skip(0x1000) {
+        *byte = (at % 251) as u8 | 1;
+    }
+    bytes
+}
+
+#[test]
+fn fr48_the_read_only_parts_of_an_image_are_pieces_of_its_file_and_the_rest_is_copied() {
+    let bytes = two_parts(0x1000);
+    let image = Image::parse(&bytes).unwrap();
+    assert_eq!(image.file_piece(0, 0x1000), Some(0x1000));
+    assert_eq!(image.file_piece(0x1000, 0x1000), Some(0x2000));
+    assert_eq!(
+        image.file_piece(0x2000, 0x1000),
+        None,
+        "a part the kernel writes is copied"
+    );
+
+    // The pieces of the file are in memory already, as the host showed them: untouched.
+    let mut memory = vec![0xaau8; image.span()];
+    image
+        .place_around(&mut memory, 0x4000_0000, 0x1000, |at| at < 0x2000)
+        .unwrap();
+    assert!(memory[..0x2000].iter().all(|byte| *byte == 0xaa));
+    assert_eq!(&memory[0x2000..0x2100], &bytes[0x3000..0x3100]);
+    assert!(memory[0x2100..].iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn fr48_a_part_that_lies_elsewhere_in_the_file_than_in_the_image_is_copied() {
+    // Not at a multiple of the piece in the file: no piece of it can be shown from the file.
+    let bytes = two_parts(0x800);
+    let image = Image::parse(&bytes).unwrap();
+    assert_eq!(image.file_piece(0, 0x1000), None);
+    assert_eq!(image.file_piece(0, 0x800), Some(0x800));
+}

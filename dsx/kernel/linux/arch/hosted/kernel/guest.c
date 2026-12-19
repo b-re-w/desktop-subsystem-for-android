@@ -21,6 +21,7 @@
 #include <linux/uprobes.h>
 
 #include <asm/host.h>
+#include <asm/hw_breakpoint.h>
 #include <asm/processor.h>
 #include <asm/unistd.h>
 
@@ -231,8 +232,11 @@ static bool of_a_probe(struct pt_regs *regs, unsigned long vector)
 	return false;
 }
 
-/* An exception of the processor in the process's code, as the signal x86-64 Linux sends. */
-static void guest_fault(struct pt_regs *regs, unsigned long vector)
+/*
+ * An exception of the processor in the process's code, as the signal x86-64 Linux sends. For the
+ * debug exception, `status` is what the processor said of it, as DR6's bits.
+ */
+static void guest_fault(struct pt_regs *regs, unsigned long vector, unsigned long status)
 {
 	void __user *at;
 
@@ -247,7 +251,14 @@ static void guest_fault(struct pt_regs *regs, unsigned long vector)
 		force_sig_fault(SIGFPE, FPE_INTDIV, at);
 		break;
 	case 1:
-		force_sig_fault(SIGTRAP, TRAP_TRACE, at);
+		/*
+		 * Perf's events take the breakpoints that are theirs. A debugger's, or a step, is the
+		 * debugger's SIGTRAP; a host that says nothing of the exception has it taken for a
+		 * step, as before breakpoints.
+		 */
+		if (!hosted_debug_exception(regs, &status))
+			break;
+		force_sig_fault(SIGTRAP, status & HOSTED_DR6_TRAPS ? TRAP_HWBKPT : TRAP_TRACE, at);
 		break;
 	case 3:
 		/* Without a place or a kind, as x86-64 reports a breakpoint. */
@@ -310,6 +321,12 @@ void hosted_guest(void)
 			}
 		}
 		local_irq_disable();
+		/* The breakpoints of the processor, when the host thread has others. */
+		if (hosted_debug_owed(current)) {
+			local_irq_enable();
+			hosted_debug_give(current);
+			continue;
+		}
 		work = read_thread_flags();
 		if (work & _TIF_NEED_RESCHED) {
 			local_irq_enable();
@@ -356,7 +373,7 @@ void hosted_guest(void)
 			guest_memory(regs, &left);
 			break;
 		case HOSTED_LEFT_FAULT:
-			guest_fault(regs, left.detail);
+			guest_fault(regs, left.detail, left.address);
 			break;
 		case HOSTED_LEFT_INTERRUPT:
 			break;

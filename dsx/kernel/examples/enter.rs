@@ -9,7 +9,7 @@ use std::process::ExitCode;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 fn main() -> ExitCode {
     use dsx_kernel::spaces::Recorded;
-    use dsx_kernel::start::{run_with, Ended, Options};
+    use dsx_kernel::start::{run_image, Ended, Options};
 
     let mut arguments = std::env::args_os().skip(1);
     let Some(path) = arguments.next() else {
@@ -20,7 +20,8 @@ fn main() -> ExitCode {
         .next()
         .map(|line| line.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let file = match std::fs::read(&path) {
+    // The image is read through the host's cache of its file, and its code stays there.
+    let file = match dsx_memory::CodeFile::open(std::path::Path::new(&path)) {
         Ok(file) => file,
         Err(why) => {
             eprintln!("{}: {why}", path.to_string_lossy());
@@ -54,7 +55,7 @@ fn main() -> ExitCode {
     // No guest process runs here yet: the address spaces the kernel makes are kept as a
     // record, so the kernel goes on to where it enters its first program.
     let spaces = Recorded::new();
-    match run_with(file, options, &mut show, &spaces) {
+    match run_image(&file, options, &mut show, &spaces) {
         Ok(Ended::Halted(code)) => ExitCode::from(code as u8),
         Ok(Ended::Faulted(fault)) => {
             eprintln!("{fault}");

@@ -173,11 +173,48 @@
  * cipher text. A file it removes leaves its host's file, empty, for the next file of the
  * number. tests/disk.sh makes the disk; a kernel that was given none passes over the check.
  *
+ * Then it checks that the kernel's own code takes interrupts: 40. two threads on two processors
+ * each have the kernel make the other pass a barrier, again and again, at the same time, so that
+ * each waits in the kernel for the other while the other asks it for the same. Without a second
+ * processor it passes over the check.
+ *
+ * Then it checks that the kernel's own code gives way: 41. on one processor, a thread has the
+ * kernel fill a gigabyte with zeros while a thread of the highest priority sleeps two
+ * milliseconds, and the sleeper runs before the filling ends.
+ *
+ * Then it checks what anyone may ask of a thread that waits: 42. a thread that nobody traces waits
+ * on a word, and /proc says the call it waits in, the call's arguments, its stack pointer and the
+ * instruction after the call.
+ *
+ * Then it checks what a sample says of a program: 43. a probe at the start of a function of its
+ * own takes one of the registers it is asked for and of the top of the stack, and they are the
+ * stack pointer, the instruction and a register as the function had them, and the address the
+ * function returns to.
+ *
+ * Then it checks that the kernel describes its own types: 44. /sys/kernel/btf/vmlinux starts with
+ * the header of BTF's format, read and mapped.
+ *
+ * Then it checks a child that shares its memory until it runs a program: 45. a child made by vfork
+ * writes the program's memory and runs this program again, which ends at once, and the program
+ * finds what the child wrote, the child's status, and says what such a child cost.
+ *
+ * Then it checks large folios of a process's memory: 46. an app's worth of memory is written as
+ * the kernel starts, with every size of them off, and again with folios of 64 KiB, which are then
+ * off again. With them the written pages are in large folios, and where processes have memory of
+ * their own, none of those pages is in the kernel's memory either way. It says how much memory
+ * the app's took each time, and where.
+ *
+ * Then it checks the processor's breakpoints, which a debugger sets through the debug registers
+ * of the child it traces: 47. a watchpoint on a word stops the child right after it writes the
+ * word, and DR6 says which breakpoint it was; 48. a breakpoint on an instruction stops the child
+ * before it runs it, and once the child goes on, it runs the instruction and ends as it should.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
- * status. Any other status names the check that failed. The line goes to the console the
- * kernel opened for the program, which the host process shows.
+ * status. Any other status names the check that failed; from the fortieth check on, which
+ * reuse the first checks' statuses, a line says the check's number first. The line goes to the
+ * console the kernel opened for the program, which the host process shows.
  */
 #define SIGUSR1		10
 #define SIGSEGV		11
@@ -279,6 +316,13 @@
 #define REG_R12		24
 #define REG_CALL	120
 #define REG_RIP		128
+/* The forty-seventh and forty-eighth checks: struct user's debug registers, and what DR7 says. */
+#define PEEKUSR		3
+#define DEBUGREG	848
+#define DR(n)		(DEBUGREG + (n) * 8)
+#define WATCH_WRITE_4	0x000d0001	/* breakpoint 0 on, for a write of 4 bytes */
+#define BREAK_RUN_1	0x00000004	/* breakpoint 1 on, for an instruction */
+#define WATCHED_STATUS	43
 #define FP_XMM0		160
 #define AF_UNIX		1
 #define AF_NETLINK	16
@@ -322,6 +366,11 @@
 #define PLACES_FILE	100
 #define PLACES_RUNS	8
 #define PAGE		4096
+/* The forty-sixth check's app: its memory, of which it writes the first half whole. */
+#define APP_SIZE	(32 << 20)
+#define APP_DENSE_PAGES	(APP_SIZE / 2 / PAGE)
+/* What /proc/hosted_anon reads as: five words. */
+#define ANON_SIZE	40
 /* The seventeenth check: the pages a child inherits, and the most faults it may take. */
 #define INHERITED	1024
 #define MOST_FAULTS	(INHERITED / 4)
@@ -333,6 +382,28 @@
 #define CYCLES		64
 #define CYCLE_PAGES	256
 #define CYCLE_SIZE	(CYCLE_PAGES * PAGE)
+/* The fortieth check: how often each thread has the kernel pass the barrier. */
+#define MEMBARRIER			324
+#define MEMBARRIER_PRIVATE_EXPEDITED	8
+#define MEMBARRIER_REGISTER		16
+#define BARRIERS			10000
+/* The forty-first check: what the kernel fills, as many pieces of one mapping. */
+#define FILL_PIECE	(1 << 20)
+#define FILL_PIECES	1024
+#define A_CHARACTER_DEVICE	0020666
+#define ZERO_DEVICE	0x105		/* 1:5 */
+#define SCHED_FIFO	1
+/* The forty-third check's event, and its sample: the registers and the stack it holds. */
+#define SAMPLE_EVENT_SIZE	96
+#define SAMPLE_REGS_AND_STACK	0x3000	/* PERF_SAMPLE_REGS_USER, PERF_SAMPLE_STACK_USER */
+#define SAMPLED_REGISTERS	0x400180	/* SP, IP and R14, by x86-64's numbers for them */
+#define SAMPLE_STACK		64
+#define SAMPLE_SIZE		(48 + SAMPLE_STACK + 8)
+#define PERF_RECORD_SAMPLE	9
+#define REGS_ABI_64		2
+#define MMAP_DATA_HEAD		1024
+/* The forty-fourth check: the start of BTF's header, its magic number and its version. */
+#define BTF_MAGIC_AND_VERSION	0x0001eb9f	/* and no flags */
 /* The eighteenth check: how often each thing is done, and where struct stat has what. */
 #define LOOKS		500
 #define O_DIRECTORY	0x10000
@@ -3281,6 +3352,608 @@ probed_fault_after:
 	DATA_STEP
 	syscall
 data_done:
+	movl	$40, check_now(%rip)
+	/*
+	 * 40. Two threads, each on a processor of its own, each have the kernel interrupt the other's
+	 * processor and wait until it answered. The kernel waits with interrupts on, so each answers
+	 * the other while it waits. The checks from here on use the status numbers of the first ones
+	 * again, as there are no more, and say which check failed before they end (check_failed).
+	 */
+	movq	cpus(%rip), %rax
+	bsfq	%rax, %rcx
+	movl	$1, %edx
+	shlq	%cl, %rdx
+	movq	%rdx, first_cpu(%rip)
+	xorq	%rdx, %rax
+	jz	9f			/* one processor: nobody to interrupt */
+	bsfq	%rax, %rcx
+	movl	$1, %edx
+	shlq	%cl, %rdx
+	movq	%rdx, second_cpu(%rip)
+	movl	$MEMBARRIER, %eax
+	movl	$MEMBARRIER_REGISTER, %edi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	movl	$9, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$56, %eax		/* clone */
+	movl	$CLONE_THREADS, %edi
+	leaq	stacks + 2 * THREAD_STACK(%rip), %rsi
+	xorl	%edx, %edx
+	xorl	%r10d, %r10d
+	xorl	%r8d, %r8d
+	syscall
+	testq	%rax, %rax
+	jz	barrier_thread
+	movl	$10, %ebx
+	js	check_failed
+	leaq	first_cpu(%rip), %rdx
+	call	barriers
+	movl	$11, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+1:	cmpl	$0, barrier_done(%rip)
+	jne	2f
+	movl	$24, %eax		/* sched_yield */
+	syscall
+	jmp	1b
+2:	movl	$12, %ebx
+	cmpl	$1, barrier_done(%rip)
+	jne	check_failed
+9:
+	movl	$41, check_now(%rip)
+	/*
+	 * 41. Both threads on one processor. The sleeper has the highest priority, so it runs as soon
+	 * as it wakes, and the other is in the kernel then, filling its gigabyte.
+	 */
+	movl	$203, %eax		/* sched_setaffinity */
+	xorl	%edi, %edi
+	movl	$8, %esi
+	leaq	first_cpu(%rip), %rdx
+	syscall
+	movl	$13, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$133, %eax		/* mknod */
+	leaq	zero_path(%rip), %rdi
+	movl	$A_CHARACTER_DEVICE, %esi
+	movl	$ZERO_DEVICE, %edx
+	syscall
+	movl	$14, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$2, %eax		/* open, to read */
+	leaq	zero_path(%rip), %rdi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	movl	$15, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r12
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$FILL_PIECE, %esi
+	movl	$READ_WRITE, %edx
+	movl	$MAP_OWN, %r10d
+	movq	$-1, %r8
+	xorl	%r9d, %r9d
+	syscall
+	movl	$16, %ebx
+	cmpq	$-4095, %rax
+	jae	check_failed
+	movq	%rax, %r13
+	/* Every page is there before the filling starts, and every piece is the same mapping. */
+	xorl	%ecx, %ecx
+1:	movb	$1, (%r13,%rcx)
+	addq	$PAGE, %rcx
+	cmpq	$FILL_PIECE, %rcx
+	jb	1b
+	leaq	pieces(%rip), %rdi
+	xorl	%ecx, %ecx
+2:	movq	%r13, (%rdi)
+	movq	$FILL_PIECE, 8(%rdi)
+	addq	$16, %rdi
+	incl	%ecx
+	cmpl	$FILL_PIECES, %ecx
+	jb	2b
+	movl	$56, %eax		/* clone */
+	movl	$CLONE_THREADS, %edi
+	leaq	stacks + 3 * THREAD_STACK(%rip), %rsi
+	xorl	%edx, %edx
+	xorl	%r10d, %r10d
+	xorl	%r8d, %r8d
+	syscall
+	testq	%rax, %rax
+	jz	sleeper
+	movl	$17, %ebx
+	js	check_failed
+3:	cmpl	$0, sleeper_ready(%rip)
+	jne	4f
+	movl	$24, %eax		/* sched_yield */
+	syscall
+	jmp	3b
+4:	movl	$19, %eax		/* readv */
+	movq	%r12, %rdi
+	leaq	pieces(%rip), %rsi
+	movl	$FILL_PIECES, %edx
+	syscall
+	movq	%rax, %r14
+	leaq	ended(%rip), %rsi
+	call	now
+	movl	$18, %ebx
+	cmpq	$(FILL_PIECE * FILL_PIECES), %r14
+	jne	check_failed
+5:	cmpl	$0, woke(%rip)
+	jne	6f
+	movl	$24, %eax		/* sched_yield */
+	syscall
+	jmp	5b
+6:	movl	$19, %ebx
+	cmpl	$1, woke(%rip)
+	jne	check_failed
+	/* The sleeper woke before the filling ended. */
+	movl	$20, %ebx
+	movq	woke_at(%rip), %rax
+	cmpq	ended(%rip), %rax
+	jl	7f
+	jg	check_failed
+	movq	woke_at + 8(%rip), %rax
+	cmpq	ended + 8(%rip), %rax
+	jge	check_failed
+7:	movl	$11, %eax		/* munmap */
+	movq	%r13, %rdi
+	movl	$FILL_PIECE, %esi
+	syscall
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movl	$203, %eax		/* sched_setaffinity: every processor again */
+	xorl	%edi, %edi
+	movl	$8, %esi
+	leaq	cpus(%rip), %rdx
+	syscall
+	movl	$21, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+
+	movl	$42, check_now(%rip)
+	/*
+	 * 42. The waiter's line, written here as it has to read: its call, the call's six
+	 * arguments, its stack pointer and the instruction after the call. It is read until the
+	 * waiter waits; before, it says the waiter runs.
+	 */
+	movl	$56, %eax		/* clone */
+	movl	$CLONE_THREADS, %edi
+	leaq	stacks + 4 * THREAD_STACK(%rip), %rsi
+	xorl	%edx, %edx
+	xorl	%r10d, %r10d
+	xorl	%r8d, %r8d
+	syscall
+	testq	%rax, %rax
+	jz	waiter
+	movl	$22, %ebx
+	js	check_failed
+	movq	%rax, %r12
+	leaq	syscall_path(%rip), %rdi
+	leaq	proc_prefix(%rip), %rsi
+	movl	$(proc_prefix_end - proc_prefix), %ecx
+	rep movsb
+	movq	%r12, %rax
+	movl	$10, %r9d
+	call	put_number
+	leaq	syscall_suffix(%rip), %rsi
+	movl	$(syscall_suffix_end - syscall_suffix), %ecx
+	rep movsb
+	leaq	expected_line(%rip), %rdi
+	leaq	futex_number(%rip), %rsi
+	movl	$(futex_number_end - futex_number), %ecx
+	rep movsb
+	leaq	waiter_word(%rip), %rax
+	call	put_hex
+	leaq	futex_rest(%rip), %rsi
+	movl	$(futex_rest_end - futex_rest), %ecx
+	rep movsb
+	leaq	stacks + 4 * THREAD_STACK - 16(%rip), %rax
+	call	put_hex
+	movb	$' ', (%rdi)
+	incq	%rdi
+	leaq	waited(%rip), %rax
+	call	put_hex
+	movb	$'\n', (%rdi)
+	incq	%rdi
+	leaq	expected_line(%rip), %rax
+	subq	%rax, %rdi
+	movq	%rdi, %r13
+5:	leaq	syscall_path(%rip), %rdi
+	call	read_whole
+	movl	$23, %ebx
+	js	check_failed
+	cmpb	$'2', text(%rip)
+	je	6f
+	movl	$24, %eax		/* sched_yield */
+	syscall
+	jmp	5b
+6:	movl	$24, %ebx
+	cmpq	%r13, %r15
+	jne	check_failed
+	leaq	text(%rip), %rsi
+	leaq	expected_line(%rip), %rdi
+	movq	%r13, %rcx
+	repe cmpsb
+	jne	check_failed
+	movl	$1, waiter_word(%rip)
+	movl	$202, %eax		/* futex */
+	leaq	waiter_word(%rip), %rdi
+	movl	$(FUTEX_WAKE | FUTEX_PRIVATE), %esi
+	movl	$1, %edx
+	syscall
+7:	cmpl	$0, waiter_done(%rip)
+	jne	8f
+	movl	$24, %eax		/* sched_yield */
+	syscall
+	jmp	7b
+8:
+
+	movl	$43, check_now(%rip)
+	/*
+	 * 43. The probe has its sample written to a ring of pages that the program maps: a header,
+	 * the registers' kind and the three registers, then the size of the stack taken, the stack
+	 * and how much of it there was.
+	 */
+	movl	probe_event(%rip), %eax
+	movl	%eax, sample_event(%rip)
+	leaq	own_path(%rip), %rax
+	movq	%rax, sample_event + 56(%rip)
+	leaq	sampled(%rip), %rdi
+	call	in_file
+	movl	$25, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, sample_event + 64(%rip)
+	movl	$PERF_EVENT_OPEN, %eax
+	leaq	sample_event(%rip), %rdi
+	xorl	%esi, %esi		/* this thread, on any processor */
+	movq	$-1, %rdx
+	movq	$-1, %r10
+	xorl	%r8d, %r8d
+	syscall
+	movl	$26, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r12
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$(2 * PAGE), %esi
+	movl	$READ_WRITE, %edx
+	movl	$MAP_SHARED, %r10d
+	movq	%r12, %r8
+	xorl	%r9d, %r9d
+	syscall
+	movl	$27, %ebx
+	cmpq	$-4095, %rax
+	jae	check_failed
+	movq	%rax, %r13
+	movabsq	$VALUE, %r14
+	movq	%rsp, %r15
+	call	sampled
+sampled_return:
+	movl	$28, %ebx
+	cmpq	$SAMPLE_SIZE, MMAP_DATA_HEAD(%r13)
+	jb	check_failed
+	leaq	PAGE(%r13), %rsi
+	cmpl	$PERF_RECORD_SAMPLE, (%rsi)
+	jne	check_failed
+	cmpw	$SAMPLE_SIZE, 6(%rsi)
+	jne	check_failed
+	movl	$29, %ebx
+	cmpq	$REGS_ABI_64, 8(%rsi)
+	jne	check_failed
+	leaq	-8(%r15), %rax
+	cmpq	%rax, 16(%rsi)
+	jne	check_failed
+	movl	$30, %ebx
+	leaq	sampled(%rip), %rax
+	cmpq	%rax, 24(%rsi)
+	jne	check_failed
+	movabsq	$VALUE, %rax
+	cmpq	%rax, 32(%rsi)
+	jne	check_failed
+	movl	$31, %ebx
+	cmpq	$SAMPLE_STACK, 40(%rsi)
+	jne	check_failed
+	leaq	sampled_return(%rip), %rax
+	cmpq	%rax, 48(%rsi)
+	jne	check_failed
+	movl	$11, %eax		/* munmap */
+	movq	%r13, %rdi
+	movl	$(2 * PAGE), %esi
+	syscall
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+
+	movl	$44, check_now(%rip)
+	/* 44. Its first four bytes, read alone: the file is larger than this program reads at once. */
+	movl	$2, %eax		/* open, to read */
+	leaq	btf_path(%rip), %rdi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	movl	$32, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r12
+	xorl	%eax, %eax		/* read */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$4, %edx
+	syscall
+	movl	$33, %ebx
+	cmpq	$4, %rax
+	jne	check_failed
+	cmpl	$BTF_MAGIC_AND_VERSION, text(%rip)
+	jne	check_failed
+	/*
+	 * And mapped: the kernel maps its own pages of the description, which the host shows from
+	 * the kernel's image file and not from its memory, so the process maps them from the file.
+	 */
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$4096, %esi
+	movl	$1, %edx		/* PROT_READ */
+	movl	$2, %r10d		/* MAP_PRIVATE */
+	movq	%r12, %r8
+	xorl	%r9d, %r9d
+	syscall
+	movl	$34, %ebx
+	cmpq	$-4095, %rax
+	jae	check_failed
+	cmpl	$BTF_MAGIC_AND_VERSION, (%rax)
+	jne	check_failed
+	movq	%rax, %rdi
+	movl	$11, %eax		/* munmap */
+	movl	$4096, %esi
+	syscall
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+
+	movl	$45, check_now(%rip)
+	/*
+	 * 45. The child runs on the program's memory and stack until it has run the program again,
+	 * and the program waits until then. The child makes no call of its own: it would write on
+	 * the stack the program still has to return on.
+	 */
+	leaq	began(%rip), %rsi
+	call	now
+	movl	$PROCESSES, %r12d
+	leaq	own_path(%rip), %rax
+	movq	%rax, own_arguments(%rip)
+	leaq	again(%rip), %rax
+	movq	%rax, own_arguments + 8(%rip)
+5:	movl	$0, vforked(%rip)
+	movl	$58, %eax		/* vfork */
+	syscall
+	testq	%rax, %rax
+	jnz	6f
+	movl	$1, vforked(%rip)
+	movl	$59, %eax		/* execve */
+	leaq	own_path(%rip), %rdi
+	leaq	own_arguments(%rip), %rsi
+	xorl	%edx, %edx
+	syscall
+	movl	$60, %eax		/* exit: the child alone, which did not run the program */
+	movl	$34, %edi
+	syscall
+	ud2
+6:	movl	$34, %ebx
+	js	check_failed
+	movl	$35, %ebx
+	cmpl	$1, vforked(%rip)
+	jne	check_failed
+	movq	%rax, %r14
+	movl	$0, child_status(%rip)
+	call	await
+	movl	$36, %ebx
+	cmpl	$0x700, %eax
+	jne	check_failed
+	decl	%r12d
+	jnz	5b
+	movl	$PROCESSES, %ecx
+	leaq	vfork_cost(%rip), %rsi
+	movl	$(vfork_cost_end - vfork_cost), %edx
+	leaq	vfork_digits_end(%rip), %rdi
+	call	say_cost
+
+	movl	$46, check_now(%rip)
+	/*
+	 * 46. As the kernel starts, no size of large folio is turned on: the app's pages are small
+	 * ones. Then those of 64 KiB are, the app's pages are in them, and they are off again.
+	 */
+	leaq	anon_never(%rip), %rdi
+	call	app_work
+	movl	$37, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	leaq	mthp_path(%rip), %rdi
+	leaq	mthp_always(%rip), %rsi
+	movl	$(mthp_always_end - mthp_always), %edx
+	call	write_named
+	movl	$38, %ebx
+	cmpq	$(mthp_always_end - mthp_always), %rax
+	jne	check_failed
+	leaq	anon_mthp(%rip), %rdi
+	call	app_work
+	movq	%rax, %r12
+	leaq	mthp_path(%rip), %rdi
+	leaq	mthp_never(%rip), %rsi
+	movl	$(mthp_never_end - mthp_never), %edx
+	call	write_named
+	movl	$39, %ebx
+	testq	%r12, %r12
+	js	check_failed
+	cmpq	$(mthp_never_end - mthp_never), %rax
+	jne	check_failed
+	/* Without them no page the app wrote is in a large folio; with them the whole half is. */
+	movl	$40, %ebx
+	cmpq	$0, anon_never + 24(%rip)
+	jne	check_failed
+	cmpq	$APP_DENSE_PAGES, anon_mthp + 24(%rip)
+	jb	check_failed
+	/*
+	 * Where processes have memory of their own, the app's pages are in it, or zeros that go
+	 * there when written, and none is in the kernel's: not with large folios either.
+	 */
+	cmpq	$0, anon_mthp + 32(%rip)
+	je	1f
+	movl	$41, %ebx
+	cmpq	$0, anon_never + 16(%rip)
+	jne	check_failed
+	cmpq	$0, anon_mthp + 16(%rip)
+	jne	check_failed
+	movq	anon_mthp(%rip), %rax
+	addq	anon_mthp + 8(%rip), %rax
+	cmpq	$APP_DENSE_PAGES, %rax
+	jb	check_failed
+1:	leaq	text(%rip), %rdi
+	leaq	app_said(%rip), %rsi
+	movl	$(app_said_end - app_said), %ecx
+	rep movsb
+	leaq	anon_never(%rip), %r12
+	call	say_whose
+	leaq	app_with(%rip), %rsi
+	movl	$(app_with_end - app_with), %ecx
+	rep movsb
+	leaq	anon_mthp(%rip), %r12
+	call	say_whose
+	movb	$'\n', (%rdi)
+	incq	%rdi
+	leaq	text(%rip), %rsi
+	movq	%rdi, %rdx
+	subq	%rsi, %rdx
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	syscall
+
+	movl	$47, check_now(%rip)
+	/* 47. The child stops itself, and its debugger watches the word it writes next. */
+	movl	$57, %eax		/* fork */
+	syscall
+	testq	%rax, %rax
+	jz	watched
+	movl	$42, %ebx
+	js	check_failed
+	movq	%rax, %r14
+	call	await
+	movl	$43, %ebx
+	cmpl	$STOPPED_BY_STOP, %eax
+	jne	check_failed
+	movl	$POKEUSR, %edi
+	movl	$DR(0), %edx
+	leaq	watch_word(%rip), %r10
+	call	ask
+	movl	$44, %ebx
+	jnz	check_failed
+	movl	$POKEUSR, %edi
+	movl	$DR(7), %edx
+	movl	$WATCH_WRITE_4, %r10d
+	call	ask
+	movl	$45, %ebx
+	jnz	check_failed
+	movl	$PEEKUSR, %edi
+	movl	$DR(7), %edx
+	leaq	peeked(%rip), %r10
+	call	ask
+	movl	$46, %ebx
+	jnz	check_failed
+	cmpq	$WATCH_WRITE_4, peeked(%rip)
+	jne	check_failed
+	movl	$CONT, %edi
+	xorl	%r10d, %r10d
+	call	ask
+	movl	$47, %ebx
+	jnz	check_failed
+	call	await
+	movl	$48, %ebx
+	cmpl	$STOPPED_BY_TRAP, %eax
+	jne	check_failed
+	/* Right after the write, with breakpoint 0 in DR6. */
+	call	look
+	movl	$49, %ebx
+	jnz	check_failed
+	leaq	watch_written(%rip), %rax
+	cmpq	%rax, seen_regs + REG_RIP(%rip)
+	jne	check_failed
+	movl	$PEEKUSR, %edi
+	movl	$DR(6), %edx
+	leaq	peeked(%rip), %r10
+	call	ask
+	movl	$50, %ebx
+	jnz	check_failed
+	movq	peeked(%rip), %rax
+	andl	$0xf, %eax
+	cmpl	$1, %eax
+	jne	check_failed
+
+	movl	$48, check_now(%rip)
+	/* 48. Breakpoint 0 off and 1 on, at an instruction the child has not run yet. */
+	movl	$POKEUSR, %edi
+	movl	$DR(1), %edx
+	leaq	watch_run(%rip), %r10
+	call	ask
+	movl	$51, %ebx
+	jnz	check_failed
+	movl	$POKEUSR, %edi
+	movl	$DR(6), %edx
+	xorl	%r10d, %r10d
+	call	ask
+	movl	$52, %ebx
+	jnz	check_failed
+	movl	$POKEUSR, %edi
+	movl	$DR(7), %edx
+	movl	$BREAK_RUN_1, %r10d
+	call	ask
+	movl	$53, %ebx
+	jnz	check_failed
+	movl	$CONT, %edi
+	xorl	%r10d, %r10d
+	call	ask
+	movl	$54, %ebx
+	jnz	check_failed
+	call	await
+	movl	$55, %ebx
+	cmpl	$STOPPED_BY_TRAP, %eax
+	jne	check_failed
+	call	look
+	movl	$56, %ebx
+	jnz	check_failed
+	leaq	watch_run(%rip), %rax
+	cmpq	%rax, seen_regs + REG_RIP(%rip)
+	jne	check_failed
+	movl	$PEEKUSR, %edi
+	movl	$DR(6), %edx
+	leaq	peeked(%rip), %r10
+	call	ask
+	movl	$57, %ebx
+	jnz	check_failed
+	movq	peeked(%rip), %rax
+	andl	$0xf, %eax
+	cmpl	$2, %eax
+	jne	check_failed
+	/* It goes on past the breakpoint, which it meets once, and ends. */
+	movl	$CONT, %edi
+	xorl	%r10d, %r10d
+	call	ask
+	movl	$58, %ebx
+	jnz	check_failed
+	call	await
+	movl	$59, %ebx
+	cmpl	$(WATCHED_STATUS << 8), %eax
+	jne	check_failed
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -3297,6 +3970,36 @@ failed:
  * The thirty-ninth check failed: it says at which line of this file, and what the call there
  * returned, then fails with the code in ebx.
  */
+/*
+ * A check from the fortieth on failed, with the status in ebx. Every status but 7 is an earlier
+ * check's already, so it says first which check this was (check_now), and then ends as any.
+ */
+check_failed:
+	movq	%rbx, %r14
+	leaq	failure_room(%rip), %rdi
+	leaq	check_failure(%rip), %rsi
+	movl	$(check_failure_end - check_failure), %ecx
+	rep movsb
+	movl	check_now(%rip), %eax
+	movl	$10, %r9d
+	call	put_number
+	leaq	check_status(%rip), %rsi
+	movl	$(check_status_end - check_status), %ecx
+	rep movsb
+	movq	%r14, %rax
+	movl	$10, %r9d
+	call	put_number
+	movb	$'\n', (%rdi)
+	incq	%rdi
+	leaq	failure_room(%rip), %rsi
+	movq	%rdi, %rdx
+	subq	%rsi, %rdx
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	syscall
+	movq	%r14, %rbx
+	jmp	failed
+
 data_failed:
 	movq	%rax, %r14
 	leaq	failure_room(%rip), %rdi
@@ -3378,6 +4081,21 @@ small_program:
  * event names. Where the instruction is in the file, the file's own table says.
  */
 probe_at:
+	call	in_file
+	testq	%rax, %rax
+	js	1f
+	movq	%rax, probe_event + 64(%rip)
+	movl	$PERF_EVENT_OPEN, %eax
+	leaq	probe_event(%rip), %rdi
+	xorl	%esi, %esi		/* this thread, on any processor */
+	movq	$-1, %rdx
+	movq	$-1, %r10
+	xorl	%r8d, %r8d
+	syscall
+1:	ret
+
+/* Where the instruction at rdi is in this program's file, or -1 when it is in none of it. */
+in_file:
 	leaq	__ehdr_start(%rip), %rdx
 	movq	32(%rdx), %rcx		/* e_phoff */
 	addq	%rdx, %rcx
@@ -3395,14 +4113,11 @@ probe_at:
 	movq	$-1, %rax
 	ret
 3:	addq	8(%rcx), %rax		/* p_offset */
-	movq	%rax, probe_event + 64(%rip)
-	movl	$PERF_EVENT_OPEN, %eax
-	leaq	probe_event(%rip), %rdi
-	xorl	%esi, %esi		/* this thread, on any processor */
-	movq	$-1, %rdx
-	movq	$-1, %r10
-	xorl	%r8d, %r8d
-	syscall
+	ret
+
+/* The forty-third check's function, with a probe at its start. */
+sampled:
+	nop
 	ret
 
 /* What the event of the file edi counted. */
@@ -6170,6 +6885,30 @@ break_at:
 	addl	%r12d, %ebx
 	jmp	failed
 
+/*
+ * The process the forty-seventh and forty-eighth checks trace: it stops itself, writes the word
+ * its debugger watches, runs the instruction it has a breakpoint on, and ends.
+ */
+watched:
+	movl	$101, %eax		/* ptrace */
+	movl	$TRACEME, %edi
+	syscall
+	movl	$60, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$39, %eax		/* getpid */
+	syscall
+	movl	%eax, %edi
+	movl	$62, %eax		/* kill */
+	movl	$SIGSTOP, %esi
+	syscall
+	movl	$1, watch_word(%rip)
+watch_written:
+	nop
+watch_run:
+	movl	$WATCHED_STATUS, %ebx
+	jmp	failed
+
 /* The process the eleventh check made. */
 child:
 	call	whole
@@ -6264,6 +7003,127 @@ turns:
 	pause
 	jmp	3b
 5:	ret
+
+/*
+ * The fortieth check's second thread: it has the kernel pass the barrier on its processor,
+ * and says how that went in barrier_done, 1 when it did.
+ */
+barrier_thread:
+	leaq	second_cpu(%rip), %rdx
+	call	barriers
+	movl	$1, %ecx
+	testq	%rax, %rax
+	jz	1f
+	movl	$2, %ecx
+1:	movl	%ecx, barrier_done(%rip)
+	movl	$60, %eax		/* exit: this thread alone */
+	xorl	%edi, %edi
+	syscall
+	ud2
+
+/*
+ * Runs on the processor whose mask is at rdx, and has the kernel make every other processor
+ * that runs this program pass a barrier, BARRIERS times. 0, or the result that failed.
+ */
+barriers:
+	movl	$203, %eax		/* sched_setaffinity */
+	xorl	%edi, %edi
+	movl	$8, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	2f
+	movl	$BARRIERS, %r9d
+1:	movl	$MEMBARRIER, %eax
+	movl	$MEMBARRIER_PRIVATE_EXPEDITED, %edi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	2f
+	decl	%r9d
+	jnz	1b
+2:	ret
+
+/*
+ * The forty-first check's sleeper: of the highest priority, it says it is ready, sleeps two
+ * milliseconds and notes when it woke. woke is 1 then, 2 when it could not have its priority.
+ */
+sleeper:
+	movl	$144, %eax		/* sched_setscheduler */
+	xorl	%edi, %edi
+	movl	$SCHED_FIFO, %esi
+	leaq	fifo_priority(%rip), %rdx
+	syscall
+	movl	$2, %ecx
+	testq	%rax, %rax
+	jnz	1f
+	movl	$1, sleeper_ready(%rip)
+	movl	$35, %eax		/* nanosleep */
+	leaq	two_milliseconds(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	leaq	woke_at(%rip), %rsi
+	call	now
+	movl	$1, %ecx
+1:	movl	%ecx, woke(%rip)
+	movl	$1, sleeper_ready(%rip)
+	movl	$60, %eax		/* exit: this thread alone */
+	xorl	%edi, %edi
+	syscall
+	ud2
+
+/*
+ * The forty-second check's waiter: with two words on its stack, so that its stack pointer is not
+ * the one it started with, it waits until waiter_word is no longer 0, and then says so.
+ */
+waiter:
+	pushq	$0
+	pushq	$0
+	xorl	%edx, %edx
+	xorl	%r10d, %r10d
+	xorl	%r8d, %r8d
+	xorl	%r9d, %r9d
+1:	movl	$202, %eax		/* futex */
+	leaq	waiter_word(%rip), %rdi
+	movl	$(FUTEX_WAIT | FUTEX_PRIVATE), %esi
+	syscall
+waited:
+	cmpl	$0, waiter_word(%rip)
+	je	1b
+	movl	$1, waiter_done(%rip)
+	movl	$60, %eax		/* exit: this thread alone */
+	xorl	%edi, %edi
+	syscall
+	ud2
+
+/* Writes "0x" and rax in hexadecimal at rdi, and leaves rdi behind it. */
+put_hex:
+	movw	$0x7830, (%rdi)		/* "0x" */
+	addq	$2, %rdi
+	movl	$16, %r9d
+	/* Falls through. */
+
+/* Writes rax in base r9 at rdi, and leaves rdi behind it. */
+put_number:
+	movq	%rax, %r8
+	xorl	%ecx, %ecx
+1:	xorl	%edx, %edx		/* how many digits */
+	divq	%r9
+	incl	%ecx
+	testq	%rax, %rax
+	jnz	1b
+	addq	%rcx, %rdi
+	movq	%rdi, %rsi
+	movq	%r8, %rax
+	leaq	digits(%rip), %r8
+2:	xorl	%edx, %edx
+	divq	%r9
+	movb	(%r8,%rdx), %dl
+	decq	%rsi
+	movb	%dl, (%rsi)
+	decl	%ecx
+	jnz	2b
+	ret
 
 /* Installs the action for the signal in edi. */
 act:
@@ -6381,6 +7241,130 @@ write_made:
 	jne	1f
 	movq	%r8, %rax
 1:	testq	%rax, %rax
+	ret
+
+/*
+ * The forty-sixth check's app: maps APP_SIZE bytes of memory, writes each page of the first half
+ * and each eighth page of the second, as an app's heap is used, and unmaps them. What it added to
+ * each count of /proc/hosted_anon goes to the five words at rdi, and the fifth as it reads. rax is
+ * negative when something failed.
+ */
+app_work:
+	movq	%rdi, %r13
+	leaq	anon_before(%rip), %rdi
+	call	read_anon
+	cmpq	$ANON_SIZE, %rax
+	jne	9f
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$APP_SIZE, %esi
+	movl	$3, %edx		/* PROT_READ | PROT_WRITE */
+	movl	$0x22, %r10d		/* MAP_PRIVATE | MAP_ANONYMOUS */
+	movq	$-1, %r8
+	xorl	%r9d, %r9d
+	syscall
+	cmpq	$-4095, %rax
+	jae	9f
+	movq	%rax, %r14
+	xorl	%ecx, %ecx
+1:	movb	$1, (%r14,%rcx)
+	addq	$PAGE, %rcx
+	cmpq	$(APP_SIZE / 2), %rcx
+	jb	1b
+2:	movb	$1, (%r14,%rcx)
+	addq	$(8 * PAGE), %rcx
+	cmpq	$APP_SIZE, %rcx
+	jb	2b
+	movq	%r13, %rdi
+	call	read_anon
+	movq	%rax, %r15
+	movl	$11, %eax		/* munmap */
+	movq	%r14, %rdi
+	movl	$APP_SIZE, %esi
+	syscall
+	cmpq	$ANON_SIZE, %r15
+	jne	9f
+	leaq	anon_before(%rip), %rsi
+	xorl	%ecx, %ecx
+3:	movq	(%rsi,%rcx,8), %rax
+	subq	%rax, (%r13,%rcx,8)
+	incl	%ecx
+	cmpl	$4, %ecx
+	jb	3b
+	xorl	%eax, %eax
+	ret
+9:	movq	$-1, %rax
+	ret
+
+/* Reads the five words of /proc/hosted_anon to rdi, and leaves how many bytes it read in rax. */
+read_anon:
+	movq	%rdi, %r8
+	movl	$2, %eax		/* open, to read */
+	leaq	anon_path(%rip), %rdi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	1f
+	movq	%rax, %r9
+	movq	%rax, %rdi
+	xorl	%eax, %eax		/* read */
+	movq	%r8, %rsi
+	movl	$ANON_SIZE, %edx
+	syscall
+	movq	%rax, %r10
+	movl	$3, %eax		/* close */
+	movq	%r9, %rdi
+	syscall
+	movq	%r10, %rax
+1:	ret
+
+/* Writes the rdx bytes at rsi to the file named at rdi, and leaves how many it wrote in rax. */
+write_named:
+	movq	%rsi, %r8
+	movq	%rdx, %r9
+	movl	$2, %eax		/* open, to write */
+	movl	$1, %esi		/* O_WRONLY */
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	1f
+	movq	%rax, %r10
+	movq	%rax, %rdi
+	movl	$1, %eax		/* write */
+	movq	%r8, %rsi
+	movq	%r9, %rdx
+	syscall
+	movq	%rax, %r8
+	movl	$3, %eax		/* close */
+	movq	%r10, %rdi
+	syscall
+	movq	%r8, %rax
+1:	ret
+
+/* Writes at rdi, and leaves rdi behind it, where the app's pages were by the words at r12. */
+say_whose:
+	movq	(%r12), %rax
+	shlq	$2, %rax
+	movl	$10, %r9d
+	call	put_number
+	leaq	whose_own(%rip), %rsi
+	movl	$(whose_own_end - whose_own), %ecx
+	rep movsb
+	movq	8(%r12), %rax
+	shlq	$2, %rax
+	movl	$10, %r9d
+	call	put_number
+	leaq	whose_fresh(%rip), %rsi
+	movl	$(whose_fresh_end - whose_fresh), %ecx
+	rep movsb
+	movq	16(%r12), %rax
+	shlq	$2, %rax
+	movl	$10, %r9d
+	call	put_number
+	leaq	whose_kernel(%rip), %rsi
+	movl	$(whose_kernel_end - whose_kernel), %ecx
+	rep movsb
 	ret
 
 look_at_word:
@@ -6726,6 +7710,19 @@ small_load:
 	.quad	0, 0			/* the program, its license */
 	.skip	24
 small_load_end:
+/* The forty-third check's event: a probe that takes a sample each time. */
+	.balign	8
+sample_event:
+	.long	0, SAMPLE_EVENT_SIZE	/* the kind, as the probes' above, and the size */
+	.quad	0			/* the start of a function, not its return */
+	.quad	1			/* a sample each time */
+	.quad	SAMPLE_REGS_AND_STACK
+	.quad	0, 0			/* what a read gives, and no flags */
+	.long	0, 0
+	.quad	0, 0			/* the file and the place in it */
+	.quad	0
+	.quad	SAMPLED_REGISTERS
+	.long	SAMPLE_STACK, 0
 
 	.section .rodata
 	.balign	8
@@ -6891,6 +7888,12 @@ ahead_line:
 ahead_line_end:
 mountstats_path:
 	.asciz	"/proc/self/mountstats"
+check_failure:
+	.ascii	"init: check "
+check_failure_end:
+check_status:
+	.ascii	" failed with status "
+check_status_end:
 data_failure:
 	.ascii	"init: /data failed at line 0x"
 data_failure_end:
@@ -6939,6 +7942,29 @@ inner_name_end:
 line:
 	.ascii	"init: a guest program runs\n"
 line_end:
+btf_path:
+	.asciz	"/sys/kernel/btf/vmlinux"
+zero_path:
+	.asciz	"/dev/zero"
+proc_prefix:
+	.ascii	"/proc/"
+proc_prefix_end:
+syscall_suffix:
+	.asciz	"/syscall"
+syscall_suffix_end:
+futex_number:
+	.ascii	"202 "
+futex_number_end:
+futex_rest:
+	.ascii	" 0x80 0x0 0x0 0x0 0x0 "
+futex_rest_end:
+digits:
+	.ascii	"0123456789abcdef"
+	.balign	8
+two_milliseconds:
+	.quad	0, 2000000
+fifo_priority:
+	.long	1
 letter:
 	.ascii	"x"
 	.balign	8
@@ -7068,6 +8094,37 @@ exec_cost:
 exec_digits_end:
 	.ascii	" ns\n"
 exec_cost_end:
+/* The forty-sixth check: the switch of the folios of 64 KiB, and what it says. */
+mthp_path:
+	.asciz	"/sys/kernel/mm/transparent_hugepage/hugepages-64kB/enabled"
+mthp_always:
+	.ascii	"always"
+mthp_always_end:
+mthp_never:
+	.ascii	"never"
+mthp_never_end:
+anon_path:
+	.asciz	"/proc/hosted_anon"
+app_said:
+	.ascii	"init: an app's 32 MiB, half of it written, took without large folios "
+app_said_end:
+app_with:
+	.ascii	"; with folios of 64 KiB "
+app_with_end:
+whose_own:
+	.ascii	" KiB of its own memory, "
+whose_own_end:
+whose_fresh:
+	.ascii	" KiB of zeros it did not write yet, "
+whose_fresh_end:
+whose_kernel:
+	.ascii	" KiB of the kernel's"
+whose_kernel_end:
+vfork_cost:
+	.ascii	"init: the same from a child made by vfork took            "
+vfork_digits_end:
+	.ascii	" ns\n"
+vfork_cost_end:
 heir_cost:
 	.ascii	"init: a page of its maker's that a process read took            "
 heir_digits_end:
@@ -7368,6 +8425,22 @@ scan:
 	.quad	96, SCAN_AND_PROTECT, 0, 0, 0, 0, 4, 0, 0, IS_WRITTEN, 0, IS_WRITTEN
 	.bss
 	.balign	8
+/* The check that runs now, from the fortieth on, for what check_failed says. */
+check_now:
+	.skip	4
+	.balign	8
+/* The forty-seventh check: the word the child writes, and a word its debugger reads. */
+watch_word:
+	.skip	8
+peeked:
+	.skip	8
+/* The forty-sixth check: /proc/hosted_anon before the app, and what the app added each time. */
+anon_before:
+	.skip	ANON_SIZE
+anon_never:
+	.skip	ANON_SIZE
+anon_mthp:
+	.skip	ANON_SIZE
 /* Where a fault was, and where the program goes on after it. */
 fault_was_at:
 	.skip	8
@@ -7502,3 +8575,30 @@ regions:
 	.balign	16
 adder_stacks:
 	.skip	MOST_THREADS * THREAD_STACK
+/* The fortieth to forty-second checks. */
+	.balign	8
+first_cpu:
+	.skip	8
+second_cpu:
+	.skip	8
+woke_at:
+	.skip	16
+barrier_done:
+	.skip	4
+sleeper_ready:
+	.skip	4
+woke:
+	.skip	4
+vforked:
+	.skip	4
+waiter_word:
+	.skip	4
+waiter_done:
+	.skip	4
+	.balign	16
+pieces:
+	.skip	FILL_PIECES * 16
+expected_line:
+	.skip	256
+syscall_path:
+	.skip	64

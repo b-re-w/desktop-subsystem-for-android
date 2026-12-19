@@ -28,10 +28,14 @@ void hosted_copy_page(void *to, const void *from);
 #define copy_page(to, from)	hosted_copy_page((to), (from))
 
 /*
- * Pages that are cleared for one process alone come from vma_alloc_zeroed_movable_folio(). The
- * others are shared memory, which has to be in the kernel's.
+ * Pages that are cleared for one process alone come from vma_alloc_zeroed_movable_folio(), and
+ * the pages of a large folio for one process from clear_user_highpage(). The others are shared
+ * memory, which has to be in the kernel's.
  */
 #define clear_user_page(page, address, pg)	clear_page(page)
+struct page;
+void clear_user_highpage(struct page *page, unsigned long address);
+#define clear_user_highpage clear_user_highpage
 /* The page that is copied may be one of a host file: see mm/uaccess.c. */
 void hosted_copy_user_page(void *to, const void *from);
 #define copy_user_page(to, from, address, pg)	hosted_copy_user_page(to, from)

@@ -8,6 +8,8 @@
 //!   its `.macos.rs` adapter.
 //! - `present`, `screens` (macOS only): each task window's frames on their way to its window
 //!   host, and the screens with the title bar band on each.
+//! - [`widget_panels`]: what a widget's panel is on the desktop, its units, input and menu;
+//!   `widgets` (macOS only): the panels themselves.
 //! - [`program_end`]: how an app's window program ended, and whether it crashed; the macOS
 //!   kqueue that hears it is its `.macos.rs` adapter.
 
@@ -22,3 +24,7 @@ pub mod program_end;
 #[cfg(target_os = "macos")]
 #[path = "wm/screens.macos.rs"]
 pub mod screens;
+pub mod widget_panels;
+#[cfg(target_os = "macos")]
+#[path = "wm/widgets.macos.rs"]
+pub mod widgets;

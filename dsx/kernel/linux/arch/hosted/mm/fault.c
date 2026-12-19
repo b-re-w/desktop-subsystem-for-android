@@ -49,7 +49,10 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 			break;
 		unused = hosted_page_unused(mm, address);
 		attached = hosted_page_attached(mm, address, access);
+		current->thread.leaves_large = own && vma_is_anonymous(vma) &&
+					      hosted_host->page_owners;
 		fault = handle_mm_fault(vma, address, flags, NULL);
+		current->thread.leaves_large = false;
 		if (fault & VM_FAULT_COMPLETED)
 			return 0;
 		if (fault & VM_FAULT_RETRY) {

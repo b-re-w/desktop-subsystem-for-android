@@ -5,6 +5,7 @@
 
 #include <linux/errno.h>
 #include <linux/gfp.h>
+#include <linux/hw_breakpoint.h>
 #include <linux/mm.h>
 #include <linux/personality.h>
 #include <linux/printk.h>
@@ -95,6 +96,11 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 		thread->whole = true;
 		thread->changed = true;
 		thread->in_syscall = false;
+		/* A debugger's breakpoints are the traced thread's, and a new host thread has none. */
+		memset(thread->ptrace_bps, 0, sizeof(thread->ptrace_bps));
+		thread->ptrace_dr7 = 0;
+		thread->debug_status = 0;
+		memset(thread->debug_given, 0, sizeof(thread->debug_given));
 	}
 	thread->sp = (unsigned long)frame;
 	return args->fn ? 0 : copy_extended(thread);
@@ -126,6 +132,7 @@ __sched struct task_struct *__switch_to(struct task_struct *from, struct task_st
 /* A program takes the place of the one the task ran: nothing of the old one's stays. */
 void flush_thread(void)
 {
+	flush_ptrace_hw_breakpoint(current);
 	exit_thread(current);
 	current->thread.fsbase = 0;
 	current->thread.gsbase = 0;
@@ -137,6 +144,8 @@ void exit_thread(struct task_struct *task)
 	if (task->thread.guest)
 		hosted_host->guest_close(task->thread.guest);
 	task->thread.guest = 0;
+	/* The next host thread starts with no breakpoint. */
+	memset(task->thread.debug_given, 0, sizeof(task->thread.debug_given));
 	/* A task that ends before it ran still has what it was to start with. */
 	if (task->thread.extended)
 		free_pages(task->thread.extended, HOSTED_EXTENDED_ORDER);
