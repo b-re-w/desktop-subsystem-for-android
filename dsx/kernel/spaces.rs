@@ -255,6 +255,23 @@ pub trait Spaces: Sync {
         NOT_SUPPORTED
     }
 
+    /// The process of guest thread `thread` maps `length` bytes of `file` from `offset` at its
+    /// address `address`, shared, with `access` (`HOSTED_ACCESS_*`), as the host's kernel maps
+    /// that file: a device's memory, such as a GPU's buffer, which only the host's kernel can
+    /// map. The kernel has set the range aside for it and maps no page there itself; the
+    /// mapping goes with the range ([`Spaces::unmap`]). 0, or the error's number negated.
+    fn map_file(
+        &self,
+        _thread: u64,
+        _address: u64,
+        _length: u64,
+        _file: &std::fs::File,
+        _offset: u64,
+        _access: u64,
+    ) -> i64 {
+        NOT_SUPPORTED
+    }
+
     /// The rights descriptor `fd` of the process of `space` has from now on. Rights taken
     /// away are gone when this returns.
     fn pass_rights(&self, _space: u64, _fd: u64, _rights: u8) {}

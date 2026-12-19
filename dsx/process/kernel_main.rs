@@ -34,7 +34,7 @@
 //!
 //! The guest's sound, microphone, video codecs, cameras and sensors are this program's own: the
 //! guest reaches them as `audio`, `video`, `camera` and `sensors`, and this program uses the
-//! host's devices for them while a connection wants them (`devices.mingw.rs`). `--guest-name`
+//! host's devices for them while a connection wants them (`devices.rs`). `--guest-name`
 //! is what its log calls the guest, `--sound-name` the name the guest's sound has in the host's
 //! volume mixer, and `--sound-identity` what that line's identity is made from. Each app's
 //! sound plays as that app there: `--app-audio` is the pipe of the host's service that says
@@ -50,11 +50,7 @@
 use std::process::ExitCode;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-#[path = "devices.mingw.rs"]
-mod devices;
-#[cfg(all(windows, target_arch = "x86_64"))]
-#[path = "service_pipe.mingw.rs"]
-mod service_pipe;
+use dsx_process::devices;
 
 /// Files of the host the kernel's process reads besides its own.
 #[cfg(all(windows, target_arch = "x86_64"))]

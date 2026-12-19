@@ -268,6 +268,13 @@ impl PulseAudio {
             icon_theme,
         }
     }
+
+    /// The same devices, with the apps' icons found in the icon theme folder `theme`: for a
+    /// program that does not see the user's home, where the theme is otherwise looked for.
+    pub fn with_icon_theme(mut self, theme: PathBuf) -> PulseAudio {
+        self.icon_theme = Some(theme);
+        self
+    }
 }
 
 /// A stream's thread, stopped and waited for when it is dropped.

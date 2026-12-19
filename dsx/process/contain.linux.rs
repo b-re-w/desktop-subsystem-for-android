@@ -19,6 +19,13 @@
 //! - **Landlock**, which holds the same file rules again where a mount namespace alone could be
 //!   got around, keeps programs inside from signalling anything outside the container, and from
 //!   reaching an abstract Unix socket of the host.
+//! - **The devices the guest's devices are served from**: the GPU's nodes (`/dev/dri`), the
+//!   cameras' and codecs' Video4Linux2 nodes, `/sys` read only, where the devices are described
+//!   and the control groups are, and the sockets of the sound server, PipeWire and D-Bus, each
+//!   alone and not the folder it is in.
+//! - **A control group of its own**: a scope of the host's service manager, which counts the
+//!   memory of every program inside together and says when the computer runs short of it, with
+//!   no limit of the container's own.
 //! - **A seccomp allowlist** of the calls the kernel's process and the guest processes make: no
 //!   namespace, no mount, no module, no tracing of other processes, no keyring, no BPF, no
 //!   clock setting. It stacks under the filter each guest thread has of its own.
@@ -34,6 +41,13 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+// The container's own control group.
+#[path = "contain/scope.linux.rs"]
+mod scope;
+
+/// The longest control group folder the container's process is told of.
+const GROUP_ROOM: usize = 4096;
 
 /// What a container may do in a folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -372,6 +386,88 @@ const DEVICES: &[&str] = &[
     "/dev/urandom",
 ];
 
+/// The host's description of its devices and its control groups, read only.
+const DESCRIBED: &str = "/sys";
+
+/// The host's devices that the kernel's process serves the guest's from, as the host has them
+/// when the container starts: the GPU's nodes, which a folder holds, and each Video4Linux2 and
+/// media controller node, which `/dev` holds beside every other device and so are shown one
+/// by one. A camera plugged in later reaches the guest through the desktop's camera portal,
+/// which hands it over by PipeWire.
+fn served_devices() -> Vec<PathBuf> {
+    let mut found = vec![PathBuf::from("/dev/dri")];
+    if let Ok(dev) = std::fs::read_dir("/dev") {
+        let mut nodes: Vec<PathBuf> = dev
+            .flatten()
+            .filter(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                served_node(&name)
+            })
+            .map(|entry| entry.path())
+            .collect();
+        nodes.sort();
+        found.extend(nodes);
+    }
+    found.retain(|path| path.exists());
+    found
+}
+
+/// Whether `/dev/<name>` is a Video4Linux2 or media controller node.
+fn served_node(name: &str) -> bool {
+    ["video", "media"].into_iter().any(|kind| {
+        name.strip_prefix(kind)
+            .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+/// The sockets of the services the guest's devices use, where this user's session has them:
+/// the sound server's (PipeWire's PulseAudio server), PipeWire's own, the session bus (the
+/// portals, the service manager) and the system bus (the sensors' proxy).
+fn service_sockets() -> Vec<PathBuf> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    let mut found = Vec::new();
+    match std::env::var("PULSE_SERVER")
+        .ok()
+        .and_then(|server| unix_path(&server))
+    {
+        Some(server) => found.push(server),
+        None => found.extend(runtime.as_ref().map(|run| run.join("pulse/native"))),
+    }
+    match std::env::var_os("PIPEWIRE_RUNTIME_DIR").map(PathBuf::from) {
+        Some(pipewire) => found.push(pipewire.join("pipewire-0")),
+        None => found.extend(runtime.as_ref().map(|run| run.join("pipewire-0"))),
+    }
+    match std::env::var("DBUS_SESSION_BUS_ADDRESS")
+        .ok()
+        .and_then(|bus| unix_path(&bus))
+    {
+        Some(bus) => found.push(bus),
+        None => found.extend(runtime.as_ref().map(|run| run.join("bus"))),
+    }
+    found.push(
+        std::env::var("DBUS_SYSTEM_BUS_ADDRESS")
+            .ok()
+            .and_then(|bus| unix_path(&bus))
+            .unwrap_or_else(|| PathBuf::from("/run/dbus/system_bus_socket")),
+    );
+    found.retain(|path| path.is_absolute() && path.exists());
+    found.dedup();
+    found
+}
+
+/// The socket path of a D-Bus or PulseAudio address (`unix:path=<path>`, `unix:<path>`), if it
+/// names one.
+fn unix_path(address: &str) -> Option<PathBuf> {
+    let first = address.split(';').next()?.trim();
+    let rest = first.strip_prefix("unix:")?;
+    let path = rest
+        .split(',')
+        .find_map(|pair| pair.strip_prefix("path="))
+        .unwrap_or(rest);
+    path.starts_with('/').then(|| PathBuf::from(path))
+}
+
 fn c_path(path: &Path) -> Result<CString> {
     CString::new(path.as_os_str().as_bytes()).map_err(|_| Error::from(ErrorKind::InvalidInput))
 }
@@ -427,8 +523,13 @@ impl Plan {
             .ok_or_else(|| Error::from(ErrorKind::InvalidInput))?
             .to_path_buf();
         let mut wanted: Vec<(PathBuf, Option<bool>)> = Vec::new();
-        for system in SYSTEM.iter().chain(DEVICES) {
+        for system in SYSTEM.iter().chain(DEVICES).chain([&DESCRIBED]) {
             wanted.push((PathBuf::from(system), None));
+        }
+        // Found where they are a moment ago: one that went since is left out like a system
+        // file the host does not have.
+        for served in served_devices().into_iter().chain(service_sockets()) {
+            wanted.push((served, Some(true)));
         }
         wanted.push((own.clone(), Some(false)));
         for (folder, right) in folders {
@@ -446,11 +547,12 @@ impl Plan {
                 }
             }
         };
-        for (path, writable) in wanted {
+        let optional = wanted.len() - folders.len() - 1;
+        for (index, (path, writable)) in wanted.into_iter().enumerate() {
             let Ok(meta) = std::fs::symlink_metadata(&path) else {
                 // The host has no such file: a folder it was let into is checked when admitted,
-                // and the system files are those the host has.
-                if writable.is_some() {
+                // and the system files and devices are those the host has.
+                if index >= optional {
                     return Err(Error::new(
                         ErrorKind::NotFound,
                         format!("{} is not there", path.display()),
@@ -569,6 +671,16 @@ impl Plan {
         // SAFETY: both ends were made just now and are this function's own.
         let (reading, writing) =
             unsafe { (OwnedFd::from_raw_fd(pipe[0]), OwnedFd::from_raw_fd(pipe[1])) };
+        // The process waits on this one until it is in the container's control group, and reads
+        // the group's folder from it.
+        let mut go = [0; 2];
+        // SAFETY: `go` has room for both ends.
+        if unsafe { libc::pipe2(go.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+            return Err(Error::last_os_error());
+        }
+        // SAFETY: both ends were made just now and are this function's own.
+        let (waiting, letting) =
+            unsafe { (OwnedFd::from_raw_fd(go[0]), OwnedFd::from_raw_fd(go[1])) };
         let mut pidfd: i32 = -1;
         let other_user = self.user != User::this();
         let namespaces = libc::CLONE_NEWUSER
@@ -602,9 +714,17 @@ impl Plan {
         if pid == 0 {
             // SAFETY: the child of a clone without CLONE_VM, which runs nothing of the parent's
             // afterwards.
-            unsafe { child(&self, writing.as_raw_fd(), other_user) };
+            unsafe {
+                child(
+                    &self,
+                    writing.as_raw_fd(),
+                    (waiting.as_raw_fd(), letting.as_raw_fd()),
+                    other_user,
+                )
+            };
         }
         drop(writing);
+        drop(waiting);
         // SAFETY: the kernel wrote the pidfd of the new process.
         let process = unsafe { OwnedFd::from_raw_fd(pidfd) };
         let contained = Contained {
@@ -612,6 +732,21 @@ impl Plan {
             id: pid as u32,
             ended: Mutex::new(None),
         };
+        // A host with no service manager on the bus keeps the container in this program's own
+        // control group, which counts its memory with this program's.
+        let group = scope::enter(pid as u32, other_user)
+            .ok()
+            .and_then(|folder| c_path(&folder).ok())
+            .filter(|folder| folder.as_bytes_with_nul().len() <= GROUP_ROOM);
+        let group = group
+            .as_ref()
+            .map_or(&[][..], |folder| folder.as_bytes_with_nul());
+        // SAFETY: `group` is as long as it says; the end closes right after.
+        let told = unsafe { libc::write(letting.as_raw_fd(), group.as_ptr().cast(), group.len()) };
+        drop(letting);
+        if told < 0 || told as usize != group.len() {
+            return Err(Error::last_os_error());
+        }
         let mut failure = [0i32; 2];
         // SAFETY: `failure` has room for the bytes asked for.
         let got = unsafe {
@@ -699,6 +834,7 @@ enum Step {
     Filter,
     Io,
     Exec,
+    Group,
 }
 
 const STEPS: &[&str] = &[
@@ -713,6 +849,7 @@ const STEPS: &[&str] = &[
     "setting the container's calls",
     "giving the program its input and output",
     "starting the program",
+    "waiting to join the container's control group",
 ];
 
 /// Tells the parent which step failed, with the host's error, and ends the process.
@@ -757,11 +894,36 @@ unsafe fn write_file(path: &[u8], bytes: &[u8]) -> bool {
 /// # Safety
 ///
 /// Called in the child of `clone3` without `CLONE_VM` only. Everything it uses was made before.
-unsafe fn child(plan: &Plan, report: i32, other_user: bool) -> ! {
+unsafe fn child(plan: &Plan, report: i32, (waiting, letting): (i32, i32), other_user: bool) -> ! {
     // SAFETY: the caller's contract; every call below is a plain system call.
     unsafe {
         // The program ends when whoever started it does.
         libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
+        // Nothing runs until the process is in the container's control group, so everything it
+        // starts is born there; the folder of the group comes with the word to go.
+        libc::close(letting);
+        let mut group = [0u8; GROUP_ROOM];
+        let mut got = 0;
+        while got < GROUP_ROOM {
+            let read = libc::read(waiting, group[got..].as_mut_ptr().cast(), GROUP_ROOM - got);
+            if read == 0 {
+                break;
+            }
+            if read < 0 {
+                if *libc::__errno_location() == libc::EINTR {
+                    continue;
+                }
+                fail(report, Step::Group);
+            }
+            got += read as usize;
+        }
+        libc::close(waiting);
+        // A whole path ends in its zero byte; anything else is no group.
+        let group = if got > 0 && group[got - 1] == 0 {
+            &group[..got]
+        } else {
+            &[][..]
+        };
         if other_user {
             if libc::setgroups(plan.groups.len(), plan.groups.as_ptr()) != 0
                 || libc::setresgid(plan.user.gid, plan.user.gid, plan.user.gid) != 0
@@ -801,7 +963,7 @@ unsafe fn child(plan: &Plan, report: i32, other_user: bool) -> ! {
         } else {
             maps(plan, report);
         }
-        build(plan, report)
+        build(plan, report, group)
     }
 }
 
@@ -827,7 +989,7 @@ unsafe fn maps(plan: &Plan, report: i32) {
 /// # Safety
 ///
 /// Called in the container's process only, in its namespaces.
-unsafe fn build(plan: &Plan, report: i32) -> ! {
+unsafe fn build(plan: &Plan, report: i32, group: &[u8]) -> ! {
     // SAFETY: the caller's contract; every pointer is into `plan`, which lives until execve.
     unsafe {
         let none = std::ptr::null::<libc::c_char>();
@@ -977,7 +1139,7 @@ unsafe fn build(plan: &Plan, report: i32) -> ! {
         if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
             fail(report, Step::Rules);
         }
-        rules(plan, report);
+        rules(plan, report, group);
         let program = libc::sock_fprog {
             len: plan.filter.len() as u16,
             filter: plan.filter.as_ptr().cast_mut(),
@@ -1040,7 +1202,7 @@ fn fd_path(into: &mut [u8; 32], fd: i32) {
 /// # Safety
 ///
 /// Called in the container's process only, inside its root.
-unsafe fn rules(plan: &Plan, report: i32) {
+unsafe fn rules(plan: &Plan, report: i32, group: &[u8]) {
     use landlock::*;
     // SAFETY: the caller's contract; the structures are this frame's own.
     unsafe {
@@ -1106,6 +1268,15 @@ unsafe fn rules(plan: &Plan, report: i32) {
         }
         add(c"/proc".as_ptr(), READ_FILE | READ_DIR, report);
         add(c"/tmp".as_ptr(), u64::MAX, report);
+        // The container's control group, whose pressure file the kernel's process writes its
+        // trigger to: shown read only with the rest of `/sys`, written to here alone.
+        if !group.is_empty() {
+            add(
+                group.as_ptr().cast(),
+                READ_FILE | READ_DIR | WRITE_FILE,
+                report,
+            );
+        }
         if libc::syscall(libc::SYS_landlock_restrict_self, ruleset, 0u32) != 0 {
             fail(report, Step::Rules);
         }
@@ -1539,5 +1710,33 @@ mod tests {
         assert_eq!(&path[..19], b"/proc/self/fd/1234\0");
         fd_path(&mut path, 0);
         assert_eq!(&path[..16], b"/proc/self/fd/0\0");
+    }
+    #[test]
+    fn fr49_the_container_shows_the_nodes_the_devices_are_served_from() {
+        for name in ["video0", "video12", "media3"] {
+            assert!(served_node(name), "{name}");
+        }
+        for name in ["video", "videox", "media", "sda", "input", "video0p"] {
+            assert!(!served_node(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn fr49_the_services_sockets_are_found_by_their_addresses() {
+        assert_eq!(
+            unix_path("unix:path=/run/user/1000/bus"),
+            Some(PathBuf::from("/run/user/1000/bus"))
+        );
+        assert_eq!(
+            unix_path("unix:path=/run/dbus/system_bus_socket,guid=abc;tcp:host=x"),
+            Some(PathBuf::from("/run/dbus/system_bus_socket"))
+        );
+        assert_eq!(
+            unix_path("unix:/run/user/1000/pulse/native"),
+            Some(PathBuf::from("/run/user/1000/pulse/native"))
+        );
+        // An abstract socket or a network address names no file to show.
+        assert_eq!(unix_path("unix:abstract=/tmp/dbus-x"), None);
+        assert_eq!(unix_path("tcp:host=localhost,port=4713"), None);
     }
 }

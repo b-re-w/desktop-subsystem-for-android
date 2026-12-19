@@ -4,6 +4,10 @@
 //! It lives in pages of the pool that the kernel sets aside for the process, so it needs no
 //! memory or handle of its own. One side writes (the kernel's process) and one side reads
 //! (the guest process, before its code runs again).
+//!
+//! The kernel's process reaches the queue through its view of the pool ([`Changes::new`]). A
+//! guest process that has no view of the whole pool (Linux) maps only the queue's pages, from the
+//! pool's file, among the host's own pages ([`Changes::map`]).
 
 use crate::{Access, Change, Pool, PAGE};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -36,18 +40,56 @@ fn bits(access: Access) -> u64 {
         | (if access.execute { EXECUTE } else { 0 })
 }
 
+/// What keeps the queue's memory there.
+enum Keep {
+    /// A view of the whole pool, from byte `at`.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Pool(Arc<Pool>, u64),
+    /// Memory the caller keeps there.
+    Given,
+    /// The queue's pages, mapped from the pool's file at their address in this process.
+    #[cfg(target_os = "linux")]
+    Mapped,
+}
+
 /// One end of a process's queue of changes.
 pub struct Changes {
-    pool: Arc<Pool>,
-    at: u64,
+    base: *mut u8,
     pages: u64,
     capacity: u64,
+    keep: Keep,
 }
+
+// SAFETY: the queue's memory is shared with another process and only reached through atomics;
+// it stays where it is for as long as the value lives.
+unsafe impl Send for Changes {}
+// SAFETY: as above.
+unsafe impl Sync for Changes {}
 
 impl Drop for Changes {
     fn drop(&mut self) {
-        #[cfg(windows)]
-        self.pool.unpin(self.at, self.pages * PAGE);
+        match &self.keep {
+            #[cfg(windows)]
+            Keep::Pool(pool, at) => pool.unpin(*at, self.pages * PAGE),
+            #[cfg(not(windows))]
+            Keep::Pool(..) => {}
+            Keep::Given => {}
+            // The addresses stay the host's own: nothing else lands where the queue was.
+            #[cfg(target_os = "linux")]
+            Keep::Mapped => {
+                // SAFETY: the pages are this value's own mapping, which nothing reads any more.
+                let _ = unsafe {
+                    crate::own::map_fixed(
+                        self.base as u64,
+                        self.pages * PAGE,
+                        libc::PROT_NONE,
+                        libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+                        -1,
+                        0,
+                    )
+                };
+            }
+        }
     }
 }
 
@@ -61,11 +103,73 @@ impl Changes {
         pool.pin(at, pages * PAGE)
             .expect("the queue's piece of the pool is mapped");
         Self {
-            pool,
-            at,
+            base: pool.address(at),
             pages,
-            capacity: (pages * PAGE / WORD - HEADER) / RECORD,
+            capacity: Self::capacity_of(pages),
+            keep: Keep::Pool(pool, at),
         }
+    }
+
+    /// The queue in the `pages` pages at `base` of this process, which are the queue's pages of
+    /// the pool, shared with the kernel's process.
+    ///
+    /// # Safety
+    ///
+    /// `base` is page aligned, and the `pages` pages from it stay mapped and are the queue's for
+    /// as long as the value lives.
+    pub unsafe fn over(base: *mut u8, pages: u64) -> Self {
+        assert!(base as u64 % PAGE == 0 && pages > 0);
+        Self {
+            base,
+            pages,
+            capacity: Self::capacity_of(pages),
+            keep: Keep::Given,
+        }
+    }
+
+    /// The queue in `pages` pages of the pool from `at`, mapped from the pool's file `pool` at
+    /// `place` in this process and nowhere else: the guest process of a host whose processes
+    /// have no view of the whole pool. `place` is among the host's own pages of the process, and
+    /// keeps a reservation that takes no memory when the value goes.
+    ///
+    /// # Safety
+    ///
+    /// The `pages` pages from `place` are the caller's to replace, and stay the value's until it
+    /// goes.
+    #[cfg(target_os = "linux")]
+    pub unsafe fn map(
+        pool: &crate::PoolFile,
+        at: u64,
+        pages: u64,
+        place: u64,
+    ) -> std::io::Result<Self> {
+        let fits = (pages.checked_mul(PAGE))
+            .and_then(|len| at.checked_add(len))
+            .is_some_and(|end| end <= pool.len());
+        if at % PAGE != 0 || place % PAGE != 0 || pages == 0 || !fits {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        // SAFETY: the caller's contract.
+        unsafe {
+            crate::own::map_fixed(
+                place,
+                pages * PAGE,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                pool.descriptor(),
+                at,
+            )?
+        };
+        Ok(Self {
+            base: place as *mut u8,
+            pages,
+            capacity: Self::capacity_of(pages),
+            keep: Keep::Mapped,
+        })
+    }
+
+    fn capacity_of(pages: u64) -> u64 {
+        (pages * PAGE / WORD - HEADER) / RECORD
     }
 
     /// How many changes the queue holds when nothing is read.
@@ -74,15 +178,10 @@ impl Changes {
     }
 
     fn word(&self, index: u64) -> &AtomicU64 {
-        // SAFETY: the word is inside the queue's pages, which are committed and stay mapped
-        // while the pool lives; they are page aligned, so every word is aligned, and an
-        // atomic is valid for any bytes.
-        unsafe {
-            &*self
-                .pool
-                .address(self.at + index * WORD)
-                .cast::<AtomicU64>()
-        }
+        debug_assert!(index * WORD < self.pages * PAGE);
+        // SAFETY: the word is inside the queue's pages, which stay mapped while the value lives;
+        // they are page aligned, so every word is aligned, and an atomic is valid for any bytes.
+        unsafe { &*self.base.add((index * WORD) as usize).cast::<AtomicU64>() }
     }
 
     fn record(&self, number: u64, field: u64) -> &AtomicU64 {
