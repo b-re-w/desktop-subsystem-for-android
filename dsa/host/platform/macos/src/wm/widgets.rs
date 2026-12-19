@@ -28,6 +28,7 @@ use dsa_host_core::widget_windows::menu::Entry;
 use dsa_host_core::widget_windows::paint::Image;
 use dsa_host_core::widget_windows::{WidgetWindows, WindowCommand, WindowReport};
 use dsa_host_unix::socket::UnixLocalConnector;
+use dsa_transport::Closer;
 use objc2::msg_send;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
@@ -75,9 +76,6 @@ const BUILD: &str = "dsa-wm widgets";
 /// How often the desk is looked at while a press may become a long press or a resize has a
 /// size to pass on.
 const TICK: f64 = 1.0 / 30.0;
-
-/// How often the window manager looks whether it should stop.
-const STOP_CHECK: f64 = 0.5;
 
 /// One widget's panel.
 struct Panel {
@@ -927,8 +925,8 @@ impl WidgetWindows for MainPanels {
     }
 }
 
-/// Runs the widget panels on this thread, the main one, until `stop` is set or `done` says the
-/// rest of the window manager has ended: AppKit as an accessory app, and the widgets' watch on
+/// Runs the widget panels on this thread, the main one, until `stop` is set or [`end`] is called
+/// (`done` says whether the rest of the window manager has ended already): AppKit as an accessory app, and the widgets' watch on
 /// a thread of its own through the local API at `host_api`.
 pub fn run_main(
     host_api: PathBuf,
@@ -936,6 +934,7 @@ pub fn run_main(
     done: Arc<AtomicBool>,
 ) -> Result<(), String> {
     let watch_stop = stop.clone();
+    let app_stop = stop.clone();
     let stop = stop.shared_flag();
     if !crate::objc::is_main_thread() {
         return Err("the widget panels must run on the main thread".into());
@@ -983,36 +982,118 @@ pub fn run_main(
         // An accessory: no Dock icon and no menu bar, and its panels never take the focus
         // from the app the user works in but while a widget is edited.
         let _: bool = msg_send![app, setActivationPolicy: 1isize];
-        let check = RcBlock::new(move |_timer: *mut AnyObject| {
-            if stop.load(Ordering::Relaxed) || done.load(Ordering::Relaxed) {
-                if let Ok(app_class) = class(c"NSApplication") {
-                    let app: *mut AnyObject = msg_send![app_class, sharedApplication];
-                    let _: () = msg_send![app, stop: std::ptr::null::<AnyObject>()];
-                    // `stop:` takes effect after the next event; one is posted so it does.
-                    post_wake(app);
-                }
-            }
-            // The appearance may have changed; the next drawing follows it.
-            let (dark, accent) = appearance();
-            with_panels(|panels| {
-                let new = look(dark, accent);
-                if panels.desk.look != new {
-                    panels.desk.look = new;
-                    let ids = panels.desk.ids();
-                    panels.dirty.extend(ids);
-                }
-            });
-            after_input();
-        });
-        let _: Option<Retained<AnyObject>> = msg_send![
-            class(c"NSTimer")?,
-            scheduledTimerWithTimeInterval: STOP_CHECK,
-            repeats: true,
-            block: &*check
-        ];
+        // The panels follow the appearance and the accent colour when AppKit says they changed.
+        follow_appearance_changes(app);
+        // The stop ends the panels at once: it stops the run loop on this thread. The rest of
+        // the window manager ending does the same through `end`.
+        let _stopping = app_stop.close_on_stop(Closer::new(end));
+        // A stop or an end that came before the run loop runs had no run loop to stop.
+        if stop.load(Ordering::Relaxed) || done.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         let _: () = msg_send![app, run];
     }
     Ok(())
+}
+
+/// Ends [`run_main`] from any thread: the application's run loop stops on the main thread.
+pub fn end() {
+    on_main(|| unsafe {
+        if let Ok(app_class) = class(c"NSApplication") {
+            let app: *mut AnyObject = msg_send![app_class, sharedApplication];
+            let _: () = msg_send![app, stop: std::ptr::null::<AnyObject>()];
+            // `stop:` takes effect after the next event; one is posted so it does.
+            post_wake(app);
+        }
+    });
+}
+
+/// Draws every panel again in the current appearance and accent colour, when they changed.
+fn follow_appearance() {
+    let (dark, accent) = unsafe { appearance() };
+    with_panels(|panels| {
+        let new = look(dark, accent);
+        if panels.desk.look != new {
+            panels.desk.look = new;
+            let ids = panels.desk.ids();
+            panels.dirty.extend(ids);
+        }
+    });
+    after_input();
+}
+
+/// AppKit's word that the application's appearance changed (key-value observation of its
+/// `effectiveAppearance`).
+unsafe extern "C-unwind" fn appearance_observed(
+    _this: *mut AnyObject,
+    _sel: Sel,
+    _key_path: *mut AnyObject,
+    _object: *mut AnyObject,
+    _change: *mut AnyObject,
+    _context: *mut c_void,
+) {
+    follow_appearance();
+}
+
+fn appearance_observer_class() -> Result<&'static AnyClass, String> {
+    static CLASS: OnceLock<Result<&'static AnyClass, String>> = OnceLock::new();
+    CLASS
+        .get_or_init(|| unsafe {
+            let mut b = ClassBuilder::new(c"DSAWidgetAppearanceObserver", class(c"NSObject")?)
+                .ok_or("the widgets' appearance observer class is already defined")?;
+            b.add_method(
+                sel!(observeValueForKeyPath:ofObject:change:context:),
+                appearance_observed as unsafe extern "C-unwind" fn(_, _, _, _, _, _),
+            );
+            Ok(b.register())
+        })
+        .clone()
+}
+
+/// Follows the application's appearance (light or dark, observed on `app`) and the system's
+/// accent colour (`NSSystemColorsDidChangeNotification`) for as long as the window manager runs,
+/// never on a timer.
+unsafe fn follow_appearance_changes(app: *mut AnyObject) {
+    match appearance_observer_class() {
+        Ok(observer_class) => {
+            let observer: Option<Retained<AnyObject>> = msg_send![observer_class, new];
+            if let Some(observer) = observer {
+                let none: *mut c_void = std::ptr::null_mut();
+                let _: () = msg_send![
+                    app,
+                    addObserver: &*observer,
+                    forKeyPath: &*ns_string("effectiveAppearance"),
+                    options: 0usize,
+                    context: none
+                ];
+                // Observed until the window manager quits, which ends the process.
+                std::mem::forget(observer);
+            }
+        }
+        Err(why) => log(&format!("the widgets do not follow the appearance: {why}")),
+    }
+    let Ok(centers) = class(c"NSNotificationCenter") else {
+        return;
+    };
+    let center: *mut AnyObject = msg_send![centers, defaultCenter];
+    let Ok(queues) = class(c"NSOperationQueue") else {
+        return;
+    };
+    let main_queue: *mut AnyObject = msg_send![queues, mainQueue];
+    if center.is_null() || main_queue.is_null() {
+        return;
+    }
+    let changed = RcBlock::new(|_note: *mut AnyObject| follow_appearance());
+    let none: *mut AnyObject = std::ptr::null_mut();
+    let observer: Option<Retained<AnyObject>> = msg_send![
+        center,
+        addObserverForName: &*ns_string("NSSystemColorsDidChangeNotification"),
+        object: none,
+        queue: main_queue,
+        usingBlock: &*changed
+    ];
+    // Observed until the window manager quits, which ends the process.
+    std::mem::forget(observer);
 }
 
 /// Posts an application-defined event, which wakes the run loop so a `stop:` takes effect.

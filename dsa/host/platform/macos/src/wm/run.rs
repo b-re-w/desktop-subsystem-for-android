@@ -564,6 +564,8 @@ pub fn run(places: Places, stop: Stop) -> Result<(), String> {
             .spawn(move || {
                 let served = serve(places, stop);
                 done.store(true, Ordering::Relaxed);
+                // The widget panels end with the rest of the window manager.
+                super::widgets::end();
                 served
             })
             .map_err(|e| format!("the window manager could not start: {e}"))?
