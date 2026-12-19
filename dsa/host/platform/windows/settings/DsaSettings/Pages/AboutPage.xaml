@@ -73,6 +73,16 @@
                     <ui:HyperlinkButton Content="github.com/thisisthepy/desktop-subsystem-for-android"
                                         NavigateUri="https://github.com/thisisthepy/desktop-subsystem-for-android" />
                 </ui:CardControl>
+                <!-- WinFsp shows Android's files at \\dsx\Android. Its notice is its author's own
+                     words, so it is not translated. -->
+                <ui:CardControl AutomationProperties.Name="WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos">
+                    <ui:CardControl.Header>
+                        <TextBlock Text="WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos"
+                                   Style="{StaticResource CardTitle}" TextWrapping="Wrap" />
+                    </ui:CardControl.Header>
+                    <ui:HyperlinkButton Content="github.com/winfsp/winfsp"
+                                        NavigateUri="https://github.com/winfsp/winfsp" />
+                </ui:CardControl>
 
                 <TextBlock Text="{l:Text AboutIndependent.Text}" Style="{StaticResource Note}" Margin="1,16,0,0" />
                 <TextBlock Text="{l:Text AboutTrademark.Text}" Style="{StaticResource Note}" />
