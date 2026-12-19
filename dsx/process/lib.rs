@@ -38,9 +38,9 @@ pub mod guests;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod kernel;
 pub mod layout;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 mod names;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 mod proxy;
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[path = "service_pipe.mingw.rs"]

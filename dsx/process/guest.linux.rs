@@ -29,6 +29,7 @@ use super::{live, word_op, Failure, FAILED};
 use crate::layout::{self, Layout, HEAP, PAGE, STACK};
 use crate::Start;
 use dsx_memory::{AddressSpace, Changes, PoolFile, Room};
+use dsx_syscall::channel::Names;
 use dsx_syscall::pass::{List, DESCRIPTORS_LEN};
 use dsx_syscall::trap::{self, After, Memory, Setup};
 use dsx_syscall::{Channel, Reply, Request};
@@ -835,6 +836,14 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
                 control.request(Request::Applied);
                 Ok(())
             }
+            // The pipe came over the control's socket just before.
+            Some(Reply::Names(asked)) => threads.handed().map(|pipe| {
+                crate::names::answer(Names {
+                    pipe,
+                    datagrams: asked.datagrams,
+                })
+            }),
+            Some(Reply::Proxy(_)) => threads.handed().map(crate::proxy::answer),
             Some(Reply::Release(at)) => {
                 threads.release(at);
                 control.request(Request::Applied);
@@ -864,6 +873,15 @@ struct Entered {
 }
 
 impl Threads {
+    /// The descriptor that came over the control's socket, the caller's own.
+    fn handed(&self) -> std::result::Result<usize, Failure> {
+        // SAFETY: the socket is this process's own, and only this thread reads it.
+        let file = unsafe { receive(self.socket, self.own_from, false) }
+            .and_then(|(_, file)| file)
+            .ok_or("what the kernel handed the control did not come")?;
+        Ok(file.into_raw_fd() as usize)
+    }
+
     /// Starts the guest thread whose pages of the host's are at `at`, on the channel whose file
     /// came over the control's socket.
     fn start(&mut self, at: u64) -> std::result::Result<(), Failure> {

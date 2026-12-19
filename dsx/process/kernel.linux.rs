@@ -8,7 +8,8 @@
 //!
 //! - the trap's socket: the descriptors a guest thread takes into the guest's table
 //!   ([`Reply::TakeDescriptor`]), one at a time;
-//! - the control's socket: a new thread's channel, just before [`Reply::Spawn`];
+//! - the control's socket: a new thread's channel, just before [`Reply::Spawn`], and the pipe
+//!   names or a proxy's way go over, just before [`Reply::Names`] or [`Reply::Proxy`];
 //! - the files' socket: the files a change maps pages of ([`dsx_memory::Change::MapFile`]),
 //!   which the process takes before it applies its queue.
 //!
@@ -21,12 +22,12 @@ use crate::layout::{Layout, PAGE};
 use crate::Start;
 use dsx_kernel::links::{hear, Hearing};
 use dsx_memory::{Peer, Pool, Room};
-use dsx_syscall::channel::{Socket, OWN_DESCRIPTOR};
+use dsx_syscall::channel::{Names, Socket, OWN_DESCRIPTOR};
 use dsx_syscall::pass::{Descriptors, DESCRIPTORS_LEN};
 use dsx_syscall::{Call, Channel, Reply, Request};
 use std::fs::File;
 use std::io::{Error, Result, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -211,6 +212,9 @@ pub struct Guest {
     table: Table,
     /// One descriptor at a time goes over the trap's socket, to the thread that takes it.
     passing: Mutex<()>,
+    /// One descriptor at a time goes over the control's socket, with what the control is asked
+    /// for it.
+    handing: Mutex<()>,
     /// The channels of the process's threads, closed when it ends.
     channels: Arc<Mutex<Vec<Weak<Channel>>>>,
     _bell: Hearing,
@@ -346,6 +350,7 @@ impl Guest {
             files_socket,
             table,
             passing: Mutex::new(()),
+            handing: Mutex::new(()),
             channels,
             _bell: bell,
             _end: end,
@@ -419,12 +424,44 @@ impl Guest {
     /// file goes over the control's socket, and the control starts the thread there.
     pub fn place_thread_host(&self, thread: &Channel, address: u64) {
         let file = thread.handles()[0] as RawFd;
-        let started = send(&self.control_socket, &[0], Some(file)).is_ok()
-            && self.control.ask(Reply::Spawn([address as usize, 0, 0]));
+        let started = self.hand(file, Reply::Spawn([address as usize, 0, 0]));
         if !started {
             // The kernel waits for the thread's first request: it hears that there is none.
             thread.close();
         }
+    }
+
+    /// Gives the process `file` over the control's socket and asks the control for `reply`,
+    /// which takes it.
+    fn hand(&self, file: RawFd, reply: Reply) -> bool {
+        let _handing = locked(&self.handing);
+        send(&self.control_socket, &[0], Some(file)).is_ok() && self.control.ask(reply)
+    }
+
+    /// Has the process answer names, and returns the kernel's end of the pipe they go over.
+    pub fn names(&self, datagrams: bool) -> Result<OwnedFd> {
+        let (ours, theirs) = crate::names::pair()?;
+        let asked = Reply::Names(Names {
+            pipe: OWN_DESCRIPTOR as usize,
+            datagrams,
+        });
+        if !self.hand(crate::names::value(&theirs) as RawFd, asked) {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        Ok(ours)
+    }
+
+    /// Has the process find the way for the requests that a program sends to a proxy, and returns
+    /// the kernel's end of the pipe they go over ([`dsx_kernel::links::Links::through`]).
+    pub fn proxy(&self) -> Result<OwnedFd> {
+        let (ours, theirs) = crate::names::pair()?;
+        if !self.hand(
+            crate::names::value(&theirs) as RawFd,
+            Reply::Proxy(OWN_DESCRIPTOR as usize),
+        ) {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        Ok(ours)
     }
 
     /// Has the process apply what is queued for it and returns when it did.
@@ -524,6 +561,14 @@ impl crate::guests::Process for Guest {
 
     fn socket(&self, channel: &Channel, kind: Socket) -> Result<usize> {
         self.peer.fetch(ask_socket(channel, kind)?)
+    }
+
+    fn names(&self, datagrams: bool) -> Result<usize> {
+        Ok(Guest::names(self, datagrams)?.into_raw_fd() as usize)
+    }
+
+    fn proxy(&self) -> Result<usize> {
+        Ok(Guest::proxy(self)?.into_raw_fd() as usize)
     }
 
     fn fetch(&self, handle: usize) -> Result<usize> {

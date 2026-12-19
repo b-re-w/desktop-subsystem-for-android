@@ -1,3 +1,5 @@
+/// The host's resolver, which the guest's names are asked of.
+pub(crate) use dsx_names::host::WindowsResolver as Resolver;
 use std::fs::File;
 use std::hash::{BuildHasher, RandomState};
 use std::io::{Error, Result};
