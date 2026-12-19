@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // A task window's texture the Vulkan driver refuses is said in the log with the step, the
-// driver's result and the memory types, so the reason is not lost.
+// driver's result and the memory types, so the reason is not lost, and the renderer switches
+// to reading frames back once.
 
 #include <cstdint>
 #include <cstdio>
@@ -54,11 +55,22 @@ void pr3_every_step_and_unnamed_results_still_say_something() {
           test, "an unnamed result keeps its value");
 }
 
+void pr3_a_refused_window_texture_switches_to_reading_back_once() {
+    const char* test = __func__;
+    dsa::ImportFallback fallback;
+    check(!fallback.reading_back(), test, "frames go to the GPU until a texture is refused");
+    check(fallback.refused(), test, "the first refusal switches and is said");
+    check(fallback.reading_back(), test, "frames are read back after it");
+    check(!fallback.refused(), test, "a later refusal is not said again");
+    check(fallback.reading_back(), test, "and nothing switches back");
+}
+
 }  // namespace
 
 int main() {
     pr3_a_refused_window_texture_names_the_step_the_result_and_the_memory_types();
     pr3_every_step_and_unnamed_results_still_say_something();
+    pr3_a_refused_window_texture_switches_to_reading_back_once();
     if (failures) {
         return EXIT_FAILURE;
     }

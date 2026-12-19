@@ -4,7 +4,7 @@
 // Bringing a task window's texture into the renderer's Vulkan device, and what happens when
 // the driver refuses it. Each step of the import can fail; the line that says so names the
 // step, the driver's result and the memory types involved, so a refusal on one GPU can be
-// read from the window manager's log rather than guessed. A device whose driver refused a
+// read from the window manager's log rather than guessed. A renderer whose driver refused a
 // texture reads its frames back to memory instead, decided once, at the first refusal.
 
 #ifndef DSA_WINDOW_IMPORT_H
@@ -83,6 +83,29 @@ inline std::string import_failure(ImportStep step, int32_t result, uint32_t widt
                   image_bits, handle_bits);
     return line;
 }
+
+// Whether the renderer's frames go to the window textures on the GPU or are read back to
+// memory. The first refused import switches to reading back, once, for as long as the renderer
+// runs: the same driver refuses the next texture too, and trying each frame would cost an
+// import and a log line a frame.
+class ImportFallback {
+   public:
+    // Frames are read back now.
+    bool reading_back() const { return read_back_; }
+
+    // An import was refused. Returns true only for the first refusal, when the switch is made
+    // and said.
+    bool refused() {
+        if (read_back_) {
+            return false;
+        }
+        read_back_ = true;
+        return true;
+    }
+
+   private:
+    bool read_back_ = false;
+};
 
 }  // namespace dsa
 

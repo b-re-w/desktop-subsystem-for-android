@@ -40,6 +40,7 @@ pub mod display_gpu;
 pub mod fluent;
 pub mod fluent_dialog;
 pub mod fluent_menu;
+pub mod frame_section;
 pub mod frames;
 pub mod game_input;
 pub mod gamepads;
