@@ -1111,6 +1111,7 @@ fn direct_mapped(addon_bytes: Option<u64>) -> dsa_host_windows::vm::DirectMapped
                 super_bytes: 1600 << 20,
             },
             verified_partitions: vec!["odm".into()],
+            hosted_fstab_suffix: None,
         },
     }
 }

@@ -133,7 +133,7 @@ pub fn kernel_cmdline(
             words.push(format!("{devices}{PLATFORM_DEVICE}"));
         } else if word.starts_with(&suffix) {
             has_suffix = true;
-            words.push(format!("{suffix}{}", support.fstab_suffix));
+            words.push(format!("{suffix}{}", support.hosted_fstab()));
         } else if let Some(list) = word.strip_prefix(&partitions) {
             if has_partitions {
                 continue;
@@ -155,7 +155,7 @@ pub fn kernel_cmdline(
         words.push(format!("{devices}{PLATFORM_DEVICE}"));
     }
     if !has_suffix {
-        words.push(format!("{suffix}{}", support.fstab_suffix));
+        words.push(format!("{suffix}{}", support.hosted_fstab()));
     }
     Ok(words.join(" "))
 }
@@ -180,6 +180,7 @@ mod tests {
                 super_bytes: 2048 << 20,
             },
             verified_partitions: vec!["odm".into()],
+            hosted_fstab_suffix: Some("dsa_hosted".into()),
         }
     }
 
@@ -197,7 +198,7 @@ mod tests {
         assert!(crate::data_disk::names_data_disk(&line));
         assert!(words.contains(&"androidboot.boot_devices=hosted"), "{line}");
         assert!(
-            words.contains(&"androidboot.fstab_suffix=dsa_dax"),
+            words.contains(&"androidboot.fstab_suffix=dsa_hosted"),
             "{line}"
         );
         assert!(words.contains(&"androidboot.slot_suffix=_a"), "{line}");
@@ -213,6 +214,27 @@ mod tests {
     }
 
     #[test]
+    fn nfr1_a_hosted_boot_mounts_with_the_table_that_has_no_swap() {
+        // The guest's memory is the host's: the image's table for this boot has no zram, and an
+        // image from before that table boots with the direct-mapped mode's.
+        let line = kernel_cmdline(IMAGE, &support(), "s.img", 8 << 30).unwrap();
+        assert_eq!(line.matches("androidboot.fstab_suffix=").count(), 1);
+        assert!(
+            line.contains(" androidboot.fstab_suffix=dsa_hosted "),
+            "{line}"
+        );
+        let older = ImageSupport {
+            hosted_fstab_suffix: None,
+            ..support()
+        };
+        let line = kernel_cmdline(IMAGE, &older, "s.img", 8 << 30).unwrap();
+        assert!(
+            line.contains(" androidboot.fstab_suffix=dsa_dax "),
+            "{line}"
+        );
+    }
+
+    #[test]
     fn fr51_a_hosted_boot_leaves_out_the_vms_serial_console() {
         let line = kernel_cmdline(IMAGE, &support(), "s.img", 8 << 30).unwrap();
         assert!(!line.contains("console="), "{line}");
@@ -224,7 +246,9 @@ mod tests {
     fn fr51_a_hosted_boot_names_its_boot_device_and_table_when_the_image_does_not() {
         let line =
             kernel_cmdline("blkdevparts=x:4096@0(misc)", &support(), "s.img", 8 << 30).unwrap();
-        assert!(line.ends_with("androidboot.boot_devices=hosted androidboot.fstab_suffix=dsa_dax"));
+        assert!(
+            line.ends_with("androidboot.boot_devices=hosted androidboot.fstab_suffix=dsa_hosted")
+        );
         assert!(
             line.contains("blkdevparts=system:4096@0(misc);data:"),
             "{line}"

@@ -3817,11 +3817,40 @@ DIRECT_MAPPED_FSTAB_HEADER = """\
 """
 
 
+# The mount table of a boot whose kernel is a program of the host. The kernel reads the same
+# uncompressed copy of the system disk as the direct-mapped mode, so its logical partitions mount
+# the same way: with dax=always and without dm-verity, odm with dm-verity. It differs in what the
+# guest's memory is. A VM's memory is the VM's own, and the guest swaps to zram (dsa-memory.rc). A
+# program of the host has the host's memory, which the host compresses and pages out itself: a zram
+# in the guest would keep a second, compressed copy of what the host already manages, and pin it.
+# So this table has no swap entry, and dsa-memory.rc turns zram on only for the VM's tables.
+HOSTED_FSTAB_SUFFIX = "dsa_hosted"
+HOSTED_FSTAB = f"fstab.{HOSTED_FSTAB_SUFFIX}"
+HOSTED_FSTAB_HEADER = """\
+# The guest's mount table for a boot whose kernel is a program of the host. Made from fstab.dsa by
+# make-image.py: the logical partitions mount as in the direct-mapped mode's table (dax=always and
+# without dm-verity, but odm, which keeps dm-verity so first stage init checks the verified boot
+# data), and there is no swap: the guest's memory is the host's, which the host compresses itself.
+"""
+
+
+def hosted_fstab(text):
+    """The mount table for a boot whose kernel is a program of the host, from `text`, fstab.dsa."""
+    lines = [HOSTED_FSTAB_HEADER]
+    mapped = direct_mapped_fstab(text)[len(DIRECT_MAPPED_FSTAB_HEADER):]
+    for line in mapped.splitlines(keepends=True):
+        fields = line.split()
+        if line.startswith("#") or len(fields) < 3 or fields[2] != "swap":
+            lines.append(line)
+    return "".join(lines)
+
+
 def direct_mapped_entry(uncompressed_erofs):
-    """image.json's "direct_mapped": the mount table the host names for that mode, and whether
-    the read-only partitions were built uncompressed."""
+    """image.json's "direct_mapped": the mount table the host names for that mode, the one a boot
+    on the kernel process names, and whether the read-only partitions were built uncompressed."""
     return {"fstab_suffix": DIRECT_MAPPED_FSTAB_SUFFIX, "uncompressed_erofs": bool(uncompressed_erofs),
-            "verified_partitions": list(DIRECT_MAPPED_VERIFIED)}
+            "verified_partitions": list(DIRECT_MAPPED_VERIFIED),
+            "hosted_fstab_suffix": HOSTED_FSTAB_SUFFIX}
 
 
 # What dsa-release direct-mapped adds to image.json's "direct_mapped": the host's copy of the
@@ -3865,7 +3894,8 @@ MISC_INFO = "META/misc_info.txt"
 def direct_mapped_problems(names, read, entry):
     """The problems with an image's direct-mapped mode, given the names in its target files, a
     function that reads one, and image.json's "direct_mapped": each fstab.dsa has the mapped
-    table beside it, made from it, and image.json says so; an image that says its read-only
+    table and the kernel process's table beside it, made from it, and image.json says so; the
+    kernel process's table does not swap; an image that says its read-only
     partitions are uncompressed was built from a misc_info.txt that compresses nothing."""
     described = {k: v for k, v in entry.items() if k != "system_disk"} if isinstance(entry, dict) else entry
     if described != direct_mapped_entry(entry.get("uncompressed_erofs") if isinstance(entry, dict) else False):
@@ -3902,6 +3932,17 @@ def direct_mapped_problems(names, read, entry):
                 problems.append(f"{mapped} mounts {fields[1]} without {DIRECT_MAPPED_MOUNT_OPTION}")
             if any(f.split("=", 1)[0] in VERITY_FLAGS for f in fields[4].split(",")):
                 problems.append(f"{mapped} sets up dm-verity for {fields[1]}, which cannot be mapped")
+    for directory in FSTAB_DIRS:
+        normal, hosted = directory + "fstab.dsa", directory + HOSTED_FSTAB
+        if normal not in names:
+            continue
+        if hosted not in names:
+            problems.append(f"{hosted} is missing, so a boot on the kernel process finds no mount table")
+        elif read(hosted).decode(errors="replace") != hosted_fstab(read(normal).decode(errors="replace")):
+            problems.append(f"{hosted} is not the kernel process's table made from {normal}")
+        elif any(len(line.split()) > 2 and line.split()[2] == "swap" and not line.startswith("#")
+                 for line in read(hosted).decode(errors="replace").splitlines()):
+            problems.append(f"{hosted} swaps, which keeps a second copy of the host's memory")
     if MISC_INFO in names:
         info = read(MISC_INFO).decode(errors="replace").splitlines()
         settings = dict(line.split("=", 1) for line in info if "=" in line)
@@ -8030,7 +8071,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
     names to their APKs. An image for `arch` x86_64 (the default) gets the empty folders, the
     empty file and the links a translation package is reached through; every image gets the
     folders the Google apps are laid over that the build lacks. Every image gets the mount table
-    of the host's direct-mapped mode beside fstab.dsa (DIRECT_MAPPED_FSTAB); with
+    of the host's direct-mapped mode beside fstab.dsa (DIRECT_MAPPED_FSTAB), and the one of a
+    boot on the kernel process (HOSTED_FSTAB); with
     `uncompressed_erofs` the read-only partitions are built uncompressed, so that mode maps
     every file (UNCOMPRESSED_EROFS_PROPS). With `dxg_drivers`, the folder of the dxg graphics
     drivers (DXG_DRIVER_FILES), the image carries them for a boot that asks for them. With
@@ -8056,6 +8098,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             raise ValueError(f"{', '.join(unknown)} is not where apps.json puts a default app")
     fstab = (HERE / "fstab.dsa").read_bytes()
     mapped_fstab = direct_mapped_fstab(fstab.decode()).encode()
+    kernel_fstab = hosted_fstab(fstab.decode()).encode()
     dxg_payloads = checked_dxg_drivers(dxg_drivers, arch or DEFAULT_ARCH) if dxg_drivers else None
     default_translator = (Path(arm_translation) / ARM_TRANSLATION_IMAGE).read_bytes() if arm_translation else None
     graphics_payload = Path(graphics_library).read_bytes() if graphics_library else None
@@ -8496,6 +8539,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                                 prefix = directory.lower()
                             text += f"{prefix}fstab.dsa 0 0 644 capabilities=0x0\n"
                             text += f"{prefix}{DIRECT_MAPPED_FSTAB} 0 0 644 capabilities=0x0\n"
+                            text += f"{prefix}{HOSTED_FSTAB} 0 0 644 capabilities=0x0\n"
                     if name == "META/vendor_filesystem_config.txt":
                         text = update_vendor_filesystem_config(text, channeld_payload is not None, has_hwcomposer,
                                                                has_power, codec2=has_codec2, audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint, bluetooth=has_bluetooth)
@@ -8546,6 +8590,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         for directory in FSTAB_DIRS:
             zout.writestr(directory + "fstab.dsa", fstab)
             zout.writestr(directory + DIRECT_MAPPED_FSTAB, mapped_fstab)
+            zout.writestr(directory + HOSTED_FSTAB, kernel_fstab)
         zout.writestr(MEMORY_RC, (HERE / "dsa-memory.rc").read_bytes())
         if data_template is not None:
             zout.writestr(DATA_TEMPLATE, data_template)
