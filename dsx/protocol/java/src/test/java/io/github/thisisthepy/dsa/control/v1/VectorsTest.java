@@ -428,7 +428,8 @@ public final class VectorsTest {
                                 .setAddress(ByteString.copyFrom(new byte[] {10, 0, 0, 7}))
                                 .setPrefix(24)
                                 .setGateway(ByteString.copyFrom(new byte[] {10, 0, 0, 1})))
-                        .setMtu(1500))
+                        .setMtu(1500)
+                        .setProxied(true))
                 .build());
         cases.put("host_connection_none", Envelope.newBuilder()
                 .setHostConnection(HostConnection.getDefaultInstance())

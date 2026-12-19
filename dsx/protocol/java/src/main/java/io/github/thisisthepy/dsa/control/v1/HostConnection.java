@@ -460,6 +460,53 @@ public  final class HostConnection extends
     mtu_ = 0;
   }
 
+  public static final int PROXIED_FIELD_NUMBER = 9;
+  private boolean proxied_;
+  /**
+   * <pre>
+   * The host's user goes through a proxy on this network, for some destinations or all: a
+   * proxy, a PAC script or one that the network names. The guest then tells its apps of the
+   * proxy on its own address, port 3128, behind which the process of each app finds the way to
+   * each destination as the host's settings have it.
+   * </pre>
+   *
+   * <code>bool proxied = 9;</code>
+   * @return The proxied.
+   */
+  @java.lang.Override
+  public boolean getProxied() {
+    return proxied_;
+  }
+  /**
+   * <pre>
+   * The host's user goes through a proxy on this network, for some destinations or all: a
+   * proxy, a PAC script or one that the network names. The guest then tells its apps of the
+   * proxy on its own address, port 3128, behind which the process of each app finds the way to
+   * each destination as the host's settings have it.
+   * </pre>
+   *
+   * <code>bool proxied = 9;</code>
+   * @param value The proxied to set.
+   */
+  private void setProxied(boolean value) {
+    
+    proxied_ = value;
+  }
+  /**
+   * <pre>
+   * The host's user goes through a proxy on this network, for some destinations or all: a
+   * proxy, a PAC script or one that the network names. The guest then tells its apps of the
+   * proxy on its own address, port 3128, behind which the process of each app finds the way to
+   * each destination as the host's settings have it.
+   * </pre>
+   *
+   * <code>bool proxied = 9;</code>
+   */
+  private void clearProxied() {
+    
+    proxied_ = false;
+  }
+
   public static io.github.thisisthepy.dsa.control.v1.HostConnection parseFrom(
       java.nio.ByteBuffer data)
       throws com.google.protobuf.InvalidProtocolBufferException {
@@ -1028,6 +1075,55 @@ public  final class HostConnection extends
       return this;
     }
 
+    /**
+     * <pre>
+     * The host's user goes through a proxy on this network, for some destinations or all: a
+     * proxy, a PAC script or one that the network names. The guest then tells its apps of the
+     * proxy on its own address, port 3128, behind which the process of each app finds the way to
+     * each destination as the host's settings have it.
+     * </pre>
+     *
+     * <code>bool proxied = 9;</code>
+     * @return The proxied.
+     */
+    @java.lang.Override
+    public boolean getProxied() {
+      return instance.getProxied();
+    }
+    /**
+     * <pre>
+     * The host's user goes through a proxy on this network, for some destinations or all: a
+     * proxy, a PAC script or one that the network names. The guest then tells its apps of the
+     * proxy on its own address, port 3128, behind which the process of each app finds the way to
+     * each destination as the host's settings have it.
+     * </pre>
+     *
+     * <code>bool proxied = 9;</code>
+     * @param value The proxied to set.
+     * @return This builder for chaining.
+     */
+    public Builder setProxied(boolean value) {
+      copyOnWrite();
+      instance.setProxied(value);
+      return this;
+    }
+    /**
+     * <pre>
+     * The host's user goes through a proxy on this network, for some destinations or all: a
+     * proxy, a PAC script or one that the network names. The guest then tells its apps of the
+     * proxy on its own address, port 3128, behind which the process of each app finds the way to
+     * each destination as the host's settings have it.
+     * </pre>
+     *
+     * <code>bool proxied = 9;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearProxied() {
+      copyOnWrite();
+      instance.clearProxied();
+      return this;
+    }
+
     // @@protoc_insertion_point(builder_scope:dsa.control.v1.HostConnection)
   }
   @java.lang.Override
@@ -1053,10 +1149,11 @@ public  final class HostConnection extends
             "addresses_",
             io.github.thisisthepy.dsa.control.v1.ConnectionAddress.class,
             "mtu_",
+            "proxied_",
           };
           java.lang.String info =
-              "\u0000\b\u0000\u0000\u0001\b\b\u0000\u0001\u0000\u0001\f\u0002\u0208\u0003\u000b" +
-              "\u0004\u0007\u0005\u0007\u0006\u0007\u0007\u001b\b\u000b";
+              "\u0000\t\u0000\u0000\u0001\t\t\u0000\u0001\u0000\u0001\f\u0002\u0208\u0003\u000b" +
+              "\u0004\u0007\u0005\u0007\u0006\u0007\u0007\u001b\b\u000b\t\u0007";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

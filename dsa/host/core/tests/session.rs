@@ -3346,6 +3346,7 @@ fn fr28_the_hosts_connection_reaches_the_guest_when_it_connects_and_when_it_chan
             gateway: "192.0.2.1".parse().ok(),
         }],
         mtu: Some(1500),
+        proxied: true,
     };
     let told = |it: Option<Connection>| Body::HostConnection(to_control(it.as_ref()));
     let launcher = FakeLauncher::default();

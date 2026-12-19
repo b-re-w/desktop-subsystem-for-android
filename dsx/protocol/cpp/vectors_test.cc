@@ -433,6 +433,7 @@ std::map<std::string, v1::Envelope> Cases() {
     address->set_prefix(24);
     address->set_gateway(std::string("\x0a\x00\x00\x01", 4));
     connection->set_mtu(1500);
+    connection->set_proxied(true);
   }
   cases["host_connection_none"].mutable_host_connection();
   {

@@ -113,4 +113,17 @@ public interface HostConnectionOrBuilder extends
    * @return The mtu.
    */
   int getMtu();
+
+  /**
+   * <pre>
+   * The host's user goes through a proxy on this network, for some destinations or all: a
+   * proxy, a PAC script or one that the network names. The guest then tells its apps of the
+   * proxy on its own address, port 3128, behind which the process of each app finds the way to
+   * each destination as the host's settings have it.
+   * </pre>
+   *
+   * <code>bool proxied = 9;</code>
+   * @return The proxied.
+   */
+  boolean getProxied();
 }

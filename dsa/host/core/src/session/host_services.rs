@@ -237,10 +237,11 @@ impl Session {
     }
 
     /// Shows Android what the host is on the internet by ([`Session::set_connection`]), now and
-    /// each time it changes, for as long as this session is there.
-    pub fn follow_host_connection(&self) -> std::io::Result<()> {
+    /// each time it changes, for as long as this session is there. Whether it goes through a
+    /// proxy is as the settings of `user`, this session's user on the host, say.
+    pub fn follow_host_connection(&self, user: &str) -> std::io::Result<()> {
         let commands = self.commands.clone();
-        let follow = dsx_hal::connection::Follow::new(move |connection| {
+        let follow = dsx_hal::connection::Follow::new(user, move |connection| {
             let _ = commands.send(Command::Connection(connection));
         })?;
         self.shared.services().connection = Some(follow);

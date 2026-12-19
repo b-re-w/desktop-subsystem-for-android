@@ -30,10 +30,11 @@ pub(super) struct Watch {
     networks: Networks,
     /// `None` on a computer without Wi-Fi.
     _signal: Option<Signal>,
+    proxied: dsx_proxy::host::Proxied,
 }
 
 impl Watch {
-    pub(super) fn new(wake: Wake) -> Self {
+    pub(super) fn new(wake: Wake, user: &str) -> Self {
         let status =
             NetworkInformation::NetworkStatusChanged(&NetworkStatusChangedEventHandler::new({
                 let wake = wake.clone();
@@ -52,7 +53,8 @@ impl Watch {
                 let wake = wake.clone();
                 move || wake.wake()
             }),
-            _signal: Signal::new(wake),
+            _signal: Signal::new(wake.clone()),
+            proxied: dsx_proxy::host::Proxied::new(user, move || wake.wake()),
         }
     }
 
@@ -83,6 +85,8 @@ impl Watch {
                 });
             }
         }
+        let addresses: Vec<_> = found.addresses.iter().map(|it| it.address).collect();
+        found.proxied = self.proxied.now(&addresses);
         Some(found)
     }
 }
@@ -218,6 +222,7 @@ fn describe(profile: &ConnectionProfile) -> Option<Connection> {
         roaming: cost.is_some_and(|it| it.Roaming().unwrap_or(false)),
         addresses: Vec::new(),
         mtu: None,
+        proxied: false,
     })
 }
 
@@ -230,7 +235,7 @@ mod tests {
         // What it is depends on the computer; that it is asked and watched without an error does
         // not.
         let (words, _heard) = std::sync::mpsc::channel();
-        let watch = Watch::new(Wake(words));
+        let watch = Watch::new(Wake(words), "S-1-5-18");
         assert!(watch.status.is_some());
         if let Some(found) = watch.now() {
             assert!(found.ssid.is_none() || found.carrier == Carrier::Wifi);

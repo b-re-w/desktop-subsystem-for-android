@@ -9,6 +9,7 @@ import android.net.NetworkAgent
 import android.net.NetworkAgentConfig
 import android.net.NetworkCapabilities
 import android.net.NetworkScore
+import android.net.ProxyInfo
 import android.net.RouteInfo
 import android.net.TransportInfo
 import android.net.wifi.WifiInfo
@@ -113,9 +114,18 @@ class AndroidDeviceNetwork(private val context: Context, private val looper: Loo
         // What is asked here the host's resolver answers: the guest's kernel hands it over.
         setDnsServers(listOf(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))))
         if (network.mtu > 0) mtu = network.mtu
+        // The guest's kernel hands what is sent there to the app's own process on the host. What
+        // is for the guest itself stays in it: the host refuses a way to its own address.
+        if (network.proxied) httpProxy = ProxyInfo.buildDirectProxy("127.0.0.1", PROXY_PORT, HERE)
     }
 
     private companion object {
+        /** Where the host's proxy is on the guest's own address. */
+        const val PROXY_PORT = 3128
+
+        /** The guest's own names and addresses, which no proxy is asked for. */
+        val HERE = listOf("localhost", "127.0.0.1", "::1")
+
         /** What the framework gives a Wi-Fi that works. */
         const val SCORE = 60
 

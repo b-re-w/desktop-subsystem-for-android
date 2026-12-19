@@ -1163,6 +1163,12 @@ pub struct HostConnection {
     /// The longest packet, in bytes; 0 when the host does not tell it.
     #[prost(uint32, tag = "8")]
     pub mtu: u32,
+    /// The host's user goes through a proxy on this network, for some destinations or all: a
+    /// proxy, a PAC script or one that the network names. The guest then tells its apps of the
+    /// proxy on its own address, port 3128, behind which the process of each app finds the way to
+    /// each destination as the host's settings have it.
+    #[prost(bool, tag = "9")]
+    pub proxied: bool,
 }
 /// Host to guest: the refresh rate the guest's display runs at, in hertz. It is the user's
 /// fastest monitor, lowered to one of the rates the guest's display offers, and at most 60

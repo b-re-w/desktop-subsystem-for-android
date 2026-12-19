@@ -7,19 +7,30 @@
 use super::Way;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
-use windows_sys::Win32::Foundation::ERROR_IO_PENDING;
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GlobalFree, ERROR_IO_PENDING, ERROR_SUCCESS, HANDLE, WAIT_OBJECT_0,
+};
 use windows_sys::Win32::Networking::WinHttp::{
-    WinHttpCloseHandle, WinHttpCreateProxyResolver, WinHttpFreeProxyResult,
-    WinHttpGetProxyForUrlEx, WinHttpGetProxyResult, WinHttpOpen, WinHttpSetStatusCallback,
-    WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_AUTOPROXY_ALLOW_AUTOCONFIG, WINHTTP_AUTOPROXY_ALLOW_CM,
-    WINHTTP_AUTOPROXY_ALLOW_STATIC, WINHTTP_AUTOPROXY_OPTIONS,
+    WinHttpCloseHandle, WinHttpCreateProxyResolver, WinHttpDetectAutoProxyConfigUrl,
+    WinHttpFreeProxyResult, WinHttpGetProxyForUrlEx, WinHttpGetProxyResult, WinHttpOpen,
+    WinHttpSetStatusCallback, WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_AUTOPROXY_ALLOW_AUTOCONFIG,
+    WINHTTP_AUTOPROXY_ALLOW_CM, WINHTTP_AUTOPROXY_ALLOW_STATIC, WINHTTP_AUTOPROXY_OPTIONS,
+    WINHTTP_AUTO_DETECT_TYPE_DHCP, WINHTTP_AUTO_DETECT_TYPE_DNS_A,
     WINHTTP_CALLBACK_FLAG_GETPROXYFORURL_COMPLETE, WINHTTP_CALLBACK_FLAG_REQUEST_ERROR,
     WINHTTP_CALLBACK_STATUS_GETPROXYFORURL_COMPLETE, WINHTTP_CALLBACK_STATUS_REQUEST_ERROR,
     WINHTTP_FLAG_ASYNC, WINHTTP_PROXY_RESULT, WINHTTP_PROXY_RESULT_ENTRY,
+};
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegGetValueW, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE,
+    HKEY_USERS, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME, RRF_RT_ANY,
+};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, SetEvent, WaitForMultipleObjects, INFINITE,
 };
 
 /// How long a script may take to be found and fetched the first time.
@@ -167,6 +178,267 @@ unsafe fn way(entry: &WINHTTP_PROXY_RESULT_ENTRY) -> Option<Way> {
     }
 }
 
+/// Whether a user's settings send connections through a proxy: one set by hand, a script, or
+/// one the network names when the settings say to look for it.
+pub struct Proxied {
+    user: String,
+    /// The network and the settings that the last look was for, and what it found. Looking for
+    /// a script that the network names takes a while, so it is done once for each.
+    looked: Mutex<Option<(Vec<IpAddr>, u32, bool)>>,
+    _watch: Option<Watch>,
+}
+
+// What the settings of a connection say, as `wininet.h` numbers it.
+const PROXY_TYPE_PROXY: u32 = 2;
+const PROXY_TYPE_AUTO_PROXY_URL: u32 = 4;
+const PROXY_TYPE_AUTO_DETECT: u32 = 8;
+
+const SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+const POLICIES: &str = r"SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\Internet Settings";
+
+impl Proxied {
+    /// Follows the settings of `user`, by the user's security identifier, and calls `changed`
+    /// on a thread of its own when they, or the administrator's, change.
+    pub fn new(user: &str, changed: impl Fn() + Send + 'static) -> Self {
+        Self {
+            user: user.to_owned(),
+            looked: Mutex::new(None),
+            _watch: Watch::new(user, changed),
+        }
+    }
+
+    /// Whether connections go through a proxy on the network the host has `addresses` on.
+    pub fn now(&self, addresses: &[IpAddr]) -> bool {
+        let flags = self.flags();
+        if flags & (PROXY_TYPE_PROXY | PROXY_TYPE_AUTO_PROXY_URL) != 0 {
+            return true;
+        }
+        if flags & PROXY_TYPE_AUTO_DETECT == 0 {
+            return false;
+        }
+        let mut looked = self.looked.lock().unwrap_or_else(|held| held.into_inner());
+        if let Some((network, was, found)) = looked.as_ref() {
+            if network == addresses && *was == flags {
+                return *found;
+            }
+        }
+        let found = named_by_network();
+        *looked = Some((addresses.to_vec(), flags, found));
+        found
+    }
+
+    /// What the settings say.
+    fn flags(&self) -> u32 {
+        // The administrator may have the computer's settings hold for every user.
+        let per_user = read(HKEY_LOCAL_MACHINE, POLICIES, "ProxySettingsPerUser")
+            .and_then(|it| {
+                it.get(..4)
+                    .map(|it| u32::from_le_bytes(it.try_into().unwrap_or_default()))
+            })
+            .is_none_or(|it| it != 0);
+        let path = format!(r"{SETTINGS}\Connections");
+        let found = if per_user {
+            read(
+                HKEY_USERS,
+                &format!(r"{}\{path}", self.user),
+                "DefaultConnectionSettings",
+            )
+        } else {
+            read(HKEY_LOCAL_MACHINE, &path, "DefaultConnectionSettings")
+        };
+        flags(found.as_deref())
+    }
+}
+
+/// What the settings of a connection say, as Windows stores them. Windows looks for a proxy when
+/// the user never changed them.
+fn flags(settings: Option<&[u8]>) -> u32 {
+    match settings {
+        Some(bytes) => (bytes.get(8..12))
+            .and_then(|it| it.try_into().ok())
+            .map_or(0, u32::from_le_bytes),
+        None => PROXY_TYPE_AUTO_DETECT,
+    }
+}
+
+/// Whether the network names a script for proxies, as Windows looks for one.
+fn named_by_network() -> bool {
+    let mut url: *mut u16 = std::ptr::null_mut();
+    // SAFETY: the call writes an address that is freed below.
+    let found = unsafe {
+        WinHttpDetectAutoProxyConfigUrl(
+            WINHTTP_AUTO_DETECT_TYPE_DHCP | WINHTTP_AUTO_DETECT_TYPE_DNS_A,
+            &mut url,
+        )
+    } != 0;
+    if !url.is_null() {
+        // SAFETY: what the call gave, once.
+        unsafe { GlobalFree(url.cast()) };
+    }
+    found
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// A value of a key, as it is stored.
+fn read(root: HKEY, path: &str, name: &str) -> Option<Vec<u8>> {
+    let (path, name) = (wide(path), wide(name));
+    let mut length = 0;
+    // SAFETY: names that end with a zero; the first call writes the length alone.
+    let status = unsafe {
+        RegGetValueW(
+            root,
+            path.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_ANY,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut length,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let mut bytes = vec![0u8; length as usize];
+    // SAFETY: room of the length given.
+    let status = unsafe {
+        RegGetValueW(
+            root,
+            path.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_ANY,
+            std::ptr::null_mut(),
+            bytes.as_mut_ptr().cast(),
+            &mut length,
+        )
+    };
+    bytes.truncate(length as usize);
+    (status == ERROR_SUCCESS).then_some(bytes)
+}
+
+/// Has Windows say when a key of the settings changes, on a thread that waits for nothing else.
+struct Watch {
+    stop: HANDLE,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// An open key, closed when dropped.
+struct Key(HKEY);
+
+impl Drop for Key {
+    fn drop(&mut self) {
+        // SAFETY: a key of this one's.
+        unsafe { RegCloseKey(self.0) };
+    }
+}
+
+impl Key {
+    /// The key at `path`, or the nearest one above it there is, so that one made later is heard.
+    fn nearest(root: HKEY, mut path: &str) -> Option<Self> {
+        loop {
+            let wide = wide(path);
+            let mut key = std::ptr::null_mut();
+            // SAFETY: a name that ends with a zero, and a handle to write.
+            if unsafe { RegOpenKeyExW(root, wide.as_ptr(), 0, KEY_NOTIFY, &mut key) }
+                == ERROR_SUCCESS
+            {
+                return Some(Self(key));
+            }
+            path = &path[..path.rfind('\\')?];
+        }
+    }
+}
+
+/// An event, closed when dropped.
+struct Event(HANDLE);
+
+impl Drop for Event {
+    fn drop(&mut self) {
+        // SAFETY: an event of this one's.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+impl Event {
+    fn new() -> Option<Self> {
+        // SAFETY: an unnamed event that is reset when a wait ends.
+        let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        (!event.is_null()).then_some(Self(event))
+    }
+}
+
+// SAFETY: an event's handle may be used from any thread.
+unsafe impl Send for Event {}
+// SAFETY: as above.
+unsafe impl Send for Key {}
+
+impl Watch {
+    fn new(user: &str, changed: impl Fn() + Send + 'static) -> Option<Self> {
+        let keys: Vec<(Key, Event)> = [
+            Key::nearest(HKEY_USERS, &format!(r"{user}\{SETTINGS}")),
+            Key::nearest(HKEY_LOCAL_MACHINE, SETTINGS),
+            Key::nearest(HKEY_LOCAL_MACHINE, POLICIES),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(|key| Some((key, Event::new()?)))
+        .collect();
+        let stop = Event::new()?;
+        let stop_handle = stop.0;
+        let thread = std::thread::Builder::new()
+            .name("proxy settings".into())
+            .stack_size(64 << 10)
+            .spawn(move || {
+                let stop = stop;
+                let arm = |(key, event): &(Key, Event)| {
+                    // SAFETY: an open key and an event of this thread's; it is said once.
+                    unsafe {
+                        RegNotifyChangeKeyValue(
+                            key.0,
+                            1,
+                            REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET,
+                            event.0,
+                            1,
+                        )
+                    }
+                };
+                for key in &keys {
+                    arm(key);
+                }
+                let mut waits: Vec<HANDLE> = keys.iter().map(|(_, event)| event.0).collect();
+                waits.push(stop.0);
+                loop {
+                    // SAFETY: events that are open until this thread ends.
+                    let woken = unsafe {
+                        WaitForMultipleObjects(waits.len() as u32, waits.as_ptr(), 0, INFINITE)
+                    };
+                    let Some(key) = keys.get(woken.wrapping_sub(WAIT_OBJECT_0) as usize) else {
+                        return;
+                    };
+                    arm(key);
+                    changed();
+                }
+            })
+            .ok()?;
+        Some(Self {
+            stop: stop_handle,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        // SAFETY: the thread's event, which is open until it ends.
+        unsafe { SetEvent(self.stop) };
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,5 +449,16 @@ mod tests {
         assert!(!ways("https://example.com:443/").is_empty());
         assert!(!ways("http://localhost:80/").is_empty());
         assert_eq!(ways("no address"), [Way::Direct]);
+    }
+
+    #[test]
+    fn fr28_the_settings_say_whether_a_proxy_is_set_a_script_or_one_to_look_for() {
+        // A version, a counter, then what is on, as Windows writes them.
+        let settings = |on: u32| [&[0x46, 0, 0, 0, 1, 0, 0, 0][..], &on.to_le_bytes()].concat();
+        assert_eq!(flags(Some(&settings(1))), 1);
+        assert_eq!(flags(Some(&settings(1 | PROXY_TYPE_PROXY))), 3);
+        assert_eq!(flags(Some(&settings(PROXY_TYPE_AUTO_PROXY_URL))), 4);
+        assert_eq!(flags(None), PROXY_TYPE_AUTO_DETECT);
+        assert_eq!(flags(Some(&[0x46, 0, 0])), 0);
     }
 }

@@ -691,6 +691,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                     gateway: vec![10, 0, 0, 1],
                 }],
                 mtu: 1500,
+                proxied: true,
             })),
         ),
         (

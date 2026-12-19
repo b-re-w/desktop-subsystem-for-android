@@ -102,6 +102,15 @@ class HostConnectionTest {
     }
 
     @Test
+    fun fr28_a_network_the_host_reaches_through_a_proxy_says_so_and_changes_in_place() {
+        hear(wifi("home", 3))
+        hear(wifi("home", 3).setProxied(true))
+        hear(wifi("home", 3).setProxied(false))
+        assertEquals(listOf("connect", "update", "update"), kinds())
+        assertEquals(listOf(false, true, false), device.calls.map { it.second?.proxied })
+    }
+
+    @Test
     fun fr28_other_frames_are_left_to_others() {
         assertFalse(connection.handle(Envelope.getDefaultInstance()))
     }

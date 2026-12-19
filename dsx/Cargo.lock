@@ -409,6 +409,7 @@ dependencies = [
  "dsx-names",
  "dsx-process",
  "dsx-protocol",
+ "dsx-proxy",
  "dsx-transport",
  "getrandom 0.2.17",
  "image",

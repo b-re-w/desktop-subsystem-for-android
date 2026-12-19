@@ -23,6 +23,12 @@ data class DeviceNetwork(
     val addresses: List<DeviceAddress>,
     /** The longest packet, in bytes, or 0 when it is not known. */
     val mtu: Int,
+    /**
+     * The host's user goes through a proxy on this network. Apps are then told of the one on the
+     * guest's own address, behind which each app's process on the host finds the way to each
+     * destination as the host's settings have it.
+     */
+    val proxied: Boolean = false,
 ) {
     /** Whether [other] is this network with something about it changed, not another network. */
     fun isSameNetworkAs(other: DeviceNetwork) = carrier == other.carrier && ssid == other.ssid
@@ -112,6 +118,7 @@ class HostConnection(private val device: DeviceNetworkPort, private val log: Log
                 )
             },
             mtu = connection.mtu,
+            proxied = connection.proxied,
         )
     }
 }
