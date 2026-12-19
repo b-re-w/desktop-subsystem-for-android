@@ -51,6 +51,7 @@
 #include <uapi/linux/prctl.h>
 
 #include <asm/host.h>
+#include <asm/host_table.h>
 #include <asm/pass.h>
 #include <asm/processor.h>
 #include <asm/unistd.h>
@@ -282,6 +283,113 @@ out:
 		record_free(record);
 }
 
+/*
+ * Descriptor `fd` is the host GPU's `file` (kernel/device.c), whose host number is `object`: it
+ * passes with `rights`, and the request `command` with it (0 for none). False when it does not.
+ */
+static bool grant_device(unsigned long fd, struct file *file, unsigned long object,
+			 unsigned long rights, unsigned int command)
+{
+	struct thread_struct *thread = &current->thread;
+	struct hosted_passes *given;
+	struct pass_record *record, *had;
+	struct file *now;
+	bool done = false;
+
+	if (fd > INT_MAX || !alone())
+		return false;
+	now = fget(fd);
+	if (now != file) {
+		if (now)
+			fput(now);
+		return false;
+	}
+	given = passes_of(current->mm);
+	record = given ? kmalloc(sizeof(*record), GFP_KERNEL) : NULL;
+	if (!record) {
+		fput(now);
+		return false;
+	}
+	record->file = now;
+	record->cred = get_current_cred();
+	record->rights = rights;
+	spin_lock(&given->lock);
+	had = xa_load(&given->records, fd);
+	if (atomic_long_read(&changes) != thread->pass_changes || given->files != current->files)
+		goto out;
+	if (had && had->file == now && had->cred == record->cred && had->rights) {
+		if ((had->rights & rights) != rights) {
+			had->rights |= rights;
+			hosted_host->pass_rights(given->space, fd, had->rights);
+		}
+		done = true;
+		goto request;
+	}
+	if (had)
+		take_away(given, fd, had);
+	if (hosted_host->pass_device(thread->guest, fd, object, rights))
+		goto out;
+	if (xa_is_err(xa_store(&given->records, fd, record, GFP_ATOMIC))) {
+		hosted_host->pass_rights(given->space, fd, 0);
+		goto out;
+	}
+	if (had)
+		record_free(had);
+	record = NULL;
+	done = true;
+request:
+	/* A process's table of requests that is full lets no other pass. */
+	if (command && !hosted_host->pass_command(given->space, fd, command))
+		done = false;
+out:
+	spin_unlock(&given->lock);
+	if (record)
+		record_free(record);
+	return done;
+}
+
+bool hosted_pass_device(struct file *file, unsigned long object, unsigned long rights,
+			unsigned int command)
+{
+	struct thread_struct *thread = &current->thread;
+
+	/* A thread whose every call comes here would make it again here, for ever. */
+	if (!passes() || thread->pass_all)
+		return false;
+	thread->pass_device = file;
+	thread->pass_object = object;
+	thread->pass_device_rights = rights;
+	thread->pass_command = command;
+	return true;
+}
+
+/* The length of the instruction that makes a system call, to run it once more. */
+#define SYSCALL_INSTRUCTION	2
+
+/*
+ * The call on a file of the host's GPU is made again, where the host's kernel carries it out.
+ * True when it is.
+ */
+static bool pass_device_again(struct pt_regs *regs, unsigned long number)
+{
+	struct thread_struct *thread = &current->thread;
+	struct file *file = thread->pass_device;
+
+	thread->pass_device = NULL;
+	if ((long)regs->ax != -ERESTARTNOINTR)
+		return false;
+	if (test_bit(number, thread->pass_narrowed) ||
+	    !grant_device(regs->di, file, thread->pass_object, thread->pass_device_rights,
+			  thread->pass_command)) {
+		regs->ax = -EOPNOTSUPP;
+		return false;
+	}
+	regs->ax = regs->orig_ax;
+	regs->ip -= SYSCALL_INSTRUCTION;
+	thread->changed = true;
+	return true;
+}
+
 /* Takes away every write at a place of `mm`: RLIMIT_FSIZE limits them now. */
 static void limit_writes(struct mm_struct *mm)
 {
@@ -414,6 +522,10 @@ void hosted_pass_after(struct pt_regs *regs, unsigned long number)
 	if (!passes())
 		return;
 	thread->pass_filter = NULL;
+	if (thread->pass_device && pass_device_again(regs, number)) {
+		kfree(filter);
+		return;
+	}
 	switch (number) {
 	case __NR_read:
 	case __NR_readv:

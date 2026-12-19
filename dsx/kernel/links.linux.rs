@@ -758,9 +758,12 @@ mod tests {
     fn fr49_a_unix_socket_address_holds_its_path_and_no_longer_one() {
         let (address, length) = unix_address(Path::new("/run/dsa/a")).unwrap();
         assert_eq!(address.sun_family, libc::AF_UNIX as libc::sa_family_t);
+        // The path's 10 bytes and the zero byte after them: the length Linux itself gives a
+        // path's address (`getsockname`), so an address made here compares equal to the one the
+        // host reports, and it never reads as an abstract name, which has no zero at its end.
         assert_eq!(
             length as usize,
-            std::mem::offset_of!(libc::sockaddr_un, sun_path) + 10
+            std::mem::offset_of!(libc::sockaddr_un, sun_path) + 11
         );
         let long = "/".repeat(200);
         assert!(unix_address(Path::new(&long)).is_none());

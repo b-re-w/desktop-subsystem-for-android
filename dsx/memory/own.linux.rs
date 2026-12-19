@@ -1,0 +1,193 @@
+//! A process's own pages on Linux: private memory at the guest's addresses, and the shelf, the
+//! places of those that are at no guest address.
+//!
+//! An empty place is a mapping of a file of no bytes: any touch of it fails, from this process
+//! and from the kernel's (which reads `/proc/<pid>/mem` or writes with `process_vm_writev`), so
+//! an empty place never reads as a page of zeros. A page moves onto its place and off it with
+//! `mremap`, which moves the page and copies nothing; the addresses it left keep an empty
+//! mapping, so no address of the process is ever free for something else to land on.
+
+use std::io::{Error, Result};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+/// Maps `len` bytes at `address` as `flags` say, in place of what is there.
+///
+/// # Safety
+///
+/// The bytes are the caller's to replace.
+pub(crate) unsafe fn map_fixed(
+    address: u64,
+    len: u64,
+    protection: libc::c_int,
+    flags: libc::c_int,
+    file: libc::c_int,
+    at: u64,
+) -> Result<()> {
+    // SAFETY: the caller's contract; the call touches nothing but those addresses.
+    let made = unsafe {
+        libc::mmap(
+            address as *mut libc::c_void,
+            len as usize,
+            protection,
+            flags | libc::MAP_FIXED,
+            file,
+            at as libc::off_t,
+        )
+    };
+    if made == libc::MAP_FAILED {
+        return Err(Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Moves the private pages of the `len` bytes at `from` to `to`, in place of what is there,
+/// without copying them. `from` keeps an empty mapping of the same kind when `keep` says so, and
+/// is unmapped otherwise.
+///
+/// The host moves only what one mapping of its holds; pages that came to lie side by side from
+/// different places may be in several, and then move one by one.
+///
+/// # Safety
+///
+/// Both ranges are the caller's; `from` is private memory of this process.
+pub(crate) unsafe fn move_pages(from: u64, len: u64, to: u64, keep: bool) -> Result<()> {
+    let call = |from: u64, len: u64, to: u64| {
+        let flags = libc::MREMAP_MAYMOVE
+            | libc::MREMAP_FIXED
+            | if keep { libc::MREMAP_DONTUNMAP } else { 0 };
+        // SAFETY: the caller's contract.
+        let moved = unsafe {
+            libc::mremap(
+                from as *mut libc::c_void,
+                len as usize,
+                len as usize,
+                flags,
+                to as *mut libc::c_void,
+            )
+        };
+        if moved == libc::MAP_FAILED {
+            return Err(Error::last_os_error());
+        }
+        Ok(())
+    };
+    match call(from, len, to) {
+        Err(error) if error.raw_os_error() == Some(libc::EFAULT) && len > crate::PAGE => {
+            let mut done = 0;
+            while done < len {
+                call(from + done, crate::PAGE, to + done)?;
+                done += crate::PAGE;
+            }
+            Ok(())
+        }
+        moved => moved,
+    }
+}
+
+/// Changes what the guest's code may do with the `len` bytes at `address`.
+///
+/// # Safety
+///
+/// The bytes are the caller's.
+pub(crate) unsafe fn protect(address: u64, len: u64, protection: libc::c_int) -> Result<()> {
+    // SAFETY: the caller's contract; the pages keep what is in them.
+    if unsafe { libc::mprotect(address as *mut libc::c_void, len as usize, protection) } != 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Takes away what is mapped in the `len` bytes at `address`.
+///
+/// # Safety
+///
+/// The bytes are the caller's, and nothing uses them any more.
+pub(crate) unsafe fn unmap(address: u64, len: u64) -> Result<()> {
+    // SAFETY: the caller's contract.
+    if unsafe { libc::munmap(address as *mut libc::c_void, len as usize) } != 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The shelf: the places of the process's own pages.
+pub(crate) struct Reserved {
+    base: *mut u8,
+    /// A file in memory that has no bytes, mapped over every empty place.
+    empty: OwnedFd,
+}
+
+// SAFETY: the addresses are raw memory reached through pointers the callers answer for.
+unsafe impl Send for Reserved {}
+// SAFETY: as above.
+unsafe impl Sync for Reserved {}
+
+impl Reserved {
+    /// # Safety
+    ///
+    /// As [`crate::own::Own::shelf`].
+    pub(crate) unsafe fn at(base: u64, len: usize) -> Result<Self> {
+        // SAFETY: the name ends in a zero byte; the flags are plain values.
+        let file = unsafe { libc::memfd_create(c"shelf".as_ptr(), libc::MFD_CLOEXEC) };
+        if file < 0 {
+            return Err(Error::last_os_error());
+        }
+        let shelf = Self {
+            base: base as *mut u8,
+            // SAFETY: the descriptor was made above and is this value's own.
+            empty: unsafe { OwnedFd::from_raw_fd(file) },
+        };
+        shelf.clear(0, len)?;
+        Ok(shelf)
+    }
+
+    pub(crate) fn base(&self) -> *mut u8 {
+        self.base
+    }
+
+    pub(crate) fn clear(&self, at: usize, len: usize) -> Result<()> {
+        // No memory is set aside for it, and a touch of it fails: the file has no page there.
+        // SAFETY: the places are this value's, as `Own` checked.
+        unsafe {
+            map_fixed(
+                self.base as u64 + at as u64,
+                len as u64,
+                libc::PROT_NONE,
+                libc::MAP_SHARED | libc::MAP_NORESERVE,
+                self.empty.as_raw_fd(),
+                0,
+            )
+        }
+    }
+
+    pub(crate) unsafe fn put(&self, from: u64, at: usize, len: usize) -> Result<()> {
+        let to = self.base as u64 + at as u64;
+        // SAFETY: the caller's contract. The kernel's process reads and writes a page on its
+        // place, so it may be written whatever the guest's code had.
+        unsafe {
+            move_pages(from, len as u64, to, true)?;
+            protect(to, len as u64, libc::PROT_READ | libc::PROT_WRITE)
+        }
+    }
+
+    pub(crate) unsafe fn take(&self, at: usize, len: usize, to: u64) -> Result<()> {
+        let from = self.base as u64 + at as u64;
+        // SAFETY: the caller's contract. The places keep an empty private mapping, which the
+        // file of no bytes then takes the place of.
+        unsafe { move_pages(from, len as u64, to, true)? };
+        self.clear(at, len)
+    }
+
+    pub(crate) fn show(&self, pool: &crate::PoolFile, at: usize, len: usize) -> Result<()> {
+        // SAFETY: the places are this value's, as `Own` checked.
+        unsafe {
+            map_fixed(
+                self.base as u64 + at as u64,
+                len as u64,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                pool.descriptor(),
+                at as u64,
+            )
+        }
+    }
+}

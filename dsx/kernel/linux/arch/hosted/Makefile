@@ -57,6 +57,10 @@ LDFLAGS_vmlinux += --wrap=task_current_syscall
 # program, in mm/own.c.
 LDFLAGS_vmlinux += --wrap=iov_iter_get_pages2 --wrap=iov_iter_get_pages_alloc2
 
+# The memory programs are told of is the host's, which counts the memory of every guest process:
+# who asks how much there is and how much is free gets the host's figures, in mm/pressure.c.
+LDFLAGS_vmlinux += --wrap=si_meminfo --wrap=si_mem_available
+
 # Free blocks that page reporting takes off the allocator's lists, and puts back, are counted in
 # mm/report.c, so that an allocation which finds no memory waits for them.
 ifdef CONFIG_PAGE_REPORTING
