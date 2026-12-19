@@ -339,6 +339,14 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
             Reply::Spawn(_) => return Err("the kernel asked a thread to start another".into()),
             Reply::Names(_) => return Err("the kernel asked a thread for names".into()),
             Reply::Proxy(_) => return Err("the kernel asked a thread for a way".into()),
+            // Only a host whose kernel is Linux runs a guest's code with no compartment, where the
+            // host's kernel carries out calls and holds descriptors of the guest's.
+            Reply::Pass(_)
+            | Reply::Host(_)
+            | Reply::TakeDescriptor { .. }
+            | Reply::Narrow { .. } => {
+                return Err("the kernel asked a compartment's thread to pass a call".into())
+            }
             Reply::End => return Ok(None),
             Reply::Exit(status) => return Ok(Some(status)),
         }

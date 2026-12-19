@@ -274,6 +274,33 @@ pub(crate) fn bring(frame: &Frame) -> Option<(u64, u64)> {
     Some((entry, record))
 }
 
+/// What a thread had before it was sent to the kernel's entry for interrupts, when the host
+/// reports a fault of the thread at the entry itself, with its stack pointer at `sp`: the
+/// record there, and its processor takes interrupts again as it did. `None` for a fault
+/// anywhere else.
+///
+/// The entry's first instructions touch no memory, so no fault comes from there. A host that
+/// stops a thread from another one may stop it while the host's kernel still handles a fault
+/// of the thread's instruction, and the address and stack pointer that [`bring`] gives it then
+/// reach the fault's report in place of the instruction's. The fault is the one of the
+/// instruction in the record, which is whole at `sp`: nothing below the record touches it.
+/// A host that brings a thread to its interrupts from the thread's own handler has no such
+/// fault.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn before_entry(ip: u64, sp: u64) -> Option<Frame> {
+    let entry = ENTRY.load(Ordering::Acquire);
+    if entry == 0 || ip != entry {
+        return None;
+    }
+    let end = stack_end(sp)?;
+    let mut frame = [0; FRAME];
+    for (index, value) in frame.iter_mut().enumerate() {
+        *value = word(sp + index as u64 * 8)?;
+    }
+    set_word(end - IRQS_ON_AT, 1);
+    Some(frame)
+}
+
 /// Writes `state`, of the kernel's code with its stack pointer, as the kernel's entry for
 /// interrupts reads it, and turns the processor's interrupts off: where the record begins.
 /// `None` when the processor does not take interrupts now, or its stack has no room.
@@ -661,6 +688,29 @@ mod tests {
             assert_eq!(word(record + FLAGS as u64 * 8), Some(flags));
             assert_eq!(word(sp - 8), Some(CODE_AT + 0x700));
         }
+    }
+
+    #[test]
+    fn nfr5_a_fault_reported_at_the_entry_for_interrupts_is_the_recorded_instructions() {
+        let _one = ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|held| held.into_inner());
+        let kernel = Kernel::new();
+        let end = kernel.stack(true);
+        let sp = end - 1024 - 8;
+        let before = frame(CODE_AT + 0x500, sp);
+        let (ip, record) = bring(&before).expect("brought");
+        assert_eq!(word(end - IRQS_ON_AT), Some(0));
+        let mut recorded = before;
+        recorded[ORIG_AX] = u64::MAX;
+        recorded[CS] = 0;
+        recorded[SS] = 0;
+        assert_eq!(before_entry(ip, record), Some(recorded));
+        // The processor takes interrupts as it did before it was stopped.
+        assert_eq!(word(end - IRQS_ON_AT), Some(1));
+        // A fault anywhere else is the instruction's own.
+        assert_eq!(before_entry(ip + 1, record), None);
+        assert_eq!(before_entry(CODE_AT + 0x500, sp), None);
     }
 
     #[test]

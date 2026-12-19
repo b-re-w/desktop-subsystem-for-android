@@ -220,7 +220,7 @@ mod listens {
         let place = guest.links.bind(socket(), here, false).unwrap();
         let here = guest.links.here(place).unwrap();
         assert_ne!(here.port(), 0);
-        guest.links.listen(place, socket(), 8).unwrap();
+        guest.links.listen(place, Some(socket()), 8).unwrap();
         (place, here)
     }
 
@@ -228,12 +228,12 @@ mod listens {
     fn fr28_others_connect_to_where_the_guest_listens() {
         let guest = Guest::new();
         let (place, here) = listening(&guest);
-        assert_eq!(guest.links.accept(place, socket()), Err(AGAIN));
+        assert_eq!(guest.links.accept(place, Some(socket())), Err(AGAIN));
         // More than one, as each needs a socket made for it.
         let others: Vec<_> = (0..3).map(|_| TcpStream::connect(here).unwrap()).collect();
         for mut other in others {
             guest.wait(place, BYTES);
-            let (link, whose) = guest.links.accept(place, socket()).unwrap();
+            let (link, whose) = guest.links.accept(place, Some(socket())).unwrap();
             assert_eq!(whose, other.local_addr().unwrap());
             assert_eq!(guest.links.here(link), Some(here));
             assert_eq!(guest.links.state(link) & (MADE | ENDED | BROKEN), MADE);
@@ -275,10 +275,10 @@ mod listens {
         let (place, here) = listening(&guest);
         let mut other = TcpStream::connect(here).unwrap();
         guest.wait(place, BYTES);
-        let (link, _) = guest.links.accept(place, socket()).unwrap();
+        let (link, _) = guest.links.accept(place, Some(socket())).unwrap();
         guest.links.close(place);
         let place = guest.links.bind(socket(), here, false).unwrap();
-        guest.links.listen(place, socket(), 8).unwrap();
+        guest.links.listen(place, Some(socket()), 8).unwrap();
         let _another = TcpStream::connect(here).unwrap();
         guest.wait(place, BYTES);
         other.write_all(b"still").unwrap();
@@ -298,7 +298,7 @@ mod listens {
         let other = TcpStream::connect(here).unwrap();
         loop {
             guest.wait(place, BYTES);
-            match guest.links.accept(place, socket()) {
+            match guest.links.accept(place, Some(socket())) {
                 Ok((link, whose)) => {
                     guest.links.close(link);
                     if whose == other.local_addr().unwrap() {
