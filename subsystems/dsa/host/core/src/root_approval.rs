@@ -97,6 +97,13 @@ pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(55);
 /// host's "timed out" rather than giving up first.
 pub const SCREEN_READER_PROMPT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
+/// How long a su call from an app the guest has not listed waits for the agent's fresh list of
+/// apps before the prompt opens, so the prompt can show the app's name and icon. The agent
+/// answers as soon as it has read the list; this only ends the wait when it never does, and the
+/// prompt then names the app by its package. Together with the longest prompt it stays under
+/// the guest's [`ANSWER_TIMEOUT`](crate::root_elevation::ANSWER_TIMEOUT).
+pub const APP_LIST_WAIT: Duration = Duration::from_secs(4);
+
 /// How long the prompt may stay open, by whether a screen reader runs as it opens.
 pub fn prompt_timeout(screen_reader: bool) -> Duration {
     if screen_reader {
