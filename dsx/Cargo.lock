@@ -552,6 +552,7 @@ name = "dsx-syscall"
 version = "0.1.0"
 dependencies = [
  "dsx-memory",
+ "libc",
  "windows-sys 0.61.2",
 ]
 
