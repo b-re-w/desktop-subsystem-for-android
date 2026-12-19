@@ -474,6 +474,12 @@ jobs:
           name: core-kernel-arm64-image
           path: .scratch/kernel-core/out-arm64
 
+      # As on x86_64: the container's tests make a user namespace, which this runner's AppArmor
+      # lets only a program with a profile that allows it make. The profile names the test
+      # programs anywhere under the target folder, so it finds ARM64's where cargo puts them.
+      - name: Let the container's tests make their user namespace
+        run: .github/scripts/apparmor/allow-container-tests.sh dsx/target
+
       - name: Test the kernel and the packages around it
         working-directory: dsx
         run: cargo test -q --no-fail-fast -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-files -p dsx-syscall -p dsx-hal
