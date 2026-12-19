@@ -25,7 +25,7 @@
 pub mod awake;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod contain;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(all(windows, target_arch = "x86_64"), target_os = "linux"))]
 pub mod devices;
 pub mod follower;
 #[cfg(all(windows, target_arch = "x86_64"))]
