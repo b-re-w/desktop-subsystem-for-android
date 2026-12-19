@@ -341,6 +341,8 @@ struct hosted_host {
 	 * The kernel has no use for `length` bytes of its memory from byte `at` now, whole pages
 	 * that no address space has any more. What is in them is lost, and the host uses their
 	 * memory for something else until the kernel touches them again: they are zeroes then.
+	 * A part of 64 KiB that is free as a whole is not ready any more (memory_ready): the host
+	 * has back what it set aside for it too, and every guest process lets go of it.
 	 * Returns 0 when the host kept them.
 	 */
 	unsigned long (*memory_free)(unsigned long at, unsigned long length);
@@ -498,7 +500,46 @@ struct hosted_host {
 	 * way there as the host's settings have it, and the connection goes there from then on.
 	 */
 	long (*proxy_open)(unsigned long thread);
+	/*
+	 * The bytes of a page that one process alone uses, where the host keeps them: in that
+	 * process's memory (page_owners). page_reach reads (`write` 0) or writes `length` bytes
+	 * at `bytes`, of the kernel's own, from byte `at` of the kernel's memory, inside one page.
+	 * page_copy puts a copy of the page at `from` into the page at `to`, which the kernel just
+	 * took for the process of the guest thread `thread` alone, in that process's memory: `to` is
+	 * its own from then on. With `thread` 0 the copy is for the process whose own page `from`
+	 * is (the kernel moves the page). Both return 0 when the host did not, and the kernel
+	 * brings the page and does it itself. Either may be called with any lock held.
+	 */
+	unsigned long (*page_reach)(unsigned long at, void *bytes, unsigned long length,
+				    unsigned long write);
+	unsigned long (*page_copy)(unsigned long to, unsigned long from, unsigned long thread);
+	/*
+	 * page_copy_for is page_copy for the address space `space` (mm->context.space), whose
+	 * process does not run now: the child of a fork. The host keeps a copy for a space with no
+	 * process yet in mind, and moves it into that process's memory when the process starts;
+	 * it returns 0 then, and the kernel makes the copy itself.
+	 */
+	unsigned long (*page_copy_for)(unsigned long to, unsigned long from, unsigned long space);
+	/*
+	 * A futex's atomic operation on the word at `address` of the process of the guest thread
+	 * `thread`, which waits in the kernel: done by that thread, in the process's own memory,
+	 * where a word of a page that is the process's own is. `op` is a FUTEX_OP_* with `operand`,
+	 * or HOSTED_WORD_CMPXCHG, which writes `operand` where the word held `expected`. Returns
+	 * what the word held before, with bit 32 set; 0 when the thread did not, and the kernel
+	 * brings the page and does it itself.
+	 */
+	unsigned long (*user_word)(unsigned long thread, unsigned long address, unsigned long op,
+				   unsigned long operand, unsigned long expected);
+	/*
+	 * The page at `at`, whose bytes are in the kernel's memory, goes into the memory of the
+	 * process of the address space `space`, the only one that maps it, at `address`: the kernel
+	 * pinned it to use it and is done. Its count is frozen meanwhile. 0 when the host did not,
+	 * and the page stays where it is.
+	 */
+	unsigned long (*page_home)(unsigned long at, unsigned long space, unsigned long address);
 };
+
+#define HOSTED_WORD_CMPXCHG	16UL
 
 #define HOSTED_LINK_BYTES	1UL	/* some came and wait */
 #define HOSTED_LINK_SPACE	2UL	/* more can be sent */

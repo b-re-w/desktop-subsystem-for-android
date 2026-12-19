@@ -9,7 +9,7 @@ use dsx_kernel::owners::Owner;
 use dsx_kernel::shown::Shown;
 use dsx_kernel::spaces::{Left, Registers, Spaces, FLAGS, IP, REGISTERS};
 use dsx_memory::{Access, Pool, PAGE, VIEW};
-use dsx_process::guests::Guests;
+use dsx_process::guests::{Guests, KernelMemory};
 use dsx_syscall::Compartment;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
@@ -405,4 +405,118 @@ fn fr44_a_new_page_for_a_program_that_does_not_run_yet_is_zeros_in_the_kernels_m
     guest.pool.read(PAGE_AT, &mut there).unwrap();
     assert_eq!(there, [0; 64]);
     guest.guests.close(space, false);
+}
+
+impl Adders {
+    /// The word at `at` of the kernel's memory, read where the host keeps it, or `None` when the
+    /// host did not read it there.
+    fn own_word(&self, at: u64) -> Option<u64> {
+        let mut bytes = [0u8; 8];
+        // SAFETY: eight bytes of this function's own, to be written.
+        let read = unsafe { (self.guests).own_bytes(at, bytes.as_mut_ptr(), 8, false) };
+        read.then(|| u64::from_le_bytes(bytes))
+    }
+
+    /// Writes the word at `at` where the host keeps it. `false` when the host did not.
+    fn set_own_word(&self, at: u64, word: u64) -> bool {
+        let mut bytes = word.to_le_bytes();
+        // SAFETY: eight bytes of this function's own, to be read.
+        unsafe { (self.guests).own_bytes(at, bytes.as_mut_ptr(), 8, true) }
+    }
+}
+
+/// What the kernel copies to and from a process (a read or write call, a signal's frame) stays in
+/// the process's own memory, where the host counts it as the process's.
+#[test]
+fn fr44_the_kernel_reads_and_writes_a_processs_own_page_where_it_is() {
+    let Some(guest) = Adders::new() else { return };
+    let (space, thread) = guest.process(0);
+    guest.hand_out(space);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    assert_eq!(guest.own_word(PAGE_AT), Some(1));
+    assert!(guest.set_own_word(PAGE_AT, 41));
+    assert_eq!(guest.add(thread), Left::Syscall);
+    assert_eq!(guest.own_word(PAGE_AT), Some(42));
+    let own = Owner::Space {
+        space,
+        guest: DATA_AT,
+    };
+    assert_eq!(guest.owner(), own);
+    // A page that is the kernel's is not read there.
+    assert_eq!(guest.own_word(PAGE_AT + PAGE), None);
+    guest.guests.close(space, false);
+}
+
+/// A page the process has not touched yet is zeros where it will be, also for the kernel.
+#[test]
+fn fr44_the_kernel_reads_a_new_page_of_a_process_as_zeros() {
+    let Some(guest) = Adders::new() else { return };
+    let (space, _) = guest.process(0);
+    guest.hand_out(space);
+    assert_eq!(guest.own_word(PAGE_AT), Some(0));
+    guest.guests.close(space, false);
+}
+
+/// The place of a page the process gave back holds what it held until the process has applied
+/// that: the kernel brings such a page instead, and reaches its place again once it is applied.
+#[test]
+fn fr44_the_kernel_reaches_no_place_whose_memory_is_still_to_go_back() {
+    let Some(guest) = Adders::new() else { return };
+    let (space, thread) = guest.process(0);
+    guest.hand_out(space);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    guest.guests.unmap(space, DATA_AT, 1);
+    guest.guests.drop_pages(PAGE_AT, 1);
+    guest.hand_out(space);
+    assert_eq!(guest.own_word(PAGE_AT), None);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    assert_eq!(guest.own_word(PAGE_AT), Some(1));
+    guest.guests.close(space, false);
+}
+
+/// A process that writes to a page it shares, or may only read, gets a copy of its own. The copy
+/// is in its own memory from the start, and the kernel never holds it: in a debug build the
+/// kernel's memory for the page is shut, and touching it there would fault.
+#[test]
+fn fr44_a_copy_for_one_process_is_in_its_own_memory() {
+    let Some(guest) = Adders::new() else { return };
+    let (space, thread) = guest.process(0);
+    let (from, to) = (PAGE_AT + PAGE, PAGE_AT);
+    guest.pool.commit(from, PAGE).unwrap();
+    guest.pool.write(from, &7u64.to_le_bytes()).unwrap();
+    guest.pool.write(to, &[0xEE; 64]).unwrap();
+    assert!(guest.guests.own_copy(to, from, thread));
+    assert!(matches!(guest.owner(), Owner::Space { space: whose, .. } if whose == space));
+    assert_eq!(guest.own_word(to), Some(7));
+    guest.guests.map(space, DATA_AT, 1, to, Access::READ_WRITE);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    assert_eq!(guest.own_word(to), Some(8));
+    guest.guests.close(space, false);
+}
+
+/// The pieces of the kernel's memory that no process was given are the kernel's own, and are
+/// told apart from those processes share, so that each counts once; one that goes counts no more.
+#[test]
+fn nfr1_the_kernels_own_pieces_are_told_apart_from_those_processes_share() {
+    let Some(guest) = Adders::new() else { return };
+    let (_, thread) = guest.process(0);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    guest.pool.commit(32 * PAGE, PAGE).unwrap();
+    let shared = KernelMemory {
+        alone: VIEW,
+        shared: VIEW,
+    };
+    assert_eq!(
+        guest.guests.memory(),
+        shared,
+        "the queue's and the code's piece is shared"
+    );
+    guest.pool.give_back(32 * PAGE, VIEW).unwrap();
+    assert_eq!(
+        guest.guests.memory(),
+        KernelMemory {
+            alone: 0,
+            shared: VIEW
+        }
+    );
 }

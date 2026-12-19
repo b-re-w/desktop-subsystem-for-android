@@ -219,6 +219,24 @@ pub struct HostTable {
     datagram_group: unsafe extern "sysv64" fn(link: u64, group: *const Address, join: u64) -> i64,
     names_open: unsafe extern "sysv64" fn(thread: u64, datagrams: u64) -> i64,
     proxy_open: unsafe extern "sysv64" fn(thread: u64) -> i64,
+    /// The bytes of a page that one process alone uses, where they are ([`Spaces::own_bytes`]),
+    /// and a copy of a page put into such a process's memory ([`Spaces::own_copy`]). 1 when the
+    /// host did it, 0 when the kernel is to.
+    page_reach: unsafe extern "sysv64" fn(at: u64, bytes: *mut u8, length: u64, write: u64) -> u64,
+    page_copy: unsafe extern "sysv64" fn(to: u64, from: u64, thread: u64) -> u64,
+    /// A copy for a space whose process does not run ([`Spaces::own_copy_for`]), and a futex's
+    /// operation on a word, done by the waiting thread ([`Spaces::user_word`]).
+    page_copy_for: unsafe extern "sysv64" fn(to: u64, from: u64, space: u64) -> u64,
+    user_word: unsafe extern "sysv64" fn(
+        thread: u64,
+        address: u64,
+        op: u64,
+        operand: u64,
+        expected: u64,
+    ) -> u64,
+    /// A page the kernel is done with goes back to the one process that maps it
+    /// ([`Spaces::own_home`]).
+    page_home: unsafe extern "sysv64" fn(at: u64, space: u64, guest: u64) -> u64,
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -262,9 +280,8 @@ pub struct Options {
     /// (a named pipe's whole name on Windows).
     pub links: Vec<Program>,
     /// The guest's first files, as the archive the kernel unpacks (cpio, or several one after
-    /// another, each compressed or not). They are put in its memory, which it has back once
-    /// they are unpacked: at the end of the first GiB, since a kernel may start with that much
-    /// and take up the rest when it needs it. Empty when the kernel carries what it needs inside itself.
+    /// another, each compressed or not). They are put at the end of its memory, which it has
+    /// back once they are unpacked. Empty when the kernel carries what it needs inside itself.
     pub first_files: Vec<u8>,
     /// Called once when the kernel's code faults, on the thread of the processor that did. The
     /// kernel's other processors go on without that one, and may wait for ever for what it
@@ -1250,7 +1267,22 @@ extern "sysv64" fn kernel_map(address: u64, pages: u64, at: u64, access: u32) ->
 
 /// 1 when the host has back the memory of the kernel's `len` bytes from byte `at`.
 extern "sysv64" fn memory_free(at: u64, len: u64) -> u64 {
-    u64::from(mapped().is_some_and(|mapped| mapped.memory.discard(at, len).is_ok()))
+    let Some(mapped) = mapped() else {
+        return 0;
+    };
+    #[cfg(windows)]
+    {
+        let Ok(gone) = mapped.memory.give_back(at, len) else {
+            return 0;
+        };
+        // The processes that have one of those pieces let go of it too.
+        if let (Some(spaces), false) = (spaces(), gone.is_empty()) {
+            spaces.pieces_gone(&gone);
+        }
+        1
+    }
+    #[cfg(not(windows))]
+    u64::from(mapped.memory.discard(at, len).is_ok())
 }
 
 /// Has `length` bytes of the kernel's memory from byte `at` be there before it touches them.
@@ -1306,6 +1338,59 @@ extern "sysv64" fn page_bring(at: u64, thread: u64) {
     if let Some(spaces) = spaces() {
         spaces.bring(at, thread.checked_sub(1));
     }
+}
+
+extern "sysv64" fn page_reach(at: u64, bytes: *mut u8, length: u64, write: u64) -> u64 {
+    let Some(spaces) = spaces() else {
+        return 0;
+    };
+    // The bytes are the kernel's, which it keeps and does not otherwise use during the call.
+    ready(bytes, length);
+    // SAFETY: the kernel passes `length` bytes of its own at `bytes`, for reading or writing as
+    // `write` says.
+    u64::from(unsafe { spaces.own_bytes(at, bytes, length, write != 0) })
+}
+
+extern "sysv64" fn page_copy(to: u64, from: u64, thread: u64) -> u64 {
+    let Some(spaces) = spaces() else {
+        return 0;
+    };
+    u64::from(match thread.checked_sub(1) {
+        Some(thread) => spaces.own_copy(to, from, thread),
+        None => spaces.own_copy_beside(to, from),
+    })
+}
+
+extern "sysv64" fn page_copy_for(to: u64, from: u64, space: u64) -> u64 {
+    let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) else {
+        return 0;
+    };
+    u64::from(spaces.own_copy_for(to, from, space))
+}
+
+extern "sysv64" fn page_home(at: u64, space: u64, guest: u64) -> u64 {
+    let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) else {
+        return 0;
+    };
+    u64::from(spaces.own_home(at, space, guest))
+}
+
+extern "sysv64" fn user_word(
+    thread: u64,
+    address: u64,
+    op: u64,
+    operand: u64,
+    expected: u64,
+) -> u64 {
+    let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) else {
+        return 0;
+    };
+    let Ok(op) = u32::try_from(op) else {
+        return 0;
+    };
+    spaces
+        .user_word(thread, address, op, operand as u32, expected as u32)
+        .map_or(0, |old| 1 << 32 | u64::from(old))
 }
 
 extern "sysv64" fn page_drop(at: u64, pages: u64) {
@@ -1684,6 +1769,11 @@ on_the_hosts_stack! {
     table_datagram_group => datagram_group;
     table_names_open => names_open;
     table_proxy_open => proxy_open;
+    table_page_reach => page_reach;
+    table_page_copy => page_copy;
+    table_page_copy_for => page_copy_for;
+    table_user_word => user_word;
+    table_page_home => page_home;
 }
 
 extern "sysv64" {
@@ -1791,6 +1881,11 @@ extern "sysv64" {
     fn table_datagram_group(link: u64, group: *const Address, join: u64) -> i64;
     fn table_names_open(thread: u64, datagrams: u64) -> i64;
     fn table_proxy_open(thread: u64) -> i64;
+    fn table_page_reach(at: u64, bytes: *mut u8, length: u64, write: u64) -> u64;
+    fn table_page_copy(to: u64, from: u64, thread: u64) -> u64;
+    fn table_page_copy_for(to: u64, from: u64, space: u64) -> u64;
+    fn table_user_word(thread: u64, address: u64, op: u64, operand: u64, expected: u64) -> u64;
+    fn table_page_home(at: u64, space: u64, guest: u64) -> u64;
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -1835,9 +1930,6 @@ global_asm!(
     leave = sym kernel_leave,
     at = sym entered_at,
 );
-
-/// How much of its memory a kernel starts with at the least.
-const FIRST_MEMORY: usize = 1 << 30;
 
 /// Places the kernel in `file`, enters it, and returns how it ended. What the kernel prints
 /// goes to `output` as it is printed.
@@ -1884,11 +1976,7 @@ pub fn run_with(
     );
     // The rest of the memory is committed when it is first touched.
     memory.commit(0, span as u64).map_err(StartError::Memory)?;
-    let first_memory = match options.memory.min(FIRST_MEMORY) {
-        first if needed < first => first,
-        _ => options.memory,
-    };
-    let first_files_at = (first_memory - first_files_room) as u64;
+    let first_files_at = (options.memory - first_files_room) as u64;
     if first_files > 0 {
         memory
             .commit(first_files_at, first_files as u64)
@@ -2045,6 +2133,11 @@ pub fn run_with(
         datagram_group: table_datagram_group,
         names_open: table_names_open,
         proxy_open: table_proxy_open,
+        page_reach: table_page_reach,
+        page_copy: table_page_copy,
+        page_copy_for: table_page_copy_for,
+        user_word: table_user_word,
+        page_home: table_page_home,
     };
     #[cfg(windows)]
     let pages_of_files = Shown::new(memory.clone());

@@ -42,6 +42,64 @@ pub trait Spaces: Sync {
     /// and no other processor runs it, so the host may have it do what is to be done.
     fn bring(&self, _at: u64, _thread: Option<u64>) {}
 
+    /// Reads (`write` false) or writes `len` bytes at `bytes` from byte `at` of the kernel's
+    /// memory, inside one page, where the page's bytes are: in the memory of the process that
+    /// alone uses it. `false` when the host did not: the page is not such a page, or cannot be
+    /// reached there now, and the kernel brings it ([`Spaces::bring`]) and does it itself.
+    ///
+    /// # Safety
+    ///
+    /// `bytes` is valid for `len` bytes, for reading or for writing as `write` says.
+    unsafe fn own_bytes(&self, _at: u64, _bytes: *mut u8, _len: u64, _write: bool) -> bool {
+        false
+    }
+
+    /// Puts a copy of the page at `from` of the kernel's memory into the page at `to`, which the
+    /// kernel just took for the process of `thread` alone: in that process's memory, so `to`
+    /// is its own from here on. `false` when the host did not, and the kernel copies the page
+    /// itself.
+    fn own_copy(&self, _to: u64, _from: u64, _thread: u64) -> bool {
+        false
+    }
+
+    /// As [`Spaces::own_copy`], for the space `space` (one the kernel calls 1 and up, less 1):
+    /// one whose process does not run now, as the child of a fork. A space with no process yet
+    /// has the copy made in the kernel's memory, and taken into its process's memory when that
+    /// starts.
+    fn own_copy_for(&self, _to: u64, _from: u64, _space: u64) -> bool {
+        false
+    }
+
+    /// As [`Spaces::own_copy`], for the process whose own page `from` is: the kernel moves the
+    /// page to `to` (as it does to put pages together), and the copy stays in that process's
+    /// memory. `false` when `from` is not a process's own page, or the host did not.
+    fn own_copy_beside(&self, _to: u64, _from: u64) -> bool {
+        false
+    }
+
+    /// Moves the page at `at` of the kernel's memory, which the process of `space` alone maps,
+    /// at `guest`, into that process's memory, where it is its own from then on: the kernel had
+    /// the bytes brought to use them, and is done. `false` when the host did not, and the page
+    /// stays the kernel's.
+    fn own_home(&self, _at: u64, _space: u64, _guest: u64) -> bool {
+        false
+    }
+
+    /// Has `thread`, which waits in the kernel, do a futex's atomic operation on the word at
+    /// `address` of its process, where the word is ([`WORD_CMPXCHG`] or a `FUTEX_OP_*` with
+    /// `operand`), and returns what the word held before. `None` when it did not, and the kernel
+    /// does it in its own memory.
+    fn user_word(
+        &self,
+        _thread: u64,
+        _address: u64,
+        _op: u32,
+        _operand: u32,
+        _expected: u32,
+    ) -> Option<u32> {
+        None
+    }
+
     /// A socket of the host's, for TCP or for UDP (`datagrams`), that the process of `thread`
     /// made: to the host, what is done with it is done by that process. `thread` waits for the
     /// kernel. The handle is this process's own, and the caller's to close. A guest process may
@@ -70,6 +128,11 @@ pub trait Spaces: Sync {
 
     /// The `pages` pages from `at` are free: no space has them, and their bytes are lost.
     fn drop_pages(&self, _at: u64, _pages: u64) {}
+
+    /// The pieces of the kernel's memory at these places, each with its number
+    /// ([`dsx_memory::Pool::piece`]), are gone: every page of them was free. A process that was
+    /// given one lets go of it.
+    fn pieces_gone(&self, _gone: &[(u64, u64)]) {}
 
     /// The kernel has no use for the space any more. Nothing of it is named again. With
     /// `shared`, another space may have pages that this one had, and the bytes of those are
@@ -157,6 +220,15 @@ pub trait Spaces: Sync {
 /// programs and debuggers know, then the FS base and the GS base.
 pub type Registers = [u64; REGISTERS];
 pub const REGISTERS: usize = 23;
+
+/// The operations on a word of a process ([`Spaces::user_word`]): the futex's own (`FUTEX_OP_*`),
+/// and a compare and exchange.
+pub const WORD_SET: u32 = 0;
+pub const WORD_ADD: u32 = 1;
+pub const WORD_OR: u32 = 2;
+pub const WORD_ANDN: u32 = 3;
+pub const WORD_XOR: u32 = 4;
+pub const WORD_CMPXCHG: u32 = 16;
 
 pub const R15: usize = 0;
 pub const R14: usize = 1;

@@ -27,3 +27,14 @@ LDFLAGS_vmlinux += --error-limit=0
 # The kernel answers one question about its addresses without asking the socket's own functions.
 # Who calls the one that answers gets ours instead, __wrap_dev_ifconf() in net/network.c.
 LDFLAGS_vmlinux += --wrap=dev_ifconf
+
+# Reading and writing another process's memory reaches a page that is that process's own where it
+# is, in mm/uaccess.c, rather than bringing it into the kernel's memory for good.
+LDFLAGS_vmlinux += --wrap=access_remote_vm --wrap=access_process_vm
+
+# A page that the kernel pinned goes back to the process that maps it when the pin ends, in
+# mm/own.c, and vmsplice puts copies of a program's pages into a pipe, not the pages.
+LDFLAGS_vmlinux += --wrap=unpin_user_page --wrap=unpin_user_pages \
+		   --wrap=unpin_user_pages_dirty_lock --wrap=unpin_user_page_range_dirty_lock \
+		   --wrap=unpin_user_folio --wrap=unpin_folio --wrap=unpin_folios \
+		   --wrap=sys_vmsplice

@@ -1,0 +1,10 @@
+/* SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0 */
+#ifndef _ASM_HOSTED_OWN_H
+#define _ASM_HOSTED_OWN_H
+
+#include <linux/types.h>
+
+/* Whether the bytes of the page at `page` are in a process's memory: see mm/own.c. */
+bool hosted_page_elsewhere(const void *page);
+
+#endif

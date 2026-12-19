@@ -39,3 +39,31 @@ impl Peer {
         self.0.take(handle)
     }
 }
+
+/// The peer's own memory, which the kernel's process reads and writes for the kernel when a page
+/// that the peer alone uses is to be read or written, instead of moving the page into the pool.
+impl Peer {
+    /// Reserves `len` bytes of addresses in the peer and returns where they begin. They take no
+    /// memory until they are committed, by the peer or by [`Peer::commit`].
+    pub fn reserve(&self, len: u64) -> Result<u64> {
+        let len = usize::try_from(len).map_err(|_| std::io::ErrorKind::InvalidInput)?;
+        self.0.reserve(len)
+    }
+
+    /// Has the peer's pages from `address` for `len` bytes, inside a reservation, be there. Those
+    /// that were read as zeros; those that were keep what is in them.
+    pub fn commit(&self, address: u64, len: u64) -> Result<()> {
+        let len = usize::try_from(len).map_err(|_| std::io::ErrorKind::InvalidInput)?;
+        self.0.commit(address, len)
+    }
+
+    /// Reads the peer's bytes at `address` into `into`. Fails when any of them is not there.
+    pub fn read(&self, address: u64, into: &mut [u8]) -> Result<()> {
+        self.0.read(address, into)
+    }
+
+    /// Writes `bytes` to the peer's memory at `address`. Fails when any of it is not there.
+    pub fn write(&self, address: u64, bytes: &[u8]) -> Result<()> {
+        self.0.write(address, bytes)
+    }
+}

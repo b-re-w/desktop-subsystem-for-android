@@ -24,6 +24,11 @@ const FILE: u64 = 1 << 9;
 const OWN: u64 = 1 << 10;
 const BRING: u64 = 1 << 11;
 const DROP: u64 = 1 << 12;
+// A piece of the pool, given with the handle in the first field, or taken back.
+const GIVE: u64 = 1 << 13;
+const TAKE: u64 = 1 << 14;
+/// The pages go into the process's own memory ([`Change::Home`]).
+const HOME: u64 = 1 << 15;
 
 fn bits(access: Access) -> u64 {
     (if access.read { READ } else { 0 })
@@ -35,7 +40,15 @@ fn bits(access: Access) -> u64 {
 pub struct Changes {
     pool: Arc<Pool>,
     at: u64,
+    pages: u64,
     capacity: u64,
+}
+
+impl Drop for Changes {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        self.pool.unpin(self.at, self.pages * PAGE);
+    }
 }
 
 impl Changes {
@@ -43,9 +56,14 @@ impl Changes {
     /// kernel first hands them out, which is an empty queue.
     pub fn new(pool: Arc<Pool>, at: u64, pages: u64) -> Self {
         assert!(at % PAGE == 0 && pages > 0 && at + pages * PAGE <= pool.len());
+        // The queue is read where it is whatever the process has attached.
+        #[cfg(windows)]
+        pool.pin(at, pages * PAGE)
+            .expect("the queue's piece of the pool is mapped");
         Self {
             pool,
             at,
+            pages,
             capacity: (pages * PAGE / WORD - HEADER) / RECORD,
         }
     }
@@ -109,6 +127,9 @@ impl Changes {
             Change::Unmap { guest, pages } => (guest, pages, 0, 0),
             Change::Bring { guest, pages, at } => (guest, pages, at, BRING),
             Change::Drop { pages, at } => (0, pages, at, DROP),
+            Change::Give { at, handle } => (handle, 0, at, GIVE),
+            Change::Take { at } => (0, 0, at, TAKE),
+            Change::Home { guest, pages, at } => (guest, pages, at, HOME),
         };
         for (field, value) in [guest, pages, at, flags].into_iter().enumerate() {
             self.record(written, field as u64)
@@ -119,12 +140,51 @@ impl Changes {
         true
     }
 
+    /// How many more changes the queue takes now.
+    pub fn room(&self) -> u64 {
+        let (written, read) = (
+            self.word(0).load(Ordering::Relaxed),
+            self.word(1).load(Ordering::Acquire),
+        );
+        self.capacity.saturating_sub(written.wrapping_sub(read))
+    }
+
+    /// How many changes were queued since the queue was made.
+    pub fn written(&self) -> u64 {
+        self.word(0).load(Ordering::Acquire)
+    }
+
+    /// How many changes the process has applied since the queue was made: those it took with
+    /// [`Changes::apply`] and is done with. The first [`Changes::written`] ones, when it is that
+    /// many or more, as counters that wrap compare.
+    pub fn applied(&self) -> u64 {
+        self.word(1).load(Ordering::Acquire)
+    }
+
+    /// Takes every queued change and has `apply` apply them, then says they are applied. One
+    /// caller at a time. Until `apply` returns, the kernel's side still counts them as queued:
+    /// it reads or writes a page of the process's own only once the change that gave back the
+    /// memory the page was in before is applied.
+    pub fn apply<R>(&self, apply: impl FnOnce(&[Change]) -> R) -> R {
+        let (changes, read) = self.taken();
+        let applied = apply(&changes);
+        self.word(1).store(read, Ordering::Release);
+        applied
+    }
+
     /// Takes every queued change, oldest first.
     ///
     /// The values come from memory another process writes. A record that is no change the
     /// writer could have queued (not whole pages, or pages outside the pool) ends the
     /// process's run through [`crate::AddressSpace::apply`], which refuses it.
     pub fn take(&self) -> Vec<Change> {
+        let (changes, read) = self.taken();
+        self.word(1).store(read, Ordering::Release);
+        changes
+    }
+
+    /// The queued changes, oldest first, and the count that says they are read.
+    fn taken(&self) -> (Vec<Change>, u64) {
         let (written, mut read) = (
             self.word(0).load(Ordering::Acquire),
             self.word(1).load(Ordering::Relaxed),
@@ -163,14 +223,19 @@ impl Changes {
                 }
             } else if flags & BRING != 0 {
                 Change::Bring { guest, pages, at }
+            } else if flags & HOME != 0 {
+                Change::Home { guest, pages, at }
             } else if flags & DROP != 0 {
                 Change::Drop { pages, at }
+            } else if flags & GIVE != 0 {
+                Change::Give { at, handle: guest }
+            } else if flags & TAKE != 0 {
+                Change::Take { at }
             } else {
                 Change::Unmap { guest, pages }
             });
             read = read.wrapping_add(1);
         }
-        self.word(1).store(written, Ordering::Release);
-        changes
+        (changes, read)
     }
 }
