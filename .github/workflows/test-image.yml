@@ -26,6 +26,7 @@ on:
   #   paths:
   #     - "subsystems/dsa/guest/image/**"
   #     - "dsa/graphics/**"
+  #     - "subsystems/dsa/graphics/**"
   #     - "patches/**"
   #     - "dsa/kernel/**"
   #     - "subsystems/dsa/guest/channeld/**"
@@ -223,7 +224,7 @@ jobs:
       # The pinned upstream revisions, the patches and the build scripts decide what the
       # compiler cache holds, so they name it.
       - name: Name the compiler cache
-        run: echo "COMPILER_CACHE_KEY=ccache-guest-programs-${{ matrix.arch }}-${{ hashFiles('dsa/graphics/fetch.sh', 'dsa/graphics/build.sh', 'patches/**', 'subsystems/dsa/guest/*/fetch.sh', 'subsystems/dsa/guest/*/build.sh') }}" >> "$GITHUB_ENV"
+        run: echo "COMPILER_CACHE_KEY=ccache-guest-programs-${{ matrix.arch }}-${{ hashFiles('subsystems/dsa/graphics/fetch.sh', 'subsystems/dsa/graphics/build.sh', 'patches/**', 'subsystems/dsa/guest/*/fetch.sh', 'subsystems/dsa/guest/*/build.sh') }}" >> "$GITHUB_ENV"
 
       - name: Restore the compiler cache
         id: ccache
@@ -251,12 +252,12 @@ jobs:
 
       - name: Fetch gfxstream and guest build dependencies
         id: graphics-fetch
-        run: bash dsa/graphics/fetch.sh .scratch/gfxstream
+        run: bash subsystems/dsa/graphics/fetch.sh .scratch/gfxstream
 
       - name: Build the guest Hyper-V graphics transport
         id: graphics
         if: ${{ !cancelled() && steps.graphics-fetch.outcome == 'success' }}
-        run: bash dsa/graphics/build.sh .scratch .scratch/build
+        run: bash subsystems/dsa/graphics/build.sh .scratch .scratch/build
 
       - name: Verify ELF architecture and exported Hyper-V symbols
         id: graphics-verify
@@ -795,7 +796,7 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/.github/scripts/gradle/use-maven-mirror.sh"
 
       - name: Build the OpenGL ES and Vulkan test apps
-        run: bash dsa/graphics/verify/build-test-apps.sh .scratch/graphics-test-apps
+        run: bash subsystems/dsa/graphics/verify/build-test-apps.sh .scratch/graphics-test-apps
 
       - uses: actions/upload-artifact@v4
         with:
@@ -895,7 +896,7 @@ jobs:
 
       - name: Check the guest Vulkan driver loads on the image
         run: |
-          uv run dsa/graphics/check-guest-driver.py .scratch/guest-graphics/vulkan.ranchu.so .scratch/aosp-inputs/*/*target_files*.zip
+          uv run subsystems/dsa/graphics/check-guest-driver.py .scratch/guest-graphics/vulkan.ranchu.so .scratch/aosp-inputs/*/*target_files*.zip
 
       - name: Download the guest control daemon
         uses: actions/download-artifact@v4
@@ -911,7 +912,7 @@ jobs:
 
       - name: Check the hwcomposer starts on the image
         run: |
-          uv run dsa/graphics/check-guest-driver.py --executable .scratch/hwcomposer/dsa-hwcomposer .scratch/aosp-inputs/*/*target_files*.zip
+          uv run subsystems/dsa/graphics/check-guest-driver.py --executable .scratch/hwcomposer/dsa-hwcomposer .scratch/aosp-inputs/*/*target_files*.zip
 
       - name: Download the guest codec HAL
         uses: actions/download-artifact@v4
@@ -921,7 +922,7 @@ jobs:
 
       - name: Check the codec HAL starts on the image
         run: |
-          uv run dsa/graphics/check-guest-driver.py --executable .scratch/codec2/dsa-codec2 .scratch/aosp-inputs/*/*target_files*.zip
+          uv run subsystems/dsa/graphics/check-guest-driver.py --executable .scratch/codec2/dsa-codec2 .scratch/aosp-inputs/*/*target_files*.zip
 
       - name: Download the guest sensors HAL
         uses: actions/download-artifact@v4
@@ -931,7 +932,7 @@ jobs:
 
       - name: Check the sensors HAL starts on the image
         run: |
-          uv run dsa/graphics/check-guest-driver.py --executable .scratch/sensors/dsa-sensors .scratch/aosp-inputs/*/*target_files*.zip
+          uv run subsystems/dsa/graphics/check-guest-driver.py --executable .scratch/sensors/dsa-sensors .scratch/aosp-inputs/*/*target_files*.zip
 
       - name: Download the guest camera HAL
         uses: actions/download-artifact@v4
@@ -941,7 +942,7 @@ jobs:
 
       - name: Check the camera HAL starts on the image
         run: |
-          uv run dsa/graphics/check-guest-driver.py --executable .scratch/camera/dsa-camera .scratch/aosp-inputs/*/*target_files*.zip
+          uv run subsystems/dsa/graphics/check-guest-driver.py --executable .scratch/camera/dsa-camera .scratch/aosp-inputs/*/*target_files*.zip
 
       - name: Download the guest power and health HALs
         uses: actions/download-artifact@v4
@@ -952,7 +953,7 @@ jobs:
       - name: Check the power, health and fingerprint HALs start on the image
         run: |
           for hal in dsa-power dsa-health dsa-fingerprint; do
-            uv run dsa/graphics/check-guest-driver.py --executable ".scratch/power-hal/$hal" .scratch/aosp-inputs/*/*target_files*.zip
+            uv run subsystems/dsa/graphics/check-guest-driver.py --executable ".scratch/power-hal/$hal" .scratch/aosp-inputs/*/*target_files*.zip
           done
 
       - name: Download the guest audio module
@@ -963,7 +964,7 @@ jobs:
 
       - name: Check the audio module starts on the image
         run: |
-          uv run dsa/graphics/check-guest-driver.py --executable .scratch/audio/dsa-audio .scratch/aosp-inputs/*/*target_files*.zip
+          uv run subsystems/dsa/graphics/check-guest-driver.py --executable .scratch/audio/dsa-audio .scratch/aosp-inputs/*/*target_files*.zip
 
       - name: Download the guest GNSS HAL
         uses: actions/download-artifact@v4
@@ -973,7 +974,7 @@ jobs:
 
       - name: Check the GNSS HAL starts on the image
         run: |
-          uv run dsa/graphics/check-guest-driver.py --executable .scratch/gnss-hal/dsa-gnss .scratch/aosp-inputs/*/*target_files*.zip
+          uv run subsystems/dsa/graphics/check-guest-driver.py --executable .scratch/gnss-hal/dsa-gnss .scratch/aosp-inputs/*/*target_files*.zip
 
       - name: Download the guest Bluetooth HAL
         uses: actions/download-artifact@v4
@@ -983,7 +984,7 @@ jobs:
 
       - name: Check the Bluetooth HAL starts on the image
         run: |
-          uv run dsa/graphics/check-guest-driver.py --executable .scratch/bluetooth-hal/dsa-bluetooth .scratch/aosp-inputs/*/*target_files*.zip
+          uv run subsystems/dsa/graphics/check-guest-driver.py --executable .scratch/bluetooth-hal/dsa-bluetooth .scratch/aosp-inputs/*/*target_files*.zip
 
       - name: Download the guest agent
         uses: actions/download-artifact@v4
@@ -1649,12 +1650,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .scratch/graphics-verify/com.drawelements.deqp.apk
-          key: vk-cts-apk-${{ hashFiles('dsa/graphics/verify/verify.py') }}
+          key: vk-cts-apk-${{ hashFiles('subsystems/dsa/graphics/verify/verify.py') }}
           restore-keys: vk-cts-apk-
 
       - name: Fetch the Vulkan CTS and expand the subset
         if: matrix.test == 'graphics'
-        run: uv run dsa/graphics/verify/verify.py fetch-cts
+        run: uv run subsystems/dsa/graphics/verify/verify.py fetch-cts
 
       # Android's renderer runs in the window manager (dsa-compositor), which needs a desktop
       # session: a headless Wayland compositor stands in for it, with Mesa's software Vulkan
