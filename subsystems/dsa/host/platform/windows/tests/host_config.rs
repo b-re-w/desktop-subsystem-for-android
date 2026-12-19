@@ -914,3 +914,81 @@ fn d9_an_image_of_another_architecture_is_refused_before_boot() {
     let why = config.image_files(Some(&dir)).unwrap_err();
     assert!(why.contains(&format!("is for {other}")), "{why}");
 }
+
+/// What a package with the kernel process installs beside the configuration.
+const KERNEL_PACKAGE: &str = r#"{
+  "first_image": {"version": "17.0.0-5", "android_major": 17, "build": 5},
+  "kernel_process": {
+    "program": "C:\\Program Files\\DSA\\dsa-kernel.exe",
+    "kernel": "C:\\Program Files\\DSA\\kernel\\vmlinux"
+  }
+}"#;
+
+#[test]
+fn fr15_an_upgrade_from_the_vm_runs_android_on_the_installed_kernel_process() {
+    use dsa_host_windows::host_config::{InstalledPackage, KernelProcess};
+    // A configuration an older installer wrote: Android in a VM, with that VM's kernel.
+    let mut config = HostConfig::parse(UPDATING).unwrap();
+    assert_eq!(config.kernel_process, None);
+    let notes = config.apply_package(&InstalledPackage::parse(KERNEL_PACKAGE).unwrap());
+    assert_eq!(
+        config.kernel_process,
+        Some(KernelProcess {
+            program: PathBuf::from(r"C:\Program Files\DSA\dsa-kernel.exe"),
+        })
+    );
+    assert_eq!(
+        config.kernel_process.as_ref().unwrap().guest_program(),
+        PathBuf::from(r"C:\Program Files\DSA\dsa-process.exe")
+    );
+    assert_eq!(
+        config.kernel,
+        PathBuf::from(r"C:\Program Files\DSA\kernel\vmlinux")
+    );
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("bzImage"), "{notes:?}");
+    assert_eq!(config.package_notes, notes);
+    // The user's own choices in the configuration stay.
+    assert_eq!(
+        config.update.as_ref().unwrap().list_url,
+        "https://example.invalid/dsa/images.json"
+    );
+
+    // Read again after the upgrade, nothing more changes.
+    let mut again = config.clone();
+    again.package_notes.clear();
+    assert!(again
+        .apply_package(&InstalledPackage::parse(KERNEL_PACKAGE).unwrap())
+        .is_empty());
+    assert_eq!(again.kernel_process, config.kernel_process);
+}
+
+#[test]
+fn fr15_a_kernel_process_the_configuration_names_is_kept() {
+    use dsa_host_windows::host_config::{InstalledPackage, KernelProcess};
+    let own = UPDATING.replace(
+        r#""kernel": "C:\\Program Files\\DSA\\vm\\bzImage","#,
+        r#""kernel": "D:\\kernels\\vmlinux",
+  "kernel_process": {"program": "D:\\build\\dsa-kernel.exe"},"#,
+    );
+    let mut config = HostConfig::parse(&own).unwrap();
+    let notes = config.apply_package(&InstalledPackage::parse(KERNEL_PACKAGE).unwrap());
+    assert_eq!(
+        config.kernel_process,
+        Some(KernelProcess {
+            program: PathBuf::from(r"D:\build\dsa-kernel.exe"),
+        })
+    );
+    assert_eq!(config.kernel, PathBuf::from(r"D:\kernels\vmlinux"));
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("keeping"), "{notes:?}");
+
+    // A package without a kernel process leaves the VM's configuration as it is.
+    let mut config = HostConfig::parse(UPDATING).unwrap();
+    config.apply_package(&InstalledPackage::parse(REAL_PACKAGE).unwrap());
+    assert_eq!(config.kernel_process, None);
+    assert_eq!(
+        config.kernel,
+        PathBuf::from(r"C:\Program Files\DSA\vm\bzImage")
+    );
+}

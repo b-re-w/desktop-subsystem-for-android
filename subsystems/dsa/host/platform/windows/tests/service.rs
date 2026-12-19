@@ -326,6 +326,7 @@ fn fr14_a_new_image_that_does_not_boot_is_undone_by_the_service() {
         first_image: first.clone(),
         test_package: false,
         update: None,
+        kernel_process: None,
     });
     let store = open_updates(updates_config(&config), "service test")
         .unwrap()

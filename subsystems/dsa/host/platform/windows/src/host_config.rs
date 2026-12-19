@@ -358,6 +358,20 @@ pub struct InstalledPackage {
     /// The release lists the package was built to use.
     #[serde(default)]
     pub update: Option<UpdateSettings>,
+    /// The kernel process the package installed: a configuration an older installation wrote
+    /// runs Android on it from now on ([`HostConfig::apply_package`]).
+    #[serde(default)]
+    pub kernel_process: Option<InstalledKernel>,
+}
+
+/// The kernel process a package installs.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstalledKernel {
+    /// `dsa-kernel.exe`, with `dsa-process.exe` beside it.
+    pub program: PathBuf,
+    /// The kernel it runs.
+    pub kernel: PathBuf,
 }
 
 impl InstalledPackage {
@@ -391,8 +405,9 @@ impl HostConfig {
     /// earlier installation does not know: the image it bundled (booted when newer than the
     /// store's current one), whether it is a test package, and its release lists when the
     /// configuration's are not web addresses (a test package's local mirror, left behind by
-    /// an earlier installation). The user's own choices in the configuration (how often to
-    /// check, how long a first boot may take, updating DSA itself or not) stay. Returns what
+    /// an earlier installation), and its kernel process for a configuration that runs Android in
+    /// a VM. The user's own choices in the configuration (how often to check, how long a first
+    /// boot may take, updating DSA itself or not, a kernel process they named) stay. Returns what
     /// it changed or found, one line each, also kept in `package_notes`.
     pub fn apply_package(&mut self, package: &InstalledPackage) -> Vec<String> {
         let mut notes = Vec::new();
@@ -472,6 +487,33 @@ impl HostConfig {
                 self.update = Some(theirs.clone());
             }
             _ => {}
+        }
+        if let Some(installed) = &package.kernel_process {
+            match &self.kernel_process {
+                // A configuration from before the kernel process ran Android in a VM, whose
+                // kernel this package no longer has.
+                None => {
+                    notes.push(format!(
+                        "the configuration runs Android in a VM with the kernel {:?}; running it \
+                         on the installed kernel process {:?} with the kernel {:?} instead",
+                        self.kernel, installed.program, installed.kernel
+                    ));
+                    self.kernel_process = Some(KernelProcess {
+                        program: installed.program.clone(),
+                    });
+                    self.kernel = installed.kernel.clone();
+                }
+                Some(ours)
+                    if ours.program != installed.program || self.kernel != installed.kernel =>
+                {
+                    notes.push(format!(
+                        "the configuration names the kernel process {:?} with the kernel {:?}, not \
+                         the installed {:?} with {:?}; keeping the configuration's",
+                        ours.program, self.kernel, installed.program, installed.kernel
+                    ));
+                }
+                Some(_) => {}
+            }
         }
         self.package_notes.extend(notes.iter().cloned());
         notes
