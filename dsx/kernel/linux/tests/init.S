@@ -4106,6 +4106,42 @@ ask_names:
 	movq	%r12, %rdi
 	syscall
 
+	/*
+	 * As a resolver asks: a datagram socket connected to the name server, then send and poll
+	 * without an address.
+	 */
+	movb	$'W', %r15b
+	call	for_datagrams
+	leaq	names_here(%rip), %rsi
+	call	connect_datagrams
+	jnz	not_outside
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	question(%rip), %rsi
+	movl	$(question_end - question), %edx
+	syscall
+	cmpq	$(question_end - question), %rax
+	jne	not_outside
+	movb	$'X', %r15b
+	movl	%r12d, link_wait(%rip)
+	movw	$1, link_wait + 4(%rip)	/* POLLIN */
+	movl	$7, %eax		/* poll */
+	leaq	link_wait(%rip), %rdi
+	movl	$1, %esi
+	movl	$30000, %edx
+	syscall
+	cmpq	$1, %rax
+	jne	not_outside
+	xorl	%eax, %eax		/* read */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	syscall
+	leaq	text(%rip), %rsi
+	call	is_answer
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
 	/* Not where a program of the guest's own is asked. */
 	movb	$'F', %r15b
 	call	for_datagrams
