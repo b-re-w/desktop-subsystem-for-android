@@ -128,7 +128,7 @@ use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FR
 use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowArranged;
 
 use super::accessibility::{
-    AccessibilityWindow, ApiConnect, CaptionCells, WM_APP_ACCESSIBILITY, WM_APP_KEY_MAP_CELL,
+    AccessibilityWindow, CaptionCells, WM_APP_ACCESSIBILITY, WM_APP_KEY_MAP_CELL,
 };
 use super::caption::{task_frame, CaptionWindow};
 use super::drag_source::{self, DragStarter, WM_APP_DRAG_OUT};
@@ -139,6 +139,10 @@ use super::pointer::PointerWindow;
 use super::system_menu::{self, SystemMenuItem};
 use super::tsf;
 use super::window_menu::{self, MenuMessage};
+use crate::ui_automation::AppTrees;
+use dsa_host_core::key_map::KeyMapModel;
+use dsa_host_core::key_map_follow::KeyMapFeed;
+use dsx_window::app_window::AppWindowLooks;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, SendMessageW, SetForegroundWindow, SC_CLOSE,
 };
@@ -231,8 +235,15 @@ impl<P> PresenterMap<P> {
     }
 }
 
-/// The build the window host names itself by when it watches and saves the key maps.
-const KEY_MAP_BUILD: &str = "dsa-app-window key map";
+/// The looks of this program's windows, as [`start`] was given them.
+static LOOKS: std::sync::OnceLock<&'static AppWindowLooks> = std::sync::OnceLock::new();
+
+/// The looks of this program's windows. The windows exist only after [`start`], which sets them.
+fn looks() -> &'static AppWindowLooks {
+    LOOKS
+        .get()
+        .expect("the window thread starts with the looks of its windows")
+}
 
 const WM_APP_COMMANDS: u32 = WM_APP + 1;
 const WM_APP_QUIT: u32 = WM_APP + 2;
@@ -347,8 +358,8 @@ unsafe fn run_ticks(hwnd: HWND) {
     }
 }
 
-const TASK_CLASS: &str = window_marks::TASK_WINDOW_CLASS;
-const MESSAGE_CLASS: &str = "DsaAppWindowMessages";
+/// What the class of the window host's message window ends in, after the class prefix.
+const MESSAGE_CLASS: &str = "AppWindowMessages";
 const TASK_STYLE: WINDOW_STYLE = WS_OVERLAPPEDWINDOW;
 // Without a redirection surface, everything in the client area comes from the visual.
 const TASK_EX_STYLE: WINDOW_EX_STYLE = WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW;
@@ -458,9 +469,15 @@ pub struct UiSetup {
     /// Called once, on the UI thread, when the app's first window has opened. It must not
     /// block: the window's messages wait for it.
     pub first_window: Option<FirstWindow>,
-    /// Dials the service's local API to watch a task's accessibility tree, while a UI
-    /// Automation client reads its window. `None` answers clients with an empty tree.
-    pub accessibility: Option<ApiConnect>,
+    /// Watches a task's accessibility tree, while a UI Automation client reads its window.
+    /// `None` answers clients with an empty tree.
+    pub trees: Option<AppTrees>,
+    /// Follows the app's key map and saves its changes. `None` maps no keys.
+    pub key_maps: Option<Box<dyn KeyMapFeed>>,
+    /// The key maps of the program's subsystem: their names and the limits a map must meet.
+    pub key_map_model: &'static KeyMapModel,
+    /// The names, looks and icons of the program's windows.
+    pub looks: &'static AppWindowLooks,
     /// The task each window shows, which a window's accessibility tree is watched for.
     pub tasks: WindowTasks,
     /// What happens to files dropped on a task window. `None` takes no drops.
@@ -477,10 +494,11 @@ pub struct UiSetup {
 
 /// Starts the UI thread. Returns once its message window exists.
 pub fn start(setup: UiSetup) -> Result<UiHandle, String> {
+    let _ = LOOKS.set(setup.looks);
     let (ready_tx, ready_rx) = mpsc::channel();
     let (commands_tx, commands_rx) = mpsc::channel();
     let thread = thread::Builder::new()
-        .name("dsa-app-window-ui".into())
+        .name(setup.looks.window.names.thread("app-window-ui"))
         .spawn(move || run(setup, commands_rx, ready_tx))
         .map_err(|e| format!("could not start the window thread: {e}"))?;
     match ready_rx.recv() {
@@ -703,13 +721,15 @@ fn run(mut setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isiz
         // Sizes are in real pixels on every monitor; a window that moves to a monitor of
         // another scale is told so (WM_DPICHANGED) instead of being stretched by Windows.
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        if let Err(why) = register_class(TASK_CLASS, task_window_proc)
-            .and_then(|()| register_class(MESSAGE_CLASS, message_window_proc))
+        let names = setup.looks.window.names;
+        let message_class = format!("{}{MESSAGE_CLASS}", names.class_prefix);
+        if let Err(why) = register_class(names.task_window_class, task_window_proc)
+            .and_then(|()| register_class(&message_class, message_window_proc))
         {
             let _ = ready.send(Err(why));
             return;
         }
-        let class = wide(MESSAGE_CLASS);
+        let class = wide(&message_class);
         let message_window = CreateWindowExW(
             0,
             class.as_ptr(),
@@ -734,17 +754,7 @@ fn run(mut setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isiz
         // The app's key map, which the task windows turn keys into touches by.
         super::key_mapping::start(
             &setup.package,
-            setup.accessibility.clone().map(|connect| {
-                Box::new(dsa_host_core::key_map_follow::ServiceFeed {
-                    connect,
-                    service: dsa_host_core::key_map_follow::ServiceKeyMaps {
-                        build: KEY_MAP_BUILD,
-                    },
-                    // The watch is made again when the Service Control Manager says the
-                    // service started.
-                    starts: Box::new(crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME)),
-                }) as Box<dyn dsa_host_core::key_map_follow::KeyMapFeed>
-            }),
+            setup.key_maps.take(),
             setup.input.clone(),
             key_map_frame,
             key_map_view_lock,
@@ -752,8 +762,8 @@ fn run(mut setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isiz
             key_map_caption,
             message_window as isize,
             setup.logger.clone(),
-            &crate::window_names::DSA_WINDOW_NAMES,
-            &dsa_host_core::key_map::KEY_MAPS,
+            setup.looks.window.names,
+            setup.key_map_model,
         );
         UI.with(|ui| {
             *ui.borrow_mut() = Some(Ui {
@@ -837,9 +847,7 @@ unsafe extern "system" fn message_window_proc(
             PostQuitMessage(0);
             0
         }
-        _ if message
-            == super::key_mapping::map_changed_message(&crate::window_names::DSA_WINDOW_NAMES) =>
-        {
+        _ if message == super::key_mapping::map_changed_message(looks().window.names) => {
             super::key_mapping::map_arrived();
             0
         }
@@ -966,7 +974,10 @@ unsafe fn trace_press(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     input_trace(
         "app.pointer",
         data.task_id,
-        &format!("phase=Down source=dsa-tap x={x} y={y}"),
+        &format!(
+            "phase=Down source={} x={x} y={y}",
+            looks().window.names.thread("tap")
+        ),
     );
     present::pressed(data.task_id, (x as f32, y as f32));
     1
@@ -3113,11 +3124,7 @@ impl Ui {
                     } => {
                         // Every window of the app shows the new icon at once, and the next ones
                         // too.
-                        if super::live_icon::set(
-                            &super::DSA_PROGRAM_ICONS,
-                            icon_png,
-                            caption_icon_png,
-                        ) {
+                        if super::live_icon::set(&looks().icons, icon_png, caption_icon_png) {
                             for hwnd in self.open.values() {
                                 if let Some(data) = window_data(*hwnd) {
                                     take_live_icon(*hwnd, data, true);
@@ -3245,19 +3252,16 @@ impl Ui {
                 task_id,
                 self.setup.input.clone(),
                 self.setup.logger.clone(),
-                &crate::window_names::DSA_WINDOW_NAMES,
+                self.setup.looks.window.names,
             ),
             accessibility: RefCell::new(AccessibilityWindow::new(
                 task_id,
                 size,
                 self.setup.input.clone(),
                 self.setup.tasks.clone(),
-                self.setup.accessibility.clone().map(|connect| {
-                    Arc::new(super::accessibility::ServiceTaskTrees::new(connect))
-                        as crate::ui_automation::AppTrees
-                }),
+                self.setup.trees.clone(),
                 self.setup.logger.clone(),
-                &crate::ui_automation::DSA_TREE_LOOKS,
+                self.setup.looks.tree,
             )),
             accessibility_due: Cell::new(None),
             max_client: Cell::new(None),
@@ -3272,7 +3276,7 @@ impl Ui {
                 TASK_EX_STYLE,
                 ICON_ID,
                 self.setup.input.clone(),
-                &crate::app_window::DSA_APP_WINDOW_LOOKS,
+                self.setup.looks,
             ),
             drag_edges: Cell::new((false, false)),
             drag_pointer: Cell::new(None),
@@ -3300,7 +3304,7 @@ impl Ui {
             icons: RefCell::new(None),
             thumb_bar: super::thumb_bar::ThumbBar::new(),
         }));
-        let class = wide(TASK_CLASS);
+        let class = wide(self.setup.looks.window.names.task_window_class);
         let hwnd = CreateWindowExW(
             TASK_EX_STYLE,
             class.as_ptr(),
@@ -3370,7 +3374,7 @@ impl Ui {
             hwnd as isize,
             client,
             self.setup.logger.clone(),
-            crate::compositor::present::DSA_WINDOW_LOOKS,
+            *self.setup.looks.window,
         ) {
             Ok(presenter) => Some(presenter),
             Err(why) => {
@@ -3427,8 +3431,8 @@ impl Ui {
             if let Some(presenter) = data.presenter.borrow().as_deref() {
                 let dpi = GetDpiForWindow(hwnd).max(96);
                 presenter.show_splash(super::splash::image(
-                    &crate::compositor::present::DSA_WINDOW_LOOKS,
-                    &super::DSA_PROGRAM_ICONS,
+                    self.setup.looks.window,
+                    &self.setup.looks.icons,
                     ICON_ID,
                     dpi,
                 ));

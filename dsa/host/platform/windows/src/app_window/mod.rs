@@ -89,6 +89,9 @@ pub const DSA_PROGRAM_ICONS: splash::ProgramIcons = splash::ProgramIcons {
 };
 
 /// What DSA's app windows look like and are called.
+/// The build the window host names itself by when it watches and saves the key maps.
+const KEY_MAP_BUILD: &str = "dsa-app-window key map";
+
 pub const DSA_APP_WINDOW_LOOKS: dsx_window::app_window::AppWindowLooks =
     dsx_window::app_window::AppWindowLooks {
         window: &crate::compositor::present::DSA_WINDOW_LOOKS,
@@ -252,7 +255,23 @@ pub fn run(mut setup: HostSetup) -> Result<(), String> {
         listing: Arc::clone(&setup.listing),
         listed: setup.listed.take(),
         first_window: setup.first_window.take(),
-        accessibility: setup.accessibility.clone(),
+        trees: setup.accessibility.clone().map(|connect| {
+            Arc::new(accessibility::ServiceTaskTrees::new(connect))
+                as crate::ui_automation::AppTrees
+        }),
+        key_maps: setup.accessibility.clone().map(|connect| {
+            Box::new(dsa_host_core::key_map_follow::ServiceFeed {
+                connect,
+                service: dsa_host_core::key_map_follow::ServiceKeyMaps {
+                    build: KEY_MAP_BUILD,
+                },
+                // The watch is made again when the Service Control Manager says the service
+                // started.
+                starts: Box::new(crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME)),
+            }) as Box<dyn dsa_host_core::key_map_follow::KeyMapFeed>
+        }),
+        key_map_model: &dsa_host_core::key_map::KEY_MAPS,
+        looks: &DSA_APP_WINDOW_LOOKS,
         tasks: tasks.clone(),
         drops: setup.accessibility.clone().map(|api| {
             let log = log.clone();

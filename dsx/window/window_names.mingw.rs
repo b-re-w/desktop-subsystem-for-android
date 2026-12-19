@@ -28,11 +28,23 @@ pub struct WindowNames {
     pub quit_event: &'static str,
     /// What the names of the window code's threads start with.
     pub thread_prefix: &'static str,
+    /// What the classes of the window code's other windows (its message window, overlays and
+    /// splashes) start with.
+    pub class_prefix: &'static str,
 }
 
 impl WindowNames {
     /// The name of the window code's thread `what`: the prefix, a dash and `what`.
     pub fn thread(&self, what: &str) -> String {
         format!("{}-{what}", self.thread_prefix)
+    }
+
+    /// The class of the window code's window `what`: the class prefix and `what`, as the
+    /// NUL-terminated UTF-16 a window class is registered under.
+    pub fn class(&self, what: &str) -> Vec<u16> {
+        format!("{}{what}", self.class_prefix)
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect()
     }
 }

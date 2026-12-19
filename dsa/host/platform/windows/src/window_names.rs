@@ -14,4 +14,5 @@ pub const DSA_WINDOW_NAMES: WindowNames = WindowNames {
     pass_to_window_manager: "DsaPassForegroundToWindowManager",
     quit_event: r"Local\DSA_WindowManager_Quit",
     thread_prefix: "dsa",
+    class_prefix: "Dsa",
 };

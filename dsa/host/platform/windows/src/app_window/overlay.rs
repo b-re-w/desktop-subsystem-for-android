@@ -80,13 +80,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::compositor::log::note;
 use crate::compositor::present::WindowPresenter;
+use crate::window_names::WindowNames;
 
 use super::ime::ImeWindow;
 use super::keys::KeyWindow;
 use super::pointer::{made_from_touch_or_pen, message_point, PointerWindow};
 use super::window::{Report, UiSetup};
 
-const OVERLAY_CLASS: &str = "DsaOverlayWindow";
+/// What the class of an app overlay window ends in, after the class prefix.
+const OVERLAY_CLASS: &str = "OverlayWindow";
 
 /// Whether `task_id` names an app overlay window rather than a task.
 pub(super) fn is_overlay(task_id: i32) -> bool {
@@ -157,8 +159,8 @@ unsafe fn data_of<'a>(hwnd: HWND) -> Option<&'a OverlayData> {
     (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const OverlayData).as_ref()
 }
 
-unsafe fn register() -> Result<(), String> {
-    let name = wide(OVERLAY_CLASS);
+unsafe fn register(names: &WindowNames) -> Result<(), String> {
+    let name = names.class(OVERLAY_CLASS);
     let class = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
         style: 0,
@@ -384,7 +386,7 @@ unsafe fn open(setup: &UiSetup, beside: Option<HWND>, task_id: i32, title: &str,
     if APP.with(|app| app.borrow().windows.contains_key(&task_id)) {
         return;
     }
-    if let Err(why) = register() {
+    if let Err(why) = register(setup.looks.window.names) {
         note(setup.logger.as_deref(), &why);
         return;
     }
@@ -414,7 +416,7 @@ unsafe fn open(setup: &UiSetup, beside: Option<HWND>, task_id: i32, title: &str,
             task_id,
             setup.input.clone(),
             setup.logger.clone(),
-            &crate::window_names::DSA_WINDOW_NAMES,
+            setup.looks.window.names,
         ),
         guest: Cell::new(None),
         display: Cell::new((0, 0)),
@@ -434,7 +436,7 @@ unsafe fn open(setup: &UiSetup, beside: Option<HWND>, task_id: i32, title: &str,
     };
     let hwnd = CreateWindowExW(
         ex_style(false, true, false),
-        wide(OVERLAY_CLASS).as_ptr(),
+        setup.looks.window.names.class(OVERLAY_CLASS).as_ptr(),
         wide(title).as_ptr(),
         WS_POPUP,
         x,
@@ -473,7 +475,7 @@ unsafe fn open(setup: &UiSetup, beside: Option<HWND>, task_id: i32, title: &str,
             hwnd as isize,
             size,
             setup.logger.clone(),
-            crate::compositor::present::DSA_WINDOW_LOOKS,
+            *setup.looks.window,
         ) {
             Ok(presenter) => {
                 presenter.set_held(true);
