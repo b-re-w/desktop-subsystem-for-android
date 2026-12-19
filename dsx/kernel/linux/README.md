@@ -121,8 +121,9 @@ dsx/kernel/linux/build.sh prepare   # the headers every file is compiled against
 dsx/kernel/linux/build.sh vmlinux   # the kernel as an ELF file
 ```
 
-`DSX_KERNEL_SRC` names an existing checkout to use instead of fetching, and `DSX_KERNEL_OUT`
-the output folder.
+`DSX_KERNEL_ARCH` names the processor, `x86_64` (the default) or `arm64`: the kernel runs on the
+host's own processor, so a host of each needs its kernel. `DSX_KERNEL_SRC` names an existing
+checkout to use instead of fetching, and `DSX_KERNEL_OUT` the output folder.
 
 ### A compile check on Windows
 
@@ -133,12 +134,13 @@ waiting for the "Core kernel test":
 pwsh scripts/kernel-toolchain.ps1                  # once: makes the build environment
 pwsh scripts/compile-check.ps1 kernel-c            # the files this worktree changed
 pwsh scripts/compile-check.ps1 kernel-c <worktree> -All   # every file of arch/hosted
+pwsh scripts/compile-check.ps1 kernel-c -Arch arm64        # for one processor only
 ```
 
 `kernel-toolchain.ps1` makes a WSL distribution of its own, `dsx-kernel-build`, from Canonical's
 Ubuntu 24.04 image (checked against Canonical's SHA256SUMS), with the packages the workflow
-installs. It checks out the pinned revision from `.scratch/kernel-core/src.git` when that clone
-is there, and runs `build.sh config` and `build.sh prepare` once. All of it, the distribution's
+installs and the ARM64 cross compiler (`gcc-aarch64-linux-gnu`, `binutils-aarch64-linux-gnu`). It checks out the pinned revision from `.scratch/kernel-core/src.git` when that clone
+is there, and runs `build.sh config` and `build.sh prepare` once for each processor. All of it, the distribution's
 disk included, is in `.scratch/kernel-toolchain/`; the user's own WSL distributions and
 `.wslconfig` are not touched. Run again, it does only what is missing, and configures the kernel
 again when the revision or the architecture's configuration changed. `-Remove` unregisters the
@@ -146,7 +148,8 @@ distribution and deletes the folder.
 
 `compile-check.ps1 kernel-c` takes the files the worktree changed against `upstream/develop`,
 copies its `dsx/kernel/linux/` into the build environment, and compiles those objects with
-`make <file>.o` on four cores at the lowest priority. A changed header compiles all of
+`make <file>.o` on four cores at the lowest priority, for x86_64 and for arm64. A file whose
+name ends in `_x86_64` or `_arm64` is one processor's and compiles for that one alone. A changed header compiles all of
 `arch/hosted/` and the kernel's files that use its headers most. A changed configuration
 configures the kernel again first. The exit code is the compiler's, and the errors are listed
 again at the end. The distribution stops when the check ends, so WSL gives its memory back. It

@@ -1,10 +1,10 @@
 //! A socket of Windows for datagrams, which a guest process made.
 
-use super::{Place, Setting, Wanted};
+use super::{anyone, reaching, take_address, Place, Setting, Wanted, ROOM};
 use crate::links::host::Busy;
 use crate::links::sockets::{self, error_number, last, last_error, number_of, Address};
 use crate::links::Group;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Networking::WinSock::{
@@ -16,10 +16,6 @@ use windows_sys::Win32::Networking::WinSock::{
     SOCKADDR_STORAGE, SOCKET, SOCKET_ERROR, SOL_SOCKET, SO_BROADCAST, SO_RCVBUF, SO_REUSEADDR,
     WSABUF,
 };
-
-/// How many bytes the host keeps for a socket until the guest's kernel takes them. The kernel
-/// counts what it keeps for the program by itself.
-const ROOM: u32 = 1 << 20;
 
 pub(super) struct Socket {
     busy: Busy,
@@ -44,13 +40,6 @@ fn v4(address: u32) -> IN_ADDR {
     }
 }
 
-fn anyone(ipv6: bool, port: u16) -> SocketAddr {
-    match ipv6 {
-        true => (Ipv6Addr::UNSPECIFIED, port).into(),
-        false => (Ipv4Addr::UNSPECIFIED, port).into(),
-    }
-}
-
 impl Socket {
     pub(super) fn new(
         socket: usize,
@@ -70,12 +59,7 @@ impl Socket {
         if wanted.shared {
             sockets::set(socket, SOL_SOCKET, SO_REUSEADDR, &1u32);
         }
-        match sockets::have(socket, at) {
-            Err(_) if !wanted.exact && at.port() != 0 => {
-                sockets::have(socket, anyone(ipv6, 0))?;
-            }
-            had => had?,
-        }
+        take_address(at, wanted, |at| sockets::have(socket, at))?;
         let mut at_once = 1;
         // SAFETY: a word of this function's.
         if unsafe { ioctlsocket(socket, FIONBIO, &mut at_once) } != 0 {
@@ -93,12 +77,9 @@ impl Socket {
             .ok_or(super::GONE)
     }
 
-    /// A socket for IPv6 reaches IPv4 too, by addresses that say so.
+    /// Where a datagram for `to` goes, as the host's calls take it.
     fn address(&self, to: SocketAddr) -> Address {
-        Address::of(match to {
-            SocketAddr::V4(to) if self.ipv6 => (to.ip().to_ipv6_mapped(), to.port()).into(),
-            to => to,
-        })
+        Address::of(reaching(self.ipv6, to))
     }
 
     /// Whether the host says when nobody is at the port something was sent to. Only a socket

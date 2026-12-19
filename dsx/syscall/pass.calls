@@ -1,0 +1,111 @@
+# The system calls a guest process makes that a Linux host's own kernel carries out, without the
+# guest's kernel. This file is the list: pass.rs reads it, the filter every guest process starts
+# with is made from it, and nothing else names a call that passes. Every call it does not name
+# goes to the guest's kernel.
+#
+# The guest's kernel checks, and the host's kernel executes. A call is here only when the guest's
+# kernel has nothing left to decide for it: it only uses what the guest's kernel already granted
+# (a descriptor it opened and checked), or only facts the host's kernel owns (its clock, its
+# scheduler, its futex queues). A call that would skip a check of the guest's (SELinux, the
+# guest's own seccomp filters, its debugger), or change a fact the guest's kernel owns (the
+# descriptor table, the memory map, a process id), is never here; pass.rs refuses a list that
+# names one (NEVER in pass.rs).
+#
+# The list is decided by measurement: how often each call is made and what going through the
+# guest's kernel costs it, recorded in docs/RESEARCH.md on develop. The counts come from
+# tools/count_syscalls.py over a trace of a running guest. The first list is the one the design
+# names: reads and writes of opened files and sockets, futex, the clock, and part of memory.
+#
+# Lines:
+#   # ...                                 a note for this file only
+#   NAME X86_64 ARM64 ROUTE [waits] [if WHEN]
+#                                         one call
+#
+# NAME is the call's name in the kernel's tables. X86_64 and ARM64 are its numbers on each
+# processor, - where that processor has none.
+#
+# ROUTE is one of:
+#   host                 the host's kernel carries the call out whatever its arguments are,
+#                        once WHEN holds
+#   fd ARG RIGHT         argument ARG is a descriptor, and the call is the host's when the guest's
+#                        kernel passed that descriptor with RIGHT; otherwise the guest's kernel
+#                        takes it. RIGHT is read, write, read-at, write-at, sync or ioctl.
+#
+# waits says the call may wait, for data or for a word to change. When the guest's kernel wants
+# the thread while the host's kernel has it in such a call, the call ends as Linux ends a call a
+# signal breaks off: it fails with EINTR under a handler that does not ask for it to be made
+# again (SA_RESTART), and is made again otherwise. Any other call is always made again.
+#
+# WHEN, which the filter checks before anything runs, is alternatives joined by |, each a list of
+# tests joined by &:
+#   argN in V,V,...         the low 32 bits of argument N are one of the values
+#   argN & MASK in V,V,...  the low 32 bits of argument N, masked, are one of the values
+#   argN == V               all 64 bits of argument N are V
+#   argN != V               all 64 bits of argument N are not V
+# A call whose WHEN does not hold goes to the guest's kernel.
+
+# Reads and writes of an opened stream: a socket, a pipe, a device. A regular file is never
+# passed for these, because they use the file's position, which the guest's kernel keeps.
+read          0    63   fd 0 read waits
+write         1    64   fd 0 write waits
+readv         19   65   fd 0 read waits
+writev        20   66   fd 0 write waits
+recvfrom      45   207  fd 0 read waits
+sendto        44   206  fd 0 write waits
+recvmsg       47   212  fd 0 read waits
+sendmsg       46   211  fd 0 write waits
+recvmmsg      299  243  fd 0 read waits
+sendmmsg      307  269  fd 0 write waits
+
+# Reads and writes at a place the call names: the file's own position is not used, so the
+# guest's kernel's stays right. -1 as the place of preadv2 and pwritev2 means the position.
+pread64       17   67   fd 0 read-at
+pwrite64      18   68   fd 0 write-at
+preadv        295  69   fd 0 read-at
+pwritev       296  70   fd 0 write-at
+preadv2       327  286  fd 0 read-at   if arg3 != 0xffffffffffffffff
+pwritev2      328  287  fd 0 write-at  if arg3 != 0xffffffffffffffff
+fsync         74   82   fd 0 sync
+fdatasync     75   83   fd 0 sync
+
+# A device's own requests, each command once the guest's kernel allowed it for that descriptor.
+ioctl         16   29   fd 0 ioctl waits
+
+# The host's futex queues: every wait and wake on a word of the process's memory, so that one
+# queue holds all of a word's waiters and a wake always finds them. Not the calls that read a
+# thread's id out of the word (the PI ones: 6, 7, 8, 11, 12 and 13), whose ids are the guest's.
+futex         202  98   host waits  if arg1 & 0x7f in 0,1,3,4,5,9,10
+futex_waitv   449  449  host waits
+futex_wake    454  454  host
+futex_wait    455  455  host waits
+futex_requeue 456  456  host
+
+# The host's own restarts. A timed wait of the host's that the guest's kernel broke off goes on
+# with the deadline the host's kernel kept for it. The guest's kernel makes its own calls again
+# itself, without this instruction, so here it is only ever the host's.
+restart_syscall 219 128 host
+
+# The clocks the guest's kernel reads are the host's own: its monotonic clock and its wall clock
+# (CLOCK_REALTIME, CLOCK_MONOTONIC and their coarse forms, 0, 1, 5 and 6). The clocks of
+# processor time and the time since boot are the guest's own. Setting the wall clock never
+# passes (NEVER in pass.rs). The time zone gettimeofday also gives is the one settimeofday set in
+# the guest's kernel, so a call that asks for it goes there.
+clock_gettime 228  113  host  if arg0 in 0,1,5,6
+clock_getres  229  114  host  if arg0 in 0,1,5,6
+gettimeofday  96   169  host  if arg1 == 0
+time          201  -    host
+
+# The host's scheduler runs every guest thread.
+sched_yield   24   124  host
+getcpu        309  168  host
+rseq          334  293  host
+membarrier    324  283  host
+
+# Which pages are in memory is the host's to say and to change, as for any of its programs.
+# Advice that changes what a page holds (MADV_DONTNEED, MADV_FREE, MADV_REMOVE and the rest) is
+# the guest's kernel's, which owns the memory map.
+madvise       28   233  host  if arg2 in 0,1,2,3,20,21
+mincore       27   232  host
+
+# The host's entropy.
+getrandom     318  278  host

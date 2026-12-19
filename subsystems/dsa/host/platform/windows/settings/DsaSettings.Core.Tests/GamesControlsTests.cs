@@ -123,7 +123,7 @@ public class GamesControlsTests
         var controllers = vm.WatchControllersAsync(turns, stop.Token);
         var apps = vm.WatchAppsAsync(turns, stop.Token);
         static int Count(ListedStream stream, string args) => stream.Asked.Count(a => a == args);
-        for (var i = 0; i < 100 && stream.Asked.Count < 2; i++)
+        for (var i = 0; i < 1000 && stream.Asked.Count < 2; i++)
         {
             await Task.Delay(10);
         }
@@ -135,7 +135,9 @@ public class GamesControlsTests
         Assert.Equal(1, Count(stream, "games watch --json"));
         // A status starts each once more.
         turns.Tell(new StatusNews(StatusNewsKind.Status));
-        for (var i = 0; i < 100 && stream.Asked.Count < 4; i++)
+        // Wait for each restart itself, not for a total, and long enough for a busy runner:
+        // the watches wake on the status, and one can be scheduled well after the other.
+        for (var i = 0; i < 1000 && (Count(stream, "gamepads watch --json") < 2 || Count(stream, "games watch --json") < 2); i++)
         {
             await Task.Delay(10);
         }

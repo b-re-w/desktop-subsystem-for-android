@@ -5,8 +5,8 @@
 // The platform's constants keep the names its headers give them.
 #![allow(non_upper_case_globals)]
 
-use crate::partition::{self, Left, Ran};
-use crate::x86_64::{Reg, Value};
+use crate::partition::{self, Ran};
+use crate::x86_64::{Left, Reg, Value, TOP_TABLE, X64};
 use crate::{Error, SyscallTrap};
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -176,6 +176,15 @@ unsafe impl Send for Registers {}
 // SAFETY: the partition runs code only in the memory it is given.
 unsafe impl partition::Hypervisor for Partition {
     type Saved = Registers;
+    type Reg = Reg;
+    type Value = Value;
+    type Left = Left;
+    type Format = X64;
+    type Affinity = ();
+
+    const BOUND: bool = false;
+    const FORGETS_FIRST: bool = false;
+    const GRAIN: u64 = 0x1000;
 
     fn available() -> bool {
         let mut present = 0i32;
@@ -305,6 +314,11 @@ unsafe impl partition::Hypervisor for Partition {
         Ok(())
     }
 
+    /// A processor goes with its partition.
+    fn unmake(&self, _index: u32) -> Result<(), Error> {
+        Ok(())
+    }
+
     fn cancel(&self, index: u32) -> Result<(), Error> {
         // SAFETY: the call takes plain values, and the processor exists.
         check("WHvCancelRunVirtualProcessor", unsafe {
@@ -344,7 +358,7 @@ unsafe impl partition::Hypervisor for Partition {
         self.set_area(index, &saved.area)
     }
 
-    fn run(&self, index: u32) -> Result<Ran, Error> {
+    fn run(&self, index: u32) -> Result<Ran<Left>, Error> {
         let mut context = WHV_RUN_VP_EXIT_CONTEXT::default();
         // SAFETY: the buffer is the exit context the call fills, of the size given.
         check("WHvRunVirtualProcessor", unsafe {
@@ -367,11 +381,17 @@ unsafe impl partition::Hypervisor for Partition {
                 }
                 // The page tables lead to a page the host has nothing for (any more). The
                 // code's own address is known on Intel's processors only.
-                WHvRunVpExitReasonMemoryAccess => Ran::Memory {
-                    at: context.Anonymous.MemoryAccess.Gpa,
-                    reason: context.ExitReason,
+                WHvRunVpExitReasonMemoryAccess => {
+                    let at = context.Anonymous.MemoryAccess.Gpa;
+                    let reason = context.ExitReason;
+                    Ran::Memory {
+                        at,
+                        unless: Left::Memory { at, reason },
+                    }
+                }
+                WHvRunVpExitReasonCanceled => Ran::Canceled {
+                    stopped: Left::Stopped { at },
                 },
-                WHvRunVpExitReasonCanceled => Ran::Canceled { at },
                 WHvRunVpExitReasonX64Halt => Ran::Left(Left::Halted { at }),
                 WHvRunVpExitReasonException => {
                     let exception = &context.Anonymous.VpException;
@@ -386,6 +406,22 @@ unsafe impl partition::Hypervisor for Partition {
                 reason => Ran::Left(Left::Broken { reason }),
             }
         })
+    }
+
+    /// Giving a processor its top table is what makes it forget, as on real hardware.
+    fn forget(&self, index: u32) -> Result<Option<u64>, Error> {
+        partition::Hypervisor::set(self, index, &[(Reg::Cr3, Value::Word(TOP_TABLE))])?;
+        Ok(None)
+    }
+
+    fn stopped(&self, index: u32) -> Result<Left, Error> {
+        let at = partition::Hypervisor::get(self, index, &[Reg::Rip])?[0];
+        Ok(Left::Stopped { at })
+    }
+
+    /// A page fault on an entry that is there.
+    fn outdated(left: &Left) -> bool {
+        matches!(left, Left::Exception { vector: 14, code, .. } if code & 1 != 0)
     }
 
     fn get(&self, index: u32, registers: &[Reg]) -> Result<Vec<u64>, Error> {
