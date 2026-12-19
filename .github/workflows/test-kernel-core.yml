@@ -4,12 +4,13 @@
 # The architecture is being written. Its configuration must pass; the steps after it show how
 # far the build gets and do not fail the job until the kernel links.
 #
-# Three kernels are built, each in a job of its own with its own compiler cache, and each
+# Four kernels are built, each in a job of its own with its own compiler cache, and each
 # Windows job starts when the kernel it runs is built, not when all three are:
 #
 #   build (the kernel) -> linux, windows
 #   build-tests (the kernel that tests itself) -> windows-tests
 #   build-android (the kernel with Android's options) -> windows-binder
+#   build-arm64 (the kernel for ARM64 hosts) -> linux-arm64, windows-arm64-kernel
 #   windows-arm64 needs no kernel and starts at once.
 
 name: Core kernel test
@@ -286,6 +287,239 @@ jobs:
         run: |
           find dsx/target -type f \( -name '*.exe' -o -name '*.pdb' \) -delete 2>/dev/null || true
           find dsx/target/*/deps dsx/target/*/examples dsx/target/*/ -maxdepth 1 -type f -perm -u+x ! -name '*.so' ! -name '*.d' -delete 2>/dev/null || true
+          du -sh dsx/target ~/.cargo/registry ~/.cargo/git 2>/dev/null || true
+
+      - name: Keep the cargo cache
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
+
+  # The kernel for ARM64 hosts, built on an ARM64 runner: the kernel is the host processor's own
+  # code, so it is compiled natively there, as the x86-64 one is on x86-64.
+  build-arm64:
+    name: Build the core's kernel (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      DSX_KERNEL_ARCH: arm64
+      DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out-arm64
+      DSX_KERNEL_KEEP_GOING: ${{ inputs.keep_going && '1' || '' }}
+      # The kernel under test carries one program, tests/init_arm64.S, as its /init.
+      DSX_KERNEL_TEST_INIT: "1"
+      CCACHE_DIR: ${{ github.workspace }}/.scratch/kernel-core/ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "1"
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+      CCACHE_COMPRESS: "1"
+      CCACHE_MAXSIZE: 400M
+      KBUILD_BUILD_TIMESTAMP: "2000-01-01 00:00:00 UTC"
+      KBUILD_BUILD_USER: dsx
+      KBUILD_BUILD_HOST: ci
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the build tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q clang lld llvm flex bison bc libelf-dev pahole ccache
+
+      - name: Take the kernel's source from the cache
+        uses: actions/cache@v4
+        with:
+          path: .scratch/kernel-core/src
+          key: core-kernel-source-${{ hashFiles('dsx/kernel/linux/revision') }}
+
+      - name: Take the compiler's cache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .scratch/kernel-core/ccache
+          key: core-kernel-ccache-build-arm64-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'dsa/kernel/**') }}
+          restore-keys: |
+            core-kernel-ccache-build-arm64-${{ hashFiles('dsx/kernel/linux/revision') }}-
+            core-kernel-ccache-build-arm64-
+
+      - name: Fetch the source if it is not there, and put the compiler cache to use
+        run: bash .github/scripts/kernel/core-build.sh setup
+
+      - name: Configure the kernel
+        run: |
+          dsx/kernel/linux/build.sh config
+          grep -c '=y' "$DSX_KERNEL_OUT/.config"
+
+      - name: Compile and link the kernel
+        run: bash .github/scripts/kernel/core-build.sh build
+
+      # The host process loads this file: a position independent ARM64 image with its entry
+      # point, whose only relocations are the image's address plus a constant.
+      - name: Check what was linked
+        run: |
+          kernel="$DSX_KERNEL_OUT/vmlinux"
+          llvm-readelf -h "$kernel" | grep -E "Type:|Machine:|Entry point"
+          need() { grep -qE "$1" "$2" || { echo "the kernel has no $3"; exit 1; }; }
+          llvm-readelf -h "$kernel" > "$RUNNER_TEMP/header"
+          llvm-readelf -r "$kernel" > "$RUNNER_TEMP/relocations"
+          llvm-nm "$kernel" > "$RUNNER_TEMP/symbols"
+          need "Type:.*DYN" "$RUNNER_TEMP/header" "position independent image"
+          need "Machine:.*AArch64" "$RUNNER_TEMP/header" "ARM64 code"
+          need "R_AARCH64_RELATIVE" "$RUNNER_TEMP/relocations" "relocations of the image's address plus a constant"
+          need " [Tt] hosted_start$" "$RUNNER_TEMP/symbols" "hosted_start"
+          need " [Tt] start_kernel$" "$RUNNER_TEMP/symbols" "start_kernel"
+          if llvm-nm -u "$kernel" | grep -q .; then
+            echo "the kernel has undefined symbols:"; llvm-nm -u "$kernel"; exit 1
+          fi
+          echo "relocations for the host process to apply: $(grep -c R_AARCH64_ "$RUNNER_TEMP/relocations")"
+          grep -o "R_AARCH64_[A-Z0-9_]*" "$RUNNER_TEMP/relocations" | sort | uniq -c
+          if grep -o "R_AARCH64_[A-Z0-9_]*" "$RUNNER_TEMP/relocations" | grep -qv "^R_AARCH64_RELATIVE$"; then
+            echo "the kernel has relocations the host process does not apply" >&2
+            exit 1
+          fi
+          llvm-size "$kernel"
+
+      # The same image is run on Linux and on Windows by the jobs below.
+      - name: Upload the kernel
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-kernel-arm64-image
+          path: .scratch/kernel-core/out-arm64/vmlinux
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Keep the compiler's cache
+        if: ${{ !cancelled() && steps.ccache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .scratch/kernel-core/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+  linux-arm64:
+    name: Start the core's kernel in a host process (linux, arm64)
+    needs: build-arm64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out-arm64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Take the cargo cache
+        id: cargo
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: core-kernel-cargo-linux-arm64-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-${{ hashFiles('dsx/**/*.rs', 'dsx/**/Cargo.toml') }}
+          restore-keys: |
+            core-kernel-cargo-linux-arm64-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-
+            core-kernel-cargo-linux-arm64-${{ runner.os }}-
+
+      - name: Install the tools that read the kernel
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q llvm
+
+      # The runner image has no Rust for ARM64 Linux of its own.
+      - name: Install Rust
+        run: |
+          if ! command -v cargo > /dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Download the kernel
+        uses: actions/download-artifact@v4
+        with:
+          name: core-kernel-arm64-image
+          path: .scratch/kernel-core/out-arm64
+
+      - name: Test the kernel and the packages around it
+        working-directory: dsx
+        run: cargo test -q --no-fail-fast -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-files -p dsx-syscall -p dsx-hal
+
+      - name: Enter the kernel in a host process
+        working-directory: dsx
+        run: |
+          cargo build -q -p dsx-kernel --example enter
+          bash ../.github/scripts/kernel/enter.sh "timeout 120" target/debug/examples/enter "$DSX_KERNEL_OUT/vmlinux"
+
+      - name: Drop what the cache does not need
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        run: |
+          find dsx/target/*/deps dsx/target/*/examples dsx/target/*/ -maxdepth 1 -type f -perm -u+x ! -name '*.so' ! -name '*.d' -delete 2>/dev/null || true
+          du -sh dsx/target ~/.cargo/registry ~/.cargo/git 2>/dev/null || true
+
+      - name: Keep the cargo cache
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
+
+  windows-arm64-kernel:
+    name: Start the core's kernel in a host process (windows, arm64)
+    needs: build-arm64
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Take the cargo cache
+        id: cargo
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: core-kernel-cargo-windows-arm64-run-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-${{ hashFiles('dsx/**/*.rs', 'dsx/**/Cargo.toml') }}
+          restore-keys: |
+            core-kernel-cargo-windows-arm64-run-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-
+            core-kernel-cargo-windows-arm64-run-${{ runner.os }}-
+
+      # The runner image has no Rust for Windows on ARM64 of its own.
+      - name: Install Rust
+        shell: pwsh
+        run: |
+          if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+            Invoke-WebRequest https://win.rustup.rs/aarch64 -OutFile "$env:RUNNER_TEMP\rustup-init.exe"
+            & "$env:RUNNER_TEMP\rustup-init.exe" -y --profile minimal
+            "$env:USERPROFILE\.cargo\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          }
+
+      - name: Download the kernel
+        uses: actions/download-artifact@v4
+        with:
+          name: core-kernel-arm64-image
+          path: .scratch/kernel-core/out-arm64
+
+      - name: Test the kernel and the packages around it
+        working-directory: dsx
+        run: cargo test -q --no-fail-fast -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-files -p dsx-syscall -p dsx-hal
+
+      - name: Enter the kernel in a host process
+        working-directory: dsx
+        run: |
+          cargo build -q -p dsx-kernel --example enter
+          bash ../.github/scripts/kernel/enter.sh "../.github/scripts/kernel/timed.sh 120" target/debug/examples/enter.exe ../.scratch/kernel-core/out-arm64/vmlinux
+
+      - name: Drop what the cache does not need
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        run: |
+          find dsx/target -type f \( -name '*.exe' -o -name '*.pdb' \) -delete 2>/dev/null || true
           du -sh dsx/target ~/.cargo/registry ~/.cargo/git 2>/dev/null || true
 
       - name: Keep the cargo cache
