@@ -249,6 +249,7 @@ pub mod clipboard;
 pub mod compositor;
 pub mod computer_identity;
 pub mod console_log;
+pub mod data_disk;
 pub mod data_reset;
 pub mod device_crash;
 pub mod device_identity;

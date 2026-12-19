@@ -18,6 +18,8 @@ pub(super) enum For {
     Reading,
     Writing,
     Both,
+    /// Read and written past the host's cache.
+    Direct,
     /// Its times and whether it may be written.
     Changing,
 }
@@ -25,11 +27,12 @@ pub(super) enum For {
 pub(super) fn open(path: &Path, purpose: For) -> Result<File> {
     OpenOptions::new()
         .read(!matches!(purpose, For::Writing))
-        .write(matches!(purpose, For::Writing | For::Both))
+        .write(matches!(purpose, For::Writing | For::Both | For::Direct))
         .custom_flags(match purpose {
             For::Looking | For::Changing => libc::O_PATH,
             // A pipe would otherwise wait for its other end; `about` then refuses it.
             For::Reading | For::Writing | For::Both => libc::O_NONBLOCK,
+            For::Direct => libc::O_NONBLOCK | libc::O_DIRECT,
         })
         .open(path)
 }

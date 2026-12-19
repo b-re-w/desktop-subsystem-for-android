@@ -77,7 +77,26 @@ them. For that an EROFS image is not compressed, its blocks are 4096 bytes, and 
 is in a block of its own (`mkfs.erofs -b4096 -Enoinline_data`, as `tests/disk.sh` makes one).
 `hosted_disk_writable=` names a disk the guest may write in the same way. It has no `dax`, and what
 was written is on the host's disk once the guest flushed it. What the guest discards takes no room
-there any more.
+there any more. Its file is read and written past the host's cache, in whole pages, so only the
+kernel's cache holds it in memory. When the host gives a key for the disk
+(`dsx-process-kernel --disk-key <name>`, the key's 32 bytes first on the process's input), every
+page of it is encrypted on the host's disk with AES-256-XTS, and nothing a file system keeps there,
+names and sizes included, is plain text. `tests/encrypt-disk.py` encrypts a disk the same way.
+
+The guest's data is the file system `hosted_data` (`fs/data.c`), laid over a folder of an ext4:
+`mount -t hosted_data -o contents=<folder>/<path> <the ext4's folder> /data`. Names, owners,
+modes, labels, extended attributes, ACLs, quotas and the keys and rules of encryption stay in the
+ext4, which gets every call about them. What a regular file holds is in a file of the host's folder
+under `<path>`, named after the file's inode (`<number / 4096>/<number>`, in hexadecimal), and
+encrypted as ext4 would keep it on its own disk, with the file's key. Those files are read and
+written past the host's cache. What `read()` returns is decrypted in a page that the call takes for
+its own time; a page a program maps is in that program's memory, and the kernel keeps neither. A
+fault reads ahead as the kernel does for a mapped file, into the faulting program's memory as well,
+and `/proc/self/mountstats` says how many times the host's files were read. The
+bytes written reach the host's disk before ext4's length points at them, and the host's file of a
+removed file is emptied, for the next file of its number, once ext4's disk has the removal.
+How large `/data` is and how much is free are the host's disk's. The ext4 is mounted without
+`inlinecrypt`, and a guest's policy names the file system `hosted_data` with `fs_use_xattr`.
 
 A program of the guest reaches one of the host through the device `/dev/host-<name>`
 (`net/link.c`), which is there for each name the host process was given

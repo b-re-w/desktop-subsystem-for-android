@@ -1109,7 +1109,7 @@ fn fr26_the_pattern_decoders_pictures_are_the_bars_out_of_a_padded_surface() {
         let pictures = decoder
             .decode(Packet {
                 id: 7,
-                data: vec![0, 0, 0, 1, 0x65],
+                data: vec![0, 0, 0, 1, 0x65].into(),
                 codec_config: false,
                 timestamp_us: 0,
             })
