@@ -44,6 +44,10 @@ pub(crate) unsafe fn map_fixed(
 /// without copying them. `from` keeps an empty mapping of the same kind when `keep` says so, and
 /// has nothing there otherwise ([`unmap`]).
 ///
+/// `from` is never free while this runs: the host keeps its mapping as the pages leave, and
+/// [`unmap`] then replaces that in one step. Were the addresses free between the two calls,
+/// another thread's mapping could land on them, and the empty mapping would take its place.
+///
 /// The host moves only what one mapping of its holds; pages that came to lie side by side from
 /// different places may be in several, and then move one by one.
 ///
@@ -52,9 +56,7 @@ pub(crate) unsafe fn map_fixed(
 /// Both ranges are the caller's; `from` is private memory of this process.
 pub(crate) unsafe fn move_pages(from: u64, len: u64, to: u64, keep: bool) -> Result<()> {
     let call = |from: u64, len: u64, to: u64| {
-        let flags = libc::MREMAP_MAYMOVE
-            | libc::MREMAP_FIXED
-            | if keep { libc::MREMAP_DONTUNMAP } else { 0 };
+        let flags = libc::MREMAP_MAYMOVE | libc::MREMAP_FIXED | libc::MREMAP_DONTUNMAP;
         // SAFETY: the caller's contract.
         let moved = unsafe {
             libc::mremap(
@@ -83,7 +85,8 @@ pub(crate) unsafe fn move_pages(from: u64, len: u64, to: u64, keep: bool) -> Res
     if keep {
         return Ok(());
     }
-    // The host left the addresses free: they get an empty mapping, as any the process lets go.
+    // The addresses keep the pages' old mapping, empty now: the empty mapping of any address the
+    // process lets go takes its place, with nothing set aside for it.
     // SAFETY: the caller's contract; nothing is there any more.
     unsafe { unmap(from, len) }
 }

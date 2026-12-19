@@ -12,6 +12,11 @@
 //!
 //! A processor of the kernel is a thread of the host process. Which one a thread is, is the
 //! thread's own ([`processor`]); the kernel's first processor is the thread that enters it.
+//!
+//! The timer goes off on time, not on the host's next clock tick: the guest's ticks, its time
+//! slices, its sleeps and every timer of its apps are this one timer. How the timer's thread
+//! sleeps until a time is the host's (`host::Alarm`), since a host's ordinary timed wait may
+//! end only on its clock's tick.
 
 use std::cell::Cell;
 use std::io;
@@ -55,8 +60,9 @@ pub(crate) struct Shared {
     /// never misses one; taken by the kernel without it.
     pending: Box<[AtomicU64]>,
     asked: Mutex<Asked>,
-    /// A processor asked for another time, or the kernel is gone.
-    changed: Condvar,
+    /// What the timer's thread sleeps on: rung when a processor asked for another time, or the
+    /// kernel is gone.
+    changed: host::Alarm,
     /// An interrupt waits for the processor of the same number.
     raised: Box<[Condvar]>,
 }
@@ -110,7 +116,7 @@ impl Shared {
     pub(crate) fn timer(&self, nanoseconds: u64) {
         let due = (nanoseconds != 0).then(|| Instant::now() + Duration::from_nanos(nanoseconds));
         self.asked().due[processor()] = due;
-        self.changed.notify_one();
+        self.changed.ring();
     }
 
     /// Returns when an interrupt waits for the calling thread's processor.
@@ -136,14 +142,10 @@ impl Shared {
                 .filter_map(|(processor, due)| due.map(|due| (due, processor)))
                 .min();
             let Some((due, processor)) = first else {
-                asked = self
-                    .changed
-                    .wait(asked)
-                    .unwrap_or_else(|held| held.into_inner());
+                asked = self.changed.wait(asked, &self.asked, None);
                 continue;
             };
-            let now = Instant::now();
-            if now >= due {
+            if Instant::now() >= due {
                 asked.due[processor] = None;
                 self.pending[processor].fetch_or(INTERRUPT_TIMER, Ordering::AcqRel);
                 self.raised[processor].notify_all();
@@ -152,10 +154,7 @@ impl Shared {
                 crate::start::interrupted(processor);
                 continue;
             }
-            asked = match self.changed.wait_timeout(asked, due - now) {
-                Ok((asked, _)) => asked,
-                Err(held) => held.into_inner().0,
-            };
+            asked = self.changed.wait(asked, &self.asked, Some(due));
         }
     }
 }
@@ -175,7 +174,7 @@ impl Time {
                 due: vec![None; processors].into(),
                 over: false,
             }),
-            changed: Condvar::new(),
+            changed: host::Alarm::new()?,
             raised: (0..processors).map(|_| Condvar::new()).collect(),
         });
         let keeper = std::thread::Builder::new()
@@ -203,7 +202,7 @@ impl Time {
 impl Drop for Time {
     fn drop(&mut self) {
         self.shared.asked().over = true;
-        self.shared.changed.notify_one();
+        self.shared.changed.ring();
         if let Some(keeper) = self.keeper.take() {
             let _ = keeper.join();
         }

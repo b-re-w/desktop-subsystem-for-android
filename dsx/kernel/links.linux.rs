@@ -8,7 +8,9 @@
 //!
 //! A program of the host that the guest reaches answers at a Unix socket, at the path its place
 //! names. Linux says who has the other end of a connected socket (`SO_PEERCRED`), so the program
-//! is checked to be its keeper's before the guest has the connection.
+//! is checked to be its keeper's before the guest has the connection. In a container, whose user
+//! namespace shows root as it shows every user it does not map, the program that started the
+//! container says whether the other end is the host's service: it is outside the namespace.
 //!
 //! A program of the host that starts again says so by connecting once to a socket of this
 //! process's beside its own, `<its folder>/<name>.listens` ([`super::listens_name`]): Linux
@@ -545,27 +547,32 @@ fn wait_for_room(fd: &OwnedFd) {
 }
 
 /// The user that the host's own service runs as (root), as this process's user namespace shows
-/// it. A namespace that does not map root shows every user it does not map as one, the overflow
-/// user: there the service is told apart by its place, in a folder that only it can write to.
-fn root_here() -> u32 {
-    let mapped = std::fs::read_to_string("/proc/self/uid_map")
-        .ok()
-        .and_then(|map| {
-            map.lines().find_map(|line| {
-                let mut words = line.split_whitespace().map(|word| word.parse::<u32>().ok());
-                let (inside, outside, count) = (words.next()??, words.next()??, words.next()??);
-                (outside == 0 && count > 0).then_some(inside)
-            })
-        });
-    mapped.unwrap_or_else(|| {
-        std::fs::read_to_string("/proc/sys/kernel/overflowuid")
-            .ok()
-            .and_then(|it| it.trim().parse().ok())
-            .unwrap_or(65534)
+/// it, where the namespace maps root. `None` where it does not: there Linux shows root and every
+/// other user the namespace does not map as one user, the overflow user, so who connected cannot
+/// tell the service apart ([`kept_by`]).
+fn root_here() -> Option<u32> {
+    root_in(&std::fs::read_to_string("/proc/self/uid_map").ok()?)
+}
+
+/// Who root is inside a namespace of the user map `map` (`/proc/<pid>/uid_map`), where it maps
+/// root.
+fn root_in(map: &str) -> Option<u32> {
+    map.lines().find_map(|line| {
+        let mut words = line.split_whitespace().map(|word| word.parse::<u32>().ok());
+        let (inside, outside, count) = (words.next()??, words.next()??, words.next()??);
+        (outside == 0 && count > 0).then_some(inside)
     })
 }
 
 /// Whether the other side of the connected `fd` belongs to `keeper`, by Linux's own word.
+///
+/// For the host's service in a namespace that does not map root (a container), the user Linux
+/// shows here is the same for root and for every other user the namespace does not map, so it
+/// is not asked. The connection goes to the program that started the container, which is
+/// outside the namespace and sees who the other side really is
+/// (`dsx_kernel::pressure::CHECK_SERVICE`), once for each connection. Where no such program can
+/// be asked, nobody is the service. The service's place is also in a folder that only it can
+/// write to.
 fn kept_by(fd: RawFd, keeper: Keeper) -> bool {
     let mut who = libc::ucred {
         pid: 0,
@@ -587,7 +594,10 @@ fn kept_by(fd: RawFd, keeper: Keeper) -> bool {
         && match keeper {
             // SAFETY: the call only answers.
             Keeper::User => who.uid == unsafe { libc::geteuid() },
-            Keeper::Service => who.uid == root_here(),
+            Keeper::Service => match root_here() {
+                Some(root) => who.uid == root,
+                None => crate::pressure::service_at(fd) == Some(true),
+            },
         }
 }
 
@@ -1095,6 +1105,42 @@ impl Listening {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr49_root_is_told_by_its_user_only_where_the_namespace_maps_it() {
+        // The host's own namespace, and one that maps root to itself.
+        assert_eq!(root_in("         0          0 4294967295\n"), Some(0));
+        assert_eq!(root_in("0 0 1\n1000 1000 1\n"), Some(0));
+        // A container that maps only its user: root shows as the overflow user, as every
+        // other user it does not map, so no user here is root.
+        assert_eq!(root_in("1000 1000 1\n"), None);
+        assert_eq!(root_in("0 100000 65536\n"), None);
+        assert_eq!(root_in(""), None);
+    }
+
+    #[test]
+    fn fr49_in_a_container_nobody_is_the_service_unless_its_starter_says_so() {
+        // No starter gave this test a socket to ask over: whoever is at the other end, the
+        // starter's word is missing, and no user's word stands in for it.
+        let mut ends = [0; 2];
+        // SAFETY: `ends` has room for both.
+        let made = unsafe {
+            libc::socketpair(
+                libc::AF_UNIX,
+                libc::SOCK_STREAM | libc::SOCK_CLOEXEC,
+                0,
+                ends.as_mut_ptr(),
+            )
+        };
+        assert_eq!(made, 0);
+        // SAFETY: made just now, and this test's own.
+        let (one, _other) =
+            unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+        assert_eq!(crate::pressure::service_at(one.as_raw_fd()), None);
+        if root_here().is_none() {
+            assert!(!kept_by(one.as_raw_fd(), Keeper::Service));
+        }
+    }
 
     #[test]
     fn fr49_a_program_says_it_listens_again_beside_its_own_socket() {
