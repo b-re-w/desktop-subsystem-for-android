@@ -1,7 +1,8 @@
 # Makes the build environment for the kernel's compile check (`compile-check.ps1 kernel-c`):
 # a WSL distribution of its own, dsx-kernel-build, from Canonical's Ubuntu 24.04 image, with the
-# packages the "Core kernel test" workflow installs, the kernel's source at the pinned revision,
-# its configuration and its generated headers. Everything is in the main checkout's
+# packages the "Core kernel test" workflow installs and the ARM64 cross compiler, the kernel's
+# source at the pinned revision, and its configuration and generated headers for each processor
+# the kernel is built for (x86_64 and arm64). Everything is in the main checkout's
 # .scratch/kernel-toolchain/; the distribution's disk is there too. The user's own WSL
 # distributions and .wslconfig are not touched.
 #
