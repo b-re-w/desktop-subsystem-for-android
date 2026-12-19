@@ -191,6 +191,78 @@ fn fr49_an_unmapped_page_of_its_own_is_parked_and_moves_where_it_is_mapped_next(
     assert!(nothing_at(g.at));
 }
 
+/// Has a new empty mapping at `address` if nothing is there at this moment, as a thread of the
+/// process that maps anywhere the host chooses may get. The address, when it was free.
+fn take_if_free(address: u64) -> Option<u64> {
+    // SAFETY: a new mapping only where nothing of this process is; nothing is touched.
+    let at = unsafe {
+        libc::mmap(
+            address as *mut libc::c_void,
+            PAGE as usize,
+            libc::PROT_NONE,
+            libc::MAP_PRIVATE
+                | libc::MAP_ANONYMOUS
+                | libc::MAP_NORESERVE
+                | libc::MAP_FIXED_NOREPLACE,
+            -1,
+            0,
+        )
+    };
+    if at == libc::MAP_FAILED {
+        return None;
+    }
+    if at as u64 == address {
+        return Some(address);
+    }
+    // A host from before the flag takes the address as a hint only, and placed it elsewhere.
+    // SAFETY: the mapping made above, which nothing uses.
+    unsafe { libc::munmap(at, PAGE as usize) };
+    None
+}
+
+#[test]
+fn fr49_a_parked_page_that_moves_never_leaves_its_address_free() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const MOVES: u32 = 10_000;
+    let mut g = guest();
+    let (here, there) = (g.at, g.at + 8 * PAGE);
+    g.space.apply([own(here, 1, 5 * PAGE)]).unwrap();
+    fill(here, 6);
+    // Another thread maps wherever it finds room, as the C library and a new thread's stack do:
+    // it tries the two addresses the page moves between, all the while the page moves.
+    let done = Arc::new(AtomicBool::new(false));
+    let taker = {
+        let done = done.clone();
+        std::thread::spawn(move || {
+            while !done.load(Ordering::Relaxed) {
+                if let Some(taken) = take_if_free(here).or_else(|| take_if_free(there)) {
+                    return Some(taken);
+                }
+            }
+            None
+        })
+    };
+    let mut at = here;
+    for _ in 0..MOVES {
+        let next = if at == here { there } else { here };
+        g.space
+            .apply([
+                Change::Unmap {
+                    guest: at,
+                    pages: 1,
+                },
+                own(next, 1, 5 * PAGE),
+            ])
+            .unwrap();
+        at = next;
+    }
+    done.store(true, Ordering::Relaxed);
+    assert_eq!(taker.join().unwrap(), None);
+    assert_eq!(read(at), page(6));
+    let left = if at == here { there } else { here };
+    assert!(nothing_at(left));
+}
+
 #[test]
 fn fr49_a_page_of_its_own_that_something_is_mapped_over_keeps_its_bytes_on_the_shelf() {
     let mut g = guest();
