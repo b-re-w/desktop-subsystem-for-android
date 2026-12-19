@@ -19,6 +19,8 @@
 //! - [`kernel`]: how the kernel's process starts such a process and reaches it.
 //! - [`layout`]: where everything of a guest process's host process is among the host's own
 //!   pages of the process, on a host whose guest processes run with no compartment.
+//! - `registers`: a guest thread's registers on the processor this is built for, as the kernel
+//!   keeps them and as its compartment does.
 //! - [`session`]: a guest's session as the host sees it: its states and the rules that move it
 //!   from one to the next.
 //! - [`sign`]: the user's sign-in for a proxy that asks for it, made beside the container.
@@ -28,27 +30,48 @@
 pub mod awake;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod contain;
-#[cfg(any(all(windows, target_arch = "x86_64"), target_os = "linux"))]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    target_os = "linux"
+))]
 pub mod devices;
 pub mod follower;
-#[cfg(any(all(windows, target_arch = "x86_64"), target_os = "linux"))]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    target_os = "linux"
+))]
 pub mod guest;
-#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 pub mod guests;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod kernel;
 pub mod layout;
-#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 mod names;
-#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 mod proxy;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[path = "registers_x86_64.rs"]
+mod registers;
+#[cfg(all(windows, target_arch = "aarch64"))]
+#[path = "registers_aarch64.rs"]
+mod registers;
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "service_pipe.mingw.rs"]
 mod service_pipe;
 pub mod session;
 #[cfg(windows)]
 pub mod sign;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod socket;
 mod start;
 #[cfg(windows)]

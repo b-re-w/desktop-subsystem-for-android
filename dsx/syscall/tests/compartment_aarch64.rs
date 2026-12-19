@@ -1,10 +1,10 @@
 //! Unmodified ARM64 code in a compartment: its system calls reach the host, it reaches no memory
 //! but what is attached, and it sees the host's own processor.
 //!
-//! These need the computer's hypervisor, and a program signed with the entitlement to use it.
-//! Where either is missing (the hosted CI runners have no hypervisor), each test says so and
-//! passes without running.
-#![cfg(all(target_os = "macos", target_arch = "aarch64"))]
+//! These need the computer's hypervisor, and on macOS a program signed with the entitlement to
+//! use it. Where either is missing (the hosted CI runners have no hypervisor), each test says so
+//! and passes without running.
+#![cfg(all(target_arch = "aarch64", any(windows, target_os = "macos")))]
 
 use dsx_syscall::aarch64::{self, Reg};
 use dsx_syscall::{Access, Compartment, Exit, Pages, SyscallTrap};
@@ -336,11 +336,19 @@ fn fr48_a_threads_vector_registers_are_read_and_written_from_outside() {
         .thread(CODE_AT, DATA_AT + 0x1000)
         .expect("a thread");
     assert_eq!(thread.run().unwrap(), Exit::Syscall);
-    let mut area = thread.extended().unwrap();
-    assert_eq!(area.len(), aarch64::FPSIMD_LEN);
-    assert_eq!(area[16..24], 0x42_u64.to_le_bytes());
+    let area = thread.extended().unwrap();
+    // The records of a signal's frame: fpsimd_context first.
+    assert_eq!(area[..4], aarch64::FPSIMD_MAGIC.to_le_bytes());
+    let mut vectors = aarch64::Vectors::from_records(&area, sve_length(&area)).unwrap();
+    assert_eq!(vectors.v[1][..8], 0x42_u64.to_le_bytes());
 
-    area[16..24].copy_from_slice(&0x99_u64.to_le_bytes());
+    vectors.v[1][..8].copy_from_slice(&0x99_u64.to_le_bytes());
+    if let Some(sve) = &mut vectors.sve {
+        // Z1's low bits are V1.
+        let at = usize::from(sve.length);
+        sve.registers[at..at + 8].copy_from_slice(&0x99_u64.to_le_bytes());
+    }
+    let area = vectors.records();
     assert!(thread.set_extended(&area).unwrap());
     assert!(!thread.set_extended(&area[..100]).unwrap());
     assert_eq!(thread.run().unwrap(), Exit::Syscall);
@@ -351,7 +359,19 @@ fn fr48_a_threads_vector_registers_are_read_and_written_from_outside() {
     let fresh = compartment
         .thread(CODE_AT, DATA_AT + 0x1000)
         .expect("a thread");
-    assert!(fresh.extended().unwrap().iter().all(|&byte| byte == 0));
+    let area = fresh.extended().unwrap();
+    let length = sve_length(&area);
+    assert_eq!(
+        aarch64::Vectors::from_records(&area, length),
+        Some(aarch64::Vectors::zero(length))
+    );
+}
+
+/// The length of the SVE registers that an area of a thread's records says it has, if any.
+fn sve_length(area: &[u8]) -> Option<u16> {
+    let at = aarch64::FPSIMD_RECORD;
+    let sve = area.get(at..at + 10)?;
+    (sve[..4] == aarch64::SVE_MAGIC.to_le_bytes()).then(|| u16::from_le_bytes([sve[8], sve[9]]))
 }
 
 #[test]
@@ -391,6 +411,7 @@ fn fr48_a_hardware_breakpoint_the_kernel_sets_is_met() {
 }
 
 /// The value of a sysctl of the host's that is a number, or `None` where there is none.
+#[cfg(target_os = "macos")]
 fn sysctl(name: &str) -> Option<i64> {
     let name = std::ffi::CString::new(name).unwrap();
     let mut value: i64 = 0;
@@ -408,6 +429,7 @@ fn sysctl(name: &str) -> Option<i64> {
     (found == 0).then_some(value)
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn fr54_the_processor_the_code_sees_is_the_hosts() {
     let Some(_turn) = hypervisor() else { return };
@@ -433,9 +455,12 @@ fn fr54_the_processor_the_code_sees_is_the_hosts() {
     }
 }
 
-extern "C" {
-    /// The host's counter, as its programs read it.
-    fn mach_absolute_time() -> u64;
+/// The host's virtual counter, as its programs read it.
+fn counter() -> u64 {
+    let now: u64;
+    // SAFETY: the instruction reads a counter that the host lets its programs read.
+    unsafe { std::arch::asm!("isb", "mrs {now}, cntvct_el0", now = out(reg) now) };
+    now
 }
 
 #[test]
@@ -446,11 +471,9 @@ fn fr54_the_counter_the_code_reads_is_the_hosts() {
     let mut thread = compartment
         .thread(CODE_AT, DATA_AT + 0x1000)
         .expect("a thread");
-    // SAFETY: no arguments.
-    let before = unsafe { mach_absolute_time() };
+    let before = counter();
     assert_eq!(thread.run().unwrap(), Exit::Syscall);
-    // SAFETY: as above.
-    let after = unsafe { mach_absolute_time() };
+    let after = counter();
     let seen = thread.get(&[Reg::X0]).unwrap()[0];
     assert!(
         (before..=after).contains(&seen),
@@ -479,7 +502,9 @@ fn fr48_threads_on_many_host_threads_run_at_once() {
             });
         }
     });
-    // Each host thread's processor went with its last thread.
+    // Each host thread's processor went with its last thread where a processor answers only
+    // the host thread that made it.
+    #[cfg(target_os = "macos")]
     assert_eq!(compartment.processors(), 0);
 }
 
@@ -508,6 +533,9 @@ fn nfr1_a_compartment_that_rests_goes_on_where_it_was() {
     );
 }
 
+/// Where a processor answers only the host thread that made it, each host thread gives its own
+/// up.
+#[cfg(target_os = "macos")]
 #[test]
 fn nfr1_a_compartment_rests_only_when_every_host_thread_gave_its_processor_up() {
     let Some(_turn) = hypervisor() else { return };

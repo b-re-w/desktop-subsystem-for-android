@@ -1,4 +1,4 @@
-//! The kernel's image: an ELF file of position independent x86-64 code.
+//! The kernel's image: an ELF file of position independent code of x86-64 or ARM64.
 //!
 //! The image says which parts of the file go where, counted from address 0, and lists the
 //! places that hold an address and so depend on where the image ends up. [`Image::parse`]
@@ -20,6 +20,7 @@ const CLASS_64: u8 = 2;
 const LITTLE_ENDIAN: u8 = 1;
 const TYPE_POSITION_INDEPENDENT: u16 = 3;
 const MACHINE_X86_64: u16 = 62;
+const MACHINE_AARCH64: u16 = 183;
 
 const SEGMENT_LOAD: u32 = 1;
 const SEGMENT_DYNAMIC: u32 = 2;
@@ -30,20 +31,58 @@ const DYNAMIC_RELOCATIONS_SIZE: u64 = 8;
 const DYNAMIC_RELOCATION_SIZE: u64 = 9;
 
 /// The one kind of relocation a position independent image needs when all its symbols are
-/// its own: the place holds the image's address plus a constant.
-const RELOCATION_RELATIVE: u32 = 8;
+/// its own: the place holds the image's address plus a constant. Each processor numbers it
+/// otherwise.
+const RELOCATION_RELATIVE_X86_64: u32 = 8;
+const RELOCATION_RELATIVE_AARCH64: u32 = 1027;
+
+/// The processor whose code an image is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Machine {
+    X86_64,
+    Aarch64,
+}
+
+impl Machine {
+    /// The processor this program runs on, whose code alone it can enter.
+    #[cfg(target_arch = "x86_64")]
+    pub const HOST: Option<Machine> = Some(Machine::X86_64);
+    #[cfg(target_arch = "aarch64")]
+    pub const HOST: Option<Machine> = Some(Machine::Aarch64);
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    pub const HOST: Option<Machine> = None;
+
+    /// What the processor numbers the relocation of "the image's address plus a constant".
+    fn relative(self) -> u32 {
+        match self {
+            Machine::X86_64 => RELOCATION_RELATIVE_X86_64,
+            Machine::Aarch64 => RELOCATION_RELATIVE_AARCH64,
+        }
+    }
+}
+
+impl fmt::Display for Machine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Machine::X86_64 => "x86-64",
+            Machine::Aarch64 => "ARM64",
+        })
+    }
+}
 
 /// Why a file is not a kernel image this host can place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImageError {
     /// The file ends before something it says it has.
     Truncated(&'static str),
-    /// The file is not an ELF file of position independent x86-64 code.
+    /// The file is not an ELF file of position independent x86-64 or ARM64 code.
     NotAnImage(&'static str),
     /// A part of the image lies outside the image's own span, or two sizes disagree.
     OutOfBounds(&'static str),
     /// The image needs a kind of relocation other than "this address plus a constant".
     Relocation(u32),
+    /// The image is code of another processor than the host's.
+    Processor(Machine),
     /// The memory given to [`Image::place`] is smaller than [`Image::span`].
     TooSmall { needed: usize, given: usize },
 }
@@ -62,8 +101,12 @@ impl fmt::Display for ImageError {
             }
             ImageError::Relocation(kind) => write!(
                 f,
-                "the kernel image has a relocation of kind {kind}, and only kind \
-                 {RELOCATION_RELATIVE} (the image's address plus a constant) can be applied"
+                "the kernel image has a relocation of kind {kind}, and only the image's address \
+                 plus a constant can be applied"
+            ),
+            ImageError::Processor(machine) => write!(
+                f,
+                "the kernel image is {machine} code, which this host's processor does not run"
             ),
             ImageError::TooSmall { needed, given } => write!(
                 f,
@@ -101,6 +144,7 @@ pub struct Segment {
 #[derive(Debug, Clone)]
 pub struct Image<'a> {
     file: &'a [u8],
+    machine: Machine,
     segments: Vec<Segment>,
     entry: u64,
     span: u64,
@@ -131,9 +175,11 @@ impl<'a> Image<'a> {
         if u16_at(header, 16) != TYPE_POSITION_INDEPENDENT {
             return Err(ImageError::NotAnImage("it is not position independent"));
         }
-        if u16_at(header, 18) != MACHINE_X86_64 {
-            return Err(ImageError::NotAnImage("it is not x86-64 code"));
-        }
+        let machine = match u16_at(header, 18) {
+            MACHINE_X86_64 => Machine::X86_64,
+            MACHINE_AARCH64 => Machine::Aarch64,
+            _ => return Err(ImageError::NotAnImage("it is not x86-64 or ARM64 code")),
+        };
         let entry = u64_at(header, 24);
         let table = u64_at(header, 32);
         let entry_size = usize::from(u16_at(header, 54));
@@ -212,11 +258,17 @@ impl<'a> Image<'a> {
         usize::try_from(span).map_err(|_| ImageError::OutOfBounds("segment"))?;
         Ok(Image {
             file,
+            machine,
             segments,
             entry,
             span,
             dynamic,
         })
+    }
+
+    /// The processor whose code the image is.
+    pub fn machine(&self) -> Machine {
+        self.machine
     }
 
     /// How much memory the image takes, in whole pages.
@@ -315,7 +367,7 @@ impl<'a> Image<'a> {
                 let place = u64_at(memory, entry);
                 let kind = u64_at(memory, entry + 8) as u32;
                 let addend = u64_at(memory, entry + 16);
-                if kind != RELOCATION_RELATIVE {
+                if kind != self.machine.relative() {
                     return Err(ImageError::Relocation(kind));
                 }
                 let place = usize::try_from(place)

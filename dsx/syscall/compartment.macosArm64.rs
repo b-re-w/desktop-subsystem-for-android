@@ -439,6 +439,13 @@ impl Vm {
     /// The size of the host's pages, as a `usize`.
     const GRAIN_BYTES: usize = 0x4000;
 
+    /// The length of a thread's SVE registers, which it has none of: the framework gives a
+    /// compartment's code no SVE, and SME's streaming mode stays off (CPACR_EL1.SMEN), so a thread
+    /// has its vector registers alone.
+    pub fn sve_length() -> Result<Option<u16>, Error> {
+        Ok(None)
+    }
+
     /// Where the room for the process's memory ends: what the framework lets a virtual machine
     /// address on this computer, and no more than 4 TiB.
     pub fn end() -> Result<u64, Error> {
@@ -829,27 +836,25 @@ unsafe impl partition::Hypervisor for Vm {
     }
 
     fn area(&self, index: u32) -> Result<Vec<u8>, Error> {
-        let mut area = vec![0; aarch64::FPSIMD_LEN];
-        for number in 0..32 {
-            let at = number as usize * 16;
-            area[at..at + 16].copy_from_slice(&self.get_vector(index, number)?.0);
+        let mut vectors = aarch64::Vectors::zero(None);
+        for (number, register) in (0..).zip(&mut vectors.v) {
+            *register = self.get_vector(index, number)?.0;
         }
-        let fpsr = self.get_general(index, REG_FPSR)? as u32;
-        let fpcr = self.get_general(index, REG_FPCR)? as u32;
-        area[aarch64::FPSIMD_FPSR..][..4].copy_from_slice(&fpsr.to_le_bytes());
-        area[aarch64::FPSIMD_FPCR..][..4].copy_from_slice(&fpcr.to_le_bytes());
-        Ok(area)
+        vectors.fpsr = self.get_general(index, REG_FPSR)? as u32;
+        vectors.fpcr = self.get_general(index, REG_FPCR)? as u32;
+        Ok(vectors.records())
     }
 
     fn set_area(&self, index: u32, area: &[u8]) -> Result<(), Error> {
-        for number in 0..32 {
-            let at = number as usize * 16;
-            let bytes = area[at..at + 16].try_into().expect("16 bytes");
-            self.set_vector(index, number, Vector(bytes))?;
+        let vectors = aarch64::Vectors::from_records(area, None).ok_or(Error {
+            call: "reading the vector registers of a signal's frame",
+            code: HV_BAD_ARGUMENT,
+        })?;
+        for (number, &register) in (0..).zip(&vectors.v) {
+            self.set_vector(index, number, Vector(register))?;
         }
-        let word = |at: usize| u32::from_le_bytes(area[at..at + 4].try_into().expect("4 bytes"));
-        self.set_general(index, REG_FPSR, u64::from(word(aarch64::FPSIMD_FPSR)))?;
-        self.set_general(index, REG_FPCR, u64::from(word(aarch64::FPSIMD_FPCR)))
+        self.set_general(index, REG_FPSR, u64::from(vectors.fpsr))?;
+        self.set_general(index, REG_FPCR, u64::from(vectors.fpcr))
     }
 }
 

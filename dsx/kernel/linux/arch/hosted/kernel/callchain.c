@@ -17,7 +17,7 @@ unsigned long hosted_perf_ip(struct pt_regs *regs)
 {
 	if (regs == current_pt_regs())
 		hosted_regs_whole(current);
-	return regs->ip;
+	return instruction_pointer(regs);
 }
 
 static bool store(void *entry, unsigned long address)
@@ -40,9 +40,9 @@ void perf_callchain_user(struct perf_callchain_entry_ctx *entry, struct pt_regs 
 
 	if (regs == current_pt_regs())
 		hosted_regs_whole(current);
-	if (perf_callchain_store(entry, regs->ip) || !current->mm)
+	if (perf_callchain_store(entry, instruction_pointer(regs)) || !current->mm)
 		return;
-	for (at = regs->bp; at && IS_ALIGNED(at, sizeof(at)); at = record.caller) {
+	for (at = frame_pointer(regs); at && IS_ALIGNED(at, sizeof(at)); at = record.caller) {
 		if (copy_from_user_nofault(&record, (const void __user *)at, sizeof(record)) ||
 		    !record.returns_to || perf_callchain_store(entry, record.returns_to) ||
 		    record.caller <= at)

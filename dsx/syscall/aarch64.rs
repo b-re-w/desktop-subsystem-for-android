@@ -365,6 +365,14 @@ pub fn fixed_pages() -> Vec<u8> {
     pages
 }
 
+/// Whether `at` is an `hvc` of the fixed pages, at EL1's address: the first instruction of a
+/// vector, or the last of [`FORGET`]. A hypervisor that leaves the compartment at such an `hvc`
+/// may leave the processor at the instruction rather than behind it; it goes on behind it.
+pub fn is_hvc(at: u64) -> bool {
+    let vector = (VECTORS..VECTORS + ENTRIES * ENTRY).contains(&at) && (at - VECTORS) % ENTRY == 0;
+    vector || at == FORGET + 12
+}
+
 /// `mrs x<rt>, <register>`, for a register by its encoding as the hypervisor's interface names
 /// it: op0, op1, CRn, CRm and op2 from the top bit down.
 pub const fn mrs(register: u16, rt: u32) -> u32 {
@@ -374,7 +382,7 @@ pub const fn mrs(register: u16, rt: u32) -> u32 {
 /// The page tables of an ARM64 processor with pages of 4 KiB, as [`crate::tables`] writes them.
 pub struct Arm64;
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(target_arch = "aarch64", any(windows, target_os = "macos")))]
 impl crate::tables::Format for Arm64 {
     const TOP_TABLE: u64 = TOP_TABLE;
     const TABLES_AT: u64 = TABLES_AT;
@@ -454,6 +462,20 @@ pub const PSTATE_USER: u64 =
 pub const SCTLR: u64 = 0x34D5_D81D;
 /// The four keys of pointer authentication on (EnIA, EnIB, EnDA, EnDB).
 pub const SCTLR_KEYS: u64 = (1 << 31) | (1 << 30) | (1 << 27) | (1 << 13);
+
+/// [`SCTLR`] with the keys of pointer authentication on that `enabled` names, a bit each in the
+/// order APIA, APIB, APDA and APDB, as a Linux kernel's PR_PAC_APIAKEY to PR_PAC_APDBKEY: EnIA,
+/// EnIB, EnDA and EnDB. Other bits of `enabled` are ignored.
+pub fn sctlr_keys(enabled: u64) -> u64 {
+    const ENABLES: [u64; 4] = [1 << 31, 1 << 30, 1 << 27, 1 << 13];
+    ENABLES
+        .iter()
+        .enumerate()
+        .filter(|&(key, _)| enabled & (1 << key) != 0)
+        .fold(SCTLR, |sctlr, (_, &enable)| sctlr | enable)
+}
+/// The single step's bit of the state: one instruction runs, then a step exception.
+pub const PSTATE_SS: u64 = 1 << 21;
 /// The single step, and the breakpoints and watchpoints, in MDSCR_EL1.
 pub const MDSCR_STEP: u64 = 1;
 pub const MDSCR_BREAKPOINTS: u64 = 1 << 15;
@@ -517,16 +539,153 @@ pub fn authenticates(isar1: u64, isar2: u64) -> bool {
     (isar1 >> 4) & 0xF != 0 || (isar1 >> 8) & 0xF != 0 || (isar2 >> 12) & 0xF != 0
 }
 
-/// The size of a thread's floating point and vector registers in their form here, the kernel's
-/// `struct user_fpsimd_state`: the 32 vector registers of 16 bytes each, FPSR and FPCR as four
-/// bytes each, and eight bytes of nothing.
-pub const FPSIMD_LEN: usize = 32 * 16 + 16;
-/// Where FPSR and FPCR are in it.
-pub const FPSIMD_FPSR: usize = 32 * 16;
-pub const FPSIMD_FPCR: usize = FPSIMD_FPSR + 4;
+/// The magic numbers of the records of a signal's frame that hold a thread's vector registers,
+/// as ARM64's Linux writes them: `fpsimd_context` and `sve_context`.
+pub const FPSIMD_MAGIC: u32 = 0x4650_8001;
+pub const SVE_MAGIC: u32 = 0x5356_4501;
+/// The size of a `fpsimd_context` record: its head, FPSR and FPCR, and 32 registers of 16 bytes.
+pub const FPSIMD_RECORD: usize = 8 + 4 + 4 + 32 * 16;
+/// The size of a `sve_context` record before its registers: its head, the vector length, its
+/// flags and four bytes of nothing.
+const SVE_HEAD: usize = 16;
+
+/// How many bytes the SVE registers of a thread whose vectors are `length` bytes long take, in
+/// the order a signal's frame holds them: Z0 to Z31, then P0 to P15 and FFR, an eighth as long.
+pub fn sve_registers_len(length: u16) -> usize {
+    let length = usize::from(length);
+    32 * length + 17 * (length / 8)
+}
+
+/// A thread's floating point and vector registers, and its SVE registers where its processor
+/// has them: what the kernel puts in a signal's frame and shows a debugger.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Vectors {
+    /// V0 to V31, each as its 16 bytes in memory.
+    pub v: [[u8; 16]; 32],
+    pub fpsr: u32,
+    pub fpcr: u32,
+    /// The SVE registers, where the processor has them.
+    pub sve: Option<Sve>,
+}
+
+/// A thread's SVE registers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sve {
+    /// The length of each Z register in bytes.
+    pub length: u16,
+    /// Z0 to Z31, P0 to P15 and FFR, each as its bytes in memory ([`sve_registers_len`]).
+    pub registers: Vec<u8>,
+}
+
+impl Vectors {
+    /// The registers of a thread that starts: all zero. `sve_length` is the length of the Z
+    /// registers where the processor has them.
+    pub fn zero(sve_length: Option<u16>) -> Self {
+        Vectors {
+            v: [[0; 16]; 32],
+            fpsr: 0,
+            fpcr: 0,
+            sve: sve_length.map(|length| Sve {
+                length,
+                registers: vec![0; sve_registers_len(length)],
+            }),
+        }
+    }
+
+    /// The records of a signal's frame that hold these registers, one after the other:
+    /// `fpsimd_context`, then `sve_context` where the processor has SVE. Each record's size is a
+    /// multiple of 16, and no end record follows them.
+    pub fn records(&self) -> Vec<u8> {
+        let mut area = Vec::with_capacity(FPSIMD_RECORD);
+        area.extend(FPSIMD_MAGIC.to_le_bytes());
+        area.extend((FPSIMD_RECORD as u32).to_le_bytes());
+        area.extend(self.fpsr.to_le_bytes());
+        area.extend(self.fpcr.to_le_bytes());
+        for register in &self.v {
+            area.extend(register);
+        }
+        if let Some(sve) = &self.sve {
+            let size = (SVE_HEAD + sve.registers.len()).next_multiple_of(16);
+            area.extend(SVE_MAGIC.to_le_bytes());
+            area.extend((size as u32).to_le_bytes());
+            area.extend(sve.length.to_le_bytes());
+            // No flags: the thread is not in SME's streaming mode.
+            area.extend([0; 6]);
+            area.extend(&sve.registers);
+            area.resize(FPSIMD_RECORD + size, 0);
+        }
+        area
+    }
+
+    /// The registers in `area`, records as [`Vectors::records`] writes them, for a thread whose
+    /// processor has SVE registers `sve_length` bytes long, or none. `None` when the area is not
+    /// one such a thread can have: no `fpsimd_context` first, a record of another kind, SVE
+    /// registers of another length, or SVE on a processor without it.
+    ///
+    /// Where the processor has SVE and the area gives no SVE registers, each Z register is its V
+    /// register with zeros above it, and P0 to P15 and FFR are zero, as a kernel takes a frame
+    /// with no SVE registers in it.
+    pub fn from_records(area: &[u8], sve_length: Option<u16>) -> Option<Self> {
+        let word = |at: usize| Some(u32::from_le_bytes(area.get(at..at + 4)?.try_into().ok()?));
+        if word(0)? != FPSIMD_MAGIC || word(4)? as usize != FPSIMD_RECORD {
+            return None;
+        }
+        let mut vectors = Vectors {
+            v: [[0; 16]; 32],
+            fpsr: word(8)?,
+            fpcr: word(12)?,
+            sve: None,
+        };
+        for (number, register) in vectors.v.iter_mut().enumerate() {
+            let at = 16 + number * 16;
+            register.copy_from_slice(area.get(at..at + 16)?);
+        }
+        let mut at = FPSIMD_RECORD;
+        let mut sve_seen = false;
+        while at < area.len() {
+            let (magic, size) = (word(at)?, word(at + 4)? as usize);
+            // An end record, which a kernel may leave behind the others.
+            if magic == 0 && size == 0 {
+                break;
+            }
+            if size < 8 || size % 16 != 0 || area.len() - at < size {
+                return None;
+            }
+            if magic != SVE_MAGIC || sve_seen {
+                return None;
+            }
+            sve_seen = true;
+            let length = sve_length?;
+            let record = &area[at..at + size];
+            let flags = u16::from_le_bytes([*record.get(10)?, *record.get(11)?]);
+            if u16::from_le_bytes([*record.get(8)?, *record.get(9)?]) != length || flags != 0 {
+                return None;
+            }
+            let wanted = sve_registers_len(length);
+            if size >= SVE_HEAD + wanted {
+                vectors.sve = Some(Sve {
+                    length,
+                    registers: record[SVE_HEAD..SVE_HEAD + wanted].to_vec(),
+                });
+            } else if size != SVE_HEAD {
+                return None;
+            }
+            at += size;
+        }
+        if let (Some(length), None) = (sve_length, &vectors.sve) {
+            let mut registers = vec![0; sve_registers_len(length)];
+            for (number, register) in vectors.v.iter().enumerate() {
+                let at = number * usize::from(length);
+                registers[at..at + 16].copy_from_slice(register);
+            }
+            vectors.sve = Some(Sve { length, registers });
+        }
+        Some(vectors)
+    }
+}
 
 /// Why a thread's code left its compartment, as a hypervisor of ARM64 processors says it.
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(target_arch = "aarch64", any(windows, target_os = "macos")))]
 pub(crate) enum Left {
     /// The code raised an exception that the processor took to EL1, and the vectors' entry
     /// `entry` left the compartment: `syndrome` and `address` are ESR_EL1 and FAR_EL1, and the
@@ -537,7 +696,9 @@ pub(crate) enum Left {
         address: u64,
     },
     /// The hypervisor took an exception of the code itself (ESR_EL2's `syndrome`) and has no
-    /// answer to it. The thread stands at the instruction, at EL0.
+    /// answer to it. The thread stands at the instruction, at EL0. The Windows Hypervisor
+    /// Platform answers every such exception itself, and never says this.
+    #[cfg_attr(windows, allow(dead_code))]
     Trapped {
         syndrome: u64,
     },
@@ -558,6 +719,18 @@ pub(crate) enum Left {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr48_the_keys_a_kernel_enables_turn_on_their_own_sctlr_bits() {
+        assert_eq!(sctlr_keys(0), SCTLR);
+        assert_eq!(sctlr_keys(0b1111), SCTLR | SCTLR_KEYS);
+        assert_eq!(sctlr_keys(0b0001), SCTLR | (1 << 31));
+        assert_eq!(sctlr_keys(0b0010), SCTLR | (1 << 30));
+        assert_eq!(sctlr_keys(0b0100), SCTLR | (1 << 27));
+        assert_eq!(sctlr_keys(0b1000), SCTLR | (1 << 13));
+        // The generic key has no bit of its own: it is always on where the processor has it.
+        assert_eq!(sctlr_keys(0b1_0000), SCTLR);
+    }
 
     fn word(pages: &[u8], at: u64) -> u32 {
         u32::from_le_bytes(pages[at as usize..at as usize + 4].try_into().unwrap())
@@ -661,6 +834,49 @@ mod tests {
             "high bits"
         );
         assert_eq!(debug_counts(0x0000_0000_0010_5000), (6, 2));
+    }
+
+    #[test]
+    fn fr48_the_vector_registers_are_the_records_of_a_signals_frame() {
+        let mut vectors = Vectors::zero(None);
+        vectors.v[1][..8].copy_from_slice(&0x42_u64.to_le_bytes());
+        (vectors.fpsr, vectors.fpcr) = (0x1F, 0x0300_0000);
+        let area = vectors.records();
+        assert_eq!(area.len(), FPSIMD_RECORD);
+        assert_eq!(area[..4], FPSIMD_MAGIC.to_le_bytes());
+        assert_eq!(area[4..8], 528_u32.to_le_bytes());
+        assert_eq!(area[8..12], 0x1F_u32.to_le_bytes());
+        assert_eq!(area[32..40], 0x42_u64.to_le_bytes());
+        assert_eq!(Vectors::from_records(&area, None), Some(vectors.clone()));
+        assert_eq!(Vectors::from_records(&area[..100], None), None);
+        // A processor without SVE takes no SVE record.
+        let with_sve = Vectors::zero(Some(16)).records();
+        assert_eq!(Vectors::from_records(&with_sve, None), None);
+        // One with SVE makes its Z registers of the V registers when the area has none.
+        let taken = Vectors::from_records(&area, Some(32)).unwrap();
+        let sve = taken.sve.unwrap();
+        assert_eq!(sve.registers.len(), sve_registers_len(32));
+        assert_eq!(sve.registers[32..40], 0x42_u64.to_le_bytes());
+        assert!(sve.registers[40..64].iter().all(|&byte| byte == 0));
+    }
+
+    #[test]
+    fn fr48_the_sve_record_is_as_arm64s_linux_writes_it() {
+        let mut vectors = Vectors::zero(Some(16));
+        vectors.sve.as_mut().unwrap().registers[0] = 7;
+        let area = vectors.records();
+        let sve = &area[FPSIMD_RECORD..];
+        assert_eq!(sve[..4], SVE_MAGIC.to_le_bytes());
+        // 16 bytes of head, 32 Z of 16 bytes, 17 P and FFR of 2 bytes, up to a multiple of 16.
+        assert_eq!(sve[4..8], 576_u32.to_le_bytes());
+        assert_eq!(sve[8..10], 16_u16.to_le_bytes());
+        assert_eq!(sve[16], 7);
+        assert_eq!(Vectors::from_records(&area, Some(16)), Some(vectors));
+        assert_eq!(
+            Vectors::from_records(&area, Some(32)),
+            None,
+            "another length"
+        );
     }
 
     #[test]

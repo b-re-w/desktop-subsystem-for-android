@@ -294,7 +294,7 @@ pub fn rust(table: &Table) -> String {
                 };
                 let _ = writeln!(
                     out,
-                    "    {}: {unsafety}extern \"sysv64\" fn{signature},",
+                    "    {}: kernel_abi!(type {unsafety}fn{signature}),",
                     entry.name
                 );
             }
@@ -312,13 +312,13 @@ pub fn rust(table: &Table) -> String {
     for (entry, _, _) in stacked() {
         let _ = writeln!(out, "    table_{0} => {0};", entry.name);
     }
-    out.push_str("}\n\nextern \"sysv64\" {\n");
+    out.push_str("}\n\nkernel_abi! { extern {\n");
     for (entry, arguments, returns) in stacked() {
         let signature = rust_signature(table, arguments, returns);
         let _ = writeln!(out, "    fn table_{}{signature};", entry.name);
     }
     out.push_str(
-        "}\n\
+        "} }\n\
          \n\
          /// The table with its calls filled in: the values are given, as in a struct expression.\n\
          macro_rules! host_table {\n    \

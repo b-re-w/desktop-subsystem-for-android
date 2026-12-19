@@ -11,15 +11,19 @@
 //! `guest.linux.rs`, which runs it in the process itself. Each has `main`.
 //!
 //! This file names no host's interface and is built for every host whose kernel's calls are
-//! known here (Windows and Linux); the hosts' files only on x86_64.
+//! known here (Windows and Linux); the Windows file on x86_64 and ARM64, the Linux file on
+//! x86_64.
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "guest.mingw.rs"]
 mod host;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "guest.linux.rs"]
 mod host;
-#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 pub use host::*;
 
 use crate::Start;
@@ -33,7 +37,8 @@ pub const FAILED: i32 = 125;
 /// Why a guest process cannot run on.
 pub type Failure = Box<dyn std::error::Error>;
 
-/// More than any processor's XSAVE area: a longer one is not an area.
+/// More than any processor's extended state: an XSAVE area, or an ARM64 thread's records with
+/// SVE registers of 2048 bits. A longer one is not an area.
 pub const EXTENDED_MOST: u64 = 64 << 10;
 
 /// The whole life of a guest process's host process, from the line the kernel's process

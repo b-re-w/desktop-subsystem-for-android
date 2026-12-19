@@ -32,7 +32,7 @@ use dsa_host_core::session::{GuestExit, GuestLauncher};
 use dsa_host_core::start_failure::FailureSide;
 use dsa_host_core::vsock_ports::device;
 use dsa_protocol::auth::BootSecret;
-use dsx_process::contain::{Contained, Container};
+use dsx_process::contain::{Contained, Container, Reachable};
 use dsx_process::sign::Signing;
 use windows_sys::Win32::System::Pipes::CreatePipe;
 
@@ -104,6 +104,9 @@ struct Running {
     console: Arc<Mutex<ConsoleLog>>,
     /// What makes the user's sign-in for a proxy that asks for it, as long as the kernel runs.
     _signing: Signing,
+    /// What lets programs of this computer connect to what Android's apps listen on over its own
+    /// addresses, as other computers do, taken back when this goes.
+    _reachable: Reachable,
     /// What lets the container into the folders it needs, taken back when this goes.
     _admitted: Admitted,
 }
@@ -398,6 +401,11 @@ impl KernelLauncher {
         // programs inside may not make it.
         let signing = Signing::start(&admitted.container)
             .map_err(|why| format!("the user's sign-in for proxies could not be offered: {why}"))?;
+        // An app that listens is reached from this computer too (LocalSend, KDE Connect), not only
+        // from other computers. Windows drops that otherwise, as it comes to a container.
+        let reachable = admitted.container.reachable_from_host().map_err(|why| {
+            format!("programs of this computer could not be let reach Android's apps: {why}")
+        })?;
 
         let header = boot_header(
             SystemTime::now(),
@@ -471,6 +479,7 @@ impl KernelLauncher {
             watch,
             console,
             _signing: signing,
+            _reachable: reachable,
             _admitted: admitted,
         })
     }

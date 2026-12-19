@@ -76,7 +76,7 @@ impl Drop for Installed {
 extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_void) {
     // SAFETY: the system passes a context that lives until this returns.
     let context = unsafe { &mut *context.cast::<libc::ucontext_t>() };
-    let instruction = context.uc_mcontext.gregs[libc::REG_RIP as usize] as u64;
+    let instruction = pc(context);
     // SAFETY: these signals carry the address in their information.
     let touched = || Some(unsafe { (*info).si_addr() } as u64);
     // A page of a host file that the kernel has is refused when a program of the host cut the
@@ -96,13 +96,10 @@ extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_v
     };
     match note(instruction, kind, address, true) {
         Some(leave) => {
-            let sp = context.uc_mcontext.gregs[libc::REG_RSP as usize] as u64;
-            let (ip, sp) = going_on(leave, sp);
-            context.uc_mcontext.gregs[libc::REG_RIP as usize] = ip as i64;
-            context.uc_mcontext.gregs[libc::REG_RSP as usize] = sp as i64;
+            go_on(context, leave);
             // `leave` returns to where this thread entered the kernel: its second argument.
-            // Code that goes on in the kernel has nothing in rsi.
-            context.uc_mcontext.gregs[libc::REG_RSI as usize] = crate::start::entered_from() as i64;
+            // Code that goes on in the kernel has nothing in that register.
+            set_second(context, crate::start::entered_from());
         }
         None => {
             // Not the kernel's code. The instruction runs again when this returns and
@@ -110,5 +107,47 @@ extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_v
             // SAFETY: setting a signal's action back to the default.
             unsafe { libc::signal(signal, libc::SIG_DFL) };
         }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn pc(context: &libc::ucontext_t) -> u64 {
+    context.uc_mcontext.gregs[libc::REG_RIP as usize] as u64
+}
+
+#[cfg(target_arch = "aarch64")]
+fn pc(context: &libc::ucontext_t) -> u64 {
+    context.uc_mcontext.pc
+}
+
+/// The register of a call's second argument: rsi, or x1.
+fn set_second(context: &mut libc::ucontext_t, value: u64) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        context.uc_mcontext.gregs[libc::REG_RSI as usize] = value as i64;
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        context.uc_mcontext.regs[1] = value;
+    }
+}
+
+/// Has the thread go on at `to`, by the way back into the kernel's code where it is that
+/// ([`going_on`]). On ARM64 that way goes on at x15.
+fn go_on(context: &mut libc::ucontext_t, to: u64) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let registers = &mut context.uc_mcontext.gregs;
+        let (at, sp) = going_on(to, registers[libc::REG_RSP as usize] as u64);
+        registers[libc::REG_RIP as usize] = at as i64;
+        registers[libc::REG_RSP as usize] = sp as i64;
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        let registers = &mut context.uc_mcontext;
+        let (at, sp) = going_on(to, registers.sp);
+        registers.pc = at;
+        registers.sp = sp;
+        registers.regs[crate::interrupt::X15] = to;
     }
 }

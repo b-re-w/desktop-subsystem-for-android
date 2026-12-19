@@ -9,7 +9,8 @@
  * The page tables are the kernel's own record of an address space. No processor walks them:
  * a guest process's memory is what the host attached to its compartment, and the kernel
  * tells the host when the record changes. So the format of an entry is the kernel's to
- * choose. Four levels of 512 entries cover the 47 bits of an x86-64 process.
+ * choose. Four levels of 512 entries cover 48 bits: the 47 of an x86-64 process, and the 48 of
+ * an ARM64 one.
  */
 
 #include <asm-generic/pgtable-nop4d.h>
@@ -29,14 +30,18 @@
 #define PMD_MASK		(~(PMD_SIZE - 1))
 #define PTRS_PER_PMD		512
 
-/* A huge page is what one table's entry covers, as on x86-64: 2 MiB. */
+/* A huge page is what one table's entry covers, as on x86-64 and ARM64 with 4 KiB pages: 2 MiB. */
 #define HPAGE_SHIFT		PMD_SHIFT
 #define HPAGE_SIZE		(_AC(1, UL) << HPAGE_SHIFT)
 #define HPAGE_MASK		(~(HPAGE_SIZE - 1))
 
 #define PTRS_PER_PTE		512
 
+#ifdef CONFIG_HOSTED_ARM64
+#define USER_PTRS_PER_PGD	512
+#else
 #define USER_PTRS_PER_PGD	256
+#endif
 #define FIRST_USER_ADDRESS	0UL
 
 /* A page's entry: the page frame number above the low twelve bits, which are these. */
@@ -353,6 +358,24 @@ void update_mmu_cache_range(struct vm_fault *fault, struct vm_area_struct *vma,
 
 #define update_mmu_cache(vma, address, ptep) \
 	update_mmu_cache_range(NULL, vma, address, ptep, 1)
+
+/*
+ * On ARM64 the pages a process runs as code are brought to the processors that fetch
+ * instructions as they are mapped (mm/code_arm64.c).
+ */
+#ifdef CONFIG_HOSTED_ARM64
+void hosted_code_mapped(struct vm_area_struct *vma, pte_t *ptep, unsigned int count);
+void hosted_code_mapped_pmd(struct vm_area_struct *vma, pmd_t *pmdp);
+#else
+static inline void hosted_code_mapped(struct vm_area_struct *vma, pte_t *ptep,
+				      unsigned int count)
+{
+}
+
+static inline void hosted_code_mapped_pmd(struct vm_area_struct *vma, pmd_t *pmdp)
+{
+}
+#endif
 
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE
 struct mm_struct;

@@ -21,6 +21,9 @@ pub use dsx_memory::{Access, Memory};
 #[cfg(target_os = "macos")]
 #[path = "compartment.macosArm64.rs"]
 mod host;
+#[cfg(windows)]
+#[path = "compartment.mingwArm64.rs"]
+mod host;
 
 /// The host's part of a compartment, and of a thread: what its hypervisor holds.
 type HostCompartment = crate::partition::Compartment<host::Vm>;
@@ -208,8 +211,17 @@ impl Compartment {
             start.extend(aarch64::KEYS.iter().map(|&reg| (reg, 0)));
         }
         thread.host.set(&start)?;
-        thread.host.set_area(&[0; aarch64::FPSIMD_LEN])?;
+        let zero = aarch64::Vectors::zero(host::Vm::sve_length()?);
+        thread.host.set_area(&zero.records())?;
         Ok(thread)
+    }
+}
+
+impl Compartment {
+    /// The length in bytes of the SVE vector registers each thread's code has, or `None` where
+    /// the hypervisor gives a thread no SVE. Every thread of every compartment has the same.
+    pub fn vector_length() -> Result<Option<u16>, Error> {
+        host::Vm::sve_length()
     }
 }
 
@@ -415,22 +427,58 @@ impl Thread<'_> {
         self.set(&[(Reg::MdscrEl1, mdscr | step)])
     }
 
-    /// The thread's floating point and vector registers, as the kernel's
-    /// `struct user_fpsimd_state` holds them: what it puts in a signal's frame and shows a
-    /// debugger.
+    /// The thread's floating point and vector registers, and its SVE registers where its
+    /// processor has them, as the records of a signal's frame ([`aarch64::Vectors::records`]):
+    /// what the kernel puts in a signal's frame and shows a debugger.
     pub fn extended(&self) -> Result<Vec<u8>, Error> {
         self.host.area()
     }
 
     /// Replaces the thread's floating point and vector registers with ones in the form of
     /// [`Thread::extended`], as when a signal's handler returns. `false`, with the thread as it
-    /// was, when the area is too short: it comes from the guest process's own memory, so that is
-    /// the process's error and not the host's.
+    /// was, when the area is not one the thread can have ([`aarch64::Vectors::from_records`]): it
+    /// comes from the guest process's own memory, so that is the process's error and not the
+    /// host's.
     pub fn set_extended(&self, area: &[u8]) -> Result<bool, Error> {
-        let Some(area) = area.get(..aarch64::FPSIMD_LEN) else {
+        if aarch64::Vectors::from_records(area, host::Vm::sve_length()?).is_none() {
             return Ok(false);
-        };
+        }
         self.host.set_area(area)?;
+        Ok(true)
+    }
+
+    /// Gives the thread the breakpoints and watchpoints of `pairs`, as its kernel keeps them:
+    /// each breakpoint's address and control (DBGBVR<n>_EL1, DBGBCR<n>_EL1) for sixteen, then
+    /// each watchpoint's (DBGWVR<n>_EL1, DBGWCR<n>_EL1) for sixteen. Those the processor does not
+    /// have are to be 0. `false`, with the thread as it was, as for [`Thread::set_debug`].
+    pub fn set_debug_pairs(&self, pairs: &[u64; 64]) -> Result<bool, Error> {
+        let (breakpoints, watchpoints) = self.debug_counts()?;
+        let pair = |at: usize| (pairs[at], pairs[at + 1]);
+        let breakpoint = |number: usize| pair(number * 2);
+        let watchpoint = |number: usize| pair(32 + number * 2);
+        let (breakpoints, watchpoints) = (usize::from(breakpoints), usize::from(watchpoints));
+        let mut beyond = (breakpoints..16)
+            .map(breakpoint)
+            .chain((watchpoints..16).map(watchpoint));
+        if beyond.any(|pair| pair != (0, 0)) {
+            return Ok(false);
+        }
+        let breakpoints: Vec<(u64, u64)> = (0..breakpoints).map(breakpoint).collect();
+        let watchpoints: Vec<(u64, u64)> = (0..watchpoints).map(watchpoint).collect();
+        self.set_debug(&breakpoints, &watchpoints)
+    }
+
+    /// Gives the thread the pointer authentication keys its kernel chose, in the order of
+    /// [`aarch64::KEYS`], and turns on those of the first four that `enabled` names
+    /// ([`aarch64::sctlr_keys`]). It has them from its next run on. `false`, with the thread as
+    /// it was, when its processor has no pointer authentication.
+    pub fn set_keys(&self, keys: &[u64; aarch64::KEYS.len()], enabled: u64) -> Result<bool, Error> {
+        if !self.authenticates()? {
+            return Ok(false);
+        }
+        let mut registers: Vec<(Reg, u64)> = aarch64::KEYS.iter().copied().zip(*keys).collect();
+        registers.push((Reg::SctlrEl1, aarch64::sctlr_keys(enabled)));
+        self.set(&registers)?;
         Ok(true)
     }
 
@@ -457,14 +505,21 @@ impl Thread<'_> {
     /// is how the kernel starts a thread, returns from a signal handler, or resumes a thread
     /// with registers that a plain return from a system call does not give. The state keeps
     /// only what a process's code may have: the code runs at EL0 with no exception masked.
+    /// A state with the single step's bit (SS) steps one instruction, as a kernel that steps a
+    /// thread sets it before each run: the step is on in MDSCR_EL1 exactly while it is set,
+    /// since a step left on with the bit clear would stop the code before its first instruction.
     pub fn set_frame(&mut self, frame: &[u64; aarch64::FRAME.len()]) -> Result<(), Error> {
         let mut registers: Vec<(Reg, u64)> = aarch64::FRAME
             .iter()
             .zip(frame)
             .map(|(&register, &value)| (register, value))
             .collect();
-        registers[aarch64::FRAME_PSTATE].1 =
-            frame[aarch64::FRAME_PSTATE] & aarch64::PSTATE_USER | aarch64::EL0;
+        let state = frame[aarch64::FRAME_PSTATE] & aarch64::PSTATE_USER;
+        registers[aarch64::FRAME_PSTATE].1 = state | aarch64::EL0;
+        let mdscr = self.get(&[Reg::MdscrEl1])?[0];
+        if (mdscr & aarch64::MDSCR_STEP != 0) != (state & aarch64::PSTATE_SS != 0) {
+            registers.push((Reg::MdscrEl1, mdscr ^ aarch64::MDSCR_STEP));
+        }
         self.set(&registers)
     }
 }

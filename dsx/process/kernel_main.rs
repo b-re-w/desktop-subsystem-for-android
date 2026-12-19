@@ -14,7 +14,10 @@
 //! belong to this program's user, and with `--service-link` to the host's own service: one that
 //! somebody else made there is closed again and the guest has no connection. The program can say
 //! whenever it begins to listen, also after it started again, and the guest's programs that wait
-//! for it are woken (`dsx_kernel::links::listening_again`).
+//! for it are woken (`dsx_kernel::links::listening_again`). A connection that finds the program's
+//! queue full waits for room, as one waits for a busy pipe on Windows: on Linux the program keeps
+//! what `listening_again` gives while it listens and says over it when it has room again
+//! (`Listening::has_room`).
 //!
 //! `--memory` says how much memory the kernel has, 64 MiB when it is not given. The host computer
 //! gives a page when it is first used. `--first-files` names an archive of the guest's first
@@ -47,18 +50,27 @@
 //! which is the kernel's own, and how much guest processes share. With the private memory of
 //! each guest process, that is all the guest uses, each page counted once.
 
-#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 #[cfg_attr(windows, path = "kernel_main.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "kernel_main.linux.rs")]
 mod host;
 
 use std::process::ExitCode;
 
-#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 use dsx_process::devices;
 
 /// Files of the host the kernel's process reads besides its own.
-#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 struct Reads<'a> {
     /// The archive of the guest's first files.
     first_files: Option<&'a std::path::Path>,
@@ -66,7 +78,10 @@ struct Reads<'a> {
     devices: Option<&'a std::path::Path>,
 }
 
-#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 fn inside(
     name: &str,
     machine: &[String],
@@ -146,7 +161,10 @@ fn inside(
     Ok(ended)
 }
 
-#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 fn main() -> ExitCode {
     use dsx_kernel::links::{Keeper, Program};
     use dsx_kernel::start::{run_image, Ended, Options};
@@ -369,7 +387,10 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(not(all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
+#[cfg(not(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "linux", target_arch = "x86_64")
+)))]
 fn main() -> ExitCode {
     eprintln!("this host has no compartments to run a guest's processes in yet");
     ExitCode::from(2)

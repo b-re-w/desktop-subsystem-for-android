@@ -4,6 +4,11 @@
 # threads, its memory is memory the host gave it, and its devices are calls to the host.
 
 #
+# The kernel runs on the host's own processor, x86-64 or ARM64, and is built for one of them:
+# the one its compiler targets (build.sh's DSX_KERNEL_ARCH). A guest process's programs are
+# built for that processor too, so what they see of the kernel (the system calls, the signal
+# frames, ptrace's registers) is that processor's Linux.
+#
 # When the machine sleeps is the host's to say, so the kernel has no way to put it to sleep.
 # HIBERNATE_CALLBACKS turns on what belongs to sleep without one: counting what asks the
 # machine to stay awake, and the events the tracer's power file takes for granted.
@@ -14,6 +19,7 @@ config HOSTED
 	select ARCH_ENABLE_MEMORY_HOTREMOVE
 	select ARCH_HAS_PTE_SPECIAL
 	select ARCH_STACKWALK
+	select ARCH_USES_PG_ARCH_2 if HOSTED_ARM64
 	select ARCH_WANT_DEFAULT_BPF_JIT
 	select ARCH_WANT_DEFAULT_TOPDOWN_MMAP_LAYOUT
 	select ARCH_WANT_FRAME_POINTERS
@@ -29,17 +35,25 @@ config HOSTED
 	select HAVE_EFFICIENT_UNALIGNED_ACCESS
 	select HAVE_EXIT_THREAD
 	select HAVE_HW_BREAKPOINT if PERF_EVENTS
-	select HAVE_MIXED_BREAKPOINTS_REGS if PERF_EVENTS
+	select HAVE_MIXED_BREAKPOINTS_REGS if PERF_EVENTS && HOSTED_X86_64
 	select HAVE_PAGE_SIZE_4KB
 	select HAVE_PERF_EVENTS
 	select HAVE_PERF_REGS
 	select HAVE_PERF_USER_STACK_DUMP
 	select HIBERNATE_CALLBACKS
+	select CLONE_BACKWARDS if HOSTED_ARM64
 	select MMU_GATHER_RCU_TABLE_FREE
 	select MODULES_USE_ELF_RELA
 	select NO_IOPORT_MAP
 	select THREAD_INFO_IN_TASK
 	select TRACE_IRQFLAGS_SUPPORT
+
+# Whether the compiler makes ARM64 code: then the kernel is ARM64's, and otherwise x86-64's.
+config HOSTED_ARM64
+	def_bool $(success,$(CC) $(CLANG_FLAGS) -dM -E -x c /dev/null | grep -q __aarch64__)
+
+config HOSTED_X86_64
+	def_bool !HOSTED_ARM64
 
 config 64BIT
 	def_bool y
@@ -47,12 +61,15 @@ config 64BIT
 config MMU
 	def_bool y
 
-# How many bits of a process's addresses are chosen at random, as for any x86-64 process: a
-# guest's first program may ask for the most, and not start without them.
+# How many bits of a process's addresses are chosen at random, as for any process of the
+# processor (48 bits of addresses on ARM64, with 4 KiB pages): a guest's first program may ask
+# for the most, and not start without them.
 config ARCH_MMAP_RND_BITS_MIN
+	default 18 if HOSTED_ARM64
 	default 28
 
 config ARCH_MMAP_RND_BITS_MAX
+	default 33 if HOSTED_ARM64
 	default 32
 
 # The kernel's records of its pages are at addresses of their own, and memory is put behind

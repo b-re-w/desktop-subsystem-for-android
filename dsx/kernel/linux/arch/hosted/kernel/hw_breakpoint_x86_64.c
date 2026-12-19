@@ -217,7 +217,7 @@ bool hosted_debug_exception(struct pt_regs *regs, unsigned long *status)
 
 /*
  * A debugger's breakpoint met: it is told as the debugger's DR6 says, and the exception becomes
- * SIGTRAP (kernel/guest.c).
+ * SIGTRAP (kernel/guest_x86_64.c).
  */
 void hosted_ptrace_triggered(struct perf_event *bp, struct perf_sample_data *data,
 			     struct pt_regs *regs)

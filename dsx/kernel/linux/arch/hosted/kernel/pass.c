@@ -53,6 +53,7 @@
 #include <asm/host.h>
 #include <asm/host_table.h>
 #include <asm/pass.h>
+#include <asm/syscall.h>
 #include <asm/processor.h>
 #include <asm/unistd.h>
 
@@ -368,9 +369,6 @@ bool hosted_pass_device(struct file *file, unsigned long object, unsigned long r
 	return true;
 }
 
-/* The length of the instruction that makes a system call, to run it once more. */
-#define SYSCALL_INSTRUCTION	2
-
 /*
  * The call on a file of the host's GPU is made again, where the host's kernel carries it out.
  * True when it is.
@@ -379,28 +377,32 @@ static bool pass_device_again(struct pt_regs *regs, unsigned long number)
 {
 	struct thread_struct *thread = &current->thread;
 	struct file *file = thread->pass_device;
+	unsigned long arg[6];
 	bool again;
 
 	thread->pass_device = NULL;
-	if ((long)regs->ax != -ERESTARTNOINTR) {
+	if (syscall_get_return_value(current, regs) != -ERESTARTNOINTR) {
 		fput(file);
 		return false;
 	}
+	/* The arguments as the call had them: its result has taken the place of one on ARM64. */
+	syscall_get_arguments(current, regs, arg);
 	again = !test_bit(number, thread->pass_narrowed) &&
-		grant_device(regs->di, file, thread->pass_object, thread->pass_device_rights,
+		grant_device(arg[0], file, thread->pass_object, thread->pass_device_rights,
 			     thread->pass_command);
 	if (!again) {
 		/*
 		 * It cannot pass (the process's table is full, or the descriptor is above those
 		 * that pass): the host's process of the thread makes it once, for this call.
 		 */
-		regs->ax = hosted_device_carry(thread->pass_object, number, regs->si, regs->dx);
+		syscall_set_return_value(current, regs, 0,
+					 hosted_device_carry(thread->pass_object, number, arg[1],
+							     arg[2]));
 		fput(file);
 		return false;
 	}
 	fput(file);
-	regs->ax = regs->orig_ax;
-	regs->ip -= SYSCALL_INSTRUCTION;
+	hosted_syscall_again(regs, false);
 	thread->changed = true;
 	return true;
 }
@@ -516,23 +518,26 @@ static void filtered(struct pass_filter *before, unsigned long user, bool all_th
 void hosted_pass_before(struct pt_regs *regs, unsigned long number)
 {
 	struct thread_struct *thread = &current->thread;
+	unsigned long arg[6];
 
 	if (!passes())
 		return;
 	thread->pass_changes = atomic_long_read(&changes);
 	thread->pass_filter = NULL;
-	if (number == __NR_seccomp && regs->di == SECCOMP_SET_MODE_FILTER)
-		thread->pass_filter = filter_copy(regs->dx);
-	else if (number == __NR_prctl && regs->di == PR_SET_SECCOMP &&
-		 regs->si == SECCOMP_MODE_FILTER)
-		thread->pass_filter = filter_copy(regs->dx);
+	syscall_get_arguments(current, regs, arg);
+	if (number == __NR_seccomp && arg[0] == SECCOMP_SET_MODE_FILTER)
+		thread->pass_filter = filter_copy(arg[2]);
+	else if (number == __NR_prctl && arg[0] == PR_SET_SECCOMP &&
+		 arg[1] == SECCOMP_MODE_FILTER)
+		thread->pass_filter = filter_copy(arg[2]);
 }
 
 void hosted_pass_after(struct pt_regs *regs, unsigned long number)
 {
 	struct thread_struct *thread = &current->thread;
 	struct pass_filter *filter = thread->pass_filter;
-	long result = regs->ax;
+	long result = syscall_get_return_value(current, regs);
+	unsigned long arg[6];
 
 	if (!passes())
 		return;
@@ -541,6 +546,8 @@ void hosted_pass_after(struct pt_regs *regs, unsigned long number)
 		kfree(filter);
 		return;
 	}
+	/* The arguments as the call had them: its result has taken the place of one on ARM64. */
+	syscall_get_arguments(current, regs, arg);
 	switch (number) {
 	case __NR_read:
 	case __NR_readv:
@@ -553,24 +560,24 @@ void hosted_pass_after(struct pt_regs *regs, unsigned long number)
 	case __NR_pwritev:
 	case __NR_pwritev2:
 		if (result >= 0)
-			grant(regs->di);
+			grant(arg[0]);
 		break;
 	case __NR_seccomp:
-		if (regs->di == SECCOMP_SET_MODE_STRICT && !result) {
+		if (arg[0] == SECCOMP_SET_MODE_STRICT && !result) {
 			filtered(NULL, 0, false);
-		} else if (regs->di == SECCOMP_SET_MODE_FILTER) {
-			bool sync = regs->si & SECCOMP_FILTER_FLAG_TSYNC;
+		} else if (arg[0] == SECCOMP_SET_MODE_FILTER) {
+			bool sync = arg[1] & SECCOMP_FILTER_FLAG_TSYNC;
 			/* With TSYNC alone, a thread's id says which thread could not take it. */
-			bool done = sync && !(regs->si & SECCOMP_FILTER_FLAG_NEW_LISTENER) ?
+			bool done = sync && !(arg[1] & SECCOMP_FILTER_FLAG_NEW_LISTENER) ?
 					    !result : result >= 0;
 
 			if (done)
-				filtered(filter, regs->dx, sync);
+				filtered(filter, arg[2], sync);
 		}
 		break;
 	case __NR_prctl:
-		if (regs->di == PR_SET_SECCOMP && !result)
-			filtered(regs->si == SECCOMP_MODE_FILTER ? filter : NULL, regs->dx, false);
+		if (arg[0] == PR_SET_SECCOMP && !result)
+			filtered(arg[1] == SECCOMP_MODE_FILTER ? filter : NULL, arg[2], false);
 		break;
 	case __NR_inotify_add_watch:
 	case __NR_fanotify_mark:
@@ -578,16 +585,16 @@ void hosted_pass_after(struct pt_regs *regs, unsigned long number)
 			take_away_where(watched, 0);
 		break;
 	case __NR_fcntl:
-		if (regs->si == F_NOTIFY && !result)
+		if (arg[1] == F_NOTIFY && !result)
 			take_away_where(watched, 0);
 		break;
 	case __NR_setrlimit:
-		if (regs->di == RLIMIT_FSIZE && !result)
+		if (arg[0] == RLIMIT_FSIZE && !result)
 			limit_set(0);
 		break;
 	case __NR_prlimit64:
-		if (regs->si == RLIMIT_FSIZE && regs->dx && !result)
-			limit_set(regs->di);
+		if (arg[1] == RLIMIT_FSIZE && arg[2] && !result)
+			limit_set(arg[0]);
 		break;
 	}
 	kfree(filter);

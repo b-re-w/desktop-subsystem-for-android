@@ -1,9 +1,10 @@
 //! The guest's real kernel as a host process.
 //!
 //! The kernel is built from its own source with one new architecture (`linux/arch/hosted/`),
-//! which makes it an ordinary position independent image of x86-64 code that begins at
-//! address 0. The host process puts it wherever its address space has room, applies its
-//! relocations, and calls its entry point with a table of what the host gives it.
+//! which makes it an ordinary position independent image of the host processor's own code
+//! (x86-64 or ARM64) that begins at address 0. The host process puts it wherever its address
+//! space has room, applies its relocations, and calls its entry point with a table of what the
+//! host gives it.
 //!
 //! - [`image`]: reading the kernel's image and placing it in memory.
 //! - [`fault`]: a fault in the kernel's code, taken and reported instead of ending the process.
@@ -18,17 +19,66 @@
 //! - [`spaces`]: the address spaces of the guest's processes, as the kernel's host keeps them.
 //! - [`start`]: placing the kernel, handing it the host's table and entering it.
 //!
-//! The kernel is x86-64 code that runs as it is, so entering it is for x86-64 hosts. A host
-//! with another processor needs a compartment for the kernel too, which is not written.
+//! The kernel is code of the host's own processor that runs as it is, so it is entered on
+//! x86-64 and ARM64 hosts of Windows and Linux.
+
+/// Writes functions, foreign declarations and function pointer types with the calling
+/// convention of the kernel's code: System V on x86-64 on every host, and AAPCS64 on ARM64,
+/// which is the C convention of every ARM64 host. Each function or type is written once, and
+/// the processor this is built for picks the convention.
+///
+/// - `kernel_abi! { fn name(...) -> T { ... } }`, several in one, all `unsafe` or none;
+/// - `kernel_abi! { extern { fn name(...); } }`;
+/// - `kernel_abi!(type unsafe fn(...) -> T)` in place of a type.
+#[cfg(target_arch = "x86_64")]
+// A macOS host runs no kernel in this process yet, so nothing there uses the convention.
+#[cfg_attr(target_os = "macos", allow(unused_macros))]
+macro_rules! kernel_abi {
+    ($($item:tt)*) => { kernel_abi_with! { "sysv64" $($item)* } };
+}
+
+#[cfg(target_arch = "aarch64")]
+#[cfg_attr(target_os = "macos", allow(unused_macros))]
+macro_rules! kernel_abi {
+    ($($item:tt)*) => { kernel_abi_with! { "C" $($item)* } };
+}
+
+/// [`kernel_abi!`] with the convention's name first.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg_attr(target_os = "macos", allow(unused_macros))]
+macro_rules! kernel_abi_with {
+    ($abi:tt type unsafe fn ($($argument:tt)*) $(-> $returns:ty)?) => {
+        unsafe extern $abi fn($($argument)*) $(-> $returns)?
+    };
+    ($abi:tt type fn ($($argument:tt)*) $(-> $returns:ty)?) => {
+        extern $abi fn($($argument)*) $(-> $returns)?
+    };
+    ($abi:tt extern { $($declaration:tt)* }) => {
+        extern $abi { $($declaration)* }
+    };
+    ($abi:tt $(
+        $(#[$meta:meta])* $visible:vis fn $name:ident ($($argument:tt)*) $(-> $returns:ty)?
+        $body:block
+    )+) => {
+        $(
+            $(#[$meta])* $visible extern $abi fn $name($($argument)*) $(-> $returns)? $body
+        )+
+    };
+    ($abi:tt $(
+        $(#[$meta:meta])* $visible:vis unsafe fn $name:ident ($($argument:tt)*)
+        $(-> $returns:ty)? $body:block
+    )+) => {
+        $(
+            $(#[$meta])* $visible unsafe extern $abi fn $name($($argument)*) $(-> $returns)?
+            $body
+        )+
+    };
+}
 
 pub mod datagrams;
 pub mod echoes;
-#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
-pub mod fault;
 pub mod gpu;
 pub mod image;
-#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
-mod interrupt;
 pub mod links;
 pub mod listens;
 pub mod networks;
@@ -39,7 +89,28 @@ pub mod pressure;
 pub mod shown;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod spaces;
-#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+
+#[cfg(all(target_arch = "aarch64", any(windows, target_os = "linux")))]
+mod code;
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(windows, target_os = "linux")
+))]
+pub mod fault;
+#[cfg(all(target_arch = "aarch64", any(windows, target_os = "linux")))]
+mod ids;
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(windows, target_os = "linux")
+))]
+mod interrupt;
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(windows, target_os = "linux")
+))]
 pub mod start;
-#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(windows, target_os = "linux")
+))]
 mod time;

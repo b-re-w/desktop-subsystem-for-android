@@ -273,6 +273,21 @@
 #define ROUNDS		1000
 /* The seconds the token may take. On a host with nothing else to do it is far less than one. */
 #define AT_ONCE_SECONDS	10
+/*
+ * What each thread of the sixth check keeps of its turns, for the failure to say: what
+ * getrusage says of the thread, then its turns, its longest wait for one in time stamp counts,
+ * and the processor it ended on.
+ */
+#define RUSAGE_THREAD	1
+#define RECORD		256
+#define RECORD_TURNS	144
+#define RECORD_LONGEST	152
+#define RECORD_CPU	160
+/* Where struct rusage has the time of user code and of the kernel, and both counts of switches. */
+#define USAGE_USER	0
+#define USAGE_KERNEL	16
+#define USAGE_ASKED	128
+#define USAGE_FORCED	136
 /* The thirty-second check: how many elements the map gets, and the bytes of each. */
 #define LARGE_ELEMENTS	64
 #define LARGE_SIZE	4000
@@ -724,17 +739,25 @@ fault_after:
 	movl	$CLOCK_MONOTONIC, %edi
 	leaq	began(%rip), %rsi
 	syscall
+	rdtsc
+	shlq	$32, %rdx
+	orq	%rdx, %rax
+	movq	%rax, began_count(%rip)
 	movl	$1, %r13d		/* the next thread's number; this one is 0 */
 2:	cmpq	threads(%rip), %r13
 	jae	3f
-	/* Thread n's stack is the nth of the stacks, and it starts with n in r13 too. */
+	/*
+	 * Thread n's stack is the nth of the stacks, and it starts with n in r13 too. The kernel
+	 * keeps its id in the nth word of turn_ids until it ends, for a failure to wait for it.
+	 */
 	movl	$56, %eax		/* clone */
-	movl	$CLONE_THREADS, %edi
+	movl	$CLONE_JOINABLE, %edi
 	imulq	$THREAD_STACK, %r13, %rsi
 	leaq	stacks(%rip), %rcx
 	addq	%rcx, %rsi
-	xorl	%edx, %edx
-	xorl	%r10d, %r10d
+	leaq	turn_ids(%rip), %rdx
+	leaq	(%rdx, %r13, 4), %rdx
+	movq	%rdx, %r10
 	xorl	%r8d, %r8d
 	syscall
 	testq	%rax, %rax
@@ -749,11 +772,15 @@ fault_after:
 	movl	$CLOCK_MONOTONIC, %edi
 	leaq	ended(%rip), %rsi
 	syscall
+	rdtsc
+	shlq	$32, %rdx
+	orq	%rdx, %rax
+	movq	%rax, ended_count(%rip)
+	call	keep_turns
 	movq	ended(%rip), %rax
 	subq	began(%rip), %rax
-	movl	$73, %ebx
 	cmpq	$AT_ONCE_SECONDS, %rax
-	jge	failed
+	jge	not_at_once
 
 	/*
 	 * 7. /proc/cpuinfo, read whole: one processor line for each thread of the sixth check, and
@@ -4208,6 +4235,134 @@ check_failed:
 	movq	%r14, %rbx
 	jmp	failed
 
+/* Puts the text from label s to s_end at rdi, and leaves rdi behind it. */
+#define PUT(s)	leaq s(%rip), %rsi; movl $(s##_end - s), %ecx; rep movsb
+
+/*
+ * The sixth check's token took AT_ONCE_SECONDS or more. This says how long, and for each thread
+ * its turns, its longest wait for one, the time the kernel counted it on a processor and its
+ * switches, then what each processor did (/proc/stat), and fails with 73.
+ *
+ * Threads the kernel ran at once each have about the whole time on a processor, each on its own
+ * one, and few switches they did not ask for: then the host did not run them at once. Threads
+ * the kernel put on fewer processors share one, with a part of the time each and a switch they
+ * did not ask for at about every turn, and a processor of /proc/stat stayed idle or busy with
+ * something else meanwhile.
+ */
+not_at_once:
+	/* The other threads keep their records before they end: each one's end is waited for. */
+	movl	$1, %r12d
+1:	cmpq	threads(%rip), %r12
+	jae	3f
+2:	leaq	turn_ids(%rip), %rdi
+	leaq	(%rdi, %r12, 4), %rdi
+	movl	(%rdi), %edx
+	testl	%edx, %edx
+	jz	4f
+	movl	$202, %eax		/* futex */
+	movl	$FUTEX_WAIT, %esi	/* the kernel's wake at a thread's end is not private */
+	xorl	%r10d, %r10d
+	syscall
+	jmp	2b
+4:	incq	%r12
+	jmp	1b
+	/* The whole time in nanoseconds, to r15, and in time stamp counts, to r14. */
+3:	movq	ended(%rip), %r15
+	subq	began(%rip), %r15
+	imulq	$1000000000, %r15, %r15
+	addq	ended + 8(%rip), %r15
+	subq	began + 8(%rip), %r15
+	movq	ended_count(%rip), %r14
+	subq	began_count(%rip), %r14
+	jnz	5f
+	incq	%r14			/* never a division by 0 */
+5:	movl	$10, %r9d
+	leaq	turn_room(%rip), %rdi
+	PUT(went_round)
+	movq	%r15, %rax
+	call	put_number
+	PUT(went_round_ns)
+	movq	%r14, %rax
+	call	put_number
+	PUT(went_round_counts)
+	call	say_turns
+	xorl	%r12d, %r12d
+6:	cmpq	threads(%rip), %r12
+	jae	7f
+	movq	%r12, %r13
+	shlq	$8, %r13		/* RECORD bytes each */
+	leaq	turn_records(%rip), %rax
+	addq	%rax, %r13
+	leaq	turn_room(%rip), %rdi
+	PUT(turn_thread)
+	movq	%r12, %rax
+	call	put_number
+	PUT(turn_processor)
+	movl	RECORD_CPU(%r13), %eax
+	call	put_number
+	PUT(turn_turns)
+	movq	RECORD_TURNS(%r13), %rax
+	call	put_number
+	PUT(turn_longest)
+	/* In nanoseconds: no wait is longer than the whole, so the quotient fits. */
+	movq	RECORD_LONGEST(%r13), %rax
+	cmpq	%r14, %rax
+	cmovaq	%r14, %rax
+	mulq	%r15
+	divq	%r14
+	call	put_number
+	PUT(turn_ns)
+	movq	USAGE_USER(%r13), %rax
+	imulq	$1000000, %rax, %rax
+	addq	USAGE_USER + 8(%r13), %rax
+	call	put_number
+	PUT(turn_own)
+	movq	USAGE_KERNEL(%r13), %rax
+	imulq	$1000000, %rax, %rax
+	addq	USAGE_KERNEL + 8(%r13), %rax
+	call	put_number
+	PUT(turn_kernel)
+	movq	USAGE_ASKED(%r13), %rax
+	call	put_number
+	PUT(turn_asked)
+	movq	USAGE_FORCED(%r13), %rax
+	call	put_number
+	PUT(turn_forced)
+	call	say_turns
+	incq	%r12
+	jmp	6b
+	/*
+	 * What each processor did since the kernel started, which is mostly this check: the
+	 * seventh check mounts /proc only after it.
+	 */
+7:	movl	$165, %eax		/* mount */
+	leaq	proc_name(%rip), %rdi
+	leaq	proc_dir(%rip), %rsi
+	leaq	proc_name(%rip), %rdx
+	xorl	%r10d, %r10d
+	xorl	%r8d, %r8d
+	syscall
+	leaq	stat_path(%rip), %rdi
+	call	read_whole
+	js	8f
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	text(%rip), %rsi
+	movq	%r15, %rdx
+	syscall
+8:	movl	$73, %ebx
+	jmp	failed
+
+/* Writes what is in turn_room up to rdi. */
+say_turns:
+	leaq	turn_room(%rip), %rsi
+	movq	%rdi, %rdx
+	subq	%rsi, %rdx
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	syscall
+	ret
+
 data_failed:
 	movq	%rax, %r14
 	leaq	failure_room(%rip), %rdi
@@ -7009,6 +7164,7 @@ faults:
 /* A thread the sixth check started takes its turns, then ends, alone. */
 thread:
 	call	turns
+	call	keep_turns
 	movl	$60, %eax		/* exit */
 	xorl	%edi, %edi
 	syscall
@@ -7190,27 +7346,64 @@ adds:
 /*
  * Thread r13's turns: the token's values r13, r13 + threads and so on, each passed on by
  * adding one. Only the thread whose turn it is writes the token. Returns when the token has
- * gone round ROUNDS times, whoever had the last turn.
+ * gone round ROUNDS times, whoever had the last turn, with the turns it had in r9 and its
+ * longest wait for one in r10, in time stamp counts. The counter is read, never the kernel
+ * asked: rdtsc runs in the thread's own code.
  */
 turns:
-	movq	threads(%rip), %rdx
-	imulq	$ROUNDS, %rdx, %r8
+	movq	threads(%rip), %r11
+	imulq	$ROUNDS, %r11, %r8
 	movq	%r13, %rcx
+	xorl	%r9d, %r9d
+	xorl	%r10d, %r10d
 1:	cmpq	%r8, %rcx
 	jae	3f
+	rdtsc
+	shlq	$32, %rdx
+	orq	%rdx, %rax
+	movq	%rax, %rsi		/* when the wait for this turn began */
 2:	cmpq	%rcx, token(%rip)
 	je	4f
 	pause
 	jmp	2b
-4:	leaq	1(%rcx), %rax
+4:	rdtsc
+	shlq	$32, %rdx
+	orq	%rdx, %rax
+	subq	%rsi, %rax
+	cmpq	%r10, %rax
+	cmovaq	%rax, %r10
+	incq	%r9
+	leaq	1(%rcx), %rax
 	movq	%rax, token(%rip)
-	addq	%rdx, %rcx
+	addq	%r11, %rcx
 	jmp	1b
 3:	cmpq	%r8, token(%rip)
 	je	5f
 	pause
 	jmp	3b
 5:	ret
+
+/*
+ * Keeps what thread r13 had of its turns (r9 and r10, as `turns` left them) in its record, with
+ * what the kernel counted of the thread and the processor it is on now.
+ */
+keep_turns:
+	movq	%r13, %r8
+	shlq	$8, %r8			/* RECORD bytes each */
+	leaq	turn_records(%rip), %rax
+	addq	%rax, %r8
+	movq	%r9, RECORD_TURNS(%r8)
+	movq	%r10, RECORD_LONGEST(%r8)
+	movl	$98, %eax		/* getrusage */
+	movl	$RUSAGE_THREAD, %edi
+	movq	%r8, %rsi
+	syscall
+	movl	$309, %eax		/* getcpu */
+	leaq	RECORD_CPU(%r8), %rdi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	ret
 
 /*
  * The fortieth check's second thread: it has the kernel pass the barrier on its processor,
@@ -8112,6 +8305,44 @@ check_failure_end:
 check_status:
 	.ascii	" failed with status "
 check_status_end:
+went_round:
+	.ascii	"init: check 6: the token went round in "
+went_round_end:
+went_round_ns:
+	.ascii	" ns, "
+went_round_ns_end:
+went_round_counts:
+	.ascii	" time stamp counts\n"
+went_round_counts_end:
+turn_thread:
+	.ascii	"init: thread "
+turn_thread_end:
+turn_processor:
+	.ascii	" ended on processor "
+turn_processor_end:
+turn_turns:
+	.ascii	": "
+turn_turns_end:
+turn_longest:
+	.ascii	" turns, the longest wait for one "
+turn_longest_end:
+turn_ns:
+	.ascii	" ns, "
+turn_ns_end:
+turn_own:
+	.ascii	" us on a processor in its own code, "
+turn_own_end:
+turn_kernel:
+	.ascii	" us in the kernel, "
+turn_kernel_end:
+turn_asked:
+	.ascii	" switches it asked for, "
+turn_asked_end:
+turn_forced:
+	.ascii	" it did not\n"
+turn_forced_end:
+stat_path:
+	.asciz	"/proc/stat"
 data_failure:
 	.ascii	"init: /data failed at line 0x"
 data_failure_end:
@@ -8732,6 +8963,18 @@ began:
 	.skip	16
 ended:
 	.skip	16
+/* The time stamp counts at those two moments. */
+began_count:
+	.skip	8
+ended_count:
+	.skip	8
+/* What each thread kept of its turns, its id while it runs, and a line of what the failure says. */
+turn_records:
+	.skip	MOST_THREADS * RECORD
+turn_ids:
+	.skip	MOST_THREADS * 4
+turn_room:
+	.skip	256
 	.balign	64
 token:
 	.skip	64

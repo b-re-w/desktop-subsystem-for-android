@@ -43,6 +43,20 @@ pub const FRAME: usize = 40;
 /// A thread's registers, in the order its processor's module gives.
 pub type Frame = [u64; FRAME];
 
+/// How many words an ARM64 thread's debug registers are ([`Reply::SetDebugPairs`]).
+pub const DEBUG_PAIRS: usize = 64;
+
+/// How many words an ARM64 thread's pointer authentication keys are ([`Reply::SetKeys`]): five
+/// keys of two words each.
+pub const KEYS: usize = 10;
+
+/// How many words the shared memory has for a request or a reply: room for the longest.
+const WORDS: usize = if FRAME > DEBUG_PAIRS {
+    FRAME
+} else {
+    DEBUG_PAIRS
+};
+
 /// Why a guest thread left its compartment, or what it has done since the kernel's last
 /// reply.
 ///
@@ -70,14 +84,21 @@ pub enum Request {
         write: bool,
         execute: bool,
     },
-    /// The processor raised an exception.
+    /// The processor raised an exception: an x86-64 one, by its vector.
     Fault { vector: u8 },
+    /// The ARM64 processor raised an exception, which `syndrome` says (ESR_EL1, with its
+    /// class in bits 26 to 31) and which touched `address` (FAR_EL1) when its class has one.
+    Exception { syndrome: u64, address: u64 },
     /// The processor raised the debug exception, and said `status` of it, as the bits of DR6:
     /// which breakpoint the code met, or that it ran one instruction.
     Debug { status: u64 },
     /// Whether the thread took the debug registers the kernel gave ([`Reply::SetDebug`]). It
     /// does not when its processor refuses them, and is then as it was.
     DebugSet { taken: bool },
+    /// Whether the ARM64 thread took the pointer authentication keys the kernel gave
+    /// ([`Reply::SetKeys`]). It does not when its processor gives it no keys of its own, and is
+    /// then as it was.
+    KeysSet { taken: bool },
     /// The changes to the address space that the kernel asked to have applied are applied.
     Applied,
     /// The frame the kernel asked for.
@@ -143,6 +164,15 @@ pub enum Reply {
     /// Give the thread these debug registers, DR0 to DR3 and then DR7, from its next run on,
     /// and say [`Request::DebugSet`]: a debugger set a breakpoint or a watchpoint.
     SetDebug([u64; 5]),
+    /// Give the ARM64 thread these debug registers from its next run on, and say
+    /// [`Request::DebugSet`]: each breakpoint's value and control register (DBGBVR<n>_EL1,
+    /// DBGBCR<n>_EL1) for sixteen, then each watchpoint's (DBGWVR<n>_EL1, DBGWCR<n>_EL1) for
+    /// sixteen, with those the processor does not have at 0.
+    SetDebugPairs([u64; DEBUG_PAIRS]),
+    /// Give the ARM64 thread these pointer authentication keys from its next run on, and say
+    /// [`Request::KeysSet`]: each key low then high, APIA, APIB, APDA, APDB and APGA. `enabled`
+    /// turns on those of the first four that sign and authenticate, a bit each in that order.
+    SetKeys { keys: [u64; KEYS], enabled: u64 },
     /// The process runs another program from here on, in an address space of its own: let go
     /// of everything attached, take changes from the empty queue in `changes_pages` pages of
     /// the pool from `changes_at`, and say [`Request::Renewed`]. The thread is the process's
@@ -258,6 +288,8 @@ const DEBUG: u32 = 16;
 const DEBUG_SET: u32 = 17;
 const DONE: u32 = 18;
 const BROKE: u32 = 19;
+const EXCEPTION: u32 = 20;
+const KEYS_SET: u32 = 21;
 
 const RETURN: u32 = 1;
 const RESUME: u32 = 2;
@@ -280,6 +312,8 @@ const HOST: u32 = 18;
 const TAKE_DESCRIPTOR: u32 = 19;
 const NARROW: u32 = 20;
 const RELEASE: u32 = 21;
+const SET_DEBUG_PAIRS: u32 = 22;
+const SET_KEYS: u32 = 23;
 
 const IDLE: u32 = 0;
 const CALLED: u32 = 1;
@@ -300,7 +334,7 @@ pub(crate) struct Slot {
     caller_asleep: AtomicU32,
     // Which request, then which reply, and the words that belong to it.
     kind: AtomicU32,
-    words: [AtomicU64; FRAME],
+    words: [AtomicU64; WORDS],
 }
 
 /// Which of the two sleepers a wake is for.
@@ -423,8 +457,12 @@ impl Channel {
                 execute,
             } => self.put(MEMORY, &[*address, *write as u64, *execute as u64]),
             Request::Fault { vector } => self.put(FAULT, &[*vector as u64]),
+            Request::Exception { syndrome, address } => {
+                self.put(EXCEPTION, &[*syndrome, *address]);
+            }
             Request::Debug { status } => self.put(DEBUG, &[*status]),
             Request::DebugSet { taken } => self.put(DEBUG_SET, &[*taken as u64]),
+            Request::KeysSet { taken } => self.put(KEYS_SET, &[*taken as u64]),
             Request::Applied => self.put(APPLIED, &[]),
             Request::Frame(frame) => self.put(FRAME_SENT, frame),
             Request::Spawned => self.put(SPAWNED, &[]),
@@ -481,6 +519,11 @@ impl Channel {
             PROXY => Reply::Proxy(self.word(0) as usize),
             RELEASE => Reply::Release(self.word(0)),
             SET_DEBUG => Reply::SetDebug(std::array::from_fn(|index| self.word(index))),
+            SET_DEBUG_PAIRS => Reply::SetDebugPairs(std::array::from_fn(|index| self.word(index))),
+            SET_KEYS => Reply::SetKeys {
+                keys: std::array::from_fn(|index| self.word(index)),
+                enabled: self.word(KEYS),
+            },
             PASS => Reply::Pass(self.read_call()),
             HOST => Reply::Host(self.read_call()),
             TAKE_DESCRIPTOR => Reply::TakeDescriptor {
@@ -556,10 +599,17 @@ impl Channel {
             DEBUG_SET => Request::DebugSet {
                 taken: self.word(0) != 0,
             },
+            KEYS_SET => Request::KeysSet {
+                taken: self.word(0) != 0,
+            },
             // A guest process writes what it likes into its own channel: what is no request
             // is treated as the fault it is.
             FAULT => Request::Fault {
                 vector: self.word(0) as u8,
+            },
+            EXCEPTION => Request::Exception {
+                syndrome: self.word(0),
+                address: self.word(1),
             },
             _ => Request::Fault { vector: u8::MAX },
         })
@@ -586,6 +636,13 @@ impl Channel {
             }
             Reply::Proxy(pipe) => self.put(PROXY, &[*pipe as u64]),
             Reply::SetDebug(registers) => self.put(SET_DEBUG, &registers[..]),
+            Reply::SetDebugPairs(registers) => self.put(SET_DEBUG_PAIRS, &registers[..]),
+            Reply::SetKeys { keys, enabled } => {
+                let mut words = [0; KEYS + 1];
+                words[..KEYS].copy_from_slice(keys);
+                words[KEYS] = *enabled;
+                self.put(SET_KEYS, &words);
+            }
             Reply::Word {
                 address,
                 op,

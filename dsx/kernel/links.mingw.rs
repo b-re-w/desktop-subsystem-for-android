@@ -57,7 +57,7 @@ struct Asked {
 
 /// Opens the pipe of `program` for `link`, on a thread of the host's pool: one whose program has
 /// no pipe free is waited for, which no processor of the kernel does.
-pub(super) fn carry(link: &Arc<Link>, program: &Program) {
+pub(super) fn carry(link: &Arc<Link>, program: &Program, _: Option<&Returns>) {
     let asked = Box::into_raw(Box::new(Asked {
         link: link.clone(),
         place: (program.place.encode_utf16())

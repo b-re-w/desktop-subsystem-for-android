@@ -28,6 +28,7 @@ getrandom = "0.2"
 # Faults in the kernel's code are taken as exceptions of the host process.
 # The guest's connections to programs of the host are named pipes, and those that leave the
 # computer are sockets.
+# An ARM64 processor's ID registers are in the registry.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
@@ -40,6 +41,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Kernel",
     "Win32_System_Memory",
     "Win32_System_Pipes",
+    "Win32_System_Registry",
     "Win32_System_Threading",
 ] }
 

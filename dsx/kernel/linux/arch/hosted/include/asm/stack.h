@@ -29,7 +29,11 @@ struct task_struct;
 /* Where the kernel's physical memory begins in the host process (asm/page.h). */
 extern unsigned long hosted_memory_base;
 
+#ifdef CONFIG_HOSTED_ARM64
+register unsigned long hosted_stack_pointer asm("sp");
+#else
 register unsigned long hosted_stack_pointer asm("rsp");
+#endif
 
 /*
  * Every kernel stack is THREAD_SIZE bytes at a multiple of THREAD_SIZE in the kernel's
