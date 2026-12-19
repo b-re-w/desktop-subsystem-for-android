@@ -22,7 +22,7 @@ use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use dsa_host_core::compositor::shown_windows::{hidden_on_monitors, ScreenRect};
+use crate::compositor::shown_windows::{hidden_on_monitors, ScreenRect};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT, TRUE};
 use windows_sys::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,

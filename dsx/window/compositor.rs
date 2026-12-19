@@ -58,6 +58,9 @@ pub mod grown_window;
 pub mod idle_device;
 pub mod manager_looks;
 pub mod manager_wake;
+#[cfg(windows)]
+#[path = "compositor/occlusion.mingw.rs"]
+pub mod occlusion;
 pub mod overlay_windows;
 pub mod present_watch;
 pub mod program_exit;
@@ -81,6 +84,9 @@ pub mod visible_change;
 pub mod window_buffers;
 pub mod window_hosts;
 pub mod window_manager;
+#[cfg(windows)]
+#[path = "compositor/window_marks.mingw.rs"]
+pub mod window_marks;
 pub mod window_menu;
 pub mod window_mode;
 pub mod window_monitor;

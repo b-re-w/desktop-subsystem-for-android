@@ -180,7 +180,7 @@ pub mod root_approval;
 pub use dsx_files::safe_fs;
 pub use dsx_files::safe_paths;
 #[cfg(windows)]
-pub mod scheduling;
+pub use dsx_window::scheduling;
 #[cfg(windows)]
 pub mod scm;
 #[cfg(windows)]
@@ -214,5 +214,5 @@ pub mod vulkan_driver;
 #[cfg(windows)]
 pub mod window_manager;
 #[cfg(windows)]
-pub mod window_monitors;
+pub use dsx_window::window_monitors;
 pub mod window_names;
