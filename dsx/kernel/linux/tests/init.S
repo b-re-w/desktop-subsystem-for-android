@@ -4033,7 +4033,7 @@ see_networks:
 	testl	%r9d, %r9d
 	jz	not_outside
 	movb	$'{', %r15b
-	leaq	link_path(%rip), %rdi
+	leaq	class_net_file(%rip), %rdi
 	leaq	class_net_path(%rip), %rsi
 	movl	$(class_net_path_end - class_net_path), %ecx
 	rep movsb
@@ -4047,7 +4047,7 @@ see_networks:
 2:	leaq	ifindex_name(%rip), %rsi
 	movl	$(ifindex_name_end - ifindex_name), %ecx
 	rep movsb
-	leaq	link_path(%rip), %rdi
+	leaq	class_net_file(%rip), %rdi
 	call	read_whole
 	movb	$'{', %r15b
 	js	not_outside
@@ -6605,7 +6605,7 @@ hosts_address:
 network:
 	.skip	40
 /* The path of a file in a network's folder in /sys/class/net. */
-link_path:
+class_net_file:
 	.skip	48
 called_at:
 	.skip	8
