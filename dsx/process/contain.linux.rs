@@ -21,11 +21,14 @@
 //!   for each connection of its programs, so the host sees each program go where it goes. The
 //!   socket is made in the host's network namespace by the container's first process, which
 //!   stayed there, as the call that asks for it waits (`contain/sockets.linux.rs`); every packet
-//!   after that is the program's own. Who of the guest may use the network is for the guest's
-//!   kernel to say.
-//! - **A guard against the host's own services** on that network (`contain/guard.linux.rs`): no
-//!   packet of the container's goes to or comes from the host itself, over its loopback or to
-//!   any of its own addresses, but for its resolver. Attaching it needs the administrator: a
+//!   after that is the program's own. The first process is the starter's program run again in
+//!   a mode of its own (`contain/first.linux.rs`), so it holds none of the starter's memory. Who
+//!   of the guest may use the network is for the guest's kernel to say.
+//! - **A guard against the host's own services** on that network (`contain/guard.linux.rs`): a
+//!   connection or datagram of the container's to the host itself, over its loopback or to any
+//!   of its own addresses, is refused at once (`EPERM`), but for its resolver, as an app
+//!   container on Windows reaches no loopback. The host's programs reach the guest's listeners
+//!   there, as other computers do over the network. Attaching it needs the administrator: a
 //!   container started without, as by a program of the user's, has no network of the host's at
 //!   all, and says why, as a network without the guard would let it reach the host's services.
 //! - **An IPC namespace**, so no System V object of the host is shared.
@@ -70,6 +73,9 @@ mod guard;
 // The host's sockets the container's programs make on the host's network.
 #[path = "contain/sockets.linux.rs"]
 mod sockets;
+// The container's first process, as a program of its own.
+#[path = "contain/first.linux.rs"]
+mod first;
 
 /// Why a container is not on the host's network, before the reason of the case.
 const NO_NETWORK: &str = "the guest has no network of the host's, as nothing would keep it from \
@@ -209,7 +215,7 @@ impl Container {
             io,
             inner.as_ref().map(|inner| inner.as_raw_fd()),
         )?;
-        let (mut contained, group) = plan.start()?;
+        let (mut contained, group, guard) = plan.start()?;
         drop(inner);
         contained.outside = Some(outside::follow(
             &contained.process,
@@ -217,6 +223,7 @@ impl Container {
             devices,
             outer,
             group,
+            guard,
         ));
         Ok(contained)
     }
@@ -770,7 +777,7 @@ impl Plan {
 
     /// Starts the program in its container: its process, and the container's control group
     /// where it has one.
-    fn start(self) -> Result<(Contained, Option<PathBuf>)> {
+    fn start(self) -> Result<(Contained, Option<PathBuf>, Option<guard::Guard>)> {
         // The process says where it failed, and why, over this pipe; it closes when the program
         // starts.
         let mut pipe = [0; 2];
@@ -855,26 +862,27 @@ impl Plan {
         let folder = scope::enter(pid as u32, other_user || User::this().uid == 0).ok();
         // The guard is in place before anything runs in the group, or the container stays off
         // the host's network.
-        let network = match (&folder, split) {
+        let guard = match (&folder, guarded) {
             (Some(folder), true) => match guard::attach(folder) {
-                Ok(()) => true,
+                Ok(guard) => Some(guard),
                 Err(why) => {
                     eprintln!("{NO_NETWORK}: {why}");
-                    false
+                    None
                 }
             },
             (None, true) => {
                 eprintln!("{NO_NETWORK}: the container has no control group of its own");
-                false
+                None
             }
             (_, false) => {
                 eprintln!(
                     "{NO_NETWORK}: attaching the guard needs the host's administrator \
-                     (CAP_NET_ADMIN), which this program does not have"
+                     (CAP_NET_ADMIN and CAP_BPF), which this program does not have"
                 );
-                false
+                None
             }
         };
+        let network = guard.is_some();
         let group = folder
             .as_ref()
             .and_then(|folder| c_path(folder).ok())
@@ -921,7 +929,7 @@ impl Plan {
             ));
         }
         let folder = folder.filter(|_| !group.is_empty());
-        Ok((contained, folder))
+        Ok((contained, folder, guard))
     }
 }
 
@@ -1084,6 +1092,9 @@ unsafe fn child(
         // The program's end of the socket its filter's listener goes over.
         let mut handoff = -1;
         if split {
+            // This process's own program, which it runs again once the program is forked from
+            // it, so that it holds nothing of the starter's memory.
+            let exe = libc::open(c"/proc/self/exe".as_ptr(), libc::O_PATH | libc::O_CLOEXEC);
             if other_user {
                 if libc::setgroups(plan.groups.len(), plan.groups.as_ptr()) != 0
                     || libc::setresgid(plan.user.gid, plan.user.gid, plan.user.gid) != 0
@@ -1115,6 +1126,11 @@ unsafe fn child(
             {
                 fail(report, Step::Namespaces);
             }
+            // Closed by this process once it runs again, which the program waits for.
+            let mut ready = [-1; 2];
+            if libc::pipe2(ready.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
+                fail(report, Step::Namespaces);
+            }
             // The PID namespace holds the processes made after it: the program is the first.
             if libc::unshare(libc::CLONE_NEWPID) != 0 {
                 fail(report, Step::Namespaces);
@@ -1125,21 +1141,27 @@ unsafe fn child(
             }
             if program > 0 {
                 // This process makes the program's sockets, where it is on the host's network,
-                // and ends as the program does.
+                // and ends as the program does, as a program of its own.
                 libc::close(report);
+                libc::close(ready[0]);
                 if network {
                     libc::close(ends[1]);
-                    sockets::serve(ends[0], program);
                 }
-                let mut status = 0;
-                while libc::waitpid(program, &mut status, 0) < 0 {}
-                libc::_exit(if libc::WIFEXITED(status) {
-                    libc::WEXITSTATUS(status)
-                } else {
-                    128 + libc::WTERMSIG(status)
-                });
+                first::become_first(exe, if network { ends[0] } else { -1 }, ready[1], program);
             }
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
+            // The container's root is built once the first process started again, as it needs
+            // the host's files for that, and this process's root becomes the container's for
+            // every process of their mount namespace.
+            libc::close(ready[1]);
+            if exe >= 0 {
+                libc::close(exe);
+            }
+            let mut byte = 0u8;
+            while libc::read(ready[0], std::ptr::from_mut(&mut byte).cast(), 1) < 0
+                && *libc::__errno_location() == libc::EINTR
+            {}
+            libc::close(ready[0]);
             if network {
                 libc::close(ends[0]);
                 handoff = ends[1];

@@ -1,61 +1,89 @@
-//! What keeps a container on the host's network from the host's own services: two programs of
-//! the host's kernel (BPF, of the kind that sees every packet of a control group's sockets)
-//! attached to the container's control group before anything runs in it.
+//! What keeps a container on the host's network from the host's own services: programs of the
+//! host's kernel (BPF, of the kind that sees each address a control group's sockets connect or
+//! send to) attached to the container's control group before anything runs in it.
 //!
-//! A packet the host keeps to itself goes over its loopback device: one to 127.0.0.1 or `::1`,
-//! and one to any other address of the host's own, which the host routes through that device
-//! too, in IPv4 and in IPv6. So the program on the way out drops a packet of the container's
-//! that leaves through the loopback device, and the program on the way in drops one that came
-//! in through it, or that the host looped back to its own sockets (a copy of a multicast or
-//! broadcast datagram one of its programs sent). A connection to or from a service of the
-//! host's therefore never forms, and no datagram reaches one, whichever address it is sent to,
-//! the guest's kernel or the host's programs. Windows keeps a program of an app container from
-//! the host's loopback in both directions in the same way.
+//! A connection or a datagram of the container's to the host itself is refused when it is asked
+//! for, with `EPERM`, as an app container on Windows has no loopback exemption: one to 127.0.0.0/8,
+//! `::1`, the unspecified address (which means this computer), or any address of the host's own,
+//! in IPv4, IPv6 and IPv4 within IPv6. The host's own addresses are kept in a table of the
+//! kernel's ([`Guard`]), which the program that started the container fills before anything
+//! runs and keeps as the host tells of each address it gains or loses. A connection the host's
+//! programs make to a program of the guest's is not the guest's to ask for, so it is let in, as
+//! a listener of the guest's is one of the host's sockets: host programs reach the guest's apps
+//! over the loopback and the host's own addresses as other computers reach them over the network.
 //!
 //! One service of the host's stays reachable: its resolver (port 53, such as systemd-resolved's
 //! stub at 127.0.0.53, or dnsmasq's at 127.0.1.1), which `getaddrinfo` asks for the guest's
 //! names, as an app container on Windows still has the host's DNS client.
 //!
-//! The programs run in the host's kernel on each packet that is sent or received anyway: no
-//! packet is copied, held or sent again, and nothing outside the kernel takes part. Attaching
-//! them needs the host's administrator (`CAP_NET_ADMIN`); a program inside cannot take them
-//! away, as it has no privilege of the host's and no control group of its own to move to.
+//! The programs run in the host's kernel only when a socket connects, or sends a datagram to an
+//! address it names: nothing runs for each packet, no packet is copied, held or sent again, and
+//! nothing outside the kernel takes part. Attaching them needs the host's administrator
+//! (`CAP_NET_ADMIN`, and `CAP_BPF`); a program inside cannot take them away, as it has no
+//! privilege of the host's and no control group of its own to move to.
 
+use dsx_kernel::links::{hear, Hearing};
+use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{Error, Result};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::Path;
 
-/// `bpf()`'s commands (`BPF_PROG_LOAD`, `BPF_PROG_ATTACH`).
+/// `bpf()`'s commands (`BPF_MAP_CREATE`, `BPF_MAP_UPDATE_ELEM`, `BPF_MAP_DELETE_ELEM`,
+/// `BPF_PROG_LOAD`, `BPF_PROG_ATTACH`).
+const MAP_CREATE: libc::c_long = 0;
+const MAP_UPDATE: libc::c_long = 2;
+const MAP_DELETE: libc::c_long = 3;
 const PROG_LOAD: libc::c_long = 5;
 const PROG_ATTACH: libc::c_long = 8;
-/// The kind of program that sees each packet of a control group's sockets
-/// (`BPF_PROG_TYPE_CGROUP_SKB`).
-const CGROUP_SKB: u32 = 8;
-/// Where it is attached: on the way in, and on the way out (`BPF_CGROUP_INET_*GRESS`).
-const INGRESS: u32 = 0;
-const EGRESS: u32 = 1;
+/// The kind of program that sees the address a control group's socket connects or sends to
+/// (`BPF_PROG_TYPE_CGROUP_SOCK_ADDR`, Linux 4.17).
+const CGROUP_SOCK_ADDR: u32 = 18;
+/// Where it is attached (`BPF_CGROUP_INET4_CONNECT`, `BPF_CGROUP_INET6_CONNECT`, Linux 4.17;
+/// `BPF_CGROUP_UDP4_SENDMSG`, `BPF_CGROUP_UDP6_SENDMSG`, Linux 4.18).
+const CONNECT4: u32 = 10;
+const CONNECT6: u32 = 11;
+const SENDMSG4: u32 = 14;
+const SENDMSG6: u32 = 15;
+/// Every place, with whether its addresses are IPv6.
+const PLACES: [(u32, bool); 4] = [
+    (CONNECT4, false),
+    (CONNECT6, true),
+    (SENDMSG4, false),
+    (SENDMSG6, true),
+];
 /// Another program of the same place keeps running beside this one (`BPF_F_ALLOW_MULTI`).
 const ALLOW_MULTI: u32 = 1 << 1;
-/// The helper that copies bytes of the packet (`BPF_FUNC_skb_load_bytes`).
-const LOAD_BYTES: i32 = 26;
+/// A table whose entries are made as they are added, so none is reserved
+/// (`BPF_MAP_TYPE_HASH`, `BPF_F_NO_PREALLOC`).
+const HASH: u32 = 1;
+const NO_PREALLOC: u32 = 1;
+/// How many addresses of the host's own the table holds at most.
+const ADDRESSES: u32 = 1024;
+/// The helper that finds a key in a table (`BPF_FUNC_map_lookup_elem`).
+const LOOKUP: i32 = 1;
+/// The source register of a 64-bit load that names a table by its descriptor
+/// (`BPF_PSEUDO_MAP_FD`).
+const TABLE_DESCRIPTOR: u8 = 1;
 
-/// What the program says of a packet.
+/// What the program says of an address: let the call go on, or refuse it with `EPERM`.
 const PASS: i32 = 1;
-const DROP: i32 = 0;
+const REFUSE: i32 = 0;
 
-/// The places in the packet's description (`struct __sk_buff`) the programs read.
-const PKT_TYPE: i16 = 4;
-const INGRESS_IFINDEX: i16 = 36;
-const IFINDEX: i16 = 40;
-/// The loopback device's index, the same in every network namespace (`LOOPBACK_IFINDEX`).
-const LOOPBACK: i32 = 1;
-/// A packet the host looped back to its own sockets (`PACKET_LOOPBACK`).
-const PACKET_LOOPBACK: i32 = 5;
-const TCP: i32 = 6;
-const UDP: i32 = 17;
-/// The port of the host's resolver.
-const DNS: i32 = 53;
+/// The places in the call's description (`struct bpf_sock_addr`) the programs read.
+const USER_IP4: i16 = 4;
+const USER_IP6: i16 = 8;
+const USER_PORT: i16 = 24;
+
+/// The port of the host's resolver, as the description holds it: in the network's byte order,
+/// in the low bytes of its word.
+const DNS: u32 = u16::from_ne_bytes(53u16.to_be_bytes()) as u32;
+/// The third word of an IPv4 address within IPv6 (`::ffff:a.b.c.d`), as memory holds it.
+const MAPPED: u32 = u32::from_ne_bytes([0, 0, 0xff, 0xff]);
+/// The last word of `::1`, as memory holds it.
+const ONE: u32 = u32::from_ne_bytes([0, 0, 0, 1]);
+/// The first byte of IPv4's loopback network.
+const LOOPBACK_NET: i32 = 127;
 
 /// The instructions of a program (`struct bpf_insn`): its operation, its two registers (the
 /// destination in the low four bits), an offset and a value.
@@ -72,16 +100,18 @@ pub(super) struct Instruction {
 pub(super) mod op {
     pub const LOAD_WORD: u8 = 0x61;
     pub const LOAD_BYTE: u8 = 0x71;
+    pub const STORE_WORD: u8 = 0x63;
+    pub const STORE_WORD_VALUE: u8 = 0x62;
+    pub const LOAD_DOUBLE_VALUE: u8 = 0x18;
     pub const MOVE: u8 = 0xb7;
+    pub const MOVE_32: u8 = 0xb4;
     pub const MOVE_REGISTER: u8 = 0xbf;
     pub const ADD: u8 = 0x07;
-    pub const AND: u8 = 0x57;
     pub const OR_REGISTER: u8 = 0x4f;
-    pub const SHIFT_LEFT: u8 = 0x67;
-    pub const SHIFT_RIGHT: u8 = 0x77;
     pub const JUMP: u8 = 0x05;
     pub const JUMP_EQUAL: u8 = 0x15;
     pub const JUMP_NOT_EQUAL: u8 = 0x55;
+    pub const JUMP_EQUAL_REGISTER: u8 = 0x1d;
     pub const CALL: u8 = 0x85;
     pub const EXIT: u8 = 0x95;
 }
@@ -89,13 +119,10 @@ pub(super) mod op {
 /// Where a jump goes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Label {
-    Loopback,
-    Version4,
-    Ports4,
-    Version6,
-    Ports6,
-    Ports,
-    Drop,
+    Mapped,
+    Lookup,
+    Pass,
+    Refuse,
 }
 
 /// A program as it is written: its instructions, and the jumps whose places are known once it
@@ -122,6 +149,13 @@ impl Writing {
         self.op(code, register, 0, 0, value);
     }
 
+    /// Jumps to `to` where the low word of `register` is `word`, whatever its sign as a value.
+    fn jump_word(&mut self, register: u8, word: u32, to: Label) {
+        self.op(op::MOVE_32, 3, 0, 0, word as i32);
+        self.jumps.push((self.code.len(), to));
+        self.op(op::JUMP_EQUAL_REGISTER, register, 3, 0, 0);
+    }
+
     fn here(&mut self, label: Label) {
         self.labels.push((label, self.code.len()));
     }
@@ -129,22 +163,6 @@ impl Writing {
     fn end(&mut self, verdict: i32) {
         self.op(op::MOVE, 0, 0, 0, verdict);
         self.op(op::EXIT, 0, 0, 0, 0);
-    }
-
-    /// Copies `length` bytes of the packet from the place in register 2 onto the stack's last
-    /// eight bytes, or drops the packet where it has no such bytes.
-    fn bytes(&mut self, length: i32) {
-        self.op(op::MOVE_REGISTER, 1, 6, 0, 0);
-        self.op(op::MOVE_REGISTER, 3, 10, 0, 0);
-        self.op(op::ADD, 3, 0, 0, -8);
-        self.op(op::MOVE, 4, 0, 0, length);
-        self.op(op::CALL, 0, 0, 0, LOAD_BYTES);
-        self.jump(op::JUMP_NOT_EQUAL, 0, 0, Label::Drop);
-    }
-
-    fn bytes_at(&mut self, at: i32, length: i32) {
-        self.op(op::MOVE, 2, 0, 0, at);
-        self.bytes(length);
     }
 
     fn finish(mut self) -> Vec<Instruction> {
@@ -161,84 +179,60 @@ impl Writing {
     }
 }
 
-/// The program for the way out (`outgoing`) or in.
+/// The program for the addresses of IPv6 sockets (`ipv6`) or IPv4's, which looks the address up
+/// in the table of the host's own addresses whose descriptor is `table`.
 ///
-/// It passes a packet that does not go over the loopback device; of one that does, it passes
-/// only a TCP segment or a UDP datagram whose port at the host's end is 53 (the destination on
-/// the way out, the source on the way in), and drops every other.
-pub(super) fn program(outgoing: bool) -> Vec<Instruction> {
+/// It lets a call to port 53 go on. Otherwise it writes the address onto the stack's last 16
+/// bytes as IPv6 has it, an IPv4 address within IPv6, and refuses it where it is the host
+/// itself: `::`, `::1`, `::ffff:0.0.0.0`, `::ffff:127.0.0.0/104`, or an address in the table.
+pub(super) fn program(ipv6: bool, table: RawFd) -> Vec<Instruction> {
     let mut it = Writing::default();
-    // Register 6 keeps the packet's description, which each call of a helper needs again.
     it.op(op::MOVE_REGISTER, 6, 1, 0, 0);
-    if outgoing {
-        // The device the packet leaves through.
-        it.op(op::LOAD_WORD, 2, 6, IFINDEX, 0);
-        it.jump(op::JUMP_EQUAL, 2, LOOPBACK, Label::Loopback);
+    it.op(op::LOAD_WORD, 2, 6, USER_PORT, 0);
+    it.jump_word(2, DNS, Label::Pass);
+    if ipv6 {
+        for word in 0..4 {
+            it.op(op::LOAD_WORD, 2, 6, USER_IP6 + 4 * word, 0);
+            it.op(op::STORE_WORD, 10, 2, -16 + 4 * word, 0);
+        }
     } else {
-        it.op(op::LOAD_WORD, 2, 6, PKT_TYPE, 0);
-        it.jump(op::JUMP_EQUAL, 2, PACKET_LOOPBACK, Label::Drop);
-        // The device it came in through, and the one it is at now.
-        it.op(op::LOAD_WORD, 2, 6, INGRESS_IFINDEX, 0);
-        it.jump(op::JUMP_EQUAL, 2, LOOPBACK, Label::Loopback);
-        it.op(op::LOAD_WORD, 2, 6, IFINDEX, 0);
-        it.jump(op::JUMP_EQUAL, 2, LOOPBACK, Label::Loopback);
+        it.op(op::STORE_WORD_VALUE, 10, 0, -16, 0);
+        it.op(op::STORE_WORD_VALUE, 10, 0, -12, 0);
+        it.op(op::STORE_WORD_VALUE, 10, 0, -8, MAPPED as i32);
+        it.op(op::LOAD_WORD, 2, 6, USER_IP4, 0);
+        it.op(op::STORE_WORD, 10, 2, -4, 0);
     }
-    it.end(PASS);
-
-    it.here(Label::Loopback);
-    // The packet starts at its IP header; register 7 keeps its first byte, the version and,
-    // in IPv4, the header's length.
-    it.bytes_at(0, 1);
-    it.op(op::LOAD_BYTE, 7, 10, -8, 0);
-    it.op(op::MOVE_REGISTER, 8, 7, 0, 0);
-    it.op(op::SHIFT_RIGHT, 8, 0, 0, 4);
-    it.jump(op::JUMP_EQUAL, 8, 4, Label::Version4);
-    it.jump(op::JUMP_EQUAL, 8, 6, Label::Version6);
-    it.jump(op::JUMP, 0, 0, Label::Drop);
-
-    it.here(Label::Version4);
-    // Bytes 6 to 9: the fragment's place, and the protocol.
-    it.bytes_at(6, 4);
-    it.op(op::LOAD_BYTE, 2, 10, -5, 0);
-    it.jump(op::JUMP_EQUAL, 2, TCP, Label::Ports4);
-    it.jump(op::JUMP_EQUAL, 2, UDP, Label::Ports4);
-    it.jump(op::JUMP, 0, 0, Label::Drop);
-    it.here(Label::Ports4);
-    // A later fragment has no ports.
-    it.op(op::LOAD_BYTE, 2, 10, -8, 0);
-    it.op(op::AND, 2, 0, 0, 0x1f);
-    it.op(op::SHIFT_LEFT, 2, 0, 0, 8);
-    it.op(op::LOAD_BYTE, 3, 10, -7, 0);
+    // The first eight bytes are zero only for `::`, `::1` and an IPv4 address within IPv6.
+    it.op(op::LOAD_WORD, 2, 10, -16, 0);
+    it.op(op::LOAD_WORD, 3, 10, -12, 0);
     it.op(op::OR_REGISTER, 2, 3, 0, 0);
-    it.jump(op::JUMP_NOT_EQUAL, 2, 0, Label::Drop);
-    // The ports follow the header, whose length is in words.
-    it.op(op::MOVE_REGISTER, 2, 7, 0, 0);
-    it.op(op::AND, 2, 0, 0, 0x0f);
-    it.op(op::SHIFT_LEFT, 2, 0, 0, 2);
-    it.jump(op::JUMP, 0, 0, Label::Ports);
+    it.jump(op::JUMP_NOT_EQUAL, 2, 0, Label::Lookup);
+    it.op(op::LOAD_WORD, 2, 10, -8, 0);
+    it.jump_word(2, MAPPED, Label::Mapped);
+    it.jump(op::JUMP_NOT_EQUAL, 2, 0, Label::Lookup);
+    it.op(op::LOAD_WORD, 2, 10, -4, 0);
+    it.jump(op::JUMP_EQUAL, 2, 0, Label::Refuse);
+    it.jump_word(2, ONE, Label::Refuse);
+    it.jump(op::JUMP, 0, 0, Label::Lookup);
 
-    it.here(Label::Version6);
-    // Byte 6: the next header. One with options before the ports is dropped.
-    it.bytes_at(6, 1);
-    it.op(op::LOAD_BYTE, 2, 10, -8, 0);
-    it.jump(op::JUMP_EQUAL, 2, TCP, Label::Ports6);
-    it.jump(op::JUMP_EQUAL, 2, UDP, Label::Ports6);
-    it.jump(op::JUMP, 0, 0, Label::Drop);
-    it.here(Label::Ports6);
-    it.op(op::MOVE, 2, 0, 0, 40);
+    it.here(Label::Mapped);
+    it.op(op::LOAD_WORD, 2, 10, -4, 0);
+    it.jump(op::JUMP_EQUAL, 2, 0, Label::Refuse);
+    it.op(op::LOAD_BYTE, 2, 10, -4, 0);
+    it.jump(op::JUMP_EQUAL, 2, LOOPBACK_NET, Label::Refuse);
 
-    it.here(Label::Ports);
-    it.bytes(4);
-    // The source port first, then the destination, each in the network's byte order.
-    let high = if outgoing { -6 } else { -8 };
-    it.op(op::LOAD_BYTE, 2, 10, high, 0);
-    it.jump(op::JUMP_NOT_EQUAL, 2, DNS >> 8, Label::Drop);
-    it.op(op::LOAD_BYTE, 2, 10, high + 1, 0);
-    it.jump(op::JUMP_NOT_EQUAL, 2, DNS & 0xff, Label::Drop);
+    it.here(Label::Lookup);
+    it.op(op::LOAD_DOUBLE_VALUE, 1, TABLE_DESCRIPTOR, 0, table);
+    it.op(0, 0, 0, 0, 0);
+    it.op(op::MOVE_REGISTER, 2, 10, 0, 0);
+    it.op(op::ADD, 2, 0, 0, -16);
+    it.op(op::CALL, 0, 0, 0, LOOKUP);
+    it.jump(op::JUMP_NOT_EQUAL, 0, 0, Label::Refuse);
+
+    it.here(Label::Pass);
     it.end(PASS);
-
-    it.here(Label::Drop);
-    it.end(DROP);
+    it.here(Label::Refuse);
+    it.end(REFUSE);
     it.finish()
 }
 
@@ -281,11 +275,32 @@ pub(super) fn may_attach() -> bool {
     has(NET_ADMIN) && (has(BPF) || has(SYS_ADMIN))
 }
 
-/// Attaches both programs to the control group whose folder is `group`.
-pub(super) fn attach(group: &Path) -> Result<()> {
+/// The guard of one container: the table of the host's own addresses its programs read, and the
+/// host's news of its addresses, which keep the table as the host's.
+pub(super) struct Guard {
+    table: OwnedFd,
+    news: OwnedFd,
+    addresses: Addresses,
+}
+
+/// Attaches the programs to the control group whose folder is `group`, with the table of the
+/// host's own addresses filled first.
+pub(super) fn attach(group: &Path) -> Result<Guard> {
     let folder = File::open(group)?;
-    for (outgoing, place) in [(false, INGRESS), (true, EGRESS)] {
-        let loaded = load(&program(outgoing), place)?;
+    let table = table()?;
+    // The news is heard from before the host is asked for its addresses, so none it gains
+    // meanwhile is missed.
+    let news = news()?;
+    let mut addresses = Addresses::default();
+    ask_addresses(news.as_raw_fd())?;
+    addresses.asked = true;
+    while !addresses.read(news.as_raw_fd(), table.as_raw_fd())? {}
+    // SAFETY: plain values on this function's own descriptor.
+    if unsafe { libc::fcntl(news.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } != 0 {
+        return Err(Error::last_os_error());
+    }
+    for (place, ipv6) in PLACES {
+        let loaded = load(&program(ipv6, table.as_raw_fd()), place)?;
         #[repr(C)]
         struct Attach {
             target_fd: u32,
@@ -301,16 +316,7 @@ pub(super) fn attach(group: &Path) -> Result<()> {
             attach_flags: ALLOW_MULTI,
             replace_bpf_fd: 0,
         };
-        // SAFETY: the attributes of the command, as long as is said.
-        let done = unsafe {
-            libc::syscall(
-                libc::SYS_bpf,
-                PROG_ATTACH,
-                std::ptr::from_ref(&attach),
-                std::mem::size_of::<Attach>(),
-            )
-        };
-        if done != 0 {
+        if bpf(PROG_ATTACH, &attach) != 0 {
             let why = Error::last_os_error();
             return Err(Error::new(
                 why.kind(),
@@ -319,7 +325,373 @@ pub(super) fn attach(group: &Path) -> Result<()> {
         }
         // The group holds the program from now on; this descriptor of it goes.
     }
+    Ok(Guard {
+        table,
+        news,
+        addresses,
+    })
+}
+
+impl Guard {
+    /// Keeps the table as the host's own addresses for as long as the result is kept: each time
+    /// the host tells of an address it gained or lost.
+    pub(super) fn follow(self) -> Result<Hearing> {
+        let Guard {
+            table,
+            news,
+            mut addresses,
+        } = self;
+        hear(news, move |fd| loop {
+            match addresses.read(fd, table.as_raw_fd()) {
+                Ok(_) => {}
+                Err(why) if why.raw_os_error() == Some(libc::EAGAIN) => return true,
+                Err(why) if why.raw_os_error() == Some(libc::ENOBUFS) => {
+                    // The host told of more than there was room for: it is asked again.
+                    addresses.asked = true;
+                    addresses.fresh.clear();
+                    if let Err(why) = ask_addresses(fd) {
+                        eprintln!("the guard does not follow the host's addresses any more: {why}");
+                        return false;
+                    }
+                }
+                Err(why) => {
+                    eprintln!("the guard does not follow the host's addresses any more: {why}");
+                    return false;
+                }
+            }
+        })
+    }
+}
+
+/// Runs `bpf()` with `attributes`.
+fn bpf<T>(command: libc::c_long, attributes: &T) -> libc::c_long {
+    // SAFETY: the attributes and everything they point at live through the call.
+    unsafe {
+        libc::syscall(
+            libc::SYS_bpf,
+            command,
+            std::ptr::from_ref(attributes),
+            std::mem::size_of::<T>(),
+        )
+    }
+}
+
+/// The table of the host's own addresses: an IPv6 address (an IPv4 one within IPv6) to
+/// anything.
+fn table() -> Result<OwnedFd> {
+    #[repr(C)]
+    struct Create {
+        map_type: u32,
+        key_size: u32,
+        value_size: u32,
+        max_entries: u32,
+        map_flags: u32,
+    }
+    let made = bpf(
+        MAP_CREATE,
+        &Create {
+            map_type: HASH,
+            key_size: 16,
+            value_size: 4,
+            max_entries: ADDRESSES,
+            map_flags: NO_PREALLOC,
+        },
+    );
+    if made < 0 {
+        let why = Error::last_os_error();
+        return Err(Error::new(
+            why.kind(),
+            format!("the host did not make the guard's table of its addresses: {why}"),
+        ));
+    }
+    // SAFETY: the kernel made the descriptor just now, for this process.
+    Ok(unsafe { OwnedFd::from_raw_fd(made as i32) })
+}
+
+/// The attributes of `BPF_MAP_UPDATE_ELEM` and `BPF_MAP_DELETE_ELEM`.
+#[repr(C)]
+struct Element {
+    map_fd: u32,
+    pad: u32,
+    key: u64,
+    value: u64,
+    flags: u64,
+}
+
+fn put(table: RawFd, key: &[u8; 16]) -> Result<()> {
+    let value = 1u32;
+    let element = Element {
+        map_fd: table as u32,
+        pad: 0,
+        key: key.as_ptr() as u64,
+        value: std::ptr::from_ref(&value) as u64,
+        flags: 0,
+    };
+    if bpf(MAP_UPDATE, &element) != 0 {
+        return Err(Error::last_os_error());
+    }
     Ok(())
+}
+
+fn take(table: RawFd, key: &[u8; 16]) {
+    let element = Element {
+        map_fd: table as u32,
+        pad: 0,
+        key: key.as_ptr() as u64,
+        value: 0,
+        flags: 0,
+    };
+    bpf(MAP_DELETE, &element);
+}
+
+/// The routing socket's groups of the host's IPv4 and IPv6 addresses (`RTMGRP_IPV4_IFADDR`,
+/// `RTMGRP_IPV6_IFADDR`).
+const ADDRESS_GROUPS: u32 = 0x10 | 0x100;
+/// The routing messages of an address (`RTM_NEWADDR`, `RTM_DELADDR`, `RTM_GETADDR`).
+const NEW_ADDRESS: u16 = 20;
+const GONE_ADDRESS: u16 = 21;
+const GET_ADDRESS: u16 = 22;
+/// The end of a list the host gave, and an error (`NLMSG_DONE`, `NLMSG_ERROR`).
+const DONE: u16 = 3;
+const FAILED: u16 = 2;
+/// The number of the question for all addresses, which its answers carry.
+const ASKED: u32 = 1;
+/// An address's attributes (`IFA_ADDRESS`, `IFA_LOCAL`).
+const IFA_ADDRESS: u16 = 1;
+const IFA_LOCAL: u16 = 2;
+
+/// A routing socket that hears of every address the host gains or loses.
+fn news() -> Result<OwnedFd> {
+    // SAFETY: plain values.
+    let fd = unsafe {
+        libc::socket(
+            libc::AF_NETLINK,
+            libc::SOCK_RAW | libc::SOCK_CLOEXEC,
+            libc::NETLINK_ROUTE,
+        )
+    };
+    if fd < 0 {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: made just now, and this function's own.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    // SAFETY: a zeroed address is valid; its family and groups are set below.
+    let mut address: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+    address.nl_family = libc::AF_NETLINK as libc::sa_family_t;
+    address.nl_groups = ADDRESS_GROUPS;
+    // SAFETY: an address as long as is said.
+    let bound = unsafe {
+        libc::bind(
+            fd.as_raw_fd(),
+            std::ptr::from_ref(&address).cast(),
+            std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t,
+        )
+    };
+    if bound != 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok(fd)
+}
+
+/// Asks the host over `fd` for every address it has.
+fn ask_addresses(fd: RawFd) -> Result<()> {
+    #[repr(C)]
+    struct Question {
+        length: u32,
+        kind: u16,
+        flags: u16,
+        sequence: u32,
+        port: u32,
+        family: u8,
+        prefix: u8,
+        address_flags: u8,
+        scope: u8,
+        index: u32,
+    }
+    let question = Question {
+        length: std::mem::size_of::<Question>() as u32,
+        kind: GET_ADDRESS,
+        flags: (libc::NLM_F_REQUEST | libc::NLM_F_DUMP) as u16,
+        sequence: ASKED,
+        port: 0,
+        family: libc::AF_UNSPEC as u8,
+        prefix: 0,
+        address_flags: 0,
+        scope: 0,
+        index: 0,
+    };
+    // SAFETY: the question, as long as is said.
+    let sent = unsafe {
+        libc::send(
+            fd,
+            std::ptr::from_ref(&question).cast(),
+            std::mem::size_of::<Question>(),
+            0,
+        )
+    };
+    if sent < 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The host's own addresses as the table holds them: each with the devices that have it, so an
+/// address two devices have stays until both lost it.
+#[derive(Default)]
+struct Addresses {
+    known: HashMap<[u8; 16], BTreeSet<u32>>,
+    /// What the answer to the last question for every address said so far, while it comes.
+    fresh: HashMap<[u8; 16], BTreeSet<u32>>,
+    /// Whether an answer to that question is still coming.
+    asked: bool,
+}
+
+impl Addresses {
+    /// Reads one message of the host's over `fd` and keeps `table` as it says. `true` once the
+    /// answer to the question for every address has ended.
+    fn read(&mut self, fd: RawFd, table: RawFd) -> Result<bool> {
+        let mut buffer = [0u64; 4096];
+        let room = std::mem::size_of_val(&buffer);
+        // SAFETY: the buffer is this frame's own and as long as `room`.
+        let got = unsafe { libc::recv(fd, buffer.as_mut_ptr().cast(), room, 0) };
+        if got < 0 {
+            return Err(Error::last_os_error());
+        }
+        // SAFETY: the bytes the call wrote, as bytes.
+        let bytes =
+            unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), got as usize) };
+        let mut ended = false;
+        for (kind, sequence, body) in messages(bytes) {
+            let answer = self.asked && sequence == ASKED;
+            match kind {
+                NEW_ADDRESS | GONE_ADDRESS => {
+                    let Some((address, device)) = address_of(body) else {
+                        continue;
+                    };
+                    let there = kind == NEW_ADDRESS;
+                    if answer {
+                        if there {
+                            self.fresh.entry(address).or_default().insert(device);
+                        }
+                        continue;
+                    }
+                    if self.asked {
+                        // News while the answer comes holds for the answer too.
+                        let devices = self.fresh.entry(address).or_default();
+                        if there {
+                            devices.insert(device);
+                        } else {
+                            devices.remove(&device);
+                        }
+                    }
+                    self.change(table, address, device, there);
+                }
+                DONE | FAILED if answer => {
+                    self.settle(table);
+                    ended = true;
+                }
+                _ => {}
+            }
+        }
+        Ok(ended)
+    }
+
+    fn change(&mut self, table: RawFd, address: [u8; 16], device: u32, there: bool) {
+        let devices = self.known.entry(address).or_default();
+        if there {
+            devices.insert(device);
+            if let Err(why) = put(table, &address) {
+                eprintln!(
+                    "the guard does not keep the guest from {}: {why}",
+                    std::net::Ipv6Addr::from(address)
+                );
+            }
+        } else {
+            devices.remove(&device);
+            if devices.is_empty() {
+                self.known.remove(&address);
+                take(table, &address);
+            }
+        }
+    }
+
+    /// Makes the table what the answer said, once it ended.
+    fn settle(&mut self, table: RawFd) {
+        self.asked = false;
+        let mut fresh = std::mem::take(&mut self.fresh);
+        fresh.retain(|_, devices| !devices.is_empty());
+        for address in self.known.keys() {
+            if !fresh.contains_key(address) {
+                take(table, address);
+            }
+        }
+        for address in fresh.keys() {
+            if let Err(why) = put(table, address) {
+                eprintln!(
+                    "the guard does not keep the guest from {}: {why}",
+                    std::net::Ipv6Addr::from(*address)
+                );
+            }
+        }
+        self.known = fresh;
+    }
+}
+
+/// Each message of a routing socket's `bytes`: its kind, its question's number and its body.
+fn messages(bytes: &[u8]) -> Vec<(u16, u32, &[u8])> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at + 16 <= bytes.len() {
+        let word = |from: usize| u32::from_ne_bytes(bytes[from..from + 4].try_into().unwrap());
+        let length = word(at) as usize;
+        if length < 16 || at + length > bytes.len() {
+            break;
+        }
+        let kind = u16::from_ne_bytes([bytes[at + 4], bytes[at + 5]]);
+        found.push((kind, word(at + 8), &bytes[at + 16..at + length]));
+        at += (length + 3) & !3;
+    }
+    found
+}
+
+/// The address and the device of an address message's body (`struct ifaddrmsg` and its
+/// attributes), as the table keys it: the local address where it has one, as on a link to one
+/// other computer, else its address.
+fn address_of(body: &[u8]) -> Option<([u8; 16], u32)> {
+    if body.len() < 8 {
+        return None;
+    }
+    let family = i32::from(body[0]);
+    let device = u32::from_ne_bytes(body[4..8].try_into().ok()?);
+    let mut address = None;
+    let mut local = None;
+    let mut at = 8;
+    while at + 4 <= body.len() {
+        let length = usize::from(u16::from_ne_bytes([body[at], body[at + 1]]));
+        let kind = u16::from_ne_bytes([body[at + 2], body[at + 3]]);
+        if length < 4 || at + length > body.len() {
+            break;
+        }
+        let value = &body[at + 4..at + length];
+        let key = match (family, value.len()) {
+            (libc::AF_INET, 4) => {
+                let mut key = [0u8; 16];
+                key[10] = 0xff;
+                key[11] = 0xff;
+                key[12..].copy_from_slice(value);
+                Some(key)
+            }
+            (libc::AF_INET6, 16) => value.try_into().ok(),
+            _ => None,
+        };
+        match kind {
+            IFA_ADDRESS => address = key.or(address),
+            IFA_LOCAL => local = key.or(local),
+            _ => {}
+        }
+        at += (length + 3) & !3;
+    }
+    local.or(address).map(|key| (key, device))
 }
 
 /// The attributes of `BPF_PROG_LOAD`, up to the place the program is for.
@@ -343,14 +715,15 @@ struct Load {
 /// again with room to say why, and that is the error.
 fn load(code: &[Instruction], place: u32) -> Result<OwnedFd> {
     let mut name = [0u8; 16];
-    let called: &[u8] = if place == EGRESS {
-        b"dsx_guard_out"
-    } else {
-        b"dsx_guard_in"
+    let called: &[u8] = match place {
+        CONNECT4 => b"dsx_guard_conn4",
+        CONNECT6 => b"dsx_guard_conn6",
+        SENDMSG4 => b"dsx_guard_send4",
+        _ => b"dsx_guard_send6",
     };
     name[..called.len()].copy_from_slice(called);
     let mut attributes = Load {
-        prog_type: CGROUP_SKB,
+        prog_type: CGROUP_SOCK_ADDR,
         insn_cnt: code.len() as u32,
         insns: code.as_ptr() as u64,
         license: c"Apache-2.0".as_ptr() as u64,
@@ -363,18 +736,7 @@ fn load(code: &[Instruction], place: u32) -> Result<OwnedFd> {
         prog_ifindex: 0,
         expected_attach_type: place,
     };
-    let try_load = |attributes: &Load| {
-        // SAFETY: the attributes and everything they point at live through the call.
-        unsafe {
-            libc::syscall(
-                libc::SYS_bpf,
-                PROG_LOAD,
-                std::ptr::from_ref(attributes),
-                std::mem::size_of::<Load>(),
-            )
-        }
-    };
-    let loaded = try_load(&attributes);
+    let loaded = bpf(PROG_LOAD, &attributes);
     if loaded >= 0 {
         // SAFETY: the kernel made the descriptor just now, for this process.
         return Ok(unsafe { OwnedFd::from_raw_fd(loaded as i32) });
@@ -384,7 +746,7 @@ fn load(code: &[Instruction], place: u32) -> Result<OwnedFd> {
     attributes.log_level = 1;
     attributes.log_size = log.len() as u32;
     attributes.log_buf = log.as_mut_ptr() as u64;
-    let again = try_load(&attributes);
+    let again = bpf(PROG_LOAD, &attributes);
     if again >= 0 {
         // SAFETY: as above.
         return Ok(unsafe { OwnedFd::from_raw_fd(again as i32) });
@@ -402,21 +764,24 @@ fn load(code: &[Instruction], place: u32) -> Result<OwnedFd> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A packet as the programs see it: its description and its bytes from the IP header on.
-    struct Packet {
-        pkt_type: u32,
-        ingress_ifindex: u32,
-        ifindex: u32,
-        bytes: Vec<u8>,
-    }
+    use std::collections::HashSet;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     /// Where the description is, to the registers of [`run`]; the stack is apart from it.
     const DESCRIPTION: u64 = 1 << 40;
     const STACK_TOP: u64 = 1 << 41;
+    /// The table's number in the programs that [`run`] runs.
+    const TABLE: RawFd = 7;
+    const FOUND: u64 = 1 << 42;
 
-    /// Runs `code` on `packet` as the host's kernel would, for the operations the programs use.
-    fn run(code: &[Instruction], packet: &Packet) -> i32 {
+    /// Runs `code` as the host's kernel would on a call to `to`, with `own` the host's addresses
+    /// in the table, for the operations the programs use.
+    fn run(code: &[Instruction], to: (IpAddr, u16), own: &HashSet<[u8; 16]>) -> i32 {
+        let port = u32::from(u16::from_ne_bytes(to.1.to_be_bytes()));
+        let (ip4, ip6) = match to.0 {
+            IpAddr::V4(it) => (u32::from_ne_bytes(it.octets()), [0u8; 16]),
+            IpAddr::V6(it) => (0, it.octets()),
+        };
         let mut registers = [0u64; 11];
         registers[1] = DESCRIPTION;
         registers[10] = STACK_TOP;
@@ -429,29 +794,52 @@ mod tests {
             let value = i64::from(instruction.value) as u64;
             let offset = i64::from(instruction.offset);
             at += 1;
-            let stack_place =
-                |base: u64| (512 + (base as i64 - STACK_TOP as i64) + offset) as usize;
+            let place = |base: u64| (512 + (base as i64 - STACK_TOP as i64) + offset) as usize;
             match instruction.code {
-                op::LOAD_WORD => {
-                    assert_eq!(registers[source], DESCRIPTION, "a word of the description");
+                op::LOAD_WORD if registers[source] == DESCRIPTION => {
                     registers[destination] = u64::from(match instruction.offset {
-                        PKT_TYPE => packet.pkt_type,
-                        INGRESS_IFINDEX => packet.ingress_ifindex,
-                        IFINDEX => packet.ifindex,
+                        USER_IP4 => ip4,
+                        USER_PORT => port,
+                        word @ USER_IP6..=20 if word % 4 == 0 => {
+                            let from = (word - USER_IP6) as usize;
+                            u32::from_ne_bytes(ip6[from..from + 4].try_into().unwrap())
+                        }
                         other => panic!("the program reads {other} of the description"),
                     });
                 }
+                op::LOAD_WORD => {
+                    assert_eq!(source, 10, "a word of the stack");
+                    let from = place(registers[10]);
+                    registers[destination] = u64::from(u32::from_ne_bytes(
+                        stack[from..from + 4].try_into().unwrap(),
+                    ));
+                }
                 op::LOAD_BYTE => {
                     assert_eq!(source, 10, "a byte of the stack");
-                    registers[destination] = u64::from(stack[stack_place(registers[10])]);
+                    registers[destination] = u64::from(stack[place(registers[10])]);
+                }
+                op::STORE_WORD | op::STORE_WORD_VALUE => {
+                    assert_eq!(destination, 10, "a word onto the stack");
+                    let word = if instruction.code == op::STORE_WORD {
+                        registers[source] as u32
+                    } else {
+                        instruction.value as u32
+                    };
+                    let to = place(registers[10]);
+                    stack[to..to + 4].copy_from_slice(&word.to_ne_bytes());
+                }
+                op::LOAD_DOUBLE_VALUE => {
+                    assert_eq!(source, usize::from(TABLE_DESCRIPTOR));
+                    assert_eq!(instruction.value, TABLE);
+                    assert_eq!(code[at].code, 0, "the second half of the load");
+                    registers[destination] = TABLE as u64;
+                    at += 1;
                 }
                 op::MOVE => registers[destination] = value,
+                op::MOVE_32 => registers[destination] = u64::from(instruction.value as u32),
                 op::MOVE_REGISTER => registers[destination] = registers[source],
                 op::ADD => registers[destination] = registers[destination].wrapping_add(value),
-                op::AND => registers[destination] &= value,
                 op::OR_REGISTER => registers[destination] |= registers[source],
-                op::SHIFT_LEFT => registers[destination] <<= value,
-                op::SHIFT_RIGHT => registers[destination] >>= value,
                 op::JUMP => at = (at as i64 + offset) as usize,
                 op::JUMP_EQUAL | op::JUMP_NOT_EQUAL => {
                     let equal = registers[destination] == value;
@@ -459,19 +847,17 @@ mod tests {
                         at = (at as i64 + offset) as usize;
                     }
                 }
+                op::JUMP_EQUAL_REGISTER => {
+                    if registers[destination] == registers[source] {
+                        at = (at as i64 + offset) as usize;
+                    }
+                }
                 op::CALL => {
-                    assert_eq!(instruction.value, LOAD_BYTES);
-                    assert_eq!(registers[1], DESCRIPTION);
-                    let from = registers[2] as usize;
-                    let length = registers[4] as usize;
-                    let to = (512 + (registers[3] as i64 - STACK_TOP as i64)) as usize;
-                    registers[0] = match packet.bytes.get(from..from + length) {
-                        Some(bytes) => {
-                            stack[to..to + length].copy_from_slice(bytes);
-                            0
-                        }
-                        None => (-14i64) as u64,
-                    };
+                    assert_eq!(instruction.value, LOOKUP);
+                    assert_eq!(registers[1], TABLE as u64);
+                    let from = (512 + (registers[2] as i64 - STACK_TOP as i64)) as usize;
+                    let key: [u8; 16] = stack[from..from + 16].try_into().unwrap();
+                    registers[0] = if own.contains(&key) { FOUND } else { 0 };
                 }
                 op::EXIT => return registers[0] as i32,
                 other => panic!("the program has an operation {other:#x} it was not meant to"),
@@ -480,103 +866,77 @@ mod tests {
         panic!("the program did not end");
     }
 
-    fn ipv4(protocol: u8, source: u16, destination: u16, fragment: u16) -> Vec<u8> {
-        let mut bytes = vec![0x45, 0, 0, 24, 0, 0];
-        bytes.extend_from_slice(&fragment.to_be_bytes());
-        bytes.extend_from_slice(&[64, protocol, 0, 0]);
-        bytes.extend_from_slice(&[127, 0, 0, 1, 127, 0, 0, 53]);
-        bytes.extend_from_slice(&source.to_be_bytes());
-        bytes.extend_from_slice(&destination.to_be_bytes());
-        bytes
-    }
-
-    fn ipv6(next: u8, source: u16, destination: u16) -> Vec<u8> {
-        let mut bytes = vec![0x60, 0, 0, 0, 0, 4, next, 64];
-        bytes.extend_from_slice(&[0; 32]);
-        bytes.extend_from_slice(&source.to_be_bytes());
-        bytes.extend_from_slice(&destination.to_be_bytes());
-        bytes
-    }
-
-    fn on(ifindex: u32, bytes: Vec<u8>) -> Packet {
-        Packet {
-            pkt_type: 0,
-            ingress_ifindex: ifindex,
-            ifindex,
-            bytes,
+    fn key(address: IpAddr) -> [u8; 16] {
+        match address {
+            IpAddr::V4(it) => it.to_ipv6_mapped().octets(),
+            IpAddr::V6(it) => it.octets(),
         }
     }
 
     #[test]
-    fn fr28_the_guard_keeps_the_guest_from_the_hosts_own_services() {
-        let out = program(true);
-        let came = program(false);
-        // A packet over another network goes and comes, whatever it is.
-        for bytes in [ipv4(6, 40000, 443, 0), ipv6(17, 40000, 80), vec![0xff]] {
-            assert_eq!(run(&out, &on(2, bytes.clone())), PASS);
-            assert_eq!(run(&came, &on(2, bytes)), PASS);
-        }
-        // Over the loopback device, nothing goes to a service of the host's, in TCP or UDP,
-        // IPv4 or IPv6, and nothing comes from one.
-        for bytes in [
-            ipv4(6, 40000, 8080, 0),
-            ipv4(17, 40000, 631, 0),
-            ipv6(6, 40000, 22),
-            ipv6(17, 40000, 5353),
+    fn fr28_the_guard_refuses_the_hosts_own_services_when_they_are_asked_for() {
+        let own_v4: IpAddr = Ipv4Addr::new(192, 168, 1, 20).into();
+        let own_v6: IpAddr = "2001:db8::20".parse::<Ipv6Addr>().unwrap().into();
+        let own: HashSet<[u8; 16]> = [key(own_v4), key(own_v6)].into();
+        let v4 = program(false, TABLE);
+        let v6 = program(true, TABLE);
+        let v4_mapped = |it: Ipv4Addr| IpAddr::V6(it.to_ipv6_mapped());
+        // Other computers, on the network and the internet, are reached whatever the port.
+        for to in [
+            Ipv4Addr::new(192, 168, 1, 30),
+            Ipv4Addr::new(140, 82, 112, 3),
         ] {
-            assert_eq!(run(&out, &on(LOOPBACK as u32, bytes)), DROP);
+            assert_eq!(run(&v4, (to.into(), 443), &own), PASS);
+            assert_eq!(run(&v6, (v4_mapped(to), 8080), &own), PASS);
         }
-        for bytes in [ipv4(6, 8080, 40000, 0), ipv6(17, 631, 40000)] {
-            assert_eq!(run(&came, &on(LOOPBACK as u32, bytes)), DROP);
-        }
-        // Only the resolver answers, over TCP or UDP.
-        for bytes in [
-            ipv4(17, 40000, 53, 0),
-            ipv4(6, 40000, 53, 0),
-            ipv6(17, 40000, 53),
-        ] {
-            assert_eq!(run(&out, &on(LOOPBACK as u32, bytes)), PASS);
-        }
-        for bytes in [ipv4(17, 53, 40000, 0), ipv6(6, 53, 40000)] {
-            assert_eq!(run(&came, &on(LOOPBACK as u32, bytes)), PASS);
-        }
-        // A port 53 of the guest's own is not the resolver's.
+        let other_v6: IpAddr = "2001:db8::30".parse::<Ipv6Addr>().unwrap().into();
+        assert_eq!(run(&v6, (other_v6, 22), &own), PASS);
+        // Multicast and broadcast go to the network; none loops back to the host's sockets.
         assert_eq!(
-            run(&out, &on(LOOPBACK as u32, ipv4(17, 53, 40000, 0))),
-            DROP
+            run(&v4, (Ipv4Addr::new(224, 0, 0, 251).into(), 5353), &own),
+            PASS
         );
-        assert_eq!(
-            run(&came, &on(LOOPBACK as u32, ipv4(17, 40000, 53, 0))),
-            DROP
-        );
-        // A later fragment, another protocol, options before the ports, a packet too short to
-        // say: none of them is the resolver's.
-        for bytes in [
-            ipv4(17, 40000, 53, 0x0001),
-            ipv4(1, 40000, 53, 0),
-            ipv6(0, 40000, 53),
-            vec![0x45, 0],
-            vec![0x20],
-        ] {
-            assert_eq!(run(&out, &on(LOOPBACK as u32, bytes)), DROP);
+        assert_eq!(run(&v4, (Ipv4Addr::BROADCAST.into(), 1716), &own), PASS);
+        // The host itself is refused, by any of its names, in IPv4, IPv6 and IPv4 within IPv6.
+        let hosts: [IpAddr; 7] = [
+            Ipv4Addr::LOCALHOST.into(),
+            Ipv4Addr::new(127, 1, 2, 3).into(),
+            Ipv4Addr::UNSPECIFIED.into(),
+            Ipv6Addr::LOCALHOST.into(),
+            Ipv6Addr::UNSPECIFIED.into(),
+            own_v4,
+            own_v6,
+        ];
+        for host in hosts {
+            for port in [22, 631, 8080, 5353] {
+                let code = if host.is_ipv4() { &v4 } else { &v6 };
+                assert_eq!(run(code, (host, port), &own), REFUSE, "{host}:{port}");
+                if let IpAddr::V4(it) = host {
+                    assert_eq!(run(&v6, (v4_mapped(it), port), &own), REFUSE, "{it}");
+                }
+            }
         }
-        // What came in elsewhere but is at the loopback device now, and a copy of a multicast or
-        // broadcast datagram the host looped back to its own sockets, are the host's too.
-        let mut moved = on(2, ipv4(17, 631, 40000, 0));
-        moved.ifindex = LOOPBACK as u32;
-        assert_eq!(run(&came, &moved), DROP);
-        let mut looped = on(2, ipv4(17, 5353, 5353, 0));
-        looped.pkt_type = PACKET_LOOPBACK as u32;
-        assert_eq!(run(&came, &looped), DROP);
+        // Only its resolver answers, at any of them.
+        for host in hosts {
+            let code = if host.is_ipv4() { &v4 } else { &v6 };
+            assert_eq!(run(code, (host, 53), &own), PASS, "{host}");
+        }
+        // An address the host lost is another computer's again.
+        assert_eq!(run(&v4, (own_v4, 8080), &HashSet::new()), PASS);
     }
 
     #[test]
     fn fr28_every_jump_of_the_guard_lands_in_it_and_it_ends() {
-        for outgoing in [false, true] {
-            let code = program(outgoing);
+        for ipv6 in [false, true] {
+            let code = program(ipv6, TABLE);
             assert!(code.len() < 4096);
             for (at, instruction) in code.iter().enumerate() {
-                let jumps = [op::JUMP, op::JUMP_EQUAL, op::JUMP_NOT_EQUAL];
+                let jumps = [
+                    op::JUMP,
+                    op::JUMP_EQUAL,
+                    op::JUMP_NOT_EQUAL,
+                    op::JUMP_EQUAL_REGISTER,
+                ];
                 if jumps.contains(&instruction.code) {
                     let to = at as isize + 1 + isize::from(instruction.offset);
                     assert!(
@@ -589,5 +949,54 @@ mod tests {
         }
         assert_eq!(std::mem::size_of::<Instruction>(), 8);
         assert_eq!(std::mem::size_of::<Load>(), 72);
+        assert_eq!(std::mem::size_of::<Element>(), 32);
+    }
+
+    /// A routing message of `kind` for `address` on device `device`, answering question
+    /// `sequence`.
+    fn address_message(kind: u16, sequence: u32, address: IpAddr, device: u32) -> Vec<u8> {
+        let (family, bytes) = match address {
+            IpAddr::V4(it) => (libc::AF_INET as u8, it.octets().to_vec()),
+            IpAddr::V6(it) => (libc::AF_INET6 as u8, it.octets().to_vec()),
+        };
+        let mut body = vec![family, 24, 0, 0];
+        body.extend_from_slice(&device.to_ne_bytes());
+        let attribute = |kind: u16, value: &[u8]| {
+            let mut it = ((4 + value.len()) as u16).to_ne_bytes().to_vec();
+            it.extend_from_slice(&kind.to_ne_bytes());
+            it.extend_from_slice(value);
+            while it.len() % 4 != 0 {
+                it.push(0);
+            }
+            it
+        };
+        body.extend(attribute(IFA_ADDRESS, &bytes));
+        if family == libc::AF_INET as u8 {
+            body.extend(attribute(IFA_LOCAL, &bytes));
+        }
+        let mut message = ((16 + body.len()) as u32).to_ne_bytes().to_vec();
+        message.extend_from_slice(&kind.to_ne_bytes());
+        message.extend_from_slice(&0u16.to_ne_bytes());
+        message.extend_from_slice(&sequence.to_ne_bytes());
+        message.extend_from_slice(&0u32.to_ne_bytes());
+        message.extend(body);
+        message
+    }
+
+    #[test]
+    fn fr28_the_guard_reads_the_hosts_addresses_from_its_news() {
+        let v4: IpAddr = Ipv4Addr::new(10, 0, 0, 5).into();
+        let v6: IpAddr = "fe80::1".parse::<Ipv6Addr>().unwrap().into();
+        let mut bytes = address_message(NEW_ADDRESS, ASKED, v4, 2);
+        bytes.extend(address_message(GONE_ADDRESS, 0, v6, 3));
+        let found = messages(&bytes);
+        assert_eq!(found.len(), 2);
+        assert_eq!((found[0].0, found[0].1), (NEW_ADDRESS, ASKED));
+        assert_eq!(address_of(found[0].2), Some((key(v4), 2)));
+        assert_eq!((found[1].0, found[1].1), (GONE_ADDRESS, 0));
+        assert_eq!(address_of(found[1].2), Some((key(v6), 3)));
+        // A body too short, or an attribute that runs past it, names no address.
+        assert_eq!(address_of(&[2, 24, 0]), None);
+        assert!(messages(&[1, 2, 3]).is_empty());
     }
 }

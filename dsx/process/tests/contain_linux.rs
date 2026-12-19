@@ -2,17 +2,20 @@
 //! refused the user's other files, the host's processes, the host's abstract Unix sockets and new
 //! namespaces. Its network namespace is its own on every kernel. Started by the host's
 //! administrator, as DSA's service starts it, it reaches the network through the host's own
-//! sockets, and still nothing of the host's: no service of the host's over its loopback or its own
-//! address reaches it or is reached, but for the host's resolver.
+//! sockets, and still none of the host's services: its connections and datagrams to the host's
+//! loopback or own addresses are refused at once, but for the host's resolver, while the host's
+//! programs reach its listeners there.
 #![cfg(target_os = "linux")]
 
 use dsx_process::contain::Container;
 use std::fs::File;
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::net::{
+    IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket,
+};
 use std::os::fd::FromRawFd;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const TEST: &str = "fr52_a_program_in_the_linux_container_is_refused_what_it_was_not_let_into";
 const NETWORK_TEST: &str = "fr28_the_guest_reaches_the_network_and_none_of_the_hosts_own_services";
@@ -21,14 +24,17 @@ const INSIDE: &str = "DSX_TEST_INSIDE_THE_CONTAINER";
 /// The network namespace of the run outside.
 const HOST_NETWORK: &str = "DSX_TEST_HOST_NETWORK";
 /// The host's services the run outside keeps, for the run inside to try: a TCP listener and a
-/// UDP socket on the host's loopback, and the same on the host's own address.
+/// UDP socket on the host's loopback in IPv4 and IPv6, and the same on the host's own address.
 const HOST_SERVICES: &str = "DSX_TEST_HOST_SERVICES";
 /// The line the run inside writes once it listens, with its two ports.
 const LISTENING: &str = "dsx-test-listening";
 /// A name of the network every CI runner reaches, and its port.
 const OUT_THERE: (&str, u16) = ("github.com", 443);
-/// How long a connection that is not to be made is waited for.
-const NOT_MADE: Duration = Duration::from_secs(3);
+/// How long a connection or datagram between the host and the guest is waited for, and how
+/// soon a refusal comes.
+const REACHED: Duration = Duration::from_secs(3);
+/// What the host's programs send to the guest's socket.
+const FROM_THE_HOST: &[u8] = b"from the host";
 
 fn folders() -> (PathBuf, PathBuf) {
     let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("contain-linux");
@@ -173,6 +179,17 @@ fn own_address() -> IpAddr {
     socket.local_addr().unwrap().ip()
 }
 
+/// The host's own addresses the guest is kept from: its loopback in IPv4 and IPv6, where the
+/// host has IPv6, and the address it reaches the network from.
+fn host_addresses(own: IpAddr) -> Vec<IpAddr> {
+    let mut found = vec![IpAddr::V4(Ipv4Addr::LOCALHOST)];
+    if UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).is_ok() {
+        found.push(IpAddr::V6(Ipv6Addr::LOCALHOST));
+    }
+    found.push(own);
+    found
+}
+
 /// The host's services the run inside tries, by the addresses they listen at.
 struct Services {
     streams: Vec<TcpListener>,
@@ -180,10 +197,10 @@ struct Services {
 }
 
 impl Services {
-    fn new(own: IpAddr) -> Self {
+    fn new(at: &[IpAddr]) -> Self {
         let mut streams = Vec::new();
         let mut datagrams = Vec::new();
-        for at in [IpAddr::V4(Ipv4Addr::LOCALHOST), own] {
+        for &at in at {
             let stream = TcpListener::bind((at, 0)).unwrap();
             stream.set_nonblocking(true).unwrap();
             streams.push(stream);
@@ -211,6 +228,7 @@ impl Services {
             let (kind, addresses) = part.split_once('=').unwrap();
             let addresses = addresses
                 .split(',')
+                .filter(|it| !it.is_empty())
                 .map(|it| it.parse::<SocketAddr>().unwrap());
             match kind {
                 "tcp" => found.0.extend(addresses),
@@ -269,8 +287,8 @@ fn fr28_the_guest_reaches_the_network_and_none_of_the_hosts_own_services() {
     let user = std::env::var("SUDO_USER")
         .expect("run by sudo, which says whose container this is (SUDO_USER)");
     let listening = listen_abstract();
-    let own = own_address();
-    let services = Services::new(own);
+    let hosts = host_addresses(own_address());
+    let services = Services::new(&hosts);
     std::env::set_var(INSIDE, std::process::id().to_string());
     std::env::set_var(HOST_NETWORK, network());
     std::env::set_var(HOST_SERVICES, services.said());
@@ -296,21 +314,32 @@ fn fr28_the_guest_reaches_the_network_and_none_of_the_hosts_own_services() {
         let Some(ports) = line.strip_prefix(LISTENING) else {
             continue;
         };
-        // The guest listens on the host's network: nothing of the host's reaches it.
+        // The guest listens on the host's network: the host's programs reach it at the host's
+        // loopback and its own address, as other computers reach it over the network.
         let (streams, datagrams) = Services::heard(ports.trim());
-        for at in [IpAddr::V4(Ipv4Addr::LOCALHOST), own] {
+        let mut connections = Vec::new();
+        for &at in &hosts {
             for port in &streams {
-                let reached =
-                    TcpStream::connect_timeout(&SocketAddr::new(at, port.port()), NOT_MADE);
-                assert!(reached.is_err(), "the host connected to the guest at {at}");
+                let to = SocketAddr::new(at, port.port());
+                let reached = TcpStream::connect_timeout(&to, REACHED).unwrap_or_else(|why| {
+                    panic!("the host did not reach the guest at {to}: {why}")
+                });
+                connections.push(reached);
             }
             for port in &datagrams {
                 let socket = UdpSocket::bind((at, 0)).unwrap();
-                let _ = socket.send_to(b"from the host", (at, port.port()));
+                let to = SocketAddr::new(at, port.port());
+                socket.send_to(FROM_THE_HOST, to).unwrap_or_else(|why| {
+                    panic!("the host did not send to the guest at {to}: {why}")
+                });
             }
         }
-        // The run inside looks whether anything came, and ends.
-        let _ = to_inside.take().map(|mut it| it.write_all(b"g"));
+        // The run inside counts what came, and ends.
+        let count = format!("{}\n", hosts.len());
+        let _ = to_inside
+            .take()
+            .map(|mut it| it.write_all(count.as_bytes()));
+        drop(connections);
     }
     drop(to_inside);
     let ended = run.wait().unwrap();
@@ -319,6 +348,12 @@ fn fr28_the_guest_reaches_the_network_and_none_of_the_hosts_own_services() {
     services.untouched();
     // SAFETY: the socket is this test's own.
     unsafe { libc::close(listening) };
+}
+
+/// Whether `result` is the guard's refusal, at once.
+fn refused_at_once<T>(result: std::io::Result<T>, began: Instant) -> bool {
+    matches!(&result, Err(why) if why.raw_os_error() == Some(libc::EPERM))
+        && began.elapsed() < REACHED
 }
 
 fn inside_network() {
@@ -346,39 +381,59 @@ fn inside_network() {
         .expect("the host's resolver answered no name")
         .any(|at| TcpStream::connect_timeout(&at, Duration::from_secs(10)).is_ok());
     assert!(reached, "{}:{} was not reached", OUT_THERE.0, OUT_THERE.1);
-    // None of the host's services, at its loopback or its own address.
+    // None of the host's services, at its loopback or its own address, by any of their names:
+    // each is refused when it is asked for.
     let (streams, datagrams) = Services::heard(&std::env::var(HOST_SERVICES).unwrap());
-    for at in streams {
-        let reached = TcpStream::connect_timeout(&at, NOT_MADE);
-        assert!(reached.is_err(), "the guest connected to the host's {at}");
+    let mapped = |at: SocketAddr| match at.ip() {
+        IpAddr::V4(ip) => Some(SocketAddr::new(IpAddr::V6(ip.to_ipv6_mapped()), at.port())),
+        IpAddr::V6(_) => None,
+    };
+    for at in streams
+        .iter()
+        .copied()
+        .chain(streams.iter().copied().filter_map(mapped))
+    {
+        let began = Instant::now();
+        let result = TcpStream::connect_timeout(&at, REACHED);
+        assert!(
+            refused_at_once(result, began),
+            "the guest's connection to the host's {at} was not refused at once"
+        );
     }
-    for at in datagrams {
-        let socket = UdpSocket::bind("0.0.0.0:0").unwrap();
-        // Refused at once, or dropped: the run outside sees nothing came either way.
-        let _ = socket.send_to(b"from the guest", at);
+    for at in datagrams
+        .iter()
+        .copied()
+        .chain(datagrams.iter().copied().filter_map(mapped))
+    {
+        let socket = if at.is_ipv4() {
+            UdpSocket::bind("0.0.0.0:0").unwrap()
+        } else {
+            UdpSocket::bind("[::]:0").unwrap()
+        };
+        let began = Instant::now();
+        let result = socket.send_to(b"from the guest", at);
+        assert!(
+            refused_at_once(result, began),
+            "the guest's datagram to the host's {at} was not refused"
+        );
     }
-    // And none of them reaches a socket of the guest's.
-    let stream = TcpListener::bind("0.0.0.0:0").unwrap();
-    stream.set_nonblocking(true).unwrap();
-    let datagram = UdpSocket::bind("0.0.0.0:0").unwrap();
-    datagram.set_nonblocking(true).unwrap();
+    // The host's programs reach the guest's sockets.
+    let stream = TcpListener::bind("[::]:0").unwrap();
+    let datagram = UdpSocket::bind("[::]:0").unwrap();
     println!(
         "{LISTENING} tcp={};udp={}",
         stream.local_addr().unwrap(),
         datagram.local_addr().unwrap()
     );
     std::io::stdout().flush().unwrap();
-    let mut word = [0u8; 1];
-    let _ = std::io::stdin().read(&mut word);
-    let taken = stream.accept();
-    assert!(
-        matches!(&taken, Err(why) if why.kind() == ErrorKind::WouldBlock),
-        "the host connected to the guest"
-    );
-    let mut room = [0u8; 64];
-    let got = datagram.recv_from(&mut room);
-    assert!(
-        matches!(&got, Err(why) if why.kind() == ErrorKind::WouldBlock),
-        "the host sent to the guest"
-    );
+    let mut count = String::new();
+    std::io::stdin().read_line(&mut count).unwrap();
+    let count: usize = count.trim().parse().expect("how many the host sent");
+    datagram.set_read_timeout(Some(REACHED)).unwrap();
+    for _ in 0..count {
+        let _ = stream.accept().expect("the host's connection");
+        let mut room = [0u8; 64];
+        let (got, _) = datagram.recv_from(&mut room).expect("the host's datagram");
+        assert_eq!(&room[..got], FROM_THE_HOST);
+    }
 }

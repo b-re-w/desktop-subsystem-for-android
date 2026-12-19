@@ -11,11 +11,12 @@
 //! descriptor, and no packet passes through another process.
 //!
 //! The socket is the user's, as one the caller made would be, and it is in the container's
-//! control group, so the guard there ([`super::guard`]) sees every packet of it. The process that
-//! makes it waits for the host's word that a call stopped, or that the container ended: nothing
-//! is looked at on a timer.
+//! control group, so the guard there ([`super::guard`]) sees each address it connects or sends
+//! to. The process that makes it waits for the host's word that a call stopped, or that the
+//! container ended: nothing is looked at on a timer.
 //!
-//! It runs in a copy of the process that started the container, made by `fork` while other
+//! It runs in the container's first process ([`super::first`]), before that program's `main`,
+//! and where the host did not run it again, in a copy of the starter made by `fork` while other
 //! threads ran, so it uses only system calls and what is on its own stack.
 
 /// The seccomp filter's word for a call it hands to the listener.
@@ -69,10 +70,15 @@ struct Added {
 }
 
 /// Whether a socket of `family` and `protocol` is one the container's programs may have of the
-/// host's network.
+/// host's network. Of IPv4 and IPv6, those are TCP, UDP and ping, whose connections and
+/// datagrams the guard sees ([`super::guard`]); no other protocol, as SCTP, whose datagrams to
+/// an address it names the guard would not see.
 pub(super) fn allowed(family: i32, protocol: i32) -> bool {
     match family {
-        libc::AF_INET | libc::AF_INET6 => true,
+        libc::AF_INET | libc::AF_INET6 => matches!(
+            protocol,
+            0 | libc::IPPROTO_TCP | libc::IPPROTO_UDP | libc::IPPROTO_ICMP | libc::IPPROTO_ICMPV6
+        ),
         libc::AF_NETLINK => matches!(protocol, ROUTE | DEVICES),
         _ => false,
     }
@@ -150,8 +156,17 @@ unsafe fn make(listener: i32, in_one_step: &mut bool) {
         }
         let id = stopped.id;
         let [family, kind, protocol, ..] = stopped.arguments.map(|word| word as i32);
-        if libc::c_long::from(stopped.number) != libc::SYS_socket || !allowed(family, protocol) {
+        if libc::c_long::from(stopped.number) != libc::SYS_socket {
             answer(listener, id, 0, libc::ENOSYS);
+            return;
+        }
+        if !allowed(family, protocol) {
+            let refused = if matches!(family, libc::AF_INET | libc::AF_INET6) {
+                libc::EPROTONOSUPPORT
+            } else {
+                libc::ENOSYS
+            };
+            answer(listener, id, 0, refused);
             return;
         }
         let made = libc::socket(family, kind, protocol);
@@ -332,6 +347,16 @@ mod tests {
         for family in [libc::AF_INET, libc::AF_INET6] {
             assert!(allowed(family, 0));
             assert!(allowed(family, libc::IPPROTO_ICMP));
+            assert!(allowed(family, libc::IPPROTO_TCP));
+            assert!(allowed(family, libc::IPPROTO_UDP));
+            // Protocols whose datagrams to an address they name the guard would not see.
+            for protocol in [
+                libc::IPPROTO_SCTP,
+                libc::IPPROTO_MPTCP,
+                libc::IPPROTO_UDPLITE,
+            ] {
+                assert!(!allowed(family, protocol), "{protocol}");
+            }
         }
         assert!(allowed(libc::AF_NETLINK, libc::NETLINK_ROUTE));
         assert!(allowed(libc::AF_NETLINK, libc::NETLINK_KOBJECT_UEVENT));

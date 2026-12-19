@@ -13,7 +13,11 @@
 //!   that joins it has that privilege there, opens the file, and gives it to the kernel's
 //!   process, which writes its trigger into it.
 //!
-//! Both are told by the host's events: nothing is looked at on a timer. Each joining process is
+//! - **The host's own addresses**, which the container's guard keeps its programs from
+//!   (`guard.linux.rs`): the host tells of each address it gains or loses, and the guard's
+//!   table follows.
+//!
+//! Each is told by the host's events: nothing is looked at on a timer. Each joining process is
 //! made for the one thing and ends with it, as a process with threads may not join a user
 //! namespace.
 
@@ -81,15 +85,23 @@ pub(super) struct Outside {
 
 /// Follows the container whose first process is `process` (a pidfd): the host's devices told of
 /// by `devices`, and the pressure files the kernel's process asks for over `opener`, of its
-/// control group `group` where it has one.
+/// control group `group` where it has one, and the host's addresses its `guard` keeps the
+/// container from, where it has one.
 pub(super) fn follow(
     process: &OwnedFd,
     user: User,
     devices: Option<OwnedFd>,
     opener: Option<OwnedFd>,
     group: Option<PathBuf>,
+    guard: Option<super::guard::Guard>,
 ) -> Outside {
     let mut heard = Vec::new();
+    if let Some(guard) = guard {
+        match guard.follow() {
+            Ok(hearing) => heard.push(hearing),
+            Err(why) => eprintln!("the guard does not follow the host's addresses: {why}"),
+        }
+    }
     if let Some(devices) = devices {
         match process
             .try_clone()
