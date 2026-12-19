@@ -425,6 +425,22 @@ pub(crate) fn put(fd: RawFd, from: *const u8, length: usize) -> Result<usize, i3
     }
 }
 
+/// A Unix socket's address for `path`, or an error that says why there is none: the path is
+/// empty, holds a zero byte, or is longer than the 107 bytes such an address holds.
+fn socket_address(path: &Path) -> io::Result<(libc::sockaddr_un, libc::socklen_t)> {
+    unix_address(path).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "{} cannot be a Unix socket's address: it is empty, holds a zero byte, or is \
+                 longer than the 107 bytes one holds ({} bytes)",
+                path.display(),
+                path.as_os_str().len()
+            ),
+        )
+    })
+}
+
 /// A Unix socket's address for `path`. `None` for a path longer than one holds.
 fn unix_address(path: &Path) -> Option<(libc::sockaddr_un, libc::socklen_t)> {
     // SAFETY: zeros are no address, which this fills.
@@ -455,7 +471,7 @@ fn unix_socket(at_once: bool) -> io::Result<OwnedFd> {
 }
 
 fn connect_to(fd: &OwnedFd, path: &Path) -> io::Result<()> {
-    let (address, length) = unix_address(path).ok_or(io::ErrorKind::InvalidInput)?;
+    let (address, length) = socket_address(path)?;
     // SAFETY: an address as long as is said.
     let made =
         unsafe { libc::connect(fd.as_raw_fd(), std::ptr::from_ref(&address).cast(), length) };
@@ -624,7 +640,7 @@ fn listens_path(place: &str) -> Option<PathBuf> {
 /// to, and the host's service, which every file lets in. A socket left there by a process that is
 /// gone is taken over; one that somebody listens at is not.
 fn listens_socket(path: &Path) -> io::Result<OwnedFd> {
-    let (address, length) = unix_address(path).ok_or(io::ErrorKind::InvalidInput)?;
+    let (address, length) = socket_address(path)?;
     let bind = |fd: &OwnedFd| {
         // SAFETY: an address as long as is said.
         unsafe { libc::bind(fd.as_raw_fd(), std::ptr::from_ref(&address).cast(), length) }
@@ -801,6 +817,14 @@ mod tests {
         );
         let long = "/".repeat(200);
         assert!(unix_address(Path::new(&long)).is_none());
+    }
+
+    #[test]
+    fn fr49_a_path_too_long_for_a_unix_socket_is_refused_with_why() {
+        let long = format!("/{}", "a".repeat(120));
+        let error = socket_address(Path::new(&long)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("121 bytes"));
     }
 
     #[test]
