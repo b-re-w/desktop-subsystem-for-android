@@ -8,22 +8,35 @@
 #   pwsh scripts/compile-check.ps1 cargo-check  dsa/host/core/Cargo.toml
 #   pwsh scripts/compile-check.ps1 cargo-clippy dsa/host/core/Cargo.toml -Extra '--all-targets','--','-D','warnings'
 #   pwsh scripts/compile-check.ps1 dotnet-build dsa/host/platform/windows/settings/DsaSettings.sln
+#
+# `kernel-c` compiles the kernel's C and assembly files that a worktree changed against
+# upstream/develop (dsx/kernel/linux/), or with -All every file of arch/hosted, in the build
+# environment scripts/kernel-toolchain.ps1 makes (a WSL distribution of its own). A changed header
+# compiles every file of the architecture and the kernel's files that use its headers most. The
+# path is the worktree, the current one when it is left out.
+#
+#   pwsh scripts/compile-check.ps1 kernel-c
+#   pwsh scripts/compile-check.ps1 kernel-c .claude/worktrees/k1 -All
 param(
     [Parameter(Mandatory, Position = 0)]
-    [ValidateSet('cargo-check', 'cargo-clippy', 'dotnet-build')]
+    [ValidateSet('cargo-check', 'cargo-clippy', 'dotnet-build', 'kernel-c')]
     [string]$Kind,
-    [Parameter(Mandatory, Position = 1)]
+    [Parameter(Position = 1)]
     [string]$Path,
-    [string[]]$Extra = @()
+    [string[]]$Extra = @(),
+    [switch]$All
 )
 $ErrorActionPreference = 'Stop'
 
-if (-not (Test-Path -LiteralPath $Path)) { throw "no such manifest or project: $Path" }
+if ($Kind -eq 'kernel-c' -and -not $Path) { $Path = (Get-Location).Path }
+if (-not $Path) { throw "$Kind needs the manifest or project to check" }
+if (-not (Test-Path -LiteralPath $Path)) { throw "no such manifest, project or worktree: $Path" }
 $target = (Resolve-Path -LiteralPath $Path).Path
 
 # One lock for all worktrees: it lives in the main checkout's .scratch, found through git's
 # common directory, which every worktree shares.
-$common = (git -C (Split-Path $target) rev-parse --path-format=absolute --git-common-dir).Trim()
+$at = if (Test-Path -LiteralPath $target -PathType Container) { $target } else { Split-Path $target }
+$common = (git -C $at rev-parse --path-format=absolute --git-common-dir).Trim()
 $scratch = Join-Path (Split-Path $common) '.scratch'
 New-Item -ItemType Directory -Force -Path $scratch | Out-Null
 $lockPath = Join-Path $scratch 'compile-check.lock'
@@ -40,7 +53,53 @@ while (-not $lock) {
 }
 
 try {
-    $quoted = ($Extra | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' '
+    if ($Kind -eq 'kernel-c') {
+        # The compiler runs in the WSL distribution, where `nice -n 19` and four jobs keep it
+        # behind the owner's work; this script is Idle like the other kinds.
+        [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'Idle'
+        $distro = 'dsx-kernel-build'
+        # wsl.exe writes its own messages in UTF-16 unless told otherwise.
+        $env:WSL_UTF8 = '1'
+        $names = wsl.exe --list --quiet 2>$null
+        if (-not ($names | Where-Object { $_.Trim() -eq $distro })) {
+            Write-Host "The kernel's build environment is not set up (no WSL distribution $distro)."
+            Write-Host 'Set it up once with: pwsh scripts/kernel-toolchain.ps1'
+            exit 3
+        }
+
+        $worktree = (git -C $at rev-parse --show-toplevel).Trim()
+        $wslPath = { param($p) $f = [System.IO.Path]::GetFullPath($p); '/mnt/' + $f.Substring(0, 1).ToLowerInvariant() + ($f.Substring(2) -replace '\\', '/') }
+        $arguments = @('check', (& $wslPath $worktree))
+        if ($All) {
+            $arguments += '--all'
+        } else {
+            # What the worktree changed since it left upstream/develop, committed or not.
+            $base = (git -C $worktree merge-base upstream/develop HEAD).Trim()
+            $changed = @(git -C $worktree diff --name-only $base -- dsx/kernel/linux) +
+                @(git -C $worktree ls-files --others --exclude-standard -- dsx/kernel/linux)
+            $files = $changed | Where-Object { $_ } | Sort-Object -Unique |
+                ForEach-Object { $_.Substring('dsx/kernel/linux/'.Length) }
+            if ($files) { Write-Host "changed kernel files: $($files -join ', ')" }
+            $arguments += $files
+        }
+
+        # The script goes in on standard input and runs from a file, so that nothing it starts
+        # can read the rest of it. tr takes out the carriage returns Windows checks it out with,
+        # and the one PowerShell ends its input with.
+        $script = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'kernel-toolchain.sh')
+        try {
+            $script | wsl.exe -d $distro -u root -e sh -c 'tr -d "\r" > /root/kernel-toolchain.sh && exec bash /root/kernel-toolchain.sh "$@" < /dev/null' sh @arguments
+            $code = $LASTEXITCODE
+        } finally {
+            # Nothing else uses the distribution while the lock is held, so it stops here and
+            # WSL gives its memory back.
+            wsl.exe --terminate $distro | Out-Null
+        }
+        if ($code -ne 0) { Write-Host "the kernel's compile check failed with code $code." }
+        exit $code
+    }
+
+    $quoted =($Extra | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' '
     switch ($Kind) {
         'cargo-check'  { $tool = 'cargo'; $arguments = "check -j 4 --manifest-path `"$target`" $quoted" }
         'cargo-clippy' { $tool = 'cargo'; $arguments = "clippy -j 4 --manifest-path `"$target`" $quoted" }
