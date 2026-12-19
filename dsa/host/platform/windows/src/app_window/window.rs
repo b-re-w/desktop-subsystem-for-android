@@ -753,6 +753,7 @@ fn run(mut setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isiz
             message_window as isize,
             setup.logger.clone(),
             &crate::window_names::DSA_WINDOW_NAMES,
+            &dsa_host_core::key_map::KEY_MAPS,
         );
         UI.with(|ui| {
             *ui.borrow_mut() = Some(Ui {

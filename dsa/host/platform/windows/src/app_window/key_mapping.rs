@@ -36,14 +36,17 @@ use std::time::Instant;
 
 use dsa_host_core::compositor::caption::CaptionLayout;
 use dsa_host_core::input::{InputEvent, PointerEvent};
-use dsa_host_core::key_map::{EditorPart, KeyMap, MapEnd, Modifiers, PadInput, ShortcutStyle};
+use dsa_host_core::key_map::{
+    EditorPart, KeyMap, KeyMapModel, KeyMapOwner, MapEnd, Modifiers, PadInput, ShortcutStyle,
+};
 use dsa_host_core::key_map_follow::{self, KeyMapFeed};
 use dsa_host_core::key_map_hud::{self, Align, CaptionKeyMap, KeyMapCell, KeyMapCells, Prim};
 use dsa_host_core::key_map_windows::{
-    EditorCommand, EditorMenuEntry, Effects, KeyMapWindows, MouseCapture, MouseState, NOTE_TIME,
+    EditorCommand, EditorMenuEntry, Effects, MouseCapture, MouseState, NOTE_TIME,
 };
 use dsa_host_core::keys::{KeyEvent, KeysOutcome};
 use dsa_host_core::ui_text::key_map::{hud_text, key_map_text, HudText, KeyMapText};
+use dsx_window::key_map_windows::KeyMapWindows;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
@@ -96,10 +99,25 @@ pub type ViewLock = unsafe fn(HWND, bool);
 /// Whether a window's pointer is locked for the key map's mouse view now.
 pub type ViewHasMouse = unsafe fn(HWND) -> bool;
 
+/// The key maps of this program's subsystem, as [`start`] was given them: their names and the
+/// limits an app's map must meet.
+static MODEL: std::sync::OnceLock<&'static KeyMapModel> = std::sync::OnceLock::new();
+
+/// The key map windows' owner: the subsystem's key maps ([`MODEL`]).
+struct ProgramKeyMaps;
+
+impl KeyMapOwner for ProgramKeyMaps {
+    fn model() -> &'static KeyMapModel {
+        MODEL
+            .get()
+            .expect("the key map windows exist only once the key map has started")
+    }
+}
+
 /// The windows' maps on the UI thread.
 struct State {
     package: String,
-    host: KeyMapWindows<isize>,
+    host: KeyMapWindows<isize, ProgramKeyMaps>,
     /// Where the maps the watch brings wait for the UI thread.
     arrived: Arc<Mutex<Option<Vec<KeyMap>>>>,
     /// Keeps the maps the user makes in the service.
@@ -171,7 +189,9 @@ pub fn start(
     wake: isize,
     logger: Option<Arc<CompositorLogger>>,
     names: &'static WindowNames,
+    model: &'static KeyMapModel,
 ) {
+    let _ = MODEL.set(model);
     CAPTION_REPAINT.with(|repaint| repaint.set(Some(caption_repaint)));
     let Some(maps) = maps else {
         return;
