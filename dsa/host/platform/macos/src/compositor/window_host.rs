@@ -11,27 +11,33 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use dsa_host_core::compositor::caption::CaptionBand;
+use dsa_host_core::compositor::display_model::DisplayModel;
 use dsa_host_core::compositor::window_hosts::{
     connect_window_host, report_to_wire, to_host_from_wire, FromHost, ToHost,
 };
 use dsa_host_core::compositor::window_mode::WindowMode;
-use dsa_host_core::compositor::window_monitor::{remember_monitor, remembered_monitor};
 use dsa_host_core::compositor::window_tasks::WindowTasks;
+use dsa_host_core::drag::DragConnection;
 use dsa_host_core::drag::{DragOffer, DragOut};
 use dsa_host_core::files::{FileAction, FileTransfer};
 use dsa_host_core::host_api::HostApiClient;
 use dsa_host_core::ime::ImeCursor;
 use dsa_host_core::input::InputEvent;
 use dsa_host_core::input_relay::InputRelay;
+use dsa_host_core::key_map::KeyMapModel;
 use dsa_host_core::key_map::MapEnd;
+use dsa_host_core::key_map_follow::KeyMapFeed;
 use dsa_host_unix::socket::UnixLocalConnector;
 use dsa_protocol::window_host::types::{envelope::Body, Attach, FramePresented, WindowCovered};
 use dsa_protocol::window_host::{decode, encode_body};
 use dsa_transport::{Connector, FrameSender};
+use dsx_window::compositor::dock_menu::DockShortcuts;
+use dsx_window::program_names::names;
+use dsx_window::records::AppPlaces;
 use objc2::msg_send;
 use objc2::runtime::AnyObject;
 
@@ -149,7 +155,7 @@ fn serve_input(mut connector: impl Connector, events: Receiver<InputEvent>, task
                 .map_err(|error| error.to_string())
         };
         if let Some(error) = relay.send(&event, Instant::now(), connect) {
-            eprintln!("dsa-app-window: input cannot reach Android: {error}");
+            names().log(&format!("input cannot reach Android: {error}"));
         }
     }
 }
@@ -384,7 +390,7 @@ struct State {
     cursors: Cursors,
     editors: Editors,
     /// Where the screen the app's last window closed on is remembered, and the app.
-    records: Option<(PathBuf, String)>,
+    records: Option<(Arc<dyn AppPlaces>, String)>,
 }
 
 thread_local! {
@@ -420,7 +426,7 @@ fn ask_drags(
 
 /// Starts an app's drag out of task `task_id`'s window on the desktop, or ends it in the
 /// guest when it cannot start. On the main thread.
-fn start_drag(task_id: i32, offer: DragOffer, client: HostApiClient) {
+fn start_drag(task_id: i32, offer: DragOffer, client: Box<dyn DragConnection + Send>) {
     let drag_id = offer.drag_id;
     let mut client = Some(client);
     let started = STATE.with(|state| -> Result<(), String> {
@@ -432,15 +438,13 @@ fn start_drag(task_id: i32, offer: DragOffer, client: HostApiClient) {
             .get(&task_id)
             .ok_or_else(|| "the window has closed".to_string())?;
         let client = client.take().ok_or_else(|| "no connection".to_string())?;
-        crate::input::drag_source::begin(
-            window.view(),
-            offer,
-            Box::new(client),
-            dsa_host_core::IDENTITY.guest,
-        )
+        let guest = guest().ok_or_else(|| "the window host has not started".to_string())?;
+        crate::input::drag_source::begin(window.view(), offer, client, guest.name)
     });
     if let Err(why) = started {
-        eprintln!("dsa-app-window: the drag out of task {task_id} did not start: {why}");
+        names().log(&format!(
+            "the drag out of task {task_id} did not start: {why}"
+        ));
         if let Some(mut client) = client {
             let _ = client.end_drag(drag_id, false);
         }
@@ -484,9 +488,12 @@ fn show(task_id: i32, title: &str, size: (u32, u32), focused: bool) {
         let last = state
             .records
             .as_ref()
-            .and_then(|(dir, package)| remembered_monitor(dir, package));
+            .and_then(|(places, package)| places.monitor(package));
+        let Some(guest) = guest() else {
+            return;
+        };
         let opened = TaskWindow::open(
-            &dsa_host_core::DISPLAY_MODEL,
+            guest.model,
             task_id,
             title,
             size,
@@ -496,18 +503,16 @@ fn show(task_id: i32, title: &str, size: (u32, u32), focused: bool) {
         );
         match opened {
             Ok(window) => {
-                // The window shown while Android started fades out over this one, in the same
-                // turn of the main thread that put it on screen.
-                super::starting_splash::dismiss();
+                // What follows a window's opening (the starting window fading out over it), in
+                // the same turn of the main thread that put it on screen.
+                (guest.window_opened)();
                 if focused {
                     window.activate();
                 }
                 super::key_map::window_opened(task_id, window.view());
                 state.windows.insert(task_id, window);
             }
-            Err(why) => {
-                eprintln!("dsa-app-window: the window of task {task_id} did not open: {why}")
-            }
+            Err(why) => names().log(&format!("the window of task {task_id} did not open: {why}")),
         }
     });
 }
@@ -664,12 +669,12 @@ fn handle(message: ToHost) {
             super::key_map::window_closed(task_id);
             let mut state = state.borrow_mut();
             // The app's next window opens on the screen this one closes on.
-            if let (Some(window), Some((dir, package))) =
+            if let (Some(window), Some((places, package))) =
                 (state.windows.get(&task_id), state.records.as_ref())
             {
                 if let Some(id) = window.screen_id() {
-                    if let Err(why) = remember_monitor(dir, package, &id) {
-                        eprintln!("dsa-app-window: the screen of task {task_id}'s window: {why}");
+                    if let Err(why) = places.remember_monitor(package, &id) {
+                        names().log(&format!("the screen of task {task_id}'s window: {why}"));
                     }
                 }
             }
@@ -927,7 +932,7 @@ fn menu_chosen(item: WindowMenuItem) {
         }
         if item == WindowMenuItem::Screenshot {
             if let Err(why) = screenshot(&state, task_id) {
-                eprintln!("dsa-app-window: the screenshot was not taken: {why}");
+                names().log(&format!("the screenshot was not taken: {why}"));
             }
             return;
         }
@@ -999,7 +1004,7 @@ fn texture(task_id: i32, texture_id: u64, handle: u64) {
         Ok(surface) => STATE.with(|state| {
             keep_texture(&mut state.borrow_mut(), task_id, texture_id, surface);
         }),
-        Err(why) => eprintln!("dsa-app-window: task {task_id}'s frames cannot be shown: {why}"),
+        Err(why) => names().log(&format!("task {task_id}'s frames cannot be shown: {why}")),
     }
 }
 
@@ -1034,7 +1039,7 @@ fn frame(task_id: i32, texture_id: u64, sequence: u64, content: (u32, u32)) {
             (windows.get_mut(&task_id), textures.get(&texture_id))
         {
             if let Err(why) = window.present_surface(texture_id, surface, content) {
-                eprintln!("dsa-app-window: a frame of task {task_id} was not shown: {why}");
+                names().log(&format!("a frame of task {task_id} was not shown: {why}"));
             }
         }
         // Answered whether or not it was shown, so the window manager is never held up.
@@ -1149,98 +1154,45 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
     if setup.launch {
         prepare_launch(&setup)?;
     }
-    // The frame surfaces come as Mach ports where the window manager has its Mach service;
-    // otherwise by their global IDs, and nothing more is needed here. The hello goes before
-    // the `Attach`, so the window manager has this program's port before it knows the program
-    // and hands it its first surface; it waits for the port only while the hello it has
-    // already been sent is still being filed.
-    let surfaces = receive_surfaces(
-        crate::launchd::WM_LABEL,
-        "dsa-app-window",
-        |texture_id, surface| on_main(move || surface_arrived(texture_id, surface)),
-    );
-    if let Err(why) = surfaces {
-        eprintln!("dsa-app-window: {why}; frames come by their global surface IDs");
-    }
-    let mut connection = UnixLocalConnector {
-        path: setup.window_manager.clone(),
-    }
-    .connect(CONNECT_TIMEOUT)
-    .map_err(|e| format!("the window manager is not running: {e}"))?;
-    connect_window_host(
-        &mut *connection,
-        BUILD,
-        Attach {
-            package_name: setup.package.clone(),
-            process_id: std::process::id(),
-            launch: setup.launch,
-            shortcut_id: setup.shortcut.clone().unwrap_or_default(),
-        },
-        CONNECT_TIMEOUT,
-    )?;
-    let sender = connection
-        .try_clone_sender()
-        .ok_or("the window manager's connection cannot be shared")?;
-    let reports: Reports = Arc::new(Mutex::new(sender));
-
-    // The task each window shows, which what the windows send Android itself goes to.
-    let tasks = WindowTasks::new();
-    let (input, input_events) = channel();
-    let host_api = UnixLocalConnector {
-        path: setup.host_api.clone(),
-    };
-    let input_tasks = tasks.clone();
-    std::thread::Builder::new()
-        .name("dsa-app-window-input".into())
-        .spawn(move || serve_input(host_api, input_events, input_tasks))
-        .map_err(|e| format!("the window input could not start: {e}"))?;
-
+    // The windows' input goes to the service's local API.
+    let input_api = setup.host_api.clone();
+    let serve: ServeInput = Box::new(move |events, tasks| {
+        serve_input(UnixLocalConnector { path: input_api }, events, tasks)
+    });
     // Files dropped on a window are opened in the app through the local API.
-    let (files, dropped) = channel::<PathBuf>();
     let open_with = setup.host_api.clone();
     let package = setup.package.clone();
-    std::thread::Builder::new()
-        .name("dsa-app-window-files".into())
-        .spawn(move || {
-            for path in dropped {
-                let mut connector = UnixLocalConnector {
-                    path: open_with.clone(),
-                };
-                // Dropped on the app's window: shared with that app, as on every host.
-                let opened = FileTransfer::read(&path, FileAction::Send).and_then(|mut file| {
-                    file.package = package.clone();
-                    HostApiClient::connect(&mut connector, BUILD, CONNECT_TIMEOUT)
-                        .and_then(|client| client.open_file(&file))
-                        .map_err(|e| e.to_string())
-                });
-                if let Err(why) = opened {
-                    eprintln!("dsa-app-window: {} did not open: {why}", path.display());
-                }
+    let open_files: Box<dyn FnOnce(Receiver<PathBuf>) + Send> = Box::new(move |dropped| {
+        for path in dropped {
+            let mut connector = UnixLocalConnector {
+                path: open_with.clone(),
+            };
+            // Dropped on the app's window: shared with that app, as on every host.
+            let opened = FileTransfer::read(&path, FileAction::Send).and_then(|mut file| {
+                file.package = package.clone();
+                HostApiClient::connect(&mut connector, BUILD, CONNECT_TIMEOUT)
+                    .and_then(|client| client.open_file(&file))
+                    .map_err(|e| e.to_string())
+            });
+            if let Err(why) = opened {
+                eprintln!("dsa-app-window: {} did not open: {why}", path.display());
             }
-        })
-        .map_err(|e| format!("the file drop could not start: {e}"))?;
-
-    // A press that leaves a window asks the local API whether the app drags out of it; an
-    // offer becomes an AppKit drag on the main thread.
-    let (drags, left) = channel::<DragOut>();
+        }
+    });
+    // A press that leaves a window asks the local API whether the app drags out of it.
     let ask_with = setup.host_api.clone();
-    let drag_tasks = tasks.clone();
-    std::thread::Builder::new()
-        .name("dsa-app-window-drags".into())
-        .spawn(move || {
-            ask_drags(
-                move || {
-                    Box::new(UnixLocalConnector {
-                        path: ask_with.clone(),
-                    }) as Box<dyn Connector>
-                },
-                left,
-                drag_tasks,
-                |window, offer, client| on_main(move || start_drag(window, offer, client)),
-            )
-        })
-        .map_err(|e| format!("the drags out of the windows could not start: {e}"))?;
-
+    let drags: AskDrags = Box::new(move |left, tasks, start| {
+        ask_drags(
+            move || {
+                Box::new(UnixLocalConnector {
+                    path: ask_with.clone(),
+                }) as Box<dyn Connector>
+            },
+            left,
+            tasks,
+            move |window, offer, client| start(window, offer, Box::new(client)),
+        )
+    });
     // The app's keyboard to touch maps, whose touches go out with the windows' input. The maps
     // are watched on the service's local API, and again when its socket appears in its folder.
     let key_maps = {
@@ -1259,18 +1211,12 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
             starts: Box::new(dsa_host_unix::socket_starts::SocketStarts::new(
                 setup.host_api.clone(),
             )),
-        }) as Box<dyn dsa_host_core::key_map_follow::KeyMapFeed>
+        }) as Box<dyn KeyMapFeed>
     };
-    let maps_run = super::key_map::start(
-        &setup.package,
-        Some(key_maps),
-        input.clone(),
-        &dsa_host_core::key_map::KEY_MAPS,
-    );
     // The controllers are heard in this window host too, on the main queue as GameController
     // says they change: the key window's map works the controls bound to them. They reach
     // Android through the window manager, as before.
-    if maps_run {
+    let listen_to_pads: Box<dyn FnOnce()> = Box::new(|| {
         let (signals, _) = dsa_host_core::gamepads::pad_signals();
         let changes = Mutex::new(dsa_host_core::gamepads::PadChanges::default());
         crate::devices::gamepads::start(signals.with_listener(Arc::new(move |pads: &[_]| {
@@ -1282,6 +1228,164 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
                 super::key_map::pad(pad_input, connected);
             }
         })));
+    });
+    let records = setup.records.clone().map(|dir| {
+        Arc::new(dsa_host_core::compositor::window_monitor::PlacesIn(dir)) as Arc<dyn AppPlaces>
+    });
+    run_window_host(MacHostRun {
+        connector: Box::new(UnixLocalConnector {
+            path: setup.window_manager.clone(),
+        }),
+        attach: Attach {
+            package_name: setup.package.clone(),
+            process_id: std::process::id(),
+            launch: setup.launch,
+            shortcut_id: setup.shortcut.clone().unwrap_or_default(),
+        },
+        build: BUILD,
+        surface_service: crate::launchd::WM_LABEL,
+        guest: HostGuest {
+            model: &dsa_host_core::DISPLAY_MODEL,
+            name: dsa_host_core::IDENTITY.guest,
+            // The window shown while Android started fades out over the first task window,
+            // in the same turn of the main thread that put it on screen.
+            window_opened: super::starting_splash::dismiss,
+        },
+        records,
+        serve_input: serve,
+        open_files,
+        ask_drags: drags,
+        key_maps: Some(key_maps),
+        key_map_model: &dsa_host_core::key_map::KEY_MAPS,
+        listen_to_pads,
+        dock_shortcuts: Box::new(super::dock_menu::ServiceShortcuts {
+            package: setup.package.clone(),
+            host_api: setup.host_api.clone(),
+        }),
+    })
+}
+
+/// Sends the windows' input to the guest until every sender is gone. Each event names the
+/// window it was made in, and goes to the task that window shows now, as the tasks say.
+pub type ServeInput = Box<dyn FnOnce(Receiver<InputEvent>, WindowTasks) + Send>;
+
+/// What starts an app's drag out of a window on the desktop, on the main thread: the window's
+/// ID, the app's offer and the connection that reads it.
+pub type StartDrag = Arc<dyn Fn(i32, DragOffer, Box<dyn DragConnection + Send>) + Send + Sync>;
+
+/// What asks whether the app drags out of a window, for each press that left one (by the
+/// window's ID), about the task the window shows now, and starts each offered drag.
+pub type AskDrags = Box<dyn FnOnce(Receiver<DragOut>, WindowTasks, StartDrag) + Send>;
+
+/// The guest the task windows show: its display numbers, its name, and what follows a task
+/// window's opening (the subsystem's starting window fading out).
+#[derive(Clone, Copy)]
+pub struct HostGuest {
+    pub model: &'static DisplayModel,
+    pub name: &'static str,
+    pub window_opened: fn(),
+}
+
+static GUEST: OnceLock<HostGuest> = OnceLock::new();
+
+/// The guest, as [`run_window_host`] was given it, which is before any window opens.
+fn guest() -> Option<HostGuest> {
+    GUEST.get().copied()
+}
+
+/// What a subsystem hands its window host.
+pub struct MacHostRun {
+    /// Reaches the window manager's socket.
+    pub connector: Box<dyn Connector>,
+    /// What the window host says of itself once connected.
+    pub attach: Attach,
+    /// The build it names itself by.
+    pub build: &'static str,
+    /// The window manager's Mach service, which hands over the frame surfaces.
+    pub surface_service: &'static str,
+    pub guest: HostGuest,
+    /// What is remembered of the app's last window, when it can be.
+    pub records: Option<Arc<dyn AppPlaces>>,
+    /// Sends the windows' input to the guest; on a thread of its own.
+    pub serve_input: ServeInput,
+    /// Opens each file dropped on a window in the app; on a thread of its own.
+    pub open_files: Box<dyn FnOnce(Receiver<PathBuf>) + Send>,
+    /// Asks about the drags out of the windows; on a thread of its own.
+    pub ask_drags: AskDrags,
+    /// The app's keyboard to touch maps, when they can be followed.
+    pub key_maps: Option<Box<dyn KeyMapFeed>>,
+    pub key_map_model: &'static KeyMapModel,
+    /// Listens to the game controllers, once the key maps run.
+    pub listen_to_pads: Box<dyn FnOnce()>,
+    /// The app's shortcuts in its Dock menu.
+    pub dock_shortcuts: Box<dyn DockShortcuts>,
+}
+
+/// Runs the window host until the window manager lets it go, on the main thread, which runs
+/// the application's run loop.
+pub fn run_window_host(host: MacHostRun) -> Result<(), String> {
+    if !crate::objc::is_main_thread() {
+        return Err("the window host must run on the main thread".into());
+    }
+    if GUEST.set(host.guest).is_err() {
+        return Err("the window host runs already".into());
+    }
+    let package = host.attach.package_name.clone();
+    // The frame surfaces come as Mach ports where the window manager has its Mach service;
+    // otherwise by their global IDs, and nothing more is needed here. The hello goes before
+    // the `Attach`, so the window manager has this program's port before it knows the program
+    // and hands it its first surface; it waits for the port only while the hello it has
+    // already been sent is still being filed.
+    let surfaces = receive_surfaces(
+        host.surface_service,
+        names().program,
+        |texture_id, surface| on_main(move || surface_arrived(texture_id, surface)),
+    );
+    if let Err(why) = surfaces {
+        names().log(&format!("{why}; frames come by their global surface IDs"));
+    }
+    let mut connector = host.connector;
+    let mut connection = connector
+        .connect(CONNECT_TIMEOUT)
+        .map_err(|e| format!("the window manager is not running: {e}"))?;
+    connect_window_host(&mut *connection, host.build, host.attach, CONNECT_TIMEOUT)?;
+    let sender = connection
+        .try_clone_sender()
+        .ok_or("the window manager's connection cannot be shared")?;
+    let reports: Reports = Arc::new(Mutex::new(sender));
+
+    // The task each window shows, which what the windows send the guest itself goes to.
+    let tasks = WindowTasks::new();
+    let (input, input_events) = channel();
+    let input_tasks = tasks.clone();
+    let serve_input = host.serve_input;
+    std::thread::Builder::new()
+        .name(names().thread("input"))
+        .spawn(move || serve_input(input_events, input_tasks))
+        .map_err(|e| format!("the window input could not start: {e}"))?;
+
+    let (files, dropped) = channel::<PathBuf>();
+    let open_files = host.open_files;
+    std::thread::Builder::new()
+        .name(names().thread("files"))
+        .spawn(move || open_files(dropped))
+        .map_err(|e| format!("the file drop could not start: {e}"))?;
+
+    // An offer becomes an AppKit drag on the main thread.
+    let (drags, left) = channel::<DragOut>();
+    let drag_tasks = tasks.clone();
+    let ask_drags = host.ask_drags;
+    let start: StartDrag =
+        Arc::new(|window, offer, client| on_main(move || start_drag(window, offer, client)));
+    std::thread::Builder::new()
+        .name(names().thread("drags"))
+        .spawn(move || ask_drags(left, drag_tasks, start))
+        .map_err(|e| format!("the drags out of the windows could not start: {e}"))?;
+
+    let maps_run =
+        super::key_map::start(&package, host.key_maps, input.clone(), host.key_map_model);
+    if maps_run {
+        (host.listen_to_pads)();
     }
 
     STATE.with(|state| {
@@ -1290,15 +1394,12 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
         state.input = Some(input);
         state.files = Some(files);
         state.drags = Some(drags);
-        state.records = setup
-            .records
-            .clone()
-            .map(|dir| (dir, setup.package.clone()));
+        state.records = host.records.map(|places| (places, package.clone()));
     });
     watch_screen_parameters();
 
     std::thread::Builder::new()
-        .name("dsa-app-window-messages".into())
+        .name(names().thread("messages"))
         .spawn(move || loop {
             let received = match connection.recv(None) {
                 Ok(received) => received,
@@ -1331,17 +1432,14 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
         })
         .map_err(|e| format!("the window manager's messages could not be read: {e}"))?;
 
-    // The menu bar, with the Android window menu's entries in its Window menu. New Window
+    // The menu bar, with the guest's window menu's entries in its Window menu. New Window
     // shows once the window manager says the app supports several windows.
     if let Err(why) = menu_bar::install(false, menu_chosen, has_front_task) {
-        eprintln!("dsa-app-window: the menu bar is incomplete: {why}");
+        names().log(&format!("the menu bar is incomplete: {why}"));
     }
     // The Dock menu, with the app's shortcuts.
-    if let Err(why) = super::dock_menu::install(Box::new(super::dock_menu::ServiceShortcuts {
-        package: setup.package.clone(),
-        host_api: setup.host_api.clone(),
-    })) {
-        eprintln!("dsa-app-window: the Dock menu has no shortcuts: {why}");
+    if let Err(why) = super::dock_menu::install(host.dock_shortcuts) {
+        names().log(&format!("the Dock menu has no shortcuts: {why}"));
     }
 
     unsafe {
