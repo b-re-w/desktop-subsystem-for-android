@@ -28,6 +28,11 @@ LDFLAGS_vmlinux += --error-limit=0
 # Who calls the one that answers gets ours instead, __wrap_dev_ifconf() in net/network.c.
 LDFLAGS_vmlinux += --wrap=dev_ifconf
 
+# The kernel's rtnetlink answers who asks for its links, or for its IPv4 or IPv6 addresses alone,
+# in functions of its own. The call that begins such an answer, and the one that goes through what
+# a program sent it, come to net/network.c first, which adds the host's networks to the answer.
+LDFLAGS_vmlinux += --wrap=__netlink_dump_start --wrap=netlink_rcv_skb
+
 # Reading and writing another process's memory reaches a page that is that process's own where it
 # is, in mm/uaccess.c, rather than bringing it into the kernel's memory for good.
 LDFLAGS_vmlinux += --wrap=access_remote_vm --wrap=access_process_vm

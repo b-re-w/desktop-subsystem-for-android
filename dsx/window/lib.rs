@@ -59,6 +59,7 @@ pub mod accessibility;
 #[path = "app_window.mingw.rs"]
 pub mod app_window;
 pub mod app_windows;
+pub mod background_apps;
 pub mod compositor;
 pub mod drag;
 pub mod flyout;
@@ -75,6 +76,9 @@ pub mod key_map_overlay;
 pub mod key_map_windows;
 pub mod keys;
 pub mod media;
+#[cfg(target_os = "macos")]
+#[path = "objc.macos.rs"]
+pub mod objc;
 pub mod pointer_lock;
 pub mod records;
 #[cfg(windows)]
@@ -102,3 +106,4 @@ pub mod window_monitors;
 #[cfg(windows)]
 #[path = "window_names.mingw.rs"]
 pub mod window_names;
+pub mod wm;

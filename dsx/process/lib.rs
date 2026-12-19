@@ -16,6 +16,7 @@
 //! - [`kernel`]: how the kernel's process starts such a process and reaches it.
 //! - [`session`]: a guest's session as the host sees it: its states and the rules that move it
 //!   from one to the next.
+//! - [`sign`]: the user's sign-in for a proxy that asks for it, made beside the container.
 //! - [`Start`]: what the kernel's process hands a guest process when it starts it.
 //! - [`tie`]: a guest process's life, tied to the kernel's process.
 
@@ -34,6 +35,8 @@ mod names;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod proxy;
 pub mod session;
+#[cfg(windows)]
+pub mod sign;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod socket;
 mod start;

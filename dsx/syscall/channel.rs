@@ -152,6 +152,8 @@ pub struct Socket {
     pub ipv6: bool,
     /// UDP, not TCP.
     pub datagrams: bool,
+    /// No socket: a handle for echo requests of ICMP, which the host sends for any program.
+    pub echoes: bool,
 }
 
 /// Where the names that a program asks for come from, and their answers go.
@@ -358,6 +360,7 @@ impl Channel {
             SOCKET => Reply::Socket(Socket {
                 ipv6: self.word(0) != 0,
                 datagrams: self.word(1) != 0,
+                echoes: self.word(2) != 0,
             }),
             NAMES => Reply::Names(Names {
                 pipe: self.word(0) as usize,
@@ -443,7 +446,8 @@ impl Channel {
             Reply::Spawn(handles) => self.put(SPAWN, &handles.map(|handle| handle as u64)),
             Reply::End => self.put(END, &[]),
             Reply::Socket(socket) => {
-                self.put(SOCKET, &[socket.ipv6 as u64, socket.datagrams as u64]);
+                let words = [socket.ipv6, socket.datagrams, socket.echoes].map(u64::from);
+                self.put(SOCKET, &words);
             }
             Reply::Names(names) => {
                 self.put(NAMES, &[names.pipe as u64, names.datagrams as u64]);

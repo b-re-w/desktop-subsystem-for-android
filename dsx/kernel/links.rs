@@ -14,6 +14,7 @@
 //! `sockets.mingw.rs`).
 
 use crate::datagrams::{Datagrams, Wanted};
+use crate::echoes::{Asker, Came, Echoes, Request};
 use crate::listens::Listens;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -698,6 +699,7 @@ pub struct Links {
     programs: Vec<Program>,
     shared: Arc<Shared>,
     datagrams: Datagrams,
+    echoes: Echoes,
     listens: Listens,
 }
 
@@ -712,6 +714,7 @@ impl Links {
                 raise: Box::new(raise),
             }),
             datagrams: Datagrams::default(),
+            echoes: Echoes::default(),
             listens: Listens::default(),
         }
     }
@@ -881,6 +884,31 @@ impl Links {
         self.datagrams.receive(link, to)
     }
 
+    /// Has the host send echo requests of ICMP with `asker` (see [`crate::echoes::asker`]),
+    /// and returns a number as for a connection.
+    pub fn echoes(&self, asker: Box<dyn Asker>) -> u64 {
+        self.echoes.open(&self.shared, asker)
+    }
+
+    /// Sends one echo request with these bytes after its header, or says why not as the
+    /// kernel's error number. `open` gives another handle of the host's for the socket's
+    /// requests, when there is to be one (see [`Asker`]).
+    pub fn echo(
+        &self,
+        link: u64,
+        request: &Request,
+        bytes: &[u8],
+        open: &mut dyn FnMut() -> Result<Box<dyn Asker>, i32>,
+    ) -> Result<(), i32> {
+        self.echoes.send(link, request, bytes, open)
+    }
+
+    /// Takes what came back for a request next. [`crate::echoes::AGAIN`] when nothing is there.
+    /// Only who heard that is told of the next.
+    pub fn echoed(&self, link: u64) -> Result<Came, i32> {
+        self.echoes.receive(link)
+    }
+
     /// Why the connection ended when it did not end well, as the kernel's error number, and 0
     /// from then on.
     pub fn error(&self, link: u64) -> i32 {
@@ -944,6 +972,7 @@ impl Links {
         let Some(link) = self.link(link) else {
             return match self.listens.ipv6(link) {
                 Some(_) => self.listens.state(link),
+                None if self.echoes.has(link) => MADE | SPACE,
                 None => self.datagrams.state(link),
             };
         };
@@ -1012,6 +1041,7 @@ impl Links {
     pub fn close(&self, link: u64) {
         self.end(link);
         self.datagrams.close(link);
+        self.echoes.close(link);
         self.listens.close(link);
         self.shared.open().1.remove(&link);
         self.shared.news().remove(&link);

@@ -13,6 +13,9 @@
 //! amount per app. [`BackgroundHub`] keeps the current apps and sessions and who watches them
 //! under one lock, so a watcher's starting point and the changes after it never overlap.
 
+pub use dsx_window::background_apps::{
+    BackgroundApp, BackgroundCommand, BackgroundEvent, MediaSession, MAX_ACTIONS,
+};
 pub use dsx_window::media::{MediaCommand, Playback};
 
 use crate::queue::Sender;
@@ -27,10 +30,6 @@ pub const MAX_PACKAGE_BYTES: usize = 255;
 /// characters. A longer one is cut; a tooltip or a menu shows one line of it.
 pub const MAX_LINE_CHARS: usize = 256;
 
-/// The most actions of a notification the host keeps. Android shows at most three; the room
-/// is for apps that set more than it shows.
-pub const MAX_ACTIONS: usize = 8;
-
 /// The largest app icon the host takes, in bytes of PNG.
 pub const MAX_ICON_BYTES: usize = 64 * 1024;
 
@@ -41,90 +40,6 @@ pub const MAX_ART_BYTES: usize = 256 * 1024;
 /// The most apps, and separately the most media sessions, the host keeps for one Android. A
 /// phone runs a handful; past this a new package is dropped.
 pub const MAX_APPS: usize = 64;
-
-/// An app that runs a foreground service, with the notification the service keeps shown.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct BackgroundApp {
-    pub package_name: String,
-    pub app_label: String,
-    /// A PNG image; empty for none.
-    pub icon_png: Vec<u8>,
-    pub title: String,
-    pub text: String,
-    /// The notification's action titles, in its order.
-    pub actions: Vec<String>,
-}
-
-impl BackgroundApp {
-    /// The name the app goes by: its label, or its package when it has none.
-    pub fn display_name(&self) -> &str {
-        crate::tasks::app_name(&self.app_label, &self.package_name)
-    }
-}
-
-/// An app's active media session.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct MediaSession {
-    pub package_name: String,
-    pub app_label: String,
-    pub title: String,
-    pub artist: String,
-    pub album: String,
-    /// A PNG image; empty for none.
-    pub art_png: Vec<u8>,
-    pub playback: Playback,
-    pub can_play: bool,
-    pub can_pause: bool,
-    pub can_next: bool,
-    pub can_previous: bool,
-}
-
-/// What a window's media buttons show of the session.
-impl dsx_window::media::MediaLook for MediaSession {
-    fn playback(&self) -> Playback {
-        self.playback
-    }
-
-    fn can_play(&self) -> bool {
-        self.can_play
-    }
-
-    fn can_pause(&self) -> bool {
-        self.can_pause
-    }
-
-    fn can_next(&self) -> bool {
-        self.can_next
-    }
-
-    fn can_previous(&self) -> bool {
-        self.can_previous
-    }
-}
-
-/// A change to the apps that run in the background, as a watcher hears it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BackgroundEvent {
-    /// The app is new, or replaces what was known of it.
-    App(BackgroundApp),
-    /// The package runs no foreground service any more.
-    AppRemoved { package_name: String },
-    /// The session is new, or replaces the package's earlier one.
-    Media(MediaSession),
-    /// The package has no active media session any more.
-    MediaRemoved { package_name: String },
-}
-
-/// What the user does with an app that runs in the background.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BackgroundCommand {
-    /// Opens its window, as clicking its notification does.
-    Open,
-    /// Runs the notification's action with this index.
-    Action(u32),
-    /// Ends the app: Android force-stops its package.
-    Stop,
-}
 
 /// Whether `name` could be an Android package name: 1 to [`MAX_PACKAGE_BYTES`] bytes of
 /// letters, digits, `_` and `.`. Anything else is not passed on, as it would end up in a
