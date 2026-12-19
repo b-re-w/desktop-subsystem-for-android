@@ -34,4 +34,4 @@ mkdir -p "$out/gfxstream"
 install -m 0644 "$root/.scratch/build-host/dist/lib/libdsx_gfx_backend.a" \
     "$root/.scratch/build-host/dist/lib/dsx_gfx_backend.link" "$out/gfxstream/"
 
-bash "$root/dsa/host/platform/linux/crosvm/build.sh" --out "$out"
+bash "$root/subsystems/dsa/host/platform/linux/crosvm/build.sh" --out "$out"

@@ -148,7 +148,7 @@ if ($avbModulus) {
 # dsx/hal/graphics/renderer/build.ps1), or a local graphics build's is taken. No library is installed
 # beside dsa-gfx.exe. A test package (-PlaceholderKernel) without one gets a dsa-gfx.exe that
 # starts and says it has no renderer.
-$localRenderer = Join-Path $dsa "..\..\..\..\.scratch\$localGraphics\dist\lib"
+$localRenderer = Join-Path $dsa "..\..\.scratch\$localGraphics\dist\lib"
 $gfxstreamDir = if ($GfxstreamBackend) {
     $GfxstreamBackend
 } elseif (Test-Path (Join-Path $localRenderer "dsx_gfx_backend.lib")) {

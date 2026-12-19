@@ -1844,7 +1844,7 @@ jobs:
           # The asset the step above published, under its release name.
           $asset = "DSA-v$version-win-x64-setup.exe"
           $url = "https://github.com/${{ github.repository }}/releases/download/v$version/$asset"
-          Push-Location dsa
+          Push-Location subsystems\dsa
           cargo build -q --release -p dsa-host-vm --bin dsa-release
           if ($LASTEXITCODE -ne 0) { throw "building dsa-release failed" }
           Pop-Location
@@ -1937,7 +1937,7 @@ jobs:
           # Where the setup file is: this run's artifact. The install script reads it from the
           # downloaded artifact by name.
           $url = "https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}/$asset"
-          Push-Location dsa
+          Push-Location subsystems\dsa
           cargo build -q --release -p dsa-host-vm --bin dsa-release
           if ($LASTEXITCODE -ne 0) { throw "building dsa-release failed" }
           Pop-Location
@@ -2020,7 +2020,7 @@ jobs:
 
       - name: Build the release tool
         run: |
-          Push-Location dsa
+          Push-Location subsystems\dsa
           cargo build -q --release -p dsa-host-vm --bin dsa-release
           if ($LASTEXITCODE -ne 0) { throw "building dsa-release failed" }
           Pop-Location

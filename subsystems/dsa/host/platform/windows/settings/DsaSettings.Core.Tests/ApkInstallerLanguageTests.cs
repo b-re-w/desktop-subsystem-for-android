@@ -161,7 +161,7 @@ public class ApkInstallerLanguageTests
         Assert.True(Contains(ico, png), "the .ico does not hold the 256 px open box image");
         // The drawing it is rendered from: the open cardboard box, not DSA's symbol with a badge
         // and not the earlier parcel with an arrow.
-        var master = File.ReadAllText(Find("..", "..", "..", "..", "brand", "apk-installer.svg"));
+        var master = File.ReadAllText(Find("..", "..", "..", "brand", "apk-installer.svg"));
         Assert.Contains("open cardboard box", master);
         Assert.DoesNotContain("arrow", master);
         Assert.DoesNotContain("<filter", master);
