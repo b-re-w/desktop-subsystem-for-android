@@ -126,6 +126,9 @@ pub mod surface_port;
 #[path = "compositor/surfaces.mingw.rs"]
 pub mod surfaces;
 pub mod task_windows;
+#[cfg(windows)]
+#[path = "compositor/touch_gestures.mingw.rs"]
+pub mod touch_gestures;
 pub mod visible_change;
 #[cfg(windows)]
 #[path = "compositor/widget_automation.mingw.rs"]
