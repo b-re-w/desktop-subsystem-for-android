@@ -612,21 +612,14 @@ fn create_kernel_android(
                 .join("verified-boot.json"),
         )),
         user_disks: crate::hosted_disks::user_disk_folder(&base.data_disk),
+        vm_disk: base.data_disk.clone(),
+        owner: sid.to_string(),
         data_disk_size_gb: user.data_disk_size_gb,
     };
     eprintln!("{}", next_boot.verifier.describe_key());
     let (store, key_owner) = (settings_store(config), sid.to_string());
-    // The data disk's key comes from the KeyMint root key the user's credential store keeps,
-    // which the computer's hardware seals.
     let keys_owner = sid.to_string();
-    let data_disk_key = Box::new(move || {
-        let root = crate::paths::user_root_of(&keys_owner)
-            .map_err(|why| format!("the user's DSA folder cannot be found ({why})"))?;
-        let keys: Arc<dyn dsa_host_core::host_keys::HostKeyStore> =
-            Arc::new(crate::credential_store::for_user(&keys_owner, &root.keys()));
-        let root = dsa_host_core::keymint_root::root_key(&keys)?;
-        Ok(dsa_host_core::data_disk::data_disk_key(&root))
-    });
+    let data_disk_key = Box::new(move || user_data_disk_key(&keys_owner));
     let launcher = crate::kernel_process::KernelLauncher::new(
         &user.vm_name,
         sid,
@@ -674,6 +667,18 @@ fn create_kernel_android(
     )
 }
 
+/// The key of the disk the Android data of the user `sid` is on, when the kernel is a program
+/// of this host. It comes from the KeyMint root key the user's credential store keeps, which the
+/// computer's hardware seals, and is made for each use: nothing keeps it between uses.
+fn user_data_disk_key(sid: &str) -> Result<dsa_host_core::host_keys::Secret, String> {
+    let root = crate::paths::user_root_of(sid)
+        .map_err(|why| format!("the user's DSA folder cannot be found ({why})"))?;
+    let keys: Arc<dyn dsa_host_core::host_keys::HostKeyStore> =
+        Arc::new(crate::credential_store::for_user(sid, &root.keys()));
+    let root = dsa_host_core::keymint_root::root_key(&keys)?;
+    Ok(dsa_host_core::data_disk::data_disk_key(&root))
+}
+
 /// What each start of a user's Android whose kernel is a program of this host boots
 /// (`dsa_host_core::hosted_boot`).
 struct HostedBoot {
@@ -687,14 +692,18 @@ struct HostedBoot {
     verifier: dsa_host_vm::verified_boot::Verifier,
     /// The folder of the user's disk.
     user_disks: std::path::PathBuf,
+    /// The user's disk of a VM, whose Android data the first start carries to the user's disk.
+    vm_disk: std::path::PathBuf,
+    /// The user's SID, whose data disk key the carrying asks for.
+    owner: String,
     data_disk_size_gb: u32,
 }
 
 impl HostedBoot {
     /// What the next start boots, from `guest`, the configuration's: the image current now, its
-    /// checked copy of the system disk (made now if it is not yet), the user's disk (made the
-    /// first time), and the whole of this computer's memory and processors, which the kernel
-    /// takes from Windows only as Android uses them.
+    /// checked copy of the system disk (made now if it is not yet), the user's disk (the first
+    /// time carried from their VM's disk, or made empty), and the whole of this computer's
+    /// memory and processors, which the kernel takes from Windows only as Android uses them.
     fn boot(
         &self,
         mut guest: AndroidVmConfig,
@@ -740,6 +749,30 @@ impl HostedBoot {
         };
         eprintln!("{}: {}", self.id, verified.describe());
         let data_disk = self.user_disks.join(hosted_boot::DATA_FILE);
+        // A user who ran Android in a VM: their apps and data come along at the first start,
+        // before the user's disk would be made empty. The key is made for the carrying alone.
+        let carried = crate::hosted_disks::carry_vm_data(
+            &self.vm_disk,
+            &self.user_disks,
+            self.data_disk_size_gb,
+            current.android_major,
+            || user_data_disk_key(&self.owner),
+        )?;
+        match carried {
+            dsa_host_core::data_migration::Carry::Carried(carried) => {
+                eprintln!(
+                    "{}: {}, from {} to {}; the VM's disk is kept",
+                    self.id,
+                    carried.describe(),
+                    self.vm_disk.display(),
+                    data_disk.display()
+                )
+            }
+            dsa_host_core::data_migration::Carry::NotCarried(why) => {
+                eprintln!("{}: {why}", self.id)
+            }
+            dsa_host_core::data_migration::Carry::NotNeeded => {}
+        }
         let version_file = data_disk.with_extension("image-version");
         if let Some(major) = current.android_major {
             dsa_host_core::data_reset::erase_if_newer(&data_disk, &version_file, major)?;
