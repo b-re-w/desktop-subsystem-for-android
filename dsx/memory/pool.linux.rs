@@ -2,7 +2,13 @@
 //! for its whole length; a guest process has only its descriptor ([`PoolFile`]) and maps the
 //! pages it uses. A page takes host memory when it is first touched, through whichever mapping
 //! or call, so committing has nothing to do; punching a hole gives the memory back.
+//!
+//! A pool with room for files has its room right after the maker's view: addresses that reach
+//! nothing and take no memory. A piece of a file shown there is a shared mapping of the file
+//! itself, so its pages are the host's page cache of the file and nothing else; a guest process
+//! that has such a page maps it from the same file.
 
+use crate::{PAGE, VIEW};
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
@@ -10,8 +16,36 @@ pub(crate) struct Section {
     file: libc::c_int,
     view: *mut u8,
     len: usize,
+    // How many bytes of addresses for pages of files follow the view.
+    room: usize,
     // Whether this view may hold code: the maker's does.
     code: bool,
+}
+
+/// Has the `len` bytes at `at` reach nothing, in place of what was there, or takes `len` such
+/// bytes anywhere the host chooses when `at` is null. They take no memory, and a touch of them
+/// faults.
+///
+/// # Safety
+///
+/// Unless `at` is null, the `len` bytes at `at` are the caller's to replace.
+unsafe fn nothing_at(at: *mut u8, len: usize) -> Result<*mut u8> {
+    let fixed = if at.is_null() { 0 } else { libc::MAP_FIXED };
+    // SAFETY: the caller's contract; nothing else of this process is touched.
+    let view = unsafe {
+        libc::mmap(
+            at.cast(),
+            len,
+            libc::PROT_NONE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | fixed,
+            -1,
+            0,
+        )
+    };
+    if view == libc::MAP_FAILED {
+        return Err(Error::last_os_error());
+    }
+    Ok(view.cast())
 }
 
 // SAFETY: the view is raw memory reached through pointers the callers answer for, and the
@@ -22,12 +56,6 @@ unsafe impl Sync for Section {}
 
 impl Section {
     pub(crate) fn create(len: u64, room: u64) -> Result<Self> {
-        if room != 0 {
-            return Err(Error::new(
-                ErrorKind::Unsupported,
-                "this host has no room for pages of files yet",
-            ));
-        }
         // No name in any file system, and closed in a program this process starts: a guest
         // process is given a descriptor of its own.
         let name = c"pool".as_ptr();
@@ -50,7 +78,7 @@ impl Section {
             return Err(error);
         }
         // SAFETY: the descriptor is owned by the result.
-        unsafe { Self::map(file, len, true) }
+        unsafe { Self::map(file, len, room, true) }
     }
 
     /// # Safety
@@ -59,36 +87,147 @@ impl Section {
     /// The result owns it.
     pub(crate) unsafe fn open(handle: usize, len: u64) -> Result<Self> {
         // SAFETY: the caller's contract.
-        unsafe { Self::map(handle as libc::c_int, len, false) }
+        unsafe { Self::map(handle as libc::c_int, len, 0, false) }
     }
 
     /// # Safety
     ///
     /// As [`Section::open`].
-    unsafe fn map(file: libc::c_int, len: u64, code: bool) -> Result<Self> {
-        // SAFETY: a new mapping anywhere the host chooses; nothing of this process is touched.
+    unsafe fn map(file: libc::c_int, len: u64, room: u64, code: bool) -> Result<Self> {
+        let (len, room) = (len as usize, room as usize);
+        // With room for files, the view and the room are taken as one range first, so the room
+        // follows the view; the view then takes the range's first bytes.
+        let (at, fixed) = match room {
+            0 => (std::ptr::null_mut(), 0),
+            // SAFETY: a new range anywhere the host chooses.
+            _ => match unsafe { nothing_at(std::ptr::null_mut(), len + room) } {
+                Ok(at) => (at, libc::MAP_FIXED),
+                Err(error) => {
+                    // SAFETY: the descriptor is this function's to close on failure.
+                    unsafe { libc::close(file) };
+                    return Err(error);
+                }
+            },
+        };
+        // SAFETY: a new mapping anywhere the host chooses, or in the range taken above.
         let view = unsafe {
             libc::mmap(
-                std::ptr::null_mut(),
-                len as usize,
+                at.cast(),
+                len,
                 libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED,
+                libc::MAP_SHARED | fixed,
                 file,
                 0,
             )
         };
         if view == libc::MAP_FAILED {
             let error = Error::last_os_error();
-            // SAFETY: the descriptor is this function's to close on failure.
-            unsafe { libc::close(file) };
+            // SAFETY: the range and the descriptor are this function's to let go of on failure.
+            unsafe {
+                if room != 0 {
+                    libc::munmap(at.cast(), len + room);
+                }
+                libc::close(file);
+            }
             return Err(error);
         }
         Ok(Self {
             file,
             view: view.cast(),
-            len: len as usize,
+            len,
+            room,
             code,
         })
+    }
+
+    /// Maps the `len` bytes of the file `file` (this process's descriptor of it) from byte
+    /// `from` at `piece` in the room, in place of what was there, shared: they are the host's
+    /// cache of the file, and a write, with `write`, is the file's. The rest of the piece after
+    /// the file's last page reaches nothing.
+    pub(crate) fn show_file(
+        &self,
+        piece: u64,
+        file: u32,
+        from: u64,
+        len: u64,
+        write: bool,
+    ) -> Result<()> {
+        let at = self.room_at(piece)?;
+        let pages = len.div_ceil(PAGE) * PAGE;
+        if pages < VIEW {
+            // SAFETY: the bytes after the file's pages are the room's.
+            unsafe { nothing_at(at.add(pages as usize), (VIEW - pages) as usize)? };
+        }
+        let access = match write {
+            true => libc::PROT_READ | libc::PROT_WRITE,
+            false => libc::PROT_READ,
+        };
+        // SAFETY: the piece is the room's; a value that is no descriptor of a file makes the
+        // call fail.
+        let view = unsafe {
+            libc::mmap(
+                at.cast(),
+                pages as usize,
+                access,
+                libc::MAP_SHARED | libc::MAP_FIXED,
+                file as libc::c_int,
+                from as libc::off_t,
+            )
+        };
+        if view == libc::MAP_FAILED {
+            let error = Error::last_os_error();
+            // A mapping in place of another that fails may have taken the old one away: the
+            // piece shows nothing, as `Pool` records it.
+            // SAFETY: the piece is the room's.
+            let _ = unsafe { nothing_at(at, VIEW as usize) };
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Has the piece at `piece` in the room reach nothing. The host keeps the file's pages only
+    /// for as long as a mapping or a reader has them.
+    pub(crate) fn hide_file(&self, piece: u64) -> Result<()> {
+        let at = self.room_at(piece)?;
+        // SAFETY: the piece is the room's.
+        unsafe { nothing_at(at, VIEW as usize) }.map(drop)
+    }
+
+    /// Puts a page of zeros, this process's own, at `at` in the room, in place of a page of a
+    /// file that a program of the host cut short while it was shown: the host faults for such a
+    /// page, where a kernel's own cache of a file keeps the page it has. No allocation and no
+    /// lock: it is called from a fault's handler.
+    pub(crate) fn zero_cut_page(&self, at: u64) -> Result<()> {
+        if at < self.len as u64 || at >= (self.len + self.room) as u64 || at % PAGE != 0 {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        // SAFETY: the page is the room's.
+        let page = unsafe {
+            libc::mmap(
+                self.view.add(at as usize).cast(),
+                PAGE as usize,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED,
+                -1,
+                0,
+            )
+        };
+        if page == libc::MAP_FAILED {
+            return Err(Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Where the piece at `piece` of the room is.
+    fn room_at(&self, piece: u64) -> Result<*mut u8> {
+        if piece % VIEW != 0 || piece >= self.room as u64 {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "the pool has no such piece of room for files",
+            ));
+        }
+        // SAFETY: inside the range of the view and the room.
+        Ok(unsafe { self.view.add(self.len + piece as usize) })
     }
 
     pub(crate) fn handle(&self) -> usize {
@@ -244,9 +383,9 @@ impl Section {
 
 impl Drop for Section {
     fn drop(&mut self) {
-        // SAFETY: the mapping and the descriptor are this value's own.
+        // SAFETY: the mapping, the room after it and the descriptor are this value's own.
         unsafe {
-            libc::munmap(self.view.cast(), self.len);
+            libc::munmap(self.view.cast(), self.len + self.room);
             libc::close(self.file);
         }
     }
