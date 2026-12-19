@@ -45,7 +45,9 @@
 //! holds a window's swapchains on the window manager's devices, `gpu` makes those devices and
 //! `device_recovery` makes them again after a GPU reset; `log` is the window programs' log,
 //! `window_marks` the marks other processes read on a window, `occlusion` which windows are
-//! covered, and `fluent`, `fluent_menu` and `fluent_dialog` the Fluent menus and dialogs.
+//! covered, `shutdown` ends the window manager at sign-out or when asked, `fluent`, `fluent_menu`
+//! and `fluent_dialog` are the Fluent menus and dialogs, and `widget_card` and `widget_menu` a
+//! widget window's card and menu in that look.
 
 pub mod blank_frames;
 pub mod blank_windows;
@@ -99,6 +101,9 @@ pub mod shown_windows;
 pub mod splash;
 // The frame surfaces a window manager shares with its window hosts, and how they are handed
 // over, on the hosts that share them this way.
+#[cfg(windows)]
+#[path = "compositor/shutdown.mingw.rs"]
+pub mod shutdown;
 #[cfg(target_os = "macos")]
 #[path = "compositor/surface.macos.rs"]
 pub mod surface;
@@ -111,6 +116,12 @@ pub mod surface_port;
 pub mod surfaces;
 pub mod task_windows;
 pub mod visible_change;
+#[cfg(windows)]
+#[path = "compositor/widget_card.mingw.rs"]
+pub mod widget_card;
+#[cfg(windows)]
+#[path = "compositor/widget_menu.mingw.rs"]
+pub mod widget_menu;
 pub mod window_buffers;
 pub mod window_hosts;
 pub mod window_manager;

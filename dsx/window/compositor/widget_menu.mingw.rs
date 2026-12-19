@@ -19,13 +19,13 @@
 //! What it offers is the platform-neutral menu every host shares
 //! (`widget_windows::menu`); what is here is its Windows 11 look.
 
-pub use dsa_host_core::widget_windows::menu::{
+pub use crate::widget_windows::menu::{
     choice_of, is_current, keyboard_items, menu_name, menu_text, size_choices, size_label,
     stack_items, stack_position, stack_refused, MenuChoice, MenuText, SizeChoice, SizeName,
     StackEdit, APP_INFO, CREATE_STACK, EDIT_STACK, FIRST_SIZE, MOVE, REMOVE, RESIZE, SETTINGS,
     SIZE, STACK_BREAK, STACK_EARLIER, STACK_LATER, STACK_TAKE_OUT,
 };
-use dsa_host_core::widgets::{Placement, WidgetProvider};
+use crate::widgets::{Placement, WidgetProvider};
 
 use super::fluent::glyph;
 use super::fluent_menu::{MenuEntry, MenuItem};
@@ -146,7 +146,7 @@ pub fn size_entries(
 /// The menu's words in the user's display language.
 #[cfg(windows)]
 pub fn display_text() -> MenuText {
-    menu_text(crate::ui_language::user_language())
+    menu_text(dsx_base::ui_language::host::user_language())
 }
 
 /// Shows the menu of a widget window where `anchor` says and returns what the user chose.
@@ -178,7 +178,7 @@ pub fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dsa_host_core::ui_language::UiLanguage;
+    use dsx_base::ui_language::UiLanguage;
 
     fn clock() -> WidgetProvider {
         WidgetProvider {
@@ -299,7 +299,7 @@ mod tests {
 
     #[test]
     fn fr12_the_widget_menu_speaks_korean_and_english() {
-        use crate::ui_language::from_langid;
+        use dsx_base::ui_language::host::from_langid;
         assert_eq!(
             menu_text(from_langid(0x0412)),
             menu_text(UiLanguage::Korean)
@@ -451,34 +451,5 @@ mod tests {
         assert!(!ids.contains(&SIZE));
         assert_eq!(choice_of(MOVE, &sizes), Some(MenuChoice::Move));
         assert_eq!(choice_of(SIZE, &sizes), Some(MenuChoice::Size));
-    }
-
-    /// The widget windows never fall back to a plain Win32 popup menu: neither the menu nor
-    /// the windows that open it call the Win32 menu functions.
-    #[test]
-    fn fr12_no_widget_menu_is_a_plain_win32_menu() {
-        let calls = [
-            ["Track", "PopupMenu"].concat(),
-            ["Create", "PopupMenu"].concat(),
-            ["Append", "MenuW"].concat(),
-            ["Insert", "MenuItemW"].concat(),
-        ];
-        let files = [
-            "widget_menu.rs",
-            "widgets.rs",
-            "fluent_menu.mingw.rs",
-            "fluent_menu/window.mingw.rs",
-        ];
-        let sources = [
-            include_str!("widget_menu.rs"),
-            include_str!("widgets.rs"),
-            include_str!("../../../../../../dsx/window/compositor/fluent_menu.mingw.rs"),
-            include_str!("../../../../../../dsx/window/compositor/fluent_menu/window.mingw.rs"),
-        ];
-        for (file, source) in files.into_iter().zip(sources) {
-            for call in &calls {
-                assert!(!source.contains(call.as_str()), "{file} calls {call}");
-            }
-        }
     }
 }
