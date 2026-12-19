@@ -106,6 +106,4 @@ pub mod window_monitors;
 #[cfg(windows)]
 #[path = "window_names.mingw.rs"]
 pub mod window_names;
-#[cfg(target_os = "macos")]
-#[path = "wm.macos.rs"]
 pub mod wm;

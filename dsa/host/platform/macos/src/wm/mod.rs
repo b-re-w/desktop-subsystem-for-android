@@ -26,7 +26,6 @@
 //! - [`widget_panels`]: what a widget's panel is on the desktop, its units, input and menu
 //!   (platform neutral); `widgets` (macOS only): the panels themselves.
 
-#[cfg(target_os = "macos")]
 pub use dsx_window::wm::{covers, frame_slots, program_end};
 pub mod launch;
 pub mod settings_links;
