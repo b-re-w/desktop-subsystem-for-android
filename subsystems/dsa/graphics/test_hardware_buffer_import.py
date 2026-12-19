@@ -59,7 +59,7 @@ class HardwareBufferImportTest(unittest.TestCase):
         for name, method in calls:
             self.assertRegex(
                 method,
-                r"^(?:dsa::kAhbCreateFromHandle(?:Clone|Register)|import\.method|"
+                r"^(?:dsx::kAhbCreateFromHandle(?:Clone|Register)|import\.method|"
                 r"AHARDWAREBUFFER_CREATE_FROM_HANDLE_METHOD_(?:CLONE|REGISTER))$",
                 f"{name} passes {method!r} as the import method",
             )

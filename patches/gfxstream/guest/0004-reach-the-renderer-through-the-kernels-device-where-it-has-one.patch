@@ -24,7 +24,7 @@ diff --git a/guest/OpenglSystemCommon/HvSocketStream.cpp b/guest/OpenglSystemCom
      }
 -    int socket_fd = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0);
 +    // 5566 takes the commands, and 5567 says which process they are from.
-+    int socket_fd = dsx::device_ports::connectToHost(port_ == 5567 ? "graphics-process" : "graphics", port_);
++    int socket_fd = dsa::device_ports::connectToHost(port_ == 5567 ? "graphics-process" : "graphics", port_);
      if (socket_fd < 0) {
 -        ALOGE("HvSocketStream: AF_VSOCK socket failed: %s", strerror(errno));
 -        return -1;
