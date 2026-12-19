@@ -16,7 +16,7 @@ properties first to check the buffer (ValidateHardwareBuffer), takes every error
 nobody can use, and does not note the loss, so SurfaceFlinger never built a new context. Nothing is
 sent while buffers open as they should.
 
-Applies after 0024 in patches/guest/mesa, on Mesa 224e91e39836d3ca31f80df2e0379e55c70574f8.
+Applies after 0024 in patches/mesa/guest, on Mesa 224e91e39836d3ca31f80df2e0379e55c70574f8.
 ---
 diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp
 --- a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp

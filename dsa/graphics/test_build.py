@@ -78,7 +78,7 @@ class GraphicsBuildTests(unittest.TestCase):
         # A Windows checkout turns the patches' line endings into CRLF. git apply reads an
         # empty line in a hunk as an empty context line only while it is truly empty; with a
         # carriage return on it the patch is "corrupt" and the renderer build stops there.
-        for patch in sorted((HERE / "patches").rglob("*.patch")):
+        for patch in sorted((HERE.parents[1] / "patches").rglob("*.patch")):
             in_hunk = False
             for number, line in enumerate(patch.read_text().splitlines(), start=1):
                 if line.startswith("@@"):

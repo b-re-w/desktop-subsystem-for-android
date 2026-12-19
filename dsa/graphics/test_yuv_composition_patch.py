@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH = next((HERE / "patches").glob("0040-*.patch"))
+PATCH = next((HERE.parents[1] / "patches" / "gfxstream").glob("0040-*.patch"))
 HEADER = (HERE / "include/dsa_shared_color_buffer.h").read_text(encoding="utf-8")
 POLICY = (HERE.parents[1] / "subsystems/dsa/guest/hwcomposer/src/cpu_upload_policy.cpp").read_text(encoding="utf-8")
 

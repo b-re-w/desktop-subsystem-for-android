@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH_DIR = HERE / "patches/guest/mesa"
+PATCH_DIR = HERE.parents[1] / "patches/mesa/guest"
 LOOKUP_PATCH = next(PATCH_DIR.glob("0003-*.patch"))
 EXTENSIONS_PATCH = next(PATCH_DIR.glob("0004-*.patch"))
 DEVICE = "src/gfxstream/guest/vulkan/gfxstream_vk_device.cpp"
@@ -65,7 +65,7 @@ class AndroidLoaderPatchTests(unittest.TestCase):
     def test_pr3_the_loader_patches_apply_after_the_patches_they_build_on(self):
         names = sorted(p.name for p in PATCH_DIR.glob("*.patch"))
         self.assertEqual([name[:5] for name in names[:4]], ["0001-", "0002-", "0003-", "0004-"])
-        self.assertIn('for patch in "$patch_dir"/guest/mesa/*.patch; do',
+        self.assertIn('for patch in "$mesa_patch_dir"/guest/*.patch; do',
                       (HERE / "fetch.sh").read_text(encoding="utf-8"))
 
 

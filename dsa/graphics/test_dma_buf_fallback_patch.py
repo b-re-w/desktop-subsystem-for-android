@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCHES = HERE / "patches"
+PATCHES = HERE.parents[1] / "patches" / "gfxstream"
 PATCH = next(PATCHES.glob("0039-*.patch"))
 
 

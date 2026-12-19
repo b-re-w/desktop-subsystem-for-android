@@ -11,7 +11,8 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source="${1:-$root/.scratch/gfxstream}"
 revision="d047a57228332d995d36600792fa9ccc26cf8ae6"
 remote="https://android.googlesource.com/platform/hardware/google/gfxstream"
-patch_dir="$root/dsa/graphics/patches"
+patch_dir="$root/patches/gfxstream"
+mesa_patch_dir="$root/patches/mesa"
 
 if [[ -e "$source" && ! -d "$source/.git" ]]; then
     echo "gfxstream source path is not a Git checkout: $source" >&2
@@ -40,7 +41,7 @@ if ((${#gfxstream_patches[@]})); then
 fi
 # The guest's own, after 0001: what the guest libraries need of the shared gfxstream code,
 # which the host renderer does not take.
-for patch in "$patch_dir"/guest/gfxstream/*.patch; do
+for patch in "$patch_dir"/guest/*.patch; do
     git -C "$source" apply --recount --check "$patch"
     git -C "$source" apply --recount "$patch"
 done
@@ -63,12 +64,12 @@ git -C "$mesa_dir" reset --hard "$mesa_revision"
 git -C "$mesa_dir" clean -fdx
 
 # 0008 lets the driver run without a virtio-gpu device; it follows 0003 in the same files.
-mesa_patches=("$patch_dir"/0002-*.patch "$patch_dir"/0003-*.patch "$patch_dir"/0008-*.patch)
+mesa_patches=("$mesa_patch_dir"/0002-*.patch "$mesa_patch_dir"/0003-*.patch "$mesa_patch_dir"/0008-*.patch)
 if ((${#mesa_patches[@]})); then
     git -C "$mesa_dir" apply --recount --check "${mesa_patches[@]}"
     git -C "$mesa_dir" apply --recount "${mesa_patches[@]}"
 fi
-# patches/guest/mesa come after them, each on the tree the ones before made: a stream to the
+# patches/mesa/guest come after them, each on the tree the ones before made: a stream to the
 # host renderer that ended (the renderer restarted, or ended this guest's stream) reports a
 # lost device instead of ending the process, what the GPU drew into a buffer a CPU reads
 # is copied back from the host into the buffer's memory (through a gralloc lock, as the CPU
@@ -96,7 +97,7 @@ fi
 # there while another is still writing it. A buffer that finds no host because the renderer
 # ended says the device is lost, and a renderer that started again is asked to open every
 # buffer again.
-for patch in "$patch_dir"/guest/mesa/*.patch; do
+for patch in "$mesa_patch_dir"/guest/*.patch; do
     git -C "$mesa_dir" apply --recount --check "$patch"
     git -C "$mesa_dir" apply --recount "$patch"
 done

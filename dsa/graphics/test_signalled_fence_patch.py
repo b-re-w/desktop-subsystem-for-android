@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH = next((HERE / "patches/guest/mesa").glob("0022-*.patch"))
+PATCH = next((HERE.parents[1] / "patches/mesa/guest").glob("0022-*.patch"))
 TRACKER = "src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp"
 KERNEL_PATCH = HERE.parent / "kernel/patches/dsa-sync-file.patch"
 

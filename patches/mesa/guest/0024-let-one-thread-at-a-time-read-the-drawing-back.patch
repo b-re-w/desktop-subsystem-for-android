@@ -10,7 +10,7 @@ waited on that fence read a buffer nothing was written into yet.
 A thread now waits until the one before it has written what it took. A process with no such buffer
 takes no lock it did not take before.
 
-Applies after 0023 in patches/guest/mesa, on Mesa 224e91e39836d3ca31f80df2e0379e55c70574f8.
+Applies after 0023 in patches/mesa/guest, on Mesa 224e91e39836d3ca31f80df2e0379e55c70574f8.
 ---
 diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp
 --- a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp

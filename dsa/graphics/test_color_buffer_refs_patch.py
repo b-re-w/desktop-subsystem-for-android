@@ -25,7 +25,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH_DIR = HERE / "patches/guest/mesa"
+PATCH_DIR = HERE.parents[1] / "patches/mesa/guest"
 PATCH = next(PATCH_DIR.glob("0013-*.patch"))
 HEADER = HERE / "include/dsa_color_buffer_refs.h"
 GRALLOC = "src/gfxstream/guest/android/GrallocMinigbm.cpp"
@@ -198,7 +198,7 @@ class ColorBufferRefsPatchTests(unittest.TestCase):
             self.assertGreater(names.index(PATCH.name),
                                names.index(next(n for n in names if n.startswith(before))))
         script = (HERE / "fetch.sh").read_text(encoding="utf-8")
-        self.assertIn('for patch in "$patch_dir"/guest/mesa/*.patch; do', script)
+        self.assertIn('for patch in "$mesa_patch_dir"/guest/*.patch; do', script)
         tests = (HERE / "tests/test.sh").read_text(encoding="utf-8")
         self.assertIn('"$here/color_buffer_refs_test.cpp" -o "$out/color_buffer_refs_test"', tests)
         self.assertIn('"$out/color_buffer_refs_test"', tests)

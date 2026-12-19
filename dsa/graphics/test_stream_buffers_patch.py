@@ -21,8 +21,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-READ_BUFFER = next((HERE / "patches").glob("0027-*.patch"))
-BUMP_POOL = next((HERE / "patches" / "aemu").glob("0003-*.patch"))
+READ_BUFFER = next((HERE.parents[1] / "patches" / "gfxstream").glob("0027-*.patch"))
+BUMP_POOL = next((HERE.parents[1] / "patches" / "aemu").glob("0003-*.patch"))
 
 
 def added(patch, name):
@@ -82,7 +82,7 @@ class VulkanReplyBufferPatchTests(unittest.TestCase):
     include/dsa_reply_buffer.h, tested by tests/reply_buffer_test.cpp."""
 
     def setUp(self):
-        self.patch = next((HERE / "patches").glob("0028-*.patch"))
+        self.patch = next((HERE.parents[1] / "patches" / "gfxstream").glob("0028-*.patch"))
         self.source = added(self.patch, "host/vulkan/VulkanStream.cpp")
         self.header = added(self.patch, "host/vulkan/VulkanStream.h")
 
@@ -122,9 +122,9 @@ class BumpPoolPatchTests(unittest.TestCase):
         self.assertIn("static constexpr size_t kShrinkAbove = 1024 * 1024;", text)
 
     def test_nfr1_both_fetches_apply_every_aemu_patch(self):
-        self.assertIn('Join-Path $PatchDir "aemu"', (HERE / "host/fetch.ps1").read_text(
+        self.assertIn('Join-Path $RepoRoot "patches/aemu"', (HERE / "host/fetch.ps1").read_text(
             encoding="utf-8"))
-        self.assertIn('"$patch_dir"/aemu/*.patch', (HERE / "host/fetch.sh").read_text(
+        self.assertIn('"$root"/patches/aemu/*.patch', (HERE / "host/fetch.sh").read_text(
             encoding="utf-8"))
 
 

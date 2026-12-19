@@ -3,7 +3,7 @@ Hyper-V VM has no virtio-gpu device, so a video decoder's pictures, a camera's f
 layer drawn in software were only in the guest's memory: a video played its sound over a
 green picture (media boot check, Image test run 42724126311). The host makes YUV ColorBuffers
 (patches/0019), the guest Vulkan driver copies a buffer up before a submit
-(patches/guest/mesa/0008), and the hwcomposer copies every layer it is handed. The rules are
+(patches/mesa/guest/0008), and the hwcomposer copies every layer it is handed. The rules are
 in include/dsa_cpu_upload.h, tested by tests/cpu_upload_test.cpp."""
 
 import re
@@ -11,8 +11,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-HOST_PATCH = next((HERE / "patches").glob("0019-*.patch"))
-GUEST_PATCH = next((HERE / "patches/guest/mesa").glob("0008-*.patch"))
+HOST_PATCH = next((HERE.parents[1] / "patches" / "gfxstream").glob("0019-*.patch"))
+GUEST_PATCH = next((HERE.parents[1] / "patches/mesa/guest").glob("0008-*.patch"))
 SHARED = HERE / "include/dsa_shared_color_buffer.h"
 TESTS = HERE / "tests/test.sh"
 

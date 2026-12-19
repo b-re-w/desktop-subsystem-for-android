@@ -13,8 +13,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-HOST_PATCH = next((HERE / "patches").glob("0037-*.patch"))
-MESA_PATCH = next((HERE / "patches" / "guest" / "mesa").glob("0015-*.patch"))
+HOST_PATCH = next((HERE.parents[1] / "patches" / "gfxstream").glob("0037-*.patch"))
+MESA_PATCH = next((HERE.parents[1] / "patches" / "mesa" / "guest").glob("0015-*.patch"))
 HEADER = HERE / "include" / "dsa_graphics_memory.h"
 DEVICE = HERE / "include" / "dsa_graphics_memory_device.h"
 BACKEND = HERE / "host" / "dsa_gfx_backend.cpp"
@@ -158,7 +158,7 @@ class GuestPatchTests(unittest.TestCase):
         self.assertIn("stored.sharedRegion = true;", branch[:600])
         self.assertIn("return host_res;", branch[:700])
         self.assertNotIn("shadowed = true", branch[:700])
-        tracker = read(HERE / "patches" / "0003-copy-host-visible-memory-without-shared-memory.patch")
+        tracker = read(HERE.parents[1] / "patches" / "mesa" / "0003-copy-host-visible-memory-without-shared-memory.patch")
         self.assertIn("if (!info.shadowed || info.device != device || !info.shadowBlocks) continue;", tracker)
         # Nor does the kernel track its pages: only a copy is tracked.
         self.assertIn("bool sharedRegion = false;",

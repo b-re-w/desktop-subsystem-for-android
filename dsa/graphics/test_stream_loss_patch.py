@@ -7,8 +7,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-MESA_PATCH = next((HERE / "patches/guest/mesa").glob("0001-*.patch"))
-GFXSTREAM_PATCH = next((HERE / "patches/guest/gfxstream").glob("0001-*.patch"))
+MESA_PATCH = next((HERE.parents[1] / "patches/mesa/guest").glob("0001-*.patch"))
+GFXSTREAM_PATCH = next((HERE.parents[1] / "patches/gfxstream/guest").glob("0001-*.patch"))
 FETCH = HERE / "fetch.sh"
 HEADER = HERE / "include/dsa_lost_stream.h"
 
@@ -87,7 +87,7 @@ class StreamLossPatchTests(unittest.TestCase):
         # renderControl cannot say that its stream ended, so a Vulkan call is sent after it, and
         # only when the buffer has no ColorBuffer. The properties are given on an ended stream:
         # ANGLE drops an error from here, and notes the loss only from the image it makes next.
-        patch = next((HERE / "patches/guest/mesa").glob("0025-*.patch"))
+        patch = next((HERE.parents[1] / "patches/mesa/guest").glob("0025-*.patch"))
         added, _ = file_hunks(patch, "src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp")
         text = "\n".join(added)
         self.assertLess(text.index("if (result == VK_ERROR_INVALID_EXTERNAL_HANDLE) {"),
@@ -100,7 +100,7 @@ class StreamLossPatchTests(unittest.TestCase):
         self.assertLess(text.index("mGralloc->getAllocatedSize(buffer);"), text.index("return VK_SUCCESS;"))
 
     def test_nfr5_a_renderer_that_started_again_is_asked_to_open_every_buffer(self):
-        patch = next((HERE / "patches/guest/mesa").glob("0026-*.patch"))
+        patch = next((HERE.parents[1] / "patches/mesa/guest").glob("0026-*.patch"))
         added, _ = file_hunks(patch, "src/gfxstream/guest/android/GrallocMinigbm.cpp")
         # Every place that takes the references' lock looks first.
         self.assertEqual([l.strip() for l in added].count("startOverLocked();"), 4)
@@ -112,11 +112,11 @@ class StreamLossPatchTests(unittest.TestCase):
 
     def test_nfr5_fetch_applies_the_guest_patches_after_the_ones_they_build_on(self):
         script = FETCH.read_text(encoding="utf-8")
-        self.assertIn('for patch in "$patch_dir"/guest/gfxstream/*.patch; do', script)
-        self.assertIn('for patch in "$patch_dir"/guest/mesa/*.patch; do', script)
+        self.assertIn('for patch in "$patch_dir"/guest/*.patch; do', script)
+        self.assertIn('for patch in "$mesa_patch_dir"/guest/*.patch; do', script)
         self.assertLess(script.index('gfxstream_patches=("$patch_dir"/0001-*.patch)'),
-                        script.index('"$patch_dir"/guest/gfxstream/*.patch'))
-        self.assertLess(script.index('"$patch_dir"/0008-*.patch'), script.index('"$patch_dir"/guest/mesa/*.patch'))
+                        script.index('"$patch_dir"/guest/*.patch'))
+        self.assertLess(script.index('"$mesa_patch_dir"/0008-*.patch'), script.index('"$mesa_patch_dir"/guest/*.patch'))
 
 
 if __name__ == "__main__":

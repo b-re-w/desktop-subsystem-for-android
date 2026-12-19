@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH = next((HERE / "patches").glob("0034-*.patch"))
+PATCH = next((HERE.parents[1] / "patches" / "gfxstream").glob("0034-*.patch"))
 TRIM = HERE / "host" / "dsa_gfx_memory.cpp"
 
 
@@ -61,7 +61,7 @@ class DelayedClosePatchTests(unittest.TestCase):
         self.assertIn("s_trim_wake.run(trim_look);", trim)
 
     def test_nfr1_the_fetch_applies_it_after_0033(self):
-        names = sorted(p.name for p in (HERE / "patches").glob("00*.patch"))
+        names = sorted(p.name for p in (HERE.parents[1] / "patches" / "gfxstream").glob("00*.patch"))
         self.assertEqual(names.index(PATCH.name),
                          names.index(next(n for n in names if n.startswith("0033-"))) + 1)
         for script in (HERE / "host/fetch.ps1", HERE / "host/fetch.sh"):

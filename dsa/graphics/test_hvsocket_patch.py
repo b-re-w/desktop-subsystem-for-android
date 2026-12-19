@@ -4,12 +4,12 @@ import unittest
 from pathlib import Path
 
 
-PATCH_0001 = Path(__file__).resolve().parent / "patches" / "0001-add-hyper-v-socket-transport.patch"
-PATCH_0002 = Path(__file__).resolve().parent / "patches" / "0002-add-hyper-v-vulkan-and-gralloc.patch"
-PATCH_0003 = Path(__file__).resolve().parent / "patches" / "0003-copy-host-visible-memory-without-shared-memory.patch"
-PATCH_0005 = Path(__file__).resolve().parent / "patches" / "0005-give-each-task-window-a-display-and-share-color-buffers.patch"
-PATCH_0006 = Path(__file__).resolve().parent / "patches" / "0006-reject-vulkan-handles-the-host-does-not-know.patch"
-PATCH_0008 = Path(__file__).resolve().parent / "patches" / "0008-work-without-a-virtio-gpu-device.patch"
+PATCH_0001 = Path(__file__).resolve().parents[2] / "patches" / "gfxstream" / "0001-add-hyper-v-socket-transport.patch"
+PATCH_0002 = Path(__file__).resolve().parents[2] / "patches" / "mesa" / "0002-add-hyper-v-vulkan-and-gralloc.patch"
+PATCH_0003 = Path(__file__).resolve().parents[2] / "patches" / "mesa" / "0003-copy-host-visible-memory-without-shared-memory.patch"
+PATCH_0005 = Path(__file__).resolve().parents[2] / "patches" / "gfxstream" / "0005-give-each-task-window-a-display-and-share-color-buffers.patch"
+PATCH_0006 = Path(__file__).resolve().parents[2] / "patches" / "gfxstream" / "0006-reject-vulkan-handles-the-host-does-not-know.patch"
+PATCH_0008 = Path(__file__).resolve().parents[2] / "patches" / "mesa" / "0008-work-without-a-virtio-gpu-device.patch"
 HWC_HOST_RENDERER = Path(__file__).resolve().parents[2] / "subsystems/dsa/guest" / "hwcomposer" / "src" / "host_renderer.cpp"
 HOST_FETCH = Path(__file__).resolve().parent / "host" / "fetch.ps1"
 SHARED_HANDLE = Path(__file__).resolve().parent / "include" / "dsa_shared_color_buffer.h"
@@ -28,7 +28,7 @@ class HvSocketPatchTests(unittest.TestCase):
         self.assertIn("HvSocketStream.cpp", patch)
 
     def test_pr3_the_stream_asks_the_kernels_device_before_a_vms_port(self):
-        patch = next((PATCH_0001.parent / "guest" / "gfxstream").glob("0004-*.patch")).read_text()
+        patch = next((PATCH_0001.parent / "guest").glob("0004-*.patch")).read_text()
         self.assertIn('connectToHost(port_ == 5567 ? "graphics-process" : "graphics", port_)', patch)
         self.assertIn("-    int socket_fd = socket(AF_VSOCK", patch)
 
@@ -104,7 +104,7 @@ class HvSocketPatchTests(unittest.TestCase):
         patch_0008 = PATCH_0008.read_text()
         self.assertIn('strcmp(version->name, "virtio_gpu") == 0', patch_0008)
         self.assertIn("mDeviceHandle = -1;", patch_0008)
-        self.assertIn('"$patch_dir"/0008-*.patch', FETCH.read_text())
+        self.assertIn('"$mesa_patch_dir"/0008-*.patch', FETCH.read_text())
 
     def test_fr3_frames_are_released_without_virtio_gpu_fences(self):
         # Without virtio-gpu a native-sync fence goes out as an execbuffer the render node
@@ -136,7 +136,7 @@ class HvSocketPatchTests(unittest.TestCase):
         self.assertIn("flushShadowedMemory(static_cast<VkEncoder*>(context), device);", patch)
         self.assertIn("invalidateShadowedMemory(vkEncoder, device);", patch)
         self.assertIn("VK_MEMORY_PROPERTY_HOST_CACHED_BIT", patch)
-        self.assertIn('"$patch_dir"/0003-*.patch', FETCH.read_text())
+        self.assertIn('"$mesa_patch_dir"/0003-*.patch', FETCH.read_text())
 
     def test_fr5_a_submit_sends_only_the_memory_that_changed(self):
         # Sending every allocation whole with every submit makes each frame wait for tens of

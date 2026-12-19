@@ -1,4 +1,4 @@
-"""Tests for giving back a large staging grant once its copy is done (patches/guest/mesa/0018).
+"""Tests for giving back a large staging grant once its copy is done (patches/mesa/guest/0018).
 
 Each guest Vulkan device kept one staging grant of the graphics memory the host shares, for
 gralloc buffers' CPU uploads and read backs (0015), sized to the largest copy so far and held
@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCHES = HERE / "patches/guest/mesa"
+PATCHES = HERE.parents[1] / "patches/mesa/guest"
 PATCH = next(PATCHES.glob("0018-*.patch"))
 HEADER = HERE / "include/dsa_graphics_memory.h"
 TESTS = HERE / "tests/test.sh"
@@ -68,7 +68,7 @@ class StagingGrantTests(unittest.TestCase):
         self.assertEqual(names.index(PATCH.name),
                          names.index(next(n for n in names if n.startswith("0017-"))) + 1)
         fetch = (HERE / "fetch.sh").read_text(encoding="utf-8")
-        self.assertIn('for patch in "$patch_dir"/guest/mesa/*.patch; do', fetch)
+        self.assertIn('for patch in "$mesa_patch_dir"/guest/*.patch; do', fetch)
 
 
 if __name__ == "__main__":

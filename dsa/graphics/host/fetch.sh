@@ -13,7 +13,7 @@ scratch="$(cd "$scratch" && pwd)"
 gfxstream_dir="$scratch/gfxstream"
 aemu_dir="$scratch/aemu"
 angle_dir="$scratch/angle"
-patch_dir="$root/dsa/graphics/patches"
+patch_dir="$root/patches/gfxstream"
 
 # The same revisions fetch.ps1 pins; the two move together.
 gfxstream_revision="d047a57228332d995d36600792fa9ccc26cf8ae6"
@@ -50,7 +50,7 @@ done
 
 checkout https://android.googlesource.com/platform/hardware/google/aemu \
     "$aemu_dir" "$aemu_revision"
-for patch in "$patch_dir"/aemu/*.patch; do
+for patch in "$root"/patches/aemu/*.patch; do
     [[ -e "$patch" ]] || continue
     echo "Applying aemu patch: $(basename "$patch")"
     git -C "$aemu_dir" apply --recount "$patch"

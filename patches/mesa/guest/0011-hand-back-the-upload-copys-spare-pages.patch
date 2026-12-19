@@ -7,7 +7,7 @@ again before the next picture writes them. Once the host has the planes, the who
 its first 256 KiB are marked free (dsa_spare_pages.h): the kernel takes them when the guest
 reclaims page cache, and a picture written before then reuses them without a fault.
 
-Applies after 0008 in patches/guest/mesa, on Mesa 224e91e39836d3ca31f80df2e0379e55c70574f8.
+Applies after 0008 in patches/mesa/guest, on Mesa 224e91e39836d3ca31f80df2e0379e55c70574f8.
 ---
 diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/guest/android/GrallocMinigbm.cpp
 --- a/src/gfxstream/guest/android/GrallocMinigbm.cpp

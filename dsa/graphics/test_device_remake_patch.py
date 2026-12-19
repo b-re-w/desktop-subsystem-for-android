@@ -19,7 +19,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH = next((HERE / "patches").glob("0021-*.patch"))
+PATCH = next((HERE.parents[1] / "patches" / "gfxstream").glob("0021-*.patch"))
 SOURCE = "host/vulkan/VkCommonOperations.cpp"
 HEADER = "host/vulkan/VkCommonOperations.h"
 
@@ -150,7 +150,7 @@ class BoundedCopiesPatchTests(unittest.TestCase):
     window maximized on a 200% monitor (2880x2048 and more)."""
 
     def setUp(self):
-        self.patch = next((HERE / "patches").glob("0022-*.patch"))
+        self.patch = next((HERE.parents[1] / "patches" / "gfxstream").glob("0022-*.patch"))
         self.after = new_side(self.patch, SOURCE)
         self.added, _ = file_hunks(self.patch, SOURCE)
 
@@ -195,7 +195,7 @@ class ColorBufferDuringRemakePatchTests(unittest.TestCase):
     stream 15 ms before the new device was made."""
 
     def setUp(self):
-        self.patch = next((HERE / "patches").glob("0029-*.patch"))
+        self.patch = next((HERE.parents[1] / "patches" / "gfxstream").glob("0029-*.patch"))
         self.added, self.removed = file_hunks(self.patch, "host/FrameBuffer.cpp")
         self.after = new_side(self.patch, "host/FrameBuffer.cpp")
 

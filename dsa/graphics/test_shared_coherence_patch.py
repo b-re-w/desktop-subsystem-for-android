@@ -11,8 +11,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-HOST_PATCH = next((HERE / "patches").glob("0054-*.patch"))
-GUEST_PATCH = next((HERE / "patches" / "guest" / "mesa").glob("0020-*.patch"))
+HOST_PATCH = next((HERE.parents[1] / "patches" / "gfxstream").glob("0054-*.patch"))
+GUEST_PATCH = next((HERE.parents[1] / "patches" / "mesa" / "guest").glob("0020-*.patch"))
 HEADER = HERE / "include" / "dsa_shared_coherence.h"
 
 

@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH = next((HERE / "patches").glob("0032-*.patch"))
+PATCH = next((HERE.parents[1] / "patches" / "gfxstream").glob("0032-*.patch"))
 OPERATIONS = "host/vulkan/VkCommonOperations.cpp"
 HEADER = "host/vulkan/VkCommonOperations.h"
 DECODER = "host/vulkan/VkDecoderGlobalState.cpp"
@@ -99,7 +99,7 @@ class LinearYuvPatchTests(unittest.TestCase):
                                    "generateColorBufferVkImageCreateInfo("))
 
     def test_pr4_the_fetch_applies_it_after_the_release_it_replaces(self):
-        names = sorted(p.name for p in (HERE / "patches").glob("00*.patch"))
+        names = sorted(p.name for p in (HERE.parents[1] / "patches" / "gfxstream").glob("00*.patch"))
         self.assertEqual(names.index(PATCH.name),
                          names.index(next(n for n in names if n.startswith("0031-"))) + 1)
         for script in (HERE / "host/fetch.ps1", HERE / "host/fetch.sh"):

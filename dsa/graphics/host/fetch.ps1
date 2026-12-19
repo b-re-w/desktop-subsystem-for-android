@@ -141,7 +141,7 @@ git -C $GfxstreamDir clean -fdx
 # Without 0057 a renderer whose instance has no device UUID (Dozen) shows a guest no device, and
 # ANGLE fails every display.
 # A patch that does not apply stops the fetch.
-$PatchDir = Join-Path $RepoRoot "dsa/graphics/patches"
+$PatchDir = Join-Path $RepoRoot "patches/gfxstream"
 $Patches = @(Get-ChildItem -Path $PatchDir -Filter "0001-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0004-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0005-*.patch") +
@@ -220,7 +220,7 @@ git -C $AemuDir clean -fdx
 # Apply the checked-in aemu patches (patches/aemu). Without 0001 aemu does not compile for
 # ARM64 Windows: it calls the x86-only _mm_pause there. Without 0002 every fatal error ends the
 # process; with it one on a thread that serves a guest ends only what that thread serves.
-foreach ($Patch in @(Get-ChildItem -Path (Join-Path $PatchDir "aemu") -Filter "*.patch" | Sort-Object Name)) {
+foreach ($Patch in @(Get-ChildItem -Path (Join-Path $RepoRoot "patches/aemu") -Filter "*.patch" | Sort-Object Name)) {
     Write-Host "Applying aemu patch: $($Patch.Name)"
     git -C $AemuDir apply --recount $Patch.FullName
     if ($LASTEXITCODE -ne 0) {

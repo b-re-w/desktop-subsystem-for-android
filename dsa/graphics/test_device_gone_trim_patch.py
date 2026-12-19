@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCHES = HERE / "patches"
+PATCHES = HERE.parents[1] / "patches" / "gfxstream"
 INCLUDE = HERE / "include"
 HOST = HERE / "host"
 WINDOWS = HERE.parent / "host" / "platform" / "windows" / "src"

@@ -19,8 +19,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-GUEST_PATCH = next((HERE / "patches/guest/mesa").glob("0010-*.patch"))
-HOST_PATCH = next((HERE / "patches").glob("0020-*.patch"))
+GUEST_PATCH = next((HERE.parents[1] / "patches/mesa/guest").glob("0010-*.patch"))
+HOST_PATCH = next((HERE.parents[1] / "patches" / "gfxstream").glob("0020-*.patch"))
 TRACKER = "src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp"
 HEADER = "src/gfxstream/guest/vulkan_enc/ResourceTracker.h"
 ENCODER = "src/gfxstream/guest/vulkan_enc/VkEncoder.cpp"
@@ -85,7 +85,7 @@ class ReadBackPatchTests(unittest.TestCase):
         self.assertIn("sResourceTracker->receiveReadBack(memory, at, piece.data(), length);", text)
 
     def test_fr4_it_comes_after_the_patches_it_builds_on_and_its_tests_run(self):
-        names = sorted(p.name for p in (HERE / "patches/guest/mesa").glob("*.patch"))
+        names = sorted(p.name for p in (HERE.parents[1] / "patches/mesa/guest").glob("*.patch"))
         # After 0007, whose first-map read back and kept-in-step test it uses.
         self.assertGreater(names.index(GUEST_PATCH.name),
                            names.index(next(n for n in names if n.startswith("0007-"))))

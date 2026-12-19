@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH = next((HERE / "patches").glob("0057-*.patch"))
+PATCH = next((HERE.parents[1] / "patches" / "gfxstream").glob("0057-*.patch"))
 
 
 def read(path):

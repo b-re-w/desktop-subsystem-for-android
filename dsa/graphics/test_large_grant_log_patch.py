@@ -1,4 +1,4 @@
-"""Tests for naming each large grant of the shared graphics memory (patches/guest/mesa/0019 and
+"""Tests for naming each large grant of the shared graphics memory (patches/mesa/guest/0019 and
 host/dsa_gfx_memory.cpp).
 
 The renderer's memory report listed a 64 MiB grant on SurfaceFlinger's device with its process,
@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCHES = HERE / "patches/guest/mesa"
+PATCHES = HERE.parents[1] / "patches/mesa/guest"
 PATCH = next(PATCHES.glob("0019-*.patch"))
 DRIVER_HEADER = HERE / "include/dsa_driver_memory.h"
 NOTE_HEADER = HERE / "include/dsa_allocation_note.h"
