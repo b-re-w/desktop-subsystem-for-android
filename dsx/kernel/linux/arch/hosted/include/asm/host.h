@@ -3,9 +3,10 @@
 #define _ASM_HOSTED_HOST_H
 
 /*
- * What the host process gives the kernel when it starts it. The kernel is x86-64 System V
- * code whatever the host is, so every call here is a System V call that the host process
- * answers.
+ * What the host process gives the kernel when it starts it. The kernel is code of the host's
+ * processor in the calling convention Linux has there (System V on x86-64, AAPCS64 on ARM64)
+ * whatever the host's operating system is, so every call here is such a call that the host
+ * process answers.
  */
 /* Why a guest thread left its code. */
 struct hosted_left {
@@ -27,9 +28,6 @@ struct hosted_left {
 #define HOSTED_LEFT_INTERRUPT	4UL
 /* The host cannot run the thread any more. */
 #define HOSTED_LEFT_GONE	5UL
-
-/* What guest_debug gives a thread: DR0 to DR3, then DR7. */
-#define HOSTED_DEBUG_WORDS	5
 
 /*
  * What the host says of a file. The id and the moment it was made name it while it exists. A
@@ -134,8 +132,12 @@ struct hosted_network {
 #define HOSTED_NETWORK_TEMPORARY	1	/* made up for a while */
 #define HOSTED_NETWORK_DEPRECATED	2	/* not for new connections */
 
-/* struct pt_regs, then the FS base and the GS base. */
-#define HOSTED_REGISTERS	23
+/* HOSTED_REGISTERS and HOSTED_DEBUG_WORDS are the processor's. */
+#ifdef CONFIG_HOSTED_ARM64
+#include <asm/processor_arm64.h>
+#else
+#include <asm/processor_x86_64.h>
+#endif
 
 /*
  * The table itself: every value and call the host gives, in the order they lie in memory. It is

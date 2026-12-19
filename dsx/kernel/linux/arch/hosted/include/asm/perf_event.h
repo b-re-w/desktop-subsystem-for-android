@@ -9,14 +9,11 @@
 
 /*
  * Where the kernel's own code is, for an event it raises itself: enough to name the functions
- * that led there. `registers` is all zeros, so it is not taken for a guest process's.
+ * that led there, and that they are not a guest process's.
  */
 #define perf_arch_fetch_caller_regs(registers, address)				\
-do {										\
-	(registers)->ip = (address);						\
-	(registers)->bp = (unsigned long)__builtin_frame_address(0);		\
-	(registers)->sp = (registers)->bp;					\
-} while (0)
+	hosted_caller_regs((registers), (address),				\
+			   (unsigned long)__builtin_frame_address(0))
 
 struct pt_regs;
 /* A guest process's code that an interrupt broke off has not handed its registers over yet. */

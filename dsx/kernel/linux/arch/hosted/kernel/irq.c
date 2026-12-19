@@ -26,7 +26,7 @@
 static unsigned long hosted_irq_none;
 unsigned long *hosted_irq_pending = &hosted_irq_none;
 
-struct pt_regs hosted_kernel_regs;
+struct pt_regs hosted_kernel_regs = HOSTED_KERNEL_REGS_INIT;
 
 /*
  * As a machine's power button: the guest's own program for it ends the programs and writes what
