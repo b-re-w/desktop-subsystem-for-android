@@ -323,3 +323,22 @@ fn fr28_a_ping_socket_whose_sending_process_ended_goes_on_with_the_process_that_
     assert_eq!(given.lock().unwrap().len(), 1);
     links.close(link);
 }
+
+#[test]
+fn fr28_a_request_the_host_refuses_at_once_fails_its_send_with_the_reason() {
+    // More bytes than an echo request carries: Windows takes no such request, and `sendto` says
+    // so (EMSGSIZE), as a ping socket of the kernel's own does.
+    let (links, _raised) = links();
+    let link = links.echoes(windows(false).unwrap());
+    let request = Request {
+        sequence: 2,
+        ..plain()
+    };
+    let refused = links.echo(link, &request, &vec![0; 70_000], &mut || windows(false));
+    assert_eq!(refused, Err(90));
+    // The socket goes on: the next request is sent and answered.
+    links
+        .echo(link, &request, b"after", &mut || windows(false))
+        .unwrap();
+    links.close(link);
+}

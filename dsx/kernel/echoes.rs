@@ -421,6 +421,29 @@ mod wire {
         finished(message)
     }
 
+    /// Whether the host took the request: 0, or the kernel's error number for why not. It is
+    /// said once the host's call returned, before or after what came back.
+    pub(super) fn taken(number: u32, error: i32) -> Vec<u8> {
+        let mut message = Vec::with_capacity(HEAD + 5);
+        message.extend_from_slice(&[0; 4]);
+        message.extend_from_slice(&number.to_le_bytes());
+        message.push(2);
+        message.extend_from_slice(&error.to_le_bytes());
+        finished(message)
+    }
+
+    /// The number, and whether the host took the request, of a whole message that says it.
+    pub(super) fn taken_of(message: &[u8]) -> Option<(u32, i32)> {
+        if message.len() != HEAD + 5 || length_of(message)? != message.len() || message[HEAD] != 2 {
+            return None;
+        }
+        let number = u32::from_le_bytes(message[4..8].try_into().ok()?);
+        Some((
+            number,
+            i32::from_le_bytes(message[HEAD + 1..].try_into().ok()?),
+        ))
+    }
+
     /// The number, and what came back, of a whole message.
     pub(super) fn answer_of(message: &[u8]) -> Option<(u32, Option<Came>)> {
         if message.len() <= HEAD || length_of(message)? != message.len() {
@@ -502,6 +525,11 @@ mod wire {
             let message = super::answer(5, Some(&came));
             assert_eq!(answer_of(&message), Some((5, Some(came))));
             assert_eq!(answer_of(&super::answer(6, None)), Some((6, None)));
+            // Whether the host took a request is told apart from what came back.
+            let taken = super::taken(7, 90);
+            assert_eq!(taken_of(&taken), Some((7, 90)));
+            assert_eq!(answer_of(&taken), None);
+            assert_eq!(taken_of(&message), None);
         }
     }
 }

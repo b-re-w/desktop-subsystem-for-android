@@ -19,16 +19,16 @@ use std::io;
 use std::mem::size_of;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_IO_PENDING, ERROR_MORE_DATA, GENERIC_READ, GENERIC_WRITE,
-    HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, GetLastError, ERROR_INVALID_PARAMETER, ERROR_IO_PENDING, ERROR_MORE_DATA,
+    ERROR_NOT_ENOUGH_MEMORY, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     Icmp6CreateFile, Icmp6ParseReplies, Icmp6SendEcho2, IcmpCloseHandle, IcmpCreateFile,
-    IcmpParseReplies, IcmpSendEcho2, ICMPV6_ECHO_REPLY_LH, ICMP_ECHO_REPLY,
+    IcmpParseReplies, IcmpSendEcho2, ICMPV6_ECHO_REPLY_LH, ICMP_ECHO_REPLY, IP_BAD_DESTINATION,
     IP_DEST_ADDR_UNREACHABLE, IP_DEST_NET_UNREACHABLE, IP_DEST_PORT_UNREACHABLE,
-    IP_DEST_PROHIBITED, IP_DEST_SCOPE_MISMATCH, IP_DEST_UNREACHABLE, IP_FLAG_DF,
+    IP_DEST_PROHIBITED, IP_DEST_SCOPE_MISMATCH, IP_DEST_UNREACHABLE, IP_FLAG_DF, IP_NO_RESOURCES,
     IP_OPTION_INFORMATION, IP_PACKET_TOO_BIG, IP_PARAM_PROBLEM, IP_SOURCE_QUENCH, IP_SUCCESS,
     IP_TTL_EXPIRED_REASSEM, IP_TTL_EXPIRED_TRANSIT,
 };
@@ -58,6 +58,10 @@ const NETWORK_UNREACHABLE: i32 = 101;
 const HOST_UNREACHABLE: i32 = 113;
 /// The kernel's error number for a message too long to send (`EMSGSIZE`).
 const TOO_LONG: i32 = 90;
+/// The kernel's error numbers for a request the host cannot send as it is (`EINVAL`), and for one
+/// it has no room for (`ENOBUFS`).
+const INVALID: i32 = 22;
+const NO_ROOM: i32 = 105;
 
 /// What the host keeps of the pipe's messages each way: a ping's request or answer is far
 /// smaller, and a longer one waits until it is read.
@@ -280,10 +284,20 @@ enum Side {
     Kernel {
         ipv6: bool,
         next: AtomicU32,
-        waiting: Mutex<Option<HashMap<u32, Answer>>>,
+        waiting: Mutex<Option<Requests>>,
+        /// A request was taken or refused.
+        told: Condvar,
     },
     /// The guest process, which sends the requests with its own handle.
     Program(Icmp),
+}
+
+/// The requests of the kernel's side that wait for what comes back, and what the guest process
+/// said of those that wait to hear whether the host took them, by their numbers.
+#[derive(Default)]
+struct Requests {
+    answers: HashMap<u32, Answer>,
+    taken: HashMap<u32, i32>,
 }
 
 impl End {
@@ -311,11 +325,13 @@ impl End {
     fn over(&self) {
         self.pipe.abandon();
         match &self.side {
-            Side::Kernel { waiting, .. } => {
+            Side::Kernel { waiting, told, .. } => {
                 let waiting = waiting
                     .lock()
                     .unwrap_or_else(|held| held.into_inner())
                     .take();
+                // Who waits to hear whether a request was taken hears that the pipe ended.
+                told.notify_all();
                 // Dropped unanswered: nothing came, and their room is given back.
                 drop(waiting);
             }
@@ -327,11 +343,17 @@ impl End {
     /// Takes a whole message that came.
     fn take(self: &Arc<Self>, message: &[u8]) -> Option<()> {
         match &self.side {
-            Side::Kernel { waiting, .. } => {
+            Side::Kernel { waiting, told, .. } => {
+                let mut waiting = waiting.lock().unwrap_or_else(|held| held.into_inner());
+                if let Some((number, taken)) = wire::taken_of(message) {
+                    waiting.as_mut()?.taken.insert(number, taken);
+                    drop(waiting);
+                    told.notify_all();
+                    return Some(());
+                }
                 let (number, came) = wire::answer_of(message)?;
-                let answer = (waiting.lock().unwrap_or_else(|held| held.into_inner()))
-                    .as_mut()
-                    .and_then(|waiting| waiting.remove(&number));
+                let answer = (waiting.as_mut()).and_then(|waiting| waiting.answers.remove(&number));
+                drop(waiting);
                 // An answer to a request that ended meanwhile goes nowhere.
                 if let Some(answer) = answer {
                     answer.give(came);
@@ -344,10 +366,13 @@ impl End {
                     // The kernel's side that is gone hears nothing.
                     let _ = write(&end.pipe, &wire::answer(number, came.as_ref()));
                 });
-                // A request that Windows did not take has nothing come back, which is said.
-                if request.to.is_ipv6() == icmp.ipv6 {
-                    let _ = icmp.ask(&request, bytes, answer);
-                }
+                // A request that Windows did not take has nothing come back, and the kernel's
+                // side hears why at once.
+                let taken = match request.to.is_ipv6() == icmp.ipv6 {
+                    true => icmp.ask(&request, bytes, answer).err().unwrap_or(0),
+                    false => INVALID,
+                };
+                write(&self.pipe, &wire::taken(number, taken)).ok()?;
             }
         }
         Some(())
@@ -469,7 +494,8 @@ impl Relay {
         let side = Side::Kernel {
             ipv6,
             next: AtomicU32::new(0),
-            waiting: Mutex::new(Some(HashMap::new())),
+            waiting: Mutex::new(Some(Requests::default())),
+            told: Condvar::new(),
         };
         // SAFETY: the caller gives the pipe away, which `serve` made for this.
         let end = unsafe { End::new(pipe as HANDLE, side) };
@@ -489,24 +515,46 @@ impl Asker for Relay {
         self.0.pipe.handle().is_none()
     }
 
+    /// Sends the request, and returns once the guest process says whether the host took it, as
+    /// a program's `sendto` returns once its kernel found a way for the packet or did not.
     fn send(&self, request: &Request, bytes: &[u8], answer: Answer) -> Result<(), i32> {
-        let Side::Kernel { next, waiting, .. } = &self.0.side else {
+        let Side::Kernel {
+            next,
+            waiting,
+            told,
+            ..
+        } = &self.0.side
+        else {
             return Err(GONE);
         };
         let number = next.fetch_add(1, Ordering::Relaxed);
         {
             let mut waiting = waiting.lock().unwrap_or_else(|held| held.into_inner());
-            waiting.as_mut().ok_or(GONE)?.insert(number, answer);
+            waiting.as_mut().ok_or(GONE)?.answers.insert(number, answer);
         }
         let written = write(&self.0.pipe, &wire::request(number, request, bytes));
-        if written.is_err() {
-            let mut waiting = waiting.lock().unwrap_or_else(|held| held.into_inner());
-            let answer = waiting.as_mut().and_then(|waiting| waiting.remove(&number));
-            drop(waiting);
-            // Nothing comes back for it, and its room is given back.
-            drop(answer);
+        let mut waiting = waiting.lock().unwrap_or_else(|held| held.into_inner());
+        let taken = match written {
+            Ok(()) => loop {
+                // The pipe that ended said nothing more, and what waited ended with it.
+                let Some(requests) = waiting.as_mut() else {
+                    return Err(GONE);
+                };
+                if let Some(taken) = requests.taken.remove(&number) {
+                    break taken;
+                }
+                waiting = told.wait(waiting).unwrap_or_else(|held| held.into_inner());
+            },
+            Err(error) => error,
+        };
+        if taken == 0 {
+            return Ok(());
         }
-        written
+        let answer = (waiting.as_mut()).and_then(|requests| requests.answers.remove(&number));
+        drop(waiting);
+        // Nothing comes back for it, and its room is given back.
+        drop(answer);
+        Err(taken)
     }
 
     fn close(&self) {
@@ -595,6 +643,8 @@ fn refused(error: u32) -> i32 {
     match error {
         IP_DEST_NET_UNREACHABLE => NETWORK_UNREACHABLE,
         IP_DEST_ADDR_UNREACHABLE | IP_DEST_UNREACHABLE => HOST_UNREACHABLE,
+        ERROR_INVALID_PARAMETER | IP_BAD_DESTINATION => INVALID,
+        ERROR_NOT_ENOUGH_MEMORY | IP_NO_RESOURCES => NO_ROOM,
         error => error_number(error),
     }
 }
