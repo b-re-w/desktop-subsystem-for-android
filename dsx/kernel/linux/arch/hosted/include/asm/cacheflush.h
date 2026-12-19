@@ -40,6 +40,10 @@ struct page;
 #ifdef CONFIG_HOSTED_ARM64
 #define ARCH_IMPLEMENTS_FLUSH_DCACHE_PAGE 1
 void flush_dcache_page(struct page *page);
+/* The folio is marked once, not page by page as mm/util.c's own definition would. */
+struct folio;
+void flush_dcache_folio(struct folio *folio);
+#define flush_dcache_folio flush_dcache_folio
 void hosted_code_copied(struct vm_area_struct *vma, struct page *page, void *to,
 			unsigned long count);
 #else

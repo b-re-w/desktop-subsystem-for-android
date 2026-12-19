@@ -10,6 +10,7 @@
  */
 
 #include <linux/cacheflush.h>
+#include <linux/export.h>
 #include <linux/mm.h>
 #include <linux/pagemap.h>
 
@@ -50,11 +51,13 @@ void flush_dcache_folio(struct folio *folio)
 	if (test_bit(PG_arch_2, &folio->flags.f))
 		clear_bit(PG_arch_2, &folio->flags.f);
 }
+EXPORT_SYMBOL(flush_dcache_folio);
 
 void flush_dcache_page(struct page *page)
 {
 	flush_dcache_folio(page_folio(page));
 }
+EXPORT_SYMBOL(flush_dcache_page);
 
 /* A debugger wrote a process's page, which may be code it runs already. */
 void hosted_code_copied(struct vm_area_struct *vma, struct page *page, void *to,
