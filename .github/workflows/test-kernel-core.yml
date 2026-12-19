@@ -677,6 +677,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/shared/contents"
           # The same once more, for the run the host ends at once below.
           cp -r "$RUNNER_TEMP/shared" "$RUNNER_TEMP/ended"
+          # When the step fails, what used the host's processors since the kernel started.
+          used="$RUNNER_TEMP/processor-time.txt"
+          trap '[ $? -eq 0 ] || powershell.exe -NoProfile -NonInteractive -File ../.github/scripts/kernel/cpu-use.ps1 report "$(cygpath -w "$used")" < /dev/null' EXIT
+          powershell.exe -NoProfile -NonInteractive -File ../.github/scripts/kernel/cpu-use.ps1 mark "$(cygpath -w "$used")" < /dev/null
           status=0
           # The program of the host also answers on the network, at an address that is not the
           # guest's own.
@@ -832,7 +836,11 @@ jobs:
           ECHO_PIPE: '\\.\pipe\dsx.test.echo'
         run: |
           export PEER_ADDRESS="$RUNNER_TEMP/ended/peer.addr"
+          # When the step fails, what used the host's processors since the last kernel started.
+          used="$RUNNER_TEMP/processor-time.txt"
+          trap '[ $? -eq 0 ] || powershell.exe -NoProfile -NonInteractive -File ../.github/scripts/kernel/cpu-use.ps1 report "$(cygpath -w "$used")" < /dev/null' EXIT
           run() {
+            powershell.exe -NoProfile -NonInteractive -File ../.github/scripts/kernel/cpu-use.ps1 mark "$(cygpath -w "$used")" < /dev/null
             printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$RUNNER_TEMP/ended" target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/ended" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img"
           }
           synced="init: a file of /data was written and synced"
