@@ -216,15 +216,21 @@ static const struct proc_ops pressure_ops = {
 	.proc_release	= pressure_release,
 };
 
+/*
+ * After PSI's own files, where this kernel has PSI for its processor and its disks: its memory
+ * file is this one instead, since the memory is the host's.
+ */
 static int __init pressure_init(void)
 {
-	struct proc_dir_entry *folder = proc_mkdir("pressure", NULL);
+	struct proc_dir_entry *folder;
 
-	if (!folder)
-		return -ENOMEM;
-	if (!proc_create("memory", 0666, folder, &pressure_ops))
+	remove_proc_subtree("pressure/memory", NULL);
+	if (proc_create("pressure/memory", 0666, NULL, &pressure_ops))
+		return 0;
+	folder = proc_mkdir("pressure", NULL);
+	if (!folder || !proc_create("memory", 0666, folder, &pressure_ops))
 		return -ENOMEM;
 	return 0;
 }
-fs_initcall(pressure_init);
+late_initcall(pressure_init);
 #endif
