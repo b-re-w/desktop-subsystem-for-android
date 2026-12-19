@@ -8602,11 +8602,17 @@ fn fr35_turning_root_elevation_back_on_waits_for_the_next_start() {
     assert!(next_root_config(&mut agent).enabled);
 }
 
-/// The next su decision for the guest, past any other message.
+/// The next su decision for the guest, past any other message. The host asks for a fresh list
+/// of apps when the caller is not listed; the agent here lists none.
 fn next_su_decision(daemon: &mut Box<dyn Connection>) -> dsa_protocol::control::SuDecision {
     loop {
-        if let Body::SuDecision(decision) = next_body(daemon) {
-            return decision;
+        match next_body(daemon) {
+            Body::SuDecision(decision) => return decision,
+            Body::RefreshApps(_) => send_body(
+                daemon,
+                Body::InstalledApps(dsa_protocol::control::InstalledApps::default()),
+            ),
+            _ => {}
         }
     }
 }
@@ -8672,6 +8678,192 @@ fn fr35_a_host_that_cannot_ask_its_administrator_refuses_at_once() {
     assert_eq!(refused.request_id, 7);
     assert!(!refused.approved);
     assert!(!refused.reason.is_empty());
+}
+
+/// An app that calls su before the agent's list names it (the list was read while the user's
+/// storage was locked, which leaves it out) is still shown by its name and icon: the host asks
+/// the agent for a fresh list and the prompt waits for it.
+#[test]
+fn fr35_an_app_the_list_does_not_name_yet_is_shown_by_its_name_and_icon() {
+    use dsa_host_core::root_approval::{
+        ApprovalPrompt, ApprovalRequest, PromptAnswer, RootApproval,
+    };
+    use dsa_host_core::root_elevation::{AppLevel, Level};
+
+    struct RecordingPrompt {
+        seen: Mutex<Vec<ApprovalRequest>>,
+    }
+
+    impl ApprovalPrompt for RecordingPrompt {
+        fn ask(&self, request: &ApprovalRequest, _timeout: Duration) -> PromptAnswer {
+            self.seen.lock().unwrap().push(request.clone());
+            PromptAnswer::Denied
+        }
+    }
+
+    let (session, mut agent, _launcher) = active_session();
+    let prompt = Arc::new(RecordingPrompt {
+        seen: Mutex::new(Vec::new()),
+    });
+    session.set_root_approval(Arc::new(RootApproval::with_levels(
+        "user",
+        prompt.clone(),
+        Arc::new(|| {
+            (
+                true,
+                vec![AppLevel {
+                    package: "com.late.app".into(),
+                    level: Level::Ask,
+                }],
+            )
+        }),
+        Arc::new(|_: &str| {}),
+    )));
+
+    // The list the agent sends while the storage is locked names only an early app.
+    let watch = session.watch_tasks();
+    send_body(
+        &mut agent,
+        Body::InstalledApp(dsa_protocol::control::InstalledApp {
+            package_name: "com.early.app".into(),
+            label: "Early".into(),
+            ..Default::default()
+        }),
+    );
+    send_body(
+        &mut agent,
+        Body::InstalledApps(dsa_protocol::control::InstalledApps {
+            package_names: vec!["com.early.app".into()],
+        }),
+    );
+    assert_eq!(next_installed(&watch).len(), 1);
+
+    send_body(&mut agent, su_request(5, "com.late.app"));
+    // The host asks for the list again, and the agent, now unlocked, names the app.
+    loop {
+        if let Body::RefreshApps(_) = next_body(&mut agent) {
+            break;
+        }
+    }
+    assert!(
+        prompt.seen.lock().unwrap().is_empty(),
+        "asked before the list came"
+    );
+    send_body(
+        &mut agent,
+        Body::InstalledApp(dsa_protocol::control::InstalledApp {
+            package_name: "com.late.app".into(),
+            label: "Late App".into(),
+            icon_png: vec![0x89, b'P', b'N', b'G'],
+            ..Default::default()
+        }),
+    );
+    send_body(
+        &mut agent,
+        Body::InstalledApps(dsa_protocol::control::InstalledApps {
+            package_names: vec!["com.early.app".into(), "com.late.app".into()],
+        }),
+    );
+    let refused = next_su_decision(&mut agent);
+    assert_eq!(refused.request_id, 5);
+    assert!(!refused.approved);
+    let seen = prompt.seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].package(), "com.late.app");
+    assert_eq!(seen[0].app_name(), "Late App");
+    assert_eq!(seen[0].icon_png(), &[0x89, b'P', b'N', b'G']);
+}
+
+/// An app that asks Android to confirm the user is there before the agent's list names it is
+/// shown by its name and icon too: the owner check waits for the fresh list as su calls do.
+#[test]
+fn fr36_an_app_the_list_does_not_name_yet_is_shown_by_its_name_in_the_owner_check() {
+    use dsa_host_core::root_approval::{
+        ApprovalPrompt, ApprovalRequest, PromptAnswer, RootApproval,
+    };
+
+    struct OwnerPrompt {
+        seen: Mutex<Vec<ApprovalRequest>>,
+    }
+
+    impl ApprovalPrompt for OwnerPrompt {
+        fn ask(&self, _request: &ApprovalRequest, _timeout: Duration) -> PromptAnswer {
+            PromptAnswer::Denied
+        }
+
+        fn check_owner(&self, request: &ApprovalRequest, _timeout: Duration) -> PromptAnswer {
+            self.seen.lock().unwrap().push(request.clone());
+            PromptAnswer::Approved
+        }
+    }
+
+    let (session, mut agent, _launcher) = active_session();
+    let prompt = Arc::new(OwnerPrompt {
+        seen: Mutex::new(Vec::new()),
+    });
+    session.set_root_approval(Arc::new(RootApproval::with_levels(
+        "user",
+        prompt.clone(),
+        Arc::new(|| (false, Vec::new())),
+        Arc::new(|_: &str| {}),
+    )));
+    // The list the agent sent while the storage was locked leaves the app out.
+    let watch = session.watch_tasks();
+    send_body(
+        &mut agent,
+        Body::InstalledApps(dsa_protocol::control::InstalledApps {
+            package_names: Vec::new(),
+        }),
+    );
+    next_installed(&watch);
+
+    send_body(
+        &mut agent,
+        Body::UserAuthRequest(dsa_protocol::control::UserAuthRequest {
+            request_id: 6,
+            package: "com.late.bank".into(),
+            uid: 10_300,
+            title: "Sign in".into(),
+            description: String::new(),
+            kind: dsa_protocol::control::UserAuthKind::Credential as i32,
+        }),
+    );
+    loop {
+        if let Body::RefreshApps(_) = next_body(&mut agent) {
+            break;
+        }
+    }
+    assert!(
+        prompt.seen.lock().unwrap().is_empty(),
+        "asked before the list came"
+    );
+    send_body(
+        &mut agent,
+        Body::InstalledApp(dsa_protocol::control::InstalledApp {
+            package_name: "com.late.bank".into(),
+            label: "Late Bank".into(),
+            icon_png: vec![0x89, b'P', b'N', b'G'],
+            ..Default::default()
+        }),
+    );
+    send_body(
+        &mut agent,
+        Body::InstalledApps(dsa_protocol::control::InstalledApps {
+            package_names: vec!["com.late.bank".into()],
+        }),
+    );
+    let result = loop {
+        if let Body::UserAuthResult(result) = next_body(&mut agent) {
+            break result;
+        }
+    };
+    assert_eq!(result.request_id, 6);
+    assert!(result.approved, "{result:?}");
+    let seen = prompt.seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].package(), "com.late.bank");
+    assert_eq!(seen[0].app_name(), "Late Bank");
+    assert_eq!(seen[0].icon_png(), &[0x89, b'P', b'N', b'G']);
 }
 
 /// An administrator prompt that answers each request with the next of its answers.

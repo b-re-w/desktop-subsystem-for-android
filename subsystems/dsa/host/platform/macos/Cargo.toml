@@ -18,6 +18,7 @@ dsa-transport.workspace = true
 dsa-host-core.workspace = true
 # What only the VM structure needs: the boot plan, the boot files, the idle VM trim.
 dsa-host-vm.workspace = true
+dsa-host-vm-macos.workspace = true
 dsx-base.workspace = true
 dsx-files.workspace = true
 dsx-hal.workspace = true

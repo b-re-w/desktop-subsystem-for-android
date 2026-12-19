@@ -4,11 +4,12 @@
 //! reads each client's user ID from the kernel (`SO_PEERCRED` on Linux, `getpeereid` on
 //! macOS), so it never trusts a user named in a message.
 //!
-//! [`raw_disk`] is the user's Android disk as a raw file, the host core's disk backend for
-//! those hosts.
+//! [`raw_disk`] (the user's Android disk as a raw file) and [`vhdx`] (the image's VHDX disks
+//! read into raw disk images) are the VM structure's, in `dsa-host-vm`; they are re-exported
+//! here under their old names.
 //!
-//! [`vhdx`] reads the image's VHDX disks into raw disk images, for the VMMs that attach
-//! only raw disks.
+//! `users` (on Linux) is the users the service acts for: their accounts, and running programs
+//! and making files as them. The Linux host and its VM crate both use it.
 //!
 //! [`paths`] says where a Unix host keeps its files, and [`device_socket`] is where the service
 //! hands the guest's device connections to the user's device lender.
@@ -44,7 +45,7 @@ pub mod https_get;
 pub mod paths;
 #[cfg(unix)]
 pub mod process;
-pub mod raw_disk;
+pub use dsa_host_vm::raw_disk;
 #[cfg(unix)]
 pub mod renderer_launch;
 pub mod shared_region;
@@ -56,6 +57,8 @@ pub mod socket;
 pub mod socket_starts;
 #[cfg(unix)]
 pub mod stack_tray;
-pub mod vhdx;
+#[cfg(target_os = "linux")]
+pub mod users;
+pub use dsa_host_vm::vhdx_to_raw as vhdx;
 #[cfg(unix)]
 pub mod wake;

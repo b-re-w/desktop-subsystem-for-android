@@ -10,7 +10,7 @@ publish.workspace = true
 [features]
 # Runs the VM's vsock suite over vsock loopback (CID 1), standing in for a guest. Needs the
 # vsock_loopback kernel module, so it is opt-in; CI loads the module and turns this on.
-vsock-loopback-tests = []
+vsock-loopback-tests = ["dsa-host-vm-linux/vsock-loopback-tests"]
 # Runs the AT-SPI provider's suite over a real D-Bus. Needs a session bus, so it is opt-in;
 # CI turns it on under dbus-run-session.
 atspi-bus-tests = []
@@ -48,6 +48,7 @@ dsa-transport.workspace = true
 dsa-host-core.workspace = true
 # What only the VM structure needs: the boot plan, the boot files, the idle VM trim.
 dsa-host-vm.workspace = true
+dsa-host-vm-linux.workspace = true
 dsx-files.workspace = true
 dsx-base.workspace = true
 # The window layer the compositor's window parts come from.

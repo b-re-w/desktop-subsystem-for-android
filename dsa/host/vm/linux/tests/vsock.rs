@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use dsa_host_linux::vsock::{VsockHub, VsockStream, VMADDR_CID_ANY, VMADDR_CID_LOCAL};
+use dsa_host_vm_linux::vsock::{VsockHub, VsockStream, VMADDR_CID_ANY, VMADDR_CID_LOCAL};
 use dsa_transport::stream::FramedConnection;
 use dsa_transport::{Connection, Connector, Listener, TransportError};
 

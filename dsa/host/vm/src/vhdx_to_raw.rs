@@ -6,14 +6,14 @@
 //! file gets those blocks and nothing else, and the rest stays a hole, so on APFS or ext4 the
 //! raw disk takes about the space the VHDX did.
 //!
-//! The reader is the host core's (`dsa_host_vm::vhdx`), which follows the VHDX format and
+//! The reader is the host core's (`crate::vhdx`), which follows the VHDX format and
 //! refuses a file with a log to replay or a differencing disk.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-pub use dsa_host_vm::vhdx::{
+pub use crate::vhdx::{
     guid_bytes, layout, Layout, BAT_REGION, FILE_PARAMETERS, LOGICAL_SECTOR_SIZE, METADATA_REGION,
     VIRTUAL_DISK_SIZE,
 };
@@ -23,7 +23,7 @@ const MIB: u64 = 1024 * 1024;
 /// How much of a block is written at a time; a run of zeroes this long stays a hole.
 const CHUNK: usize = MIB as usize;
 
-pub use dsa_host_vm::vhdx::is_vhdx;
+pub use crate::vhdx::is_vhdx;
 
 /// Writes the disk the VHDX at `from` holds to `to` as a raw image of its virtual size,
 /// writing only the data that is not zero.

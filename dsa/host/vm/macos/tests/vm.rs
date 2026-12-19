@@ -4,8 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
-use dsa_host_macos::cmdline::{boot_devices, for_virtualization_framework, CONSOLE};
-use dsa_host_macos::vm_config::{
+use dsa_host_vm_macos::cmdline::{boot_devices, for_virtualization_framework, CONSOLE};
+use dsa_host_vm_macos::vm_config::{
     image_files, is_mac_address, kernel_fits, mac_address_for, Disk, GuestArch, MacVmConfig,
 };
 

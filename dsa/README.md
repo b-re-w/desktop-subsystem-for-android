@@ -8,11 +8,13 @@ shares is in `dsx/`.
 | Folder | Language | What it holds |
 |---|---|---|
 | `kernel/` | config, shell | The guest kernel of the VM: its configuration, with binder built in, the patches it takes and its build |
-| `host/vm/` | Rust | `dsa-host-vm`: what the host does only for the VM, on every host: the boot plan, the boot files, the bootconfig, the idle VM trim, the VM's memory sizing and growth, the user's disk and its VHDX, the direct-mapped system disk, verified boot and the release tool (`dsa-release`) |
+| `host/vm/` | Rust | `dsa-host-vm`: what the host does only for the VM, on every host: the boot plan, the boot files, the bootconfig, the idle VM trim, the VM's memory sizing and growth, the user's disk and its VHDX, the direct-mapped system disk, verified boot, the raw copies of the image's disks and the user's raw disk that crosvm and Apple's Virtualization framework attach, and the release tool (`dsa-release`) |
 | `host/vm/windows/` | Rust | `dsa-host-vm-windows`: the VM on Windows: the VM made through the Host Compute Service and its configuration, its network (HCN), its Hyper-V sockets and their registration, its graphics memory device and regions, its picture and print sections, its disks (the user's VHDX, the persistent-memory disks, giving space back, the locked disk), its console pipe, its exit, and its processes' working set and priority. The Windows host (`subsystems/dsa/host/platform/windows/`) re-exports each module under its old name, and the helpers both use are in `dsa-host-windows-base` (`subsystems/dsa/host/platform/windows/base/`) |
+| `host/vm/linux/` | Rust | `dsa-host-vm-linux`: the VM on Linux: crosvm under KVM and its control socket, the launcher, the VM's network (passt, macvtap), its console, what it boots from an image folder and each user's disk, its vsock ports, and its processors' pace and working set. The Linux host (`subsystems/dsa/host/platform/linux/`) re-exports each module under its old name |
+| `host/vm/macos/` | Rust | `dsa-host-vm-macos`: the VM on macOS: the VM on Apple's Virtualization framework and its launcher, what it is made of and its kernel command line, the user's disk, the region it shares for printing, its vsock connections and its working set. The macOS host (`subsystems/dsa/host/platform/macos/`) re-exports each module under its old name |
 
 The host's crates, which used to be here, are in `subsystems/dsa/host/`. They form one Rust
-workspace with the guest's crates, `host/vm/` and `host/vm/windows/`, `subsystems/dsa/Cargo.toml`. Build and test them from that
+workspace with the guest's crates and the crates in `host/vm/`, `subsystems/dsa/Cargo.toml`. Build and test them from that
 folder:
 
 ```

@@ -7,8 +7,6 @@
 //! window manager (`dsa-wm`) and the graphics renderer it starts (`dsa-gfx`) are found by
 //! name among the user's processes.
 
-use std::sync::{Arc, Mutex};
-
 use dsa_host_core::memory::{HostMemory, HostProcessMemory, HostRole};
 
 /// The name of the framework's VM process.
@@ -94,18 +92,8 @@ pub fn process_memory_kb(pid: i32) -> Option<(u64, u64)> {
     (result == 0).then_some((info.ri_resident_size / 1024, info.ri_phys_footprint / 1024))
 }
 
-/// The VM process of the running VM, which the launcher records.
-#[derive(Clone, Default)]
-pub struct VmProcess(pub Arc<Mutex<Option<i32>>>);
-
-impl VmProcess {
-    pub fn set(&self, pid: Option<i32>) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = pid;
-    }
-    pub fn get(&self) -> Option<i32> {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner())
-    }
-}
+// The VM process of the running VM is the VM crate's: its launcher records it.
+pub use dsa_host_vm_macos::android_vm::VmProcess;
 
 /// The host memory of this agent's user: their VM's process.
 pub struct MacHostMemory {

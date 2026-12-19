@@ -10,11 +10,13 @@
 
 use dsa_host_vm::idle_vm_trim::{EmptyRefused, VmMemoryLook, VmWorkingSet};
 
-use crate::host_memory::{process_memory_kb, VmProcess};
+use crate::android_vm::VmProcess;
 
 /// Says that the VM's memory cannot be paged out from outside, and what the VM holds.
 pub struct MacVmWorkingSet {
     pub vm: VmProcess,
+    /// Reads a process's resident and footprint memory in KiB, by its ID: the host's reading.
+    pub memory_kb: fn(i32) -> Option<(u64, u64)>,
 }
 
 impl VmWorkingSet for MacVmWorkingSet {
@@ -23,7 +25,7 @@ impl VmWorkingSet for MacVmWorkingSet {
             resident_kb: self
                 .vm
                 .get()
-                .and_then(process_memory_kb)
+                .and_then(self.memory_kb)
                 .map(|(resident, _)| resident),
             paged_out_kb: None,
         }

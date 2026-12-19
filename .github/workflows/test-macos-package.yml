@@ -13,6 +13,7 @@ on:
   #   branches: [develop]
   #   paths:
   #     - "subsystems/dsa/host/platform/macos/**"
+  #     - "dsa/host/vm/macos/**"
   #     - "subsystems/dsa/host/core/**"
   #     - "subsystems/dsa/host/platform/unix/**"
   #     - "dsx/protocol/**"
@@ -64,10 +65,10 @@ jobs:
           cache-key: macos-package
 
       - name: Lint the macOS host
-        run: cargo clippy -p dsa-host-macos --all-targets -- -D warnings
+        run: cargo clippy -p dsa-host-macos -p dsa-host-vm-macos --all-targets -- -D warnings
 
       - name: Run the macOS host's tests
-        run: cargo test -p dsa-host-macos
+        run: cargo test -p dsa-host-macos -p dsa-host-vm-macos
 
       - name: Run the settings app's tests
         run: swift test --package-path host/platform/macos/settings --scratch-path target/dsa-settings
