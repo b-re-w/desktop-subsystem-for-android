@@ -13,9 +13,9 @@ cd "$repo_root"
 # Six or more spaces between a word and the next one, inside a double-quoted string, in
 # the host's and the guest's source (not their tests).
 hits="$(git grep -n -I -E '"[^"]*[A-Za-z0-9,.;:)`'"'"']      +[A-Za-z`(]' -- \
-    'dsa/*.rs' 'dsa/*.kt' 'dsa/*.java' 'dsa/*.cs' 'dsa/*.swift' 'dsa/*.cpp' 'dsa/*.h' \
-    ':!dsa/**/tests/**' ':!dsa/**/test/**' ':!dsa/**/Tests/**' ':!dsa/**/*.Tests/**' \
-    ':!dsa/**/tests.rs' || true)"
+    'subsystems/dsa/*.rs' 'subsystems/dsa/*.kt' 'subsystems/dsa/*.java' 'subsystems/dsa/*.cs' 'subsystems/dsa/*.swift' 'subsystems/dsa/*.cpp' 'subsystems/dsa/*.h' \
+    ':!subsystems/dsa/**/tests/**' ':!subsystems/dsa/**/test/**' ':!subsystems/dsa/**/Tests/**' ':!subsystems/dsa/**/*.Tests/**' \
+    ':!subsystems/dsa/**/tests.rs' || true)"
 
 if [[ -n "$hits" ]]; then
     echo "error: a message has a run of spaces between two words (a joined line kept its indentation)" >&2

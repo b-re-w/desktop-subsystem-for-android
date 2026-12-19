@@ -1,14 +1,14 @@
 """Checks a guest image made by make-image.py.
 
-    uv run subsystems/dsa/guest/image/check-image.py dsa/target/image/17.0.0-16373615 .scratch/image-keys
+    uv run subsystems/dsa/guest/image/check-image.py subsystems/dsa/target/image/17.0.0-16373615 .scratch/image-keys
 
 It fails when the shell apps are still there, when the build is still debuggable, when adbd
 could start without developer mode, listen on TCP or ask for an authorisation, when an
 app is not signed with one of the keys in the key folder, when a system screen overlay is
 missing or was built against another framework-res or another build of the app it overlays,
 when Settings' pages would open with their large title folded, when the trace script is missing, when the agent is missing or not signed with the platform key, when
-a default app (dsa/apps) is missing, has another package name than the AOSP one it takes, was
-built from another pin or other patches than dsa/apps has, or sits beside the AOSP app it
+a default app (apps/) is missing, has another package name than the AOSP one it takes, was
+built from another pin or other patches than apps/ has, or sits beside the AOSP app it
 replaces, when
 Settings still shows the emergency gesture or calls into an app the image leaves out, when
 DSA's Bluetooth HAL is missing, would start before Android's stack asks for it, or the image
@@ -485,12 +485,12 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
                         "apps and system screens cannot be checked against their pins")
     else:
         # The default apps: each under the AOSP package name it takes, built from the pin and the
-        # patches dsa/apps has now, and none of the AOSP apps they replace (nor Calendar) beside
+        # patches apps/ has now, and none of the AOSP apps they replace (nor Calendar) beside
         # them.
         problems.extend(make_image.default_apps_problems(
             names, z.read, manifest.get("default_apps"), f"android{android_major}"))
         # The system screens (Settings, PermissionController, PackageInstaller, the share sheet):
-        # each the one dsa/apps builds with DSA's design, not the published AOSP app.
+        # each the one apps/ builds with DSA's design, not the published AOSP app.
         problems.extend(make_image.system_screens_problems(
             names, z.read, manifest.get("default_apps"), f"android{android_major}"))
     # Nothing the image lays over them puts the published cards, spacing or titles back.

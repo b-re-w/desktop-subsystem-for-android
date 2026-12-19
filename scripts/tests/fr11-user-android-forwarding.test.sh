@@ -23,11 +23,11 @@ def block(text, start):
     return text[begin:text.index("\n}\n", begin)]
 
 
-trait_text = Path("dsa/host/core/src/host_api.rs").read_text(encoding="utf-8")
+trait_text = Path("subsystems/dsa/host/core/src/host_api.rs").read_text(encoding="utf-8")
 requests = FN.findall(block(trait_text, trait_text.index("pub trait UserAndroid")))
 wrappers = {
-    "dsa/host/core/src/update/service.rs": "UpdatingAndroid",
-    "dsa/host/core/src/update/program_service.rs": "WithProgramStatus",
+    "subsystems/dsa/host/core/src/update/service.rs": "UpdatingAndroid",
+    "subsystems/dsa/host/core/src/update/program_service.rs": "WithProgramStatus",
 }
 failed = False
 for path, name in wrappers.items():

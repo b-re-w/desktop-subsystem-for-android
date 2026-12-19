@@ -10,7 +10,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
 
-po_dir=dsa/host/platform/linux/settings/po
+po_dir=subsystems/dsa/host/platform/linux/settings/po
 status=0
 for po in "$po_dir"/*.po "$po_dir"/*.pot; do
     [[ -e "$po" ]] || continue

@@ -23,7 +23,7 @@ grep -Fq -- '--test overlays --no-run' "$workflow"
 grep -Fq 'check: Lay the ARM translator and Google Play over the booted system' "$workflow"
 grep -Fq 'test: overlays' "$workflow"
 grep -Fq 'artifact: overlay-check-logs' "$workflow"
-grep -Fq '"dsa/host/platform/linux/tests/overlays.rs"' "$workflow"
+grep -Fq '"subsystems/dsa/host/platform/linux/tests/overlays.rs"' "$workflow"
 # The check starts an ARM app through the translator: a translator whose files were all in
 # place aborted every ARM app as it started, and only an app's start showed it.
 grep -Fq 'run: bash subsystems/dsa/guest/arm-probe/build.sh .scratch/arm-probe' "$workflow"
@@ -52,14 +52,14 @@ grep -Fq 'summary: /tmp/overlays-test-*/idle-reclaim.md' "$workflow"
 grep -Fq 'if: always() && matrix.summary' "$workflow"
 grep -Fq 'cat "$report" >> "$GITHUB_STEP_SUMMARY"' "$workflow"
 grep -Fq '/tmp/overlays-test-*/idle-reclaim*' "$workflow"
-grep -Fq '"dsa/host/platform/linux/tests/idle_reclaim/**"' "$workflow"
+grep -Fq '"subsystems/dsa/host/platform/linux/tests/idle_reclaim/**"' "$workflow"
 # The memory with Google Play and one app window is measured on a runner of its own too, so
 # every release shows it; the overlay check leaves it out.
 grep -Fq -- '--skip nfr1_the_memory_with_google_play_and_one_app_window_is_measured' "$workflow"
 grep -Fq 'filter: nfr1_the_memory_with_google_play_and_one_app_window_is_measured' "$workflow"
 grep -Fq 'summary: /tmp/overlays-test-*/memory.md' "$workflow"
 grep -Fq '/tmp/overlays-test-*/memory*' "$workflow"
-grep -Fq '"dsa/host/platform/linux/tests/memory_check/**"' "$workflow"
+grep -Fq '"subsystems/dsa/host/platform/linux/tests/memory_check/**"' "$workflow"
 # The host's direct-mapped mode is measured against the cached disks on a runner of its own,
 # on the published image, whose uncompressed system disk the host makes itself; the overlay
 # check leaves it out. The image job records the hash of that disk in image.json and checks the

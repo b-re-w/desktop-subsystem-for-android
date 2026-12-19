@@ -20,9 +20,15 @@
 #include <mutex>
 #include <string>
 
-#include "dsa_hardware_buffer_import.h"
-#include "dsa_spare_pages.h"
+#include "dsx_hardware_buffer_import.h"
+#include "dsx_spare_pages.h"
 #include "log.h"
+
+// The shared core's graphics headers declare their names in dsx; DSA's code finds them as
+// its own.
+namespace dsa {
+using namespace dsx;
+}  // namespace dsa
 
 namespace dsa::hwc {
 
@@ -174,7 +180,7 @@ bool CpuUploads::readPlanes(const BufferRef& buffer,
     std::memcpy(&native->data[owned.fds.size()], owned.ints.data(), owned.ints.size() * sizeof(int));
 
     // The buffer as it was allocated: the mapper checks a description against the handle.
-    const dsa::HardwareBufferImport import = dsa::cloneImportFor(dsa::GrallocBufferFacts{
+    const dsx::HardwareBufferImport import = dsx::cloneImportFor(dsx::GrallocBufferFacts{
         buffer.width, buffer.height, buffer.androidFormat, buffer.usage, buffer.pixelStride});
     AHardwareBuffer_Desc desc = {};
     desc.width = import.width;
@@ -203,7 +209,7 @@ bool CpuUploads::holdsPicture(HostRenderer& host, const BufferRef& buffer) const
     if (!buffer.cpuWritten()) {
         return true;
     }
-    if (!dsa::uploadLayout(buffer.format, buffer.width, buffer.height, host.hostHasYuv()).valid()) {
+    if (!dsx::uploadLayout(buffer.format, buffer.width, buffer.height, host.hostHasYuv()).valid()) {
         // Never copied up at all (upload() leaves it alone), as before.
         return true;
     }
@@ -215,8 +221,8 @@ bool CpuUploads::upload(HostRenderer& host, uint32_t colorBuffer, const BufferRe
     if (!buffer.cpuWritten() || colorBuffer == 0) {
         return true;
     }
-    const dsa::UploadLayout layout =
-        dsa::uploadLayout(buffer.format, buffer.width, buffer.height, host.hostHasYuv());
+    const dsx::UploadLayout layout =
+        dsx::uploadLayout(buffer.format, buffer.width, buffer.height, host.hostHasYuv());
     if (!layout.valid()) {
         // Its ColorBuffer cannot hold its planes as they are (a YUV buffer on a host without
         // YUV ColorBuffers, or a format with no upload).
@@ -225,9 +231,9 @@ bool CpuUploads::upload(HostRenderer& host, uint32_t colorBuffer, const BufferRe
     // The lock maps the first plane at its offset; the others follow at theirs.
     const uint32_t planes = buffer.planeCount < 4 ? buffer.planeCount : 4;
     const uint64_t first = planes ? buffer.offsets[0] : 0;
-    dsa::SourcePlane sources[4];
+    dsx::SourcePlane sources[4];
     for (uint32_t i = 0; i < planes; ++i) {
-        sources[i] = dsa::SourcePlane{
+        sources[i] = dsx::SourcePlane{
             buffer.offsets[i] >= first ? buffer.offsets[i] - first : UINT64_MAX / 2,
             buffer.strides[i]};
     }
@@ -239,7 +245,7 @@ bool CpuUploads::upload(HostRenderer& host, uint32_t colorBuffer, const BufferRe
     uint64_t print = 0;
     uint8_t* packed = nullptr;
     const bool ok = readPlanes(buffer, [&](const uint8_t* bytes) {
-        print = dsa::fingerprint(bytes, mapped, sources, planes, layout);
+        print = dsx::fingerprint(bytes, mapped, sources, planes, layout);
         if (print == 0) {
             return false;
         }
@@ -253,10 +259,10 @@ bool CpuUploads::upload(HostRenderer& host, uint32_t colorBuffer, const BufferRe
             mStaging.resize(layout.packedSize());
             packed = mStaging.data();
         }
-        send = dsa::packPlanes(bytes, mapped, sources, planes, layout, packed);
+        send = dsx::packPlanes(bytes, mapped, sources, planes, layout, packed);
         // Zeros where a picture should be (no producer wrote this buffer) never go up: its
         // ColorBuffer would show solid green. The layer keeps its last picture.
-        noPicture = send && dsa::packedHoldsNoPicture(packed, layout);
+        noPicture = send && dsx::packedHoldsNoPicture(packed, layout);
         return send;
     }, &result);
     if (noPicture) {
@@ -289,7 +295,7 @@ bool CpuUploads::upload(HostRenderer& host, uint32_t colorBuffer, const BufferRe
     // first part go back once the guest reclaims page cache, not when the hwcomposer ends
     // (a 2880x2880 picture is 32 MiB). The next picture writes them again without a fault.
     if (packed == mStaging.data()) {
-        dsa::releaseSparePages(mStaging.data(), mStaging.size());
+        dsx::releaseSparePages(mStaging.data(), mStaging.size());
     }
     if (!uploaded) {
         uint32_t failures = 0;
@@ -305,7 +311,7 @@ bool CpuUploads::upload(HostRenderer& host, uint32_t colorBuffer, const BufferRe
     // not what was packed once it has answered, something wrote that memory while the host
     // read it (a scrub of the region, another writer), and the ColorBuffer may hold zeros: the
     // layer keeps its last picture rather than show it.
-    if (packed != mStaging.data() && dsa::packedFingerprint(packed, layout) != print) {
+    if (packed != mStaging.data() && dsx::packedFingerprint(packed, layout) != print) {
         mTally.changedUnderHost();
         uint32_t failures = 0;
         if (mFailures.shouldLog(&failures)) {

@@ -10,8 +10,14 @@
 #include <cstdlib>
 #include <cstring>
 
-#include "dsa_hardware_buffer_import.h"
+#include "dsx_hardware_buffer_import.h"
 #include "log.h"
+
+// The shared core's graphics headers declare their names in dsx; DSA's code finds them as
+// its own.
+namespace dsa {
+using namespace dsx;
+}  // namespace dsa
 
 namespace {
 
@@ -58,7 +64,7 @@ AHardwareBuffer* importBuffer(const HandleParts& handle, uint32_t width, uint32_
     desc.usage = usage;
     desc.stride = width;
     AHardwareBuffer* buffer = nullptr;
-    const int result = AHardwareBuffer_createFromHandle(&desc, header, dsa::kAhbCreateFromHandleClone, &buffer);
+    const int result = AHardwareBuffer_createFromHandle(&desc, header, dsx::kAhbCreateFromHandleClone, &buffer);
     std::free(header);
     if (result != 0) {
         // Says why, so a buffer the allocator will not take back can be told apart from one

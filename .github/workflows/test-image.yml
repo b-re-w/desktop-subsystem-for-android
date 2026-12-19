@@ -25,7 +25,9 @@ on:
   #   branches: [develop]
   #   paths:
   #     - "subsystems/dsa/guest/image/**"
-  #     - "dsa/graphics/**"
+  #     - "dsx/hal/graphics/**"
+  #     - "subsystems/dsa/graphics/**"
+  #     - "patches/**"
   #     - "dsa/kernel/**"
   #     - "subsystems/dsa/guest/channeld/**"
   #     - "subsystems/dsa/guest/hwcomposer/**"
@@ -48,20 +50,20 @@ on:
   #     - "subsystems/dsa/guest/arm-translation/digitalis-lock.json"
   #     - "subsystems/dsa/guest/arm-translation/patches/**"
   #     - "subsystems/dsa/guest/gms-probe/**"
-  #     - "dsa/host/platform/linux/tests/widgets.rs"
-  #     - "dsa/host/platform/linux/tests/media.rs"
-  #     - "dsa/host/platform/linux/tests/system_screens.rs"
-  #     - "dsa/host/platform/linux/tests/graphics.rs"
-  #     - "dsa/host/platform/linux/tests/resize.rs"
-  #     - "dsa/host/platform/linux/tests/overlays.rs"
-  #     - "dsa/host/platform/linux/tests/dns.rs"
-  #     - "dsa/host/platform/linux/tests/disk.rs"
+  #     - "subsystems/dsa/host/platform/linux/tests/widgets.rs"
+  #     - "subsystems/dsa/host/platform/linux/tests/media.rs"
+  #     - "subsystems/dsa/host/platform/linux/tests/system_screens.rs"
+  #     - "subsystems/dsa/host/platform/linux/tests/graphics.rs"
+  #     - "subsystems/dsa/host/platform/linux/tests/resize.rs"
+  #     - "subsystems/dsa/host/platform/linux/tests/overlays.rs"
+  #     - "subsystems/dsa/host/platform/linux/tests/dns.rs"
+  #     - "subsystems/dsa/host/platform/linux/tests/disk.rs"
   #     - "dsx/hal/dns.rs"
   #     - "dsx/hal/dns/**"
   #     - "dsx/hal/names/**"
-  #     - "dsa/host/platform/linux/tests/boot_check/**"
-  #     - "dsa/host/platform/linux/tests/idle_reclaim/**"
-  #     - "dsa/host/platform/linux/tests/memory_check/**"
+  #     - "subsystems/dsa/host/platform/linux/tests/boot_check/**"
+  #     - "subsystems/dsa/host/platform/linux/tests/idle_reclaim/**"
+  #     - "subsystems/dsa/host/platform/linux/tests/memory_check/**"
   #     - ".github/scripts/linux-vm/**"
   #     - ".github/scripts/cache/prune.sh"
   #     - ".github/workflows/test-image.yml"
@@ -72,11 +74,11 @@ on:
   #     - "scripts/tests/image-boot-check-image-dir.test.sh"
   #     - "scripts/tests/image-cache-workflow.test.sh"
   #     - "scripts/tests/image-boot-parallel-workflow.test.sh"
-  #     - "dsa/host/platform/linux/src/config.rs"
-  #     - "dsa/host/platform/linux/src/crosvm.rs"
-  #     - "dsa/host/platform/linux/src/launcher.rs"
-  #     - "dsa/host/core/src/addon_disk.rs"
-  #     - "dsa/host/core/src/direct_mapped.rs"
+  #     - "subsystems/dsa/host/platform/linux/src/config.rs"
+  #     - "subsystems/dsa/host/platform/linux/src/crosvm.rs"
+  #     - "subsystems/dsa/host/platform/linux/src/launcher.rs"
+  #     - "subsystems/dsa/host/core/src/addon_disk.rs"
+  #     - "subsystems/dsa/host/core/src/direct_mapped.rs"
   # On the release pull request into main, each update starts a run that waits for the
   # owner: the "approval" job below uses the run-tests environment, whose required reviewer
   # approves or rejects it on the pull request page. Nothing else runs until then, so
@@ -222,7 +224,7 @@ jobs:
       # The pinned upstream revisions, the patches and the build scripts decide what the
       # compiler cache holds, so they name it.
       - name: Name the compiler cache
-        run: echo "COMPILER_CACHE_KEY=ccache-guest-programs-${{ matrix.arch }}-${{ hashFiles('dsa/graphics/fetch.sh', 'dsa/graphics/build.sh', 'dsa/graphics/patches/**', 'subsystems/dsa/guest/*/fetch.sh', 'subsystems/dsa/guest/*/build.sh') }}" >> "$GITHUB_ENV"
+        run: echo "COMPILER_CACHE_KEY=ccache-guest-programs-${{ matrix.arch }}-${{ hashFiles('subsystems/dsa/graphics/fetch.sh', 'subsystems/dsa/graphics/build.sh', 'patches/**', 'subsystems/dsa/guest/*/fetch.sh', 'subsystems/dsa/guest/*/build.sh') }}" >> "$GITHUB_ENV"
 
       - name: Restore the compiler cache
         id: ccache
@@ -250,12 +252,12 @@ jobs:
 
       - name: Fetch gfxstream and guest build dependencies
         id: graphics-fetch
-        run: bash dsa/graphics/fetch.sh .scratch/gfxstream
+        run: bash subsystems/dsa/graphics/fetch.sh .scratch/gfxstream
 
       - name: Build the guest Hyper-V graphics transport
         id: graphics
         if: ${{ !cancelled() && steps.graphics-fetch.outcome == 'success' }}
-        run: bash dsa/graphics/build.sh .scratch .scratch/build
+        run: bash subsystems/dsa/graphics/build.sh .scratch .scratch/build
 
       - name: Verify ELF architecture and exported Hyper-V symbols
         id: graphics-verify
@@ -640,7 +642,7 @@ jobs:
           path: .scratch/gms-probe/dsa-gms-probe.apk
           if-no-files-found: error
 
-  # The default apps (dsa/apps), as the guest agent is built above: each LineageOS app fetched
+  # The default apps (apps/), as the guest agent is built above: each LineageOS app fetched
   # at its pinned commit, patched with DSA's design and package name, and built with its own
   # Gradle build into an unsigned release APK that make-image.py signs. DocumentsUI builds only
   # in an Android tree, so the image job takes it from the Framework build instead.
@@ -666,13 +668,13 @@ jobs:
         uses: astral-sh/setup-uv@v5
 
       - name: Fetch and patch the app
-        run: uv run dsa/apps/apps.py fetch ${{ matrix.app }}
+        run: uv run apps/apps.py fetch ${{ matrix.app }}
 
       - name: Resolve Maven Central through a mirror
         run: bash "$GITHUB_WORKSPACE/.github/scripts/gradle/use-maven-mirror.sh"
 
       - name: Build the app
-        run: uv run dsa/apps/apps.py build ${{ matrix.app }} --out .scratch/default-apps
+        run: uv run apps/apps.py build ${{ matrix.app }} --out .scratch/default-apps
 
       - uses: actions/upload-artifact@v4
         with:
@@ -697,7 +699,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .scratch/vm-programs
-          key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('dsa/host/platform/linux/crosvm/**', 'dsa/graphics/host/**', 'dsa/graphics/patches/**', '.github/scripts/linux-vm/**') }}
+          key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('subsystems/dsa/host/platform/linux/crosvm/**', 'dsx/hal/graphics/renderer/**', 'patches/**', '.github/scripts/linux-vm/**') }}
 
       # crosvm's build script runs a uv script; a cache miss is the only time it runs here.
       - name: Set up uv
@@ -722,7 +724,7 @@ jobs:
       - name: Keep the Rust build between runs
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: dsa -> target
+          workspaces: subsystems/dsa -> target
           key: image-boot-check
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
@@ -732,13 +734,13 @@ jobs:
       # gfxstream is linked into dsa-gfx from the static library build-vm-programs.sh made; the
       # folder is in the environment of each cargo command only.
       - name: Build the widget boot check
-        working-directory: dsa
+        working-directory: subsystems/dsa
         run: |
           renderer="$GITHUB_WORKSPACE/.scratch/vm-programs/gfxstream"
-          DSA_GFX_BACKEND_DIR="$renderer" cargo test -p dsa-host-linux --features gfxstream \
+          DSX_GFX_BACKEND_DIR="$renderer" cargo test -p dsa-host-linux --features gfxstream \
             --test widgets --test system_screens --test media --test graphics --test resize --test dns --test disk --test overlays --no-run \
             --message-format=json-render-diagnostics > "$RUNNER_TEMP/boot-checks.json"
-          DSA_GFX_BACKEND_DIR="$renderer" cargo build -p dsa-host-linux --features gfxstream --bin dsa-compositor \
+          DSX_GFX_BACKEND_DIR="$renderer" cargo build -p dsa-host-linux --features gfxstream --bin dsa-compositor \
             --message-format=json-render-diagnostics >> "$RUNNER_TEMP/boot-checks.json"
           out="$GITHUB_WORKSPACE/.scratch/boot-checks"
           mkdir -p "$out/tests" "$out/bin"
@@ -794,7 +796,7 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/.github/scripts/gradle/use-maven-mirror.sh"
 
       - name: Build the OpenGL ES and Vulkan test apps
-        run: bash dsa/graphics/verify/build-test-apps.sh .scratch/graphics-test-apps
+        run: bash subsystems/dsa/graphics/verify/build-test-apps.sh .scratch/graphics-test-apps
 
       - uses: actions/upload-artifact@v4
         with:
@@ -894,7 +896,7 @@ jobs:
 
       - name: Check the guest Vulkan driver loads on the image
         run: |
-          uv run dsa/graphics/check-guest-driver.py .scratch/guest-graphics/vulkan.ranchu.so .scratch/aosp-inputs/*/*target_files*.zip
+          uv run subsystems/dsa/graphics/check-guest-driver.py .scratch/guest-graphics/vulkan.ranchu.so .scratch/aosp-inputs/*/*target_files*.zip
 
       - name: Download the guest control daemon
         uses: actions/download-artifact@v4
@@ -910,7 +912,7 @@ jobs:
 
       - name: Check the hwcomposer starts on the image
         run: |
-          uv run dsa/graphics/check-guest-driver.py --executable .scratch/hwcomposer/dsa-hwcomposer .scratch/aosp-inputs/*/*target_files*.zip
+          uv run subsystems/dsa/graphics/check-guest-driver.py --executable .scratch/hwcomposer/dsa-hwcomposer .scratch/aosp-inputs/*/*target_files*.zip
 
       - name: Download the guest codec HAL
         uses: actions/download-artifact@v4
@@ -920,7 +922,7 @@ jobs:
 
       - name: Check the codec HAL starts on the image
         run: |
-          uv run dsa/graphics/check-guest-driver.py --executable .scratch/codec2/dsa-codec2 .scratch/aosp-inputs/*/*target_files*.zip
+          uv run subsystems/dsa/graphics/check-guest-driver.py --executable .scratch/codec2/dsa-codec2 .scratch/aosp-inputs/*/*target_files*.zip
 
       - name: Download the guest sensors HAL
         uses: actions/download-artifact@v4
@@ -930,7 +932,7 @@ jobs:
 
       - name: Check the sensors HAL starts on the image
         run: |
-          uv run dsa/graphics/check-guest-driver.py --executable .scratch/sensors/dsa-sensors .scratch/aosp-inputs/*/*target_files*.zip
+          uv run subsystems/dsa/graphics/check-guest-driver.py --executable .scratch/sensors/dsa-sensors .scratch/aosp-inputs/*/*target_files*.zip
 
       - name: Download the guest camera HAL
         uses: actions/download-artifact@v4
@@ -940,7 +942,7 @@ jobs:
 
       - name: Check the camera HAL starts on the image
         run: |
-          uv run dsa/graphics/check-guest-driver.py --executable .scratch/camera/dsa-camera .scratch/aosp-inputs/*/*target_files*.zip
+          uv run subsystems/dsa/graphics/check-guest-driver.py --executable .scratch/camera/dsa-camera .scratch/aosp-inputs/*/*target_files*.zip
 
       - name: Download the guest power and health HALs
         uses: actions/download-artifact@v4
@@ -951,7 +953,7 @@ jobs:
       - name: Check the power, health and fingerprint HALs start on the image
         run: |
           for hal in dsa-power dsa-health dsa-fingerprint; do
-            uv run dsa/graphics/check-guest-driver.py --executable ".scratch/power-hal/$hal" .scratch/aosp-inputs/*/*target_files*.zip
+            uv run subsystems/dsa/graphics/check-guest-driver.py --executable ".scratch/power-hal/$hal" .scratch/aosp-inputs/*/*target_files*.zip
           done
 
       - name: Download the guest audio module
@@ -962,7 +964,7 @@ jobs:
 
       - name: Check the audio module starts on the image
         run: |
-          uv run dsa/graphics/check-guest-driver.py --executable .scratch/audio/dsa-audio .scratch/aosp-inputs/*/*target_files*.zip
+          uv run subsystems/dsa/graphics/check-guest-driver.py --executable .scratch/audio/dsa-audio .scratch/aosp-inputs/*/*target_files*.zip
 
       - name: Download the guest GNSS HAL
         uses: actions/download-artifact@v4
@@ -972,7 +974,7 @@ jobs:
 
       - name: Check the GNSS HAL starts on the image
         run: |
-          uv run dsa/graphics/check-guest-driver.py --executable .scratch/gnss-hal/dsa-gnss .scratch/aosp-inputs/*/*target_files*.zip
+          uv run subsystems/dsa/graphics/check-guest-driver.py --executable .scratch/gnss-hal/dsa-gnss .scratch/aosp-inputs/*/*target_files*.zip
 
       - name: Download the guest Bluetooth HAL
         uses: actions/download-artifact@v4
@@ -982,7 +984,7 @@ jobs:
 
       - name: Check the Bluetooth HAL starts on the image
         run: |
-          uv run dsa/graphics/check-guest-driver.py --executable .scratch/bluetooth-hal/dsa-bluetooth .scratch/aosp-inputs/*/*target_files*.zip
+          uv run subsystems/dsa/graphics/check-guest-driver.py --executable .scratch/bluetooth-hal/dsa-bluetooth .scratch/aosp-inputs/*/*target_files*.zip
 
       - name: Download the guest agent
         uses: actions/download-artifact@v4
@@ -990,7 +992,7 @@ jobs:
           name: guest-agent
           path: .scratch/agent
 
-      # The default apps (dsa/apps), built above, and DocumentsUI, which builds only in an
+      # The default apps (apps/), built above, and DocumentsUI, which builds only in an
       # Android tree and comes from the Framework build's services job.
       - name: Download the default apps
         uses: actions/download-artifact@v4
@@ -1078,7 +1080,7 @@ jobs:
           inputs="$(sha256sum < "$RUNNER_TEMP/image-inputs.txt" | cut -c1-16)"
           prefix="guest-image-android-${{ matrix.android }}-${{ matrix.arch }}-"
           # Braces: the hash is hex, so "$prefix<hash>" would name one unset variable.
-          key="${prefix}${{ hashFiles('subsystems/dsa/android-versions.json', 'subsystems/dsa/guest/image/**', 'subsystems/dsa/guest/framework/**', 'dsa/apps/**', 'subsystems/dsa/guest/*/*.rc', 'subsystems/dsa/guest/*/*.xml', '!subsystems/dsa/guest/**/__pycache__/**') }}-$inputs"
+          key="${prefix}${{ hashFiles('subsystems/dsa/android-versions.json', 'subsystems/dsa/guest/image/**', 'subsystems/dsa/guest/framework/**', 'apps/**', 'subsystems/dsa/guest/*/*.rc', 'subsystems/dsa/guest/*/*.xml', '!subsystems/dsa/guest/**/__pycache__/**') }}-$inputs"
           echo "the image's key: $key"
           echo "key=$key" >> "$GITHUB_OUTPUT"
           echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
@@ -1089,13 +1091,13 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: |
-            dsa/target/image
+            subsystems/dsa/target/image
             .scratch/image-keys
           key: ${{ steps.image-key.outputs.key }}
 
       - name: Use the image from the cache
         if: steps.image-cache.outputs.cache-hit == 'true'
-        run: ls -l dsa/target/image/*/ .scratch/image-keys
+        run: ls -l subsystems/dsa/target/image/*/ .scratch/image-keys
 
       - name: Make a throwaway key set
         if: steps.image-cache.outputs.cache-hit != 'true'
@@ -1117,9 +1119,9 @@ jobs:
       # without the mode.
       - name: Record the hashes of the system disk the host makes
         if: env.BOOT_IMAGE == 'true'
-        working-directory: dsa
+        working-directory: subsystems/dsa
         run: |
-          cargo build -q --release -p dsa-host-core --bin dsa-release
+          cargo build -q --release -p dsa-host-vm --bin dsa-release
           dir="$(echo target/image/*/)"
           if ! jq -e 'has("direct_mapped")' "$dir/image.json" > /dev/null; then
             echo "::notice::the image declares no direct-mapped mode, so it has no system disk for it"
@@ -1140,7 +1142,7 @@ jobs:
       # is refused.
       - name: Sign image.json with the verified boot key
         if: env.BOOT_IMAGE == 'true'
-        run: subsystems/dsa/guest/image/sign-image.sh "$(echo dsa/target/image/*/)" .scratch/image-keys
+        run: subsystems/dsa/guest/image/sign-image.sh "$(echo subsystems/dsa/target/image/*/)" .scratch/image-keys
 
       # The copies the host makes of the image's erofs partitions, beside the originals: each
       # copy passes erofs-utils' own check, and the two extract to the same files, modes and
@@ -1154,7 +1156,7 @@ jobs:
           sudo rm -rf "$work"
           sudo mkdir -p "$work"
           sudo chown "$USER" "$work"
-          dsa/target/release/dsa-release direct-mapped-partitions dsa/target/image/*/ "$work"
+          subsystems/dsa/target/release/dsa-release direct-mapped-partitions subsystems/dsa/target/image/*/ "$work"
           failed=0
           for copy in "$work"/*.copy.img; do
             name="$(basename "$copy" .copy.img)"
@@ -1179,15 +1181,15 @@ jobs:
 
       # Runs on every image, the one from the cache too.
       - name: Check the image
-        run: uv run subsystems/dsa/guest/image/check-image.py dsa/target/image/*/ .scratch/image-keys
+        run: uv run subsystems/dsa/guest/image/check-image.py subsystems/dsa/target/image/*/ .scratch/image-keys
 
       - name: Keep the ramdisk and the manifest
         uses: actions/upload-artifact@v4
         with:
           name: image-android-${{ matrix.android }}-${{ matrix.arch }}
           path: |
-            dsa/target/image/*/image.json
-            dsa/target/image/*/initrd.img
+            subsystems/dsa/target/image/*/image.json
+            subsystems/dsa/target/image/*/initrd.img
 
       - name: Keep the guest disk
         if: inputs.keep_disk
@@ -1195,10 +1197,10 @@ jobs:
         with:
           name: image-disk-android-${{ matrix.android }}-${{ matrix.arch }}
           path: |
-            dsa/target/image/*/system.vhdx
-            dsa/target/image/*/data.vhdx
-            dsa/target/image/*/image.json
-            dsa/target/image/*/initrd.img
+            subsystems/dsa/target/image/*/system.vhdx
+            subsystems/dsa/target/image/*/data.vhdx
+            subsystems/dsa/target/image/*/image.json
+            subsystems/dsa/target/image/*/initrd.img
           if-no-files-found: error
 
       # What the boot checks boot: the image as a host installs it (no signed build inputs),
@@ -1209,8 +1211,8 @@ jobs:
         with:
           name: ${{ env.BOOT_IMAGE_ARTIFACT || 'boot-image' }}
           path: |
-            dsa/target/image/
-            !dsa/target/image/*/signed-target_files.zip
+            subsystems/dsa/target/image/
+            !subsystems/dsa/target/image/*/signed-target_files.zip
           # The disks are compressed already; the time goes to the boot checks instead.
           compression-level: 1
           retention-days: 1
@@ -1224,8 +1226,8 @@ jobs:
           env.CACHE_IMAGE == 'true' && steps.image-cache.outputs.cache-hit != 'true'
           && github.ref == 'refs/heads/develop'
         run: |
-          zip -d dsa/target/image/*/signed-target_files.zip 'IMAGES/*' >/dev/null || test $? -eq 12
-          ls -l dsa/target/image/*/
+          zip -d subsystems/dsa/target/image/*/signed-target_files.zip 'IMAGES/*' >/dev/null || test $? -eq 12
+          ls -l subsystems/dsa/target/image/*/
 
       - name: Keep the image for the next run with the same inputs
         if: >-
@@ -1234,7 +1236,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: |
-            dsa/target/image
+            subsystems/dsa/target/image
             .scratch/image-keys
           key: ${{ steps.image-key.outputs.key }}
 
@@ -1546,7 +1548,7 @@ jobs:
         run: |
           sudo install -d /usr/lib/dsa/bin
           sudo install -m 0755 .scratch/vm-programs/crosvm .scratch/vm-programs/passt /usr/lib/dsa/bin/
-          sudo install -m 0644 dsa/host/platform/linux/packaging/apparmor/dsa-vm /etc/apparmor.d/dsa-vm
+          sudo install -m 0644 subsystems/dsa/host/platform/linux/packaging/apparmor/dsa-vm /etc/apparmor.d/dsa-vm
           sudo apparmor_parser -r -W /etc/apparmor.d/dsa-vm
           echo "DSA_CROSVM=/usr/lib/dsa/bin/crosvm" >> "$GITHUB_ENV"
 
@@ -1648,12 +1650,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .scratch/graphics-verify/com.drawelements.deqp.apk
-          key: vk-cts-apk-${{ hashFiles('dsa/graphics/verify/verify.py') }}
+          key: vk-cts-apk-${{ hashFiles('subsystems/dsa/graphics/verify/verify.py') }}
           restore-keys: vk-cts-apk-
 
       - name: Fetch the Vulkan CTS and expand the subset
         if: matrix.test == 'graphics'
-        run: uv run dsa/graphics/verify/verify.py fetch-cts
+        run: uv run subsystems/dsa/graphics/verify/verify.py fetch-cts
 
       # Android's renderer runs in the window manager (dsa-compositor), which needs a desktop
       # session: a headless Wayland compositor stands in for it, with Mesa's software Vulkan
@@ -1673,7 +1675,7 @@ jobs:
       # that finds no crosvm or image says it was skipped and passes; here that is a failure.
       - name: ${{ matrix.check }}
         timeout-minutes: ${{ matrix.timeout }}
-        working-directory: dsa/host/platform/linux
+        working-directory: subsystems/dsa/host/platform/linux
         run: |
           # The service finds the user's session in /run/user/<uid>, as on a desktop.
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"

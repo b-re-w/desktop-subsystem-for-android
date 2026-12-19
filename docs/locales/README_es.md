@@ -104,18 +104,18 @@ usuario.
 <details>
 <summary><b>Compilar desde el código fuente</b></summary>
 
-Los crates de Rust forman un único workspace en `dsa/`:
+Los crates de Rust forman un único workspace en `subsystems/dsa/`:
 
 ```
-cd dsa
+cd subsystems/dsa
 cargo test --workspace
 cargo build -p dsa-host-windows --release
 ```
 
 Las demás partes tienen su propia compilación, descrita junto a ellas:
 
-- el instalador: `dsa/host/platform/windows/installer/README.md`
-- el host de Windows: `dsa/host/platform/windows/README.md`
+- el instalador: `subsystems/dsa/host/platform/windows/installer/README.md`
+- el host de Windows: `subsystems/dsa/host/platform/windows/README.md`
 - el kernel del invitado: `dsa/kernel/`
 - la imagen de Android y los componentes del invitado: `subsystems/dsa/guest/`
 - la ruta de gráficos: `dsa/graphics/`
@@ -498,10 +498,10 @@ Un paquete de diagnóstico de `dsa logs collect -o diag.zip` ayuda. El
 | Ruta | Qué contiene |
 |---|---|
 | `dsx/protocol/` | El protocolo de control entre invitado y host, y sus generadores de código |
-| `dsa/host/core/` | El host independiente de la plataforma |
-| `dsa/host/cli/` | El comando `dsa` |
-| `dsa/host/platform/windows/` | El host de Windows, el gestor de ventanas, el instalador y DSA Settings |
-| `dsa/host/platform/linux/`, `macos/`, `unix/` | Los hosts de Linux y macOS, y lo que comparten |
+| `subsystems/dsa/host/core/` | El host independiente de la plataforma |
+| `subsystems/dsa/host/cli/` | El comando `dsa` |
+| `subsystems/dsa/host/platform/windows/` | El host de Windows, el gestor de ventanas, el instalador y DSA Settings |
+| `subsystems/dsa/host/platform/linux/`, `macos/`, `unix/` | Los hosts de Linux y macOS, y lo que comparten |
 | `dsa/graphics/` | Vulkan remoto, a partir de gfxstream |
 | `subsystems/dsa/guest/` | El agente, el hwcomposer, los servicios HAL y la configuración de la imagen |
 | `dsa/kernel/` | La configuración y la compilación del kernel del invitado |

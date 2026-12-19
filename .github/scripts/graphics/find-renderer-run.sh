@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Finds the run that built the host graphics renderer from this checkout's renderer sources,
 # and prints "<run id> <artifact id>": the newest Graphics test run (test-graphics.yml, or
-# checks.yml, which calls it) whose commit has the same git trees at dsa/graphics/host,
-# dsa/graphics/include and dsa/graphics/patches as HEAD, whose job `job` passed, and which
+# checks.yml, which calls it) whose commit has the same git trees at dsx/hal/graphics/renderer,
+# dsx/hal/graphics/include, patches/gfxstream and patches/aemu as HEAD, whose job `job` passed, and which
 # still holds the artifact `artifact`. The artifact can be taken while the rest of its run
 # still goes.
 #
@@ -30,28 +30,32 @@ repo="$1"
 artifact="$2"
 job="$3"
 limit="${RENDERER_RUNS_LIMIT:-40}"
-parts="host include patches"
+parts="dsx/hal/graphics/renderer dsx/hal/graphics/include patches/gfxstream patches/aemu"
 
-# What this checkout's renderer is made from, as "host=<tree> include=<tree> patches=<tree>".
+# What this checkout's renderer is made from, as "<folder>=<tree>" for each folder above.
 want=""
 for part in $parts; do
-    tree="$(git rev-parse "HEAD:dsa/graphics/$part" 2>/dev/null)" || {
-        echo "find-renderer-run: this checkout has no dsa/graphics/$part" >&2
+    tree="$(git rev-parse "HEAD:$part" 2>/dev/null)" || {
+        echo "find-renderer-run: this checkout has no $part" >&2
         exit 1
     }
     want="${want:+$want }$part=$tree"
 done
 
 # The same for commit `sha`, as the repository on GitHub has it (a shallow checkout lacks it).
+# The folders are listed one parent folder at a time, in the order of $parts.
 trees_at() {
-    local listed line name have=""
-    listed="$(gh api "repos/$repo/contents/dsa/graphics?ref=$1" \
-        --jq '.[] | select(.type == "dir") | "\(.name)=\(.sha)"' | tr -d '\r')" || return 0
+    local listed line name part parent="" have=""
     for part in $parts; do
+        if [[ "${part%/*}" != "$parent" ]]; then
+            parent="${part%/*}"
+            listed="$(gh api "repos/$repo/contents/$parent?ref=$1" \
+                --jq '.[] | select(.type == "dir") | "\(.name)=\(.sha)"' | tr -d '\r')" || return 0
+        fi
         while IFS= read -r line; do
             name="${line%%=*}"
-            if [[ "$name" == "$part" ]]; then
-                have="${have:+$have }$line"
+            if [[ "$name" == "${part##*/}" ]]; then
+                have="${have:+$have }$part=${line#*=}"
             fi
         done <<< "$listed"
     done

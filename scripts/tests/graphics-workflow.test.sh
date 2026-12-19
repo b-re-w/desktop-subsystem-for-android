@@ -6,8 +6,8 @@ set -euo pipefail
 workflow="$(cd "$(dirname "$0")/../.." && pwd)/.github/workflows/test-graphics.yml"
 grep -Fq 'cancel-in-progress: false' "$workflow"
 grep -Fq 'setup-ndk' "$workflow"
-grep -Fq 'dsa/graphics/fetch.sh' "$workflow"
-grep -Fq 'dsa/graphics/build.sh' "$workflow"
+grep -Fq 'subsystems/dsa/graphics/fetch.sh' "$workflow"
+grep -Fq 'subsystems/dsa/graphics/build.sh' "$workflow"
 grep -Fq 'guest-gfxstream-hvsocket' "$workflow"
 grep -Fq 'libOpenglSystemCommon.so' "$workflow"
 grep -Fq 'HvSocketStream' "$workflow"
@@ -18,7 +18,7 @@ grep -Fq 'Build the host graphics renderer (windows, ' "$workflow"
 # ARM64 Windows hosts get their own renderer, built on an ARM64 runner (FR-27).
 grep -Fq 'windows-11-arm' "$workflow"
 grep -Fq 'host-gfxstream-windows-arm64' "$workflow"
-grep -Fq 'dsa/graphics/host/build.ps1' "$workflow"
+grep -Fq 'dsx/hal/graphics/renderer/build.ps1' "$workflow"
 grep -Fq 'test_host_renderer.py' "$workflow"
 grep -Fq 'host-gfxstream-windows' "$workflow"
 # The Windows renderer ships as the static library dsa-gfx.exe links; the shared library is
@@ -27,22 +27,22 @@ grep -Fq '.scratch/build-host/dist/lib/' "$workflow"
 grep -Fq 'host-gfxstream-windows-test-library' "$workflow"
 grep -Fq -- '-TestLibrary' "$workflow"
 grep -Fq 'nfr5_unknown_vulkan_image_is_rejected_without_reaching_the_driver' "$workflow"
-grep -Fq 'dsa/graphics/tests/test.sh' "$workflow"
+grep -Fq 'subsystems/dsa/graphics/tests/test.sh' "$workflow"
 # The Vulkan CTS subset stays valid and the test apps the PC checks use are built.
 grep -Fq 'verify.py check-subset' "$workflow"
-grep -Fq 'dsa/graphics/verify/build-test-apps.sh' "$workflow"
+grep -Fq 'subsystems/dsa/graphics/verify/build-test-apps.sh' "$workflow"
 grep -Fq 'name: graphics-test-apps' "$workflow"
 # The Linux host's renderer is built natively and hands frames over by read-back.
 grep -Fq 'Build the host graphics renderer (linux, x64)' "$workflow"
-grep -Fq 'dsa/graphics/host/build.sh' "$workflow"
-grep -Fq 'dsa_gfx_set_display_pixels_callback' "$workflow"
+grep -Fq 'dsx/hal/graphics/renderer/build.sh' "$workflow"
+grep -Fq 'dsx_gfx_set_display_pixels_callback' "$workflow"
 # The same renderer for macOS, on Vulkan through MoltenVK.
 grep -Fq 'Build the host graphics renderer (macos, ' "$workflow"
 grep -Fq 'DSA_GRAPHICS_TARGET: host-macos' "$workflow"
 grep -Fq 'host-gfxstream-macos' "$workflow"
 grep -Fq '.scratch/build-host-macos/dist/lib/' "$workflow"
 # On macOS the frames are copied on the GPU into the window manager's IOSurfaces.
-grep -Fq '_dsa_gfx_set_display_iosurface_callbacks' "$workflow"
+grep -Fq '_dsx_gfx_set_display_iosurface_callbacks' "$workflow"
 # Lavapipe's manifest is found by pattern, since Mesa 25 dropped the processor from its name.
 grep -Fq 'ls /usr/share/vulkan/icd.d/lvp_icd*.json' "$workflow"
 if grep -Fq 'VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json' "$workflow"; then
@@ -60,7 +60,7 @@ grep -Fq "'Graphics renderer for Android'" "$workflow"
 grep -Fq 'cargo test -p dsa-host-windows --features gfxstream --test renderer_process' "$workflow"
 grep -Fq 'cargo test -p dsa-host-linux --features gfxstream --test renderer_process' "$workflow"
 grep -Fq 'cargo test -p dsa-host-macos --features gfxstream --test renderer_process' "$workflow"
-test "$(grep -c 'uv run dsa/graphics/host/check_packaged_renderer.py' "$workflow")" -ge 3
+test "$(grep -c 'uv run subsystems/dsa/graphics/check_packaged_renderer.py' "$workflow")" -ge 3
 if grep -Eq 'dist/bin/(lib)?gfxstream_backend|symbols/gfxstream_backend.pdb' "$workflow"; then
   echo "the graphics workflow still ships or keeps gfxstream as a library" >&2
   exit 1

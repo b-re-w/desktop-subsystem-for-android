@@ -150,7 +150,7 @@ constexpr uint16_t LE_GET_VENDOR_CAPABILITIES = 0xFD53;
 constexpr uint16_t LE_MULTI_ADVT = 0xFD54;
 // DSA's vendor command (OCF 0x3A0): the stack's Bluetooth app hands the controller each service
 // of its GATT server's database as the stack adds it, and names each one it deletes
-// (dsa/apps/bluetooth, DsaHostLink). The database never crosses HCI otherwise.
+// (apps/bluetooth, DsaHostLink). The database never crosses HCI otherwise.
 constexpr uint16_t DSA_GATT_SERVICE = 0xFFA0;
 // DSA's vendor event (the first octet of a vendor-specific event, 0xFF): the audio devices the
 // host has connected, and their profiles, for the stack's Bluetooth app to show apps.

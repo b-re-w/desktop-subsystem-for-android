@@ -8,7 +8,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
 
-uv run --no-project python - dsa/host/platform/windows/installer/dsa.wxs <<'PY'
+uv run --no-project python - subsystems/dsa/host/platform/windows/installer/dsa.wxs <<'PY'
 import re
 import sys
 import xml.etree.ElementTree as ET

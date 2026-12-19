@@ -14,7 +14,13 @@
 #include <optional>
 #include <string>
 
-#include "dsa_cpu_upload.h"
+#include "dsx_cpu_upload.h"
+
+// The shared core's graphics headers declare their names in dsx; DSA's code finds them as
+// its own.
+namespace dsa {
+using namespace dsx;
+}  // namespace dsa
 
 namespace dsa::hwc {
 
@@ -135,7 +141,7 @@ class UploadTally {
    public:
     // A copy of `layout`'s planes reached the host at `nowNs`. True, with the line in `*line`,
     // when a second or more has passed since the window began; the counts start again then.
-    bool uploaded(uint64_t nowNs, const dsa::UploadLayout& layout, std::string* line);
+    bool uploaded(uint64_t nowNs, const dsx::UploadLayout& layout, std::string* line);
     // A buffer's planes held no picture (luma and chroma zeros, solid green) and were not sent.
     void heldNoPicture() { ++mNoPicture; }
     // Planes packed for the host changed before the host had read them, so its ColorBuffer may
@@ -143,7 +149,7 @@ class UploadTally {
     void changedUnderHost() { ++mChanged; }
 
    private:
-    dsa::UploadRate mRate;
+    dsx::UploadRate mRate;
     uint32_t mNoPicture = 0;
     uint32_t mChanged = 0;
 };
