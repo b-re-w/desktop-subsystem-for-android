@@ -4,15 +4,19 @@
 //! process's threads when its host process ends ([`Watch`]), the process's control channel
 //! ([`Control`]), and how a thread is asked for a socket ([`ask_socket`]). How a host starts the
 //! process and hands it what it shares with the kernel's process is in that host's file: on
-//! Windows, `kernel.mingw.rs`, with `Guest`.
+//! Windows, `kernel.mingw.rs`, with `Guest`; on Linux, `kernel.linux.rs`.
 //!
 //! This file names no host's interface and is built wherever a guest thread's channel is; the
-//! Windows file only on Windows on x86_64, where guest processes run in compartments now.
+//! host's files only on x86_64, where guest processes run now: in compartments on Windows, as
+//! the host processes themselves on Linux.
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[path = "kernel.mingw.rs"]
 mod host;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "kernel.linux.rs"]
+mod host;
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 pub use host::*;
 
 use dsx_syscall::channel::Socket;
@@ -115,6 +119,22 @@ impl Control {
             return false;
         }
         control.reply(Reply::Apply);
+        if control.next() != Some(Request::Applied) {
+            return false;
+        }
+        control.reply(Reply::Resume);
+        true
+    }
+
+    /// Has the process let go of the pages of the host's at `at`, of a thread that ended, and
+    /// returns once its host thread is gone from them ([`Reply::Release`]). `false` when the
+    /// process is gone, and with it the thread.
+    pub fn release(&self, at: u64) -> bool {
+        let control = locked(&self.0);
+        if control.next() != Some(Request::Spawned) {
+            return false;
+        }
+        control.reply(Reply::Release(at));
         if control.next() != Some(Request::Applied) {
             return false;
         }

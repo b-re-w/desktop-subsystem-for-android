@@ -27,8 +27,10 @@
 //!   process's.
 
 pub use crate::attach::{Attach, Memory};
+use crate::book::Ordered;
 use crate::{Access, PAGE, VIEW};
 use std::collections::BTreeMap;
+use std::io::Result;
 
 #[cfg_attr(windows, path = "space.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "space.linux.rs")]
@@ -91,51 +93,47 @@ impl Change {
     /// Refuses a change that is not in whole pages or names pages outside a pool of `pool_len`
     /// bytes. The kernel's process sends neither, so the queue it came from is broken and the
     /// process cannot go on.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn check(&self, pool_len: u64) {
+        assert!(
+            self.valid(pool_len),
+            "the queue holds a change the kernel's process does not make: {self:?}"
+        );
+    }
+
+    /// Whether the change is in whole pages and names only pages inside a pool of `pool_len`
+    /// bytes, as every change the kernel's process sends is.
+    pub(crate) fn valid(&self, pool_len: u64) -> bool {
         let in_pool = |at: u64, pages: u64| {
             let end = pages.checked_mul(PAGE).and_then(|len| at.checked_add(len));
             at % PAGE == 0 && pages > 0 && end.is_some_and(|end| end <= pool_len)
         };
+        let fits = |guest: u64, pages: u64| {
+            (pages.checked_mul(PAGE)).is_some_and(|len| guest.checked_add(len).is_some())
+        };
         match *self {
             Change::Map {
                 guest, pages, at, ..
-            } => {
-                assert!(guest % PAGE == 0 && at % PAGE == 0 && pages > 0);
-                let end = pages.checked_mul(PAGE).and_then(|len| at.checked_add(len));
-                assert!(end.is_some_and(|end| end <= pool_len));
-                assert!(guest.checked_add(pages * PAGE).is_some());
-            }
+            } => guest % PAGE == 0 && in_pool(at, pages) && fits(guest, pages),
             Change::MapFile {
                 guest, pages, at, ..
             } => {
-                assert!(guest % PAGE == 0 && at % PAGE == 0 && pages > 0);
-                let len = pages.checked_mul(PAGE);
-                assert!(len.is_some_and(|len| {
-                    at.checked_add(len).is_some() && guest.checked_add(len).is_some()
-                }));
+                guest % PAGE == 0
+                    && at % PAGE == 0
+                    && pages > 0
+                    && fits(guest, pages)
+                    && fits(at, pages)
             }
             Change::MapOwn {
                 guest, pages, at, ..
-            } => {
-                assert!(guest % PAGE == 0 && pages > 0);
-                assert!(in_pool(at, pages));
-                assert!(guest.checked_add(pages * PAGE).is_some());
             }
-            Change::Bring { guest, pages, at } | Change::Home { guest, pages, at } => {
-                assert!(guest % PAGE == 0 && in_pool(at, pages));
-                assert!(guest.checked_add(pages * PAGE).is_some());
+            | Change::Bring { guest, pages, at }
+            | Change::Home { guest, pages, at } => {
+                guest % PAGE == 0 && in_pool(at, pages) && fits(guest, pages)
             }
-            Change::Drop { pages, at } => assert!(in_pool(at, pages)),
-            Change::Give { at, .. } | Change::Take { at } => {
-                assert!(at % VIEW == 0 && at < pool_len);
-            }
-            Change::Unmap { guest, pages } => {
-                assert!(guest % PAGE == 0 && pages > 0);
-                assert!(pages
-                    .checked_mul(PAGE)
-                    .and_then(|len| guest.checked_add(len))
-                    .is_some());
-            }
+            Change::Drop { pages, at } => in_pool(at, pages),
+            Change::Give { at, .. } | Change::Take { at } => at % VIEW == 0 && at < pool_len,
+            Change::Unmap { guest, pages } => guest % PAGE == 0 && pages > 0 && fits(guest, pages),
         }
     }
 }
@@ -157,25 +155,74 @@ pub(crate) struct Run {
     pub(crate) access: Access,
 }
 
-/// By guest address, the ranges that are attached now.
-#[derive(Default)]
-pub(crate) struct Runs(BTreeMap<u64, Run>);
+/// By guest address, the ranges that are attached now, in an ordered map: the host's own, or a
+/// [`crate::book::Book`] where the address space is reached from a signal handler.
+///
+/// What goes through the ranges a change names is had one part at a time, each from where the
+/// last ended (`*_from`), so that the caller can change the runs between two parts and nothing
+/// is collected for it.
+pub(crate) struct Runs<M = BTreeMap<u64, Run>>(M);
 
-impl Runs {
-    /// Writes down `run` as attached at `start`, where nothing is now.
-    pub(crate) fn insert(&mut self, start: u64, run: Run) {
-        self.0.insert(start, run);
+/// `run` from `start`, cut to the bytes from `from` to `to`, with where the part starts.
+fn part_of(start: u64, run: Run, from: u64, to: u64) -> (u64, Run) {
+    let part = Run {
+        pages: (to - from) / PAGE,
+        at: run.at + (from - start),
+        ..run
+    };
+    (from, part)
+}
+
+impl<M: Ordered<Run>> Runs<M> {
+    /// No runs, kept in `map`.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn over(map: M) -> Self {
+        Self(map)
     }
 
-    /// Takes every run, and leaves none.
-    pub(crate) fn take_all(&mut self) -> BTreeMap<u64, Run> {
-        std::mem::take(&mut self.0)
+    /// Writes down `run` as attached at `start`, where nothing is now. An error when the map
+    /// has no room for it.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn insert(&mut self, start: u64, run: Run) -> Result<()> {
+        self.0.insert(start, run)
+    }
+
+    /// The map the runs are kept in.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn map(&self) -> &M {
+        &self.0
+    }
+
+    /// Forgets what is attached in `pages` pages from `guest`.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn forget_all(&mut self, guest: u64, pages: u64) -> Result<()> {
+        let mut next = guest;
+        while let Some((start, piece)) = self.forget_from(guest, pages, next)? {
+            next = start + piece.pages * PAGE;
+        }
+        Ok(())
+    }
+
+    /// Forgets every run.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn clear(&mut self) {
+        self.0.clear()
+    }
+
+    /// Every run, by where it starts.
+    pub(crate) fn all(&self) -> impl Iterator<Item = (u64, Run)> + '_ {
+        let mut next = Some(0);
+        std::iter::from_fn(move || {
+            let (start, run) = self.0.ceiling(next?)?;
+            next = start.checked_add(1);
+            Some((start, run))
+        })
     }
 
     /// The run that holds the page at `guest`, with where it starts.
     pub(crate) fn holding(&self, guest: u64) -> Option<(u64, Run)> {
         let page = guest - guest % PAGE;
-        let (&start, &run) = self.0.range(..=page).next_back()?;
+        let (start, run) = self.0.floor(page)?;
         (page < start + run.pages * PAGE).then_some((start, run))
     }
 
@@ -188,105 +235,144 @@ impl Runs {
 
     /// How many pages are attached.
     pub(crate) fn pages(&self) -> u64 {
-        self.0.values().map(|run| run.pages).sum()
+        self.all().map(|(_, run)| run.pages).sum()
+    }
+
+    /// The first run that is attached in the bytes from `from` to `end`, with where it starts.
+    fn first_in(&self, from: u64, end: u64) -> Option<(u64, Run)> {
+        if from >= end {
+            return None;
+        }
+        if let Some((start, run)) = self.0.floor(from) {
+            if start + run.pages * PAGE > from {
+                return Some((start, run));
+            }
+        }
+        let (start, run) = self.0.ceiling(from)?;
+        (start < end).then_some((start, run))
+    }
+
+    /// The first part of what is attached in `pages` pages from `guest` at or after `from`,
+    /// cut at the ends.
+    pub(crate) fn attached_from(&self, guest: u64, pages: u64, from: u64) -> Option<(u64, Run)> {
+        let end = guest + pages * PAGE;
+        let from = from.max(guest);
+        let (start, run) = self.first_in(from, end)?;
+        Some(part_of(
+            start,
+            run,
+            start.max(from),
+            (start + run.pages * PAGE).min(end),
+        ))
     }
 
     /// What is attached in `pages` pages from `guest`, cut at the ends.
-    pub(crate) fn attached(&self, guest: u64, pages: u64) -> Vec<(u64, Run)> {
-        let end = guest + pages * PAGE;
-        let first = self.0.range(..=guest).next_back();
-        let first = first.map_or(guest, |(&start, _)| start);
-        self.0
-            .range(first..end)
-            .filter_map(|(&start, run)| {
-                let (from, to) = (start.max(guest), (start + run.pages * PAGE).min(end));
-                let part = |to: u64| Run {
-                    pages: (to - from) / PAGE,
-                    at: run.at + (from - start),
-                    ..*run
-                };
-                (from < to).then(|| (from, part(to)))
-            })
-            .collect()
+    pub(crate) fn attached(&self, guest: u64, pages: u64) -> impl Iterator<Item = (u64, Run)> + '_ {
+        let mut from = guest;
+        std::iter::from_fn(move || {
+            let (start, part) = self.attached_from(guest, pages, from)?;
+            from = start + part.pages * PAGE;
+            Some((start, part))
+        })
     }
 
-    /// The parts of `wanted` at `guest` that are not attached just so already.
-    pub(crate) fn differing(&self, guest: u64, wanted: Run) -> Vec<(u64, Run)> {
+    /// The first part of `wanted` at `guest`, at or after `from`, that is not attached just so
+    /// already.
+    pub(crate) fn differing_from(&self, guest: u64, wanted: Run, from: u64) -> Option<(u64, Run)> {
         let end = guest + wanted.pages * PAGE;
-        let first = self
-            .0
-            .range(..=guest)
-            .next_back()
-            .map_or(guest, |(&start, _)| start);
-        let part = |from: u64, to: u64| {
-            let run = Run {
-                pages: (to - from) / PAGE,
-                at: wanted.at + (from - guest),
-                ..wanted
+        let mut from = from.max(guest);
+        // Where the runs are looked at from: the part goes on past runs that differ, and ends
+        // where one that is the same begins.
+        let mut cursor = from;
+        while from < end {
+            let Some((start, run)) = self.first_in(cursor, end) else {
+                return Some(part_of(guest, wanted, from, end));
             };
-            (from, run)
-        };
-        let mut parts = Vec::new();
-        let mut from = guest;
-        for (&start, run) in self.0.range(first..end) {
-            let (same_from, same_to) = (start.max(guest), (start + run.pages * PAGE).min(end));
-            let same = same_from < same_to
-                && (run.from, run.access) == (wanted.from, wanted.access)
+            let (same_from, same_to) = (start.max(cursor), (start + run.pages * PAGE).min(end));
+            let same = (run.from, run.access) == (wanted.from, wanted.access)
                 && run.at + (same_from - start) == wanted.at + (same_from - guest);
             if same {
                 if from < same_from {
-                    parts.push(part(from, same_from));
+                    return Some(part_of(guest, wanted, from, same_from));
                 }
                 from = same_to;
             }
+            cursor = same_to;
         }
-        if from < end {
-            parts.push(part(from, end));
+        None
+    }
+
+    /// The parts of `wanted` at `guest` that are not attached just so already.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn differing(
+        &self,
+        guest: u64,
+        wanted: Run,
+    ) -> impl Iterator<Item = (u64, Run)> + '_ {
+        let mut from = guest;
+        std::iter::from_fn(move || {
+            let (start, part) = self.differing_from(guest, wanted, from)?;
+            from = start + part.pages * PAGE;
+            Some((start, part))
+        })
+    }
+
+    /// Forgets the first part of what is attached in `pages` pages from `guest` at or after
+    /// `from`, and returns it with where it starts. What the run had outside those pages stays.
+    pub(crate) fn forget_from(
+        &mut self,
+        guest: u64,
+        pages: u64,
+        from: u64,
+    ) -> Result<Option<(u64, Run)>> {
+        let end = guest + pages * PAGE;
+        let from = from.max(guest);
+        let Some((start, run)) = self.first_in(from, end) else {
+            return Ok(None);
+        };
+        self.0.remove(start);
+        let run_end = start + run.pages * PAGE;
+        if start < from {
+            let (_, left) = part_of(start, run, start, from);
+            self.0.insert(start, left)?;
         }
-        parts
+        if run_end > end {
+            let (_, right) = part_of(start, run, end, run_end);
+            self.0.insert(end, right)?;
+        }
+        Ok(Some(part_of(start, run, start.max(from), run_end.min(end))))
+    }
+}
+
+impl Default for Runs {
+    fn default() -> Self {
+        Self(BTreeMap::new())
+    }
+}
+
+/// What a host that keeps its runs in its own map ([`BTreeMap`]) and may ask its allocator for
+/// memory has of them at once.
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Runs {
+    /// Writes down `run` as attached at `start`, where nothing is now.
+    pub(crate) fn add(&mut self, start: u64, run: Run) {
+        self.0.insert(start, run);
+    }
+
+    /// Takes every run, and leaves none.
+    pub(crate) fn take_all(&mut self) -> BTreeMap<u64, Run> {
+        std::mem::take(&mut self.0)
     }
 
     /// Forgets what is attached in `pages` pages from `guest`, and returns the pieces that
     /// were, each with where it starts.
     pub(crate) fn forget(&mut self, guest: u64, pages: u64) -> Vec<(u64, Run)> {
-        let end = guest + pages * PAGE;
-        let first = self
-            .0
-            .range(..guest)
-            .next_back()
-            .filter(|(&start, run)| start + run.pages * PAGE > guest)
-            .map_or(guest, |(&start, _)| start);
-        let touched: Vec<(u64, Run)> = self
-            .0
-            .range(first..end)
-            .map(|(&start, &run)| (start, run))
-            .collect();
-        let mut pieces = Vec::with_capacity(touched.len());
-        for (start, run) in touched {
-            self.0.remove(&start);
-            let run_end = start + run.pages * PAGE;
-            if start < guest {
-                let left = Run {
-                    pages: (guest - start) / PAGE,
-                    ..run
-                };
-                self.0.insert(start, left);
-            }
-            if run_end > end {
-                let right = Run {
-                    pages: (run_end - end) / PAGE,
-                    at: run.at + (end - start),
-                    ..run
-                };
-                self.0.insert(end, right);
-            }
-            let (from, to) = (start.max(guest), run_end.min(end));
-            let piece = Run {
-                pages: (to - from) / PAGE,
-                at: run.at + (from - start),
-                ..run
-            };
-            pieces.push((from, piece));
+        let mut pieces = Vec::new();
+        let mut from = guest;
+        // The host's own map always has room.
+        while let Ok(Some((start, piece))) = self.forget_from(guest, pages, from) {
+            from = start + piece.pages * PAGE;
+            pieces.push((start, piece));
         }
         pieces
     }

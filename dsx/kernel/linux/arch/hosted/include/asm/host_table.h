@@ -617,6 +617,24 @@ struct hosted_host {
 	 * `objects`. How many; those left over come with the next call.
 	 */
 	unsigned long (*device_news)(unsigned long *objects, unsigned long capacity);
+	/*
+	 * The kernel's task `task` is about to wait for guest thread `thread`, which was let go
+	 * (HOSTED_LEFT_AWAY). 1 when the thread has asked for something already, or is gone: the task
+	 * runs it again at once. Otherwise the host keeps `task` until the thread asks, then sets
+	 * HOSTED_IRQ_GUEST in the first processor's word and guests_woken gives `task` once: 0 when it
+	 * keeps `task` from now on, 2 when it kept it already.
+	 */
+	unsigned long (*guest_wait)(unsigned long thread, unsigned long task);
+	/*
+	 * The kernel wants guest thread `thread`, which was let go, back before it asks by itself: the
+	 * host takes it out of its code, or out of a call the host's kernel makes for it, and it asks.
+	 */
+	void (*guest_take)(unsigned long thread);
+	/*
+	 * The tasks whose threads asked since the kernel last called, as many as `capacity` at
+	 * `tasks`. How many; those left over come with the next call.
+	 */
+	unsigned long (*guests_woken)(unsigned long *tasks, unsigned long capacity);
 };
 
 #endif

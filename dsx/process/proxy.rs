@@ -6,9 +6,12 @@
 //! The kernel's process takes the socket over then ([`dsx_kernel::links::Links::through`]) and
 //! carries what goes over it, so nothing waits here once the way is found.
 
+#[cfg_attr(windows, path = "proxy.mingw.rs")]
+#[cfg_attr(target_os = "linux", path = "proxy.linux.rs")]
+mod host;
+
 use crate::names::open;
 use std::io::{Read, Result, Write};
-use std::os::windows::io::AsRawSocket;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The ways a process finds at a time. A program that asks for more is told there is none.
@@ -61,8 +64,8 @@ fn find(pipe: &mut (impl Read + Write)) -> Result<()> {
     }
     let mut head = vec![0; length];
     pipe.read_exact(&mut head)?;
-    let reached = dsx_proxy::reach_signed(&head, dsx_proxy::host::ways, &*crate::sign::signer());
-    let socket = reached.stream.as_ref().map_or(0, |it| it.as_raw_socket());
+    let reached = dsx_proxy::reach_signed(&head, dsx_proxy::host::ways, &*host::signer());
+    let socket = reached.stream.as_ref().map_or(0, host::value);
     let told = u32::try_from(reached.told.len()).map_err(std::io::Error::other)?;
     pipe.write_all(
         &[

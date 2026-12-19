@@ -36,6 +36,10 @@ pub use host::{listening_again, Inside};
 #[cfg(target_os = "linux")]
 #[path = "links.linux.rs"]
 pub(crate) mod host;
+/// Has the loop that carries the guest's connections say when a descriptor of this process's is
+/// ready to be read, each time, with no thread of its own.
+#[cfg(target_os = "linux")]
+pub use host::{hear, Hearing};
 /// Opens a Unix socket of the host for this process's own use, as the guest's connections are
 /// opened, and says, for a program of the host, that it listens again ([`listens_name`]).
 #[cfg(target_os = "linux")]
