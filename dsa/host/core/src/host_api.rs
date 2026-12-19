@@ -58,13 +58,21 @@ use std::time::{Duration, Instant};
 use dsa_protocol::host_api::types::{
     self, envelope::Body, request, response, Envelope, ErrorCode, Request, Response, Role,
 };
-use dsa_protocol::host_api::{decode, encode, local_hello, send, service_accept};
+use dsa_protocol::host_api::{decode, local_hello, send, service_accept};
 use dsa_transport::local::{LocalListener, Peer};
-use dsa_transport::{Closer, Connection, Connector, FrameSender, Stop, TransportError};
+use dsa_transport::{Closer, Connection, Connector, Stop, TransportError};
 pub(crate) use dsx_api::client::wait_limit;
 use dsx_api::client::{ranges_from_wire, ranges_to_wire, Client, IntoClient, Subsystem};
 pub use dsx_api::client::{
     GraphicsMemoryList, GraphicsPiece, GraphicsRefusal, ProgramUpdate, UNTIL_CLOSED,
+};
+pub(crate) use dsx_api::service::error;
+use dsx_api::service::{
+    app_full_screen_from_wire, nothing_expected, pass_on, settings_to_wire, Outbox,
+};
+pub use dsx_api::service::{
+    unknown_request, GuestSettingsWire, NetworkSource, NetworkStatus, NoGuestSettings,
+    ServiceFacts, ServiceSettings, UpdateProgram,
 };
 use std::ops::{Deref, DerefMut};
 
@@ -73,9 +81,7 @@ use crate::accessibility::{
     Announcement, FocusTrace, GuestAccessibility, TreeUpdate,
 };
 use crate::app_audio::{self as app_audio, AppAudioStream, AppAudioWatch, VolumeChange};
-use crate::app_windows::{
-    self, AppWindowSettings, AppWindows, FullScreenDefaults, FullScreenPlace,
-};
+use crate::app_windows::{self, AppWindowSettings, AppWindows, FullScreenDefaults};
 use crate::apps::{self, LastApps, UninstallOutcome};
 use crate::background::{
     self, BackgroundApp, BackgroundCommand, BackgroundEvent, BackgroundWatch, MediaCommand,
@@ -106,7 +112,7 @@ use crate::notifications::{
 use crate::print::{self, Duplex, PrintDocument, PrintEvent, PrintLayout, PrintOutcome, PrintPdf};
 use crate::resize_trace::{self, detail_requested, ResizeTrace, DETAIL_ENV};
 use crate::session::{BackgroundRequest, GuestIdleWatch, Session, SessionError, SessionState};
-use crate::settings::{GuestSettings, MachineSettings, Settings, SettingsStore};
+use crate::settings::{MachineSettings, Settings, SettingsStore};
 use crate::share::{ShareOutcome, ShareRequest};
 use crate::system_settings::SystemSettings;
 use crate::tasks::{
@@ -1222,12 +1228,6 @@ pub use dsx_api::status::ProgramPhase;
 /// Where an update of DSA itself stands.
 pub type ProgramProgress = dsx_api::status::ProgramProgress<Dsa>;
 
-/// Updates DSA itself when a user asks (`dsa update`).
-pub trait UpdateProgram: Send + Sync {
-    /// Installs the newest version now. An error says why it cannot.
-    fn update_now(&self) -> Result<ProgramUpdate, String>;
-}
-
 /// One Android per user, each created by `create` the first time its user asks.
 pub struct PerUser<F> {
     create: F,
@@ -1814,112 +1814,17 @@ fn tasks_from_wire(tasks: types::Tasks) -> TaskList {
     }
 }
 
-/// The sending half of a stream to a client, shared by the thread that sends what the host
-/// has for the client and the thread that answers what the client sends, so their frames
-/// never interleave.
-#[derive(Clone)]
-pub(crate) struct Outbox(Arc<Mutex<Box<dyn FrameSender>>>);
-
-impl Outbox {
-    /// Sends `body`. False once the client cannot be reached.
-    pub(crate) fn send(&self, body: Body) -> bool {
-        self.frame(&encode(&Envelope { body: Some(body) }))
-    }
-
-    fn frame(&self, frame: &[u8]) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(frame)
-            .is_ok()
-    }
-}
-
-/// Carries a stream with a client both ways until either side ends it.
-///
-/// `outbound` runs on a thread of its own, once at the start and again each time `bell` rings
-/// (every queue it reads rings it, [`crate::queue::Receiver::ring`]): it sends what the host
-/// has for the client, and returns false once the stream is over on the host's side, which
-/// closes the connection. This thread waits for the client's frames with no time limit and
-/// hands each to `inbound`, which returns false to end the stream; the client going away ends
-/// it too, and closes the bell, which ends the other thread. Neither thread wakes for anything
-/// else. `what` says what the stream does, for the log.
+/// Carries a stream with a client both ways until either side ends it, as
+/// [`dsx_api::service::carry_stream`] does, with DSA's name on its thread.
 pub(crate) fn carry_stream(
-    mut connection: Box<dyn Connection>,
+    connection: Box<dyn Connection>,
     peer: &Peer,
     what: &str,
     bell: Bell,
     outbound: impl FnMut(&Outbox) -> bool + Send,
-    mut inbound: impl FnMut(Vec<u8>, &Outbox) -> bool,
+    inbound: impl FnMut(Vec<u8>, &Outbox) -> bool,
 ) {
-    let split = match (connection.try_clone_sender(), connection.closer()) {
-        (Some(sender), Ok(closer)) => Some((sender, closer)),
-        _ => None,
-    };
-    let Some((sender, closer)) = split else {
-        eprintln!(
-            "local API: the connection of a client of {} that {what} cannot send while it \
-             receives; closing it",
-            peer.user
-        );
-        connection.close();
-        return;
-    };
-    let outbox = Outbox(Arc::new(Mutex::new(sender)));
-    thread::scope(|scope| {
-        let ringing = bell.clone();
-        let sending = outbox.clone();
-        let mut outbound = outbound;
-        let spawned = thread::Builder::new()
-            .name("dsa-host-api-out".into())
-            .spawn_scoped(scope, move || {
-                let mut seen = 0;
-                while outbound(&sending) {
-                    if !ringing.wait(&mut seen) {
-                        return;
-                    }
-                }
-                closer.close();
-            });
-        if let Err(why) = spawned {
-            eprintln!(
-                "local API: could not start the thread that sends to a client of {} that {what} \
-                 ({why}); closing its connection",
-                peer.user
-            );
-            return;
-        }
-        loop {
-            match connection.recv(None) {
-                Ok(frame) => {
-                    if !inbound(frame, &outbox) {
-                        break;
-                    }
-                }
-                Err(TransportError::Timeout) => {}
-                Err(_) => break,
-            }
-        }
-        bell.close();
-    });
-    connection.close();
-}
-
-/// What `outbound` of a stream that only passes on a queue does with it: hands each item to
-/// `send` until the queue is empty (true: wait for more) or ends (false: the stream is over).
-/// `send` returns false when the client cannot be reached.
-pub(crate) fn pass_on<T>(queue: &Receiver<T>, mut send: impl FnMut(T) -> bool) -> bool {
-    loop {
-        match queue.try_recv() {
-            Ok(item) => {
-                if !send(item) {
-                    return false;
-                }
-            }
-            Err(TryRecvError::Empty) => return true,
-            Err(TryRecvError::Disconnected) => return false,
-        }
-    }
+    dsx_api::service::carry_stream::<Dsa>(connection, peer, what, bell, outbound, inbound)
 }
 
 /// The sending half of a stream from the service, from its `sender`: the shared core's
@@ -1989,29 +1894,6 @@ stream_handles!(
     BackgroundStream,
     crate::app_audio::AppAudioStream
 );
-
-/// What `inbound` of a stream the client sends nothing on does with a frame: one that cannot
-/// be read is dropped, anything else closes the connection.
-fn nothing_expected(frame: &[u8], peer: &Peer, what: &str) -> bool {
-    match decode(frame) {
-        Ok(_) => {
-            eprintln!(
-                "local API: a client of {} sent something on a connection that {what}; closing \
-                 its connection",
-                peer.user
-            );
-            false
-        }
-        Err(error) => {
-            eprintln!(
-                "local API: a client of {} sent an unreadable frame on a connection that {what} \
-                 ({error}); dropping it",
-                peer.user
-            );
-            true
-        }
-    }
-}
 
 /// Carries the speech and spelling of `android` between it and the client on `connection`,
 /// until either goes away.
@@ -2167,216 +2049,12 @@ fn trace_focus(
     }
 }
 
-/// What the service tells a client about itself with the settings, which no client changes.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ServiceFacts {
-    /// The version of DSA the service runs.
-    pub version: String,
-    /// The folder the service writes its log to, if it keeps one.
-    pub log_dir: Option<String>,
-    /// Whether this installation can update DSA itself.
-    pub program_updates_available: bool,
-    /// Whether this installation follows a release channel: it updates DSA itself, or the
-    /// package repository entries its package registered follow the channel.
-    pub update_channel_available: bool,
-    /// Whether this installation can download new Android images.
-    pub image_updates_available: bool,
-    /// The version of the guest's image the next start boots, if the service knows it.
-    pub guest_version: Option<String>,
-}
-
 /// Says which Android image the next start boots. An image update changes it while the
 /// service runs, so the service asks each time a client reads the settings.
 pub type AndroidVersionSource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
-/// The settings as the service reported them, with what it says about itself: what a service
-/// reports whatever its guest. The guest's own settings are in `settings`, as its
-/// [`GuestSettingsWire`] read them; what else the guest reports comes in the same answer, and its
-/// side reads it from there ([`HostApiClient::settings_wire`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ServiceSettings {
-    pub settings: Settings,
-    pub facts: ServiceFacts,
-    /// The caller's network as it stands now; `None` from a service that does not report it.
-    pub network: Option<NetworkStatus>,
-    /// Whether the caller's window manager can turn the host's touch gestures off, as it last
-    /// told the service. Unknown until it has, and from a service that does not report it.
-    pub touch_gestures: TouchGesturesState,
-    /// What the caller's graphics renderer runs on, as their window manager last told the
-    /// service. Unknown until it has, and from a service that does not report it.
-    pub graphics: GraphicsState,
-    /// The root certificates added to the computer that the caller's guest is given while
-    /// `settings.host_certificates` is on. Empty from a service that does not report them.
-    pub imported_certificates: Vec<crate::host_certificates::ImportedCertificate>,
-}
-
-impl ServiceSettings {
-    /// The settings in a service's answer, with the guest's own part as `guest` reads it.
-    pub fn from_wire(settings: types::Settings, guest: &dyn GuestSettingsWire) -> ServiceSettings {
-        let guest = guest.read(&settings);
-        ServiceSettings {
-            settings: Settings {
-                render_gpu: settings.render_gpu,
-                memory_limit_mb: settings.memory_limit_mb,
-                freeze: settings.freeze,
-                clipboard: settings.clipboard,
-                stop_without_asking: settings.stop_without_asking,
-                program_updates: settings.program_updates,
-                prerelease_updates: settings.prerelease_updates,
-                image_updates: settings.image_updates,
-                input_trace: settings.input_trace,
-                resize_trace: settings.resize_trace,
-                file_sharing: settings.file_sharing,
-                shared_folders: settings.shared_folders,
-                advanced_networking: settings.advanced_networking,
-                touch_gestures_off: settings.touch_gestures_off,
-                image_auto_restart: settings.image_auto_restart,
-                start_at_sign_in: settings.start_at_sign_in,
-                host_certificates: settings.host_certificates,
-                app_full_screen: app_full_screen_from_wire(
-                    settings.app_fullscreen,
-                    settings.app_immersive,
-                    settings.app_top_edge_reveal,
-                ),
-                // An older service sends none: its renderer chooses as `auto` does.
-                vulkan_driver: crate::settings::normalise_vulkan_driver(
-                    &settings.vulkan_driver,
-                    crate::IDENTITY.short,
-                )
-                .unwrap_or_else(|_| crate::settings::VULKAN_DRIVERS[0].to_string()),
-                guest,
-            },
-            facts: ServiceFacts {
-                version: settings.version,
-                log_dir: Some(settings.log_dir).filter(|dir| !dir.is_empty()),
-                program_updates_available: settings.program_updates_available,
-                update_channel_available: settings.update_channel_available,
-                image_updates_available: settings.image_updates_available,
-                guest_version: Some(settings.android_version).filter(|v| !v.is_empty()),
-            },
-            network: settings.network.map(NetworkStatus::from_wire),
-            touch_gestures: TouchGesturesState::from_wire(
-                &settings.touch_gestures_state,
-                &settings.touch_gestures_problem,
-            ),
-            graphics: GraphicsState::from_wire(&settings.graphics_state, &settings.graphics_detail),
-            imported_certificates: settings
-                .imported_certificates
-                .into_iter()
-                .map(
-                    |certificate| crate::host_certificates::ImportedCertificate {
-                        subject: certificate.subject,
-                        issuer: certificate.issuer,
-                        source: certificate.source,
-                        location: certificate.location,
-                        sha256: certificate.sha256,
-                        not_after: certificate.not_after,
-                    },
-                )
-                .collect(),
-        }
-    }
-}
-
-/// How a user's Android reaches the network.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct NetworkStatus {
-    /// `nat`, `advanced` or `off`.
-    pub mode: String,
-    /// The guest's addresses, IPv4 and IPv6.
-    pub addresses: Vec<String>,
-    pub dns_servers: Vec<String>,
-    pub gateway: String,
-    /// Why the network is not what the settings ask for, if it is not.
-    pub problem: Option<String>,
-    /// Who answers the guest's DNS queries: [`NetworkStatus::DNS_HOST`],
-    /// [`NetworkStatus::DNS_NETWORK`], or empty when nobody can say yet.
-    pub dns_resolver: String,
-}
-
-impl NetworkStatus {
-    /// Behind the NAT network the service makes for the VM.
-    pub const NAT: &'static str = "nat";
-    /// On the host's LAN as a device of its own.
-    pub const ADVANCED: &'static str = "advanced";
-    /// No network, because Android is not running.
-    pub const OFF: &'static str = "off";
-    /// The host's resolver answers the guest's names, so the host's hosts file, VPN and DNS
-    /// filters apply to Android's apps.
-    pub const DNS_HOST: &'static str = "host";
-    /// The host's resolver does not answer, so Android asks `dns_servers` itself.
-    pub const DNS_NETWORK: &'static str = "network";
-
-    pub fn off() -> NetworkStatus {
-        NetworkStatus {
-            mode: NetworkStatus::OFF.into(),
-            ..NetworkStatus::default()
-        }
-    }
-
-    fn to_wire(&self) -> types::NetworkStatus {
-        types::NetworkStatus {
-            mode: self.mode.clone(),
-            addresses: self.addresses.clone(),
-            dns_servers: self.dns_servers.clone(),
-            gateway: self.gateway.clone(),
-            problem: self.problem.clone().unwrap_or_default(),
-            dns_resolver: self.dns_resolver.clone(),
-        }
-    }
-
-    fn from_wire(status: types::NetworkStatus) -> NetworkStatus {
-        NetworkStatus {
-            mode: status.mode,
-            addresses: status.addresses,
-            dns_servers: status.dns_servers,
-            gateway: status.gateway,
-            problem: Some(status.problem).filter(|p| !p.is_empty()),
-            dns_resolver: status.dns_resolver,
-        }
-    }
-}
-
-/// Says how a user's Android reaches the network now, given the user's settings: `None` while
-/// it has no network (it is not running). The platform asks its network service.
-pub type NetworkSource = Arc<dyn Fn(&str, &Settings) -> Option<NetworkStatus> + Send + Sync>;
-
 /// How long the service waits for the fresh memory report it asks Android for.
 const MEMORY_WAIT: Duration = Duration::from_secs(3);
-
-/// How one kind of guest's own settings travel in the local API's settings message: the
-/// fields of it only that guest has. The guest's side supplies it to its part of the service
-/// ([`GuestApi::settings_wire`]) and to the clients that read and change the settings
-/// ([`HostApiClient::settings`]), so a client that changes a setting every guest has sends the
-/// guest's own back as it read them.
-pub trait GuestSettingsWire: Sync {
-    /// The guest's own settings in `wire`.
-    fn read(&self, wire: &types::Settings) -> GuestSettings;
-
-    /// Why the guest's own settings in a request cannot be saved; `None` when they can.
-    fn refusal(&self, wire: &types::Settings) -> Option<String> {
-        let _ = wire;
-        None
-    }
-
-    /// Puts the guest's own settings `settings` into `wire`.
-    fn write(&self, settings: &GuestSettings, wire: &mut types::Settings);
-}
-
-/// The settings of a guest with none of its own: the message carries only the settings every
-/// guest has.
-pub struct NoGuestSettings;
-
-impl GuestSettingsWire for NoGuestSettings {
-    fn read(&self, wire: &types::Settings) -> GuestSettings {
-        let _ = wire;
-        GuestSettings::default()
-    }
-
-    fn write(&self, settings: &GuestSettings, wire: &mut types::Settings) {
-        let _ = (settings, wire);
-    }
-}
 
 /// The part of the local API that belongs to one kind of guest: the requests only that guest
 /// answers, what it adds to the settings, and what it looks after while the service runs. The
@@ -2511,18 +2189,6 @@ impl GuestApi for NoGuest {
 
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
-    }
-}
-
-/// The answer to request `id` of a kind the service does not know.
-pub fn unknown_request(id: u64) -> Response {
-    Response {
-        id,
-        body: Some(error(
-            ErrorCode::UnknownRequest,
-            "the request is empty or of a kind this service does not know; update the service"
-                .into(),
-        )),
     }
 }
 
@@ -6929,21 +6595,6 @@ impl HostApiService {
     }
 }
 
-/// The full screen choices for every app a local API message carries; a part left to the
-/// default is DSA's default for it.
-fn app_full_screen_from_wire(
-    fullscreen: i32,
-    immersive: i32,
-    top_edge_reveal: bool,
-) -> FullScreenDefaults {
-    FullScreenDefaults {
-        fullscreen: FullScreenPlace::from_wire(fullscreen),
-        immersive: FullScreenPlace::from_wire(immersive),
-        top_edge_reveal,
-    }
-    .resolved()
-}
-
 /// Now as an ISO 8601 UTC stamp, as the root approval log writes times.
 pub(crate) fn now_stamp() -> String {
     resize_trace::utc_stamp(
@@ -6970,59 +6621,6 @@ fn identity_report(body: response::Body) -> Result<IdentityReport, ClientError> 
             "expected the device identity".into(),
         )),
     }
-}
-
-/// The settings `settings` as a local API message, with what `facts` says of the service and the
-/// guest's own settings as `guest` writes them.
-fn settings_to_wire(
-    settings: &Settings,
-    facts: &ServiceFacts,
-    guest: &dyn GuestSettingsWire,
-) -> types::Settings {
-    let mut wire = types::Settings {
-        render_gpu: settings.render_gpu.clone(),
-        freeze: settings.freeze,
-        memory_limit_mb: settings.memory_limit_mb,
-        program_updates: settings.program_updates,
-        prerelease_updates: settings.prerelease_updates,
-        image_updates: settings.image_updates,
-        clipboard: settings.clipboard,
-        stop_without_asking: settings.stop_without_asking,
-        input_trace: settings.input_trace,
-        resize_trace: settings.resize_trace,
-        file_sharing: settings.file_sharing,
-        shared_folders: settings.shared_folders.clone(),
-        advanced_networking: settings.advanced_networking,
-        touch_gestures_off: settings.touch_gestures_off,
-        image_auto_restart: settings.image_auto_restart,
-        start_at_sign_in: settings.start_at_sign_in,
-        host_certificates: settings.host_certificates,
-        app_fullscreen: settings.app_full_screen.resolved().fullscreen.to_wire(),
-        app_immersive: settings.app_full_screen.resolved().immersive.to_wire(),
-        app_top_edge_reveal: settings.app_full_screen.top_edge_reveal,
-        imported_certificates: Vec::new(),
-        touch_gestures_state: String::new(),
-        touch_gestures_problem: String::new(),
-        vulkan_driver: settings.vulkan_driver.clone(),
-        graphics_state: String::new(),
-        graphics_detail: String::new(),
-        install_policy: String::new(),
-        install_allowlist: Vec::new(),
-        managed: Vec::new(),
-        alternative_stores_allowed: true,
-        google_play_allowed: true,
-        network: None,
-        program_updates_available: facts.program_updates_available,
-        update_channel_available: facts.update_channel_available,
-        image_updates_available: facts.image_updates_available,
-        version: facts.version.clone(),
-        log_dir: facts.log_dir.clone().unwrap_or_default(),
-        android_version: facts.guest_version.clone().unwrap_or_default(),
-        // The guest's own settings, which its part writes.
-        ..Default::default()
-    };
-    guest.write(&settings.guest, &mut wire);
-    wire
 }
 
 fn versions_to_wire(report: &crate::update::versions::VersionReport) -> types::AndroidVersions {
@@ -7056,13 +6654,6 @@ fn versions_from_wire(wire: types::AndroidVersions) -> crate::update::versions::
         notice: text(wire.notice),
         restart_pending: text(wire.restart_pending),
     }
-}
-
-pub(crate) fn error(code: ErrorCode, detail: String) -> response::Body {
-    response::Body::Error(types::Error {
-        code: code as i32,
-        detail,
-    })
 }
 
 pub(crate) fn not_a_package(package: &str) -> response::Body {

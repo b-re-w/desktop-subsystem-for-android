@@ -7,6 +7,9 @@
 //!   stands, the requests that start and stop the guest, and the watch that follows it.
 //! - [`follow_status`]: a follower's watch of the status, kept up as long as the follower
 //!   runs.
+//! - [`service`]: what the service end shares whatever its guest: the streams it carries with
+//!   a client, the answers every guest's clients get alike, and the settings and facts it
+//!   reports.
 //! - [`settings`]: the settings store: the settings every guest has, the keys and sections a
 //!   guest adds of its own, kept as the store finds them without knowing what they hold.
 //! - [`update`]: the signed lists every update reads, checked before anything in them is
@@ -17,6 +20,7 @@
 
 pub mod client;
 pub mod follow_status;
+pub mod service;
 pub mod settings;
 pub mod status;
 pub mod update;
