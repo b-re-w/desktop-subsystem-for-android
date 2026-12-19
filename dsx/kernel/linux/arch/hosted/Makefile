@@ -27,3 +27,7 @@ LDFLAGS_vmlinux += --error-limit=0
 # The kernel answers one question about its addresses without asking the socket's own functions.
 # Who calls the one that answers gets ours instead, __wrap_dev_ifconf() in net/network.c.
 LDFLAGS_vmlinux += --wrap=dev_ifconf
+
+# Reading and writing another process's memory reaches a page that is that process's own where it
+# is, in mm/uaccess.c, rather than bringing it into the kernel's memory for good.
+LDFLAGS_vmlinux += --wrap=access_remote_vm --wrap=access_process_vm

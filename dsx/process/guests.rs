@@ -65,6 +65,10 @@ fn from_frame(frame: &Frame, registers: &mut Registers) {
     }
 }
 
+/// The runs of pages as a space is to have them ([`Guests::placed`]), and those of them that
+/// were new to the kernel.
+type Placed = (Vec<(u64, u64, bool)>, Vec<u64>);
+
 /// What a thread that waits for the kernel's answer is owed.
 enum Owed {
     /// Its registers: it has none yet, or left for something that is not a call.
@@ -93,6 +97,13 @@ struct Space {
     /// How many changes the queue had when the last one that gives back pages of the process's
     /// own went into it ([`Space::own_reachable`]).
     last_drop: Option<u64>,
+    /// While the space has no process yet: the pages of its own that the kernel put in its
+    /// memory for it, each where the space has it and where the kernel does. They go into the
+    /// process's memory when it starts ([`Guests::adopt`]).
+    early: Vec<(u64, u64)>,
+    /// While the space has no process yet: pages the kernel copied for it alone, to be mapped
+    /// there, which are its own as the pages of `early` are.
+    copied: BTreeSet<u64>,
 }
 
 struct Thread {
@@ -114,6 +125,17 @@ struct Held {
 
 fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
     it.lock().unwrap_or_else(|held| held.into_inner())
+}
+
+/// How the kernel's memory is held, in bytes of the pieces that are committed. With the private
+/// memory of each guest process (its own pages) this is all the memory the guest uses, each
+/// page counted once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct KernelMemory {
+    /// Pieces no guest process was given: the kernel's own data, mapped by its process alone.
+    pub alone: u64,
+    /// Pieces one or more guest processes were given: pages they share, and the queues.
+    pub shared: u64,
 }
 
 /// The guest's processes on this host. One of these answers one kernel.
@@ -146,6 +168,28 @@ impl Guests {
             owners: OnceLock::new(),
             moving: Mutex::default(),
         }
+    }
+
+    /// How the kernel's memory is held now: what is its own, and what guest processes share.
+    pub fn memory(&self) -> KernelMemory {
+        let Some(memory) = self.memory.get() else {
+            return KernelMemory::default();
+        };
+        let spaces: Vec<Arc<Mutex<Space>>> = self.held().spaces.values().cloned().collect();
+        let given: BTreeSet<u64> = (spaces.iter())
+            .filter_map(|space| locked(space).guest.clone())
+            .flat_map(|guest| guest.given())
+            .collect();
+        let mut held = KernelMemory::default();
+        for at in memory.pieces() {
+            let len = VIEW.min(memory.len() - at);
+            if given.contains(&at) {
+                held.shared += len;
+            } else {
+                held.alone += len;
+            }
+        }
+        held
     }
 
     fn held(&self) -> MutexGuard<'_, Held> {
@@ -210,9 +254,9 @@ impl Guests {
     /// The pages from `at` for `pages` pages as `space` is to have them at `guest`: each run
     /// with where it begins, how many pages it has, and whether they are the process's own. The
     /// caller holds `moving`.
-    fn placed(&self, space: u64, guest: u64, pages: u64, at: u64) -> Vec<(u64, u64, bool)> {
+    fn placed(&self, space: u64, guest: u64, pages: u64, at: u64) -> Placed {
         let Some(owners) = self.owners.get() else {
-            return vec![(at, pages, false)];
+            return (vec![(at, pages, false)], Vec::new());
         };
         // A space with no process yet has nowhere to put a page: what the kernel writes for a
         // program before it runs stays in the kernel's memory.
@@ -224,6 +268,9 @@ impl Guests {
                 Owner::New => !has_process,
                 Owner::Space { space: whose, .. } => whose != space,
             })
+            .collect();
+        let fresh: Vec<u64> = (here.iter().copied())
+            .filter(|&at| owners.of(at) == Owner::New)
             .collect();
         self.bring_pages(owners, &here, None);
         let mut runs: Vec<(u64, u64, bool)> = Vec::new();
@@ -243,7 +290,85 @@ impl Guests {
                 _ => runs.push((at, 1, own)),
             }
         }
-        runs
+        (runs, fresh)
+    }
+
+    /// Moves the pages of its own that the kernel put in its memory for `space` before its
+    /// process started into that process's memory, and has the queued changes map them from
+    /// there. The caller holds `moving` and the space, whose process is there now.
+    fn adopt(&self, space: u64, its: &mut Space) {
+        let early = std::mem::take(&mut its.early);
+        its.copied.clear();
+        let (Some(owners), Some(memory), Some(guest)) =
+            (self.owners.get(), self.memory.get(), its.guest.clone())
+        else {
+            return;
+        };
+        let mut moved: BTreeMap<u64, u64> = BTreeMap::new();
+        for (place, at) in early {
+            if owners.of(at) != Owner::Kernel {
+                continue;
+            }
+            let mut page = vec![0u8; PAGE as usize];
+            if memory.read(at, &mut page).is_err() || guest.own_write(at, &page).is_err() {
+                continue;
+            }
+            owners.set(
+                at,
+                Owner::Space {
+                    space,
+                    guest: place,
+                },
+            );
+            moved.insert(at, place);
+        }
+        if moved.is_empty() {
+            return;
+        }
+        let late = std::mem::take(&mut its.late);
+        for change in late {
+            let Change::Map {
+                guest: place,
+                pages,
+                at,
+                access,
+            } = change
+            else {
+                its.late.push_back(change);
+                continue;
+            };
+            let mut first = 0;
+            while first < pages {
+                let own =
+                    |page: u64| moved.get(&(at + page * PAGE)) == Some(&(place + page * PAGE));
+                let kind = own(first);
+                let mut end = first + 1;
+                while end < pages && own(end) == kind {
+                    end += 1;
+                }
+                let (guest, pages, at) = (place + first * PAGE, end - first, at + first * PAGE);
+                its.late.push_back(match kind {
+                    true => Change::MapOwn {
+                        guest,
+                        pages,
+                        at,
+                        access,
+                    },
+                    false => Change::Map {
+                        guest,
+                        pages,
+                        at,
+                        access,
+                    },
+                });
+                first = end;
+            }
+        }
+        for &at in moved.keys() {
+            // The bytes are in the process now; the kernel has them brought when it touches them.
+            let _ = memory.discard(at, PAGE);
+            self.shut(at, 1, true);
+        }
     }
 
     /// Has the bytes of the pages at `pages` be in the kernel's memory. The caller holds
@@ -329,6 +454,64 @@ impl Guests {
         space.own_reachable().then(|| space.guest.clone()).flatten()
     }
 
+    /// Puts a copy of the page at `from` into the page at `to` of the kernel's memory, in the
+    /// memory of the process of `space`, where `to` is that process's own from then on. A space
+    /// with no process yet keeps `to` in mind as its own, and the kernel makes the copy in its
+    /// memory. `false` when the host did not make it. The caller holds `moving`.
+    fn copy_into(&self, to: u64, from: u64, space: u64) -> bool {
+        let (Some(owners), Some(memory)) = (self.owners.get(), self.memory.get()) else {
+            return false;
+        };
+        // A page of a host file is read where the file is shown, which the kernel does.
+        if to % PAGE != 0 || from % PAGE != 0 || to >= memory.len() || from >= memory.len() {
+            return false;
+        }
+        if owners.of(to) != Owner::Kernel {
+            return false;
+        }
+        let Some(its) = self.space(space) else {
+            return false;
+        };
+        {
+            let mut its = locked(&its);
+            if its.guest.is_none() {
+                its.copied.insert(to);
+                return false;
+            }
+        }
+        let Some(guest) = self.reachable(space) else {
+            return false;
+        };
+
+        let mut page = vec![0u8; PAGE as usize];
+        let read = match owners.of(from) {
+            Owner::New => true,
+            Owner::Kernel => {
+                self.ready(from, PAGE);
+                // SAFETY: the page is the kernel's, committed, and held by the kernel for the
+                // copy; whoever else writes it races as the kernel's own copy would.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        memory.address(from),
+                        page.as_mut_ptr(),
+                        page.len(),
+                    )
+                };
+                true
+            }
+            Owner::Space { space: whose, .. } => self
+                .reachable(whose)
+                .is_some_and(|its| its.own_read(from, &mut page).is_ok()),
+        };
+        if !read || guest.own_write(to, &page).is_err() {
+            return false;
+        }
+        // Where the process has it is said when the kernel maps it ([`Guests::placed`]).
+        owners.set(to, Owner::Space { space, guest: 0 });
+        self.shut(to, 1, true);
+        true
+    }
+
     /// Writes zeros to the page at `at` in the kernel's memory.
     fn zero(&self, at: u64) {
         self.ready(at, PAGE);
@@ -364,6 +547,17 @@ impl Guests {
 impl Space {
     /// Queues a change behind every change before it.
     fn change(&mut self, change: Change) {
+        // A page of its own that is replaced or taken away before the process starts may be
+        // freed and be another's.
+        if self.guest.is_none() && !self.early.is_empty() {
+            if let Change::Map { guest, pages, .. }
+            | Change::MapOwn { guest, pages, .. }
+            | Change::Unmap { guest, pages } = change
+            {
+                let end = guest + pages * PAGE;
+                self.early.retain(|&(at, _)| at < guest || at >= end);
+            }
+        }
         // Much is freed page by page, and one call to the host frees what lies together.
         if let (
             Some(Change::Drop { pages, at }),
@@ -580,6 +774,8 @@ impl Spaces for Guests {
                 queue: None,
                 late: VecDeque::new(),
                 last_drop: None,
+                early: Vec::new(),
+                copied: BTreeSet::new(),
                 guest: None,
                 files: BTreeMap::new(),
             })),
@@ -654,50 +850,55 @@ impl Spaces for Guests {
     }
 
     fn own_copy(&self, to: u64, from: u64, thread: u64) -> bool {
-        let (Some(owners), Some(memory)) = (self.owners.get(), self.memory.get()) else {
-            return false;
-        };
-        // A page of a host file is read where the file is shown, which the kernel does.
-        if to % PAGE != 0 || from % PAGE != 0 || to >= memory.len() || from >= memory.len() {
-            return false;
-        }
         let Some((space, _)) = self.thread(thread) else {
             return false;
         };
         let _moving = self.moving();
-        if owners.of(to) != Owner::Kernel {
-            return false;
-        }
-        let Some(guest) = self.reachable(space) else {
+        self.copy_into(to, from, space)
+    }
+
+    fn own_copy_for(&self, to: u64, from: u64, space: u64) -> bool {
+        let _moving = self.moving();
+        self.copy_into(to, from, space)
+    }
+
+    fn own_copy_beside(&self, to: u64, from: u64) -> bool {
+        let Some(owners) = self.owners.get() else {
             return false;
         };
-        let mut page = vec![0u8; PAGE as usize];
-        let read = match owners.of(from) {
-            Owner::New => true,
-            Owner::Kernel => {
-                self.ready(from, PAGE);
-                // SAFETY: the page is the kernel's, committed, and held by the kernel for the
-                // copy; whoever else writes it races as the kernel's own copy would.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        memory.address(from),
-                        page.as_mut_ptr(),
-                        page.len(),
-                    )
-                };
-                true
-            }
-            Owner::Space { space: whose, .. } => self
-                .reachable(whose)
-                .is_some_and(|its| its.own_read(from, &mut page).is_ok()),
-        };
-        if !read || guest.own_write(to, &page).is_err() {
+        let _moving = self.moving();
+        let Owner::Space { space, .. } = owners.of(from) else {
             return false;
+        };
+        self.copy_into(to, from, space)
+    }
+
+    fn user_word(
+        &self,
+        thread: u64,
+        address: u64,
+        op: u32,
+        operand: u32,
+        expected: u32,
+    ) -> Option<u32> {
+        let (space, _) = self.thread(thread)?;
+        // The thread applies what is queued before it does it, so its pages are as the
+        // kernel's tables say.
+        if !self.applied_by(thread, space) {
+            return None;
         }
-        // Where the process has it is said when the kernel maps it ([`Guests::placed`]).
-        owners.set(to, Owner::Space { space, guest: 0 });
-        self.shut(to, 1, true);
-        true
+        let (_, known) = self.thread(thread)?;
+        let known = locked(&known);
+        known.channel.reply(Reply::Word {
+            address,
+            op,
+            operand,
+            expected,
+        });
+        match known.channel.next()? {
+            Request::Word(held) => held,
+            _ => None,
+        }
     }
 
     fn pieces_gone(&self, gone: &[(u64, u64)]) {
@@ -763,7 +964,7 @@ impl Spaces for Guests {
         if at < memory.len() {
             // Held until the changes are queued: the page is then where its entry says.
             let _moving = self.moving();
-            let runs = self.placed(space, guest, pages, at);
+            let (runs, fresh) = self.placed(space, guest, pages, at);
             for &(from, pages, _) in runs.iter().filter(|(.., own)| !own) {
                 self.ready(from, pages * PAGE);
             }
@@ -771,6 +972,13 @@ impl Spaces for Guests {
                 return;
             };
             let mut space = locked(&space);
+            let early: Vec<(u64, u64)> = match space.guest.is_none() {
+                true => (0..pages)
+                    .map(|page| (guest + page * PAGE, at + page * PAGE))
+                    .filter(|(_, at)| fresh.contains(at) || space.copied.remove(at))
+                    .collect(),
+                false => Vec::new(),
+            };
             for (from, pages, own) in runs {
                 let guest = guest + (from - at);
                 space.change(if own {
@@ -789,6 +997,8 @@ impl Spaces for Guests {
                     }
                 });
             }
+            // After the changes, which forget what they replace.
+            space.early.extend(early);
             return;
         }
         let Some(space) = self.space(space) else {
@@ -879,6 +1089,9 @@ impl Spaces for Guests {
             }
             (known.clone(), old.clone(), next.clone())
         };
+        // Pages move into the process's memory only while no other page moves.
+        let early = { !locked(&next).early.is_empty() };
+        let _moving = early.then(|| self.moving());
         let known = locked(&known);
         let (mut old, mut next) = (locked(&old), locked(&next));
         if next.guest.is_some() {
@@ -906,6 +1119,7 @@ impl Spaces for Guests {
         old.queue = None;
         next.queue = Some(Changes::new(memory.clone(), changes_at, changes_pages));
         next.guest = old.guest.take();
+        self.adopt(to, &mut next);
         next.files = std::mem::take(&mut old.files);
         if let Some((space, _)) = self.held().threads.get_mut(&thread) {
             *space = to;
@@ -915,6 +1129,9 @@ impl Spaces for Guests {
     fn thread_open(&self, space: u64) -> Option<u64> {
         let memory = self.memory.get()?.clone();
         let its_space = self.space(space)?;
+        // Pages move into the new process's memory only while no other page moves.
+        let early = { !locked(&its_space).early.is_empty() };
+        let _moving = early.then(|| self.moving());
         let mut known = locked(&its_space);
         let (guest, channel) = match &known.guest {
             None => {
@@ -923,6 +1140,7 @@ impl Spaces for Guests {
                 known.queue = Some(Changes::new(memory, known.queue_at, known.queue_pages));
                 let guest = Arc::new(guest);
                 known.guest = Some(guest.clone());
+                self.adopt(space, &mut known);
                 let channel = guest.channel.clone();
                 (guest, channel)
             }
@@ -931,6 +1149,7 @@ impl Spaces for Guests {
             Some(guest) => (guest.clone(), guest.thread().ok()?),
         };
         drop(known);
+        drop(_moving);
         let Some(Request::Start { place }) = channel.next() else {
             return None;
         };

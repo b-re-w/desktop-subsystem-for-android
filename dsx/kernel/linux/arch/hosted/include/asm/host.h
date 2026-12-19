@@ -506,13 +506,33 @@ struct hosted_host {
 	 * at `bytes`, of the kernel's own, from byte `at` of the kernel's memory, inside one page.
 	 * page_copy puts a copy of the page at `from` into the page at `to`, which the kernel just
 	 * took for the process of the guest thread `thread` alone, in that process's memory: `to` is
-	 * its own from then on. Both return 0 when the host did not, and the kernel brings the
-	 * page and does it itself. Either may be called with any lock held.
+	 * its own from then on. With `thread` 0 the copy is for the process whose own page `from`
+	 * is (the kernel moves the page). Both return 0 when the host did not, and the kernel
+	 * brings the page and does it itself. Either may be called with any lock held.
 	 */
 	unsigned long (*page_reach)(unsigned long at, void *bytes, unsigned long length,
 				    unsigned long write);
 	unsigned long (*page_copy)(unsigned long to, unsigned long from, unsigned long thread);
+	/*
+	 * page_copy_for is page_copy for the address space `space` (mm->context.space), whose
+	 * process does not run now: the child of a fork. The host keeps a copy for a space with no
+	 * process yet in mind, and moves it into that process's memory when the process starts;
+	 * it returns 0 then, and the kernel makes the copy itself.
+	 */
+	unsigned long (*page_copy_for)(unsigned long to, unsigned long from, unsigned long space);
+	/*
+	 * A futex's atomic operation on the word at `address` of the process of the guest thread
+	 * `thread`, which waits in the kernel: done by that thread, in the process's own memory,
+	 * where a word of a page that is the process's own is. `op` is a FUTEX_OP_* with `operand`,
+	 * or HOSTED_WORD_CMPXCHG, which writes `operand` where the word held `expected`. Returns
+	 * what the word held before, with bit 32 set; 0 when the thread did not, and the kernel
+	 * brings the page and does it itself.
+	 */
+	unsigned long (*user_word)(unsigned long thread, unsigned long address, unsigned long op,
+				   unsigned long operand, unsigned long expected);
 };
+
+#define HOSTED_WORD_CMPXCHG	16UL
 
 #define HOSTED_LINK_BYTES	1UL	/* some came and wait */
 #define HOSTED_LINK_SPACE	2UL	/* more can be sent */

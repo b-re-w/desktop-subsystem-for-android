@@ -160,6 +160,11 @@ impl Guest {
         true
     }
 
+    /// Where each piece of the pool is that the process was given.
+    pub fn given(&self) -> Vec<u64> {
+        self.pieces().keys().copied().collect()
+    }
+
     /// Whether the process has a piece of the pool at `at`, whichever it is.
     pub fn has_any_piece(&self, at: u64) -> bool {
         self.pieces().contains_key(&at)

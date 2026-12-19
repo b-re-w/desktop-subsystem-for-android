@@ -62,6 +62,36 @@ pub trait Spaces: Sync {
         false
     }
 
+    /// As [`Spaces::own_copy`], for the space `space` (one the kernel calls 1 and up, less 1):
+    /// one whose process does not run now, as the child of a fork. A space with no process yet
+    /// has the copy made in the kernel's memory, and taken into its process's memory when that
+    /// starts.
+    fn own_copy_for(&self, _to: u64, _from: u64, _space: u64) -> bool {
+        false
+    }
+
+    /// As [`Spaces::own_copy`], for the process whose own page `from` is: the kernel moves the
+    /// page to `to` (as it does to put pages together), and the copy stays in that process's
+    /// memory. `false` when `from` is not a process's own page, or the host did not.
+    fn own_copy_beside(&self, _to: u64, _from: u64) -> bool {
+        false
+    }
+
+    /// Has `thread`, which waits in the kernel, do a futex's atomic operation on the word at
+    /// `address` of its process, where the word is ([`WORD_CMPXCHG`] or a `FUTEX_OP_*` with
+    /// `operand`), and returns what the word held before. `None` when it did not, and the kernel
+    /// does it in its own memory.
+    fn user_word(
+        &self,
+        _thread: u64,
+        _address: u64,
+        _op: u32,
+        _operand: u32,
+        _expected: u32,
+    ) -> Option<u32> {
+        None
+    }
+
     /// A socket of the host's, for TCP or for UDP (`datagrams`), that the process of `thread`
     /// made: to the host, what is done with it is done by that process. `thread` waits for the
     /// kernel. The handle is this process's own, and the caller's to close. A guest process may
@@ -182,6 +212,15 @@ pub trait Spaces: Sync {
 /// programs and debuggers know, then the FS base and the GS base.
 pub type Registers = [u64; REGISTERS];
 pub const REGISTERS: usize = 23;
+
+/// The operations on a word of a process ([`Spaces::user_word`]): the futex's own (`FUTEX_OP_*`),
+/// and a compare and exchange.
+pub const WORD_SET: u32 = 0;
+pub const WORD_ADD: u32 = 1;
+pub const WORD_OR: u32 = 2;
+pub const WORD_ANDN: u32 = 3;
+pub const WORD_XOR: u32 = 4;
+pub const WORD_CMPXCHG: u32 = 16;
 
 pub const R15: usize = 0;
 pub const R14: usize = 1;

@@ -8,6 +8,7 @@
 #include <linux/mm.h>
 #include <linux/pgtable.h>
 #include <linux/printk.h>
+#include <linux/sched/mm.h>
 #include <linux/sched/signal.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
@@ -44,9 +45,9 @@ struct held {
  * A special page (the zero page, or memory that is not the kernel's to count) is left to its
  * owner and needs no lock: the kernel copies such a page for a process with the lock held.
  */
-static bool hold_page(struct held *held, unsigned long address, bool write, bool bring)
+static bool hold_page_of(struct mm_struct *mm, struct held *held, unsigned long address,
+			 bool write, bool bring, bool used)
 {
-	struct mm_struct *mm = current->mm;
 	p4d_t *p4d;
 	pud_t *pud;
 	pmd_t *pmd;
@@ -80,7 +81,7 @@ static bool hold_page(struct held *held, unsigned long address, bool write, bool
 		held->lock = lock;
 		pte = ptep_get(entry);
 	}
-	if (!(pte_val(pte) & _PAGE_PRESENT) || !pte_young(pte))
+	if (!(pte_val(pte) & _PAGE_PRESENT) || (used && !pte_young(pte)))
 		goto absent;
 	if (write && !(pte_write(pte) && pte_dirty(pte)))
 		goto absent;
@@ -96,6 +97,11 @@ absent:
 		spin_unlock(held->lock);
 	local_irq_restore(held->interrupts);
 	return false;
+}
+
+static bool hold_page(struct held *held, unsigned long address, bool write, bool bring)
+{
+	return hold_page_of(current->mm, held, address, write, bring, true);
 }
 
 static void let_go(struct held *held)
@@ -255,14 +261,43 @@ unsigned long __clear_user(void __user *to, unsigned long count)
  * the host cannot read is -EIO: at -EFAULT the kernel would bring the page and ask again, for
  * ever.
  */
+/*
+ * Has the waiting guest thread do the operation on a word of its process's own page, in its
+ * process's memory: the page stays where it is, the process's alone. False when the page is the
+ * kernel's, or the thread did not; the page is then brought, and the kernel does it.
+ */
+static bool word_there(struct held *page, unsigned long address, unsigned long op, u32 operand,
+		       u32 expected, u32 *old)
+{
+	unsigned long thread = current->thread.guest;
+	unsigned long done;
+
+	if (!page->elsewhere)
+		return false;
+	done = thread ? hosted_host->user_word(thread, address, op, operand, expected) : 0;
+	if (!(done >> 32)) {
+		hosted_page_here(page->at);
+		page->elsewhere = false;
+		return false;
+	}
+	*old = (u32)done;
+	return true;
+}
+
 int futex_atomic_cmpxchg_inatomic(u32 *uval, u32 __user *uaddr, u32 oldval, u32 newval)
 {
 	unsigned long address = (unsigned long)uaddr;
 	struct held page;
 	int error = 0;
+	u32 old;
 
-	if (!access_ok(uaddr, sizeof(u32)) || !hold_page(&page, address, true, true))
+	if (!access_ok(uaddr, sizeof(u32)) || !hold_page(&page, address, true, false))
 		return -EFAULT;
+	if (word_there(&page, address, HOSTED_WORD_CMPXCHG, newval, oldval, &old)) {
+		let_go(&page);
+		*uval = old;
+		return 0;
+	}
 	if (hosted_try_cmpxchg(page.at + offset_in_page(address), &oldval, newval))
 		error = -EIO;
 	let_go(&page);
@@ -299,8 +334,15 @@ int arch_futex_atomic_op_inuser(int op, u32 oparg, int *oval, u32 __user *uaddr)
 	struct held page;
 	int error;
 
-	if (!access_ok(uaddr, sizeof(u32)) || !hold_page(&page, address, true, true))
+	if (!access_ok(uaddr, sizeof(u32)) || !hold_page(&page, address, true, false))
 		return -EFAULT;
+	if (futex_result(op, 0, oparg, &new))
+		goto unknown;
+	if (word_there(&page, address, op, oparg, 0, &held)) {
+		let_go(&page);
+		*oval = held;
+		return 0;
+	}
 	/* The first try is right only for a word of 0, and says what the word holds. */
 	do {
 		expected = held;
@@ -311,4 +353,73 @@ int arch_futex_atomic_op_inuser(int op, u32 oparg, int *oval, u32 __user *uaddr)
 	let_go(&page);
 	*oval = held;
 	return error;
+unknown:
+	let_go(&page);
+	return -ENOSYS;
+}
+
+/*
+ * Another process's memory, as a debugger, /proc/<pid>/cmdline and environ, and BPF read and
+ * write it. Where a page is that process's own, the host reads or writes the bytes there, and
+ * the page stays the process's: the kernel's own way (get_user_pages) would bring it into the
+ * kernel's memory for good. Anything else goes the kernel's way, a page at a time. The linker
+ * sends every caller here (--wrap in the Makefile).
+ */
+int __real_access_remote_vm(struct mm_struct *mm, unsigned long addr, void *buf, int len,
+			    unsigned int gup_flags);
+
+/* The bytes done in place in the page at `address`, or 0 when the kernel's way is to do them. */
+static int remote_bytes(struct mm_struct *mm, unsigned long address, void *buf, int len,
+			bool write)
+{
+	int now = min_t(int, len, PAGE_SIZE - offset_in_page(address));
+	struct held page;
+	bool done;
+
+	if (!hold_page_of(mm, &page, address, write, false, false))
+		return 0;
+	done = page.elsewhere &&
+	       hosted_host->page_reach(__pa(page.at) + offset_in_page(address), buf, now, write);
+	let_go(&page);
+	return done ? now : 0;
+}
+
+int __wrap_access_remote_vm(struct mm_struct *mm, unsigned long addr, void *buf, int len,
+			    unsigned int gup_flags)
+{
+	bool write = gup_flags & FOLL_WRITE;
+	int done = 0;
+
+	if (!hosted_host->page_owners)
+		return __real_access_remote_vm(mm, addr, buf, len, gup_flags);
+	while (done < len) {
+		int now = 0;
+
+		if (!mmap_read_lock_killable(mm)) {
+			now = remote_bytes(mm, addr + done, buf + done, len - done, write);
+			mmap_read_unlock(mm);
+		}
+		if (!now) {
+			int page = min_t(int, len - done, PAGE_SIZE - offset_in_page(addr + done));
+
+			now = __real_access_remote_vm(mm, addr + done, buf + done, page, gup_flags);
+			if (now <= 0)
+				break;
+		}
+		done += now;
+	}
+	return done;
+}
+
+int __wrap_access_process_vm(struct task_struct *tsk, unsigned long addr, void *buf, int len,
+			     unsigned int gup_flags)
+{
+	struct mm_struct *mm = get_task_mm(tsk);
+	int done;
+
+	if (!mm)
+		return 0;
+	done = __wrap_access_remote_vm(mm, addr, buf, len, gup_flags);
+	mmput(mm);
+	return done;
 }

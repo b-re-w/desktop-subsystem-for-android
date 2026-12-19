@@ -224,6 +224,16 @@ pub struct HostTable {
     /// host did it, 0 when the kernel is to.
     page_reach: unsafe extern "sysv64" fn(at: u64, bytes: *mut u8, length: u64, write: u64) -> u64,
     page_copy: unsafe extern "sysv64" fn(to: u64, from: u64, thread: u64) -> u64,
+    /// A copy for a space whose process does not run ([`Spaces::own_copy_for`]), and a futex's
+    /// operation on a word, done by the waiting thread ([`Spaces::user_word`]).
+    page_copy_for: unsafe extern "sysv64" fn(to: u64, from: u64, space: u64) -> u64,
+    user_word: unsafe extern "sysv64" fn(
+        thread: u64,
+        address: u64,
+        op: u64,
+        operand: u64,
+        expected: u64,
+    ) -> u64,
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -1339,10 +1349,38 @@ extern "sysv64" fn page_reach(at: u64, bytes: *mut u8, length: u64, write: u64) 
 }
 
 extern "sysv64" fn page_copy(to: u64, from: u64, thread: u64) -> u64 {
+    let Some(spaces) = spaces() else {
+        return 0;
+    };
+    u64::from(match thread.checked_sub(1) {
+        Some(thread) => spaces.own_copy(to, from, thread),
+        None => spaces.own_copy_beside(to, from),
+    })
+}
+
+extern "sysv64" fn page_copy_for(to: u64, from: u64, space: u64) -> u64 {
+    let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) else {
+        return 0;
+    };
+    u64::from(spaces.own_copy_for(to, from, space))
+}
+
+extern "sysv64" fn user_word(
+    thread: u64,
+    address: u64,
+    op: u64,
+    operand: u64,
+    expected: u64,
+) -> u64 {
     let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) else {
         return 0;
     };
-    u64::from(spaces.own_copy(to, from, thread))
+    let Ok(op) = u32::try_from(op) else {
+        return 0;
+    };
+    spaces
+        .user_word(thread, address, op, operand as u32, expected as u32)
+        .map_or(0, |old| 1 << 32 | u64::from(old))
 }
 
 extern "sysv64" fn page_drop(at: u64, pages: u64) {
@@ -1723,6 +1761,8 @@ on_the_hosts_stack! {
     table_proxy_open => proxy_open;
     table_page_reach => page_reach;
     table_page_copy => page_copy;
+    table_page_copy_for => page_copy_for;
+    table_user_word => user_word;
 }
 
 extern "sysv64" {
@@ -1832,6 +1872,8 @@ extern "sysv64" {
     fn table_proxy_open(thread: u64) -> i64;
     fn table_page_reach(at: u64, bytes: *mut u8, length: u64, write: u64) -> u64;
     fn table_page_copy(to: u64, from: u64, thread: u64) -> u64;
+    fn table_page_copy_for(to: u64, from: u64, space: u64) -> u64;
+    fn table_user_word(thread: u64, address: u64, op: u64, operand: u64, expected: u64) -> u64;
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -2081,6 +2123,8 @@ pub fn run_with(
         proxy_open: table_proxy_open,
         page_reach: table_page_reach,
         page_copy: table_page_copy,
+        page_copy_for: table_page_copy_for,
+        user_word: table_user_word,
     };
     #[cfg(windows)]
     let pages_of_files = Shown::new(memory.clone());

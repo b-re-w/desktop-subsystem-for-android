@@ -17,6 +17,7 @@ use dsx_memory::{AddressSpace, Changes, Pool, VIEW};
 use dsx_syscall::x86_64::{self, Reg, Value};
 use dsx_syscall::{Call, Channel, Compartment, Exit, Frame, Reply, Request, Stops, SyscallTrap};
 use std::io::BufRead;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -81,6 +82,24 @@ impl Process {
         let (space, changes) = &mut *memory;
         Ok(changes.apply(|taken| space.apply(&self.compartment, taken))?)
     }
+}
+
+/// A futex's operation on `word`, or a compare and exchange, and what the word held before.
+/// `None` for an operation there is none of.
+fn word_op(word: &AtomicU32, op: u32, operand: u32, expected: u32) -> Option<u32> {
+    use dsx_kernel::spaces::{WORD_ADD, WORD_ANDN, WORD_CMPXCHG, WORD_OR, WORD_SET, WORD_XOR};
+    let order = Ordering::SeqCst;
+    Some(match op {
+        WORD_SET => word.swap(operand, order),
+        WORD_ADD => word.fetch_add(operand, order),
+        WORD_OR => word.fetch_or(operand, order),
+        WORD_ANDN => word.fetch_and(!operand, order),
+        WORD_XOR => word.fetch_xor(operand, order),
+        WORD_CMPXCHG => match word.compare_exchange(expected, operand, order, order) {
+            Ok(held) | Err(held) => held,
+        },
+        _ => return None,
+    })
 }
 
 /// More than any processor's XSAVE area: a longer one is not an area.
@@ -273,6 +292,29 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                 // The old queue's pages are the kernel's again once this is answered.
                 memory.1 = Changes::new(process.pool.clone(), changes_at, changes_pages);
                 request = Request::Renewed;
+                continue;
+            }
+            Reply::Word {
+                address,
+                op,
+                operand,
+                expected,
+            } => {
+                let _awake = compartment.awake()?;
+                let mut memory = process
+                    .memory
+                    .lock()
+                    .unwrap_or_else(|held| held.into_inner());
+                let (space, changes) = &mut *memory;
+                changes.apply(|taken| space.apply(compartment, taken))?;
+                let held = space.word(address).and_then(|word| {
+                    // SAFETY: the word is aligned, in a page attached for writing, which stays
+                    // while the address space is held; the process's code reaches it at once,
+                    // and an atomic is valid for any bytes.
+                    let word = unsafe { &*word.cast::<AtomicU32>() };
+                    word_op(word, op, operand, expected)
+                });
+                request = Request::Word(held);
                 continue;
             }
             Reply::Socket(kind) => {

@@ -23,13 +23,9 @@ extern unsigned long hosted_memory_base;
 /* A page of a process may be in that process's own memory: see mm/own.c. */
 void hosted_page_here(const void *page);
 
-#define copy_page(to, from)						\
-({									\
-	const void *__from = (from);					\
-									\
-	hosted_page_here(__from);					\
-	memcpy((to), __from, PAGE_SIZE);				\
-})
+/* A copy of a process's own page stays in that process's memory: see mm/own.c. */
+void hosted_copy_page(void *to, const void *from);
+#define copy_page(to, from)	hosted_copy_page((to), (from))
 
 /*
  * Pages that are cleared for one process alone come from vma_alloc_zeroed_movable_folio(). The

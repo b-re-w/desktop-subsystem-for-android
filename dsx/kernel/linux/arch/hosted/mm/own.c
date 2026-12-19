@@ -8,8 +8,11 @@
  * its copies from and to a process (uaccess.c) are done by the host in that process's memory,
  * and a copy that a process gets of a page it writes to (copy_user_highpage) is put there.
  * Where the kernel itself touches the bytes it has them brought into its memory first, and
- * they stay there: a page it takes hold of to read or write later (flush_anon_page), an atomic
- * operation on a word of a process (futexes), and a copy of a whole page (copy_page).
+ * they stay there: a page it takes hold of to read or write later (flush_anon_page). A copy of
+ * a whole page that the kernel moves (copy_page) stays in the process's memory, and so does a
+ * copy for a process that does not run (the child of a fork), which the host keeps for the
+ * process until it starts when it has none yet. An atomic operation on a word of a process
+ * (futexes) is done by the process's waiting thread, where the word is (uaccess.c).
  */
 
 #include <linux/cacheflush.h>
@@ -146,10 +149,30 @@ void copy_user_highpage(struct page *to, struct page *from, unsigned long addres
 			struct vm_area_struct *vma)
 {
 	unsigned long thread = current->thread.guest;
+	unsigned long at = page_to_pfn(to) << PAGE_SHIFT;
+	unsigned long space = vma->vm_mm->context.space;
 
-	if (hosted_host->page_owners && thread && vma->vm_mm == current->mm &&
-	    hosted_host->page_copy(page_to_pfn(to) << PAGE_SHIFT,
-				    page_to_pfn(from) << PAGE_SHIFT, thread))
-		return;
+	if (hosted_host->page_owners) {
+		if (thread && vma->vm_mm == current->mm &&
+		    hosted_host->page_copy(at, page_to_pfn(from) << PAGE_SHIFT, thread))
+			return;
+		if (vma->vm_mm != current->mm && space &&
+		    hosted_host->page_copy_for(at, page_to_pfn(from) << PAGE_SHIFT, space))
+			return;
+	}
 	hosted_copy_user_page(page_address(to), page_address(from));
+}
+
+/*
+ * The kernel moves a page (to put free memory together, or pages into a larger one). A page that
+ * is a process's own is copied in that process's memory, where the copy is the process's own
+ * as well; the kernel only maps it.
+ */
+void hosted_copy_page(void *to, const void *from)
+{
+	if (hosted_host->page_owners && hosted_page_elsewhere(from) &&
+	    hosted_host->page_copy(__pa(to), __pa(from), 0))
+		return;
+	hosted_page_here(from);
+	memcpy(to, from, PAGE_SIZE);
 }

@@ -9,7 +9,7 @@ use dsx_kernel::owners::Owner;
 use dsx_kernel::shown::Shown;
 use dsx_kernel::spaces::{Left, Registers, Spaces, FLAGS, IP, REGISTERS};
 use dsx_memory::{Access, Pool, PAGE, VIEW};
-use dsx_process::guests::Guests;
+use dsx_process::guests::{Guests, KernelMemory};
 use dsx_syscall::Compartment;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
@@ -492,4 +492,31 @@ fn fr44_a_copy_for_one_process_is_in_its_own_memory() {
     assert_eq!(guest.add(thread), Left::Syscall);
     assert_eq!(guest.own_word(to), Some(8));
     guest.guests.close(space, false);
+}
+
+/// The pieces of the kernel's memory that no process was given are the kernel's own, and are
+/// told apart from those processes share, so that each counts once; one that goes counts no more.
+#[test]
+fn nfr1_the_kernels_own_pieces_are_told_apart_from_those_processes_share() {
+    let Some(guest) = Adders::new() else { return };
+    let (_, thread) = guest.process(0);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    guest.pool.commit(32 * PAGE, PAGE).unwrap();
+    let shared = KernelMemory {
+        alone: VIEW,
+        shared: VIEW,
+    };
+    assert_eq!(
+        guest.guests.memory(),
+        shared,
+        "the queue's and the code's piece is shared"
+    );
+    guest.pool.give_back(32 * PAGE, VIEW).unwrap();
+    assert_eq!(
+        guest.guests.memory(),
+        KernelMemory {
+            alone: 0,
+            shared: VIEW
+        }
+    );
 }
