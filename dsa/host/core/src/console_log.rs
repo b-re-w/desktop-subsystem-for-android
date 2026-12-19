@@ -6,16 +6,10 @@
 //! file over a limit first moves it to `<name>.1`, replacing the copy before, so a noisy guest
 //! costs at most two boots' worth of disk.
 
-use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The one older copy of `path`: the same name with `.1` added.
-pub fn old_copy_path(path: &Path) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(".1");
-    PathBuf::from(name)
-}
+pub use crate::log_file::{old_copy_path, rotate_if_large};
 
 /// The console log and its older copy as they are named in a user's diagnostics: each name
 /// with the file it is.
@@ -24,27 +18,6 @@ pub fn diagnostic_files(console_log: &Path) -> [(&'static str, PathBuf); 2] {
         ("host/android-console.log", console_log.to_path_buf()),
         ("host/android-console.1.log", old_copy_path(console_log)),
     ]
-}
-
-/// Moves `path` to [`old_copy_path`] when it is larger than `limit` bytes, replacing the
-/// copy there. Returns whether it did. A missing file is not an error.
-pub fn rotate_if_large(path: &Path, limit: u64) -> io::Result<bool> {
-    let size = match std::fs::metadata(path) {
-        Ok(metadata) => metadata.len(),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error),
-    };
-    if size <= limit {
-        return Ok(false);
-    }
-    let old = old_copy_path(path);
-    match std::fs::remove_file(&old) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    std::fs::rename(path, &old)?;
-    Ok(true)
 }
 
 /// `time` as an ISO 8601 UTC timestamp to the second, such as `2026-10-17T19:47:05Z`.

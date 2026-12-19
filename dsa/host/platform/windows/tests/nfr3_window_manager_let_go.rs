@@ -70,7 +70,9 @@ fn nfr3_task_window_surfaces_tell_the_trim_once_when_they_let_memory_go_and_neve
 
     // A frame texture and a window's swapchains made, used and kept: nothing let go.
     let texture = gpu.shared_texture(64, 64).expect("a frame texture");
-    let mut surfaces = WindowSurfaces::new(1, Arc::clone(&gpu), None).expect("the surfaces");
+    let mut surfaces =
+        WindowSurfaces::new(1, Arc::clone(&gpu), None, &dsa_host_core::DISPLAY_MODEL)
+            .expect("the surfaces");
     call(&mut surfaces, SURFACE_OP_FILL, (1, 1));
     call(&mut surfaces, SURFACE_OP_SPLASH, (200, 100));
     for _ in 0..10 {
@@ -104,7 +106,9 @@ fn nfr3_task_window_surfaces_tell_the_trim_once_when_they_let_memory_go_and_neve
     assert!(!let_go(&gpu, &bell, &mut seen), "nothing was left to go");
 
     // A window program whose connection ends without a release lets them go when they drop.
-    let mut surfaces = WindowSurfaces::new(1, Arc::clone(&gpu), None).expect("the surfaces");
+    let mut surfaces =
+        WindowSurfaces::new(1, Arc::clone(&gpu), None, &dsa_host_core::DISPLAY_MODEL)
+            .expect("the surfaces");
     call(&mut surfaces, SURFACE_OP_FILL, (1, 1));
     assert!(!let_go(&gpu, &bell, &mut seen));
     drop(surfaces);

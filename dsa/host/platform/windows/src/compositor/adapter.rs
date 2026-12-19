@@ -43,24 +43,7 @@ pub type PostCallbackFn = unsafe extern "C" fn(
 /// Function pointer type for color buffer post notifications.
 pub type ColorBufferPostFn = unsafe extern "C" fn(context: *mut c_void, color_buffer_id: u32);
 
-/// Where each display's frames go.
-///
-/// Both calls come from the renderer's presentation thread, one display at a time: first
-/// [`DisplaySink::target`] for a frame, then, once the frame has been copied,
-/// [`DisplaySink::frame`].
-pub trait DisplaySink: Send + Sync {
-    /// The shared NT handle of a Direct3D 11 texture of exactly `width` x `height` pixels in
-    /// `DXGI_FORMAT_R8G8B8A8_UNORM` to copy the display's new frame into, or `None` to drop
-    /// the frame. The size is the guest's buffer's, which stays at the largest size the task
-    /// can have while its window is resized. The handle must stay open until a later call
-    /// for the same display returns something else.
-    fn target(&self, display_id: u32, width: u32, height: u32) -> Option<isize>;
-
-    /// The frame is in the texture, filling its top-left `content` pixels, and the GPU has
-    /// finished copying it. The texture is not written again for this display until this
-    /// returns.
-    fn frame(&self, display_id: u32, content: (u32, u32));
-}
+pub use super::frames::DisplaySink;
 
 /// What can hand display frames to a [`DisplaySink`].
 pub trait DisplayPresenter: Send + Sync {

@@ -180,7 +180,7 @@ pub mod root_approval;
 pub use dsx_files::safe_fs;
 pub use dsx_files::safe_paths;
 #[cfg(windows)]
-pub mod scheduling;
+pub use dsx_window::scheduling;
 #[cfg(windows)]
 pub mod scm;
 #[cfg(windows)]
@@ -195,7 +195,7 @@ pub mod start_menu;
 #[cfg(windows)]
 pub(crate) mod stop_event;
 pub mod ui_automation;
-pub mod ui_language;
+pub use dsx_base::ui_language::host as ui_language;
 pub mod uninstall;
 #[cfg(windows)]
 pub mod user_data_folder;
@@ -214,4 +214,6 @@ pub mod vulkan_driver;
 #[cfg(windows)]
 pub mod window_manager;
 #[cfg(windows)]
-pub mod window_monitors;
+pub use dsx_window::window_monitors;
+pub mod window_names;
+pub use dsx_base::windows_build;

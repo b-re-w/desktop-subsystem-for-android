@@ -3095,7 +3095,11 @@ impl Ui {
                     } => {
                         // Every window of the app shows the new icon at once, and the next ones
                         // too.
-                        if super::live_icon::set(icon_png, caption_icon_png) {
+                        if super::live_icon::set(
+                            &super::DSA_PROGRAM_ICONS,
+                            icon_png,
+                            caption_icon_png,
+                        ) {
                             for hwnd in self.open.values() {
                                 if let Some(data) = window_data(*hwnd) {
                                     take_live_icon(*hwnd, data, true);
@@ -3219,14 +3223,23 @@ impl Ui {
                 self.setup.drags.clone(),
             ),
             keys: KeyWindow::new(task_id, self.setup.input.clone()),
-            ime: ImeWindow::new(task_id, self.setup.input.clone(), self.setup.logger.clone()),
+            ime: ImeWindow::new(
+                task_id,
+                self.setup.input.clone(),
+                self.setup.logger.clone(),
+                &crate::window_names::DSA_WINDOW_NAMES,
+            ),
             accessibility: RefCell::new(AccessibilityWindow::new(
                 task_id,
                 size,
                 self.setup.input.clone(),
                 self.setup.tasks.clone(),
-                self.setup.accessibility.clone(),
+                self.setup.accessibility.clone().map(|connect| {
+                    Arc::new(super::accessibility::ServiceTaskTrees::new(connect))
+                        as crate::ui_automation::AppTrees
+                }),
                 self.setup.logger.clone(),
+                &crate::ui_automation::DSA_TREE_LOOKS,
             )),
             accessibility_due: Cell::new(None),
             max_client: Cell::new(None),
@@ -3338,6 +3351,7 @@ impl Ui {
             hwnd as isize,
             client,
             self.setup.logger.clone(),
+            crate::compositor::present::DSA_WINDOW_LOOKS,
         ) {
             Ok(presenter) => Some(presenter),
             Err(why) => {
@@ -3393,7 +3407,12 @@ impl Ui {
             // before the window is shown.
             if let Some(presenter) = data.presenter.borrow().as_deref() {
                 let dpi = GetDpiForWindow(hwnd).max(96);
-                presenter.show_splash(super::splash::image(ICON_ID, dpi));
+                presenter.show_splash(super::splash::image(
+                    &crate::compositor::present::DSA_WINDOW_LOOKS,
+                    &super::DSA_PROGRAM_ICONS,
+                    ICON_ID,
+                    dpi,
+                ));
             }
         }
         (self.setup.report)(FromHost::Resized {
