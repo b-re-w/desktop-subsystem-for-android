@@ -39,7 +39,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     HICON, MSG, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_SETTINGCHANGE, WNDCLASSEXW, WS_POPUP,
 };
 
-use crate::compositor::background::win::dsa_icon;
+use crate::compositor::background::dsa_icon;
 use crate::compositor::background::{opened_by_keyboard, tray_anchor};
 use crate::compositor::fluent_dialog::{self, Answer, DialogText};
 use crate::compositor::fluent_menu::{self, MenuEntry, MenuItem};

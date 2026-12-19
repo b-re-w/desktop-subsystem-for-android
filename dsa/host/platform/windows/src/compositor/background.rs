@@ -44,10 +44,10 @@ use dsa_host_core::background::{
 };
 use dsa_host_core::compositor::window_hosts::MediaButtons;
 use dsa_host_core::follower::{Reconnect, ServiceStarts};
-use dsa_host_core::host_api::{HostApiClient, UNTIL_CLOSED};
+use dsa_host_core::host_api::{BackgroundStream, ClientError, HostApiClient, UNTIL_CLOSED};
 use dsa_host_core::queue::{self, Bell, Receiver};
 use dsa_host_core::ui_language::UiLanguage;
-use dsa_transport::{Connector, Stop};
+use dsa_transport::{Closer, Connector, Stop};
 use sha2::{Digest, Sha256};
 
 use crate::compositor::fluent::glyph;
@@ -71,11 +71,71 @@ pub const MENU_STOP: u32 = 2;
 /// The menu item of the notification's first action; the others follow it.
 pub const MENU_FIRST_ACTION: u32 = 100;
 
+/// What the notification area and the media controls go by: the names of their threads and
+/// windows, the prefix of the icons' GUIDs, the program's own icon and the apps' IDs.
+#[derive(Clone, Copy)]
+pub struct TrayLooks {
+    pub names: &'static crate::window_names::WindowNames,
+    /// What every icon's GUID is made under ([`tray_guid`]).
+    pub guid_prefix: &'static str,
+    /// The PNG image of the program's own icon, for an app whose icon cannot be read: the
+    /// smallest of its sizes that is at least the given pixels, for a light taskbar when the
+    /// flag is set and a dark one otherwise.
+    pub own_icon_png: fn(u32, bool) -> Option<Vec<u8>>,
+    /// The AppUserModelID of a package's windows, which its media controls carry so the
+    /// flyout names the app.
+    pub app_id: fn(&str) -> String,
+}
+
+/// DSA's tray: DSA's window names, its GUID prefix, its tray icon and its apps' IDs.
+pub const DSA_TRAY_LOOKS: TrayLooks = TrayLooks {
+    names: &crate::window_names::DSA_WINDOW_NAMES,
+    guid_prefix: "Thisisthepy.DSA.tray.",
+    own_icon_png: dsa_tray_png,
+    app_id: crate::start_menu::app_user_model_id,
+};
+
+/// DSA's own notification area icon, in one colour: dark for a light taskbar, white for a dark
+/// one. An app whose icon cannot be read shows it.
+const TRAY_FOR_LIGHT_TASKBAR: &[u8] = include_bytes!("../../resources/icons/tray-light.ico");
+const TRAY_FOR_DARK_TASKBAR: &[u8] = include_bytes!("../../resources/icons/tray-dark.ico");
+
+/// The PNG image of DSA's own notification area icon for a light or dark taskbar: the
+/// smallest of its sizes that is at least `size` pixels, else its largest.
+fn dsa_tray_png(size: u32, light: bool) -> Option<Vec<u8>> {
+    let file = if light {
+        TRAY_FOR_LIGHT_TASKBAR
+    } else {
+        TRAY_FOR_DARK_TASKBAR
+    };
+    let images = dsa_exe_resources::parse_ico(file).ok()?;
+    let side = |image: &dsa_exe_resources::IconImage| match image.width {
+        0 => 256,
+        width => u32::from(width),
+    };
+    images
+        .iter()
+        .filter(|image| side(image) >= size)
+        .min_by_key(|image| side(image))
+        .or_else(|| images.iter().max_by_key(|image| side(image)))
+        .map(|image| image.data.clone())
+}
+
+/// DSA's own notification area icon at the size of the notification area for `window`,
+/// drawn for the taskbar's current theme; the default application icon when it cannot be
+/// read. The caller destroys it unless it is the default one, which the flag says.
+#[cfg(windows)]
+pub fn dsa_icon(
+    window: windows_sys::Win32::Foundation::HWND,
+) -> (windows_sys::Win32::UI::WindowsAndMessaging::HICON, bool) {
+    win::own_icon(window, dsa_tray_png)
+}
+
 /// The GUID of `package`'s icon in the notification area: the same for an app every time, and
 /// different for every app. It is a name-based UUID (version 5 layout) made from a SHA-256 of
-/// the package under a prefix of this program's own.
-pub fn tray_guid(package: &str) -> u128 {
-    let digest = Sha256::digest(format!("Thisisthepy.DSA.tray.{package}").as_bytes());
+/// the package under `prefix`, a prefix of this program's own ([`TrayLooks::guid_prefix`]).
+pub fn tray_guid(prefix: &str, package: &str) -> u128 {
+    let digest = Sha256::digest(format!("{prefix}{package}").as_bytes());
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest[..16]);
     bytes[6] = (bytes[6] & 0x0f) | 0x50;
@@ -613,9 +673,10 @@ enum Feed {
 /// listens. This thread, which drives the tray, sleeps until a change or something the user
 /// did rings it. Nothing wakes on a timer.
 pub fn sync(
-    connector: Box<dyn Connector>,
+    service: Box<dyn BackgroundService>,
     starts: &mut dyn ServiceStarts,
     tray: &mut dyn Tray,
+    names: &crate::window_names::WindowNames,
     stop: Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
@@ -627,12 +688,11 @@ pub fn sync(
     fed.ring(&bell);
     tray.ring_on_reports(&bell);
     let _ringing = stop.close_on_stop(bell.closer());
-    let connector = Mutex::new(connector);
     thread::scope(|scope| {
         let watching = thread::Builder::new()
-            .name("dsa-wm-background-in".into())
+            .name(names.thread("wm-background-in"))
             .spawn_scoped(scope, || {
-                watch(&connector, starts, &feed, &stop, logger.as_deref());
+                watch(&*service, starts, &feed, &stop, logger.as_deref());
                 drop(feed);
             });
         if let Err(why) = watching {
@@ -643,7 +703,7 @@ pub fn sync(
         }
         let mut seen = 0;
         loop {
-            handle_reports(&connector, tray, logger.as_deref());
+            handle_reports(&*service, tray, logger.as_deref());
             for fed in fed.try_iter() {
                 match fed {
                     Feed::Began {
@@ -714,27 +774,27 @@ pub fn sync(
 
 /// Watches the apps that run in the background until `stop`, handing what the watch says to
 /// `feed`.
+/// Watches the apps that run in the background until `stop`, handing what the watch says to
+/// `feed`.
 fn watch(
-    connector: &Mutex<Box<dyn Connector>>,
+    service: &dyn BackgroundService,
     starts: &mut dyn ServiceStarts,
     feed: &queue::Sender<Feed>,
     stop: &Stop,
     logger: Option<&CompositorLogger>,
 ) {
-    let connect = || {
-        let mut connector = connector.lock().unwrap_or_else(|e| e.into_inner());
-        HostApiClient::connect(&mut **connector, BUILD, ANSWER)
-    };
     let mut last_error = String::new();
     let mut reach = Reconnect::new(starts);
     while reach.next(stop) {
-        let watched = connect()
-            .and_then(|client| client.watch_background())
-            .and_then(|stream| stream.closer().map(|closer| (stream, closer)));
-        let (mut stream, closer) = match watched {
+        let watched = service.watch();
+        let WatchedApps {
+            apps,
+            media,
+            mut events,
+            closer,
+        } = match watched {
             Ok(watched) => watched,
             Err(error) => {
-                let error = error.to_string();
                 if error != last_error {
                     note(
                         logger,
@@ -748,13 +808,10 @@ fn watch(
             }
         };
         last_error.clear();
-        let ask_before_stop = connect()
-            .and_then(|mut client| client.settings(&dsa_host_core::android_api::SETTINGS_WIRE))
-            .ok()
-            .map(|settings| !settings.settings.stop_without_asking);
+        let ask_before_stop = service.ask_before_stop();
         let began = Feed::Began {
-            apps: std::mem::take(&mut stream.apps),
-            media: std::mem::take(&mut stream.media),
+            apps,
+            media,
             ask_before_stop,
         };
         if feed.send(began).is_err() {
@@ -762,7 +819,7 @@ fn watch(
         }
         let _closing = stop.close_on_stop(closer);
         loop {
-            match stream.next(UNTIL_CLOSED) {
+            match events.next() {
                 Ok(Some(event)) => {
                     if feed.send(Feed::Event(event)).is_err() {
                         return;
@@ -788,16 +845,90 @@ fn watch(
 
 /// Passes what the user did with the tray to the service.
 fn handle_reports(
-    connector: &Mutex<Box<dyn Connector>>,
+    service: &dyn BackgroundService,
     tray: &mut dyn Tray,
     logger: Option<&CompositorLogger>,
 ) {
     for report in tray.reports() {
-        let client = {
-            let mut connector = connector.lock().unwrap_or_else(|e| e.into_inner());
-            HostApiClient::connect(&mut **connector, BUILD, ANSWER)
-        };
-        let result = client.and_then(|mut client| match &report {
+        let result = service.report(&report);
+        if let Err(error) = result {
+            note(
+                logger,
+                &format!("what the user did with an app that runs in the background did not reach Android: {error}"),
+            );
+        }
+    }
+}
+
+/// The subsystem's service, as the tray watches the apps that run in the background and
+/// passes on what the user does with them, from two threads at once. Each call may make a
+/// connection of its own.
+pub trait BackgroundService: Send + Sync {
+    /// Starts a watch: the apps and media sessions there are now, the changes after them, and
+    /// what ends the watch.
+    fn watch(&self) -> Result<WatchedApps, String>;
+    /// Whether to ask before an app is stopped; `None` when the settings cannot be read.
+    fn ask_before_stop(&self) -> Option<bool>;
+    /// Passes on what the user did.
+    fn report(&self, report: &TrayReport) -> Result<(), String>;
+}
+
+/// A watch of the apps that run in the background, from [`BackgroundService::watch`].
+pub struct WatchedApps {
+    pub apps: Vec<BackgroundApp>,
+    pub media: Vec<MediaSession>,
+    pub events: Box<dyn BackgroundEvents>,
+    /// Ends the watch, waking the thread that waits on [`BackgroundEvents::next`].
+    pub closer: Closer,
+}
+
+/// The changes a watch of the apps that run in the background brings.
+pub trait BackgroundEvents: Send {
+    /// The next change, waiting with no time limit. `Ok(None)` means nothing came; an error
+    /// means the watch has ended, and a new one is needed.
+    fn next(&mut self) -> Result<Option<BackgroundEvent>, String>;
+}
+
+/// The apps that run in the background, through DSA's local API.
+pub struct ServiceBackground(Mutex<Box<dyn Connector>>);
+
+impl ServiceBackground {
+    pub fn new(connector: Box<dyn Connector>) -> ServiceBackground {
+        ServiceBackground(Mutex::new(connector))
+    }
+
+    /// A new connection; the connector is held only while it dials.
+    fn connect(&self) -> Result<HostApiClient, ClientError> {
+        let mut connector = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        HostApiClient::connect(&mut **connector, BUILD, ANSWER)
+    }
+}
+
+impl BackgroundService for ServiceBackground {
+    fn watch(&self) -> Result<WatchedApps, String> {
+        let watched = self
+            .connect()
+            .and_then(|client| client.watch_background())
+            .and_then(|stream| stream.closer().map(|closer| (stream, closer)));
+        let (mut stream, closer) = watched.map_err(|error| error.to_string())?;
+        Ok(WatchedApps {
+            apps: std::mem::take(&mut stream.apps),
+            media: std::mem::take(&mut stream.media),
+            events: Box::new(stream),
+            closer,
+        })
+    }
+
+    fn ask_before_stop(&self) -> Option<bool> {
+        self.connect()
+            .and_then(|mut client| client.settings(&dsa_host_core::android_api::SETTINGS_WIRE))
+            .ok()
+            .map(|settings| !settings.settings.stop_without_asking)
+    }
+
+    fn report(&self, report: &TrayReport) -> Result<(), String> {
+        let client = self.connect();
+        let result = client.and_then(|mut client| match report {
             TrayReport::Command(package, command) => client.act_on_background(package, *command),
             TrayReport::Media(package, command) => client.control_media(package, *command),
             TrayReport::NeverAskBeforeStop => {
@@ -810,12 +941,13 @@ fn handle_reports(
                     .map(|_| ())
             }
         });
-        if let Err(error) = result {
-            note(
-                logger,
-                &format!("what the user did with an app that runs in the background did not reach Android: {error}"),
-            );
-        }
+        result.map_err(|error| error.to_string())
+    }
+}
+
+impl BackgroundEvents for BackgroundStream {
+    fn next(&mut self) -> Result<Option<BackgroundEvent>, String> {
+        BackgroundStream::next(self, UNTIL_CLOSED).map_err(|error| error.to_string())
     }
 }
 
@@ -832,15 +964,18 @@ pub struct WindowsTray {
 #[cfg(windows)]
 impl WindowsTray {
     /// Starts the tray's thread.
-    pub fn open(logger: Option<Arc<CompositorLogger>>) -> Result<WindowsTray, String> {
+    pub fn open(
+        looks: TrayLooks,
+        logger: Option<Arc<CompositorLogger>>,
+    ) -> Result<WindowsTray, String> {
         let (commands, command_rx) = std::sync::mpsc::channel();
         let (report_tx, reports) = queue::channel();
         let (ready_tx, ready) = std::sync::mpsc::channel();
         let controller = Arc::new(std::sync::atomic::AtomicIsize::new(0));
         let slot = Arc::clone(&controller);
         let thread = thread::Builder::new()
-            .name("dsa-wm-tray".into())
-            .spawn(move || win::run(slot, command_rx, report_tx, ready_tx, logger))
+            .name(looks.names.thread("wm-tray"))
+            .spawn(move || win::run(looks, slot, command_rx, report_tx, ready_tx, logger))
             .map_err(|e| format!("could not start the tray's thread: {e}"))?;
         match ready.recv() {
             Ok(Ok(())) => Ok(WindowsTray {
@@ -935,11 +1070,6 @@ pub(crate) mod win {
     const NIN_SELECT: u32 = 0x0400;
     const NIN_KEYSELECT: u32 = 0x0401;
 
-    /// DSA's own notification area icon, in one colour: dark for a light taskbar, white for
-    /// a dark one. An app whose icon cannot be read shows it.
-    const TRAY_FOR_LIGHT_TASKBAR: &[u8] = include_bytes!("../../resources/icons/tray-light.ico");
-    const TRAY_FOR_DARK_TASKBAR: &[u8] = include_bytes!("../../resources/icons/tray-dark.ico");
-
     struct Icon {
         id: u32,
         app: BackgroundApp,
@@ -969,6 +1099,16 @@ pub(crate) mod win {
 
     thread_local! {
         static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+        /// What the tray of this thread goes by, apart from its state so that it can be read
+        /// while the state is borrowed.
+        static LOOKS: std::cell::Cell<Option<super::TrayLooks>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// What the tray of this thread goes by. Set before its first window is made.
+    pub(super) fn looks() -> super::TrayLooks {
+        LOOKS
+            .with(std::cell::Cell::get)
+            .expect("the tray's looks are set when its thread starts")
     }
 
     fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
@@ -996,12 +1136,14 @@ pub(crate) mod win {
     }
 
     pub(super) fn run(
+        looks: super::TrayLooks,
         slot: Arc<AtomicIsize>,
         commands: Receiver<TrayCommand>,
         reports: dsa_host_core::queue::Sender<TrayReport>,
         ready: Sender<Result<(), String>>,
         logger: Option<Arc<CompositorLogger>>,
     ) {
+        LOOKS.with(|cell| cell.set(Some(looks)));
         // SAFETY: changes this thread's DPI awareness only.
         unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         let _com = crate::start_menu::ComApartment::enter();
@@ -1015,8 +1157,10 @@ pub(crate) mod win {
                 None
             }
         };
-        let class = wide(&format!("DsaWmTray_{}", std::process::id()));
-        let media_class = wide(&format!("DsaWmMedia_{}", std::process::id()));
+        let class = looks.names.class(&format!("WmTray_{}", std::process::id()));
+        let media_class = looks
+            .names
+            .class(&format!("WmMedia_{}", std::process::id()));
         // SAFETY: the module handle of this process.
         let instance = unsafe { GetModuleHandleW(null()) };
         for (name, proc_) in [
@@ -1271,7 +1415,7 @@ pub(crate) mod win {
         data.hIcon = icon.icon;
         if icon.by_guid {
             data.uFlags |= NIF_GUID;
-            data.guidItem = GUID::from_u128(tray_guid(package));
+            data.guidItem = GUID::from_u128(tray_guid(looks().guid_prefix, package));
         }
         copy_text(&mut data.szTip, &tooltip(&icon.app));
         data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
@@ -1401,27 +1545,6 @@ pub(crate) mod win {
         status == 0 && value == 1
     }
 
-    /// The PNG image of DSA's own notification area icon for the taskbar's theme: the
-    /// smallest of its sizes that is at least `size` pixels, else its largest.
-    fn dsa_tray_png(size: u32) -> Option<Vec<u8>> {
-        let file = if taskbar_is_light() {
-            TRAY_FOR_LIGHT_TASKBAR
-        } else {
-            TRAY_FOR_DARK_TASKBAR
-        };
-        let images = dsa_exe_resources::parse_ico(file).ok()?;
-        let side = |image: &dsa_exe_resources::IconImage| match image.width {
-            0 => 256,
-            width => u32::from(width),
-        };
-        images
-            .iter()
-            .filter(|image| side(image) >= size)
-            .min_by_key(|image| side(image))
-            .or_else(|| images.iter().max_by_key(|image| side(image)))
-            .map(|image| image.data.clone())
-    }
-
     /// An icon of the notification area's size from the app's PNG, else DSA's own icon for
     /// the taskbar's theme, else the default application icon. The flag says whether it is
     /// DSA's own icon, which changes with the taskbar's theme.
@@ -1445,7 +1568,10 @@ pub(crate) mod win {
         };
         let (pixels, themed) = match decode(png) {
             Some(pixels) => (Some(pixels), false),
-            None => (dsa_tray_png(size).and_then(|png| decode(&png)), true),
+            None => (
+                (looks().own_icon_png)(size, taskbar_is_light()).and_then(|png| decode(&png)),
+                true,
+            ),
         };
         let fallback = || {
             // SAFETY: a system icon, which is never destroyed.
@@ -1466,14 +1592,15 @@ pub(crate) mod win {
         }) as u32
     }
 
-    /// DSA's own notification area icon at the size of the notification area for `window`,
-    /// drawn for the taskbar's current theme; the default application icon when it cannot be
-    /// read. The caller destroys it unless it is the default one, which the flag says.
-    pub(crate) fn dsa_icon(window: HWND) -> (HICON, bool) {
+    /// The program's own notification area icon from `png` ([`TrayLooks::own_icon_png`]) at
+    /// the size of the notification area for `window`, drawn for the taskbar's current theme;
+    /// the default application icon when it cannot be read. The caller destroys it unless it
+    /// is the default one, which the flag says.
+    pub fn own_icon(window: HWND, png: fn(u32, bool) -> Option<Vec<u8>>) -> (HICON, bool) {
         let size = small_icon_size(window);
         let pixels = crate::compositor::widgets::png::Decoder::new()
             .ok()
-            .zip(dsa_tray_png(size))
+            .zip(png(size, taskbar_is_light()))
             .and_then(|(decoder, png)| decoder.decode_straight(&png, size, size).ok());
         match pixels.and_then(|pixels| icon_from_pixels(&pixels, size)) {
             Some(icon) => (icon, true),
@@ -1731,7 +1858,7 @@ mod media {
             reports: Sender<TrayReport>,
         ) -> Result<(SystemMediaTransportControls, i64), String> {
             let fail = |what: &str, e: windows::core::Error| format!("{what}: {e}");
-            let id: Vec<u16> = crate::start_menu::app_user_model_id(package)
+            let id: Vec<u16> = (super::win::looks().app_id)(package)
                 .encode_utf16()
                 .chain(std::iter::once(0))
                 .collect();
@@ -1897,9 +2024,10 @@ mod tests {
 
     #[test]
     fn fr24_each_app_has_its_own_icon_guid_and_keeps_it() {
-        let music = tray_guid("com.example.music");
-        assert_eq!(music, tray_guid("com.example.music"));
-        assert_ne!(music, tray_guid("com.example.vpn"));
+        let prefix = DSA_TRAY_LOOKS.guid_prefix;
+        let music = tray_guid(prefix, "com.example.music");
+        assert_eq!(music, tray_guid(prefix, "com.example.music"));
+        assert_ne!(music, tray_guid(prefix, "com.example.vpn"));
         // A version 5 layout: the version nibble and the variant bits.
         let bytes = music.to_be_bytes();
         assert_eq!(bytes[6] >> 4, 5);
@@ -2188,9 +2316,10 @@ mod tests {
             let stop = stop.clone();
             thread::spawn(move || {
                 sync(
-                    Box::new(connector),
+                    Box::new(ServiceBackground::new(Box::new(connector))),
                     &mut dsa_host_core::follower::NoStarts,
                     &mut tray,
+                    &crate::window_names::DSA_WINDOW_NAMES,
                     stop,
                     None,
                 )
@@ -2274,9 +2403,10 @@ mod tests {
                     pressed,
                 };
                 sync(
-                    Box::new(connector),
+                    Box::new(ServiceBackground::new(Box::new(connector))),
                     &mut dsa_host_core::follower::NoStarts,
                     &mut linked,
+                    &crate::window_names::DSA_WINDOW_NAMES,
                     stop,
                     None,
                 )

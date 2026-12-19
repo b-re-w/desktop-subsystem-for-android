@@ -1339,21 +1339,26 @@ impl Compositor {
         thread::Builder::new()
             .name("dsa-wm-background".into())
             .spawn(move || {
-                let mut tray = match background::WindowsTray::open(logger.clone()) {
-                    Ok(tray) => tray,
-                    Err(why) => {
-                        note(
-                            logger.as_deref(),
-                            &format!("the apps that run in the background are not shown: {why}"),
-                        );
-                        return;
-                    }
-                };
+                let mut tray =
+                    match background::WindowsTray::open(background::DSA_TRAY_LOOKS, logger.clone())
+                    {
+                        Ok(tray) => tray,
+                        Err(why) => {
+                            note(
+                                logger.as_deref(),
+                                &format!(
+                                    "the apps that run in the background are not shown: {why}"
+                                ),
+                            );
+                            return;
+                        }
+                    };
                 let Some(pressed) = pressed else {
                     background::sync(
-                        connector,
+                        Box::new(background::ServiceBackground::new(connector)),
                         &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
                         &mut tray,
+                        background::DSA_TRAY_LOOKS.names,
                         stop,
                         logger,
                     );
@@ -1375,9 +1380,10 @@ impl Compositor {
                     pressed,
                 };
                 background::sync(
-                    connector,
+                    Box::new(background::ServiceBackground::new(connector)),
                     &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
                     &mut linked,
+                    background::DSA_TRAY_LOOKS.names,
                     stop,
                     logger,
                 );
