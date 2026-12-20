@@ -89,58 +89,6 @@ impl View {
         })
     }
 
-    pub(super) fn files(
-        files: &[(std::os::fd::BorrowedFd<'_>, usize)],
-        len: usize,
-        write: bool,
-    ) -> Result<Self> {
-        use std::os::fd::AsRawFd;
-        let access = match write {
-            true => libc::PROT_READ | libc::PROT_WRITE,
-            false => libc::PROT_READ,
-        };
-        // SAFETY: a new range anywhere the host chooses, which reaches nothing yet and takes no
-        // memory; nothing of this process is touched.
-        let base = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                len,
-                libc::PROT_NONE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
-                -1,
-                0,
-            )
-        };
-        if base == libc::MAP_FAILED {
-            return Err(Error::last_os_error());
-        }
-        // From here the range is the value's, and goes with it on failure.
-        let view = Self {
-            base: base.cast(),
-            len,
-        };
-        let mut at = 0;
-        for &(file, part) in files {
-            // SAFETY: a part of the range made above; the descriptor is open while this runs,
-            // and the mapping keeps the file after it is closed.
-            let mapped = unsafe {
-                libc::mmap(
-                    view.base.add(at).cast(),
-                    part,
-                    access,
-                    libc::MAP_SHARED | libc::MAP_FIXED,
-                    file.as_raw_fd(),
-                    0,
-                )
-            };
-            if mapped == libc::MAP_FAILED {
-                return Err(Error::last_os_error());
-            }
-            at += part;
-        }
-        Ok(view)
-    }
-
     pub(super) fn base(&self) -> *mut u8 {
         self.base
     }

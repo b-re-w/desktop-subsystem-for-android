@@ -116,22 +116,6 @@ impl Gathered {
         })
     }
 
-    /// Shows `files` one after the other from the view's start, the first `len` bytes of each,
-    /// shared: for reading alone, or for writing too. Every length but the last is a whole number
-    /// of pages, so each file starts where the one before ends. The descriptors stay the caller's,
-    /// who may close them once this returns: the view keeps the files for as long as it lives.
-    #[cfg(target_os = "linux")]
-    pub fn of_files(files: &[(std::os::fd::BorrowedFd<'_>, usize)], write: bool) -> Result<Self> {
-        let len = files.iter().map(|&(_, len)| len).sum::<usize>();
-        if len == 0 {
-            return Err(Error::new(ErrorKind::InvalidInput, "no bytes to show"));
-        }
-        Ok(Self {
-            host: host::View::files(files, len, write)?,
-            len,
-        })
-    }
-
     /// The first byte of the view in this process. The bytes stay there for as long as this
     /// lives.
     pub fn as_ptr(&self) -> *mut u8 {
