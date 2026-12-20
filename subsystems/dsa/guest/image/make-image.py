@@ -7455,6 +7455,7 @@ GFXSTREAM_ALLOWED_PERMS = {
 }
 SEPOLICY_FRAGMENT = HERE / "sepolicy/graphics-vsock.cil"
 CHANNELD_POLICY = HERE / "sepolicy/channeld.cil"
+DATA_FILL_POLICY = HERE / "sepolicy/data-fill.cil"
 FILES_POLICY = HERE / "sepolicy/files.cil"
 POWER_POLICY = HERE / "sepolicy/power.cil"
 GNSS_POLICY = HERE / "sepolicy/gnss.cil"
@@ -8227,6 +8228,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             if channeld_payload is not None:
                 # Its rules name the domain they declare, so they go in whole.
                 plat_patched += "\n" + CHANNELD_POLICY.read_text()
+                # Its helper that grows /data's ext4 to its partition when nothing else does.
+                plat_patched += "\n" + DATA_FILL_POLICY.read_text()
                 # The daemon's file sharing jobs, which name its program's label.
                 plat_patched += "\n" + FILES_POLICY.read_text()
                 # Root elevation: the su client, and the elevation helper, which is the

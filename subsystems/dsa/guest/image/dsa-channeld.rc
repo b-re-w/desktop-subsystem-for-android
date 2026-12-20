@@ -118,7 +118,7 @@ service dsa_data_space /vendor/bin/dsa-channeld --data-space ${ro.boot.dsa.data_
 # system that mounts with every file in it. It does nothing with the host's numbers (the kernel
 # grows /data as it fills then), nor when /data is mounted through a checkpoint, which would keep
 # a copy of what the growth writes: the next start grows it. It is started, not waited for, since
-# the boot does not need the new room. It runs as root in a domain of its own (channeld.cil),
+# the boot does not need the new room. It runs as root in a domain of its own (data-fill.cil),
 # whose one capability is SYS_RESOURCE, which the resize asks for.
 service dsa_data_fill /vendor/bin/dsa-channeld --data-fill ${ro.boot.dsa.data_space:-}
     user root

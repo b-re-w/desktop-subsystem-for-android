@@ -17,6 +17,12 @@
 //! one. Nothing is copied, and the new groups' inode tables are zeroed with the disk's "write
 //! zeroes", which a disk that is a sparse file keeps as holes.
 //!
+//! Where the kernel is a program of the host, `/data` is the kernel's `hosted_data` over the
+//! ext4, which is mounted under `/mnt/vendor` ([`system::HOSTED_DATA_FOLDER`]): `/data` there
+//! reports the host's volume, not the ext4's blocks, and is not the ext4's device. So the
+//! helper reads and grows the ext4 through its own vendor folder there when it is mounted, and
+//! through `/data/vendor` otherwise.
+//!
 //! While an update is on trial, fs_mgr mounts `/data` through a checkpoint device (dm-bow)
 //! that keeps a copy of every block written over, to roll back to. A growth then would write
 //! its zeros as data and make the checkpoint keep the old blocks too, so `/data` is not grown
@@ -139,6 +145,20 @@ pub mod system {
     /// A folder of `/data` that is the vendor's, which the helper may open: the resize asks
     /// for a file of the file system, any one, and the size and device are the same for all.
     pub const DATA_FOLDER: &str = "/data/vendor";
+    /// The vendor's folder of `/data`'s ext4 on a boot on the kernel process, which mounts the
+    /// ext4 at `/mnt/vendor/dsa-data` (fstab.dsa_hosted) and the kernel's `hosted_data` over it
+    /// at `/data`: the same folder as `/data/vendor`, on the ext4 itself.
+    pub const HOSTED_DATA_FOLDER: &str = "/mnt/vendor/dsa-data/vendor";
+
+    /// The vendor's folder on `/data`'s ext4: the one under the kernel's `hosted_data` when
+    /// there is one, else `/data`'s own.
+    fn folder() -> &'static str {
+        if std::fs::symlink_metadata(HOSTED_DATA_FOLDER).is_ok_and(|m| m.is_dir()) {
+            HOSTED_DATA_FOLDER
+        } else {
+            DATA_FOLDER
+        }
+    }
 
     /// `EXT4_IOC_RESIZE_FS`, `_IOW('f', 16, __u64)`: grows a mounted ext4 to a block count.
     pub const EXT4_IOC_RESIZE_FS: u32 = 0x4008_6610;
@@ -148,7 +168,7 @@ pub mod system {
 
     impl DataVolume for SystemData {
         fn mounted_from(&mut self) -> io::Result<u64> {
-            Ok(std::fs::metadata(DATA_FOLDER)?.dev())
+            Ok(std::fs::metadata(folder())?.dev())
         }
 
         fn partition(&mut self) -> io::Result<(u64, u64)> {
@@ -165,7 +185,7 @@ pub mod system {
         }
 
         fn blocks(&mut self) -> io::Result<(u64, u64)> {
-            let path = CString::new(DATA_FOLDER).expect("a path without a NUL");
+            let path = CString::new(folder()).expect("a path without a NUL");
             // SAFETY: zeroes are a valid statfs, which the call fills.
             let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
             // SAFETY: a NUL-terminated path and a pointer to a statfs.
@@ -181,7 +201,7 @@ pub mod system {
             let folder = std::fs::OpenOptions::new()
                 .read(true)
                 .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
-                .open(DATA_FOLDER)?;
+                .open(folder())?;
             // SAFETY: an open folder of the file system and a pointer to the block count.
             let done = unsafe {
                 libc::ioctl(
