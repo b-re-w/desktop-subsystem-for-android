@@ -3824,6 +3824,20 @@ DIRECT_MAPPED_FSTAB_HEADER = """\
 # program of the host has the host's memory, which the host compresses and pages out itself: a zram
 # in the guest would keep a second, compressed copy of what the host already manages, and pin it.
 # So this table has no swap entry, and dsa-memory.rc turns zram on only for the VM's tables.
+#
+# /data differs too. The kernel's /data is its hosted_data file system: an ext4 on the user's disk
+# keeps the names, owners, labels and lengths of the files, and what each regular file holds is
+# a file of its own in a folder of the host's, stored as ext4 stores it (encrypted by the file's
+# own key), so a file's bytes are on the host once and the disk holds none of them. So userdata's
+# ext4 mounts at HOSTED_DATA_LOWER, with every option and flag fstab.dsa gives /data (the checks,
+# quotas, reserved room, checkpoint and file encryption are ext4's), and hosted_data mounts over
+# it at /data, naming the folder of contents (HOSTED_DATA_CONTENTS, the host's user disk folder
+# and the folder beside its disk). Its file encryption flag tells vold how /data is encrypted;
+# the requests that set the keys and rules go through to the ext4. Nothing mounts the ext4 with
+# inlinecrypt, which hosted_data cannot pass through. The mount point is under /mnt/vendor, which
+# vold's sweep of /mnt leaves alone; fs_mgr makes it when it mounts.
+HOSTED_DATA_LOWER = "/mnt/vendor/dsa-data"
+HOSTED_DATA_CONTENTS = "user/contents"
 HOSTED_FSTAB_SUFFIX = "dsa_hosted"
 HOSTED_FSTAB = f"fstab.{HOSTED_FSTAB_SUFFIX}"
 HOSTED_FSTAB_HEADER = """\
@@ -3831,7 +3845,23 @@ HOSTED_FSTAB_HEADER = """\
 # make-image.py: the logical partitions mount as in the direct-mapped mode's table (dax=always and
 # without dm-verity, but odm, which keeps dm-verity so first stage init checks the verified boot
 # data), and there is no swap: the guest's memory is the host's, which the host compresses itself.
+# /data is the kernel's hosted_data over userdata's ext4, which mounts at /mnt/vendor/dsa-data with
+# fstab.dsa's options for /data: what each file holds is in a folder of the host's, not on the disk.
 """
+
+
+def hosted_data_entries(fields):
+    """The two entries of a boot on the kernel process for fstab.dsa's /data entry `fields`: userdata's
+    ext4 at HOSTED_DATA_LOWER, as fstab.dsa mounts it at /data, then hosted_data over it at /data."""
+    device, _, kind, options, flags = fields
+    if "inlinecrypt" in options.split(","):
+        raise ValueError("fstab.dsa mounts /data with inlinecrypt, which hosted_data cannot pass through")
+    encryption = [f for f in flags.split(",") if f.split("=", 1)[0] == "fileencryption"]
+    own = [o for o in options.split(",") if o in ("nodev", "noatime", "nosuid")]
+    data_flags = ["latemount"] + encryption
+    return [f"{device} {HOSTED_DATA_LOWER} {kind} {options} {flags}\n",
+            f"{HOSTED_DATA_LOWER} /data hosted_data {','.join(own + ['contents=' + HOSTED_DATA_CONTENTS])} "
+            f"{','.join(data_flags)}\n"]
 
 
 def hosted_fstab(text):
@@ -3840,7 +3870,11 @@ def hosted_fstab(text):
     mapped = direct_mapped_fstab(text)[len(DIRECT_MAPPED_FSTAB_HEADER):]
     for line in mapped.splitlines(keepends=True):
         fields = line.split()
-        if line.startswith("#") or len(fields) < 3 or fields[2] != "swap":
+        if line.startswith("#") or len(fields) < 3:
+            lines.append(line)
+        elif fields[1] == "/data" and len(fields) == 5:
+            lines.extend(hosted_data_entries(fields))
+        elif fields[2] != "swap":
             lines.append(line)
     return "".join(lines)
 
@@ -3940,9 +3974,14 @@ def direct_mapped_problems(names, read, entry):
             problems.append(f"{hosted} is missing, so a boot on the kernel process finds no mount table")
         elif read(hosted).decode(errors="replace") != hosted_fstab(read(normal).decode(errors="replace")):
             problems.append(f"{hosted} is not the kernel process's table made from {normal}")
-        elif any(len(line.split()) > 2 and line.split()[2] == "swap" and not line.startswith("#")
-                 for line in read(hosted).decode(errors="replace").splitlines()):
-            problems.append(f"{hosted} swaps, which keeps a second copy of the host's memory")
+        else:
+            entries = [line.split() for line in read(hosted).decode(errors="replace").splitlines()
+                       if len(line.split()) > 2 and not line.startswith("#")]
+            if any(e[2] == "swap" for e in entries):
+                problems.append(f"{hosted} swaps, which keeps a second copy of the host's memory")
+            if [e[2] for e in entries if e[1] == "/data"] != ["hosted_data"]:
+                problems.append(f"{hosted} does not mount /data as hosted_data, so every file's bytes "
+                                "would be kept in the user's disk")
     if MISC_INFO in names:
         info = read(MISC_INFO).decode(errors="replace").splitlines()
         settings = dict(line.split("=", 1) for line in info if "=" in line)
@@ -7527,6 +7566,7 @@ GRAPHICS_MEMORY_POLICY = HERE / "sepolicy/graphics-memory.cil"
 AUDIO_POLICY = HERE / "sepolicy/audio.cil"
 ADB_POLICY = HERE / "sepolicy/adb.cil"
 KERNEL_POLICY = HERE / "sepolicy/kernel.cil"
+HOSTED_DATA_POLICY = HERE / "sepolicy/hosted-data.cil"
 POWER_OFF_POLICY = HERE / "sepolicy/power-off.cil"
 ARM_TRANSLATION_POLICY = HERE / "sepolicy/arm-translation.cil"
 GAPPS_POLICY = HERE / "sepolicy/gapps.cil"
@@ -8250,6 +8290,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             plat_patched += "\n" + ADB_POLICY.read_text()
             # The kernel thread whose devtmpfs nodes nothing uses.
             plat_patched += "\n" + KERNEL_POLICY.read_text()
+            # /data on the kernel process: hosted_data labeled as ext4, over the ext4's folder.
+            plat_patched += "\n" + HOSTED_DATA_POLICY.read_text()
             plat_patched += "\n" + POWER_OFF_POLICY.read_text()
             # init mounting a user's ARM translation package over /system.
             plat_patched += "\n" + ARM_TRANSLATION_POLICY.read_text()
