@@ -101,7 +101,7 @@ bcdedit에 "hypervisorlaunchtype Off"가 보이면 관리자 권한으로 "bcded
     <value>부팅 구성이 하이퍼바이저가 시작되지 않게 막고 있습니다("hypervisorlaunchtype Off"). 관리자 권한으로 "bcdedit /set hypervisorlaunchtype auto"를 실행하십시오.</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
-    <value>Android가 시작할 때 쓰는 설정이 올바르지 않습니다. DSA를 업데이트하거나 다시 설치하세요.</value>
+    <value>Android가 시작할 때 쓰는 설정이 올바르지 않습니다. DSA를 업데이트하거나 다시 설치하십시오.</value>
   </data>
   <data name="LastReason_OutOfMemory" xml:space="preserve">
     <value>메모리가 부족해 Android를 시작할 수 없습니다. 다른 앱을 닫고 다시 시도하십시오.</value>
