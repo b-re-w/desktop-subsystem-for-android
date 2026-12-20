@@ -738,19 +738,6 @@
                       Execute="deferred"
                       Impersonate="no"
                       Return="ignore" />
-        <!-- Earlier versions registered their Hyper-V socket ports for the whole machine,
-             under Virtualization in HKLM: the package five of them, the service eight at every
-             start. Nothing is registered now; each VM's own document says who may use each
-             port. On every install, upgrade, repair and uninstall the package's own dsa-hostd
-             removes those keys: only DSA's service IDs, and only where the name DSA wrote is
-             still there, so another program's key for the same port stays. A key already gone
-             is no error, and nothing it finds fails the installation. -->
-        <CustomAction Id="RemoveHvSocketRegistrations"
-                      BinaryRef="StopProgramsHost"
-                      ExeCommand="remove-hvsocket-registrations"
-                      Execute="deferred"
-                      Impersonate="no"
-                      Return="ignore" />
         <!-- The service's settings, logs and tmp folder in DATAFOLDER are not files of this
              package either. A users folder, where the first releases kept each user's Android
              disk, stays if a disk could not be moved out of it. -->
@@ -966,9 +953,6 @@
             <Custom Action="NgenInstallApkInstaller" After="NgenRollbackApkInstaller" Condition="$ApkInstallerExe=3" />
             <Custom Action="NgenUninstallSettings" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND ?SettingsExe=3 AND $SettingsExe=2" />
             <Custom Action="NgenUninstallApkInstaller" After="NgenUninstallSettings" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND ?ApkInstallerExe=3 AND $ApkInstallerExe=2" />
-            <!-- After the old service has stopped, so it cannot register again, and before the
-                 new one starts. Not while a newer version removes this one: it does this itself. -->
-            <Custom Action="RemoveHvSocketRegistrations" After="StopPrograms" Condition="NOT UPGRADINGPRODUCTCODE" />
             <!-- Only when the user or the command line said yes, and dsa is being installed.
                  Then a restart is recommended, never made: REBOOT is ReallySuppress, so the
                  installation ends with 3010 and setup.exe asks. -->
