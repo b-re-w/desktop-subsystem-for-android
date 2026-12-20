@@ -287,6 +287,7 @@ void hosted_space_around(struct vm_area_struct *vma, unsigned long address)
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE
 void update_mmu_cache_pmd(struct vm_area_struct *vma, unsigned long address, pmd_t *pmdp)
 {
+	hosted_code_mapped_pmd(vma, pmdp);
 	hosted_space_sync(vma->vm_mm, address & PMD_MASK, (address & PMD_MASK) + PMD_SIZE);
 }
 #endif
@@ -294,6 +295,7 @@ void update_mmu_cache_pmd(struct vm_area_struct *vma, unsigned long address, pmd
 void update_mmu_cache_range(struct vm_fault *fault, struct vm_area_struct *vma,
 			    unsigned long address, pte_t *ptep, unsigned int count)
 {
+	hosted_code_mapped(vma, ptep, count);
 	hosted_space_sync(vma->vm_mm, address, address + ((unsigned long)count << PAGE_SHIFT));
 }
 

@@ -26,7 +26,7 @@
 static unsigned long hosted_irq_none;
 unsigned long *hosted_irq_pending = &hosted_irq_none;
 
-struct pt_regs hosted_kernel_regs;
+struct pt_regs hosted_kernel_regs = HOSTED_KERNEL_REGS_INIT;
 
 /*
  * As a machine's power button: the guest's own program for it ends the programs and writes what
@@ -111,7 +111,7 @@ void hosted_irq_deliver_pending(void)
 
 /*
  * The host brought the processor here from the kernel's own code, which ran with interrupts
- * on, and turned them off (kernel/interrupt.S). `regs` is what that code had. The interrupts
+ * on, and turned them off (kernel/interrupt_<cpu>.S). `regs` is what that code had. The interrupts
  * are handled, and the task that ran gives way here if another should run, as it does when a
  * machine's interrupt returns to the kernel. It returns with interrupts off, and the code it
  * came from goes on.
@@ -140,7 +140,7 @@ void arch_irq_work_raise(void)
 	local_irq_restore(flags);
 }
 
-/* Where the kernel's own code takes an interrupt (kernel/interrupt.S). */
+/* Where the kernel's own code takes an interrupt (kernel/interrupt_<cpu>.S). */
 void hosted_interrupt_entry(void);
 void hosted_interrupt_on(void);
 void hosted_interrupt_out(void);

@@ -179,11 +179,43 @@ impl DirectMappedImages {
 
     /// Makes the copy of the image `version` in `dir` again, now, for a boot whose check found
     /// the copy does not pass while the image's own disk does
-    /// ([`crate::verified_boot::Verifier::verify_remaking`]). It runs on the caller's thread,
+    /// (`dsa_host_vm::verified_boot::Verifier::verify_remaking`). It runs on the caller's thread,
     /// as part of that start, after whatever the background thread is doing with the store.
     /// A copy that cannot be made is not tried again until the service restarts, so that start
     /// and later ones boot the image's own disk.
     pub fn remake(&self, version: &str, dir: &Path) -> Result<(), String> {
+        self.make_now(
+            version,
+            dir,
+            "did not pass verified boot while the image's own disk did",
+        )
+    }
+
+    /// The checked copy of the image `version` in `dir` and the image's support for it, for a
+    /// boot that has no other disk to start from: a kernel that is a program of the host reads
+    /// only the copy. A copy that is not made yet is made now, on the caller's thread, as part
+    /// of that start.
+    pub fn boot_disk_made(
+        &self,
+        version: &str,
+        dir: &Path,
+    ) -> Result<(Ready, ImageSupport), String> {
+        match self.boot_disk(version, dir) {
+            Ok(found) => return Ok(found),
+            Err(why) if self.has_failed(version) => return Err(why),
+            Err(_) => {}
+        }
+        self.make_now(version, dir, "is not made and checked yet")?;
+        self.boot_disk(version, dir)
+    }
+
+    fn has_failed(&self, version: &str) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.failed.contains(version)
+    }
+
+    /// Makes the copy of the image `version` in `dir` now; `because` says why, for the log.
+    fn make_now(&self, version: &str, dir: &Path, because: &str) -> Result<(), String> {
         let log = &self.log;
         let support = ImageSupport::from_image_dir(dir).ok_or_else(|| {
             format!("the image {version} has no direct-mapped system disk this host makes")
@@ -195,8 +227,8 @@ impl DirectMappedImages {
             state.checked.remove(version);
         }
         log(&format!(
-            "direct-mapped: the system disk copy of {version} did not pass verified boot while \
-             the image's own disk did; making it again from {} before Android starts",
+            "direct-mapped: the system disk copy of {version} {because}; making it from {} \
+             before Android starts",
             source.display()
         ));
         self.set_checking(Some(version));
@@ -236,7 +268,7 @@ impl DirectMappedImages {
 
     /// Gives up the copy of the image `version` for this run of the service: a start found it
     /// does not pass and could not make it sound again
-    /// ([`crate::verified_boot::CheckedBoot::OwnDisk`]), and boots the image's own disk. Later
+    /// (`dsa_host_vm::verified_boot::CheckedBoot::OwnDisk`), and boots the image's own disk. Later
     /// starts do the same at once, without making the copy again, until the service restarts.
     /// `why` goes to the log.
     pub fn give_up(&self, version: &str, why: &str) {

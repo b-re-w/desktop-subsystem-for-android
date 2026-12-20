@@ -6,7 +6,7 @@
 
 /*
  * What the die notifiers are told of: an oops, and a debug exception of a process's code, which
- * the breakpoints of perf's events look at first (kernel/hw_breakpoint.c).
+ * the breakpoints of perf's events look at first (kernel/hw_breakpoint_<cpu>.c).
  */
 enum die_val {
 	DIE_UNUSED,

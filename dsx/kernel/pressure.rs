@@ -25,10 +25,17 @@ pub const OPENER: &str = "DSX_PRESSURE_OPENER";
 pub const OPEN_GROUP: u8 = 0;
 /// The host's pressure file of all its programs.
 pub const OPEN_HOST: u8 = 1;
+/// Not a file: whether the other end of the connected Unix socket that comes with the byte is
+/// the host's own service (root). The opener is outside the container's user namespace, where
+/// Linux shows every user as who it is; inside, root and every other user the namespace does
+/// not map show as one. It answers 0 for the service, and an error number for anyone else.
+pub const CHECK_SERVICE: u8 = 2;
 
 #[cfg(target_os = "linux")]
 #[path = "pressure.linux.rs"]
 mod host;
+#[cfg(target_os = "linux")]
+pub(crate) use host::service_at;
 #[cfg(not(target_os = "linux"))]
 mod host {
     //! This host tells no figures of its own yet: the kernel's own stand.

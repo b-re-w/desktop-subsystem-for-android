@@ -75,6 +75,15 @@ struct hosted_host {
 	 *
 	 * guest_run also returns, with HOSTED_LEFT_INTERRUPT, when an interrupt waits: before
 	 * the code runs if one waits already, and out of the running code when one arrives.
+	 *
+	 * With HOSTED_LEFT_FAULT, `left` says which exception: on x86-64 its vector in detail, and
+	 * for the debug exception (1) DR6's bits in address; on ARM64 its syndrome (ESR) in detail
+	 * and the address it was about (FAR) in address, 0 where the exception has none.
+	 *
+	 * On ARM64 the registers are struct pt_regs (x0 to x30, sp, pc, pstate, orig_x0 and
+	 * syscallno), then TPIDR_EL0 and TPIDR2_EL0. The word at x0 takes a system call's result.
+	 * When the thread leaves for a system call, the host writes x0 to x5, x8 and pc, and
+	 * nothing else: it never writes orig_x0 or syscallno, which are the kernel's to keep.
 	 */
 	unsigned long (*guest_open)(unsigned long space);
 	void (*guest_close)(unsigned long thread);
@@ -87,8 +96,12 @@ struct hosted_host {
 	unsigned long user_start;
 	unsigned long user_end;
 	/*
-	 * A thread's extended state: its floating point and vector registers, as an XSAVE area
-	 * in the standard form, which is what a signal's frame holds.
+	 * A thread's extended state: its floating point and vector registers, as a signal's frame
+	 * holds them. On x86-64 that is an XSAVE area in the standard form. On ARM64 it is records
+	 * of struct sigcontext's reserved space, one after another, each with its magic and size as
+	 * ARM64's Linux writes them: fpsimd_context first, then those of SVE, SME's ZA and ZT, and
+	 * FPMR, as the thread has them, and no record of another kind and no end record. Each record's
+	 * size is a multiple of 16, and `features` is 0.
 	 *
 	 * guest_extended writes it into the kernel's memory at physical address `at`, where
 	 * `capacity` bytes are free, writes which parts the area has (the bits of XCR0) to
@@ -172,7 +185,8 @@ struct hosted_host {
 	long (*file_list)(unsigned long open, unsigned long from, char *names, unsigned long room);
 	/*
 	 * When an instruction from `from` up to `to` touches memory that is not there, the
-	 * processor goes on at `at`, with what it had in its registers except for rsi. Any other
+	 * processor goes on at `at`, with what it had in its registers except for the second
+	 * argument's (rsi on x86-64, x1 on ARM64), which the host may change. Any other
 	 * such touch by the kernel's code ends the kernel. The kernel says it once.
 	 */
 	void (*fault_continue)(unsigned long from, unsigned long to, unsigned long at);
@@ -462,12 +476,20 @@ struct hosted_host {
 	 * processor takes interrupts again; `out`, `flags` and `ret` are its last three
 	 * instructions. A processor at one of those is not given a second record. The kernel says
 	 * it once, before it first takes interrupts.
+	 *
+	 * On ARM64 the host writes the address 16 bytes below the stack pointer and the record,
+	 * with the condition flags in pstate, below that. `out` and `flags` are the same
+	 * instruction, from which the address to go on at is still 16 bytes below the stack pointer;
+	 * at `ret` it is in x15.
 	 */
 	void (*interrupt_entry)(unsigned long entry, unsigned long on, unsigned long out, unsigned long flags, unsigned long ret);
 	/*
 	 * The debug registers of the guest thread `thread`, as the HOSTED_DEBUG_WORDS words at
-	 * `registers`: DR0 to DR3, the addresses of its four breakpoints, and DR7, which of them are
-	 * on and what each watches. The thread has them from its next run on, wherever it runs, and
+	 * `registers`: on x86-64 DR0 to DR3, the addresses of its four breakpoints, and DR7, which
+	 * of them are on and what each watches; on ARM64 64 words, each breakpoint's value and
+	 * control register (DBGBVR<n>_EL1, DBGBCR<n>_EL1) for sixteen, then each watchpoint's
+	 * (DBGWVR<n>_EL1, DBGWCR<n>_EL1) for sixteen, in pairs, with those the processor does not
+	 * have at 0. The thread has them from its next run on, wherever it runs, and
 	 * a thread starts with none. Returns 0, with the thread as it was, when the thread is gone
 	 * or its processor does not take the values.
 	 */
@@ -618,6 +640,22 @@ struct hosted_host {
 	 */
 	unsigned long (*device_news)(unsigned long *objects, unsigned long capacity);
 	/*
+	 * What the host's processor is, for a kernel of ARM64: its 64 ID registers (op0 3, op1 0,
+	 * CRn 0: MIDR_EL1, MPIDR_EL1, REVIDR_EL1, ID_AA64PFR0_EL1 and the rest), each at the place
+	 * CRm * 8 + op2 of the words at `ids`, as the processor has them for a program of the host.
+	 * What the host cannot learn of the processor, and a register it does not have, is 0.
+	 * Returns how many it wrote: 64 on ARM64, 0 on x86-64, whose processor the kernel asks itself.
+	 */
+	unsigned long (*processor_ids)(unsigned long *ids);
+	/*
+	 * The kernel wrote the instructions in the `length` bytes at `at`, of its own memory: a
+	 * processor runs them from now on, at that address or at another of the same memory, in the
+	 * kernel's code or in a guest process's. On ARM64, whose processors do not see their own writes
+	 * in the instructions they fetch, the host brings them in, as a program of the host does for
+	 * code it wrote; on x86-64 there is nothing to do.
+	 */
+	void (*code_written)(unsigned long at, unsigned long length);
+	/*
 	 * The kernel's task `task` is about to wait for guest thread `thread`, which was let go
 	 * (HOSTED_LEFT_AWAY). 1 when the thread has asked for something already, or is gone: the task
 	 * runs it again at once. Otherwise the host keeps `task` until the thread asks, then sets
@@ -688,6 +726,20 @@ struct hosted_host {
 	 * "event <KEY>=<value>" for its uevent. Its length, or a negative error number.
 	 */
 	long (*device_facts)(unsigned long minor, char *text, unsigned long capacity);
+	/*
+	 * The pointer authentication keys of guest thread `thread`, for a kernel of ARM64: the ten words
+	 * at `keys` are each key low then high, in the order APIA, APIB, APDA, APDB and APGA, and
+	 * `enabled` says which of the first four sign and authenticate pointers, a bit each in that
+	 * order (PR_PAC_APIAKEY to PR_PAC_APDBKEY). The thread has them from its next run on. 1, or 0
+	 * with the thread as it was when the thread is gone or its processor gives a guest thread no
+	 * keys of its own; always 0 on x86-64.
+	 */
+	unsigned long (*guest_keys)(unsigned long thread, const unsigned long *keys, unsigned long enabled);
+	/*
+	 * The length in bytes of the SVE vector registers a guest thread's code has, for a kernel of
+	 * ARM64: one length for every thread. 0 when a guest thread has no SVE, and on x86-64.
+	 */
+	unsigned long (*guest_vector_length)(void);
 };
 
 #endif

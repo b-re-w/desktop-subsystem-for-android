@@ -18,13 +18,13 @@
 #include <linux/signal.h>
 #include <linux/stddef.h>
 #include <linux/uaccess.h>
-#include <linux/uprobes.h>
 
 #include <asm/host.h>
 #include <asm/host_pages.h>
 #include <asm/hw_breakpoint.h>
 #include <asm/pass.h>
 #include <asm/processor.h>
+#include <asm/syscall.h>
 #include <asm/unistd.h>
 
 typedef long (*hosted_syscall_t)(unsigned long, unsigned long, unsigned long,
@@ -36,14 +36,10 @@ void hosted_regs_whole(struct task_struct *task)
 {
 	struct thread_struct *thread = &task->thread;
 
-	BUILD_BUG_ON(offsetof(struct thread_struct, fsbase) !=
-		     offsetof(struct thread_struct, regs) + sizeof(struct pt_regs));
-	BUILD_BUG_ON(offsetof(struct thread_struct, gsbase) !=
-		     offsetof(struct thread_struct, fsbase) + sizeof(unsigned long));
-	BUILD_BUG_ON(sizeof(struct pt_regs) + 2 * sizeof(unsigned long) !=
+	BUILD_BUG_ON(sizeof(struct thread_struct) - offsetof(struct thread_struct, regs) <
 		     HOSTED_REGISTERS * sizeof(unsigned long));
 
-	unsigned long result = thread->regs.ax;
+	unsigned long result = regs_return_value(&thread->regs);
 
 	if (thread->whole || !thread->guest)
 		return;
@@ -51,11 +47,11 @@ void hosted_regs_whole(struct task_struct *task)
 	if (hosted_host->guest_registers(thread->guest, (unsigned long *)&thread->regs))
 		thread->whole = true;
 	/*
-	 * The thread still holds the call's number where the result goes; what the kernel has
-	 * there is the result so far.
+	 * The thread still holds the call's number or argument where the result goes; what the
+	 * kernel has there is the result so far.
 	 */
 	if (thread->in_syscall)
-		thread->regs.ax = result;
+		syscall_set_return_value(task, &thread->regs, 0, result);
 }
 
 void hosted_regs_change(struct task_struct *task)
@@ -64,60 +60,46 @@ void hosted_regs_change(struct task_struct *task)
 	task->thread.changed = true;
 }
 
-/* The calls that read registers the host does not hand over with a call. */
-static bool needs_registers(unsigned long number)
-{
-	switch (number) {
-	case __NR_rt_sigreturn:
-	case __NR_clone:
-	case __NR_fork:
-	case __NR_vfork:
-	case __NR_sigaltstack:
-	case __NR_clone3:
-		return true;
-	}
-	return false;
-}
-
 static void guest_syscall(struct pt_regs *regs)
 {
 	bool traced = test_thread_flag(TIF_SYSCALL_TRACE);
 	bool step = test_thread_flag(TIF_SINGLESTEP);
-	unsigned long number = regs->orig_ax;
+	unsigned long arguments[6];
+	long number;
 
 	current->thread.in_syscall = true;
-	regs->ax = -ENOSYS;
-	if (traced || step || needs_registers(number))
+	hosted_syscall_enter(regs);
+	if (traced || step || hosted_syscall_needs_registers(syscall_get_nr(current, regs)))
 		hosted_regs_whole(current);
-	if (traced) {
-		if (ptrace_report_syscall_entry(regs))
-			return;
-		number = regs->orig_ax;
-	}
+	if (traced && ptrace_report_syscall_entry(regs))
+		return;
 	/*
-	 * After the debugger, as on x86-64: the filter judges the call that is made. What it says
-	 * instead of a call it refuses is in ax. It may ask another process, which may change the
-	 * call.
+	 * After the debugger, as on x86-64 and ARM64: the filter judges the call that is made. What
+	 * it says instead of a call it refuses is the result. It may ask another process, which may
+	 * change the call.
 	 */
 	if (secure_computing())
 		goto done;
-	number = regs->orig_ax;
+	number = syscall_get_nr(current, regs);
 	current_thread_info()->told = NULL;
-	if (number < hosted_syscall_count) {
+	if (number >= 0 && number < hosted_syscall_count) {
 		number = array_index_nospec(number, hosted_syscall_count);
+		syscall_get_arguments(current, regs, arguments);
 		hosted_pass_before(regs, number);
-		regs->ax = hosted_syscalls[number](regs->di, regs->si, regs->dx,
-						   regs->r10, regs->r8, regs->r9);
+		syscall_set_return_value(current, regs, 0,
+					 hosted_syscalls[number](arguments[0], arguments[1],
+								 arguments[2], arguments[3],
+								 arguments[4], arguments[5]));
 		hosted_pass_after(regs, number);
+	} else if (number != -1) {
+		/* A call the processor's Linux does not have. -1 is one a debugger took away. */
+		syscall_set_return_value(current, regs, -ENOSYS, 0);
 	}
 done:
 	/* The call was the one instruction of a step: that ends here, before the next one. */
 	if (traced || step)
 		ptrace_report_syscall_exit(regs, step);
 }
-
-/* The length of the instruction that makes a system call, to run it once more. */
-#define SYSCALL_INSTRUCTION	2
 
 static void guest_signals(struct pt_regs *regs)
 {
@@ -128,27 +110,26 @@ static void guest_signals(struct pt_regs *regs)
 	hosted_regs_whole(current);
 	handled = get_signal(&signal);
 	/* A debugger that gave the thread other registers says so here: no call is made again. */
-	if ((int)regs->orig_ax == -1)
+	if (syscall_get_nr(current, regs) == -1)
 		thread->in_syscall = false;
 	if (handled) {
 		bool step = test_thread_flag(TIF_SINGLESTEP);
 
 		/* A handler runs: the call it broke off fails, or is made again after it. */
 		if (thread->in_syscall) {
-			switch ((long)regs->ax) {
+			switch (syscall_get_return_value(current, regs)) {
 			case -ERESTART_RESTARTBLOCK:
 			case -ERESTARTNOHAND:
-				regs->ax = -EINTR;
+				syscall_set_return_value(current, regs, -EINTR, 0);
 				break;
 			case -ERESTARTSYS:
 				if (!(signal.ka.sa.sa_flags & SA_RESTART)) {
-					regs->ax = -EINTR;
+					syscall_set_return_value(current, regs, -EINTR, 0);
 					break;
 				}
 				fallthrough;
 			case -ERESTARTNOINTR:
-				regs->ax = regs->orig_ax;
-				regs->ip -= SYSCALL_INSTRUCTION;
+				hosted_syscall_again(regs, false);
 				break;
 			}
 			thread->in_syscall = false;
@@ -163,12 +144,11 @@ static void guest_signals(struct pt_regs *regs)
 	}
 	/* No handler runs: a call that a signal broke off is made again. */
 	if (thread->in_syscall) {
-		switch ((long)regs->ax) {
+		switch (syscall_get_return_value(current, regs)) {
 		case -ERESTARTNOHAND:
 		case -ERESTARTSYS:
 		case -ERESTARTNOINTR:
-			regs->ax = regs->orig_ax;
-			regs->ip -= SYSCALL_INSTRUCTION;
+			hosted_syscall_again(regs, false);
 			thread->changed = true;
 			break;
 		case -ERESTART_RESTARTBLOCK:
@@ -177,12 +157,11 @@ static void guest_signals(struct pt_regs *regs)
 			 * the host's own call: one of this kernel's is made again here instead.
 			 */
 			if (hosted_host->passes && !thread->broke) {
-				regs->orig_ax = __NR_restart_syscall;
+				hosted_syscall_here(regs);
 				thread->restart_here = true;
 				break;
 			}
-			regs->ax = __NR_restart_syscall;
-			regs->ip -= SYSCALL_INSTRUCTION;
+			hosted_syscall_again(regs, true);
 			thread->changed = true;
 			break;
 		}
@@ -191,13 +170,6 @@ static void guest_signals(struct pt_regs *regs)
 	}
 	restore_saved_sigmask();
 }
-
-/* x86-64's page fault and the bits of its error code. */
-#define HOSTED_PAGE_FAULT	14
-#define HOSTED_FAULT_PRESENT	0x1
-#define HOSTED_FAULT_WRITE	0x2
-#define HOSTED_FAULT_USER	0x4
-#define HOSTED_FAULT_FETCH	0x10
 
 static void guest_memory(struct pt_regs *regs, const struct hosted_left *left)
 {
@@ -209,12 +181,7 @@ static void guest_memory(struct pt_regs *regs, const struct hosted_left *left)
 	if (left->address >= hosted_user_start && left->address < hosted_user_end)
 		error = hosted_user_fault(left->address, left->detail, true);
 	/* What a handler reads of the fault: a page fault of user code, and how it touched. */
-	thread->trap_nr = HOSTED_PAGE_FAULT;
-	thread->cr2 = left->address;
-	thread->error_code = HOSTED_FAULT_USER |
-		(error == -EACCES ? HOSTED_FAULT_PRESENT : 0) |
-		(left->detail & HOSTED_ACCESS_WRITE ? HOSTED_FAULT_WRITE : 0) |
-		(left->detail & HOSTED_ACCESS_EXECUTE ? HOSTED_FAULT_FETCH : 0);
+	hosted_note_memory_fault(thread, left->address, left->detail, error == -EACCES);
 	switch (error) {
 	case 0:
 		return;
@@ -235,67 +202,6 @@ static void guest_memory(struct pt_regs *regs, const struct hosted_left *left)
 	}
 }
 
-/* Whether an exception is a probe's: the breakpoint it stands at, or the step past it. */
-static bool of_a_probe(struct pt_regs *regs, unsigned long vector)
-{
-#ifdef CONFIG_UPROBES
-	if (vector == 3)
-		return uprobe_pre_sstep_notifier(regs);
-	if (vector == 1)
-		return hosted_uprobe_repeats(regs) || uprobe_post_sstep_notifier(regs);
-#endif
-	return false;
-}
-
-/*
- * An exception of the processor in the process's code, as the signal x86-64 Linux sends. For the
- * debug exception, `status` is what the processor said of it, as DR6's bits.
- */
-static void guest_fault(struct pt_regs *regs, unsigned long vector, unsigned long status)
-{
-	void __user *at;
-
-	hosted_regs_whole(current);
-	if (of_a_probe(regs, vector))
-		return;
-	current->thread.trap_nr = vector;
-	current->thread.error_code = 0;
-	at = (void __user *)regs->ip;
-	switch (vector) {
-	case 0:
-		force_sig_fault(SIGFPE, FPE_INTDIV, at);
-		break;
-	case 1:
-		/*
-		 * Perf's events take the breakpoints that are theirs. A debugger's, or a step, is the
-		 * debugger's SIGTRAP; a host that says nothing of the exception has it taken for a
-		 * step, as before breakpoints.
-		 */
-		if (!hosted_debug_exception(regs, &status))
-			break;
-		force_sig_fault(SIGTRAP, status & HOSTED_DR6_TRAPS ? TRAP_HWBKPT : TRAP_TRACE, at);
-		break;
-	case 3:
-		/* Without a place or a kind, as x86-64 reports a breakpoint. */
-		force_sig(SIGTRAP);
-		break;
-	case 6:
-		force_sig_fault(SIGILL, ILL_ILLOPN, at);
-		break;
-	case 12:
-		force_sig_fault(SIGBUS, BUS_ADRERR, NULL);
-		break;
-	case 16:
-	case 19:
-		force_sig_fault(SIGFPE, FPE_FLTINV, at);
-		break;
-	case 17:
-		force_sig_fault(SIGBUS, BUS_ADRALN, NULL);
-		break;
-	default:
-		force_sig(SIGSEGV);
-	}
-}
 
 /* Give the host's new thread the extended state its maker left for it. */
 /*
@@ -402,6 +308,9 @@ void hosted_guest(void)
 			goto run;
 		}
 		hosted_pass_enter();
+		if (test_thread_flag(TIF_SINGLESTEP))
+			hosted_step_prepare(regs);
+		hosted_keys_prepare(current);
 		local_irq_disable();
 		/* The breakpoints of the processor, when the host thread has others. */
 		if (hosted_debug_owed(current)) {
@@ -455,7 +364,7 @@ run:
 
 		/* No system call: what reads the registers finds that in the call's number. */
 		if (left.reason != HOSTED_LEFT_SYSCALL)
-			regs->orig_ax = -1;
+			hosted_no_syscall(regs);
 		switch (left.reason) {
 		case HOSTED_LEFT_SYSCALL:
 			guest_syscall(regs);
@@ -464,7 +373,8 @@ run:
 			guest_memory(regs, &left);
 			break;
 		case HOSTED_LEFT_FAULT:
-			guest_fault(regs, left.detail, left.address);
+			hosted_regs_whole(current);
+			hosted_guest_fault(regs, &left);
 			break;
 		case HOSTED_LEFT_INTERRUPT:
 			break;
@@ -474,8 +384,7 @@ run:
 			break;
 		case HOSTED_LEFT_BROKEN:
 			/* As if the thread had made the call here and a signal broke it off. */
-			regs->orig_ax = left.address;
-			regs->ax = left.detail;
+			hosted_syscall_broken(regs, left.address, left.detail);
 			thread->in_syscall = true;
 			thread->broke = true;
 			if (!signal_pending(current)) {
@@ -483,12 +392,12 @@ run:
 				 * Nothing for the thread: the host's kernel makes the call again.
 				 * The thread is given all its registers back, so every one is
 				 * taken from the host first: those the run did not hand over
-				 * would otherwise go back as they were before the run.
+				 * would otherwise go back as they were before the run. The host
+				 * writes neither the call's number nor its first argument, which
+				 * hosted_syscall_broken() kept, and the result stays.
 				 */
 				hosted_regs_whole(current);
-				regs->orig_ax = left.address;
-				regs->ax = regs->orig_ax;
-				regs->ip -= SYSCALL_INSTRUCTION;
+				hosted_syscall_again(regs, false);
 				thread->changed = true;
 				thread->in_syscall = false;
 				thread->broke = false;

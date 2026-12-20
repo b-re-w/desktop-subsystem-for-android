@@ -1,10 +1,15 @@
 //! Android with its kernel as a program of this host: the session's guest launcher where there
 //! is no VM.
 //!
-//! A start puts `dsx-process-kernel` in the host's container with the image's kernel, the boot's
-//! first files and the folder of Android's disks, and gives it one named pipe for each program
-//! of the host that Android's services reach. The container is let into those folders and
-//! pipes and nothing else. What the kernel prints goes to the console log, as a VM's does.
+//! A start puts `dsx-process-kernel` in the host's container with the kernel, the boot's first
+//! files and the folders of Android's disks (`dsa_host_core::hosted_boot`), and gives it one
+//! named pipe for each program of the host that Android's services reach. The container is let
+//! into those folders and pipes and nothing else. What the kernel prints goes to the console
+//! log.
+//!
+//! The container starts the kernel in a job of this process's that ends it when the job's last
+//! handle closes, and every Android process the kernel starts is in that job too: when the
+//! service ends, however it ends, no process of Android's is left.
 //!
 //! Android's sound, microphone, video codecs, cameras and sensors have no pipe: the kernel's
 //! process uses those devices itself, as the user's own program, so Windows' privacy settings
@@ -32,11 +37,11 @@ use dsa_host_core::session::{GuestExit, GuestLauncher};
 use dsa_host_core::start_failure::FailureSide;
 use dsa_host_core::vsock_ports::device;
 use dsa_protocol::auth::BootSecret;
-use dsx_process::contain::{Contained, Container};
+use dsx_process::contain::{Contained, Container, Reachable};
 use dsx_process::sign::Signing;
 use windows_sys::Win32::System::Pipes::CreatePipe;
 
-use crate::android_vm::{write_boot_initrd, BootconfigSource, ConfigSource, TransientFile};
+use crate::android_vm::{write_boot_initrd, BootconfigSource, Prerequisite, TransientFile};
 use crate::console_log::{boot_header, ConsoleLog};
 use crate::guest_address::{pipe_name, GuestAddress, KERNEL_CONTAINER};
 use crate::guid::Guid;
@@ -61,9 +66,26 @@ const USER_DEVICES: [&str; 2] = [device::GRAPHICS, device::GRAPHICS_PROCESS];
 /// user sets there.
 pub const APP_AUDIO: &str = "app-audio";
 
-/// The name the kernel mounts the folder of Android's disks by, which is also how its command
-/// line names the files in it (`hosted_disk=system=image/system.img`).
-const DISKS: &str = "image";
+/// A folder of the host the kernel reads Android's disks from, by the name its command line
+/// gives the files in it (`hosted_disk=system=image/<file>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KernelFolder {
+    pub name: &'static str,
+    pub path: PathBuf,
+    /// Whether the kernel may write there: the user's disk is, the system disk is not.
+    pub writable: bool,
+}
+
+/// What one start boots: the guest, the folders of its disks, and what the bootconfig says of
+/// how the image was checked.
+pub struct KernelBoot {
+    pub guest: AndroidVmConfig,
+    pub folders: Vec<KernelFolder>,
+    pub bootconfig: String,
+}
+
+/// Where each start's [`KernelBoot`] comes from.
+pub type KernelConfigSource = Box<dyn FnMut() -> Result<KernelBoot, String> + Send>;
 
 /// The key of the disk Android's data is on, or why there is none, asked at each start that
 /// names that disk.
@@ -78,14 +100,15 @@ pub struct KernelLauncher {
     id: String,
     /// The SID of the user whose Android it is.
     user: String,
-    config: ConfigSource,
+    config: KernelConfigSource,
     bootconfig: BootconfigSource,
+    /// What Android cannot run without, which the session asks for: the user's window manager.
+    prerequisite: Option<Prerequisite>,
     /// Where the data disk's key comes from: none, and a start whose image names that disk
     /// fails.
     data_disk_key: Option<DataDiskKey>,
     /// `dsx-process-kernel`, beside the program of the guest's processes.
     program: PathBuf,
-    disks: PathBuf,
     console_log: PathBuf,
     boot_dir: PathBuf,
     slot: VmIdSlot,
@@ -104,6 +127,9 @@ struct Running {
     console: Arc<Mutex<ConsoleLog>>,
     /// What makes the user's sign-in for a proxy that asks for it, as long as the kernel runs.
     _signing: Signing,
+    /// What lets programs of this computer connect to what Android's apps listen on over its own
+    /// addresses, as other computers do, taken back when this goes.
+    _reachable: Reachable,
     /// What lets the container into the folders it needs, taken back when this goes.
     _admitted: Admitted,
 }
@@ -213,7 +239,7 @@ fn arguments(
     vm: &AndroidVmConfig,
     id: Guid,
     first_files: &Path,
-    disks: &Path,
+    folders: &[KernelFolder],
     by_service: bool,
     apps: Option<&Path>,
     data_disk: bool,
@@ -242,7 +268,12 @@ fn arguments(
         option("--app-programs", apps.display().to_string());
     }
     option("--icon-group", dsa_exe_resources::ICON_GROUP_ID.to_string());
-    option("--folder", format!("{DISKS}={}", disks.display()));
+    for folder in folders {
+        option(
+            "--folder",
+            format!("{}={}", folder.name, folder.path.display()),
+        );
+    }
     if data_disk {
         option("--disk-key", dsa_host_core::data_disk::DATA_DISK.to_owned());
     }
@@ -278,7 +309,7 @@ impl KernelLauncher {
         process: &KernelProcess,
         console_log: PathBuf,
         boot_dir: PathBuf,
-        config: ConfigSource,
+        config: KernelConfigSource,
         bootconfig: BootconfigSource,
     ) -> KernelLauncher {
         KernelLauncher {
@@ -286,9 +317,9 @@ impl KernelLauncher {
             user: user.to_owned(),
             config,
             bootconfig,
+            prerequisite: None,
             data_disk_key: None,
             program: process.program.clone(),
-            disks: process.disks.clone(),
             console_log,
             boot_dir,
             slot: VmIdSlot::default(),
@@ -304,13 +335,24 @@ impl KernelLauncher {
         self
     }
 
+    /// Has the session ask `prerequisite` for what Android cannot run without: it tries to
+    /// provide that, and says what is missing, if anything. Android does not start without it.
+    pub fn with_prerequisite(mut self, prerequisite: Prerequisite) -> KernelLauncher {
+        self.prerequisite = Some(prerequisite);
+        self
+    }
+
     /// Where the running guest is, for whoever listens for it.
     pub fn vm_id_slot(&self) -> VmIdSlot {
         self.slot.clone()
     }
 
     fn run(&mut self, secret: &BootSecret) -> Result<Running, String> {
-        let vm = (self.config)()?;
+        let KernelBoot {
+            guest: vm,
+            folders,
+            bootconfig: checked,
+        } = (self.config)()?;
         let id = new_id()?;
         let initrd = vm
             .initrd
@@ -345,7 +387,7 @@ impl KernelLauncher {
                 &crate::machine_user_folder::folder_sddl(&self.user),
             )?;
         }
-        let more = (self.bootconfig)(&vm);
+        let more = checked + &(self.bootconfig)(&vm);
         boot.files = Some(write_boot_initrd(
             &initrd,
             None,
@@ -376,7 +418,7 @@ impl KernelLauncher {
             &vm,
             id,
             &first_files,
-            &self.disks,
+            &folders,
             by_service,
             apps.as_deref(),
             data_disk_key.is_some(),
@@ -390,7 +432,9 @@ impl KernelLauncher {
             admitted.admit(folder, false)?;
         }
         admitted.admit(&boot.folder, false)?;
-        admitted.admit(&self.disks, true)?;
+        for folder in &folders {
+            admitted.admit(&folder.path, folder.writable)?;
+        }
         if let Some(apps) = &apps {
             admitted.admit(apps, false)?;
         }
@@ -398,6 +442,11 @@ impl KernelLauncher {
         // programs inside may not make it.
         let signing = Signing::start(&admitted.container)
             .map_err(|why| format!("the user's sign-in for proxies could not be offered: {why}"))?;
+        // An app that listens is reached from this computer too (LocalSend, KDE Connect), not only
+        // from other computers. Windows drops that otherwise, as it comes to a container.
+        let reachable = admitted.container.reachable_from_host().map_err(|why| {
+            format!("programs of this computer could not be let reach Android's apps: {why}")
+        })?;
 
         let header = boot_header(
             SystemTime::now(),
@@ -471,6 +520,7 @@ impl KernelLauncher {
             watch,
             console,
             _signing: signing,
+            _reachable: reachable,
             _admitted: admitted,
         })
     }
@@ -521,6 +571,20 @@ impl GuestLauncher for KernelLauncher {
         self.slot.set(None);
         self.running = None;
         Ok(())
+    }
+
+    /// The user's window manager is the only prerequisite, and the session hears its comings
+    /// and goings from the window manager itself.
+    fn notify_prerequisite(&mut self, _change: dsa_host_core::session::PrerequisiteChange) -> bool {
+        true
+    }
+
+    fn keeps_window_manager(&self) -> bool {
+        self.prerequisite.is_some()
+    }
+
+    fn prerequisite(&mut self) -> Option<String> {
+        self.prerequisite.as_mut().and_then(|check| check())
     }
 
     fn can_power_off(&self) -> bool {

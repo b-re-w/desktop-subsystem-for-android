@@ -179,6 +179,11 @@ impl MachineRoot {
     pub fn direct_mapped(&self) -> PathBuf {
         join(&self.0, &["direct-mapped"])
     }
+    /// Where the uncompressed copies of the system disk are kept that Android reads when its
+    /// kernel is a program of this host, which runs as the user.
+    pub fn kernel_disks(&self) -> PathBuf {
+        join(&self.0, &["kernel-disks"])
+    }
     /// Where a DSA from before kept each user's downloaded Google apps packages. Nothing is
     /// kept there now, and the service removes what it finds there as it starts.
     pub fn gapps(&self) -> PathBuf {

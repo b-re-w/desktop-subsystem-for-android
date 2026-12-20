@@ -13,7 +13,7 @@ workspace = "../../../subsystems/dsa"
 # Signed images for tests of verified boot (`verified_boot::test_image`), VHDX files
 # (`vhdx::test_image`) and disk files for tests of giving back what they do not use
 # (`disk::free_space::test_image`); no host ships them.
-test-images = []
+test-images = ["dsa-host-core/test-images"]
 
 [dependencies]
 dsa-host-core.workspace = true

@@ -174,7 +174,9 @@ pub(crate) unsafe trait Hypervisor: Sized + Send + Sync {
 
 /// What one run of a processor came to.
 pub(crate) enum Ran<L> {
-    /// The hypervisor answered something itself: the code runs on.
+    /// The hypervisor answered something itself: the code runs on. The Windows Hypervisor
+    /// Platform on ARM64 answers everything it does not hand its host without returning.
+    #[cfg_attr(all(windows, target_arch = "aarch64"), allow(dead_code))]
     Again,
     /// The code left the compartment.
     Left(L),

@@ -1,5 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0 */
 /*
- * x86-64's, read where the kernel keeps it: a guest process's programs are built against it.
+ * The host processor's, read where the kernel keeps it: x86-64's, or ARM64's. A guest
+ * process's programs are built against it.
  */
+#ifdef __aarch64__
+#include "../../../../arm64/include/uapi/asm/auxvec.h"
+#else
 #include "../../../../x86/include/uapi/asm/auxvec.h"
+#endif

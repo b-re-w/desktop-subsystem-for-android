@@ -170,6 +170,7 @@ bool hosted_page_readable(unsigned long address)
 	bool readable;
 	char byte;
 
+	address = untagged_addr(address);
 	/* Taken away meanwhile: the process touches it again. */
 	if (!hold_page(&page, address, false, false))
 		return true;
@@ -226,6 +227,8 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 {
 	bool write = what != FROM_USER;
 
+	/* A tag in the address (ARM64's top byte) is no part of where the memory is. */
+	address = untagged_addr(address);
 	while (count) {
 		unsigned long offset = offset_in_page(address);
 		unsigned long now = min(count, PAGE_SIZE - offset);
@@ -302,7 +305,7 @@ static bool word_there(struct held *page, unsigned long address, unsigned long o
 
 int futex_atomic_cmpxchg_inatomic(u32 *uval, u32 __user *uaddr, u32 oldval, u32 newval)
 {
-	unsigned long address = (unsigned long)uaddr;
+	unsigned long address = untagged_addr((unsigned long)uaddr);
 	struct held page;
 	int error = 0;
 	u32 old;
@@ -345,7 +348,7 @@ static int futex_result(int op, u32 old, u32 oparg, u32 *new)
 
 int arch_futex_atomic_op_inuser(int op, u32 oparg, int *oval, u32 __user *uaddr)
 {
-	unsigned long address = (unsigned long)uaddr;
+	unsigned long address = untagged_addr((unsigned long)uaddr);
 	u32 held = 0, expected, new;
 	struct held page;
 	int error;

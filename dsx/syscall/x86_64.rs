@@ -298,7 +298,7 @@ pub fn user_start(
 pub struct X64;
 
 #[cfg(any(
-    all(windows, target_arch = "x86_64"),
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 impl crate::tables::Format for X64 {

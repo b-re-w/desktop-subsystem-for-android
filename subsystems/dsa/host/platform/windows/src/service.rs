@@ -321,6 +321,9 @@ pub fn create_user_android(
     guest_files: Option<&Arc<GuestFiles>>,
 ) -> Result<Arc<dyn UserAndroid>, String> {
     if let Some(process) = &config.kernel_process {
+        let images = direct_mapped
+            .cloned()
+            .ok_or("the service makes no copies of the system disk to boot from")?;
         let host = Host {
             config,
             build,
@@ -329,7 +332,7 @@ pub fn create_user_android(
             power,
             guest_files,
         };
-        return create_kernel_android(host, process);
+        return create_kernel_android(host, process, images);
     }
     let user = config.user_vm(sid).map_err(|e| e.to_string())?;
     // The folder the user's Android disk is in, when it is the user's own: every file the
@@ -580,10 +583,38 @@ struct Host<'a> {
 fn create_kernel_android(
     host: Host<'_>,
     process: &crate::host_config::KernelProcess,
+    images: Arc<DirectMappedImages>,
 ) -> Result<Arc<dyn UserAndroid>, String> {
     let (config, sid) = (host.config, host.sid);
     let user = config.user_vm(sid).map_err(|e| e.to_string())?;
     let (base, owner) = (user.config, sid.to_string());
+    let next_boot = HostedBoot {
+        id: user.vm_name.clone(),
+        store: host.updates.map(|updates| Arc::clone(&updates.store)),
+        configured: config
+            .system_image
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .map(std::path::Path::to_path_buf),
+        rules: {
+            // The kernel is the configuration's, never the image's own, which is a VM's.
+            let mut rules = config.image_rules();
+            rules.kernel_names.clear();
+            rules
+        },
+        images,
+        // The hashes of the image's files are kept in the user's folder of the machine root,
+        // which only SYSTEM and Administrators write, so each is made once per file.
+        verifier: dsa_host_vm::verified_boot::Verifier::built_in(Some(
+            config
+                .machine_root()
+                .user_dir(sid)
+                .join("verified-boot.json"),
+        )),
+        user_disks: crate::hosted_disks::user_disk_folder(&base.data_disk),
+        data_disk_size_gb: user.data_disk_size_gb,
+    };
+    eprintln!("{}", next_boot.verifier.describe_key());
     let (store, key_owner) = (settings_store(config), sid.to_string());
     // The data disk's key comes from the KeyMint root key the user's credential store keeps,
     // which the computer's hardware seals.
@@ -603,9 +634,9 @@ fn create_kernel_android(
         user.console_log,
         config.machine_root().tmp(),
         Box::new(move || {
-            let mut guest = base.clone();
-            follow_monitors(&mut guest, &owner);
-            Ok(guest)
+            let mut boot = next_boot.boot(base.clone())?;
+            follow_monitors(&mut boot.guest, &owner);
+            Ok(boot)
         }),
         Box::new(move |guest: &AndroidVmConfig| {
             dsa_host_vm::bootconfig::for_boot(
@@ -620,6 +651,13 @@ fn create_kernel_android(
         }),
     )
     .with_data_disk_key(data_disk_key);
+    let launcher = if config.keep_window_manager {
+        let mut keeper =
+            WindowManagerKeeper::new(UserWindowManager::new(sid), dsa_host_core::IDENTITY);
+        launcher.with_prerequisite(Box::new(move || keeper.check(Instant::now())))
+    } else {
+        launcher
+    };
     let guest = launcher.vm_id_slot();
     let identity = BootIdentity::new(
         Arc::new(FileDeviceIdentities::new(config.settings_dir())),
@@ -634,6 +672,126 @@ fn create_kernel_android(
         identity,
         Arc::default(),
     )
+}
+
+/// What each start of a user's Android whose kernel is a program of this host boots
+/// (`dsa_host_core::hosted_boot`).
+struct HostedBoot {
+    /// The user's name for their Android, which the log goes by.
+    id: String,
+    store: Option<Arc<dsa_host_core::update::store::ImageStore>>,
+    /// The image folder the configuration names, without an update store.
+    configured: Option<std::path::PathBuf>,
+    rules: dsa_host_core::image_files::ImageRulesOwned,
+    images: Arc<DirectMappedImages>,
+    verifier: dsa_host_vm::verified_boot::Verifier,
+    /// The folder of the user's disk.
+    user_disks: std::path::PathBuf,
+    data_disk_size_gb: u32,
+}
+
+impl HostedBoot {
+    /// What the next start boots, from `guest`, the configuration's: the image current now, its
+    /// checked copy of the system disk (made now if it is not yet), the user's disk (made the
+    /// first time), and the whole of this computer's memory and processors, which the kernel
+    /// takes from Windows only as Android uses them.
+    fn boot(
+        &self,
+        mut guest: AndroidVmConfig,
+    ) -> Result<crate::kernel_process::KernelBoot, String> {
+        use crate::kernel_process::{KernelBoot, KernelFolder};
+        use dsa_host_core::hosted_boot::{self, IMAGE_FOLDER, USER_FOLDER};
+        use dsa_host_vm::verified_boot::{BootImage, CheckedBoot, MappedCopy};
+        let current = dsa_host_core::update::current::current_image(
+            self.store.as_deref(),
+            self.configured.as_deref(),
+        )?;
+        let version = current
+            .version
+            .clone()
+            .ok_or_else(|| format!("the image in {} names no version", current.dir.display()))?;
+        let files = self.rules.read(&current.dir)?;
+        let (copy, support) = self.images.boot_disk_made(&version, &current.dir)?;
+        let system_disk = files
+            .system_disk
+            .clone()
+            .unwrap_or_else(|| current.dir.join("system.vhdx"));
+        // The host is the guest's bootloader: it checks the image's first files and the copy of
+        // its system disk it is about to boot, and tells the guest how it was booted. An image
+        // that fails is not booted.
+        let image = BootImage {
+            image_dir: &current.dir,
+            kernel: &files.kernel,
+            initrd: files.initrd.as_deref(),
+            system_disk: &system_disk,
+            mapped_copy: Some(MappedCopy {
+                path: &copy.path,
+                disk: &support.system_disk,
+            }),
+        };
+        let remake = || self.images.remake(&version, &current.dir);
+        let verified = match self.verifier.verify_remaking(&image, &remake)? {
+            CheckedBoot::AsGiven(verified) => verified,
+            // The kernel reads nothing but the copy, so a copy that does not pass stops the start.
+            CheckedBoot::OwnDisk { copy_problem, .. } => {
+                self.images.give_up(&version, &copy_problem);
+                return Err(copy_problem);
+            }
+        };
+        eprintln!("{}: {}", self.id, verified.describe());
+        let data_disk = self.user_disks.join(hosted_boot::DATA_FILE);
+        let version_file = data_disk.with_extension("image-version");
+        if let Some(major) = current.android_major {
+            dsa_host_core::data_reset::erase_if_newer(&data_disk, &version_file, major)?;
+        }
+        let data_bytes =
+            crate::hosted_disks::prepare_data_disk(&self.user_disks, self.data_disk_size_gb)?;
+        if let Err(why) = std::fs::write(&version_file, &version) {
+            eprintln!("{}: recording {}: {why}", self.id, version_file.display());
+        }
+        let copy_name = copy
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| format!("{} has no name the kernel can read", copy.path.display()))?;
+        let cmdline =
+            hosted_boot::kernel_cmdline(&files.kernel_cmdline, &support, copy_name, data_bytes)?;
+        guest.kernel_cmdline = dsa_host_vm::verified_boot::strip_cmdline(&cmdline);
+        guest.kernel = files.kernel;
+        guest.initrd = files.initrd;
+        guest.image_version = Some(version);
+        // The guest sees this computer's memory and processors as its own. The kernel's memory
+        // is an address range it gives pages to only as they are used, so all of it is offered.
+        let facts = crate::power::ComputerFacts;
+        if let Some(kb) = dsx_memory::host_facts::HostFacts::physical_memory_kb(&facts) {
+            guest.memory_mb = u32::try_from(kb / 1024).unwrap_or(u32::MAX);
+        }
+        if let Ok(count) = std::thread::available_parallelism() {
+            guest.processors = u32::try_from(count.get()).unwrap_or(u32::MAX);
+        }
+        let image_folder = copy
+            .path
+            .parent()
+            .ok_or_else(|| format!("{} is in no folder", copy.path.display()))?
+            .to_path_buf();
+        let say = |line: &str| eprintln!("{}: {line}", self.id);
+        Ok(KernelBoot {
+            guest,
+            folders: vec![
+                KernelFolder {
+                    name: IMAGE_FOLDER,
+                    path: image_folder,
+                    writable: false,
+                },
+                KernelFolder {
+                    name: USER_FOLDER,
+                    path: self.user_disks.clone(),
+                    writable: true,
+                },
+            ],
+            bootconfig: verified.bootconfig_for_data(&data_disk, &say),
+        })
+    }
 }
 
 /// Has `session` use what only a guest in a VM has: ports of its own that the host connects to,
@@ -903,16 +1061,26 @@ fn serve_android(
 /// it keeps the uncompressed copy of the current image's system disk in the machine's
 /// `direct-mapped` folder, made in the background after the image was installed or downloaded
 /// and checked.
+///
+/// With the kernel as a program of this host it always runs, over the machine's `kernel-disks`
+/// folder: that kernel boots from the copy alone.
 fn start_direct_mapped(
     config: &HostConfig,
     updates: Option<&Updates>,
     build: &str,
 ) -> Option<Arc<DirectMappedImages>> {
+    let configured = config.system_image.clone();
+    let log_build = build.to_string();
+    if config.kernel_process.is_some() {
+        return Some(crate::hosted_disks::start(
+            &config.machine_root().kernel_disks(),
+            crate::pmem_disk::current_image(updates.map(|u| Arc::clone(&u.store)), configured),
+            Arc::new(move |line: &str| eprintln!("{log_build}: {line}")),
+        ));
+    }
     if !config.direct_mapped_images {
         return None;
     }
-    let configured = config.system_image.clone();
-    let log_build = build.to_string();
     Some(crate::pmem_disk::start(
         &config.machine_root().direct_mapped(),
         crate::pmem_disk::current_image(updates.map(|u| Arc::clone(&u.store)), configured),

@@ -41,9 +41,10 @@ pub(crate) mod host;
 #[cfg(target_os = "linux")]
 pub use host::{hear, Hearing};
 /// Opens a Unix socket of the host for this process's own use, as the guest's connections are
-/// opened, and says, for a program of the host, that it listens again ([`listens_name`]).
+/// opened, and says, for a program of the host, that it listens again ([`listens_name`]) and,
+/// over what that gives, when it has room again.
 #[cfg(target_os = "linux")]
-pub use host::{listening_again, open_own};
+pub use host::{listening_again, open_own, Listening};
 #[path = "served.rs"]
 pub mod served;
 #[cfg(windows)]
@@ -77,7 +78,7 @@ mod host {
     use super::{Link, Program};
     use std::sync::Arc;
 
-    pub(super) fn carry(link: &Arc<Link>, _: &Program) {
+    pub(super) fn carry(link: &Arc<Link>, _: &Program, _: Option<&Returns>) {
         link.refused();
     }
 
@@ -178,8 +179,10 @@ pub struct Program {
 /// What a program of the host that serves the guest at `place` is told to say it listens again
 /// by: the last part of its place, with `.listens` after it. The kernel's process has a pipe of
 /// that name among its own (on Windows, under `\\.\pipe\LOCAL\`), and the program opens it once
-/// and closes it right after it has begun to listen, also when it started again. `None` for a
-/// place that has no last part.
+/// and closes it right after it has begun to listen, also when it started again. On Linux the
+/// program keeps that connection for as long as it listens instead, and says over it when it has
+/// room again for a connection that found its queue full. `None` for a place that has no last
+/// part.
 pub fn listens_name(place: &str) -> Option<String> {
     let last = place.rsplit(['\\', '/']).next()?;
     (!last.is_empty()).then(|| format!("{last}.listens"))
@@ -479,6 +482,11 @@ impl Link {
     /// The host's program answered.
     fn answered(self: &Arc<Self>, carrier: Box<dyn Carrier>) {
         let _ = self.carrier.set(carrier);
+        self.taken();
+    }
+
+    /// The host's program took the connection, whose carrier is set already.
+    fn taken(self: &Arc<Self>) {
         if let Some((program, _)) = &self.program {
             program.reached();
         }
@@ -507,12 +515,15 @@ impl Link {
         self.tell();
     }
 
-    /// There is no such program, or it takes no one.
-    fn refused(&self) {
+    /// There is no such program, or it takes no one, or the guest gave up waiting for it. A
+    /// carrier that was set while it was waited for is closed.
+    fn refused(self: &Arc<Self>) {
         let mut state = self.state();
+        state.writing = false;
         state.ended = true;
         state.broken = true;
         self.lost(&mut state);
+        self.go_on(&mut state);
         drop(state);
         self.tell();
     }
@@ -918,8 +929,9 @@ pub struct Links {
     listens: Listens,
     /// Whether each of `programs` is there, by the same place.
     presences: Vec<Arc<Presence>>,
-    /// What hears each of `programs` say that it listens again, for those the host can hear.
-    _returns: Vec<host::Returns>,
+    /// What hears each of `programs` say that it listens again, by the same place, for those the
+    /// host can hear.
+    returns: Vec<Option<host::Returns>>,
 }
 
 impl Links {
@@ -949,7 +961,7 @@ impl Links {
             })
             .collect();
         let returns = (programs.iter().zip(&presences))
-            .filter_map(|(program, presence)| host::returns(program, presence))
+            .map(|(program, presence)| host::returns(program, presence))
             .collect();
         Self {
             programs: programs.to_vec(),
@@ -960,7 +972,7 @@ impl Links {
             echoes: Echoes::default(),
             listens: Listens::default(),
             presences,
-            _returns: returns,
+            returns,
         }
     }
 
@@ -1020,7 +1032,7 @@ impl Links {
             .ok_or(io::ErrorKind::NotFound)?;
         let presence = &self.presences[index];
         let link = self.begin_for(None, Some((presence.clone(), presence.listened())));
-        host::carry(&link, &self.programs[index]);
+        host::carry(&link, &self.programs[index], self.returns[index].as_ref());
         Ok(link.number)
     }
 

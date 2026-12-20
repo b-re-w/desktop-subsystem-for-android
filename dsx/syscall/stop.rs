@@ -24,7 +24,7 @@ mod host;
 pub const PLACES: usize = 4096;
 const WORDS: usize = PLACES / 64;
 #[cfg(any(
-    all(windows, target_arch = "x86_64"),
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 const _: () = assert!(crate::Compartment::MAX_THREADS <= PLACES);

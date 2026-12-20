@@ -250,11 +250,26 @@ pub trait Spaces: Sync {
     /// thread is gone or the area is not one it can have.
     fn set_extended(&self, thread: u64, at: u64, len: u64) -> bool;
 
-    /// Gives the thread the debug registers `registers`: DR0 to DR3, then DR7. It has them
-    /// from its next run on. `false`, with the thread as it was, when the thread is gone or
-    /// its processor does not take them.
-    fn set_debug(&self, _thread: u64, _registers: [u64; 5]) -> bool {
+    /// Gives the thread the debug registers `registers` ([`DEBUG_WORDS`]): on x86-64 DR0 to
+    /// DR3, then DR7; on ARM64 each breakpoint's value and control register for sixteen, then
+    /// each watchpoint's, in pairs. It has them from its next run on. `false`, with the thread
+    /// as it was, when the thread is gone or its processor does not take them.
+    fn set_debug(&self, _thread: u64, _registers: [u64; DEBUG_WORDS]) -> bool {
         false
+    }
+
+    /// Gives the ARM64 thread its pointer authentication keys ([`KEY_WORDS`]: each key low then
+    /// high, APIA, APIB, APDA, APDB and APGA) and turns on those of the first four that `enabled`
+    /// names, a bit each in that order. It has them from its next run on. `false`, with the
+    /// thread as it was, when the thread is gone or its processor gives it no keys of its own.
+    fn set_keys(&self, _thread: u64, _keys: [u64; KEY_WORDS], _enabled: u64) -> bool {
+        false
+    }
+
+    /// The length in bytes of the SVE vector registers a guest thread has: one for every
+    /// thread, 0 when a thread has no SVE.
+    fn vector_length(&self) -> u64 {
+        0
     }
 
     /// Whether the host's kernel carries out some of a guest process's calls itself, once the
@@ -400,10 +415,26 @@ pub const NARROWED_WORDS: usize = 8;
 /// EOPNOTSUPP negated, for a host that passes no call.
 const NOT_SUPPORTED: i64 = -95;
 
-/// A thread's registers as the kernel keeps them: its `struct pt_regs`, in the order x86-64
-/// programs and debuggers know, then the FS base and the GS base.
+/// A thread's registers as the kernel keeps them: its `struct pt_regs`, in the order the
+/// processor's programs and debuggers know, then its thread pointers. On x86-64 those are the
+/// FS base and the GS base; on ARM64 TPIDR_EL0 and TPIDR2_EL0.
 pub type Registers = [u64; REGISTERS];
+#[cfg(target_arch = "x86_64")]
 pub const REGISTERS: usize = 23;
+#[cfg(target_arch = "aarch64")]
+pub const REGISTERS: usize = 38;
+
+/// How many words of debug registers the kernel gives a thread ([`Spaces::set_debug`]): DR0 to
+/// DR3 and DR7 on x86-64, and on ARM64 the value and control registers of sixteen breakpoints
+/// and of sixteen watchpoints.
+#[cfg(target_arch = "x86_64")]
+pub const DEBUG_WORDS: usize = 5;
+#[cfg(target_arch = "aarch64")]
+pub const DEBUG_WORDS: usize = 64;
+
+/// How many words of pointer authentication keys the kernel gives an ARM64 thread
+/// ([`Spaces::set_keys`]): five keys of two words each.
+pub const KEY_WORDS: usize = 10;
 
 /// The operations on a word of a process ([`Spaces::user_word`]): the futex's own (`FUTEX_OP_*`),
 /// and a compare and exchange.
@@ -414,33 +445,82 @@ pub const WORD_ANDN: u32 = 3;
 pub const WORD_XOR: u32 = 4;
 pub const WORD_CMPXCHG: u32 = 16;
 
+#[cfg(target_arch = "x86_64")]
 pub const R15: usize = 0;
+#[cfg(target_arch = "x86_64")]
 pub const R14: usize = 1;
+#[cfg(target_arch = "x86_64")]
 pub const R13: usize = 2;
+#[cfg(target_arch = "x86_64")]
 pub const R12: usize = 3;
+#[cfg(target_arch = "x86_64")]
 pub const BP: usize = 4;
+#[cfg(target_arch = "x86_64")]
 pub const BX: usize = 5;
+#[cfg(target_arch = "x86_64")]
 pub const R11: usize = 6;
+#[cfg(target_arch = "x86_64")]
 pub const R10: usize = 7;
+#[cfg(target_arch = "x86_64")]
 pub const R9: usize = 8;
+#[cfg(target_arch = "x86_64")]
 pub const R8: usize = 9;
+#[cfg(target_arch = "x86_64")]
 pub const AX: usize = 10;
+#[cfg(target_arch = "x86_64")]
 pub const CX: usize = 11;
+#[cfg(target_arch = "x86_64")]
 pub const DX: usize = 12;
+#[cfg(target_arch = "x86_64")]
 pub const SI: usize = 13;
+#[cfg(target_arch = "x86_64")]
 pub const DI: usize = 14;
 /// The number of the system call the thread left for.
+#[cfg(target_arch = "x86_64")]
 pub const ORIG_AX: usize = 15;
+#[cfg(target_arch = "x86_64")]
 pub const IP: usize = 16;
+#[cfg(target_arch = "x86_64")]
 pub const CS: usize = 17;
+#[cfg(target_arch = "x86_64")]
 pub const FLAGS: usize = 18;
+#[cfg(target_arch = "x86_64")]
 pub const SP: usize = 19;
+#[cfg(target_arch = "x86_64")]
 pub const SS: usize = 20;
+#[cfg(target_arch = "x86_64")]
 pub const FS_BASE: usize = 21;
+#[cfg(target_arch = "x86_64")]
 pub const GS_BASE: usize = 22;
 
 /// Where a system call's six arguments are, in their order.
+#[cfg(target_arch = "x86_64")]
 pub const ARGUMENTS: [usize; 6] = [DI, SI, DX, R10, R8, R9];
+
+/// The places of an ARM64 thread's registers: x0 to x30 at their own number, then these.
+#[cfg(target_arch = "aarch64")]
+pub const SP: usize = 31;
+#[cfg(target_arch = "aarch64")]
+pub const PC: usize = 32;
+#[cfg(target_arch = "aarch64")]
+pub const PSTATE: usize = 33;
+/// The first argument of the system call the thread left for, which its result replaces in x0.
+/// The kernel keeps it; the host never writes it.
+#[cfg(target_arch = "aarch64")]
+pub const ORIG_X0: usize = 34;
+/// The number of that call, or -1. The kernel keeps it too.
+#[cfg(target_arch = "aarch64")]
+pub const SYSCALLNO: usize = 35;
+#[cfg(target_arch = "aarch64")]
+pub const TPIDR: usize = 36;
+#[cfg(target_arch = "aarch64")]
+pub const TPIDR2: usize = 37;
+/// Where an ARM64 system call's number is: x8.
+#[cfg(target_arch = "aarch64")]
+pub const NUMBER: usize = 8;
+/// Where an ARM64 system call's six arguments are, in their order: x0 to x5.
+#[cfg(target_arch = "aarch64")]
+pub const ARGUMENTS: [usize; 6] = [0, 1, 2, 3, 4, 5];
 
 /// Why a thread left its code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -450,10 +530,17 @@ pub enum Left {
     /// It touched `address` in a way nothing attached there allows.
     Memory { address: u64, access: Access },
     /// The processor raised the exception `vector`.
+    #[cfg(target_arch = "x86_64")]
     Fault { vector: u64 },
     /// The processor raised the debug exception (vector 1), and said of it `status`, as the
     /// bits of DR6: which breakpoint it met, or that it ran one instruction.
+    #[cfg(target_arch = "x86_64")]
     Debug { status: u64 },
+    /// The processor raised an exception, and said of it `syndrome` (ESR) and the address it
+    /// was about, `address` (FAR), 0 where the exception has none. Breakpoints, watchpoints and
+    /// steps are such exceptions too, told apart by their syndrome.
+    #[cfg(target_arch = "aarch64")]
+    Fault { syndrome: u64, address: u64 },
     /// An interrupt waits for the kernel.
     Interrupt,
     /// The thread was let go: its code runs on the host with no processor of the kernel's, and
@@ -484,9 +571,12 @@ pub enum Waited {
 /// process it is asked for fails as out of memory.
 pub struct NoSpaces;
 
-/// The addresses of an x86-64 process with four levels of page table: what a host without
-/// compartments says it gives.
+/// The addresses of a process with 48 bits of addresses (four levels of page table on x86-64,
+/// and on ARM64 with 4 KiB pages): what a host without compartments says it gives.
+#[cfg(target_arch = "x86_64")]
 pub const WHOLE: (u64, u64) = (0, 0x7fff_ffff_f000);
+#[cfg(target_arch = "aarch64")]
+pub const WHOLE: (u64, u64) = (0, 1 << 48);
 
 impl Spaces for NoSpaces {
     fn begin(&self, _memory: &Arc<Pool>) {}
