@@ -677,6 +677,26 @@ jobs:
           echo "{\"image_dir\": \"$image\", \"data_dir\": \"$RUNNER_TEMP/user\"}" > "$RUNNER_TEMP/dsa-hostd.json"
           target/release/dsa-hostd check "$RUNNER_TEMP/dsa-hostd.json"
 
+      # The programs Android runs with its kernel as a program of the Mac, signed as the
+      # package signs them (dsa-kernel.entitlements). The runner has no hypervisor, so the
+      # guest's code is not run here: that is the test on a Mac (dsx/process/tests/page_size_macos.rs).
+      - name: Build and sign the kernel's programs
+        if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
+        working-directory: dsx
+        run: |
+          cargo build --release -p dsx-process --bin dsx-process-kernel --bin dsx-process-host
+          for program in dsx-process-kernel dsx-process-host; do
+            codesign --force --sign - --options runtime \
+              --entitlements ../subsystems/dsa/host/platform/macos/packaging/dsa-kernel.entitlements \
+              "target/release/$program"
+            codesign --display --entitlements - "target/release/$program" > "$RUNNER_TEMP/$program.entitlements" 2>&1
+            for entitlement in com.apple.security.hypervisor com.apple.security.cs.allow-unsigned-executable-memory; do
+              grep -q "$entitlement" "$RUNNER_TEMP/$program.entitlements" \
+                || { echo "$program is not signed with $entitlement"; exit 1; }
+            done
+          done
+          file target/release/dsx-process-kernel target/release/dsx-process-host | tee /dev/stderr | grep -c arm64
+
       # The settings app (SwiftUI): its view models' tests against a fake dsa, then the app
       # as the package builds it, and the committed icon as iconutil reads it.
       - name: Test the settings app
