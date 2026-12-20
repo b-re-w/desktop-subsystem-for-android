@@ -47,7 +47,7 @@
     <value>Estado</value>
   </data>
   <data name="GeneralStateCard.Description" xml:space="preserve">
-    <value>Desktop Subsystem for Android™ ejecuta Android en su propia máquina virtual ligera y muestra cada aplicación en su propia ventana.</value>
+    <value>Desktop Subsystem for Android™ ejecuta el kernel de Android como un programa de este equipo y muestra cada aplicación en su propia ventana.</value>
   </data>
   <data name="StartButton.Content" xml:space="preserve">
     <value>Iniciar</value>
@@ -101,7 +101,7 @@ Si bcdedit muestra "hypervisorlaunchtype Off", ejecute "bcdedit /set hypervisorl
     <value>La configuración de arranque impide que se inicie el hipervisor ("hypervisorlaunchtype Off"). Ejecute "bcdedit /set hypervisorlaunchtype auto" como administrador.</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
-    <value>Windows rechazó la configuración de la máquina virtual de Android. Actualice o reinstale DSA.</value>
+    <value>La configuración con la que se inicia Android no es válida. Actualice o vuelva a instalar DSA.</value>
   </data>
   <data name="LastReason_OutOfMemory" xml:space="preserve">
     <value>No hay memoria suficiente para iniciar Android. Cierre otras aplicaciones e inténtelo de nuevo.</value>
@@ -257,7 +257,7 @@ Si bcdedit muestra "hypervisorlaunchtype Off", ejecute "bcdedit /set hypervisorl
     <value>En uso en este equipo</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>La RAM que ocupan ahora la máquina virtual, el administrador de ventanas, el representador de gráficos, las ventanas de apps y el servicio.</value>
+    <value>La RAM que ocupan ahora el kernel de Android y sus procesos, el administrador de ventanas, el renderizador gráfico, las ventanas de aplicaciones y el servicio.</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android no se está ejecutando, así que no ocupa memoria en este equipo.</value>
@@ -281,7 +281,7 @@ Si bcdedit muestra "hypervisorlaunchtype Off", ejecute "bcdedit /set hypervisorl
     <value>Procesos más grandes</value>
   </data>
   <data name="Role_Vm" xml:space="preserve">
-    <value>Máquina virtual (vmmem)</value>
+    <value>Kernel y procesos (dsa-kernel, dsa-process)</value>
   </data>
   <data name="Role_WindowManager" xml:space="preserve">
     <value>Administrador de ventanas</value>

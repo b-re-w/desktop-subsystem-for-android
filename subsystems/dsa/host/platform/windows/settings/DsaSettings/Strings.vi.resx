@@ -47,7 +47,7 @@
     <value>Trạng thái</value>
   </data>
   <data name="GeneralStateCard.Description" xml:space="preserve">
-    <value>Desktop Subsystem for Android™ chạy Android trong một máy ảo nhẹ riêng và hiển thị mỗi ứng dụng trong cửa sổ riêng.</value>
+    <value>Desktop Subsystem for Android™ chạy nhân Android như một chương trình của máy tính này và hiển thị mỗi ứng dụng trong cửa sổ riêng.</value>
   </data>
   <data name="StartButton.Content" xml:space="preserve">
     <value>Khởi động</value>
@@ -101,7 +101,7 @@ Nếu bcdedit hiển thị "hypervisorlaunchtype Off", hãy chạy "bcdedit /set
     <value>Cấu hình khởi động đang ngăn hypervisor khởi chạy ("hypervisorlaunchtype Off"). Hãy chạy "bcdedit /set hypervisorlaunchtype auto" với quyền quản trị.</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
-    <value>Windows đã từ chối cài đặt cho máy ảo của Android. Hãy cập nhật hoặc cài đặt lại DSA.</value>
+    <value>Cài đặt mà Android dùng để khởi động không hợp lệ. Hãy cập nhật hoặc cài đặt lại DSA.</value>
   </data>
   <data name="LastReason_OutOfMemory" xml:space="preserve">
     <value>Không đủ bộ nhớ để khởi động Android. Hãy đóng các ứng dụng khác và thử lại.</value>
@@ -257,7 +257,7 @@ Nếu bcdedit hiển thị "hypervisorlaunchtype Off", hãy chạy "bcdedit /set
     <value>Đang dùng trên PC này</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>RAM mà máy ảo, trình quản lý cửa sổ, trình kết xuất đồ họa, các cửa sổ ứng dụng và dịch vụ đang chiếm giữ.</value>
+    <value>RAM mà nhân Android và các tiến trình của nó, trình quản lý cửa sổ, trình kết xuất đồ họa, các cửa sổ ứng dụng và dịch vụ đang giữ.</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android không chạy, nên không chiếm bộ nhớ trên PC này.</value>
@@ -281,7 +281,7 @@ Nếu bcdedit hiển thị "hypervisorlaunchtype Off", hãy chạy "bcdedit /set
     <value>Các tiến trình lớn nhất</value>
   </data>
   <data name="Role_Vm" xml:space="preserve">
-    <value>Máy ảo (vmmem)</value>
+    <value>Nhân và tiến trình (dsa-kernel, dsa-process)</value>
   </data>
   <data name="Role_WindowManager" xml:space="preserve">
     <value>Trình quản lý cửa sổ</value>

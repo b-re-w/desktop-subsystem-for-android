@@ -47,7 +47,7 @@
     <value>État</value>
   </data>
   <data name="GeneralStateCard.Description" xml:space="preserve">
-    <value>Desktop Subsystem for Android™ exécute Android dans sa propre machine virtuelle légère et affiche chaque application dans sa propre fenêtre.</value>
+    <value>Desktop Subsystem for Android™ exécute le noyau d'Android comme un programme de cet ordinateur et affiche chaque application dans sa propre fenêtre.</value>
   </data>
   <data name="StartButton.Content" xml:space="preserve">
     <value>Démarrer</value>
@@ -101,7 +101,7 @@ Si bcdedit affiche « hypervisorlaunchtype Off », exécutez « bcdedit /set hyp
     <value>La configuration de démarrage empêche l'hyperviseur de démarrer (« hypervisorlaunchtype Off »). Exécutez « bcdedit /set hypervisorlaunchtype auto » en tant qu'administrateur.</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
-    <value>Windows a refusé les paramètres de la machine virtuelle d'Android. Mettez à jour ou réinstallez DSA.</value>
+    <value>Les paramètres avec lesquels Android démarre ne sont pas valides. Mettez à jour ou réinstallez DSA.</value>
   </data>
   <data name="LastReason_OutOfMemory" xml:space="preserve">
     <value>La mémoire est insuffisante pour démarrer Android. Fermez d'autres applications et réessayez.</value>
@@ -257,7 +257,7 @@ Si bcdedit affiche « hypervisorlaunchtype Off », exécutez « bcdedit /set hyp
     <value>Utilisée sur ce PC</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>La RAM occupée maintenant par la VM, le gestionnaire de fenêtres, le moteur de rendu graphique, les fenêtres d'applications et le service.</value>
+    <value>La RAM qu'occupent en ce moment le noyau d'Android et ses processus, le gestionnaire de fenêtres, le moteur de rendu graphique, les fenêtres d'applications et le service.</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android n'est pas en cours d'exécution et n'utilise donc pas de mémoire sur ce PC.</value>
@@ -281,7 +281,7 @@ Si bcdedit affiche « hypervisorlaunchtype Off », exécutez « bcdedit /set hyp
     <value>Processus les plus gourmands</value>
   </data>
   <data name="Role_Vm" xml:space="preserve">
-    <value>Machine virtuelle (vmmem)</value>
+    <value>Noyau et processus (dsa-kernel, dsa-process)</value>
   </data>
   <data name="Role_WindowManager" xml:space="preserve">
     <value>Gestionnaire de fenêtres</value>

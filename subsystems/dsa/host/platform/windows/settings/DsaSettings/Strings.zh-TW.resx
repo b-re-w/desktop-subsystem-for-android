@@ -47,7 +47,7 @@
     <value>狀態</value>
   </data>
   <data name="GeneralStateCard.Description" xml:space="preserve">
-    <value>Desktop Subsystem for Android™ 在專屬的輕量虛擬機器中執行 Android，並將每個應用程式顯示在各自的視窗中。</value>
+    <value>Desktop Subsystem for Android™ 將 Android 的核心作為這台電腦的程式執行，並在各自的視窗中顯示每個 App。</value>
   </data>
   <data name="StartButton.Content" xml:space="preserve">
     <value>啟動</value>
@@ -101,7 +101,7 @@
     <value>開機設定阻止了 Hypervisor 啟動（「hypervisorlaunchtype Off」）。請以系統管理員身分執行「bcdedit /set hypervisorlaunchtype auto」。</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
-    <value>Windows 拒絕了 Android 虛擬機器的設定。請更新或重新安裝 DSA。</value>
+    <value>Android 啟動所用的設定無效。請更新或重新安裝 DSA。</value>
   </data>
   <data name="LastReason_OutOfMemory" xml:space="preserve">
     <value>記憶體不足，無法啟動 Android。請關閉其他應用程式，然後再試一次。</value>
@@ -257,7 +257,7 @@
     <value>這部電腦上使用中</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>虛擬機器、視窗管理員、圖形轉譯器、應用程式視窗與服務目前佔用的 RAM。</value>
+    <value>Android 的核心及其處理程序、視窗管理員、圖形轉譯器、App 視窗和服務目前占用的 RAM。</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android 未在執行，因此不會佔用這部電腦的記憶體。</value>
@@ -281,7 +281,7 @@
     <value>最大的處理程序</value>
   </data>
   <data name="Role_Vm" xml:space="preserve">
-    <value>虛擬機器 (vmmem)</value>
+    <value>核心和處理程序（dsa-kernel、dsa-process）</value>
   </data>
   <data name="Role_WindowManager" xml:space="preserve">
     <value>視窗管理員</value>

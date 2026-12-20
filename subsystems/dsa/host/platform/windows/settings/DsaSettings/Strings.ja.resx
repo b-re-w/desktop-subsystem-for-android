@@ -47,7 +47,7 @@
     <value>状態</value>
   </data>
   <data name="GeneralStateCard.Description" xml:space="preserve">
-    <value>Desktop Subsystem for Android™ は Android を専用の軽量な仮想マシンで実行し、アプリをそれぞれ専用のウィンドウに表示します。</value>
+    <value>Desktop Subsystem for Android™ は Android のカーネルをこのコンピューターのプログラムとして実行し、各アプリを独自のウィンドウに表示します。</value>
   </data>
   <data name="StartButton.Content" xml:space="preserve">
     <value>開始</value>
@@ -101,7 +101,7 @@ bcdedit に「hypervisorlaunchtype Off」と表示される場合は、管理者
     <value>ブート構成でハイパーバイザーが起動しないようになっています (「hypervisorlaunchtype Off」)。管理者として「bcdedit /set hypervisorlaunchtype auto」を実行してください。</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
-    <value>Windows が Android の仮想マシンの設定を拒否しました。DSA を更新するか、再インストールしてください。</value>
+    <value>Android の起動設定が正しくありません。DSA を更新するか再インストールしてください。</value>
   </data>
   <data name="LastReason_OutOfMemory" xml:space="preserve">
     <value>Android を開始するためのメモリが足りません。ほかのアプリを閉じてから、もう一度お試しください。</value>
@@ -257,7 +257,7 @@ bcdedit に「hypervisorlaunchtype Off」と表示される場合は、管理者
     <value>この PC での使用量</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>仮想マシン、ウィンドウ マネージャー、グラフィックス レンダラー、アプリ ウィンドウ、サービスが現在使用している RAM です。</value>
+    <value>Android のカーネルとそのプロセス、ウィンドウ マネージャー、グラフィックス レンダラー、アプリ ウィンドウ、サービスが現在使っている RAM です。</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android は実行されていないため、この PC のメモリを使用していません。</value>
@@ -281,7 +281,7 @@ bcdedit に「hypervisorlaunchtype Off」と表示される場合は、管理者
     <value>メモリ使用量の多いプロセス</value>
   </data>
   <data name="Role_Vm" xml:space="preserve">
-    <value>仮想マシン (vmmem)</value>
+    <value>カーネルとプロセス (dsa-kernel、dsa-process)</value>
   </data>
   <data name="Role_WindowManager" xml:space="preserve">
     <value>ウィンドウ マネージャー</value>

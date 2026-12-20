@@ -47,7 +47,7 @@
     <value>State</value>
   </data>
   <data name="GeneralStateCard.Description" xml:space="preserve">
-    <value>Desktop Subsystem for Android™ runs Android in its own lightweight virtual machine and shows each app in its own window.</value>
+    <value>Desktop Subsystem for Android™ runs Android's kernel as a program of this computer and shows each app in its own window.</value>
   </data>
   <data name="StartButton.Content" xml:space="preserve">
     <value>Start</value>
@@ -101,7 +101,7 @@ If bcdedit shows "hypervisorlaunchtype Off", run "bcdedit /set hypervisorlauncht
     <value>The boot configuration keeps the hypervisor from starting ("hypervisorlaunchtype Off"). Run "bcdedit /set hypervisorlaunchtype auto" as an administrator.</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
-    <value>Windows refused the settings for Android's virtual machine. Update or reinstall DSA.</value>
+    <value>The settings Android starts with are not valid. Update or reinstall DSA.</value>
   </data>
   <data name="LastReason_OutOfMemory" xml:space="preserve">
     <value>There is not enough memory to start Android. Close other apps and try again.</value>
@@ -257,7 +257,7 @@ If bcdedit shows "hypervisorlaunchtype Off", run "bcdedit /set hypervisorlauncht
     <value>In use on this PC</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now.</value>
+    <value>The RAM Android's kernel and its processes, the window manager, the graphics renderer, the app windows and the service hold now.</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android is not running, so it takes no memory on this PC.</value>
@@ -281,7 +281,7 @@ If bcdedit shows "hypervisorlaunchtype Off", run "bcdedit /set hypervisorlauncht
     <value>Largest processes</value>
   </data>
   <data name="Role_Vm" xml:space="preserve">
-    <value>Virtual machine (vmmem)</value>
+    <value>Kernel and processes (dsa-kernel, dsa-process)</value>
   </data>
   <data name="Role_WindowManager" xml:space="preserve">
     <value>Window manager</value>

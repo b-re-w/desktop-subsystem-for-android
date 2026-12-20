@@ -47,7 +47,7 @@
     <value>Durum</value>
   </data>
   <data name="GeneralStateCard.Description" xml:space="preserve">
-    <value>Desktop Subsystem for Android™, Android'i kendine ait hafif bir sanal makinede çalıştırır ve her uygulamayı kendi penceresinde gösterir.</value>
+    <value>Desktop Subsystem for Android™, Android çekirdeğini bu bilgisayarın bir programı olarak çalıştırır ve her uygulamayı kendi penceresinde gösterir.</value>
   </data>
   <data name="StartButton.Content" xml:space="preserve">
     <value>Başlat</value>
@@ -101,7 +101,7 @@ bcdedit "hypervisorlaunchtype Off" gösteriyorsa "bcdedit /set hypervisorlauncht
     <value>Önyükleme yapılandırması hipervizörün başlamasını engelliyor ("hypervisorlaunchtype Off"). "bcdedit /set hypervisorlaunchtype auto" komutunu yönetici olarak çalıştırın.</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
-    <value>Windows, Android'in sanal makinesi için ayarları reddetti. DSA'yı güncelleyin veya yeniden yükleyin.</value>
+    <value>Android'in başladığı ayarlar geçerli değil. DSA'yı güncelleyin veya yeniden yükleyin.</value>
   </data>
   <data name="LastReason_OutOfMemory" xml:space="preserve">
     <value>Android'i başlatmak için yeterli bellek yok. Diğer uygulamaları kapatıp yeniden deneyin.</value>
@@ -257,7 +257,7 @@ bcdedit "hypervisorlaunchtype Off" gösteriyorsa "bcdedit /set hypervisorlauncht
     <value>Bu bilgisayarda kullanımda</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>Sanal makinenin, pencere yöneticisinin, grafik işleyicinin, uygulama pencerelerinin ve hizmetin şu anda tuttuğu RAM.</value>
+    <value>Android çekirdeğinin ve süreçlerinin, pencere yöneticisinin, grafik işleyicinin, uygulama pencerelerinin ve hizmetin şu anda tuttuğu RAM.</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android çalışmıyor, bu nedenle bu bilgisayarda bellek kullanmıyor.</value>
@@ -281,7 +281,7 @@ bcdedit "hypervisorlaunchtype Off" gösteriyorsa "bcdedit /set hypervisorlauncht
     <value>En büyük işlemler</value>
   </data>
   <data name="Role_Vm" xml:space="preserve">
-    <value>Sanal makine (vmmem)</value>
+    <value>Çekirdek ve süreçler (dsa-kernel, dsa-process)</value>
   </data>
   <data name="Role_WindowManager" xml:space="preserve">
     <value>Pencere yöneticisi</value>

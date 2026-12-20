@@ -47,7 +47,7 @@
     <value>状态</value>
   </data>
   <data name="GeneralStateCard.Description" xml:space="preserve">
-    <value>Desktop Subsystem for Android™ 在专用的轻量级虚拟机中运行 Android，并在单独的窗口中显示每个应用。</value>
+    <value>Desktop Subsystem for Android™ 将 Android 的内核作为这台电脑的程序运行，并在各自的窗口中显示每个应用。</value>
   </data>
   <data name="StartButton.Content" xml:space="preserve">
     <value>启动</value>
@@ -101,7 +101,7 @@
     <value>启动配置阻止了虚拟机监控程序启动（“hypervisorlaunchtype Off”）。请以管理员身份运行“bcdedit /set hypervisorlaunchtype auto”。</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
-    <value>Windows 拒绝了 Android 虚拟机的设置。请更新或重新安装 DSA。</value>
+    <value>Android 启动所用的设置无效。请更新或重新安装 DSA。</value>
   </data>
   <data name="LastReason_OutOfMemory" xml:space="preserve">
     <value>内存不足，无法启动 Android。请关闭其他应用，然后重试。</value>
@@ -257,7 +257,7 @@
     <value>此电脑上的使用量</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>虚拟机、窗口管理器、图形渲染器、应用窗口和服务当前占用的 RAM。</value>
+    <value>Android 的内核及其进程、窗口管理器、图形渲染器、应用窗口和服务当前占用的 RAM。</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android 未运行，因此不占用此电脑的内存。</value>
@@ -281,7 +281,7 @@
     <value>占用内存最多的进程</value>
   </data>
   <data name="Role_Vm" xml:space="preserve">
-    <value>虚拟机（vmmem）</value>
+    <value>内核和进程（dsa-kernel、dsa-process）</value>
   </data>
   <data name="Role_WindowManager" xml:space="preserve">
     <value>窗口管理器</value>

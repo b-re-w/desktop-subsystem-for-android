@@ -47,7 +47,7 @@
     <value>Stato</value>
   </data>
   <data name="GeneralStateCard.Description" xml:space="preserve">
-    <value>Desktop Subsystem for Android™ esegue Android in una propria macchina virtuale leggera e mostra ogni app in una propria finestra.</value>
+    <value>Desktop Subsystem for Android™ esegue il kernel di Android come programma di questo computer e mostra ogni app nella propria finestra.</value>
   </data>
   <data name="StartButton.Content" xml:space="preserve">
     <value>Avvia</value>
@@ -101,7 +101,7 @@ Se bcdedit mostra "hypervisorlaunchtype Off", esegui "bcdedit /set hypervisorlau
     <value>La configurazione di avvio impedisce l'avvio dell'hypervisor ("hypervisorlaunchtype Off"). Esegui "bcdedit /set hypervisorlaunchtype auto" come amministratore.</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
-    <value>Windows ha rifiutato le impostazioni della macchina virtuale di Android. Aggiorna o reinstalla DSA.</value>
+    <value>Le impostazioni con cui si avvia Android non sono valide. Aggiorna o reinstalla DSA.</value>
   </data>
   <data name="LastReason_OutOfMemory" xml:space="preserve">
     <value>Memoria insufficiente per avviare Android. Chiudi altre app e riprova.</value>
@@ -257,7 +257,7 @@ Se bcdedit mostra "hypervisorlaunchtype Off", esegui "bcdedit /set hypervisorlau
     <value>In uso su questo PC</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>La RAM occupata ora dalla macchina virtuale, dal gestore delle finestre, dal renderer grafico, dalle finestre delle app e dal servizio.</value>
+    <value>La RAM occupata ora dal kernel di Android e dai suoi processi, dal gestore delle finestre, dal renderer grafico, dalle finestre delle app e dal servizio.</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android non è in esecuzione, quindi non occupa memoria su questo PC.</value>
@@ -281,7 +281,7 @@ Se bcdedit mostra "hypervisorlaunchtype Off", esegui "bcdedit /set hypervisorlau
     <value>Processi più grandi</value>
   </data>
   <data name="Role_Vm" xml:space="preserve">
-    <value>Macchina virtuale (vmmem)</value>
+    <value>Kernel e processi (dsa-kernel, dsa-process)</value>
   </data>
   <data name="Role_WindowManager" xml:space="preserve">
     <value>Gestore delle finestre</value>

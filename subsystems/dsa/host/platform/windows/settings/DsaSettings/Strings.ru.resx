@@ -47,7 +47,7 @@
     <value>Состояние</value>
   </data>
   <data name="GeneralStateCard.Description" xml:space="preserve">
-    <value>Desktop Subsystem for Android™ запускает Android в собственной лёгкой виртуальной машине и показывает каждое приложение в отдельном окне.</value>
+    <value>Desktop Subsystem for Android™ запускает ядро Android как программу этого компьютера и показывает каждое приложение в отдельном окне.</value>
   </data>
   <data name="StartButton.Content" xml:space="preserve">
     <value>Запустить</value>
@@ -101,7 +101,7 @@
     <value>Конфигурация загрузки не даёт запуститься гипервизору («hypervisorlaunchtype Off»). Выполните «bcdedit /set hypervisorlaunchtype auto» от имени администратора.</value>
   </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
-    <value>Windows отклонила параметры виртуальной машины Android. Обновите или переустановите DSA.</value>
+    <value>Параметры, с которыми запускается Android, недопустимы. Обновите или переустановите DSA.</value>
   </data>
   <data name="LastReason_OutOfMemory" xml:space="preserve">
     <value>Недостаточно памяти для запуска Android. Закройте другие приложения и повторите попытку.</value>
@@ -257,7 +257,7 @@
     <value>Используется на этом компьютере</value>
   </data>
   <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>ОЗУ, которое сейчас занимают виртуальная машина, диспетчер окон, графический отрисовщик, окна приложений и служба.</value>
+    <value>ОЗУ, которую сейчас занимают ядро Android и его процессы, диспетчер окон, графический отрисовщик, окна приложений и служба.</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android не запущен, поэтому не занимает память на этом компьютере.</value>
@@ -281,7 +281,7 @@
     <value>Самые крупные процессы</value>
   </data>
   <data name="Role_Vm" xml:space="preserve">
-    <value>Виртуальная машина (vmmem)</value>
+    <value>Ядро и процессы (dsa-kernel, dsa-process)</value>
   </data>
   <data name="Role_WindowManager" xml:space="preserve">
     <value>Диспетчер окон</value>
