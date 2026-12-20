@@ -116,7 +116,10 @@ on property:vendor.dsa.video_pictures=*
 # vendor.dsa.graphics_memory to "<grants address>,<length>,<data address>,<length>" once the host
 # has said where both are, and init hands that to DSA's kernel driver, which takes the first value
 # of a boot. Only the daemon may set the property and only init may write the parameter
-# (memory.cil).
+# (memory.cil). Where the guest's kernel is a program of the host, the host shares no such regions
+# and the daemon never sets the property, so init never writes the parameter: that kernel serves
+# /dev/dsa_graphics_memory itself with the memory the renderer takes on its graphics-memory link,
+# and has no parameter for it.
 on property:vendor.dsa.graphics_memory=*
     write /sys/module/dsa_graphics_memory/parameters/graphics_memory ${vendor.dsa.graphics_memory}
 
