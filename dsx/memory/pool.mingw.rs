@@ -7,6 +7,10 @@
 //! ([`Section::give`]), and lets go of each when it is taken back. So nothing maps all of a
 //! guest's memory at once, and what nobody uses is no part of anything.
 //!
+//! A piece lent to a program of the host is made before anything is written there, so its
+//! section has its pages reserved and committed as they are first touched ([`Section::reserve`]):
+//! lending it sets nothing aside either.
+//!
 //! A pool with room for files has its room behind the pieces: the pages of files are cut into
 //! pieces as files are shown there.
 //!
@@ -22,11 +26,12 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_INVALID_ADDRESS, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, DiscardVirtualMemory, MapViewOfFile3, UnmapViewOfFile2, VirtualAlloc2,
-    VirtualFree, VirtualProtect, VirtualQuery, VirtualUnlock, MEMORY_BASIC_INFORMATION,
-    MEMORY_MAPPED_VIEW_ADDRESS, MEM_COMMIT, MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE,
-    MEM_REPLACE_PLACEHOLDER, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, PAGE_EXECUTE_READWRITE,
-    PAGE_EXECUTE_WRITECOPY, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE,
+    CreateFileMappingW, DiscardVirtualMemory, MapViewOfFile3, UnmapViewOfFile2, VirtualAlloc,
+    VirtualAlloc2, VirtualFree, VirtualProtect, VirtualQuery, VirtualUnlock,
+    MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MEM_COMMIT, MEM_PRESERVE_PLACEHOLDER,
+    MEM_RELEASE, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER,
+    PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE,
+    SEC_RESERVE,
 };
 use windows_sys::Win32::System::ProcessStatus::{
     QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION,
@@ -389,9 +394,28 @@ impl Section {
         }
         let mut pieces = self.pieces();
         for part in parts.filter(|&part| !is_ready(ready, part)) {
-            // The pages of the image file's views are there already.
-            if pieces.get(&part).is_some_and(|piece| piece.file) {
-                continue;
+            match pieces.get(&part) {
+                // The pages of the image file's views are there already.
+                Some(piece) if piece.file => continue,
+                // A piece made for lending ([`Section::reserve`]): its pages are committed in
+                // its own section, so every process that has a view of it has them too.
+                Some(_) => {
+                    // SAFETY: the part's view of a section made with its pages reserved.
+                    let done = unsafe {
+                        VirtualAlloc(
+                            self.at(part).cast(),
+                            self.part_len(part) as usize,
+                            MEM_COMMIT,
+                            PAGE_READWRITE,
+                        )
+                    };
+                    if done.is_null() {
+                        return Err(Error::last_os_error());
+                    }
+                    ready[(part / 64) as usize].fetch_or(1 << (part % 64), Ordering::Release);
+                    continue;
+                }
+                None => {}
             }
             let piece = make(self.part_len(part))?;
             // The kernel's code is in its memory: the maker's views may be given code later
@@ -410,6 +434,33 @@ impl Section {
             pieces.insert(part, piece);
             ready[(part / 64) as usize].fetch_or(1 << (part % 64), Ordering::Release);
         }
+        Ok(())
+    }
+
+    /// Makes a piece for the part that holds `at`, if it has none, and commits none of it: a
+    /// section whose pages are only reserved, to be lent before anything is written there. Its
+    /// pages are committed a whole part at a time when they are first touched, here
+    /// ([`Section::commit`]) or in another view of it ([`crate::gather::CommittedOnTouch`]), and
+    /// every view has them then. For the maker.
+    pub(crate) fn reserve(&self, at: u64) -> Result<()> {
+        if self.ready.is_none() {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "only the process that made the pool makes its pieces",
+            ));
+        }
+        let part = at / PART;
+        let mut pieces = self.pieces();
+        if pieces.contains_key(&part) {
+            return Ok(());
+        }
+        let piece = make_reserved(self.part_len(part))?;
+        if let Err(error) = self.map(part, piece, PAGE_EXECUTE_READWRITE) {
+            // SAFETY: the handle was made above, and nothing else has it.
+            unsafe { CloseHandle(piece.section) };
+            return Err(error);
+        }
+        pieces.insert(part, piece);
         Ok(())
     }
 
@@ -664,6 +715,16 @@ impl Section {
 /// process alone, so the host counts it as that process's and trims it with that process's
 /// working set. The guests report it as the kernel's own, apart from the pieces they share.
 fn make(len: u64) -> Result<Piece> {
+    make_section(len, PAGE_EXECUTE_READWRITE)
+}
+
+/// A piece whose pages are only reserved: the host sets nothing aside for one of them before it
+/// is committed in the section.
+fn make_reserved(len: u64) -> Result<Piece> {
+    make_section(len, PAGE_EXECUTE_READWRITE | SEC_RESERVE)
+}
+
+fn make_section(len: u64, protect: u32) -> Result<Piece> {
     // No name that another program could open, and not inherited: a guest process is given a
     // handle of its own.
     // SAFETY: the call takes plain values; no attributes and no name are passed.
@@ -671,7 +732,7 @@ fn make(len: u64) -> Result<Piece> {
         CreateFileMappingW(
             INVALID_HANDLE_VALUE,
             std::ptr::null(),
-            PAGE_EXECUTE_READWRITE,
+            protect,
             0,
             len as u32,
             std::ptr::null(),

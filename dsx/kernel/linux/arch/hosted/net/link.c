@@ -109,27 +109,51 @@ static void link_vm_close(struct vm_area_struct *vma)
 	shared_put(vma->vm_private_data);
 }
 
-static const struct vm_operations_struct link_vm_ops = {
-	.open	= link_vm_open,
-	.close	= link_vm_close,
-};
-
-/*
- * Has the piece at `first` be memory that nobody touched: zeros the host backs with nothing until
- * the program writes them. What was there goes, and the host has the piece anew: at once where it
- * keeps every part of the kernel's memory ready, or when it is touched where it does not
- * (memory_ready is NULL there). 0, or -ENOMEM when the host has no memory for it.
- */
-static int shared_fresh(struct page *first)
+int hosted_link_ready(struct page *page)
 {
 	const unsigned long *ready = hosted_host->memory_ready;
-	unsigned long at = page_to_phys(first);
+	unsigned long at = round_down(page_to_phys(page), HOSTED_SHARE_PIECE);
 
-	hosted_host->memory_retire(at, HOSTED_SHARE_PIECE);
-	if (!ready)
+	if (!ready || test_bit(at >> HOSTED_READY_SHIFT, ready))
 		return 0;
 	hosted_host->memory_commit(at, HOSTED_SHARE_PIECE);
 	return test_bit(at >> HOSTED_READY_SHIFT, ready) ? 0 : -ENOMEM;
+}
+
+/*
+ * The program touches a page of the memory for the first time: the host commits the piece that
+ * holds it now, as it does the kernel's memory when it is first used, and the page goes into the
+ * mapping. So the memory costs the host only what the program touched.
+ */
+static vm_fault_t link_vm_fault(struct vm_fault *vmf)
+{
+	struct link_shared *shared = vmf->vma->vm_private_data;
+	struct page *page;
+
+	if (vmf->pgoff >= shared->count * SHARE_PAGES)
+		return VM_FAULT_SIGBUS;
+	page = shared->pieces[vmf->pgoff / SHARE_PAGES] + vmf->pgoff % SHARE_PAGES;
+	if (hosted_link_ready(page))
+		return VM_FAULT_OOM;
+	get_page(page);
+	vmf->page = page;
+	return 0;
+}
+
+static const struct vm_operations_struct link_vm_ops = {
+	.open	= link_vm_open,
+	.close	= link_vm_close,
+	.fault	= link_vm_fault,
+};
+
+/*
+ * Has the piece at `first` be memory that nobody touched. What was there goes, and the host has
+ * nothing for the piece until it is first touched: wherever that is (in the guest's program, in
+ * the host's program it is lent to, or in the kernel), the host commits it then.
+ */
+static void shared_fresh(struct page *first)
+{
+	hosted_host->memory_retire(page_to_phys(first), HOSTED_SHARE_PIECE);
 }
 
 /*
@@ -486,9 +510,7 @@ static struct link_shared *link_make_shared(struct link_sock *link, unsigned lon
 		split_page(first, SHARE_ORDER);
 		shared->pieces[piece] = first;
 		shared->count = piece + 1;
-		error = shared_fresh(first);
-		if (error)
-			goto fail;
+		shared_fresh(first);
 		at[piece] = page_to_phys(first);
 	}
 	error = hosted_host->link_share(link->link, at, count, (unsigned long)shared);
@@ -515,17 +537,15 @@ fail:
  * Makes the memory the connection shares with the host, and maps it (asm/hosted_link.h). The
  * memory has a user for the host once the host has it, which the host lets go of when it says
  * so, and one for the mapping, which goes with the mapping. The socket's lock is not taken, since
- * one who holds it may wait for this mapping.
+ * one who holds it may wait for this mapping. Its pages go into the mapping as the program
+ * touches them (link_vm_fault), and the host commits each piece then: none of it before.
  */
 static int link_mmap(struct file *file, struct socket *sock, struct vm_area_struct *vma)
 {
 	struct link_sock *link = container_of(sock->sk, struct link_sock, sk);
 	unsigned long length = vma->vm_end - vma->vm_start;
 	unsigned long count = DIV_ROUND_UP(length, HOSTED_SHARE_PIECE);
-	unsigned long page, pages = length >> PAGE_SHIFT;
 	struct link_shared *shared;
-	struct page **each;
-	int error;
 
 	if (vma->vm_pgoff || !length || length > HOSTED_LINK_SHARED_MOST ||
 	    !(vma->vm_flags & VM_SHARED))
@@ -538,20 +558,6 @@ static int link_mmap(struct file *file, struct socket *sock, struct vm_area_stru
 		return PTR_ERR(shared);
 	}
 	vm_flags_set(vma, VM_DONTCOPY | VM_DONTEXPAND | VM_DONTDUMP);
-	each = kvmalloc_array(pages, sizeof(*each), GFP_KERNEL);
-	if (!each) {
-		/* The host has its user, and lets go of it when it says so. */
-		shared_put(shared);
-		return -ENOMEM;
-	}
-	for (page = 0; page < pages; page++)
-		each[page] = shared->pieces[page / SHARE_PAGES] + page % SHARE_PAGES;
-	error = vm_insert_pages(vma, vma->vm_start, each, &pages);
-	kvfree(each);
-	if (error) {
-		shared_put(shared);
-		return error;
-	}
 	/* From here the mapping's user goes when the mapping does. */
 	vma->vm_private_data = shared;
 	vma->vm_ops = &link_vm_ops;

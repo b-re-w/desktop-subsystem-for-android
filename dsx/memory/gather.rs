@@ -17,6 +17,45 @@ use std::io::{Error, ErrorKind, Result};
 #[cfg_attr(target_os = "linux", path = "gather.linux.rs")]
 mod host;
 
+/// A range of this process's own views of lent pieces, which another part of the program maps
+/// where it wants them: a piece's pages there are committed, a whole piece at a time, when they
+/// are first touched (`Pool::reserve`), as they are in a [`Gathered`] view. Until this is
+/// dropped.
+#[cfg(windows)]
+pub struct CommittedOnTouch {
+    base: *mut u8,
+}
+
+// SAFETY: only the address is kept, to name the range when this goes.
+#[cfg(windows)]
+unsafe impl Send for CommittedOnTouch {}
+// SAFETY: as above.
+#[cfg(windows)]
+unsafe impl Sync for CommittedOnTouch {}
+
+#[cfg(windows)]
+impl CommittedOnTouch {
+    /// Watches the `len` bytes at `base`, for reading alone or for writing too.
+    ///
+    /// # Safety
+    ///
+    /// Each piece of [`VIEW`] bytes from `base` is a view of a lent piece's section, or a
+    /// placeholder, for as long as this lives, and nothing else is there.
+    pub unsafe fn new(base: *mut u8, len: usize, write: bool) -> Result<Self> {
+        use windows_sys::Win32::System::Memory::{PAGE_READONLY, PAGE_READWRITE};
+        let protect = if write { PAGE_READWRITE } else { PAGE_READONLY };
+        host::watch(base, len, protect)?;
+        Ok(Self { base })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for CommittedOnTouch {
+    fn drop(&mut self) {
+        host::unwatch(self.base);
+    }
+}
+
 /// The pieces of a pool that one view shows side by side.
 pub struct Gathered {
     host: host::View,
@@ -73,22 +112,6 @@ impl Gathered {
         }
         Ok(Self {
             host: host::View::file(file, len, write)?,
-            len,
-        })
-    }
-
-    /// Shows `files` one after the other from the view's start, the first `len` bytes of each,
-    /// shared: for reading alone, or for writing too. Every length but the last is a whole number
-    /// of pages, so each file starts where the one before ends. The descriptors stay the caller's,
-    /// who may close them once this returns: the view keeps the files for as long as it lives.
-    #[cfg(target_os = "linux")]
-    pub fn of_files(files: &[(std::os::fd::BorrowedFd<'_>, usize)], write: bool) -> Result<Self> {
-        let len = files.iter().map(|&(_, len)| len).sum::<usize>();
-        if len == 0 {
-            return Err(Error::new(ErrorKind::InvalidInput, "no bytes to show"));
-        }
-        Ok(Self {
-            host: host::View::files(files, len, write)?,
             len,
         })
     }

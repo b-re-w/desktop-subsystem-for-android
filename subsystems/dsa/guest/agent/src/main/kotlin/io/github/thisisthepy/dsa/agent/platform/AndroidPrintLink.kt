@@ -8,7 +8,7 @@ import android.system.Os
 import android.system.OsConstants
 import android.util.Log
 import io.github.thisisthepy.dsa.agent.print.DocumentMemory
-import io.github.thisisthepy.dsa.agent.print.LinkParts
+import io.github.thisisthepy.dsa.agent.print.LinkDocument
 import java.io.File
 import java.io.FileDescriptor
 import java.nio.ByteBuffer
@@ -17,47 +17,46 @@ import java.nio.ByteBuffer
  * The memory of one print document made through the host's `print` link, where the guest's
  * kernel is a program of the host (`/dev/host-print`).
  *
- * Each part ([LinkParts.bytes]) is the memory of a connection of its own: the agent opens the
- * link, maps the connection's memory before it sends anything, so the kernel gives the pages to
- * the window manager, and names the document and the part. The app's bytes are read straight into
- * those pages, so the document is written once, into memory the window manager has already, and
- * nothing of it crosses the control channel. A part is made only once the one before is full.
+ * The document's memory is the memory of a connection of its own: the agent opens the link, maps
+ * the connection's memory ([LinkDocument.BYTES], room for the largest document) before it sends
+ * anything, so the kernel gives the pages to the window manager, and names the document. The
+ * app's bytes are read straight into those pages, so the document is written once, into memory
+ * the window manager has already, and nothing of it crosses the control channel. The kernel
+ * commits each piece of that memory when it is first touched, so the document costs only what the
+ * app wrote.
  *
  * Once the app wrote the whole document, [whenFiled] waits for the window manager to have filed
- * every part, through the main looper's file descriptor events, so no thread waits. The
- * connections stay open until the window manager ends one, which it does once its dialog let go of
- * the document, or until the agent [release]s the memory (a newer layout replaced the document, or
- * the job ended); either way every part is unmapped and its connection closed.
+ * it, through the main looper's file descriptor events, so no thread waits. The connection stays
+ * open until the window manager ends it, which it does once its dialog let go of the document, or
+ * until the agent [release]s the memory (a newer layout replaced the document, or the job ended);
+ * either way the memory is unmapped and the connection closed.
  */
 class AndroidPrintLink(private val id: Long) : DocumentMemory {
-    private class Part(val socket: ParcelFileDescriptor, val address: Long, val length: Long, val room: ByteBuffer)
+    private class Mapped(val socket: ParcelFileDescriptor, val address: Long, val room: ByteBuffer)
 
-    private val parts = ArrayList<Part>()
+    private var mapped: Mapped? = null
     private var refused = false
     private var closed = false
-    private var filed = 0
     private var waiting: ((Boolean) -> Unit)? = null
 
     @Synchronized
     override fun room(): ByteBuffer? {
-        parts.lastOrNull()?.room?.takeIf { it.hasRemaining() }?.let { return it }
+        mapped?.let { return it.room.takeIf { room -> room.hasRemaining() } }
         if (refused || closed) return null
-        val part = try {
-            open(parts.size)
+        val made = try {
+            open()
         } catch (e: Exception) {
-            refuse("a part of the document could not be made: ${e.message}")
-            null
-        } ?: run {
+            refuse("the document's memory could not be made: ${e.message}")
             refused = true
             return null
         }
-        parts += part
-        return part.room
+        mapped = made
+        return made.room
     }
 
-    /** Opens part [index]: a connection, its memory mapped, and the part named on it. */
-    private fun open(index: Int): Part? {
-        val bytes = LinkParts.bytes(index) ?: return null
+    /** Opens the connection, maps its memory, writes the header and names the document on it. */
+    private fun open(): Mapped {
+        val bytes = LinkDocument.BYTES
         val socket = connect()
         try {
             val address = Os.mmap(0, bytes, OsConstants.PROT_READ or OsConstants.PROT_WRITE, OsConstants.MAP_SHARED, socket.fileDescriptor, 0)
@@ -67,11 +66,11 @@ class AndroidPrintLink(private val id: Long) : DocumentMemory {
                 Os.munmap(address, bytes)
                 throw e
             }
-            if (index == 0) LinkParts.writeHeader(whole, id, bytes)
-            val naming = LinkParts.naming(id, index)
+            LinkDocument.writeHeader(whole, id, bytes)
+            val naming = LinkDocument.naming(id)
             var written = 0
             while (written < naming.size) written += Os.write(socket.fileDescriptor, naming, written, naming.size - written)
-            return Part(socket, address, bytes, LinkParts.room(whole, index))
+            return Mapped(socket, address, LinkDocument.room(whole))
         } catch (e: Exception) {
             socket.close()
             throw e
@@ -80,41 +79,32 @@ class AndroidPrintLink(private val id: Long) : DocumentMemory {
 
     @Synchronized
     override fun copy(size: Long): ByteArray {
-        val out = ByteArray(size.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-        var at = 0
-        for (part in parts) {
-            if (at == out.size) break
-            val written = part.room.duplicate()
-            written.flip()
-            val take = minOf(written.remaining(), out.size - at)
-            written.get(out, at, take)
-            at += take
-        }
+        val written = mapped?.room?.duplicate() ?: return ByteArray(0)
+        written.flip()
+        val out = ByteArray(minOf(size, written.remaining().toLong()).toInt())
+        written.get(out)
         return out
     }
 
     /**
-     * Calls [done] on the main thread once the window manager filed every part (`true`), or once a
-     * connection ended or answered otherwise first (`false`). The main thread is not held: each
+     * Calls [done] on the main thread once the window manager filed the document (`true`), or once
+     * the connection ended or answered otherwise first (`false`). The main thread is not held: the
      * connection is looked at when the looper says it has something to read.
      */
     fun whenFiled(done: (Boolean) -> Unit) {
-        val queue = Looper.getMainLooper().queue
-        val sockets = synchronized(this) {
+        val socket = synchronized(this) {
             // Closed already: whoever closed it answered the layout.
             if (closed) return
-            if (parts.isEmpty()) null else parts.map { it.socket }.also { waiting = done }
+            mapped?.socket?.also { waiting = done }
         }
-        if (sockets == null) {
+        if (socket == null) {
             done(false)
             return
         }
-        for (socket in sockets) {
-            queue.addOnFileDescriptorEventListener(socket.fileDescriptor, EVENTS, Listener())
-        }
+        Looper.getMainLooper().queue.addOnFileDescriptorEventListener(socket.fileDescriptor, EVENTS, Listener())
     }
 
-    /** Hears one part's connection: the window manager's answer, then the end of the connection. */
+    /** Hears the connection: the window manager's answer, then the end of the connection. */
     private inner class Listener : MessageQueue.OnFileDescriptorEventListener {
         private var answered = false
 
@@ -126,13 +116,9 @@ class AndroidPrintLink(private val id: Long) : DocumentMemory {
                 if (e.errno == OsConstants.EINTR || e.errno == OsConstants.EAGAIN) return EVENTS
                 0
             }
-            if (read == 1 && !answered && said[0] == LinkParts.FILED) {
+            if (read == 1 && !answered && said[0] == LinkDocument.FILED) {
                 answered = true
-                val all = synchronized(this@AndroidPrintLink) {
-                    filed += 1
-                    filed == parts.size
-                }
-                if (all) tell(true)
+                tell(true)
                 return EVENTS
             }
             // The window manager ended the connection: it let go of the document, or never took
@@ -154,12 +140,12 @@ class AndroidPrintLink(private val id: Long) : DocumentMemory {
     }
 
     override fun release() {
-        // On the main thread, where the connections are listened to.
+        // On the main thread, where the connection is listened to.
         if (Looper.myLooper() == Looper.getMainLooper()) close() else android.os.Handler(Looper.getMainLooper()).post { close() }
     }
 
     /**
-     * Unmaps every part and closes its connection, once. A [whenFiled] still waiting is not
+     * Unmaps the memory and closes the connection, once. A [whenFiled] still waiting is not
      * answered: whoever closes the memory before the window manager filed it answers the layout.
      */
     fun close() {
@@ -167,18 +153,15 @@ class AndroidPrintLink(private val id: Long) : DocumentMemory {
             if (closed) return
             closed = true
             waiting = null
-            parts.toList()
+            mapped
+        } ?: return
+        Looper.getMainLooper().queue.removeOnFileDescriptorEventListener(gone.socket.fileDescriptor)
+        try {
+            Os.munmap(gone.address, LinkDocument.BYTES)
+        } catch (e: ErrnoException) {
+            Log.w(TAG, "a print document's memory could not be unmapped: ${e.message}")
         }
-        val queue = Looper.getMainLooper().queue
-        for (part in gone) {
-            queue.removeOnFileDescriptorEventListener(part.socket.fileDescriptor)
-            try {
-                Os.munmap(part.address, part.length)
-            } catch (e: ErrnoException) {
-                Log.w(TAG, "a print document's memory could not be unmapped: ${e.message}")
-            }
-            part.socket.close()
-        }
+        gone.socket.close()
     }
 
     private fun refuse(why: String) {

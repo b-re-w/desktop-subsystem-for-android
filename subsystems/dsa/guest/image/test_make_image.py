@@ -12663,6 +12663,9 @@ class SharedPictureMemoryTests(unittest.TestCase):
             "${vendor.dsa.graphics_memory}\n",
             self.RC.replace("\r\n", "\n"),
         )
+        # Only the host's word sets it, so a boot whose kernel is a program of the host, which
+        # has no such parameter, never writes it.
+        self.assertEqual(self.RC.count("/sys/module/dsa_graphics_memory/"), 1)
         self.assertIn(make_image.GRAPHICS_MEMORY_PROPERTY_CONTEXT,
                       make_image.update_vendor_property_contexts("").splitlines())
         self.assertEqual(make_image.GRAPHICS_MEMORY_PROPERTY, "vendor.dsa.graphics_memory")

@@ -103,6 +103,12 @@ bool hosted_link_present(const char *name);
 struct link_shared *hosted_link_share(struct socket *sock, unsigned long count);
 struct page *hosted_link_piece(struct link_shared *shared, unsigned long index);
 void hosted_link_unshare(struct link_shared *shared);
+/*
+ * Has the host commit the piece that holds `page`, a page of shared memory, if it has not: the
+ * host backs a piece only once it is first touched, and the kernel says so before it touches one
+ * itself. 0, or -ENOMEM when the host has no memory for it.
+ */
+int hosted_link_ready(struct page *page);
 
 /* The program of the host that backs the guest's graphics memory: the renderer. */
 #define HOSTED_GRAPHICS_MEMORY_LINK	"graphics-memory"
