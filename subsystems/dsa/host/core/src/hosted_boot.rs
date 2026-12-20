@@ -49,6 +49,13 @@ pub const MISC_BYTES: u64 = 1 << 20;
 pub const METADATA_BYTES: u64 = 64 << 20;
 /// The smallest `userdata` partition a user's disk is made with.
 pub const MIN_USERDATA_BYTES: u64 = 1 << 30;
+/// The journal of `/data`'s ext4: 128 MiB, what the image's new `/data` is made with (its
+/// template, `DATA_TEMPLATE_JOURNAL_MIB` in the image's build) and what the VM's `/data` has had
+/// since it was made that way. The ext4 holds only names and attributes, so what its journal
+/// logs does not grow with the volume, and jbd2 writes its log round the whole journal, so a
+/// journal sized after the volume would come to take that much of the host's disk. A disk
+/// carried from a VM keeps no longer one.
+pub const DATA_JOURNAL_BYTES: u64 = 128 << 20;
 
 /// Words of an image's command line that are a VM's alone: its serial console. The kernel's
 /// own console is its process's output, which the host reads.

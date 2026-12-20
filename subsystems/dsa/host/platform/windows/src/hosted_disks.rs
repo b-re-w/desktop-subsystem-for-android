@@ -18,7 +18,9 @@ use std::sync::Arc;
 use dsa_host_core::data_migration::{carry_once, Carry, VmData};
 use dsa_host_core::direct_mapped_disk::{worker::CurrentImage, DirectMappedImages, Store};
 use dsa_host_core::host_keys::Secret;
-use dsa_host_core::hosted_boot::{data_disk_bytes, grown_data_bytes, DATA_FILE};
+use dsa_host_core::hosted_boot::{
+    data_disk_bytes, grown_data_bytes, DATA_FILE, DATA_JOURNAL_BYTES,
+};
 
 /// The `kernel-disks` folder: SYSTEM writes; administrators read and may delete (an uninstall
 /// removes it); users read, since each user's kernel opens its system disk as that user, read
@@ -80,6 +82,7 @@ pub fn carry_vm_data(
             folder,
             disk_bytes: data_disk_bytes(size_gb, volume_bytes),
             image_major,
+            journal_bytes: DATA_JOURNAL_BYTES,
         },
         open_vm_disk,
         key,

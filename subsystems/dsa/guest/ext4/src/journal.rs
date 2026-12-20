@@ -8,10 +8,14 @@
 //! revoked are left out. What it finds is where the newest copy of each block is in the journal:
 //! a reader takes those blocks from there ([`Replay::block`]), and the disk is never written.
 
-use std::collections::HashMap;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 
-use crate::files::{extents, inode_offset, Extent, Inode};
-use crate::{crc32c, u32_at, Group, Layout, ReadDevice, SB_CHECKSUM};
+use crate::files::{extent_tree, extents, inode_offset, Extent, Inode};
+use crate::{
+    crc32c, u32_at, Checksum, Group, Layout, ReadDevice, BG_BLOCK_UNINIT, DESC_CHECKSUM,
+    SB_CHECKSUM, SUPERBLOCK_OFFSET,
+};
 
 /// The magic number a journal block starts with.
 pub const JOURNAL_MAGIC: u32 = 0xC03B_3998;
@@ -329,4 +333,345 @@ pub fn replay(
     // The kernel numbers the first transaction after a recovery one past the end it found.
     replayed.next_sequence = sequence.wrapping_add(1);
     Ok(replayed)
+}
+
+/// The fewest blocks the kernel's jbd2 takes a journal of, fast commit blocks not counted.
+pub const MIN_JOURNAL_BLOCKS: u64 = 1024;
+/// `COMPAT_HAS_JOURNAL`: the file system has a journal.
+const COMPAT_HAS_JOURNAL: u32 = 0x0004;
+/// `RO_COMPAT_HUGE_FILE`: `i_blocks` has 48 bits.
+const RO_COMPAT_HUGE_FILE: u32 = 0x0008;
+/// `i_flags`: `i_blocks` counts the file system's blocks, not 512-byte sectors.
+const INODE_HUGE_FILE: u32 = 0x0004_0000;
+/// `s_jnl_backup_type`: the superblock keeps a copy of the journal inode's blocks.
+const JOURNAL_BACKUP_BLOCKS: u8 = 1;
+/// The extents an inode holds in itself.
+const ROOT_EXTENTS: usize = 4;
+/// The bytes of an inode the first ext2 had, after which `i_extra_isize` counts.
+const OLD_INODE_BYTES: usize = 128;
+
+/// What shortening a journal changes ([`shorten`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shortened {
+    /// The journal's length before and after, in blocks.
+    pub from: u64,
+    pub to: u64,
+    /// The file system's blocks it changes, by number, with what each holds now.
+    pub blocks: BTreeMap<u64, Vec<u8>>,
+    /// The blocks the journal gives back, `(first, count)`, in order: they are free now, and
+    /// hold nothing anyone reads.
+    pub freed: Vec<(u64, u64)>,
+}
+
+/// Shortens the journal of the file system whose superblock is `sb` and group descriptors
+/// `table` (as [`crate::read_descriptors`] reads them), on the device read with `read`, to
+/// `keep` blocks, as `tune2fs` would remove it and make one of that size: the journal inode
+/// keeps its first `keep` blocks, and the rest, with the blocks of its extent tree it no longer
+/// needs, are freed in their groups' bitmaps and counts. Every checksum it touches is made
+/// again. With `replayed`, the file system is read as that replay of its journal leaves it, and
+/// its superblock and the journal's are changed as the replay leaves them too. `None` when the
+/// journal is no longer than `keep` blocks, or there is none. The device is never written: the
+/// result says what to write.
+pub fn shorten(
+    layout: &Layout,
+    sb: &[u8],
+    table: &[u8],
+    read: &mut ReadDevice,
+    keep: u64,
+    replayed: Option<&Replay>,
+) -> Result<Option<Shortened>, String> {
+    let bs = layout.block_bytes;
+    let number = u64::from(u32_at(sb, 0xE0));
+    if u32_at(sb, 0x5C) & COMPAT_HAS_JOURNAL == 0 || number == 0 {
+        return Ok(None);
+    }
+    let groups: Vec<Group> = (0..layout.groups).map(|g| layout.group(table, g)).collect();
+    let inode_at = inode_offset(layout, &groups, number)?;
+    let mut raw = vec![0u8; layout.inode_bytes as usize];
+    read(inode_at, &mut raw).map_err(|e| format!("the journal's inode could not be read: {e}"))?;
+    let (map, nodes) =
+        extent_tree(layout, Inode(&raw), read).map_err(|why| format!("the journal: {why}"))?;
+    let from = Inode(&raw).size() / bs;
+    if from <= keep {
+        return Ok(None);
+    }
+    let first = map
+        .first()
+        .filter(|e| e.logical == 0)
+        .ok_or("the journal has no first block")?;
+    let jsb_block = first.start;
+    let mut jsb = vec![0u8; bs as usize];
+    read(jsb_block * bs, &mut jsb).map_err(|e| format!("the journal could not be read: {e}"))?;
+    let kind = be32(&jsb, 4);
+    if be32(&jsb, 0) != JOURNAL_MAGIC || !matches!(kind, SUPERBLOCK_V1 | SUPERBLOCK_V2) {
+        return Err("the journal has no superblock".into());
+    }
+    if let Some(replayed) = replayed {
+        replayed.clean_superblock(&mut jsb);
+    }
+    if be32(&jsb, 0x1C) != 0 {
+        return Err("the journal holds a log the file system does not ask to replay".into());
+    }
+    let incompat = if kind == SUPERBLOCK_V2 {
+        be32(&jsb, 0x28)
+    } else {
+        0
+    };
+    let fast = if incompat & FEATURE_FAST_COMMIT != 0 {
+        match u64::from(be32(&jsb, 0x54)) {
+            0 => DEFAULT_FAST_COMMIT_BLOCKS,
+            n => n,
+        }
+    } else {
+        0
+    };
+    if keep < MIN_JOURNAL_BLOCKS + fast || u64::from(be32(&jsb, 0x14)) >= keep - fast {
+        return Err(format!(
+            "a journal of {keep} blocks is shorter than its superblock and jbd2 allow"
+        ));
+    }
+
+    // The blocks it keeps, which have to be the whole of its first `keep`.
+    let mut kept: Vec<Extent> = Vec::new();
+    let mut freed: Vec<(u64, u64)> = Vec::new();
+    let mut reached = 0;
+    for e in &map {
+        if e.logical >= keep {
+            freed.push((e.start, e.len));
+            continue;
+        }
+        if e.logical != reached {
+            return Err(format!("the journal has no block {reached}"));
+        }
+        let len = e.len.min(keep - e.logical);
+        kept.push(Extent { len, ..*e });
+        if len < e.len {
+            freed.push((e.start + len, e.len - len));
+        }
+        reached = e.logical + len;
+    }
+    if reached != keep {
+        return Err(format!("the journal has no block {reached}"));
+    }
+    // Its extents in the inode when they fit, or in one leaf block, the first of its tree's.
+    let leaf_max = ((bs - 12) / 12) as usize;
+    let leaf = if kept.len() <= ROOT_EXTENTS {
+        None
+    } else if kept.len() <= leaf_max {
+        Some(nodes[0])
+    } else {
+        return Err("the journal's first blocks are in too many pieces".into());
+    };
+    for &node in &nodes {
+        if Some(node) != leaf {
+            freed.push((node, 1));
+        }
+    }
+    freed.sort_unstable();
+    let given: u64 = freed.iter().map(|f| f.1).sum();
+
+    let mut blocks: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
+    let mut block = |blocks: &mut BTreeMap<u64, Vec<u8>>, n: u64| -> Result<(), String> {
+        if let Entry::Vacant(place) = blocks.entry(n) {
+            let mut bytes = vec![0u8; bs as usize];
+            read(n * bs, &mut bytes).map_err(|e| format!("block {n} could not be read: {e}"))?;
+            place.insert(bytes);
+        }
+        Ok(())
+    };
+    let seed = match layout.checksum {
+        Checksum::Crc32c(seed) => Some(seed),
+        _ => None,
+    };
+    let inode_seed = seed.map(|seed| {
+        let c = crc32c(seed, &(number as u32).to_le_bytes());
+        crc32c(c, &raw[0x64..0x68])
+    });
+
+    // The inode: its extents, its length and its blocks.
+    let mut root = [0u8; 60];
+    let entries = |node: &mut [u8], extents: &[Extent], most: usize, depth: u16| {
+        node[0..2].copy_from_slice(&0xF30Au16.to_le_bytes());
+        node[2..4].copy_from_slice(&(extents.len() as u16).to_le_bytes());
+        node[4..6].copy_from_slice(&(most as u16).to_le_bytes());
+        node[6..8].copy_from_slice(&depth.to_le_bytes());
+        for (k, e) in extents.iter().enumerate() {
+            let x = &mut node[12 + 12 * k..24 + 12 * k];
+            x[0..4].copy_from_slice(&(e.logical as u32).to_le_bytes());
+            let len = if e.written { e.len } else { e.len + 32768 };
+            x[4..6].copy_from_slice(&(len as u16).to_le_bytes());
+            x[6..8].copy_from_slice(&((e.start >> 32) as u16).to_le_bytes());
+            x[8..12].copy_from_slice(&(e.start as u32).to_le_bytes());
+        }
+    };
+    match leaf {
+        None => entries(&mut root, &kept, ROOT_EXTENTS, 0),
+        Some(leaf) => {
+            block(&mut blocks, leaf)?;
+            let node = blocks.get_mut(&leaf).expect("read above");
+            node.fill(0);
+            entries(node, &kept, leaf_max, 0);
+            if let Some(seed) = inode_seed {
+                let tail = 12 + 12 * leaf_max;
+                let sum = crc32c(seed, &node[..tail]);
+                node[tail..tail + 4].copy_from_slice(&sum.to_le_bytes());
+            }
+            entries(&mut root, &[], ROOT_EXTENTS, 1);
+            root[2..4].copy_from_slice(&1u16.to_le_bytes());
+            root[12..16].copy_from_slice(&0u32.to_le_bytes());
+            root[16..20].copy_from_slice(&(leaf as u32).to_le_bytes());
+            root[20..22].copy_from_slice(&((leaf >> 32) as u16).to_le_bytes());
+        }
+    }
+    raw[0x28..0x64].copy_from_slice(&root);
+    let bytes = keep * bs;
+    raw[0x04..0x08].copy_from_slice(&(bytes as u32).to_le_bytes());
+    raw[0x6C..0x70].copy_from_slice(&((bytes >> 32) as u32).to_le_bytes());
+    let huge = u32_at(sb, 0x64) & RO_COMPAT_HUGE_FILE != 0;
+    let units = u64::from(u32_at(&raw, 0x1C))
+        | if huge {
+            u64::from(u16::from_le_bytes([raw[0x74], raw[0x75]])) << 32
+        } else {
+            0
+        };
+    let per_block = if huge && u32_at(&raw, 0x20) & INODE_HUGE_FILE != 0 {
+        1
+    } else {
+        bs / 512
+    };
+    let units = units
+        .checked_sub(given * per_block)
+        .ok_or("the journal's inode counts fewer blocks than it has")?;
+    raw[0x1C..0x20].copy_from_slice(&(units as u32).to_le_bytes());
+    if huge {
+        raw[0x74..0x76].copy_from_slice(&((units >> 32) as u16).to_le_bytes());
+    }
+    if let Some(seed) = inode_seed {
+        let size = raw.len();
+        let high = size > OLD_INODE_BYTES
+            && OLD_INODE_BYTES + usize::from(u16::from_le_bytes([raw[0x80], raw[0x81]])) >= 0x84;
+        raw[0x7C..0x7E].fill(0);
+        if high {
+            raw[0x82..0x84].fill(0);
+        }
+        let sum = crc32c(seed, &raw);
+        raw[0x7C..0x7E].copy_from_slice(&(sum as u16).to_le_bytes());
+        if high {
+            raw[0x82..0x84].copy_from_slice(&((sum >> 16) as u16).to_le_bytes());
+        }
+    }
+    block(&mut blocks, inode_at / bs)?;
+    let place = (inode_at % bs) as usize;
+    blocks.get_mut(&(inode_at / bs)).expect("read above")[place..place + raw.len()]
+        .copy_from_slice(&raw);
+
+    // The groups the freed blocks are in: their bitmaps, counts and checksums.
+    let mut table = table.to_vec();
+    let mut changed: Vec<u32> = Vec::new();
+    for &(start, count) in &freed {
+        for n in start..start + count {
+            let index = n
+                .checked_sub(layout.first_data_block)
+                .ok_or_else(|| format!("block {n} of the journal is before the first group"))?;
+            let g = (index / layout.blocks_per_group) as u32;
+            let bit = (index % layout.blocks_per_group) as usize;
+            let group = groups
+                .get(g as usize)
+                .ok_or_else(|| format!("block {n} of the journal is past the last group"))?;
+            if group.flags & BG_BLOCK_UNINIT != 0 {
+                return Err(format!(
+                    "block {n} of the journal is in a group with no bitmap"
+                ));
+            }
+            block(&mut blocks, group.block_bitmap)?;
+            let bitmap = blocks.get_mut(&group.block_bitmap).expect("read above");
+            if bitmap[bit / 8] & (1 << (bit % 8)) == 0 {
+                return Err(format!("block {n} of the journal is marked free"));
+            }
+            bitmap[bit / 8] &= !(1 << (bit % 8));
+            if !changed.contains(&g) {
+                changed.push(g);
+            }
+            let d = &mut table[g as usize * layout.desc_bytes..][..layout.desc_bytes];
+            let wide = layout.desc_bytes >= 64;
+            let free = u32::from(u16::from_le_bytes([d[0x0C], d[0x0D]]))
+                | if wide {
+                    u32::from(u16::from_le_bytes([d[0x2C], d[0x2D]])) << 16
+                } else {
+                    0
+                };
+            let free = free + 1;
+            d[0x0C..0x0E].copy_from_slice(&(free as u16).to_le_bytes());
+            if wide {
+                d[0x2C..0x2E].copy_from_slice(&((free >> 16) as u16).to_le_bytes());
+            }
+        }
+    }
+    for &g in &changed {
+        let group = groups[g as usize];
+        let d = &mut table[g as usize * layout.desc_bytes..][..layout.desc_bytes];
+        if let Some(seed) = seed {
+            let bitmap = &blocks[&group.block_bitmap];
+            let sum = crc32c(seed, &bitmap[..(layout.blocks_per_group / 8) as usize]);
+            d[0x18..0x1A].copy_from_slice(&(sum as u16).to_le_bytes());
+            if layout.desc_bytes >= 0x3C {
+                d[0x38..0x3A].copy_from_slice(&((sum >> 16) as u16).to_le_bytes());
+            }
+        }
+        let sum = layout.desc_checksum(d, g);
+        d[DESC_CHECKSUM..DESC_CHECKSUM + 2].copy_from_slice(&sum.to_le_bytes());
+        let n = u64::from(g) / layout.descs_per_block();
+        let at = layout.desc_block_offset(n) / bs;
+        let from = (n * bs) as usize;
+        blocks.insert(at, table[from..from + bs as usize].to_vec());
+    }
+
+    // The superblock: its free blocks, its copy of the journal inode's blocks, its checksum.
+    let sb_block = SUPERBLOCK_OFFSET / bs;
+    block(&mut blocks, sb_block)?;
+    let place = (SUPERBLOCK_OFFSET % bs) as usize;
+    let new_sb = &mut blocks.get_mut(&sb_block).expect("read above")[place..place + 1024];
+    new_sb.copy_from_slice(&sb[..1024]);
+    let wide = u32_at(sb, 0x60) & 0x80 != 0;
+    let free = u64::from(u32_at(sb, 0x0C))
+        | if wide {
+            u64::from(u32_at(sb, 0x158)) << 32
+        } else {
+            0
+        };
+    let free = free + given;
+    new_sb[0x0C..0x10].copy_from_slice(&(free as u32).to_le_bytes());
+    if wide {
+        new_sb[0x158..0x15C].copy_from_slice(&((free >> 32) as u32).to_le_bytes());
+    }
+    if new_sb[0xFD] == JOURNAL_BACKUP_BLOCKS {
+        new_sb[0x10C..0x148].copy_from_slice(&root);
+        new_sb[0x148..0x14C].copy_from_slice(&((bytes >> 32) as u32).to_le_bytes());
+        new_sb[0x14C..0x150].copy_from_slice(&(bytes as u32).to_le_bytes());
+    }
+    // Without a journal to replay any more, and its checksum made again.
+    mark_replayed(new_sb);
+
+    // The journal's superblock: its length.
+    jsb[0x10..0x14].copy_from_slice(&(keep as u32).to_be_bytes());
+    if kind == SUPERBLOCK_V2 && incompat & (FEATURE_CSUM_V2 | FEATURE_CSUM_V3) != 0 {
+        jsb[JOURNAL_SB_CHECKSUM..JOURNAL_SB_CHECKSUM + 4].fill(0);
+        let sum = crc32c(!0, &jsb[..JOURNAL_SUPERBLOCK_BYTES]);
+        jsb[JOURNAL_SB_CHECKSUM..JOURNAL_SB_CHECKSUM + 4].copy_from_slice(&sum.to_be_bytes());
+    }
+    blocks.insert(jsb_block, jsb);
+
+    let mut joined: Vec<(u64, u64)> = Vec::with_capacity(freed.len());
+    for (start, count) in freed {
+        match joined.last_mut() {
+            Some(last) if last.0 + last.1 == start => last.1 += count,
+            _ => joined.push((start, count)),
+        }
+    }
+    Ok(Some(Shortened {
+        from,
+        to: keep,
+        blocks,
+        freed: joined,
+    }))
 }
