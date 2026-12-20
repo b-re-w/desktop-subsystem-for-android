@@ -20,7 +20,8 @@ build), so they can be recorded as they are. -Json prints the same as one JSON o
   -Part memory   Waits until Android is Dozing and has run -SettleMinutes (10) since it
                  started, then reads `dsa memory`: the guest's total PSS, the memory of
                  Android's kernel and processes, the window processes and the service. The
-                 total is compared with 800 MB.
+                 total real RAM is compared with the idle limit: under 100 MiB with no app
+                 open.
   -Part cpu      Samples the CPU time of Android's kernel and processes and of the DSA
                  processes for -CpuMinutes (10) while Android is Dozing, as a percentage of
                  one logical core.
@@ -43,8 +44,8 @@ build), so they can be recorded as they are. -Json prints the same as one JSON o
                  the host, and how much came back.
   -Part open     Opens the first -Package, leaves it untouched for a minute, then reads
                  `dsa memory` (with the guest kernel's breakdown) and each DSA process's
-                 private working set. The total, each page once, is compared with the
-                 near-term 400 MiB target.
+                 private working set. The total, each page once, is recorded; with an app
+                 open there is no fixed limit.
   -Part close    Opens the first -Package, closes its window, and reads the memory of
                  Android's kernel and processes every second for 30 seconds: how much went
                  back to the host, and how fast.
@@ -86,9 +87,10 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-# The memory target for a dozing Android, its kernel and processes and the companion processes
-# together, in MB.
-$IdleMemoryTargetMb = 800
+# The idle memory requirement: with no app open, every DSA process together (the service, the
+# kernel's process, Android's processes, the window manager, the renderer and the app windows)
+# holds less than this much real RAM, each page once, in MiB.
+$IdleRealRamLimitMib = 100
 
 function ConvertTo-Mib([double]$Kb) { [math]::Round($Kb / 1024, 1) }
 
@@ -129,14 +131,12 @@ function Get-SharedOnce($Memory) {
     $summary
 }
 
-# The idle memory figures from what `dsa memory --json` reports. `$ServiceKb` is the service's
-# working set read apart, for a report that does not list the service; $null when it could not
-# be read.
-function Get-IdleMemorySummary($Memory, $ServiceKb) {
+# The idle memory figures from what `dsa memory --json` reports: every DSA process's memory,
+# each page once, as anonymous memory and file pages, against the idle limit. The figure is
+# complete only when the report lists both Android's processes and the service.
+function Get-IdleMemorySummary($Memory) {
     $once = Get-SharedOnce $Memory
     $totalKb = $once.anon_kb + $once.file_kb
-    $serviceRead = $once.service_listed -or ($null -ne $ServiceKb)
-    if (-not $once.service_listed -and $null -ne $ServiceKb) { $totalKb += $ServiceKb }
     $guestPssKb = if ($Memory.guest) { [double]$Memory.guest.total_pss_kb } else { $null }
     [ordered]@{
         guest_total_pss_mib = if ($null -ne $guestPssKb) { ConvertTo-Mib $guestPssKb } else { $null }
@@ -145,11 +145,10 @@ function Get-IdleMemorySummary($Memory, $ServiceKb) {
         companions_anon_mib = ConvertTo-Mib ($once.anon_kb - $once.guest_anon_kb)
         anon_mib = ConvertTo-Mib $once.anon_kb
         file_mib = ConvertTo-Mib $once.file_kb
-        service_working_set_mib = if (-not $once.service_listed -and $null -ne $ServiceKb) { ConvertTo-Mib $ServiceKb } else { $null }
-        total_mb = [math]::Round($totalKb * 1024 / 1e6, 1)
-        target_mb = $IdleMemoryTargetMb
-        complete = $once.guest_found -and $serviceRead
-        within_target = ($totalKb * 1024 / 1e6) -le $IdleMemoryTargetMb
+        real_ram_mib = ConvertTo-Mib $totalKb
+        real_ram_limit_mib = $IdleRealRamLimitMib
+        complete = $once.guest_found -and $once.service_listed
+        under_limit = (ConvertTo-Mib $totalKb) -lt $IdleRealRamLimitMib
     }
 }
 
@@ -331,9 +330,7 @@ function Measure-IdleMemory {
     }
     $state = Get-State
     $memory = Get-DsaJson memory
-    $service = Get-ServiceProcess
-    $serviceKb = if ($service -and $service.WorkingSet64) { $service.WorkingSet64 / 1KB } else { $null }
-    $summary = Get-IdleMemorySummary $memory $serviceKb
+    $summary = Get-IdleMemorySummary $memory
     $summary['state'] = $state
     $summary
 }
@@ -487,8 +484,6 @@ function Measure-OpenApp {
         anon_mib = ConvertTo-Mib $once.anon_kb
         file_mib = ConvertTo-Mib $once.file_kb
         total_mib = ConvertTo-Mib ($once.anon_kb + $once.file_kb)
-        near_term_target_mib = 400
-        final_target_mib = 250
         complete = $complete
         guest_kernel = if ($memory.guest) { $memory.guest.kernel } else { $null }
     }

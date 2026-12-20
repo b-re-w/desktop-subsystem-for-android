@@ -31,27 +31,25 @@ $memory = [pscustomobject]@{
         [pscustomobject]@{ role = 'service'; pid = 13; working_set_kb = 30000; mapped_kb = 0; section_kb = 10000 }
     )
 }
-$summary = Get-IdleMemorySummary $memory $null
+$summary = Get-IdleMemorySummary $memory
 Check 'nfr1_the_guests_anonymous_memory_counts_each_page_once' $summary.guest_anon_mib 410.2
 Check 'nfr1_the_guests_file_pages_are_apart' $summary.guest_file_mib 39.1
 Check 'nfr1_the_companion_processes_count_what_no_guest_process_counts' $summary.companions_anon_mib 39.1
-Check 'nfr1_the_total_is_anonymous_memory_and_file_pages_once' $summary.total_mb 522.2
-Check 'nfr1_under_800_mb_is_within_the_target' $summary.within_target $true
-Check 'nfr1_with_the_service_listed_the_figure_is_complete' $summary.complete $true
-Check 'nfr1_a_listed_service_is_not_added_again' $summary.service_working_set_mib $null
+Check 'nfr1_the_real_ram_is_anonymous_memory_and_file_pages_once' $summary.real_ram_mib 498
+Check 'nfr1_the_idle_limit_is_100_mib' $summary.real_ram_limit_mib 100
+Check 'nfr1_over_100_mib_is_not_under_the_limit' $summary.under_limit $false
+Check 'nfr1_with_the_guest_and_the_service_listed_the_figure_is_complete' $summary.complete $true
 Check 'nfr1_the_guest_pss_is_reported' $summary.guest_total_pss_mib 500
 
-$unlisted = [pscustomobject]@{ guest = $null; host = @([pscustomobject]@{ role = 'vm'; pid = 10; working_set_kb = 100000 }) }
-$older = Get-IdleMemorySummary $unlisted 20000
-Check 'nfr1_an_older_service_without_shares_counts_the_working_set' $older.guest_anon_mib 97.7
-Check 'nfr1_a_service_read_apart_is_added' $older.total_mb 122.9
-Check 'nfr1_a_service_read_apart_makes_the_figure_complete' $older.complete $true
-$unread = Get-IdleMemorySummary $unlisted $null
-Check 'nfr1_an_unread_service_makes_the_figure_incomplete' $unread.complete $false
+$small = [pscustomobject]@{ guest = $null; host = @(
+    [pscustomobject]@{ role = 'vm'; pid = 10; working_set_kb = 60000; mapped_kb = 20000; section_kb = 0 }
+    [pscustomobject]@{ role = 'service'; pid = 13; working_set_kb = 10000; mapped_kb = 0; section_kb = 0 }
+) }
+Check 'nfr1_under_100_mib_is_under_the_limit' (Get-IdleMemorySummary $small).under_limit $true
 
-$over = Get-IdleMemorySummary ([pscustomobject]@{ guest = $null; host = @([pscustomobject]@{ role = 'vm'; pid = 1; working_set_kb = 800000 }) }) 0
-Check 'nfr1_over_800_mb_is_over_the_target' $over.within_target $false
-$none = Get-IdleMemorySummary ([pscustomobject]@{ guest = $null; host = @() }) 0
+$noService = Get-IdleMemorySummary ([pscustomobject]@{ guest = $null; host = @([pscustomobject]@{ role = 'vm'; pid = 10; working_set_kb = 100000 }) })
+Check 'nfr1_without_the_service_the_figure_is_incomplete' $noService.complete $false
+$none = Get-IdleMemorySummary ([pscustomobject]@{ guest = $null; host = @([pscustomobject]@{ role = 'service'; pid = 13; working_set_kb = 1000 }) })
 Check 'nfr1_without_the_guest_the_figure_is_incomplete' $none.complete $false
 
 # nfr3: the guest's CPU time is its kernel's and every process's since the first reading.
