@@ -110,8 +110,8 @@ pub use dsx_api::settings;
 pub use dsx_api::org_policy;
 pub use dsx_hal::{
     audio, boundaries, connection, dns, graphics_memory, graphics_state, host_certificates, print,
-    print_region, render_gpu, sensors, video, video_keyframe, video_layout, video_restore,
-    video_slots,
+    print_link, print_region, render_gpu, sensors, video, video_keyframe, video_layout,
+    video_restore, video_slots,
 };
 pub use dsx_memory::host_facts;
 pub use dsx_window::{

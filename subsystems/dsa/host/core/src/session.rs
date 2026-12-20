@@ -621,6 +621,14 @@ pub trait GuestLauncher: Send + 'static {
         None
     }
 
+    /// Whether each PDF an app prints goes through a link of its own (`crate::print_link`): the
+    /// guest's agent makes the document's memory on the `print` link, the window manager takes
+    /// it, and nothing is shared beforehand. True for a launcher whose guest's kernel is a program
+    /// of the host and lends a link's memory to the window manager; false by default.
+    fn prints_through_links(&self) -> bool {
+        false
+    }
+
     /// The running guest's graphics memory window (`crate::graphics_memory`), whose pieces the
     /// renderer backs and drops through the local API while the guest runs. None by default,
     /// and for a launcher whose guest has no such window: host-visible memory is then copied
@@ -8665,6 +8673,8 @@ impl Worker {
         // The slots of the memory this boot shares for print documents, which each print layout
         // is lent one of.
         let region = self.launcher.print_region();
+        let links = self.launcher.prints_through_links();
+        self.prints().set_links(links);
         self.prints().set_region(region, crate::IDENTITY.guest);
         Taken::Connected
     }
