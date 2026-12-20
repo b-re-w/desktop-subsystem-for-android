@@ -282,6 +282,7 @@ pub mod hosted_boot;
 pub mod image_files;
 pub mod input_relay;
 pub mod install_policy;
+pub mod kernel_launch;
 pub mod key_map;
 pub mod key_map_follow;
 // How the key map's HUD looks and how a host paints it on the CPU are the shared core's as they
