@@ -4420,21 +4420,20 @@ class GuestMemoryTests(unittest.TestCase):
 
     def test_nfr1_a_boot_on_the_kernel_process_mounts_as_the_direct_mapped_mode_without_swap(self):
         # The kernel that is a program of the host reads the same uncompressed copy of the system
-        # disk, so its table is the direct-mapped mode's: odm still verified, /data still kept
-        # as it was until an update boots (checkpoint=block). Its memory is the host's, so there
-        # is no zram swap to keep a second, compressed copy of it.
+        # disk, so its table is the direct-mapped mode's: odm still verified. Its memory is the
+        # host's, so there is no zram swap to keep a second, compressed copy of it. /data is the
+        # kernel's hosted_data over userdata's ext4 (test_fr51_...hosted_data below).
         fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text()
         mapped = make_image.direct_mapped_fstab(fstab)
         hosted = make_image.hosted_fstab(fstab)
         entries = [line.split() for line in hosted.splitlines() if line and not line.startswith("#")]
         self.assertEqual([e for e in entries if e[2] == "swap"], [])
-        self.assertEqual(entries, [line.split() for line in mapped.splitlines()
-                                   if line and not line.startswith("#") and line.split()[2] != "swap"])
+        others = [e for e in entries if make_image.HOSTED_DATA_LOWER not in e[:2]]
+        self.assertEqual(others, [line.split() for line in mapped.splitlines()
+                                  if line and not line.startswith("#") and line.split()[2] != "swap"
+                                  and line.split()[1] != "/data"])
         odm = [e for e in entries if e[0] == "odm"]
         self.assertTrue(odm and all("avb" in e[4].split(",") for e in odm))
-        data = [e for e in entries if e[1] == "/data"]
-        self.assertEqual(len(data), 1)
-        self.assertIn("checkpoint=block", data[0][4].split(","))
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
             names = set(archive.namelist())
             for directory in make_image.FSTAB_DIRS:
@@ -4455,6 +4454,53 @@ class GuestMemoryTests(unittest.TestCase):
         zram = [c for c in commands if "zram0" in c or c.startswith("swapon_all")]
         boot = rc[rc.index("\non boot\n"):].split("\n\n")[0]
         self.assertFalse([c for c in zram if c in boot], boot)
+
+    def test_fr51_data_on_the_kernel_process_is_hosted_data_over_userdatas_ext4(self):
+        # The kernel's /data keeps names and attributes in userdata's ext4 and what each file
+        # holds in a host file of its own (the user's disk folder's contents), so a file's bytes
+        # are on the host once. The ext4 mounts first, with every option and flag fstab.dsa gives
+        # /data (checks, quotas, reserved room, checkpoint, file encryption, never inlinecrypt);
+        # hosted_data mounts over it at /data and says how /data is encrypted.
+        fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text()
+        entries = [line.split() for line in make_image.hosted_fstab(fstab).splitlines()
+                   if line and not line.startswith("#")]
+        normal = [line.split() for line in fstab.splitlines()
+                  if line and not line.startswith("#") and line.split()[1] == "/data"]
+        self.assertEqual(len(normal), 1)
+        lower = [e for e in entries if e[1] == make_image.HOSTED_DATA_LOWER]
+        data = [e for e in entries if e[1] == "/data"]
+        self.assertEqual(lower, [[normal[0][0], "/mnt/vendor/dsa-data", "ext4"] + normal[0][3:]])
+        self.assertNotIn("inlinecrypt", lower[0][3].split(","))
+        self.assertIn("checkpoint=block", lower[0][4].split(","))
+        self.assertEqual(len(data), 1)
+        self.assertEqual(data[0][:3], ["/mnt/vendor/dsa-data", "/data", "hosted_data"])
+        self.assertIn("contents=user/contents", data[0][3].split(","))
+        self.assertEqual([f for f in data[0][4].split(",") if f.startswith("fileencryption=")],
+                         [f for f in normal[0][4].split(",") if f.startswith("fileencryption=")])
+        self.assertIn("latemount", data[0][4].split(","))
+        # The ext4 is mounted before hosted_data looks for it.
+        self.assertLess(entries.index(lower[0]), entries.index(data[0]))
+        # The folder is the host's writable folder, the user's disk's.
+        boot = (Path(make_image.__file__).parents[2] / "host" / "core" / "src" / "hosted_boot.rs").read_text()
+        self.assertIn('pub const USER_FOLDER: &str = "user";', boot)
+        # A /data mounted with inlinecrypt cannot be the ext4 under hosted_data.
+        with self.assertRaises(ValueError):
+            make_image.hosted_fstab(fstab.replace("nodev,noatime,nosuid,errors=panic",
+                                                  "nodev,noatime,nosuid,inlinecrypt,errors=panic"))
+        # Every image labels hosted_data as ext4 and lets init make the ext4's folder, in the
+        # platform's policy, whose types every Android release declares.
+        policy = make_image.HOSTED_DATA_POLICY.read_text()
+        self.assertIn("(fsuse xattr hosted_data (u object_r labeledfs ((s0) (s0))))", policy)
+        self.assertIn("(allow init mnt_vendor_file (dir (create search getattr setattr open read write add_name mounton)))",
+                      policy)
+        source = Path(make_image.__file__).read_text()
+        self.assertIn('plat_patched += "\\n" + HOSTED_DATA_POLICY.read_text()', source)
+        # check-image's guard: a table for the kernel whose /data is not hosted_data.
+        files = {"VENDOR/etc/fstab.dsa": fstab.encode(),
+                 "VENDOR/etc/fstab.dsa_dax": make_image.direct_mapped_fstab(fstab).encode(),
+                 "VENDOR/etc/fstab.dsa_hosted": make_image.hosted_fstab(fstab).encode()}
+        self.assertEqual(make_image.direct_mapped_problems(set(files), files.__getitem__,
+                                                           make_image.direct_mapped_entry(False)), [])
 
     def test_nfr1_check_image_refuses_a_kernel_process_table_that_swaps(self):
         fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text()
