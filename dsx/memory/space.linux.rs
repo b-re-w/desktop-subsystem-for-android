@@ -451,6 +451,13 @@ impl AddressSpace {
         self.runs.pages()
     }
 
+    /// The views of files this process has, for a count of the host's memory
+    /// ([`crate::views`]). On Linux a file's pages are mapped at their guest addresses from the
+    /// file itself, and the host counts the pages processes share itself: none are said here.
+    pub fn views(&self) -> Vec<crate::views::View> {
+        Vec::new()
+    }
+
     /// Applies the kernel's changes, in order, to this process's memory map.
     ///
     /// A mapping over pages that are mapped replaces them. Pages the mapping finds already

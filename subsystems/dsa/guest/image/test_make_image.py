@@ -303,8 +303,9 @@ class ImageLayoutTests(unittest.TestCase):
         # to /sys/fs/ext4/<device>/: at boot, before Android starts (dsa-channeld --data-space,
         # in the daemon's domain as the system user), and after each of the host's answers. The
         # files are root's, mode 0600, so it opens them with DAC_OVERRIDE. A reserve file an
-        # older build left in /data/vendor/dsa/disk goes once the limit is set; nothing grows
-        # /data from user space any more (EXT4_IOC_RESIZE_FS is gone).
+        # older build left in /data/vendor/dsa/disk goes once the limit is set; the daemon grows
+        # nothing (EXT4_IOC_RESIZE_FS is only the --data-fill helper's, in its own domain and
+        # policy file, for a boot whose host gives no numbers).
         here = Path(__file__).parent
         cil = (here / "sepolicy" / "channeld.cil").read_text()
         policy = re.sub(r";[^\n]*", "", cil)
@@ -410,6 +411,94 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn('pub const MODE: &str = "--data-template";', source)
         main = (here.parent / "channeld" / "src" / "main.rs").read_text()
         self.assertIn("Device::open_unmounted(USERDATA)", main)
+
+    FILL_TYPES_BY_ANDROID = {
+        "16": {"block_device", "userdata_block_device", "system_data_root_file", "vendor_data_file", "labeledfs",
+               "tmpfs", "mnt_vendor_file"},
+        "17": {"block_device", "userdata_block_device", "system_data_root_file", "vendor_data_file", "labeledfs",
+               "tmpfs", "mnt_vendor_file"},
+    }
+
+    def test_nfr9_a_new_data_on_the_kernel_is_the_template_with_its_journal(self):
+        # A boot on the kernel process has no host numbers, and its ext4 holds only names and
+        # attributes: a wiped /data gets the template's 128 MiB journal there too, not one
+        # mke2fs sizes after the volume, before the journal replay, in the same domain.
+        here = Path(__file__).parent
+        rc = (here / "dsa-channeld.rc").read_text()
+        action = "on post-fs && property:ro.boot.fstab_suffix=dsa_hosted\n    exec_start dsa_data_template_kernel\n"
+        self.assertIn(action, rc)
+        self.assertLess(rc.index(action), rc.index("on post-fs\n    exec u:r:fsck:s0"))
+        helper = rc[rc.index("service dsa_data_template_kernel "):]
+        helper = helper[:helper.index("\n\n")]
+        self.assertIn("/vendor/bin/dsa-channeld --data-template kernel\n", helper)
+        self.assertIn("seclabel u:r:dsa_data_itable:s0", helper)
+        self.assertIn("user root", helper)
+        source = (here.parent / "channeld" / "src" / "data_template.rs").read_text()
+        self.assertIn('pub const ON_THE_KERNEL: &str = "kernel";', source)
+        self.assertEqual(make_image.DATA_TEMPLATE_JOURNAL_MIB, 128)
+        core = (here.parents[1] / "host" / "core" / "src" / "hosted_boot.rs").read_text()
+        self.assertIn("pub const DATA_JOURNAL_BYTES: u64 = 128 << 20;", core)
+
+    def test_nfr9_data_is_grown_to_its_partition_after_it_is_mounted(self):
+        # Android's data carried from a VM's disk keeps the VM's ext4 size in a larger partition,
+        # and fs_mgr grows no file system. Once /data is mounted, a helper asks ext4 to grow
+        # online to the partition's end: with the host's numbers in the bootconfig, which it is
+        # given (empty when there are none), it leaves /data to the kernel, which grows it as it
+        # fills. It is started, not waited for, in a domain of its own whose one capability is
+        # the one the resize asks for.
+        here = Path(__file__).parent
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.FILL_TYPES_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
+                         "give every supported Android release its types here")
+        rc = (here / "dsa-channeld.rc").read_text()
+        self.assertIn("on post-fs-data\n    start dsa_data_fill\n", rc)
+        helper = rc[rc.index("service dsa_data_fill"):]
+        helper = [line.strip() for line in helper[:helper.index("\n\n")].splitlines()]
+        for option in ["service dsa_data_fill /vendor/bin/dsa-channeld --data-fill ${ro.boot.dsa.data_space:-}",
+                       "user root", "capabilities SYS_RESOURCE", "seclabel u:r:dsa_data_fill:s0", "oneshot",
+                       "disabled"]:
+            self.assertIn(option, helper)
+        cil = (here / "sepolicy" / "data-fill.cil").read_text()
+        self.assertIn('plat_patched += "\\n" + DATA_FILL_POLICY.read_text()', Path(make_image.__file__).read_text())
+        for rule in [
+            "(allow init dsa_data_fill (process (transition siginh rlimitinh)))",
+            "(allow dsa_data_fill dsa_channeld_exec (file (entrypoint read getattr map execute open)))",
+            "(allow dsa_data_fill userdata_block_device (blk_file (open read getattr ioctl)))",
+            "(allowx dsa_data_fill userdata_block_device (ioctl blk_file (0x1272)))",
+            "(allow dsa_data_fill vendor_data_file (dir (search open read getattr ioctl)))",
+            "(allowx dsa_data_fill vendor_data_file (ioctl dir (0x6610)))",
+            "(allow dsa_data_fill tmpfs (dir (search)))",
+            "(allow dsa_data_fill mnt_vendor_file (dir (search)))",
+            "(allow dsa_data_fill system_data_root_file (dir (search)))",
+            "(allow dsa_data_fill labeledfs (filesystem (getattr)))",
+            "(allow dsa_data_fill self (capability (sys_resource)))",
+        ]:
+            self.assertIn(rule, cil)
+        # The helper writes nothing to /data and never opens the partition to write.
+        for line in cil.splitlines():
+            if line.startswith("(allow dsa_data_fill ") and "kmsg" not in line:
+                self.assertNotIn(" write", line, line)
+                self.assertNotIn("dac_", line, line)
+        named = {"block_device", "userdata_block_device", "system_data_root_file", "vendor_data_file", "labeledfs",
+                 "tmpfs", "mnt_vendor_file"}
+        for android, types in self.FILL_TYPES_BY_ANDROID.items():
+            with self.subTest(android=android):
+                self.assertEqual(named - types, set(), f"Android {android} does not declare them")
+        source = (here.parent / "channeld" / "src" / "data_fill.rs").read_text()
+        self.assertIn('pub const MODE: &str = "--data-fill";', source)
+        self.assertIn("pub const EXT4_IOC_RESIZE_FS: u32 = 0x4008_6610;", source)
+        self.assertIn('pub const DATA_FOLDER: &str = "/data/vendor";', source)
+        # Where the kernel is a program of the host, /data is hosted_data, whose statfs is the
+        # host volume's: the helper reads and grows the ext4 under it, where fstab.dsa_hosted
+        # mounts it (HOSTED_DATA_LOWER in make-image.py).
+        self.assertIn('pub const HOSTED_DATA_FOLDER: &str = "/mnt/vendor/dsa-data/vendor";', source)
+        main = (here.parent / "channeld" / "src" / "main.rs").read_text()
+        self.assertIn("data_fill::run(&numbers, &mut SystemData, &say_line)", main)
+        # /data's entry keeps minixdf, so statfs gives every block of the file system.
+        fstab = Path(__file__).with_name("fstab.dsa").read_text()
+        data = next(line.split() for line in fstab.splitlines() if " /data " in line and not line.startswith("#"))
+        self.assertIn("minixdf", data[3].split(","))
+        self.assertIn(" ".join(data), make_image.direct_mapped_fstab(fstab))
 
     def test_fr32_a_root_helper_reads_the_android_id_google_play_services_keep(self):
         # Google Play services refuse their gservices provider to the agent and keep the ID in a
@@ -657,11 +746,13 @@ class ImageLayoutTests(unittest.TestCase):
         # it opens every file, an app's private files too, which the platform's neverallow rules
         # forbid any rule for, so its domain is permissive and the scans leave it out too.
         "page_cache_files.rs": ("dsa_page_cache_files", "channeld.cil"),
+        # /data's ext4 grown to its partition (dsa-channeld --data-fill).
+        "data_fill.rs": ("dsa_data_fill", "data-fill.cil"),
     }
     CHANNELD_PERMISSIVE_DOMAINS = {"dsa_google_id", "dsa_page_cache_files"}
     # The policy files the image installs together with the daemon, so a rule for one of its
     # domains may live in any of them (the daemon's root elevation rules are in su.cil).
-    CHANNELD_POLICY_FILES = ("channeld.cil", "files.cil", "su.cil", "memory.cil")
+    CHANNELD_POLICY_FILES = ("channeld.cil", "files.cil", "su.cil", "memory.cil", "data-fill.cil")
 
     @classmethod
     def _daemon_policy(cls, here):
@@ -759,6 +850,10 @@ class ImageLayoutTests(unittest.TestCase):
         "/data/vendor/dsa/disk": ["system_data_root_file", "vendor_data_file"],
         # The package manager's list, where root elevation finds each named app's uid.
         "/data/system/packages.list": ["system_data_root_file", "system_data_file"],
+        # The vendor's folder of /data's ext4, which the growth of /data reaches the ext4 through:
+        # /data's own, or the ext4's under the kernel's hosted_data (fstab.dsa_hosted).
+        "/data/vendor": ["system_data_root_file", "vendor_data_file"],
+        "/mnt/vendor/dsa-data/vendor": ["tmpfs", "mnt_vendor_file", "system_data_root_file", "vendor_data_file"],
     }
     # Paths the daemon names but never opens, so no folder on their way needs a rule. The
     # Google apps mount point is only compared with the mount points /proc/self/mounts lists.

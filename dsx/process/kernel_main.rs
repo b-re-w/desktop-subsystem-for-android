@@ -341,6 +341,25 @@ fn inside(
     Ok(ended)
 }
 
+/// Where this process and each guest process show memory they share, for the host's count of
+/// each such page once: this process says its own, and each guest process its own when asked.
+fn memory_views(guests: &crate::guests::Guests) -> dsx_protocol::host_api::types::MemoryViews {
+    use crate::memory_views::said;
+    use dsx_protocol::host_api::types::{MemoryViews, ProcessMemoryViews};
+    let mut processes = vec![said(std::process::id(), dsx_kernel::start::memory_views())];
+    for (pid, answer) in guests.views() {
+        processes.push(match answer {
+            Ok(views) => said(pid, dsx_memory::views::joined(views)),
+            Err(why) => ProcessMemoryViews {
+                pid,
+                views: Vec::new(),
+                unanswered: why.to_string(),
+            },
+        });
+    }
+    MemoryViews { processes }
+}
+
 /// The whole life of the kernel's process that `program` names.
 pub fn run(program: &Kernel<'_>) -> ExitCode {
     use crate::guests::Guests;
@@ -485,9 +504,12 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
             }
         })
         .ok();
-    devices.serve(&format!("{} {}", program.name, program.version), names);
+    let build = format!("{} {}", program.name, program.version);
+    let views_place = host::memory_views_place(&names);
+    devices.serve(&build, names);
     // The guests live as long as the process, as does what tells of their memory.
     let guests: &'static Guests = Box::leak(Box::new(Guests::new(guest_program)));
+    host::answer_memory_views(views_place, build, Box::new(move || memory_views(guests)));
     host::tell_memory_when_asked(Box::new(move || {
         let held = guests.memory();
         eprintln!(

@@ -642,7 +642,7 @@ jobs:
               Open-SettingsPage $window 'network' 'en-US'
               Start-Sleep -Seconds 5
               # An unknown page name opens General, so this card's title proves the page opened.
-              Assert-RowsShown $window "Android's network"
+              Assert-RowsShown $window "Trusted certificates"
               Save-WindowScreen $window "$PWD\screens\settings-$theme-network.png"
               Stop-Process -Id $app.Id -Force
               $app.WaitForExit(10000) | Out-Null

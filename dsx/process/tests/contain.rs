@@ -155,8 +155,9 @@ fn fr52_containers_are_let_into_one_folder_at_the_same_time() {
         told.unwrap().stdout.iter().filter(|&&b| b == b'\n').count()
     };
     let before = rights();
-    // One for the folder and one for what is below it.
-    const EACH: usize = 2;
+    // One entry, for the folder and what is below it: file rights on an inheritable entry are
+    // kept as given, where generic rights were split into two.
+    const EACH: usize = 1;
     let names: Vec<String> = (0..CONTAINERS)
         .map(|number| format!("dsx.test.rights{number}"))
         .collect();

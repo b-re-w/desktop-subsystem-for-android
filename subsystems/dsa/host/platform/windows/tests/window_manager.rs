@@ -429,10 +429,12 @@ fn pr1_compositor_accepts_stream_over_the_kernels_pipe() {
 
     let renderer = Arc::new(FakeRenderer::new());
     let r_clone = Arc::clone(&renderer);
+    let (accepted, was_accepted) = std::sync::mpsc::channel();
     let server_thread = thread::spawn(move || {
         let conn = listener
             .accept(Some(WAIT))
             .expect("accept the kernel's stream");
+        let _ = accepted.send(());
         r_clone
             .serve_stream(GraphicsStreamKind::Command, conn)
             .expect("serve stream");
@@ -451,6 +453,12 @@ fn pr1_compositor_accepts_stream_over_the_kernels_pipe() {
     kernel_end
         .write_all(b"kernel-pipe-data")
         .expect("write on the kernel's pipe");
+    // The kernel keeps its end open while the guest's driver streams, so the stream is taken
+    // before it ends. An end closed before the listener takes it is a client that went away,
+    // which the listener lets go of.
+    was_accepted
+        .recv_timeout(WAIT)
+        .expect("the kernel's stream is accepted");
     drop(kernel_end);
 
     server_thread.join().expect("join server thread");

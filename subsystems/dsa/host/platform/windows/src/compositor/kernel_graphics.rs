@@ -144,7 +144,7 @@ impl KernelGraphics {
             .map_or(0, |kb| kb.saturating_mul(1024));
         let window = data_window(None, host_bytes)
             .ok_or_else(|| "the host's memory leaves no window for graphics memory".to_string())?;
-        let views = RendererGraphicsMemory::lent(&window, pieces.into_sections(), SHARED_PIECE)
+        let views = RendererGraphicsMemory::lent(&window, pieces.into_placed(), SHARED_PIECE)
             .map_err(|e| format!("the grants table could not be mapped: {e}"))?;
         let (table, table_len) = views.table();
         let (slots, slots_len) = views.slots();
@@ -229,7 +229,7 @@ unsafe extern "C" fn grow_piece(context: *mut c_void, offset: u64, length: u64) 
     match lent.link.grow_piece(offset, length) {
         Ok(parts) => {
             let parts = (parts.into_iter())
-                .map(|(at, _, pieces)| (at, pieces.into_sections()))
+                .map(|(at, _, pieces)| (at, pieces.into_placed()))
                 .collect();
             match lent
                 .views
@@ -280,7 +280,7 @@ unsafe extern "C" fn grow_table(context: *mut c_void, unit: u64) -> c_int {
     match lent.link.grow_unit(unit) {
         Ok(pieces) => match lent
             .views
-            .map_lent_unit(unit, pieces.into_sections(), SHARED_PIECE)
+            .map_lent_unit(unit, pieces.into_placed(), SHARED_PIECE)
         {
             Ok(()) => GROW_DONE,
             Err(why) => {

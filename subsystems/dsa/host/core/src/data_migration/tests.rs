@@ -196,6 +196,18 @@ fn put_inode(
 /// - 18: 100 bytes with fs-verity: its block at 45 and the tree's last block, with the
 ///   descriptor, at 46, the file's 17th.
 fn ext4(len: usize) -> Vec<u8> {
+    ext4_with(
+        len,
+        &[(0, JOURNAL_BLOCKS as u16, JOURNAL as u32)],
+        None,
+        false,
+    )
+}
+
+/// The ext4 of [`ext4`], with a journal of the extents `journal` (logical, count, block), in a
+/// tree whose one leaf is block `leaf` when there is one, every block of it marked used; with
+/// `csum`, with `metadata_csum` and every checksum it has.
+fn ext4_with(len: usize, journal: &[(u32, u16, u32)], leaf: Option<usize>, csum: bool) -> Vec<u8> {
     let mut img = vec![0u8; len];
     let sb = &mut img[1024..2048];
     let le32 = |sb: &mut [u8], at: usize, v: u32| sb[at..at + 4].copy_from_slice(&v.to_le_bytes());
@@ -222,13 +234,15 @@ fn ext4(len: usize) -> Vec<u8> {
     }
     let file = 0x81A4;
     let table = &mut img[4 * BS..5 * BS];
-    let journal = (JOURNAL_BLOCKS * BS) as u64;
+    let journal_blocks: u64 = journal.iter().map(|j| u64::from(j.1)).sum();
+    let extents: Vec<(u32, u16, u32, bool)> =
+        journal.iter().map(|&(l, c, b)| (l, c, b, true)).collect();
     put_inode(
         table,
         1,
         8,
-        (0x8180, 1, journal, 0),
-        &[(0, 16, JOURNAL as u32, true)],
+        (0x8180, 1, journal_blocks * BS as u64, 0),
+        if leaf.is_some() { &[] } else { &extents },
     );
     put_inode(table, 1, 12, (file, 1, 10000, 0), &[(0, 3, 20, true)]);
     put_inode(
@@ -258,19 +272,102 @@ fn ext4(len: usize) -> Vec<u8> {
     for block in [20, 21, 22, 30, 700, 40, 45, 46, 60] {
         img[block * BS..(block + 1) * BS].copy_from_slice(&pattern(block));
     }
+    // The journal's inode: its tree, the blocks it counts and room for the high checksum.
+    let inode = 4 * BS + 7 * 256;
+    if let Some(leaf) = leaf {
+        let node = &mut img[leaf * BS..(leaf + 1) * BS];
+        node[0..2].copy_from_slice(&0xF30Au16.to_le_bytes());
+        node[2..4].copy_from_slice(&(journal.len() as u16).to_le_bytes());
+        node[4..6].copy_from_slice(&340u16.to_le_bytes());
+        for (k, &(logical, count, block)) in journal.iter().enumerate() {
+            let e = &mut node[12 + 12 * k..24 + 12 * k];
+            e[0..4].copy_from_slice(&logical.to_le_bytes());
+            e[4..6].copy_from_slice(&count.to_le_bytes());
+            e[8..12].copy_from_slice(&block.to_le_bytes());
+        }
+        let root = &mut img[inode + 0x28..inode + 0x64];
+        root[2..4].copy_from_slice(&1u16.to_le_bytes());
+        root[6..8].copy_from_slice(&1u16.to_le_bytes());
+        root[16..20].copy_from_slice(&(leaf as u32).to_le_bytes());
+    }
+    let owned = journal_blocks + u64::from(leaf.is_some());
+    img[inode + 0x1C..inode + 0x20]
+        .copy_from_slice(&((owned * BS as u64 / 512) as u32).to_le_bytes());
+    img[inode + 0x80..inode + 0x82].copy_from_slice(&32u16.to_le_bytes());
+    let used = journal
+        .iter()
+        .flat_map(|&(_, c, b)| b as usize..b as usize + c as usize)
+        .chain(leaf);
+    for block in used {
+        img[2 * BS + block / 8] |= 1 << (block % 8);
+    }
+    // The superblock's copy of the journal inode's blocks.
+    let copy = img[inode + 0x28..inode + 0x64].to_vec();
+    let sb = &mut img[1024..2048];
+    sb[0xFD] = 1;
+    sb[0x10C..0x148].copy_from_slice(&copy);
+    sb[0x14C..0x150].copy_from_slice(&((journal_blocks * BS as u64) as u32).to_le_bytes());
     // The journal's superblock, version 2, with nothing in its log.
-    let jsb = &mut img[JOURNAL * BS..(JOURNAL + 1) * BS];
+    let first = journal[0].2 as usize;
+    let jsb = &mut img[first * BS..(first + 1) * BS];
     for (at, v) in [
         (0, 0xC03B_3998u32),
         (4, 4),
         (0xC, BS as u32),
-        (0x10, 16),
+        (0x10, journal_blocks as u32),
         (0x14, 1),
         (0x18, 5),
     ] {
         jsb[at..at + 4].copy_from_slice(&v.to_be_bytes());
     }
+    if csum {
+        img[1024 + 0x64..1024 + 0x68].copy_from_slice(&0x400u32.to_le_bytes());
+        let seed = fs_seed(&img);
+        if let Some(leaf) = leaf {
+            let sum = dsa_ext4::crc32c(
+                inode_seed(seed, &img[inode..inode + 256]),
+                &img[leaf * BS..leaf * BS + 4092],
+            );
+            img[leaf * BS + 4092..leaf * BS + 4096].copy_from_slice(&sum.to_le_bytes());
+        }
+        let sum = inode_sum(seed, &img[inode..inode + 256]);
+        img[inode + 0x7C..inode + 0x7E].copy_from_slice(&(sum as u16).to_le_bytes());
+        img[inode + 0x82..inode + 0x84].copy_from_slice(&((sum >> 16) as u16).to_le_bytes());
+        set_group_sums(&mut img);
+    }
     img
+}
+
+/// The checksums' seed of the test's ext4 with `metadata_csum`: of its UUID.
+fn fs_seed(img: &[u8]) -> u32 {
+    dsa_ext4::crc32c(!0, &img[1024 + 0x68..1024 + 0x78])
+}
+
+/// The seed of the checksums of the journal's inode, `raw`, and its extent tree.
+fn inode_seed(seed: u32, raw: &[u8]) -> u32 {
+    let c = dsa_ext4::crc32c(seed, &8u32.to_le_bytes());
+    dsa_ext4::crc32c(c, &raw[0x64..0x68])
+}
+
+/// The checksum the journal's inode `raw` carries, as the kernel's `ext4_inode_csum` makes it.
+fn inode_sum(seed: u32, raw: &[u8]) -> u32 {
+    let mut raw = raw.to_vec();
+    raw[0x7C..0x7E].fill(0);
+    raw[0x82..0x84].fill(0);
+    dsa_ext4::crc32c(inode_seed(seed, &raw), &raw)
+}
+
+/// Makes the test's ext4's block bitmap checksum, its group descriptor's and its superblock's
+/// again.
+fn set_group_sums(img: &mut [u8]) {
+    let seed = fs_seed(img);
+    let sum = dsa_ext4::crc32c(seed, &img[2 * BS..2 * BS + 32768 / 8]);
+    img[BS + 0x18..BS + 0x1A].copy_from_slice(&(sum as u16).to_le_bytes());
+    let layout = dsa_ext4::Layout::parse(&img[1024..2048]).unwrap();
+    let sum = layout.desc_checksum(&img[BS..BS + 32], 0);
+    img[BS + 0x1E..BS + 0x20].copy_from_slice(&sum.to_le_bytes());
+    let sum = dsa_ext4::crc32c(!0, &img[1024..1024 + 0x3FC]);
+    img[1024 + 0x3FC..2048].copy_from_slice(&sum.to_le_bytes());
 }
 
 /// The host file the kernel finds for inode `number`, as the test's ext4 has it.
@@ -316,6 +413,12 @@ fn check_files(kernel: &Path, numbers: &[u64]) {
 /// pages 0 and 2 (page 1 zeros); `super` all of it; `userdata` the test's ext4 ([`ext4`]), whose
 /// second megabyte is all zeros (VHDX blocks the file does not hold).
 fn fill(disk: &mut [u8], parts: &[Partition]) {
+    let len = parts.iter().find(|p| p.name == "userdata").unwrap().len as usize;
+    fill_with(disk, parts, &ext4(len));
+}
+
+/// [`fill`], with `ext4` in `userdata`; a disk without `super` leaves it out.
+fn fill_with(disk: &mut [u8], parts: &[Partition], ext4: &[u8]) {
     let part = |name: &str| parts.iter().find(|p| p.name == name).unwrap().clone();
     let put = |disk: &mut [u8], at: u64, len: u64, byte: u8| {
         for (i, b) in disk[at as usize..(at + len) as usize]
@@ -330,11 +433,13 @@ fn fill(disk: &mut [u8], parts: &[Partition]) {
     let metadata = part("metadata");
     put(disk, metadata.start, PAGE, 0x22);
     put(disk, metadata.start + 2 * PAGE, PAGE, 0x23);
-    let sup = part("super");
-    disk[sup.start as usize..(sup.start + sup.len) as usize].fill(0x55);
+    // The journal tests' disks have no `super`: the carry never reads it.
+    if let Some(sup) = parts.iter().find(|p| p.name == "super") {
+        disk[sup.start as usize..(sup.start + sup.len) as usize].fill(0x55);
+    }
     let userdata = part("userdata");
     let at = userdata.start as usize;
-    disk[at..at + userdata.len as usize].copy_from_slice(&ext4(userdata.len as usize));
+    disk[at..at + userdata.len as usize].copy_from_slice(ext4);
 }
 
 /// The bytes of the kernel's disk that hold data, written and encrypted.
@@ -371,6 +476,7 @@ fn carry(vm: &Path, kernel: &Path, disk_bytes: u64, major: Option<u32>) -> Resul
             folder: kernel,
             disk_bytes,
             image_major: major,
+            journal_bytes: crate::hosted_boot::DATA_JOURNAL_BYTES,
         },
         |path| File::open(path).map_err(|e| e.to_string()),
         || Ok(secret()),
@@ -598,6 +704,7 @@ fn fr51_nothing_is_carried_when_the_kernel_has_a_disk_or_there_is_no_vm_disk() {
         folder: &kernel,
         disk_bytes: 0,
         image_major: None,
+        journal_bytes: crate::hosted_boot::DATA_JOURNAL_BYTES,
     };
     let carry_never = || {
         carry_once(
@@ -864,5 +971,206 @@ fn fr51_the_journal_a_vm_left_is_replayed_into_the_carried_data() {
     check_slots(&data, &replayed, &parts);
     // The VM's disk is as it was: its journal still to replay.
     assert_eq!(fs::read(&vm).unwrap(), file);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The plain bytes of the kernel's disk `path` from `at` on, `len` of them: each page
+/// decrypted, pages of zeros as they are.
+fn plain_at(path: &Path, at: u64, len: usize) -> Vec<u8> {
+    let mut file = File::open(path).unwrap();
+    file.seek(SeekFrom::Start(at)).unwrap();
+    let mut raw = vec![0u8; len];
+    file.read_exact(&mut raw).unwrap();
+    let mut out = Vec::with_capacity(len);
+    for (n, page) in raw.chunks(PAGE as usize).enumerate() {
+        if page.iter().all(|&b| b == 0) {
+            out.extend_from_slice(page);
+        } else {
+            out.extend(decrypt_page(at / PAGE + n as u64, page));
+        }
+    }
+    out
+}
+
+/// Carries the VM's disk `vm` to `kernel`, as large as a volume of 1 GiB, with a journal of at
+/// most `keep` blocks, and returns what was carried and the ext4 as the kernel's disk holds it.
+fn carry_journal(vm: &Path, kernel: &Path, userdata: u64, keep: u64) -> (Carried, Vec<u8>) {
+    let volume = 1 << 30;
+    let carried = carry_once(
+        &VmData {
+            vm_disk: vm,
+            folder: kernel,
+            disk_bytes: volume,
+            image_major: None,
+            journal_bytes: keep * BS as u64,
+        },
+        |path| File::open(path).map_err(|e| e.to_string()),
+        || Ok(secret()),
+        |_| Ok(()),
+    )
+    .unwrap();
+    let Carry::Carried(carried) = carried else {
+        panic!("nothing was carried");
+    };
+    assert_eq!(carried.disk_bytes, volume);
+    let ext4 = plain_at(
+        &kernel.join(DATA_FILE),
+        MISC_BYTES + METADATA_BYTES,
+        userdata as usize,
+    );
+    (carried, ext4)
+}
+
+/// Checks the ext4 `img` gave back `freed` blocks of the journal: free in the bitmap, counted
+/// free in the group and the superblock, and nothing in them.
+fn check_freed(img: &[u8], freed: &[usize], kept: &[usize]) {
+    let used = |b: usize| img[2 * BS + b / 8] & (1 << (b % 8)) != 0;
+    for &b in freed {
+        assert!(!used(b), "block {b} is still marked used");
+        assert!(
+            img[b * BS..(b + 1) * BS].iter().all(|&x| x == 0),
+            "block {b} holds something"
+        );
+    }
+    for &b in kept {
+        assert!(used(b), "block {b} was freed");
+    }
+    let n = freed.len() as u32;
+    assert_eq!(
+        u16::from_le_bytes([img[BS + 0x0C], img[BS + 0x0D]]) as u32,
+        n
+    );
+    assert_eq!(
+        u32::from_le_bytes(img[1024 + 0x0C..1024 + 0x10].try_into().unwrap()),
+        n
+    );
+}
+
+#[test]
+fn nfr9_a_carried_datas_journal_is_a_new_datas_on_a_volume_sized_disk() {
+    let dir = folder("journal-shortened");
+    let userdata = 12 * MIB;
+    let parts = [
+        ("misc", 64 * KIB),
+        ("metadata", 256 * KIB),
+        ("userdata", userdata),
+    ];
+    let (mut disk, found) = vm_disk(&parts);
+    // A journal of 2048 blocks, as a format sized after a larger volume makes it.
+    fill_with(
+        &mut disk,
+        &found,
+        &ext4_with(userdata as usize, &[(0, 2048, 1000)], None, false),
+    );
+    let vm = place(&dir, &vhdx_like_qemu_img(&disk, MIB as usize), None);
+    let kernel = dir.join("kernel-disk");
+    let (carried, img) = carry_journal(&vm, &kernel, userdata, 1024);
+    assert_eq!(
+        carried.journal_bytes,
+        Some((2048 * BS as u64, 1024 * BS as u64))
+    );
+    // The journal's inode: 1024 blocks, in one extent, counted in its blocks.
+    let inode = &img[4 * BS + 7 * 256..4 * BS + 8 * 256];
+    assert_eq!(
+        u32::from_le_bytes(inode[4..8].try_into().unwrap()),
+        1024 * BS as u32
+    );
+    assert_eq!(
+        u32::from_le_bytes(inode[0x1C..0x20].try_into().unwrap()),
+        1024 * 8
+    );
+    let root = &inode[0x28..0x64];
+    assert_eq!(&root[2..8], &[1, 0, 4, 0, 0, 0]);
+    assert_eq!(&root[12..24], &[0, 0, 0, 0, 0, 4, 0, 0, 0xE8, 3, 0, 0]);
+    // The superblock's copy of them, and the journal's own superblock.
+    assert_eq!(&img[1024 + 0x10C..1024 + 0x148], root);
+    assert_eq!(
+        u32::from_le_bytes(img[1024 + 0x14C..1024 + 0x150].try_into().unwrap()),
+        1024 * BS as u32
+    );
+    assert_eq!(
+        u32::from_be_bytes(img[1000 * BS + 0x10..1000 * BS + 0x14].try_into().unwrap()),
+        1024
+    );
+    check_freed(
+        &img,
+        &(2024..3048).collect::<Vec<_>>(),
+        &(1000..2024).collect::<Vec<_>>(),
+    );
+    // The files are carried as ever.
+    check_files(&kernel, &[12, 13, 18]);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn nfr9_a_journal_in_pieces_keeps_its_first_blocks_and_every_checksum() {
+    let dir = folder("journal-pieces");
+    let userdata = 16 * MIB;
+    let parts = [
+        ("misc", 64 * KIB),
+        ("metadata", 256 * KIB),
+        ("userdata", userdata),
+    ];
+    let (mut disk, found) = vm_disk(&parts);
+    // Eleven extents of 200 blocks with a block between each, in a leaf at block 900, and the
+    // checksums of metadata_csum.
+    let journal: Vec<(u32, u16, u32)> = (0..11).map(|i| (i * 200, 200, 1000 + i * 201)).collect();
+    fill_with(
+        &mut disk,
+        &found,
+        &ext4_with(userdata as usize, &journal, Some(900), true),
+    );
+    let vm = place(&dir, &vhdx_like_qemu_img(&disk, MIB as usize), None);
+    let kernel = dir.join("kernel-disk");
+    let (carried, img) = carry_journal(&vm, &kernel, userdata, 1024);
+    assert_eq!(
+        carried.journal_bytes,
+        Some((2200 * BS as u64, 1024 * BS as u64))
+    );
+    // Its first 1024 blocks are six extents, in the same leaf, which the inode points at.
+    let inode = &img[4 * BS + 7 * 256..4 * BS + 8 * 256];
+    let root = &inode[0x28..0x64];
+    assert_eq!(&root[2..8], &[1, 0, 4, 0, 1, 0]);
+    assert_eq!(u32::from_le_bytes(root[16..20].try_into().unwrap()), 900);
+    let leaf = &img[900 * BS..901 * BS];
+    assert_eq!(u16::from_le_bytes([leaf[2], leaf[3]]), 6);
+    let last = &leaf[12 + 12 * 5..24 + 12 * 5];
+    assert_eq!(u32::from_le_bytes(last[0..4].try_into().unwrap()), 1000);
+    assert_eq!(u16::from_le_bytes([last[4], last[5]]), 24);
+    assert_eq!(
+        u32::from_le_bytes(last[8..12].try_into().unwrap()),
+        1000 + 5 * 201
+    );
+    assert_eq!(
+        u32::from_le_bytes(inode[0x1C..0x20].try_into().unwrap()),
+        (1024 + 1) * 8
+    );
+    let freed: Vec<usize> = (0..11)
+        .flat_map(|i| 1000 + i * 201..1000 + i * 201 + 200)
+        .filter(|&b| b >= 1000 + 5 * 201 + 24)
+        .collect();
+    let kept: Vec<usize> = (0..5)
+        .flat_map(|i| 1000 + i * 201..1000 + i * 201 + 200)
+        .chain(1000 + 5 * 201..1000 + 5 * 201 + 24)
+        .chain([900])
+        .collect();
+    check_freed(&img, &freed, &kept);
+    // Every checksum holds: the inode's, its leaf's, the bitmap's, the group's and the
+    // superblock's.
+    let seed = fs_seed(&img);
+    let sum = inode_sum(seed, inode);
+    assert_eq!(u16::from_le_bytes([inode[0x7C], inode[0x7D]]), sum as u16);
+    assert_eq!(
+        u16::from_le_bytes([inode[0x82], inode[0x83]]),
+        (sum >> 16) as u16
+    );
+    assert_eq!(
+        u32::from_le_bytes(leaf[4092..4096].try_into().unwrap()),
+        dsa_ext4::crc32c(inode_seed(seed, inode), &leaf[..4092])
+    );
+    let mut again = img.clone();
+    set_group_sums(&mut again);
+    assert_eq!(&img[BS..BS + 32], &again[BS..BS + 32]);
+    assert_eq!(&img[1024..2048], &again[1024..2048]);
     fs::remove_dir_all(&dir).unwrap();
 }

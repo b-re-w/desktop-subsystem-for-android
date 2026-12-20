@@ -24,6 +24,8 @@ pub struct Guest {
     /// then answers the thread; the thread applies what is queued before its code runs.
     pub changes: Changes,
     peer: Peer,
+    /// The host's number of the process.
+    pid: u32,
     /// Where the process's own pages are: the page at byte `at` of the pool is at `own_at + at`.
     own_at: u64,
     /// The pieces of the pool the process was given ([`Guest::give_piece`]): where each is, and
@@ -59,6 +61,7 @@ impl Guest {
         let control = Arc::new(Channel::create(Channel::SPIN)?);
         let stops = Stops::create()?;
         let mut child = Command::new(program).stdin(Stdio::piped()).spawn()?;
+        let pid = child.id();
         let line = (&*channel, &*control, &stops);
         // The tie comes before the process is told what it is: it runs nothing of a guest
         // that it could go on with alone.
@@ -81,6 +84,7 @@ impl Guest {
             channel,
             changes: Changes::new(pool.clone(), changes_at, changes_pages),
             peer,
+            pid,
             own_at,
             pieces: Mutex::new(BTreeMap::from([queue_piece])),
             _tie: tie,
@@ -239,6 +243,18 @@ impl Guest {
         Ok(ours)
     }
 
+    /// Has the process write where it shows the kernel's memory and host files
+    /// (`dsx_memory::views`), and returns the kernel's end of the pipe it writes them to. The
+    /// process closes its end once written.
+    pub fn views(&self) -> Result<OwnedHandle> {
+        let (ours, theirs) = names::pair()?;
+        let pipe = self.peer.give(names::value(&theirs))?;
+        if !self.control.ask(Reply::Views(pipe)) {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        Ok(ours)
+    }
+
     /// A handle of this process's own to what the process has as `handle`.
     pub fn fetch(&self, handle: usize) -> Result<usize> {
         self.peer.fetch(handle)
@@ -327,6 +343,12 @@ impl crate::guests::Process for Guest {
 
     fn proxy(&self) -> Result<usize> {
         Ok(Guest::proxy(self)?.into_raw_handle() as usize)
+    }
+
+    fn views(&self) -> (u32, Result<Vec<dsx_memory::views::View>>) {
+        let views = Guest::views(self)
+            .and_then(|pipe| dsx_memory::views::decode(&mut std::fs::File::from(pipe)));
+        (self.pid, views)
     }
 
     fn fetch(&self, handle: usize) -> Result<usize> {

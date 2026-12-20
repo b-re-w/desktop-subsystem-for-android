@@ -46,6 +46,7 @@ pub mod peer;
 pub mod pool;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod space;
+pub mod views;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod window;
 

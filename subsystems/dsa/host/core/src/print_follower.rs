@@ -458,10 +458,10 @@ mod tests {
     #[test]
     fn fr26_pr7_a_document_of_its_own_link_is_read_in_the_memory_the_window_manager_took() {
         use crate::print_link::{PrintLinks, FILED};
-        use crate::print_region::{memory_region, SLOTS_START};
+        use crate::print_region::{memory_region, MIN_REGION_BYTES, SLOTS_START};
         use std::io::{Read, Write};
         let links = PrintLinks::new();
-        let memory = memory_region(SLOTS_START + (1 << 20), 0x77);
+        let memory = memory_region(MIN_REGION_BYTES as usize, 0x77);
         let pdf = b"%PDF-1.7 written once by the agent";
         // SAFETY: inside the memory, which nothing else touches in this test.
         unsafe {

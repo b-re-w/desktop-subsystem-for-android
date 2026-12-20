@@ -5,7 +5,8 @@
 //! and maps the connection's memory before it sends anything, so the kernel gives the pages to the
 //! window manager, which takes them (`dsx_kernel::links::lent`). The agent writes the print
 //! documents' header at the start ([`crate::print_region::write_header`], with the id the layout
-//! named and the memory's length) and the document from [`SLOTS_START`]. Then it sends the id, in
+//! named and the memory's length) and the document from
+//! [`SLOTS_START`](crate::print_region::SLOTS_START). Then it sends the id, in
 //! eight bytes, lowest first. The window manager reads the header, files the memory under that id
 //! and answers [`FILED`]; the agent says the document lies in its slot only after that, so the
 //! window manager has it by the time the service names it. Nothing copies the document: the
@@ -24,7 +25,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 
-use crate::print_region::{read_header, SLOTS_START};
+use crate::print_region::{read_header, MIN_REGION_BYTES};
 use crate::video_slots::SharedRegion;
 
 /// The link the agent opens for each print document: the guest's `/dev/host-print`.
@@ -102,9 +103,12 @@ impl PrintLinks {
             .map_err(|e| format!("the agent named no document: {e}"))?;
         let id = u64::from_le_bytes(said);
         let len = memory.len();
-        if len < SLOTS_START + 1 {
+        // The dialog reads the document as it reads the print documents' region, which is never
+        // smaller than this, so smaller memory is refused here rather than when it is read.
+        if (len as u64) < MIN_REGION_BYTES {
             return Err(format!(
-                "the agent's memory of {len} bytes holds no document"
+                "the agent's memory of {len} bytes is smaller than the {MIN_REGION_BYTES} a \
+                 document's memory has"
             ));
         }
         // SAFETY: the memory is at least a page long and lives as long as `memory`.
@@ -189,7 +193,7 @@ impl SharedRegion for Lent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::print_region::memory_region;
+    use crate::print_region::{memory_region, SLOTS_START};
     use std::sync::atomic::{AtomicBool, Ordering};
 
     /// One side of a connection in memory: what the agent sends, read in order, and what the
@@ -228,7 +232,7 @@ mod tests {
     #[test]
     fn fr26_a_document_the_agent_ends_before_it_is_named_is_not_kept() {
         let links = PrintLinks::new();
-        let memory = memory_region(SLOTS_START + 4096, 7);
+        let memory = memory_region(MIN_REGION_BYTES as usize, 7);
         let mut fake = Fake {
             from_agent: std::io::Cursor::new(7u64.to_le_bytes().to_vec()),
             answered: Vec::new(),
@@ -242,7 +246,7 @@ mod tests {
     #[test]
     fn fr26_the_dialog_reads_the_document_where_the_agent_wrote_it_and_lets_it_go() {
         let links = PrintLinks::new();
-        let memory = memory_region(SLOTS_START + 4096, 9);
+        let memory = memory_region(MIN_REGION_BYTES as usize, 9);
         // SAFETY: inside the region, which nothing else writes.
         unsafe {
             std::ptr::copy_nonoverlapping(b"%PDF-".as_ptr(), memory.as_ptr().add(SLOTS_START), 5)
@@ -310,7 +314,7 @@ mod tests {
     #[test]
     fn fr26_memory_whose_header_names_another_document_is_refused() {
         let links = PrintLinks::new();
-        let memory = memory_region(SLOTS_START + 4096, 3);
+        let memory = memory_region(MIN_REGION_BYTES as usize, 3);
         let mut fake = Fake {
             from_agent: std::io::Cursor::new(4u64.to_le_bytes().to_vec()),
             answered: Vec::new(),
@@ -319,5 +323,19 @@ mod tests {
         assert!(links.serve_taken(memory, &mut fake, close).is_err());
         assert!(fake.answered.is_empty());
         assert!(!links.has(4));
+    }
+
+    #[test]
+    fn fr26_memory_too_small_for_the_dialog_to_read_is_refused() {
+        let links = PrintLinks::new();
+        let memory = memory_region(MIN_REGION_BYTES as usize - 4096, 5);
+        let mut fake = Fake {
+            from_agent: std::io::Cursor::new(5u64.to_le_bytes().to_vec()),
+            answered: Vec::new(),
+        };
+        let (close, _) = closer();
+        assert!(links.serve_taken(memory, &mut fake, close).is_err());
+        assert!(fake.answered.is_empty(), "nothing is filed");
+        assert!(!links.has(5));
     }
 }

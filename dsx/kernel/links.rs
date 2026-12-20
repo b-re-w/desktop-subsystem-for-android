@@ -1784,6 +1784,7 @@ impl Links {
                 length: pieces.len() as u64 * SHARED_PIECE,
                 access,
                 handles: lent.values().to_vec(),
+                places: pieces.to_vec(),
             };
             state.put_first(&head.encode());
             state.head = Head::Lent(lent);

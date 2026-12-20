@@ -91,7 +91,8 @@ fn template_reset(config: HostConfig) -> TemplateDataDisk {
             let folder = disk
                 .parent()
                 .ok_or_else(|| format!("{} has no folder", disk.display()))?;
-            prepare_data_disk(folder, size_gb).map(|_| ())
+            let volume = crate::sparse_file::volume_bytes(disk)?;
+            prepare_data_disk(folder, size_gb, volume).map(|_| ())
         }),
     )
     .with_beside(VERSION_EXTENSION)

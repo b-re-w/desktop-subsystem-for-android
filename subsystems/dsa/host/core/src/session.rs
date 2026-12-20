@@ -5424,6 +5424,47 @@ impl Session {
     /// local API. Over each connection `listener` takes, it hears which app each output plays
     /// and how loud, as the guest says it, and gives the guest the volumes the user sets in the
     /// host's mixer ([`app_audio::serve_player`]). Accepts until the session ends.
+    /// Takes the kernel's process's connection on `listener`, over which it says where it and
+    /// the guest's processes show memory they share, and hands it to `take` once it passed the
+    /// handshake: whoever counts the host's memory asks over it then. The kernel connects
+    /// again when it starts again.
+    pub fn serve_memory_views(
+        &self,
+        mut listener: Box<dyn Listener>,
+        build: &str,
+        take: Arc<dyn Fn(Box<dyn Connection>) + Send + Sync>,
+    ) {
+        let stop = self.shared.log_port_stop.clone();
+        let build = build.to_owned();
+        let spawned = thread::Builder::new()
+            .name("dsa-memory-views".into())
+            .spawn(move || {
+                let ended = crate::accept_wait::accept_until_stopped(
+                    &mut *listener,
+                    &stop,
+                    |error| eprintln!("memory views: the kernel cannot connect: {error}"),
+                    |mut connection, hold| match dsa_protocol::memory_views::accept(
+                        &mut *connection,
+                        &build,
+                    ) {
+                        Ok(()) => take(Box::new(HeldConnection {
+                            connection,
+                            _hold: hold,
+                        })),
+                        Err(why) => {
+                            eprintln!("memory views: the kernel's connection was refused: {why}")
+                        }
+                    },
+                );
+                if let Err(error) = ended {
+                    eprintln!("memory views: the kernel can connect no more: {error}");
+                }
+            });
+        if let Err(error) = spawned {
+            eprintln!("memory views: the kernel's channel cannot be served: {error}");
+        }
+    }
+
     pub fn serve_app_audio_player(&self, mut listener: Box<dyn Listener>, build: &str) {
         let (shared, commands) = (Arc::clone(&self.shared), self.commands.clone());
         let build = build.to_owned();
@@ -5475,6 +5516,30 @@ impl Session {
         if let Err(error) = spawned {
             eprintln!("app audio: the sound's player cannot be served: {error}");
         }
+    }
+}
+
+/// A connection kept to ask, with the hold its accept loop waits on while it is open.
+struct HeldConnection {
+    connection: Box<dyn Connection>,
+    _hold: crate::accept_wait::Hold,
+}
+
+impl Connection for HeldConnection {
+    fn send(&mut self, frame: &[u8]) -> Result<(), TransportError> {
+        self.connection.send(frame)
+    }
+
+    fn recv(&mut self, timeout: Option<Duration>) -> Result<Vec<u8>, TransportError> {
+        self.connection.recv(timeout)
+    }
+
+    fn close(&mut self) {
+        self.connection.close()
+    }
+
+    fn closer(&self) -> Result<Closer, TransportError> {
+        self.connection.closer()
     }
 }
 

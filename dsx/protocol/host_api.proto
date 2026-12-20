@@ -2254,18 +2254,71 @@ message HostProcessMemory {
   uint64 working_set_kb = 3;
   // The memory committed to it alone, in KiB.
   uint64 private_kb = 4;
-  // Of working_set_kb, the pages of the disk files the VM maps directly (the host's
-  // direct-mapped mode), in KiB: clean file pages the host drops without writing anything.
-  // 0 for every other process, and from a service that does not count them.
+  // Of working_set_kb, the pages of files this process counts, in KiB: clean file pages the
+  // host drops without writing anything. A VM's are the disk files it maps directly (the
+  // host's direct-mapped mode). Where the service counts every shared page once, a file page
+  // another process counts is in section_kb instead. 0 from a service that counts none.
   uint64 mapped_kb = 5;
   // Of working_set_kb, the pages no other process shares, in KiB, when
   // private_working_set_known is set: the figure Task Manager's Memory column shows.
   uint64 private_working_set_kb = 6;
   bool private_working_set_known = 7;
-  // Of working_set_kb, the VM's pages of the graphics and video sections it shares with the
-  // renderer and the window manager, in KiB. Those processes count the same pages, so a total
-  // leaves them out here. 0 for every other process.
+  // Of working_set_kb, the shared pages another process of the same Android counts, in KiB: a
+  // VM's graphics and video sections, which the renderer and the window manager have too, or,
+  // where the service counts every shared page once, each shared page that another process
+  // counts. A total leaves them out here. 0 where nothing is counted elsewhere.
   uint64 section_kb = 8;
+}
+
+// Where a host process of the caller's Android has views of memory that other processes of it
+// share, so that the service counts each such page once (MemoryViews). The service asks the
+// processes that make those views over a channel of its own: the kernel's process for itself
+// and for every Android process it started, and the window manager and the graphics renderer
+// for the memory the kernel lent them. It asks only when a memory report is asked for.
+//
+// The service sends MemoryViewsQuery; the process answers MemoryViews. The kernel's process
+// connects to its own channel of the service; a window process asks the local API with
+// ServeMemoryViews, which the service answers with Done and then keeps the connection for
+// these.
+message MemoryViewsQuery {}
+
+// Asks the service to keep this connection to ask where the caller shows shared memory
+// (MemoryViewsQuery), for as long as it is open. Answered with Done, or with an error when the
+// service counts shared pages without asking.
+message ServeMemoryViews {}
+
+// What a view shows.
+enum MemoryViewKind {
+  MEMORY_VIEW_KIND_UNSPECIFIED = 0;
+  // Pages of the guest kernel's memory: `offset` is the first page's place in it. Every
+  // process that shows a page of the kernel's memory shows the same page there.
+  MEMORY_VIEW_KIND_KERNEL_MEMORY = 1;
+  // Pages of a host file: `offset` is the first page's place in the file. The service reads
+  // which file from the view itself.
+  MEMORY_VIEW_KIND_FILE = 2;
+}
+
+// A run of pages one process shows at `address`, `length` bytes, both whole pages.
+message MemoryView {
+  uint64 address = 1;
+  uint64 length = 2;
+  MemoryViewKind kind = 3;
+  uint64 offset = 4;
+}
+
+// The views of one host process.
+message ProcessMemoryViews {
+  uint32 pid = 1;
+  repeated MemoryView views = 2;
+  // Set when the process could not say: the service then counts its shared pages by the
+  // share the host gives them, and says so.
+  string unanswered = 3;
+}
+
+// The answer to MemoryViewsQuery: the process that answers, and for the kernel's process every
+// Android process it started.
+message MemoryViews {
+  repeated ProcessMemoryViews processes = 1;
 }
 
 // The answer to GetMemory.
@@ -4074,6 +4127,7 @@ message Request {
     ListGraphicsMemory list_graphics_memory = 842;
     GrowGraphicsTable grow_graphics_table = 843;
     ShrinkGraphicsTable shrink_graphics_table = 844;
+    ServeMemoryViews serve_memory_views = 845;
   }
 }
 
@@ -4184,5 +4238,7 @@ message Envelope {
     SettingsChanged settings_changed = 831;
     AndroidVersionsChanged android_versions_changed = 832;
     MemoryChanged memory_changed = 833;
+    MemoryViewsQuery memory_views_query = 850;
+    MemoryViews memory_views = 851;
   }
 }

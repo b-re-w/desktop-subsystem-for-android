@@ -229,6 +229,12 @@ pub trait Process: Send + Sync + 'static {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    /// The host's number of the process, and where the process says it shows the kernel's
+    /// memory and host files (`dsx_memory::views`), asked now.
+    fn views(&self) -> (u32, std::io::Result<Vec<dsx_memory::views::View>>) {
+        (0, Err(std::io::ErrorKind::Unsupported.into()))
+    }
+
     /// A handle of the kernel's process to what the process has as `handle`.
     fn fetch(&self, _handle: usize) -> std::io::Result<usize> {
         Err(std::io::ErrorKind::Unsupported.into())
@@ -590,6 +596,26 @@ impl<H: Host> Guests<H> {
             }
         }
         held
+    }
+
+    /// Each guest process's host number and where it shows the kernel's memory and host files
+    /// now, as it says when asked (`dsx_memory::views`), or why it could not say (it is
+    /// ending).
+    pub fn views(&self) -> Vec<(u32, std::io::Result<Vec<dsx_memory::views::View>>)> {
+        let spaces: Vec<Arc<Mutex<Space<H>>>> = self.held().spaces.values().cloned().collect();
+        let mut asked = std::collections::BTreeSet::new();
+        // Each is asked outside every lock: its answer comes from another process.
+        let mut answers = Vec::new();
+        for space in spaces {
+            let Some(guest) = locked(&space).guest.clone() else {
+                continue;
+            };
+            // Threads of one process share its space, and spaces may share a process.
+            if asked.insert(Arc::as_ptr(&guest) as *const () as usize) {
+                answers.push(guest.views());
+            }
+        }
+        answers
     }
 
     fn held(&self) -> MutexGuard<'_, Held<H>> {

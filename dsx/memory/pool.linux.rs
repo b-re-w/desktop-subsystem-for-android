@@ -435,6 +435,11 @@ impl Section {
         Vec::new()
     }
 
+    /// Where this process shows pages of the pool: all of it, from the pool's file.
+    pub(crate) fn shown_parts(&self) -> Vec<(u64, u64)> {
+        vec![(0, self.len as u64)]
+    }
+
     pub(crate) fn shut(&self, at: u64, len: u64, shut: bool) -> Result<()> {
         let access = match shut {
             true => libc::PROT_NONE,

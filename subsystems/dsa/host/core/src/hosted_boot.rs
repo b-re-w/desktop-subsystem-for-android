@@ -60,6 +60,13 @@ pub const MISC_BYTES: u64 = 1 << 20;
 pub const METADATA_BYTES: u64 = 64 << 20;
 /// The smallest `userdata` partition a user's disk is made with.
 pub const MIN_USERDATA_BYTES: u64 = 1 << 30;
+/// The journal of `/data`'s ext4: 128 MiB, what the image's new `/data` is made with (its
+/// template, `DATA_TEMPLATE_JOURNAL_MIB` in the image's build) and what the VM's `/data` has had
+/// since it was made that way. The ext4 holds only names and attributes, so what its journal
+/// logs does not grow with the volume, and jbd2 writes its log round the whole journal, so a
+/// journal sized after the volume would come to take that much of the host's disk. A disk
+/// carried from a VM keeps no longer one.
+pub const DATA_JOURNAL_BYTES: u64 = 128 << 20;
 
 /// Words of an image's command line that are a VM's alone: its serial console. The kernel's
 /// own console is its process's output, which the host reads.
@@ -225,6 +232,28 @@ pub fn new_data_bytes(size_gb: u32) -> u64 {
     (u64::from(size_gb) << 30).max(MISC_BYTES + METADATA_BYTES + MIN_USERDATA_BYTES)
 }
 
+/// The size the user's disk is given, for a volume of `volume_bytes` that holds it: as large as
+/// the volume (in whole MiB), or [`new_data_bytes`] when that is larger.
+///
+/// `/data` says the volume's size and free space are its own (`hosted_data` reports the host's
+/// folder), while ext4 keeps the room of every file on this disk. A disk smaller than the
+/// volume would refuse writes that the free space says fit; one as large as the volume never
+/// does, and costs nothing for its size, since the disk is a sparse file that holds only the
+/// ext4's metadata. The kernel reads the disk's size at each start, so a disk is grown to its
+/// volume when a start finds the volume larger ([`grown_data_bytes`]).
+pub fn data_disk_bytes(size_gb: u32, volume_bytes: u64) -> u64 {
+    new_data_bytes(size_gb).max(volume_bytes & !((1 << 20) - 1))
+}
+
+/// The size a disk of `now` bytes is grown to at a start, for a volume of `volume_bytes`:
+/// `None` when it is as large as the volume already. Only the volume grows a disk: the size
+/// setting is a new disk's least size, and a disk that is there keeps the size it was made
+/// with whatever the setting says now. A disk never shrinks: its ext4 may use every block of it.
+pub fn grown_data_bytes(now: u64, volume_bytes: u64) -> Option<u64> {
+    let wanted = volume_bytes & !((1 << 20) - 1);
+    (wanted > now).then_some(wanted)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,5 +408,20 @@ mod tests {
         // Again, with nothing there: nothing to do.
         erase_user_disk(&dir).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn nfr9_the_users_disk_is_as_large_as_its_volume() {
+        let volume = (931 << 30) + 12345;
+        assert_eq!(data_disk_bytes(64, volume), 931 << 30);
+        // A volume smaller than the least disk, or than the size set, leaves those.
+        assert_eq!(data_disk_bytes(0, 1 << 20), new_data_bytes(0));
+        assert_eq!(data_disk_bytes(2048, 931 << 30), 2048 << 30);
+        // A disk grows with its volume and never shrinks.
+        assert_eq!(grown_data_bytes(64 << 30, 931 << 30), Some(931 << 30));
+        assert_eq!(grown_data_bytes(931 << 30, 931 << 30), None);
+        assert_eq!(grown_data_bytes(931 << 30, 500 << 30), None);
+        // The size setting never grows a disk that is there.
+        assert_eq!(grown_data_bytes(2 << 30, 0), None);
     }
 }

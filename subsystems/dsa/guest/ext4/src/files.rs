@@ -81,11 +81,21 @@ pub fn extents(
     inode: Inode<'_>,
     read: &mut ReadDevice,
 ) -> Result<Vec<Extent>, String> {
+    extent_tree(layout, inode, read).map(|(found, _)| found)
+}
+
+/// The extents of the file whose inode is `inode`, as [`extents`] reads them, and the blocks of
+/// its extent tree below the inode, which the file owns as it owns its own blocks.
+pub fn extent_tree(
+    layout: &Layout,
+    inode: Inode<'_>,
+    read: &mut ReadDevice,
+) -> Result<(Vec<Extent>, Vec<u64>), String> {
     if inode.flags() & INODE_EXTENTS == 0 {
         return Err("its blocks are not in extents".into());
     }
     let mut found = Vec::new();
-    let mut nodes = 0;
+    let mut nodes = Vec::new();
     tree(layout, inode.blocks(), None, read, &mut found, &mut nodes)?;
     found.sort_by_key(|e| e.logical);
     if found
@@ -94,7 +104,7 @@ pub fn extents(
     {
         return Err("two of its extents hold the same part of it".into());
     }
-    Ok(found)
+    Ok((found, nodes))
 }
 
 fn tree(
@@ -103,7 +113,7 @@ fn tree(
     depth: Option<u16>,
     read: &mut ReadDevice,
     found: &mut Vec<Extent>,
-    nodes: &mut usize,
+    nodes: &mut Vec<u64>,
 ) -> Result<(), String> {
     let (magic, count, most, is) = (
         u16_at(node, 0),
@@ -151,8 +161,8 @@ fn tree(
             ));
         }
         // A tree of empty nodes adds no extent: the nodes read are counted as well.
-        *nodes += 1;
-        if *nodes > MOST_EXTENTS {
+        nodes.push(block);
+        if nodes.len() > MOST_EXTENTS {
             return Err(format!(
                 "its extent tree has more than {MOST_EXTENTS} nodes"
             ));

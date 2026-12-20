@@ -566,6 +566,23 @@ impl Section {
             .map_or(std::ptr::null(), |ready| ready.as_ptr().cast())
     }
 
+    /// Where this process shows pieces of the pool, and how long each is: every piece it has a
+    /// view of, but those of the kernel's image file.
+    pub(crate) fn shown_parts(&self) -> Vec<(u64, u64)> {
+        (self.pieces().iter())
+            .filter(|(_, piece)| piece.shown && !piece.file)
+            .map(|(&part, _)| (part * PART, self.part_len(part)))
+            .collect()
+    }
+
+    /// Each piece of the pool this process has, by its number: where it begins.
+    pub(crate) fn made_places(&self) -> std::collections::HashMap<u64, u64> {
+        (self.pieces().iter())
+            .filter(|(_, piece)| !piece.file)
+            .map(|(&part, piece)| (piece.made, part * PART))
+            .collect()
+    }
+
     /// Where each committed piece begins, for the maker.
     pub(crate) fn committed_pieces(&self) -> Vec<u64> {
         let Some(ready) = &self.ready else {
