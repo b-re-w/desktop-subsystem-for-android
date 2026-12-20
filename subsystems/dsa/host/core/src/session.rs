@@ -621,6 +621,14 @@ pub trait GuestLauncher: Send + 'static {
         None
     }
 
+    /// Whether each PDF an app prints goes through a link of its own (`crate::print_link`): the
+    /// guest's agent makes the document's memory on the `print` link, the window manager takes
+    /// it, and nothing is shared beforehand. True for a launcher whose guest's kernel is a program
+    /// of the host and lends a link's memory to the window manager; false by default.
+    fn prints_through_links(&self) -> bool {
+        false
+    }
+
     /// The running guest's graphics memory window (`crate::graphics_memory`), whose pieces the
     /// renderer backs and drops through the local API while the guest runs. None by default,
     /// and for a launcher whose guest has no such window: host-visible memory is then copied
@@ -744,6 +752,11 @@ pub trait GuestLauncher: Send + 'static {
     fn disk_facts(&mut self) -> Option<crate::disk_room::DiskFacts> {
         None
     }
+
+    /// Android has finished booting, as its guest says once each start: what waited for a boot
+    /// that got that far is done now, such as removing what an earlier start left that the boot
+    /// no longer needs. The default does nothing.
+    fn android_booted(&mut self) {}
 
     /// Calls `changed` each time the OS says the host volume that holds the running guest's
     /// disk file changed, from now until the guest stops; the session calls this once Android
@@ -1218,6 +1231,9 @@ struct Shared {
     /// The host's file server once the platform serves one: its port, and the folder in the
     /// guest's shared storage the shared folders go under.
     share_server: Mutex<Option<(u32, String)>>,
+    /// Lets the kernel into the user's folders as they are shared, where its process is a
+    /// program of the host ([`Session::share_through_the_kernel`]).
+    kernel_shares: Mutex<Option<FollowSharing>>,
     /// The token in the address of the guest's shared storage on the host, while the host
     /// serves it.
     /// Says the device name the guest's agent is given each time it connects.
@@ -1414,6 +1430,10 @@ struct TaskHub {
     table: TaskTable,
     watchers: Vec<crate::queue::Sender<TaskEvent>>,
 }
+
+/// What lets the kernel into the user's folders that are shared, and out of the others
+/// ([`Session::share_through_the_kernel`]).
+pub type FollowSharing = Arc<dyn Fn(&Sharing) + Send + Sync>;
 
 impl Shared {
     /// What the guest is told of the shared folders, once the host serves them.
@@ -2190,6 +2210,7 @@ impl Session {
             dns_by_processes: AtomicBool::new(false),
             file_sharing: Arc::new(Mutex::new(Sharing::default())),
             share_server: Mutex::new(None),
+            kernel_shares: Mutex::new(None),
             device_name: Mutex::new(None),
             display_monitors: Mutex::new(None),
             root_config: Mutex::new(RootElevationNow::default()),
@@ -2506,10 +2527,42 @@ impl Session {
             changed
         };
         if changed {
+            let follow = self
+                .shared
+                .kernel_shares
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            // The kernel is let into a folder before the guest mounts it, and out of it after.
+            if let Some(follow) = follow {
+                follow(&self.sharing());
+            }
             if let Some(body) = self.shared.file_sharing_body() {
                 send_quietly(&self.shared, &self.commands, body);
             }
         }
+    }
+
+    /// Shares the user's folders through the guest's kernel, where its process is a program of
+    /// the host: the kernel uses each folder with the host's own file calls, as the user, and
+    /// the guest mounts it with the kernel's file system for the host's folders
+    /// ([`crate::hosted_boot::shared_folder`]). No file server and no connection carries the
+    /// files. `follow` lets the kernel into the folders shared now and out of the others, now
+    /// and after each change of the setting, before the guest is told; `location` is the folder
+    /// in the guest's shared storage they go under.
+    pub fn share_through_the_kernel(&self, location: String, follow: FollowSharing) {
+        *self
+            .shared
+            .share_server
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) =
+            Some((crate::hosted_boot::KERNEL_FOLDERS, location));
+        *self
+            .shared
+            .kernel_shares
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&follow));
+        follow(&self.sharing());
     }
 
     /// Sets the user's root elevation settings: the computer's switch and the apps with a
@@ -8018,6 +8071,7 @@ impl Worker {
                 now.duration_since(self.lifecycle.started_at())
                     .as_secs_f64()
             );
+            self.launcher.android_booted();
             self.start_following_disk_space();
         }
         // A new agent takes the screen to be on, so what the last one said of Doze is over.
@@ -8625,6 +8679,8 @@ impl Worker {
         // The slots of the memory this boot shares for print documents, which each print layout
         // is lent one of.
         let region = self.launcher.print_region();
+        let links = self.launcher.prints_through_links();
+        self.prints().set_links(links);
         self.prints().set_region(region, crate::IDENTITY.guest);
         Taken::Connected
     }

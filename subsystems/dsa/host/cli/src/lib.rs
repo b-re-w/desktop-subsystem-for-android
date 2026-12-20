@@ -46,10 +46,10 @@
 //!
 //! `dsa virtualization plan` says what [Fix and restart] in the settings apps changes for the
 //! causes named, as `virtualization_fixes` in `dsa status --json` names them
-//! (`vm_platform_feature_off`, `hypervisor_launch_off`), and with `--json` prints every text it
+//! (`hypervisor_platform_feature_off`, `hypervisor_launch_off`), and with `--json` prints every text it
 //! shows in the language `--lang` names. `dsa virtualization fix`, run as an administrator,
 //! turns on the causes named that it reads as off now, and only those: Windows' feature
-//! Virtual Machine Platform, and the running boot entry's `hypervisorlaunchtype` set to Auto.
+//! Windows Hypervisor Platform, and the running boot entry's `hypervisorlaunchtype` set to Auto.
 //! Neither takes effect before the computer restarts, and neither command restarts it. The
 //! exit code says how it went: 0 changed, 20 nothing needed changing, 21 partly changed, 22
 //! failed, 23 not run as an administrator, 24 nothing to change on this system. The causes the

@@ -61,16 +61,30 @@
 # so the lists of a 2.5 GiB guest may hold 100 to 300 MiB of free memory that stays with the
 # VM. A fraction this large keeps each list at its least, four batches (about 1 MiB a CPU and
 # zone); a desktop guest's few CPUs rarely contend for the zone's lock.
-# Before the action below: both run on boot, in the order they are written.
+#
+# zram is a VM's alone. A guest whose kernel is a program of the host (its mount table is
+# fstab.dsa_hosted) has the host's own memory, which the host compresses and pages out itself; a
+# zram there would keep a second, compressed copy of it in the kernel's memory. So the swap starts
+# only on a boot with one of the VM's tables, fstab.dsa or the direct-mapped mode's fstab.dsa_dax,
+# through the dsa-zram trigger. init runs a trigger's actions after every action of boot, so
+# zram's backing device is named before the swap starts.
 on boot && property:ro.boot.dsa.zram_backing=on
     exec_start dsa_zram_backing
 
-on boot
+on boot && property:ro.boot.fstab_suffix=dsa
+    trigger dsa-zram
+
+on boot && property:ro.boot.fstab_suffix=dsa_dax
+    trigger dsa-zram
+
+on dsa-zram
     write /sys/devices/virtual/block/zram0/recomp_algorithm "algo=zstd priority=1"
     swapon_all /vendor/etc/fstab.dsa
     write /sys/devices/virtual/block/zram0/writeback_limit_enable 1
     setprop vendor.dsa.memory.writeback_after ${ro.boot.dsa.zram_writeback_after:-240}
     setprop vendor.dsa.memory.writeback_age ${ro.boot.dsa.zram_writeback_age:-240}
+
+on boot
     write /proc/sys/vm/swappiness 60
     write /proc/sys/vm/page-cluster 0
     write /proc/sys/vm/compaction_proactiveness 0
@@ -116,7 +130,10 @@ on property:vendor.dsa.video_pictures=*
 # vendor.dsa.graphics_memory to "<grants address>,<length>,<data address>,<length>" once the host
 # has said where both are, and init hands that to DSA's kernel driver, which takes the first value
 # of a boot. Only the daemon may set the property and only init may write the parameter
-# (memory.cil).
+# (memory.cil). Where the guest's kernel is a program of the host, the host shares no such regions
+# and the daemon never sets the property, so init never writes the parameter: that kernel serves
+# /dev/dsa_graphics_memory itself with the memory the renderer takes on its graphics-memory link,
+# and has no parameter for it.
 on property:vendor.dsa.graphics_memory=*
     write /sys/module/dsa_graphics_memory/parameters/graphics_memory ${vendor.dsa.graphics_memory}
 

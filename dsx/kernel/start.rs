@@ -518,8 +518,50 @@ fn gather(memory: &Arc<Pool>) -> Option<crate::links::Gather> {
     }
     let memory = Arc::clone(memory);
     Some(Box::new(move |pieces| {
+        // The pieces have no memory yet: their pages are committed as they are first touched.
+        #[cfg(windows)]
+        for &piece in pieces {
+            memory.reserve(piece, dsx_memory::VIEW)?;
+        }
         let shown = dsx_memory::Gathered::new(&memory, pieces)?;
         Ok(Box::new(Gathered(shown)) as Box<dyn dsx_transport::SharedMemory>)
+    }))
+}
+
+/// Gives the pieces of the kernel's memory that the guest makes for a connection to a program of
+/// the host in another process: a handle of each piece's own memory, with only the access the
+/// program takes, which the program takes from this process. Nothing else of the kernel's memory
+/// is in those handles. The pieces have no memory yet: their pages are committed as they are first
+/// touched, wherever that is.
+#[cfg(windows)]
+fn lend(memory: &Arc<Pool>) -> Option<crate::links::lent::Lend> {
+    let memory = Arc::clone(memory);
+    Some(Box::new(move |pieces, access| {
+        let sections = pieces
+            .iter()
+            .map(|&piece| {
+                memory.reserve(piece, dsx_memory::VIEW)?;
+                memory
+                    .piece(piece)
+                    .map(|(section, _)| section)
+                    .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+            })
+            .collect::<std::io::Result<Vec<usize>>>()?;
+        crate::links::lent::lend_sections(&sections, access)
+    }))
+}
+
+/// Gives the pieces of the kernel's memory that the guest makes for a connection to a program of
+/// the host in another process: they move into a file of their own, which the kernel's process
+/// maps where they were, and the program is given a descriptor of that file with only the access
+/// it takes. Nothing else of the kernel's memory is in that file.
+#[cfg(target_os = "linux")]
+fn lend(memory: &Arc<Pool>) -> Option<crate::links::lent::Lend> {
+    use std::os::fd::AsFd;
+    let memory = Arc::clone(memory);
+    Some(Box::new(move |pieces, access| {
+        let file = memory.lend(pieces)?;
+        crate::links::lent::lend_file(file.as_fd(), pieces.len(), access)
     }))
 }
 
@@ -1857,6 +1899,43 @@ fn memory_free(at: u64, len: u64) -> u64 {
 }
 
 kernel_abi! {
+/// The kernel's `length` bytes from byte `at`, whole pieces, are not the kernel's memory any
+/// more: who holds those pieces still keeps what is in them, and the kernel gets new pieces there
+/// when it touches them again.
+fn memory_retire(at: u64, length: u64) {
+    let Some(mapped) = mapped() else {
+        return;
+    };
+    #[cfg(windows)]
+    {
+        let Ok(gone) = mapped.memory.retire(at, length) else {
+            return;
+        };
+        // The processes that have one of those pieces let go of it too.
+        if let (Some(spaces), false) = (spaces(), gone.is_empty()) {
+            spaces.pieces_gone(&gone);
+        }
+    }
+    // A piece that was lent is the pool's again, and the file it was in goes once every guest
+    // process has let go of it: its descriptor's number is how they know it. Any other piece's
+    // pages go back to the host, and read as zeros.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let Ok(gone) = mapped.memory.retire(at, length) else {
+            return;
+        };
+        if let (Some(spaces), false) = (spaces(), gone.is_empty()) {
+            for file in &gone {
+                spaces.forget_file(file.as_raw_fd() as u32);
+            }
+        }
+        drop(gone);
+    }
+}
+}
+
+kernel_abi! {
 /// Has `length` bytes of the kernel's memory from byte `at` be there before it touches them.
 fn memory_commit(at: u64, length: u64) {
     if let Some(mapped) = mapped() {
@@ -2934,7 +3013,8 @@ fn run_from(
         move || time.raise(0, IRQ_LINK)
     })
     .with_served(&options.served, gather(&memory))
-    .with_reaches(&options.reaches);
+    .with_reaches(&options.reaches)
+    .with_lending(lend(&memory));
     LINKS.store(std::ptr::from_ref(&links).cast_mut(), Ordering::Release);
     let networks = Networks::new({
         let time = time.share();

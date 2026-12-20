@@ -4416,7 +4416,104 @@ class GuestMemoryTests(unittest.TestCase):
                                                                make_image.direct_mapped_entry(False)), [])
         self.assertEqual(make_image.direct_mapped_entry(True),
                          {"fstab_suffix": "dsa_dax", "uncompressed_erofs": True,
-                          "verified_partitions": ["odm"]})
+                          "verified_partitions": ["odm"], "hosted_fstab_suffix": "dsa_hosted"})
+
+    def test_nfr1_a_boot_on_the_kernel_process_mounts_as_the_direct_mapped_mode_without_swap(self):
+        # The kernel that is a program of the host reads the same uncompressed copy of the system
+        # disk, so its table is the direct-mapped mode's: odm still verified. Its memory is the
+        # host's, so there is no zram swap to keep a second, compressed copy of it. /data is the
+        # kernel's hosted_data over userdata's ext4 (test_fr51_...hosted_data below).
+        fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text()
+        mapped = make_image.direct_mapped_fstab(fstab)
+        hosted = make_image.hosted_fstab(fstab)
+        entries = [line.split() for line in hosted.splitlines() if line and not line.startswith("#")]
+        self.assertEqual([e for e in entries if e[2] == "swap"], [])
+        others = [e for e in entries if make_image.HOSTED_DATA_LOWER not in e[:2]]
+        self.assertEqual(others, [line.split() for line in mapped.splitlines()
+                                  if line and not line.startswith("#") and line.split()[2] != "swap"
+                                  and line.split()[1] != "/data"])
+        odm = [e for e in entries if e[0] == "odm"]
+        self.assertTrue(odm and all("avb" in e[4].split(",") for e in odm))
+        with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
+            names = set(archive.namelist())
+            for directory in make_image.FSTAB_DIRS:
+                self.assertEqual(archive.read(directory + "fstab.dsa_hosted").decode(), hosted)
+            self.assertIn("vendor/etc/fstab.dsa_hosted 0 0 644 capabilities=0x0",
+                          archive.read("META/vendor_filesystem_config.txt").decode())
+            self.assertEqual(make_image.direct_mapped_problems(names, archive.read,
+                                                               make_image.direct_mapped_entry(False)), [])
+            # zram starts only on the VM's tables, after its backing device is named.
+            rc = archive.read("VENDOR/etc/init/dsa-memory.rc").decode()
+        commands = [line.strip() for line in rc.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+        swapon = commands.index("swapon_all /vendor/etc/fstab.dsa")
+        self.assertEqual(commands[swapon - 2], "on dsa-zram")
+        for suffix in ("dsa", "dsa_dax"):
+            start = commands.index(f"on boot && property:ro.boot.fstab_suffix={suffix}")
+            self.assertEqual(commands[start + 1], "trigger dsa-zram")
+        self.assertNotIn("on boot && property:ro.boot.fstab_suffix=dsa_hosted", commands)
+        zram = [c for c in commands if "zram0" in c or c.startswith("swapon_all")]
+        boot = rc[rc.index("\non boot\n"):].split("\n\n")[0]
+        self.assertFalse([c for c in zram if c in boot], boot)
+
+    def test_fr51_data_on_the_kernel_process_is_hosted_data_over_userdatas_ext4(self):
+        # The kernel's /data keeps names and attributes in userdata's ext4 and what each file
+        # holds in a host file of its own (the user's disk folder's contents), so a file's bytes
+        # are on the host once. The ext4 mounts first, with every option and flag fstab.dsa gives
+        # /data (checks, quotas, reserved room, checkpoint, file encryption, never inlinecrypt);
+        # hosted_data mounts over it at /data and says how /data is encrypted.
+        fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text()
+        entries = [line.split() for line in make_image.hosted_fstab(fstab).splitlines()
+                   if line and not line.startswith("#")]
+        normal = [line.split() for line in fstab.splitlines()
+                  if line and not line.startswith("#") and line.split()[1] == "/data"]
+        self.assertEqual(len(normal), 1)
+        lower = [e for e in entries if e[1] == make_image.HOSTED_DATA_LOWER]
+        data = [e for e in entries if e[1] == "/data"]
+        self.assertEqual(lower, [[normal[0][0], "/mnt/vendor/dsa-data", "ext4"] + normal[0][3:]])
+        self.assertNotIn("inlinecrypt", lower[0][3].split(","))
+        self.assertIn("checkpoint=block", lower[0][4].split(","))
+        self.assertEqual(len(data), 1)
+        self.assertEqual(data[0][:3], ["/mnt/vendor/dsa-data", "/data", "hosted_data"])
+        self.assertIn("contents=user/contents", data[0][3].split(","))
+        self.assertEqual([f for f in data[0][4].split(",") if f.startswith("fileencryption=")],
+                         [f for f in normal[0][4].split(",") if f.startswith("fileencryption=")])
+        self.assertIn("latemount", data[0][4].split(","))
+        # The ext4 is mounted before hosted_data looks for it.
+        self.assertLess(entries.index(lower[0]), entries.index(data[0]))
+        # The folder is the host's writable folder, the user's disk's.
+        boot = (Path(make_image.__file__).parents[2] / "host" / "core" / "src" / "hosted_boot.rs").read_text()
+        self.assertIn('pub const USER_FOLDER: &str = "user";', boot)
+        # A /data mounted with inlinecrypt cannot be the ext4 under hosted_data.
+        with self.assertRaises(ValueError):
+            make_image.hosted_fstab(fstab.replace("nodev,noatime,nosuid,errors=panic",
+                                                  "nodev,noatime,nosuid,inlinecrypt,errors=panic"))
+        # Every image labels hosted_data as ext4 and lets init make the ext4's folder, in the
+        # platform's policy, whose types every Android release declares.
+        policy = make_image.HOSTED_DATA_POLICY.read_text()
+        self.assertIn("(fsuse xattr hosted_data (u object_r labeledfs ((s0) (s0))))", policy)
+        self.assertIn("(allow init mnt_vendor_file (dir (create search getattr setattr open read write add_name mounton)))",
+                      policy)
+        source = Path(make_image.__file__).read_text()
+        self.assertIn('plat_patched += "\\n" + HOSTED_DATA_POLICY.read_text()', source)
+        # check-image's guard: a table for the kernel whose /data is not hosted_data.
+        files = {"VENDOR/etc/fstab.dsa": fstab.encode(),
+                 "VENDOR/etc/fstab.dsa_dax": make_image.direct_mapped_fstab(fstab).encode(),
+                 "VENDOR/etc/fstab.dsa_hosted": make_image.hosted_fstab(fstab).encode()}
+        self.assertEqual(make_image.direct_mapped_problems(set(files), files.__getitem__,
+                                                           make_image.direct_mapped_entry(False)), [])
+
+    def test_nfr1_check_image_refuses_a_kernel_process_table_that_swaps(self):
+        fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text()
+        files = {"VENDOR/etc/fstab.dsa": fstab.encode(),
+                 "VENDOR/etc/fstab.dsa_dax": make_image.direct_mapped_fstab(fstab).encode(),
+                 "VENDOR/etc/fstab.dsa_hosted": make_image.direct_mapped_fstab(fstab).encode()}
+        problems = make_image.direct_mapped_problems(set(files), files.__getitem__,
+                                                     make_image.direct_mapped_entry(False))
+        self.assertTrue(any("fstab.dsa_hosted is not the kernel process's table" in p for p in problems), problems)
+        del files["VENDOR/etc/fstab.dsa_hosted"]
+        problems = make_image.direct_mapped_problems(set(files), files.__getitem__,
+                                                     make_image.direct_mapped_entry(False))
+        self.assertTrue(any("fstab.dsa_hosted is missing" in p for p in problems), problems)
 
     def test_nfr1_the_direct_mapped_table_still_verifies_odm_so_vbmeta_is_checked(self):
         # First stage init opens verified boot only for an entry it mounts with dm-verity; odm
@@ -4440,7 +4537,8 @@ class GuestMemoryTests(unittest.TestCase):
     def test_nfr1_image_json_may_describe_the_hosts_copy_of_the_system_disk(self):
         fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text()
         files = {"VENDOR/etc/fstab.dsa": fstab.encode(),
-                 "VENDOR/etc/fstab.dsa_dax": make_image.direct_mapped_fstab(fstab).encode()}
+                 "VENDOR/etc/fstab.dsa_dax": make_image.direct_mapped_fstab(fstab).encode(),
+                 "VENDOR/etc/fstab.dsa_hosted": make_image.hosted_fstab(fstab).encode()}
         entry = make_image.direct_mapped_entry(False)
         entry["system_disk"] = {"format": 1, "bytes": 2304 << 20, "sha256": "ab" * 32, "super_bytes": 2048 << 20}
         self.assertEqual(make_image.direct_mapped_problems(set(files), files.__getitem__, entry), [])
@@ -4449,7 +4547,8 @@ class GuestMemoryTests(unittest.TestCase):
 
     def test_nfr1_check_image_refuses_a_direct_mapped_table_that_still_verifies(self):
         fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text().encode()
-        files = {"VENDOR/etc/fstab.dsa": fstab, "VENDOR/etc/fstab.dsa_dax": fstab}
+        files = {"VENDOR/etc/fstab.dsa": fstab, "VENDOR/etc/fstab.dsa_dax": fstab,
+                 "VENDOR/etc/fstab.dsa_hosted": make_image.hosted_fstab(fstab.decode()).encode()}
         problems = make_image.direct_mapped_problems(set(files), files.__getitem__,
                                                      make_image.direct_mapped_entry(False))
         self.assertTrue(any("is not the direct-mapped table" in p for p in problems), problems)
@@ -12583,6 +12682,9 @@ class SharedPictureMemoryTests(unittest.TestCase):
             "${vendor.dsa.graphics_memory}\n",
             self.RC.replace("\r\n", "\n"),
         )
+        # Only the host's word sets it, so a boot whose kernel is a program of the host, which
+        # has no such parameter, never writes it.
+        self.assertEqual(self.RC.count("/sys/module/dsa_graphics_memory/"), 1)
         self.assertIn(make_image.GRAPHICS_MEMORY_PROPERTY_CONTEXT,
                       make_image.update_vendor_property_contexts("").splitlines())
         self.assertEqual(make_image.GRAPHICS_MEMORY_PROPERTY, "vendor.dsa.graphics_memory")
@@ -12621,6 +12723,7 @@ class HostProgramDeviceTests(unittest.TestCase):
             ("hal_camera_server", "dsa_host_camera_device"),
             ("hal_sensors_server", "dsa_host_sensors_device"),
             ("mediacodec", "dsa_host_video_device"),
+            ("platform_app", "dsa_host_print_device"),
         ])
         for label in {label for _, label in openers}:
             self.assertIn(f"(typeattributeset dev_type ({label}))", self.SEPOLICY.joinpath("memory.cil").read_text())
@@ -12634,7 +12737,18 @@ class HostProgramDeviceTests(unittest.TestCase):
             [rule] = [line for line in rules if line.split()[0] == f"/dev/host-{name}"]
             drawing = name in ("graphics", "graphics-process")
             self.assertEqual(context.endswith("u:object_r:gpu_device:s0"), drawing, name)
-            self.assertEqual(rule.split()[1], "0666" if drawing else "0600", name)
+            # The agent runs as an app's user of its own: the print node is open to every user,
+            # and the policy keeps it to the agent's domain alone.
+            self.assertEqual(rule.split()[1], "0666" if drawing or name == "print" else "0600", name)
+
+    def test_fr26_pr7_only_the_agent_reaches_the_print_documents_link(self):
+        policy = (self.SEPOLICY / "memory.cil").read_text()
+        openers = re.findall(r"\(allow\s+(\S+)\s+dsa_host_print_device\s+\(\s*chr_file", policy)
+        self.assertEqual(openers, ["platform_app"])
+        self.assertIn("(typeattributeset mlstrustedobject (dsa_host_print_device))", policy)
+        # The agent maps each part's connection.
+        self.assertIn("(allow platform_app self (unix_stream_socket (map)))", policy)
+        self.assertEqual(make_image.HOST_PROGRAM_DEVICES["print"], ("dsa_host_print_device", "0666 system system"))
 
     def test_pr1_every_program_the_guest_asks_for_has_a_device(self):
         asked = set()
@@ -12645,6 +12759,9 @@ class HostProgramDeviceTests(unittest.TestCase):
             asked |= set(re.findall(r'HostStream>\([^,]+, "([^"]+)"', text))
             asked |= set(re.findall(r'HostConnector \{\s*name: "([^"]+)"', text))
             asked |= set(re.findall(r'host::link\("([^"]+)"\)', text))
+        # The agent opens the print documents' link itself.
+        for path in self.GUEST.glob("agent/src/main/kotlin/**/*.kt"):
+            asked |= set(re.findall(r'"/dev/host-([a-z-]+)"', path.read_text(encoding="utf-8")))
         self.assertEqual(asked, set(make_image.HOST_PROGRAM_DEVICES))
 
 

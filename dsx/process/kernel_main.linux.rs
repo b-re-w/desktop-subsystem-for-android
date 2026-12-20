@@ -12,14 +12,11 @@
 //!
 //! Whoever measures the guest's memory sends this process `SIGUSR1`.
 
-use dsx_process::contain::Container;
-use dsx_process::devices::Names;
+use crate::contain::Container;
+use crate::devices::Names;
 use std::ffi::OsString;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::path::Path;
-
-/// The program of a guest process, beside this one.
-pub const GUEST_PROGRAM: &str = "dsx-process-host";
 
 /// The options that name what the devices show.
 pub const NAME_OPTIONS: &[&str] = &[

@@ -829,8 +829,11 @@ jobs:
       # inputs. One image is about 3 GB there; the four would not fit in the repository's
       # 10 GB with the other caches, so only the one the boot checks wait for is kept.
       CACHE_IMAGE: "false"
-      # Whether the image is handed to the boot checks.
-      BOOT_IMAGE: "false"
+      # Whether the image is handed to the boot checks. Each x86_64 image is: the boot on the
+      # kernel process (kernel-boot) boots every Android release dispatched. Android 17 x86_64
+      # is made by the boot-image job below, which keeps the artifact's old name.
+      BOOT_IMAGE: ${{ matrix.arch == 'x86_64' && 'true' || 'false' }}
+      BOOT_IMAGE_ARTIFACT: boot-image-android-${{ matrix.android }}
     steps: &image-steps
       - uses: actions/checkout@v4
 
@@ -1203,6 +1206,17 @@ jobs:
             subsystems/dsa/target/image/*/initrd.img
           if-no-files-found: error
 
+      # The public half of this run's throwaway verified boot key, beside the image folder, as
+      # the modulus openssl prints: the host the kernel-boot job builds verifies the image with
+      # it, as a release host verifies with DSA's key, so that boot is a locked, verified one.
+      - name: Keep the verified boot key's public modulus with the image
+        if: env.BOOT_IMAGE == 'true'
+        run: |
+          modulus="$(openssl rsa -in .scratch/image-keys/avb.pem -noout -modulus)"
+          modulus="${modulus#Modulus=}"
+          [[ "$modulus" =~ ^[0-9A-F]{512,}$ ]] || { echo "::error::the throwaway avb.pem is not an RSA key of 2048 bits or more"; exit 1; }
+          echo "$modulus" > subsystems/dsa/target/image/avb-modulus.txt
+
       # What the boot checks boot: the image as a host installs it (no signed build inputs),
       # with the kernel the boot-kernel job builds from the same commit.
       - name: Keep the image for the boot checks
@@ -1307,6 +1321,223 @@ jobs:
           path: .scratch/kernel-boot/bzImage
           retention-days: 1
           if-no-files-found: error
+
+  # The kernel that is a program of the host, with Android's options (dsa/kernel/hosted.config),
+  # built from this commit as the Kernel core test builds it, for the boot on the kernel process.
+  # The compiler cache is that test's, read only.
+  hosted-kernel:
+    name: Build the kernel that is a program of the host (x86_64)
+    needs: approval
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out-android
+      DSX_KERNEL_CONFIG: ${{ github.workspace }}/dsa/kernel/hosted.config
+      CCACHE_DIR: ${{ github.workspace }}/.scratch/kernel-core/ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "1"
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+      CCACHE_COMPRESS: "1"
+      CCACHE_MAXSIZE: 400M
+      KBUILD_BUILD_TIMESTAMP: "2000-01-01 00:00:00 UTC"
+      KBUILD_BUILD_USER: dsx
+      KBUILD_BUILD_HOST: ci
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the build tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q clang lld llvm flex bison bc libelf-dev pahole ccache
+
+      - name: Take the kernel's source from the cache
+        uses: actions/cache@v4
+        with:
+          path: .scratch/kernel-core/src
+          key: core-kernel-source-${{ hashFiles('dsx/kernel/linux/revision') }}
+
+      - name: Take the compiler's cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .scratch/kernel-core/ccache
+          key: core-kernel-ccache-build-android-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'dsa/kernel/**') }}
+          restore-keys: |
+            core-kernel-ccache-build-android-${{ hashFiles('dsx/kernel/linux/revision') }}-
+            core-kernel-ccache-build-android-
+
+      - name: Fetch the source if it is not there, and put the compiler cache to use
+        run: bash .github/scripts/kernel/core-build.sh setup
+
+      - name: Configure the kernel
+        run: dsx/kernel/linux/build.sh config
+
+      # What the image's tables and scripts need of this kernel, read from the configuration it
+      # was built with rather than from the fragment.
+      - name: Check the kernel has what the image needs
+        run: |
+          config="$DSX_KERNEL_OUT/.config"
+          missing=0
+          for option in CONFIG_BLK_DEV_DM CONFIG_DM_VERITY CONFIG_DM_VERITY_FEC CONFIG_DM_BOW CONFIG_CPUSETS CONFIG_CPUSETS_V1; do
+            grep -qx "$option=y" "$config" || { echo "::error::$option is not on in the kernel that is a program of the host"; missing=1; }
+          done
+          for option in CONFIG_SWAP CONFIG_ZRAM; do
+            if grep -qx "$option=y" "$config"; then echo "::error::$option is on, though this kernel's memory is the host's"; missing=1; fi
+          done
+          exit $missing
+
+      - name: Compile and link the kernel
+        run: |
+          bash .github/scripts/kernel/core-build.sh build
+          llvm-size "$DSX_KERNEL_OUT/vmlinux"
+
+      - name: Keep the kernel for the boot on the kernel process
+        uses: actions/upload-artifact@v4
+        with:
+          name: hosted-kernel
+          path: .scratch/kernel-core/out-android/vmlinux
+          if-no-files-found: error
+          retention-days: 1
+
+  # Each Android release dispatched, booted on the kernel process through the service, as an
+  # installed DSA boots it: the service makes its uncompressed copy of the image's system disk,
+  # verifies the image with the key it was signed with (built into this host), and boots the copy
+  # and a new user's disk with the kernel the job above built. The window manager and the renderer
+  # run on Mesa's software Vulkan driver. The check waits for Android to be Active (boot completed
+  # and the agent connected) and for Settings' window to present its first frame, then reads the
+  # kernel's console log and Android's log: the mount table without swap, verified boot and odm's
+  # dm-verity, dm-bow for /data's checkpoint, and the cpuset controller.
+  #
+  # x86_64 only. The arm64 image cannot be booted this way in CI: the only ARM64 Windows runner,
+  # windows-11-arm, has no hypervisor, so no isolation compartment can be made there, and no
+  # arm64 kernel that is a program of the host is built yet.
+  kernel-boot:
+    name: Boot the image on the kernel process (windows-latest, Android ${{ matrix.android }}, x86_64)
+    needs: [image, boot-image, hosted-kernel]
+    # The image of each release comes from one of the two image jobs; the other may be skipped.
+    if: ${{ !cancelled() && needs.hosted-kernel.result == 'success' }}
+    runs-on: windows-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      # Finds the Graphics test run that built the renderer from this commit's sources.
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        android: ${{ fromJSON(github.event_name == 'workflow_dispatch' && (inputs.android == 'all' && '["17", "16"]' || format('["{0}"]', inputs.android)) || '["17", "16"]') }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LVP_ICD: ${{ github.workspace }}\.scratch\lavapipe\lvp_icd.json
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Keep the Rust builds between runs
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: |
+            subsystems/dsa -> target
+            dsx -> target
+          key: kernel-boot
+          save-if: ${{ github.ref == 'refs/heads/develop' }}
+
+      - name: Download the kernel
+        uses: actions/download-artifact@v4
+        with:
+          name: hosted-kernel
+          path: .scratch/kernel-boot/kernel
+
+      # Android 17's image is the boot-image job's, under the name the crosvm boot checks use.
+      - name: Download the image
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.android == '17' && 'boot-image' || format('boot-image-android-{0}', matrix.android) }}
+          path: .scratch/kernel-boot/image
+
+      - name: Read the image's verified boot key
+        run: |
+          image="$(ls -d .scratch/kernel-boot/image/*/ | head -1)"
+          test -f "$image/system.vhdx" || { echo "::error::the downloaded image has no system.vhdx"; exit 1; }
+          jq -e '.direct_mapped.hosted_fstab_suffix and .direct_mapped.system_disk' "$image/image.json" \
+            || { echo "::error::image.json does not describe the kernel process's table and the host's copy of the system disk"; exit 1; }
+          modulus="$(cat .scratch/kernel-boot/image/avb-modulus.txt)"
+          echo "DSA_AVB_PUBLIC_KEY=$modulus" >> "$GITHUB_ENV"
+          echo "KERNEL_BOOT_IMAGE=$(cygpath -w "$PWD/$image")" >> "$GITHUB_ENV"
+
+      - name: Find the graphics library built from this commit's renderer sources
+        run: |
+          found="$(.github/scripts/graphics/find-renderer-run.sh "${{ github.repository }}" \
+            host-gfxstream-windows 'Build the host graphics renderer (windows, x64)')"
+          read -r run artifact <<< "$found"
+          echo "the renderer comes from Graphics test run $run (artifact $artifact)"
+          mkdir -p .scratch/host-gfxstream
+          curl -sSfL -H "Authorization: Bearer $GH_TOKEN" -o .scratch/host-gfxstream.zip \
+            "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/$artifact/zip"
+          unzip -q -o .scratch/host-gfxstream.zip -d .scratch/host-gfxstream
+          lib="$(find .scratch/host-gfxstream -name dsx_gfx_backend.lib -size +0 | head -1)"
+          test -n "$lib" || { echo "::error::run $run has no usable dsx_gfx_backend.lib"; exit 1; }
+          echo "DSX_GFX_BACKEND_DIR=$(cygpath -w "$PWD/$(dirname "$lib")")" >> "$GITHUB_ENV"
+
+      # The host is built with the image's key (DSA_AVB_PUBLIC_KEY), so it verifies the image
+      # before the boot and tells Android the boot is locked and verified.
+      - name: Build the service, the CLI, the window manager and the renderer
+        working-directory: subsystems/dsa
+        run: |
+          cargo build --release -p dsa-host-windows --bin dsa-hostd --bin dsa-wm --bin dsa-gfx \
+            --bin dsa-app-window -p dsa-cli --bin dsa --features dsa-host-windows/gfxstream
+          mkdir -p ../../.scratch/kernel-boot/programs
+          cp target/release/{dsa-hostd,dsa-wm,dsa-gfx,dsa-app-window,dsa}.exe ../../.scratch/kernel-boot/programs/
+
+      - name: Build the kernel program and the program of Android's processes
+        working-directory: subsystems/dsa
+        run: |
+          cargo build --release -p dsa-host-kernel --bin dsa-kernel --bin dsa-process
+          mkdir -p ../../.scratch/kernel-boot/kernel-programs
+          cp target/release/{dsa-kernel,dsa-process}.exe ../../.scratch/kernel-boot/kernel-programs/
+
+      - name: Download software Vulkan (Mesa Lavapipe)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/mmozeiko/build-mesa/releases/download/26.2.5/mesa-lavapipe-x64-26.2.5.7z" -OutFile ".scratch/mesa-lavapipe.7z"
+          New-Item -ItemType Directory -Force .scratch/lavapipe | Out-Null
+          & "C:\Program Files\7-Zip\7z.exe" x .scratch/mesa-lavapipe.7z "-o.scratch/lavapipe" -y
+          if ($LASTEXITCODE -ne 0) { throw "unpacking Lavapipe failed" }
+          $dllPath = (Resolve-Path .scratch/lavapipe/vulkan_lvp.dll).Path
+          [ordered]@{
+              ICD = [ordered]@{ api_version = "1.4.354"; library_path = $dllPath }
+              file_format_version = "1.0.1"
+          } | ConvertTo-Json | Set-Content -Path $env:LVP_ICD -Encoding utf8
+          & "$env:GITHUB_WORKSPACE/.github/scripts/graphics/register-vulkan-driver.ps1" -Manifest $env:LVP_ICD
+
+      - name: Boot Android ${{ matrix.android }} on the kernel process and open an app's window
+        shell: pwsh
+        timeout-minutes: 45
+        env:
+          VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
+          VK_DRIVER_FILES: ${{ env.LVP_ICD }}
+        run: |
+          $scratch = "$env:GITHUB_WORKSPACE\.scratch\kernel-boot"
+          & "$env:GITHUB_WORKSPACE\.github\scripts\kernel-boot\boot-android.ps1" `
+            -Kernel "$scratch\kernel\vmlinux" `
+            -KernelProgram "$scratch\kernel-programs\dsa-kernel.exe" `
+            -Programs "$scratch\programs" `
+            -Image $env:KERNEL_BOOT_IMAGE `
+            -Work "$env:RUNNER_TEMP\dsa-kernel-boot"
+          exit $LASTEXITCODE
+
+      - name: Keep the kernel's console log and Android's log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-boot-logs-android-${{ matrix.android }}
+          path: |
+            ${{ runner.temp }}/dsa-kernel-boot/logs/
+            ${{ runner.temp }}/dsa-kernel-boot/dsa-hostd.json
+            ~/AppData/Local/DSA/**/*.log
+          if-no-files-found: ignore
 
   # The image booted under crosvm by the service, once per check, each on a runner of its own
   # and all at once. Each check runs even when another failed, so one failure does not hide

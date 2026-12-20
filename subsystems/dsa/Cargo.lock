@@ -19,6 +19,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aes"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b169f7a6d4742236a0a00c541b845991d0ac43e546831af1249753ab4c3aa3a0"
+dependencies = [
+ "cfg-if",
+ "cipher",
+ "cpufeatures 0.2.17",
+ "zeroize",
+]
+
+[[package]]
 name = "anyhow"
 version = "1.0.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -532,6 +544,7 @@ dependencies = [
 name = "dsa-host-core"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "chacha20poly1305",
  "dsa-ext4",
  "dsa-host-core",
@@ -554,6 +567,14 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+]
+
+[[package]]
+name = "dsa-host-kernel"
+version = "0.1.0"
+dependencies = [
+ "dsa-exe-resources",
+ "dsx-process",
 ]
 
 [[package]]
@@ -668,29 +689,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "dsa-host-vm-windows"
-version = "0.1.0"
-dependencies = [
- "dsa-host-core",
- "dsa-host-vm",
- "dsa-host-windows-base",
- "dsx-base",
- "dsx-files",
- "dsx-protocol",
- "dsx-transport",
- "serde_json",
- "sha2 0.11.1",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "dsa-host-windows"
 version = "0.1.0"
 dependencies = [
  "dsa-exe-resources",
  "dsa-host-core",
- "dsa-host-vm",
- "dsa-host-vm-windows",
  "dsa-host-windows-base",
  "dsx-base",
  "dsx-files",

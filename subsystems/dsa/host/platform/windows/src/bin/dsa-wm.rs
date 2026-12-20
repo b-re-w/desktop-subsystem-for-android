@@ -1,9 +1,10 @@
 //! The DSA Window Manager (`dsa-wm`), the user-session compositor of Desktop Subsystem for Android.
 //!
 //! Runs in the user session without a console window, starts the graphics renderer
-//! (`dsa-gfx.exe`, which takes the guest's graphics streams on the VM's Hyper-V sockets) while
+//! (`dsa-gfx.exe`, which draws the guest's graphics streams the window manager takes on the kernel's
+//! pipes) while
 //! Android runs and starts it again when it ends, shows one window per Android task with that task's frames,
-//! follows the VM across restarts, and exits cleanly on sign-out.
+//! follows Android's kernel across restarts, and exits cleanly on sign-out.
 #![windows_subsystem = "windows"]
 
 /// Counts what the window manager's own code allocates, so its memory breakdown can tell that
@@ -307,7 +308,7 @@ fn main() {
     if let Err(why) = &supervisor {
         log(&format!("the graphics renderer cannot be started: {why}"));
     }
-    client.follow_vm(compositor.vm_id_slot());
+    client.follow_kernel(compositor.vm_id_slot());
     client.take_streams(Arc::clone(&presence));
     // The windows' textures are made on the GPU the renderer runs on, which it names once it
     // has started. While Android is stopped no renderer starts, and nothing waits for one:

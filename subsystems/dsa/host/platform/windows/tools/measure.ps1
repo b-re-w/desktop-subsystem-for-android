@@ -6,17 +6,16 @@ to show.
 
 .DESCRIPTION
 Run it from a PowerShell 7 prompt as the user whose Android is measured. Some numbers need
-an elevated prompt: the VM's own process belongs to Hyper-V, and only an administrator may
-read its CPU time and the service's memory. What cannot be read is printed as such, never
+an elevated prompt: only an administrator may read the service's memory. What cannot be read is printed as such, never
 guessed.
 
 Each part prints its numbers and the environment they were taken in (RAM, CPU, Windows
 build), so they can be recorded as they are. -Json prints the same as one JSON object.
 
   -Part memory   Waits until Android is Dozing and has run -SettleMinutes (10) since it
-                 started, then reads `dsa memory`: the guest's total PSS, the VM's working
-                 set, the window processes and the service. The sum is compared with 800 MB.
-  -Part cpu      Samples the CPU time of the VM and of the DSA processes for -CpuMinutes
+                 started, then reads `dsa memory`: the guest's total PSS, the working
+                 set of Android's kernel and processes, the window processes and the service. The sum is compared with 800 MB.
+  -Part cpu      Samples the CPU time of Android's kernel and of the DSA processes for -CpuMinutes
                  (10) while Android is Dozing, as a percentage of one logical core.
   -Part window   For each -Package, with Android Dozing: the time from the launch request
                  to the app's new window presenting its first frame and to that frame being
@@ -32,15 +31,15 @@ build), so they can be recorded as they are. -Json prints the same as one JSON o
                  (`dsa settings set input-trace on` as an administrator, then reopen the
                  app). With -Relaunch the app is stopped and opened again before each press,
                  so a press that opens another screen is measured from the same screen.
-  -Part return   Opens each -Package, stops Android, and measures how long the VM's memory
-                 takes to go back to the host, and how much came back.
+  -Part return   Opens each -Package, stops Android, and measures how long the memory of
+                 Android's kernel takes to go back to the host, and how much came back.
   -Part open     Opens the first -Package, leaves it untouched for a minute, then reads each
                  DSA process's private working set and `dsa memory` (with the guest kernel's
                  breakdown). The sum is compared with the near-term 400 MiB target.
-  -Part close    Opens the first -Package, closes its window, and reads the VM's working set
+  -Part close    Opens the first -Package, closes its window, and reads the kernel's working set
                  every second for 30 seconds: how much went back to the host, and how fast.
   -Part grow     Reads the service log's "memory:" lines and the guest's total memory while
-                 each -Package is opened in turn, then closed: whether the VM grew when the
+                 each -Package is opened in turn, then closed: whether Android's memory grew when the
                  guest ran short and shrank back once it was calm. Needs an elevated prompt
                  to read the service log.
   -Part all      memory, cpu, window and return, in that order (the default).
@@ -77,7 +76,8 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-# The memory target for a dozing Android, guest VM and companion processes together, in MB.
+# The memory target for a dozing Android, its kernel and processes and the companion processes
+# together, in MB.
 $IdleMemoryTargetMb = 800
 
 function ConvertTo-Mib([double]$Kb) { [math]::Round($Kb / 1024, 1) }
@@ -96,7 +96,7 @@ function Get-IdleMemorySummary($Memory, $ServiceKb) {
     foreach ($p in @($Memory.host)) {
         if (-not $roles.ContainsKey($p.role)) { $roles[$p.role] = 0 }
         $roles[$p.role] += [double]$p.working_set_kb
-        # Pages of the disk files the VM maps directly, part of its working set; absent from a
+        # Pages of the disk files Android's kernel maps directly, part of its working set; absent from a
         # service that does not count them.
         $mapped = $p.PSObject.Properties['mapped_kb']
         if ($null -ne $mapped -and $null -ne $mapped.Value) { $mappedKb += [double]$mapped.Value }
@@ -227,7 +227,7 @@ function Get-ServiceProcess {
     try { Get-Process -Name 'dsa-hostd' | Select-Object -First 1 } catch { $null }
 }
 
-# The CPU seconds used so far by the VM and by the DSA processes on the host.
+# The CPU seconds used so far by Android's kernel and by the DSA processes on the host.
 function Get-CpuSeconds($VmPid) {
     $vm = $null
     if ($VmPid) {
@@ -250,7 +250,7 @@ function Get-CpuSeconds($VmPid) {
 function Measure-IdleMemory {
     Wait-Dozing
     # The memory is read once Android has run long enough to settle.
-    # The VM's process started with Android; when its start time cannot be read, the whole
+    # The kernel's process started with Android; when its start time cannot be read, the whole
     # settling time is waited.
     $waitSeconds = $SettleMinutes * 60
     $vm = @((Get-DsaJson memory).host) | Where-Object { $_.role -eq 'vm' } | Select-Object -First 1

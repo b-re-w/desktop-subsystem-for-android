@@ -741,6 +741,14 @@ struct hosted_host {
 	 */
 	unsigned long (*guest_vector_length)(void);
 	/*
+	 * The kernel's memory from byte `at`, `length` bytes of whole pieces of HOSTED_SHARE_PIECE,
+	 * is not what it was any more: a program of the host that was given it keeps what is there,
+	 * and nothing of the kernel's goes there again. The host has new memory there, zeros, once the
+	 * kernel touches it again (memory_ready). Its contents are left as they are, for whoever holds
+	 * them still. The kernel calls it before the pages go back to its allocator.
+	 */
+	void (*memory_retire)(unsigned long at, unsigned long length);
+	/*
 	 * The guest's sockets that programs of the host connect to through this process. reach_path
 	 * puts the path in the guest of socket `index`, counted from 0, at `path`, as much as
 	 * `capacity` holds, and returns how many bytes it put; 0 when there is no such socket. reach_came

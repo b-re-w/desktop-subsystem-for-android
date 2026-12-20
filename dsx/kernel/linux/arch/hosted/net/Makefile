@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
-obj-$(CONFIG_NET) += link.o
+obj-$(CONFIG_NET) += link.o graphics_memory.o
 # Only with af_unix built in: the interrupt calls it.
 ifeq ($(CONFIG_UNIX),y)
 obj-y += reach.o

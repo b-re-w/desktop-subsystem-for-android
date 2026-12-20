@@ -1,12 +1,17 @@
 //! The kernel's process: enters the kernel in a file and runs the guest's processes.
 //!
-//! `dsx-process-kernel [--inside <container>] [--folder <name>=<path>]...
+//! `<kernel program> [--inside <container>] [--guest-program <path>] [--folder <name>=<path>]...
 //! [--link <name>=<place>]... [--service-link <name>=<place>]...
-//! [--reach <place>=<path>[,drops][,service]]...
+//! [--link-memory <name>=<read|write>]... [--reach <place>=<path>[,drops][,service]]...
 //! [--memory <MiB>] [--power-button]
 //! [--first-files <archive>] [<the devices' names>]... [--disk-key <disk>]...
 //! <kernel image> [command line]`. The process ends with the code the kernel halted with, or
-//! with 3 when its code faulted, after saying where.
+//! with 3 when its code faulted, after saying where. Each subsystem ships this program under its
+//! own name ([`crate::programs::kernel`]).
+//!
+//! `--guest-program` names the program of a guest process, which the kernel starts for each of
+//! the guest's processes. Without it, that is the subsystem's guest program beside this one
+//! ([`crate::programs::Kernel::guest_program`]).
 //!
 //! `--folder` gives the kernel a folder of the host, which it mounts by that name
 //! (`mount -t hosted <name> <where>`).
@@ -20,6 +25,10 @@
 //! queue full waits for room, as one waits for a busy pipe on Windows: on Linux the program keeps
 //! what `listening_again` gives while it listens and says over it when it has room again
 //! (`Listening::has_room`).
+//!
+//! `--link-memory` says that the program given by that name (with `--link` or `--service-link`)
+//! takes the memory a program of the guest makes for its connection, for reading alone or for
+//! writing too: it is given those pieces of memory and nothing else (`dsx_kernel::links::lent`).
 //!
 //! `--reach` lets this program's user and the host's service connect to the guest's Unix socket at
 //! `path` through this process: the kernel connects each connection that comes to `place` (a
@@ -52,76 +61,222 @@
 //! and where the host's services that follow each app's sound are.
 //!
 //! With `--inside` it starts itself again in the host's container of that name, which lets
-//! the kernel and its guest processes read the folders of this program and of the image, read
-//! and write the folders given with `--folder`, and reach nothing else of the user's. It waits
-//! for that run and ends with its code.
+//! the kernel and its guest processes read the folders of this program, of the guest program
+//! and of the image, read and write the folders given with `--folder`, and reach nothing else of
+//! the user's. It waits for that run and ends with its code.
 //!
 //! Whoever measures the guest's memory asks this process, each host its own way, and it answers
 //! with one line on its error output: how much of the kernel's memory no guest process maps,
 //! which is the kernel's own, and how much guest processes share. With the private memory of
 //! each guest process, that is all the guest uses, each page counted once.
 
-#[cfg(any(
-    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64")
-))]
 #[cfg_attr(windows, path = "kernel_main.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "kernel_main.linux.rs")]
 mod host;
 
+use crate::devices::{self, Names};
+use crate::programs::Kernel;
+use dsx_kernel::links::{Keeper, Program, Reach};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-#[cfg(any(
-    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64")
-))]
-use dsx_process::devices;
-
-/// Files of the host the kernel's process reads besides its own.
-#[cfg(any(
-    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64")
-))]
-struct Reads<'a> {
+/// What the kernel's program was started with.
+pub struct Command {
+    /// The host's container to run in, with `--inside`.
+    pub inside: Option<OsString>,
+    /// The program of a guest process, with `--guest-program`, as an absolute path.
+    pub guest_program: Option<PathBuf>,
+    /// The host's folders the kernel mounts, by name.
+    pub folders: Vec<(String, PathBuf)>,
+    /// The host's programs the guest connects to.
+    pub links: Vec<Program>,
+    /// The guest's sockets the host's programs connect to through the kernel.
+    pub reaches: Vec<Reach>,
+    /// The kernel's memory, in MiB.
+    pub memory: usize,
+    pub power_button: bool,
     /// The archive of the guest's first files.
-    first_files: Option<&'a std::path::Path>,
-    /// What the devices read of the host's ([`host::read_by_devices`]).
-    devices: Option<&'a std::path::Path>,
+    pub first_files: Option<OsString>,
+    /// The encrypted disks, whose keys come on the input in this order.
+    pub disk_keys: Vec<String>,
+    /// What the devices show the user.
+    pub names: Names,
+    /// The kernel's image.
+    pub image: OsString,
+    /// What follows the image: the kernel's command line.
+    pub rest: Vec<OsString>,
 }
 
-#[cfg(any(
-    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64")
-))]
+impl Command {
+    /// Reads the options in `given`, which leaves out the program's own name. `None` when they
+    /// are not the program's options; the usage line ([`usage`]) says what they are.
+    pub fn parse(given: impl IntoIterator<Item = OsString>) -> Option<Command> {
+        let mut arguments = given.into_iter();
+        let mut lent = Vec::new();
+        let mut command = Command {
+            inside: None,
+            guest_program: None,
+            folders: Vec::new(),
+            links: Vec::new(),
+            reaches: Vec::new(),
+            memory: 64,
+            power_button: false,
+            first_files: None,
+            disk_keys: Vec::new(),
+            names: host::names(),
+            image: OsString::new(),
+            rest: Vec::new(),
+        };
+        command.image = loop {
+            let next = arguments.next();
+            let known = match next.as_deref().and_then(|next| next.to_str()) {
+                Some("--inside") => arguments.next().map(|name| command.inside = Some(name)),
+                Some("--guest-program") => arguments
+                    .next()
+                    .filter(|path| !path.is_empty())
+                    .and_then(|path| std::path::absolute(path).ok())
+                    .map(|path| command.guest_program = Some(path)),
+                Some("--memory") => arguments
+                    .next()
+                    .and_then(|size| size.to_str()?.parse().ok())
+                    .filter(|size| (1..=1 << 20).contains(size))
+                    .map(|size| command.memory = size),
+                Some("--power-button") => {
+                    command.power_button = true;
+                    Some(())
+                }
+                Some("--first-files") => arguments
+                    .next()
+                    .map(|file| command.first_files = Some(file)),
+                Some("--disk-key") => arguments
+                    .next()
+                    .and_then(|name| name.into_string().ok())
+                    .filter(|name| (1..32).contains(&name.len()) && !name.contains(['/', '=']))
+                    .map(|name| command.disk_keys.push(name)),
+                Some(option) if host::NAME_OPTIONS.contains(&option) => arguments
+                    .next()
+                    .and_then(|value| host::name_option(&mut command.names, option, value)),
+                Some(kind @ ("--link" | "--service-link")) => arguments
+                    .next()
+                    .as_deref()
+                    .and_then(|link| link.to_str()?.split_once('='))
+                    .filter(|(name, _)| (1..=64).contains(&name.len()) && !name.contains('/'))
+                    .map(|(name, place)| {
+                        command.links.push(Program {
+                            name: name.to_owned(),
+                            place: place.to_owned(),
+                            keeper: match kind {
+                                "--service-link" => Keeper::Service,
+                                _ => Keeper::User,
+                            },
+                            memory: None,
+                        })
+                    }),
+                Some("--link-memory") => arguments
+                    .next()
+                    .as_deref()
+                    .and_then(|given| given.to_str()?.split_once('='))
+                    .and_then(|(name, access)| {
+                        let access = dsx_kernel::links::lent::Access::parse(access)?;
+                        lent.push((name.to_owned(), access));
+                        Some(())
+                    }),
+                Some("--reach") => arguments
+                    .next()
+                    .as_deref()
+                    .and_then(|reach| Reach::from_argument(reach.to_str()?))
+                    .map(|reach| command.reaches.push(reach)),
+                Some("--folder") => arguments
+                    .next()
+                    .as_deref()
+                    .and_then(|folder| folder.to_str()?.split_once('='))
+                    .and_then(|(name, path)| {
+                        let path = std::path::absolute(path).ok()?;
+                        command.folders.push((name.to_owned(), path));
+                        Some(())
+                    }),
+                _ => match next {
+                    Some(path) => break path,
+                    None => None,
+                },
+            };
+            known?;
+        };
+        command.rest = arguments.collect();
+        // Each program that takes memory is one the host gives.
+        for (name, access) in lent {
+            let program = command
+                .links
+                .iter_mut()
+                .find(|program| program.name == name)?;
+            program.memory = Some(access);
+        }
+        Some(command)
+    }
+
+    /// The program of a guest process: the one `--guest-program` named, or `program`'s guest
+    /// program beside this one.
+    pub fn guest_program(&self, program: &Kernel<'_>) -> std::io::Result<PathBuf> {
+        match &self.guest_program {
+            Some(path) => Ok(path.clone()),
+            None => Ok(program.guest_program(&std::env::current_exe()?)),
+        }
+    }
+}
+
+/// The usage line of the kernel's program called `name`.
+pub fn usage(name: &str) -> String {
+    format!(
+        "usage: {name} [--inside <container>] [--guest-program <path>] \
+         [--folder <name>=<path>]... [--link <name>=<place>]... \
+         [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... \
+         [--reach <place>=<path>[,drops][,service]]... [--memory <MiB>] [--power-button] \
+         [--first-files <archive>] {} [--disk-key <disk>]... <kernel image> [command line]",
+        host::NAME_USAGE
+    )
+}
+
+/// Files of the host the kernel's process reads besides its own.
+struct Reads<'a> {
+    /// The program of a guest process.
+    guest_program: &'a Path,
+    /// The archive of the guest's first files.
+    first_files: Option<&'a Path>,
+    /// What the devices read of the host's ([`host::read_by_devices`]).
+    devices: Option<&'a Path>,
+}
+
 fn inside(
     name: &str,
     machine: &[String],
-    shared: &[(String, std::path::PathBuf)],
-    links: (&[dsx_kernel::links::Program], &[dsx_kernel::links::Reach]),
+    shared: &[(String, PathBuf)],
+    links: (&[Program], &[Reach]),
     reads: Reads<'_>,
-    image: &std::path::Path,
+    image: &Path,
     rest: &[String],
 ) -> std::io::Result<u32> {
     let Reads {
+        guest_program,
         first_files,
         devices,
     } = reads;
     // The programs of the host the guest reaches, and the guest's sockets they reach.
     let (links, reaches) = links;
-    use dsx_kernel::links::Keeper;
-    use dsx_process::contain::Container;
+    use crate::contain::Container;
 
     let own = std::env::current_exe()?;
     let image = std::path::absolute(image)?;
     let first_files = first_files.map(std::path::absolute).transpose()?;
     let mut read: Vec<_> = [
         Some(own.as_path()),
+        Some(guest_program),
         Some(image.as_path()),
         first_files.as_deref(),
     ]
     .into_iter()
     .flatten()
-    .filter_map(std::path::Path::parent)
+    .filter_map(Path::parent)
     .chain(devices)
     .collect();
     // Each folder once: what is let in is taken back the same number of times.
@@ -131,7 +286,11 @@ fn inside(
     let shared_paths = shared.iter().map(|(_, path)| path.as_path());
     let folders: Vec<_> = programs.clone().chain(shared_paths.clone()).collect();
     let container = Container::open(name)?;
-    let mut arguments = Vec::new();
+    // The run inside starts the same guest program, wherever it is.
+    let mut arguments = vec![
+        "--guest-program".to_owned(),
+        guest_program.to_string_lossy().into_owned(),
+    ];
     for (name, path) in shared {
         arguments.push("--folder".to_owned());
         arguments.push(format!("{name}={}", path.display()));
@@ -142,6 +301,10 @@ fn inside(
             Keeper::Service => "--service-link".to_owned(),
         });
         arguments.push(format!("{}={}", program.name, program.place));
+        if let Some(access) = program.memory {
+            arguments.push("--link-memory".to_owned());
+            arguments.push(format!("{}={}", program.name, access.name()));
+        }
     }
     for reach in reaches {
         arguments.push("--reach".to_owned());
@@ -178,17 +341,13 @@ fn inside(
     Ok(ended)
 }
 
-#[cfg(any(
-    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64")
-))]
-fn main() -> ExitCode {
-    use dsx_kernel::links::{Keeper, Program, Reach};
+/// The whole life of the kernel's process that `program` names.
+pub fn run(program: &Kernel<'_>) -> ExitCode {
+    use crate::guests::Guests;
     use dsx_kernel::start::{run_image, Ended, Options};
-    use dsx_process::guests::Guests;
     use std::io::Write;
 
-    let given: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let given: Vec<OsString> = std::env::args_os().skip(1).collect();
     // The video decoders and the cameras may ask a child of this program what this computer has.
     if let Some(answer) = host::child_answer(&given) {
         print!("{answer}");
@@ -196,87 +355,34 @@ fn main() -> ExitCode {
     }
     // Before any thread: each one this process makes keeps the host's settings of this one.
     host::prepare();
-    let mut arguments = given.into_iter();
-    let usage = format!(
-        "usage: dsx-process-kernel [--inside <container>] [--folder <name>=<path>]... \
-         [--link <name>=<place>]... [--service-link <name>=<place>]... \
-         [--reach <place>=<path>[,drops][,service]]... [--memory <MiB>] [--power-button] \
-         [--first-files <archive>] {} [--disk-key <disk>]... <kernel image> [command line]",
-        host::NAME_USAGE
-    );
-    let mut container = None;
-    let mut folders = Vec::new();
-    let mut links = Vec::new();
-    let mut reaches = Vec::new();
-    let mut memory: usize = 64;
-    let mut power_button = false;
-    let mut first_files = None;
-    let mut disk_keys: Vec<String> = Vec::new();
-    let mut names = host::names();
-    let path = loop {
-        let next = arguments.next();
-        let known = match next.as_deref().and_then(|next| next.to_str()) {
-            Some("--inside") => arguments.next().map(|name| container = Some(name)),
-            Some("--memory") => arguments
-                .next()
-                .and_then(|size| size.to_str()?.parse().ok())
-                .filter(|size| (1..=1 << 20).contains(size))
-                .map(|size| memory = size),
-            Some("--power-button") => {
-                power_button = true;
-                Some(())
-            }
-            Some("--first-files") => arguments.next().map(|file| first_files = Some(file)),
-            Some("--disk-key") => arguments
-                .next()
-                .and_then(|name| name.into_string().ok())
-                .filter(|name| (1..32).contains(&name.len()) && !name.contains(['/', '=']))
-                .map(|name| disk_keys.push(name)),
-            Some(option) if host::NAME_OPTIONS.contains(&option) => arguments
-                .next()
-                .and_then(|value| host::name_option(&mut names, option, value)),
-            Some(kind @ ("--link" | "--service-link")) => arguments
-                .next()
-                .as_deref()
-                .and_then(|link| link.to_str()?.split_once('='))
-                .filter(|(name, _)| (1..=64).contains(&name.len()) && !name.contains('/'))
-                .map(|(name, place)| {
-                    links.push(Program {
-                        name: name.to_owned(),
-                        place: place.to_owned(),
-                        keeper: match kind {
-                            "--service-link" => Keeper::Service,
-                            _ => Keeper::User,
-                        },
-                    })
-                }),
-            Some("--reach") => arguments
-                .next()
-                .as_deref()
-                .and_then(|reach| Reach::from_argument(reach.to_str()?))
-                .map(|reach| reaches.push(reach)),
-            Some("--folder") => arguments
-                .next()
-                .as_deref()
-                .and_then(|folder| folder.to_str()?.split_once('='))
-                .and_then(|(name, path)| {
-                    let path = std::path::absolute(path).ok()?;
-                    folders.push((name.to_owned(), path));
-                    Some(())
-                }),
-            _ => match next {
-                Some(path) => break path,
-                None => None,
-            },
-        };
-        if known.is_none() {
-            eprintln!("{usage}");
+    let Some(command) = Command::parse(given) else {
+        eprintln!("{}", usage(program.name));
+        return ExitCode::from(2);
+    };
+    let guest_program = match command.guest_program(program) {
+        Ok(path) => path,
+        Err(why) => {
+            eprintln!("this program cannot find itself: {why}");
             return ExitCode::from(2);
         }
     };
+    let Command {
+        inside: container,
+        folders,
+        links,
+        reaches,
+        memory,
+        power_button,
+        first_files,
+        disk_keys,
+        names,
+        image: path,
+        rest,
+        ..
+    } = command;
     if let Some(name) = container {
-        let image = path;
-        let rest: Vec<String> = arguments
+        let rest: Vec<String> = rest
+            .iter()
             .map(|argument| argument.to_string_lossy().into_owned())
             .collect();
         let mut machine = vec!["--memory".to_owned(), memory.to_string()];
@@ -294,10 +400,11 @@ fn main() -> ExitCode {
             &folders,
             (&links, &reaches),
             Reads {
-                first_files: first_files.as_deref().map(std::path::Path::new),
+                guest_program: &guest_program,
+                first_files: first_files.as_deref().map(Path::new),
                 devices: host::read_by_devices(&names),
             },
-            image.as_ref(),
+            path.as_ref(),
             &rest,
         ) {
             Ok(code) => ExitCode::from(code as u8),
@@ -307,24 +414,20 @@ fn main() -> ExitCode {
             }
         };
     }
-    let command_line = arguments
-        .next()
+    let command_line = rest
+        .first()
         .map(|line| line.to_string_lossy().into_owned())
         .unwrap_or_default();
     let read = |path: &std::ffi::OsStr| {
         std::fs::read(path).map_err(|why| format!("{}: {why}", path.to_string_lossy()))
     };
     let files = first_files.as_deref().map_or(Ok(Vec::new()), read);
-    // The host process of a guest process is the program beside this one.
-    let program = std::env::current_exe()
-        .map(|own| own.with_file_name(host::GUEST_PROGRAM))
-        .map_err(|why| format!("this program cannot find itself: {why}"));
     // The image is read through the host's cache of its file, and its code stays there.
-    let image = dsx_memory::CodeFile::open(std::path::Path::new(&path))
+    let image = dsx_memory::CodeFile::open(Path::new(&path))
         .map_err(|why| format!("{}: {why}", path.to_string_lossy()));
-    let (file, first_files, program) = match (image, files, program) {
-        (Ok(file), Ok(files), Ok(program)) => (file, files, program),
-        (Err(why), _, _) | (_, Err(why), _) | (_, _, Err(why)) => {
+    let (file, first_files) = match (image, files) {
+        (Ok(file), Ok(files)) => (file, files),
+        (Err(why), _) | (_, Err(why)) => {
             eprintln!("{why}");
             return ExitCode::from(2);
         }
@@ -382,12 +485,9 @@ fn main() -> ExitCode {
             }
         })
         .ok();
-    devices.serve(
-        concat!("dsx-process-kernel ", env!("CARGO_PKG_VERSION")),
-        names,
-    );
+    devices.serve(&format!("{} {}", program.name, program.version), names);
     // The guests live as long as the process, as does what tells of their memory.
-    let guests: &'static Guests = Box::leak(Box::new(Guests::new(program)));
+    let guests: &'static Guests = Box::leak(Box::new(Guests::new(guest_program)));
     host::tell_memory_when_asked(Box::new(move || {
         let held = guests.memory();
         eprintln!(
@@ -409,13 +509,4 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
-}
-
-#[cfg(not(any(
-    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64")
-)))]
-fn main() -> ExitCode {
-    eprintln!("this host has no compartments to run a guest's processes in yet");
-    ExitCode::from(2)
 }

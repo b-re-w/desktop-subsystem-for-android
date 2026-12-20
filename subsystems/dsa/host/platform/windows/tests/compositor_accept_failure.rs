@@ -17,8 +17,8 @@ use dsa_host_core::session::SessionState;
 use dsa_host_core::tasks::TaskRequestError;
 use dsa_host_windows::compositor::{Compositor, CompositorConfig};
 use dsa_host_windows::guest_address::GuestAddress;
+use dsa_host_windows::guest_listener::BindFn;
 use dsa_host_windows::guid::Guid;
-use dsa_host_windows::vm_listener::BindFn;
 use dsa_transport::local::{self, MemoryLocalConnector, Peer};
 use dsa_transport::{Connection, Connector, TransportError};
 
