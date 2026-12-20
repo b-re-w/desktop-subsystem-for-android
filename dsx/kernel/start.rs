@@ -68,8 +68,10 @@ pub struct Options {
     pub file_room: usize,
     /// The kernel's command line.
     pub command_line: String,
-    /// How many processors the kernel may have, at least 1. Each is a thread of the host
-    /// process, which the kernel starts when it brings the processor up.
+    /// How many processors the kernel may have, at least 1: as many as the host has is
+    /// [`crate::processors::count`]. Each is a thread of the host process, which the kernel
+    /// starts when it brings the processor up, and which runs where
+    /// [`crate::processors::place_of`] says.
     pub processors: usize,
     /// The host's folders the kernel can mount: what it calls each, and where it is.
     pub folders: Vec<(String, PathBuf)>,
@@ -2449,6 +2451,7 @@ fn processor_start(processor: u64, entry: u64) -> u64 {
     let spawned = std::thread::Builder::new()
         .name(format!("kernel processor {processor}"))
         .spawn(move || {
+            let _placed = crate::processors::place(processor as usize);
             set_processor(processor as usize);
             let begun = crate::interrupt::begin(processor as usize);
             // SAFETY: `entry` is the kernel's, and the table and all it points at live until
@@ -2794,8 +2797,9 @@ fn run_from(
     };
     // SAFETY: the pool's view begins with `span` bytes that are committed or the image file's
     // copy-on-write pages, fewer than the pool has, that nothing else uses until the kernel is
-    // entered.
-    let placed = image.place_around(
+    // entered. The pool is new, so what is not the file's holds zeros, and a page of the image
+    // that starts as zeros is left for the kernel to touch first, or never.
+    let placed = image.place_on_zeros(
         unsafe { std::slice::from_raw_parts_mut(memory.address(0), span) },
         address,
         view,
@@ -2938,9 +2942,15 @@ fn run_from(
             time.shared().raise(0, IRQ_POWER);
         }
     }
-    let begun = crate::interrupt::begin(0);
-    let first = unsafe { kernel_enter(placed.entry, &table) };
-    drop(begun);
+    // The calling thread is the first processor while it is in the kernel, and runs where it
+    // ran before once the kernel ends.
+    let first = {
+        let _placed = crate::processors::place(0);
+        let begun = crate::interrupt::begin(0);
+        let first = unsafe { kernel_enter(placed.entry, &table) };
+        drop(begun);
+        first
+    };
     tell_fault();
     // The kernel ends on every processor before anything it uses goes: a processor that
     // halts the kernel has stopped the others, and their threads leave it.
