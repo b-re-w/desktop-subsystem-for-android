@@ -1,7 +1,8 @@
 //! The kernel's process: enters the kernel in a file and runs the guest's processes.
 //!
 //! `<kernel program> [--inside <container>] [--guest-program <path>] [--folder <name>=<path>]...
-//! [--link <name>=<place>]... [--service-link <name>=<place>]... [--memory <MiB>] [--power-button]
+//! [--link <name>=<place>]... [--service-link <name>=<place>]...
+//! [--link-memory <name>=<read|write>]... [--memory <MiB>] [--power-button]
 //! [--first-files <archive>] [<the devices' names>]... [--disk-key <disk>]...
 //! <kernel image> [command line]`. The process ends with the code the kernel halted with, or
 //! with 3 when its code faulted, after saying where. Each subsystem ships this program under its
@@ -23,6 +24,10 @@
 //! queue full waits for room, as one waits for a busy pipe on Windows: on Linux the program keeps
 //! what `listening_again` gives while it listens and says over it when it has room again
 //! (`Listening::has_room`).
+//!
+//! `--link-memory` says that the program given by that name (with `--link` or `--service-link`)
+//! takes the memory a program of the guest makes for its connection, for reading alone or for
+//! writing too: it is given those pieces of memory and nothing else (`dsx_kernel::links::lent`).
 //!
 //! `--memory` says how much memory the kernel has, 64 MiB when it is not given. The host computer
 //! gives a page when it is first used. `--first-files` names an archive of the guest's first
@@ -96,6 +101,7 @@ impl Command {
     /// are not the program's options; the usage line ([`usage`]) says what they are.
     pub fn parse(given: impl IntoIterator<Item = OsString>) -> Option<Command> {
         let mut arguments = given.into_iter();
+        let mut lent = Vec::new();
         let mut command = Command {
             inside: None,
             guest_program: None,
@@ -151,7 +157,17 @@ impl Command {
                                 "--service-link" => Keeper::Service,
                                 _ => Keeper::User,
                             },
+                            memory: None,
                         })
+                    }),
+                Some("--link-memory") => arguments
+                    .next()
+                    .as_deref()
+                    .and_then(|given| given.to_str()?.split_once('='))
+                    .and_then(|(name, access)| {
+                        let access = dsx_kernel::links::lent::Access::parse(access)?;
+                        lent.push((name.to_owned(), access));
+                        Some(())
                     }),
                 Some("--folder") => arguments
                     .next()
@@ -170,6 +186,14 @@ impl Command {
             known?;
         };
         command.rest = arguments.collect();
+        // Each program that takes memory is one the host gives.
+        for (name, access) in lent {
+            let program = command
+                .links
+                .iter_mut()
+                .find(|program| program.name == name)?;
+            program.memory = Some(access);
+        }
         Some(command)
     }
 
@@ -188,7 +212,8 @@ pub fn usage(name: &str) -> String {
     format!(
         "usage: {name} [--inside <container>] [--guest-program <path>] \
          [--folder <name>=<path>]... [--link <name>=<place>]... \
-         [--service-link <name>=<place>]... [--memory <MiB>] [--power-button] \
+         [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... \
+         [--memory <MiB>] [--power-button] \
          [--first-files <archive>] {} [--disk-key <disk>]... <kernel image> [command line]",
         host::NAME_USAGE
     )
@@ -256,6 +281,10 @@ fn inside(
             Keeper::Service => "--service-link".to_owned(),
         });
         arguments.push(format!("{}={}", program.name, program.place));
+        if let Some(access) = program.memory {
+            arguments.push("--link-memory".to_owned());
+            arguments.push(format!("{}={}", program.name, access.name()));
+        }
     }
     if let Some(files) = &first_files {
         arguments.push("--first-files".to_owned());
@@ -396,8 +425,8 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         // The kernel's records of so many pages take a quarter of the range above.
         file_room: 16 << 30,
         command_line,
-        // As many processors as the host has, each a thread of this process.
-        processors: std::thread::available_parallelism().map_or(1, |count| count.get()),
+        // As many processors as the host has, in all its groups, each a thread of this process.
+        processors: dsx_kernel::processors::count(),
         folders,
         links,
         served: devices.served(),

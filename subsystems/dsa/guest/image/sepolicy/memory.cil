@@ -419,3 +419,13 @@
 (type dsa_host_files_device)
 (roletype object_r dsa_host_files_device)
 (typeattributeset dev_type (dsa_host_files_device))
+; The window manager's print documents: the agent (platform_app, as above) opens a connection for
+; each part of a document an app prints and maps its memory, which the window manager takes. Every
+; app's printed documents go there, so only the agent's domain may open it. It is an MLS-trusted
+; object as the print documents' device is, since an app's domain runs at a level of its own.
+(type dsa_host_print_device)
+(roletype object_r dsa_host_print_device)
+(typeattributeset dev_type (dsa_host_print_device))
+(typeattributeset mlstrustedobject (dsa_host_print_device))
+(allow platform_app dsa_host_print_device (chr_file (open read write ioctl getattr)))
+(allow platform_app self (unix_stream_socket (map)))

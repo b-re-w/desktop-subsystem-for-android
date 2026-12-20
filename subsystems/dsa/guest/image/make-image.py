@@ -5759,6 +5759,11 @@ HOST_PROGRAM_DEVICES = {
     "sensors": ("dsa_host_sensors_device", "0600 system system"),
     # Android's whole file tree, served to the host by its storage's owner (files.cil).
     "files": ("dsa_host_files_device", "0600 media_rw media_rw"),
+    # The memory of each PDF an app prints, which the agent makes on connections of its own and
+    # the window manager takes. The agent runs as an app's user of its own, so every user may open
+    # the node, and the policy keeps it to the agent's domain (memory.cil), as with the memory a VM
+    # shares for print documents.
+    "print": ("dsa_host_print_device", "0666 system system"),
 }
 HOST_PROGRAM_CONTEXTS = [f"/dev/host-{name} u:object_r:{label}:s0"
                          for name, (label, _) in HOST_PROGRAM_DEVICES.items()]

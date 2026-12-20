@@ -79,6 +79,7 @@ mod link {
             name: "graphics".to_owned(),
             place: dsa_host_windows::pipe::pipe_path(&name),
             keeper: Keeper::User,
+            memory: None,
         };
         let links = Links::new(&[program], move || {
             let _ = raise.lock().unwrap().send(());

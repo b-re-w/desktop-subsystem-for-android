@@ -527,8 +527,8 @@ impl HostedBoot {
             initrd: files.initrd,
             kernel_cmdline: dsa_host_core::verified_boot::strip_cmdline(&cmdline),
             memory_mb: u32::try_from(memory_kb / 1024).unwrap_or(u32::MAX),
-            processors: std::thread::available_parallelism()
-                .map_or(1, |count| u32::try_from(count.get()).unwrap_or(u32::MAX)),
+            // Every processor of every group, as the kernel's process starts them.
+            processors: u32::try_from(dsx_kernel::processors::count()).unwrap_or(u32::MAX),
             image_version: Some(version),
         };
         let image_folder = copy

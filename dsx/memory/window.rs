@@ -91,8 +91,17 @@ impl Window {
                 .collect::<Result<Vec<_>>>()?;
             self.host.show(at, &pieces, access)
         }
+        // Each run is shown from the file that holds it: the pool's, or the file of a piece
+        // the pool lent.
         #[cfg(not(windows))]
-        self.host.show(at, pool.handle(), from, len, access)
+        {
+            let mut place = at;
+            for (count, file, start) in pool.sources(from, len) {
+                self.host.show(place, file as usize, start, count, access)?;
+                place += count;
+            }
+            Ok(())
+        }
     }
 
     /// Makes the `len` bytes of addresses from `at` show nothing again. Addresses that showed

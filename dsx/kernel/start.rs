@@ -68,8 +68,10 @@ pub struct Options {
     pub file_room: usize,
     /// The kernel's command line.
     pub command_line: String,
-    /// How many processors the kernel may have, at least 1. Each is a thread of the host
-    /// process, which the kernel starts when it brings the processor up.
+    /// How many processors the kernel may have, at least 1: as many as the host has is
+    /// [`crate::processors::count`]. Each is a thread of the host process, which the kernel
+    /// starts when it brings the processor up, and which runs where
+    /// [`crate::processors::place_of`] says.
     pub processors: usize,
     /// The host's folders the kernel can mount: what it calls each, and where it is.
     pub folders: Vec<(String, PathBuf)>,
@@ -484,6 +486,41 @@ fn gather(memory: &Arc<Pool>) -> Option<crate::links::Gather> {
     Some(Box::new(move |pieces| {
         let shown = dsx_memory::Gathered::new(&memory, pieces)?;
         Ok(Box::new(Gathered(shown)) as Box<dyn dsx_transport::SharedMemory>)
+    }))
+}
+
+/// Gives the pieces of the kernel's memory that the guest makes for a connection to a program of
+/// the host in another process: a handle of each piece's own memory, with only the access the
+/// program takes, which the program takes from this process. Nothing else of the kernel's memory
+/// is in those handles.
+#[cfg(windows)]
+fn lend(memory: &Arc<Pool>) -> Option<crate::links::lent::Lend> {
+    let memory = Arc::clone(memory);
+    Some(Box::new(move |pieces, access| {
+        let sections = pieces
+            .iter()
+            .map(|&piece| {
+                memory
+                    .piece(piece)
+                    .map(|(section, _)| section)
+                    .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+            })
+            .collect::<std::io::Result<Vec<usize>>>()?;
+        crate::links::lent::lend_sections(&sections, access)
+    }))
+}
+
+/// Gives the pieces of the kernel's memory that the guest makes for a connection to a program of
+/// the host in another process: they move into a file of their own, which the kernel's process
+/// maps where they were, and the program is given a descriptor of that file with only the access
+/// it takes. Nothing else of the kernel's memory is in that file.
+#[cfg(target_os = "linux")]
+fn lend(memory: &Arc<Pool>) -> Option<crate::links::lent::Lend> {
+    use std::os::fd::AsFd;
+    let memory = Arc::clone(memory);
+    Some(Box::new(move |pieces, access| {
+        let file = memory.lend(pieces)?;
+        crate::links::lent::lend_file(file.as_fd(), pieces.len(), access)
     }))
 }
 
@@ -1821,6 +1858,43 @@ fn memory_free(at: u64, len: u64) -> u64 {
 }
 
 kernel_abi! {
+/// The kernel's `length` bytes from byte `at`, whole pieces, are not the kernel's memory any
+/// more: who holds those pieces still keeps what is in them, and the kernel gets new pieces there
+/// when it touches them again.
+fn memory_retire(at: u64, length: u64) {
+    let Some(mapped) = mapped() else {
+        return;
+    };
+    #[cfg(windows)]
+    {
+        let Ok(gone) = mapped.memory.retire(at, length) else {
+            return;
+        };
+        // The processes that have one of those pieces let go of it too.
+        if let (Some(spaces), false) = (spaces(), gone.is_empty()) {
+            spaces.pieces_gone(&gone);
+        }
+    }
+    // A piece that was lent is the pool's again, and the file it was in goes once every guest
+    // process has let go of it: its descriptor's number is how they know it. Any other piece's
+    // pages go back to the host, and read as zeros.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let Ok(gone) = mapped.memory.retire(at, length) else {
+            return;
+        };
+        if let (Some(spaces), false) = (spaces(), gone.is_empty()) {
+            for file in &gone {
+                spaces.forget_file(file.as_raw_fd() as u32);
+            }
+        }
+        drop(gone);
+    }
+}
+}
+
+kernel_abi! {
 /// Has `length` bytes of the kernel's memory from byte `at` be there before it touches them.
 fn memory_commit(at: u64, length: u64) {
     if let Some(mapped) = mapped() {
@@ -2449,6 +2523,7 @@ fn processor_start(processor: u64, entry: u64) -> u64 {
     let spawned = std::thread::Builder::new()
         .name(format!("kernel processor {processor}"))
         .spawn(move || {
+            let _placed = crate::processors::place(processor as usize);
             set_processor(processor as usize);
             let begun = crate::interrupt::begin(processor as usize);
             // SAFETY: `entry` is the kernel's, and the table and all it points at live until
@@ -2794,8 +2869,9 @@ fn run_from(
     };
     // SAFETY: the pool's view begins with `span` bytes that are committed or the image file's
     // copy-on-write pages, fewer than the pool has, that nothing else uses until the kernel is
-    // entered.
-    let placed = image.place_around(
+    // entered. The pool is new, so what is not the file's holds zeros, and a page of the image
+    // that starts as zeros is left for the kernel to touch first, or never.
+    let placed = image.place_on_zeros(
         unsafe { std::slice::from_raw_parts_mut(memory.address(0), span) },
         address,
         view,
@@ -2895,7 +2971,8 @@ fn run_from(
         let time = time.share();
         move || time.raise(0, IRQ_LINK)
     })
-    .with_served(&options.served, gather(&memory));
+    .with_served(&options.served, gather(&memory))
+    .with_lending(lend(&memory));
     LINKS.store(std::ptr::from_ref(&links).cast_mut(), Ordering::Release);
     let networks = Networks::new({
         let time = time.share();
@@ -2938,9 +3015,15 @@ fn run_from(
             time.shared().raise(0, IRQ_POWER);
         }
     }
-    let begun = crate::interrupt::begin(0);
-    let first = unsafe { kernel_enter(placed.entry, &table) };
-    drop(begun);
+    // The calling thread is the first processor while it is in the kernel, and runs where it
+    // ran before once the kernel ends.
+    let first = {
+        let _placed = crate::processors::place(0);
+        let begun = crate::interrupt::begin(0);
+        let first = unsafe { kernel_enter(placed.entry, &table) };
+        drop(begun);
+        first
+    };
     tell_fault();
     // The kernel ends on every processor before anything it uses goes: a processor that
     // halts the kernel has stopped the others, and their threads leave it.

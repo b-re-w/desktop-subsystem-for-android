@@ -272,10 +272,10 @@ pub struct NativeBackend {
 }
 
 /// What `grow_piece` answers, as the renderer's allocator reads it.
-const GROW_DONE: c_int = 0;
+pub(super) const GROW_DONE: c_int = 0;
 const GROW_CAP_REACHED: c_int = 1;
-const GROW_COMMIT_REFUSED: c_int = 2;
-const GROW_FAILED: c_int = 3;
+pub(super) const GROW_COMMIT_REFUSED: c_int = 2;
+pub(super) const GROW_FAILED: c_int = 3;
 
 /// The service's local API, which backs and drops the pieces of the window.
 fn service_api() -> crate::pipe::NamedPipeConnector {
@@ -501,6 +501,9 @@ struct SharedGraphics {
     retired: Vec<Arc<crate::graphics_region::RendererGraphicsMemory>>,
     /// The last reason it is not shared, said once until it changes.
     said: Option<String>,
+    /// The graphics memory of the guest whose kernel is a program of this host, served for that
+    /// guest (see `super::kernel_graphics`).
+    kernel: Option<(GuestAddress, Arc<super::kernel_graphics::KernelGraphics>)>,
 }
 
 impl NativeBackend {
@@ -753,10 +756,34 @@ impl Drop for NativeBackend {
 
 impl GfxBackend for NativeBackend {
     fn serve(&self, guest: GuestAddress) {
-        self.shared_graphics
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .of_a_vm = matches!(guest, GuestAddress::Vm(_));
+        {
+            let mut shared = self
+                .shared_graphics
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            shared.of_a_vm = matches!(guest, GuestAddress::Vm(_));
+            // A guest whose kernel is a program of this host lends its own memory: the renderer
+            // serves its link once, and takes each table it lends there.
+            if let GuestAddress::Kernel(kernel, session) = guest {
+                if shared.kernel.as_ref().map(|(served, _)| *served) != Some(guest) {
+                    match super::kernel_graphics::KernelGraphics::serve(
+                        self.entry,
+                        kernel,
+                        session,
+                        Self::listed().cap,
+                    ) {
+                        Ok(graphics) => shared.kernel = Some((guest, graphics)),
+                        Err(why) => super::log::renderer_log(
+                            b'W',
+                            &format!(
+                                "graphics memory: host-visible memory goes through the stream: \
+                                 {why}"
+                            ),
+                        ),
+                    }
+                }
+            }
+        }
         self.share_graphics_memory();
     }
 

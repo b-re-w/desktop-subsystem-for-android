@@ -448,6 +448,53 @@ impl Section {
         Ok(())
     }
 
+    /// Maps `file` from byte `from` in place of the piece at `at` of the view, shared, and gives
+    /// the pool's own pages there back: the piece's pages are that file's from now on, in this
+    /// view. They read as zeros, as the file's new pages do.
+    pub(crate) fn lend_piece(&self, at: u64, file: libc::c_int, from: u64) -> Result<()> {
+        // SAFETY: the piece is inside the view, as `Pool` checked, and the mapping takes its
+        // place; a value that is no descriptor of a file makes the call fail.
+        let view = unsafe {
+            libc::mmap(
+                self.view.add(at as usize).cast(),
+                VIEW as usize,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED | libc::MAP_FIXED,
+                file,
+                from as libc::off_t,
+            )
+        };
+        if view == libc::MAP_FAILED {
+            let error = Error::last_os_error();
+            // A mapping in place of another that fails may have taken the old one away.
+            let _ = self.take_back_piece(at);
+            return Err(error);
+        }
+        self.discard(at, VIEW, false)
+    }
+
+    /// The piece at `at` of the view is the pool's file's again, of zeros, in place of whatever
+    /// file [`Section::lend_piece`] mapped there.
+    pub(crate) fn take_back_piece(&self, at: u64) -> Result<()> {
+        self.discard(at, VIEW, false)?;
+        // SAFETY: the piece is inside the view, as `Pool` checked, and the mapping takes its
+        // place.
+        let view = unsafe {
+            libc::mmap(
+                self.view.add(at as usize).cast(),
+                VIEW as usize,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED | libc::MAP_FIXED,
+                self.file,
+                at as libc::off_t,
+            )
+        };
+        if view == libc::MAP_FAILED {
+            return Err(Error::last_os_error());
+        }
+        Ok(())
+    }
+
     pub(crate) fn discard(&self, at: u64, len: u64, _behind: bool) -> Result<()> {
         // SAFETY: the range is inside the file, as `Pool` checked; the call drops the pages'
         // contents in every mapping and nothing else.

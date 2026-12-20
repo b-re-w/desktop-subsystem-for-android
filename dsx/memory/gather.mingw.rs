@@ -37,7 +37,13 @@ impl View {
                     })
             })
             .collect::<Result<Vec<usize>>>()?;
-        let pieces = &sections[..];
+        Self::sections(&sections, PAGE_READWRITE)
+    }
+
+    /// Views of `sections`, each [`VIEW`] bytes, side by side, with the access `protect`. The
+    /// sections stay the caller's: the views keep their pages after the caller closes them.
+    pub(super) fn sections(sections: &[usize], protect: u32) -> Result<Self> {
+        let pieces = sections;
         let piece = VIEW as usize;
         // SAFETY: a new range anywhere the system chooses; nothing of this process is touched.
         let base: *mut u8 = unsafe {
@@ -72,8 +78,8 @@ impl View {
                     return Err(Error::last_os_error());
                 }
             }
-            // SAFETY: `section` is the section of one piece of the pool, open while this runs (the
-            // view keeps it after), and `at` is a placeholder of exactly one piece.
+            // SAFETY: `section` is a section of one piece's size, open while this runs (the view
+            // keeps it after), and `at` is a placeholder of exactly one piece.
             let mapped = unsafe {
                 MapViewOfFile3(
                     section as HANDLE,
@@ -82,7 +88,7 @@ impl View {
                     0,
                     piece,
                     MEM_REPLACE_PLACEHOLDER,
-                    PAGE_READWRITE,
+                    protect,
                     std::ptr::null_mut(),
                     0,
                 )

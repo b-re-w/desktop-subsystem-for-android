@@ -45,6 +45,54 @@ impl Gathered {
         })
     }
 
+    /// Shows `sections`, each a section of the host's of [`VIEW`] bytes that this process has a
+    /// handle of, one after the other from the view's start: for reading alone, or for writing
+    /// too. The handles stay the caller's, who may close them once this returns: the view keeps
+    /// the memory for as long as it lives.
+    #[cfg(windows)]
+    pub fn of_sections(sections: &[usize], write: bool) -> Result<Self> {
+        use windows_sys::Win32::System::Memory::{PAGE_READONLY, PAGE_READWRITE};
+        if sections.is_empty() {
+            return Err(Error::new(ErrorKind::InvalidInput, "no pieces to show"));
+        }
+        let protect = if write { PAGE_READWRITE } else { PAGE_READONLY };
+        Ok(Self {
+            host: host::View::sections(sections, protect)?,
+            len: sections.len() * VIEW as usize,
+        })
+    }
+
+    /// Shows the first `len` bytes of `file`, a file of the host's own that this process has a
+    /// descriptor of, shared: for reading alone, or for writing too. The descriptor stays the
+    /// caller's, who may close it once this returns: the view keeps the file for as long as it
+    /// lives.
+    #[cfg(target_os = "linux")]
+    pub fn of_file(file: std::os::fd::BorrowedFd<'_>, len: usize, write: bool) -> Result<Self> {
+        if len == 0 {
+            return Err(Error::new(ErrorKind::InvalidInput, "no bytes to show"));
+        }
+        Ok(Self {
+            host: host::View::file(file, len, write)?,
+            len,
+        })
+    }
+
+    /// Shows `files` one after the other from the view's start, the first `len` bytes of each,
+    /// shared: for reading alone, or for writing too. Every length but the last is a whole number
+    /// of pages, so each file starts where the one before ends. The descriptors stay the caller's,
+    /// who may close them once this returns: the view keeps the files for as long as it lives.
+    #[cfg(target_os = "linux")]
+    pub fn of_files(files: &[(std::os::fd::BorrowedFd<'_>, usize)], write: bool) -> Result<Self> {
+        let len = files.iter().map(|&(_, len)| len).sum::<usize>();
+        if len == 0 {
+            return Err(Error::new(ErrorKind::InvalidInput, "no bytes to show"));
+        }
+        Ok(Self {
+            host: host::View::files(files, len, write)?,
+            len,
+        })
+    }
+
     /// The first byte of the view in this process. The bytes stay there for as long as this
     /// lives.
     pub fn as_ptr(&self) -> *mut u8 {

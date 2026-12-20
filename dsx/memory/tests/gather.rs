@@ -35,3 +35,33 @@ fn fr26_pieces_of_the_pool_side_by_side_are_the_pools_own_pages() {
     assert!(Gathered::new(&pool, &[VIEW / 2]).is_err());
     assert!(Gathered::new(&pool, &[4 * VIEW]).is_err());
 }
+
+/// A piece the kernel lent to a program of the host stays that program's when the kernel retires
+/// it: what is there stays for the program, and the kernel has new memory of zeros there, so
+/// nothing the kernel writes later reaches the program.
+#[cfg(windows)]
+#[test]
+fn pr7_a_retired_piece_stays_its_holders_and_the_kernel_has_new_memory() {
+    let pool = Pool::create(4 * VIEW).unwrap();
+    pool.commit(0, 4 * VIEW).unwrap();
+    pool.write(VIEW + 5, &[55]).unwrap();
+    let (section, made) = pool.piece(VIEW).expect("committed");
+    // The program's view, of the piece's own memory and nothing else.
+    let held = Gathered::of_sections(&[section], false).unwrap();
+    assert!(pool.retire(VIEW + 1, VIEW).is_err(), "only whole pieces");
+    let gone = pool.retire(VIEW, 2 * VIEW).unwrap();
+    assert_eq!(gone.len(), 2);
+    assert_eq!(gone[0], (VIEW, made));
+    assert!(pool.piece(VIEW).is_none());
+    pool.commit(VIEW, VIEW).unwrap();
+    let mut byte = [9];
+    pool.read(VIEW + 5, &mut byte).unwrap();
+    assert_eq!(byte, [0], "the kernel's memory there is new");
+    pool.write(VIEW + 5, &[66]).unwrap();
+    // SAFETY: inside the view, which lives as long as the test.
+    assert_eq!(
+        unsafe { held.as_ptr().add(5).read_volatile() },
+        55,
+        "the holder keeps what was there, and sees nothing of what came after"
+    );
+}
