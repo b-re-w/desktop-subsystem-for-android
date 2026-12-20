@@ -126,6 +126,20 @@ pub fn while_inside(
     run()
 }
 
+/// Linux counts each page that processes share once itself (a process's proportional set
+/// size), so no one asks where shared memory is shown, and there is no place to answer.
+pub fn memory_views_place(_names: &Names) -> Option<String> {
+    None
+}
+
+/// As on Windows: nothing to answer, as [`memory_views_place`] says.
+pub fn answer_memory_views(
+    _place: Option<String>,
+    _build: String,
+    _views: Box<dyn Fn() -> dsx_protocol::host_api::types::MemoryViews + Send>,
+) {
+}
+
 /// Calls `tell` whenever this process is sent `SIGUSR1`. The signal is read from a descriptor by
 /// the loop that carries the guest's connections: no thread waits for it alone.
 pub fn tell_memory_when_asked(tell: Box<dyn Fn() + Send>) {

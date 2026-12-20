@@ -648,6 +648,18 @@ fn serve_android(
         guest_address::Form::Messages,
     );
     session.serve_app_audio_player(Box::new(player), build);
+    // The kernel's process says, when the user's memory is counted, where it and the guest's
+    // processes show memory they share, so each such page is counted once.
+    let views = served_as(
+        crate::kernel_process::MEMORY_VIEWS,
+        guest_address::Form::Messages,
+    );
+    let user = sid.to_owned();
+    session.serve_memory_views(
+        Box::new(views),
+        build,
+        Arc::new(move |connection| crate::host_memory::ANSWERERS.add(&user, connection)),
+    );
     // Developer mode's port is attached to the user's own adb server, and advertised over
     // mDNS on the loopback address, so adb finds it without `adb connect`.
     session.set_adb_server(crate::adb_discovery::adb_server_of(sid));

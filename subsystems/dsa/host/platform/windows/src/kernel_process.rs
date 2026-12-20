@@ -82,6 +82,11 @@ const LINK_MEMORY: [(&str, &str); 2] =
 /// user sets there.
 pub const APP_AUDIO: &str = "app-audio";
 
+/// The service's channel to the kernel's process that asks, when the user's memory is counted,
+/// where the kernel's process and the guest's processes show memory they share, so that each
+/// such page is counted once.
+pub const MEMORY_VIEWS: &str = "memory-views";
+
 /// A folder of the host the kernel reads Android's disks from, by the name its command line
 /// gives the files in it (`hosted_disk=system=image/<file>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -420,6 +425,11 @@ fn arguments(
     option(
         "--app-audio",
         crate::pipe::pipe_path(&pipe_name(id, APP_AUDIO)),
+    );
+    // Where the memory the guest's processes share is shown, asked when memory is counted.
+    option(
+        "--memory-views",
+        crate::pipe::pipe_path(&pipe_name(id, MEMORY_VIEWS)),
     );
     if let Some(apps) = apps {
         option("--app-programs", apps.display().to_string());

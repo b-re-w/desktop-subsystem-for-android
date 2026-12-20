@@ -2,8 +2,10 @@
 
 use dsa_host_core::memory::HostRole;
 use dsa_host_windows::host_memory::{
-    apply_counts, count_once, role_of, select, Counted, Page, ProcessInfo, Walk,
+    apply_counts, count_once, reported, role_of, select, views_by_process, Counted, Page,
+    ProcessInfo, Walk,
 };
+use dsa_protocol::host_api::types::{MemoryView, MemoryViewKind, ProcessMemoryViews};
 
 const USER: &str = "S-1-5-21-1000-2000-3000-1001";
 const OTHER_USER: &str = "S-1-5-21-1000-2000-3000-1002";
@@ -275,4 +277,88 @@ fn nfr1_the_report_says_what_each_process_counts_of_its_working_set() {
     let wm = found.iter().find(|p| p.pid == 3).unwrap();
     assert_eq!(wm.working_set_kb, 1024);
     assert_eq!((wm.mapped_kb, wm.section_kb), (0, 0));
+}
+
+#[test]
+fn nfr1_a_page_of_the_kernels_memory_counts_once_however_many_processes_map_it() {
+    // The kernel, eight of its processes and the renderer map the same 3 pages of the kernel's
+    // memory: more processes than Windows counts sharers of, so a share would miss some.
+    let lent = |offset: u64| Page::Kernel { offset };
+    let walks: Vec<Walk> = (1..=10)
+        .map(|pid| {
+            let mut p = pages(4, Page::Own);
+            p.extend((0..3).map(|i| lent(0x10_0000 + i * 4096)));
+            Walk { pid, pages: p }
+        })
+        .collect();
+    let counted = count_once(&walks);
+    let own: u64 = counted.iter().map(|c| c.own_kb).sum();
+    assert_eq!(own, (10 * 4 + 3) * 4, "each page of the kernel's once");
+    // The first process that has them counts them: the guest's come first.
+    assert_eq!(counted[0].own_kb, (4 + 3) * 4);
+    assert_eq!(counted[1].own_kb, 4 * 4);
+    assert!(counted.iter().all(|c| c.file_kb == 0));
+}
+
+#[test]
+fn nfr1_a_page_of_a_file_a_process_said_counts_once_as_a_file_page() {
+    let page = |file: u32, offset: u64| Page::File { file, offset };
+    let counted = count_once(&[
+        Walk {
+            pid: 1,
+            pages: vec![page(0, 0), page(0, 4096), page(1, 0)],
+        },
+        Walk {
+            pid: 2,
+            // The same two pages of file 0, and another page of file 1.
+            pages: vec![page(0, 4096), page(0, 0), page(1, 8192)],
+        },
+    ]);
+    assert_eq!(counted[0].file_kb, 3 * 4);
+    assert_eq!(counted[1].file_kb, 4, "only the page no process before had");
+    assert_eq!(counted[0].own_kb + counted[1].own_kb, 0);
+}
+
+#[test]
+fn nfr1_what_a_process_said_tells_which_page_an_address_is() {
+    let view = |address: u64, length: u64, kind: MemoryViewKind, offset: u64| MemoryView {
+        address,
+        length,
+        kind: kind as i32,
+        offset,
+    };
+    let by_process = views_by_process(vec![
+        ProcessMemoryViews {
+            pid: 7,
+            views: vec![
+                view(0x30_0000, 0x1_0000, MemoryViewKind::File, 0x5000),
+                view(0x10_0000, 0x2_0000, MemoryViewKind::KernelMemory, 0x40_0000),
+            ],
+            unanswered: String::new(),
+        },
+        // The kernel's process says for a guest process too, in an answer of its own.
+        ProcessMemoryViews {
+            pid: 7,
+            views: vec![view(0x20_0000, 0x1000, MemoryViewKind::KernelMemory, 0)],
+            unanswered: String::new(),
+        },
+    ]);
+    let said = &by_process[&7];
+    assert_eq!(said.len(), 3);
+    assert_eq!(
+        reported(said, 0x11_2000),
+        Some((MemoryViewKind::KernelMemory, 0x41_2000))
+    );
+    assert_eq!(
+        reported(said, 0x20_0000),
+        Some((MemoryViewKind::KernelMemory, 0))
+    );
+    assert_eq!(
+        reported(said, 0x30_3000),
+        Some((MemoryViewKind::File, 0x8000))
+    );
+    // Outside every view, nothing is said.
+    assert_eq!(reported(said, 0x12_0000), None);
+    assert_eq!(reported(said, 0x0_f000), None);
+    assert_eq!(reported(said, 0x31_0000), None);
 }

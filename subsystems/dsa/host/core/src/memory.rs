@@ -317,6 +317,88 @@ pub struct MemorySnapshot {
 pub trait HostMemory: Send + Sync {
     /// The processes of `user`'s Android, whose VM has the runtime ID `vm_id` while it runs.
     fn processes(&self, user: &str, vm_id: Option<&str>) -> Vec<HostProcessMemory>;
+
+    /// Keeps `connection`, from a process of `user`'s Android that passed the handshake, to ask
+    /// it where it shows shared memory when the user's memory is counted
+    /// ([`MemoryViewAnswerers`]). A host that counts shared pages itself drops it.
+    fn take_views_answerer(&self, user: &str, connection: Box<dyn dsa_transport::Connection>) {
+        let _ = (user, connection);
+    }
+}
+
+/// The processes of each user's Android that say, when asked, where they show memory they share
+/// with each other: the kernel's process (for itself and every guest process) and the window
+/// processes that map memory the kernel lent them. A host that counts a page several processes
+/// map in each of them (Windows) needs to hear which page each shared one is, to count it once.
+///
+/// Only the connections are kept: each answerer waits in a read until it is asked, and nothing
+/// is asked but when a memory report is.
+#[derive(Default)]
+pub struct MemoryViewAnswerers {
+    by_user: std::sync::Mutex<
+        std::collections::BTreeMap<String, Vec<Box<dyn dsa_transport::Connection>>>,
+    >,
+}
+
+/// What the answerers of one user said: each process's views, and why each that did not answer
+/// did not.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct AnsweredViews {
+    pub processes: Vec<types::ProcessMemoryViews>,
+    pub unanswered: Vec<String>,
+}
+
+impl MemoryViewAnswerers {
+    pub const fn new() -> MemoryViewAnswerers {
+        MemoryViewAnswerers {
+            by_user: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+        }
+    }
+
+    /// Keeps `connection` to ask for `user`'s Android.
+    pub fn add(&self, user: &str, connection: Box<dyn dsa_transport::Connection>) {
+        self.by_user
+            .lock()
+            .unwrap_or_else(|held| held.into_inner())
+            .entry(user.to_owned())
+            .or_default()
+            .push(connection);
+    }
+
+    /// Asks every answerer of `user`'s Android, one after another. One whose connection broke
+    /// (its process ended) is let go of; one that answered with a process it could not ask says
+    /// why there.
+    pub fn ask(&self, user: &str) -> AnsweredViews {
+        let mut by_user = self.by_user.lock().unwrap_or_else(|held| held.into_inner());
+        let Some(answerers) = by_user.get_mut(user) else {
+            return AnsweredViews::default();
+        };
+        let mut answered = AnsweredViews::default();
+        answerers.retain_mut(|connection| {
+            match dsa_protocol::memory_views::ask(&mut **connection) {
+                Ok(views) => {
+                    for process in views.processes {
+                        if process.unanswered.is_empty() {
+                            answered.processes.push(process);
+                        } else {
+                            answered
+                                .unanswered
+                                .push(format!("process {}: {}", process.pid, process.unanswered));
+                        }
+                    }
+                    true
+                }
+                Err(why) => {
+                    answered.unanswered.push(why);
+                    false
+                }
+            }
+        });
+        if answerers.is_empty() {
+            by_user.remove(user);
+        }
+        answered
+    }
 }
 
 impl GuestMemory {
