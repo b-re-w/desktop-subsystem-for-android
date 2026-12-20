@@ -1396,6 +1396,15 @@ pub fn hypervisor_present() -> Option<bool> {
     }
 }
 
+/// Whether this host runs by hand beside an installation rather than as the installed service.
+/// The installed service runs as SYSTEM (`S-1-5-18`), whatever its configuration says: an
+/// installation on the kernel process names a kernel process just as a host run by hand does.
+/// An account that cannot be read counts as beside, so the users' folders and disks are left
+/// to the installed service.
+pub fn runs_beside_installation(account_sid: Option<&str>) -> bool {
+    account_sid != Some("S-1-5-18")
+}
+
 /// Serves the local API until `stop` is set, then stops every user's VM.
 pub fn serve(config: HostConfig, build: &str, stop: Stop) -> Result<(), String> {
     // First, before any thread uses COM: the VM worker process calls the graphics memory
@@ -1445,9 +1454,10 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     for note in &config.package_notes {
         eprintln!("{build}: {note}");
     }
-    // Run by hand beside an installation, as the user: the users' folders and disks are the
-    // installation's, and the folder for a start's files is this user's to write.
-    let beside_installation = config.kernel_process.is_some();
+    // Run by hand beside an installation, as a user and not as SYSTEM: the users' folders and
+    // disks are the installation's, and the folder for a start's files is this user's to write.
+    let beside_installation =
+        runs_beside_installation(crate::account::current_user_sid().ok().as_deref());
     if beside_installation {
         for why in crate::paths::clear_tmp(&config.machine_root().tmp()) {
             eprintln!("{build}: {why}");
@@ -1605,7 +1615,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     let running_androids = Arc::new(std::sync::OnceLock::<
         std::sync::Weak<dyn UserGuests<dyn UserAndroid>>,
     >::new());
-    let guest_files = beside_installation.then(|| {
+    let guest_files = config.kernel_process.is_some().then(|| {
         let androids = Arc::clone(&running_androids);
         GuestFiles::new(
             Box::new(move |sid: &str| {

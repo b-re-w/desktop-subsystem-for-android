@@ -189,6 +189,22 @@ fn write_config(dir: &Path, pipe: &str) -> PathBuf {
     path
 }
 
+/// The installed service runs on the kernel process, and its configuration names the kernel
+/// process just as one run by hand does. It must still move the users' data folders and disks
+/// and make the machine's folder for a start's files: only the account tells the two apart.
+#[test]
+fn fr15_the_installed_service_on_the_kernel_process_prepares_the_users_folders() {
+    use dsa_host_windows::service::runs_beside_installation;
+    assert!(
+        !runs_beside_installation(Some("S-1-5-18")),
+        "the service running as SYSTEM was taken for a host run by hand"
+    );
+    assert!(runs_beside_installation(Some(
+        "S-1-5-21-1004336348-1177238915-682003330-1001"
+    )));
+    assert!(runs_beside_installation(None));
+}
+
 #[test]
 fn pr5_the_installed_service_serves_each_caller_their_own_android() {
     if std::env::var_os("DSA_SERVICE_TESTS").is_none() {
