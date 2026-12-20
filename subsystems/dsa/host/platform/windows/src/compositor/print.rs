@@ -44,11 +44,18 @@ pub fn serve(
     stop: Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
-    let links = PrintLinks::new();
     #[cfg(windows)]
-    serve_links(vm, Arc::clone(&links), logger.clone());
+    let links = {
+        let links = PrintLinks::<dsx_kernel::links::lent::Pieces>::new();
+        serve_links(vm, Arc::clone(&links), logger.clone());
+        links
+    };
+    // Off Windows (where this crate is only checked) no link comes.
     #[cfg(not(windows))]
-    let _ = vm;
+    let links = {
+        let _ = vm;
+        PrintLinks::<dsa_host_core::print_link::InMemory>::new()
+    };
     let run: PrintRun = Arc::new(move |link| printer.print(link));
     let log: PrintLog = Arc::new(move |line| note(logger.as_deref(), line));
     let connect: PrintConnect = Arc::new(Mutex::new(connector));
@@ -70,7 +77,7 @@ pub fn serve(
 #[cfg(windows)]
 fn serve_links(
     vm: crate::vm_listener::VmIdSlot,
-    links: Arc<PrintLinks>,
+    links: Arc<PrintLinks<dsx_kernel::links::lent::Pieces>>,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     use crate::guest_address::{pass_on, GuestAddress};

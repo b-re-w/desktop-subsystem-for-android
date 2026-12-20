@@ -26,7 +26,7 @@ use dsa_transport::{Connector, Stop};
 use crate::follower::{Reconnect, ServiceStarts};
 use crate::host_api::{ClientError, HostApiClient, UNTIL_CLOSED};
 use crate::print::{PrintEvent, PrintOutcome, PrintPdf, PrintRequest};
-use crate::print_link::PrintLinks;
+use crate::print_link::DocumentLinks;
 use crate::print_region::RegionPdf;
 use crate::video_slots::SharedRegion;
 
@@ -64,7 +64,7 @@ pub struct PrintRegions {
     view: Option<Arc<dyn SharedRegion>>,
     /// The memory of the documents that come through a link of their own, where the guest's
     /// kernel is a program of the host ([`crate::print_link`]).
-    links: Option<Arc<PrintLinks>>,
+    links: Option<Arc<dyn DocumentLinks>>,
 }
 
 impl PrintRegions {
@@ -78,7 +78,7 @@ impl PrintRegions {
 
     /// Reads the documents whose memory came through the `print` link in what `links` took,
     /// before it looks in the memory the guest shares.
-    pub fn with_links(mut self, links: Arc<PrintLinks>) -> PrintRegions {
+    pub fn with_links(mut self, links: Arc<dyn DocumentLinks>) -> PrintRegions {
         self.links = Some(links);
         self
     }
@@ -137,6 +137,13 @@ impl PrintRegions {
         // The memory of a document of its own link is this document's alone: the agent wrote
         // the PDF there, which the service did not look at.
         if let Some(memory) = (self.links.as_ref()).and_then(|links| links.take(region_id)) {
+            let memory = match memory {
+                Ok(memory) => memory,
+                Err(why) => {
+                    release();
+                    return failed(why);
+                }
+            };
             return match RegionPdf::new(memory, region_id, offset, size, release) {
                 Ok(pdf) if pdf.starts_with(b"%PDF-") => {
                     document.pdf = PrintPdf::Mapped(Arc::new(pdf));
@@ -457,19 +464,19 @@ mod tests {
 
     #[test]
     fn fr26_pr7_a_document_of_its_own_link_is_read_in_the_memory_the_window_manager_took() {
-        use crate::print_link::{PrintLinks, FILED};
+        use crate::print_link::{part_bytes, InMemory, PrintLinks, FILED};
         use crate::print_region::{memory_region, SLOTS_START};
         use std::io::{Read, Write};
-        let links = PrintLinks::new();
-        let memory = memory_region(SLOTS_START + (1 << 20), 0x77);
+        let links = PrintLinks::<InMemory>::new();
+        let memory = memory_region(part_bytes(0).unwrap(), 0x77);
         let pdf = b"%PDF-1.7 written once by the agent";
         // SAFETY: inside the memory, which nothing else touches in this test.
         unsafe {
             std::ptr::copy_nonoverlapping(pdf.as_ptr(), memory.as_ptr().add(SLOTS_START), pdf.len())
         };
         let start = memory.as_ptr() as usize + SLOTS_START;
-        // The agent's connection: it names the document, hears it filed, and stays open until
-        // the window manager ends it.
+        // The agent's connection: it names the document and its first part, hears it filed, and
+        // stays open until the window manager ends it.
         struct Agent {
             said: Vec<u8>,
             filed: std::sync::mpsc::Sender<u8>,
@@ -504,14 +511,16 @@ mod tests {
             let links = Arc::clone(&links);
             std::thread::spawn(move || {
                 let mut agent = Agent {
-                    said: 0x77u64.to_le_bytes().to_vec(),
+                    said: [0x77u64.to_le_bytes(), 0u64.to_le_bytes()].concat(),
                     filed,
                     ended,
                 };
                 let close = Box::new(move || {
                     let _ = end.send(());
                 });
-                links.serve_taken(memory, &mut agent, close).unwrap();
+                links
+                    .serve_part(InMemory(memory), &mut agent, close)
+                    .unwrap();
             })
         };
         assert_eq!(heard.recv().unwrap(), FILED);

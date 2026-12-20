@@ -124,6 +124,40 @@ impl Pieces {
     }
 }
 
+/// Maps the pieces of `parts`, each taken on a connection of its own, side by side in their
+/// order, as one memory: what one guest's program made in parts, because it did not know how much
+/// it would need when it began. Every part but the last is a whole number of pieces, so each
+/// starts where the one before ends. The memory may be written only when every part may be.
+pub fn join(parts: Vec<Pieces>) -> io::Result<Taken> {
+    let mut length = 0;
+    let mut access = Access::Write;
+    let mut sections = Vec::new();
+    for (index, part) in parts.iter().enumerate() {
+        let whole = part.sections.len() * super::super::SHARED_PIECE as usize;
+        if index + 1 < parts.len() && part.length != whole {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "a part before the last ends inside a piece",
+            ));
+        }
+        length += part.length;
+        if part.access == Access::Read {
+            access = Access::Read;
+        }
+        sections.extend(
+            part.sections
+                .iter()
+                .map(|handle| handle.as_raw_handle() as usize),
+        );
+    }
+    let view = Gathered::of_sections(&sections, access == Access::Write)?;
+    Ok(Taken {
+        view,
+        length,
+        access,
+    })
+}
+
 /// The memory a program of the host took, mapped side by side in its process. It stays its own,
 /// whatever becomes of the connection, until this is dropped.
 pub struct Taken {

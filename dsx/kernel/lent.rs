@@ -44,10 +44,10 @@ mod host;
 mod host;
 #[cfg(target_os = "linux")]
 pub use host::lend_file;
+#[cfg(any(windows, target_os = "linux"))]
+pub use host::{join, Pieces, Stream, Taken};
 #[cfg(windows)]
 pub use host::{lend_sections, take};
-#[cfg(any(windows, target_os = "linux"))]
-pub use host::{Pieces, Stream, Taken};
 
 /// Takes the memory the kernel gives on `stream`, a connection a program of the host accepted,
 /// and maps it side by side: reads the kernel's head, takes the pieces it names and says
