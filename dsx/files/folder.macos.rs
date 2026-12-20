@@ -32,10 +32,9 @@ pub(super) enum For {
 
 pub(super) fn open(path: &Path, purpose: For) -> Result<File> {
     let file = OpenOptions::new()
-        .read(!matches!(
-            purpose,
-            For::Writing | For::Looking | For::Changing
-        ))
+        // Rust refuses an open with no access mode, and `O_EVTONLY` goes with the read-only
+        // mode, so a file opened to be looked at is opened for reading as Linux's is.
+        .read(!matches!(purpose, For::Writing))
         .write(matches!(purpose, For::Writing | For::Both | For::Direct))
         .custom_flags(match purpose {
             // Open without the right to read it, as Linux's `O_PATH`.
