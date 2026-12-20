@@ -238,12 +238,14 @@ fn new_id() -> Result<Guid, String> {
 
 /// The guest's socket that the host's log readers reach through the kernel's process: logd's
 /// reader socket, as `--reach` gives it. A reader that falls behind loses the oldest records and
-/// is told how many, rather than hold logd back.
+/// is told how many, rather than hold logd back. Only the service connects, and hands the
+/// connection to the user's own `dsa logcat`, so no other program of the user reads the log.
 fn log_reader(id: Guid) -> String {
     dsx_kernel::links::Reach {
         place: pipe_name(id, LOG_READER),
         path: LOG_READER_PATH.to_owned(),
         drops: true,
+        keeper: dsx_kernel::links::Keeper::Service,
     }
     .argument()
 }
@@ -674,7 +676,7 @@ mod tests {
         let id = new_id().unwrap();
         assert_eq!(
             log_reader(id),
-            format!("dsa.{id}.logdr=/dev/socket/logdr,drops")
+            format!("dsa.{id}.logdr=/dev/socket/logdr,drops,service")
         );
     }
 }
