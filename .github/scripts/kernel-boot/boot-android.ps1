@@ -2,7 +2,7 @@
 # installed DSA does, and checks that the image and the kernel agree. The Image test's
 # kernel-boot job runs it on a Windows runner, elevated.
 #
-#   boot-android.ps1 -Kernel <vmlinux> -KernelProgram <dsx-process-kernel.exe>
+#   boot-android.ps1 -Kernel <vmlinux> -KernelProgram <dsa-kernel.exe>
 #                    -Programs <folder of dsa-hostd.exe, dsa.exe, dsa-wm.exe, dsa-gfx.exe>
 #                    -Image <image folder> -Work <empty folder> [-Package <app>]
 #                    [-StartTimeout <seconds>]
@@ -30,8 +30,9 @@ $ErrorActionPreference = 'Stop'
 foreach ($file in $Kernel, $KernelProgram, (Join-Path $Image 'system.vhdx'), (Join-Path $Image 'image.json')) {
     if (-not (Test-Path -LiteralPath $file)) { throw "$file is missing" }
 }
-$hostProgram = Join-Path (Split-Path $KernelProgram) 'dsx-process-host.exe'
-if (-not (Test-Path -LiteralPath $hostProgram)) { throw "$hostProgram, the program of the guest's processes, is not beside the kernel program" }
+# The service starts dsa-process.exe beside the kernel program for each of Android's processes.
+$hostProgram = Join-Path (Split-Path $KernelProgram) 'dsa-process.exe'
+if (-not (Test-Path -LiteralPath $hostProgram)) { throw "$hostProgram, the program of Android's processes, is not beside the kernel program" }
 $dsa = Join-Path $Programs 'dsa.exe'
 $hostd = Join-Path $Programs 'dsa-hostd.exe'
 $wm = Join-Path $Programs 'dsa-wm.exe'
