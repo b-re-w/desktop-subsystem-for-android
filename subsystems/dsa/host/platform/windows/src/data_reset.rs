@@ -96,6 +96,7 @@ fn template_reset(config: HostConfig) -> TemplateDataDisk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dsa_host_core::hosted_boot::new_data_bytes;
     use std::fs;
 
     const SID: &str = "S-1-5-21-1-2-3-1001";
@@ -113,6 +114,7 @@ mod tests {
             "kernel": "C:\\Program Files\\DSA\\kernel\\vmlinux",
             "system_image": "C:\\Program Files\\DSA\\images\\16.0.2\\system.vhdx",
             "data_dir": data_dir,
+            // Smaller than the least a disk can be, which the new disk is then.
             "data_disk_size_gb": 1,
         });
         HostConfig::parse(&json.to_string()).unwrap()
@@ -135,7 +137,7 @@ mod tests {
             .replace_disk(SID)
             .unwrap();
 
-        assert_eq!(fs::metadata(&disk).unwrap().len(), 1 << 30);
+        assert_eq!(fs::metadata(&disk).unwrap().len(), new_data_bytes(1));
         assert!(fs::read(&disk).unwrap().iter().all(|byte| *byte == 0));
         assert!(!disk.with_extension(VERSION_EXTENSION).exists());
         assert!(!folder.join(format!("{DATA_FILE}.before-reset")).exists());
@@ -158,7 +160,7 @@ mod tests {
             .unwrap();
 
         let disk = kernel_disk(&guest.android_disk);
-        assert_eq!(fs::metadata(&disk).unwrap().len(), 1 << 30);
+        assert_eq!(fs::metadata(&disk).unwrap().len(), new_data_bytes(1));
         fs::remove_dir_all(&dir).unwrap();
     }
 }
