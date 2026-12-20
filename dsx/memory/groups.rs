@@ -62,6 +62,11 @@ impl Groups {
         self.marks[(group / self.host_page()) as usize] != 0
     }
 
+    /// Whether the host page at byte `group` of the range went back to the host.
+    pub(crate) fn gone(&self, group: u64) -> bool {
+        self.marks[(group / self.host_page()) as usize] & GONE != 0
+    }
+
     /// Marks the guest pages from `at` for `len` bytes free, and calls `turn` for each host page
     /// that is to go back now. A host page that they cover whole goes back at once.
     pub(crate) fn free(&mut self, at: u64, len: u64, mut turn: impl FnMut(Turn)) {

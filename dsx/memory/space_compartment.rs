@@ -1,5 +1,6 @@
-//! An address space on a host with compartments (Windows): the process attaches the pages to
-//! its compartment, from memory of its own.
+//! An address space on a host with compartments (Windows, macOS): the process attaches the pages
+//! to its compartment, from memory of its own. Nothing here names a host's calls: the pool, the
+//! views of files and the process's own pages do.
 //!
 //! Other threads of the process may run their code meanwhile. They are told to forget what was
 //! taken away once for all the changes that come together, and before anything that relies on
@@ -8,13 +9,15 @@
 //! Pages of a host file are attached from views of the file that the address space makes when
 //! it needs them and lets go of with their last attached page.
 //!
-//! The process's own pages have their place in addresses as many as the pool has bytes: the
-//! page the kernel has at byte `at` of the pool is at byte `at` of them. They stay while they are
-//! not attached.
+//! The process's own pages have their place in addresses as many as the pool has bytes, where
+//! each change says ([`Change::MapOwn`]): on Windows the page the kernel has at byte `at` of the
+//! pool is at byte `at` of them, on macOS the pages lie side by side from the first. They stay
+//! while they are not attached.
 //!
-//! The pages of the pool that the process does reach are in pieces of the pool it was given
-//! ([`Change::Give`]), each memory of its own to the compartment, until it lets go of them
-//! ([`Change::Take`]).
+//! On Windows, the pages of the pool that the process does reach are in pieces of the pool it
+//! was given ([`Change::Give`]), each memory of its own to the compartment, until it lets go of
+//! them ([`Change::Take`]). On macOS the process maps the whole pool, and attaches it a piece
+//! at a time all the same.
 
 use super::{Attach, Change, Memory, Run, Runs, Source};
 use crate::file::View;
@@ -46,7 +49,7 @@ fn parts(file: u32, run: Run) -> impl Iterator<Item = (ViewKey, u64, u64)> {
 fn shown(view: &View, key: ViewKey) -> Memory {
     Memory {
         base: view.base(),
-        len: view.len(),
+        len: view.span(),
         write: key.2,
     }
 }
@@ -320,8 +323,11 @@ impl AddressSpace {
                         self.dropped = true;
                     }
                 }
+                // A process that maps the whole pool is given no piece of it (macOS).
+                #[cfg_attr(not(windows), allow(unused_variables))]
                 Change::Give { at, handle } => {
                     // SAFETY: the kernel's process made the handle for this process alone.
+                    #[cfg(windows)]
                     unsafe { self.pool.give(at, handle as usize) }?;
                 }
                 Change::Take { at } => {
@@ -332,6 +338,7 @@ impl AddressSpace {
                     };
                     to.release(memory)?;
                     self.in_pieces.remove(&at);
+                    #[cfg(windows)]
                     self.pool.take(at)?;
                 }
                 Change::Unmap { guest, pages } => self.take(to, guest, pages)?,
@@ -459,10 +466,18 @@ impl AddressSpace {
         Ok(match &mut self.own {
             Some(own) => own,
             none => none.insert(match self.own_at {
+                #[cfg(windows)]
                 Some(at) => Own::given(at, self.pool.len()),
-                None => Own::beside(self.pool.len())?,
+                _ => Own::beside(self.pool.len())?,
             }),
         })
+    }
+
+    /// The memory entry of the process's own pages, made now if it has none yet: the kernel's
+    /// process maps it to read and write them (macOS). The process keeps its send right.
+    #[cfg(target_os = "macos")]
+    pub fn own_entry(&mut self) -> std::io::Result<u32> {
+        Ok(self.own_pages()?.entry())
     }
 
     /// Attaches what of `wanted` is not at `guest` yet.

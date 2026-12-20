@@ -1,4 +1,5 @@
-//! The kernel's image file on Linux: the file, and a mapping of all of it.
+//! The kernel's image file on a host with POSIX calls (Linux, macOS): the file, and a mapping of
+//! all of it.
 
 use std::fs::File;
 use std::io::{Error, Result};

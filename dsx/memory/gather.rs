@@ -15,6 +15,7 @@ use std::io::{Error, ErrorKind, Result};
 
 #[cfg_attr(windows, path = "gather.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "gather.linux.rs")]
+#[cfg_attr(target_os = "macos", path = "gather.macos.rs")]
 mod host;
 
 /// The pieces of a pool that one view shows side by side.

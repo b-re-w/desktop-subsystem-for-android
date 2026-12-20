@@ -32,7 +32,7 @@ use crate::{Access, PAGE, VIEW};
 use std::collections::BTreeMap;
 use std::io::Result;
 
-#[cfg_attr(windows, path = "space.mingw.rs")]
+#[cfg_attr(any(windows, target_os = "macos"), path = "space_compartment.rs")]
 #[cfg_attr(target_os = "linux", path = "space.linux.rs")]
 mod host;
 pub use host::*;
@@ -110,7 +110,7 @@ impl Change {
     /// Refuses a change that is not in whole pages or names pages outside a pool of `pool_len`
     /// bytes. The kernel's process sends neither, so the queue it came from is broken and the
     /// process cannot go on.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub(crate) fn check(&self, pool_len: u64) {
         assert!(
             self.valid(pool_len),
@@ -206,26 +206,26 @@ fn part_of(start: u64, run: Run, from: u64, to: u64) -> (u64, Run) {
 
 impl<M: Ordered<Run>> Runs<M> {
     /// No runs, kept in `map`.
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn over(map: M) -> Self {
         Self(map)
     }
 
     /// Writes down `run` as attached at `start`, where nothing is now. An error when the map
     /// has no room for it.
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn insert(&mut self, start: u64, run: Run) -> Result<()> {
         self.0.insert(start, run)
     }
 
     /// The map the runs are kept in.
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn map(&self) -> &M {
         &self.0
     }
 
     /// Forgets what is attached in `pages` pages from `guest`.
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn forget_all(&mut self, guest: u64, pages: u64) -> Result<()> {
         let mut next = guest;
         while let Some((start, piece)) = self.forget_from(guest, pages, next)? {
@@ -235,7 +235,7 @@ impl<M: Ordered<Run>> Runs<M> {
     }
 
     /// Forgets every run.
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn clear(&mut self) {
         self.0.clear()
     }
@@ -334,7 +334,7 @@ impl<M: Ordered<Run>> Runs<M> {
     }
 
     /// The parts of `wanted` at `guest` that are not attached just so already.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub(crate) fn differing(
         &self,
         guest: u64,
@@ -383,7 +383,7 @@ impl Default for Runs {
 
 /// What a host that keeps its runs in its own map ([`BTreeMap`]) and may ask its allocator for
 /// memory has of them at once.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 impl Runs {
     /// Writes down `run` as attached at `start`, where nothing is now.
     pub(crate) fn add(&mut self, start: u64, run: Run) {
