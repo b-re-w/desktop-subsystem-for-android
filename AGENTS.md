@@ -93,12 +93,14 @@ This file is shared by both repositories and kept identical in them (rule 5).
    window.linuxX64.rs   Linux on x86_64 only
    window.mingw.rs      Windows
    window.macos.rs      macOS
+   window.posix.rs      every Linux host and every Apple host
    ```
 
    The suffixes follow Kotlin Multiplatform's default source set names (`linux`,
    `linuxX64`, `linuxArm64`, `mingw`, `mingwX64`, `apple`, `macos`, `macosArm64`, `ios`,
    `android`, `native`, `jvm`, `wasmJs`), so the same name means the same hosts in Rust and
-   Kotlin. Kotlin files use the same rule with source sets; Rust picks the file with
+   Kotlin. `posix` is the one custom source set group: every Linux host and every Apple
+   host, as `group("posix") { withLinux(); withApple() }`. Kotlin files use the same rule with source sets; Rust picks the file with
    `#[cfg]` and `#[path]` on the module. The common file never names an operating system
    API; only the suffixed files do. A difference between guests is not a suffix: it goes in
    that subsystem's folder under `subsystems/`.
