@@ -500,7 +500,7 @@ jobs:
       - name: Check every macOS patch is in the source
         run: |
           for patch in dsx/kernel/linux/macos/*.patch; do
-            git -C "$DSX_KERNEL_SRC" apply --reverse --check "$patch" \
+            git -C "$DSX_KERNEL_SRC" apply --reverse --check "$PWD/$patch" \
               || { echo "$patch is not in the source the kernel was built from"; exit 1; }
           done
 
