@@ -70,6 +70,7 @@ fn own(guest: u64, pages: u64, at: u64) -> Change {
         guest,
         pages,
         at,
+        own: at,
         access: Access::READ_WRITE,
     }
 }
@@ -317,6 +318,7 @@ fn fr49_a_page_of_its_own_brought_into_the_pool_keeps_its_bytes_where_the_code_h
                 guest: g.at,
                 pages: 2,
                 at: 4 * PAGE,
+                own: 4 * PAGE,
             },
         ])
         .unwrap();
@@ -343,6 +345,7 @@ fn fr49_a_page_brought_that_the_process_never_had_is_zeros() {
             guest: g.at,
             pages: 1,
             at: 7 * PAGE,
+            own: 7 * PAGE,
         }])
         .unwrap();
     let mut pooled = page(1);
@@ -363,6 +366,7 @@ fn fr49_a_page_that_goes_home_keeps_its_bytes_and_is_the_processs_own() {
             guest: g.at,
             pages: 2,
             at: 8 * PAGE,
+            own: 8 * PAGE,
         }])
         .unwrap();
     assert_eq!(read(g.at), page(4));
@@ -390,7 +394,11 @@ fn fr49_a_dropped_page_goes_and_comes_back_as_zeros() {
                 pages: 1,
             },
             map(g.at + PAGE, 1, 10 * PAGE, Access::READ),
-            Change::Drop { pages: 2, at: 0 },
+            Change::Drop {
+                pages: 2,
+                at: 0,
+                own: 0,
+            },
         ])
         .unwrap();
     // The parked one is gone from its address, the shelved one from its place.
@@ -448,6 +456,7 @@ fn fr49_the_queue_reaches_a_process_that_maps_only_its_pages() {
         Change::Drop {
             pages: 1,
             at: 4 * PAGE,
+            own: 4 * PAGE,
         },
     ];
     for change in sent {

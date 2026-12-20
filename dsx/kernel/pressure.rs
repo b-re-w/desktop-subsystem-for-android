@@ -11,7 +11,7 @@
 //! The host tells of pressure by an event: a watch asks to be told when programs stalled for so
 //! long within a window, and the host wakes its waiter then. Nothing is read on a timer.
 //!
-//! How the host is asked is its own (`pressure.linux.rs`).
+//! How the host is asked is its own (`pressure.linux.rs`, `pressure.macos.rs`).
 
 use std::io;
 use std::sync::Mutex;
@@ -36,7 +36,10 @@ pub const CHECK_SERVICE: u8 = 2;
 mod host;
 #[cfg(target_os = "linux")]
 pub(crate) use host::service_at;
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+#[path = "pressure.macos.rs"]
+mod host;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod host {
     //! This host tells no figures of its own yet: the kernel's own stand.
     use super::{Figures, Stall};
@@ -128,6 +131,29 @@ impl Stall {
             ..self
         }
     }
+
+    /// Whether a host that tells its pressure as a level, not as stall times, is at a level
+    /// this watch waits for. Some programs stalling is the host asking programs to give memory
+    /// back; all of them stalling is the host about to end programs. At the normal level no
+    /// watch fires.
+    pub fn met_by(self, level: Level) -> bool {
+        match level {
+            Level::Normal => false,
+            Level::Warn => !self.full,
+            Level::Critical => true,
+        }
+    }
+}
+
+/// How pressed the host says its memory is, where it says so by levels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    /// Nothing is short.
+    Normal,
+    /// Programs are asked to give memory back.
+    Warn,
+    /// The host is about to end programs.
+    Critical,
 }
 
 /// The memory figures, or none where the host does not tell them.
@@ -208,6 +234,18 @@ impl Pressure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr49_a_host_that_tells_levels_fires_some_watches_at_warn_and_all_at_critical() {
+        let some = Stall::parse("some 70000 1000000").unwrap();
+        let full = Stall::parse("full 700000 1000000").unwrap();
+        assert!(!some.met_by(Level::Normal));
+        assert!(!full.met_by(Level::Normal));
+        assert!(some.met_by(Level::Warn));
+        assert!(!full.met_by(Level::Warn));
+        assert!(some.met_by(Level::Critical));
+        assert!(full.met_by(Level::Critical));
+    }
 
     #[test]
     fn fr49_a_trigger_of_the_low_memory_killer_is_read_as_proc_pressure_takes_it() {

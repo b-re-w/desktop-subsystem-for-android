@@ -248,6 +248,7 @@ pub mod clipboard;
 pub mod compositor;
 pub mod computer_identity;
 pub mod console_log;
+pub mod console_record;
 pub mod data_disk;
 pub mod data_reset;
 pub mod device_crash;
@@ -282,6 +283,7 @@ pub mod hosted_boot;
 pub mod image_files;
 pub mod input_relay;
 pub mod install_policy;
+pub mod kernel_launch;
 pub mod key_map;
 pub mod key_map_follow;
 // How the key map's HUD looks and how a host paints it on the CPU are the shared core's as they

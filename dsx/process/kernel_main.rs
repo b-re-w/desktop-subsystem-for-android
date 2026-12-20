@@ -52,24 +52,28 @@
 
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64")
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
 ))]
 #[cfg_attr(windows, path = "kernel_main.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "kernel_main.linux.rs")]
+#[cfg_attr(target_os = "macos", path = "kernel_main.macos.rs")]
 mod host;
 
 use std::process::ExitCode;
 
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64")
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
 ))]
 use dsx_process::devices;
 
 /// Files of the host the kernel's process reads besides its own.
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64")
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
 ))]
 struct Reads<'a> {
     /// The archive of the guest's first files.
@@ -80,7 +84,8 @@ struct Reads<'a> {
 
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64")
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
 ))]
 fn inside(
     name: &str,
@@ -163,7 +168,8 @@ fn inside(
 
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64")
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
 ))]
 fn main() -> ExitCode {
     use dsx_kernel::links::{Keeper, Program};
@@ -389,7 +395,8 @@ fn main() -> ExitCode {
 
 #[cfg(not(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64")
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
 )))]
 fn main() -> ExitCode {
     eprintln!("this host has no compartments to run a guest's processes in yet");

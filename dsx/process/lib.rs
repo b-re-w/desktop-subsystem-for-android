@@ -28,22 +28,25 @@
 //! - [`tie`]: a guest process's life, tied to the kernel's process.
 
 pub mod awake;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod contain;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    target_os = "linux"
+    target_os = "linux",
+    target_os = "macos"
 ))]
 pub mod devices;
 pub mod follower;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    target_os = "linux"
+    target_os = "linux",
+    all(target_os = "macos", target_arch = "aarch64")
 ))]
 pub mod guest;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64")
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
 ))]
 pub mod guests;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -51,18 +54,20 @@ pub mod kernel;
 pub mod layout;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64")
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod names;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64")
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod proxy;
 #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 #[path = "registers_x86_64.rs"]
 mod registers;
-#[cfg(all(windows, target_arch = "aarch64"))]
+#[cfg(all(any(windows, target_os = "macos"), target_arch = "aarch64"))]
 #[path = "registers_aarch64.rs"]
 mod registers;
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -71,10 +76,13 @@ mod service_pipe;
 pub mod session;
 #[cfg(windows)]
 pub mod sign;
-#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 mod socket;
 mod start;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub mod tie;
 
 pub use start::Start;

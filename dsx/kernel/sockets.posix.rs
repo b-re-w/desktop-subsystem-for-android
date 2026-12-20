@@ -1,20 +1,28 @@
-//! A connection over a socket of Linux, which a guest process made.
+//! A connection over a socket of a host with POSIX calls (Linux, macOS), which a guest process
+//! made.
 //!
-//! Linux numbers its errors as the guest's kernel does, so what Linux says goes to the guest as
-//! it is.
+//! What the host says goes to the guest as the guest kernel numbers it (`poll::guest`): Linux
+//! numbers its errors as the guest's kernel does, and macOS's are told as Linux numbers them.
 
 use super::host::{checked, Busy, Watch, ABORTED};
 use super::{Carrier, Link, Setting};
+use crate::poll::{self, errno};
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::os::fd::RawFd;
 use std::sync::Arc;
 
+/// How long a connection is quiet before the host asks whether the other side is there.
+#[cfg(target_os = "linux")]
+const KEEP_QUIET: libc::c_int = libc::TCP_KEEPIDLE;
+#[cfg(target_os = "macos")]
+const KEEP_QUIET: libc::c_int = libc::TCP_KEEPALIVE;
+
 /// The kernel's error number for what the host has no word for (`EIO`).
 const NO_WORD: i32 = 5;
 
 pub(crate) fn number_of(error: io::Error) -> i32 {
-    error.raw_os_error().unwrap_or(NO_WORD)
+    error.raw_os_error().map_or(NO_WORD, poll::guest)
 }
 
 pub(crate) fn last() -> i32 {
@@ -33,13 +41,17 @@ impl Address {
         let mut place: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
         let length = match address {
             SocketAddr::V4(it) => {
-                let v4 = libc::sockaddr_in {
-                    sin_family: libc::AF_INET as libc::sa_family_t,
-                    sin_port: it.port().to_be(),
-                    sin_addr: libc::in_addr {
-                        s_addr: u32::from_ne_bytes(it.ip().octets()),
-                    },
-                    sin_zero: [0; 8],
+                // SAFETY: zeros are no address, which this fills; a host whose addresses say their
+                // own length (macOS) is told it.
+                let mut v4: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+                #[cfg(target_os = "macos")]
+                {
+                    v4.sin_len = size_of::<libc::sockaddr_in>() as u8;
+                }
+                v4.sin_family = libc::AF_INET as libc::sa_family_t;
+                v4.sin_port = it.port().to_be();
+                v4.sin_addr = libc::in_addr {
+                    s_addr: u32::from_ne_bytes(it.ip().octets()),
                 };
                 // SAFETY: the room holds any address.
                 unsafe {
@@ -50,15 +62,18 @@ impl Address {
                 size_of::<libc::sockaddr_in>()
             }
             SocketAddr::V6(it) => {
-                let v6 = libc::sockaddr_in6 {
-                    sin6_family: libc::AF_INET6 as libc::sa_family_t,
-                    sin6_port: it.port().to_be(),
-                    sin6_flowinfo: 0,
-                    sin6_addr: libc::in6_addr {
-                        s6_addr: it.ip().octets(),
-                    },
-                    sin6_scope_id: it.scope_id(),
+                // SAFETY: as above.
+                let mut v6: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
+                #[cfg(target_os = "macos")]
+                {
+                    v6.sin6_len = size_of::<libc::sockaddr_in6>() as u8;
+                }
+                v6.sin6_family = libc::AF_INET6 as libc::sa_family_t;
+                v6.sin6_port = it.port().to_be();
+                v6.sin6_addr = libc::in6_addr {
+                    s6_addr: it.ip().octets(),
                 };
+                v6.sin6_scope_id = it.scope_id();
                 // SAFETY: as above.
                 unsafe {
                     std::ptr::from_mut(&mut place)
@@ -168,7 +183,7 @@ fn pending_error(socket: RawFd) -> i32 {
         )
     };
     if asked == 0 {
-        error
+        poll::guest(error)
     } else {
         last()
     }
@@ -197,7 +212,7 @@ fn write_when(watch: &Arc<Watch>, link: Arc<Link>, from: usize, length: usize) -
                 .flatten();
             match put {
                 Some(Ok(count)) => link.went(count),
-                Some(Err(libc::EAGAIN | libc::EINTR)) => {
+                Some(Err(errno::EAGAIN | errno::EINTR)) => {
                     if let Err(error) = write_when(&again, link.clone(), from, length) {
                         link.failed(false, number_of(error));
                     }
@@ -227,7 +242,7 @@ impl Carrier for Stream {
         });
         match taken.ok_or(0)? {
             Ok(count) => Ok(Some(count)),
-            Err(libc::EAGAIN | libc::EINTR) => Ok(None),
+            Err(errno::EAGAIN | errno::EINTR) => Ok(None),
             Err(error) => Err(error),
         }
     }
@@ -269,12 +284,7 @@ impl Carrier for Stream {
                 Setting::KeepAlive(asks) => {
                     if let Some(asks) = asks {
                         let tcp = libc::IPPROTO_TCP;
-                        set(
-                            socket,
-                            tcp,
-                            libc::TCP_KEEPIDLE,
-                            &(asks.quiet as libc::c_int),
-                        );
+                        set(socket, tcp, KEEP_QUIET, &(asks.quiet as libc::c_int));
                         set(
                             socket,
                             tcp,
@@ -351,7 +361,7 @@ pub(super) fn connect(
             match unsafe { libc::connect(socket, at, length) } {
                 0 => Ok(()),
                 _ => match last() {
-                    libc::EINPROGRESS => Ok(()),
+                    errno::EINPROGRESS => Ok(()),
                     error => Err(error),
                 },
             }

@@ -1,16 +1,37 @@
-//! A socket of Linux for datagrams, which a guest process made.
+//! A socket for datagrams of a host with POSIX calls (Linux, macOS), which a guest process made.
 
 use super::{reaching, take_address, Place, Setting, Wanted, ROOM};
 use crate::links::host::{checked, Busy, Watch};
 use crate::links::sockets::{self, last, number_of, Address};
 use crate::links::Group;
+use crate::poll::{self, errno};
 use std::net::{IpAddr, SocketAddr};
 use std::os::fd::RawFd;
 use std::sync::Arc;
 
-/// Linux's `IP_PMTUDISC_*`: a datagram goes whole or not at all, or may go in pieces.
-const WHOLE: libc::c_int = 2;
-const IN_PIECES: libc::c_int = 0;
+/// Has an IPv4 datagram go whole or not at all, or in pieces: Linux's `IP_MTU_DISCOVER` with its
+/// `IP_PMTUDISC_*`, and macOS's `IP_DONTFRAG`, on or off.
+/// Joining and leaving an IPv6 group, as each host names them.
+#[cfg(target_os = "linux")]
+const IPV6_JOIN: libc::c_int = libc::IPV6_ADD_MEMBERSHIP;
+#[cfg(target_os = "linux")]
+const IPV6_LEAVE: libc::c_int = libc::IPV6_DROP_MEMBERSHIP;
+#[cfg(target_os = "macos")]
+const IPV6_JOIN: libc::c_int = libc::IPV6_JOIN_GROUP;
+#[cfg(target_os = "macos")]
+const IPV6_LEAVE: libc::c_int = libc::IPV6_LEAVE_GROUP;
+
+#[cfg(target_os = "linux")]
+fn whole_ipv4(socket: RawFd, whole: bool) {
+    let how: libc::c_int = if whole { 2 } else { 0 };
+    sockets::set(socket, libc::IPPROTO_IP, libc::IP_MTU_DISCOVER, &how);
+}
+
+#[cfg(target_os = "macos")]
+fn whole_ipv4(socket: RawFd, whole: bool) {
+    let whole = libc::c_int::from(whole);
+    sockets::set(socket, libc::IPPROTO_IP, libc::IP_DONTFRAG, &whole);
+}
 
 pub(super) struct Socket {
     busy: Busy,
@@ -72,10 +93,8 @@ impl Socket {
                 }
                 None => {
                     // An address of no family takes the other side away.
-                    let nobody = libc::sockaddr {
-                        sa_family: libc::AF_UNSPEC as libc::sa_family_t,
-                        sa_data: [0; 14],
-                    };
+                    // SAFETY: zeros are an address of no family, `AF_UNSPEC`.
+                    let nobody: libc::sockaddr = unsafe { std::mem::zeroed() };
                     let length = size_of::<libc::sockaddr>() as libc::socklen_t;
                     // SAFETY: as above.
                     unsafe { libc::connect(socket, &nobody, length) }
@@ -98,7 +117,7 @@ impl Socket {
         let to = to.map(|to| Address::of(reaching(self.ipv6, to)));
         match self.with(|socket| send_to(socket, bytes, to.as_ref())) {
             Ok(()) => Ok(true),
-            Err(libc::EAGAIN) => {
+            Err(errno::EAGAIN) => {
                 let late = Late {
                     place: place.clone(),
                     bytes: bytes.to_vec(),
@@ -132,7 +151,7 @@ impl Socket {
                     let from = sockets::address(&from).ok_or(super::GONE)?;
                     Ok(Some((count, from)))
                 }
-                Err(libc::EAGAIN | libc::EINTR) => Ok(None),
+                Err(errno::EAGAIN | errno::EINTR) => Ok(None),
                 Err(error) => Err(error),
             }
         })
@@ -149,8 +168,7 @@ impl Socket {
     pub(super) fn set(&self, setting: Setting) {
         self.busy.with(|socket| match setting {
             Setting::Whole(whole) => {
-                let how = if whole { WHOLE } else { IN_PIECES };
-                sockets::set(socket, libc::IPPROTO_IP, libc::IP_MTU_DISCOVER, &how);
+                whole_ipv4(socket, whole);
                 if self.ipv6 {
                     let whole = libc::c_int::from(whole);
                     sockets::set(socket, libc::IPPROTO_IPV6, libc::IPV6_DONTFRAG, &whole);
@@ -188,11 +206,7 @@ impl Socket {
                         },
                         ipv6mr_interface: network as _,
                     };
-                    let which = if join {
-                        libc::IPV6_ADD_MEMBERSHIP
-                    } else {
-                        libc::IPV6_DROP_MEMBERSHIP
-                    };
+                    let which = if join { IPV6_JOIN } else { IPV6_LEAVE };
                     sockets::set(socket, libc::IPPROTO_IPV6, which, &about)
                 }
             };
@@ -222,7 +236,7 @@ fn send_to(socket: RawFd, bytes: &[u8], to: Option<&Address>) -> Result<(), i32>
             socket,
             bytes.as_ptr().cast(),
             bytes.len(),
-            libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+            poll::SEND,
             at,
             length,
         )
@@ -254,7 +268,7 @@ fn send_to_groups(socket: RawFd, to: Group) {
     }
 }
 
-/// A datagram Linux had no room for when it was sent. It goes once the socket has room.
+/// A datagram the host had no room for when it was sent. It goes once the socket has room.
 struct Late {
     place: Arc<Place>,
     bytes: Vec<u8>,
@@ -270,15 +284,15 @@ impl Late {
                 let sent = ready
                     .then(|| again.with(|socket| send_to(socket, &self.bytes, self.to.as_ref())))
                     .flatten();
-                if let Some(Err(libc::EAGAIN | libc::EINTR)) = sent {
+                if let Some(Err(errno::EAGAIN | errno::EINTR)) = sent {
                     let place = self.place.clone();
                     if self.when(&again).is_ok() {
                         return;
                     }
                     return place.went();
                 }
-                // Gone, or what Linux said of it: the guest's program hears of its socket's
-                // errors as Linux keeps them, with the next datagram it takes.
+                // Gone, or what the host said of it: the guest's program hears of its socket's
+                // errors as the host keeps them, with the next datagram it takes.
                 self.place.went();
             }),
         )

@@ -16,7 +16,10 @@ mod host;
 #[cfg(target_os = "linux")]
 #[path = "networks.linux.rs"]
 mod host;
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+#[path = "networks.macos.rs"]
+mod host;
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod host {
     //! No guest process runs on these hosts yet, so nobody asks.
     use super::Network;
@@ -112,6 +115,12 @@ fn follow(known: &Mutex<Known>) -> bool {
         })
         .collect();
     true
+}
+
+/// The host's networks as it says them now, those it would rather reach the internet by first.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn host_now() -> std::io::Result<Vec<Network>> {
+    host::now()
 }
 
 /// The host's networks, followed for one guest.

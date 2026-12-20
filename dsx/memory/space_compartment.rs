@@ -1,5 +1,6 @@
-//! An address space on a host with compartments (Windows): the process attaches the pages to
-//! its compartment, from memory of its own.
+//! An address space on a host with compartments (Windows, macOS): the process attaches the pages
+//! to its compartment, from memory of its own. Nothing here names a host's calls: the pool, the
+//! views of files and the process's own pages do.
 //!
 //! Other threads of the process may run their code meanwhile. They are told to forget what was
 //! taken away once for all the changes that come together, and before anything that relies on
@@ -8,13 +9,15 @@
 //! Pages of a host file are attached from views of the file that the address space makes when
 //! it needs them and lets go of with their last attached page.
 //!
-//! The process's own pages have their place in addresses as many as the pool has bytes: the
-//! page the kernel has at byte `at` of the pool is at byte `at` of them. They stay while they are
-//! not attached.
+//! The process's own pages have their place in addresses as many as the pool has bytes, where
+//! each change says ([`Change::MapOwn`]): on Windows the page the kernel has at byte `at` of the
+//! pool is at byte `at` of them, on macOS the pages lie side by side from the first. They stay
+//! while they are not attached.
 //!
-//! The pages of the pool that the process does reach are in pieces of the pool it was given
-//! ([`Change::Give`]), each memory of its own to the compartment, until it lets go of them
-//! ([`Change::Take`]).
+//! On Windows, the pages of the pool that the process does reach are in pieces of the pool it
+//! was given ([`Change::Give`]), each memory of its own to the compartment, until it lets go of
+//! them ([`Change::Take`]). On macOS the process maps the whole pool, and attaches it a piece
+//! at a time all the same.
 
 use super::{Attach, Change, Memory, Run, Runs, Source};
 use crate::file::View;
@@ -46,7 +49,7 @@ fn parts(file: u32, run: Run) -> impl Iterator<Item = (ViewKey, u64, u64)> {
 fn shown(view: &View, key: ViewKey) -> Memory {
     Memory {
         base: view.base(),
-        len: view.len(),
+        len: view.span(),
         write: key.2,
     }
 }
@@ -67,6 +70,24 @@ pub struct AddressSpace {
     // How many pages of each piece of the pool are attached. A piece none of whose pages are
     // is no part of the compartment, and the process has no view of it.
     in_pieces: BTreeMap<u64, u64>,
+}
+
+/// The places for a process's own pages, made before its address space (macOS).
+#[cfg(target_os = "macos")]
+pub struct OwnPages(Own);
+
+#[cfg(target_os = "macos")]
+impl OwnPages {
+    /// Places for the own pages of a process of a pool of `len` bytes. None holds a page yet.
+    pub fn new(len: u64) -> std::io::Result<Self> {
+        Own::beside(len).map(Self)
+    }
+
+    /// The memory entry the places are, which the kernel's process maps to read and write them.
+    /// The process keeps its send right.
+    pub fn entry(&self) -> u32 {
+        self.0.entry()
+    }
 }
 
 impl AddressSpace {
@@ -286,8 +307,9 @@ impl AddressSpace {
                 Change::MapOwn {
                     guest,
                     pages,
-                    at,
+                    own,
                     access,
+                    ..
                 } => {
                     let from = Source::Own;
                     self.put(
@@ -296,21 +318,34 @@ impl AddressSpace {
                         Run {
                             pages,
                             from,
-                            at,
+                            at: own,
                             access,
                         },
                     )?;
                 }
-                Change::Bring { guest, pages, at } => self.bring(to, guest, pages, at)?,
-                Change::Home { guest, pages, at } => self.home(to, guest, pages, at)?,
-                Change::Drop { pages, at } => {
+                Change::Bring {
+                    guest,
+                    pages,
+                    at,
+                    own,
+                } => self.bring(to, guest, pages, at, own)?,
+                Change::Home {
+                    guest,
+                    pages,
+                    at,
+                    own,
+                } => self.home(to, guest, pages, at, own)?,
+                Change::Drop { pages, own: at, .. } => {
                     if let Some(own) = &self.own {
                         own.drop_pages(at, pages * PAGE)?;
                         self.dropped = true;
                     }
                 }
+                // A process that maps the whole pool is given no piece of it (macOS).
+                #[cfg_attr(not(windows), allow(unused_variables))]
                 Change::Give { at, handle } => {
                     // SAFETY: the kernel's process made the handle for this process alone.
+                    #[cfg(windows)]
                     unsafe { self.pool.give(at, handle as usize) }?;
                 }
                 Change::Take { at } => {
@@ -321,6 +356,7 @@ impl AddressSpace {
                     };
                     to.release(memory)?;
                     self.in_pieces.remove(&at);
+                    #[cfg(windows)]
                     self.pool.take(at)?;
                 }
                 Change::Unmap { guest, pages } => self.take(to, guest, pages)?,
@@ -335,27 +371,28 @@ impl AddressSpace {
         to.settle()
     }
 
-    /// Moves the process's own pages at `at` into the pool. Those that are attached are at
-    /// `guest`.
+    /// Moves the process's own pages at `place` of its own memory into the pool at `at`. Those
+    /// that are attached are at `guest`.
     fn bring<T: Attach>(
         &mut self,
         to: &T,
         guest: u64,
         pages: u64,
         at: u64,
+        place: u64,
     ) -> Result<(), T::Error> {
         let Some(own) = &self.own else {
             return Err(std::io::Error::other("the process has no pages of its own").into());
         };
         let len = pages * PAGE;
         // A page the process was told of and never had attached is zeros.
-        own.have(at, len)?;
+        own.have(place, len)?;
         #[cfg(windows)]
         self.pool.show(at, len)?;
         let attached: Vec<(u64, Run)> = self
             .attached(guest, pages)
             .into_iter()
-            .filter(|(start, run)| run.from == Source::Own && run.at == at + (start - guest))
+            .filter(|(start, run)| run.from == Source::Own && run.at == place + (start - guest))
             .collect();
         // Detached first, so that no thread of the process writes to what is copied.
         for &(start, run) in &attached {
@@ -366,28 +403,40 @@ impl AddressSpace {
             // SAFETY: both are `len` bytes of whole pages that are there, one in the pool and
             // one not, and nothing is attached to write to them meanwhile.
             unsafe {
-                std::ptr::copy_nonoverlapping(own.address(at), self.pool.address(at), len as usize);
+                std::ptr::copy_nonoverlapping(
+                    own.address(place),
+                    self.pool.address(at),
+                    len as usize,
+                );
             }
-            own.drop_pages(at, len)?;
+            own.drop_pages(place, len)?;
             self.dropped = true;
             // The copy made this process hold the pool's pages. It holds those it attaches.
             self.pool.let_go(at, len);
         }
         for (start, run) in attached {
             let from = Source::Pool;
-            self.put(to, start, Run { from, ..run })?;
+            let at = at + (start - guest);
+            self.put(to, start, Run { from, at, ..run })?;
         }
         Ok(())
     }
 
-    /// Moves the pool's pages at `at` into the process's own memory. Those that are attached
-    /// from the pool at `guest` are attached from its own memory after.
+    /// Moves the pool's pages at `at` into the process's own memory at `place`. Those that are
+    /// attached from the pool at `guest` are attached from its own memory after.
     ///
     /// The pages a process alone uses may come home before it had any of its own, so the
     /// addresses for them are made here as for a first page of its own.
-    fn home<T: Attach>(&mut self, to: &T, guest: u64, pages: u64, at: u64) -> Result<(), T::Error> {
+    fn home<T: Attach>(
+        &mut self,
+        to: &T,
+        guest: u64,
+        pages: u64,
+        at: u64,
+        place: u64,
+    ) -> Result<(), T::Error> {
         let len = pages * PAGE;
-        self.own_pages()?.have(at, len)?;
+        self.own_pages()?.have(place, len)?;
         let attached: Vec<(u64, Run)> = self
             .attached(guest, pages)
             .into_iter()
@@ -404,7 +453,11 @@ impl AddressSpace {
             // SAFETY: both are `len` bytes of whole pages that are there, one in the pool and
             // one not, and nothing is attached to write to them meanwhile.
             unsafe {
-                std::ptr::copy_nonoverlapping(self.pool.address(at), own.address(at), len as usize);
+                std::ptr::copy_nonoverlapping(
+                    self.pool.address(at),
+                    own.address(place),
+                    len as usize,
+                );
             }
         }
         // A piece none of whose pages is attached any more was shown for the copy alone.
@@ -420,7 +473,8 @@ impl AddressSpace {
         }
         for (start, run) in attached {
             let from = Source::Own;
-            self.put(to, start, Run { from, ..run })?;
+            let at = place + (start - guest);
+            self.put(to, start, Run { from, at, ..run })?;
         }
         Ok(())
     }
@@ -430,10 +484,20 @@ impl AddressSpace {
         Ok(match &mut self.own {
             Some(own) => own,
             none => none.insert(match self.own_at {
+                #[cfg(windows)]
                 Some(at) => Own::given(at, self.pool.len()),
-                None => Own::beside(self.pool.len())?,
+                _ => Own::beside(self.pool.len())?,
             }),
         })
+    }
+
+    /// An empty address space over pool, whose own pages are own (macOS): the process made
+    /// them before it had the pool, to hand the kernel's process their entry for it.
+    #[cfg(target_os = "macos")]
+    pub fn with_own_pages(pool: Arc<Pool>, own: OwnPages) -> Self {
+        let mut space = Self::new(pool);
+        space.own = Some(own.0);
+        space
     }
 
     /// Attaches what of `wanted` is not at `guest` yet.

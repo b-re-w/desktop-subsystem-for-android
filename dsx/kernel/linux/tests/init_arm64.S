@@ -230,6 +230,10 @@
  * Then it checks the host's GPU: 51. the first render node, where the host shows one, answers
  * which driver it is, through the host's kernel; where it shows none, the check passes over it.
  *
+ * Then it checks the size of its pages, which is 4 KiB on every host, the Mac's 16 KiB pages
+ * included: 52. AT_PAGESZ says 4096, and code put at a 4 KiB boundary that is no 16 KiB boundary
+ * runs while the page beside it is still written, as an app's native code aligned to 4 KiB does.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -7674,6 +7678,81 @@ pressure_done:
 	mov	x0, x22
 	call_kernel close
 render_done:
+
+	mov	w9, #52
+	str_at	w9, check_now
+	/* 52. The program's pages are 4 KiB, whatever the host's are. */
+	mov	x0, #AT_FDCWD
+	addr	x1, auxv_path
+	mov	x2, #0			/* to read */
+	mov	x3, #0
+	call_kernel openat
+	mov	w19, #90
+	tbnz	x0, #63, check_failed
+	mov	x22, x0
+	addr	x1, auxv_room
+	mov	x2, #512
+	call_kernel read
+	mov	w19, #91
+	tbnz	x0, #63, check_failed
+	mov	x23, x0
+	mov	x0, x22
+	call_kernel close
+	/* AT_PAGESZ (6) says 4096. */
+	addr	x9, auxv_room
+	add	x10, x9, x23
+	mov	w19, #92
+2:	cmp	x9, x10
+	b.hs	check_failed
+	ldp	x11, x12, [x9], #16
+	cmp	x11, #6
+	b.ne	2b
+	cmp	x12, #4096
+	b.ne	check_failed
+	/*
+	 * Code at a 4 KiB boundary that is no 16 KiB boundary runs, as an app's native code aligned
+	 * to 4 KiB does, while the page beside it in the same 16 KiB is still written.
+	 */
+	mov	x0, #0
+	mov	x1, #0x8000
+	mov	x2, #3			/* to read and write */
+	mov	x3, #0x22		/* PRIVATE, ANONYMOUS */
+	mov	x4, #-1
+	mov	x5, #0
+	call_kernel mmap
+	mov	w19, #93
+	tbnz	x0, #63, check_failed
+	mov	x22, x0
+	orr	x23, x22, #0x1000
+	ldr	w9, =0x52800540		/* mov w0, #42 */
+	ldr	w10, =0xd65f03c0	/* ret */
+	stp	w9, w10, [x23]
+	dc	cvau, x23
+	dsb	ish
+	ic	ivau, x23
+	dsb	ish
+	isb
+	mov	x0, x23
+	mov	x1, #4096
+	mov	x2, #5			/* to read and run */
+	call_kernel mprotect
+	mov	w19, #94
+	cbnz	x0, check_failed
+	add	x24, x23, #4096
+	mov	w9, #0x5a
+	strb	w9, [x24]
+	blr	x23
+	mov	w19, #95
+	cmp	w0, #42
+	b.ne	check_failed
+	ldrb	w9, [x24]
+	mov	w19, #96
+	cmp	w9, #0x5a
+	b.ne	check_failed
+	mov	x0, x22
+	mov	x1, #0x8000
+	call_kernel munmap
+
 	mov	x0, #1
 	addr	x1, line
 	ldr	x2, =(line_end - line)
@@ -8505,6 +8584,9 @@ pressure_trigger:
 pressure_trigger_end:
 render_path:
 	.asciz	"/dev/dri/renderD128"
+/* The fifty-second check's file of what the kernel told the program when it started. */
+auxv_path:
+	.asciz	"/proc/self/auxv"
 sensors_path:
 	.asciz	"/to-sensors"
 peer_path:
@@ -9116,6 +9198,10 @@ check_now:
 pressure_room:
 	.skip	256
 	.balign	8
+/* The fifty-second check: what /proc/self/auxv says, pairs of words. */
+	.balign	16
+auxv_room:
+	.skip	512
 /* The fifty-first check: the render node's struct drm_version, asked with no room for names. */
 render_version:
 	.skip	64

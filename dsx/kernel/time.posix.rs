@@ -1,11 +1,13 @@
-//! The host's clock on Linux: its monotonic clock, `CLOCK_MONOTONIC`, read as it is.
+//! The host's clock on a host with POSIX calls (Linux, macOS): its monotonic clock read as it is.
+//! On Linux that is `CLOCK_MONOTONIC`, which a guest process reads without the guest's kernel
+//! (the call passes). On macOS it is `CLOCK_UPTIME_RAW`, the processor's counter that a guest
+//! process in its compartment reads too, in nanoseconds: it stops while the computer sleeps, as
+//! Linux's monotonic clock does. Either way the kernel's clock and a guest process's are one
+//! clock, and the two never disagree.
 //!
-//! On a Linux host a guest process reads that clock without the guest's kernel (the call
-//! passes), so the kernel's clock is that same clock: the two never disagree.
-//!
-//! The timer's wait on Linux is a condition variable's: the standard library's waits on a futex
-//! with a deadline in nanoseconds, which the host's kernel keeps with a high-resolution timer
-//! (late by the thread's timer slack at most, 50 µs by default).
+//! The timer's wait is a condition variable's with a deadline in nanoseconds, which the host's
+//! kernel keeps with a high-resolution timer: on Linux a futex (late by the thread's timer slack
+//! at most, 50 µs by default), on macOS a timed wait the host's kernel wakes at the deadline.
 
 use std::io;
 use std::sync::{Condvar, Mutex, MutexGuard};
@@ -57,6 +59,12 @@ impl Alarm {
     }
 }
 
+/// The host's monotonic clock.
+#[cfg(target_os = "linux")]
+const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
+#[cfg(target_os = "macos")]
+const CLOCK: libc::clockid_t = libc::CLOCK_UPTIME_RAW;
+
 /// The host's monotonic clock, in nanoseconds.
 pub(super) fn monotonic() -> u64 {
     let mut now = libc::timespec {
@@ -64,13 +72,13 @@ pub(super) fn monotonic() -> u64 {
         tv_nsec: 0,
     };
     // SAFETY: `now` is a whole timespec of this frame's; the clock always exists.
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+    unsafe { libc::clock_gettime(CLOCK, &mut now) };
     now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
 }
 
 #[cfg(test)]
 mod tests {
-    use super::monotonic;
+    use super::{monotonic, CLOCK};
 
     fn host_monotonic() -> u64 {
         let mut now = libc::timespec {
@@ -78,7 +86,7 @@ mod tests {
             tv_nsec: 0,
         };
         // SAFETY: as in `monotonic`.
-        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+        unsafe { libc::clock_gettime(CLOCK, &mut now) };
         now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
     }
 

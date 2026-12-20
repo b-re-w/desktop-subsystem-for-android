@@ -17,6 +17,8 @@
 //!   and the disk file kept to what Android uses.
 //! - [`vhdx_to_raw`] and [`raw_disk`]: the raw copies of the image's disks that crosvm and
 //!   Apple's Virtualization framework attach, and the user's disk as a raw file on those hosts.
+//! - [`kernel_boot`]: what each start of an Android whose kernel is a program of the host boots,
+//!   checked as a VM's image is.
 //! - [`verified_boot`]: checking the image's signed disks before a VM boots them.
 //!
 //! The disks inside the image's VHDX files (`vhdx`) and the system disk the guest maps in place
@@ -30,6 +32,7 @@ pub mod boot_files;
 pub mod bootconfig;
 pub mod disk;
 pub mod idle_vm_trim;
+pub mod kernel_boot;
 pub mod raw_disk;
 pub mod verified_boot;
 pub mod vhdx_to_raw;

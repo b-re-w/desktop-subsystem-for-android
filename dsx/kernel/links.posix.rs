@@ -1,13 +1,15 @@
-//! A connection over a Unix domain socket of Linux, and what tells when a descriptor is ready.
+//! A connection over a Unix domain socket of a host with POSIX calls (Linux, macOS), and what
+//! tells when a descriptor is ready.
 //!
-//! One thread waits on one epoll set for every descriptor that carries the guest's connections,
-//! and runs what waits for a descriptor once Linux says it is ready ([`Busy`]): no thread waits
-//! for one connection, and nothing looks on a timer. It is to Linux what the host's pool of
-//! threads is to Windows. What is given up ([`Busy::cancel`]) is run on that thread too, never
+//! One thread waits on one set for every descriptor that carries the guest's connections (an
+//! epoll set on Linux, a kqueue on macOS: `poll`), and runs what waits for a descriptor once the
+//! host says it is ready ([`Busy`]): no thread waits for one connection, and nothing looks on a
+//! timer. It is to these hosts what the host's pool of threads is to Windows. What is given up ([`Busy::cancel`]) is run on that thread too, never
 //! inside the call that gives it up, as Windows' pool says that something was cancelled.
 //!
 //! A program of the host that the guest reaches answers at a Unix socket, at the path its place
-//! names. Linux says who has the other end of a connected socket (`SO_PEERCRED`), so the program
+//! names. The host says who has the other end of a connected socket (`SO_PEERCRED` on Linux,
+//! `getpeereid` on macOS), so the program
 //! is checked to be its keeper's before the guest has the connection. In a container, whose user
 //! namespace shows root as it shows every user it does not map, the program that started the
 //! container says whether the other end is the host's service: it is outside the namespace.
@@ -31,6 +33,7 @@
 //! not waited for: it would never say it.
 
 use super::{Carrier, Keeper, Link, Presence, Program};
+use crate::poll::{self, Set};
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::io;
@@ -59,17 +62,13 @@ const ASK: u8 = b'?';
 /// What a program says back: it has taken what waited.
 const ROOM: u8 = b'!';
 
-/// The number of the eventfd that wakes the loop for what was given up.
+/// The token of what wakes the loop for what was given up.
 const WAKE: u64 = 0;
 
-/// How many events the loop takes at once.
-const EVENTS: usize = 64;
-
-/// The one epoll set of this process, and its thread.
+/// The one set of this process, and its thread.
 struct Loop {
-    epoll: OwnedFd,
-    /// An eventfd: something waits in `later`.
-    wake: OwnedFd,
+    /// It says [`WAKE`] when something waits in `later`.
+    set: Set,
     watches: Mutex<HashMap<u64, Arc<Watch>>>,
     /// What was given up, to be run on the loop's thread.
     later: Mutex<Vec<Done>>,
@@ -80,10 +79,12 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|held| held.into_inner())
 }
 
-/// The value of a call that says -1 for an error, or Linux's error number.
+/// The value of a call that says -1 for an error, or the guest kernel's number for the error.
 pub(crate) fn checked(value: isize) -> Result<usize, i32> {
     match value {
-        -1 => Err(io::Error::last_os_error().raw_os_error().unwrap_or(5)),
+        -1 => Err(poll::guest(
+            io::Error::last_os_error().raw_os_error().unwrap_or(5),
+        )),
         value => Ok(value as usize),
     }
 }
@@ -95,32 +96,9 @@ impl Loop {
         static LOOP: OnceLock<Result<Loop, i32>> = OnceLock::new();
         static STARTED: OnceLock<Result<(), i32>> = OnceLock::new();
         let made = LOOP.get_or_init(|| {
-            // SAFETY: plain values.
-            let epoll = checked(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) } as isize)?;
-            // SAFETY: made just now, and this function's own.
-            let epoll = unsafe { OwnedFd::from_raw_fd(epoll as RawFd) };
-            // SAFETY: plain values.
-            let wake = checked(
-                unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) } as isize,
-            )?;
-            // SAFETY: as above.
-            let wake = unsafe { OwnedFd::from_raw_fd(wake as RawFd) };
-            let mut event = libc::epoll_event {
-                events: libc::EPOLLIN as u32,
-                u64: WAKE,
-            };
-            // SAFETY: both descriptors are open, and the event is read during the call.
-            checked(unsafe {
-                libc::epoll_ctl(
-                    epoll.as_raw_fd(),
-                    libc::EPOLL_CTL_ADD,
-                    wake.as_raw_fd(),
-                    &mut event,
-                )
-            } as isize)?;
+            let set = Set::new(WAKE).map_err(|error| error.raw_os_error().unwrap_or(5))?;
             Ok(Loop {
-                epoll,
-                wake,
+                set,
                 watches: Mutex::default(),
                 later: Mutex::default(),
                 next: AtomicU64::new(WAKE + 1),
@@ -138,48 +116,24 @@ impl Loop {
     }
 
     fn run(&self) {
-        let mut events = [libc::epoll_event { events: 0, u64: 0 }; EVENTS];
+        let mut events = Vec::new();
         loop {
-            // SAFETY: room for as many events as said; it waits until there is one.
-            let count = unsafe {
-                libc::epoll_wait(
-                    self.epoll.as_raw_fd(),
-                    events.as_mut_ptr(),
-                    EVENTS as i32,
-                    -1,
-                )
-            };
-            let Ok(count) = checked(count as isize) else {
-                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                eprintln!(
-                    "the guest's connections hear nothing more from the host: {}",
-                    io::Error::last_os_error()
-                );
+            if let Err(error) = self.set.wait(&mut events) {
+                eprintln!("the guest's connections hear nothing more from the host: {error}");
                 return;
-            };
-            for event in &events[..count] {
-                let (flags, token) = (event.events, event.u64);
-                if token == WAKE {
-                    let mut count = 0u64;
-                    // SAFETY: eight bytes of this frame's, which an eventfd writes.
-                    unsafe {
-                        libc::read(
-                            self.wake.as_raw_fd(),
-                            std::ptr::from_mut(&mut count).cast(),
-                            8,
-                        )
-                    };
+            }
+            for event in &events {
+                if event.token == WAKE {
+                    self.set.woke();
                     let later = std::mem::take(&mut *locked(&self.later));
                     for done in later {
                         done(false);
                     }
                     continue;
                 }
-                let watch = locked(&self.watches).get(&token).cloned();
+                let watch = locked(&self.watches).get(&event.token).cloned();
                 if let Some(watch) = watch {
-                    watch.ready(flags);
+                    watch.ready(event);
                 }
             }
         }
@@ -191,9 +145,7 @@ impl Loop {
             return;
         }
         locked(&self.later).extend(done);
-        let one = 1u64;
-        // SAFETY: eight bytes of this frame's, which the eventfd adds to its count.
-        unsafe { libc::write(self.wake.as_raw_fd(), std::ptr::from_ref(&one).cast(), 8) };
+        self.set.wake();
     }
 }
 
@@ -204,7 +156,7 @@ struct WatchState {
     read: Option<Done>,
     write: Option<Done>,
     /// What waits for word from elsewhere ([`Watch::told`]), which the descriptor does not give:
-    /// Linux is asked nothing for it.
+    /// the host is asked nothing for it.
     told: Option<Done>,
 }
 
@@ -219,37 +171,19 @@ impl Watch {
     /// Has the loop say when the descriptor is ready for what waits now, once.
     fn arm(&self, state: &WatchState) {
         let Some(fd) = &state.fd else { return };
-        let mut events = libc::EPOLLONESHOT as u32;
-        if state.read.is_some() {
-            events |= (libc::EPOLLIN | libc::EPOLLRDHUP) as u32;
-        }
-        if state.write.is_some() {
-            events |= libc::EPOLLOUT as u32;
-        }
-        if events == libc::EPOLLONESHOT as u32 {
-            return;
-        }
-        let mut event = libc::epoll_event {
-            events,
-            u64: self.token,
-        };
-        // SAFETY: the descriptor is in the set, and the event is read during the call.
-        unsafe {
-            libc::epoll_ctl(
-                self.looped.epoll.as_raw_fd(),
-                libc::EPOLL_CTL_MOD,
-                fd.as_raw_fd(),
-                &mut event,
-            )
-        };
+        (self.looped.set).arm(
+            fd.as_raw_fd(),
+            self.token,
+            state.read.is_some(),
+            state.write.is_some(),
+        );
     }
 
-    fn ready(&self, flags: u32) {
-        let broken = flags & (libc::EPOLLERR | libc::EPOLLHUP) as u32 != 0;
+    fn ready(&self, event: &poll::Event) {
         let (read, write) = {
             let mut state = locked(&self.state);
-            let reads = broken || flags & (libc::EPOLLIN | libc::EPOLLRDHUP) as u32 != 0;
-            let writes = broken || flags & libc::EPOLLOUT as u32 != 0;
+            let reads = event.broken || event.read;
+            let writes = event.broken || event.write;
             let read = state.read.take_if(|_| reads);
             let write = state.write.take_if(|_| writes);
             self.arm(&state);
@@ -321,19 +255,12 @@ impl Watch {
     pub(crate) fn abandon(&self) {
         let fd = locked(&self.state).fd.take();
         if let Some(fd) = fd {
-            // SAFETY: the descriptor is in the set until it is closed below.
-            unsafe {
-                libc::epoll_ctl(
-                    self.looped.epoll.as_raw_fd(),
-                    libc::EPOLL_CTL_DEL,
-                    fd.as_raw_fd(),
-                    std::ptr::null_mut(),
-                )
-            };
+            self.looped.set.remove(fd.as_raw_fd());
         }
         self.cancel();
     }
 
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn handle(&self) -> Option<RawFd> {
         locked(&self.state).fd.as_ref().map(AsRawFd::as_raw_fd)
     }
@@ -362,24 +289,10 @@ impl Busy {
         {
             return Err(io::Error::last_os_error());
         }
+        poll::quiet(fd.as_raw_fd())?;
         let token = looped.next.fetch_add(1, Ordering::Relaxed);
-        let mut event = libc::epoll_event {
-            events: libc::EPOLLONESHOT as u32,
-            u64: token,
-        };
-        // SAFETY: both descriptors are open, and the event is read during the call. Nothing is
-        // asked of it yet: it is armed for each thing that waits.
-        if unsafe {
-            libc::epoll_ctl(
-                looped.epoll.as_raw_fd(),
-                libc::EPOLL_CTL_ADD,
-                fd.as_raw_fd(),
-                &mut event,
-            )
-        } == -1
-        {
-            return Err(io::Error::last_os_error());
-        }
+        // Nothing is asked of it yet: it is armed for each thing that waits.
+        looped.set.add(fd.as_raw_fd(), token)?;
         let watch = Arc::new(Watch {
             token,
             looped,
@@ -453,21 +366,14 @@ fn listen(watch: Arc<Watch>, heard: Hears) -> io::Result<()> {
     )
 }
 
-/// Writes to a socket, or to another descriptor, without the signal Linux raises for one whose
-/// other side is gone.
+/// Writes to a socket, or to another descriptor, without the signal the host raises for one
+/// whose other side is gone.
 pub(crate) fn put(fd: RawFd, from: *const u8, length: usize) -> Result<usize, i32> {
     // SAFETY: the bytes are the caller's, as many as said.
-    let sent = unsafe {
-        libc::send(
-            fd,
-            from.cast(),
-            length,
-            libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
-        )
-    };
+    let sent = unsafe { libc::send(fd, from.cast(), length, poll::SEND) };
     match checked(sent) {
         // SAFETY: as above.
-        Err(libc::ENOTSOCK) => checked(unsafe { libc::write(fd, from.cast(), length) }),
+        Err(poll::errno::ENOTSOCK) => checked(unsafe { libc::write(fd, from.cast(), length) }),
         sent => sent,
     }
 }
@@ -506,15 +412,7 @@ fn unix_address(path: &Path) -> Option<(libc::sockaddr_un, libc::socklen_t)> {
 
 /// A new Unix stream socket of this process's, which does not wait in calls when `at_once`.
 fn unix_socket(at_once: bool) -> io::Result<OwnedFd> {
-    let kind =
-        libc::SOCK_STREAM | libc::SOCK_CLOEXEC | if at_once { libc::SOCK_NONBLOCK } else { 0 };
-    // SAFETY: plain values.
-    let fd = unsafe { libc::socket(libc::AF_UNIX, kind, 0) };
-    if fd == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: made just now, and this function's own.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    poll::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0, at_once)
 }
 
 fn connect_to(fd: RawFd, path: &Path) -> io::Result<()> {
@@ -550,12 +448,49 @@ fn wait_for_room(fd: &OwnedFd) {
 /// it, where the namespace maps root. `None` where it does not: there Linux shows root and every
 /// other user the namespace does not map as one user, the overflow user, so who connected cannot
 /// tell the service apart ([`kept_by`]).
+#[cfg(target_os = "linux")]
 fn root_here() -> Option<u32> {
     root_in(&std::fs::read_to_string("/proc/self/uid_map").ok()?)
 }
 
+/// macOS's option of a local socket that says the process id of the other side
+/// (`<sys/un.h>`: `SOL_LOCAL`, `LOCAL_PEERPID`).
+#[cfg(target_os = "macos")]
+const SOL_LOCAL: libc::c_int = 0;
+#[cfg(target_os = "macos")]
+const LOCAL_PEERPID: libc::c_int = 2;
+
+/// The process id of the other side of the connected local socket `fd`.
+#[cfg(target_os = "macos")]
+fn peer_process(fd: RawFd) -> Option<libc::pid_t> {
+    let mut pid: libc::pid_t = 0;
+    let mut length = size_of::<libc::pid_t>() as libc::socklen_t;
+    // SAFETY: room of the size given.
+    let asked = unsafe {
+        libc::getsockopt(
+            fd,
+            SOL_LOCAL,
+            LOCAL_PEERPID,
+            std::ptr::from_mut(&mut pid).cast(),
+            &mut length,
+        )
+    };
+    (asked == 0 && pid > 0).then_some(pid)
+}
+
+/// Whether the other side, `pid` of `user`, is the host's service on macOS. The service there is
+/// not root: it is the user's own launchd agent, and it is the program that started this
+/// process in its sandbox, which this process ends with. So it is this process's parent while
+/// that lives (launchd, process 1, takes a process whose parent ended, and is nobody's service),
+/// and of this process's own user.
+#[cfg(target_os = "macos")]
+fn is_service(pid: Option<libc::pid_t>, user: u32, parent: libc::pid_t, own: u32) -> bool {
+    parent > 1 && pid == Some(parent) && user == own
+}
+
 /// Who root is inside a namespace of the user map `map` (`/proc/<pid>/uid_map`), where it maps
 /// root.
+#[cfg(target_os = "linux")]
 fn root_in(map: &str) -> Option<u32> {
     map.lines().find_map(|line| {
         let mut words = line.split_whitespace().map(|word| word.parse::<u32>().ok());
@@ -574,31 +509,23 @@ fn root_in(map: &str) -> Option<u32> {
 /// be asked, nobody is the service. The service's place is also in a folder that only it can
 /// write to.
 fn kept_by(fd: RawFd, keeper: Keeper) -> bool {
-    let mut who = libc::ucred {
-        pid: 0,
-        uid: u32::MAX,
-        gid: u32::MAX,
+    let Some(user) = poll::peer_user(fd) else {
+        return false;
     };
-    let mut length = size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: room of the size given.
-    let known = unsafe {
-        libc::getsockopt(
-            fd,
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            std::ptr::from_mut(&mut who).cast(),
-            &mut length,
-        )
-    } == 0;
-    known
-        && match keeper {
-            // SAFETY: the call only answers.
-            Keeper::User => who.uid == unsafe { libc::geteuid() },
-            Keeper::Service => match root_here() {
-                Some(root) => who.uid == root,
-                None => crate::pressure::service_at(fd) == Some(true),
-            },
-        }
+    match keeper {
+        // SAFETY: the call only answers.
+        Keeper::User => user == unsafe { libc::geteuid() },
+        #[cfg(target_os = "linux")]
+        Keeper::Service => match root_here() {
+            Some(root) => user == root,
+            None => crate::pressure::service_at(fd) == Some(true),
+        },
+        #[cfg(target_os = "macos")]
+        // SAFETY: the calls only answer.
+        Keeper::Service => is_service(peer_process(fd), user, unsafe { libc::getppid() }, unsafe {
+            libc::geteuid()
+        }),
+    }
 }
 
 /// Connects `link` to the program of `program`, whose word `returns` hears. The connect does not
@@ -754,7 +681,7 @@ fn read_when(watch: &Arc<Watch>, link: Arc<Link>, to: usize, room: usize) -> io:
                 })
                 .flatten();
             match got {
-                Some(Err(libc::EAGAIN | libc::EINTR)) => {
+                Some(Err(poll::errno::EAGAIN | poll::errno::EINTR)) => {
                     if read_when(&again, link.clone(), to, room).is_err() {
                         link.came(0);
                     }
@@ -776,7 +703,7 @@ fn write_when(watch: &Arc<Watch>, link: Arc<Link>, from: usize, length: usize) -
                 .then(|| again.with(|fd| put(fd, from as *const u8, length)))
                 .flatten();
             match put {
-                Some(Err(libc::EAGAIN | libc::EINTR)) => {
+                Some(Err(poll::errno::EAGAIN | poll::errno::EINTR)) => {
                     if write_when(&again, link.clone(), from, length).is_err() {
                         link.went(0);
                     }
@@ -897,18 +824,8 @@ impl Heard {
     /// the connection to say more over it.
     fn came(self: &Arc<Self>) {
         loop {
-            let taken = self.socket.with(|fd| {
-                // SAFETY: plain values; who connected is not asked for.
-                unsafe {
-                    libc::accept4(
-                        fd,
-                        std::ptr::null_mut(),
-                        std::ptr::null_mut(),
-                        libc::SOCK_CLOEXEC,
-                    )
-                }
-            });
-            let Some(Ok(taken)) = taken.map(|fd| checked(fd as isize)) else {
+            let taken = self.socket.with(|fd| poll::accept(fd, false));
+            let Some(Ok(taken)) = taken.map(checked) else {
                 return;
             };
             // SAFETY: made just now, and this function's own.
@@ -990,8 +907,8 @@ fn hear_line(watch: Arc<Watch>, heard: Weak<Heard>) -> io::Result<()> {
                         said = true;
                         continue;
                     }
-                    Some(Err(libc::EINTR)) => continue,
-                    Some(Err(libc::EAGAIN)) => {}
+                    Some(Err(poll::errno::EINTR)) => continue,
+                    Some(Err(poll::errno::EAGAIN)) => {}
                     Some(Err(_)) => open = false,
                 }
                 break;
@@ -1086,8 +1003,8 @@ impl Listening {
             match checked(got) {
                 Ok(0) => return Err(io::ErrorKind::NotConnected.into()),
                 Ok(_) => asked = true,
-                Err(libc::EINTR) => {}
-                Err(libc::EAGAIN) => break,
+                Err(poll::errno::EINTR) => {}
+                Err(poll::errno::EAGAIN) => break,
                 Err(error) => return Err(io::Error::from_raw_os_error(error)),
             }
         }
@@ -1096,7 +1013,7 @@ impl Listening {
         }
         match put(fd, &ROOM, 1) {
             // A word it has not read yet says the same.
-            Ok(_) | Err(libc::EAGAIN) => Ok(true),
+            Ok(_) | Err(poll::errno::EAGAIN) => Ok(true),
             Err(error) => Err(io::Error::from_raw_os_error(error)),
         }
     }
@@ -1107,6 +1024,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn fr49_root_is_told_by_its_user_only_where_the_namespace_maps_it() {
         // The host's own namespace, and one that maps root to itself.
         assert_eq!(root_in("         0          0 4294967295\n"), Some(0));
@@ -1119,27 +1037,38 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn fr49_in_a_container_nobody_is_the_service_unless_its_starter_says_so() {
         // No starter gave this test a socket to ask over: whoever is at the other end, the
         // starter's word is missing, and no user's word stands in for it.
-        let mut ends = [0; 2];
-        // SAFETY: `ends` has room for both.
-        let made = unsafe {
-            libc::socketpair(
-                libc::AF_UNIX,
-                libc::SOCK_STREAM | libc::SOCK_CLOEXEC,
-                0,
-                ends.as_mut_ptr(),
-            )
-        };
-        assert_eq!(made, 0);
-        // SAFETY: made just now, and this test's own.
-        let (one, _other) =
-            unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+        let (one, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let one = OwnedFd::from(one);
         assert_eq!(crate::pressure::service_at(one.as_raw_fd()), None);
         if root_here().is_none() {
             assert!(!kept_by(one.as_raw_fd(), Keeper::Service));
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn fr48_on_macos_the_service_is_the_launchd_agent_that_started_the_kernel() {
+        assert!(is_service(Some(700), 501, 700, 501));
+        // Root is not the service on macOS, nor is another program of the same user.
+        assert!(!is_service(Some(700), 0, 700, 501));
+        assert!(!is_service(Some(701), 501, 700, 501));
+        // Once the starter ended, launchd is the parent and nobody is the service.
+        assert!(!is_service(Some(1), 501, 1, 501));
+        assert!(!is_service(None, 501, 700, 501));
+        // A program of this test's own, at the other end, is not this test's parent.
+        let (one, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let one = OwnedFd::from(one);
+        // SAFETY: the call only answers.
+        assert_eq!(
+            peer_process(one.as_raw_fd()),
+            Some(unsafe { libc::getpid() })
+        );
+        assert!(!kept_by(one.as_raw_fd(), Keeper::Service));
+        assert!(kept_by(one.as_raw_fd(), Keeper::User));
     }
 
     #[test]

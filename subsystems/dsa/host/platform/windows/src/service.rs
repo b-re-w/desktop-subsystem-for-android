@@ -588,7 +588,7 @@ fn create_kernel_android(
     let (config, sid) = (host.config, host.sid);
     let user = config.user_vm(sid).map_err(|e| e.to_string())?;
     let (base, owner) = (user.config, sid.to_string());
-    let next_boot = HostedBoot {
+    let next_boot = HostedBoot(dsa_host_vm::kernel_boot::HostedBoot {
         id: user.vm_name.clone(),
         store: host.updates.map(|updates| Arc::clone(&updates.store)),
         configured: config
@@ -613,8 +613,9 @@ fn create_kernel_android(
         )),
         user_disks: crate::hosted_disks::user_disk_folder(&base.data_disk),
         data_disk_size_gb: user.data_disk_size_gb,
-    };
-    eprintln!("{}", next_boot.verifier.describe_key());
+        make_sparse: crate::disk_return::make_sparse,
+    });
+    eprintln!("{}", next_boot.0.verifier.describe_key());
     let (store, key_owner) = (settings_store(config), sid.to_string());
     // The data disk's key comes from the KeyMint root key the user's credential store keeps,
     // which the computer's hardware seals.
@@ -675,91 +676,21 @@ fn create_kernel_android(
 }
 
 /// What each start of a user's Android whose kernel is a program of this host boots
-/// (`dsa_host_core::hosted_boot`).
-struct HostedBoot {
-    /// The user's name for their Android, which the log goes by.
-    id: String,
-    store: Option<Arc<dsa_host_core::update::store::ImageStore>>,
-    /// The image folder the configuration names, without an update store.
-    configured: Option<std::path::PathBuf>,
-    rules: dsa_host_core::image_files::ImageRulesOwned,
-    images: Arc<DirectMappedImages>,
-    verifier: dsa_host_vm::verified_boot::Verifier,
-    /// The folder of the user's disk.
-    user_disks: std::path::PathBuf,
-    data_disk_size_gb: u32,
-}
+/// ([`dsa_host_vm::kernel_boot`]), in the configuration's terms: the image current now, and the
+/// whole of this computer's memory and processors, which the kernel takes from Windows only as
+/// Android uses them.
+struct HostedBoot(dsa_host_vm::kernel_boot::HostedBoot);
 
 impl HostedBoot {
-    /// What the next start boots, from `guest`, the configuration's: the image current now, its
-    /// checked copy of the system disk (made now if it is not yet), the user's disk (made the
-    /// first time), and the whole of this computer's memory and processors, which the kernel
-    /// takes from Windows only as Android uses them.
     fn boot(
         &self,
         mut guest: AndroidVmConfig,
     ) -> Result<crate::kernel_process::KernelBoot, String> {
-        use crate::kernel_process::{KernelBoot, KernelFolder};
-        use dsa_host_core::hosted_boot::{self, IMAGE_FOLDER, USER_FOLDER};
-        use dsa_host_vm::verified_boot::{BootImage, CheckedBoot, MappedCopy};
-        let current = dsa_host_core::update::current::current_image(
-            self.store.as_deref(),
-            self.configured.as_deref(),
-        )?;
-        let version = current
-            .version
-            .clone()
-            .ok_or_else(|| format!("the image in {} names no version", current.dir.display()))?;
-        let files = self.rules.read(&current.dir)?;
-        let (copy, support) = self.images.boot_disk_made(&version, &current.dir)?;
-        let system_disk = files
-            .system_disk
-            .clone()
-            .unwrap_or_else(|| current.dir.join("system.vhdx"));
-        // The host is the guest's bootloader: it checks the image's first files and the copy of
-        // its system disk it is about to boot, and tells the guest how it was booted. An image
-        // that fails is not booted.
-        let image = BootImage {
-            image_dir: &current.dir,
-            kernel: &files.kernel,
-            initrd: files.initrd.as_deref(),
-            system_disk: &system_disk,
-            mapped_copy: Some(MappedCopy {
-                path: &copy.path,
-                disk: &support.system_disk,
-            }),
-        };
-        let remake = || self.images.remake(&version, &current.dir);
-        let verified = match self.verifier.verify_remaking(&image, &remake)? {
-            CheckedBoot::AsGiven(verified) => verified,
-            // The kernel reads nothing but the copy, so a copy that does not pass stops the start.
-            CheckedBoot::OwnDisk { copy_problem, .. } => {
-                self.images.give_up(&version, &copy_problem);
-                return Err(copy_problem);
-            }
-        };
-        eprintln!("{}: {}", self.id, verified.describe());
-        let data_disk = self.user_disks.join(hosted_boot::DATA_FILE);
-        let version_file = data_disk.with_extension("image-version");
-        if let Some(major) = current.android_major {
-            dsa_host_core::data_reset::erase_if_newer(&data_disk, &version_file, major)?;
-        }
-        let data_bytes =
-            crate::hosted_disks::prepare_data_disk(&self.user_disks, self.data_disk_size_gb)?;
-        if let Err(why) = std::fs::write(&version_file, &version) {
-            eprintln!("{}: recording {}: {why}", self.id, version_file.display());
-        }
-        let copy_name = copy
-            .path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| format!("{} has no name the kernel can read", copy.path.display()))?;
-        let cmdline =
-            hosted_boot::kernel_cmdline(&files.kernel_cmdline, &support, copy_name, data_bytes)?;
-        guest.kernel_cmdline = dsa_host_vm::verified_boot::strip_cmdline(&cmdline);
-        guest.kernel = files.kernel;
-        guest.initrd = files.initrd;
-        guest.image_version = Some(version);
+        let image = self.0.boot()?;
+        guest.kernel_cmdline = image.cmdline;
+        guest.kernel = image.kernel;
+        guest.initrd = image.initrd;
+        guest.image_version = Some(image.version);
         // The guest sees this computer's memory and processors as its own. The kernel's memory
         // is an address range it gives pages to only as they are used, so all of it is offered.
         let facts = crate::power::ComputerFacts;
@@ -768,31 +699,13 @@ impl HostedBoot {
         }
         // Every processor of every group, as the kernel's process starts them.
         guest.processors = u32::try_from(dsx_kernel::processors::count()).unwrap_or(u32::MAX);
-        let image_folder = copy
-            .path
-            .parent()
-            .ok_or_else(|| format!("{} is in no folder", copy.path.display()))?
-            .to_path_buf();
-        let say = |line: &str| eprintln!("{}: {line}", self.id);
-        Ok(KernelBoot {
+        Ok(crate::kernel_process::KernelBoot {
             guest,
-            folders: vec![
-                KernelFolder {
-                    name: IMAGE_FOLDER,
-                    path: image_folder,
-                    writable: false,
-                },
-                KernelFolder {
-                    name: USER_FOLDER,
-                    path: self.user_disks.clone(),
-                    writable: true,
-                },
-            ],
-            bootconfig: verified.bootconfig_for_data(&data_disk, &say),
+            folders: image.folders,
+            bootconfig: image.bootconfig,
         })
     }
 }
-
 /// Has `session` use what only a guest in a VM has: ports of its own that the host connects to,
 /// and the file server of the user's shared folders.
 fn reach_into_vm(session: &Session, guest: &crate::vm_listener::VmIdSlot, sid: &str) {

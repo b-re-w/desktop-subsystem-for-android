@@ -11,7 +11,7 @@
 //! guest's kernel has made no packet of it: the host's own network does all of that.
 //!
 //! How the host carries the bytes is its own (`links.mingw.rs`: a named pipe, and
-//! `sockets.mingw.rs`; `links.linux.rs`: a Unix socket, and `sockets.linux.rs`). A program of
+//! `sockets.mingw.rs`; `links.posix.rs`: a Unix socket, and `sockets.posix.rs`). A program of
 //! the host that runs in this process is reached without either ([`served`]).
 
 use crate::datagrams::{Datagrams, Wanted};
@@ -33,27 +33,27 @@ pub use host::open_own;
 /// Says, for a program of the host, that it listens again ([`listens_name`]).
 #[cfg(windows)]
 pub use host::{listening_again, Inside};
-#[cfg(target_os = "linux")]
-#[path = "links.linux.rs"]
+#[cfg(unix)]
+#[path = "links.posix.rs"]
 pub(crate) mod host;
 /// Has the loop that carries the guest's connections say when a descriptor of this process's is
 /// ready to be read, each time, with no thread of its own.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub use host::{hear, Hearing};
 /// Opens a Unix socket of the host for this process's own use, as the guest's connections are
 /// opened, and says, for a program of the host, that it listens again ([`listens_name`]) and,
 /// over what that gives, when it has room again.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub use host::{listening_again, open_own, Listening};
 #[path = "served.rs"]
 pub mod served;
 #[cfg(windows)]
 #[path = "sockets.mingw.rs"]
 pub(crate) mod sockets;
-#[cfg(target_os = "linux")]
-#[path = "sockets.linux.rs"]
+#[cfg(unix)]
+#[path = "sockets.posix.rs"]
 pub(crate) mod sockets;
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, unix)))]
 mod sockets {
     //! No guest process runs on these hosts yet, so there is no socket of one.
     use super::{Link, SocketAddr, UNREACHABLE};
@@ -72,7 +72,7 @@ mod sockets {
         Err(UNREACHABLE)
     }
 }
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, unix)))]
 mod host {
     //! No guest process runs on these hosts yet, so nothing asks for a connection.
     use super::{Link, Program};
@@ -110,7 +110,7 @@ pub const BROKEN: u64 = 16;
 
 /// The kernel's error number for a network that cannot be reached (`ENETUNREACH`).
 #[cfg_attr(
-    any(windows, target_os = "linux"),
+    any(windows, unix),
     expect(dead_code, reason = "the host says why itself")
 )]
 const UNREACHABLE: i32 = 101;
@@ -222,7 +222,7 @@ impl Presence {
 
     /// The program said it listens again.
     #[cfg_attr(
-        not(any(windows, target_os = "linux")),
+        not(any(windows, unix)),
         expect(
             dead_code,
             reason = "only a host with programs that serve the guest hears it"
@@ -471,7 +471,7 @@ fn end_of_head(bytes: &[u8]) -> Option<usize> {
 const ANSWER_HEAD: usize = 12;
 
 #[cfg_attr(
-    not(any(windows, target_os = "linux")),
+    not(any(windows, unix)),
     expect(dead_code, reason = "only a host that carries bytes says how it went")
 )]
 impl Link {
