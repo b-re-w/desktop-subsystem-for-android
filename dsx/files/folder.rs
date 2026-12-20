@@ -24,6 +24,9 @@ mod host;
 #[cfg(target_os = "linux")]
 #[path = "folder.linux.rs"]
 mod host;
+#[cfg(target_os = "macos")]
+#[path = "folder.macos.rs"]
+mod host;
 
 /// Why a call failed: one of Linux's error numbers, which is what the guest is told.
 pub type Errno = u32;
