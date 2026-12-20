@@ -12602,6 +12602,7 @@ class HostProgramDeviceTests(unittest.TestCase):
             ("hal_camera_server", "dsa_host_camera_device"),
             ("hal_sensors_server", "dsa_host_sensors_device"),
             ("mediacodec", "dsa_host_video_device"),
+            ("platform_app", "dsa_host_print_device"),
         ])
         for label in {label for _, label in openers}:
             self.assertIn(f"(typeattributeset dev_type ({label}))", self.SEPOLICY.joinpath("memory.cil").read_text())
@@ -12615,7 +12616,18 @@ class HostProgramDeviceTests(unittest.TestCase):
             [rule] = [line for line in rules if line.split()[0] == f"/dev/host-{name}"]
             drawing = name in ("graphics", "graphics-process")
             self.assertEqual(context.endswith("u:object_r:gpu_device:s0"), drawing, name)
-            self.assertEqual(rule.split()[1], "0666" if drawing else "0600", name)
+            # The agent runs as an app's user of its own: the print node is open to every user,
+            # and the policy keeps it to the agent's domain alone.
+            self.assertEqual(rule.split()[1], "0666" if drawing or name == "print" else "0600", name)
+
+    def test_fr26_pr7_only_the_agent_reaches_the_print_documents_link(self):
+        policy = (self.SEPOLICY / "memory.cil").read_text()
+        openers = re.findall(r"\(allow\s+(\S+)\s+dsa_host_print_device\s+\(\s*chr_file", policy)
+        self.assertEqual(openers, ["platform_app"])
+        self.assertIn("(typeattributeset mlstrustedobject (dsa_host_print_device))", policy)
+        # The agent maps each part's connection.
+        self.assertIn("(allow platform_app self (unix_stream_socket (map)))", policy)
+        self.assertEqual(make_image.HOST_PROGRAM_DEVICES["print"], ("dsa_host_print_device", "0666 system system"))
 
     def test_pr1_every_program_the_guest_asks_for_has_a_device(self):
         asked = set()
@@ -12626,6 +12638,9 @@ class HostProgramDeviceTests(unittest.TestCase):
             asked |= set(re.findall(r'HostStream>\([^,]+, "([^"]+)"', text))
             asked |= set(re.findall(r'HostConnector \{\s*name: "([^"]+)"', text))
             asked |= set(re.findall(r'host::link\("([^"]+)"\)', text))
+        # The agent opens the print documents' link itself.
+        for path in self.GUEST.glob("agent/src/main/kotlin/**/*.kt"):
+            asked |= set(re.findall(r'"/dev/host-([a-z-]+)"', path.read_text(encoding="utf-8")))
         self.assertEqual(asked, set(make_image.HOST_PROGRAM_DEVICES))
 
 
