@@ -8205,7 +8205,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             plat_patched += userfaultfd_getattr_rules(plat_orig)
             # adbd listening on vsock, and the property that starts it.
             plat_patched += "\n" + ADB_POLICY.read_text()
-            # The kernel thread whose devtmpfs nodes nothing uses.
+            # The kernel thread whose devtmpfs nodes nothing uses, and the kernel connecting the
+            # host's log readers to logd.
             plat_patched += "\n" + KERNEL_POLICY.read_text()
             plat_patched += "\n" + POWER_OFF_POLICY.read_text()
             # init mounting a user's ARM translation package over /system.
