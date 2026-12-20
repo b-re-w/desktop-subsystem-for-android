@@ -328,6 +328,32 @@ impl<'a> Image<'a> {
         piece: u64,
         shown: impl Fn(u64) -> bool,
     ) -> Result<Placed, ImageError> {
+        self.place_with(memory, address, piece, shown, true)
+    }
+
+    /// As [`Image::place_around`], in `memory` that holds zeros everywhere `shown` does not say
+    /// the file's bytes are, as memory the host has just committed does: only the file's bytes
+    /// and the places that hold an address are written. A page of the image that starts as
+    /// zeros and that the kernel never writes is then never touched, so the host gives it no
+    /// memory.
+    pub fn place_on_zeros(
+        &self,
+        memory: &mut [u8],
+        address: u64,
+        piece: u64,
+        shown: impl Fn(u64) -> bool,
+    ) -> Result<Placed, ImageError> {
+        self.place_with(memory, address, piece, shown, false)
+    }
+
+    fn place_with(
+        &self,
+        memory: &mut [u8],
+        address: u64,
+        piece: u64,
+        shown: impl Fn(u64) -> bool,
+        clear: bool,
+    ) -> Result<Placed, ImageError> {
         let given = memory.len();
         let memory = memory.get_mut(..self.span()).ok_or(ImageError::TooSmall {
             needed: self.span(),
@@ -346,9 +372,11 @@ impl<'a> Image<'a> {
                 at = next;
             }
         };
-        copied(0, span, &mut |from, to| {
-            memory[from as usize..to as usize].fill(0)
-        });
+        if clear {
+            copied(0, span, &mut |from, to| {
+                memory[from as usize..to as usize].fill(0)
+            });
+        }
         for segment in &self.segments {
             // Checked in parse: the bytes are in the file and the room is inside the span.
             let start = segment.address;

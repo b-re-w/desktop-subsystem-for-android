@@ -2794,8 +2794,9 @@ fn run_from(
     };
     // SAFETY: the pool's view begins with `span` bytes that are committed or the image file's
     // copy-on-write pages, fewer than the pool has, that nothing else uses until the kernel is
-    // entered.
-    let placed = image.place_around(
+    // entered. The pool is new, so what is not the file's holds zeros, and a page of the image
+    // that starts as zeros is left for the kernel to touch first, or never.
+    let placed = image.place_on_zeros(
         unsafe { std::slice::from_raw_parts_mut(memory.address(0), span) },
         address,
         view,
