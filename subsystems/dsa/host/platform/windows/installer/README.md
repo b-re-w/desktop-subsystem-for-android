@@ -121,6 +121,12 @@ copies only `setup.exe` itself, because the package is embedded in it.)
   product to Windows Installer, so it replaces the one before it rather than repairing it.
   `msiexec /i dsa-<version>.msi REINSTALL=ALL REINSTALLMODE=vamus` does the same for a newer
   build, and repairs the build that is installed when it is the same package.
+- Removes the Hyper-V socket registrations of versions that ran Android in a VM, under
+  `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices`,
+  on every installation, upgrade, repair and uninstall. Those versions registered their ports
+  there for every user of the computer; DSA registers nothing there now. It removes only DSA's
+  service IDs whose `ElementName` is still the one DSA wrote, so another program's key for the
+  same port stays; a key already gone is not an error.
 - Removes the images, the settings and each user's files only on a real uninstall. A repair
   (`msiexec /fa`, or Repair in Installed apps), a reinstall, a change and an upgrade keep
   them.

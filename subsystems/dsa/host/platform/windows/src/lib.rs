@@ -82,7 +82,7 @@ pub mod data_reset;
 #[cfg(windows)]
 pub mod desktop_shortcuts;
 #[cfg(windows)]
-pub use dsa_host_vm_windows::disk_return;
+pub mod earlier_registrations;
 #[cfg(windows)]
 pub use dsx_files::file_share::host as file_share;
 #[cfg(windows)]

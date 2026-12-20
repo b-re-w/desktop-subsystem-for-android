@@ -25,6 +25,9 @@
 //!                                  from the old files, and starts the service and the window
 //!                                  managers again (the service runs it to restart into files
 //!                                  setup replaced under it)
+//! dsa-hostd remove-hvsocket-registrations
+//!                                  removes the Hyper-V socket registrations of versions that
+//!                                  ran Android in a VM (the installer runs it every time)
 //! dsa-hostd install-image <folder> [<config.json>]
 //!                                  installs the Android image in <folder> (a signed
 //!                                  images.json and its files) through the update checks, for
@@ -89,7 +92,7 @@ mod windows_host {
                          dsa-hostd remove-machine-data <folder> | dsa-hostd remove-user-data | \
                          dsa-hostd stop-programs <folder> | dsa-hostd start-window-managers | \
                          dsa-hostd hold-service | dsa-hostd release-service [--start] | \
-                         dsa-hostd restart-service | \
+                         dsa-hostd restart-service | dsa-hostd remove-hvsocket-registrations | \
                          dsa-hostd install-image <folder> [<config.json>] | \
                          dsa-hostd check-setup <folder> [<config.json>]";
 
@@ -194,6 +197,28 @@ mod windows_host {
                 release_service(true)
             }
             [mode] if mode == "restart-service" => restart_service(),
+            // Versions that ran Android in a VM registered its Hyper-V socket ports for the
+            // whole machine.
+            [mode] if mode == "remove-hvsocket-registrations" => {
+                use dsa_host_windows::earlier_registrations::{
+                    remove_earlier_registrations, Removal,
+                };
+                let (done, failed) = remove_earlier_registrations();
+                for removal in done {
+                    match removal {
+                        Removal::Removed(guid) => eprintln!("removed the registration of {guid}"),
+                        Removal::NotOurs(guid, name) => eprintln!(
+                            "left the registration of {guid}: another program's ({})",
+                            name.as_deref().unwrap_or("no name")
+                        ),
+                        Removal::Absent(_) => {}
+                    }
+                }
+                for why in failed {
+                    eprintln!("{why}");
+                }
+                Ok(())
+            }
             [mode, folder] if mode == "check-setup" => check_setup(folder, None),
             [mode, folder, config] if mode == "check-setup" => check_setup(folder, Some(config)),
             [mode, folder] if mode == "install-image" => install_image(folder, None),
