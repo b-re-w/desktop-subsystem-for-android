@@ -417,7 +417,7 @@ fn fill(disk: &mut [u8], parts: &[Partition]) {
     fill_with(disk, parts, &ext4(len));
 }
 
-/// [`fill`], with `ext4` in `userdata`.
+/// [`fill`], with `ext4` in `userdata`; a disk without `super` leaves it out.
 fn fill_with(disk: &mut [u8], parts: &[Partition], ext4: &[u8]) {
     let part = |name: &str| parts.iter().find(|p| p.name == name).unwrap().clone();
     let put = |disk: &mut [u8], at: u64, len: u64, byte: u8| {
@@ -433,8 +433,10 @@ fn fill_with(disk: &mut [u8], parts: &[Partition], ext4: &[u8]) {
     let metadata = part("metadata");
     put(disk, metadata.start, PAGE, 0x22);
     put(disk, metadata.start + 2 * PAGE, PAGE, 0x23);
-    let sup = part("super");
-    disk[sup.start as usize..(sup.start + sup.len) as usize].fill(0x55);
+    // The journal tests' disks have no `super`: the carry never reads it.
+    if let Some(sup) = parts.iter().find(|p| p.name == "super") {
+        disk[sup.start as usize..(sup.start + sup.len) as usize].fill(0x55);
+    }
     let userdata = part("userdata");
     let at = userdata.start as usize;
     disk[at..at + userdata.len as usize].copy_from_slice(ext4);
