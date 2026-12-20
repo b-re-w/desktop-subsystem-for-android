@@ -43,7 +43,9 @@ use windows_sys::Win32::System::Pipes::CreatePipe;
 
 use crate::android_vm::{write_boot_initrd, BootconfigSource, Prerequisite, TransientFile};
 use crate::console_log::{boot_header, ConsoleLog};
-use crate::guest_address::{pipe_name, GuestAddress, KERNEL_CONTAINER};
+use crate::guest_address::{
+    pipe_name, GuestAddress, KERNEL_CONTAINER, LOG_READER, LOG_READER_PATH,
+};
 use crate::guid::Guid;
 use crate::host_config::KernelProcess;
 use crate::vm::AndroidVmConfig;
@@ -234,6 +236,12 @@ fn new_id() -> Result<Guid, String> {
     ))
 }
 
+/// The guest's socket that the host's log readers reach through the kernel's process: logd's
+/// reader socket, as `--reach` gives it.
+fn log_reader(id: Guid) -> String {
+    format!("{}={LOG_READER_PATH}", pipe_name(id, LOG_READER))
+}
+
 /// The kernel program's arguments for one start.
 fn arguments(
     vm: &AndroidVmConfig,
@@ -289,6 +297,8 @@ fn arguments(
         };
         option(link, format!("{device}={pipe}"));
     }
+    // Who reads Android's log reads it from logd through the kernel, with nothing between.
+    option("--reach", log_reader(id));
     arguments.push(vm.kernel.display().to_string());
     // The boot's secret is in the bootconfig at the end of the first files.
     arguments.push(format!(
@@ -651,5 +661,11 @@ mod tests {
     #[test]
     fn pr1_every_start_has_an_id_of_its_own() {
         assert_ne!(new_id().unwrap(), new_id().unwrap());
+    }
+
+    #[test]
+    fn fr21_log_readers_reach_logd_through_the_kernel_of_this_start() {
+        let id = new_id().unwrap();
+        assert_eq!(log_reader(id), format!("dsa.{id}.logdr=/dev/socket/logdr"));
     }
 }
