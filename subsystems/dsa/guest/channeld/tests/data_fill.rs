@@ -5,7 +5,9 @@
 use std::cell::RefCell;
 use std::io;
 
-use dsa_guest_channeld::data_fill::{plan, run, DataVolume, Fill};
+use dsa_guest_channeld::data_fill::{
+    groups_start_unused, plan, run, DataVolume, Fill, RO_COMPAT_GDT_CSUM, RO_COMPAT_METADATA_CSUM,
+};
 
 const BLOCK: u64 = 4096;
 const PARTITION: u64 = (259 << 20) | 3;
@@ -19,6 +21,7 @@ struct Volume {
     blocks: u64,
     grown_to: Vec<u64>,
     refuse: bool,
+    ro_compat: u32,
 }
 
 impl Volume {
@@ -29,6 +32,9 @@ impl Volume {
             blocks: fs_bytes / BLOCK,
             grown_to: Vec::new(),
             refuse: false,
+            // What Android's format gives /data: huge_file, dir_nlink, extra_isize and
+            // metadata_csum, with sparse_super and large_file.
+            ro_compat: 0x1 | 0x2 | 0x8 | 0x20 | 0x40 | RO_COMPAT_METADATA_CSUM,
         }
     }
 }
@@ -44,6 +50,10 @@ impl DataVolume for Volume {
 
     fn blocks(&mut self) -> io::Result<(u64, u64)> {
         Ok((BLOCK, self.blocks))
+    }
+
+    fn ro_compat(&mut self) -> io::Result<u32> {
+        Ok(self.ro_compat)
     }
 
     fn grow(&mut self, blocks: u64) -> io::Result<()> {
@@ -175,4 +185,35 @@ fn nfr9_a_growth_the_kernel_refuses_leaves_data_as_it_was_and_the_boot_goes_on()
     );
     // A block size ext4 never has is refused before anything is asked of the kernel.
     assert!(plan("", PARTITION, (PARTITION, 64 * GIB), (3000, 1)).is_err());
+}
+
+#[test]
+fn nfr9_data_grows_only_when_its_new_groups_start_unwritten() {
+    // With group checksums the kernel adds groups with BLOCK_UNINIT and INODE_UNINIT: no
+    // bitmap of theirs is written. uninit_bg alone gives that, as metadata_csum does.
+    assert!(groups_start_unused(RO_COMPAT_METADATA_CSUM));
+    assert!(groups_start_unused(RO_COMPAT_GDT_CSUM));
+    let mut volume = Volume::new(8 * GIB, 64 * GIB);
+    volume.ro_compat = 0x1 | RO_COMPAT_GDT_CSUM;
+    run("", &mut volume, &|_| {});
+    assert_eq!(volume.grown_to, vec![64 * GIB / BLOCK]);
+    // Without them every group's bitmaps would be written: it is not grown, and says so.
+    let mut volume = Volume::new(8 * GIB, 64 * GIB);
+    volume.ro_compat = 0x1 | 0x2;
+    let (code, lines) = run_logged("", &mut volume);
+    assert_eq!(code, 0);
+    assert!(volume.grown_to.is_empty());
+    assert_eq!(
+        lines.as_slice(),
+        [
+            "disk: /data's file system is left as it is: it has no group checksums (uninit_bg \
+          or metadata_csum), so growing it by 57344 MiB would write both bitmaps of every \
+          group it adds"
+        ]
+    );
+    // A file system that needs no growth is not even read for its features.
+    let mut volume = Volume::new(64 * GIB, 64 * GIB);
+    volume.ro_compat = 0;
+    let (_, lines) = run_logged("", &mut volume);
+    assert!(lines.is_empty());
 }

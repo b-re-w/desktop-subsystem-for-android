@@ -3,19 +3,44 @@
 //! A host that follows its volume gives its numbers for `/data` in the bootconfig
 //! (`androidboot.dsa.data_space`, [`crate::data_disk`]): its kernel grows `/data`'s ext4 online
 //! as it fills, so the file system stays as small as what Android wrote. Without those numbers
-//! nothing grows it, so the file system has to be as large as its partition from the start.
-//! fs_mgr's format makes a new `/data` that large, but a file system that came from elsewhere
-//! can be smaller: Android's data carried from a VM's disk keeps the size the VM's ext4 had,
-//! though the partition it is carried into is larger. Android's fs_mgr has no step that grows
-//! a file system to its partition, so this does it.
+//! nothing grows it, so the file system has to be as large as its partition. A file system can
+//! be smaller: Android's data carried from a VM's disk keeps the size the VM's ext4 had, though
+//! the partition it is carried into is larger, and on a boot on the kernel process a new
+//! `/data` is the image's 8 GiB template ([`crate::data_template`]), so its journal and inode
+//! tables are not sized after the volume. Android's fs_mgr has no step that grows a file
+//! system to its partition, so this does it.
 //!
 //! After `/data` is mounted, init starts [`MODE`] ([`run`]): when the host gave no numbers and
 //! the file system has fewer blocks than its partition holds, it asks ext4 to grow online
 //! (`EXT4_IOC_RESIZE_FS`) to the partition's end. The kernel's own resize does the work in its
 //! journal, a group at a time, and writes the new block count last, so a stop at any moment
 //! leaves a file system that mounts with every file in it: either the old size, or a larger
-//! one. Nothing is copied, and the new groups' inode tables are zeroed with the disk's "write
-//! zeroes", which a disk that is a sparse file keeps as holes.
+//! one. Nothing is copied.
+//!
+//! What the growth writes, as the kernel's resize (`fs/ext4/resize.c`) does it for an ext4 with
+//! group checksums (`uninit_bg` or `metadata_csum`), which every format of Android's has:
+//!
+//! - Every new group starts with `BLOCK_UNINIT` and `INODE_UNINIT` (`ext4_setup_next_flex_gd`):
+//!   its bitmaps are not written, and the kernel reckons them when a block or an inode of the
+//!   group is first taken. With `flex_bg` the bitmaps and inode tables of each flex group (16
+//!   groups, 2 GiB of 4 KiB blocks) lie together in its first group, whose block bitmap is
+//!   written once to mark them (`ext4_alloc_group_tables`, `set_flexbg_block_bitmap`): one
+//!   block per 2 GiB, and the last group's, which ends early. No inode bitmap is written.
+//! - The inode tables are zeroed (`/data` is mounted with `noinit_itable`, so the resize does it
+//!   at once instead of the lazy init thread) with the disk's "write zeroes"
+//!   (`sb_issue_zeroout`): the kernel's disk clears those pages of its host file, and a disk
+//!   that is a sparse file keeps them as holes. Nothing is written into them.
+//! - The descriptors of the new groups (64 bytes each, a block for 64 groups), the superblock,
+//!   and in each new group that holds a backup (groups 1 and the powers of 3, 5 and 7 with
+//!   `sparse_super`) a copy of the superblock and of the descriptor table
+//!   (`setup_new_flex_group_blocks`, `update_backups`); the reserved descriptor blocks there are
+//!   zeroed the same way as the inode tables.
+//!
+//! So growing an 8 GiB ext4 to 1 TiB (8128 new groups) writes 509 block bitmap blocks (2 MiB),
+//! 127 descriptor blocks (508 KiB), and copies into the 10 groups from 81 to 6561 that hold
+//! backups, the largest the whole 128-block table: at most 5 MiB, each block also once through
+//! the journal. An ext4 without group checksums would have both bitmaps of every group written
+//! and its inode tables marked as zeroed: [`run`] does not grow one, and says so.
 //!
 //! Where the kernel is a program of the host, `/data` is the kernel's `hosted_data` over the
 //! ext4, which is mounted under `/mnt/vendor` ([`system::HOSTED_DATA_FOLDER`]): `/data` there
@@ -56,6 +81,8 @@ pub trait DataVolume {
     fn partition(&mut self) -> io::Result<(u64, u64)>;
     /// The file system's block size and its blocks.
     fn blocks(&mut self) -> io::Result<(u64, u64)>;
+    /// The file system's read-only compatible features (`s_feature_ro_compat`).
+    fn ro_compat(&mut self) -> io::Result<u32>;
     /// Grows the mounted file system to `blocks` blocks.
     fn grow(&mut self, blocks: u64) -> io::Result<()>;
 }
@@ -92,8 +119,20 @@ pub fn plan(
     })
 }
 
-/// Grows `/data`'s file system to its partition when [`plan`] says so, and logs what it did
-/// with `say`. Always 0: a file system left as it is still mounts, so the boot goes on.
+/// `RO_COMPAT_GDT_CSUM`: the group descriptors have checksums (`uninit_bg`).
+pub const RO_COMPAT_GDT_CSUM: u32 = 0x0010;
+/// `RO_COMPAT_METADATA_CSUM`: all the metadata has checksums, the group descriptors too.
+pub const RO_COMPAT_METADATA_CSUM: u32 = 0x0400;
+
+/// Whether groups an online resize adds to a file system with read-only features `ro_compat`
+/// start uninitialized: the kernel does it when its group descriptors have checksums.
+pub fn groups_start_unused(ro_compat: u32) -> bool {
+    ro_compat & (RO_COMPAT_GDT_CSUM | RO_COMPAT_METADATA_CSUM) != 0
+}
+
+/// Grows `/data`'s file system to its partition when [`plan`] says so and its new groups start
+/// uninitialized ([`groups_start_unused`]), and logs what it did with `say`. Always 0: a file
+/// system left as it is still mounts, so the boot goes on.
 pub fn run(numbers: &str, volume: &mut dyn DataVolume, say: &dyn Fn(&str)) -> i32 {
     let planned = (|| {
         let mounted_from = volume
@@ -107,6 +146,18 @@ pub fn run(numbers: &str, volume: &mut dyn DataVolume, say: &dyn Fn(&str)) -> i3
             .map_err(|e| format!("its size could not be read: {e}"))?;
         plan(numbers, mounted_from, partition, blocks).map(|fill| (fill, blocks.0))
     })();
+    let planned = match planned {
+        Ok((Fill::Grow { from, blocks }, block_bytes)) => match volume.ro_compat() {
+            Ok(features) if groups_start_unused(features) => planned,
+            Ok(_) => Err(format!(
+                "it has no group checksums (uninit_bg or metadata_csum), so growing it by {} \
+                 MiB would write both bitmaps of every group it adds",
+                ((blocks - from) * block_bytes) >> 20
+            )),
+            Err(e) => Err(format!("its features could not be read: {e}")),
+        },
+        other => other,
+    };
     match planned {
         Ok((Fill::Grow { from, blocks }, block_bytes)) => match volume.grow(blocks) {
             Ok(()) => say(&format!(
@@ -195,6 +246,16 @@ pub mod system {
             // /data is mounted with minixdf, so the blocks statfs gives are all of the file
             // system's, its own metadata's too.
             Ok((stat.f_bsize as u64, stat.f_blocks as u64))
+        }
+
+        fn ro_compat(&mut self) -> io::Result<u32> {
+            use std::os::unix::fs::FileExt;
+            // The superblock is at 1 KiB; its read-only features 0x64 bytes into it. A read of
+            // the partition sees what the mounted ext4 last wrote there: its superblock's
+            // buffer is the partition's own cache.
+            let mut word = [0u8; 4];
+            File::open(USERDATA)?.read_exact_at(&mut word, 1024 + 0x64)?;
+            Ok(u32::from_le_bytes(word))
         }
 
         fn grow(&mut self, blocks: u64) -> io::Result<()> {
