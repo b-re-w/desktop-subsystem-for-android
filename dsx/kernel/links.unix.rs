@@ -453,10 +453,39 @@ fn root_here() -> Option<u32> {
     root_in(&std::fs::read_to_string("/proc/self/uid_map").ok()?)
 }
 
-/// macOS has no user namespaces: root is root.
+/// macOS's option of a local socket that says the process id of the other side
+/// (`<sys/un.h>`: `SOL_LOCAL`, `LOCAL_PEERPID`).
 #[cfg(target_os = "macos")]
-fn root_here() -> Option<u32> {
-    Some(0)
+const SOL_LOCAL: libc::c_int = 0;
+#[cfg(target_os = "macos")]
+const LOCAL_PEERPID: libc::c_int = 2;
+
+/// The process id of the other side of the connected local socket `fd`.
+#[cfg(target_os = "macos")]
+fn peer_process(fd: RawFd) -> Option<libc::pid_t> {
+    let mut pid: libc::pid_t = 0;
+    let mut length = size_of::<libc::pid_t>() as libc::socklen_t;
+    // SAFETY: room of the size given.
+    let asked = unsafe {
+        libc::getsockopt(
+            fd,
+            SOL_LOCAL,
+            LOCAL_PEERPID,
+            std::ptr::from_mut(&mut pid).cast(),
+            &mut length,
+        )
+    };
+    (asked == 0 && pid > 0).then_some(pid)
+}
+
+/// Whether the other side, `pid` of `user`, is the host's service on macOS. The service there is
+/// not root: it is the user's own launchd agent, and it is the program that started this
+/// process in its sandbox, which this process ends with. So it is this process's parent while
+/// that lives (launchd, process 1, takes a process whose parent ended, and is nobody's service),
+/// and of this process's own user.
+#[cfg(target_os = "macos")]
+fn is_service(pid: Option<libc::pid_t>, user: u32, parent: libc::pid_t, own: u32) -> bool {
+    parent > 1 && pid == Some(parent) && user == own
 }
 
 /// Who root is inside a namespace of the user map `map` (`/proc/<pid>/uid_map`), where it maps
@@ -492,7 +521,10 @@ fn kept_by(fd: RawFd, keeper: Keeper) -> bool {
             None => crate::pressure::service_at(fd) == Some(true),
         },
         #[cfg(target_os = "macos")]
-        Keeper::Service => Some(user) == root_here(),
+        // SAFETY: the calls only answer.
+        Keeper::Service => is_service(peer_process(fd), user, unsafe { libc::getppid() }, unsafe {
+            libc::geteuid()
+        }),
     }
 }
 
@@ -1015,6 +1047,28 @@ mod tests {
         if root_here().is_none() {
             assert!(!kept_by(one.as_raw_fd(), Keeper::Service));
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn fr48_on_macos_the_service_is_the_launchd_agent_that_started_the_kernel() {
+        assert!(is_service(Some(700), 501, 700, 501));
+        // Root is not the service on macOS, nor is another program of the same user.
+        assert!(!is_service(Some(700), 0, 700, 501));
+        assert!(!is_service(Some(701), 501, 700, 501));
+        // Once the starter ended, launchd is the parent and nobody is the service.
+        assert!(!is_service(Some(1), 501, 1, 501));
+        assert!(!is_service(None, 501, 700, 501));
+        // A program of this test's own, at the other end, is not this test's parent.
+        let (one, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let one = OwnedFd::from(one);
+        // SAFETY: the call only answers.
+        assert_eq!(
+            peer_process(one.as_raw_fd()),
+            Some(unsafe { libc::getpid() })
+        );
+        assert!(!kept_by(one.as_raw_fd(), Keeper::Service));
+        assert!(kept_by(one.as_raw_fd(), Keeper::User));
     }
 
     #[test]
