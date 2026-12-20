@@ -49,6 +49,7 @@ pub mod arm_translation;
 pub mod binder;
 pub mod cacerts;
 pub mod data_disk;
+pub mod data_fill;
 pub mod data_template;
 pub mod device_ports;
 pub mod dns_redirect;

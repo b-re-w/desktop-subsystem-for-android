@@ -4,8 +4,12 @@
 //! grows it online as it fills, as the host says, so its inode tables, bitmaps and journal
 //! follow what the guest writes, not the host volume the partition is as large as.
 //!
-//! It runs only when the host gave its numbers for `/data` (the boot's bootconfig): a host
-//! that does not follow its volume leaves a wiped partition to fs_mgr, which formats it whole,
+//! It runs when the host gave its numbers for `/data` (the boot's bootconfig), and on a boot on
+//! the kernel process ([`ON_THE_KERNEL`]), whose `/data` keeps only names and attributes in its
+//! ext4: a journal and inode tables sized after the volume would only take the host's disk,
+//! so a new `/data` there is the template too, which `dsa-channeld --data-fill` grows to its
+//! partition once it is mounted ([`crate::data_fill`]), and has the template's journal at any
+//! size. A host that does neither leaves a wiped partition to fs_mgr, which formats it whole,
 //! as before. It writes only a partition fs_mgr would format: one whose first 4 KiB are all
 //! zeros or all ones ([`is_wiped`], as fs_mgr's `partition_wiped` reads it). A partition with
 //! anything else on it is never written. fs_mgr then finds a valid ext4 and mounts it, turning
@@ -28,6 +32,9 @@ use crate::ext4_groups::{self, BlockDevice, Layout, SUPERBLOCK_BYTES, SUPERBLOCK
 pub const MODE: &str = "--data-template";
 /// The template, in the vendor image.
 pub const TEMPLATE: &str = "/vendor/etc/dsa/userdata-8g.img";
+/// The argument init gives [`MODE`] on a boot on the kernel process, in place of the host's
+/// numbers, which that boot has none of.
+pub const ON_THE_KERNEL: &str = "kernel";
 /// How much of the partition's start fs_mgr reads to decide it is wiped.
 pub const WIPED_PROBE: usize = 4096;
 
@@ -335,7 +342,7 @@ pub fn run<T: Read, D: BlockDevice>(
     device: impl FnOnce() -> io::Result<D>,
     say: &dyn Fn(&str),
 ) -> i32 {
-    if crate::data_disk::parse_data_space(numbers).is_none() {
+    if numbers != ON_THE_KERNEL && crate::data_disk::parse_data_space(numbers).is_none() {
         return 0;
     }
     let mut device = match device() {

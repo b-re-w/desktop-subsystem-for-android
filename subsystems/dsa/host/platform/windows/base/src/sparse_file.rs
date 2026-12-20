@@ -42,3 +42,22 @@ pub fn make_sparse(file: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// The size in bytes of the volume that holds `file`, which a user's sparse disk is made as
+/// large as.
+pub fn volume_bytes(file: &Path) -> Result<u64, String> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let folder = file.parent().unwrap_or(file);
+    let path = crate::folder_access::wide(folder);
+    let (mut available, mut total, mut free) = (0u64, 0u64, 0u64);
+    // SAFETY: a NUL-terminated path and three out pointers to u64.
+    let ok = unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut available, &mut total, &mut free) };
+    if ok == 0 {
+        return Err(format!(
+            "reading the size of the volume that holds {}: {}",
+            file.display(),
+            io::Error::last_os_error()
+        ));
+    }
+    Ok(total)
+}

@@ -492,12 +492,18 @@ impl HostedBoot {
         };
         eprintln!("{}: {}", self.id, verified.describe());
         let data_disk = self.user_disks.join(hosted_boot::DATA_FILE);
+        // The disk is as large as the volume it is on, read at each start: the kernel takes its
+        // partition list from the disk's size when it starts, so that is when a volume that grew
+        // can be used, whatever told the host it grew.
+        std::fs::create_dir_all(&self.user_disks)
+            .map_err(|why| format!("creating {}: {why}", self.user_disks.display()))?;
+        let volume_bytes = crate::sparse_file::volume_bytes(&data_disk)?;
         // A user who ran Android in a VM: their apps and data come along at the first start,
         // before the user's disk would be made empty. The key is made for the carrying alone.
         let carried = crate::hosted_disks::carry_vm_data(
             &self.vm_disk,
             &self.user_disks,
-            self.data_disk_size_gb,
+            (self.data_disk_size_gb, volume_bytes),
             current.android_major,
             || user_data_disk_key(&self.owner),
         )?;
@@ -524,8 +530,11 @@ impl HostedBoot {
                 dsa_host_core::hosted_boot::erase_user_disk(&self.user_disks)?;
             }
         }
-        let data_bytes =
-            crate::hosted_disks::prepare_data_disk(&self.user_disks, self.data_disk_size_gb)?;
+        let data_bytes = crate::hosted_disks::prepare_data_disk(
+            &self.user_disks,
+            self.data_disk_size_gb,
+            volume_bytes,
+        )?;
         if let Err(why) = std::fs::write(&version_file, &version) {
             eprintln!("{}: recording {}: {why}", self.id, version_file.display());
         }

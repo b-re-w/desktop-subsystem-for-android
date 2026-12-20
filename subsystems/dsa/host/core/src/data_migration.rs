@@ -19,6 +19,8 @@
 //!   file's own key where Android encrypts it), and the ext4 keeps the rest: names, owners,
 //!   labels, lengths and the room of each file. The blocks that went to host files are left out
 //!   of the disk, so nothing is kept twice. A journal the VM left to replay is replayed first.
+//!   A journal longer than a new `/data`'s ([`crate::hosted_boot::DATA_JOURNAL_BYTES`]) is
+//!   shortened to it, so a carried disk and a new one keep the same journal.
 //! - Each page is encrypted as the kernel writes it: AES-256-XTS, the page's number on the disk
 //!   (16 bytes, little endian) the tweak, under the 64 bytes HMAC-SHA512(the data disk's key,
 //!   the disk's name) gives, the first 32 for the data and the last 32 for the tweaks. A page
@@ -246,6 +248,8 @@ pub struct VmData<'a> {
     pub disk_bytes: u64,
     /// The major Android version of the image about to boot, if known.
     pub image_major: Option<u32>,
+    /// The longest journal `/data`'s ext4 keeps (`crate::hosted_boot::DATA_JOURNAL_BYTES`).
+    pub journal_bytes: u64,
 }
 
 /// What [`carry_once`] did.
@@ -276,6 +280,8 @@ pub struct Carried {
     pub file_bytes: u64,
     /// The transactions of `/data`'s journal replayed, when the VM left it to replay.
     pub journal: Option<u32>,
+    /// `/data`'s journal shortened, from and to these bytes.
+    pub journal_bytes: Option<(u64, u64)>,
     /// The image version the data is from.
     pub version: Option<String>,
     pub took: Duration,
@@ -288,7 +294,7 @@ impl Carried {
         format!(
             "carried Android's data of the VM to the kernel's disk in {:.1} s: misc {}, \
              metadata {:.1} MiB, userdata {:.1} MiB, a disk of {:.1} MiB of which {:.1} MiB \
-             written, {} files with {:.1} MiB in host files{}{}{}",
+             written, {} files with {:.1} MiB in host files{}{}{}{}",
             self.took.as_secs_f64(),
             self.misc
                 .map_or_else(|| "none".to_owned(), |b| format!("{:.1} MiB", mib(b))),
@@ -300,6 +306,13 @@ impl Carried {
             mib(self.file_bytes),
             self.journal.map_or_else(String::new, |n| {
                 format!(", {n} transactions of /data's journal replayed")
+            }),
+            self.journal_bytes.map_or_else(String::new, |(from, to)| {
+                format!(
+                    ", /data's journal shortened from {:.1} to {:.1} MiB",
+                    mib(from),
+                    mib(to)
+                )
             }),
             if self.replayed_log {
                 ", the VM disk's log replayed"
@@ -423,7 +436,7 @@ pub fn carry_once<R: Read + Seek>(
         // them.
         fs::create_dir_all(&making_contents)
             .map_err(|why| format!("creating {}: {why}", making_contents.display()))?;
-        let found = split::split(&mut disk, &userdata, &making_contents)?;
+        let found = split::split(&mut disk, &userdata, &making_contents, from.journal_bytes)?;
         let cipher = {
             let secret = key()?;
             DiskCipher::new(&secret, crate::data_disk::DATA_DISK)
@@ -517,6 +530,10 @@ pub fn carry_once<R: Read + Seek>(
         files: found.files,
         file_bytes: found.bytes,
         journal: found.replay.as_ref().map(|r| r.transactions),
+        journal_bytes: found
+            .journal
+            .as_ref()
+            .map(|s| (s.from * found.block_bytes, s.to * found.block_bytes)),
         version,
         took: started.elapsed(),
     }))

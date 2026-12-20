@@ -14,6 +14,12 @@
 //! A VM that ended uncleanly leaves the last changes to the ext4 in its journal: it is replayed
 //! first ([`dsa_ext4::journal`]), from where it is, and the kernel's disk gets the ext4 as the
 //! replay leaves it, its journal empty.
+//!
+//! The journal keeps at most the length a new `/data` is made with
+//! ([`crate::hosted_boot::DATA_JOURNAL_BYTES`]): the ext4 holds only names and attributes now,
+//! and jbd2 writes its log round the whole journal, so a journal the VM's format sized after a
+//! large volume would come to take that much of the host's disk. A longer one is shortened
+//! ([`journal::shorten`]) and the blocks it gives back are left out of the kernel's disk.
 
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -21,7 +27,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use dsa_ext4::files::{self, Inode, INODE_EA, INODE_INLINE, INODE_VERITY, TYPE_FILE};
-use dsa_ext4::journal::{self, Replay};
+use dsa_ext4::journal::{self, Replay, Shortened};
 use dsa_ext4::{read_descriptors, read_superblock, u32_at, Checksum, Group, Layout};
 
 use crate::gpt::Partition;
@@ -47,9 +53,11 @@ pub(super) struct Split {
     pub block_bytes: u64,
     /// The journal's replay, when the VM left one to do.
     pub replay: Option<Replay>,
-    /// The blocks whose bytes went to host files, `(first, count)`, in order, none touching
-    /// another: the kernel's disk leaves them out.
+    /// The blocks the kernel's disk leaves out, `(first, count)`, in order, none touching
+    /// another: those whose bytes went to host files, and those a shortened journal gave back.
     pub content: Vec<(u64, u64)>,
+    /// The journal shortened, and the blocks of the ext4 that changes.
+    pub journal: Option<Shortened>,
     /// The files carried, and the bytes their host files hold.
     pub files: u64,
     pub bytes: u64,
@@ -101,11 +109,13 @@ fn read_view<F: Read + Seek>(
 }
 
 /// Splits the ext4 in the VM disk's `part`: writes the host file of every regular file in
-/// `contents` and says which blocks those were. The host files are flushed to the host's disk.
+/// `contents` and says which blocks those were, and shortens its journal to `journal_bytes`
+/// when it is longer. The host files are flushed to the host's disk.
 pub(super) fn split<F: Read + Seek>(
     disk: &mut VirtualDisk<F>,
     part: &Partition,
     contents: &Path,
+    journal_bytes: u64,
 ) -> Result<Split, String> {
     let (base, len) = (part.start, part.len);
     let bad = |why: String| format!("the userdata partition's ext4: {why}");
@@ -140,6 +150,15 @@ pub(super) fn split<F: Read + Seek>(
     let groups: Vec<Group> = (0..layout.groups)
         .map(|g| layout.group(&table, g))
         .collect();
+    let shortened = journal::shorten(
+        &layout,
+        &sb,
+        &table,
+        &mut view,
+        journal_bytes / bs,
+        replay.as_ref(),
+    )
+    .map_err(bad)?;
 
     let first_inode = if u32_at(&sb, 0x4C) == 0 {
         11
@@ -160,7 +179,10 @@ pub(super) fn split<F: Read + Seek>(
     let mut found = Split {
         block_bytes: bs,
         replay: None,
-        content: Vec::new(),
+        content: shortened
+            .as_ref()
+            .map_or_else(Vec::new, |s| s.freed.clone()),
+        journal: None,
         files: 0,
         bytes: 0,
     };
@@ -262,13 +284,14 @@ pub(super) fn split<F: Read + Seek>(
     }
     found.content = joined;
     found.replay = replay;
+    found.journal = shortened;
     Ok(found)
 }
 
 /// Makes a chunk of the userdata partition at `at` what the kernel's disk holds there: the
-/// journal's newest copies in place, the superblock and the journal marked replayed, and the
-/// blocks of files' bytes left out (zeros). `cursor` follows the content blocks as the chunks
-/// go on.
+/// journal's newest copies in place, the superblock and the journal marked replayed, the blocks
+/// a shortened journal changes, and the blocks of files' bytes and those the journal gave back
+/// left out (zeros). `cursor` follows the content blocks as the chunks go on.
 pub(super) fn fix_chunk<F: Read + Seek>(
     found: &Split,
     cursor: &mut usize,
@@ -303,6 +326,13 @@ pub(super) fn fix_chunk<F: Read + Seek>(
             replay.clean_superblock(&mut bytes[place..place + bs as usize]);
         }
     }
+    if let Some(shortened) = &found.journal {
+        for (&block, new) in shortened.blocks.range(at / bs..end.div_ceil(bs)) {
+            let place = (block * bs - at) as usize;
+            let n = (bs as usize).min(bytes.len() - place);
+            bytes[place..place + n].copy_from_slice(&new[..n]);
+        }
+    }
     while *cursor < found.content.len() {
         let (start, count) = found.content[*cursor];
         let (from, to) = (start * bs, (start + count) * bs);
@@ -323,11 +353,17 @@ pub(super) fn fix_chunk<F: Read + Seek>(
     Ok(())
 }
 
-/// Whether the chunk at `at` of `len` bytes has a block the journal holds a copy of: it is
-/// read even where the VM's disk has nothing there.
+/// Whether the chunk at `at` of `len` bytes has a block the journal holds a copy of, or one a
+/// shortened journal changes: it is read even where the VM's disk has nothing there.
 pub(super) fn replayed_in(found: &Split, at: u64, len: u64) -> bool {
     let bs = found.block_bytes;
-    found.replay.as_ref().is_some_and(|replay| {
-        (at / bs..(at + len).div_ceil(bs)).any(|block| replay.block(block).is_some())
-    })
+    let blocks = at / bs..(at + len).div_ceil(bs);
+    found
+        .replay
+        .as_ref()
+        .is_some_and(|replay| blocks.clone().any(|block| replay.block(block).is_some()))
+        || found
+            .journal
+            .as_ref()
+            .is_some_and(|s| s.blocks.range(blocks).next().is_some())
 }
