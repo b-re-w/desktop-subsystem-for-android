@@ -341,3 +341,25 @@ fn fr48_an_arm64_image_is_placed_with_arm64s_relocations() {
         Machine::X86_64
     );
 }
+
+#[test]
+fn nfr1_an_image_placed_on_new_memory_leaves_its_zero_pages_untouched() {
+    let bytes = two_parts(0x1000);
+    let image = Image::parse(&bytes).unwrap();
+    // A byte that is not zero stands for a page placing would have touched: memory the host
+    // has just committed is zeros, and a page written with zeros is given memory all the same.
+    let mut memory = vec![0xaau8; image.span()];
+    image
+        .place_on_zeros(&mut memory, 0x4000_0000, 0x1000, |at| at < 0x2000)
+        .unwrap();
+    assert!(memory[..0x2000].iter().all(|byte| *byte == 0xaa));
+    assert_eq!(
+        &memory[0x2000..0x2100],
+        &bytes[0x3000..0x3100],
+        "the file's bytes of a part that is copied are written"
+    );
+    assert!(
+        memory[0x2100..].iter().all(|byte| *byte == 0xaa),
+        "the room after the file's bytes is not written"
+    );
+}
