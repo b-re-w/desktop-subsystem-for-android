@@ -235,10 +235,11 @@ pub fn data_disk_bytes(size_gb: u32, volume_bytes: u64) -> u64 {
 }
 
 /// The size a disk of `now` bytes is grown to at a start, for a volume of `volume_bytes`:
-/// `None` when it is as large as the volume already. A disk never shrinks: its ext4 may use
-/// every block of it.
-pub fn grown_data_bytes(now: u64, size_gb: u32, volume_bytes: u64) -> Option<u64> {
-    let wanted = data_disk_bytes(size_gb, volume_bytes);
+/// `None` when it is as large as the volume already. Only the volume grows a disk: the size
+/// setting is a new disk's least size, and a disk that is there keeps the size it was made
+/// with whatever the setting says now. A disk never shrinks: its ext4 may use every block of it.
+pub fn grown_data_bytes(now: u64, volume_bytes: u64) -> Option<u64> {
+    let wanted = volume_bytes & !((1 << 20) - 1);
     (wanted > now).then_some(wanted)
 }
 
@@ -382,8 +383,10 @@ mod tests {
         assert_eq!(data_disk_bytes(0, 1 << 20), new_data_bytes(0));
         assert_eq!(data_disk_bytes(2048, 931 << 30), 2048 << 30);
         // A disk grows with its volume and never shrinks.
-        assert_eq!(grown_data_bytes(64 << 30, 0, 931 << 30), Some(931 << 30));
-        assert_eq!(grown_data_bytes(931 << 30, 0, 931 << 30), None);
-        assert_eq!(grown_data_bytes(931 << 30, 0, 500 << 30), None);
+        assert_eq!(grown_data_bytes(64 << 30, 931 << 30), Some(931 << 30));
+        assert_eq!(grown_data_bytes(931 << 30, 931 << 30), None);
+        assert_eq!(grown_data_bytes(931 << 30, 500 << 30), None);
+        // The size setting never grows a disk that is there.
+        assert_eq!(grown_data_bytes(2 << 30, 0), None);
     }
 }

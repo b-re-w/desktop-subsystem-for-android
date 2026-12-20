@@ -118,14 +118,14 @@ pub fn open_vm_disk(path: &Path) -> Result<fs::File, String> {
 /// The user's disk in `folder`, made when there is none yet as a sparse file as large as its
 /// volume of `volume_bytes` (`data_disk_bytes`, at least `size_gb` GiB), and grown to the volume
 /// when the volume is larger than it now, with the folder of what `/data`'s files hold beside
-/// it (empty for a new disk); returns its size in bytes, which the kernel's partition list
+/// it (empty for a new disk); the setting does not grow a disk that is there; returns its size in bytes, which the kernel's partition list
 /// follows. The kernel reads the size at each start, which is when a larger volume is used.
 pub fn prepare_data_disk(folder: &Path, size_gb: u32, volume_bytes: u64) -> Result<u64, String> {
     let disk = folder.join(DATA_FILE);
     match fs::metadata(&disk) {
         Ok(found) => {
             dsa_host_core::hosted_boot::prepare_contents(folder, false)?;
-            let Some(bytes) = grown_data_bytes(found.len(), size_gb, volume_bytes) else {
+            let Some(bytes) = grown_data_bytes(found.len(), volume_bytes) else {
                 return Ok(found.len());
             };
             // The file is sparse since it was made: what it grows by takes no room, and reads
