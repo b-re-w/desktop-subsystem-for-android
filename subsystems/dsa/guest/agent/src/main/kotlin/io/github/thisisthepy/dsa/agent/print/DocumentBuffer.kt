@@ -19,16 +19,16 @@ sealed interface Pdf {
 }
 
 /**
- * Memory a layout's document is read into where the host reads it, as much as the document needs.
+ * Memory a layout's document is read into where the host reads it.
  *
- * The slot of the memory the host shares is one piece of room; a document of a link of its own
- * ([io.github.thisisthepy.dsa.agent.platform.AndroidPrintLink]) gets a new part each time the one
- * before is full.
+ * The slot of the memory the host shares is one piece of room. So is the memory of a document's
+ * own link ([io.github.thisisthepy.dsa.agent.platform.AndroidPrintLink]), with room for the
+ * largest document, of which the kernel commits only what is written.
  */
 interface DocumentMemory {
     /**
-     * Room for the next bytes, which goes on where the bytes before ended, or `null` once no more
-     * can be made: the document then goes to the host in pieces.
+     * Room for the next bytes, which goes on where the bytes before ended, or `null` once there is
+     * none: the document then goes to the host in pieces.
      */
     fun room(): ByteBuffer?
 
@@ -53,8 +53,8 @@ private class OneSlot(private val slot: ByteBuffer) : DocumentMemory {
 /**
  * The bytes of one layout's document as the app writes them into its pipe.
  *
- * With [memory] (the agent's mapping of the slot the host named, or the parts of a link of the
- * document's own), each read from the pipe lands in that memory itself: the kernel copies the
+ * With [memory] (the agent's mapping of the slot the host named, or the memory of a link of
+ * the document's own), each read from the pipe lands in that memory itself: the kernel copies the
  * app's bytes out of the pipe straight into the memory the host reads, so the document is written
  * once and no copy of it is kept or sent. Only a document larger than the memory can hold is
  * copied out of it, once, to go to the host in pieces instead. Without memory (an image without
@@ -140,7 +140,7 @@ class DocumentBuffer private constructor(private val memory: DocumentMemory?, pr
         /** How much one read takes when the document is gathered in memory. */
         const val READ_BYTES = 64 * 1024
 
-        /** A document read into [memory], which grows as the document does. */
+        /** A document read into [memory]. */
         fun into(memory: DocumentMemory, max: Long) = DocumentBuffer(memory, max)
     }
 }

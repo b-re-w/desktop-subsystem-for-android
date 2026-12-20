@@ -188,7 +188,7 @@ class AndroidPrintDocument(
         }
         val (source, sink) = pipe[0] to pipe[1]
         // Where the kernel is a program of the host, the layout's slot names the document's own
-        // memory, which the agent makes through the host's `print` link as the document grows.
+        // memory, which the agent makes through the host's `print` link.
         val link = layout.slot?.takeIf { AndroidPrintLink.available() }?.let { AndroidPrintLink(it.regionId) }
         val document = if (link != null) {
             DocumentBuffer.into(link, HostPrinter.MAX_DOCUMENT_BYTES)
@@ -313,7 +313,7 @@ class AndroidPrintDocument(
                 return
             }
             // The document lies in its own memory: the host is told so once the window manager
-            // has every part, or it goes in pieces after all.
+            // filed it, or it goes in pieces after all.
             link.whenFiled { filed ->
                 if (filed) {
                     once.give(WriteResult.Written(pdf, count, written))

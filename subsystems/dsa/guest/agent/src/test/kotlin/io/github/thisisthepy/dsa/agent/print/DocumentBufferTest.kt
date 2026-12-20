@@ -104,25 +104,17 @@ class DocumentBufferTest {
         assertEquals(DocumentBuffer.Step.TOO_LARGE, buffer.fill(pipe::read))
     }
 
-    /** Parts of [size] bytes each, made one at a time when the one before is full, up to [most]. */
-    private class FakeParts(private val size: Int, private val most: Int) : DocumentMemory {
-        val parts = mutableListOf<ByteBuffer>()
+    /** A link's memory of [size] bytes: one piece of room, given back once. */
+    private class FakeLinkMemory(size: Int) : DocumentMemory {
+        val room: ByteBuffer = ByteBuffer.allocate(size)
         var released = 0
 
-        override fun room(): ByteBuffer? {
-            parts.lastOrNull()?.takeIf { it.hasRemaining() }?.let { return it }
-            if (parts.size == most) return null
-            return ByteBuffer.allocate(size).also { parts += it }
-        }
+        override fun room(): ByteBuffer? = room.takeIf { it.hasRemaining() }
 
         override fun copy(size: Long): ByteArray {
-            val out = java.io.ByteArrayOutputStream()
-            for (part in parts) {
-                val written = part.duplicate()
-                written.flip()
-                out.write(ByteArray(written.remaining()).also { written.get(it) })
-            }
-            return out.toByteArray().copyOf(size.toInt())
+            val written = room.duplicate()
+            written.flip()
+            return ByteArray(minOf(size, written.remaining().toLong()).toInt()).also { written.get(it) }
         }
 
         override fun release() {
@@ -131,18 +123,15 @@ class DocumentBufferTest {
     }
 
     @Test
-    fun fr26_pr7_a_document_is_read_into_parts_made_as_it_grows() {
-        val memory = FakeParts(size = 2048, most = 10)
+    fun fr26_pr7_a_document_is_read_straight_into_its_link_memory() {
+        val memory = FakeLinkMemory(size = 64 * 1024)
         val buffer = DocumentBuffer.into(memory, HostPrinter.MAX_DOCUMENT_BYTES)
         val pipe = FakePipe(pieces(pdf, 1000))
         while (buffer.fill(pipe::read) == DocumentBuffer.Step.MORE) Unit
-        // Every read went into a part, and a part was made only once the one before was full.
-        assertTrue(pipe.targets.all { target -> memory.parts.any { it === target } })
-        assertEquals((pdf.size + 2047) / 2048, memory.parts.size)
+        // Every read went into the one memory: no buffer of the agent's own held the document.
+        assertTrue(pipe.targets.all { it === memory.room })
         assertTrue(buffer.inSlot)
         assertEquals(pdf.size.toLong(), (buffer.result() as Pdf.InSlot).size)
-        // Read side by side, the parts are the document.
-        assertArrayEquals(pdf, memory.copy(pdf.size.toLong()))
         assertArrayEquals(pdf, buffer.copied().bytes)
         buffer.revoke()
         buffer.revoke()
@@ -150,8 +139,8 @@ class DocumentBufferTest {
     }
 
     @Test
-    fun fr26_a_document_its_parts_cannot_hold_is_copied_out_once_and_goes_in_pieces() {
-        val memory = FakeParts(size = 2048, most = 1)
+    fun fr26_a_document_its_link_memory_cannot_hold_is_copied_out_once_and_goes_in_pieces() {
+        val memory = FakeLinkMemory(size = 2048)
         val buffer = DocumentBuffer.into(memory, HostPrinter.MAX_DOCUMENT_BYTES)
         val pipe = FakePipe(pieces(pdf, 1000))
         while (buffer.fill(pipe::read) == DocumentBuffer.Step.MORE) Unit
