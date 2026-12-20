@@ -13,7 +13,7 @@ use std::io::Result;
 use std::path::Path;
 
 #[cfg_attr(windows, path = "code.mingw.rs")]
-#[cfg_attr(unix, path = "code.unix.rs")]
+#[cfg_attr(unix, path = "code.posix.rs")]
 pub(crate) mod host;
 
 /// A kernel image file, open for as long as its pages are shown. Nobody may write the file

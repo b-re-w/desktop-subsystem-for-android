@@ -11,7 +11,7 @@
 //! guest's kernel has made no packet of it: the host's own network does all of that.
 //!
 //! How the host carries the bytes is its own (`links.mingw.rs`: a named pipe, and
-//! `sockets.mingw.rs`; `links.unix.rs`: a Unix socket, and `sockets.unix.rs`). A program of
+//! `sockets.mingw.rs`; `links.posix.rs`: a Unix socket, and `sockets.posix.rs`). A program of
 //! the host that runs in this process is reached without either ([`served`]).
 
 use crate::datagrams::{Datagrams, Wanted};
@@ -34,7 +34,7 @@ pub use host::open_own;
 #[cfg(windows)]
 pub use host::{listening_again, Inside};
 #[cfg(unix)]
-#[path = "links.unix.rs"]
+#[path = "links.posix.rs"]
 pub(crate) mod host;
 /// Has the loop that carries the guest's connections say when a descriptor of this process's is
 /// ready to be read, each time, with no thread of its own.
@@ -51,7 +51,7 @@ pub mod served;
 #[path = "sockets.mingw.rs"]
 pub(crate) mod sockets;
 #[cfg(unix)]
-#[path = "sockets.unix.rs"]
+#[path = "sockets.posix.rs"]
 pub(crate) mod sockets;
 #[cfg(not(any(windows, unix)))]
 mod sockets {

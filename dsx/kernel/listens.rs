@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 #[path = "listens.mingw.rs"]
 mod host;
 #[cfg(unix)]
-#[path = "listens.unix.rs"]
+#[path = "listens.posix.rs"]
 mod host;
 #[cfg(not(any(windows, unix)))]
 mod host {

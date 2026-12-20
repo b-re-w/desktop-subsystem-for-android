@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 #[path = "datagrams.mingw.rs"]
 mod host;
 #[cfg(unix)]
-#[path = "datagrams.unix.rs"]
+#[path = "datagrams.posix.rs"]
 mod host;
 #[cfg(not(any(windows, unix)))]
 mod host {
