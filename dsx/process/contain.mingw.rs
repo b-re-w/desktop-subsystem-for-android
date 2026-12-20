@@ -17,8 +17,7 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, LocalFree, DUPLICATE_SAME_ACCESS, ERROR_ALREADY_EXISTS,
-    ERROR_SUCCESS, GENERIC_EXECUTE, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
-    WAIT_ABANDONED, WAIT_OBJECT_0,
+    ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, WAIT_ABANDONED, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W,
@@ -34,7 +33,9 @@ use windows_sys::Win32::Security::{
     DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
     SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_ALL_ACCESS,
 };
-use windows_sys::Win32::Storage::FileSystem::DELETE;
+use windows_sys::Win32::Storage::FileSystem::{
+    DELETE, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+};
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
@@ -380,7 +381,11 @@ impl Container {
         if read != ERROR_SUCCESS {
             return Err(Error::from_raw_os_error(read as i32));
         }
-        let reads = GENERIC_READ | GENERIC_EXECUTE;
+        // The file rights themselves, not GENERIC_*: Windows keeps an inheritable entry with
+        // generic rights as two (the rights mapped for the folder, and the generic ones for what
+        // is below), so the list read back never equals the one asked for and every start would
+        // write it again.
+        let reads = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
         let entry = |rights, inheritance| EXPLICIT_ACCESS_W {
             grfAccessPermissions: rights,
             grfAccessMode: if right == Right::None {
@@ -403,7 +408,7 @@ impl Container {
         // remove what is in it by a right to each file, not by one to the folder.
         let entries = match right {
             Right::Write => &[
-                entry(reads | GENERIC_WRITE, below),
+                entry(reads | FILE_GENERIC_WRITE, below),
                 entry(DELETE, below | INHERIT_ONLY_ACE),
             ][..],
             _ => &[entry(reads, below)],
