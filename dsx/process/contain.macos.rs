@@ -65,14 +65,17 @@ fn profile(folders: &[(PathBuf, Right)]) -> String {
          (allow ipc-posix-shm*)\n\
          (allow network*)\n\
          (allow system-socket)\n\
+         ; The kernel's process checks in its own port, which each guest process looks up to\n\
+         ; be given the kernel's memory.\n\
          (allow mach-register (global-name-prefix \"org.thisisthepy.dsx.kernel.\"))\n\
          (allow mach-lookup\n\
            (global-name-prefix \"org.thisisthepy.dsx.kernel.\")\n\
-           (global-name \"com.apple.SystemConfiguration.configd\")\n\
-           (global-name \"com.apple.SystemConfiguration.DNSConfiguration\")\n\
+           ; getaddrinfo answers the guest's names through mDNSResponder, under either name\n\
+           ; the system gives it.\n\
            (global-name \"com.apple.mDNSResponder\")\n\
            (global-name \"com.apple.dnssd.service\")\n\
-           (global-name \"com.apple.networkd\"))\n\
+           ; res_query reads the host's resolver settings from configd's DNS service.\n\
+           (global-name \"com.apple.SystemConfiguration.DNSConfiguration\"))\n\
          (allow file-read-metadata)\n\
          (allow file-read* file-write-data (literal \"/dev/null\") (literal \"/dev/random\") \
           (literal \"/dev/urandom\"))\n",
@@ -275,5 +278,24 @@ mod tests {
         );
         assert!(text.contains("(subpath \"/Users/a/Library/DSA \\\"data\\\"\")"));
         assert!(!text.contains("(allow file-write* (subpath \"/Applications"));
+    }
+
+    #[test]
+    fn fr52_the_macos_container_looks_up_only_the_services_the_kernel_uses() {
+        let text = profile(&[]);
+        let names: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("(global-name \""))
+            .map(|rest| rest.split('"').next().unwrap_or(rest))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "com.apple.mDNSResponder",
+                "com.apple.dnssd.service",
+                "com.apple.SystemConfiguration.DNSConfiguration"
+            ]
+        );
+        assert!(!text.contains("(allow mach-lookup)"));
     }
 }
