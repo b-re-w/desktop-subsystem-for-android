@@ -110,6 +110,28 @@ service dsa_data_space /vendor/bin/dsa-channeld --data-space ${ro.boot.dsa.data_
     disabled
     stdio_to_kmsg
 
+# /data's file system as large as its partition, when the host gives no numbers for /data and so
+# nothing grows it as it fills. Android's data carried from a VM's disk keeps the size the VM's
+# ext4 had in a larger partition, and fs_mgr has no step that grows a file system. Once /data is
+# mounted, dsa-channeld --data-fill asks ext4 to grow online (EXT4_IOC_RESIZE_FS) to the
+# partition's end, which the kernel does in its journal, so a stop at any moment leaves a file
+# system that mounts with every file in it. It does nothing with the host's numbers (the kernel
+# grows /data as it fills then), nor when /data is mounted through a checkpoint, which would keep
+# a copy of what the growth writes: the next start grows it. It is started, not waited for, since
+# the boot does not need the new room. It runs as root in a domain of its own (channeld.cil),
+# whose one capability is SYS_RESOURCE, which the resize asks for.
+service dsa_data_fill /vendor/bin/dsa-channeld --data-fill ${ro.boot.dsa.data_space:-}
+    user root
+    group root
+    capabilities SYS_RESOURCE
+    seclabel u:r:dsa_data_fill:s0
+    oneshot
+    disabled
+    stdio_to_kmsg
+
+on post-fs-data
+    start dsa_data_fill
+
 # Tells the daemon, which tells the host, that Android has finished booting. A property of the
 # daemon's own, because the policy that lets a vendor process read system properties varies.
 on property:sys.boot_completed=1

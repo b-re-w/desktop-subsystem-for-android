@@ -411,6 +411,63 @@ class ImageLayoutTests(unittest.TestCase):
         main = (here.parent / "channeld" / "src" / "main.rs").read_text()
         self.assertIn("Device::open_unmounted(USERDATA)", main)
 
+    FILL_TYPES_BY_ANDROID = {
+        "16": {"block_device", "userdata_block_device", "system_data_root_file", "vendor_data_file", "labeledfs"},
+        "17": {"block_device", "userdata_block_device", "system_data_root_file", "vendor_data_file", "labeledfs"},
+    }
+
+    def test_nfr9_data_is_grown_to_its_partition_after_it_is_mounted(self):
+        # Android's data carried from a VM's disk keeps the VM's ext4 size in a larger partition,
+        # and fs_mgr grows no file system. Once /data is mounted, a helper asks ext4 to grow
+        # online to the partition's end: with the host's numbers in the bootconfig, which it is
+        # given (empty when there are none), it leaves /data to the kernel, which grows it as it
+        # fills. It is started, not waited for, in a domain of its own whose one capability is
+        # the one the resize asks for.
+        here = Path(__file__).parent
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.FILL_TYPES_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
+                         "give every supported Android release its types here")
+        rc = (here / "dsa-channeld.rc").read_text()
+        self.assertIn("on post-fs-data\n    start dsa_data_fill\n", rc)
+        helper = rc[rc.index("service dsa_data_fill"):]
+        helper = [line.strip() for line in helper[:helper.index("\n\n")].splitlines()]
+        for option in ["service dsa_data_fill /vendor/bin/dsa-channeld --data-fill ${ro.boot.dsa.data_space:-}",
+                       "user root", "capabilities SYS_RESOURCE", "seclabel u:r:dsa_data_fill:s0", "oneshot",
+                       "disabled"]:
+            self.assertIn(option, helper)
+        cil = (here / "sepolicy" / "channeld.cil").read_text()
+        for rule in [
+            "(allow init dsa_data_fill (process (transition siginh rlimitinh)))",
+            "(allow dsa_data_fill dsa_channeld_exec (file (entrypoint read getattr map execute open)))",
+            "(allow dsa_data_fill userdata_block_device (blk_file (open read getattr ioctl)))",
+            "(allowx dsa_data_fill userdata_block_device (ioctl blk_file (0x1272)))",
+            "(allow dsa_data_fill vendor_data_file (dir (search open read getattr ioctl)))",
+            "(allowx dsa_data_fill vendor_data_file (ioctl dir (0x6610)))",
+            "(allow dsa_data_fill labeledfs (filesystem (getattr)))",
+            "(allow dsa_data_fill self (capability (sys_resource)))",
+        ]:
+            self.assertIn(rule, cil)
+        # The helper writes nothing to /data and never opens the partition to write.
+        for line in cil.splitlines():
+            if line.startswith("(allow dsa_data_fill ") and "kmsg" not in line:
+                self.assertNotIn(" write", line, line)
+                self.assertNotIn("dac_", line, line)
+        named = {"block_device", "userdata_block_device", "system_data_root_file", "vendor_data_file", "labeledfs"}
+        for android, types in self.FILL_TYPES_BY_ANDROID.items():
+            with self.subTest(android=android):
+                self.assertEqual(named - types, set(), f"Android {android} does not declare them")
+        source = (here.parent / "channeld" / "src" / "data_fill.rs").read_text()
+        self.assertIn('pub const MODE: &str = "--data-fill";', source)
+        self.assertIn("pub const EXT4_IOC_RESIZE_FS: u32 = 0x4008_6610;", source)
+        self.assertIn('pub const DATA_FOLDER: &str = "/data/vendor";', source)
+        main = (here.parent / "channeld" / "src" / "main.rs").read_text()
+        self.assertIn("data_fill::run(&numbers, &mut SystemData, &say_line)", main)
+        # /data's entry keeps minixdf, so statfs gives every block of the file system.
+        fstab = Path(__file__).with_name("fstab.dsa").read_text()
+        data = next(line.split() for line in fstab.splitlines() if " /data " in line and not line.startswith("#"))
+        self.assertIn("minixdf", data[3].split(","))
+        self.assertIn(" ".join(data), make_image.direct_mapped_fstab(fstab))
+
     def test_fr32_a_root_helper_reads_the_android_id_google_play_services_keep(self):
         # Google Play services refuse their gservices provider to the agent and keep the ID in a
         # file of their app user. AOSP's domain.te has a neverallow that forbids dac_read_search
