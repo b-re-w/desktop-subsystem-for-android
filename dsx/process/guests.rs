@@ -2515,6 +2515,9 @@ mod tests {
     #[test]
     fn fr48_own_pages_that_do_not_lie_together_in_slots_go_as_several_changes() {
         let mut space = slotted_space();
+        // A page is brought from a process that is there: a change that reaches the kernel's
+        // memory waits for the process to have the pieces it needs ([`Space::give_for`]).
+        space.guest = Some(Arc::new(NoProcess));
         space.change(own(0x10000, 1, 6 * PAGE));
         space.change(own(0x20000, 1, 8 * PAGE));
         space.queue.as_ref().unwrap().take();
