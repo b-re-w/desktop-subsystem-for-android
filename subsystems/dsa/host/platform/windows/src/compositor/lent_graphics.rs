@@ -31,8 +31,10 @@ use windows_sys::Win32::System::Threading::GetCurrentProcess;
 /// windows-sys does not name.
 const MEM_COALESCE_PLACEHOLDERS: u32 = 0x0000_0001;
 
-/// A section handle the kernel lent, closed when dropped.
-struct Section(HANDLE);
+/// A section handle the kernel lent, closed when dropped, and the piece's place in the kernel's
+/// memory: what this process says it shows where when the host counts each page that processes
+/// share once (`dsx_memory::views`).
+struct Section(HANDLE, u64);
 
 // SAFETY: a section handle may be used and closed from any thread.
 unsafe impl Send for Section {}
@@ -46,10 +48,11 @@ impl Drop for Section {
     }
 }
 
-/// The sections a kernel lent, as this module keeps them.
-fn sections(handles: Vec<OwnedHandle>) -> Vec<Section> {
+/// The sections a kernel lent, each with its place in the kernel's memory, as this module keeps
+/// them.
+fn sections(handles: Vec<(OwnedHandle, u64)>) -> Vec<Section> {
     (handles.into_iter())
-        .map(|handle| Section(handle.into_raw_handle() as HANDLE))
+        .map(|(handle, place)| Section(handle.into_raw_handle() as HANDLE, place))
         .collect()
 }
 
@@ -69,8 +72,9 @@ struct Window {
     len: u64,
     /// Free placeholders, by offset: their lengths.
     free: BTreeMap<u64, u64>,
-    /// Mapped pieces, by offset: their lengths and sections.
-    mapped: BTreeMap<u64, (u64, Section)>,
+    /// Mapped pieces, by offset: their lengths and sections, and the record of what they show
+    /// (`dsx_memory::views`).
+    mapped: BTreeMap<u64, (u64, Section, dsx_memory::views::Registration)>,
 }
 
 // SAFETY: the reservation is plain address space; the mutex orders every change to it.
@@ -213,7 +217,15 @@ impl Window {
             self.release(offset, length);
             return Err(error);
         }
-        self.mapped.insert(offset, (length, section));
+        // SAFETY: inside the reservation, as checked above.
+        let address = unsafe { self.base.add(offset as usize) } as u64;
+        let shows = dsx_memory::views::register(
+            address,
+            (0..length.div_ceil(dsx_memory::VIEW))
+                .map(|index| dsx_memory::views::Key::Kernel(section.1 + index * dsx_memory::VIEW))
+                .collect(),
+        );
+        self.mapped.insert(offset, (length, section, shows));
         Ok(())
     }
 
@@ -242,7 +254,7 @@ impl Window {
     }
 
     fn unmap(&mut self, offset: u64) {
-        let Some((length, section)) = self.mapped.remove(&offset) else {
+        let Some((length, section, _shows)) = self.mapped.remove(&offset) else {
             return;
         };
         // SAFETY: a view this window mapped; the placeholder is kept for later pieces.
@@ -277,7 +289,7 @@ impl RendererGraphicsMemory {
     /// slots are in the table's units. Nothing of the window is mapped until it is lent.
     pub(super) fn lent(
         window: &DataWindow,
-        first: Vec<OwnedHandle>,
+        first: Vec<(OwnedHandle, u64)>,
         each: u64,
     ) -> io::Result<RendererGraphicsMemory> {
         let mut first = sections(first);
@@ -320,7 +332,7 @@ impl RendererGraphicsMemory {
         &self,
         offset: u64,
         length: u64,
-        parts: Vec<(u64, Vec<OwnedHandle>)>,
+        parts: Vec<(u64, Vec<(OwnedHandle, u64)>)>,
         each: u64,
     ) -> io::Result<()> {
         let mut window = self.window.lock().unwrap_or_else(|e| e.into_inner());
@@ -354,7 +366,7 @@ impl RendererGraphicsMemory {
     pub(super) fn map_lent_unit(
         &self,
         unit: u64,
-        handles: Vec<OwnedHandle>,
+        handles: Vec<(OwnedHandle, u64)>,
         each: u64,
     ) -> io::Result<()> {
         let mut handles = sections(handles);

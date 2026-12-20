@@ -1801,6 +1801,26 @@ struct Mapped {
 
 static MAPPED: AtomicPtr<Mapped> = AtomicPtr::new(std::ptr::null_mut());
 
+/// Held by a thread outside the kernel that reads `MAPPED` ([`memory_views`]), and by the
+/// kernel's end while it lets go of it.
+static MAPPED_READ: Mutex<()> = Mutex::new(());
+
+/// Where this process shows the kernel's memory and the files the kernel shows, for a count of
+/// the host's memory that takes each page processes share once (`dsx_memory::views`): the
+/// pool's pieces and the files in it, the pages the kernel maps a second time, and the views
+/// made for programs of the host that run in this process.
+pub fn memory_views() -> Vec<dsx_memory::views::View> {
+    let mut views = dsx_memory::views::registered_views();
+    // Held so that the kernel's memory does not go while it is read here: the kernel's end
+    // takes it before it lets go of `MAPPED`.
+    let _reading = MAPPED_READ.lock().unwrap_or_else(|held| held.into_inner());
+    if let Some(mapped) = mapped() {
+        views.extend(mapped.memory.views());
+        views.extend(mapped.window.views(&mapped.memory));
+    }
+    dsx_memory::views::joined(views)
+}
+
 fn mapped() -> Option<&'static Mapped> {
     // SAFETY: `MAPPED` points at the value that the `run_with` the calling thread is inside
     // keeps until the kernel has halted.
@@ -3063,7 +3083,10 @@ fn run_from(
     }
     drop(watch);
     SPACES.store(std::ptr::null_mut(), Ordering::Release);
-    MAPPED.store(std::ptr::null_mut(), Ordering::Release);
+    {
+        let _reading = MAPPED_READ.lock().unwrap_or_else(|held| held.into_inner());
+        MAPPED.store(std::ptr::null_mut(), Ordering::Release);
+    }
     FOLDERS.store(std::ptr::null_mut(), Ordering::Release);
     LINKS.store(std::ptr::null_mut(), Ordering::Release);
     NETWORKS.store(std::ptr::null_mut(), Ordering::Release);

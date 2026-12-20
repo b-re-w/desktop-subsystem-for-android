@@ -104,6 +104,22 @@ impl Window {
         }
     }
 
+    /// The pages of `pool` the window shows now, each with its place in the pool, for a count of
+    /// the host's memory ([`crate::views`]). A host whose window maps the pool's own file
+    /// (Linux) keeps no record of which page is where, and counts what processes share itself:
+    /// it says none.
+    pub fn views(&self, pool: &Pool) -> Vec<crate::views::View> {
+        #[cfg(windows)]
+        {
+            self.host.views(&pool.made_places())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = pool;
+            Vec::new()
+        }
+    }
+
     /// Makes the `len` bytes of addresses from `at` show nothing again. Addresses that showed
     /// nothing stay so.
     pub fn hide(&self, at: u64, len: u64) -> Result<()> {

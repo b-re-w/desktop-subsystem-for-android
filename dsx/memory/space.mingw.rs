@@ -226,6 +226,19 @@ impl AddressSpace {
         self.runs.pages()
     }
 
+    /// The views of files this process has now, each with where it begins in its file, for a
+    /// count of the host's memory ([`crate::views`]). The pool's pieces are the pool's to say
+    /// ([`Pool::views`]).
+    pub fn views(&self) -> Vec<crate::views::View> {
+        (self.views.iter())
+            .map(|(&(_, at, _), (view, _))| crate::views::View {
+                address: view.base() as u64,
+                length: view.len().div_ceil(PAGE) * PAGE,
+                key: crate::views::Key::File(at),
+            })
+            .collect()
+    }
+
     /// Applies the kernel's changes, in order, to the compartment `to`.
     ///
     /// A mapping over pages that are attached replaces them. Pages the mapping finds already
