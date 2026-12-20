@@ -60,7 +60,9 @@ function Invoke-SetupButton([string]$Id, [int]$Seconds = 60) {
 
 # Waits for the end of an installation from the setup window, and answers on the way the question
 # setup asks on a computer whose virtualization is off: install, and leave it as it is. A runner
-# is one or the other. The question is a window of its own, which the setup window owns.
+# is one or the other. The question is a window of its own, which the setup window owns. UI
+# Automation shows an owned dialog under its owner's element, not under the desktop, so the
+# setup window's descendants are searched first and the process's other top-level windows after.
 function Wait-SetupInstalled([int]$Seconds = 300) {
     $done = New-Object System.Windows.Automation.PropertyCondition($Auto::AutomationIdProperty, 'DoneButton')
     $without = New-Object System.Windows.Automation.AndCondition(
@@ -73,7 +75,8 @@ function Wait-SetupInstalled([int]$Seconds = 300) {
             $control = $window.FindFirst($Scope::Descendants, $done)
             if ($control -and -not $control.Current.IsOffscreen) { return }
             $sameProcess = New-Object System.Windows.Automation.PropertyCondition($Auto::ProcessIdProperty, $window.Current.ProcessId)
-            foreach ($top in $Auto::RootElement.FindAll($Scope::Children, $sameProcess)) {
+            $tops = @($window) + @($Auto::RootElement.FindAll($Scope::Children, $sameProcess))
+            foreach ($top in $tops) {
                 $answer = $top.FindFirst($Scope::Descendants, $without)
                 if (-not $answer) { continue }
                 Write-Host "setup asked whether to turn virtualization on; installing without it"
