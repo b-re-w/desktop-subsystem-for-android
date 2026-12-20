@@ -6,7 +6,8 @@
 //! finds it through the paths module. The empty disk is made the way a new user's is, and
 //! Android makes its file system at the next start. With a disk there, the data of an old VM
 //! disk is never carried in again. The image store, the system disks and the settings folder are
-//! not touched.
+//! not touched. The disk and the folder beside it that holds what `/data`'s files hold are erased
+//! first; the next start makes them anew.
 
 use std::path::{Path, PathBuf};
 
@@ -69,6 +70,9 @@ impl UserDataReset for GuardedReset {
             }
             None => Vec::new(),
         };
+        if folder.is_dir() {
+            dsa_host_core::hosted_boot::erase_user_disk(&folder)?;
+        }
         self.reset.replace_disk(user)
     }
 }

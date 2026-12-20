@@ -13,6 +13,12 @@
 //!   kernel's disk has no room for it.
 //! - `userdata` goes into the rest. The disk is as large as the size configured for a new disk,
 //!   or larger when the VM's `userdata` needs it.
+//! - `/data` is split as the kernel keeps it ([`split`]): what each regular file holds goes to a
+//!   host file of its own in the contents folder beside the disk
+//!   ([`crate::hosted_boot::CONTENTS_FOLDER`]), as ext4 had it on its disk (encrypted with the
+//!   file's own key where Android encrypts it), and the ext4 keeps the rest: names, owners,
+//!   labels, lengths and the room of each file. The blocks that went to host files are left out
+//!   of the disk, so nothing is kept twice. A journal the VM left to replay is replayed first.
 //! - Each page is encrypted as the kernel writes it: AES-256-XTS, the page's number on the disk
 //!   (16 bytes, little endian) the tweak, under the 64 bytes HMAC-SHA512(the data disk's key,
 //!   the disk's name) gives, the first 32 for the data and the last 32 for the tweaks. A page
@@ -35,6 +41,11 @@
 //! - The image version the VM's data is from is carried beside the new disk, so the rule that
 //!   an older Android does not boot a newer Android's data applies as it did. Data from a newer
 //!   Android than the image to boot is not carried, as the VM's start would have erased it.
+//! - Android's storage keys are wrapped by KeyMint, under the root key the host keeps for the
+//!   user ([`crate::keymint_root`]) and bound to the boot's verified boot state. The kernel's
+//!   start serves the same root key from the same store and checks the image as the VM's start
+//!   did, so the keys open as they did in the VM. The one fact kept per disk, the record that
+//!   the data was once booted unverified ([`crate::unverified_boot`]), is carried with it.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -47,8 +58,13 @@ use sha2::{Digest, Sha512};
 
 use crate::gpt::{self, Partition};
 use crate::host_keys::Secret;
-use crate::hosted_boot::{DATA_FILE, METADATA_BYTES, MISC_BYTES};
+use crate::hosted_boot::{CONTENTS_FOLDER, DATA_FILE, METADATA_BYTES, MISC_BYTES};
+use crate::unverified_boot::unverified_boot_record;
 use crate::vhdx::{ReadAt, Replayed, VirtualDisk};
+
+mod split;
+
+pub use split::content_file;
 
 /// The kernel's unit of encryption, and of what is left a hole.
 pub const PAGE: u64 = 4096;
@@ -106,7 +122,7 @@ pub fn vm_disk_sidecars(vm_disk: &Path) -> Vec<PathBuf> {
         version_file(vm_disk),
         vm_disk.with_extension("fitted-size"),
         vm_disk.with_extension("returned-size"),
-        crate::verified_boot::unverified_boot_record(vm_disk),
+        unverified_boot_record(vm_disk),
     ]
 }
 
@@ -255,6 +271,11 @@ pub struct Carried {
     pub written: u64,
     /// Whether the VM's disk had a log, which was replayed as it was read.
     pub replayed_log: bool,
+    /// The files whose bytes went to host files, and those bytes.
+    pub files: u64,
+    pub file_bytes: u64,
+    /// The transactions of `/data`'s journal replayed, when the VM left it to replay.
+    pub journal: Option<u32>,
     /// The image version the data is from.
     pub version: Option<String>,
     pub took: Duration,
@@ -267,7 +288,7 @@ impl Carried {
         format!(
             "carried Android's data of the VM to the kernel's disk in {:.1} s: misc {}, \
              metadata {:.1} MiB, userdata {:.1} MiB, a disk of {:.1} MiB of which {:.1} MiB \
-             written{}{}",
+             written, {} files with {:.1} MiB in host files{}{}{}",
             self.took.as_secs_f64(),
             self.misc
                 .map_or_else(|| "none".to_owned(), |b| format!("{:.1} MiB", mib(b))),
@@ -275,6 +296,11 @@ impl Carried {
             mib(self.userdata),
             mib(self.disk_bytes),
             mib(self.written),
+            self.files,
+            mib(self.file_bytes),
+            self.journal.map_or_else(String::new, |n| {
+                format!(", {n} transactions of /data's journal replayed")
+            }),
             if self.replayed_log {
                 ", the VM disk's log replayed"
             } else {
@@ -369,13 +395,19 @@ pub fn carry_once<R: Read + Seek>(
         .max(first + userdata.len.next_multiple_of(PAGE));
     fs::create_dir_all(from.folder)
         .map_err(|why| format!("creating {}: {why}", from.folder.display()))?;
-    // What an earlier start left midway is thrown away, and the copy begins again.
+    // What an earlier start left midway is thrown away, and the copy begins again: a disk, and
+    // host files, which mean nothing without the disk they were made with.
     let making = from.folder.join(format!("{DATA_FILE}.new"));
     match fs::remove_file(&making) {
         Err(why) if why.kind() != io::ErrorKind::NotFound => {
             return Err(format!("removing {}: {why}", making.display()))
         }
         _ => {}
+    }
+    let contents = from.folder.join(CONTENTS_FOLDER);
+    let making_contents = from.folder.join(format!("{CONTENTS_FOLDER}.new"));
+    for folder in [&contents, &making_contents] {
+        remove_folder(folder)?;
     }
     let copied = (|| {
         File::create(&making).map_err(|why| format!("creating {}: {why}", making.display()))?;
@@ -387,6 +419,11 @@ pub fn carry_once<R: Read + Seek>(
             .map_err(|why| format!("opening {}: {why}", making.display()))?;
         let write = |why: io::Error| format!("writing {}: {why}", making.display());
         target.set_len(disk_bytes).map_err(write)?;
+        // The files' bytes first, flushed, so the disk that names them is never there without
+        // them.
+        fs::create_dir_all(&making_contents)
+            .map_err(|why| format!("creating {}: {why}", making_contents.display()))?;
+        let found = split::split(&mut disk, &userdata, &making_contents)?;
         let cipher = {
             let secret = key()?;
             DiskCipher::new(&secret, crate::data_disk::DATA_DISK)
@@ -394,30 +431,33 @@ pub fn carry_once<R: Read + Seek>(
         let mut buf = vec![0u8; CHUNK];
         let mut written = 0;
         let slots = [
-            (misc.as_ref(), 0),
-            (Some(&metadata), MISC_BYTES),
-            (Some(&userdata), first),
+            (misc.as_ref(), 0, false),
+            (Some(&metadata), MISC_BYTES, false),
+            (Some(&userdata), first, true),
         ];
-        for (part, slot) in slots {
+        for (part, slot, split) in slots {
             if let Some(part) = part {
-                written += copy_partition(&mut disk, part, slot, &cipher, &mut target, &mut buf)
-                    .map_err(|why| {
-                        format!(
-                            "carrying the {} partition of {} to {}: {why}",
-                            part.name,
-                            from.vm_disk.display(),
-                            making.display()
-                        )
-                    })?;
+                let fix = split.then_some(&found);
+                written +=
+                    copy_partition(&mut disk, part, slot, &cipher, &mut target, &mut buf, fix)
+                        .map_err(|why| {
+                            format!(
+                                "carrying the {} partition of {} to {}: {why}",
+                                part.name,
+                                from.vm_disk.display(),
+                                making.display()
+                            )
+                        })?;
             }
         }
         target.sync_all().map_err(write)?;
-        Ok::<u64, String>(written)
+        Ok::<_, String>((written, found))
     })();
-    let written = match copied {
-        Ok(written) => written,
+    let (written, found) = match copied {
+        Ok(done) => done,
         Err(why) => {
             let _ = fs::remove_file(&making);
+            let _ = fs::remove_dir_all(&making_contents);
             return Err(why);
         }
     };
@@ -433,6 +473,33 @@ pub fn carry_once<R: Read + Seek>(
             _ => {}
         },
     }
+    // KeyMint opens the carried keys under the same root key and the same verified boot as in
+    // the VM, and is let to upgrade the keys of an unverified boot exactly when it was there:
+    // the record that the data was booted unverified goes with the data.
+    let vm_record = unverified_boot_record(from.vm_disk);
+    let carried_record = unverified_boot_record(&data);
+    match fs::read(&vm_record) {
+        Ok(record) => fs::write(&carried_record, record)
+            .map_err(|why| format!("writing {}: {why}", carried_record.display()))?,
+        Err(why) if why.kind() == io::ErrorKind::NotFound => {
+            match fs::remove_file(&carried_record) {
+                Err(why) if why.kind() != io::ErrorKind::NotFound => {
+                    return Err(format!("removing {}: {why}", carried_record.display()))
+                }
+                _ => {}
+            }
+        }
+        Err(why) => return Err(format!("reading {}: {why}", vm_record.display())),
+    }
+    // The host files first: a disk without them is never there, and host files without a disk
+    // are thrown away by the next start, which carries again.
+    fs::rename(&making_contents, &contents).map_err(|why| {
+        format!(
+            "moving {} to {}: {why}",
+            making_contents.display(),
+            contents.display()
+        )
+    })?;
     fs::rename(&making, &data)
         .map_err(|why| format!("moving {} to {}: {why}", making.display(), data.display()))?;
     mark(
@@ -447,6 +514,9 @@ pub fn carry_once<R: Read + Seek>(
         disk_bytes,
         written,
         replayed_log,
+        files: found.files,
+        file_bytes: found.bytes,
+        journal: found.replay.as_ref().map(|r| r.transactions),
         version,
         took: started.elapsed(),
     }))
@@ -461,8 +531,19 @@ fn mark(marker: &Path, record: Record, why: &str) -> Result<(), String> {
     .map_err(|why| format!("writing {}: {why}", marker.display()))
 }
 
+/// Removes `folder` and what it holds, if it is there.
+fn remove_folder(folder: &Path) -> Result<(), String> {
+    match fs::remove_dir_all(folder) {
+        Err(why) if why.kind() != io::ErrorKind::NotFound => {
+            Err(format!("removing {}: {why}", folder.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Copies `part` of `disk` to the kernel's disk `target` at `slot`, each page encrypted and
-/// pages of zeros left out; returns the bytes written.
+/// pages of zeros left out; returns the bytes written. With `split`, the partition is `/data`'s
+/// ext4, which goes as the split leaves it ([`split::fix_chunk`]).
 fn copy_partition<F: Read + Seek>(
     disk: &mut VirtualDisk<F>,
     part: &Partition,
@@ -470,9 +551,11 @@ fn copy_partition<F: Read + Seek>(
     cipher: &DiskCipher,
     target: &mut File,
     buf: &mut [u8],
+    split: Option<&split::Split>,
 ) -> io::Result<u64> {
     let mut written = 0;
     let mut done = 0;
+    let mut cursor = 0;
     while done < part.len {
         let n = (part.len - done).min(buf.len() as u64) as usize;
         let at = part.start + done;
@@ -490,9 +573,13 @@ fn copy_partition<F: Read + Seek>(
                     .is_none_or(|place| place.is_some())
             })
         };
+        let present = present || split.is_some_and(|s| split::replayed_in(s, done, n as u64));
         if present {
             let whole = n.next_multiple_of(PAGE as usize);
             disk.read_exact_at(at, &mut buf[..n])?;
+            if let Some(found) = split {
+                split::fix_chunk(found, &mut cursor, disk, part.start, done, &mut buf[..n])?;
+            }
             buf[n..whole].fill(0);
             written += write_pages(&mut buf[..whole], (slot + done) / PAGE, cipher, target)?;
         }

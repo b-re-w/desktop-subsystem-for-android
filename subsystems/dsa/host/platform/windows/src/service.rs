@@ -519,7 +519,10 @@ impl HostedBoot {
         }
         let version_file = data_disk.with_extension("image-version");
         if let Some(major) = current.android_major {
-            dsa_host_core::data_reset::erase_if_newer(&data_disk, &version_file, major)?;
+            // What the disk's files held goes with it.
+            if dsa_host_core::data_reset::erase_if_newer(&data_disk, &version_file, major)? {
+                dsa_host_core::hosted_boot::erase_user_disk(&self.user_disks)?;
+            }
         }
         let data_bytes =
             crate::hosted_disks::prepare_data_disk(&self.user_disks, self.data_disk_size_gb)?;

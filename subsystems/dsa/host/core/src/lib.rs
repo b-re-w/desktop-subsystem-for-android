@@ -327,6 +327,7 @@ pub mod system_settings;
 pub mod tasks;
 pub use dsx_base::ui_language;
 pub mod ui_text;
+pub mod unverified_boot;
 pub mod update;
 pub mod verified_boot;
 pub mod vhdx;

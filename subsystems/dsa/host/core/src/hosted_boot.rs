@@ -12,6 +12,11 @@
 //!   other ([`data_partitions`]). The kernel encrypts it with the data disk's key
 //!   ([`crate::data_disk`]). It is a sparse file: only what Android writes takes room on the
 //!   host's disk, and what it deletes is given back (`discard`);
+//! - `/data` is the kernel's `hosted_data` over the ext4 in `userdata`: the ext4 keeps the names,
+//!   owners, labels and lengths of the files, and what each regular file holds is a file of its
+//!   own in [`CONTENTS_FOLDER`], beside the disk, encrypted as Android encrypts it. The image's
+//!   mount table for this boot names that folder (`contents=user/contents`), so a file's bytes
+//!   are on the host once, and the disk holds none of them;
 //! - the kernel names the partitions from the command line (`blkdevparts=`), by the names its
 //!   disks have, and Android's first stage finds them below the platform device
 //!   [`PLATFORM_DEVICE`].
@@ -45,6 +50,10 @@ pub const KERNEL_FOLDERS: u32 = 0;
 pub fn shared_folder(folder: &str) -> String {
     format!("share-{folder}")
 }
+
+/// The folder beside [`DATA_FILE`] that holds what `/data`'s regular files hold. The image's
+/// mount table for a boot on the kernel names it as `contents=<USER_FOLDER>/<CONTENTS_FOLDER>`.
+pub const CONTENTS_FOLDER: &str = "contents";
 /// The size of the `misc` partition, which the bootloader messages are kept in.
 pub const MISC_BYTES: u64 = 1 << 20;
 /// The size of the `metadata` partition: the encryption keys' metadata and the checkpoints.
@@ -160,6 +169,57 @@ pub fn kernel_cmdline(
     Ok(words.join(" "))
 }
 
+/// Makes the folder of `/data`'s file contents in the user's disk folder `folder`, which the
+/// kernel's `/data` needs before it mounts. `fresh` is a disk made just now: a folder left from
+/// an earlier disk holds nothing of it, so it starts empty.
+pub fn prepare_contents(folder: &std::path::Path, fresh: bool) -> Result<(), String> {
+    let contents = folder.join(CONTENTS_FOLDER);
+    if fresh {
+        match std::fs::remove_dir_all(&contents) {
+            Err(why) if why.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("emptying {}: {why}", contents.display()))
+            }
+            _ => {}
+        }
+    }
+    std::fs::create_dir_all(&contents)
+        .map_err(|why| format!("creating {}: {why}", contents.display()))
+}
+
+/// Erases the user's Android data in the user's disk folder `folder`: the disk, the files beside
+/// it that describe it, and the contents of `/data`'s files, with whatever a start that ended
+/// midway left of them. The next start makes a new disk, as for a new user.
+pub fn erase_user_disk(folder: &std::path::Path) -> Result<(), String> {
+    let disk = folder.join(DATA_FILE);
+    let files = [
+        disk.clone(),
+        folder.join(format!("{DATA_FILE}.new")),
+        crate::data_migration::version_file(&disk),
+        crate::unverified_boot::unverified_boot_record(&disk),
+    ];
+    for file in &files {
+        match std::fs::remove_file(file) {
+            Err(why) if why.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("removing {}: {why}", file.display()))
+            }
+            _ => {}
+        }
+    }
+    for name in [
+        CONTENTS_FOLDER.to_string(),
+        format!("{CONTENTS_FOLDER}.new"),
+    ] {
+        let contents = folder.join(name);
+        match std::fs::remove_dir_all(&contents) {
+            Err(why) if why.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("removing {}: {why}", contents.display()))
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// The size a new user's disk is made with: `size_gb` GiB, or the least it can be.
 pub fn new_data_bytes(size_gb: u32) -> u64 {
     (u64::from(size_gb) << 30).max(MISC_BYTES + METADATA_BYTES + MIN_USERDATA_BYTES)
@@ -261,5 +321,63 @@ mod tests {
         assert!(kernel_cmdline(IMAGE, &support(), "s.img", 64 << 20).is_err());
         assert!(data_partitions(new_data_bytes(0)).is_ok());
         assert_eq!(new_data_bytes(64), 64 << 30);
+    }
+
+    /// A folder of its own for one test, empty.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("dsa-hosted-boot-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn fr51_the_contents_folder_is_there_and_empty_for_a_new_disk() {
+        let dir = scratch("contents");
+        let contents = dir.join(CONTENTS_FOLDER);
+        prepare_contents(&dir, false).unwrap();
+        assert!(contents.is_dir());
+        std::fs::create_dir_all(contents.join("0")).unwrap();
+        std::fs::write(contents.join("0").join("c"), b"a file's bytes").unwrap();
+        // The disk is the same: what its files hold stays.
+        prepare_contents(&dir, false).unwrap();
+        assert!(contents.join("0").join("c").exists());
+        // A new disk: nothing of an earlier one's files stays.
+        prepare_contents(&dir, true).unwrap();
+        assert!(contents.is_dir());
+        assert_eq!(std::fs::read_dir(&contents).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fr31_erasing_the_users_disk_takes_what_its_files_hold_with_it() {
+        let dir = scratch("erase");
+        let disk = dir.join(DATA_FILE);
+        for file in [
+            disk.clone(),
+            dir.join(format!("{DATA_FILE}.new")),
+            crate::data_migration::version_file(&disk),
+            crate::unverified_boot::unverified_boot_record(&disk),
+        ] {
+            std::fs::write(file, b"x").unwrap();
+        }
+        for name in [
+            CONTENTS_FOLDER.to_string(),
+            format!("{CONTENTS_FOLDER}.new"),
+        ] {
+            std::fs::create_dir_all(dir.join(&name).join("0")).unwrap();
+            std::fs::write(dir.join(&name).join("0").join("c"), b"x").unwrap();
+        }
+        std::fs::write(dir.join("kept"), b"not Android's data").unwrap();
+        erase_user_disk(&dir).unwrap();
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["kept"]);
+        // Again, with nothing there: nothing to do.
+        erase_user_disk(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
