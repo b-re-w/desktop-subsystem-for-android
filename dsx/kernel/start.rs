@@ -2375,6 +2375,14 @@ fn guest_vector_length() -> u64 {
 }
 }
 
+kernel_abi! {
+/// 1 when the kernel's code in the `len` bytes of its memory from byte `at`, which it frees
+/// once it has started, may be written as the rest of its memory is.
+fn code_free(at: u64, len: u64) -> u64 {
+    mapped().map_or(0, |mapped| u64::from(mapped.memory.free_code(at, len).is_ok()))
+}
+}
+
 /// An interrupt waits for the kernel's `processor`: a thread whose code runs on it is brought
 /// back for it, and the processor is brought to it if it runs the kernel's own code. The
 /// kernel's timer calls this from its own thread.

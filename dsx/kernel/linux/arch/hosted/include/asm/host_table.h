@@ -740,6 +740,12 @@ struct hosted_host {
 	 * ARM64: one length for every thread. 0 when a guest thread has no SVE, and on x86-64.
 	 */
 	unsigned long (*guest_vector_length)(void);
+	/*
+	 * Has the kernel's code in the `len` bytes of its memory from byte `at` be written as the rest of
+	 * its memory is: code it frees once it has started, which runs no more. On a host that never lets
+	 * memory be written and run at once, whole pages of the host's. 1, or 0 when the host could not.
+	 */
+	unsigned long (*code_free)(unsigned long at, unsigned long len);
 };
 
 #endif

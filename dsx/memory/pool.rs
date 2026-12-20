@@ -450,6 +450,18 @@ impl Pool {
         Ok(())
     }
 
+    /// Has the kernel's code in the `len` bytes from `at`, which it frees once it has started, be
+    /// the pool's memory again, to be written: on a host that seals code
+    /// ([`Pool::code_grain`]), whole pages of that grain, which run no more. Nothing changes on
+    /// another host, where that code was written in the pool's memory.
+    pub fn free_code(&self, at: u64, len: u64) -> Result<()> {
+        self.check(at, len)?;
+        #[cfg(target_os = "macos")]
+        return self.host.free_code(at, len);
+        #[cfg(not(target_os = "macos"))]
+        Ok(())
+    }
+
     /// Gives the host back the memory of the whole pages from `at` for `len` bytes. What was
     /// in them is lost: they read as zeros, and take host memory again when they are next
     /// touched. A piece of [`crate::VIEW`] bytes that they cover whole is not committed any

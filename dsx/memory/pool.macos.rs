@@ -433,6 +433,40 @@ impl Section {
         Ok(())
     }
 
+    /// Has the pool's own memory at the `len` bytes from `at` again, in place of the pages of the
+    /// kernel's file that [`Section::show_code`] put there, to be read and written: code the
+    /// kernel frees once it has started. What the file's pages held is gone; the pool's pages
+    /// read as they were left, which the kernel overwrites before it uses them.
+    pub(crate) fn free_code(&self, at: u64, len: u64) -> Result<()> {
+        let host_page = mach::host_page();
+        if !self.code || at % host_page != 0 || len % host_page != 0 {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "code is freed in whole pages of the host's, by the process that made the pool",
+            ));
+        }
+        let mut done = 0;
+        while done < len {
+            let byte = at + done;
+            let (index, offset) = ((byte / mach::ENTRY) as usize, byte % mach::ENTRY);
+            let part = (len - done).min(mach::ENTRY - offset);
+            // SAFETY: the range is inside the view, as `Pool` checked; the entry's memory takes
+            // the place of the file's pages there.
+            unsafe {
+                mach::map_at(
+                    self.view.add(byte as usize),
+                    self.entries[index],
+                    offset,
+                    part,
+                    READ_WRITE,
+                    MOST,
+                )?
+            };
+            done += part;
+        }
+        Ok(())
+    }
+
     pub(crate) fn piece(&self, _at: u64) -> Option<(usize, u64)> {
         None
     }
