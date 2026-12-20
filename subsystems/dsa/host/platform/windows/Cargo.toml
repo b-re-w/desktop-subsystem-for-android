@@ -28,7 +28,6 @@ dsa-transport.workspace = true
 dsa-host-core.workspace = true
 # What only the VM structure needs: its rules on every host, and its Windows part (the VM
 # through HCS, its network, devices, disks and Hyper-V sockets).
-dsa-host-vm.workspace = true
 dsa-host-vm-windows.workspace = true
 # What the host shares with the VM's Windows part: GUIDs, pipes, paths and the like.
 dsa-host-windows-base.workspace = true
@@ -232,5 +231,4 @@ dsa-exe-resources = { path = "resources" }
 
 [dev-dependencies]
 dsa-transport = { workspace = true, features = ["conformance"] }
-dsa-host-core = { workspace = true, features = ["conformance"] }
-dsa-host-vm = { workspace = true, features = ["test-images"] }
+dsa-host-core = { workspace = true, features = ["conformance", "test-images"] }

@@ -707,7 +707,6 @@ version = "0.1.0"
 dependencies = [
  "dsa-exe-resources",
  "dsa-host-core",
- "dsa-host-vm",
  "dsa-host-vm-windows",
  "dsa-host-windows-base",
  "dsx-base",

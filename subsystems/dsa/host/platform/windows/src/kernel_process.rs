@@ -47,12 +47,10 @@ use dsx_process::contain::{Contained, Container, Reachable};
 use dsx_process::sign::Signing;
 use windows_sys::Win32::System::Pipes::CreatePipe;
 
-use crate::android_vm::{BootconfigSource, Prerequisite};
 use crate::console_log::{boot_header, ConsoleLog};
 use crate::guest_address::{pipe_name, GuestAddress, KERNEL_CONTAINER};
 use crate::guid::Guid;
 use crate::host_config::KernelProcess;
-use crate::vm::AndroidVmConfig;
 use crate::vm_listener::VmIdSlot;
 use dsa_host_core::boot_initrd::{write_boot_initrd, TransientFile};
 
@@ -83,10 +81,34 @@ pub struct KernelFolder {
     pub writable: bool,
 }
 
+/// The guest one start boots: its kernel and command line, and the memory and processors it
+/// sees.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KernelGuest {
+    /// The kernel `dsa-kernel.exe` runs.
+    pub kernel: PathBuf,
+    /// The image's initial ramdisk, which each start writes again with its own secrets.
+    pub initrd: Option<PathBuf>,
+    pub kernel_cmdline: String,
+    /// The memory the guest sees, in MiB: this computer's, which the kernel takes from Windows
+    /// only as Android uses it.
+    pub memory_mb: u32,
+    /// The processors the guest sees: this computer's.
+    pub processors: u32,
+    /// The version of the image this start boots.
+    pub image_version: Option<String>,
+}
+
+/// Supplies more bootconfig lines (`key = "value"`) for each start of the guest.
+pub type BootconfigSource = Box<dyn FnMut(&KernelGuest) -> String + Send>;
+
+/// Checked before each start: the reason the guest cannot start yet, or `None`.
+pub type Prerequisite = Box<dyn FnMut() -> Option<String> + Send>;
+
 /// What one start boots: the guest, the folders of its disks, and what the bootconfig says of
 /// how the image was checked.
 pub struct KernelBoot {
-    pub guest: AndroidVmConfig,
+    pub guest: KernelGuest,
     pub folders: Vec<KernelFolder>,
     pub bootconfig: String,
 }
@@ -333,7 +355,7 @@ fn folder_arguments(folders: &[KernelFolder], shared: &[(String, PathBuf)]) -> V
 #[allow(clippy::too_many_arguments)]
 fn arguments(
     guest_program: &Path,
-    vm: &AndroidVmConfig,
+    vm: &KernelGuest,
     id: Guid,
     first_files: &Path,
     folders: &[String],

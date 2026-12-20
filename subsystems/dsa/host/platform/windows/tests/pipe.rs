@@ -155,8 +155,7 @@ mod link {
         let kernel = Guid::new(std::process::id(), 1, 2, [3; 8]);
         let guest = GuestAddress::Kernel(kernel, dsa_host_windows::compositor::current_session());
         let slot = VmIdSlot::with(Some(guest));
-        let mut listener =
-            listen_as_service(&slot, &user, guest, 1, "control", Form::Bytes).unwrap();
+        let mut listener = listen_as_service(&slot, &user, guest, "control", Form::Bytes).unwrap();
         let connect = || {
             std::fs::OpenOptions::new()
                 .read(true)

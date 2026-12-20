@@ -15,14 +15,13 @@ mod listen {
     use super::{listen_kernel, listen_kernel_as_service, Form, GuestAddress};
     use crate::vm_listener::VmIdSlot;
 
-    /// [`listen`] for what only the service may serve and only the guest itself may ask for.
-    /// `slot` is where the guest of the user `user` is published: in a VM no other program can
-    /// connect, and a kernel that is a program of this host is told by its process.
+    /// Listens for what only the service may serve and only the guest itself may ask for, as
+    /// its device `device` (`/dev/host-<device>`). `slot` is where the guest of the user `user`
+    /// is published: its kernel is told by its process.
     pub fn listen_as_service(
         slot: &VmIdSlot,
         user: &str,
         guest: GuestAddress,
-        port: u32,
         device: &str,
         form: Form,
     ) -> Result<Box<dyn Listener>, TransportError> {
@@ -30,7 +29,9 @@ mod listen {
             GuestAddress::Kernel(kernel, session) => {
                 listen_kernel_as_service(slot, user, kernel, session, device, form)
             }
-            GuestAddress::Vm(_) => listen(guest, port, device, form),
+            GuestAddress::Vm(vm) => Err(TransportError::Unsupported(format!(
+                "{vm} is the address of a VM, and the service runs Android on its kernel process"
+            ))),
         }
     }
 
