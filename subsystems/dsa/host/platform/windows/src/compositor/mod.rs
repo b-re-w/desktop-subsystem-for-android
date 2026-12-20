@@ -1175,11 +1175,12 @@ impl Compositor {
         let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
+        let vm = self.vm_id_slot.clone();
         thread::Builder::new()
             .name("dsa-wm-print-jobs".into())
             .spawn(move || {
                 let printer = Arc::new(print::WindowsPrinter::new(dsa_host_core::IDENTITY.guest));
-                print::serve(connector, printer, stop, logger);
+                print::serve(connector, printer, vm, stop, logger);
             })
             .map_err(|e| {
                 note(
