@@ -37,6 +37,12 @@ impl Host for ThisHost {
     fn file_at(pool: &Pool, at: u64) -> Option<(u32, u64)> {
         pool.file_at(at)
     }
+
+    /// As on Windows. A host page holds four of the guest's, so only the whole host pages inside
+    /// the range are shut ([`Pool::shut`]): shutting one would shut its neighbours too.
+    fn shut(pool: &Pool, at: u64, len: u64, shut: bool) -> std::io::Result<()> {
+        pool.shut(at, len, shut)
+    }
 }
 
 impl Guests<ThisHost> {
