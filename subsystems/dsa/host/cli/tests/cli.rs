@@ -497,7 +497,7 @@ fn fr14_dsa_status_names_only_the_causes_of_virtualization_being_off_the_host_fo
         unread["virtualization_causes"],
         serde_json::json!([
             "firmware_virtualization_off",
-            "vm_platform_feature_off",
+            "hypervisor_platform_feature_off",
             "hypervisor_launch_off"
         ])
     );
@@ -618,7 +618,7 @@ fn fr1_dsa_virtualization_plan_shows_what_changes_and_changes_nothing() {
 fn fr1_dsa_virtualization_fix_takes_only_causes_software_can_change() {
     // What DSA Settings runs, and what setup runs.
     let fix = dsa_cli::parse(&args(
-        "virtualization fix vm_platform_feature_off hypervisor_launch_off",
+        "virtualization fix hypervisor_platform_feature_off hypervisor_launch_off",
     ))
     .unwrap();
     assert_eq!(fix.command, Cmd::VirtualizationFix);
