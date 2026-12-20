@@ -5,6 +5,8 @@
 //! The fresh disk is made the way a new user's is: a copy of the current Android image's disk
 //! template, with the image version recorded beside it, or an empty disk for an installation
 //! that boots a fixed system image. The image store and the settings folder are not touched.
+//! Where Android's kernel is a program of this host, its disk and what `/data`'s files hold
+//! beside it are erased first; the next start makes them anew.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -43,6 +45,11 @@ impl UserDataReset for GuardedReset {
     fn replace_disk(&self, user: &str) -> Result<(), String> {
         let vm = self.config.user_vm(user).map_err(|e| e.to_string())?;
         let disk = vm.config.data_disk;
+        if self.config.kernel_process.is_some() {
+            dsa_host_core::hosted_boot::erase_user_disk(&crate::hosted_disks::user_disk_folder(
+                &disk,
+            ))?;
+        }
         let _guard = match disk.parent().filter(|_| vm.disk_in_profile) {
             Some(root) => {
                 let aside = |path: &Path| {

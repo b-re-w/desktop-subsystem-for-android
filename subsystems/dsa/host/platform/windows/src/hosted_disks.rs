@@ -111,12 +111,16 @@ pub fn open_vm_disk(path: &Path) -> Result<fs::File, String> {
         })
 }
 
-/// The user's disk in `folder`, made when there is none yet as a sparse file of `size_gb` GiB;
-/// returns its size in bytes, which the kernel's partition list follows.
+/// The user's disk in `folder`, made when there is none yet as a sparse file of `size_gb` GiB,
+/// with the folder of what `/data`'s files hold beside it (empty for a new disk); returns its
+/// size in bytes, which the kernel's partition list follows.
 pub fn prepare_data_disk(folder: &Path, size_gb: u32) -> Result<u64, String> {
     let disk = folder.join(DATA_FILE);
     match fs::metadata(&disk) {
-        Ok(found) => return Ok(found.len()),
+        Ok(found) => {
+            dsa_host_core::hosted_boot::prepare_contents(folder, false)?;
+            return Ok(found.len());
+        }
         Err(why) if why.kind() != std::io::ErrorKind::NotFound => {
             return Err(format!("reading {}: {why}", disk.display()))
         }
@@ -137,6 +141,8 @@ pub fn prepare_data_disk(folder: &Path, size_gb: u32) -> Result<u64, String> {
         .open(&making)
         .and_then(|file| file.set_len(bytes))
         .map_err(|why| format!("sizing {}: {why}", making.display()))?;
+    // Its files' bytes are none yet: an earlier disk's go first.
+    dsa_host_core::hosted_boot::prepare_contents(folder, true)?;
     fs::rename(&making, &disk)
         .map_err(|why| format!("moving {} to {}: {why}", making.display(), disk.display()))?;
     Ok(bytes)
@@ -154,6 +160,10 @@ mod tests {
         assert_eq!(bytes, 2 << 30);
         assert_eq!(fs::metadata(folder.join(DATA_FILE)).unwrap().len(), 2 << 30);
         assert!(!folder.join(format!("{DATA_FILE}.new")).exists());
+        // The kernel's /data finds the folder its files' bytes go to.
+        assert!(folder
+            .join(dsa_host_core::hosted_boot::CONTENTS_FOLDER)
+            .is_dir());
         // A disk that is there keeps its size, whatever the setting says now.
         assert_eq!(prepare_data_disk(&folder, 8).unwrap(), 2 << 30);
         fs::remove_dir_all(&folder).unwrap();
