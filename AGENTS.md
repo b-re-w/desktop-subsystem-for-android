@@ -420,6 +420,29 @@ quoted figures from before 1.0 as current, and made issues when asked for pull r
    that fits the SPEC, take it and say so instead of asking. On 2026-12-17 a session asked
    for an exception to FR-28 (a network device in the guest kernel), and the way that needs
    no exception was found only after the owner told it to research.
+8. **Judge a trade-off against the whole intent before asking.** When a choice would give
+   up part of a goal, first restate the project's purpose and every condition it must meet
+   (INTENT §1 and §2, and the conditions of the decision involved, such as D1's
+   compatibility, memory and sandbox), then weigh each option against all of them. An option
+   that gives up one of those conditions or a hard constraint is not a recommendation: it
+   shows that the search is not finished. Look for the way that keeps every condition, often
+   one level lower (in `arch/`, in a hook the upstream already has), before offering the
+   owner a choice between two losses. Ask only when that search fails, and say what was
+   checked and which condition each remaining option costs. On 2026-12-20 a session asked
+   whether to run the macOS guest kernel with 16 KiB pages, which breaks app compatibility,
+   as the only alternative to a VM, which D1 removed. Only after the owner told it to restate
+   the project's purpose did it find the way that keeps 4 KiB pages.
+9. **When only two options with a trade-off seem left, reason dialectically.** Take one as
+   the thesis and the other as the antithesis. For each, write down what it keeps and what
+   it gives up, and find why each loss happens: the mechanism or assumption that forces it.
+   Then build the synthesis: a third design that keeps what both keep, by removing or moving
+   the cause of each loss rather than choosing between the losses. In the 16 KiB case, the
+   thesis (a 16 KiB kernel) kept "no VM" and lost compatibility because the kernel's own
+   mappings had to match the host's page; the antithesis (a 4 KiB kernel in a VM) kept
+   compatibility and lost "no VM" because only a VM gave 4 KiB mappings. The synthesis
+   keeps 4 KiB guest pages and makes only the kernel's own mappings 16 KiB-granular. Bring
+   the owner the synthesis, or, if none holds, the thesis, the antithesis and why each
+   attempted synthesis failed.
 
 ## When something breaks
 
