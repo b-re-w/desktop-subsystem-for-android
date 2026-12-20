@@ -45,6 +45,23 @@ impl Gathered {
         })
     }
 
+    /// Shows `sections`, each a section of the host's of [`VIEW`] bytes that this process has a
+    /// handle of, one after the other from the view's start: for reading alone, or for writing
+    /// too. The handles stay the caller's, who may close them once this returns: the view keeps
+    /// the memory for as long as it lives.
+    #[cfg(windows)]
+    pub fn of_sections(sections: &[usize], write: bool) -> Result<Self> {
+        use windows_sys::Win32::System::Memory::{PAGE_READONLY, PAGE_READWRITE};
+        if sections.is_empty() {
+            return Err(Error::new(ErrorKind::InvalidInput, "no pieces to show"));
+        }
+        let protect = if write { PAGE_READWRITE } else { PAGE_READONLY };
+        Ok(Self {
+            host: host::View::sections(sections, protect)?,
+            len: sections.len() * VIEW as usize,
+        })
+    }
+
     /// The first byte of the view in this process. The bytes stay there for as long as this
     /// lives.
     pub fn as_ptr(&self) -> *mut u8 {

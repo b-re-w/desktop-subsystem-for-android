@@ -7,6 +7,8 @@
 //! host little.
 
 use crate::PAGE;
+#[cfg(windows)]
+use crate::VIEW;
 use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
 use std::sync::{Mutex, MutexGuard};
@@ -186,6 +188,29 @@ impl Pool {
             ));
         }
         self.host.discard(at, len)
+    }
+
+    /// For the process that made the pool: the pieces in the `len` bytes from `at`, whole
+    /// pieces, are not the pool's any more, and their contents stay as they are for whoever
+    /// still holds them (another process given a duplicate, a view of them elsewhere). The pool
+    /// makes new pieces there, of zeros, when they are committed again. Returns where each piece
+    /// is that went, with its number ([`Pool::piece`]), for the processes that have one too.
+    #[cfg(windows)]
+    pub fn retire(&self, at: u64, len: u64) -> Result<Vec<(u64, u64)>> {
+        self.check(at, len)?;
+        if at % VIEW != 0 || len % VIEW != 0 {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "only whole pieces are retired",
+            ));
+        }
+        let mut gone = Vec::new();
+        for piece in (at..at + len).step_by(VIEW as usize) {
+            if let Some(made) = self.host.take(piece)? {
+                gone.push((piece, made));
+            }
+        }
+        Ok(gone)
     }
 
     /// The pool's length in bytes.
