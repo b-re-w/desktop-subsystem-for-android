@@ -1476,7 +1476,8 @@ jobs:
           mkdir -p .scratch/host-gfxstream
           curl -sSfL -H "Authorization: Bearer $GH_TOKEN" -o .scratch/host-gfxstream.zip \
             "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/$artifact/zip"
-          unzip -q -o .scratch/host-gfxstream.zip -d .scratch/host-gfxstream
+          # Git Bash on windows-latest has no unzip; PowerShell's Expand-Archive is always there.
+          pwsh -NoProfile -Command "\$ErrorActionPreference = 'Stop'; Expand-Archive -Force -LiteralPath .scratch/host-gfxstream.zip -DestinationPath .scratch/host-gfxstream"
           lib="$(find .scratch/host-gfxstream -name dsx_gfx_backend.lib -size +0 | head -1)"
           test -n "$lib" || { echo "::error::run $run has no usable dsx_gfx_backend.lib"; exit 1; }
           echo "DSX_GFX_BACKEND_DIR=$(cygpath -w "$PWD/$(dirname "$lib")")" >> "$GITHUB_ENV"
