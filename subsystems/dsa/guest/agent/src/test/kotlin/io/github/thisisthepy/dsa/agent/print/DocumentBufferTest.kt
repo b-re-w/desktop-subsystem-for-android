@@ -103,4 +103,59 @@ class DocumentBufferTest {
         assertEquals(DocumentBuffer.Step.MORE, buffer.fill(pipe::read))
         assertEquals(DocumentBuffer.Step.TOO_LARGE, buffer.fill(pipe::read))
     }
+
+    /** Parts of [size] bytes each, made one at a time when the one before is full, up to [most]. */
+    private class FakeParts(private val size: Int, private val most: Int) : DocumentMemory {
+        val parts = mutableListOf<ByteBuffer>()
+        var released = 0
+
+        override fun room(): ByteBuffer? {
+            parts.lastOrNull()?.takeIf { it.hasRemaining() }?.let { return it }
+            if (parts.size == most) return null
+            return ByteBuffer.allocate(size).also { parts += it }
+        }
+
+        override fun copy(size: Long): ByteArray {
+            val out = java.io.ByteArrayOutputStream()
+            for (part in parts) {
+                val written = part.duplicate()
+                written.flip()
+                out.write(ByteArray(written.remaining()).also { written.get(it) })
+            }
+            return out.toByteArray().copyOf(size.toInt())
+        }
+
+        override fun release() {
+            released += 1
+        }
+    }
+
+    @Test
+    fun fr26_pr7_a_document_is_read_into_parts_made_as_it_grows() {
+        val memory = FakeParts(size = 2048, most = 10)
+        val buffer = DocumentBuffer.into(memory, HostPrinter.MAX_DOCUMENT_BYTES)
+        val pipe = FakePipe(pieces(pdf, 1000))
+        while (buffer.fill(pipe::read) == DocumentBuffer.Step.MORE) Unit
+        // Every read went into a part, and a part was made only once the one before was full.
+        assertTrue(pipe.targets.all { target -> memory.parts.any { it === target } })
+        assertEquals((pdf.size + 2047) / 2048, memory.parts.size)
+        assertTrue(buffer.inSlot)
+        assertEquals(pdf.size.toLong(), (buffer.result() as Pdf.InSlot).size)
+        // Read side by side, the parts are the document.
+        assertArrayEquals(pdf, memory.copy(pdf.size.toLong()))
+        assertArrayEquals(pdf, buffer.copied().bytes)
+        buffer.revoke()
+        buffer.revoke()
+        assertEquals("the memory goes back once", 1, memory.released)
+    }
+
+    @Test
+    fun fr26_a_document_its_parts_cannot_hold_is_copied_out_once_and_goes_in_pieces() {
+        val memory = FakeParts(size = 2048, most = 1)
+        val buffer = DocumentBuffer.into(memory, HostPrinter.MAX_DOCUMENT_BYTES)
+        val pipe = FakePipe(pieces(pdf, 1000))
+        while (buffer.fill(pipe::read) == DocumentBuffer.Step.MORE) Unit
+        assertFalse(buffer.inSlot)
+        assertArrayEquals(pdf, (buffer.result() as Pdf.Bytes).bytes)
+    }
 }
