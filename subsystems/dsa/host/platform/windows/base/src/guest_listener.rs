@@ -1,24 +1,21 @@
-//! A listener for the Android VM's control channel that follows the VM's ID.
+//! A listener for a link of Android's kernel that follows the kernel's address.
 //!
-//! Hyper-V sockets are addressed by the VM's runtime ID, which HCS assigns each time the VM
-//! is created, so the host cannot bind its listener before the VM exists, and must bind
-//! again after a restart. [`VmBoundListener`] waits until the launcher publishes the ID in
-//! a [`VmIdSlot`], binds then, and rebinds when the ID changes.
+//! Each start of the kernel has an address of its own ([`GuestAddress`]): the pipes of its links
+//! are named after it, so the host cannot listen before the kernel starts, and must listen again
+//! after a restart. [`GuestBoundListener`] waits until the launcher publishes the address in a
+//! [`GuestSlot`], binds then, and binds again when the address changes.
 //!
-//! Nothing here looks at the slot on a timer. Publishing an ID wakes a listener that waits
-//! for one, and changing or withdrawing it ends the accept on the old VM's listener through
+//! Nothing here looks at the slot on a timer. Publishing an address wakes a listener that waits
+//! for one, and changing or withdrawing it ends the accept on the old kernel's listener through
 //! that listener's closer, so the waiting thread sleeps until something changes. A bind that
-//! the system refused for a VM fails again the same way for as long as the VM keeps its ID, so
-//! after a failure [`Listener::watch_accept_again`] rings the accept loop when the ID changes.
-//! The loop ([`dsa_host_core::accept_wait::accept_until_stopped`]) also wakes when one of its
-//! own connections ends, for a failure that came from handles or memory running out, which
-//! another VM does not end.
-//!
-//! A guest whose kernel is a program of this host has an ID of the same kind for each start
-//! ([`GuestAddress`]), so everything here holds for it too.
+//! the system refused for a kernel fails again the same way for as long as that kernel runs, so
+//! after a failure [`Listener::watch_accept_again`] rings the accept loop when the address
+//! changes. The loop ([`dsa_host_core::accept_wait::accept_until_stopped`]) also wakes when one of
+//! its own connections ends, for a failure that came from handles or memory running out, which
+//! another start of the kernel does not end.
 //!
 //! The binding itself is a function, so this logic is tested on every platform with the
-//! in-memory transport; on Windows the function binds an `HvSocketListener`.
+//! in-memory transport; on Windows the function listens on the kernel's named pipe.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -28,10 +25,10 @@ use dsa_transport::{AcceptAgain, AcceptWatch, Closer, Connection, Listener, Tran
 
 use crate::guest_address::GuestAddress;
 
-/// Where the launcher publishes the running VM's ID, and clears it when the VM stops. Clones
+/// Where the launcher publishes the running kernel's address, and clears it when the kernel stops. Clones
 /// share it. Whoever waits for it is woken when it changes.
 #[derive(Clone, Default)]
-pub struct VmIdSlot {
+pub struct GuestSlot {
     inner: Arc<SlotInner>,
 }
 
@@ -53,13 +50,13 @@ struct SlotState {
     watchers: Vec<Watcher>,
 }
 
-/// What [`VmIdSlot::watch`] calls after a change.
+/// What [`GuestSlot::watch`] calls after a change.
 type Watcher = Arc<dyn Fn() + Send + Sync>;
 
-impl VmIdSlot {
+impl GuestSlot {
     /// A slot that already holds `id`.
-    pub fn with(id: Option<GuestAddress>) -> VmIdSlot {
-        let slot = VmIdSlot::default();
+    pub fn with(id: Option<GuestAddress>) -> GuestSlot {
+        let slot = GuestSlot::default();
         slot.set(id);
         slot
     }
@@ -130,7 +127,7 @@ impl VmIdSlot {
 
     /// Calls `watch` after every change of the ID, on the thread that made it and outside the
     /// slot's lock, so `watch` may read the slot. Nothing calls it while the ID stays: whoever
-    /// follows the VM sleeps until it changes.
+    /// follows the kernel sleeps until it changes.
     pub fn watch(&self, watch: impl Fn() + Send + Sync + 'static) {
         self.lock().watchers.push(Arc::new(watch));
     }
@@ -162,17 +159,17 @@ impl VmIdSlot {
     }
 }
 
-/// Makes the listener for one VM ID.
+/// Makes the listener for one kernel's address.
 pub type BindFn = Box<dyn FnMut(GuestAddress) -> Result<Box<dyn Listener>, TransportError> + Send>;
 
-/// The listener bound now, its VM, and its registration with the slot.
+/// The listener bound now, its kernel, and its registration with the slot.
 struct Bound {
     id: GuestAddress,
     listener: Box<dyn Listener>,
     registration: Option<u64>,
 }
 
-/// What the closer of a [`VmBoundListener`] reaches from another thread.
+/// What the closer of a [`GuestBoundListener`] reaches from another thread.
 #[derive(Default)]
 struct Ending {
     closed: AtomicBool,
@@ -183,20 +180,20 @@ struct Ending {
     watching: Mutex<Option<Closer>>,
 }
 
-pub struct VmBoundListener {
-    slot: VmIdSlot,
+pub struct GuestBoundListener {
+    slot: GuestSlot,
     bind: BindFn,
     bound: Option<Bound>,
     ending: Arc<Ending>,
-    /// The VM the last accept failed for: its bind failed, or the listener bound for it did.
-    /// Counted against the VM the accept bound for, not the one the slot held when it began, so
-    /// an accept that first waited for a VM is not tried again for the VM it then failed for.
+    /// The kernel the last accept failed for: its bind failed, or the listener bound for it did.
+    /// Counted against the kernel the accept bound for, not the one the slot held when it began, so
+    /// an accept that first waited for a kernel is not tried again for the kernel it then failed for.
     failed: Option<GuestAddress>,
 }
 
-impl VmBoundListener {
-    pub fn new(slot: VmIdSlot, bind: BindFn) -> VmBoundListener {
-        VmBoundListener {
+impl GuestBoundListener {
+    pub fn new(slot: GuestSlot, bind: BindFn) -> GuestBoundListener {
+        GuestBoundListener {
             slot,
             bind,
             bound: None,
@@ -209,7 +206,7 @@ impl VmBoundListener {
         self.ending.closed.load(Ordering::SeqCst)
     }
 
-    /// Lets go of the listener bound now: no VM, or another one.
+    /// Lets go of the listener bound now: no kernel, or another one.
     fn unbind(&mut self) {
         if let Some(bound) = self.bound.take() {
             if let Some(key) = bound.registration {
@@ -253,15 +250,15 @@ impl VmBoundListener {
     }
 }
 
-impl Drop for VmBoundListener {
+impl Drop for GuestBoundListener {
     fn drop(&mut self) {
         self.unbind();
     }
 }
 
-impl Listener for VmBoundListener {
+impl Listener for GuestBoundListener {
     fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
-        let result = self.accept_for_the_vm(timeout);
+        let result = self.accept_for_the_kernel(timeout);
         if let Err((id, error)) = &result {
             if !matches!(error, TransportError::Closed | TransportError::Timeout) {
                 self.failed = *id;
@@ -294,13 +291,13 @@ impl Listener for VmBoundListener {
         })
     }
 
-    /// Uses `again` once the VM the failure was for is replaced or goes away (at once, when it
-    /// already has), or the closer is used: binding for that VM again would fail the same way.
-    /// Another VM is a new address to listen on, and none unbinds; the next accept binds afresh.
+    /// Uses `again` once the kernel the failure was for is replaced or goes away (at once, when it
+    /// already has), or the closer is used: binding for that kernel again would fail the same way.
+    /// Another start of the kernel is a new address to listen on, and none unbinds; the next accept binds afresh.
     /// Nothing waits here, so the loop also hears its own connections end.
     fn watch_accept_again(&mut self, again: Closer) -> AcceptAgain {
         let Some(failed) = self.failed.take() else {
-            // Nothing failed for a VM, so nothing stands in the way of the next accept.
+            // Nothing failed for a kernel, so nothing stands in the way of the next accept.
             again.close();
             return AcceptAgain::Watching(AcceptWatch::done());
         };
@@ -323,9 +320,9 @@ impl Listener for VmBoundListener {
     }
 }
 
-impl VmBoundListener {
-    /// One accept, with the VM it was for when it failed.
-    fn accept_for_the_vm(
+impl GuestBoundListener {
+    /// One accept, with the kernel it was for when it failed.
+    fn accept_for_the_kernel(
         &mut self,
         timeout: Option<Duration>,
     ) -> Result<Box<dyn Connection>, (Option<GuestAddress>, TransportError)> {
@@ -335,7 +332,7 @@ impl VmBoundListener {
                 return Err((None, TransportError::Closed));
             }
             if self.slot.get().is_none() {
-                // No VM, so nobody can connect; a listener for an old VM is no use either.
+                // No kernel, so nobody can connect; a listener for an old kernel is no use either.
                 self.unbind();
             }
             let id = self.wait_for_id(deadline).map_err(|error| (None, error))?;
@@ -359,7 +356,7 @@ impl VmBoundListener {
             let bound = self.bound.as_mut().expect("bound above");
             match bound.listener.accept(left) {
                 Err(TransportError::Closed) if !self.closed() && self.slot.get() != Some(id) => {
-                    // The VM changed or went away while this waited: its listener was ended
+                    // The kernel changed or went away while this waited: its listener was ended
                     // so this can follow.
                     self.unbind();
                 }
@@ -371,8 +368,8 @@ impl VmBoundListener {
 
 #[cfg(test)]
 mod tests {
-    //! A listener that cannot listen for the VM sleeps until the VM changes: binding for the same
-    //! VM again fails the same way. Nothing tries again on a timer.
+    //! A listener that cannot listen for the kernel sleeps until the kernel changes: binding for the same
+    //! kernel again fails the same way. Nothing tries again on a timer.
 
     use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc;
@@ -396,11 +393,11 @@ mod tests {
     fn failure() -> TransportError {
         TransportError::Io {
             kind: std::io::ErrorKind::PermissionDenied,
-            message: "the socket cannot be bound for this VM".into(),
+            message: "the socket cannot be bound for this kernel".into(),
         }
     }
 
-    /// Binds that fail for `id(1)` and work for any other VM, each counted, with the
+    /// Binds that fail for `id(1)` and work for any other kernel, each counted, with the
     /// connector of the last that worked.
     #[derive(Clone, Default)]
     struct Binds {
@@ -437,10 +434,10 @@ mod tests {
     /// lets them go.
     type Kept = Arc<Mutex<Vec<(Box<dyn Connection>, dsa_host_core::accept_wait::Hold)>>>;
 
-    /// Runs the accept loop every port of the VM runs (the renderer's and the compositor's
+    /// Runs the accept loop every port of the kernel runs (the renderer's and the compositor's
     /// graphics ports among them) on a thread of its own, with a stop nobody sets: the
     /// listener's closer ends it.
-    fn serve(mut listener: VmBoundListener) -> (mpsc::Receiver<Step>, Kept) {
+    fn serve(mut listener: GuestBoundListener) -> (mpsc::Receiver<Step>, Kept) {
         let (tx, rx) = mpsc::channel();
         let kept: Kept = Arc::default();
         let keep = Arc::clone(&kept);
@@ -473,31 +470,31 @@ mod tests {
             if let Some(made) = binds.made.lock().unwrap().first() {
                 break made.clone();
             }
-            assert!(Instant::now() < deadline, "the VM was never bound");
+            assert!(Instant::now() < deadline, "the kernel was never bound");
             thread::yield_now();
         }
     }
 
     #[test]
     fn nfr3_a_listener_that_cannot_bind_for_a_vm_sleeps_until_the_vm_changes() {
-        let slot = VmIdSlot::with(Some(id(1)));
+        let slot = GuestSlot::with(Some(id(1)));
         let binds = Binds::default();
-        let listener = VmBoundListener::new(slot.clone(), binds.bind());
+        let listener = GuestBoundListener::new(slot.clone(), binds.bind());
         let closer = listener.closer();
         let (steps, _kept) = serve(listener);
 
         assert_eq!(steps.recv_timeout(WAIT), Ok(Step::Failed));
         assert!(
             steps.recv_timeout(QUIET).is_err(),
-            "the listener tried again while the VM stayed"
+            "the listener tried again while the kernel stayed"
         );
         assert_eq!(
             binds.failed.load(Ordering::SeqCst),
             1,
-            "the listener bound again for a VM it had already failed for"
+            "the listener bound again for a kernel it had already failed for"
         );
 
-        // Another VM is a new address to listen on: it is tried at once, and once.
+        // Another start of the kernel is a new address to listen on: it is tried at once, and once.
         slot.set(Some(id(2)));
         let (vm, mut connector) = first_made(&binds);
         assert_eq!(vm, id(2));
@@ -510,16 +507,16 @@ mod tests {
         assert_eq!(steps.recv_timeout(WAIT), Ok(Step::Ended));
     }
 
-    /// The compositor's graphics listeners start before the window manager has heard which VM
-    /// runs, so their first accept waits for the VM and only then fails for it. That failure is
-    /// counted against the VM the bind was for. Counted against the VM the slot held when the
+    /// The compositor's graphics listeners start before the window manager has heard which kernel
+    /// runs, so their first accept waits for the kernel and only then fails for it. That failure is
+    /// counted against the kernel the bind was for. Counted against the kernel the slot held when the
     /// accept began (none), it was tried again at once: each listener bound twice for the same
-    /// VM at every start.
+    /// kernel at every start.
     #[test]
     fn nfr3_a_listener_that_waited_for_the_vm_and_cannot_bind_for_it_does_not_bind_again() {
-        let slot = VmIdSlot::default();
+        let slot = GuestSlot::default();
         let binds = Binds::default();
-        let listener = VmBoundListener::new(slot.clone(), binds.bind());
+        let listener = GuestBoundListener::new(slot.clone(), binds.bind());
         let closer = listener.closer();
         let (steps, _kept) = serve(listener);
 
@@ -533,7 +530,7 @@ mod tests {
         assert_eq!(
             binds.failed.load(Ordering::SeqCst),
             1,
-            "the listener bound again for the VM it had just failed for"
+            "the listener bound again for the kernel it had just failed for"
         );
         closer.close();
         assert_eq!(steps.recv_timeout(WAIT), Ok(Step::Closed));
@@ -542,9 +539,9 @@ mod tests {
 
     #[test]
     fn nfr3_a_listener_waiting_after_a_failure_ends_on_its_closer() {
-        let slot = VmIdSlot::with(Some(id(1)));
+        let slot = GuestSlot::with(Some(id(1)));
         let binds = Binds::default();
-        let listener = VmBoundListener::new(slot, binds.bind());
+        let listener = GuestBoundListener::new(slot, binds.bind());
         let closer = listener.closer();
         let (steps, _kept) = serve(listener);
 
@@ -577,14 +574,14 @@ mod tests {
         }
     }
 
-    /// A Hyper-V listener's accept also fails when the process runs out of handles or memory.
-    /// Another VM does not end that, and the VM may run on for hours; one of the port's own
-    /// connections ending gives back what a new one needs. So the port sleeps until the VM
+    /// A pipe listener's accept also fails when the process runs out of handles or memory.
+    /// Another start of the kernel does not end that, and the kernel may run on for hours; one of the port's own
+    /// connections ending gives back what a new one needs. So the port sleeps until the kernel
     /// changes or one of its connections ends, whichever comes first.
     #[test]
     fn nfr3_a_listener_that_fails_for_want_of_handles_tries_again_when_one_of_its_connections_ends()
     {
-        let slot = VmIdSlot::with(Some(id(5)));
+        let slot = GuestSlot::with(Some(id(5)));
         let (answer, answers) = mpsc::channel();
         let (accepting, accepts) = mpsc::channel();
         let binds = Arc::new(AtomicUsize::new(0));
@@ -594,7 +591,7 @@ mod tests {
             end: answer.clone(),
         })));
         let counted = Arc::clone(&binds);
-        let listener = VmBoundListener::new(
+        let listener = GuestBoundListener::new(
             slot,
             Box::new(move |_| {
                 counted.fetch_add(1, Ordering::SeqCst);
@@ -620,14 +617,14 @@ mod tests {
         assert_eq!(steps.recv_timeout(WAIT), Ok(Step::Failed));
         assert!(
             steps.recv_timeout(QUIET).is_err(),
-            "the listener tried again while the VM stayed and every connection was open"
+            "the listener tried again while the kernel stayed and every connection was open"
         );
         assert!(
             accepts.try_recv().is_err(),
-            "the listener accepted again while the VM stayed and every connection was open"
+            "the listener accepted again while the kernel stayed and every connection was open"
         );
 
-        // The connection ends and gives its handles back: the same listener, for the same VM,
+        // The connection ends and gives its handles back: the same listener, for the same kernel,
         // accepts again and takes the next connection. The loop then goes on to the accept
         // after it, which waits for the closer below.
         kept.lock().unwrap().clear();
@@ -635,14 +632,18 @@ mod tests {
         let (_second, served) = memory::connection_pair();
         answer.send(Ok(Box::new(served))).unwrap();
         assert_eq!(steps.recv_timeout(WAIT), Ok(Step::Accepted));
-        assert_eq!(binds.load(Ordering::SeqCst), 1, "the VM was bound again");
+        assert_eq!(
+            binds.load(Ordering::SeqCst),
+            1,
+            "the kernel was bound again"
+        );
 
         closer.close();
         assert_eq!(steps.recv_timeout(WAIT), Ok(Step::Closed));
         assert_eq!(steps.recv_timeout(WAIT), Ok(Step::Ended));
     }
 
-    /// A listener bound for the VM whose accepts fail, each counted.
+    /// A listener bound for the kernel whose accepts fail, each counted.
     struct Broken(Arc<AtomicUsize>);
 
     impl Listener for Broken {
@@ -657,10 +658,10 @@ mod tests {
 
     #[test]
     fn nfr3_a_listener_bound_for_a_vm_that_fails_is_not_tried_again_until_the_vm_changes() {
-        let slot = VmIdSlot::with(Some(id(3)));
+        let slot = GuestSlot::with(Some(id(3)));
         let (accepts, binds) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         let (counted, bound) = (Arc::clone(&accepts), Arc::clone(&binds));
-        let listener = VmBoundListener::new(
+        let listener = GuestBoundListener::new(
             slot.clone(),
             Box::new(move |_| {
                 bound.fetch_add(1, Ordering::SeqCst);
@@ -674,14 +675,14 @@ mod tests {
         assert!(steps.recv_timeout(QUIET).is_err());
         assert_eq!(accepts.load(Ordering::SeqCst), 1);
 
-        // The next VM gets a listener of its own, bound once.
+        // The next start of the kernel gets a listener of its own, bound once.
         slot.set(Some(id(4)));
         assert_eq!(steps.recv_timeout(WAIT), Ok(Step::Failed));
         assert!(steps.recv_timeout(QUIET).is_err());
         assert_eq!(binds.load(Ordering::SeqCst), 2);
         assert_eq!(accepts.load(Ordering::SeqCst), 2);
 
-        // No VM: nothing to wait for but the next one, or the closer.
+        // No kernel: nothing to wait for but the next one, or the closer.
         slot.set(None);
         assert!(steps.recv_timeout(QUIET).is_err());
         assert_eq!(binds.load(Ordering::SeqCst), 2);

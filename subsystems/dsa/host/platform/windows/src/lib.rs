@@ -10,7 +10,7 @@
 //!   computer's TPM (the sealing part on Windows only).
 //! - [`pipe`]: the local API over a named pipe (Windows only).
 //! - [`guid`]: GUIDs, which name each start of a kernel and its pipes.
-//! - [`vm_listener`]: a listener on the kernel's pipes that follows the guest across restarts.
+//! - [`guest_listener`]: a listener on the kernel's pipes that follows the guest across restarts.
 //! - [`host_certificates`]: the root certificates a user or an administrator added to Windows,
 //!   which the user's Android trusts beside its own.
 //! - [`host_config`]: the configuration file `dsa-hostd` reads.
@@ -161,7 +161,7 @@ pub use dsa_host_windows_base::folder_access;
 pub mod user_registry;
 pub mod virtualization_fix;
 pub mod vm_leftovers;
-pub use dsa_host_windows_base::vm_listener;
+pub use dsa_host_windows_base::guest_listener;
 pub mod vulkan_driver;
 #[cfg(windows)]
 pub mod window_manager;

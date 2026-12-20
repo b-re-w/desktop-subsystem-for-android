@@ -12,13 +12,13 @@ mod listen {
     use dsa_transport::{Listener, TransportError};
 
     use super::{listen_kernel, listen_kernel_as_service, Form, GuestAddress};
-    use crate::vm_listener::VmIdSlot;
+    use crate::guest_listener::GuestSlot;
 
     /// Listens for what only the service may serve and only the guest itself may ask for, as
     /// its device `device` (`/dev/host-<device>`). `slot` is where the guest of the user `user`
     /// is published: its kernel is told by its process.
     pub fn listen_as_service(
-        slot: &VmIdSlot,
+        slot: &GuestSlot,
         user: &str,
         guest: GuestAddress,
         device: &str,

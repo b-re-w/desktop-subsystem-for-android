@@ -19,8 +19,8 @@ use dsa_host_core::print::{Duplex, PageRange, PrintDocument, PrintEvent, PrintOu
 use dsa_host_core::print_follower::{LinkError, PrintJobLink};
 use dsa_host_windows::compositor::print::vector::{load_pdf, Renderer};
 use dsa_host_windows::compositor::print::{layout_for_page, serve, Printer};
+use dsa_host_windows::guest_listener::GuestSlot;
 use dsa_host_windows::start_menu::ComApartment;
-use dsa_host_windows::vm_listener::VmIdSlot;
 use dsa_transport::{local, Stop};
 use windows::core::{implement, Interface, Ref, Result};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D1_COMPOSITE_MODE, D2D_RECT_F};
@@ -373,7 +373,15 @@ fn printing(
     let stop = Stop::new();
     let serving = {
         let stop = stop.clone();
-        thread::spawn(move || serve(Box::new(connector), dialog, VmIdSlot::default(), stop, None))
+        thread::spawn(move || {
+            serve(
+                Box::new(connector),
+                dialog,
+                GuestSlot::default(),
+                stop,
+                None,
+            )
+        })
     };
     (watching(&androids), stop, serving, service)
 }
@@ -528,7 +536,7 @@ fn nfr5_a_printer_that_fails_badly_fails_the_job_and_nothing_else() {
             serve(
                 Box::new(connector),
                 Arc::new(Panicking),
-                VmIdSlot::default(),
+                GuestSlot::default(),
                 stop,
                 None,
             )

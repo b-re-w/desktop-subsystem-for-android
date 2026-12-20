@@ -32,11 +32,11 @@ use dsa_host_windows::compositor::current_session;
 use dsa_host_windows::compositor::log::CompositorLogger;
 use dsa_host_windows::compositor::present::{Gpu, SharedTexture};
 use dsa_host_windows::guest_address::{pipe_name, GuestAddress};
+use dsa_host_windows::guest_listener::GuestSlot;
 use dsa_host_windows::guid::Guid;
 use dsa_host_windows::pipe::{OwnedHandle, PipeStream};
 use dsa_host_windows::render_gpu::GpuRequest;
 use dsa_host_windows::renderer::client::{ProgramLauncher, RendererClient, RendererProcess};
-use dsa_host_windows::vm_listener::VmIdSlot;
 use dsa_transport::stream::StreamSocket;
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_FILE_NOT_FOUND, GENERIC_READ, GENERIC_WRITE,
@@ -219,8 +219,8 @@ impl WindowManager {
         .unwrap();
         // The guest is the kernel of this test, in this session; the window manager takes its
         // graphics streams on that kernel's pipes and hands them to the renderer.
-        let vm = VmIdSlot::with(Some(GuestAddress::Kernel(kernel(slot), current_session())));
-        client.follow_vm(vm);
+        let vm = GuestSlot::with(Some(GuestAddress::Kernel(kernel(slot), current_session())));
+        client.follow_kernel(vm);
         client.take_streams(SharedPresence::new());
         WindowManager {
             client,

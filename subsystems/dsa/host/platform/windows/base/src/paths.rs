@@ -15,7 +15,7 @@
 //!   users\<SID>\                     the disks the service makes for each user, which only
 //!                                    SYSTEM and Administrators write and the user may read:
 //!     addons.vhd                     the user's add-ons (Google Play, an ARM translator), a
-//!                                    fixed disk the VM attaches read only; addons.vhd.next is
+//!                                    fixed disk Android reads only; addons.vhd.next is
 //!                                    the one the next start puts in its place, and
 //!                                    addons.vhd.sha256 holds its images' digests
 //!     pstore.vhd                     the guest kernel's last log, a fixed 4 MiB disk

@@ -49,9 +49,9 @@ use windows_sys::Win32::System::Pipes::CreatePipe;
 
 use crate::console_log::{boot_header, ConsoleLog};
 use crate::guest_address::{pipe_name, GuestAddress, KERNEL_CONTAINER};
+use crate::guest_listener::GuestSlot;
 use crate::guid::Guid;
 use crate::host_config::KernelProcess;
-use crate::vm_listener::VmIdSlot;
 use dsa_host_core::boot_initrd::{write_boot_initrd, TransientFile};
 
 /// What the service itself serves, each as a device of the guest.
@@ -229,7 +229,7 @@ pub struct KernelLauncher {
     guest_program: PathBuf,
     console_log: PathBuf,
     boot_dir: PathBuf,
-    slot: VmIdSlot,
+    slot: GuestSlot,
     running: Option<Running>,
     /// What the last finished boot's console says, for a start that failed.
     report: Option<String>,
@@ -470,7 +470,7 @@ impl KernelLauncher {
             guest_program: process.guest_program(),
             console_log,
             boot_dir,
-            slot: VmIdSlot::default(),
+            slot: GuestSlot::default(),
             running: None,
             report: None,
             started: false,
@@ -505,7 +505,7 @@ impl KernelLauncher {
     }
 
     /// Where the running guest is, for whoever listens for it.
-    pub fn vm_id_slot(&self) -> VmIdSlot {
+    pub fn vm_id_slot(&self) -> GuestSlot {
         self.slot.clone()
     }
 

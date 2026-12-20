@@ -10,10 +10,9 @@ use windows_sys::Win32::System::IO::DeviceIoControl;
 /// `FSCTL_SET_SPARSE`: marks a file sparse (no input buffer means "sparse").
 const FSCTL_SET_SPARSE: u32 = 0x0009_00C4;
 
-/// Makes `file` an NTFS sparse file, so the ranges the VHDX driver unmaps for the guest's
-/// discards leave the volume. Space the file already holds stays until the guest discards it or
-/// the file is compacted. Where a VM attaches the file, only on a build whose HCS and virtdisk take a
-/// sparse file; clearing the flag again would allocate every hole.
+/// Makes `file` an NTFS sparse file, so the ranges the guest discards leave the volume. Space
+/// the file already holds stays until the guest discards it or the file is compacted; clearing
+/// the flag again would allocate every hole.
 pub fn make_sparse(file: &Path) -> Result<(), String> {
     let handle = std::fs::OpenOptions::new()
         .read(true)

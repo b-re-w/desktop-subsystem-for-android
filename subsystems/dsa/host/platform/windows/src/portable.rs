@@ -35,8 +35,8 @@ pub fn apps_dir_sddl(sid: &str) -> String {
     format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})")
 }
 
-/// Refuses a folder that is not on NTFS: Hyper-V's virtual disks, which hold Android's data,
-/// work only there, so a FAT or exFAT drive would let DSA install and then fail at Android's
+/// Refuses a folder that is not on NTFS: Android's data disk is a sparse file, which works
+/// only there, so a FAT or exFAT drive would let DSA install and then fail at Android's
 /// first start. Returns the file system's name.
 pub fn check_ntfs(path: &Path) -> Result<String, String> {
     use windows_sys::Win32::Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW};

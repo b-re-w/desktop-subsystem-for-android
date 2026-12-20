@@ -7,7 +7,7 @@
 //! over (its NT handle duplicated into this process), and the window manager is told once the
 //! copy is done.
 //!
-//! A window manager that stops the renderer, or says the VM it served is gone, ends it at once.
+//! A window manager that stops the renderer, or says the kernel it served is gone, ends it at once.
 //! One that ends without a word (it crashed, or was ended from outside) leaves it waiting on
 //! [`adoption_pipe`](super::adoption_pipe) for the next window manager, for
 //! [`ADOPTION_WAIT`](dsa_host_core::renderer::ADOPTION_WAIT): the guest's streams and everything
@@ -608,19 +608,19 @@ fn serve_window_manager(
         };
         match body {
             Body::GuestVm(guest) => {
-                // The VM this renderer served is gone: a fresh renderer, which the window
+                // The kernel this renderer served is gone: a fresh renderer, which the window
                 // manager starts at once, serves the next one without what this one kept.
                 let told = (!guest.vm_id.is_empty()).then_some(guest.vm_id.as_str());
                 if told.is_none() && served.awaits_vm() {
                     // A window manager that took this renderer over and has not looked at
-                    // the VM yet: the guest's sockets stay bound to the VM served.
+                    // the kernel yet: the guest's streams stay with the kernel served.
                     continue;
                 }
                 if served.told(told) {
                     let held = memory(adapter);
                     link.note(&format!(
-                        "the VM this renderer served is gone; it ends so that the window \
-                         manager starts a fresh one for the next VM, without the {} MiB of \
+                        "the kernel this renderer served is gone; it ends so that the window \
+                         manager starts a fresh one for the next kernel, without the {} MiB of \
                          private memory this one holds; {}",
                         held.held
                             .private_kb

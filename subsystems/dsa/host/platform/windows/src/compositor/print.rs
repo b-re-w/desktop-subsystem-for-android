@@ -37,7 +37,7 @@ static FOLLOWING: PrintFollowing = PrintFollowing {
 pub fn serve(
     connector: Box<dyn Connector>,
     printer: Arc<dyn Printer>,
-    vm: crate::vm_listener::VmIdSlot,
+    vm: crate::guest_listener::GuestSlot,
     stop: Stop,
     logger: Option<Arc<CompositorLogger>>,
 ) {
@@ -73,20 +73,20 @@ pub fn serve(
 /// that takes them sleeps in the pipe's accept and wakes for a connection or a new guest.
 #[cfg(windows)]
 fn serve_links(
-    vm: crate::vm_listener::VmIdSlot,
+    vm: crate::guest_listener::GuestSlot,
     links: Arc<PrintLinks<dsx_kernel::links::lent::Pieces>>,
     logger: Option<Arc<CompositorLogger>>,
 ) {
     use crate::guest_address::{pass_on, GuestAddress};
+    use crate::guest_listener::GuestBoundListener;
     use crate::pipe::PipeStream;
-    use crate::vm_listener::VmBoundListener;
     use dsa_host_core::vsock_ports::device;
     use dsa_transport::accept_wait::accept_until_stopped;
     use dsa_transport::stream::StreamSocket;
     use dsa_transport::TransportError;
 
     let serving = logger.clone();
-    let mut listener = VmBoundListener::new(
+    let mut listener = GuestBoundListener::new(
         vm,
         Box::new(move |guest| {
             let GuestAddress::Kernel(kernel, session) = guest;

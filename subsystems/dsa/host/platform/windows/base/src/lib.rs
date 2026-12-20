@@ -1,7 +1,7 @@
 //! The Windows host's helpers: GUIDs, named pipes and their handles, stop events, the service
 //! manager, the host's paths and the users' profiles, the computer's power, the console log,
 //! and where the running guest is ([`guest_address`]) with the listener that follows it
-//! ([`vm_listener`]).
+//! ([`guest_listener`]).
 //!
 //! The Windows host (`dsa-host-windows`) re-exports each module under its old name, so its
 //! code reaches them as before.
@@ -20,6 +20,7 @@ pub mod console_log;
 #[cfg(windows)]
 pub mod folder_access;
 pub mod guest_address;
+pub mod guest_listener;
 pub mod guid;
 pub mod paths;
 #[cfg(windows)]
@@ -33,4 +34,3 @@ pub mod scm;
 pub mod sparse_file;
 #[cfg(windows)]
 pub mod stop_event;
-pub mod vm_listener;

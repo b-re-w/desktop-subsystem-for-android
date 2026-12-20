@@ -60,6 +60,7 @@ use dsx_files::guest_view::Guests as GuestFiles;
 
 use crate::compositor::log::PerformanceCounterClock;
 use crate::guest_address;
+use crate::guest_listener::GuestBoundListener;
 use crate::host_config::{local_app_data, HostConfig};
 use crate::host_memory::WindowsHostMemory;
 use crate::https::{UrlFetch, WinHttpFetch};
@@ -68,7 +69,6 @@ use crate::monitors::{recorded_density, recorded_display};
 use crate::pipe::{NamedPipeListener, DEFAULT_PIPE_SDDL};
 use crate::render_gpu::previous_render_gpu;
 use crate::setup::SetupInstaller;
-use crate::vm_listener::VmBoundListener;
 use crate::window_manager::UserWindowManager;
 use dsa_host_core::clock_trace::ClockTrace;
 
@@ -219,7 +219,7 @@ fn serve_host_services(
     session: &Session,
     sid: &str,
     build: &str,
-    keymint: VmBoundListener,
+    keymint: GuestBoundListener,
     settings_dir: &Path,
 ) {
     use dsa_host_core::backup::{BackupService, BackupSwitch, FileSwitch, MemorySwitch};
@@ -577,7 +577,7 @@ impl HostedBoot {
 fn serve_android(
     host: Host<'_>,
     launcher: impl dsa_host_core::session::GuestLauncher,
-    guest: crate::vm_listener::VmIdSlot,
+    guest: crate::guest_listener::GuestSlot,
     boot_identity: Arc<BootIdentity>,
     trace_on: Arc<AtomicBool>,
 ) -> Result<Arc<dyn UserAndroid>, String> {
@@ -593,7 +593,7 @@ fn serve_android(
     // protocol's messages, or as plain bytes.
     let served_as = |device: &'static str, form: guest_address::Form| {
         let (slot, user) = (guest.clone(), sid.to_owned());
-        VmBoundListener::new(
+        GuestBoundListener::new(
             guest.clone(),
             Box::new(move |guest| {
                 guest_address::listen_as_service(&slot, &user, guest, device, form)

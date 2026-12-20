@@ -6,8 +6,8 @@ use std::thread;
 use std::time::Duration;
 
 use dsa_host_windows::guest_address::GuestAddress;
+use dsa_host_windows::guest_listener::{GuestBoundListener, GuestSlot};
 use dsa_host_windows::guid::Guid;
-use dsa_host_windows::vm_listener::{VmBoundListener, VmIdSlot};
 use dsa_transport::memory::{self, MemoryConnector, Wakeups};
 use dsa_transport::{Connector, Listener, Stop, TransportError};
 
@@ -47,11 +47,11 @@ fn connector_of(binds: &Binds, pick: impl Fn(&GuestAddress) -> bool) -> MemoryCo
 
 /// A listener whose bind function records every ID it was asked for and hands out the
 /// connector for that binding.
-fn listener() -> (VmBoundListener, VmIdSlot, Binds) {
-    let slot = VmIdSlot::default();
+fn listener() -> (GuestBoundListener, GuestSlot, Binds) {
+    let slot = GuestSlot::default();
     let binds: Binds = Arc::new(Mutex::new(Vec::new()));
     let record = Arc::clone(&binds);
-    let listener = VmBoundListener::new(
+    let listener = GuestBoundListener::new(
         slot.clone(),
         Box::new(move |id| {
             let (listener, connector) = memory::pair();
@@ -72,7 +72,7 @@ fn id(n: u32) -> GuestAddress {
 
 /// Runs an accept with no time limit on a thread of its own.
 fn accept_in_background(
-    mut listener: VmBoundListener,
+    mut listener: GuestBoundListener,
 ) -> mpsc::Receiver<Result<(), TransportError>> {
     let (done, finished) = mpsc::channel();
     thread::spawn(move || {
@@ -143,8 +143,8 @@ fn pr1_a_restarted_vm_with_a_new_id_gets_a_new_binding() {
 
 #[test]
 fn pr1_a_failed_bind_is_reported() {
-    let slot = VmIdSlot::with(Some(id(7)));
-    let mut listener = VmBoundListener::new(
+    let slot = GuestSlot::with(Some(id(7)));
+    let mut listener = GuestBoundListener::new(
         slot,
         Box::new(|_| Err(TransportError::Unsupported("no Hyper-V sockets".into()))),
     );
@@ -225,7 +225,7 @@ fn pr1_a_new_vm_during_a_wait_without_a_limit_is_followed_at_once() {
 
 #[test]
 fn nfr3_a_watcher_of_the_vm_hears_each_change_and_nothing_while_it_stays() {
-    let slot = VmIdSlot::default();
+    let slot = GuestSlot::default();
     let heard = Arc::new(Mutex::new(Vec::new()));
     let record = Arc::clone(&heard);
     let reader = slot.clone();

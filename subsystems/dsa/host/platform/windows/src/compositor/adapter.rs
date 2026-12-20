@@ -5,7 +5,7 @@
 //! `crate::renderer`), alone, so a crash in it leaves the window manager and the app windows
 //! running; its entry points reach this adapter as the [`EntryPoints`] table `dsa-gfx` hands
 //! over. This adapter implements [`GraphicsRenderer`] and serves as the integration point
-//! between accepted Hyper-V socket streams and the native graphics backend.
+//! between the streams accepted on the kernel's pipes and the native graphics backend.
 //!
 //! It also hands each display's frames to a [`DisplaySink`]: the renderer asks the sink for
 //! a Direct3D 11 texture to copy a display's newest frame into, copies it on the GPU, and

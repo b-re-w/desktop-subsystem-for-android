@@ -64,18 +64,18 @@ mod listen {
     use dsx_process::contain::Container;
 
     use super::{pipe_name, GuestAddress, KERNEL_CONTAINER};
+    use crate::guest_listener::GuestSlot;
     use crate::guid::Guid;
     pub use crate::pipe::LinkForm as Form;
     use crate::pipe::{
         current_user_sid, pipe_path, Inside, LinkListener, OwnedHandle, PassingListener,
     };
-    use crate::vm_listener::VmIdSlot;
 
     /// [`listen_kernel`] for what only the service may serve and only the guest itself may ask
     /// for. `slot` is where the guest of the user `user` is published: the kernel process that
     /// started under `kernel`, in the host's session `session`, is told by its process.
     pub fn listen_kernel_as_service(
-        slot: &VmIdSlot,
+        slot: &GuestSlot,
         user: &str,
         kernel: Guid,
         session: u32,

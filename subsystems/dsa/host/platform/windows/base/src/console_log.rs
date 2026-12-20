@@ -1,4 +1,4 @@
-//! The Android VM's console, kept in one log file per user.
+//! The console of Android's kernel, kept in one log file per user.
 //!
 //! Everything the guest kernel and Android's init print on the serial console is appended
 //! to `android-<user>.log`, each boot after a header line that says when it started, which

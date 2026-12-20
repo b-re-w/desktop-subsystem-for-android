@@ -102,9 +102,9 @@ use dsx_window::compositor::manager_start::{
 /// The named mutex in the session namespace that keeps one DSA window manager per session.
 pub const DEFAULT_MUTEX_NAME: &str = r"Local\DSA_Compositor_SingleInstance";
 use crate::guest_address::{self, GuestAddress};
+use crate::guest_listener::{BindFn, GuestBoundListener, GuestSlot};
 use crate::pipe::{current_user_only_sddl, NamedPipeConnector, NamedPipeListener};
 use crate::start_menu::StartMenuSetup;
-use crate::vm_listener::{BindFn, VmBoundListener, VmIdSlot};
 use dsa_host_core::tasks::{AppInfo, TaskEvent};
 use dsa_host_core::vsock_ports::device;
 
@@ -143,7 +143,7 @@ impl Default for CompositorConfig {
 pub struct Compositor {
     renderer: Arc<dyn GraphicsRenderer>,
     tracker: Arc<StreamTracker>,
-    vm_id_slot: VmIdSlot,
+    vm_id_slot: GuestSlot,
     local_api_connector: Box<dyn Fn() -> Box<dyn Connector> + Send>,
     bind_command: Option<BindFn>,
     bind_process_pipe: Option<BindFn>,
@@ -305,7 +305,7 @@ impl Compositor {
         Compositor {
             renderer,
             tracker: Arc::new(StreamTracker::new()),
-            vm_id_slot: VmIdSlot::default(),
+            vm_id_slot: GuestSlot::default(),
             trim_let_go: Arc::new(AtomicBool::new(false)),
             trim_wake: Arc::new(dsa_host_core::queue::Bells::default()),
             local_api_connector,
@@ -351,7 +351,7 @@ impl Compositor {
         Compositor {
             renderer,
             tracker: Arc::new(StreamTracker::new()),
-            vm_id_slot: VmIdSlot::default(),
+            vm_id_slot: GuestSlot::default(),
             trim_let_go: Arc::new(AtomicBool::new(false)),
             trim_wake: Arc::new(dsa_host_core::queue::Bells::default()),
             local_api_connector,
@@ -509,8 +509,8 @@ impl Compositor {
         Arc::clone(&self.tracker)
     }
 
-    /// The shared slot holding the current VM ID.
-    pub fn vm_id_slot(&self) -> VmIdSlot {
+    /// The shared slot holding the current kernel's address.
+    pub fn vm_id_slot(&self) -> GuestSlot {
         self.vm_id_slot.clone()
     }
 
@@ -527,11 +527,11 @@ impl Compositor {
         let cmd_listener = self
             .bind_command
             .take()
-            .map(|bind| VmBoundListener::new(self.vm_id_slot.clone(), bind));
+            .map(|bind| GuestBoundListener::new(self.vm_id_slot.clone(), bind));
         let proc_listener = self
             .bind_process_pipe
             .take()
-            .map(|bind| VmBoundListener::new(self.vm_id_slot.clone(), bind));
+            .map(|bind| GuestBoundListener::new(self.vm_id_slot.clone(), bind));
 
         // 0. The app window hosts, the watch of the guest's tasks, and the requests to end
         // them.
@@ -552,7 +552,7 @@ impl Compositor {
         let gamepads_thread = self.start_gamepads(&stop);
 
         // 1. The thread that follows the service's watch of the status: whether Android runs,
-        // the VM the graphics ports bind to, and the settings the window manager follows (the
+        // the kernel the graphics ports bind to, and the settings the window manager follows (the
         // input trace, the app window settings), which it reads as each watch begins and again
         // each time the service says settings were saved. It sleeps while none of that
         // changes. The monitors are not read here: the system settings' hidden window records
@@ -653,7 +653,7 @@ impl Compositor {
                             });
                             if changed {
                                 log(&format!(
-                                    "VM state changed: {:?}, ID: {:?}",
+                                    "Android's state changed: {:?}, kernel: {:?}",
                                     now.state, new_id
                                 ));
                             }
@@ -666,7 +666,7 @@ impl Compositor {
                     },
                     |why| {
                         fresh.set(true);
-                        // No answer is no word about the VM: it stays as it was.
+                        // No answer is no word about the kernel: it stays as it was.
                         monitor_slot
                             .update(|slot| dsa_host_core::renderer::vm_after_asking(slot, None));
                         observe(None);
@@ -692,7 +692,7 @@ impl Compositor {
                 let Some(mut cmd_listener) = cmd_listener else {
                     return;
                 };
-                // After a failure the port sleeps until the VM changes, one of its streams
+                // After a failure the port sleeps until the kernel changes, one of its streams
                 // ends, or the stop, whichever comes first; never on a timer.
                 let ended = accept_until_stopped(
                     &mut cmd_listener,
@@ -1616,7 +1616,7 @@ impl TaskWindowThreads {
 
 /// Whether the guest may draw in `state`, so the renderer's listeners stay bound: it renders
 /// (surfaceflinger, the boot animation) while it boots, before the agent connects, and while it
-/// shuts down. The service names the VM until it has ended.
+/// shuts down. The service names the kernel until it has ended.
 fn guest_may_draw(state: SessionState) -> bool {
     state != SessionState::Stopped
 }
