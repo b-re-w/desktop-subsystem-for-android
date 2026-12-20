@@ -1935,60 +1935,6 @@ Android の次回起動時から適用されます。</value>
   <data name="NetworkTitle.Text" xml:space="preserve">
     <value>ネットワーク</value>
   </data>
-  <data name="NetworkStatusCard.Header" xml:space="preserve">
-    <value>Android のネットワーク</value>
-  </data>
-  <data name="NetworkRefreshButton.Content" xml:space="preserve">
-    <value>最新の情報に更新</value>
-  </data>
-  <data name="Network_ModeNat" xml:space="preserve">
-    <value>この PC 経由で接続しています (NAT)。Android アプリからは、データ料金のかからない Wi-Fi として見えます。</value>
-  </data>
-  <data name="Network_ModeAdvanced" xml:space="preserve">
-    <value>独立したデバイスとして、この PC のネットワークに接続しています (高度なネットワーク)。</value>
-  </data>
-  <data name="Network_ModeOff" xml:space="preserve">
-    <value>Android が実行されていないため、まだネットワークはありません。</value>
-  </data>
-  <data name="Network_ModeUnknown" xml:space="preserve">
-    <value>DSA サービスはネットワークを報告していません。表示するには DSA を更新してください。</value>
-  </data>
-  <data name="Network_None" xml:space="preserve">
-    <value>なし</value>
-  </data>
-  <data name="Network_DnsHost" xml:space="preserve">
-    <value>この PC のリゾルバーが応答するため、この PC の hosts ファイル、VPN、DNS フィルターが Android アプリにも適用されます。</value>
-  </data>
-  <data name="Network_DnsFallback" xml:space="preserve">
-    <value>この PC のリゾルバーが応答しないため、Android はネットワークの DNS サーバーに問い合わせます: {0}</value>
-  </data>
-  <data name="NetworkAddressLabel.Text" xml:space="preserve">
-    <value>アドレス</value>
-  </data>
-  <data name="NetworkDnsLabel.Text" xml:space="preserve">
-    <value>DNS</value>
-  </data>
-  <data name="NetworkGatewayLabel.Text" xml:space="preserve">
-    <value>ゲートウェイ</value>
-  </data>
-  <data name="NetworkProblemBar.Title" xml:space="preserve">
-    <value>高度なネットワークは使われていません</value>
-  </data>
-  <data name="NetworkAdvancedHeader.Text" xml:space="preserve">
-    <value>詳細設定</value>
-  </data>
-  <data name="AdvancedNetworkingCard.Header" xml:space="preserve">
-    <value>高度なネットワーク</value>
-  </data>
-  <data name="AdvancedNetworkingCard.Description" xml:space="preserve">
-    <value>Android は独立したデバイスとしてこの PC のネットワークに参加し、ほかのデバイスと Android アプリが通信し合えます。既定でオフです。この PC のプログラムは、常に上のアドレスで Android 内のサーバーに接続できます。</value>
-  </data>
-  <data name="NetworkRestartBar.Title" xml:space="preserve">
-    <value>適用するには Android を再起動してください</value>
-  </data>
-  <data name="NetworkRestartBar.Message" xml:space="preserve">
-    <value>変更は次に Android が開始したときに適用されます。[全般] ページで Android を停止してから、アプリを開いてください。</value>
-  </data>
   <data name="NetworkCertificatesHeader.Text" xml:space="preserve">
     <value>信頼された証明書</value>
   </data>

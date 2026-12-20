@@ -1935,60 +1935,6 @@ Per un'app che non dichiara di gestirlo, Android ricrea la schermata mantenendon
   <data name="NetworkTitle.Text" xml:space="preserve">
     <value>Rete</value>
   </data>
-  <data name="NetworkStatusCard.Header" xml:space="preserve">
-    <value>Rete di Android</value>
-  </data>
-  <data name="NetworkRefreshButton.Content" xml:space="preserve">
-    <value>Aggiorna</value>
-  </data>
-  <data name="Network_ModeNat" xml:space="preserve">
-    <value>Connesso tramite questo PC (NAT). Le app Android la vedono come Wi-Fi, senza costi per i dati.</value>
-  </data>
-  <data name="Network_ModeAdvanced" xml:space="preserve">
-    <value>Connesso alla rete di questo PC come dispositivo a sé (rete avanzata).</value>
-  </data>
-  <data name="Network_ModeOff" xml:space="preserve">
-    <value>Android non è in esecuzione, quindi non ha ancora una rete.</value>
-  </data>
-  <data name="Network_ModeUnknown" xml:space="preserve">
-    <value>Il servizio DSA non indica la rete. Aggiorna DSA per vederla.</value>
-  </data>
-  <data name="Network_None" xml:space="preserve">
-    <value>Nessuno</value>
-  </data>
-  <data name="Network_DnsHost" xml:space="preserve">
-    <value>Risponde il resolver di questo PC, quindi il file hosts, la VPN e i filtri DNS si applicano alle app Android.</value>
-  </data>
-  <data name="Network_DnsFallback" xml:space="preserve">
-    <value>Il resolver di questo PC non risponde, quindi Android chiede ai server DNS della rete: {0}</value>
-  </data>
-  <data name="NetworkAddressLabel.Text" xml:space="preserve">
-    <value>Indirizzo</value>
-  </data>
-  <data name="NetworkDnsLabel.Text" xml:space="preserve">
-    <value>DNS</value>
-  </data>
-  <data name="NetworkGatewayLabel.Text" xml:space="preserve">
-    <value>Gateway</value>
-  </data>
-  <data name="NetworkProblemBar.Title" xml:space="preserve">
-    <value>La rete avanzata non è in uso</value>
-  </data>
-  <data name="NetworkAdvancedHeader.Text" xml:space="preserve">
-    <value>Avanzate</value>
-  </data>
-  <data name="AdvancedNetworkingCard.Header" xml:space="preserve">
-    <value>Rete avanzata</value>
-  </data>
-  <data name="AdvancedNetworkingCard.Description" xml:space="preserve">
-    <value>Android entra nella rete del PC come dispositivo a sé: altri dispositivi e app Android si raggiungono a vicenda. Di norma è disattivato. I programmi su questo PC possono sempre raggiungere un server in Android all'indirizzo qui sopra.</value>
-  </data>
-  <data name="NetworkRestartBar.Title" xml:space="preserve">
-    <value>Riavvia Android per applicare</value>
-  </data>
-  <data name="NetworkRestartBar.Message" xml:space="preserve">
-    <value>La modifica si applica al prossimo avvio di Android. Arresta Android nella pagina Generale, poi apri un'app.</value>
-  </data>
   <data name="NetworkCertificatesHeader.Text" xml:space="preserve">
     <value>Certificati attendibili</value>
   </data>

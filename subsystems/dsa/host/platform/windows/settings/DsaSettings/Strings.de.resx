@@ -1935,60 +1935,6 @@ Handhabt eine App das nicht selbst, baut Android ihren Bildschirm neu auf und be
   <data name="NetworkTitle.Text" xml:space="preserve">
     <value>Netzwerk</value>
   </data>
-  <data name="NetworkStatusCard.Header" xml:space="preserve">
-    <value>Netzwerk von Android</value>
-  </data>
-  <data name="NetworkRefreshButton.Content" xml:space="preserve">
-    <value>Aktualisieren</value>
-  </data>
-  <data name="Network_ModeNat" xml:space="preserve">
-    <value>Über diesen PC verbunden (NAT). Android-Apps sehen die Verbindung als Wi-Fi, ohne Datengebühren.</value>
-  </data>
-  <data name="Network_ModeAdvanced" xml:space="preserve">
-    <value>Als eigenes Gerät mit dem Netzwerk dieses PCs verbunden (erweitertes Netzwerk).</value>
-  </data>
-  <data name="Network_ModeOff" xml:space="preserve">
-    <value>Android wird nicht ausgeführt und hat daher noch kein Netzwerk.</value>
-  </data>
-  <data name="Network_ModeUnknown" xml:space="preserve">
-    <value>Der DSA-Dienst meldet das Netzwerk nicht. Aktualisieren Sie DSA, um es zu sehen.</value>
-  </data>
-  <data name="Network_None" xml:space="preserve">
-    <value>Keine</value>
-  </data>
-  <data name="Network_DnsHost" xml:space="preserve">
-    <value>Beantwortet vom Resolver dieses PCs, daher gelten seine hosts-Datei, VPN und DNS-Filter auch für Android-Apps.</value>
-  </data>
-  <data name="Network_DnsFallback" xml:space="preserve">
-    <value>Der Resolver dieses PCs antwortet nicht, daher fragt Android die DNS-Server des Netzwerks: {0}</value>
-  </data>
-  <data name="NetworkAddressLabel.Text" xml:space="preserve">
-    <value>Adresse</value>
-  </data>
-  <data name="NetworkDnsLabel.Text" xml:space="preserve">
-    <value>DNS</value>
-  </data>
-  <data name="NetworkGatewayLabel.Text" xml:space="preserve">
-    <value>Gateway</value>
-  </data>
-  <data name="NetworkProblemBar.Title" xml:space="preserve">
-    <value>Das erweiterte Netzwerk wird nicht verwendet</value>
-  </data>
-  <data name="NetworkAdvancedHeader.Text" xml:space="preserve">
-    <value>Erweitert</value>
-  </data>
-  <data name="AdvancedNetworkingCard.Header" xml:space="preserve">
-    <value>Erweitertes Netzwerk</value>
-  </data>
-  <data name="AdvancedNetworkingCard.Description" xml:space="preserve">
-    <value>Android tritt dem Netzwerk dieses PCs als eigenes Gerät bei: Andere Geräte erreichen Android-Apps und umgekehrt. Standardmäßig aus. Programme auf diesem PC erreichen einen Server in Android immer über die Adresse oben.</value>
-  </data>
-  <data name="NetworkRestartBar.Title" xml:space="preserve">
-    <value>Android zum Übernehmen neu starten</value>
-  </data>
-  <data name="NetworkRestartBar.Message" xml:space="preserve">
-    <value>Die Änderung gilt beim nächsten Start von Android. Beenden Sie Android auf der Seite Allgemein, und öffnen Sie dann eine App.</value>
-  </data>
   <data name="NetworkCertificatesHeader.Text" xml:space="preserve">
     <value>Vertrauenswürdige Zertifikate</value>
   </data>

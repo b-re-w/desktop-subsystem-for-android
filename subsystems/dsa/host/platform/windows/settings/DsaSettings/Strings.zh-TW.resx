@@ -1935,60 +1935,6 @@ DSA 不會隨附或轉發此轉譯器。</value>
   <data name="NetworkTitle.Text" xml:space="preserve">
     <value>網路</value>
   </data>
-  <data name="NetworkStatusCard.Header" xml:space="preserve">
-    <value>Android 的網路</value>
-  </data>
-  <data name="NetworkRefreshButton.Content" xml:space="preserve">
-    <value>重新整理</value>
-  </data>
-  <data name="Network_ModeNat" xml:space="preserve">
-    <value>透過這部電腦連線 (NAT)。Android 應用程式會將其視為 Wi-Fi，不會產生數據費用。</value>
-  </data>
-  <data name="Network_ModeAdvanced" xml:space="preserve">
-    <value>以獨立裝置的身分連線到這部電腦的網路 (進階網路)。</value>
-  </data>
-  <data name="Network_ModeOff" xml:space="preserve">
-    <value>Android 未在執行，因此尚無網路。</value>
-  </data>
-  <data name="Network_ModeUnknown" xml:space="preserve">
-    <value>DSA 服務未回報網路。請更新 DSA 以查看。</value>
-  </data>
-  <data name="Network_None" xml:space="preserve">
-    <value>無</value>
-  </data>
-  <data name="Network_DnsHost" xml:space="preserve">
-    <value>由這部電腦的解析程式回應，因此其 hosts 檔案、VPN 與 DNS 篩選器也會套用到 Android 應用程式。</value>
-  </data>
-  <data name="Network_DnsFallback" xml:space="preserve">
-    <value>這部電腦的解析程式沒有回應，因此 Android 會詢問網路的 DNS 伺服器：{0}</value>
-  </data>
-  <data name="NetworkAddressLabel.Text" xml:space="preserve">
-    <value>位址</value>
-  </data>
-  <data name="NetworkDnsLabel.Text" xml:space="preserve">
-    <value>DNS</value>
-  </data>
-  <data name="NetworkGatewayLabel.Text" xml:space="preserve">
-    <value>閘道</value>
-  </data>
-  <data name="NetworkProblemBar.Title" xml:space="preserve">
-    <value>未使用進階網路</value>
-  </data>
-  <data name="NetworkAdvancedHeader.Text" xml:space="preserve">
-    <value>進階</value>
-  </data>
-  <data name="AdvancedNetworkingCard.Header" xml:space="preserve">
-    <value>進階網路</value>
-  </data>
-  <data name="AdvancedNetworkingCard.Description" xml:space="preserve">
-    <value>Android 會以獨立裝置的身分加入這部電腦的網路：其他裝置可以連到 Android 應用程式，Android 應用程式也能連到它們。預設為關閉。這部電腦上的程式隨時都能透過上方的位址連到 Android 中的伺服器。</value>
-  </data>
-  <data name="NetworkRestartBar.Title" xml:space="preserve">
-    <value>重新啟動 Android 以套用</value>
-  </data>
-  <data name="NetworkRestartBar.Message" xml:space="preserve">
-    <value>變更會在下次啟動 Android 時套用。請在「一般」頁面上停止 Android，然後開啟應用程式。</value>
-  </data>
   <data name="NetworkCertificatesHeader.Text" xml:space="preserve">
     <value>受信任的憑證</value>
   </data>
