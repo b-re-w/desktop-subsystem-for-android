@@ -384,7 +384,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or -not ($out -match '^Android: (Stopped|Starting|Active|Dozing)')) { throw "dsa status: $out" }
           $acl = (Get-Acl $env:DATA_DIR).Sddl
           Write-Host $acl
-          if ($acl -notmatch 'S-1-5-83-0') { throw "the VMs cannot read the data folder" }
+          if ($acl -match 'S-1-5-83-0') { throw "Hyper-V's virtual machines can still open the data folder" }
           if ($acl -match ';;;BU\)') { throw "users can open the service's data folder" }
           $log = Get-Content "$env:DATA_DIR\logs\dsa-hostd.log"
           $log

@@ -283,7 +283,7 @@
                      which every installation has, so an upgrade or repair over an existing
                      folder sets it again. -->
                 <CreateFolder>
-                    <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)(A;OICI;GRGX;;;S-1-5-83-0)" />
+                    <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)" />
                 </CreateFolder>
                 <ServiceInstall Id="DsaHost"
                                 Name="DsaHost"
@@ -533,13 +533,12 @@
             </Component>
         </ComponentGroup>
 
-        <!-- The service's own folder: SYSTEM and Administrators only, and read access for
-             Hyper-V's virtual machines (S-1-5-83-0), which open the images from it. -->
+        <!-- The service's own folder: SYSTEM and Administrators only. -->
         <ComponentGroup Id="Data" Directory="DATAFOLDER">
             <Component Id="Config" Guid="*" NeverOverwrite="yes">
                 <File Id="Config" Source="$(SourceDir)\dsa-hostd.json" KeyPath="yes" />
                 <CreateFolder>
-                    <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;S-1-5-83-0)" />
+                    <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
                 </CreateFolder>
             </Component>
             <!-- What this package carries (its bundled image, its release lists), replaced by
@@ -565,7 +564,7 @@
             <Component Id="ImageStore" Directory="IMAGESTORE" Guid="bd8a3e82-b7f2-4af5-a110-fc9722072f5f">
                 <CreateFolder>
                     <!-- Its own access list too, for when it is not inside the data folder. -->
-                    <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;S-1-5-83-0)" />
+                    <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
                 </CreateFolder>
             </Component>
         </ComponentGroup>
