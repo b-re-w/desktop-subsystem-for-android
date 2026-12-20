@@ -303,6 +303,7 @@ fn reaching(places: &[&str]) -> Guest {
         .map(|(index, place)| Reach {
             place: (*place).to_owned(),
             path: format!("/dev/socket/test{index}"),
+            drops: false,
         })
         .collect();
     let links = Links::new(&[], move || {
