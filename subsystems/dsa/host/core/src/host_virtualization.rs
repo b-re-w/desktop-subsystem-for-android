@@ -216,7 +216,7 @@ impl VirtualizationCause {
     pub fn as_str(self) -> &'static str {
         match self {
             VirtualizationCause::FirmwareOff => "firmware_virtualization_off",
-            VirtualizationCause::PlatformFeatureOff => "vm_platform_feature_off",
+            VirtualizationCause::PlatformFeatureOff => "hypervisor_platform_feature_off",
             VirtualizationCause::HypervisorLaunchOff => "hypervisor_launch_off",
         }
     }

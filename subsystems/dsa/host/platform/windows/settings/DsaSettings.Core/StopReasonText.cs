@@ -70,7 +70,7 @@ public static partial class StopReasonText
     private static string? CauseKey(string cause) => cause switch
     {
         "firmware_virtualization_off" => VirtualizationFirmware,
-        "vm_platform_feature_off" => VirtualizationFeature,
+        "hypervisor_platform_feature_off" => VirtualizationFeature,
         "hypervisor_launch_off" => VirtualizationLaunchOff,
         _ => null,
     };

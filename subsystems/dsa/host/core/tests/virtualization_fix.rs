@@ -171,7 +171,7 @@ fn fr1_the_helper_is_asked_for_exactly_the_causes_the_button_offers() {
         [
             "virtualization",
             "fix",
-            "vm_platform_feature_off",
+            "hypervisor_platform_feature_off",
             "hypervisor_launch_off"
         ]
     );
@@ -192,7 +192,7 @@ fn fr1_the_helper_reads_what_it_is_asked_for_and_refuses_the_rest() {
     );
     // Setup passes its property as one word, names separated by commas, or "1" or "all".
     assert_eq!(
-        parse_requested(&["hypervisor_launch_off,vm_platform_feature_off"]).unwrap(),
+        parse_requested(&["hypervisor_launch_off,hypervisor_platform_feature_off"]).unwrap(),
         [FEATURE, LAUNCH]
     );
     assert_eq!(parse_requested(&["1"]).unwrap(), [FEATURE, LAUNCH]);
@@ -253,7 +253,7 @@ fn fr1_the_outcome_says_whether_to_ask_for_a_restart() {
 
     let line = log_line(&[failed], FixOutcome::Failed);
     assert!(
-        line.contains("vm_platform_feature_off: failed: DismEnableFeature"),
+        line.contains("hypervisor_platform_feature_off: failed: DismEnableFeature"),
         "{line}"
     );
     assert!(line.contains("exit code 22"), "{line}");

@@ -702,10 +702,21 @@ fn fr15_an_upgrade_from_the_vm_runs_android_on_the_installed_kernel_process() {
             program: PathBuf::from(r"C:\Program Files\DSA\dsa-kernel.exe"),
         })
     );
+    // Beside the kernel's program. Compared by its parts, since a Windows path is one name on
+    // the Linux and macOS hosts that run these tests too.
+    let kernel_process = config.kernel_process.as_ref().unwrap();
+    let guest = kernel_process.guest_program();
     assert_eq!(
-        config.kernel_process.as_ref().unwrap().guest_program(),
-        PathBuf::from(r"C:\Program Files\DSA\dsa-process.exe")
+        guest.file_name(),
+        Some(std::ffi::OsStr::new("dsa-process.exe"))
     );
+    assert_eq!(guest.parent(), kernel_process.program.parent());
+    if cfg!(windows) {
+        assert_eq!(
+            guest,
+            PathBuf::from(r"C:\Program Files\DSA\dsa-process.exe")
+        );
+    }
     assert_eq!(
         config.kernel,
         PathBuf::from(r"C:\Program Files\DSA\kernel\vmlinux")
