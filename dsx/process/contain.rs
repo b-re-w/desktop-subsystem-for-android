@@ -9,6 +9,7 @@
 
 #[cfg_attr(windows, path = "contain.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "contain.linux.rs")]
+#[cfg_attr(target_os = "macos", path = "contain.macos.rs")]
 pub(crate) mod host;
 
 use std::fs::File;
@@ -114,6 +115,13 @@ impl Container {
             .start(program, arguments, Some((input, output)))
             .map(Contained)
     }
+}
+
+/// Ends this process when the program that started it in a container ends, on a host that ends
+/// no program with another by itself (macOS). A program not started in a container goes on.
+#[cfg(target_os = "macos")]
+pub fn follow_starter() -> Result<()> {
+    host::follow_starter()
 }
 
 /// Programs of the host reach programs inside a container over the host's own addresses while

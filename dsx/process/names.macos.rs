@@ -49,4 +49,3 @@ pub(crate) unsafe fn open(handle: usize) -> File {
     // SAFETY: the caller's contract.
     unsafe { File::from_raw_fd(handle as RawFd) }
 }
-

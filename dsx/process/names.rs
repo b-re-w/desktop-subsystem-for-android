@@ -13,9 +13,9 @@
 #[cfg_attr(target_os = "macos", path = "names.macos.rs")]
 mod host;
 
-pub(crate) use host::{open, pair};
 #[cfg(not(target_os = "macos"))]
 pub(crate) use host::value;
+pub(crate) use host::{open, pair};
 
 use dsx_names::{response_of, HostResolver};
 use dsx_syscall::channel::Names;
