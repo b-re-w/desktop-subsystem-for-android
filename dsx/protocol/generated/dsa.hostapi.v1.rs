@@ -2558,7 +2558,8 @@ pub struct LogEntries {
 /// Asks for a connection to logd's reader socket of the caller's Android, where its kernel is a
 /// program of this host and carries the connection. Only the service and the kernel's process may
 /// open that connection, so the service opens it and gives it to the calling process, which the
-/// operating system names; the service then neither reads nor keeps what goes over it. The caller
+/// operating system names (on Windows), or passes it with its answer over the local connection
+/// (on Unix sockets); the service then neither reads nor keeps what goes over it. The caller
 /// reads logd over it itself: it sends logd's request, and gets logd's records, each message
 /// behind its length in four bytes, lowest byte first. A length whose top bit is set is no
 /// message: its other bits count the records the kernel dropped there because the caller did not
@@ -2569,10 +2570,15 @@ pub struct OpenLogReader {}
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct LogReaderGiven {
     /// The connection's handle in the calling process (Windows), which the caller now owns. 0 when
-    /// the caller's Android sends its log through the service (an Android in a VM): the caller
-    /// then reads it with WatchLog.
+    /// it is passed instead, or when the caller's Android sends its log through the service (an
+    /// Android in a VM): the caller then reads it with WatchLog.
     #[prost(uint64, tag = "1")]
     pub handle: u64,
+    /// The connection came with this answer over the local connection, as a descriptor of the
+    /// caller's own (SCM_RIGHTS over a Unix socket). The service ends the local connection after
+    /// it.
+    #[prost(bool, tag = "2")]
+    pub passed: bool,
 }
 /// Gathers the diagnostics of the caller's Android and of DSA on this computer into one zip
 /// archive. The service answers Done, then the connection carries only DiagnosticsData frames

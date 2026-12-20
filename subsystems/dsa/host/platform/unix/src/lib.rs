@@ -32,6 +32,9 @@
 //!
 //! [`socket_starts`] tells a client of the local API when the service begins listening, by the
 //! socket appearing in its folder.
+//!
+//! [`log_reader`] connects to logd's reader socket through Android's kernel and passes the
+//! connection to `dsa logcat` over the local API's socket.
 
 pub mod backup_folder;
 #[cfg(unix)]
@@ -42,6 +45,8 @@ pub use dsx_hal::dns::host as dns_resolver;
 pub mod fd_frames;
 pub mod fetch;
 pub mod https_get;
+#[cfg(unix)]
+pub mod log_reader;
 pub mod paths;
 #[cfg(unix)]
 pub mod process;
