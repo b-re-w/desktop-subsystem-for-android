@@ -55,7 +55,8 @@ fn nfr5_a_kernel_that_ends_is_told_with_what_it_printed() {
     for _ in 0..2 {
         launcher.start(&BootSecret::generate().unwrap()).unwrap();
         let address = guest.get().expect("whoever listens is told where it is");
-        assert!(matches!(address, GuestAddress::Kernel(..)));
+        let GuestAddress::Kernel(_, session) = address;
+        assert_eq!(session, dsa_host_windows::compositor::current_session());
         assert_eq!(launcher.vm_id(), Some(address.to_string()));
         addresses.push(address);
         let (tell, told) = mpsc::channel();

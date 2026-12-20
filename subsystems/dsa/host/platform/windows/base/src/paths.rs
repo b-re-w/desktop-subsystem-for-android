@@ -61,6 +61,10 @@ use dsa_host_core::host_paths::HostPaths;
 /// The folder below each root that is DSA's.
 pub const DSA: &str = "DSA";
 
+/// The machine's `tmp` folder ([`MachineRoot::tmp`]): SYSTEM and Administrators alone, inherited
+/// by what it holds. Each start of a kernel is let into its own folder there, and nothing else.
+pub const MACHINE_TMP_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+
 /// `base` with `parts` added, written as text with the separator `base` uses, so a Windows path
 /// stays one on every platform the tests run on and a test's own folder stays usable.
 fn join(base: &Path, parts: &[&str]) -> PathBuf {

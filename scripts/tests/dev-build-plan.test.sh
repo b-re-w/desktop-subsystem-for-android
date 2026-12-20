@@ -23,7 +23,8 @@ needs() { printf '%s\n' "${@:2}" | bash "$plan" needs "$1"; }
 [[ "$(needs image dsa/kernel/android.config)" == true ]] || fail "a kernel change does not make the image"
 [[ "$(needs installer subsystems/dsa/host/core/src/session.rs)" == true ]] || fail "a host change does not make the installer"
 [[ "$(needs image subsystems/dsa/host/core/src/session.rs)" == false ]] || fail "a host change makes the image"
-[[ "$(needs installer dsa/host/vm/src/boot.rs)" == true ]] || fail "a change to the VM structure's host crate does not make the installer"
+# The Windows host has no VM: what only the Linux and macOS VMs are made from does not make it.
+[[ "$(needs installer dsa/host/vm/src/boot.rs)" == false ]] || fail "a change to the VM structure's host crate makes the installer"
 [[ "$(needs installer dsx/files/paths.rs)" == true ]] || fail "a change to the core's files layer does not make the installer"
 [[ "$(needs installer dsx/memory/host_facts.rs)" == true ]] || fail "a change to the core's memory layer does not make the installer"
 [[ "$(needs installer dsx/process/follower.rs)" == true ]] || fail "a change to the core's process layer does not make the installer"

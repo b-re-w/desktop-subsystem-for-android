@@ -390,7 +390,7 @@ mod tests {
     const QUIET: Duration = Duration::from_millis(700);
 
     fn id(n: u32) -> GuestAddress {
-        GuestAddress::Vm(crate::guid::Guid::new(n, 0, 0, [0; 8]))
+        GuestAddress::Kernel(crate::guid::Guid::new(n, 0, 0, [0; 8]), 0)
     }
 
     fn failure() -> TransportError {

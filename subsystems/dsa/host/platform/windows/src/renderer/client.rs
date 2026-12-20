@@ -442,8 +442,9 @@ pub struct RendererClient {
 }
 
 impl RendererClient {
-    /// A client that starts the renderer on the GPU `request` asks for, taking the guest's
-    /// streams on the vsock `ports` (the command stream's, then the process pipe's).
+    /// A client that starts the renderer on the GPU `request` asks for. `ports` are the numbers
+    /// of the guest's command stream and process pipe the renderer's start names; the guest's
+    /// streams themselves come to it through [`take_streams`](Self::take_streams).
     pub fn new(
         request: GpuRequest,
         ports: (u32, u32),
@@ -592,20 +593,15 @@ impl RendererClient {
         let Some(vm) = self.lock().vm.clone() else {
             return;
         };
-        // The guest followed below: only one whose connections are named pipes.
-        let kernel = VmIdSlot::default();
         let follow = {
-            let (client, slot, kernel) = (Arc::downgrade(self), vm.clone(), kernel.clone());
+            let (client, slot) = (Arc::downgrade(self), vm.clone());
             let presence = Arc::clone(&presence);
             move || {
                 // The last guest's go before the next one can connect.
                 if let Some(client) = client.upgrade() {
                     client.lock().streams.guest_ended();
                 }
-                let guest = kernel.update(|_| {
-                    (slot.get()).filter(|guest| matches!(guest, GuestAddress::Kernel(..)))
-                });
-                presence.rest_without_renderer(guest.is_some());
+                presence.rest_without_renderer(slot.get().is_some());
             }
         };
         follow();
@@ -616,11 +612,9 @@ impl RendererClient {
         ] {
             let (client, presence) = (Arc::downgrade(self), Arc::clone(&presence));
             let mut listener = VmBoundListener::new(
-                kernel.clone(),
+                vm.clone(),
                 Box::new(move |guest| {
-                    let GuestAddress::Kernel(kernel, session) = guest else {
-                        return Err(TransportError::Closed);
-                    };
+                    let GuestAddress::Kernel(kernel, session) = guest;
                     let (client, presence) = (client.clone(), Arc::clone(&presence));
                     pass_on(kernel, session, device, move |handle| {
                         if let Some(client) = client.upgrade() {
@@ -660,7 +654,7 @@ impl RendererClient {
         {
             let mut state = self.lock();
             let state = &mut *state;
-            if !matches!(state.told_vm, Some(Some(GuestAddress::Kernel(..)))) {
+            if !matches!(state.told_vm, Some(Some(_))) {
                 return;
             }
             let Some(link) = state.link.clone() else {

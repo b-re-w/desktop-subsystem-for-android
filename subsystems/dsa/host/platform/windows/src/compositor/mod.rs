@@ -2,9 +2,9 @@
 //!
 //! Runs in the user session. The graphics renderer runs in a process of its own
 //! (`dsa-gfx.exe`, see `crate::renderer`), which the window manager starts and starts again
-//! when it ends: it takes the guest's graphics streams (ports 5566 and 5567) on the VM's Hyper-V
-//! sockets, which the window manager tells it of. A compositor can also serve the streams
-//! itself through a [`GraphicsRenderer`], as the tests do.
+//! when it ends: the window manager takes the guest's graphics streams on the guest kernel's
+//! pipes and hands each to it. A compositor can also serve the streams itself through a
+//! [`GraphicsRenderer`], as the tests do.
 //!
 //! It owns no window. Each guest app task is shown in a native window of the app's own window
 //! host, a small program named and drawn as the app (see `crate::app_window`). The window
@@ -46,6 +46,7 @@ pub mod graphics_notice;
 pub mod hosts;
 mod kernel_graphics;
 pub mod language;
+mod lent_graphics;
 pub mod links;
 pub mod location;
 pub mod log;
@@ -116,9 +117,9 @@ const SETTINGS_ANSWER: Duration = Duration::from_secs(5);
 pub struct CompositorConfig {
     /// Local API named pipe name.
     pub pipe_name: String,
-    /// vsock port for the command stream (5566).
+    /// The command stream's number the renderer's start names (5566).
     pub command_port: u32,
-    /// vsock port for the process pipe (5567).
+    /// The process pipe's number the renderer's start names (5567).
     pub process_pipe_port: u32,
     /// Named mutex for single-instance per session enforcement.
     pub mutex_name: String,
@@ -283,11 +284,9 @@ fn session_host_listener() -> HostListenerFn {
 }
 
 impl Compositor {
-    /// Creates a compositor with standard Windows Hyper-V socket binding functions.
+    /// Creates a compositor that listens for the guest's graphics streams on its kernel's pipes.
     pub fn new(config: CompositorConfig, renderer: Arc<dyn GraphicsRenderer>) -> Compositor {
         let pipe_name = config.pipe_name.clone();
-        let cmd_port = config.command_port;
-        let proc_port = config.process_pipe_port;
 
         let local_api_connector: Box<dyn Fn() -> Box<dyn Connector> + Send> = Box::new(move || {
             Box::new(NamedPipeConnector {
@@ -296,21 +295,11 @@ impl Compositor {
         });
 
         let bind_command: BindFn = Box::new(move |guest| {
-            guest_address::listen(
-                guest,
-                cmd_port,
-                device::GRAPHICS,
-                guest_address::Form::Bytes,
-            )
+            guest_address::listen(guest, device::GRAPHICS, guest_address::Form::Bytes)
         });
 
         let bind_process_pipe: BindFn = Box::new(move |guest| {
-            guest_address::listen(
-                guest,
-                proc_port,
-                device::GRAPHICS_PROCESS,
-                guest_address::Form::Bytes,
-            )
+            guest_address::listen(guest, device::GRAPHICS_PROCESS, guest_address::Form::Bytes)
         });
 
         Compositor {
@@ -395,10 +384,10 @@ impl Compositor {
         }
     }
 
-    /// Leaves the guest's graphics streams to the renderer process (`dsa-gfx.exe`), which
-    /// binds the VM's graphics ports itself: this process then never listens on them. The
-    /// compositor still follows the VM's ID ([`Compositor::vm_id_slot`]), which the renderer is
-    /// told of.
+    /// Leaves the guest's graphics streams to the renderer process (`dsa-gfx.exe`): the
+    /// renderer's client takes them and hands them over, so the compositor itself never listens
+    /// for them. The compositor still follows the guest ([`Compositor::vm_id_slot`]), which the
+    /// renderer is told of.
     pub fn without_graphics_streams(mut self) -> Compositor {
         self.bind_command = None;
         self.bind_process_pipe = None;

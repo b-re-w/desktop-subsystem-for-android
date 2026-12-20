@@ -67,7 +67,7 @@ fn listener() -> (VmBoundListener, VmIdSlot, Binds) {
 }
 
 fn id(n: u32) -> GuestAddress {
-    GuestAddress::Vm(Guid::new(n, 0, 0, [0; 8]))
+    GuestAddress::Kernel(Guid::new(n, 0, 0, [0; 8]), 1)
 }
 
 /// Runs an accept with no time limit on a thread of its own.

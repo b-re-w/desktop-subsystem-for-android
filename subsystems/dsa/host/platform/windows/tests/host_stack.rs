@@ -18,9 +18,9 @@ use dsa_transport::{Connection, Connector, Listener};
 
 const WAIT: Duration = Duration::from_secs(10);
 
-/// Where the VM of start `start` is.
+/// Where the guest of start `start` is: each start of its kernel has an ID of its own.
 fn address(start: u32) -> GuestAddress {
-    GuestAddress::Vm(Guid::new(start, 0, 0, [0; 8]))
+    GuestAddress::Kernel(Guid::new(start, 0, 0, [0; 8]), 1)
 }
 
 /// A VM that gets a fresh ID each time it starts.

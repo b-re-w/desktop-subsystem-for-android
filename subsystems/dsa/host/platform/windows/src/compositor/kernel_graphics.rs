@@ -1,7 +1,7 @@
 //! The graphics memory of a guest whose kernel is a program of this host: the renderer serves
 //! the kernel's `graphics-memory` link (`dsa_host_core::graphics_link`) and takes the memory the
 //! kernel lends on it into its reservations of the grants table, the release slots and the window
-//! (`RendererGraphicsMemory::lent`), where it hands it to gfxstream as it does a VM's.
+//! (`RendererGraphicsMemory::lent`), where it hands it to gfxstream.
 //!
 //! The kernel connects the first time a guest process opens its graphics memory device, and
 //! lends the table's first unit on that connection; the renderer writes the table's header there,
@@ -26,8 +26,8 @@ use dsx_kernel::links::SHARED_PIECE;
 use dsx_memory::host_facts::{host::ComputerFacts, HostFacts};
 
 use super::adapter::{GROW_COMMIT_REFUSED, GROW_DONE, GROW_FAILED};
+use super::lent_graphics::RendererGraphicsMemory;
 use super::log::renderer_log;
-use crate::graphics_region::RendererGraphicsMemory;
 use crate::guest_address::{listening_again, pass_on};
 use crate::guid::Guid;
 use crate::pipe::PipeStream;

@@ -779,8 +779,7 @@ fn prepare_machine_tmp(config: &HostConfig, build: &str) {
         eprintln!("{build}: creating {}: {why}", tmp.display());
         return;
     }
-    if let Err(why) =
-        crate::folder_access::protect_folder_as(&tmp, crate::user_disk::MACHINE_TMP_SDDL)
+    if let Err(why) = crate::folder_access::protect_folder_as(&tmp, crate::paths::MACHINE_TMP_SDDL)
     {
         eprintln!("{build}: {why}");
     }

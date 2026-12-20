@@ -1,7 +1,6 @@
-//! Where the host finds the running guest, and listening for it there: in a VM over Hyper-V
-//! sockets (the VM structure's, in `dsa-host-vm-windows`), or behind a kernel process that is a
-//! program of this host over named pipes (`dsa-host-windows-base`, which also has the address
-//! itself).
+//! Where the host finds the running guest, and listening for it there: behind a kernel process
+//! that is a program of this host, over named pipes (`dsa-host-windows-base`, which also has the
+//! address itself).
 
 pub use dsa_host_windows_base::guest_address::*;
 
@@ -25,28 +24,18 @@ mod listen {
         device: &str,
         form: Form,
     ) -> Result<Box<dyn Listener>, TransportError> {
-        match guest {
-            GuestAddress::Kernel(kernel, session) => {
-                listen_kernel_as_service(slot, user, kernel, session, device, form)
-            }
-            GuestAddress::Vm(vm) => Err(TransportError::Unsupported(format!(
-                "{vm} is the address of a VM, and the service runs Android on its kernel process"
-            ))),
-        }
+        let GuestAddress::Kernel(kernel, session) = guest;
+        listen_kernel_as_service(slot, user, kernel, session, device, form)
     }
 
-    /// Listens for the guest at `guest` as this process's user: on the vsock port `port` where
-    /// it is in a VM, and as its device `device` (`/dev/host-<device>`) where its kernel is a
-    /// program of this host.
+    /// Listens for the guest at `guest` as this process's user, as its device `device`
+    /// (`/dev/host-<device>`).
     pub fn listen(
         guest: GuestAddress,
-        port: u32,
         device: &str,
         form: Form,
     ) -> Result<Box<dyn Listener>, TransportError> {
-        match guest {
-            GuestAddress::Vm(vm) => crate::hvsocket::listen_vm(vm, port, form),
-            GuestAddress::Kernel(kernel, session) => listen_kernel(kernel, session, device, form),
-        }
+        let GuestAddress::Kernel(kernel, session) = guest;
+        listen_kernel(kernel, session, device, form)
     }
 }
