@@ -112,6 +112,15 @@ SECTIONS
 	DWARF_DEBUG
 	ELF_DETAILS
 
+#ifdef CONFIG_HOSTED_GRANULE_16K
+	/*
+	 * The host makes the code freed after the start the kernel's memory again in whole pages of
+	 * its own; a part that began or ended inside one could not be, and its memory would be kept.
+	 */
+	ASSERT(__init_begin % HOSTED_PIECE == 0, "the code freed after the start begins inside a piece")
+	ASSERT(__hosted_init_text_end % HOSTED_PIECE == 0, "the code freed after the start ends inside a piece")
+#endif
+
 	DISCARDS
 	/DISCARD/ : {
 		*(.dynsym .dynstr .hash .gnu.hash .interp .eh_frame)
