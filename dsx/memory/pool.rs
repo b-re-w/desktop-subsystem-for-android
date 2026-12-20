@@ -295,7 +295,7 @@ impl Pool {
     /// page is still inside the file: the host could not read it, which is no zeros but a fault.
     ///
     /// It takes no lock and allocates nothing: a fault's handler calls it.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     pub fn zero_cut_page(&self, address: u64) -> bool {
         let Some(at) = address.checked_sub(self.host.base() as u64) else {
             return false;

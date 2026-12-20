@@ -1,4 +1,4 @@
-//! Interrupts on Linux: a signal of its own, sent to the processor's thread, whose handler
+//! Interrupts on a host with POSIX calls (Linux, macOS): a signal of its own, sent to the processor's thread, whose handler
 //! brings the thread to its interrupts if it runs the kernel's code.
 //!
 //! The handler runs on a stack of its own that each processor's thread has, not on the
@@ -15,8 +15,16 @@ use super::{bring, Frame};
 /// taken on them.
 const STACK_SIZE: usize = 64 * 1024;
 
+#[cfg(target_os = "linux")]
 fn signal() -> c_int {
     libc::SIGRTMIN() + 1
+}
+
+/// macOS has no signals for programs to number for themselves: the kernel's process uses the
+/// second of the user's two, which nothing else in it takes.
+#[cfg(target_os = "macos")]
+fn signal() -> c_int {
+    libc::SIGUSR2
 }
 
 /// The signal's handler, for the whole process while the kernel runs.
@@ -115,7 +123,7 @@ extern "C" fn taken(_signal: c_int, _info: *mut libc::siginfo_t, context: *mut c
 }
 
 /// The registers of the thread the signal stopped, in the order of the kernel's `struct pt_regs`.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn frame(context: &libc::ucontext_t) -> Frame {
     let registers = &context.uc_mcontext.gregs;
     let at = |register: c_int| registers[register as usize] as u64;
@@ -144,7 +152,21 @@ fn frame(context: &libc::ucontext_t) -> Frame {
     ]
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(target_os = "macos")]
+fn frame(context: &libc::ucontext_t) -> Frame {
+    // SAFETY: the system's context of a signal points at its registers.
+    let registers = unsafe { &(*context.uc_mcontext).__ss };
+    let mut frame = [0; super::FRAME];
+    frame[..29].copy_from_slice(&registers.__x);
+    frame[29] = registers.__fp;
+    frame[30] = registers.__lr;
+    frame[super::SP] = registers.__sp;
+    frame[super::PC] = registers.__pc;
+    frame[super::PSTATE] = registers.__cpsr as u64;
+    frame
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 fn frame(context: &libc::ucontext_t) -> Frame {
     let registers = &context.uc_mcontext;
     let mut frame = [0; super::FRAME];
@@ -157,13 +179,19 @@ fn frame(context: &libc::ucontext_t) -> Frame {
 
 /// Has the thread go on at `at` with its stack pointer at `sp` when the handler returns.
 fn go_on(context: &mut libc::ucontext_t, at: u64, sp: u64) {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(target_os = "macos")]
+    // SAFETY: as in rame.
+    unsafe {
+        (*context.uc_mcontext).__ss.__pc = at;
+        (*context.uc_mcontext).__ss.__sp = sp;
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
         let registers = &mut context.uc_mcontext.gregs;
         registers[libc::REG_RIP as usize] = at as i64;
         registers[libc::REG_RSP as usize] = sp as i64;
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     {
         context.uc_mcontext.pc = at;
         context.uc_mcontext.sp = sp;

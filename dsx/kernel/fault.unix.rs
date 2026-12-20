@@ -1,4 +1,4 @@
-//! Faults on Linux: signals, taken on a stack of their own so that a kernel that ran out of
+//! Faults on a host with POSIX calls (Linux, macOS): signals, taken on a stack of their own so that a kernel that ran out of
 //! stack can still be reported.
 
 use std::ffi::{c_int, c_void};
@@ -78,7 +78,7 @@ extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_v
     let context = unsafe { &mut *context.cast::<libc::ucontext_t>() };
     let instruction = pc(context);
     // SAFETY: these signals carry the address in their information.
-    let touched = || Some(unsafe { (*info).si_addr() } as u64);
+    let touched = || Some(unsafe { address(info) });
     // A page of a host file that the kernel has is refused when a program of the host cut the
     // file short meanwhile (an address the file no longer has): the page becomes zeros, and the
     // touch is done again, where the kernel's own cache would still have had the page. A page
@@ -110,23 +110,48 @@ extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_v
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+/// The address a fault touched.
+///
+/// # Safety
+///
+/// info is what the system passed with a fault's signal.
+unsafe fn address(info: *const libc::siginfo_t) -> u64 {
+    #[cfg(target_os = "linux")]
+    return unsafe { (*info).si_addr() } as u64;
+    #[cfg(target_os = "macos")]
+    unsafe {
+        (*info).si_addr as u64
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn pc(context: &libc::ucontext_t) -> u64 {
     context.uc_mcontext.gregs[libc::REG_RIP as usize] as u64
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 fn pc(context: &libc::ucontext_t) -> u64 {
     context.uc_mcontext.pc
 }
 
+#[cfg(target_os = "macos")]
+fn pc(context: &libc::ucontext_t) -> u64 {
+    // SAFETY: the system's context of a signal points at its registers.
+    unsafe { (*context.uc_mcontext).__ss.__pc }
+}
+
 /// The register of a call's second argument: rsi, or x1.
 fn set_second(context: &mut libc::ucontext_t, value: u64) {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(target_os = "macos")]
+    // SAFETY: as in pc.
+    unsafe {
+        (*context.uc_mcontext).__ss.__x[1] = value;
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
         context.uc_mcontext.gregs[libc::REG_RSI as usize] = value as i64;
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     {
         context.uc_mcontext.regs[1] = value;
     }
@@ -135,14 +160,23 @@ fn set_second(context: &mut libc::ucontext_t, value: u64) {
 /// Has the thread go on at `to`, by the way back into the kernel's code where it is that
 /// ([`going_on`]). On ARM64 that way goes on at x15.
 fn go_on(context: &mut libc::ucontext_t, to: u64) {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: as in pc.
+        let registers = unsafe { &mut (*context.uc_mcontext).__ss };
+        let (at, sp) = going_on(to, registers.__sp);
+        registers.__pc = at;
+        registers.__sp = sp;
+        registers.__x[crate::interrupt::X15] = to;
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
         let registers = &mut context.uc_mcontext.gregs;
         let (at, sp) = going_on(to, registers[libc::REG_RSP as usize] as u64);
         registers[libc::REG_RIP as usize] = at as i64;
         registers[libc::REG_RSP as usize] = sp as i64;
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     {
         let registers = &mut context.uc_mcontext;
         let (at, sp) = going_on(to, registers.sp);

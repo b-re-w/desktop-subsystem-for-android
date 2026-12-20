@@ -83,37 +83,47 @@ pub mod image;
 pub mod links;
 pub mod listens;
 pub mod networks;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod owners;
+#[cfg(unix)]
+#[cfg_attr(target_os = "linux", path = "poll.linux.rs")]
+#[cfg_attr(target_os = "macos", path = "poll.macos.rs")]
+mod poll;
 pub mod pressure;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod processors;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod shown;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod spaces;
 
-#[cfg(all(target_arch = "aarch64", any(windows, target_os = "linux")))]
+#[cfg(all(
+    target_arch = "aarch64",
+    any(windows, target_os = "linux", target_os = "macos")
+))]
 mod code;
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
-    any(windows, target_os = "linux")
+    any(windows, target_os = "linux", target_os = "macos")
 ))]
 pub mod fault;
-#[cfg(all(target_arch = "aarch64", any(windows, target_os = "linux")))]
+#[cfg(all(
+    target_arch = "aarch64",
+    any(windows, target_os = "linux", target_os = "macos")
+))]
 mod ids;
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
-    any(windows, target_os = "linux")
+    any(windows, target_os = "linux", target_os = "macos")
 ))]
 mod interrupt;
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
-    any(windows, target_os = "linux")
+    any(windows, target_os = "linux", target_os = "macos")
 ))]
 pub mod start;
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
-    any(windows, target_os = "linux")
+    any(windows, target_os = "linux", target_os = "macos")
 ))]
 mod time;

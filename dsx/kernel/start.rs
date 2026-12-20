@@ -1769,7 +1769,7 @@ fn mapped() -> Option<&'static Mapped> {
 /// after the host refused a touch of it because a program of the host cut the file short. The
 /// same touch is then done again. A fault's handler calls it: it takes no lock and allocates
 /// nothing.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(crate) fn zero_cut_page(address: u64) -> bool {
     mapped().is_some_and(|mapped| mapped.memory.zero_cut_page(address))
 }

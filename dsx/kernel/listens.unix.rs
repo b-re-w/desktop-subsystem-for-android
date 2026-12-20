@@ -1,16 +1,18 @@
-//! A socket of Linux that others connect to, which a guest process made.
+//! A socket of a host with POSIX calls (Linux, macOS) that others connect to, which a guest
+//! process made.
 //!
-//! Linux makes the socket of who came itself, when it is taken (`accept4`), so nobody needs one
-//! made before: the loop says when somebody is there, and the socket is taken then.
+//! The host makes the socket of who came itself, when it is taken (`accept`), so nobody needs
+//! one made before: the loop says when somebody is there, and the socket is taken then.
 
 use super::Place;
 use crate::links::host::{checked, Busy};
 use crate::links::sockets::{self, last, number_of};
+use crate::poll::{self, errno};
 use std::net::SocketAddr;
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
 
-/// Linux makes the socket of who came itself.
+/// The host makes the socket of who came itself.
 pub(super) const GIVEN: bool = false;
 
 pub(super) struct Socket {
@@ -75,15 +77,8 @@ fn came(place: &Arc<Place>, ready: bool) {
         return place.came(false);
     }
     let taken = place.socket.busy.with(|socket| {
-        // SAFETY: plain values; who came is asked of their socket later.
-        checked(unsafe {
-            libc::accept4(
-                socket,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
-            )
-        } as isize)
+        // Who came is asked of their socket later.
+        checked(poll::accept(socket, true))
     });
     let known = match taken {
         Some(Ok(taken)) => {
@@ -94,9 +89,9 @@ fn came(place: &Arc<Place>, ready: bool) {
             }
             true
         }
-        // Somebody who came went again before they were taken, or Linux said so too soon: the
+        // Somebody who came went again before they were taken, or the host said so too soon: the
         // next one is waited for.
-        Some(Err(libc::EAGAIN | libc::EINTR)) => {
+        Some(Err(errno::EAGAIN | errno::EINTR)) => {
             let waits = place.socket.busy.when(
                 false,
                 Box::new({
@@ -119,7 +114,7 @@ fn came(place: &Arc<Place>, ready: bool) {
 pub(super) struct Next(Option<OwnedFd>);
 
 impl Next {
-    /// A socket that a guest process made is not needed: Linux makes the one of who came.
+    /// A socket that a guest process made is not needed: the host makes the one of who came.
     pub(super) fn new(socket: Option<usize>, _: &Socket) -> Option<Self> {
         if let Some(socket) = socket {
             // SAFETY: the caller gives the socket away, which nothing else closes.
