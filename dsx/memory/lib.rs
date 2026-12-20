@@ -37,13 +37,21 @@ pub mod code;
 pub mod file;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod gather;
+#[allow(dead_code)]
+pub mod groups;
 pub mod host_facts;
+#[cfg(target_os = "macos")]
+#[path = "mach.macos.rs"]
+#[allow(dead_code)]
+pub mod mach;
 #[cfg(any(windows, target_os = "linux"))]
 mod own;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod peer;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod pool;
+#[allow(dead_code)]
+pub mod slots;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod space;
 #[cfg(any(windows, target_os = "linux"))]

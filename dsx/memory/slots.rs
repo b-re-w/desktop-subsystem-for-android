@@ -137,14 +137,16 @@ impl Places {
     ) -> Vec<Run> {
         let (slots, table) = self.slots(queue, written, applied);
         // Which slot each page has or gets, as the slots stand: one taken here is no free one.
-        let mut next = slots.next();
-        let planned: Vec<(u64, u64, bool)> = (0..pages)
-            .map(|page| at + page * PAGE)
-            .map(|at| match Self::slot_in(table, slots, at) {
-                Some(slot) => (at, slot, false),
-                None => (at, next.next().expect("there is always another slot"), true),
-            })
-            .collect();
+        let planned: Vec<(u64, u64, bool)> = {
+            let mut next = slots.next();
+            (0..pages)
+                .map(|page| at + page * PAGE)
+                .map(|at| match Self::slot_in(table, slots, at) {
+                    Some(slot) => (at, slot, false),
+                    None => (at, next.next().expect("there is always another slot"), true),
+                })
+                .collect()
+        };
         let runs = runs(&planned, most);
         let placed: u64 = runs.iter().map(|run| run.pages).sum();
         for &(at, slot, new) in &planned[..placed as usize] {
@@ -216,11 +218,12 @@ impl Places {
 fn runs(pages: &[(u64, u64, bool)], most: u64) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
     for &(at, slot, _) in pages {
+        let full = runs.len() as u64 == most;
         match runs.last_mut() {
             Some(run) if run.at + run.pages * PAGE == at && run.slot + run.pages == slot => {
                 run.pages += 1;
             }
-            _ if runs.len() as u64 == most => break,
+            _ if full => break,
             _ => runs.push(Run { at, slot, pages: 1 }),
         }
     }
@@ -298,7 +301,11 @@ mod tests {
         assert_eq!(places.slot(5 * PAGE), Some(0));
         let runs = places.place(QUEUE, (0, 0), (6 * PAGE, 1), 8);
         assert_eq!(runs[0].slot, 0);
-        assert_eq!(places.slot(5 * PAGE), None, "the old process's slots are gone");
+        assert_eq!(
+            places.slot(5 * PAGE),
+            None,
+            "the old process's slots are gone"
+        );
         // Two processes have slots of their own.
         let other = places.place(2 * QUEUE, (0, 0), (5 * PAGE, 1), 8);
         assert_eq!(other[0].slot, 0);
