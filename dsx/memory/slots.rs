@@ -77,14 +77,14 @@ impl Slots {
 /// A run of pages that lie together in the pool and in a process's slots: the first page's
 /// place in the pool, its slot, and how many pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Run {
-    pub(crate) at: u64,
-    pub(crate) slot: u64,
-    pub(crate) pages: u64,
+pub struct Run {
+    pub at: u64,
+    pub slot: u64,
+    pub pages: u64,
 }
 
 /// The slots of every process over one pool, as the kernel's process keeps them.
-pub(crate) struct Places {
+pub struct Places {
     /// Each process's, by the place of its queue of changes in the pool.
     queues: BTreeMap<u64, Slots>,
     /// The place of each process's queue, by its slots' number.
@@ -99,7 +99,7 @@ pub(crate) struct Places {
 
 impl Places {
     /// No slots yet, for a pool of `len` bytes.
-    pub(crate) fn new(len: u64) -> Self {
+    pub fn new(len: u64) -> Self {
         Self {
             queues: BTreeMap::new(),
             numbers: BTreeMap::new(),
@@ -118,7 +118,7 @@ impl Places {
 
     /// The slot of the pool's page `at`, in whichever process's slots it is now. `None` when it
     /// is in none: the process has not been told of it yet, or has let go of it.
-    pub(crate) fn slot(&self, at: u64) -> Option<u64> {
+    pub fn slot(&self, at: u64) -> Option<u64> {
         let entry = *self.pages.get((at / PAGE) as usize)?;
         let queue = self.numbers.get(&((entry >> 32) as u32))?;
         Self::slot_in(&self.pages, self.queues.get(queue)?, at)
@@ -128,7 +128,7 @@ impl Places {
     /// `queue`, those that are in none of its slots yet, and returns the runs they are in, at most
     /// `most` of them: those that fit in the queue now. Pages that are in its slots already keep
     /// theirs. The queue has had `written` changes, and the process applied `applied`.
-    pub(crate) fn place(
+    pub fn place(
         &mut self,
         queue: u64,
         (written, applied): (u64, u64),
@@ -162,7 +162,7 @@ impl Places {
     /// whose queue is at `queue`, and returns the runs they were in, at most `most` of them. The
     /// change for each is to be the next in the queue, in order: the first makes it `written + 1`
     /// changes. Pages in none of its slots are left out.
-    pub(crate) fn let_go(
+    pub fn let_go(
         &mut self,
         queue: u64,
         (written, applied): (u64, u64),

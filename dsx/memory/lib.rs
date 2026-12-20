@@ -50,7 +50,6 @@ mod own;
 pub mod peer;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod pool;
-#[allow(dead_code)]
 pub mod slots;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod space;
