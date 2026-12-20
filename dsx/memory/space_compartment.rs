@@ -72,6 +72,24 @@ pub struct AddressSpace {
     in_pieces: BTreeMap<u64, u64>,
 }
 
+/// The places for a process's own pages, made before its address space (macOS).
+#[cfg(target_os = "macos")]
+pub struct OwnPages(Own);
+
+#[cfg(target_os = "macos")]
+impl OwnPages {
+    /// Places for the own pages of a process of a pool of `len` bytes. None holds a page yet.
+    pub fn new(len: u64) -> std::io::Result<Self> {
+        Own::beside(len).map(Self)
+    }
+
+    /// The memory entry the places are, which the kernel's process maps to read and write them.
+    /// The process keeps its send right.
+    pub fn entry(&self) -> u32 {
+        self.0.entry()
+    }
+}
+
 impl AddressSpace {
     /// An empty address space over `pool`.
     pub fn new(pool: Arc<Pool>) -> Self {
@@ -473,11 +491,13 @@ impl AddressSpace {
         })
     }
 
-    /// The memory entry of the process's own pages, made now if it has none yet: the kernel's
-    /// process maps it to read and write them (macOS). The process keeps its send right.
+    /// An empty address space over pool, whose own pages are own (macOS): the process made
+    /// them before it had the pool, to hand the kernel's process their entry for it.
     #[cfg(target_os = "macos")]
-    pub fn own_entry(&mut self) -> std::io::Result<u32> {
-        Ok(self.own_pages()?.entry())
+    pub fn with_own_pages(pool: Arc<Pool>, own: OwnPages) -> Self {
+        let mut space = Self::new(pool);
+        space.own = Some(own.0);
+        space
     }
 
     /// Attaches what of `wanted` is not at `guest` yet.

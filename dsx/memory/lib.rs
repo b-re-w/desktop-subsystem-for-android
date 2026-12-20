@@ -71,6 +71,8 @@ pub use peer::Peer;
 pub use pool::Pool;
 #[cfg(target_os = "linux")]
 pub use pool::PoolFile;
+#[cfg(target_os = "macos")]
+pub use space::OwnPages;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use space::{AddressSpace, Change};
 #[cfg(target_os = "linux")]

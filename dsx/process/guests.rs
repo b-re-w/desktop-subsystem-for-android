@@ -31,6 +31,9 @@ mod host;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "guests.linux.rs"]
 mod host;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[path = "guests.macos.rs"]
+mod host;
 pub use host::*;
 
 use crate::registers::{self, from_frame, to_frame};
