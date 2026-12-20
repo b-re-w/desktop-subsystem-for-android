@@ -351,15 +351,9 @@ pub const UNLOCKED_BOOT_KEYS_BOOTCONFIG: &str = "androidboot.dsa.keymint.unlocke
 
 /// The file beside a user's data disk that records that the data was booted unverified for a
 /// reason other than an image made before signing. Once it is there, KeyMint is never again
-/// told it may upgrade keys made in an unverified boot for that data.
-pub fn unverified_boot_record(data_disk: &Path) -> PathBuf {
-    let mut name = data_disk
-        .file_name()
-        .map(|name| name.to_os_string())
-        .unwrap_or_default();
-    name.push(".unverified-boot");
-    data_disk.with_file_name(name)
-}
+/// told it may upgrade keys made in an unverified boot for that data. It belongs to the data, so
+/// carrying the data to another disk carries it too (`dsa_host_core::data_migration`).
+pub use dsa_host_core::unverified_boot::unverified_boot_record;
 
 /// Whether the boot `verified` may let KeyMint upgrade the keys made in an unverified boot of the
 /// data `record` belongs to ([`unverified_boot_record`]). An unverified boot for any reason but an
