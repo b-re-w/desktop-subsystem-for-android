@@ -145,7 +145,6 @@ pub mod kernel_process;
 pub use dsa_host_vm_windows::locked_disk;
 #[cfg(windows)]
 pub mod machine_user_folder;
-pub mod mapped_pages;
 pub mod monitors;
 pub use dsa_host_vm_windows::network;
 pub mod org_policy;
