@@ -64,7 +64,18 @@ const SERVICE_DEVICES: [&str; 5] = [
 ];
 
 /// What the user's window manager and renderer serve, each as a device of the guest.
-const USER_DEVICES: [&str; 2] = [device::GRAPHICS, device::GRAPHICS_PROCESS];
+const USER_DEVICES: [&str; 4] = [
+    device::GRAPHICS,
+    device::GRAPHICS_PROCESS,
+    device::GRAPHICS_MEMORY,
+    device::PRINT,
+];
+
+/// The programs of the host that take the memory a connection of the guest's makes, and what
+/// they may do with it: the renderer writes the graphics memory's grants and reads and writes
+/// what apps map, and the window manager only reads the documents apps print.
+const LINK_MEMORY: [(&str, &str); 2] =
+    [(device::GRAPHICS_MEMORY, "write"), (device::PRINT, "read")];
 
 /// The service's channel to the kernel's process that says which app each output of Android's
 /// sound plays, so each plays as that app in Windows' volume mixer, and takes the volumes the
@@ -326,6 +337,28 @@ fn folder_arguments(folders: &[KernelFolder], shared: &[(String, PathBuf)]) -> V
 }
 
 /// The kernel program's arguments for one start.
+/// The programs of the host the guest connects to, each with the pipe it listens on, and those
+/// that take the memory their connections make.
+fn link_arguments(id: Guid, by_service: bool) -> Vec<(&'static str, String)> {
+    let links = (SERVICE_DEVICES.map(|device| (device, by_service)))
+        .into_iter()
+        .chain(USER_DEVICES.map(|device| (device, false)));
+    let mut arguments = Vec::new();
+    for (device, by_service) in links {
+        let pipe = crate::pipe::pipe_path(&pipe_name(id, device));
+        let link = if by_service {
+            "--service-link"
+        } else {
+            "--link"
+        };
+        arguments.push((link, format!("{device}={pipe}")));
+    }
+    for (device, access) in LINK_MEMORY {
+        arguments.push(("--link-memory", format!("{device}={access}")));
+    }
+    arguments
+}
+
 fn arguments(
     vm: &AndroidVmConfig,
     id: Guid,
@@ -365,17 +398,8 @@ fn arguments(
     if data_disk {
         option("--disk-key", dsa_host_core::data_disk::DATA_DISK.to_owned());
     }
-    let links = (SERVICE_DEVICES.map(|device| (device, by_service)))
-        .into_iter()
-        .chain(USER_DEVICES.map(|device| (device, false)));
-    for (device, by_service) in links {
-        let pipe = crate::pipe::pipe_path(&pipe_name(id, device));
-        let link = if by_service {
-            "--service-link"
-        } else {
-            "--link"
-        };
-        option(link, format!("{device}={pipe}"));
+    for (name, value) in link_arguments(id, by_service) {
+        option(name, value);
     }
     arguments.push(vm.kernel.display().to_string());
     // The boot's secret is in the bootconfig at the end of the first files.
@@ -670,6 +694,12 @@ impl GuestLauncher for KernelLauncher {
         Ok(())
     }
 
+    /// The window manager takes each print document's memory on the `print` link
+    /// (`LINK_MEMORY`), so nothing is shared for print documents before an app prints.
+    fn prints_through_links(&self) -> bool {
+        true
+    }
+
     /// The user's window manager is the only prerequisite, and the session hears its comings
     /// and goings from the window manager itself.
     fn notify_prerequisite(&mut self, _change: dsa_host_core::session::PrerequisiteChange) -> bool {
@@ -744,6 +774,29 @@ impl GuestLauncher for KernelLauncher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The renderer and the window manager are given the memory of the graphics memory's and
+    /// the print documents' connections, so nothing of it is copied.
+    #[test]
+    fn pr7_the_renderer_and_the_window_manager_take_their_links_memory() {
+        let id = new_id().unwrap();
+        let arguments = link_arguments(id, true);
+        let pairs: Vec<(&str, &str)> = arguments
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        for device in [device::GRAPHICS_MEMORY, device::PRINT] {
+            let pipe = crate::pipe::pipe_path(&pipe_name(id, device));
+            assert!(
+                pairs.contains(&("--link", format!("{device}={pipe}").as_str())),
+                "{device} is served by the user's programs"
+            );
+        }
+        assert!(pairs.contains(&("--link-memory", "graphics-memory=write")));
+        assert!(pairs.contains(&("--link-memory", "print=read")));
+        let lent = pairs.iter().filter(|(name, _)| *name == "--link-memory");
+        assert_eq!(lent.count(), 2, "no other program takes memory");
+    }
 
     #[test]
     fn pr1_every_start_has_an_id_of_its_own() {
