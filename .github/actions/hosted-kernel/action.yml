@@ -14,7 +14,7 @@ inputs:
     description: x86_64 or arm64
     required: true
   out:
-    description: The folder vmlinux and the source bundle land in
+    description: The folder vmlinux and the source bundle land in, as an absolute path (the build runs in the kernel source folder)
     required: true
   source:
     description: The source bundle's file name

@@ -2233,7 +2233,7 @@ jobs:
         uses: ./.github/actions/hosted-kernel
         with:
           arch: ${{ matrix.arch }}
-          out: .scratch/hosted-kernel
+          out: ${{ github.workspace }}/.scratch/hosted-kernel
           source: hosted-kernel-source.tar.gz
 
       - name: Keep the kernel
