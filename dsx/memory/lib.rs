@@ -45,7 +45,7 @@ pub mod host_facts;
 mod mach;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod own;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod peer;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod pool;
@@ -65,7 +65,7 @@ pub use code::{CodeFile, CodePages};
 pub use file::FileMemory;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use gather::Gathered;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use peer::Peer;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use pool::Pool;
