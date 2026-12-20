@@ -309,6 +309,14 @@ mod system {
     /// A section handle, closed when dropped.
     pub struct Section(HANDLE);
 
+    /// The sections a kernel lent, as this module keeps them.
+    fn lent_sections(handles: Vec<std::os::windows::io::OwnedHandle>) -> Vec<Section> {
+        use std::os::windows::io::IntoRawHandle;
+        (handles.into_iter())
+            .map(|handle| Section(handle.into_raw_handle() as HANDLE))
+            .collect()
+    }
+
     // SAFETY: a section handle may be used and closed from any thread.
     unsafe impl Send for Section {}
     // SAFETY: as above; nothing changes it after it is made.
@@ -599,6 +607,16 @@ mod system {
     enum Layout {
         Device(DeviceViews),
         Fixed(FixedViews),
+        Lent(LentViews),
+    }
+
+    /// The renderer's reservations as for the device, where the guest's kernel is a program of
+    /// this host and lends its own memory: each unit and each piece is the kernel's pieces of
+    /// memory, one section each, mapped side by side at its offset. The pieces mapped now, by
+    /// offset: their lengths.
+    struct LentViews {
+        views: DeviceViews,
+        pieces: Mutex<BTreeMap<u64, u64>>,
     }
 
     /// Its reservations of the grants table, of the release slots and of the whole data window,
@@ -766,7 +784,21 @@ mod system {
             if handle.is_null() {
                 return Err(io::Error::last_os_error());
             }
-            let section = Section(handle);
+            self.map_section(Section(handle), offset, length, section_offset)
+        }
+
+        /// Maps `length` bytes at `section_offset` of `section` at `offset` of the reservation,
+        /// which keeps the section until it is unmapped; its start.
+        fn map_section(
+            &mut self,
+            section: Section,
+            offset: u64,
+            length: u64,
+            section_offset: u64,
+        ) -> io::Result<*mut u8> {
+            if offset.checked_add(length).is_none_or(|end| end > self.len) {
+                return Err(io::Error::other("the piece lies outside the window"));
+            }
             self.carve(offset, length)?;
             // SAFETY: a placeholder carved to exactly the piece; the view replaces it.
             let view = unsafe {
@@ -790,6 +822,35 @@ mod system {
             self.mapped.insert(offset, (length, section));
             // SAFETY: inside the reservation.
             Ok(unsafe { self.base.add(offset as usize) })
+        }
+
+        /// Maps `sections`, of `each` bytes each, one after the other from `offset`: memory a
+        /// kernel lent in pieces. Nothing of them stays mapped when one cannot be.
+        fn map_sections(
+            &mut self,
+            offset: u64,
+            sections: Vec<Section>,
+            each: u64,
+        ) -> io::Result<()> {
+            let mut at = offset;
+            for section in sections {
+                if let Err(error) = self.map_section(section, at, each, 0) {
+                    self.unmap_range(offset, at - offset);
+                    return Err(error);
+                }
+                at += each;
+            }
+            Ok(())
+        }
+
+        /// Unmaps every view in `length` bytes from `offset`.
+        fn unmap_range(&mut self, offset: u64, length: u64) {
+            let views: Vec<u64> = (self.mapped.range(offset..offset.saturating_add(length)))
+                .map(|(&at, _)| at)
+                .collect();
+            for at in views {
+                self.unmap(at);
+            }
         }
 
         fn unmap(&mut self, offset: u64) {
@@ -891,6 +952,138 @@ mod system {
             })
         }
 
+        /// The reservations for `window` where the guest's kernel is a program of this host and
+        /// lends its memory: `first` is the kernel's pieces of the table's first unit, sections
+        /// of `each` bytes, the grants table's part first and then the release slots'. The
+        /// header is written there with a new id, for a window of `window`'s size whose release
+        /// slots are in the table's units. Nothing of the window is mapped until it is lent.
+        pub fn lent(
+            window: &DataWindow,
+            first: Vec<std::os::windows::io::OwnedHandle>,
+            each: u64,
+        ) -> io::Result<RendererGraphicsMemory> {
+            let sections = lent_sections(first);
+            if each == 0
+                || UNIT_TABLE_BYTES % each != 0
+                || sections.len() as u64 * each != UNIT_TABLE_BYTES + UNIT_SLOT_BYTES
+            {
+                return Err(io::Error::other(
+                    "the kernel lent the table's first unit in pieces of another size",
+                ));
+            }
+            let units = table_units_max(window);
+            let mut table = Window::reserve(units * UNIT_TABLE_BYTES)?;
+            let mut slots = Window::reserve(units * UNIT_SLOT_BYTES)?;
+            let mut sections = sections;
+            let slot_sections = sections.split_off((UNIT_TABLE_BYTES / each) as usize);
+            table.map_sections(0, sections, each)?;
+            slots.map_sections(0, slot_sections, each)?;
+            // SAFETY: the first unit's views, mapped above and written by nobody else yet: the
+            // kernel waits for the renderer to say the header is there.
+            unsafe {
+                std::ptr::write_bytes(table.base, 0, UNIT_TABLE_BYTES as usize);
+                std::ptr::write_bytes(slots.base, 0, UNIT_SLOT_BYTES as usize);
+            }
+            // SAFETY: as above.
+            let header =
+                unsafe { std::slice::from_raw_parts_mut(table.base, UNIT_TABLE_BYTES as usize) };
+            if !write_grants_header(header, new_region_id(), window.window_bytes, 0) {
+                return Err(io::Error::other(
+                    "the grants table has no room for its header",
+                ));
+            }
+            let window = Window::reserve(window.window_bytes)?;
+            Ok(RendererGraphicsMemory {
+                layout: Layout::Lent(LentViews {
+                    views: DeviceViews {
+                        table: Mutex::new(table),
+                        slots: Mutex::new(slots),
+                        window: Mutex::new(window),
+                    },
+                    pieces: Mutex::new(BTreeMap::new()),
+                }),
+            })
+        }
+
+        /// Maps the piece of `length` bytes at `offset` of the window that the kernel lent in
+        /// `parts`: each part's offset and its sections of `each` bytes. Nothing of it stays
+        /// mapped when a part cannot be.
+        pub fn map_lent_piece(
+            &self,
+            offset: u64,
+            length: u64,
+            parts: Vec<(u64, Vec<std::os::windows::io::OwnedHandle>)>,
+            each: u64,
+        ) -> io::Result<()> {
+            let Layout::Lent(lent) = &self.layout else {
+                return Err(io::Error::other("only a kernel's memory is lent"));
+            };
+            let mut window = lent.views.window.lock().unwrap_or_else(|e| e.into_inner());
+            for (at, sections) in parts {
+                let sections = lent_sections(sections);
+                let fits = at >= offset
+                    && (sections.len() as u64)
+                        .checked_mul(each)
+                        .and_then(|bytes| bytes.checked_add(at))
+                        .is_some_and(|end| end <= offset + length);
+                let mapped = if fits {
+                    window.map_sections(at, sections, each)
+                } else {
+                    Err(io::Error::other("a part of the piece lies outside it"))
+                };
+                if let Err(error) = mapped {
+                    window.unmap_range(offset, length);
+                    return Err(error);
+                }
+            }
+            drop(window);
+            lent.pieces
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(offset, length);
+            Ok(())
+        }
+
+        /// Maps the table's unit `unit` that the kernel lent in `sections` of `each` bytes: the
+        /// grants table's part, then the release slots'.
+        pub fn map_lent_unit(
+            &self,
+            unit: u64,
+            sections: Vec<std::os::windows::io::OwnedHandle>,
+            each: u64,
+        ) -> io::Result<()> {
+            let Layout::Lent(lent) = &self.layout else {
+                return Err(io::Error::other("only a kernel's memory is lent"));
+            };
+            let mut sections = lent_sections(sections);
+            if each == 0
+                || UNIT_TABLE_BYTES % each != 0
+                || sections.len() as u64 * each != UNIT_TABLE_BYTES + UNIT_SLOT_BYTES
+            {
+                return Err(io::Error::other(
+                    "the kernel lent a unit of the table in pieces of another size",
+                ));
+            }
+            let slot_sections = sections.split_off((UNIT_TABLE_BYTES / each) as usize);
+            let mut table = lent.views.table.lock().unwrap_or_else(|e| e.into_inner());
+            let mut slots = lent.views.slots.lock().unwrap_or_else(|e| e.into_inner());
+            table.map_sections(unit * UNIT_TABLE_BYTES, sections, each)?;
+            if let Err(error) = slots.map_sections(unit * UNIT_SLOT_BYTES, slot_sections, each) {
+                table.unmap_range(unit * UNIT_TABLE_BYTES, UNIT_TABLE_BYTES);
+                return Err(error);
+            }
+            Ok(())
+        }
+
+        /// The device's views, or a kernel's: the same reservations.
+        fn device_views(&self) -> Option<&DeviceViews> {
+            match &self.layout {
+                Layout::Device(views) => Some(views),
+                Layout::Lent(lent) => Some(&lent.views),
+                Layout::Fixed(_) => None,
+            }
+        }
+
         /// Whether the memory goes through fixed regions: every unit of the table is there from
         /// the start, and a grant's pages are committed here rather than backed by the service.
         pub fn is_fixed(&self) -> bool {
@@ -907,7 +1100,7 @@ mod system {
         /// The table's reservation in this process and its length.
         pub fn table(&self) -> (*mut u8, u64) {
             match &self.layout {
-                Layout::Device(views) => {
+                Layout::Device(views) | Layout::Lent(LentViews { views, .. }) => {
                     let table = views.table.lock().unwrap_or_else(|e| e.into_inner());
                     (table.base, table.len)
                 }
@@ -919,7 +1112,7 @@ mod system {
         /// the start of the data region.
         pub fn slots(&self) -> (*mut u8, u64) {
             match &self.layout {
-                Layout::Device(views) => {
+                Layout::Device(views) | Layout::Lent(LentViews { views, .. }) => {
                     let slots = views.slots.lock().unwrap_or_else(|e| e.into_inner());
                     (slots.base, slots.len)
                 }
@@ -930,7 +1123,7 @@ mod system {
         /// The window's start in this process and its length.
         pub fn window(&self) -> (*mut u8, u64) {
             match &self.layout {
-                Layout::Device(views) => {
+                Layout::Device(views) | Layout::Lent(LentViews { views, .. }) => {
                     let window = views.window.lock().unwrap_or_else(|e| e.into_inner());
                     (window.base, window.len)
                 }
@@ -954,6 +1147,9 @@ mod system {
                 Layout::Fixed(_) => Err(io::Error::other(
                     "fixed regions have no pieces of their own to map",
                 )),
+                Layout::Lent(_) => Err(io::Error::other(
+                    "a kernel's pieces are lent, not named (map_lent_piece)",
+                )),
             }
         }
 
@@ -967,6 +1163,22 @@ mod system {
                     .unwrap_or_else(|e| e.into_inner())
                     .unmap(offset),
                 Layout::Fixed(views) => views.release(offset),
+                Layout::Lent(lent) => {
+                    let length = lent
+                        .pieces
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&offset);
+                    if let Some(length) = length {
+                        // Closing its sections gives the kernel's pieces back to the host once
+                        // the kernel lets go of them too.
+                        lent.views
+                            .window
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .unmap_range(offset, length);
+                    }
+                }
             }
         }
 
@@ -1029,12 +1241,17 @@ mod system {
         /// table where the table's reservation has the unit, and its part of the slots where
         /// the slots' reservation has it. Fixed regions hold every unit already.
         pub fn map_table_unit(&self, name: &str, unit: u64) -> io::Result<()> {
-            let Layout::Device(views) = &self.layout else {
-                return if unit < FIXED_TABLE_UNITS {
-                    Ok(())
-                } else {
-                    Err(io::Error::other("fixed regions hold no more units"))
-                };
+            let views = match &self.layout {
+                Layout::Device(views) => views,
+                Layout::Fixed(_) if unit < FIXED_TABLE_UNITS => return Ok(()),
+                Layout::Fixed(_) => {
+                    return Err(io::Error::other("fixed regions hold no more units"))
+                }
+                Layout::Lent(_) => {
+                    return Err(io::Error::other(
+                        "a kernel's units are lent, not named (map_lent_unit)",
+                    ))
+                }
             };
             let mut table = views.table.lock().unwrap_or_else(|e| e.into_inner());
             let mut slots = views.slots.lock().unwrap_or_else(|e| e.into_inner());
@@ -1053,19 +1270,19 @@ mod system {
 
         /// Unmaps the unit `unit` of the table and closes its section; fixed regions keep it.
         pub fn unmap_table_unit(&self, unit: u64) {
-            let Layout::Device(views) = &self.layout else {
+            let Some(views) = self.device_views() else {
                 return;
             };
             views
                 .table
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .unmap(unit * UNIT_TABLE_BYTES);
+                .unmap_range(unit * UNIT_TABLE_BYTES, UNIT_TABLE_BYTES);
             views
                 .slots
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .unmap(unit * UNIT_SLOT_BYTES);
+                .unmap_range(unit * UNIT_SLOT_BYTES, UNIT_SLOT_BYTES);
         }
     }
 

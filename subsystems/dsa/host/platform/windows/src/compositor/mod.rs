@@ -44,6 +44,7 @@ pub use dsx_window::compositor::gpu;
 pub mod gpu_counters;
 pub mod graphics_notice;
 pub mod hosts;
+mod kernel_graphics;
 pub mod language;
 pub mod links;
 pub mod location;
