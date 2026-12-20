@@ -2726,6 +2726,39 @@ enum Source<'a> {
     File(&'a CodeFile),
 }
 
+/// The runs of the image, whole pages of `grain` bytes each, that hold its code: each segment that
+/// runs, its start rounded down and its end up. An error when a segment the kernel writes lies in
+/// one of those pages, which a host that never lets memory be written and run at once could not
+/// give both.
+fn code_runs(segments: &[crate::image::Segment], grain: u64) -> io::Result<Vec<(u64, u64)>> {
+    let mut runs: Vec<(u64, u64)> = Vec::new();
+    for segment in segments
+        .iter()
+        .filter(|it| it.access.execute && it.size > 0)
+    {
+        let start = segment.address / grain * grain;
+        let end = (segment.address + segment.size).next_multiple_of(grain);
+        match runs.last_mut() {
+            Some(last) if last.0 + last.1 >= start => last.1 = end.max(last.0 + last.1) - last.0,
+            _ => runs.push((start, end - start)),
+        }
+    }
+    let written = segments.iter().filter(|it| it.access.write && it.size > 0);
+    for segment in written {
+        let (start, end) = (segment.address, segment.address + segment.size);
+        if runs.iter().any(|&(at, len)| start < at + len && at < end) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "the kernel's image has data it writes at {start:#x} in a page of {grain} \
+                     bytes that holds its code: it was not built for this host's pages"
+                ),
+            ));
+        }
+    }
+    Ok(runs)
+}
+
 fn run_from(
     source: Source<'_>,
     mut options: Options,
@@ -2789,6 +2822,12 @@ fn run_from(
         window: Window::reserve(options.map_range as u64).map_err(StartError::Memory)?,
         memory: Arc::clone(&memory),
     };
+    // On a host that never lets memory be written and run at once, the code is sealed once its
+    // addresses are filled in: whole pages of the host's, which hold no data the kernel writes.
+    let sealed = match memory.code_grain() {
+        Some(grain) => code_runs(image.segments(), grain).map_err(StartError::Memory)?,
+        None => Vec::new(),
+    };
     let address = memory.address(0) as u64;
     let shown = |at: u64| {
         from_file
@@ -2813,6 +2852,9 @@ fn run_from(
         if from.is_none() {
             (memory.allow_code(at, view.min(span as u64 - at))).map_err(StartError::Memory)?;
         }
+    }
+    for (at, len) in sealed {
+        memory.seal_code(at, len).map_err(StartError::Memory)?;
     }
 
     let mut output = Output { write: output };
@@ -2999,6 +3041,50 @@ fn run_from(
         Some(fault) => Ended::Faulted(fault),
         None => Ended::Halted(code),
     })
+}
+
+#[cfg(test)]
+mod code_tests {
+    use super::code_runs;
+    use crate::image::{Access, Segment};
+
+    fn segment(address: u64, size: u64, write: bool, execute: bool) -> Segment {
+        Segment {
+            address,
+            size,
+            file_offset: 0,
+            file_size: size,
+            access: Access {
+                read: true,
+                write,
+                execute,
+            },
+        }
+    }
+
+    #[test]
+    fn fr48_the_kernels_code_is_sealed_in_whole_host_pages_apart_from_its_data() {
+        let grain = 16 << 10;
+        // Code from 0 for 40 KiB, read-only data after it, data from 64 KiB.
+        let image = [
+            segment(0, 40 << 10, false, true),
+            segment(40 << 10, 8 << 10, false, false),
+            segment(64 << 10, 16 << 10, true, false),
+        ];
+        assert_eq!(code_runs(&image, grain).unwrap(), [(0, 48 << 10)]);
+    }
+
+    #[test]
+    fn fr48_data_in_a_host_page_of_code_is_refused_with_why() {
+        let grain = 16 << 10;
+        // Data that a kernel built for 4 KiB pages puts right after its code.
+        let image = [
+            segment(0, 40 << 10, false, true),
+            segment(44 << 10, 4 << 10, true, false),
+        ];
+        let error = code_runs(&image, grain).unwrap_err();
+        assert!(error.to_string().contains("0xb000"), "{error}");
+    }
 }
 
 #[cfg(test)]
