@@ -324,8 +324,8 @@ fn main() -> ExitCode {
         // The kernel's records of so many pages take a quarter of the range above.
         file_room: 16 << 30,
         command_line,
-        // As many processors as the host has, each a thread of this process.
-        processors: std::thread::available_parallelism().map_or(1, |count| count.get()),
+        // As many processors as the host has, in all its groups, each a thread of this process.
+        processors: dsx_kernel::processors::count(),
         folders,
         links,
         served: devices.served(),

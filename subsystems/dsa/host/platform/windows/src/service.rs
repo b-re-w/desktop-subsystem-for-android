@@ -802,9 +802,8 @@ impl HostedBoot {
         if let Some(kb) = dsx_memory::host_facts::HostFacts::physical_memory_kb(&facts) {
             guest.memory_mb = u32::try_from(kb / 1024).unwrap_or(u32::MAX);
         }
-        if let Ok(count) = std::thread::available_parallelism() {
-            guest.processors = u32::try_from(count.get()).unwrap_or(u32::MAX);
-        }
+        // Every processor of every group, as the kernel's process starts them.
+        guest.processors = u32::try_from(dsx_kernel::processors::count()).unwrap_or(u32::MAX);
         let image_folder = copy
             .path
             .parent()

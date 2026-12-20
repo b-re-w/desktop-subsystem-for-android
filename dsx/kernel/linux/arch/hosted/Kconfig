@@ -42,6 +42,7 @@ config HOSTED
 	select HAVE_PERF_USER_STACK_DUMP
 	select HIBERNATE_CALLBACKS
 	select CLONE_BACKWARDS if HOSTED_ARM64
+	select CPUMASK_OFFSTACK if NR_CPUS > 256
 	select MMU_GATHER_RCU_TABLE_FREE
 	select MODULES_USE_ELF_RELA
 	select NO_IOPORT_MAP
@@ -120,11 +121,15 @@ config SMP
 config NR_CPUS
 	int "The most processors the kernel runs"
 	range 1 1 if !SMP
-	range 2 240 if SMP
+	range 2 8192 if SMP
 	default 1 if !SMP
-	default 64 if SMP
+	default 8192 if SMP
 	help
-	  Each processor of the kernel is one thread of the host process.
+	  Each processor of the kernel is one thread of the host process, and the kernel has as
+	  many as the host has processors, in all its groups. 8192 is the most any of Linux's
+	  architectures allows (x86-64 with CPUMASK_OFFSTACK). Above 256 the masks of processors
+	  are allocated, as ARM64 has them, as large as the processors there are, so that one is
+	  not too large for a kernel stack.
 
 config HOSTED_DISK
 	bool "Disks that are files of the host"
