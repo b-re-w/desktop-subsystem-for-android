@@ -98,6 +98,15 @@ pub(super) fn about(file: &File) -> Result<About> {
     })
 }
 
+/// The size of a sector, which a direct read or write begins and ends at a multiple of.
+const SECTOR: usize = 512;
+
+/// Whether a direct read or write of `length` bytes at `at` is one the host would refuse. Linux
+/// refuses what is not whole sectors, macOS's `F_NOCACHE` takes any, so it is said here.
+pub(super) fn refuses_direct(at: u64, length: usize) -> bool {
+    (at != super::END && at % SECTOR as u64 != 0) || length % SECTOR != 0
+}
+
 pub(super) fn read_at(file: &File, at: u64, into: &mut [u8]) -> Result<usize> {
     file.read_at(into, at)
 }
@@ -312,16 +321,9 @@ pub(super) fn set_times(file: &File, read: Option<i64>, changed: Option<i64>) ->
         tv_nsec: time.map_or(libc::UTIME_OMIT, |time| time.rem_euclid(1_000_000_000)),
     };
     let times = [time(read), time(changed)];
-    let path = CString::new(real_path(file)?.into_os_string().into_vec())?;
-    // SAFETY: a path that ends in zero, and the two times the call reads.
-    said(unsafe {
-        libc::utimensat(
-            libc::AT_FDCWD,
-            path.as_ptr(),
-            times.as_ptr(),
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    })
+    // Through the open file itself, not the path it had: that may be another file's by now.
+    // SAFETY: an open file, and the two times the call reads.
+    said(unsafe { libc::futimens(file.as_raw_fd(), times.as_ptr()) })
 }
 
 /// The host notes every write.
@@ -332,16 +334,9 @@ pub(super) fn time_again(_file: &File) -> Result<()> {
 pub(super) fn set_read_only(file: &File, on: bool) -> Result<()> {
     let mode = file.metadata()?.mode() & 0o7777;
     let mode = if on { mode & !0o222 } else { mode | 0o200 };
-    let path = CString::new(real_path(file)?.into_os_string().into_vec())?;
-    // SAFETY: a path that ends in zero.
-    said(unsafe {
-        libc::fchmodat(
-            libc::AT_FDCWD,
-            path.as_ptr(),
-            mode as libc::mode_t,
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    })
+    // Through the open file itself, not the path it had: that may be another file's by now.
+    // SAFETY: an open file.
+    said(unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) })
 }
 
 /// A name in a folder, with its id and kind when the host said them with the name.
