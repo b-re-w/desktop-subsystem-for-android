@@ -57,37 +57,8 @@ pub fn fixed_vhd_disk_bytes(path: &Path) -> io::Result<u64> {
     Ok(size)
 }
 
-/// The image the next boot starts from, for the disk maker: the update store's current one,
-/// else the one the configuration names.
-pub fn current_image(
-    store: Option<Arc<dsa_host_core::update::store::ImageStore>>,
-    configured: Option<std::path::PathBuf>,
-) -> CurrentImage {
-    Box::new(move || {
-        let current = dsa_host_core::update::current::current_image(
-            store.as_deref(),
-            configured.as_deref().and_then(std::path::Path::parent),
-        )
-        .ok()?;
-        Some((image_version(&current.dir)?, current.dir))
-    })
-}
-
-/// Takes the calling thread to Windows' background mode: idle CPU priority, very low I/O and
-/// memory priority, for as long as it runs.
-pub fn lower_this_thread() -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::Threading::{
-            GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
-        };
-        // SAFETY: the pseudo handle of the calling thread, which needs no closing.
-        if unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) } == 0 {
-            return Err(io::Error::last_os_error().to_string());
-        }
-    }
-    Ok(())
-}
+pub use crate::background_thread::lower_this_thread;
+pub use dsa_host_core::direct_mapped_disk::worker::current_image;
 
 /// Starts the service's disk maker over the folder `folder`, made and closed to all but
 /// SYSTEM first ([`DIRECT_MAPPED_SDDL`]), for the image `current` names.

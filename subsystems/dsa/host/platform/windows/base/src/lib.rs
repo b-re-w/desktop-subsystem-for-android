@@ -17,6 +17,7 @@ pub const VERSION: &str = match option_env!("DSA_VERSION") {
 
 #[cfg(windows)]
 pub mod account;
+pub mod background_thread;
 pub mod com_security;
 pub mod console_log;
 #[cfg(windows)]
@@ -31,6 +32,8 @@ pub mod power;
 pub mod profile;
 #[cfg(windows)]
 pub mod scm;
+#[cfg(windows)]
+pub mod sparse_file;
 #[cfg(windows)]
 pub mod stop_event;
 pub mod vm_listener;

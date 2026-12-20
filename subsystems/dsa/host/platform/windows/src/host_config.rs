@@ -60,7 +60,8 @@ use dsa_host_core::update::program_service::ProgramSettings;
 use dsa_host_vm::vm_memory::start_mb;
 pub use dsa_host_vm::vm_memory::DEFAULT_MEMORY_MB;
 
-use crate::vm::{console_pipe_path, is_sid, AndroidVmConfig, SocketPorts};
+use crate::paths::is_sid;
+use crate::vm::{console_pipe_path, AndroidVmConfig, SocketPorts};
 
 /// `<dir>\<sid>\data.vhdx`. Built as text so it is a Windows path on every platform the
 /// tests run on.

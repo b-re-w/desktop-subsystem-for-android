@@ -15,10 +15,11 @@
 // Off Windows only the plain parts of the modules are built, and they use fewer of them.
 #[cfg_attr(not(windows), allow(unused_imports))]
 pub(crate) use dsa_host_windows_base::{
-    com_security, console_log, guest_address, guid, paths, power, vm_listener, VERSION,
+    background_thread, com_security, console_log, guest_address, guid, paths, power, vm_listener,
+    VERSION,
 };
 #[cfg(windows)]
-pub(crate) use dsa_host_windows_base::{folder_access, pipe, stop_event};
+pub(crate) use dsa_host_windows_base::{folder_access, pipe, sparse_file, stop_event};
 #[cfg(windows)]
 pub(crate) use dsx_base::windows_build;
 #[cfg(windows)]

@@ -31,7 +31,7 @@ pub fn folder_sddl(sid: &str) -> String {
 
 /// Makes the user's folder in the machine's folder, with [`folder_sddl`], and returns it.
 pub fn prepare(machine: &MachineRoot, sid: &str) -> Result<PathBuf, String> {
-    if !crate::vm::is_sid(sid) {
+    if !crate::paths::is_sid(sid) {
         return Err(format!("{sid:?} is not a Windows SID, so it has no folder"));
     }
     let dir = machine.user_dir(sid);

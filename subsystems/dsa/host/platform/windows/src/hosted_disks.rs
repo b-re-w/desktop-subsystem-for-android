@@ -48,7 +48,7 @@ pub fn start(
     DirectMappedImages::start(
         Store::raw(folder),
         current,
-        Box::new(crate::pmem_disk::lower_this_thread),
+        Box::new(crate::background_thread::lower_this_thread),
         log,
     )
 }
@@ -82,7 +82,7 @@ pub fn carry_vm_data(
         },
         open_vm_disk,
         key,
-        crate::disk_return::make_sparse,
+        crate::sparse_file::make_sparse,
     )
 }
 
@@ -130,7 +130,7 @@ pub fn prepare_data_disk(folder: &Path, size_gb: u32) -> Result<u64, String> {
         fs::File::create(&making).map_err(|why| format!("creating {}: {why}", making.display()))?;
     drop(file);
     // Sparse before it has a size, so the size takes no room.
-    crate::disk_return::make_sparse(&making)?;
+    crate::sparse_file::make_sparse(&making)?;
     let bytes = new_data_bytes(size_gb);
     fs::OpenOptions::new()
         .write(true)

@@ -63,6 +63,7 @@
 //!   uncompressed, so the guest maps its read-only files from the host's cache instead of keeping
 //!   a copy of its own; [`vhdx`]: the disks inside the image's dynamic VHDX files, which that copy
 //!   is made from; [`gpt`]: the GUID partition tables on those disks.
+//! - [`boot_initrd`]: the initrd written for one boot, with that boot's bootconfig.
 //! - [`verified_boot`]: the host's check of the image's signed disks before each boot, as a
 //!   phone's bootloader checks them; [`bootconfig`]: the kernel bootconfig appended to the
 //!   initrd, which carries each boot's secret and the host's facts to the guest.
@@ -245,6 +246,7 @@ pub mod arm_translation;
 pub mod background;
 pub mod backup;
 pub mod bluetooth;
+pub mod boot_initrd;
 pub mod boot_signs;
 pub mod bootconfig;
 pub mod camera;

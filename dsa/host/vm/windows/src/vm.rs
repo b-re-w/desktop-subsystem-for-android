@@ -546,12 +546,7 @@ fn path_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-pub fn is_sid(text: &str) -> bool {
-    text.starts_with("S-1-")
-        && text[4..]
-            .split('-')
-            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
-}
+pub use crate::paths::is_sid;
 
 impl AndroidVmConfig {
     /// Checks the configuration and returns the memory size HCS will be given.

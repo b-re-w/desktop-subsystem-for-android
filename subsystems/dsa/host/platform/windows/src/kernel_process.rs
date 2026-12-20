@@ -47,13 +47,14 @@ use dsx_process::contain::{Contained, Container, Reachable};
 use dsx_process::sign::Signing;
 use windows_sys::Win32::System::Pipes::CreatePipe;
 
-use crate::android_vm::{write_boot_initrd, BootconfigSource, Prerequisite, TransientFile};
+use crate::android_vm::{BootconfigSource, Prerequisite};
 use crate::console_log::{boot_header, ConsoleLog};
 use crate::guest_address::{pipe_name, GuestAddress, KERNEL_CONTAINER};
 use crate::guid::Guid;
 use crate::host_config::KernelProcess;
 use crate::vm::AndroidVmConfig;
 use crate::vm_listener::VmIdSlot;
+use dsa_host_core::boot_initrd::{write_boot_initrd, TransientFile};
 
 /// What the service itself serves, each as a device of the guest.
 const SERVICE_DEVICES: [&str; 5] = [
@@ -390,7 +391,7 @@ fn arguments(
     arguments.push(format!(
         "maxcpus={} {} {}",
         vm.processors,
-        dsa_host_vm::bootconfig::CMDLINE_FLAG,
+        dsa_host_core::bootconfig::CMDLINE_FLAG,
         vm.kernel_cmdline.trim()
     ));
     arguments

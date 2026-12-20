@@ -520,13 +520,13 @@ impl UserDataLocation {
                 }
             }
             UserDataLocation::Shared(dir) => {
-                if !is_sid_text(sid) {
+                if !is_sid(sid) {
                     return Err(format!("{sid:?} is not a Windows SID, so it has no folder"));
                 }
                 Ok(UserRoot(join(dir, &["users", sid])))
             }
             UserDataLocation::PerSid(dir) => {
-                if !is_sid_text(sid) {
+                if !is_sid(sid) {
                     return Err(format!("{sid:?} is not a Windows SID, so it has no folder"));
                 }
                 Ok(UserRoot(join(dir, &[sid])))
@@ -628,7 +628,7 @@ fn check_full_path(text: &str) -> Result<(), String> {
 
 /// Whether `text` reads as a SID (`S-1-` and then numbers separated by `-`), so it can be a
 /// folder name without leaving the folder it is in.
-fn is_sid_text(text: &str) -> bool {
+pub fn is_sid(text: &str) -> bool {
     text.strip_prefix("S-1-").is_some_and(|rest| {
         !rest.is_empty()
             && rest

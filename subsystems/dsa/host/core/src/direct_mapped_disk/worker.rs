@@ -481,3 +481,19 @@ impl DirectMappedImages {
         }
     }
 }
+
+/// The image the next boot starts from, for the disk maker: the update store's current one,
+/// else the one the configuration names.
+pub fn current_image(
+    store: Option<Arc<crate::update::store::ImageStore>>,
+    configured: Option<std::path::PathBuf>,
+) -> CurrentImage {
+    Box::new(move || {
+        let current = crate::update::current::current_image(
+            store.as_deref(),
+            configured.as_deref().and_then(std::path::Path::parent),
+        )
+        .ok()?;
+        Some((image_version(&current.dir)?, current.dir))
+    })
+}

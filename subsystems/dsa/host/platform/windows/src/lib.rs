@@ -81,6 +81,7 @@ pub use dsa_host_vm_windows::android_vm;
 pub mod app_exe;
 #[cfg(windows)]
 pub mod app_window;
+pub use dsa_host_windows_base::background_thread;
 pub use dsa_host_windows_base::com_security;
 pub use dsx_base::background_process;
 pub use dsx_base::child_probe;
@@ -164,6 +165,8 @@ pub mod renderer;
 pub mod root_approval;
 #[cfg(windows)]
 pub use dsa_host_windows_base::scm;
+#[cfg(windows)]
+pub use dsa_host_windows_base::sparse_file;
 #[cfg(windows)]
 pub use dsx_files::safe_fs;
 pub use dsx_files::safe_paths;

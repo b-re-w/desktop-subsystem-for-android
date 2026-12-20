@@ -510,7 +510,7 @@ pub fn create_user_android(
                 .unwrap_or(u64::from(vm.memory_mb));
             // The user's adb public key, so developer mode's adb connects without a prompt
             // the guest cannot show.
-            dsa_host_vm::bootconfig::for_boot(
+            dsa_host_core::bootconfig::for_boot(
                 &*store,
                 &user,
                 image,
@@ -523,7 +523,7 @@ pub fn create_user_android(
     .with_verified_boot({
         // The hashes of the image's files are kept in the user's folder of the machine root,
         // which only SYSTEM and Administrators write, so each is made once per file.
-        let verifier = dsa_host_vm::verified_boot::Verifier::built_in(Some(
+        let verifier = dsa_host_core::verified_boot::Verifier::built_in(Some(
             config
                 .machine_root()
                 .user_dir(sid)
@@ -605,7 +605,7 @@ fn create_kernel_android(
         images,
         // The hashes of the image's files are kept in the user's folder of the machine root,
         // which only SYSTEM and Administrators write, so each is made once per file.
-        verifier: dsa_host_vm::verified_boot::Verifier::built_in(Some(
+        verifier: dsa_host_core::verified_boot::Verifier::built_in(Some(
             config
                 .machine_root()
                 .user_dir(sid)
@@ -632,7 +632,7 @@ fn create_kernel_android(
             Ok(boot)
         }),
         Box::new(move |guest: &AndroidVmConfig| {
-            dsa_host_vm::bootconfig::for_boot(
+            dsa_host_core::bootconfig::for_boot(
                 &*store,
                 &key_owner,
                 guest.initrd.as_deref().and_then(std::path::Path::parent),
@@ -690,7 +690,7 @@ struct HostedBoot {
     configured: Option<std::path::PathBuf>,
     rules: dsa_host_core::image_files::ImageRulesOwned,
     images: Arc<DirectMappedImages>,
-    verifier: dsa_host_vm::verified_boot::Verifier,
+    verifier: dsa_host_core::verified_boot::Verifier,
     /// The folder of the user's disk.
     user_disks: std::path::PathBuf,
     /// The user's disk of a VM, whose Android data the first start carries to the user's disk.
@@ -711,7 +711,7 @@ impl HostedBoot {
     ) -> Result<crate::kernel_process::KernelBoot, String> {
         use crate::kernel_process::{KernelBoot, KernelFolder};
         use dsa_host_core::hosted_boot::{self, IMAGE_FOLDER, USER_FOLDER};
-        use dsa_host_vm::verified_boot::{BootImage, CheckedBoot, MappedCopy};
+        use dsa_host_core::verified_boot::{BootImage, CheckedBoot, MappedCopy};
         let current = dsa_host_core::update::current::current_image(
             self.store.as_deref(),
             self.configured.as_deref(),
@@ -790,7 +790,7 @@ impl HostedBoot {
             .ok_or_else(|| format!("{} has no name the kernel can read", copy.path.display()))?;
         let cmdline =
             hosted_boot::kernel_cmdline(&files.kernel_cmdline, &support, copy_name, data_bytes)?;
-        guest.kernel_cmdline = dsa_host_vm::verified_boot::strip_cmdline(&cmdline);
+        guest.kernel_cmdline = dsa_host_core::verified_boot::strip_cmdline(&cmdline);
         guest.kernel = files.kernel;
         guest.initrd = files.initrd;
         guest.image_version = Some(version);
@@ -1115,7 +1115,10 @@ fn start_direct_mapped(
     if config.kernel_process.is_some() {
         return Some(crate::hosted_disks::start(
             &config.machine_root().kernel_disks(),
-            crate::pmem_disk::current_image(updates.map(|u| Arc::clone(&u.store)), configured),
+            dsa_host_core::direct_mapped_disk::worker::current_image(
+                updates.map(|u| Arc::clone(&u.store)),
+                configured,
+            ),
             Arc::new(move |line: &str| eprintln!("{log_build}: {line}")),
         ));
     }
@@ -1189,7 +1192,7 @@ fn move_user_disks(config: &HostConfig, build: &str) {
     let users: Vec<String> = crate::profile::profiles()
         .into_iter()
         .map(|(sid, _)| sid)
-        .filter(|sid| crate::vm::is_sid(sid))
+        .filter(|sid| crate::paths::is_sid(sid))
         .filter(|sid| config.user_vm(sid).is_ok_and(|user| user.disk_in_profile))
         .collect();
     let machine = config.machine_root();
@@ -1243,7 +1246,7 @@ fn move_user_data_folders(config: &HostConfig, build: &str) {
     let users: Vec<String> = crate::profile::profiles()
         .into_iter()
         .map(|(sid, _)| sid)
-        .filter(|sid| crate::vm::is_sid(sid))
+        .filter(|sid| crate::paths::is_sid(sid))
         .collect();
     for note in crate::user_data_folder::apply_change(
         &config.machine_root(),
