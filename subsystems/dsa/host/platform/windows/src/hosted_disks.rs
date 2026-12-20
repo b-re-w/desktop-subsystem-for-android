@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dsa_host_core::direct_mapped_disk::{worker::CurrentImage, DirectMappedImages, Store};
-use dsa_host_core::hosted_boot::{new_data_bytes, DATA_FILE};
+#[cfg(test)]
+use dsa_host_core::hosted_boot::DATA_FILE;
 
 /// The `kernel-disks` folder: SYSTEM writes; administrators read and may delete (an uninstall
 /// removes it); users read, since each user's kernel opens its system disk as that user, read
@@ -61,32 +62,7 @@ pub fn user_disk_folder(vm_disk: &Path) -> PathBuf {
 /// The user's disk in `folder`, made when there is none yet as a sparse file of `size_gb` GiB;
 /// returns its size in bytes, which the kernel's partition list follows.
 pub fn prepare_data_disk(folder: &Path, size_gb: u32) -> Result<u64, String> {
-    let disk = folder.join(DATA_FILE);
-    match fs::metadata(&disk) {
-        Ok(found) => return Ok(found.len()),
-        Err(why) if why.kind() != std::io::ErrorKind::NotFound => {
-            return Err(format!("reading {}: {why}", disk.display()))
-        }
-        Err(_) => {}
-    }
-    fs::create_dir_all(folder).map_err(|why| format!("creating {}: {why}", folder.display()))?;
-    // Made under another name and renamed once it has its size, so a disk is either whole or
-    // not there.
-    let making = folder.join(format!("{DATA_FILE}.new"));
-    let file =
-        fs::File::create(&making).map_err(|why| format!("creating {}: {why}", making.display()))?;
-    drop(file);
-    // Sparse before it has a size, so the size takes no room.
-    crate::disk_return::make_sparse(&making)?;
-    let bytes = new_data_bytes(size_gb);
-    fs::OpenOptions::new()
-        .write(true)
-        .open(&making)
-        .and_then(|file| file.set_len(bytes))
-        .map_err(|why| format!("sizing {}: {why}", making.display()))?;
-    fs::rename(&making, &disk)
-        .map_err(|why| format!("moving {} to {}: {why}", making.display(), disk.display()))?;
-    Ok(bytes)
+    dsa_host_vm::kernel_boot::prepare_data_disk(folder, size_gb, crate::disk_return::make_sparse)
 }
 
 #[cfg(test)]
