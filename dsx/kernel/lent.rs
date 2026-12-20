@@ -25,14 +25,51 @@
 //! The head, with every number in eight bytes, lowest byte first: [`HEAD`], how many bytes of
 //! memory (0 for none), the access (1 for reading, 2 for reading and writing), how many pieces, and
 //! for each piece, in order, its handle in the kernel's process.
+//!
+//! On Linux each connection's memory is one file of the host's own (a memfd) that holds its
+//! pieces one after another, and the kernel's process maps it in place of its own pages there. The
+//! file comes with the head's first byte, as a descriptor the socket carries, and each piece's
+//! handle is where the piece is in that file.
+//!
+//! A program of the host does all of this with [`receive`] (or [`receive_pieces`], to map the
+//! pieces itself), on the stream it accepted, before anything else it reads or writes.
 
 use std::io::{self, Read};
 
 #[cfg(windows)]
 #[path = "lent.mingw.rs"]
 mod host;
+#[cfg(target_os = "linux")]
+#[path = "lent.linux.rs"]
+mod host;
+#[cfg(target_os = "linux")]
+pub use host::lend_file;
 #[cfg(windows)]
-pub use host::{lend_sections, take, Taken};
+pub use host::{lend_sections, take};
+#[cfg(any(windows, target_os = "linux"))]
+pub use host::{Pieces, Stream, Taken};
+
+/// Takes the memory the kernel gives on `stream`, a connection a program of the host accepted,
+/// and maps it side by side: reads the kernel's head, takes the pieces it names and says
+/// [`TAKEN`]. `None` when the head says there is no memory. Nothing else may be read from or
+/// written to the stream before.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn receive<S: Stream + ?Sized>(stream: &mut S) -> io::Result<Option<Taken>> {
+    receive_pieces(stream)?.map(Pieces::map).transpose()
+}
+
+/// As [`receive`], but leaves the pieces unmapped, for a program that maps each one where it
+/// wants it ([`Pieces`]).
+#[cfg(any(windows, target_os = "linux"))]
+pub fn receive_pieces<S: Stream + ?Sized>(stream: &mut S) -> io::Result<Option<Pieces>> {
+    let Some((head, given)) = host::read_head(stream)? else {
+        return Ok(None);
+    };
+    let pieces = host::take_pieces(stream, &head, given)?;
+    stream.write_all(&TAKEN)?;
+    stream.flush()?;
+    Ok(Some(pieces))
+}
 
 /// What a program of the host may do with the memory it is given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,9 +160,17 @@ impl Head {
 
     /// Reads the head from the beginning of a connection: `None` when it says there is no memory.
     /// An error for what is no head, or one that names more memory than its pieces hold.
-    pub fn read(from: &mut impl Read) -> io::Result<Option<Head>> {
+    pub fn read(from: &mut (impl Read + ?Sized)) -> io::Result<Option<Head>> {
         let mut fixed = [0u8; HEAD_LEN];
         from.read_exact(&mut fixed)?;
+        Self::read_after(fixed, from)
+    }
+
+    /// As [`Head::read`], with the head's first [`HEAD_LEN`] bytes read already.
+    pub fn read_after(
+        fixed: [u8; HEAD_LEN],
+        from: &mut (impl Read + ?Sized),
+    ) -> io::Result<Option<Head>> {
         let word = |at: usize| u64::from_le_bytes(fixed[at..at + 8].try_into().expect("8 bytes"));
         let malformed = |why: &str| io::Error::new(io::ErrorKind::InvalidData, why.to_owned());
         if fixed[..8] != HEAD {
@@ -166,6 +211,13 @@ impl Head {
 pub trait Lent: Send {
     /// Each piece's handle in the kernel's process, in their order.
     fn values(&self) -> &[u64];
+
+    /// The file that holds the pieces, which goes with the head's first byte, where a piece is
+    /// no object of its own (Linux).
+    #[cfg(unix)]
+    fn file(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        None
+    }
 }
 
 /// Makes [`Lent`] handles of the pieces of the kernel's memory that begin at the places given,

@@ -508,11 +508,18 @@ fn lend(memory: &Arc<Pool>) -> Option<crate::links::lent::Lend> {
     }))
 }
 
-/// Every process maps the kernel's one file of memory, so no program of the host is given a
-/// part of it alone.
-#[cfg(not(windows))]
-fn lend(_: &Arc<Pool>) -> Option<crate::links::lent::Lend> {
-    None
+/// Gives the pieces of the kernel's memory that the guest makes for a connection to a program of
+/// the host in another process: they move into a file of their own, which the kernel's process
+/// maps where they were, and the program is given a descriptor of that file with only the access
+/// it takes. Nothing else of the kernel's memory is in that file.
+#[cfg(target_os = "linux")]
+fn lend(memory: &Arc<Pool>) -> Option<crate::links::lent::Lend> {
+    use std::os::fd::AsFd;
+    let memory = Arc::clone(memory);
+    Some(Box::new(move |pieces, access| {
+        let file = memory.lend(pieces)?;
+        crate::links::lent::lend_file(file.as_fd(), pieces.len(), access)
+    }))
 }
 
 /// The interrupt that tells the kernel to ask for the host's addresses again. Its first processor
@@ -1866,10 +1873,22 @@ fn memory_retire(at: u64, length: u64) {
             spaces.pieces_gone(&gone);
         }
     }
-    // Every process maps the pool's one file here, and no program of the host is given a part
-    // of it: the pages stay the kernel's, as they are.
-    #[cfg(not(windows))]
-    let _ = (mapped, at, length);
+    // A piece that was lent is the pool's again, and the file it was in goes once every guest
+    // process has let go of it: its descriptor's number is how they know it. Any other piece's
+    // pages go back to the host, and read as zeros.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let Ok(gone) = mapped.memory.retire(at, length) else {
+            return;
+        };
+        if let (Some(spaces), false) = (spaces(), gone.is_empty()) {
+            for file in &gone {
+                spaces.forget_file(file.as_raw_fd() as u32);
+            }
+        }
+        drop(gone);
+    }
 }
 }
 

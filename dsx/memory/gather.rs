@@ -62,6 +62,21 @@ impl Gathered {
         })
     }
 
+    /// Shows the first `len` bytes of `file`, a file of the host's own that this process has a
+    /// descriptor of, shared: for reading alone, or for writing too. The descriptor stays the
+    /// caller's, who may close it once this returns: the view keeps the file for as long as it
+    /// lives.
+    #[cfg(target_os = "linux")]
+    pub fn of_file(file: std::os::fd::BorrowedFd<'_>, len: usize, write: bool) -> Result<Self> {
+        if len == 0 {
+            return Err(Error::new(ErrorKind::InvalidInput, "no bytes to show"));
+        }
+        Ok(Self {
+            host: host::View::file(file, len, write)?,
+            len,
+        })
+    }
+
     /// The first byte of the view in this process. The bytes stay there for as long as this
     /// lives.
     pub fn as_ptr(&self) -> *mut u8 {

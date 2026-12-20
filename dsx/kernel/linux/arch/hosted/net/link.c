@@ -114,22 +114,18 @@ static const struct vm_operations_struct link_vm_ops = {
 
 /*
  * Has the piece at `first` be memory that nobody touched: zeros the host backs with nothing until
- * the program writes them. Where the host keeps every part of the kernel's memory ready, it is
- * cleared here instead. 0, or -ENOMEM when the host has no memory for it.
+ * the program writes them. What was there goes, and the host has the piece anew: at once where it
+ * keeps every part of the kernel's memory ready, or when it is touched where it does not
+ * (memory_ready is NULL there). 0, or -ENOMEM when the host has no memory for it.
  */
 static int shared_fresh(struct page *first)
 {
 	const unsigned long *ready = hosted_host->memory_ready;
 	unsigned long at = page_to_phys(first);
-	unsigned long page;
 
-	if (!ready) {
-		for (page = 0; page < SHARE_PAGES; page++)
-			clear_highpage(first + page);
-		return 0;
-	}
-	/* What was there goes, and the host makes the piece anew. */
 	hosted_host->memory_retire(at, HOSTED_SHARE_PIECE);
+	if (!ready)
+		return 0;
 	hosted_host->memory_commit(at, HOSTED_SHARE_PIECE);
 	return test_bit(at >> HOSTED_READY_SHIFT, ready) ? 0 : -ENOMEM;
 }

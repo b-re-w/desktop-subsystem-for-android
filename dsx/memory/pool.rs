@@ -33,6 +33,13 @@ pub struct Pool {
     code: Mutex<BTreeMap<u64, (u32, u64)>>,
     // Where the last of those pieces ends: a page past it is none of them, without the lock.
     code_end: std::sync::atomic::AtomicU64,
+    // By its place in the pool, each piece that is lent ([`Pool::lend`]): the file it is now, and
+    // where in it the piece is.
+    #[cfg(target_os = "linux")]
+    lent: Mutex<BTreeMap<u64, (std::sync::Arc<std::os::fd::OwnedFd>, u64)>>,
+    // Whether any piece is lent: a page is none of them without the lock while none is.
+    #[cfg(target_os = "linux")]
+    lending: std::sync::atomic::AtomicUsize,
 }
 
 impl Pool {
@@ -69,6 +76,10 @@ impl Pool {
             files: Mutex::default(),
             code: Mutex::default(),
             code_end: Default::default(),
+            #[cfg(target_os = "linux")]
+            lent: Mutex::default(),
+            #[cfg(target_os = "linux")]
+            lending: Default::default(),
         })
     }
 
@@ -95,6 +106,10 @@ impl Pool {
             files: Mutex::default(),
             code: Mutex::default(),
             code_end: Default::default(),
+            #[cfg(target_os = "linux")]
+            lent: Mutex::default(),
+            #[cfg(target_os = "linux")]
+            lending: Default::default(),
         })
     }
 
@@ -109,6 +124,10 @@ impl Pool {
             files: Mutex::default(),
             code: Mutex::default(),
             code_end: Default::default(),
+            #[cfg(target_os = "linux")]
+            lent: Mutex::default(),
+            #[cfg(target_os = "linux")]
+            lending: Default::default(),
         })
     }
 
@@ -213,6 +232,126 @@ impl Pool {
         Ok(gone)
     }
 
+    /// For the process that made the pool: moves the pieces that begin at `pieces` (each a whole
+    /// piece of [`crate::VIEW`] bytes) into a new file of the host's own, one after another from
+    /// its start, and maps that file where they were, in this view. The pool's pages there go back
+    /// to the host, so the pages are in memory once: the file's. Each piece reads as zeros then.
+    /// Returns a descriptor of the file, which may be given to another process: what it and this
+    /// view write is the same memory.
+    ///
+    /// A guest process that maps one of those pages maps it from the file ([`Pool::file_at`]).
+    /// The pieces stay lent until [`Pool::retire`] takes them back.
+    #[cfg(target_os = "linux")]
+    pub fn lend(&self, pieces: &[u64]) -> Result<std::os::fd::OwnedFd> {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        if pieces.is_empty() {
+            return Err(Error::new(ErrorKind::InvalidInput, "no pieces to lend"));
+        }
+        for &piece in pieces {
+            self.check(piece, crate::VIEW)?;
+            if piece % crate::VIEW != 0 {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    "only whole pieces are lent",
+                ));
+            }
+        }
+        // SAFETY: a name that ends in a zero byte, and plain flags.
+        let file = unsafe { libc::memfd_create(c"lent".as_ptr(), libc::MFD_CLOEXEC) };
+        if file < 0 {
+            return Err(Error::last_os_error());
+        }
+        // SAFETY: a descriptor made above that nothing else owns.
+        let file = std::sync::Arc::new(unsafe { OwnedFd::from_raw_fd(file) });
+        let len = pieces.len() as u64 * crate::VIEW;
+        // SAFETY: the file made above; its new bytes read as zeros and take no memory yet.
+        if unsafe { libc::ftruncate(file.as_raw_fd(), len as libc::off_t) } != 0 {
+            return Err(Error::last_os_error());
+        }
+        let given = file.try_clone()?;
+        let mut lent = self.lent.lock().unwrap_or_else(|held| held.into_inner());
+        for (index, &piece) in pieces.iter().enumerate() {
+            let from = index as u64 * crate::VIEW;
+            if let Err(error) = self.host.lend_piece(piece, file.as_raw_fd(), from) {
+                // What was moved already is the pool's again.
+                for &back in &pieces[..index] {
+                    let _ = self.host.take_back_piece(back);
+                    lent.remove(&back);
+                }
+                self.lending
+                    .store(lent.len(), std::sync::atomic::Ordering::Release);
+                return Err(error);
+            }
+            lent.insert(piece, (std::sync::Arc::clone(&file), from));
+        }
+        self.lending
+            .store(lent.len(), std::sync::atomic::Ordering::Release);
+        Ok(given)
+    }
+
+    /// For the process that made the pool: the pieces in the `len` bytes from `at`, whole
+    /// pieces, are not the kernel's any more. A piece that was lent ([`Pool::lend`]) is the
+    /// pool's again, and its file keeps what was in it for whoever still holds the file; any other
+    /// piece's pages go back to the host. Each reads as zeros then. Returns the files no piece of
+    /// the pool is in any more: the caller has every process let go of them before they close.
+    #[cfg(target_os = "linux")]
+    pub fn retire(&self, at: u64, len: u64) -> Result<Vec<std::os::fd::OwnedFd>> {
+        self.check(at, len)?;
+        if at % crate::VIEW != 0 || len % crate::VIEW != 0 {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "only whole pieces are retired",
+            ));
+        }
+        let mut gone = Vec::new();
+        let mut lent = self.lent.lock().unwrap_or_else(|held| held.into_inner());
+        for piece in (at..at + len).step_by(crate::VIEW as usize) {
+            match lent.remove(&piece) {
+                Some((file, _)) => {
+                    self.host.take_back_piece(piece)?;
+                    if let Ok(file) = std::sync::Arc::try_unwrap(file) {
+                        gone.push(file);
+                    }
+                }
+                None => self.host.discard(piece, crate::VIEW, false)?,
+            }
+        }
+        self.lending
+            .store(lent.len(), std::sync::atomic::Ordering::Release);
+        Ok(gone)
+    }
+
+    /// Where the `len` bytes of the pool from `at` are, run by run: how many bytes, the
+    /// descriptor of the file that holds them, and where in it they begin. That is the pool's own
+    /// file but for the pieces that are lent ([`Pool::lend`]).
+    #[cfg(target_os = "linux")]
+    pub(crate) fn sources(&self, at: u64, len: u64) -> Vec<(u64, u32, u64)> {
+        use std::os::fd::AsRawFd;
+        let own = self.host.handle() as u32;
+        if self.lending.load(std::sync::atomic::Ordering::Acquire) == 0 {
+            return vec![(len, own, at)];
+        }
+        let lent = self.lent.lock().unwrap_or_else(|held| held.into_inner());
+        let mut runs: Vec<(u64, u32, u64)> = Vec::new();
+        let mut from = at;
+        while from < at + len {
+            let inside = from % crate::VIEW;
+            let to = (from - inside + crate::VIEW).min(at + len);
+            let (file, place) = match lent.get(&(from - inside)) {
+                Some((file, start)) => (file.as_raw_fd() as u32, start + inside),
+                None => (own, from),
+            };
+            match runs.last_mut() {
+                Some((count, last, start)) if *last == file && *start + *count == place => {
+                    *count += to - from;
+                }
+                _ => runs.push((to - from, file, place)),
+            }
+            from = to;
+        }
+        runs
+    }
+
     /// The pool's length in bytes.
     pub fn len(&self) -> u64 {
         self.len
@@ -279,6 +418,14 @@ impl Pool {
     pub fn file_at(&self, at: u64) -> Option<(u32, u64)> {
         let inside = at % crate::VIEW;
         if at < self.len {
+            #[cfg(target_os = "linux")]
+            if self.lending.load(std::sync::atomic::Ordering::Acquire) != 0 {
+                use std::os::fd::AsRawFd;
+                let lent = self.lent.lock().unwrap_or_else(|held| held.into_inner());
+                if let Some((file, from)) = lent.get(&(at - inside)) {
+                    return Some((file.as_raw_fd() as u32, from + inside));
+                }
+            }
             if at >= self.code_end.load(std::sync::atomic::Ordering::Acquire) {
                 return None;
             }

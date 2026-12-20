@@ -322,6 +322,12 @@ trait Carrier: Send + Sync {
     fn socket(&self) -> Option<usize> {
         None
     }
+    /// Sends `file` with the next byte it writes, where the connection carries descriptors (a
+    /// Unix socket). `false`, and the file closes, where it does not.
+    #[cfg(unix)]
+    fn attach(&self, _file: std::os::fd::OwnedFd) -> bool {
+        false
+    }
     /// The other side sees the end. Nothing that was started goes on.
     fn close(&self);
 }
@@ -1515,6 +1521,14 @@ impl Links {
                 return Err(INVALID);
             }
             let lent = lend(pieces, access).map_err(|_| OUT_OF_MEMORY)?;
+            // Where the pieces are one file, the file goes with the head's first byte.
+            #[cfg(unix)]
+            if let Some(file) = lent.file() {
+                let file = file.try_clone_to_owned().map_err(|_| OUT_OF_MEMORY)?;
+                if !(link.carrier.get()).is_some_and(|carrier| carrier.attach(file)) {
+                    return Err(NOT_HERE);
+                }
+            }
             let head = lent::Head {
                 length: pieces.len() as u64 * SHARED_PIECE,
                 access,

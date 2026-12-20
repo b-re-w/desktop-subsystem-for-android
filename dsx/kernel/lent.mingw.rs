@@ -8,7 +8,7 @@
 use super::{Access, Head, Lent};
 use dsx_memory::Gathered;
 use std::io;
-use std::os::windows::io::{AsRawHandle, BorrowedHandle};
+use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use windows_sys::Win32::Foundation::{CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
 use windows_sys::Win32::System::Memory::{FILE_MAP_READ, FILE_MAP_WRITE};
 use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
@@ -65,6 +65,65 @@ pub fn lend_sections(sections: &[usize], access: Access) -> io::Result<Box<dyn L
     Ok(Box::new(lent))
 }
 
+/// What a program of the host reads and writes the kernel's connection through: a pipe it serves.
+pub trait Stream: io::Read + io::Write + AsHandle {}
+
+impl<T: io::Read + io::Write + AsHandle + ?Sized> Stream for T {}
+
+/// Reads the kernel's head from `stream`. Nothing comes with it on Windows.
+pub(super) fn read_head<S: Stream + ?Sized>(stream: &mut S) -> io::Result<Option<(Head, ())>> {
+    Ok(Head::read(stream)?.map(|head| (head, ())))
+}
+
+/// The pieces a program of the host took, not mapped yet: a section handle of its own of each,
+/// in their order. A program that maps each piece where it wants it (the renderer, into ranges it
+/// reserved) takes the handles; [`Pieces::map`] maps them side by side.
+pub struct Pieces {
+    sections: Vec<OwnedHandle>,
+    length: usize,
+    access: Access,
+}
+
+impl Pieces {
+    /// How many bytes the guest's program mapped, as the head says.
+    pub fn len(&self) -> usize {
+        self.length
+    }
+
+    /// Whether there is nothing. There always is something.
+    pub fn is_empty(&self) -> bool {
+        self.length == 0
+    }
+
+    /// What this process may do with them.
+    pub fn access(&self) -> Access {
+        self.access
+    }
+
+    /// Each piece's section, of [`super::super::SHARED_PIECE`] bytes, in their order.
+    pub fn sections(&self) -> impl Iterator<Item = BorrowedHandle<'_>> {
+        self.sections.iter().map(AsHandle::as_handle)
+    }
+
+    /// The sections themselves, for a program that keeps them.
+    pub fn into_sections(self) -> Vec<OwnedHandle> {
+        self.sections
+    }
+
+    /// Maps the pieces side by side. The views keep the sections once the handles are closed.
+    pub fn map(self) -> io::Result<Taken> {
+        let sections: Vec<usize> = (self.sections.iter())
+            .map(|handle| handle.as_raw_handle() as usize)
+            .collect();
+        let view = Gathered::of_sections(&sections, self.access == Access::Write)?;
+        Ok(Taken {
+            view,
+            length: self.length,
+            access: self.access,
+        })
+    }
+}
+
 /// The memory a program of the host took, mapped side by side in its process. It stays its own,
 /// whatever becomes of the connection, until this is dropped.
 pub struct Taken {
@@ -109,6 +168,19 @@ impl dsx_transport::SharedMemory for Taken {
 /// program of the host serves, and maps them. The program says [`super::TAKEN`] on the pipe next,
 /// before anything else it sends.
 pub fn take(pipe: BorrowedHandle<'_>, head: &Head) -> io::Result<Taken> {
+    duplicate(pipe, head)?.map()
+}
+
+pub(super) fn take_pieces<S: Stream + ?Sized>(
+    stream: &mut S,
+    head: &Head,
+    _given: (),
+) -> io::Result<Pieces> {
+    duplicate(stream.as_handle(), head)
+}
+
+/// Duplicates the sections `head` names out of the kernel's process at the other end of `pipe`.
+fn duplicate(pipe: BorrowedHandle<'_>, head: &Head) -> io::Result<Pieces> {
     let mut kernel = 0;
     // SAFETY: an open pipe of this process's, and room for the number.
     if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut kernel) } == 0 {
@@ -119,7 +191,7 @@ pub fn take(pipe: BorrowedHandle<'_>, head: &Head) -> io::Result<Taken> {
     if process.is_null() {
         return Err(io::Error::last_os_error());
     }
-    let mut own = Handles(Vec::with_capacity(head.handles.len()));
+    let mut sections = Vec::with_capacity(head.handles.len());
     let mut taken = Ok(());
     for &handle in &head.handles {
         let mut mine: HANDLE = std::ptr::null_mut();
@@ -140,16 +212,14 @@ pub fn take(pipe: BorrowedHandle<'_>, head: &Head) -> io::Result<Taken> {
             taken = Err(io::Error::last_os_error());
             break;
         }
-        own.0.push(mine as u64);
+        // SAFETY: a handle made above that nothing else owns.
+        sections.push(unsafe { OwnedHandle::from_raw_handle(mine) });
     }
     // SAFETY: opened above.
     unsafe { CloseHandle(process) };
     taken?;
-    let sections: Vec<usize> = own.0.iter().map(|&handle| handle as usize).collect();
-    // The views keep the sections once the handles here are closed, with `own`.
-    let view = Gathered::of_sections(&sections, head.access == Access::Write)?;
-    Ok(Taken {
-        view,
+    Ok(Pieces {
+        sections,
         length: head.length as usize,
         access: head.access,
     })
