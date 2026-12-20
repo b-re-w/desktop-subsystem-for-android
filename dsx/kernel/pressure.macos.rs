@@ -3,19 +3,21 @@
 //!
 //! macOS keeps no record of how long programs stalled for memory, so there is no
 //! `/proc/pressure/memory` of its own to show (`stalls` says none, and the guest's kernel keeps
-//! its own). What it has is the event: the system raises its pressure to "warn" when programs
-//! are to give memory back, and to "critical" when it is about to end them. A watch of the
-//! guest's for some programs stalling fires with the first, one for all of them stalling with the
-//! second, and it fires again each time the level comes back. Nothing is read on a timer.
+//! its own). What it has is the event: the system says its pressure is "normal", "warn" (programs
+//! are to give memory back) or "critical" (it is about to end them) each time the level changes.
+//! Which watches a level fires is the core's rule ([`Stall::met_by`]); a watch added while the
+//! level already meets it fires at once, and each one fires again when the level comes back
+//! after it went down. Nothing is read on a timer.
 
-use super::{Figures, Stall};
+use super::{Figures, Level, Stall};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::io;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// The levels of the system's memory pressure (`DISPATCH_MEMORYPRESSURE_*`).
+const NORMAL: usize = 0x1;
 const WARN: usize = 0x2;
 const CRITICAL: usize = 0x4;
 /// The Mach host's statistics of its memory (`HOST_VM_INFO64`) and how many words they are.
@@ -118,10 +120,39 @@ pub(super) fn stalls() -> Option<String> {
     None
 }
 
-/// What the system's event reaches: the watches by the level each waits for.
+/// The level the system's event says, as the core takes it.
+fn level_of(data: usize) -> Level {
+    if data & CRITICAL != 0 {
+        Level::Critical
+    } else if data & WARN != 0 {
+        Level::Warn
+    } else {
+        Level::Normal
+    }
+}
+
+fn level_code(level: Level) -> u8 {
+    match level {
+        Level::Normal => 0,
+        Level::Warn => 1,
+        Level::Critical => 2,
+    }
+}
+
+fn level_from(code: u8) -> Level {
+    match code {
+        2 => Level::Critical,
+        1 => Level::Warn,
+        _ => Level::Normal,
+    }
+}
+
+/// What the system's event reaches: the watches and what each waits for, and the level the
+/// system said last (normal until it says otherwise).
 struct Heard {
     fired: Box<dyn Fn(u64) + Send + Sync>,
-    watches: Mutex<HashMap<u64, usize>>,
+    watches: Mutex<HashMap<u64, Stall>>,
+    now: AtomicU8,
     /// The source whose handler is given this, once it is made.
     source: AtomicPtr<c_void>,
 }
@@ -153,10 +184,11 @@ extern "C" fn level(context: *mut c_void) {
     let heard = unsafe { &*context.cast::<Heard>() };
     let source = heard.source.load(Ordering::Acquire);
     // SAFETY: the source that calls this handler.
-    let level = unsafe { dispatch_source_get_data(source) };
+    let level = level_of(unsafe { dispatch_source_get_data(source) });
+    heard.now.store(level_code(level), Ordering::Release);
     let firing: Vec<u64> = (heard.watches.lock().unwrap_or_else(PoisonError::into_inner))
         .iter()
-        .filter(|(_, wants)| level & **wants != 0)
+        .filter(|(_, stall)| stall.met_by(level))
         .map(|(watch, _)| *watch)
         .collect();
     for watch in firing {
@@ -170,6 +202,7 @@ impl Watches {
             heard: Arc::new(Heard {
                 fired,
                 watches: Mutex::default(),
+                now: AtomicU8::new(0),
                 source: AtomicPtr::new(std::ptr::null_mut()),
             }),
             source: Mutex::new(None),
@@ -177,19 +210,18 @@ impl Watches {
     }
 
     pub(super) fn add(&self, watch: u64, stall: Stall) -> io::Result<()> {
-        let wants = if stall.full {
-            CRITICAL
-        } else {
-            WARN | CRITICAL
-        };
         (self
             .heard
             .watches
             .lock()
             .unwrap_or_else(PoisonError::into_inner))
-        .insert(watch, wants);
+        .insert(watch, stall);
         let mut source = self.source.lock().unwrap_or_else(PoisonError::into_inner);
         if source.is_some() {
+            drop(source);
+            if stall.met_by(level_from(self.heard.now.load(Ordering::Acquire))) {
+                (self.heard.fired)(watch);
+            }
             return Ok(());
         }
         // SAFETY: the system's type of source and queue; the source is released when dropped.
@@ -197,7 +229,7 @@ impl Watches {
             dispatch_source_create(
                 &raw const _dispatch_source_type_memorypressure,
                 0,
-                WARN | CRITICAL,
+                NORMAL | WARN | CRITICAL,
                 dispatch_get_global_queue(0, 0),
             )
         };
@@ -212,6 +244,9 @@ impl Watches {
             dispatch_resume(made);
         }
         *source = Some(Source(made));
+        drop(source);
+        // The level is not known until the system first says one; a source made while memory is
+        // already short says so at once, and the handler fires the watch then.
         Ok(())
     }
 
@@ -255,6 +290,16 @@ mod tests {
         assert!(figures.total > 0);
         assert!(figures.free <= figures.available, "{figures:?}");
         assert!(figures.available <= figures.total, "{figures:?}");
+    }
+
+    #[test]
+    fn fr49_the_macos_pressure_levels_map_to_the_cores() {
+        assert_eq!(level_of(NORMAL), Level::Normal);
+        assert_eq!(level_of(WARN), Level::Warn);
+        assert_eq!(level_of(CRITICAL), Level::Critical);
+        for level in [Level::Normal, Level::Warn, Level::Critical] {
+            assert_eq!(level_from(level_code(level)), level);
+        }
     }
 
     #[test]
