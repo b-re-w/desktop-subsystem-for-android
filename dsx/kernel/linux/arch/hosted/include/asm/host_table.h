@@ -740,6 +740,14 @@ struct hosted_host {
 	 * ARM64: one length for every thread. 0 when a guest thread has no SVE, and on x86-64.
 	 */
 	unsigned long (*guest_vector_length)(void);
+	/*
+	 * The kernel's memory from byte `at`, `length` bytes of whole pieces of HOSTED_SHARE_PIECE,
+	 * is not what it was any more: a program of the host that was given it keeps what is there,
+	 * and nothing of the kernel's goes there again. The host has new memory there, zeros, once the
+	 * kernel touches it again (memory_ready). Its contents are left as they are, for whoever holds
+	 * them still. The kernel calls it before the pages go back to its allocator.
+	 */
+	void (*memory_retire)(unsigned long at, unsigned long length);
 };
 
 #endif
