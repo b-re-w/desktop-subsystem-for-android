@@ -293,6 +293,48 @@ fn fr51_a_vm_users_data_is_carried_to_the_kernels_disk_once() {
 }
 
 #[test]
+fn fr35_the_record_of_an_unverified_boot_goes_with_the_carried_data() {
+    let (mut disk, parts) = vm_disk(&PARTS);
+    fill(&mut disk, &parts);
+    let file = vhdx_like_qemu_img(&disk, MIB as usize);
+    let configured = MISC_BYTES + METADATA_BYTES + 2 * MIB;
+
+    // The VM's data was booted unverified: KeyMint is not let to upgrade its keys on the kernel
+    // either.
+    let dir = folder("unverified-boot");
+    let vm = place(&dir, &file, Some("16.0.3"));
+    let kernel = dir.join("kernel-disk");
+    let why = "the image's signature does not match\n";
+    fs::write(unverified_boot_record(&vm), why).unwrap();
+    assert!(matches!(
+        carry(&vm, &kernel, configured, Some(17)).unwrap(),
+        Carry::Carried(_)
+    ));
+    let carried = unverified_boot_record(&kernel.join(DATA_FILE));
+    assert_eq!(fs::read_to_string(&carried).unwrap(), why);
+    // The VM's own record stays with the VM's disk.
+    assert_eq!(
+        fs::read_to_string(unverified_boot_record(&vm)).unwrap(),
+        why
+    );
+    fs::remove_dir_all(&dir).unwrap();
+
+    // The VM's data never was: a record left by an earlier kernel disk does not hold for it.
+    let dir = folder("verified-boot");
+    let vm = place(&dir, &file, Some("16.0.3"));
+    let kernel = dir.join("kernel-disk");
+    fs::create_dir_all(&kernel).unwrap();
+    let stale = unverified_boot_record(&kernel.join(DATA_FILE));
+    fs::write(&stale, "an earlier disk\n").unwrap();
+    assert!(matches!(
+        carry(&vm, &kernel, configured, Some(17)).unwrap(),
+        Carry::Carried(_)
+    ));
+    assert!(!stale.exists());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn nfr9_the_carried_disk_is_the_configured_size_when_that_is_larger() {
     let dir = folder("larger");
     let (mut disk, parts) = vm_disk(&PARTS);

@@ -30,6 +30,11 @@
 //! - The image version the VM's data is from is carried beside the new disk, so the rule that
 //!   an older Android does not boot a newer Android's data applies as it did. Data from a newer
 //!   Android than the image to boot is not carried, as the VM's start would have erased it.
+//! - Android's storage keys are wrapped by KeyMint, under the root key the host keeps for the
+//!   user ([`crate::keymint_root`]) and bound to the boot's verified boot state. The kernel's
+//!   start serves the same root key from the same store and checks the image as the VM's start
+//!   did, so the keys open as they did in the VM. The one fact kept per disk, the record that
+//!   the data was once booted unverified ([`crate::unverified_boot`]), is carried with it.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -43,6 +48,7 @@ use sha2::{Digest, Sha512};
 use crate::gpt::{self, Partition};
 use crate::host_keys::Secret;
 use crate::hosted_boot::{DATA_FILE, METADATA_BYTES, MISC_BYTES};
+use crate::unverified_boot::unverified_boot_record;
 use crate::vhdx::{ReadAt, Replayed, VirtualDisk};
 
 /// The kernel's unit of encryption, and of what is left a hole.
@@ -357,6 +363,24 @@ pub fn carry_once<R: Read + Seek>(
             }
             _ => {}
         },
+    }
+    // KeyMint opens the carried keys under the same root key and the same verified boot as in
+    // the VM, and is let to upgrade the keys of an unverified boot exactly when it was there:
+    // the record that the data was booted unverified goes with the data.
+    let vm_record = unverified_boot_record(from.vm_disk);
+    let carried_record = unverified_boot_record(&data);
+    match fs::read(&vm_record) {
+        Ok(record) => fs::write(&carried_record, record)
+            .map_err(|why| format!("writing {}: {why}", carried_record.display()))?,
+        Err(why) if why.kind() == io::ErrorKind::NotFound => {
+            match fs::remove_file(&carried_record) {
+                Err(why) if why.kind() != io::ErrorKind::NotFound => {
+                    return Err(format!("removing {}: {why}", carried_record.display()))
+                }
+                _ => {}
+            }
+        }
+        Err(why) => return Err(format!("reading {}: {why}", vm_record.display())),
     }
     fs::rename(&making, &data)
         .map_err(|why| format!("moving {} to {}: {why}", making.display(), data.display()))?;
