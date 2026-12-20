@@ -49,6 +49,8 @@
 //! - [`com_apartment`]: COM for as long as the process runs (Windows only).
 //! - [`start_menu`]: a Start menu shortcut for each app installed in the user's Android, which
 //!   Windows search finds (Windows only).
+//! - [`vm_leftovers`]: removing what releases that ran Android in a VM left, as the service
+//!   starts and once Android has booted on the data carried from the VM's disk.
 //! - [`ui_language`]: the language DSA's own words are shown in, from the user's Windows
 //!   display language.
 
@@ -158,10 +160,7 @@ pub use dsa_host_windows_base::folder_access;
 #[cfg(windows)]
 pub mod user_registry;
 pub mod virtualization_fix;
-pub use dsa_host_vm_windows::vm;
-pub use dsa_host_vm_windows::vm_exit;
-#[cfg(windows)]
-pub use dsa_host_vm_windows::vm_working_set;
+pub mod vm_leftovers;
 pub use dsa_host_windows_base::vm_listener;
 pub mod vulkan_driver;
 #[cfg(windows)]

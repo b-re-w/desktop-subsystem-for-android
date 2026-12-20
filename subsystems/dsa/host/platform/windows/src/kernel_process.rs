@@ -221,6 +221,8 @@ pub struct KernelLauncher {
     data_disk_key: Option<DataDiskKey>,
     /// The user's folders their Android may show: none, and it shows none.
     shares: Option<KernelShares>,
+    /// What is done each time Android finishes booting: none, and nothing is.
+    on_booted: Option<Box<dyn FnMut() + Send>>,
     /// `dsa-kernel.exe`.
     program: PathBuf,
     /// `dsa-process.exe`, the program of each of Android's processes.
@@ -463,6 +465,7 @@ impl KernelLauncher {
             prerequisite: None,
             data_disk_key: None,
             shares: None,
+            on_booted: None,
             program: process.program.clone(),
             guest_program: process.guest_program(),
             console_log,
@@ -484,6 +487,13 @@ impl KernelLauncher {
     /// show while they share them.
     pub fn with_shares(mut self, shares: KernelShares) -> KernelLauncher {
         self.shares = Some(shares);
+        self
+    }
+
+    /// Has `booted` called each time Android finishes booting, as its guest says, on the
+    /// session's thread.
+    pub fn with_on_booted(mut self, booted: Box<dyn FnMut() + Send>) -> KernelLauncher {
+        self.on_booted = Some(booted);
         self
     }
 
@@ -749,6 +759,12 @@ impl GuestLauncher for KernelLauncher {
 
     fn keeps_window_manager(&self) -> bool {
         self.prerequisite.is_some()
+    }
+
+    fn android_booted(&mut self) {
+        if let Some(booted) = self.on_booted.as_mut() {
+            booted();
+        }
     }
 
     fn prerequisite(&mut self) -> Option<String> {

@@ -24,9 +24,14 @@
 //! - The disk is read and written a megabyte at a time: the disk is never in memory.
 //! - The file is made under another name and renamed once it is whole and flushed, so a start
 //!   that ends midway leaves no disk, and the next start begins again.
-//! - The VM's disk stays where it is, so nothing is lost if the user goes back. A file beside it
-//!   ([`carried_marker`]) records that its data was carried: a later start, or a data reset that
-//!   removes the kernel's disk, never carries the VM's old data again.
+//! - A file beside the VM's disk ([`carried_marker`]) records what became of its data: carried,
+//!   never written, or kept where it is. A later start, or a data reset that removes the kernel's
+//!   disk, never carries the VM's old data again.
+//! - The VM's disk stays until Android has finished booting on the kernel's disk once after its
+//!   data was carried, or it was found never written: then nothing is left in it that the
+//!   kernel's disk lacks, and [`retire_vm_disk`] removes it with what is recorded beside it. A
+//!   VM's disk whose data was kept where it is (a newer Android's, or one beside a kernel's disk
+//!   that was there already) stays, since its data is nowhere else.
 //! - The image version the VM's data is from is carried beside the new disk, so the rule that
 //!   an older Android does not boot a newer Android's data applies as it did. Data from a newer
 //!   Android than the image to boot is not carried, as the VM's start would have erased it.
@@ -59,9 +64,78 @@ pub fn version_file(disk: &Path) -> PathBuf {
     disk.with_extension(VERSION_EXTENSION)
 }
 
-/// The record beside the VM's disk `vm_disk` that its data was carried to the kernel's disk.
+/// The record beside the VM's disk `vm_disk` of what became of its data ([`Record`]).
 pub fn carried_marker(vm_disk: &Path) -> PathBuf {
     vm_disk.with_extension(CARRIED_EXTENSION)
+}
+
+/// What became of a VM disk's data, as the first line of its [`carried_marker`] says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Record {
+    /// Its data is on the kernel's disk.
+    Carried,
+    /// It was never written to, so it held no data.
+    Blank,
+    /// Its data stays in it: a newer Android's, or the kernel had a disk of its own already.
+    Kept,
+}
+
+impl Record {
+    fn word(self) -> &'static str {
+        match self {
+            Record::Carried => "carried",
+            Record::Blank => "blank",
+            Record::Kept => "kept",
+        }
+    }
+
+    /// The record a marker's text begins with; `None` for any other text.
+    pub fn read(text: &str) -> Option<Record> {
+        let first = text.lines().next()?.trim();
+        [Record::Carried, Record::Blank, Record::Kept]
+            .into_iter()
+            .find(|record| record.word() == first)
+    }
+}
+
+/// What a VM's disk `vm_disk` leaves beside it besides itself: the image version, the sizes its
+/// partition table was grown to and its space given back to, and the record of a boot nothing
+/// vouched for. The record of what became of its data is not among them ([`carried_marker`]).
+pub fn vm_disk_sidecars(vm_disk: &Path) -> Vec<PathBuf> {
+    vec![
+        version_file(vm_disk),
+        vm_disk.with_extension("fitted-size"),
+        vm_disk.with_extension("returned-size"),
+        crate::verified_boot::unverified_boot_record(vm_disk),
+    ]
+}
+
+/// Removes the VM's disk `vm_disk` and what is recorded beside it, once Android has finished
+/// booting on the kernel's disk: only when its record says its data was carried there, or that
+/// it held none. The disk goes first and the record last, each through `remove` (which says
+/// whether the file was there), so a removal that fails midway is made again at the next
+/// finished boot, and the disk is never carried again meanwhile. `read` reads the record, `None`
+/// when there is none. Returns the files removed; none when the disk stays.
+pub fn retire_vm_disk(
+    vm_disk: &Path,
+    read: impl FnOnce(&Path) -> Result<Option<Vec<u8>>, String>,
+    mut remove: impl FnMut(&Path) -> Result<bool, String>,
+) -> Result<Vec<PathBuf>, String> {
+    let marker = carried_marker(vm_disk);
+    let record = read(&marker)?.and_then(|text| Record::read(&String::from_utf8_lossy(&text)));
+    if !matches!(record, Some(Record::Carried | Record::Blank)) {
+        return Ok(Vec::new());
+    }
+    let mut removed = Vec::new();
+    let files = std::iter::once(vm_disk.to_path_buf())
+        .chain(vm_disk_sidecars(vm_disk))
+        .chain(std::iter::once(marker));
+    for file in files {
+        if remove(&file)? {
+            removed.push(file);
+        }
+    }
+    Ok(removed)
 }
 
 /// The keys the kernel encrypts a disk with.
@@ -231,7 +305,7 @@ pub fn carry_once<R: Read + Seek>(
     }
     if data.exists() {
         // The kernel has a disk of its own already: the user's data is there.
-        mark(&marker, &data)?;
+        mark(&marker, Record::Kept, "the kernel had a disk of its own")?;
         return Ok(Carry::NotNeeded);
     }
     let version = fs::read_to_string(version_file(from.vm_disk))
@@ -243,7 +317,8 @@ pub fn carry_once<R: Read + Seek>(
         .and_then(crate::update::versions::major_of_version);
     if let (Some(held), Some(image)) = (held, from.image_major) {
         if held > image {
-            mark(&marker, &data)?;
+            let why = format!("Android {image} cannot read Android {held}'s data");
+            mark(&marker, Record::Kept, &why)?;
             return Ok(Carry::NotCarried(format!(
                 "{} holds Android {held} data, which Android {image} cannot read, so it is not \
                  carried",
@@ -257,7 +332,7 @@ pub fn carry_once<R: Read + Seek>(
     let replayed_log = replayed.replayed_a_log();
     let mut disk = VirtualDisk::new(replayed).map_err(read)?;
     if gpt::is_blank(&mut Stream::new(&mut disk)).map_err(read)? {
-        mark(&marker, &data)?;
+        mark(&marker, Record::Blank, "it was never written to")?;
         return Ok(Carry::NotCarried(format!(
             "{} was never written to, so it holds no data",
             from.vm_disk.display()
@@ -360,7 +435,11 @@ pub fn carry_once<R: Read + Seek>(
     }
     fs::rename(&making, &data)
         .map_err(|why| format!("moving {} to {}: {why}", making.display(), data.display()))?;
-    mark(&marker, &data)?;
+    mark(
+        &marker,
+        Record::Carried,
+        &format!("its Android data is on {} now", data.display()),
+    )?;
     Ok(Carry::Carried(Carried {
         misc: misc.map(|p| p.len),
         metadata: metadata.len,
@@ -373,14 +452,11 @@ pub fn carry_once<R: Read + Seek>(
     }))
 }
 
-/// Records beside the VM's disk that its data is the kernel's disk's `data` now.
-fn mark(marker: &Path, data: &Path) -> Result<(), String> {
+/// Records beside the VM's disk what became of its data, and why, for whoever reads it.
+fn mark(marker: &Path, record: Record, why: &str) -> Result<(), String> {
     fs::write(
         marker,
-        format!(
-            "The Android data of this disk is on {} now; it is not carried again.\n",
-            data.display()
-        ),
+        format!("{}\n{why}; it is not carried again.\n", record.word()),
     )
     .map_err(|why| format!("writing {}: {why}", marker.display()))
 }

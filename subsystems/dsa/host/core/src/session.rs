@@ -753,6 +753,11 @@ pub trait GuestLauncher: Send + 'static {
         None
     }
 
+    /// Android has finished booting, as its guest says once each start: what waited for a boot
+    /// that got that far is done now, such as removing what an earlier start left that the boot
+    /// no longer needs. The default does nothing.
+    fn android_booted(&mut self) {}
+
     /// Calls `changed` each time the OS says the host volume that holds the running guest's
     /// disk file changed, from now until the guest stops; the session calls this once Android
     /// has booted. The watch waits on the OS's notification and wakes for nothing else. The
@@ -8066,6 +8071,7 @@ impl Worker {
                 now.duration_since(self.lifecycle.started_at())
                     .as_secs_f64()
             );
+            self.launcher.android_booted();
             self.start_following_disk_space();
         }
         // A new agent takes the screen to be on, so what the last one said of Doze is over.

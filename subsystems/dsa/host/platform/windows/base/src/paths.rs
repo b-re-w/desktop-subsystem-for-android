@@ -173,13 +173,13 @@ impl MachineRoot {
     pub fn tmp(&self) -> PathBuf {
         join(&self.0, &["tmp"])
     }
-    /// The record of the graphics memory device having ended Hyper-V's VM worker, which leaves
-    /// the device out of every start until a new build is installed
-    /// (`dsa_host_core::device_crash`). One for the machine, since the worker is the machine's.
+    /// The record of the graphics memory device having ended Hyper-V's VM worker, which releases
+    /// that ran Android in a VM kept. The service removes it as it starts.
     pub fn graphics_device_crash(&self) -> PathBuf {
         join(&self.0, &["graphics-device-crash.json"])
     }
-    /// Where the direct-mapped mode's uncompressed copies of the system disk are kept.
+    /// Where the direct-mapped mode of releases that ran Android in a VM kept its uncompressed
+    /// copies of the system disk. The service removes it as it starts, and uninstalling too.
     pub fn direct_mapped(&self) -> PathBuf {
         join(&self.0, &["direct-mapped"])
     }
@@ -198,20 +198,26 @@ impl MachineRoot {
     pub fn old_user_disk(&self, sid: &str) -> PathBuf {
         join(&self.0, &["users", sid, "data.vhdx"])
     }
+    /// The folder of every user's folder below ([`user_dir`](Self::user_dir)).
+    pub fn users(&self) -> PathBuf {
+        join(&self.0, &["users"])
+    }
     /// The folder of the disks the service makes for the user with SID `sid`:
     /// `users\<SID>`, which only SYSTEM and Administrators write.
     pub fn user_dir(&self, sid: &str) -> PathBuf {
         join(&self.0, &["users", sid])
     }
-    /// The user's add-on disk, which the VM attaches read only.
+    /// The user's add-on disk.
     pub fn user_addon_disk(&self, sid: &str) -> PathBuf {
         join(&self.0, &["users", sid, "addons.vhd"])
     }
-    /// The disk the guest kernel of the user's Android keeps its last log on.
+    /// The disk the guest kernel of the user's Android kept its last log on in releases that ran
+    /// it in a VM. The service removes it as it starts.
     pub fn user_pstore_disk(&self, sid: &str) -> PathBuf {
         join(&self.0, &["users", sid, "pstore.vhd"])
     }
-    /// The disk the guest's zram of the user's Android writes its coldest pages to.
+    /// The disk the guest's zram of the user's Android wrote its coldest pages to in releases
+    /// that ran it in a VM. The service removes it as it starts.
     pub fn user_zram_disk(&self, sid: &str) -> PathBuf {
         join(&self.0, &["users", sid, "zram-backing.vhd"])
     }

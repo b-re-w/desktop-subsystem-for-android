@@ -461,3 +461,109 @@ fn fr51_a_vm_disk_with_a_log_is_carried_as_the_log_leaves_it() {
     assert_eq!(fs::read(&vm).unwrap(), file);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// [`retire_vm_disk`] on the files themselves, as the host removes them once Android has
+/// finished booting.
+fn retire(vm: &Path) -> Vec<PathBuf> {
+    retire_vm_disk(
+        vm,
+        |marker| match fs::read(marker) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(why) => Err(why.to_string()),
+        },
+        |file| match fs::remove_file(file) {
+            Ok(()) => Ok(true),
+            Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(why) => Err(why.to_string()),
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn fr15_the_vm_disk_goes_once_android_boots_on_its_carried_data() {
+    let dir = folder("retired");
+    let (mut disk, parts) = vm_disk(&PARTS);
+    fill(&mut disk, &parts);
+    let vm = place(
+        &dir,
+        &vhdx_like_qemu_img(&disk, MIB as usize),
+        Some("16.0.3"),
+    );
+    fs::write(vm.with_extension("fitted-size"), "1").unwrap();
+    fs::write(vm.with_extension("returned-size"), "1").unwrap();
+    let kernel = dir.join("kernel-disk");
+    // Before the carrying, nothing says the VM's data is anywhere else: it stays.
+    assert!(retire(&vm).is_empty());
+    assert!(vm.exists());
+    assert!(matches!(
+        carry(&vm, &kernel, 0, Some(17)).unwrap(),
+        Carry::Carried(_)
+    ));
+    assert_eq!(
+        Record::read(&fs::read_to_string(carried_marker(&vm)).unwrap()),
+        Some(Record::Carried)
+    );
+    let removed = retire(&vm);
+    // The disk first, the record of the carrying last.
+    assert_eq!(removed.first(), Some(&vm));
+    assert_eq!(removed.last(), Some(&carried_marker(&vm)));
+    assert_eq!(removed.len(), 5);
+    for file in [vm.clone(), version_file(&vm), carried_marker(&vm)] {
+        assert!(!file.exists(), "{} is left", file.display());
+    }
+    // The kernel's disk and what is recorded with it stay.
+    assert!(kernel.join(DATA_FILE).exists());
+    assert!(version_file(&kernel.join(DATA_FILE)).exists());
+    // A later finished boot finds nothing to remove.
+    assert!(retire(&vm).is_empty());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn fr15_a_vm_disk_that_held_no_data_goes_and_one_whose_data_stays_in_it_stays() {
+    let dir = folder("retire-or-keep");
+    let blank = place(
+        &dir,
+        &vhdx_like_qemu_img(&vec![0u8; 4 * MIB as usize], MIB as usize),
+        None,
+    );
+    let kernel = dir.join("kernel-disk");
+    assert!(matches!(
+        carry(&blank, &kernel, 0, None).unwrap(),
+        Carry::NotCarried(_)
+    ));
+    assert_eq!(retire(&blank).len(), 2);
+    assert!(!blank.exists() && !carried_marker(&blank).exists());
+
+    // A newer Android's data is in the VM's disk alone, so it stays, and so does its record.
+    let (mut disk, parts) = vm_disk(&PARTS);
+    fill(&mut disk, &parts);
+    let newer = place(
+        &dir,
+        &vhdx_like_qemu_img(&disk, MIB as usize),
+        Some("17.0.1"),
+    );
+    assert!(matches!(
+        carry(&newer, &kernel, 0, Some(16)).unwrap(),
+        Carry::NotCarried(_)
+    ));
+    assert!(retire(&newer).is_empty());
+    assert!(newer.exists() && carried_marker(&newer).exists());
+    // As does a VM's disk beside a kernel's disk that was there already.
+    fs::remove_file(carried_marker(&newer)).unwrap();
+    fs::create_dir_all(&kernel).unwrap();
+    fs::write(kernel.join(DATA_FILE), b"the kernel's").unwrap();
+    assert_eq!(
+        carry(&newer, &kernel, 0, Some(17)).unwrap(),
+        Carry::NotNeeded
+    );
+    assert_eq!(
+        Record::read(&fs::read_to_string(carried_marker(&newer)).unwrap()),
+        Some(Record::Kept)
+    );
+    assert!(retire(&newer).is_empty());
+    assert!(newer.exists());
+    fs::remove_dir_all(&dir).unwrap();
+}

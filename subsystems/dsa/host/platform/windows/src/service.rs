@@ -371,7 +371,22 @@ pub fn create_user_android(
         }),
     )
     .with_data_disk_key(data_disk_key)
-    .with_shares(crate::kernel_process::KernelShares::new(sid));
+    .with_shares(crate::kernel_process::KernelShares::new(sid))
+    .with_on_booted({
+        // The first finished boot on the data carried from the user's VM disk lets that disk
+        // go; a disk in the user's profile is in a folder they may change, held meanwhile.
+        let vm_disk = user.android_disk.clone();
+        let root = user
+            .disk_in_profile
+            .then(|| vm_disk.parent().map(std::path::Path::to_path_buf))
+            .flatten();
+        let id = user.name.clone();
+        Box::new(move || {
+            for note in crate::vm_leftovers::retire_vm_disk(&vm_disk, root.as_deref()) {
+                eprintln!("{id}: {note}");
+            }
+        })
+    });
     let launcher = if config.keep_window_manager {
         let mut keeper =
             WindowManagerKeeper::new(UserWindowManager::new(sid), dsa_host_core::IDENTITY);
@@ -489,7 +504,8 @@ impl HostedBoot {
         match carried {
             dsa_host_core::data_migration::Carry::Carried(carried) => {
                 eprintln!(
-                    "{}: {}, from {} to {}; the VM's disk is kept",
+                    "{}: {}, from {} to {}; the VM's disk is kept until Android has finished \
+                     booting on the carried data",
                     self.id,
                     carried.describe(),
                     self.vm_disk.display(),
@@ -785,6 +801,36 @@ fn prepare_machine_tmp(config: &HostConfig, build: &str) {
     }
 }
 
+/// Removes what releases that ran Android in a VM left and nothing uses now: in the machine's
+/// folder, and beside each disk kept in a folder only the service writes (a configured
+/// `data_dir`). See [`crate::vm_leftovers`].
+fn remove_vm_leftovers(config: &HostConfig, build: &str) {
+    for note in crate::vm_leftovers::remove_machine_leftovers(&config.machine_root()) {
+        eprintln!("{build}: {note}");
+    }
+    for (sid, _) in crate::profile::profiles() {
+        let Ok(user) = config.user_guest(&sid) else {
+            continue;
+        };
+        if user.disk_in_profile {
+            continue;
+        }
+        for file in crate::vm_leftovers::leftovers_beside(&user.android_disk) {
+            match std::fs::remove_file(&file) {
+                Ok(()) => eprintln!(
+                    "{build}: removed {}, which only Android's VM used",
+                    file.display()
+                ),
+                Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
+                Err(why) => eprintln!(
+                    "{build}: {}, which only Android's VM used, stays: {why}",
+                    file.display()
+                ),
+            }
+        }
+    }
+}
+
 /// Earlier releases turned the traces on with empty files named `input-trace` and
 /// `resize-trace` in the machine's DSA folder and in each user's. A file that is there turns
 /// its trace setting on, and goes once the setting is saved; if it cannot be saved the files
@@ -1021,6 +1067,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     } else {
         move_user_data_folders(&config, build);
         prepare_machine_tmp(&config, build);
+        remove_vm_leftovers(&config, build);
     }
     let store = service_settings_store(&config, build);
     // Group Policy wins over what users choose, and is followed without a restart.
