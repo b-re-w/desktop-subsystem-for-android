@@ -2459,9 +2459,10 @@ pub struct HostProcessMemory {
     /// The memory committed to it alone, in KiB.
     #[prost(uint64, tag = "4")]
     pub private_kb: u64,
-    /// Of working_set_kb, the pages of the disk files the VM maps directly (the host's
-    /// direct-mapped mode), in KiB: clean file pages the host drops without writing anything.
-    /// 0 for every other process, and from a service that does not count them.
+    /// Of working_set_kb, the pages of files this process counts, in KiB: clean file pages the
+    /// host drops without writing anything. A VM's are the disk files it maps directly (the
+    /// host's direct-mapped mode). Where the service counts every shared page once, a file page
+    /// another process counts is in section_kb instead. 0 from a service that counts none.
     #[prost(uint64, tag = "5")]
     pub mapped_kb: u64,
     /// Of working_set_kb, the pages no other process shares, in KiB, when
@@ -2470,11 +2471,60 @@ pub struct HostProcessMemory {
     pub private_working_set_kb: u64,
     #[prost(bool, tag = "7")]
     pub private_working_set_known: bool,
-    /// Of working_set_kb, the VM's pages of the graphics and video sections it shares with the
-    /// renderer and the window manager, in KiB. Those processes count the same pages, so a total
-    /// leaves them out here. 0 for every other process.
+    /// Of working_set_kb, the shared pages another process of the same Android counts, in KiB: a
+    /// VM's graphics and video sections, which the renderer and the window manager have too, or,
+    /// where the service counts every shared page once, each shared page that another process
+    /// counts. A total leaves them out here. 0 where nothing is counted elsewhere.
     #[prost(uint64, tag = "8")]
     pub section_kb: u64,
+}
+/// Where a host process of the caller's Android has views of memory that other processes of it
+/// share, so that the service counts each such page once (MemoryViews). The service asks the
+/// processes that make those views over a channel of its own: the kernel's process for itself
+/// and for every Android process it started, and the window manager and the graphics renderer
+/// for the memory the kernel lent them. It asks only when a memory report is asked for.
+///
+/// The service sends MemoryViewsQuery; the process answers MemoryViews. The kernel's process
+/// connects to its own channel of the service; a window process asks the local API with
+/// ServeMemoryViews, which the service answers with Done and then keeps the connection for
+/// these.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct MemoryViewsQuery {}
+/// Asks the service to keep this connection to ask where the caller shows shared memory
+/// (MemoryViewsQuery), for as long as it is open. Answered with Done, or with an error when the
+/// service counts shared pages without asking.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ServeMemoryViews {}
+/// A run of pages one process shows at `address`, `length` bytes, both whole pages.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct MemoryView {
+    #[prost(uint64, tag = "1")]
+    pub address: u64,
+    #[prost(uint64, tag = "2")]
+    pub length: u64,
+    #[prost(enumeration = "MemoryViewKind", tag = "3")]
+    pub kind: i32,
+    #[prost(uint64, tag = "4")]
+    pub offset: u64,
+}
+/// The views of one host process.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ProcessMemoryViews {
+    #[prost(uint32, tag = "1")]
+    pub pid: u32,
+    #[prost(message, repeated, tag = "2")]
+    pub views: ::prost::alloc::vec::Vec<MemoryView>,
+    /// Set when the process could not say: the service then counts its shared pages by the
+    /// share the host gives them, and says so.
+    #[prost(string, tag = "3")]
+    pub unanswered: ::prost::alloc::string::String,
+}
+/// The answer to MemoryViewsQuery: the process that answers, and for the kernel's process every
+/// Android process it started.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct MemoryViews {
+    #[prost(message, repeated, tag = "1")]
+    pub processes: ::prost::alloc::vec::Vec<ProcessMemoryViews>,
 }
 /// The answer to GetMemory.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -4363,7 +4413,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 800, 810, 820, 821, 840, 841, 842, 843, 844"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 800, 810, 820, 821, 840, 841, 842, 843, 844, 845"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -4625,6 +4675,8 @@ pub mod request {
         GrowGraphicsTable(super::GrowGraphicsTable),
         #[prost(message, tag = "844")]
         ShrinkGraphicsTable(super::ShrinkGraphicsTable),
+        #[prost(message, tag = "845")]
+        ServeMemoryViews(super::ServeMemoryViews),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -4728,7 +4780,7 @@ pub mod response {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 336, 337, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 123, 124, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800, 820, 821, 822, 823, 830, 831, 832, 833"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 336, 337, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 123, 124, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800, 820, 821, 822, 823, 830, 831, 832, 833, 850, 851"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -4850,6 +4902,10 @@ pub mod envelope {
         AndroidVersionsChanged(super::AndroidVersionsChanged),
         #[prost(message, tag = "833")]
         MemoryChanged(super::MemoryChanged),
+        #[prost(message, tag = "850")]
+        MemoryViewsQuery(super::MemoryViewsQuery),
+        #[prost(message, tag = "851")]
+        MemoryViews(super::MemoryViews),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.
@@ -5980,6 +6036,40 @@ impl AppRootStatus {
             "APP_ROOT_STATUS_NOT_PERMITTED" => Some(Self::NotPermitted),
             "APP_ROOT_STATUS_INVALID_LEVEL" => Some(Self::InvalidLevel),
             "APP_ROOT_STATUS_OTHER" => Some(Self::Other),
+            _ => None,
+        }
+    }
+}
+/// What a view shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum MemoryViewKind {
+    Unspecified = 0,
+    /// Pages of the guest kernel's memory: `offset` is the first page's place in it. Every
+    /// process that shows a page of the kernel's memory shows the same page there.
+    KernelMemory = 1,
+    /// Pages of a host file: `offset` is the first page's place in the file. The service reads
+    /// which file from the view itself.
+    File = 2,
+}
+impl MemoryViewKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "MEMORY_VIEW_KIND_UNSPECIFIED",
+            Self::KernelMemory => "MEMORY_VIEW_KIND_KERNEL_MEMORY",
+            Self::File => "MEMORY_VIEW_KIND_FILE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "MEMORY_VIEW_KIND_UNSPECIFIED" => Some(Self::Unspecified),
+            "MEMORY_VIEW_KIND_KERNEL_MEMORY" => Some(Self::KernelMemory),
+            "MEMORY_VIEW_KIND_FILE" => Some(Self::File),
             _ => None,
         }
     }
