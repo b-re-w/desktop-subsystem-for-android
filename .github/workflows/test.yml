@@ -252,12 +252,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-4-dev libadwaita-1-dev erofs-utils
 
-      # Without `--all`: this workspace has no root package, so every member is checked, and
-      # the shared core's packages, which are path dependencies, are left to their own step
-      # below. With `--all` they are added to one command line, which Windows refuses as too
-      # long (os error 206) since the protocol moved into the core.
+      # One member at a time: `cargo fmt` hands every file it starts from to one rustfmt
+      # command line, and the members' files grew past Windows' limit of 32767 characters
+      # (os error 206). The shared core's packages, which are path dependencies, are left to
+      # their own step below. A member's name is the "name" that comes right before "version"
+      # in cargo's description of the workspace.
       - name: Check formatting
-        run: cargo fmt --check
+        shell: bash
+        run: |
+          failed=0
+          for package in $(cargo metadata --no-deps --format-version 1 \
+            | grep -o '"name":"[^"]*","version"' | cut -d'"' -f4); do
+            cargo fmt --check -p "$package" || failed=1
+          done
+          exit "$failed"
 
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
