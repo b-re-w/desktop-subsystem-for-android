@@ -65,3 +65,31 @@ fn pr7_a_retired_piece_stays_its_holders_and_the_kernel_has_new_memory() {
         "the holder keeps what was there, and sees nothing of what came after"
     );
 }
+
+/// A piece made to be lent sets nothing aside until it is first touched, wherever that is: a
+/// program's touch in its view commits the piece in the piece's own section, so the pool's view
+/// has it too, and the kernel's commit of a piece commits it for the program.
+#[cfg(windows)]
+#[test]
+fn nfr1_a_lent_piece_is_committed_only_when_it_is_first_touched() {
+    let pool = Pool::create(4 * VIEW).unwrap();
+    assert!(pool.reserve(VIEW + 1, VIEW).is_err(), "only whole pieces");
+    pool.reserve(VIEW, 2 * VIEW).unwrap();
+    assert_eq!(pool.committed(), 0, "reserving commits nothing");
+    let (first, _) = pool.piece(VIEW).expect("a piece to lend");
+    let (second, _) = pool.piece(2 * VIEW).expect("a piece to lend");
+    let lent = Gathered::of_sections(&[first, second], true).unwrap();
+    // SAFETY: inside the view, which lives as long as the test.
+    unsafe { lent.as_ptr().add(VIEW as usize + 7).write_volatile(77) };
+    // The kernel has the touched piece where it was, as it is.
+    pool.commit(2 * VIEW, VIEW).unwrap();
+    assert_eq!(pool.committed(), VIEW, "only the touched piece");
+    let mut byte = [0];
+    pool.read(2 * VIEW + 7, &mut byte).unwrap();
+    assert_eq!(byte, [77]);
+    pool.commit(VIEW, VIEW).unwrap();
+    pool.write(VIEW + 3, &[33]).unwrap();
+    // SAFETY: as above.
+    assert_eq!(unsafe { lent.as_ptr().add(3).read_volatile() }, 33);
+    assert_eq!(pool.committed(), 2 * VIEW);
+}

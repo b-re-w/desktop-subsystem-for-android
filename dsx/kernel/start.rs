@@ -484,6 +484,11 @@ fn gather(memory: &Arc<Pool>) -> Option<crate::links::Gather> {
     }
     let memory = Arc::clone(memory);
     Some(Box::new(move |pieces| {
+        // The pieces have no memory yet: their pages are committed as they are first touched.
+        #[cfg(windows)]
+        for &piece in pieces {
+            memory.reserve(piece, dsx_memory::VIEW)?;
+        }
         let shown = dsx_memory::Gathered::new(&memory, pieces)?;
         Ok(Box::new(Gathered(shown)) as Box<dyn dsx_transport::SharedMemory>)
     }))
@@ -492,7 +497,8 @@ fn gather(memory: &Arc<Pool>) -> Option<crate::links::Gather> {
 /// Gives the pieces of the kernel's memory that the guest makes for a connection to a program of
 /// the host in another process: a handle of each piece's own memory, with only the access the
 /// program takes, which the program takes from this process. Nothing else of the kernel's memory
-/// is in those handles.
+/// is in those handles. The pieces have no memory yet: their pages are committed as they are first
+/// touched, wherever that is.
 #[cfg(windows)]
 fn lend(memory: &Arc<Pool>) -> Option<crate::links::lent::Lend> {
     let memory = Arc::clone(memory);
@@ -500,6 +506,7 @@ fn lend(memory: &Arc<Pool>) -> Option<crate::links::lent::Lend> {
         let sections = pieces
             .iter()
             .map(|&piece| {
+                memory.reserve(piece, dsx_memory::VIEW)?;
                 memory
                     .piece(piece)
                     .map(|(section, _)| section)

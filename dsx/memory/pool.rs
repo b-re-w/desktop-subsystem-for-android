@@ -209,6 +209,27 @@ impl Pool {
         self.host.discard(at, len)
     }
 
+    /// For the process that made the pool: has each piece in the `len` bytes from `at`, whole
+    /// pieces, be there to lend, and commits none of them. A piece that has none of its pages
+    /// committed gets a section of its own that the host sets nothing aside for; its pages are
+    /// committed when they are first touched, a whole piece at a time: by the kernel
+    /// ([`Pool::commit`], [`Pool::touched`]), or by a program of the host that has a view of it
+    /// ([`crate::gather::CommittedOnTouch`]). Every view has them then.
+    #[cfg(windows)]
+    pub fn reserve(&self, at: u64, len: u64) -> Result<()> {
+        self.check(at, len)?;
+        if at % VIEW != 0 || len % VIEW != 0 {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "only whole pieces are lent",
+            ));
+        }
+        for piece in (at..at + len).step_by(VIEW as usize) {
+            self.host.reserve(piece)?;
+        }
+        Ok(())
+    }
+
     /// For the process that made the pool: the pieces in the `len` bytes from `at`, whole
     /// pieces, are not the pool's any more, and their contents stay as they are for whoever
     /// still holds them (another process given a duplicate, a view of them elsewhere). The pool

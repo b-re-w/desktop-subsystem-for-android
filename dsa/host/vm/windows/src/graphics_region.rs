@@ -978,13 +978,11 @@ mod system {
             let slot_sections = sections.split_off((UNIT_TABLE_BYTES / each) as usize);
             table.map_sections(0, sections, each)?;
             slots.map_sections(0, slot_sections, each)?;
+            // The kernel lends only memory nobody has touched, which reads as zeros, and commits
+            // a piece of it only when it is first touched: nothing is cleared here, which would
+            // commit the whole unit. The header's piece is committed for the write below.
             // SAFETY: the first unit's views, mapped above and written by nobody else yet: the
             // kernel waits for the renderer to say the header is there.
-            unsafe {
-                std::ptr::write_bytes(table.base, 0, UNIT_TABLE_BYTES as usize);
-                std::ptr::write_bytes(slots.base, 0, UNIT_SLOT_BYTES as usize);
-            }
-            // SAFETY: as above.
             let header =
                 unsafe { std::slice::from_raw_parts_mut(table.base, UNIT_TABLE_BYTES as usize) };
             if !write_grants_header(header, new_region_id(), window.window_bytes, 0) {

@@ -23,6 +23,7 @@ use dsa_transport::{Stop, TransportError};
 use dsx_gfx_sys::EntryPoints;
 use dsx_kernel::links::lent::Pieces;
 use dsx_kernel::links::SHARED_PIECE;
+use dsx_memory::gather::CommittedOnTouch;
 use dsx_memory::host_facts::{host::ComputerFacts, HostFacts};
 
 use super::adapter::{GROW_COMMIT_REFUSED, GROW_DONE, GROW_FAILED};
@@ -48,6 +49,9 @@ pub(super) struct KernelGraphics {
 struct Lent {
     views: RendererGraphicsMemory,
     link: Arc<GraphicsLink<Pieces>>,
+    /// The table's and the slots' reservations, where the kernel's pieces are committed as the
+    /// renderer first touches them: an entry's page when it writes the entry.
+    _touched: [CommittedOnTouch; 2],
 }
 
 impl KernelGraphics {
@@ -142,12 +146,19 @@ impl KernelGraphics {
             .ok_or_else(|| "the host's memory leaves no window for graphics memory".to_string())?;
         let views = RendererGraphicsMemory::lent(&window, pieces.into_sections(), SHARED_PIECE)
             .map_err(|e| format!("the grants table could not be mapped: {e}"))?;
+        let (table, table_len) = views.table();
+        let (slots, slots_len) = views.slots();
+        let watch = |base: *mut u8, len: u64| {
+            // SAFETY: the reservation holds the kernel's lent pieces where units are mapped and
+            // placeholders elsewhere, and stays as long as `Lent`, which holds this.
+            unsafe { CommittedOnTouch::new(base, len as usize, true) }
+                .map_err(|e| format!("the grants table cannot be committed as it is used: {e}"))
+        };
         let lent = Arc::new(Lent {
+            _touched: [watch(table, table_len)?, watch(slots, slots_len)?],
             views,
             link: Arc::clone(&self.link),
         });
-        let (table, table_len) = lent.views.table();
-        let (slots, slots_len) = lent.views.slots();
         let (start, window_len) = lent.views.window();
         // SAFETY: the views stay while `tables` holds them (never dropped while the renderer
         // runs), and the callbacks take them as their context.

@@ -213,8 +213,21 @@ static struct gfx_part *gfx_part_make(u64 what, u64 at, u64 length, u64 request)
 		goto fail;
 	}
 	part->shared = hosted_link_share(part->sock, DIV_ROUND_UP(length, HOSTED_SHARE_PIECE));
-	if (IS_ERR(part->shared) ||
-	    gfx_send(part->sock, what, at, what == DSA_LINK_PIECE ? length : 0, request))
+	if (IS_ERR(part->shared))
+		goto fail;
+	/*
+	 * A piece of the window backs one allocation of an app's, which the renderer hands to the
+	 * GPU's driver as a whole when it maps it: the driver takes only committed memory. A unit of
+	 * the table is committed piece by piece where the renderer or the kernel first touches it.
+	 */
+	if (what == DSA_LINK_PIECE) {
+		unsigned long piece;
+
+		for (piece = 0; piece < DIV_ROUND_UP(length, HOSTED_SHARE_PIECE); piece++)
+			if (hosted_link_ready(hosted_link_piece(part->shared, piece)))
+				goto fail;
+	}
+	if (gfx_send(part->sock, what, at, what == DSA_LINK_PIECE ? length : 0, request))
 		goto fail;
 	return part;
 fail:
@@ -222,11 +235,17 @@ fail:
 	return NULL;
 }
 
-/* The byte `offset` of a part, which no u64 there crosses the end of a piece at. */
+/*
+ * The byte `offset` of a part, which no u64 there crosses the end of a piece at, or NULL when the
+ * host has no memory for its piece: a piece is committed when it is first touched, and the
+ * kernel has it committed before it touches it.
+ */
 static u8 *gfx_part_at(struct gfx_part *part, u64 offset)
 {
 	struct page *first = hosted_link_piece(part->shared, offset / HOSTED_SHARE_PIECE);
 
+	if (hosted_link_ready(first))
+		return NULL;
 	return page_address(first) + offset % HOSTED_SHARE_PIECE;
 }
 
@@ -236,7 +255,7 @@ static struct gfx_part *gfx_unit(struct gfx_table *table, u64 unit)
 	return unit ? xa_load(&table->units, unit) : table->first;
 }
 
-/* Entry `slot`'s bytes, or NULL when its unit is not backed. Under gfx_lock. */
+/* Entry `slot`'s bytes, or NULL when its unit is not backed or has no memory. Under gfx_lock. */
 static u8 *gfx_entry(struct gfx_table *table, u64 slot)
 {
 	struct gfx_part *unit = gfx_unit(table, (slot + 1) / DSA_UNIT_SLOTS);
@@ -246,7 +265,10 @@ static u8 *gfx_entry(struct gfx_table *table, u64 slot)
 	return gfx_part_at(unit, ((slot + 1) % DSA_UNIT_SLOTS) * DSA_GRANT_ENTRY_BYTES);
 }
 
-/* Entry `slot`'s release slot, or NULL when its unit is not backed. Under gfx_lock. */
+/*
+ * Entry `slot`'s release slot, or NULL when its unit is not backed or has no memory. Under
+ * gfx_lock.
+ */
 static u64 *gfx_slot(struct gfx_table *table, u64 slot)
 {
 	struct gfx_part *unit = gfx_unit(table, (slot + 1) / DSA_UNIT_SLOTS);
@@ -483,6 +505,10 @@ static int gfx_connect(void)
 		error = PTR_ERR(table->first->shared);
 		goto fail;
 	}
+	/* The renderer writes the header in the first piece as soon as it has it. */
+	error = hosted_link_ready(hosted_link_piece(table->first->shared, 0));
+	if (error)
+		goto fail;
 	error = gfx_send(table->sock, DSA_LINK_TABLE, 0, 0, 0);
 	if (error)
 		goto fail;
@@ -493,7 +519,7 @@ static int gfx_connect(void)
 		goto fail;
 	}
 	header = gfx_part_at(table->first, 0);
-	if (memcmp(header, DSA_GRANTS_MAGIC, 8) || !a || a % DSA_GRAPHICS_GRANULE || !b ||
+	if (!header || memcmp(header, DSA_GRANTS_MAGIC, 8) || !a || a % DSA_GRAPHICS_GRANULE || !b ||
 	    gfx_load(header + DSA_GRANTS_DATA_LENGTH_AT) != a ||
 	    gfx_load(header + DSA_GRANTS_GRANULE_AT) != DSA_GRAPHICS_GRANULE) {
 		error = -EPROTO;
@@ -601,20 +627,39 @@ static void gfx_let_go(struct gfx_file *file, struct gfx_binding *binding)
 	gfx_table_done();
 }
 
-/* The entry whose key is `key`, among as many as the header counts now, or U64_MAX. Under gfx_lock. */
+/*
+ * The entry whose key is `key`, among as many as the header counts now, or U64_MAX. Under gfx_lock.
+ *
+ * The renderer writes an entry wherever it has a free one and tells the kernel nothing, so the
+ * entries are looked at one after the other, as the VM's driver does: a run of entries in each
+ * piece, with the unit and the piece found once for the run rather than for each entry.
+ */
 static u64 gfx_find(struct gfx_table *table, u64 key)
 {
-	u64 count = min(gfx_load(gfx_part_at(table->first, DSA_GRANTS_SLOTS_AT)),
-			table->units_most * DSA_UNIT_SLOTS - 1);
-	u64 slot;
+	const u8 *header = gfx_part_at(table->first, DSA_GRANTS_SLOTS_AT);
+	const u64 each = HOSTED_SHARE_PIECE / DSA_GRANT_ENTRY_BYTES;
+	u64 count, slot = 0;
 
-	for (slot = 0; slot < count; slot++) {
-		const u8 *entry = gfx_entry(table, slot);
+	if (!header)
+		return U64_MAX;
+	count = min(gfx_load(header), table->units_most * DSA_UNIT_SLOTS - 1);
+	while (slot < count) {
+		/* Entry `slot` is entry `in` of its unit; the unit's entry 0 is the header. */
+		u64 in = (slot + 1) % DSA_UNIT_SLOTS;
+		u64 run = min(each - in % each, count - slot);
+		struct gfx_part *unit = gfx_unit(table, (slot + 1) / DSA_UNIT_SLOTS);
+		const u8 *entry;
+		u64 i;
 
+		if (!unit)
+			break;
+		entry = gfx_part_at(unit, in * DSA_GRANT_ENTRY_BYTES);
 		if (!entry)
 			break;
-		if (gfx_load(entry + DSA_GRANT_KEY_AT) == key)
-			return slot;
+		for (i = 0; i < run; i++, entry += DSA_GRANT_ENTRY_BYTES)
+			if (gfx_load(entry + DSA_GRANT_KEY_AT) == key)
+				return slot + i;
+		slot += run;
 	}
 	return U64_MAX;
 }
@@ -627,6 +672,7 @@ static long gfx_bind(struct gfx_file *file, void __user *arg)
 	struct gfx_part *part, *last;
 	u64 index, count, slot, seq, i;
 	const u8 *entry;
+	u64 *release;
 	long err = 0;
 
 	if (copy_from_user(&grant, arg, sizeof(grant)))
@@ -660,6 +706,11 @@ static long gfx_bind(struct gfx_file *file, void __user *arg)
 		goto out;
 	}
 	entry = gfx_entry(table, slot);
+	release = gfx_slot(table, slot);
+	if (!entry || !release) {
+		err = -ENOMEM;
+		goto out;
+	}
 	smp_rmb();
 	seq = gfx_load(entry + DSA_GRANT_SEQ_AT);
 	if (gfx_load(entry + DSA_GRANT_OFFSET_AT) != grant.offset ||
@@ -674,11 +725,11 @@ static long gfx_bind(struct gfx_file *file, void __user *arg)
 	err = xa_err(xa_store(&gfx_bound, slot, xa_mk_value(1), GFP_KERNEL));
 	if (err)
 		goto out;
-	WRITE_ONCE(*gfx_slot(table, slot), (seq << 2) | DSA_SLOT_BOUND);
+	WRITE_ONCE(*release, (seq << 2) | DSA_SLOT_BOUND);
 	/* Between saying "bound" and reading the key again; the renderer's revoke mirrors it. */
 	smp_mb();
 	if (gfx_load(entry + DSA_GRANT_KEY_AT) != grant.key) {
-		WRITE_ONCE(*gfx_slot(table, slot), (seq << 2) | DSA_SLOT_RELEASED);
+		WRITE_ONCE(*release, (seq << 2) | DSA_SLOT_RELEASED);
 		xa_erase(&gfx_bound, slot);
 		err = -EACCES;
 		goto out;
@@ -695,7 +746,7 @@ static long gfx_bind(struct gfx_file *file, void __user *arg)
 	if (err) {
 		while (i--)
 			xa_erase(&file->grants, index + i);
-		WRITE_ONCE(*gfx_slot(table, slot), (seq << 2) | DSA_SLOT_RELEASED);
+		WRITE_ONCE(*release, (seq << 2) | DSA_SLOT_RELEASED);
 		xa_erase(&gfx_bound, slot);
 		goto out;
 	}
@@ -736,8 +787,11 @@ static long gfx_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	case DSA_GRAPHICS_MEMORY_INFO:
 		mutex_lock(&gfx_lock);
 		if (gfx && !gfx->gone) {
+			/* The header's piece was committed before the renderer wrote it. */
+			const u8 *id = gfx_part_at(gfx->first, DSA_GRANTS_REGION_ID_AT);
+
 			info.length = gfx->window_length;
-			info.region_id = gfx_load(gfx_part_at(gfx->first, DSA_GRANTS_REGION_ID_AT));
+			info.region_id = id ? gfx_load(id) : 0;
 		}
 		mutex_unlock(&gfx_lock);
 		return copy_to_user((void __user *)arg, &info, sizeof(info)) ? -EFAULT : 0;
