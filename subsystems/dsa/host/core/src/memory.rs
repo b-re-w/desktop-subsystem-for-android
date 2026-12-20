@@ -270,19 +270,21 @@ pub struct HostProcessMemory {
     pub working_set_kb: u64,
     /// Committed to it alone.
     pub private_kb: u64,
-    /// Of `working_set_kb`, the VM's pages of the read-only disk files it maps directly (the
-    /// host's direct-mapped mode). They are clean pages of those files, shared with the
-    /// host's file cache: the host drops them without writing anything and reads them again
-    /// when the guest next touches them, so they are not memory the VM holds for itself.
-    /// 0 for every other process, and for a VM that maps no disk.
+    /// Of `working_set_kb`, the pages of files this process counts: clean pages shared with the
+    /// host's file cache, which the host drops without writing anything and reads again when
+    /// they are next touched, so they are not memory the process holds for itself. A VM's are
+    /// the disk files it maps directly (the direct-mapped mode). Where the platform counts every
+    /// shared page once, a file page that another process counts is in `section_kb` instead,
+    /// so these add up over the processes with each page once. 0 where nothing is counted.
     pub mapped_kb: u64,
     /// Of `working_set_kb`, the pages no other process shares: what Task Manager's "Memory"
     /// column shows. `None` where the platform does not count it.
     pub private_working_set_kb: Option<u64>,
-    /// Of `working_set_kb`, the VM's pages of the graphics and video sections it shares with
-    /// the renderer and the window manager. Those processes have the same pages in their
-    /// working sets, so counting them here too would count them twice. 0 for every other
-    /// process.
+    /// Of `working_set_kb`, the shared pages another process of the same Android counts: a VM's
+    /// graphics and video sections, which the renderer and the window manager have too, or,
+    /// where the platform counts every shared page once, the part of each shared page that the
+    /// other processes that have it count. Counting them here too would count them twice. 0
+    /// where nothing is counted elsewhere.
     pub section_kb: u64,
 }
 
@@ -617,9 +619,17 @@ impl MemorySnapshot {
         let vm = vm.saturating_sub(self.vm_mapped_kb());
         // The sections are shared regions outside the guest's RAM, so the guest's use does not
         // hold them either.
-        let vm = vm.saturating_sub(self.host_section_kb());
+        let vm = vm.saturating_sub(self.vm_section_kb());
         let held = guest.used_kb() + guest.reserved_at_boot_kb().unwrap_or(0);
         (count > 0).then(|| vm.saturating_sub(held))
+    }
+
+    fn vm_section_kb(&self) -> u64 {
+        self.host
+            .iter()
+            .filter(|p| p.role == HostRole::Vm)
+            .map(|p| p.section_kb)
+            .sum()
     }
 
     fn vm_mapped_kb(&self) -> u64 {
