@@ -419,6 +419,26 @@ class ImageLayoutTests(unittest.TestCase):
                "tmpfs", "mnt_vendor_file"},
     }
 
+    def test_nfr9_a_new_data_on_the_kernel_is_the_template_with_its_journal(self):
+        # A boot on the kernel process has no host numbers, and its ext4 holds only names and
+        # attributes: a wiped /data gets the template's 128 MiB journal there too, not one
+        # mke2fs sizes after the volume, before the journal replay, in the same domain.
+        here = Path(__file__).parent
+        rc = (here / "dsa-channeld.rc").read_text()
+        action = "on post-fs && property:ro.boot.fstab_suffix=dsa_hosted\n    exec_start dsa_data_template_kernel\n"
+        self.assertIn(action, rc)
+        self.assertLess(rc.index(action), rc.index("on post-fs\n    exec u:r:fsck:s0"))
+        helper = rc[rc.index("service dsa_data_template_kernel "):]
+        helper = helper[:helper.index("\n\n")]
+        self.assertIn("/vendor/bin/dsa-channeld --data-template kernel\n", helper)
+        self.assertIn("seclabel u:r:dsa_data_itable:s0", helper)
+        self.assertIn("user root", helper)
+        source = (here.parent / "channeld" / "src" / "data_template.rs").read_text()
+        self.assertIn('pub const ON_THE_KERNEL: &str = "kernel";', source)
+        self.assertEqual(make_image.DATA_TEMPLATE_JOURNAL_MIB, 128)
+        core = (here.parents[1] / "host" / "core" / "src" / "hosted_boot.rs").read_text()
+        self.assertIn("pub const DATA_JOURNAL_BYTES: u64 = 128 << 20;", core)
+
     def test_nfr9_data_is_grown_to_its_partition_after_it_is_mounted(self):
         # Android's data carried from a VM's disk keeps the VM's ext4 size in a larger partition,
         # and fs_mgr grows no file system. Once /data is mounted, a helper asks ext4 to grow
