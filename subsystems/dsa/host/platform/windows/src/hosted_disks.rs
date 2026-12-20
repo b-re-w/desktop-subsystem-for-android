@@ -215,7 +215,9 @@ mod tests {
     }
 
     /// A VM's user disk as a VHDX: a partition table naming `metadata` (64 KiB at 1 MiB) and
-    /// `userdata` (1 MiB at 2 MiB), and a page of data in `userdata`.
+    /// `userdata` (1 MiB at 2 MiB), and in `userdata` an empty ext4 of 256 blocks of 4 KiB, whose
+    /// superblock and group descriptor are the two pages written: the carry reads it to split
+    /// what its files hold into host files.
     fn vm_disk() -> Vec<u8> {
         const MIB: usize = 1 << 20;
         let mut disk = vec![0u8; 4 * MIB];
@@ -236,7 +238,29 @@ mod tests {
                 disk[entry + 56 + j * 2..entry + 58 + j * 2].copy_from_slice(&unit.to_le_bytes());
             }
         }
-        disk[2 * MIB + 4096..2 * MIB + 8192].fill(0x42);
+        let put = |disk: &mut [u8], at: usize, v: u32| {
+            disk[2 * MIB + at..2 * MIB + at + 4].copy_from_slice(&v.to_le_bytes())
+        };
+        // The superblock: 256 blocks of 4 KiB in one group of 64 inodes of 256 bytes, clean.
+        for (at, v) in [
+            (0x00, 64),
+            (0x04, 256),
+            (0x18, 2),
+            (0x20, 32768),
+            (0x28, 64),
+        ] {
+            put(&mut disk, 1024 + at, v);
+        }
+        disk[2 * MIB + 1024 + 0x38..2 * MIB + 1024 + 0x3A]
+            .copy_from_slice(&0xEF53u16.to_le_bytes());
+        disk[2 * MIB + 1024 + 0x3A] = 1;
+        put(&mut disk, 1024 + 0x4C, 1);
+        put(&mut disk, 1024 + 0x54, 11);
+        disk[2 * MIB + 1024 + 0x58..2 * MIB + 1024 + 0x5A].copy_from_slice(&256u16.to_le_bytes());
+        // The group's descriptor: its bitmaps in blocks 2 and 3, its inode table from 4.
+        for (at, v) in [(0x00, 2), (0x04, 3), (0x08, 4)] {
+            put(&mut disk, 4096 + at, v);
+        }
         dsa_host_core::vhdx::test_image::vhdx_like_qemu_img(&disk, MIB)
     }
 
@@ -253,7 +277,7 @@ mod tests {
         else {
             panic!("the VM's data was not carried");
         };
-        assert_eq!(carried.written, 4096);
+        assert_eq!(carried.written, 2 * 4096);
         let made = fs::metadata(folder.join(DATA_FILE)).unwrap();
         assert_eq!(made.len(), new_data_bytes(0));
         assert_ne!(made.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE, 0);
