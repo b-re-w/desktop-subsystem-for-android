@@ -10,7 +10,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{DirEntryExt, FileExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
@@ -115,13 +115,9 @@ pub(super) fn write_at(file: &File, at: u64, bytes: &[u8]) -> Result<usize> {
     if at != super::END {
         return file.write_at(bytes, at);
     }
-    // macOS has no write that appends on its own: a second description of the same file that
-    // appends, so the file's own description stays as it was.
-    let appending = OpenOptions::new()
-        .append(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(real_path(file)?)?;
-    std::io::Write::write(&mut &appending, bytes)
+    // macOS has no write that appends on its own: the end is read from the open file and the
+    // bytes go there. Not through the file's path, which may be another file's by now.
+    file.write_at(bytes, file.metadata()?.len())
 }
 
 pub(super) fn sync(file: &File) -> Result<()> {
@@ -346,22 +342,56 @@ pub(super) struct Found {
 }
 
 pub(super) fn names(folder: &File, _path: &Path) -> Result<Vec<Found>> {
-    std::fs::read_dir(real_path(folder)?)?
-        .map(|entry| {
-            let entry = entry?;
-            let kind = entry.file_type()?;
-            Ok(Found {
-                name: entry.file_name(),
-                is: if kind.is_dir() {
-                    Some((entry.ino(), FOLDER))
-                } else if kind.is_file() {
-                    Some((entry.ino(), FILE))
-                } else {
-                    None
-                },
-            })
-        })
-        .collect()
+    // Read through the open folder, not the path it had: that may be another folder's by now.
+    // SAFETY: an open file; the copy is the directory stream's own, closed with it.
+    let copy = unsafe { libc::dup(folder.as_raw_fd()) };
+    said(copy)?;
+    // SAFETY: a descriptor the call takes over on success.
+    let stream = unsafe { libc::fdopendir(copy) };
+    if stream.is_null() {
+        let why = Error::last_os_error();
+        // SAFETY: the descriptor was not taken over.
+        unsafe { libc::close(copy) };
+        return Err(why);
+    }
+    // SAFETY: a stream that is open; it is read from its start.
+    unsafe { libc::rewinddir(stream) };
+    let mut found = Vec::new();
+    loop {
+        // SAFETY: errno is set to 0 so the end is told from an error.
+        unsafe { *libc::__error() = 0 };
+        // SAFETY: an open stream; the entry is read before the next call.
+        let entry = unsafe { libc::readdir(stream) };
+        if entry.is_null() {
+            let why = Error::last_os_error();
+            // SAFETY: the stream is open and not used again.
+            unsafe { libc::closedir(stream) };
+            return match why.raw_os_error() {
+                Some(0) | None => Ok(found),
+                Some(_) => Err(why),
+            };
+        }
+        // SAFETY: the entry is valid, and its name ends in zero.
+        let (name, kind, id) = unsafe {
+            let entry = &*entry;
+            (
+                CStr::from_ptr(entry.d_name.as_ptr()).to_bytes().to_vec(),
+                entry.d_type,
+                entry.d_ino,
+            )
+        };
+        if name == b"." || name == b".." {
+            continue;
+        }
+        found.push(Found {
+            name: OsString::from_vec(name),
+            is: match kind {
+                libc::DT_DIR => Some((id, FOLDER)),
+                libc::DT_REG => Some((id, FILE)),
+                _ => None,
+            },
+        });
+    }
 }
 
 pub(super) fn space(path: &Path) -> Result<(u64, u64)> {
