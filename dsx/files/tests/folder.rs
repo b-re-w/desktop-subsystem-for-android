@@ -1,5 +1,5 @@
 //! A host folder as the guest's kernel reads it.
-#![cfg(any(windows, target_os = "linux"))]
+#![cfg(any(windows, target_os = "linux", target_os = "macos"))]
 
 use dsx_files::file_share::ninep::errno;
 use dsx_files::folder::{Folders, DIRECT, END, FILE, FOLDER, READ, WRITE};
