@@ -37,8 +37,8 @@ fn main() -> ExitCode {
         // It is there to run programs, and none runs here.
         file_room: 0,
         command_line,
-        // As many processors as the host has, each a thread of this process.
-        processors: std::thread::available_parallelism().map_or(1, |count| count.get()),
+        // As many processors as the host has, in all its groups, each a thread of this process.
+        processors: dsx_kernel::processors::count(),
         folders: Vec::new(),
         first_files: Vec::new(),
         links: Vec::new(),

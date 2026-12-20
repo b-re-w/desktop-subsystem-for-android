@@ -14,6 +14,7 @@
 //! - [`listens`]: where others connect to a program of the guest.
 //! - [`networks`]: the host's addresses, for the guest's programs that ask.
 //! - [`owners`]: which of the kernel's pages live in the memory of a guest process.
+//! - [`processors`]: how many processors the host has, and where each of the kernel's runs.
 //! - `shown`: the pages of host files that the kernel has among its own.
 //! - `time`: the clock, the timer and the waiting that the host gives the kernel.
 //! - [`spaces`]: the address spaces of the guest's processes, as the kernel's host keeps them.
@@ -85,6 +86,8 @@ pub mod networks;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod owners;
 pub mod pressure;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod processors;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod shown;
 #[cfg(any(windows, target_os = "linux"))]
