@@ -286,8 +286,9 @@ impl AddressSpace {
                 Change::MapOwn {
                     guest,
                     pages,
-                    at,
+                    own,
                     access,
+                    ..
                 } => {
                     let from = Source::Own;
                     self.put(
@@ -296,14 +297,24 @@ impl AddressSpace {
                         Run {
                             pages,
                             from,
-                            at,
+                            at: own,
                             access,
                         },
                     )?;
                 }
-                Change::Bring { guest, pages, at } => self.bring(to, guest, pages, at)?,
-                Change::Home { guest, pages, at } => self.home(to, guest, pages, at)?,
-                Change::Drop { pages, at } => {
+                Change::Bring {
+                    guest,
+                    pages,
+                    at,
+                    own,
+                } => self.bring(to, guest, pages, at, own)?,
+                Change::Home {
+                    guest,
+                    pages,
+                    at,
+                    own,
+                } => self.home(to, guest, pages, at, own)?,
+                Change::Drop { pages, own: at, .. } => {
                     if let Some(own) = &self.own {
                         own.drop_pages(at, pages * PAGE)?;
                         self.dropped = true;
@@ -335,27 +346,28 @@ impl AddressSpace {
         to.settle()
     }
 
-    /// Moves the process's own pages at `at` into the pool. Those that are attached are at
-    /// `guest`.
+    /// Moves the process's own pages at `place` of its own memory into the pool at `at`. Those
+    /// that are attached are at `guest`.
     fn bring<T: Attach>(
         &mut self,
         to: &T,
         guest: u64,
         pages: u64,
         at: u64,
+        place: u64,
     ) -> Result<(), T::Error> {
         let Some(own) = &self.own else {
             return Err(std::io::Error::other("the process has no pages of its own").into());
         };
         let len = pages * PAGE;
         // A page the process was told of and never had attached is zeros.
-        own.have(at, len)?;
+        own.have(place, len)?;
         #[cfg(windows)]
         self.pool.show(at, len)?;
         let attached: Vec<(u64, Run)> = self
             .attached(guest, pages)
             .into_iter()
-            .filter(|(start, run)| run.from == Source::Own && run.at == at + (start - guest))
+            .filter(|(start, run)| run.from == Source::Own && run.at == place + (start - guest))
             .collect();
         // Detached first, so that no thread of the process writes to what is copied.
         for &(start, run) in &attached {
@@ -366,28 +378,40 @@ impl AddressSpace {
             // SAFETY: both are `len` bytes of whole pages that are there, one in the pool and
             // one not, and nothing is attached to write to them meanwhile.
             unsafe {
-                std::ptr::copy_nonoverlapping(own.address(at), self.pool.address(at), len as usize);
+                std::ptr::copy_nonoverlapping(
+                    own.address(place),
+                    self.pool.address(at),
+                    len as usize,
+                );
             }
-            own.drop_pages(at, len)?;
+            own.drop_pages(place, len)?;
             self.dropped = true;
             // The copy made this process hold the pool's pages. It holds those it attaches.
             self.pool.let_go(at, len);
         }
         for (start, run) in attached {
             let from = Source::Pool;
-            self.put(to, start, Run { from, ..run })?;
+            let at = at + (start - guest);
+            self.put(to, start, Run { from, at, ..run })?;
         }
         Ok(())
     }
 
-    /// Moves the pool's pages at `at` into the process's own memory. Those that are attached
-    /// from the pool at `guest` are attached from its own memory after.
+    /// Moves the pool's pages at `at` into the process's own memory at `place`. Those that are
+    /// attached from the pool at `guest` are attached from its own memory after.
     ///
     /// The pages a process alone uses may come home before it had any of its own, so the
     /// addresses for them are made here as for a first page of its own.
-    fn home<T: Attach>(&mut self, to: &T, guest: u64, pages: u64, at: u64) -> Result<(), T::Error> {
+    fn home<T: Attach>(
+        &mut self,
+        to: &T,
+        guest: u64,
+        pages: u64,
+        at: u64,
+        place: u64,
+    ) -> Result<(), T::Error> {
         let len = pages * PAGE;
-        self.own_pages()?.have(at, len)?;
+        self.own_pages()?.have(place, len)?;
         let attached: Vec<(u64, Run)> = self
             .attached(guest, pages)
             .into_iter()
@@ -404,7 +428,11 @@ impl AddressSpace {
             // SAFETY: both are `len` bytes of whole pages that are there, one in the pool and
             // one not, and nothing is attached to write to them meanwhile.
             unsafe {
-                std::ptr::copy_nonoverlapping(self.pool.address(at), own.address(at), len as usize);
+                std::ptr::copy_nonoverlapping(
+                    self.pool.address(at),
+                    own.address(place),
+                    len as usize,
+                );
             }
         }
         // A piece none of whose pages is attached any more was shown for the copy alone.
@@ -420,7 +448,8 @@ impl AddressSpace {
         }
         for (start, run) in attached {
             let from = Source::Own;
-            self.put(to, start, Run { from, ..run })?;
+            let at = place + (start - guest);
+            self.put(to, start, Run { from, at, ..run })?;
         }
         Ok(())
     }

@@ -60,10 +60,16 @@ pub enum Change {
     /// `pages` pages appear at `guest`, replacing what was there, and are this process's own
     /// memory. `at` is where the kernel has them in the pool, whose memory they do not use. The
     /// first time, and after a [`Change::Bring`] or a [`Change::Drop`], they are zeros.
+    ///
+    /// `own` is where they are in the process's own memory. A host whose page is the guest's
+    /// has them where the kernel has them (`own` is `at`). One whose page holds several of the
+    /// guest's has them side by side in its own memory, wherever they are in the pool, so that a
+    /// page of the host's holds several of them rather than one.
     MapOwn {
         guest: u64,
         pages: u64,
         at: u64,
+        own: u64,
         access: Access,
     },
     /// Nothing is at `guest` for `pages` pages any more.
@@ -71,15 +77,26 @@ pub enum Change {
     /// The process's own pages that the kernel has at `at` move into the pool, with what is in
     /// them. Those that are attached are at `guest`, and stay so, from the pool. The pool's
     /// pages are committed. This comes before anybody but the process uses them, and before
-    /// the process ends or runs another program, which its own pages do not outlive.
-    Bring { guest: u64, pages: u64, at: u64 },
+    /// the process ends or runs another program, which its own pages do not outlive. `own` is
+    /// where they were in the process's own memory, as [`Change::MapOwn`] says.
+    Bring {
+        guest: u64,
+        pages: u64,
+        at: u64,
+        own: u64,
+    },
     /// The process's own pages that the kernel has at `at` are free, and what is in them is
-    /// lost. They are not attached any more.
-    Drop { pages: u64, at: u64 },
+    /// lost. They are not attached any more. `own` is where they were in its own memory.
+    Drop { pages: u64, at: u64, own: u64 },
     /// The opposite of [`Change::Bring`]: the pool's pages at `at`, which this process alone
-    /// uses, move into its own memory at `at`, with what is in them. Those that are attached are
+    /// uses, move into its own memory at `own`, with what is in them. Those that are attached are
     /// at `guest`, and stay so, from its own memory. The kernel does not touch the pages meanwhile.
-    Home { guest: u64, pages: u64, at: u64 },
+    Home {
+        guest: u64,
+        pages: u64,
+        at: u64,
+        own: u64,
+    },
     /// The process is given the piece of the pool that holds `at` ([`crate::Pool::piece`]):
     /// `handle` is its own handle of it, which it is to close. It comes before any change that has
     /// the process reach a page of that piece.
@@ -125,13 +142,27 @@ impl Change {
                     && fits(at, pages)
             }
             Change::MapOwn {
-                guest, pages, at, ..
+                guest,
+                pages,
+                at,
+                own,
+                ..
             }
-            | Change::Bring { guest, pages, at }
-            | Change::Home { guest, pages, at } => {
-                guest % PAGE == 0 && in_pool(at, pages) && fits(guest, pages)
+            | Change::Bring {
+                guest,
+                pages,
+                at,
+                own,
             }
-            Change::Drop { pages, at } => in_pool(at, pages),
+            | Change::Home {
+                guest,
+                pages,
+                at,
+                own,
+            } => {
+                guest % PAGE == 0 && in_pool(at, pages) && in_pool(own, pages) && fits(guest, pages)
+            }
+            Change::Drop { pages, at, own } => in_pool(at, pages) && in_pool(own, pages),
             Change::Give { at, .. } | Change::Take { at } => at % VIEW == 0 && at < pool_len,
             Change::Unmap { guest, pages } => guest % PAGE == 0 && pages > 0 && fits(guest, pages),
         }

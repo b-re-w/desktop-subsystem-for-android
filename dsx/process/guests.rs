@@ -755,7 +755,12 @@ impl<H: Host> Guests<H> {
                 }
             }
             for (at, guest, pages) in runs {
-                its.change(Change::Home { guest, pages, at });
+                its.change(Change::Home {
+                    guest,
+                    pages,
+                    at,
+                    own: at,
+                });
             }
             return moved.into_keys().collect();
         }
@@ -786,6 +791,7 @@ impl<H: Host> Guests<H> {
                         guest,
                         pages,
                         at,
+                        own: at,
                         access,
                     },
                     false => Change::Map {
@@ -857,7 +863,12 @@ impl<H: Host> Guests<H> {
         }
         for (space, guest, pages, at) in runs {
             if let Some(space) = self.space(space) {
-                locked(&space).change(Change::Bring { guest, pages, at });
+                locked(&space).change(Change::Bring {
+                    guest,
+                    pages,
+                    at,
+                    own: at,
+                });
             }
         }
         let asked: BTreeSet<u64> = coming.iter().map(|&(_, space)| space).collect();
@@ -972,6 +983,7 @@ impl<H: Host> Guests<H> {
                 guest: 0,
                 pages: 1,
                 at: to,
+                own: to,
             });
             if !self.applied(space) {
                 return false;
@@ -1055,14 +1067,15 @@ impl<H: Host> Space<H> {
         }
         // Much is freed page by page, and one call to the host frees what lies together.
         if let (
-            Some(Change::Drop { pages, at }),
+            Some(Change::Drop { pages, at, own }),
             Change::Drop {
                 pages: more,
                 at: next,
+                own: next_own,
             },
         ) = (self.late.back_mut(), change)
         {
-            if *at + *pages * PAGE == next {
+            if *at + *pages * PAGE == next && *own + *pages * PAGE == next_own {
                 *pages += more;
                 return;
             }
@@ -1386,6 +1399,7 @@ impl<H: Host> Spaces for Guests<H> {
             guest,
             pages: 1,
             at,
+            own: at,
         });
         // The process copies the page while the kernel holds it still, and has it from its own
         // memory after.
@@ -1469,7 +1483,11 @@ impl<H: Host> Spaces for Guests<H> {
                 if let Some(space) = self.space(space) {
                     let mut space = locked(&space);
                     if space.guest.is_some() {
-                        space.change(Change::Drop { pages: 1, at });
+                        space.change(Change::Drop {
+                            pages: 1,
+                            at,
+                            own: at,
+                        });
                     }
                 }
             }
@@ -1557,6 +1575,7 @@ impl<H: Host> Spaces for Guests<H> {
                         guest,
                         pages,
                         at: from,
+                        own: from,
                         access,
                     }
                 } else {
@@ -2224,36 +2243,53 @@ mod tests {
     #[test]
     fn fr48_pages_freed_side_by_side_go_to_the_process_as_one_change() {
         let mut space = space(false);
-        space.change(Change::Drop { pages: 1, at: 0 });
-        space.change(Change::Drop { pages: 2, at: PAGE });
+        space.change(Change::Drop {
+            pages: 1,
+            at: 0,
+            own: 0,
+        });
+        space.change(Change::Drop {
+            pages: 2,
+            at: PAGE,
+            own: PAGE,
+        });
         space.change(Change::Drop {
             pages: 1,
             at: 3 * PAGE,
+            own: 3 * PAGE,
         });
         // Not beside the run before it.
         space.change(Change::Drop {
             pages: 1,
             at: 8 * PAGE,
+            own: 8 * PAGE,
         });
         space.change(Change::Unmap { guest: 0, pages: 1 });
         // A change between them keeps them apart.
         space.change(Change::Drop {
             pages: 1,
             at: 9 * PAGE,
+            own: 9 * PAGE,
         });
         let late: Vec<Change> = space.late.iter().copied().collect();
         assert_eq!(
             late,
             [
-                Change::Drop { pages: 4, at: 0 },
+                Change::Drop {
+                    pages: 4,
+                    at: 0,
+                    own: 0
+                },
                 Change::Drop {
                     pages: 1,
-                    at: 8 * PAGE
+                    at: 8 * PAGE,
+                    own: 8 * PAGE,
                 },
                 Change::Unmap { guest: 0, pages: 1 },
                 Change::Drop {
                     pages: 1,
-                    at: 9 * PAGE
+                    at: 9 * PAGE,
+                    own: 9 * PAGE,
                 },
             ]
         );
@@ -2264,7 +2300,11 @@ mod tests {
         let mut space = space(true);
         assert!(space.own_reachable(), "nothing was given back");
 
-        space.change(Change::Drop { pages: 1, at: VIEW });
+        space.change(Change::Drop {
+            pages: 1,
+            at: VIEW,
+            own: VIEW,
+        });
         assert!(space.late.is_empty(), "the drop went into the queue");
         assert!(!space.own_reachable(), "the drop is not applied");
 
@@ -2277,7 +2317,11 @@ mod tests {
 
         // A drop that waits to go into the queue is not applied either.
         space.last_drop = None;
-        space.late.push_back(Change::Drop { pages: 1, at: VIEW });
+        space.late.push_back(Change::Drop {
+            pages: 1,
+            at: VIEW,
+            own: VIEW,
+        });
         assert!(!space.own_reachable());
 
         // With no queue, the process has applied nothing.
