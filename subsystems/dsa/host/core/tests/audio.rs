@@ -717,12 +717,16 @@ fn fr26_volume_is_controlled_on_the_host_only() {
     let _service = RunningService::start(Box::new(listener), androids.clone());
     let volumes = AppVolumes::new();
     let guest_changes: Arc<Mutex<Vec<AppStream>>> = Arc::default();
+    // Rung when the follower hands Android's changes on, which it does after it has set the
+    // session's volume, so a test that saw the volume waits for this too.
+    let guest_told = dsa_host_core::queue::Bell::new();
     let stop = dsa_transport::Stop::new();
     let follower = {
-        let (volumes, stop, guest_changes) = (
+        let (volumes, stop, guest_changes, guest_told) = (
             Arc::clone(&volumes),
             stop.clone(),
             Arc::clone(&guest_changes),
+            guest_told.clone(),
         );
         let mut connector = connector.clone();
         thread::spawn(move || {
@@ -733,7 +737,10 @@ fn fr26_volume_is_controlled_on_the_host_only() {
                 &volumes,
                 &stop,
                 &|_: &str| {},
-                &|changed: &[AppStream]| guest_changes.lock().unwrap().extend_from_slice(changed),
+                &|changed: &[AppStream]| {
+                    guest_changes.lock().unwrap().extend_from_slice(changed);
+                    guest_told.ring();
+                },
             )
         })
     };
@@ -854,6 +861,9 @@ fn fr26_volume_is_controlled_on_the_host_only() {
         "the app's session took Android's new volume",
         || (volumes.app_of("app 0").0.volume - 0.7).abs() < 1e-6,
     );
+    wait_until(&guest_told, "Android's change was handed on", || {
+        !guest_changes.lock().unwrap().is_empty()
+    });
     {
         let changed = guest_changes.lock().unwrap();
         assert_eq!(changed.len(), 1, "{changed:?}");

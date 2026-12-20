@@ -31,7 +31,10 @@ DeviceAllow=char-macvtap rw
 # The IIO sensors' device nodes, whose buffers the service sets up and lends to each user's
 # device lender (/run/dsa/sensors.sock), so the lender hears of each new reading.
 DeviceAllow=char-iio r
-CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_CHOWN CAP_NET_ADMIN CAP_SYS_RESOURCE CAP_SYS_NICE
+# The container the guest's kernel runs in on the host's network has a guard attached to its
+# control group, which keeps it from the host's own services: BPF programs, loaded with CAP_BPF
+# and attached with CAP_NET_ADMIN.
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_CHOWN CAP_NET_ADMIN CAP_SYS_RESOURCE CAP_SYS_NICE CAP_BPF
 NoNewPrivileges=yes
 ProtectSystem=full
 # The repository entries the package wrote, which follow the release channel the settings
