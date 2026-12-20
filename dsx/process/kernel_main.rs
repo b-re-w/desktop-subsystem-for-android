@@ -1,7 +1,8 @@
 //! The kernel's process: enters the kernel in a file and runs the guest's processes.
 //!
 //! `dsx-process-kernel [--inside <container>] [--folder <name>=<path>]...
-//! [--link <name>=<place>]... [--service-link <name>=<place>]... [--memory <MiB>] [--power-button]
+//! [--link <name>=<place>]... [--service-link <name>=<place>]... [--reach <place>=<path>]...
+//! [--memory <MiB>] [--power-button]
 //! [--first-files <archive>] [<the devices' names>]... [--disk-key <disk>]...
 //! <kernel image> [command line]`. The process ends with the code the kernel halted with, or
 //! with 3 when its code faulted, after saying where.
@@ -18,6 +19,12 @@
 //! queue full waits for room, as one waits for a busy pipe on Windows: on Linux the program keeps
 //! what `listening_again` gives while it listens and says over it when it has room again
 //! (`Listening::has_room`).
+//!
+//! `--reach` lets this program's user and the host's service connect to the guest's Unix socket at
+//! `path` through this process: the kernel connects each connection that comes to `place` (a
+//! named pipe of this process's on Windows, by its name under `\\.\pipe\LOCAL\`; a Unix socket at
+//! that path on Linux) to that socket itself, and nothing stands between the two
+//! (`dsx_kernel::links::Reach`).
 //!
 //! `--memory` says how much memory the kernel has, 64 MiB when it is not given. The host computer
 //! gives a page when it is first used. `--first-files` names an archive of the guest's first
@@ -86,7 +93,7 @@ fn inside(
     name: &str,
     machine: &[String],
     shared: &[(String, std::path::PathBuf)],
-    links: &[dsx_kernel::links::Program],
+    links: (&[dsx_kernel::links::Program], &[dsx_kernel::links::Reach]),
     reads: Reads<'_>,
     image: &std::path::Path,
     rest: &[String],
@@ -95,6 +102,8 @@ fn inside(
         first_files,
         devices,
     } = reads;
+    // The programs of the host the guest reaches, and the guest's sockets they reach.
+    let (links, reaches) = links;
     use dsx_kernel::links::Keeper;
     use dsx_process::contain::Container;
 
@@ -129,6 +138,10 @@ fn inside(
             Keeper::Service => "--service-link".to_owned(),
         });
         arguments.push(format!("{}={}", program.name, program.place));
+    }
+    for reach in reaches {
+        arguments.push("--reach".to_owned());
+        arguments.push(format!("{}={}", reach.place, reach.path));
     }
     if let Some(files) = &first_files {
         arguments.push("--first-files".to_owned());
@@ -166,7 +179,7 @@ fn inside(
     all(target_os = "linux", target_arch = "x86_64")
 ))]
 fn main() -> ExitCode {
-    use dsx_kernel::links::{Keeper, Program};
+    use dsx_kernel::links::{Keeper, Program, Reach};
     use dsx_kernel::start::{run_image, Ended, Options};
     use dsx_process::guests::Guests;
     use std::io::Write;
@@ -183,13 +196,14 @@ fn main() -> ExitCode {
     let usage = format!(
         "usage: dsx-process-kernel [--inside <container>] [--folder <name>=<path>]... \
          [--link <name>=<place>]... [--service-link <name>=<place>]... \
-         [--memory <MiB>] [--power-button] [--first-files <archive>] {} \
-         [--disk-key <disk>]... <kernel image> [command line]",
+         [--reach <place>=<path>]... [--memory <MiB>] [--power-button] \
+         [--first-files <archive>] {} [--disk-key <disk>]... <kernel image> [command line]",
         host::NAME_USAGE
     );
     let mut container = None;
     let mut folders = Vec::new();
     let mut links = Vec::new();
+    let mut reaches = Vec::new();
     let mut memory: usize = 64;
     let mut power_button = false;
     let mut first_files = None;
@@ -232,6 +246,17 @@ fn main() -> ExitCode {
                         },
                     })
                 }),
+            Some("--reach") => arguments
+                .next()
+                .as_deref()
+                .and_then(|reach| reach.to_str()?.split_once('='))
+                .filter(|(place, path)| !place.is_empty() && path.starts_with('/'))
+                .map(|(place, path)| {
+                    reaches.push(Reach {
+                        place: place.to_owned(),
+                        path: path.to_owned(),
+                    })
+                }),
             Some("--folder") => arguments
                 .next()
                 .as_deref()
@@ -269,7 +294,7 @@ fn main() -> ExitCode {
             &name.to_string_lossy(),
             &machine,
             &folders,
-            &links,
+            (&links, &reaches),
             Reads {
                 first_files: first_files.as_deref().map(std::path::Path::new),
                 devices: host::read_by_devices(&names),
@@ -329,6 +354,7 @@ fn main() -> ExitCode {
         folders,
         links,
         served: devices.served(),
+        reaches,
         first_files,
         // Its other processors may wait for ever for the one that is gone.
         on_fault: Some(|fault| {

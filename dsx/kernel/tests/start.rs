@@ -103,6 +103,7 @@ fn options() -> Options {
         first_files: Vec::new(),
         links: Vec::new(),
         served: Vec::new(),
+        reaches: Vec::new(),
         on_fault: None,
     }
 }
