@@ -16,7 +16,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use dsa_host_core::boot_signs::{explain_unfinished_boot, explain_unreachable_agent, BootSigns};
-use dsa_host_core::device_identity::{append_overlay, ramdisk_overlay};
 use dsa_host_core::session::{
     GuestExit, GuestLauncher, GuestStall, MemoryResizer, PrerequisiteChange,
 };
@@ -25,7 +24,7 @@ use dsa_host_vm::bootconfig;
 use dsa_host_vm::direct_mapped_disk::DirectMappedImages;
 use dsa_host_vm::disk::space::{DiskFacts, GuestSpace};
 use dsa_host_vm::vm_memory::growth_failed_line;
-use dsa_protocol::auth::{bootconfig_entry, BootSecret};
+use dsa_protocol::auth::BootSecret;
 
 use crate::console_log::{boot_header, ConsoleLog, BOOT_WORDS};
 use crate::console_pipe::ConsoleCapture;
@@ -211,39 +210,7 @@ pub type Prerequisite = Box<dyn FnMut() -> Option<String> + Send>;
 /// [`AndroidVmLauncher::with_memory_max`].
 pub type MemoryMax = Arc<Mutex<Option<u64>>>;
 
-/// A file that is removed when this is dropped.
-pub struct TransientFile(pub PathBuf);
-
-impl Drop for TransientFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-/// Writes `initrd`, then `properties` as Android's ramdisk property file when there are any,
-/// with `secret` and `more` appended as bootconfig, to `path`, readable only by the account
-/// the host runs as until the VM is let in.
-pub fn write_boot_initrd(
-    initrd: &Path,
-    properties: Option<&str>,
-    secret: &BootSecret,
-    more: &str,
-    path: &Path,
-) -> Result<TransientFile, String> {
-    let mut image = dsa_host_core::start_failure::read_image_initrd(initrd)?;
-    if let Some(properties) = properties {
-        image = append_overlay(&image, &ramdisk_overlay(properties));
-    }
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)
-            .map_err(|e| format!("could not create {}: {e}", folder.display()))?;
-    }
-    let file = TransientFile(path.to_path_buf());
-    let text = format!("{}{more}", bootconfig_entry(secret));
-    std::fs::write(path, bootconfig::append(&image, &text))
-        .map_err(|e| format!("could not write the boot's initrd {}: {e}", path.display()))?;
-    Ok(file)
-}
+pub use dsa_host_vm::boot_files::{write_boot_initrd, TransientFile};
 
 /// A folder that is removed, with what is in it, when this is dropped.
 struct TransientDir(PathBuf);

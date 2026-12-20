@@ -15,6 +15,11 @@
 //! Either way a start that failed removes them, since no VM runs that could read them, and
 //! the host clears what a run that ended without stopping its VM left behind when it starts
 //! again.
+//!
+//! [`write_boot_initrd`] writes one boot's initrd with its secret, for a VM and for a kernel that
+//! is a program of the host alike.
+
+use std::path::{Path, PathBuf};
 
 /// When the VM reads the files of its boot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +62,43 @@ impl<T> BootFilesKeeper<T> {
     pub fn holds_files(&self) -> bool {
         self.held.is_some()
     }
+}
+
+/// A file that is removed when this is dropped.
+pub struct TransientFile(pub PathBuf);
+
+impl Drop for TransientFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Writes `initrd`, then `properties` as Android's ramdisk property file when there are any,
+/// with `secret` and `more` appended as bootconfig, to `path`, readable only by the account
+/// the host runs as until the VM is let in.
+pub fn write_boot_initrd(
+    initrd: &Path,
+    properties: Option<&str>,
+    secret: &dsa_protocol::auth::BootSecret,
+    more: &str,
+    path: &Path,
+) -> Result<TransientFile, String> {
+    let mut image = dsa_host_core::start_failure::read_image_initrd(initrd)?;
+    if let Some(properties) = properties {
+        image = dsa_host_core::device_identity::append_overlay(
+            &image,
+            &dsa_host_core::device_identity::ramdisk_overlay(properties),
+        );
+    }
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)
+            .map_err(|e| format!("could not create {}: {e}", folder.display()))?;
+    }
+    let file = TransientFile(path.to_path_buf());
+    let text = format!("{}{more}", dsa_protocol::auth::bootconfig_entry(secret));
+    std::fs::write(path, crate::bootconfig::append(&image, &text))
+        .map_err(|e| format!("could not write the boot's initrd {}: {e}", path.display()))?;
+    Ok(file)
 }
 
 #[cfg(test)]
