@@ -23,13 +23,6 @@ type ToolTip = (String, Vec<(i32, i32, Vec<u8>)>, String, String);
 /// children.
 type MenuLayout = (i32, HashMap<String, Value<'static>>, Vec<Value<'static>>);
 
-/// The item's tooltip as the status notifier interface carries it: an icon name, pixmaps (width,
-/// height, bytes), a title and a text.
-type ToolTip = (String, Vec<(i32, i32, Vec<u8>)>, String, String);
-/// One item of the menu as the menu interface carries it: its ID, its properties and its
-/// children.
-type MenuLayout = (i32, HashMap<String, Value<'static>>, Vec<Value<'static>>);
-
 /// The item's object path, which panels look for by default.
 pub const ITEM_PATH: &str = "/StatusNotifierItem";
 /// The menu's object path.

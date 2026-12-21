@@ -276,7 +276,7 @@ jobs:
       # lets only a program with a profile that allows it make. The package's profile for the
       # service is loaded for the container's tests, as users have it.
       - name: Let the container's tests make their user namespace
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
         working-directory: .
         run: .github/scripts/apparmor/allow-container-tests.sh dsx/target
 

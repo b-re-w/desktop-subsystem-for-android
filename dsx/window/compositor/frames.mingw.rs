@@ -743,7 +743,7 @@ mod tests {
     fn pr3_a_driver_that_refuses_the_window_texture_falls_back_to_reading_frames_back() {
         use super::super::frame_section::FrameView;
 
-        let router = FrameRouter::new();
+        let router = FrameRouter::new(QUIET);
         let clock = Window::new(1000);
         router.set_routes([(3, Arc::clone(&clock))]);
 
@@ -787,7 +787,7 @@ mod tests {
 
     #[test]
     fn pr3_a_read_back_frame_without_memory_is_said_once_not_dropped_silently() {
-        let mut router = FrameRouter::new();
+        let mut router = FrameRouter::new(QUIET);
         router.make_section = |_| Err("Not enough memory resources (os error 8)".into());
         let said = Arc::new(Mutex::new(Vec::new()));
         let into = Arc::clone(&said);
