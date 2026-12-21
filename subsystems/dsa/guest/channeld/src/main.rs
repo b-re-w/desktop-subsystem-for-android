@@ -763,14 +763,9 @@ mod daemon {
         }
     }
 
-    /// What the daemon's threads gave back, for the thread that reports the guest's memory.
-    static MEMORY_REPORTS: dsa_guest_channeld::pressure::ReportRequests =
-        dsa_guest_channeld::pressure::ReportRequests::new();
-
     /// Tells the host how much memory the guest has, so it can add memory before the guest
     /// runs out and take it back once the guest no longer needs it (see `pressure`): woken by
-    /// the kernel's stall trigger, by app processes exiting and by the threads that give memory
-    /// back (`MEMORY_REPORTS`), and otherwise asleep. While the guest dozes with no app window
+    /// the kernel's stall trigger and by app processes exiting, and otherwise asleep. While the guest dozes with no app window
     /// open, the host also takes a report of memory given back as the guest having settled, and
     /// empties the VM's working set of what it touched meanwhile.
     fn report_memory_pressure(router: Arc<Router>) {
@@ -807,7 +802,7 @@ mod daemon {
                 None
             }
         };
-        let mut events = match KernelEvents::new(trigger, exits, &MEMORY_REPORTS) {
+        let mut events = match KernelEvents::new(trigger, exits) {
             Ok(events) => events,
             Err(error) => {
                 say!("WARNING: memory pressure: cannot wait for the guest's memory to change ({error}): it is not reported to the host");
