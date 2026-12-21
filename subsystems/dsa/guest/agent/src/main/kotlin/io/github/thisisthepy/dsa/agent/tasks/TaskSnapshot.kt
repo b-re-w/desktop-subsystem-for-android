@@ -98,6 +98,12 @@ data class TaskSnapshot(
      */
     val handlesDensityChange: Boolean = false,
     /**
+     * Whether the task's top activity cannot be resized, as it declares (an unresizeable
+     * resize mode, or aspect ratio limits). The host's window then keeps its shape: it resizes
+     * only from its corners and turns between portrait and landscape.
+     */
+    val nonResizeable: Boolean = false,
+    /**
      * Whether the framework can give the task a new density without relaunching its activity
      * although the activity does not say it handles one ([io.github.thisisthepy.dsa.agent.windowing.ForcedDensity]).
      * The host gives an app set to System (forced) scaling another monitor's density only then.

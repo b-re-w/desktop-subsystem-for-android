@@ -1936,6 +1936,31 @@ impl TaskWindow {
         }
     }
 
+    /// The shape the window's content keeps while its app cannot be resized
+    /// ([`crate::compositor::aspect`]): AppKit then keeps every live resize to the ratio
+    /// (`contentAspectRatio`). `None` lets the content take any shape again (`contentResizeIncrements`
+    /// of one point, which is what clears the ratio).
+    pub fn set_aspect(&self, aspect: Option<crate::compositor::aspect::Aspect>) {
+        unsafe {
+            match aspect {
+                Some(aspect) => {
+                    let ratio = CGSize {
+                        width: f64::from(aspect.width),
+                        height: f64::from(aspect.height),
+                    };
+                    let _: () = msg_send![&*self.window, setContentAspectRatio: ratio];
+                }
+                None => {
+                    let one = CGSize {
+                        width: 1.0,
+                        height: 1.0,
+                    };
+                    let _: () = msg_send![&*self.window, setContentResizeIncrements: one];
+                }
+            }
+        }
+    }
+
     /// Whether the user may resize the window: an app that asks for a fixed size gets a
     /// window without the resize edges and the zoom button.
     pub fn set_resizable(&self, resizable: bool) {

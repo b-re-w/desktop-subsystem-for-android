@@ -70,6 +70,10 @@ pub struct Toplevel {
     pub min: Option<(u32, u32)>,
     pub mode: ModeState,
     pub resizable: bool,
+    /// The shape the window keeps while its app cannot be resized ([`crate::compositor::aspect`]):
+    /// it then resizes only from its corners and takes the size of its ratio inside any size
+    /// the desktop proposes.
+    pub aspect: Option<crate::compositor::aspect::Aspect>,
     pub states: States,
     /// The last size the desktop proposed, in pixels.
     proposed: Option<(u32, u32)>,
@@ -104,6 +108,7 @@ impl Toplevel {
             min: None,
             mode: ModeState::new(),
             resizable: true,
+            aspect: None,
             states: States::default(),
             proposed: None,
             caption_told: None,
@@ -289,6 +294,13 @@ impl Toplevel {
         }
         if logical.0 > 0 && logical.1 > 0 {
             let size = self.to_pixels(logical);
+            // A window that keeps its shape takes the largest size of its ratio inside the
+            // proposal: a corner drag, a maximise or a tiling. Wayland lets a window take less
+            // than it is proposed, and the desktop keeps the corner opposite the one dragged.
+            let size = match self.aspect {
+                Some(aspect) if !states.fullscreen => aspect.fit_inside(size),
+                _ => size,
+            };
             if Some(size) != self.proposed && size != self.shown {
                 reported.push(Reported::Resized {
                     width: size.0,
