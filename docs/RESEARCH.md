@@ -7253,7 +7253,7 @@ DSA와 다른 점: DSA는 진짜 커널, ART, system_server, binder를 쓰고 �
 | `SharedArrayBuffer`, 스레드 | [문서] WebKit 버그 229559가 COOP/COEP에서 `SharedArrayBuffer`를 켰다(해결). [보도] `WKURLSchemeHandler`의 응답 헤더로 `crossOriginIsolated`가 참이 되는지 공식 기록을 찾지 못했다. iOS 26 초기 베타에서 사용자 정의 스킴과 스크립트가 WebContent를 끝내던 문제는 베타 5에서 고쳐졌다(포럼 795083) | 여러 vCPU와 7절의 프로세스마다 Worker의 전제다. 안 되면 앱 안의 루프백 HTTP 서버로 헤더를 준다 [추론] |
 | Memory64와 4 GiB | [문서] WebKit 버그 300538은 2026-12-21에도 `NEW`이고 담당자가 없다. 2026-02-28 댓글은 Memory64가 WebKit에 남은 유일한 5단계 기능이라고 적는다. Safari 27 베타 글에도 없다 | wasm32 메모리 하나는 4 GiB가 상한이다. 7절처럼 프로세스마다 메모리를 나누면 프로세스 하나의 상한이 된다 |
 | JSPI | [문서] Safari 27 베타(WWDC26)에서 들어왔다 | unkernel의 작업 전환 전제다. iOS 앱 호스트의 최저 판은 iOS 27이 된다 [추론] |
-| WebGPU | [문서] Safari 26에서 iOS와 iPadOS에 나왔다. WKWebView에서도 켜지는지는 블로그가 말하지 않는다 | Vulkan 경로는 Q19(열림)에 달렸다 |
+| WebGPU | [문서] Safari 26에서 iOS와 iPadOS에 나왔다. WKWebView에서도 켜지는지는 블로그가 말하지 않는다 | 브라우저의 Vulkan 경로는 WebGPU 위의 실행기로 정했다(INTENT D40) |
 | 저장소 | [추론] WKWebView의 데이터는 앱 컨테이너 안의 `WKWebsiteDataStore`에 남는다. 네이티브 앱이라 `/data`를 앱의 파일로 두고 메시지로 넘기는 길도 있다 | 브라우저 탭처럼 지워질 걱정은 작다 |
 | 메모리(jetsam) | [보도] iPhone 17 Pro(12 GB)에서 WebContent가 `ActiveHard` 2048 MB에서 jetsam으로 끝났다는 보고가 하나 있다(iOS 26.3, 포럼 823061). iPad는 더 넉넉하다고 적는다. 공식 기기별 값은 없다 | 4 GiB보다 먼저 닿는 상한이다. iPhone에서는 Android 전체가 약 2 GB 안에 들어야 한다 |
 | 화면에 없을 때 | [문서] 보이지 않는 WKWebView의 프로세스는 전력 때문에 일시 정지되고, 뷰 계층에 있으며 화면에 일부라도 보여야 멈추지 않는다(WebKit 버그 설명). [보도] 앱이 백그라운드로 가면 몇 초 뒤 JavaScript가 멈춘다(포럼 64150, 111247) | 앱이 보이는 동안 Android가 켜져 있고, 앱이 뒤로 가면 멈춘다. 브라우저 탭을 닫으면 꺼지는 것과 같은 모양이고 Q18의 결정에 맞는다. 돌아올 때 게스트 시계를 호스트 시계에 맞춘다 |
@@ -7315,7 +7315,7 @@ DSA와 다른 점: DSA는 진짜 커널, ART, system_server, binder를 쓰고 �
 
 #### 6.4 GPU
 
-- [추론] WebGPU의 컴퓨트 셰이더는 그래픽(Q19) 말고도 코덱 후처리나 ML 연산을 받을 수 있다. Vulkan 경로는 Q19가 정해질 때 다시 본다.
+- [추론] WebGPU의 컴퓨트 셰이더는 그래픽(Q19) 말고도 코덱 후처리나 ML 연산을 받을 수 있다. Vulkan 경로는 INTENT D40의 결정(WebGPU 위의 실행기)을 따른다.
 
 #### 6.5 먼저 할 것
 
@@ -7380,7 +7380,7 @@ DSA와 다른 점: DSA는 진짜 커널, ART, system_server, binder를 쓰고 �
 | protected memory | 없음 | 알리지 않는다. DRM 동영상의 보호 경로는 이 호스트에서 서지 않는다 | 보호 콘텐츠 재생 불가 |
 | pipeline cache | 엔진 내부 캐시만 [추론] | 게스트의 캐시 데이터는 받아 두되 쓰지 않는다. 호스트가 WGSL과 파이프라인 설명을 저장소에 캐시 | 첫 실행이 느리다 |
 
-**어떤 앱이 될까 [추론].** Android UI(HWUI와 Skia의 Vulkan 백엔드)와 ANGLE을 거친 GLES 앱은 위의 Android 프로필 기능만 쓰고, 막히는 것은 서브패스와 외부 메모리의 비용뿐이라 동작할 것으로 본다. 흔한 게임 엔진(Unity, Unreal 모바일)은 Android 프로필에 맞추고 기하 셰이더와 bindless 없이도 도는 경로가 있으므로 대부분 동작할 것으로 본다. 안 되는 것: 기하 셰이더나 테셀레이션을 필수로 쓰는 앱, 큰 bindless 엔진, f64 셰이더, 보호 동영상(DRM L1). 비율은 측정 없이는 말할 수 없다. 권고: 브라우저 호스트는 위 표대로 "Android Vulkan Profile 2022 수준까지 대응, 그 밖은 알리지 않기"로 하고, 실행기는 core의 OS 중립 코드로 둔다(Q19가 정해질 때 다시 본다).
+**어떤 앱이 될까 [추론].** Android UI(HWUI와 Skia의 Vulkan 백엔드)와 ANGLE을 거친 GLES 앱은 위의 Android 프로필 기능만 쓰고, 막히는 것은 서브패스와 외부 메모리의 비용뿐이라 동작할 것으로 본다. 흔한 게임 엔진(Unity, Unreal 모바일)은 Android 프로필에 맞추고 기하 셰이더와 bindless 없이도 도는 경로가 있으므로 대부분 동작할 것으로 본다. 안 되는 것: 기하 셰이더나 테셀레이션을 필수로 쓰는 앱, 큰 bindless 엔진, f64 셰이더, 보호 동영상(DRM L1). 비율은 측정 없이는 말할 수 없다. 권고: 브라우저 호스트는 위 표대로 "Android Vulkan Profile 2022 수준까지 대응, 그 밖은 알리지 않기"로 하고, 실행기는 core의 OS 중립 코드로 둔다(INTENT D40, 2026-12-21 소유자 결정).
 
 ### 9. iOS: 그래픽은 WebAssembly를 거치지 않는다
 
@@ -7400,7 +7400,7 @@ iOS 앱은 네이티브이므로 호스트 렌더러를 앱 프로세스에서 �
 
 - **비용.** [추론] 게스트의 Vulkan 명령 스트림은 보통 프레임당 수백 KB이고, 큰 것은 텍스처와 버퍼 업로드다. 그것들은 소켓으로 한 번 복사된다. 앱이 내려받는 그림자 메모리(8절)는 필요 없고, gfxstream의 원래 원격 규칙을 그대로 쓴다.
 - **브라우저 호스트도 같은 것을?** [추론] 작은 네이티브 도우미(Windows와 macOS와 Linux의 로컬 프로그램)가 루프백 WebSocket으로 같은 렌더러를 돌리면 된다. 하지만 그 도우미를 설치할 수 있는 사용자라면 DSA 네이티브 호스트를 설치하는 편이 낫고, 도우미의 창은 브라우저 밖의 창이 된다. 그래서 브라우저 호스트는 8절(WebGPU)이 기본이고, 도우미는 하지 않는 것을 권한다.
-- **권고:** iOS는 루프백 WebSocket과 앱 안의 gfxstream 렌더러와 MoltenVK. 제어 메시지는 `WKScriptMessageHandlerWithReply`. 이 경로에서는 Q19(WebGPU 위의 Vulkan)가 iOS에 걸리지 않는다.
+- **권고:** iOS는 루프백 WebSocket과 앱 안의 gfxstream 렌더러와 MoltenVK. 제어 메시지는 `WKScriptMessageHandlerWithReply`. 이 경로에서는 WebGPU 위의 Vulkan(INTENT D40)이 iOS에 걸리지 않는다.
 
 ### 10. wasm을 하이퍼바이저답지 않게: 격리 칸 자리만 wasm에 (소유자의 틀, 2026-12-21)
 
@@ -7425,6 +7425,25 @@ iOS 앱은 네이티브이므로 호스트 렌더러를 앱 프로세스에서 �
 - 권고: 첫 실험은 `WKJSScriptingBuffer`가 공유 매핑인지(앱이 쓴 값이 JS에 복사 없이 보이는지, 반대 방향은 되는지)다. 결과가 나오기 전까지 설계는 (나)를 기준으로 하고, core의 커널 코드를 네이티브와 wasm 둘 다로 빌드할 수 있게 둔다(D40의 "순서와 무관한 core 설계").
 
 **확인하지 못한 것.** WKWebView의 WebAssembly 계층이 Safari와 같다는 1차 자료, `WKJSScriptingBuffer`의 메모리 의미와 판, 사용자 정의 스킴 응답의 COOP/COEP가 격리를 주는지, WKWebView의 WebGPU, 기기별 jetsam 값, CheerpX·v86·QEMU-wasm·Blink(blinkenlights)의 네이티브 대비 배수, Safari의 relaxed SIMD와 꼬리 호출 출시 판, 세 엔진의 분기 힌트, 7절의 시스템 콜 왕복과 `fork` 비용(측정 전).
+
+### 11. 브라우저에서 WebGPU와 WebGL 말고 GPU로 가는 길이 있는가 (2026-12-21)
+
+**질문.** 소유자는 8절의 빈칸(WebGPU에 없는 Vulkan 기능)을 피할 다른 출구가 있는지 확인만 하라고 했고, 기대하지 않는다고 했다. Chrome, Edge, Firefox, Safari의 웹 페이지가 WebGPU와 WebGL 밖에서 GPU에 닿는 길을 찾았다. 기기에서 실행하지 않았다.
+
+**읽은 것.** WebGPU 명세 https://www.w3.org/TR/webgpu/ (앞 100,000자: `GPUFeatureName` 25개), WebNN 명세 https://www.w3.org/TR/webnn/ (앞 100,000자), Chrome의 Isolated Web Apps 소개 https://developer.chrome.com/docs/iwa/introduction , MDN의 네이티브 메시징 https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Native_messaging . WebCodecs와 WebXR의 명세는 열지 않았다.
+
+| 길 | 판단 | 근거 |
+| --- | --- | --- |
+| WebGPU의 선택 기능 | 같은 API 안의 확장이다. 새 출구가 아니다. 명세의 25개 가운데 `shader-f16`, `subgroups`, `subgroup-size-control`, `clip-distances`, `dual-source-blending`, `primitive-index`, 압축 텍스처 계열(`texture-compression-bc`, `etc2`, `astc`), `texture-formats-tier1/2`, `float32-filterable` 등이 8절의 빈칸 일부(f16, subgroup, ASTC와 ETC2, 형식)를 메운다. 기하 셰이더, 테셀레이션, 바인딩 배열(descriptor indexing), 여러 큐, 서브패스, f64에 해당하는 항목은 없다 | [문서] 명세 |
+| gpuweb의 제안(새 기능과 한도) | 명세에 아직 없는 것은 쓸 수 없다. 8절의 빈칸 가운데 무엇이 제안에 올랐는지는 이슈를 열지 못해 모른다 | [문서] 명세의 목록, 이슈는 확인하지 못함 |
+| WebNN | 신경망 그래프의 연산자만 돌리고, 명세가 사용자 정의 셰이더를 지원하지 않는다고 한다. CPU, GPU, NPU 가운데 장치는 브라우저가 고른다. 그래픽 경로가 되지 못한다 | [문서] |
+| WebCodecs | 영상과 소리의 인코딩과 디코딩을 하드웨어 코덱으로 맡기는 길이다. 그리기와 계산을 받지 못한다. 동영상 코덱은 D5의 별개 경로에서 쓸 수 있다 | [추론] 명세를 열지 않음 |
+| WebXR | 헤드셋에 그리는 길이고 그리기 자체는 WebGL이나 WebGPU로 한다 | [추론] 명세를 열지 않음 |
+| Chrome의 Isolated Web Apps | 서명한 묶음, 엄격한 CSP, Direct Sockets와 Controlled Frame 같은 높은 신뢰의 API가 더해지지만 GPU에 관한 항목은 소개에 없다. 지금은 관리되는 ChromeOS에만 설치된다고 적혀 있다 | [문서] 소개 문서 |
+| 확장의 네이티브 메시징 | 확장이 사용자가 따로 설치한 네이티브 프로그램을 stdio로 불러, 그 프로그램이 GPU를 쓴다. 웹 페이지의 길이 아니라 네이티브 호스트를 까는 길이다. Firefox와 Chrome에서 되고, Safari는 앱 번들 안의 확장 방식이라 다르다 | [문서] MDN, Safari는 [추론] |
+| 로컬 도우미(루프백 WebSocket) | 위와 같다. 설치할 수 있는 사용자는 DSA의 네이티브 호스트를 설치하는 편이 낫다(9절의 판단) | [추론] |
+
+**결론.** [추론] 웹 페이지가 GPU에 닿는 길은 WebGPU와 WebGL뿐이다. 다른 이름의 길(WebNN, WebCodecs, WebXR)은 특정한 일에 한정되고 일반 그리기를 받지 못한다. Isolated Web Apps는 GPU 길을 더하지 않는다. 브라우저를 벗어나는 길은 네이티브 프로그램을 따로 설치하는 것뿐이고, 그것은 브라우저 호스트가 아니다. 그래서 브라우저 호스트는 8절대로 WebGPU 위에서 가고, 빈칸은 호환 처리로 메운다(INTENT D40). 시간이 지나 WebGPU에 기능이 더해지면 8절의 표에서 호환 처리가 줄 뿐 구조는 바뀌지 않는다. 명세의 나머지 30만 자와 gpuweb 이슈는 읽지 않았다.
 
 ### 결정
 
