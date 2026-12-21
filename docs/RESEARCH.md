@@ -7693,3 +7693,29 @@ iOS 앱은 네이티브이므로 호스트 렌더러를 앱 프로세스에서 �
 - PWA 기반 Web Push 길을 선택 기능으로 넣는가. 설치 단계가 늘고 알림이 PWA의 이름으로 뜨는 한계가 있다.
 - FCM만 쓰는 앱의 알림이 iOS에서 닿지 않는 것을 받아들이는가(서버 없는 원칙의 결과).
 - ntfy 공용 서버를 기본 엔드포인트로 삼으려면 운영자와의 합의가 필요하다. 그 합의를 시도하는가, 아니면 PWA 길만 두는가.
+
+## R149. LineageOS를 게스트 이미지의 기반으로 쓰는가 (2026-12-22)
+
+Discord 사용자가 LineageOS 기반을 제안해서, Waydroid와 분리해 LineageOS 자체를 다시 판단했다. D18의 검토 대안은 "LineageOS(Waydroid 이미지)"를 한데 다뤘다. 방법은 LineageOS와 Waydroid 저장소의 소스와 커밋을 `gh api`로 읽고, LineageOS 블로그의 변경 기록을 대조한 것이다.
+
+### 1. 확인한 것
+
+| 항목 | 결과 | 출처 |
+|---|---|---|
+| 이미지를 만드는 방식 | DSA는 Google CI가 공개한 빌드 재료(`target_files`, `otatools`)를 빌드 번호와 SHA-256으로 고정해 받고, 고친 뒤 다시 서명한다. 소스에서 다시 빌드하는 것은 일부 프레임워크 모듈뿐이다. | D18, `subsystems/dsa/guest/image/inputs.json` |
+| LineageOS의 공개 빌드 재료 | 가상 기기용 `target_files`를 공개하지 않는다. 바꾸면 OS 전체를 소스에서 빌드해야 하고, D18이 예비 경로로만 남긴 방식이 된다. | LineageOS 저장소, 위키 |
+| 버전 지연 | Android 14~17 모두 AOSP 공개 뒤 약 넉 달 만에 나왔다(Android 17은 24.0, 2026-10-11). | LineageOS 블로그 Changelog 28~32 |
+| 가상 기기 대상 | `virtio_x86_64`, `virtio_arm64`가 있으나 LineageOS 스스로 공식 지원이 아니라고 하고 공식 빌드가 없다. QEMU/libvirt용이다. | Changelog 29, 32, `android_device_virt_*` |
+| 그래픽 | `drm_hwcomposer`, minigbm, Mesa(virgl, Intel)를 쓴다. 모두 AOSP와 freedesktop의 부품이고, 호스트 커널이 GPU를 직접 다루는 Linux DRM 호스트를 전제한다. DSA의 gfxstream 원격 렌더링과 맞지 않는다. | `virtio-common` `device-common.mk`, `BoardConfigCommon.mk` |
+| 더해 주는 기능 | 런처(Trebuchet), SystemUI 옵션, LiveDisplay, 프로필, 제스처 등. D6로 런처와 SystemUI를 빼는 DSA에는 쓸 곳이 없다. 데스크톱 창, 비율, PC 기기 표시 기능은 없다. | `lineage-sdk` `LineageSettings.java` (lineage-24.0) |
+| 제안된 기능 | 비율 고정 창(FR-57), PC 기기 선언(FR-17의 `pc`)은 DSA가 직접 구현했다. LineageOS에 재사용할 형태로 있는 것은 없다. | |
+| 옮겨야 할 패치 | 버전마다 `frameworks/base` 31개, `frameworks/native` 9~10개, `hardware/interfaces`, keymint. | `subsystems/dsa/guest/framework/patches` |
+| 이미 쓰는 곳 | 기본 앱(시계, 갤러리, 카메라, 음악, 녹음기 등)은 LineageOS 앱을 패치해 싣는다. | `apps/` |
+
+### 2. Waydroid는 따로
+
+Waydroid는 호스트와 Linux 커널을 함께 쓰는 LXC 컨테이너이고 Android 자신의 화면을 보여 주므로, 런처와 SystemUI가 갖춰진 완성 ROM이 필요해 LineageOS 이미지를 쓴다. DSA는 자기 커널을 쓰고 호스트가 셸이며 태스크마다 창을 띄우므로 이 이유가 해당하지 않는다(D21).
+
+### 3. 결정
+
+AOSP를 기반으로 유지한다. LineageOS로 바꾸면 소스 빌드, 넉 달의 지연, 패치 이전 비용이 생기고, 얻는 기능은 DSA가 걷어내는 셸 쪽이다. LineageOS는 지금처럼 기본 앱의 출처로 쓴다.
