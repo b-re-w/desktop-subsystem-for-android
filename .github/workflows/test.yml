@@ -249,7 +249,7 @@ jobs:
       - name: Install GTK 4, libadwaita and erofs-utils
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
+          bash "$GITHUB_WORKSPACE/.github/scripts/ci/apt-update.sh"
           sudo apt-get install -y libgtk-4-dev libadwaita-1-dev erofs-utils
 
       # Without `--all`: this workspace has no root package, so every member is checked, and
@@ -426,7 +426,7 @@ jobs:
           # A stalled download held the job for its whole 30 minutes: each try gets 5 minutes,
           # and man-db's trigger, the slowest part of an install on the runners, is skipped.
           echo 'man-db man-db/auto-update boolean false' | sudo debconf-set-selections
-          sudo apt-get update
+          bash "$GITHUB_WORKSPACE/.github/scripts/ci/apt-update.sh"
           for try in 1 2 3; do
             timeout 300 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y weston libxkbcommon0 dbus && break
             test "$try" -lt 3 || exit 1
@@ -513,7 +513,7 @@ jobs:
           # A stalled download held the job for its whole 30 minutes: each try gets 5 minutes,
           # and man-db's trigger, the slowest part of an install on the runners, is skipped.
           echo 'man-db man-db/auto-update boolean false' | sudo debconf-set-selections
-          sudo apt-get update
+          bash "$GITHUB_WORKSPACE/.github/scripts/ci/apt-update.sh"
           for try in 1 2 3; do
             timeout 300 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y libgtk-4-dev libadwaita-1-dev \
               gettext desktop-file-utils appstream weston && break
@@ -861,7 +861,7 @@ jobs:
       # (3.21, the version Ubuntu 24.04 ships).
       - name: Install protoc and the protobuf runtimes
         run: |
-          sudo apt-get update
+          bash "$GITHUB_WORKSPACE/.github/scripts/ci/apt-update.sh"
           sudo apt-get install -y --no-install-recommends \
             protobuf-compiler libprotobuf-dev libprotobuf-java default-jdk-headless g++
           protoc --version
@@ -963,7 +963,7 @@ jobs:
       # HALs' tests.
       - name: Install the protobuf runtime and libcrypto
         run: |
-          sudo apt-get update
+          bash "$GITHUB_WORKSPACE/.github/scripts/ci/apt-update.sh"
           sudo apt-get install -y --no-install-recommends libprotobuf-dev libssl-dev g++
 
       - name: Test the guest hwcomposer's task rules

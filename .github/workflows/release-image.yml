@@ -379,7 +379,7 @@ jobs:
 
       - name: Install ccache
         run: |
-          sudo apt-get update
+          bash "$GITHUB_WORKSPACE/.github/scripts/ci/apt-update.sh"
           sudo apt-get install -y --no-install-recommends ccache
           ccache --version | head -1
 
@@ -972,7 +972,7 @@ jobs:
 
       - name: Install the disk tools
         run: |
-          sudo apt-get update
+          bash "$GITHUB_WORKSPACE/.github/scripts/ci/apt-update.sh"
           sudo apt-get install -y --no-install-recommends gdisk qemu-utils
 
       - name: Restore the Android keys
