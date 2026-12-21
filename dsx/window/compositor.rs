@@ -61,6 +61,7 @@
 //! the picture-in-picture windows through XWayland where the desktop has no layer shell.
 //! [`clip_formats`] says which of a desktop's clipboard formats carry text and images.
 
+pub mod aspect;
 #[cfg(windows)]
 #[path = "compositor/background.mingw.rs"]
 pub mod background;

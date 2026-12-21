@@ -2521,6 +2521,88 @@ mod tests {
             .collect()
     }
 
+    fn shapes(changes: &[WindowChange]) -> Vec<WindowChange> {
+        changes
+            .iter()
+            .filter(|change| matches!(change, WindowChange::Aspect { .. }))
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn fr57_turning_the_window_turns_its_ratio() {
+        use dsx_window::compositor::aspect::Aspect;
+        use TaskOrientation::{Landscape, Unspecified};
+        let now = Instant::now();
+        let portrait = Aspect::of((720, 1280));
+        let landscape = portrait.map(Aspect::turned);
+        let game = |width, height, orientation| {
+            TaskEvent::Updated(Task {
+                non_resizeable: true,
+                orientation,
+                max_width: 4096,
+                max_height: 2304,
+                ..task(5, "Game", width, height)
+            })
+        };
+        // The window of an app that cannot be resized keeps the shape it opens at.
+        let mut windows = TaskWindows::new();
+        let changes = windows.apply(&game(720, 1280, Unspecified));
+        assert_eq!(
+            shapes(&changes),
+            vec![WindowChange::Aspect {
+                task_id: 5,
+                aspect: portrait,
+            }]
+        );
+        windows.reconfigures(now);
+        windows.window_room(5, (3000, 2000));
+        // The user turns it from its menu: its client area lies on its side, and so does the
+        // shape it keeps.
+        let changes = windows.turn_window(5);
+        assert_eq!(
+            turns(&changes),
+            vec![WindowChange::Turn {
+                task_id: 5,
+                width: 1280,
+                height: 720,
+            }]
+        );
+        assert_eq!(
+            shapes(&changes),
+            vec![WindowChange::Aspect {
+                task_id: 5,
+                aspect: landscape,
+            }]
+        );
+        // The guest takes the turned size; the shape stays turned.
+        windows.window_resized(5, (1280, 720), now);
+        assert!(shapes(&windows.apply(&game(1280, 720, Unspecified))).is_empty());
+        // Maximized or snapped, the window keeps the size the desktop gave it: no turn.
+        windows.window_held(5, true);
+        assert!(windows.turn_window(5).is_empty());
+
+        // An activity locked to the other orientation turns the window, and its shape with it.
+        let mut windows = TaskWindows::new();
+        windows.apply(&game(720, 1280, Unspecified));
+        windows.reconfigures(now);
+        let changes = windows.apply(&game(720, 1280, Landscape));
+        assert_eq!(turns(&changes).len(), 1, "{changes:?}");
+        assert_eq!(
+            shapes(&changes),
+            vec![WindowChange::Aspect {
+                task_id: 5,
+                aspect: landscape,
+            }]
+        );
+
+        // An app that can be resized has a window of any shape, which does not turn.
+        let mut windows = TaskWindows::new();
+        let changes = windows.apply(&updated(6, "Notes"));
+        assert!(shapes(&changes).is_empty(), "{changes:?}");
+        assert!(windows.turn_window(6).is_empty());
+    }
+
     #[test]
     fn fr30_an_activity_with_another_fixed_orientation_turns_the_window() {
         use crate::tasks::FullScreenRequest::None as Asks;

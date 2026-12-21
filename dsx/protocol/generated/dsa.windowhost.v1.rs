@@ -465,16 +465,6 @@ pub struct SetCaptionBack {
     #[prost(bool, tag = "2")]
     pub back: bool,
 }
-/// Window manager to window host: the colour the app gives the task as its own, as 0xAARRGGBB
-/// (0 when it has none). The title bar's key map buttons take their accent from it, and the
-/// system's accent while it is 0. Sent when the window opens and whenever the colour changes.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct SetAppColor {
-    #[prost(int32, tag = "1")]
-    pub task_id: i32,
-    #[prost(fixed32, tag = "2")]
-    pub color: u32,
-}
 /// Window manager to window host: what the app's windows offer in their system menu. Sent
 /// after Attached, and again when the app changes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -605,6 +595,22 @@ pub struct SetWindowMode {
     /// released brings it out there, and Esc takes it away.
     #[prost(bool, tag = "4")]
     pub top_edge_reveal: bool,
+}
+/// Window manager to window host: the shape the window's client area keeps, `width` by
+/// `height`, while its task's app cannot be resized. The window then changes size only from its
+/// corners, at this ratio, takes the largest size of it in the middle of the area it is
+/// maximised or snapped to, and its menu offers to turn it between portrait and landscape
+/// (MENU_ACTION_TURN). 0 by 0: the window has any shape, as every window has until it is told
+/// otherwise. Sent whenever the shape changes: the app's top activity can or cannot be resized
+/// from now on, or the window turned.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetWindowAspect {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint32, tag = "2")]
+    pub width: u32,
+    #[prost(uint32, tag = "3")]
+    pub height: u32,
 }
 /// Window manager to window host: the window opened for task `task_id` shows task
 /// `shown_task_id` from now on. After a GPU reset an app's task can end and the app start
@@ -886,7 +892,7 @@ pub mod envelope {
         #[prost(message, tag = "75")]
         WindowCovered(super::WindowCovered),
         #[prost(message, tag = "76")]
-        SetAppColor(super::SetAppColor),
+        SetWindowAspect(super::SetWindowAspect),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.
@@ -1132,6 +1138,9 @@ pub enum MenuAction {
     OpenByDefault = 3,
     /// The app's page in DSA's settings.
     AppInfo = 4,
+    /// Turn the window between portrait and landscape: offered only while its app cannot be
+    /// resized (SetWindowAspect).
+    Turn = 5,
 }
 impl MenuAction {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -1145,6 +1154,7 @@ impl MenuAction {
             Self::AspectRatio => "MENU_ACTION_ASPECT_RATIO",
             Self::OpenByDefault => "MENU_ACTION_OPEN_BY_DEFAULT",
             Self::AppInfo => "MENU_ACTION_APP_INFO",
+            Self::Turn => "MENU_ACTION_TURN",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -1155,6 +1165,7 @@ impl MenuAction {
             "MENU_ACTION_ASPECT_RATIO" => Some(Self::AspectRatio),
             "MENU_ACTION_OPEN_BY_DEFAULT" => Some(Self::OpenByDefault),
             "MENU_ACTION_APP_INFO" => Some(Self::AppInfo),
+            "MENU_ACTION_TURN" => Some(Self::Turn),
             _ => None,
         }
     }

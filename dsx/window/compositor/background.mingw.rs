@@ -1406,10 +1406,8 @@ pub mod win {
         }
     }
 
-    /// The taskbar's theme, from `SystemUsesLightTheme` (Windows' "default app mode" is separate).
-    use crate::stack_tray::TrayBadge;
-
-    fn taskbar_theme() -> crate::tray_icon::TaskbarTheme {
+    /// Whether the taskbar uses the light theme (Windows' "default app mode" is separate).
+    fn taskbar_is_light() -> bool {
         use windows_sys::Win32::System::Registry::{
             RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD,
         };
@@ -1429,7 +1427,7 @@ pub mod win {
                 &mut size,
             )
         };
-        crate::tray_icon::TaskbarTheme::from_system_uses_light_theme((status == 0).then_some(value))
+        status == 0 && value == 1
     }
 
     /// An icon of the notification area's size from the app's PNG, else the program's own icon
