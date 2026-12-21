@@ -57,6 +57,9 @@ struct CpuLayer {
     BufferRef buffer;
     // The layer's buffer changed since the last copy pass: it holds a new picture.
     bool fresh = false;
+    // Where a fresh picture differs from the one before it, in buffer rows, when known.
+    dsx::RowBand damage;
+    bool damageKnown = false;
     UniqueFd acquireFence;
 };
 
@@ -110,6 +113,8 @@ class TaskComposer {
     // returns once the host holds it: SurfaceFlinger draws its client layers from them next,
     // and the host composes the others.
     void uploadCpuWritten(std::vector<CpuLayer>& layers);
+    // Layer `id` was destroyed: what is kept of its damage goes.
+    void forgetLayer(int64_t id);
     // Returns once the host has finished with every frame handed over.
     void drain();
 
