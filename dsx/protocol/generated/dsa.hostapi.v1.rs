@@ -1967,6 +1967,11 @@ pub struct Task {
     /// window draws no icon cell, and that place is the app's controls or the drag area.
     #[prost(bool, tag = "41")]
     pub title_bar_contract_forced: bool,
+    /// Whether the task's top activity cannot be resized (see the control protocol's
+    /// TaskUpdated.non_resizeable): its window changes size only from its corners, keeping its
+    /// shape, and turns between portrait and landscape.
+    #[prost(bool, tag = "42")]
+    pub non_resizeable: bool,
 }
 /// An app overlay window: a window an app adds over other apps with Android's "display over
 /// other apps" permission, such as floating lyrics or a chat head. A window manager shows it in

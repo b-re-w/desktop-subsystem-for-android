@@ -188,6 +188,14 @@ pub struct TaskUpdated {
     /// it from its own list, because a task keeps what it started with after the list changes.
     #[prost(bool, tag = "41")]
     pub title_bar_contract_forced: bool,
+    /// Whether the task's top activity cannot be resized: its resize mode is unresizeable
+    /// (ActivityInfo.resizeMode RESIZE_MODE_UNRESIZEABLE, from resizeableActivity="false"), or it
+    /// declares a smallest or largest aspect ratio. Read from what the activity declares, so the
+    /// developer option that forces every activity resizeable does not hide it. The host then lets
+    /// the window change size only from its corners, keeping its shape, and turn between portrait
+    /// and landscape. False when the agent cannot read it.
+    #[prost(bool, tag = "42")]
+    pub non_resizeable: bool,
 }
 /// An app overlay window: a window an app adds over other apps with the "display over other
 /// apps" permission (SYSTEM_ALERT_WINDOW), such as floating lyrics, a chat head or a screen
