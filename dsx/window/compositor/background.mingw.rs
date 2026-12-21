@@ -1406,8 +1406,10 @@ pub mod win {
         }
     }
 
-    /// Whether the taskbar uses the light theme (Windows' "default app mode" is separate).
-    fn taskbar_is_light() -> bool {
+    /// The taskbar's theme, from `SystemUsesLightTheme` (Windows' "default app mode" is separate).
+    use crate::stack_tray::TrayBadge;
+
+    fn taskbar_theme() -> crate::tray_icon::TaskbarTheme {
         use windows_sys::Win32::System::Registry::{
             RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD,
         };
@@ -1427,7 +1429,7 @@ pub mod win {
                 &mut size,
             )
         };
-        status == 0 && value == 1
+        crate::tray_icon::TaskbarTheme::from_system_uses_light_theme((status == 0).then_some(value))
     }
 
     /// An icon of the notification area's size from the app's PNG, else the program's own icon
@@ -1481,7 +1483,7 @@ pub mod win {
     /// the size of the notification area for `window`, drawn for the taskbar's current theme;
     /// the default application icon when it cannot be read. The caller destroys it unless it
     /// is the default one, which the flag says.
-    pub fn own_icon(window: HWND, png: fn(u32, bool) -> Option<Vec<u8>>) -> (HICON, bool) {
+    pub fn own_icon(window: HWND, png: &dyn Fn(u32, bool) -> Option<Vec<u8>>) -> (HICON, bool) {
         let size = small_icon_size(window);
         let pixels = crate::compositor::png::Decoder::new()
             .ok()

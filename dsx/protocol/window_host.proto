@@ -430,6 +430,14 @@ message SetCaptionBack {
   bool back = 2;
 }
 
+// Window manager to window host: the colour the app gives the task as its own, as 0xAARRGGBB
+// (0 when it has none). The title bar's key map buttons take their accent from it, and the
+// system's accent while it is 0. Sent when the window opens and whenever the colour changes.
+message SetAppColor {
+  int32 task_id = 1;
+  fixed32 color = 2;
+}
+
 // Window manager to window host: what the app's windows offer in their system menu. Sent
 // after Attached, and again when the app changes.
 message AppMenu {
@@ -749,5 +757,6 @@ message Envelope {
     WindowKeysAnswered window_keys_answered = 73;
     PadInput pad_input = 74;
     WindowCovered window_covered = 75;
+    SetAppColor set_app_color = 76;
   }
 }

@@ -44,8 +44,8 @@ use crate::compositor::x11_pip::MenuInput;
 use crate::key_map::{MapEnd, MapShortcut};
 use crate::key_map_windows::{EditorMenu, EditorMenuEntry};
 use crate::program_names::names;
+use crate::ui_text::key_map::key_map_text;
 use dsx_base::png::{self, Rgba};
-use dsx_base::ui_text::key_map::key_map_text;
 
 /// The user data of the menu's surfaces, which no task's window has.
 #[derive(Debug, Clone, Copy)]
