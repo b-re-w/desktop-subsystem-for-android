@@ -81,7 +81,7 @@ INTENT D1의 구조(커널 프로세스와 앱별 격리 칸)를 이 순서로 �
 | B3, B7 | 코드가 들어갔다(PR 1812). 커널 경로의 부팅이 이 모양을 쓰게 하는 일은 B8에 있다. VM 사용자의 `/data` 옮기기는 `develop`에 두지 않고 v1의 마지막 판으로 간다(아래 V1) |
 | B4, B5, B6 | 끝났다(B4: PR 1772~1799, 1869, 1871. B5: PR 1815, 1821. B6: PR 1811, 1875) |
 | B8 | 진행 중(에이전트). 디스크 복사와 커널 경로 부팅(PR 1877, 1879)과 모든 프로세서 묶음(PR 1887)이 들어갔다. 실행 파일 이름, 설치, 공유 폴더, 이미지와 부팅 시험, 로그 읽기, 공유 메모리 연결, VM 경로 삭제가 PR 1880~1890에 열려 있다. `/data` 옮기기(PR 1884)는 `develop`에 들이지 않는다. v2에는 필요 없는 코드이므로 V1에서 `preview-v1`용으로 다시 만든다 |
-| B9, B11, B12, B13 | B8 뒤 |
+| B9, B11, B12, B13, B14 | B8 뒤 |
 | B10 | Linux 호스트의 커널 프로세스, 게스트 프로세스, 컨테이너, 장치, 네트워크가 들어갔다(PR 1836~1876). macOS는 격리 칸과 arm64 커널까지 들어갔고(PR 1835, 1854), 커널은 4 KiB 쪽 그대로 돌고 커널 안 매핑만 16 KiB 단위로 맞춘다(2026-12-20 소유자 결정, R144). WebAssembly는 시작하지 않았다 |
 
 작업 하나가 병합될 때마다 그 PR이 이 표를 고친다.
@@ -149,6 +149,7 @@ INTENT D1의 구조(커널 프로세스와 앱별 격리 칸)를 이 순서로 �
 | B11 AI 에이전트 | 앱 하나의 스크린샷(그 태스크의 버퍼만 읽는다. 가려진 창도 찍고, `FLAG_SECURE` 창은 검은 화면), 트리 읽기(같은 노드는 같은 id, 두 좌표계와 배율), 입력(끌기, 밀기, 여러 손가락, 마우스 이동, 휠, 오른쪽 클릭, 텍스트), 이것들을 로컬 API와 `dsa` 명령(`--json`)으로, MCP 서버, 안전(앱별 허락, 에이전트 입력의 표시와 기록, 소유자가 멈추기). 규칙은 `dsx/`에 두고 UIA(macOS는 AX) 연결만 플랫폼마다. A1, A2 뒤 | SPEC FR-45의 수용 기준 | 없음 |
 | B12 터미널 통합 | Windows Terminal의 프로필 등록(JSON 프래그먼트 확장), `dsa shell`로 열리는 게스트 셸, 설치할 때 넣고 제거할 때 지우기. 제어 채널을 쓰고 adb를 거치지 않는다. B8 뒤 | SPEC FR-46의 수용 기준 | 없음 |
 | B13 태스크 프레임을 창에 복사 없이 보이기 | 지금은 hwcomposer가 태스크의 레이어를 호스트로 보내면 렌더러(`dsa-gfx`)가 태스크마다 ColorBuffer 하나에 합성하고, 그 ColorBuffer를 공유 텍스처로 창 호스트에 넘긴다. 창 호스트는 공유 텍스처를 자기 스왑체인에 GPU로 한 번 더 복사한 뒤 present한다("창 호스트가 공유 텍스처에서 복사를 끝냈다는 답"은 RESEARCH의 "앱이 프레임을 끝낸 뒤 화면에 닿기까지 (FR-5)" 절, `subsystems/dsa/guest/hwcomposer/src/task_composer.cpp`의 "the host was still copying its last frame out of this ColorBuffer into its window"). 창마다 스왑체인 버퍼 2~3개(1024x1536 창이면 12~18 MiB)가 따로 있다(RESEARCH 메모리 조사 6번, "바꿀 것을 찾지 못했다"). 할 일: 프레임마다의 GPU 복사 한 번과 창마다의 스왑체인 버퍼를 없앤다(SPEC FR-58). Windows는 Composition Swapchain API다. 창 관리자가 태스크의 텍스처(창마다 최대 셋을 돌려 쓴다)를 `IPresentationManager::AddBufferFromResource`로 올리고, 창 호스트가 보이는 표면 핸들에 그 텍스처 자체를 present한다. 렌더러는 버퍼의 available 이벤트가 온 텍스처에만 쓴다. `IsPresentationSupported`가 거짓이거나 등록이 거부되면 지금의 스왑체인 복사로 되돌아간다. `CreateSwapChainForCompositionSurfaceHandle`로 렌더러가 직접 그리는 길은 쓰지 않는다: 렌더러는 Vulkan(gfxstream)으로 그리고, 그 스왑체인의 버퍼는 공유할 수 없어 Vulkan이 들여올 수 없다. macOS는 창의 레이어가 렌더러의 IOSurface를 `contents`로 직접 보인다. Linux는 이미 dma-buf를 Wayland `zwp_linux_dmabuf_v1`로, X11 picture-in-picture는 DRI3 pixmap으로 넘겨 복사가 없다. 정책은 core에 두고 표면 연결만 플랫폼 파일에 둔다. 지킬 것: 렌더러가 죽어도 창은 마지막 화면을 보인다(INTENT D29), 크기 변경과 창 동작(AGENTS "Window behaviour changes": 한 번에 에이전트 하나, 1.0.0 기준 비교), GPU 리셋 복구(INTENT D28). B8 뒤 | 프레임당 GPU 시간과 창당 GPU 메모리를 바꾸기 전후로 재어 기록한다. 창당 스왑체인 버퍼가 없어지고, 위의 지킬 것이 PC에서 1.0.0과 같다 | 없음 |
+| B14 게스트 vsync를 호스트 화면에 맞추기 | 게스트 디스플레이에는 하드웨어가 없어 hwcomposer의 타이머(`vsync_thread.cpp`)가 vsync를 대신하고, 그 위상은 호스트 모니터의 수직 귀선과 무관하다. 앱의 프레임이 호스트 합성기의 마감 직후에 닿으면 한 주기를 더 기다린다. 할 일: 호스트가 프레임을 실제로 보인 시각을 OS의 사건으로 받아 게스트 타이머의 위상을 맞춘다(SPEC FR-60). Windows는 present 통계(DXGI `SyncQPCTime`과 `SyncRefreshCount`, Composition Swapchain의 표시 시각), Linux는 `wp_presentation`, macOS는 창의 `CADisplayLink`다. 기준 창 고르기와 "위상이 바뀔 때만 보내기"는 core에 둔다. 게스트는 보고 사이에 지금처럼 주기로 돈다 | PC에서 입력 추적의 `app.shown`으로 프레임 간격 분포와 입력에서 화면까지의 지연을 바꾸기 전후로 재어 기록한다 | 없음 |
 
 게스트가 보는 것은 호스트 자체다(FR-54): 장치는 B8에서 맞춘다. B8은 A3이 끝나 있어야 한다.
 
