@@ -3060,6 +3060,7 @@ Pemicu {5}, {6}</value>
   </data>
   <data name="GamesDesign_arcade" xml:space="preserve">
     <value>Arkade</value>
+  </data>
   <data name="Identity_pc" xml:space="preserve">
     <value>Nyatakan sebagai PC</value>
   </data>

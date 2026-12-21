@@ -3060,6 +3060,7 @@ DSA 不会附带或转发 Widevine。</value>
   </data>
   <data name="GamesDesign_arcade" xml:space="preserve">
     <value>街机</value>
+  </data>
   <data name="Identity_pc" xml:space="preserve">
     <value>声明为 PC</value>
   </data>

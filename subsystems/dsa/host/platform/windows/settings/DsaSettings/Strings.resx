@@ -3061,6 +3061,7 @@ Triggers {5}, {6}</value>
   </data>
   <data name="GamesDesign_arcade" xml:space="preserve">
     <value>Arcade</value>
+  </data>
   <data name="Identity_pc" xml:space="preserve">
     <value>Declare as a PC</value>
   </data>
