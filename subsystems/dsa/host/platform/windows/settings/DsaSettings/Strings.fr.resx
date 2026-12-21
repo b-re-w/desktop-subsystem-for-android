@@ -3022,4 +3022,16 @@ Gâchettes {5}, {6}</value>
   <data name="Allowlist_BadSha256" xml:space="preserve">
     <value>Le SHA-256 d'un certificat compte 64 chiffres hexadécimaux (0 à 9 et A à F), avec ou sans deux-points.</value>
   </data>
+  <data name="Identity_pc" xml:space="preserve">
+    <value>Déclarer comme PC</value>
+  </data>
+  <data name="Identity_PcFollowsComputer" xml:space="preserve">
+    <value>Par défaut : suit cet ordinateur</value>
+  </data>
+  <data name="Identity_Changed" xml:space="preserve">
+    <value>Modifié</value>
+  </data>
+  <data name="Identity_pc_Description" xml:space="preserve">
+    <value>Les applications compatibles PC proposent des dispositions pour souris et clavier, le survol et les menus du clic droit.</value>
+  </data>
 </root>
