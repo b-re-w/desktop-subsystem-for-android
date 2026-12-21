@@ -7222,3 +7222,188 @@ B10은 macOS(Apple silicon)에서 커널을 커널 프로세스로, Android 프�
 DSA와 다른 점: DSA는 진짜 커널, ART, system_server, binder를 쓰고 실제 앱 전부를 목표로 하며, 격리는 SELinux, 격리 칸, AppContainer의 세 겹이다. apksim은 앱 UI와 로직을 빨리 시험하는 개발 도구다.
 
 결정: 구조는 가져오지 않는다. 두 가지는 B9 메모리 확인 때 DSA의 ART 설정과 비교한다. 쉬는 앱의 힙을 몇 초 뒤 OS에 돌려주는 정리, 그리고 비트맵 같은 네이티브 할당을 GC에 알려 비트맵이 많은 목록의 최고 메모리를 낮춘 일(2.6~8.5 GB에서 약 0.5 GB)이다.
+
+## R146. iOS 호스트: WebAssembly 호스트를 네이티브 앱의 WKWebView 안에서, 그리고 WebAssembly 경로의 성능과 격리 (2026-12-21)
+
+**질문.** 소유자가 2026-12-21에 iOS 호스트의 모양을 정했다(INTENT D40). 사이드로딩 JIT 판과 원격 모양(R76 2.4)은 하지 않고, WebAssembly 호스트를 App Store의 네이티브 앱 안(WKWebView)에서 돌려 Android 태스크 하나를 앱 하나처럼 보이게 한다. 이 길이 필요한 속도로 서는지, 넘을 수 없는 한계가 무엇인지, 무엇을 만들어야 하는지 묻는다. 같은 날 소유자의 요청으로 브라우저 호스트와 iOS 앱 호스트에 함께 쓰이는 WebAssembly 경로의 성능을 올릴 길(6절)과, WebAssembly를 격리 칸처럼 쓰는 대응(7절)도 찾았다.
+
+**기준과 방법.** 2026-12-21. 기기에서 실행하지 않았고 코드를 쓰지 않았다. 웹 페이지는 WebFetch로 전체를 열거나(App Review Guidelines, WebKit 블로그의 Safari 26과 27 글, WebKit 버그 300538), 검색 결과의 발췌로 읽었다(그 밖). 근거 표시는 R76과 같다: [문서] 공식 문서, 소스, 버그 트래커, [보도] 포럼과 2차 자료, [추론] 읽은 것에서 이끌어 낸 것. 대상 판은 iOS/iPadOS 26.x(Safari 26.0~26.6)와 Safari 27 베타다.
+
+**읽은 것.**
+
+- App Review Guidelines 2.5.2, 2.5.6, 4.7, 4.7.1~4.7.5: https://developer.apple.com/app-store/review/guidelines/ (2026-12-21에 연 판).
+- WebKit 블로그: Safari 26 베타 https://webkit.org/blog/16993/news-from-wwdc25-web-technology-coming-this-fall-in-safari-26-beta/ , Safari 27 베타 https://webkit.org/blog/17967/news-from-wwdc26-webkit-in-safari-27-beta/ , Safari 26.6 https://webkit.org/blog/18178/webkit-features-for-safari-26-6/ , Safari 26.2와 26.4 릴리스 노트(발췌).
+- WebKit 소스 `Source/WebKit/Scripts/process-entitlements.sh`(https://webkit.googlesource.com/WebKit/+/45249b19c12d1b35861209062b2b19bc3a714a9c/Source/WebKit/Scripts/process-entitlements.sh), 변경 r164758(https://trac.webkit.org/r164758), WebKit 버그 184485.
+- WebKit 버그 300538 Memory64(https://bugs.webkit.org/show_bug.cgi?id=300538), 229559 COOP/COEP의 `SharedArrayBuffer`(https://bugs.webkit.org/show_bug.cgi?id=229559), 215407(사용자 정의 스킴의 교차 요청), 279949(꼬리 호출).
+- 수명과 메모리: 보이지 않는 WKWebView의 일시 정지를 설명한 WebKit 버그, Apple 개발자 포럼 64150, 111247(백그라운드 JavaScript), 823061(WebContent jetsam), 795083(iOS 26 사용자 정의 스킴).
+- 성능: Jangda 외 "Not So Fast: Analyzing the Performance of WebAssembly vs. Native Code"(USENIX ATC 2019, https://arxiv.org/abs/1901.09056), CheerpX(https://labs.leaningtech.com/cheerpx , https://labs.leaningtech.com/blog/cx-10), container2wasm(https://medium.com/nttlabs/container2wasm-2dd90a18cc9a), FOSDEM 2025 "Running QEMU inside browser" 슬라이드, caniuse의 relaxed SIMD와 꼬리 호출 쪽, R76의 unkernel, v86, Twoyi Web 기록.
+
+### 1. 왜 Safari와 WKWebView는 JIT를 하는가
+
+- [문서] iOS에서 JIT는 코드 서명 권한 `dynamic-codesigning`이 있는 프로세스만 할 수 있다. WebKit의 `process-entitlements.sh`는 iOS 계열에서 WebContent 프로세스(`com.apple.WebKit.WebContent`)에 이 권한을 준다. r164758(2014)이 웹 프로세스에 처음 넣었다. 이 권한은 Apple이 서명한 시스템 프로세스에 붙고 서드파티 앱에는 주지 않는다.
+- [문서] WKWebView는 페이지를 앱 프로세스가 아니라 따로 뜬 WebContent 프로세스에서 돌린다. 그래서 앱 자신은 JIT를 못 하지만, 앱이 띄운 웹 콘텐츠의 JavaScript와 WebAssembly는 Safari와 같은 시스템 WebContent 프로세스에서 JIT로 돈다. 2.5.6은 웹을 다루는 앱에 WebKit을 쓰라고 하므로 이 길은 규칙 안이다.
+- [추론] WebAssembly의 계층(Safari 26의 제자리 해석기, BBQ, OMG)은 WebContent 안의 JavaScriptCore가 정한다. WKWebView만 다른 설정을 받는다는 기록은 찾지 못했다. 기기에서 계산 시험으로 확인한다. Lockdown 모드에서는 JIT가 꺼진다.
+
+결론: 앱 프로세스에는 JIT가 필요 없다. JIT가 필요한 커널과 게스트 코드의 실행은 모두 WebAssembly이므로 WebContent에서 JIT를 받는다.
+
+### 2. 한계
+
+| 항목 | 찾은 것 | 영향 |
+| --- | --- | --- |
+| `SharedArrayBuffer`, 스레드 | [문서] WebKit 버그 229559가 COOP/COEP에서 `SharedArrayBuffer`를 켰다(해결). [보도] `WKURLSchemeHandler`의 응답 헤더로 `crossOriginIsolated`가 참이 되는지 공식 기록을 찾지 못했다. iOS 26 초기 베타에서 사용자 정의 스킴과 스크립트가 WebContent를 끝내던 문제는 베타 5에서 고쳐졌다(포럼 795083) | 여러 vCPU와 7절의 프로세스마다 Worker의 전제다. 안 되면 앱 안의 루프백 HTTP 서버로 헤더를 준다 [추론] |
+| Memory64와 4 GiB | [문서] WebKit 버그 300538은 2026-12-21에도 `NEW`이고 담당자가 없다. 2026-02-28 댓글은 Memory64가 WebKit에 남은 유일한 5단계 기능이라고 적는다. Safari 27 베타 글에도 없다 | wasm32 메모리 하나는 4 GiB가 상한이다. 7절처럼 프로세스마다 메모리를 나누면 프로세스 하나의 상한이 된다 |
+| JSPI | [문서] Safari 27 베타(WWDC26)에서 들어왔다 | unkernel의 작업 전환 전제다. iOS 앱 호스트의 최저 판은 iOS 27이 된다 [추론] |
+| WebGPU | [문서] Safari 26에서 iOS와 iPadOS에 나왔다. WKWebView에서도 켜지는지는 블로그가 말하지 않는다 | Vulkan 경로는 Q19(열림)에 달렸다 |
+| 저장소 | [추론] WKWebView의 데이터는 앱 컨테이너 안의 `WKWebsiteDataStore`에 남는다. 네이티브 앱이라 `/data`를 앱의 파일로 두고 메시지로 넘기는 길도 있다 | 브라우저 탭처럼 지워질 걱정은 작다 |
+| 메모리(jetsam) | [보도] iPhone 17 Pro(12 GB)에서 WebContent가 `ActiveHard` 2048 MB에서 jetsam으로 끝났다는 보고가 하나 있다(iOS 26.3, 포럼 823061). iPad는 더 넉넉하다고 적는다. 공식 기기별 값은 없다 | 4 GiB보다 먼저 닿는 상한이다. iPhone에서는 Android 전체가 약 2 GB 안에 들어야 한다 |
+| 화면에 없을 때 | [문서] 보이지 않는 WKWebView의 프로세스는 전력 때문에 일시 정지되고, 뷰 계층에 있으며 화면에 일부라도 보여야 멈추지 않는다(WebKit 버그 설명). [보도] 앱이 백그라운드로 가면 몇 초 뒤 JavaScript가 멈춘다(포럼 64150, 111247) | 앱이 보이는 동안 Android가 켜져 있고, 앱이 뒤로 가면 멈춘다. 브라우저 탭을 닫으면 꺼지는 것과 같은 모양이고 Q18의 결정에 맞는다. 돌아올 때 게스트 시계를 호스트 시계에 맞춘다 |
+
+### 3. App Review
+
+- [문서] 2.5.2는 앱의 기능을 더하거나 바꾸는 코드를 내려받아 실행하는 것을 막는다. 4.7은 바이너리에 없는 "HTML5와 JavaScript 미니 앱과 미니 게임"과, PC 에뮬레이터 앱이 게임을 내려받는 것을 허락한다. 4.7.2는 그 소프트웨어에 네이티브 API를 Apple의 허락 없이 내놓지 못하게 하고, 4.7.4는 제공하는 소프트웨어의 목록과 universal link를, 4.7.1은 신고와 차단 수단을 요구한다.
+- [추론] DSA는 Android 시스템 이미지를 WebKit 안에서 돌리고, 사용자가 자기 APK를 넣는다. 가장 가까운 규칙은 "PC 에뮬레이터"다(UTM SE 승인, R76 2.3). 4.7.2 때문에 카메라와 위치는 WebKit의 웹 API(getUserMedia, Geolocation)로 게스트에 잇고, 앱의 네이티브 메시지 다리는 창과 수명 같은 앱 자신의 일에만 쓰는 편이 심사에 안전하다. 승인은 심사 전에 확정할 수 없다.
+
+### 4. 태스크 하나를 앱 하나처럼
+
+- [문서] iPadOS는 `UIScene`마다 창 하나를 준다(R76 2.5, iPadOS 26의 창 모드와 Stage Manager). [추론] Android 태스크마다 `UIScene` 하나를 열고 그 장면이 태스크 하나를 그린다. 장면의 제목과 `NSUserActivity`가 태스크의 이름이다. 장면마다 아이콘은 바꿀 수 없다.
+- [추론] 게스트 커널은 하나여야 하므로 커널은 WebContent 하나에 두고, 다른 장면은 그 화면을 받아 그리기만 한다. 보이지 않는 뷰는 멈추므로(2절) 커널을 가진 뷰를 늘 보이는 장면에 붙여 두는 방법(예: 맨 앞 장면으로 옮겨 붙이기)을 정해야 한다. 이것이 이 길의 가장 큰 설계 일이다.
+- [추론] 홈 화면: App Intents와 App Shortcuts로 Android 앱마다 "열기" 동작을 내놓는다. 홈 화면 아이콘을 앱이 스스로 만들지는 못하고 사용자가 단축어로 둔다. iPhone은 창이 하나라 앱 안의 태스크 전환기가 필요하다.
+
+### 5. 답
+
+- **이 길은 선다.** [추론] 앱은 JIT가 필요 없고, WebAssembly는 Safari와 같은 WebContent에서 JIT로 돈다. 사이드로딩 없이 App Store로 낼 수 있는 길이다.
+- **넘을 수 없는 한계:** wasm32의 4 GiB(WebKit에 Memory64가 없다), iPhone에서 WebContent의 약 2 GB jetsam([보도], 한 건), 앱이 화면에 없으면 Android가 멈춤, 앱 프로세스에서 JIT 불가, 장면마다 아이콘 불가, JSPI 때문에 iOS 27 이상.
+- **만들 것:** WebAssembly 호스트(FR-50) 자체, 그것을 싣는 iOS 앱(WKWebView, COOP/COEP를 주는 로컬 스킴이나 루프백 서버, 데이터 저장), 태스크마다 `UIScene`, 커널을 가진 WebContent 하나와 화면을 나눠 받는 장면들, App Intents로 앱마다 열기, iPhone의 태스크 전환기, 4.7.1과 4.7.4의 목록과 신고 수단.
+- **첫 실험(기기에서):** WKWebView에서 `crossOriginIsolated`, `WebAssembly.Suspending`, WebGPU가 있는지, wasm 계산의 속도가 Safari와 같은지, 메모리를 늘려 jetsam이 오는 값을 iPhone과 iPad에서 잰다.
+
+### 6. WebAssembly 경로의 성능을 올리는 길 (브라우저와 iOS 앱 공통)
+
+#### 6.1 게스트 기계어를 어떻게 돌리나
+
+| 방식 | 예 | 찾은 수치 |
+| --- | --- | --- |
+| 해석 | unkernel의 kwemu(aarch64 사용자 공간을 커널 안에서 해석, R76 3.1) | [보도] 시스템 콜 경로는 빠르다(fork+exit+wait 약 57~60 µs, 네이티브 약 70~73 µs). 순수 계산은 "더 느리다"고만 적고 배수는 없다 |
+| 실행 중 번역(게스트 코드를 wasm 모듈로 만들어 엔진의 JIT에 넘김) | CheerpX/WebVM(해석기와 JIT 두 단, 뜨거운 x86 코드를 새 wasm 모듈로), v86(x86을 실행 중 wasm으로), QEMU-wasm(TCG가 wasm을 만듦, container2wasm의 `--to-js`) | [문서] CheerpX와 v86의 네이티브 대비 공식 배수를 찾지 못했다. [보도] FOSDEM 2025 슬라이드는 QEMU의 wasm 백엔드가 다른 백엔드보다 느리다고 적는다. CheerpX는 32비트 x86만 돈다는 포럼 답이 있다. Blink(blinkenlights)의 wasm 수치는 찾지 못했다 |
+| 미리 번역(빌드 때나 설치 때 한 번) | Twoyi Web(런타임을 wasm으로 컴파일, R76 3.1), 이 절의 제안 | [보도] Twoyi Web은 부팅을 30초에서 1초로 줄였다고 적는다. 계산 속도 수치는 없다 |
+| 비교 기준: 처음부터 wasm으로 컴파일한 코드 | SPEC CPU | [문서] Jangda 외 2019: Chrome에서 평균 1.55배, Firefox에서 1.45배 느리다. 다시 잰 결과는 24개 중 13개가 10% 안이다 |
+
+[추론] 컴파일러가 처음부터 wasm으로 만든 코드가 약 1.5배이고, 번역 경로가 닿을 수 있는 하한이다. 해석은 그보다 훨씬 느리다(배수를 1차 자료로 확인하지 못했다). 계산이 많은 Android 코드(ART가 만든 코드, `.so`)를 해석으로 두면 앱 속도가 서지 않는다.
+
+#### 6.2 Android 코드를 미리 wasm으로
+
+- [추론] Android의 기계어는 세 곳에서 온다. 시스템 이미지(`/system`의 `.so`, 부트 이미지의 ART AOT 코드), 앱의 `.so`, ART가 설치 때(dex2oat) 또는 실행 중(JIT) 만드는 코드다.
+  1. **시스템 이미지:** 빌드 때 arm64 `.so`와 부트 이미지를 wasm 모듈로 번역해 함께 싣는다. 모든 사용자가 같은 것을 받으므로 CI에서 한 번이다.
+  2. **앱의 `.so`:** 설치 때 한 번 번역하고, 컴파일된 모듈을 캐시한다. 다음 실행부터는 번역도 컴파일도 없다.
+  3. **ART:** 가장 큰 지렛대는 dex2oat에 wasm 백엔드를 두어 dex를 바로 wasm으로 만드는 것이다. arm64 기계어를 거쳐 다시 번역하는 것보다 정보(타입, 제어 흐름)가 많이 남는다. ART의 JIT는 끄고 설치 때 AOT로 만든다.
+  4. 남는 것(자기 수정 코드, 미리 번역하지 못한 경로)은 해석기나 실행 중 번역으로 받는다.
+- [추론] 간접 분기와 함수 포인터는 모듈 사이의 `call_indirect`와 테이블로 잇는다. 게스트 주소에서 wasm 함수로 가는 표가 미리 번역의 핵심 일이다.
+
+#### 6.3 필요한 WebAssembly 기능과 엔진의 상태
+
+| 기능 | 왜 | Chrome | Firefox | Safari |
+| --- | --- | --- | --- | --- |
+| SIMD(128비트) | NEON 번역, 코덱, 그래픽 | 있음 | 있음 | 있음 |
+| relaxed SIMD | NEON의 일부(FMA 등)를 빠르게 | 있음 [보도] | 확인하지 못함 | Technology Preview에 들어감, 출시 판 확인 못함 [보도] |
+| 스레드, 공유 메모리, 원자 연산 | 여러 vCPU, `futex`, 7절의 시스템 콜 | 있음(COOP/COEP 필요) | 있음(같음) | 있음(같음, 버그 229559) |
+| Memory64 | 4 GiB 넘는 메모리 | 133 [R76] | 134 [R76] | 없음(버그 300538) |
+| 꼬리 호출 | 번역된 블록 사이를 스택 없이 이음 | 있음 [보도] | 있음 [보도] | 확인하지 못함(2024 버그 279949) |
+| JSPI | 커널의 작업 전환 | 137 [R76] | 153 [R76] | 27 베타 [문서] |
+| 예외 처리(exnref) | 시그널, `longjmp` | 있음 | 있음 | 18.4 [보도] |
+| multi-memory | 7절의 공유 메모리 | 있음 | 있음 | 있음(버그 300538 댓글) [문서] |
+| 분기 힌트 | 번역기가 아는 빈도를 엔진에 넘김 | 확인하지 못함 | 확인하지 못함 | 확인하지 못함 |
+| wasm GC | 엔진 GC. ART의 GC와 맞지 않아 쓰지 않는다 [추론] | 있음 | 있음 | 있음 |
+
+#### 6.4 GPU
+
+- [추론] WebGPU의 컴퓨트 셰이더는 그래픽(Q19) 말고도 코덱 후처리나 ML 연산을 받을 수 있다. Vulkan 경로는 Q19가 정해질 때 다시 본다.
+
+#### 6.5 먼저 할 것
+
+1. **빌드 때와 설치 때의 미리 번역(6.2)과 컴파일된 모듈 캐시.** 해석 대비 차이가 가장 크고, 세 엔진과 iOS 앱에서 같은 방법이다.
+2. **dex2oat의 wasm 백엔드.** Android 앱 코드 대부분이 dex이므로 앱 속도의 대부분이 여기서 정해진다.
+3. **프로세스마다 Worker와 인스턴스(7절).** 여러 코어와 격리를 함께 준다. WKWebView에서 COOP/COEP가 되는지가 전제다.
+4. **NEON을 wasm SIMD로 번역.** 그다음이 relaxed SIMD다.
+5. 꼬리 호출과 분기 힌트는 엔진 지원이 확인된 뒤에 쓴다.
+
+첫 측정: 같은 C 시험(예: CoreMark)을 (가) 처음부터 wasm으로 컴파일, (나) arm64로 컴파일해 kwemu로 해석, (다) arm64를 미리 wasm으로 번역해 Chrome, Firefox, Safari, iOS의 WKWebView에서 잰다. 세 값의 배수가 위 순서를 확인한다.
+
+### 7. WebAssembly를 격리 칸처럼 쓰기
+
+소유자의 틀(2026-12-21): WebAssembly를 일종의 하이퍼바이저로 본다. D1의 구조에서 WHP와 Hypervisor.framework 격리 칸이 하는 일을 WebAssembly 인스턴스가 맡는다. 진짜 커널(wasm으로 빌드한 커널)이 커널 인스턴스(커널 프로세스 자리)이고, 게스트 프로세스마다 자기 Worker와 인스턴스와 선형 메모리를 가지며, 모든 시스템 콜이 커널 인스턴스로 간다. 아래는 모두 [추론]이며 기능의 존재는 6.3의 근거를 따른다.
+
+| 격리 칸의 일 | WHP/HVF에서 | WebAssembly에서 | 비용 |
+| --- | --- | --- | --- |
+| 메모리 격리 | 2단계 페이지 표. 칸은 붙여 준 메모리만 본다 | 인스턴스의 선형 메모리. 번역된 코드는 자기 메모리 밖을 주소로 가리킬 수 없다(경계 검사, 64비트 엔진은 가드 영역) | 거의 없다. wasm32는 가드 영역으로 검사를 없앤다. Memory64는 명시 검사가 붙는다 |
+| 시스템 콜 잡기 | `syscall`이 칸 밖으로 나간다(VM exit) | 번역기가 `svc #0`을 커널로 가는 호출로 바꾼다. 프로세스 Worker가 공유 메모리의 요청 칸에 쓰고 `Atomics.notify`, 커널 쪽은 `Atomics.wait`나 JSPI로 받는다 | 호출마다 스레드 사이 깨우기 한 번. 수 µs로 본다(측정 전). 같은 Worker 안의 직접 호출로 바꾸면 줄지만 그러면 커널 상태와 프로세스가 같은 스레드에 묶인다 |
+| 페이지 매핑(`mmap`, `mprotect`) | 커널이 칸의 페이지 표를 바꾼다 | 선형 메모리 안에는 페이지 표가 없다. `mmap`은 선형 메모리 안의 범위를 커널이 할당해 주는 것으로, `mprotect`는 번역기가 접근마다 검사하거나(느림) 무시한다 | 쓰기 금지와 실행 금지를 하드웨어로 지킬 수 없다. 프로세스 안의 보호(가드 페이지, W^X)는 번역기의 검사로만 된다 |
+| 프로세스 사이 공유 페이지(binder, memfd, ashmem 자리, 그래픽 버퍼) | 같은 호스트 페이지를 두 칸에 붙인다 | **할 수 없는 것:** 한 선형 메모리의 일부만 다른 인스턴스와 나누기. 우회: (가) 공유 `SharedArrayBuffer` 메모리 하나를 multi-memory의 둘째 메모리로 모든 프로세스에 붙이고 공유 페이지는 거기서만 할당한다. 번역기가 공유 주소 범위의 접근을 둘째 메모리로 보낸다. (나) binder는 커널이 복사한다(진짜 binder도 한 번 복사한다) | (가)는 공유 영역 안에서는 프로세스 사이 격리가 없어진다(공유 페이지를 받은 프로세스만 그 범위를 쓰도록 번역기가 검사해야 한다). 접근마다 범위 판정이 붙는다. (나)는 큰 버퍼에서 복사 비용 |
+| `fork`와 COW | 칸의 페이지 표를 복사하고 쓰기 때 페이지를 나눈다 | 선형 메모리에는 COW가 없다. 우회: 새 Worker와 인스턴스를 만들고 메모리를 통째로 복사한다. Android는 zygote에서 `fork`하므로 이것이 앱 시작 비용이 된다. 더 나은 길은 zygote의 공통 부분(부트 이미지, 프레임워크)을 읽기 전용 공유 메모리에 두고 앱 고유 부분만 복사하는 것이다 | 통째 복사는 zygote 크기(수십~수백 MB)만큼 시간과 메모리. 공유 영역을 쓰면 복사가 줄지만 위의 공유 메모리 규칙을 따른다 |
+| 시그널 | 커널이 칸의 레지스터를 바꿔 처리기로 보낸다 | 번역된 코드가 블록 경계(루프 뒤, 호출 앞)에서 대기 시그널 표시를 확인한다. 동기 시그널(SIGSEGV)은 번역기의 검사가 만든다 | 블록마다 검사 한 번. 무한 루프 안에서도 시그널이 닿게 하려면 루프 뒤 검사가 필요하다 |
+| 타이머, 선점 | 호스트 타이머가 칸을 멈춘다 | Worker를 밖에서 멈출 수 없다. 위 시그널 검사와 같은 지점에서 커널이 정한 시간 조각을 확인한다. 시계는 `performance.now()` | 선점은 협조식이다. 정밀도는 브라우저가 정한다(교차 출처 격리 때 더 정밀) |
+| 호스트 파일 `mmap` | 호스트 파일 페이지를 칸에 붙인다(캐시 하나, D11) | **할 수 없는 것:** 파일을 선형 메모리에 매핑하기. 우회: 커널이 읽어 복사한다. 시스템 이미지는 6.2대로 미리 번역한 모듈과 읽기 전용 공유 메모리로 둔다 | 캐시가 둘이 된다(브라우저의 저장소 캐시와 커널의 페이지 캐시). D11의 "캐시 하나"는 이 호스트에서 서지 않는다 |
+| 메모리 돌려주기 | 페이지를 칸에서 떼고 호스트에 돌려준다 | **할 수 없는 것:** 선형 메모리 줄이기. 우회: 프로세스가 끝나면 인스턴스를 버려 그 메모리를 통째로 돌려준다. 오래 사는 프로세스의 빈 페이지는 돌려줄 수 없다(`memory.discard` 제안은 표준이 아니다) | 쉬는 메모리 목표(D8)는 프로세스를 끝내는 것으로만 맞춘다. Android의 lmkd가 이 역할을 한다 |
+| 커널과 호스트 사이(AppContainer 자리) | 낮은 권한 토큰 | 브라우저 샌드박스와 WebContent 프로세스 샌드박스 | 오히려 강하다 |
+
+정리: 메모리 격리, 시스템 콜 전달, 시그널, 타이머는 번역기가 맡으면 선다. 넘을 수 없는 것은 선형 메모리의 일부 공유, 파일 매핑, 메모리 줄이기 세 가지이고, 공유 메모리 하나(multi-memory)와 복사와 인스턴스 버리기로 우회한다. 그 값은 `fork` 비용(zygote 복사), 공유 영역 안의 격리 약화, 캐시 두 벌이다. 그래서 6.2의 미리 번역은 시스템 이미지를 읽기 전용 공유 메모리에 두는 설계와 함께 해야 `fork`와 메모리가 선다.
+
+### 8. WebGPU에 대응하지 않는 Vulkan 기능과 그 처리 (브라우저 호스트)
+
+게스트는 Vulkan을 낸다(D4). 브라우저 호스트에는 Vulkan이 없으므로, 호스트 쪽에 WebGPU 위의 Vulkan 실행기가 필요하다. iOS 앱 호스트는 9절의 네이티브 경로로 이 문제를 피한다.
+
+**읽은 것.** Android Vulkan Profiles(옛 Android Baseline Profile) 안내 https://developer.android.com/ndk/guides/graphics/android-baseline-profile (2026-12-21에 연 판. AVP 2021, 2022, 2025와 2025년 10월 기준 기기 비율 95.5%, 86.5%, 80.1%), 프로필 원문 `VP_ANDROID_vulkan_profile_2025.json`(KhronosGroup/Vulkan-Profiles, 열지 않았다), WebGPU 명세 https://www.w3.org/TR/webgpu/ (앞 100,000자를 열었다: `GPUFeatureName` 25개, 즉시 데이터 `maxImmediateSize` 기본 64바이트, `maxBindGroups` 기본 4, 단계당 샘플 텍스처 16, 질의는 가림과 타임스탬프뿐), wgpu의 `FeaturesWGPU` 문서(push constant와 바인딩 배열은 네이티브 전용), Unity의 WebGPU 한계 문서(비동기 컴퓨트 없음, wave intrinsics와 Int64 없음). gpuweb 이슈, WGSL 명세 전문, Android 15/16 최소 프로필 원문은 열지 못했다.
+
+| Vulkan 기능 (출처) | WebGPU에 | 처리 | 비용 |
+| --- | --- | --- | --- |
+| SPIR-V 셰이더 | WGSL만 받는다 [문서] | 호스트가 SPIR-V를 WGSL로 바꾼다(naga나 Tint). 파이프라인을 만들 때 한 번, 캐시 | 변환 시간. 아래 셰이더 기능이 막히면 그 파이프라인은 만들 수 없다 [추론] |
+| 셰이더의 포인터 인자, 64비트 정수와 실수, int8 | 없음 [추론, WGSL] | int64는 두 개의 u32로 낮춘다. f64는 낮추지 않는다. 게스트 장치에서 `shaderInt64`, `shaderFloat64`를 끈다 | int64 연산 몇 배. f64 쓰는 앱은 실패하지만 Android 프로필은 f64를 요구하지 않는다 [추론] |
+| int16, float16 (AVP 2022 `shaderInt16`) | `shader-f16` 선택 기능, int16 없음 [문서] | f16은 기능이 있으면 그대로, int16은 32비트로 넓힌다 | 레지스터와 대역폭 손해, 동작은 같다 [추론] |
+| subgroup 연산 | `subgroups` 선택 기능 [문서] | 있으면 대응, 없으면 게스트에 subgroup 속성을 최소로 알린다 | 없음 |
+| specialization constants | WGSL의 `override` [추론] | 대응한다 | 없음 |
+| push constants | 즉시 데이터 64바이트(`maxImmediateSize`) [문서] | 64바이트 안은 그대로, 넘으면 작은 uniform 버퍼로 바꾼다. Vulkan의 최소는 128바이트라 게스트에 128을 알리고 64를 넘는 부분을 버퍼로 | 그리기마다 버퍼 쓰기 한 번 [추론] |
+| 기하 셰이더, 테셀레이션 | 없음 [문서, 명세는 정점, 조각, 컴퓨트만] | 게스트 장치에서 `geometryShader`, `tessellationShader`를 끈다. Android 프로필은 둘을 요구하지 않는다 [추론]. 컴퓨트로 흉내는 가능하나 하지 않는다 | 쓰는 앱(주로 PC 이식 게임)은 다른 경로로 가거나 실패 |
+| descriptor indexing, bindless, update-after-bind | 없음. 바인드 그룹 4개, 단계당 텍스처 16 [문서] | 게스트에 `descriptorIndexing`를 알리지 않고 Vulkan 최소 한도(셋 4, 텍스처 16 근처)를 알린다. 셋은 바인드 그룹으로, 갱신은 그룹 다시 만들기로 | 그룹을 자주 다시 만들면 CPU 비용. 큰 bindless 엔진은 실패 [추론] |
+| 여러 큐, 타임라인 세마포어, 펜스 | 큐 하나, `onSubmittedWorkDone` [문서] | 게스트에는 그래픽 큐 하나만 알린다. 세마포어와 펜스는 큐 하나의 순서와 완료 알림으로 흉내 | 비동기 컴퓨트 겹치기를 잃는다 |
+| host-visible, coherent, 계속 매핑된 메모리 | `mapAsync`로만, 매핑 중에는 GPU가 못 씀 [문서] | 게스트 쪽 메모리는 호스트 복사본(그림자)을 두고, 제출 때 바뀐 범위를 `writeBuffer`로 올린다. 읽기는 제출 뒤 `mapAsync`로 내려 받는다 | 제출마다 복사. gfxstream도 원격에서 같은 일을 한다 [추론] |
+| 외부 메모리(AHardwareBuffer, AVP 2022) | 없음 [추론] | 호스트 실행기 안의 버퍼로 바꿔 같은 프로세스 안에서만 나눈다. 카메라와 동영상 버퍼는 복사 | 큰 프레임마다 복사 |
+| 렌더 패스, 서브패스, 입력 첨부 | 렌더 패스는 있고 서브패스는 없다 [추론] | 서브패스마다 패스 하나로 나누고 입력 첨부는 텍스처 읽기로 | 타일 GPU의 메모리 대역폭 이득을 잃는다 |
+| dynamic rendering, 동적 상태 | 파이프라인에 고정 [추론] | 상태 조합마다 파이프라인을 만들어 캐시 | 처음 그릴 때 끊김, 메모리 |
+| ASTC, ETC2 (AVP 2021) | 선택 기능 [문서] | 있으면 그대로, 없으면(데스크톱 GPU) 업로드 때 CPU나 컴퓨트로 풀어 RGBA로 | 메모리 4~8배, 업로드 시간 [추론] |
+| 깊이 형식, sRGB, 많은 색 형식(AVP 2025) | 대부분 있음, 나머지는 `texture-formats-tier1/2` [문서] | 없는 형식은 게스트에 지원하지 않는다고 알린다 | 없음 |
+| MSAA | 1과 4 [추론] | 게스트에 1, 4만 알린다. `sampleRateShading`(AVP 2021)은 WGSL `@interpolate(sample)`로 [추론] | 없음 |
+| 이방성 필터, 큐브 배열 | 있음 [추론] | 대응 | 없음 |
+| 테두리 색 샘플러 | 없음 [추론] | 셰이더에서 좌표를 검사해 색을 넣는다 | 샘플마다 비교 |
+| 가림 질의, 타임스탬프 | 있음, 타임스탬프는 선택 [문서] | 대응 | 없음 |
+| 파이프라인 통계 질의 | 없음 [문서] | 알리지 않는다 | 없음 |
+| 간접 그리기, multi-draw indirect, draw count | 간접 하나씩, `indirect-first-instance` 선택 [문서] | 여러 그리기는 루프로 나누고, draw count는 최대 수만큼 그리고 컴퓨트로 남는 것을 0으로 | CPU 호출 수 |
+| robustness | WebGPU가 항상 경계 검사 [추론] | 게스트에 `robustBufferAccess`를 알린다 | 이미 포함 |
+| YCbCr 변환(카메라, 동영상) | 없음 [추론] | 셰이더에서 YUV를 RGB로 | 샘플마다 몇 연산 |
+| protected memory | 없음 | 알리지 않는다. DRM 동영상의 보호 경로는 이 호스트에서 서지 않는다 | 보호 콘텐츠 재생 불가 |
+| pipeline cache | 엔진 내부 캐시만 [추론] | 게스트의 캐시 데이터는 받아 두되 쓰지 않는다. 호스트가 WGSL과 파이프라인 설명을 저장소에 캐시 | 첫 실행이 느리다 |
+
+**어떤 앱이 될까 [추론].** Android UI(HWUI와 Skia의 Vulkan 백엔드)와 ANGLE을 거친 GLES 앱은 위의 Android 프로필 기능만 쓰고, 막히는 것은 서브패스와 외부 메모리의 비용뿐이라 동작할 것으로 본다. 흔한 게임 엔진(Unity, Unreal 모바일)은 Android 프로필에 맞추고 기하 셰이더와 bindless 없이도 도는 경로가 있으므로 대부분 동작할 것으로 본다. 안 되는 것: 기하 셰이더나 테셀레이션을 필수로 쓰는 앱, 큰 bindless 엔진, f64 셰이더, 보호 동영상(DRM L1). 비율은 측정 없이는 말할 수 없다. 권고: 브라우저 호스트는 위 표대로 "Android Vulkan Profile 2022 수준까지 대응, 그 밖은 알리지 않기"로 하고, 실행기는 core의 OS 중립 코드로 둔다(Q19가 정해질 때 다시 본다).
+
+### 9. iOS: 그래픽은 WebAssembly를 거치지 않는다
+
+iOS 앱은 네이티브이므로 호스트 렌더러를 앱 프로세스에서 네이티브로 돌릴 수 있다. 게스트(WebContent의 wasm)는 Vulkan 스트림을 내보내기만 하고, 앱이 gfxstream 렌더러와 MoltenVK(Vulkan을 Metal 위에서)로 각 태스크의 `UIScene`의 `CAMetalLayer`에 직접 그린다. WebGPU의 빈칸(8절)이 없다.
+
+- **JIT가 필요 없다.** [문서] MoltenVK 사용 안내는 비공개 API를 쓰지 않아 App Store를 포함한 모든 배포 경로와 맞는다고 적는다(https://skia.googlesource.com/external/github.com/KhronosGroup/MoltenVK/+/HEAD/Docs/MoltenVK_Runtime_UserGuide.md). SPIR-V는 실행 중 MSL로 바꾸고, MSL은 Metal의 공개 API가 시스템 컴파일러 서비스로 컴파일한다 [추론]. 셰이더는 앱 프로세스가 만드는 기계어가 아니라 GPU 코드이므로 JIT 권한과 무관하다 [추론]. App Review가 이것을 2.5.2로 보는지는 찾지 못했다. MoltenVK를 쓰는 게임과 에뮬레이터가 App Store에 있다는 것이 간접 근거다 [보도 수준, 개별 확인 안 함].
+- **어려운 곳은 다리다.** Vulkan 스트림과 버퍼가 WebContent 프로세스(앱 밖)에서 앱으로 가야 한다.
+
+| 길 | 찾은 것 | 판단 |
+| --- | --- | --- |
+| `WKScriptMessageHandler`, `WithReply` | [보도] 2015년 측정에서 왕복 약 3~7 ms(iPhone 5~시뮬레이터, blog.persistent.info). [보도] Apple 포럼 830260: ArrayBuffer를 Swift로 바로 넘기는 API가 없고 base64가 흔한 우회이며, Apple의 답은 "지금은 없다" | 큰 데이터에 맞지 않는다. 수명과 창 같은 작은 제어 메시지에만 |
+| `WKURLSchemeHandler` | [문서] 응답 본문은 조금씩 보낼 수 있다. [보도] 2020 WebKit 버그 205685: 사용자 정의 스킴으로 blob 본문을 올리면 UI 프로세스가 죽었다(고쳐졌는지 확인 못함). `fetch`의 `ReadableStream` 업로드 지원은 확인 못함 | 앱에서 게스트 쪽(내려가는 방향)은 된다. 올라가는 방향은 확인이 필요 |
+| 루프백 WebSocket(앱의 Network.framework 리스너) | [추론] 앱이 포그라운드일 때 `127.0.0.1` 리스너는 공개 API로 된다. WebSocket은 이진 프레임을 양방향으로 흘린다. 커널 소켓 복사 두 번 | **권고.** 대역폭은 수 GB/s 단위로 본다(측정 전). gfxstream이 원래 소켓 위의 스트림이라 모양이 맞는다 |
+| WebTransport | [보도] Safari 26.4에 들어왔다(9to5Mac). 로컬 서버에 인증서가 필요하다 [추론] | 루프백에서는 WebSocket보다 나을 것이 없다 |
+| 앱과 WebContent 사이 공유 메모리(IOSurface, XPC) | [추론] WKWebView에는 앱이 WebContent와 메모리를 나누는 공개 API가 없다. WebContent는 시스템이 띄우는 XPC 서비스라 앱이 끼어들 수 없다. 찾은 Apple 문서와 포럼에서 그런 API를 보지 못했다 | 없다고 본다. 복사가 남는다 |
+| 화면을 되돌려 받기 | 필요 없다 | 앱이 자기 창에 직접 그린다. WebContent 쪽에는 화면이 없다 |
+
+- **비용.** [추론] 게스트의 Vulkan 명령 스트림은 보통 프레임당 수백 KB이고, 큰 것은 텍스처와 버퍼 업로드다. 그것들은 소켓으로 한 번 복사된다. 앱이 내려받는 그림자 메모리(8절)는 필요 없고, gfxstream의 원래 원격 규칙을 그대로 쓴다.
+- **브라우저 호스트도 같은 것을?** [추론] 작은 네이티브 도우미(Windows와 macOS와 Linux의 로컬 프로그램)가 루프백 WebSocket으로 같은 렌더러를 돌리면 된다. 하지만 그 도우미를 설치할 수 있는 사용자라면 DSA 네이티브 호스트를 설치하는 편이 낫고, 도우미의 창은 브라우저 밖의 창이 된다. 그래서 브라우저 호스트는 8절(WebGPU)이 기본이고, 도우미는 하지 않는 것을 권한다.
+- **권고:** iOS는 루프백 WebSocket과 앱 안의 gfxstream 렌더러와 MoltenVK. 제어 메시지는 `WKScriptMessageHandlerWithReply`. 이 경로에서는 Q19(WebGPU 위의 Vulkan)가 iOS에 걸리지 않는다.
+
+**확인하지 못한 것.** WKWebView의 WebAssembly 계층이 Safari와 같다는 1차 자료, 사용자 정의 스킴 응답의 COOP/COEP가 격리를 주는지, WKWebView의 WebGPU, 기기별 jetsam 값, CheerpX·v86·QEMU-wasm·Blink(blinkenlights)의 네이티브 대비 배수, Safari의 relaxed SIMD와 꼬리 호출 출시 판, 세 엔진의 분기 힌트, 7절의 시스템 콜 왕복과 `fork` 비용(측정 전).
+
+### 결정
+
+소유자 결정(2026-12-21)은 INTENT D40에 적는다. 이 절은 그 결정이 서는지 확인한 것이다. 6.6의 순서와 7절의 대응은 제안이며, 첫 측정은 WebAssembly 호스트가 브라우저에서 선 뒤에 한다.
