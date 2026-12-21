@@ -363,6 +363,19 @@ pub struct WindowShown {
 /// minimized (`covered`: other windows cover all of it, or it is on another desktop), or can be
 /// seen again. Sent by a window host whose window system tells each window so; a window that
 /// opens is not covered until it says otherwise.
+/// Window host to window manager: where the desktop is in its refresh under the task's window,
+/// read when a frame of it reached the screen. `since_vblank_ns` is how long ago, as the window
+/// host sends it, the display last refreshed (a vertical blank), and `period_ns` the time
+/// between two refreshes (0: not known). Sent only when that phase or period changed.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WindowPresented {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(int64, tag = "2")]
+    pub since_vblank_ns: i64,
+    #[prost(int64, tag = "3")]
+    pub period_ns: i64,
+}
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WindowCovered {
     #[prost(int32, tag = "1")]
@@ -829,13 +842,19 @@ pub struct SurfaceAnswer {
     /// The frame was read back (a capture), as opposed to there being none to read.
     #[prost(bool, tag = "35")]
     pub has_frame: bool,
+    /// The vertical blank count of the statistics (DXGI `SyncRefreshCount`), when the swapchain
+    /// gives one: with two readings it gives the display's refresh period.
+    #[prost(bool, tag = "36")]
+    pub has_sync_refresh: bool,
+    #[prost(uint32, tag = "37")]
+    pub statistics_sync_refresh: u32,
 }
 /// The one message type on the wire. Each frame carries exactly one.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -931,6 +950,8 @@ pub mod envelope {
         SetWindowAspect(super::SetWindowAspect),
         #[prost(message, tag = "77")]
         SetAppColor(super::SetAppColor),
+        #[prost(message, tag = "78")]
+        WindowPresented(super::WindowPresented),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.
