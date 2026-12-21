@@ -75,6 +75,8 @@ pub struct KernelBoot {
     pub guest: AndroidVmConfig,
     pub folders: Vec<KernelFolder>,
     pub bootconfig: String,
+    /// Android's ramdisk property file (the user's device identity), when the start sets any.
+    pub properties: Option<String>,
 }
 
 /// Where each start's [`KernelBoot`] comes from.
@@ -315,6 +317,7 @@ impl KernelLauncher {
             guest: vm,
             folders,
             bootconfig: checked,
+            properties,
         } = (self.config)()?;
         let id = new_id()?;
         let initrd = vm
@@ -353,7 +356,7 @@ impl KernelLauncher {
         let more = checked + &(self.bootconfig)(&vm);
         boot.files = Some(write_boot_initrd(
             &initrd,
-            None,
+            properties.as_deref(),
             secret,
             &more,
             &first_files,
