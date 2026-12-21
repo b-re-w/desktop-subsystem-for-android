@@ -395,6 +395,15 @@ message SetWindowsShown {
 // The window manager sends it on each change. The caller's Android keeps less memory for an
 // app whose windows are all minimized. The service keeps the latest value while the Android is
 // not running, for its next start.
+// Says where the host's screen is in its refresh under the window that leads, so the caller's
+// guest ticks its vsync with it: the display last refreshed `since_vblank_ns` ago, as the
+// window manager sends it, and refreshes every `period_ns` (0: not known). The window manager
+// sends it only when that changed. The service passes it to a running guest and keeps nothing.
+message SetDisplayVsync {
+  int64 since_vblank_ns = 1;
+  int64 period_ns = 2;
+}
+
 message SetTasksShown {
   repeated int32 task_ids = 1;
 }
@@ -4007,6 +4016,7 @@ message Request {
     SetSettings set_settings = 17;
     SetWindowsShown set_windows_shown = 20;
     SetTasksShown set_tasks_shown = 47;
+    SetDisplayVsync set_display_vsync = 845;
     FreezeSession freeze_session = 21;
     WatchLinks watch_links = 25;
     OpenFile open_file = 26;

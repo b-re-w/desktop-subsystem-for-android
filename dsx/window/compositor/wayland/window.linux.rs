@@ -80,6 +80,8 @@ pub struct Window {
     pub(crate) last_gpu: Option<(u32, crate::compositor::task_frames::GpuFrame)>,
     /// Where the GPU frames changed since the window last committed one (`frame_damage`).
     pub(crate) damage: crate::compositor::frame_damage::FrameDamage,
+    /// The phase of the display's refresh under the window, last reported (`presented`).
+    pub(crate) vsync: crate::compositor::host_vsync::PhaseWatch,
     /// The tone the caption glyphs are drawn in now: `tone` when the app asked for one, else
     /// what the pixels under the band call for, and the fill's tone over a band the window
     /// fills ([`shown_tone`]). `None` while neither a sample nor the app has decided it, when
@@ -227,6 +229,7 @@ impl State {
                 caption_layer: None,
                 last_gpu: None,
                 damage: crate::compositor::frame_damage::FrameDamage::new(),
+                vsync: crate::compositor::host_vsync::PhaseWatch::new(),
                 shown_tone: None,
                 gpu_band: BandSample::default(),
                 band_probed: None,
@@ -565,6 +568,8 @@ impl State {
             }
             return;
         }
+        // The desktop says when this frame reaches the screen, for the guest's vsync.
+        self.ask_presented(task_id);
         let shm = self.shm.clone();
         let qh = self.qh.clone();
         if let Some(window) = self.windows.get_mut(&task_id) {

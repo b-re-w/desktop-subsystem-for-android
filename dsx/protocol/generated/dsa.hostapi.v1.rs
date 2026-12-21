@@ -366,6 +366,17 @@ pub struct SetWindowsShown {
 /// The window manager sends it on each change. The caller's Android keeps less memory for an
 /// app whose windows are all minimized. The service keeps the latest value while the Android is
 /// not running, for its next start.
+/// Says where the host's screen is in its refresh under the window that leads, so the caller's
+/// guest ticks its vsync with it: the display last refreshed `since_vblank_ns` ago, as the
+/// window manager sends it, and refreshes every `period_ns` (0: not known). The window manager
+/// sends it only when that changed. The service passes it to a running guest and keeps nothing.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetDisplayVsync {
+    #[prost(int64, tag = "1")]
+    pub since_vblank_ns: i64,
+    #[prost(int64, tag = "2")]
+    pub period_ns: i64,
+}
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetTasksShown {
     #[prost(int32, repeated, tag = "1")]
@@ -4424,7 +4435,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -4470,6 +4481,8 @@ pub mod request {
         SetWindowsShown(super::SetWindowsShown),
         #[prost(message, tag = "47")]
         SetTasksShown(super::SetTasksShown),
+        #[prost(message, tag = "845")]
+        SetDisplayVsync(super::SetDisplayVsync),
         #[prost(message, tag = "21")]
         FreezeSession(super::FreezeSession),
         #[prost(message, tag = "25")]

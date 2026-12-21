@@ -116,6 +116,7 @@ pub mod frames;
 pub mod gpu;
 pub mod gpu_reset;
 pub mod grown_window;
+pub mod host_vsync;
 #[cfg(windows)]
 #[path = "compositor/hosts.mingw.rs"]
 pub mod hosts;
@@ -162,6 +163,9 @@ pub mod sizing;
 pub mod splash;
 // The frame surfaces a window manager shares with its window hosts, and how they are handed
 // over, on the hosts that share them this way.
+#[cfg(target_os = "macos")]
+#[path = "compositor/presented.macos.rs"]
+pub mod presented;
 #[cfg(windows)]
 #[path = "compositor/shutdown.mingw.rs"]
 pub mod shutdown;

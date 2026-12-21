@@ -1193,6 +1193,17 @@ message DisplayRefresh {
 // larger than the display's on either side changes nothing on that side. SurfaceFlinger takes
 // the new size as a reconnection of the same display, and the agent reports every task again
 // with the new size as its largest. A hwcomposer that subscribes later is told the last size.
+// Host to guest, to the hwcomposer: where the host's screen is in its refresh, so the guest's
+// vsync ticks with it. `since_vblank_ns` is how long ago, as the host sends it, the host's
+// display last refreshed (a vertical blank) under the window that leads, and `period_ns` the
+// time between two refreshes there (0: not known). The host sends it only when that phase or
+// period changed. The hwcomposer puts its next tick on that grid, and takes the period only
+// when it is within 1% of its display mode's; between two of these it ticks as before.
+message DisplayVsync {
+  int64 since_vblank_ns = 1;
+  int64 period_ns = 2;
+}
+
 message DisplaySize {
   uint32 width = 1;
   uint32 height = 2;
@@ -4630,6 +4641,7 @@ message Envelope {
     HostConnection host_connection = 48;
     DisplayRefresh display_refresh = 407;
     DisplaySize display_size = 416;
+    DisplayVsync display_vsync = 419;
     PowerHint power_hint = 110;
     DeveloperMode developer_mode = 140;
     ArmTranslationRemove arm_translation_remove = 152;

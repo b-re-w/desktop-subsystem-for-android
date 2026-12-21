@@ -62,6 +62,7 @@ public  final class Envelope extends
     HOST_CONNECTION(48),
     DISPLAY_REFRESH(407),
     DISPLAY_SIZE(416),
+    DISPLAY_VSYNC(419),
     POWER_HINT(110),
     DEVELOPER_MODE(140),
     ARM_TRANSLATION_REMOVE(152),
@@ -341,6 +342,7 @@ public  final class Envelope extends
         case 48: return HOST_CONNECTION;
         case 407: return DISPLAY_REFRESH;
         case 416: return DISPLAY_SIZE;
+        case 419: return DISPLAY_VSYNC;
         case 110: return POWER_HINT;
         case 140: return DEVELOPER_MODE;
         case 152: return ARM_TRANSLATION_REMOVE;
@@ -2679,6 +2681,56 @@ public  final class Envelope extends
    */
   private void clearDisplaySize() {
     if (bodyCase_ == 416) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int DISPLAY_VSYNC_FIELD_NUMBER = 419;
+  /**
+   * <code>.dsa.control.v1.DisplayVsync display_vsync = 419;</code>
+   */
+  @java.lang.Override
+  public boolean hasDisplayVsync() {
+    return bodyCase_ == 419;
+  }
+  /**
+   * <code>.dsa.control.v1.DisplayVsync display_vsync = 419;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.DisplayVsync getDisplayVsync() {
+    if (bodyCase_ == 419) {
+       return (io.github.thisisthepy.dsa.control.v1.DisplayVsync) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.DisplayVsync.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.DisplayVsync display_vsync = 419;</code>
+   */
+  private void setDisplayVsync(io.github.thisisthepy.dsa.control.v1.DisplayVsync value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 419;
+  }
+  /**
+   * <code>.dsa.control.v1.DisplayVsync display_vsync = 419;</code>
+   */
+  private void mergeDisplayVsync(io.github.thisisthepy.dsa.control.v1.DisplayVsync value) {
+    value.getClass();
+  if (bodyCase_ == 419 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.DisplayVsync.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.DisplayVsync.newBuilder((io.github.thisisthepy.dsa.control.v1.DisplayVsync) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 419;
+  }
+  /**
+   * <code>.dsa.control.v1.DisplayVsync display_vsync = 419;</code>
+   */
+  private void clearDisplayVsync() {
+    if (bodyCase_ == 419) {
       bodyCase_ = 0;
       body_ = null;
     }
@@ -15912,6 +15964,54 @@ public  final class Envelope extends
     }
 
     /**
+     * <code>.dsa.control.v1.DisplayVsync display_vsync = 419;</code>
+     */
+    @java.lang.Override
+    public boolean hasDisplayVsync() {
+      return instance.hasDisplayVsync();
+    }
+    /**
+     * <code>.dsa.control.v1.DisplayVsync display_vsync = 419;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.DisplayVsync getDisplayVsync() {
+      return instance.getDisplayVsync();
+    }
+    /**
+     * <code>.dsa.control.v1.DisplayVsync display_vsync = 419;</code>
+     */
+    public Builder setDisplayVsync(io.github.thisisthepy.dsa.control.v1.DisplayVsync value) {
+      copyOnWrite();
+      instance.setDisplayVsync(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.DisplayVsync display_vsync = 419;</code>
+     */
+    public Builder setDisplayVsync(
+        io.github.thisisthepy.dsa.control.v1.DisplayVsync.Builder builderForValue) {
+      copyOnWrite();
+      instance.setDisplayVsync(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.DisplayVsync display_vsync = 419;</code>
+     */
+    public Builder mergeDisplayVsync(io.github.thisisthepy.dsa.control.v1.DisplayVsync value) {
+      copyOnWrite();
+      instance.mergeDisplayVsync(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.DisplayVsync display_vsync = 419;</code>
+     */
+    public Builder clearDisplayVsync() {
+      copyOnWrite();
+      instance.clearDisplayVsync();
+      return this;
+    }
+
+    /**
      * <code>.dsa.control.v1.PowerHint power_hint = 110;</code>
      */
     @java.lang.Override
@@ -26755,6 +26855,7 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.DisplaySize.class,
             io.github.thisisthepy.dsa.control.v1.PointerCapture.class,
             io.github.thisisthepy.dsa.control.v1.CapturedPointer.class,
+            io.github.thisisthepy.dsa.control.v1.DisplayVsync.class,
             io.github.thisisthepy.dsa.control.v1.InstallCheck.class,
             io.github.thisisthepy.dsa.control.v1.InstallVerdict.class,
             io.github.thisisthepy.dsa.control.v1.InstallPolicyState.class,
@@ -26851,7 +26952,7 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.FingerprintTouch.class,
           };
           java.lang.String info =
-              "\u0000\u0108\u0001\u0000\u0001\u0388\u0108\u0000\u0000\u0000\u0001<\u0000\u0002<" +
+              "\u0000\u0109\u0001\u0000\u0001\u0388\u0109\u0000\u0000\u0000\u0001<\u0000\u0002<" +
               "\u0000\u0003<\u0000\u0004<\u0000\u0005<\u0000\u0006<\u0000\u0007<\u0000\b<\u0000" +
               "\t<\u0000\n<\u0000\u000b<\u0000\f<\u0000\r<\u0000\u000e<\u0000\u000f<\u0000\u0010" +
               "<\u0000\u0011<\u0000\u0012<\u0000\u0013<\u0000\u0014<\u0000\u0015<\u0000\u0016<\u0000" +
@@ -26874,21 +26975,21 @@ public  final class Envelope extends
               "\u017d<\u0000\u017e<\u0000\u017f<\u0000\u0192<\u0000\u0193<\u0000\u0194<\u0000\u0195" +
               "<\u0000\u0196<\u0000\u0197<\u0000\u0198<\u0000\u0199<\u0000\u019a<\u0000\u019b<\u0000" +
               "\u019c<\u0000\u019d<\u0000\u019e<\u0000\u019f<\u0000\u01a0<\u0000\u01a1<\u0000\u01a2" +
-              "<\u0000\u01c2<\u0000\u01c3<\u0000\u01c4<\u0000\u01d6<\u0000\u01d7<\u0000\u01d8<\u0000" +
-              "\u01d9<\u0000\u026c<\u0000\u026d<\u0000\u026e<\u0000\u026f<\u0000\u0270<\u0000\u0271" +
-              "<\u0000\u0272<\u0000\u0273<\u0000\u0274<\u0000\u0275<\u0000\u0276<\u0000\u0277<\u0000" +
-              "\u0280<\u0000\u0281<\u0000\u0282<\u0000\u0283<\u0000\u0284<\u0000\u0285<\u0000\u0286" +
-              "<\u0000\u0287<\u0000\u0288<\u0000\u0289<\u0000\u028a<\u0000\u028b<\u0000\u028c<\u0000" +
-              "\u028d<\u0000\u028e<\u0000\u028f<\u0000\u0290<\u0000\u0291<\u0000\u0292<\u0000\u02a8" +
-              "<\u0000\u02a9<\u0000\u02aa<\u0000\u02ab<\u0000\u02ac<\u0000\u02b2<\u0000\u02b3<\u0000" +
-              "\u02c6<\u0000\u02cb<\u0000\u02cc<\u0000\u02da<\u0000\u02db<\u0000\u02e4<\u0000\u02e5" +
-              "<\u0000\u0320<\u0000\u0321<\u0000\u0322<\u0000\u0323<\u0000\u0324<\u0000\u0325<\u0000" +
-              "\u0326<\u0000\u0327<\u0000\u0328<\u0000\u0329<\u0000\u032a<\u0000\u032b<\u0000\u032c" +
-              "<\u0000\u032d<\u0000\u032e<\u0000\u032f<\u0000\u0330<\u0000\u0331<\u0000\u0332<\u0000" +
-              "\u0333<\u0000\u0334<\u0000\u0335<\u0000\u0336<\u0000\u0337<\u0000\u0338<\u0000\u0339" +
-              "<\u0000\u033a<\u0000\u033b<\u0000\u033c<\u0000\u033d<\u0000\u033e<\u0000\u033f<\u0000" +
-              "\u0340<\u0000\u0341<\u0000\u0342<\u0000\u0343<\u0000\u0344<\u0000\u0384<\u0000\u0385" +
-              "<\u0000\u0386<\u0000\u0387<\u0000\u0388<\u0000";
+              "<\u0000\u01a3<\u0000\u01c2<\u0000\u01c3<\u0000\u01c4<\u0000\u01d6<\u0000\u01d7<\u0000" +
+              "\u01d8<\u0000\u01d9<\u0000\u026c<\u0000\u026d<\u0000\u026e<\u0000\u026f<\u0000\u0270" +
+              "<\u0000\u0271<\u0000\u0272<\u0000\u0273<\u0000\u0274<\u0000\u0275<\u0000\u0276<\u0000" +
+              "\u0277<\u0000\u0280<\u0000\u0281<\u0000\u0282<\u0000\u0283<\u0000\u0284<\u0000\u0285" +
+              "<\u0000\u0286<\u0000\u0287<\u0000\u0288<\u0000\u0289<\u0000\u028a<\u0000\u028b<\u0000" +
+              "\u028c<\u0000\u028d<\u0000\u028e<\u0000\u028f<\u0000\u0290<\u0000\u0291<\u0000\u0292" +
+              "<\u0000\u02a8<\u0000\u02a9<\u0000\u02aa<\u0000\u02ab<\u0000\u02ac<\u0000\u02b2<\u0000" +
+              "\u02b3<\u0000\u02c6<\u0000\u02cb<\u0000\u02cc<\u0000\u02da<\u0000\u02db<\u0000\u02e4" +
+              "<\u0000\u02e5<\u0000\u0320<\u0000\u0321<\u0000\u0322<\u0000\u0323<\u0000\u0324<\u0000" +
+              "\u0325<\u0000\u0326<\u0000\u0327<\u0000\u0328<\u0000\u0329<\u0000\u032a<\u0000\u032b" +
+              "<\u0000\u032c<\u0000\u032d<\u0000\u032e<\u0000\u032f<\u0000\u0330<\u0000\u0331<\u0000" +
+              "\u0332<\u0000\u0333<\u0000\u0334<\u0000\u0335<\u0000\u0336<\u0000\u0337<\u0000\u0338" +
+              "<\u0000\u0339<\u0000\u033a<\u0000\u033b<\u0000\u033c<\u0000\u033d<\u0000\u033e<\u0000" +
+              "\u033f<\u0000\u0340<\u0000\u0341<\u0000\u0342<\u0000\u0343<\u0000\u0344<\u0000\u0384" +
+              "<\u0000\u0385<\u0000\u0386<\u0000\u0387<\u0000\u0388<\u0000";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

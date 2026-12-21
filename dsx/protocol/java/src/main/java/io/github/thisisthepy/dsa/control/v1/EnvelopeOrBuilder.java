@@ -470,6 +470,17 @@ public interface EnvelopeOrBuilder extends
   io.github.thisisthepy.dsa.control.v1.DisplaySize getDisplaySize();
 
   /**
+   * <code>.dsa.control.v1.DisplayVsync display_vsync = 419;</code>
+   * @return Whether the displayVsync field is set.
+   */
+  boolean hasDisplayVsync();
+  /**
+   * <code>.dsa.control.v1.DisplayVsync display_vsync = 419;</code>
+   * @return The displayVsync.
+   */
+  io.github.thisisthepy.dsa.control.v1.DisplayVsync getDisplayVsync();
+
+  /**
    * <code>.dsa.control.v1.PowerHint power_hint = 110;</code>
    * @return Whether the powerHint field is set.
    */
