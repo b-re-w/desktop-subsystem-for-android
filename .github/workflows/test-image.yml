@@ -217,7 +217,7 @@ jobs:
 
       - name: Install ccache
         run: |
-          sudo apt-get update
+          bash "$GITHUB_WORKSPACE/.github/scripts/ci/apt-update.sh"
           sudo apt-get install -y --no-install-recommends ccache
           ccache --version | head -1
 
@@ -846,7 +846,7 @@ jobs:
 
       - name: Install the disk tools
         run: |
-          sudo apt-get update
+          bash "$GITHUB_WORKSPACE/.github/scripts/ci/apt-update.sh"
           sudo apt-get install -y --no-install-recommends gdisk qemu-utils zip
 
       - name: Fetch the pinned inputs
@@ -1664,7 +1664,7 @@ jobs:
         timeout-minutes: 20
         run: |
           echo 'man-db man-db/auto-update boolean false' | sudo debconf-set-selections
-          sudo apt-get update
+          bash "$GITHUB_WORKSPACE/.github/scripts/ci/apt-update.sh"
           for try in 1 2 3; do
             timeout 300 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
               weston libxkbcommon0 mesa-vulkan-drivers libvulkan1 dbus-daemon && break
