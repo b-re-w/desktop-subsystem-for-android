@@ -1087,6 +1087,9 @@ fn delegate_class() -> Result<&'static AnyClass, String> {
 /// One task's window.
 pub struct TaskWindow {
     window: Retained<AnyObject>,
+    /// The display link that says where the display is in its refresh when a frame is shown,
+    /// for the guest's vsync (macOS 14 and later).
+    presented: Option<super::presented::PresentedLink>,
     /// The guest's display numbers: the smallest window it takes and its fill.
     model: &'static DisplayModel,
     view: Retained<AnyObject>,
@@ -1279,7 +1282,9 @@ impl TaskWindow {
             // Tells the guest the band from the start, which also clears what a window of the
             // task said before this window host started.
             report_band(Retained::as_ptr(&window) as *mut AnyObject);
+            let presented = super::presented::PresentedLink::new(&view, task_id);
             Ok(TaskWindow {
+                presented,
                 model,
                 window,
                 view,
@@ -1517,6 +1522,9 @@ impl TaskWindow {
         }
         self.presenter
             .present_surface(texture_id, surface, content)?;
+        if let Some(presented) = &self.presented {
+            presented.frame_shown();
+        }
         self.shown = Some((texture_id, content));
         if content != (0, 0) {
             self.on_screen = Some(content);

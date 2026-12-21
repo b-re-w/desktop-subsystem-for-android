@@ -1127,6 +1127,18 @@ pub fn run_window_host(host: MacHostRun) -> Result<(), String> {
         (host.listen_to_pads)();
     }
 
+    // Where each window's display is in its refresh, for the guest's vsync.
+    let presented_reports = reports.clone();
+    super::presented::set_report(Box::new(move |task_id, since_vblank, period| {
+        report(
+            &presented_reports,
+            FromHost::Presented {
+                task_id,
+                since_vblank,
+                period,
+            },
+        );
+    }));
     STATE.with(|state| {
         let mut state = state.borrow_mut();
         state.reports = Some(reports);

@@ -4,7 +4,9 @@
 #include "composer_client.h"
 
 #include <sched.h>
+#include <time.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 
@@ -94,6 +96,13 @@ void ComposerClient::requestRefresh() {
 DisplayConfig ComposerClient::displayConfig() {
     std::lock_guard<std::mutex> lock(mMutex);
     return mDisplay.config();
+}
+
+void ComposerClient::alignVsync(int64_t sinceVblankNanos, int64_t periodNanos) {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    const int64_t now = static_cast<int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
+    mVsync->align(now - std::max<int64_t>(sinceVblankNanos, 0), periodNanos);
 }
 
 void ComposerClient::growDisplay(int64_t width, int64_t height) {

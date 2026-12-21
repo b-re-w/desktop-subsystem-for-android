@@ -4448,6 +4448,15 @@ impl Session {
             TaskRequest::RequestFrame { task_id } => {
                 Body::RequestTaskFrame(control::RequestTaskFrame { task_id })
             }
+            // Where the host's screen is in its refresh, for the hwcomposer's vsync. It goes at
+            // once: how long ago the screen refreshed is true only now.
+            TaskRequest::DisplayVsync {
+                since_vblank,
+                period,
+            } => Body::DisplayVsync(control::DisplayVsync {
+                since_vblank_ns: i64::try_from(since_vblank.as_nanos()).unwrap_or(i64::MAX),
+                period_ns: period.map_or(0, |p| i64::try_from(p.as_nanos()).unwrap_or(0)),
+            }),
             // The service takes the answer to a key press; Android has no part in it.
             TaskRequest::AnswerKeys { .. } => return Ok(()),
         };
@@ -9461,6 +9470,7 @@ impl Worker {
             | Some(Body::HostConnection(_))
             | Some(Body::DisplayRefresh(_))
             | Some(Body::DisplaySize(_))
+            | Some(Body::DisplayVsync(_))
             | Some(Body::HostMemory(_))
             | Some(Body::DevicePortListening(_))
             | Some(Body::PowerOff(_))

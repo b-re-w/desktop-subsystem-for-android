@@ -401,6 +401,10 @@ impl State {
             layer.hide();
         }
 
+        // The desktop says when this frame reaches the screen, for the guest's vsync.
+        if let Some(presentation) = &self.presentation {
+            let _ = presentation.feedback(&target, &self.qh, task_id);
+        }
         target.set_buffer_scale(1);
         target.attach(Some(&gpu.buffer), 0, 0);
         // Only where the frame changed is composed again; the whole buffer when that is not

@@ -340,6 +340,13 @@ pub enum TaskRequest {
     /// The tasks whose window is shown: open and not minimized. The guest keeps less memory
     /// for a minimized task's app.
     TasksShown { task_ids: Vec<i32> },
+    /// Where the host's screen is in its refresh under the window that leads: it last
+    /// refreshed `since_vblank` ago, every `period` (`None`: not known). The guest's vsync
+    /// ticks on that grid. Sent only when it changed.
+    DisplayVsync {
+        since_vblank: std::time::Duration,
+        period: Option<std::time::Duration>,
+    },
     /// End every process of the app and give its memory back to the host, even one kept
     /// running by a widget or a foreground service: the user's Stop.
     StopApp { package_name: String },
@@ -491,6 +498,13 @@ impl TaskRequest {
             TaskRequest::TasksShown { task_ids } => {
                 format!("keep memory for the shown tasks {task_ids:?}")
             }
+            TaskRequest::DisplayVsync {
+                since_vblank,
+                period,
+            } => format!(
+                "tick the display's vsync with the host's screen (last refresh {since_vblank:?} \
+                 ago, every {period:?})"
+            ),
             TaskRequest::StopApp { package_name } => {
                 format!("stop {package_name} and give its memory back")
             }
@@ -570,6 +584,7 @@ pub fn coalesce(requests: Vec<TaskRequest>) -> Vec<TaskRequest> {
                 ) => a == b,
                 (TaskRequest::WindowsShown { .. }, TaskRequest::WindowsShown { .. }) => true,
                 (TaskRequest::TasksShown { .. }, TaskRequest::TasksShown { .. }) => true,
+                (TaskRequest::DisplayVsync { .. }, TaskRequest::DisplayVsync { .. }) => true,
                 (TaskRequest::CaptionCompat { .. }, TaskRequest::CaptionCompat { .. }) => true,
                 (TaskRequest::CaptionGeometry { .. }, TaskRequest::CaptionGeometry { .. }) => true,
                 (

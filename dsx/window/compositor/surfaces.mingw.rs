@@ -1132,6 +1132,8 @@ impl WindowSurfaces {
                 answer.has_statistics = true;
                 answer.statistics_present_count = statistics.PresentCount;
                 answer.statistics_sync_qpc = statistics.SyncQPCTime;
+                answer.has_sync_refresh = true;
+                answer.statistics_sync_refresh = statistics.SyncRefreshCount;
             }
             // The display path changed meanwhile; the next reading is good again.
             Err(error) if error.code() == DXGI_ERROR_FRAME_STATISTICS_DISJOINT => {}
