@@ -1421,6 +1421,17 @@ VM 구조(v1)는 1.2.x에서 끝나고 새 구조는 2.0으로 나온다(INTENT 
 - 수용 기준: 최대화와 스냅에서 창은 주어진 영역 안에 비율을 지킨 가장 큰 크기로 가운데에 놓인다. (`fr57_a_maximised_window_fits_its_ratio_in_the_work_area`)
 - 수용 기준: 실제 PC의 메인 모니터와 배율이 다른 보조 모니터에서 크기를 바꿀 수 없는 앱으로 꼭짓점 끌기, 가장자리 끌기, 전환, 최대화, 스냅을 `scripts/window-capture.ps1`로 찍고, 크기를 바꿀 수 있는 앱의 FR-4 네 경우를 1.0.0과 비교해 나빠진 곳이 없다. (수동 확인, 캡처로 기록)
 
+### FR-58 태스크의 프레임을 창에 한 번 더 복사하지 않고 보인다 (`Agreed`, 2026-12-22 소유자 결정)
+렌더러가 태스크의 프레임을 창의 텍스처에 넣은 뒤, 창 관리자가 그 텍스처를 창마다의 스왑체인에 GPU로 한 번 더 복사해 present하던 단계를 없앤다. 이유는 프레임마다의 GPU 복사 한 번과 창마다의 스왑체인 버퍼(1024x1536 창이면 12~18 MiB)가 아무것도 더하지 않기 때문이다.
+
+- **Windows:** 창 관리자는 태스크의 텍스처를 Composition Swapchain API(`IPresentationFactory`, `IPresentationManager`)의 버퍼로 올리고(`AddBufferFromResource`), 창 호스트가 보이는 DirectComposition 표면 핸들에 그 텍스처 자체를 present한다. 텍스처는 창마다 최대 세 개를 돌려 쓴다. 렌더러는 화면이 아직 보이고 있는 텍스처에 쓰지 않는다. 버퍼가 비었다는 것은 OS의 사건(`IPresentationBuffer`의 available 이벤트)으로 안다.
+- **macOS:** 창의 레이어가 렌더러의 `IOSurface`를 내용(`contents`)으로 직접 보인다. 그리기 버퍼로 복사하지 않는다.
+- **Linux:** Wayland에서는 렌더러의 dma-buf를 `zwp_linux_dmabuf_v1`로 데스크톱의 버퍼로 넘기고, X11의 picture-in-picture 창은 DRI3 pixmap으로 넘긴다. 둘 다 이미 복사가 없다.
+- **되돌아가는 길:** Windows에서 `IsPresentationSupported`가 거짓이거나 버퍼 등록이 거부되면 지금의 스왑체인 복사로 보인다. 렌더러의 Vulkan 드라이버가 창의 텍스처를 받지 않는 경우(Dozen, WARP 등)의 되읽기 경로(PR-3)도 그대로 둔다. 되읽은 프레임은 텍스처에 쓰인 뒤 위와 같이 보인다.
+- 지킬 것: 렌더러가 죽어도 창은 마지막 프레임을 보인다(INTENT D29). 크기 변경과 창 동작은 1.0.0과 같다(FR-4). GPU 리셋 뒤에는 텍스처와 버퍼를 새 장치에서 다시 만든다(INTENT D28).
+- 수용 기준: 돌려 쓰는 텍스처 고르기(비어 있는 것, 크기, 세대, 셋이 모두 쓰이면 기다리기)가 단위 시험으로 통과한다. (시험)
+- 수용 기준: PC에서 창 관리자 로그의 창 버퍼 줄에 Composition Swapchain을 쓰는 창의 스왑체인 버퍼가 없고, 프레임당 GPU 시간과 창당 GPU 메모리를 바꾸기 전후로 재어 기록한다. 크기 변경, 최대화, 모니터 이동이 `scripts/window-capture.ps1`로 1.0.0과 같다. (수동 확인)
+
 ## 4. 비기능 요구사항
 
 ### NFR-1 대기 메모리 (`Draft`)
@@ -1724,6 +1735,7 @@ VM 구조(v1)는 1.2.x에서 끝나고 새 구조는 2.0으로 나온다(INTENT 
 | FR-55 | v1 사용자에게 새 구조로의 업데이트를 알리고 고르게 한다 | `Draft` | D16, D39 |
 | FR-56 | v1에서 v2로 옮기기: 백업, 공간 확인, 확인한 뒤의 삭제 | `Draft` | D11, D39 |
 | FR-57 | 크기를 바꿀 수 없는 앱의 창: 꼭짓점에서만, 비율을 지켜 | `Agreed` | D3 |
+| FR-58 | 태스크의 프레임을 창에 한 번 더 복사하지 않고 보인다 | `Agreed` | D3, D28, D29 |
 | NFR-1 | 대기 메모리 | `Draft` | C4, D1, D8 |
 | NFR-2 | 메모리 반환 | `Draft` | C4, D8, D9 |
 | NFR-3 | 대기 CPU | `Agreed` | D7 |
