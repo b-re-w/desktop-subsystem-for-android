@@ -58,9 +58,9 @@ INTENT D1의 구조(커널 프로세스와 앱별 격리 칸)를 이 순서로 �
 | 9 | HAL과 장치 | 장치 일은 커널 프로세스가 호스트 API로 직접 한다. 가상 장치와 VM 소켓이 없다. 네트워크, 파일 공유, USB, 소리, 카메라, 위치, 동영상 코덱을 지금 구현에서 바꾼다(SPEC 각 항목의 "지금 구현과의 차이") | SPEC FR-26, FR-28, FR-29, PR-4의 수용 기준이 새 구조에서 통과하고, 장치는 앱이 열 때 열고 닫을 때 놓는다 | INTENT D5, SPEC FR-26, FR-28, FR-29, PR-4, PR-7 |
 | 10 | 창과 그래픽 | 앱마다 호스트 창 하나. 합성기와 렌더러가 제어와 그래픽 스트림을 커널 프로세스와 직접 잇는다. Vulkan 원격의 전송을 커널 프로세스 안의 연결에 맞춘다 | SPEC FR-3, FR-4, PR-1, PR-3의 수용 기준이 통과하고, 창 동작을 1.0.0과 비교한 캡처가 있다 | INTENT D3, D4, D23, SPEC FR-3, PR-1, PR-3 |
 | 11 | 메모리 확인 (위험 5) | 앱이 없을 때와 FLO를 띄웠을 때의 실제 RAM을 잰다. 남은 측정: 커널 프로세스의 실제 크기, 호스트가 건드리지 않은 페이지를 내보내는 속도, 앱이 떠 있을 때의 값 | 앱이 없을 때 100 MiB 미만(NFR-1). 아니면 깨어남과 건드리는 범위를 줄이는 일(INTENT D8의 방법)을 이 단계에서 한다 | INTENT D8, SPEC NFR-1, NFR-2 |
-| 12 | 다른 호스트 | macOS(Hypervisor.framework 격리 칸), Linux와 Android(통과), WebAssembly(wasm 커널). Windows의 구현에서 OS 중립 부분을 core로 옮긴 뒤 부른다 | SPEC FR-49, FR-50의 수용 기준 | INTENT D1, D13, SPEC FR-49, FR-50 |
+| 12 | 다른 호스트 | macOS(Hypervisor.framework 격리 칸), Linux(통과), 그리고 WebAssembly(wasm 커널), Android(통과), iOS(네이티브 앱 안의 WebAssembly 호스트) 순서(INTENT D40. 순서는 일정이고 core의 설계를 바꾸지 않는다). Windows의 구현에서 OS 중립 부분을 core로 옮긴 뒤 부른다 | SPEC FR-49, FR-50의 수용 기준 | INTENT D1, D13, SPEC FR-49, FR-50 |
 
-단계를 막는 질문: 단계 12는 Q17~Q20과 Q25다. 질문은 아래 "정해 주셔야 할 것"에 있다.
+단계를 막는 질문: 단계 12는 Q19와 Q25다. 질문은 아래 "정해 주셔야 할 것"에 있다.
 
 같은 단계 안에서도 시험 순서는 위험 1부터 5까지의 순서를 지킨다. AI 에이전트(FR-45)는 아래 트랙 B의 B11이다. 터미널(FR-46)은 아래 트랙 B의 B12다. 서명할 수 있는 배포물(NFR-11)은 단계 8 이후 어느 때든 할 수 있고, NFR-11의 규칙은 단계 3부터 모든 코드가 지킨다.
 
@@ -216,14 +216,14 @@ INTENT D1의 구조(커널 프로세스와 앱별 격리 칸)를 이 순서로 �
 | Linux 호스트 | 개발 중, 출시 전. macOS 다음이다 | INTENT D13, CHANGELOG 1.1.0 |
 | macOS와 Linux 패키징과 업데이트 | 명세는 있고 출시 전 | SPEC FR-15 |
 | macOS에서 빠진 기능 | 별도 PR로 채운다 | ARCHITECTURE V7 |
-| Android, WebAssembly 호스트 | 호스트로 정했다(2026-12-13). Android 호스트는 게스트 커널과 통과, WebAssembly는 wasm으로 빌드한 커널이다. 구현 전. 순서는 위 단계 12 | INTENT D1, D12, SPEC FR-49, FR-50 |
-| iOS 호스트 | 조사 중(2026-12-07 소유자 요청). Q17 | RESEARCH R76 |
+| Android, WebAssembly 호스트 | 호스트로 정했다(2026-12-13). Android 호스트는 게스트 커널과 통과, WebAssembly는 wasm으로 빌드한 커널이다. 탭이 닫히면 꺼지고 열려 있는 동안 항상 켜져 있다(2026-12-21). 구현 전. 순서는 WebAssembly, Android, iOS(위 단계 12) | INTENT D1, D12, D40, SPEC FR-49, FR-50 |
+| iOS 호스트 | 정했다(2026-12-21): WebAssembly 호스트를 네이티브 앱(WKWebView) 안에서 돌리고 태스크 하나를 앱 하나처럼 보인다. 사이드로딩 JIT 판과 원격 모양은 하지 않는다. 구현 전 | INTENT D40, SPEC FR-50, RESEARCH R76, R146 |
 
 ## 나중으로 미룬 일
 
 | 항목 | 시작 조건 | 근거 |
 |---|---|---|
-| 폰 VM 백엔드 (옛 M10) | 1.0(옛 M9) 뒤. 폰 하나에서 USB 왕복 시간을 재는 것부터 | INTENT_legacy D26, SPEC_legacy FR-33, RESEARCH R21 |
+| 폰 VM 백엔드 (옛 M10) | 하지 않는다. 새 구조에는 VM이 없다(2026-12-21 소유자 결정, INTENT D40) | INTENT_legacy D26, SPEC_legacy FR-33, RESEARCH R21 |
 | 공유 메모리의 다음 대상 | 카메라 프레임, 큰 클립보드와 끌어 놓기 파일, 오디오 버퍼. 소유자 합의 뒤 | SPEC PR-7 |
 | HWUI Skia 명령 원격 | 선택적 개선 | INTENT D4 |
 | `dxil.dll` 배포 | 소유자가 오픈 소스 구성의 예외를 허락할 때 | INTENT D4, NFR-7 |
@@ -246,11 +246,7 @@ INTENT D1의 구조(커널 프로세스와 앱별 격리 칸)를 이 순서로 �
 | Q13 | `rkp_only=0` 키 생성을 SPEC 항목으로 둘지 | RESEARCH R66 |
 | Q14 | 프레임워크 소스 빌드를 CI로 하는 메모리 3단계 | RESEARCH R7 |
 | Q15 | 포인터 입력 기준이 첫 화면 변화인지 새 화면인지 | RESEARCH (FR-5) |
-| Q17 | 게스트는 Mac, PC, 폰에서 돌고 iPad는 창만 맡는 원격 모양을 iOS 호스트로 인정할지 | RESEARCH R76 |
-| Q18 | WebAssembly 호스트가 항상 켜져 있지 못하는 것을 받아들일지, 받아들이면 그 호스트의 목표는 무엇인지 | RESEARCH R76, INTENT D7 |
 | Q19 | WebAssembly에서 Vulkan을 WebGPU 위에서 실행하는 것이 D4에 맞는지 | RESEARCH R76, INTENT D4 |
-| Q20 | Android, iOS, WebAssembly 호스트와 폰 VM 백엔드(옛 D26)의 순서 | RESEARCH R76 |
-| Q24 | 새 구조에서 폰 VM 백엔드(INTENT_legacy D26, SPEC_legacy FR-33)를 어떻게 할지 | INTENT_legacy D26 |
 | Q25 | macOS의 TCC 동의(파일, 카메라, 마이크)가 어느 프로세스에 붙을지 | SPEC FR-26, FR-29 |
 | Q27 | 새 구조에서 Doze를 강제하지 않을지. 메모리를 돌려받는 이유는 사라지고, 창 없는 앱의 CPU와 네트워크를 묶는 이유만 남는다. 창 없이 30분씩 네 구간을 잰 값은 강제할 때 코어 하나의 2.1~2.9%와 받은 양 19~40 KiB, 강제하지 않을 때 5.9~7.3%와 4.5~8.8 MiB다(R105의 둘째 측정). 이 값은 VM 구조에서 잰 것이라, 새 구조가 돌 때 다시 재고 정한다(2026-12-14 소유자 결정). 그때까지는 강제한다. 강제하지 않기로 하면 INTENT D7과 SPEC FR-10을 고치고, FR-12의 놓인 위젯 문장은 저절로 충족된다 | RESEARCH R105, INTENT D7, SPEC FR-10, FR-12 |
 | Q30 | GitHub의 Windows Server 2025 러너에서, 격리 칸에서 뗀 페이지가 그 뒤에 만든 가상 프로세서에 남는다(`fr48_a_write_to_a_shared_page_lands_in_a_private_copy`가 그 러너에서만 실패한다). 원인을 모른다. 격리 칸의 경계(FR-52)에 닿으므로 시험을 고치거나 건너뛰지 않고 실패로 둔다. 가상 머신이 아닌 Windows 11 24H2에서 일어나는지 재고, 일어나면 프로세서를 미리 만들어 두는 식으로 막는다. | RESEARCH R109 |

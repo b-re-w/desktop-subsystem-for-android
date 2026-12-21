@@ -1298,11 +1298,13 @@ VM을 없애고, 진짜 Linux 커널을 Windows 프로그램(`dsa-kernel.exe`)�
 - 수용 기준: 통과되는 호출의 목록과 그 근거가 된 측정(호출마다의 빈도와 비용)이 기록되어 있다. (측정)
 
 ### FR-50 WebAssembly 호스트와 Android 안의 Android (`Draft`, 2026-12-13 소유자 결정)
-Windows 외에 두 실행 대상을 지원한다(INTENT D1, D12, D36).
+Windows 외에 세 실행 대상을 지원한다(INTENT D1, D12, D36, D40).
 
-- **wasm (브라우저):** 커널을 wasm으로 빌드해(unkernel의 `arch/wasm`과 같은 방식) 브라우저 안에서 Android를 띄운다.
+- **wasm (브라우저):** 커널을 wasm으로 빌드해(unkernel의 `arch/wasm`과 같은 방식) 브라우저 안에서 Android를 띄운다. 탭이 닫히면 Android가 꺼지고, 탭이 열려 있는 동안은 항상 켜져 있다.
+- **iOS와 iPadOS:** 같은 wasm 호스트를 브라우저 탭이 아니라 네이티브 앱 안(WKWebView 등)에서 돌린다. Android 태스크 하나가 하나의 앱처럼 보인다(iPadOS에서는 태스크마다 창 하나). 사이드로딩 JIT 판과, 게스트를 다른 기기에서 돌리는 원격 모양은 두지 않는다.
 - **Android 안의 Android:** Android 기기에서 또 하나의 Android를 띄운다. AI 에이전트가 사용자 화면을 방해하지 않고 앱을 띄워 쓰는 데 쓴다. 에이전트는 FR-45의 접근성 트리, 스크린샷, 입력 경로를 쓴다. 이름은 FR-47의 "DSA 샌드박스"다. 호스트 커널로의 통과는 FR-49를 따른다.
 - 수용 기준: 브라우저에서 wasm 커널로 Android가 시작해 앱 하나가 창으로 뜬다. (시험)
+- 수용 기준: App Store 배포 조건으로 만든 iOS 앱에서 같은 wasm 호스트로 Android가 시작하고, 두 Android 태스크가 iPadOS에서는 각자의 창으로, iPhone에서는 앱처럼 따로 전환되는 화면으로 뜬다. 앱이 화면에 있는 동안 Android는 멈추지 않는다. (수동 확인)
 - 수용 기준: Android 기기에서 DSA 샌드박스의 앱을 에이전트가 FR-45의 경로로 열고 다루는 동안 사용자 화면의 앱은 방해받지 않는다. (수동 확인)
 
 ### FR-51 파일은 호스트 캐시 하나를 쓴다 (`Draft`, 2026-12-13 소유자 결정)
@@ -1691,7 +1693,7 @@ VM 구조(v1)는 1.2.x에서 끝나고 새 구조는 2.0으로 나온다(INTENT 
 | FR-47 | DSA 샌드박스 이름 | `Draft` | D12 |
 | FR-48 | 커널 프로세스와 격리 칸 | `Draft` | D1, D2, D5 |
 | FR-49 | Linux 커널 호스트의 통과 | `Draft` | D1, D13 |
-| FR-50 | WebAssembly 호스트와 Android 안의 Android | `Draft` | D1, D12, D36 |
+| FR-50 | WebAssembly 호스트와 Android 안의 Android | `Draft` | D1, D12, D36, D40 |
 | FR-51 | 파일은 호스트 캐시 하나를 쓴다 | `Draft` | D11 |
 | FR-52 | 세 겹의 샌드박스 | `Draft` | D12 |
 | FR-53 | 휴대용 모드 | `Agreed` | D20 |
@@ -1767,3 +1769,4 @@ VM 구조(v1)는 1.2.x에서 끝나고 새 구조는 2.0으로 나온다(INTENT 
 | D37 | FR-46 |
 | D38 | FR-54 |
 | D39 | FR-55, FR-56 |
+| D40 | FR-50 |

@@ -43,7 +43,7 @@ VM을 없애고, 진짜 Linux 커널을 Windows 프로그램(`dsa-kernel.exe`)�
 - **까닭:** FLO 하나를 띄우면 FLO 자체는 162 MiB인데 DSA 전체는 1,220 MiB가 됐다(1.1.1-dev.91, 2026-12-13, 소유자 PC). 12-11 측정(쉬는 DSA)은 실제 RAM 292 MiB, commit 1,015 MiB였다. Android 사용 약 570 MiB 중 프로세스 118, 파일 캐시 약 220, 게스트 커널과 예약 약 250이다. 대부분이 VM 안에 OS를 하나 더 둔 비용이다. 측정은 RESEARCH에 있다.
 - **지키는 것과 바꾸는 것(INTENT_legacy D33에서 잇는다):** 목표는 항상 켜져 있는 Android다. 새 구조는 진짜 커널과 키(KeyMint 루트 키, verified boot)를 지키고, 하이퍼바이저 격리는 앱별 격리 칸과 AppContainer로 바꾼다(D12).
 
-호스트: Windows, macOS, Linux, Android, WASM.
+호스트: Windows, macOS, Linux, Android, WASM, 그리고 WASM을 네이티브 앱 안에서 돌리는 iOS(D40).
 
 | 층 | 구조 |
 | --- | --- |
@@ -812,6 +812,27 @@ WSL처럼 DSA(Android)와 DSL(DSX의 Linux 게스트)도 Windows Terminal의 프
 
 시험하는 요구사항은 SPEC FR-55, FR-56이다.
 
+### D40. 모바일과 웹 호스트: WebAssembly, Android, iOS의 순서와 모양
+
+결정(2026-12-21 소유자). 조사는 RESEARCH R76, R146에 있다.
+
+**WebAssembly 호스트의 수명.** 브라우저 탭이 닫히면 Android가 꺼지는 것은 당연하다. 켜져 있는 동안 항상 켜져 있으면 된다. D1의 "Android는 멈추지 않는다"는 호스트가 켜져 있는 동안의 말이고, 이 호스트에서는 탭이나 앱의 수명이 호스트의 수명이다.
+
+**순서.** WebAssembly, Android, iOS 순으로 만든다. 순서는 일정일 뿐이다. 어떤 순서로 가도 core의 공통 설계는 달라지면 안 된다. 각 호스트는 D13대로 core를 부르는 어댑터이고, 먼저 만든 호스트에 맞춘 규칙이 core에 들어가지 않는다.
+
+**폰을 PC의 VM 백엔드로 쓰는 것(INTENT_legacy D26)은 뺀다.** 새 구조에는 VM이 없어서 맞지 않는다.
+
+**iOS 호스트의 모양.** iOS 호스트는 WebAssembly 호스트를 브라우저 탭이 아니라 네이티브 앱 안(WKWebView 등)에서 돌리고, Android 화면(태스크) 하나를 하나의 앱처럼 보이게 한다. 앱 자신은 JIT를 하지 못해도 WKWebView의 웹 콘텐츠는 시스템 WebContent 프로세스에서 JIT를 받으므로 App Store 앱으로 낼 수 있다(R146).
+
+- 사이드로딩 JIT 판은 만들지 않는다. 쓸 사람이 없고 의미가 없다.
+- 게스트를 다른 기기에서 돌리고 iPad는 창만 맡는 원격 모양은 호스트가 아니므로 만들지 않는다.
+
+이유.
+- WebAssembly 호스트 하나가 브라우저와 iOS 둘을 맡아, iOS만을 위한 실행 경로(하이퍼바이저, JIT 권한)가 필요 없다.
+- 순서가 설계를 바꾸지 않게 하면, 어느 호스트가 늦어져도 다른 호스트의 일이 다시 쓰이지 않는다.
+
+시험하는 요구사항은 SPEC FR-50이다. WebAssembly에서 Vulkan을 WebGPU 위에서 실행하는 것이 D4에 맞는지는 아직 정하지 않았다(PROJECT Q19). iOS에서 그래픽을 앱 프로세스의 네이티브 렌더러로 그리는 길은 R146 9절에 조사로만 있고 결정이 아니다.
+
 ## 4. 폐기한 대안
 
 | 대안 | 폐기 이유 | 관련 결정 |
@@ -873,7 +894,7 @@ WSL처럼 DSA(Android)와 DSL(DSX의 Linux 게스트)도 Windows Terminal의 프
 | D4 | D4 | D23 | D27 |
 | D5 | D5 | D24 | D28 |
 | D6 | D6 | D25 | D29 |
-| D7 | D7 | D26 (폰 VM) | 옛 구조만. 새 구조에서의 자리는 PROJECT의 질문 |
+| D7 | D7 | D26 (폰 VM) | 옛 구조만. 새 구조에서는 뺀다(D40) |
 | D8 | D8 | D27 | D30 |
 | D9 | D13 | D28 | D31 |
 | D10 | D14 | D29 | D32 |
