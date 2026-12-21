@@ -102,6 +102,7 @@ pub mod frame_buffers;
 pub mod frame_follow;
 pub mod frame_gate;
 pub mod frame_requests;
+pub mod frame_ring;
 #[cfg(windows)]
 #[path = "compositor/frame_section.mingw.rs"]
 pub mod frame_section;
@@ -146,6 +147,9 @@ pub mod png;
 #[path = "compositor/present.mingw.rs"]
 pub mod present;
 pub mod present_watch;
+#[cfg(windows)]
+#[path = "compositor/presentation.mingw.rs"]
+pub mod presentation;
 pub mod program_exit;
 pub mod read_back_frames;
 pub mod resize_latency;
