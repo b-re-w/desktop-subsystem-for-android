@@ -346,6 +346,16 @@ message WindowShown {
 // minimized (`covered`: other windows cover all of it, or it is on another desktop), or can be
 // seen again. Sent by a window host whose window system tells each window so; a window that
 // opens is not covered until it says otherwise.
+// Window host to window manager: where the desktop is in its refresh under the task's window,
+// read when a frame of it reached the screen. `since_vblank_ns` is how long ago, as the window
+// host sends it, the display last refreshed (a vertical blank), and `period_ns` the time
+// between two refreshes (0: not known). Sent only when that phase or period changed.
+message WindowPresented {
+  int32 task_id = 1;
+  int64 since_vblank_ns = 2;
+  int64 period_ns = 3;
+}
+
 message WindowCovered {
   int32 task_id = 1;
   bool covered = 2;
@@ -742,6 +752,10 @@ message SurfaceAnswer {
   bool more = 34;
   // The frame was read back (a capture), as opposed to there being none to read.
   bool has_frame = 35;
+  // The vertical blank count of the statistics (DXGI `SyncRefreshCount`), when the swapchain
+  // gives one: with two readings it gives the display's refresh period.
+  bool has_sync_refresh = 36;
+  uint32 statistics_sync_refresh = 37;
 }
 
 // The one message type on the wire. Each frame carries exactly one.
@@ -791,5 +805,6 @@ message Envelope {
     WindowCovered window_covered = 75;
     SetWindowAspect set_window_aspect = 76;
     SetAppColor set_app_color = 77;
+    WindowPresented window_presented = 78;
   }
 }
