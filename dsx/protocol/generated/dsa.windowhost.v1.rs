@@ -142,6 +142,19 @@ pub struct Frame {
     pub width: u32,
     #[prost(uint32, tag = "5")]
     pub height: u32,
+    /// Where the frame differs from the task's frame before it, in the frame's pixels from its
+    /// top left (right and bottom excluded). Without it the whole frame may differ. A frame the
+    /// window manager never sent leaves its region to the next one.
+    #[prost(bool, tag = "6")]
+    pub has_damage: bool,
+    #[prost(int32, tag = "7")]
+    pub damage_left: i32,
+    #[prost(int32, tag = "8")]
+    pub damage_top: i32,
+    #[prost(int32, tag = "9")]
+    pub damage_right: i32,
+    #[prost(int32, tag = "10")]
+    pub damage_bottom: i32,
 }
 /// Window host to window manager: the frame has been copied out of the texture, so the
 /// texture may be written again.
@@ -711,6 +724,19 @@ pub struct SurfaceCall {
     /// Whether the frame swapchain's statistics are wanted in the answer.
     #[prost(bool, tag = "22")]
     pub statistics: bool,
+    /// For a presented frame: where the frame differs from the last one the window showed, in
+    /// the frame's pixels, for the desktop's compositor (DXGI Present1's dirty rectangle). Without
+    /// it the whole frame is presented as changed.
+    #[prost(bool, tag = "23")]
+    pub has_dirty: bool,
+    #[prost(int32, tag = "24")]
+    pub dirty_left: i32,
+    #[prost(int32, tag = "25")]
+    pub dirty_top: i32,
+    #[prost(int32, tag = "26")]
+    pub dirty_right: i32,
+    #[prost(int32, tag = "27")]
+    pub dirty_bottom: i32,
 }
 /// Window manager to window host: what a SurfaceCall did. A read frame is answered in several
 /// SurfaceAnswers of the same call_id, each with the next rows, the last one with `more`
