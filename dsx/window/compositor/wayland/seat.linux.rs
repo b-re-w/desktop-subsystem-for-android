@@ -41,7 +41,9 @@ use crate::compositor::drawn_window_menu::{
     desktop_menu_point, opens_window_menu, size_edge, MoveSize,
 };
 use crate::input::seat_keys::{self as keymap, evdev_key, guest_key};
-use crate::input::seat_pointer::{evdev_button, mouse_button, window_hit, Scroll, WindowHit};
+use crate::input::seat_pointer::{
+    evdev_button, kept_to_corners, mouse_button, window_hit, Scroll, WindowHit,
+};
 use crate::input::xkb::Typed;
 
 /// How long two clicks on the title bar may be apart to count as a double click.
@@ -210,13 +212,16 @@ impl State {
         let mut hit = WindowHit::Caption(CaptionHit::Client);
         if window.model.has_caption() && !self.seat_state.pointer_in_app {
             let border = window.model.caption_layout().resize_border;
-            hit = window_hit(
-                &window.model.caption_layout(),
-                window.model.shown,
-                border,
-                x as i32,
-                y as i32,
-                &window.title_bar,
+            hit = kept_to_corners(
+                window_hit(
+                    &window.model.caption_layout(),
+                    window.model.shown,
+                    border,
+                    x as i32,
+                    y as i32,
+                    &window.title_bar,
+                ),
+                window.model.aspect,
             );
         }
         let hovered = match hit {
@@ -298,13 +303,16 @@ impl State {
         let in_app = self.seat_state.pointer_in_app;
         let hit = if window.model.has_caption() && !in_app {
             let layout = window.model.caption_layout();
-            window_hit(
-                &layout,
-                window.model.shown,
-                layout.resize_border,
-                x as i32,
-                y as i32,
-                &window.title_bar,
+            kept_to_corners(
+                window_hit(
+                    &layout,
+                    window.model.shown,
+                    layout.resize_border,
+                    x as i32,
+                    y as i32,
+                    &window.title_bar,
+                ),
+                window.model.aspect,
             )
         } else {
             WindowHit::Caption(CaptionHit::Client)

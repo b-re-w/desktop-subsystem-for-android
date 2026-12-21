@@ -98,9 +98,18 @@ const BACKING_BUFFERED: usize = 2;
 const BEHAVIOR_CAN_JOIN_ALL_SPACES: usize = 1 << 0;
 const BEHAVIOR_FULL_SCREEN_PRIMARY: usize = 1 << 7;
 const LEVEL_NORMAL: isize = 0;
+/// How far, in points, from two sides of a window a resize counts as holding the corner they
+/// meet at: AppKit's corner resize area reaches about this far along each edge.
+const CORNER_REACH: f64 = 16.0;
 const LEVEL_FLOATING: isize = 3;
 
 thread_local! {
+    /// The shape each window that keeps one holds ([`TaskWindow::set_aspect`]), by the
+    /// window's address, and the grab of the live resize under way, which
+    /// `windowWillStartLiveResize:` reads from where the pointer pressed. AppKit does not say
+    /// which edge a resize holds, so this is how an edge of such a window stays put.
+    static KEPT: RefCell<HashMap<usize, (crate::compositor::aspect::Aspect, Option<crate::compositor::aspect::Grab>)>> =
+        RefCell::new(HashMap::new());
     /// Each open window's events, by the window's address. Only the main thread touches
     /// windows, so only it has entries.
     static EVENTS: RefCell<HashMap<usize, Box<dyn WindowEvents>>> = RefCell::new(HashMap::new());
@@ -689,6 +698,20 @@ unsafe extern "C-unwind" fn will_resize(
         return size;
     }
     let frame: CGRect = msg_send![window, frame];
+    // A window that keeps its shape resizes only from its corners: a drag that began on an
+    // edge keeps the size it has.
+    let held = KEPT.with(|kept| {
+        kept.borrow()
+            .get(&(window as usize))
+            .is_some_and(|(aspect, grab)| {
+                grab.is_some_and(|grab| {
+                    !crate::compositor::aspect::grab_resizes(Some(*aspect), grab)
+                })
+            })
+    });
+    if held {
+        return frame.size;
+    }
     let proposed_frame = CGRect {
         origin: frame.origin,
         size,
@@ -912,6 +935,26 @@ unsafe extern "C-unwind" fn did_change_occlusion(_this: &AnyObject, _: Sel, note
 
 unsafe extern "C-unwind" fn live_resize_began(_this: &AnyObject, _: Sel, note: *mut AnyObject) {
     let window: *mut AnyObject = msg_send![note, object];
+    KEPT.with(|kept| {
+        if let Some((_, grab)) = kept.borrow_mut().get_mut(&(window as usize)) {
+            // The pointer pressed where the resize began; both are in screen points.
+            let frame: CGRect = msg_send![window, frame];
+            let point: CGPoint = match class(c"NSEvent") {
+                Ok(event) => msg_send![event, mouseLocation],
+                Err(_) => return,
+            };
+            *grab = Some(crate::compositor::aspect::grab_at(
+                (point.x, point.y),
+                (
+                    frame.origin.x,
+                    frame.origin.y,
+                    frame.size.width,
+                    frame.size.height,
+                ),
+                CORNER_REACH,
+            ));
+        }
+    });
     with_events(window, |events| {
         events.dragging(true);
         events.view_changed();
@@ -1936,6 +1979,43 @@ impl TaskWindow {
         }
     }
 
+    /// The shape the window's content keeps while its app cannot be resized
+    /// ([`crate::compositor::aspect`]): AppKit then keeps every live resize to the ratio
+    /// (`contentAspectRatio`). `None` lets the content take any shape again (`contentResizeIncrements`
+    /// of one point, which is what clears the ratio).
+    pub fn set_aspect(&self, aspect: Option<crate::compositor::aspect::Aspect>) {
+        let key = Retained::as_ptr(&self.window) as usize;
+        KEPT.with(|kept| {
+            let mut kept = kept.borrow_mut();
+            match aspect {
+                Some(aspect) => {
+                    kept.insert(key, (aspect, None));
+                }
+                None => {
+                    kept.remove(&key);
+                }
+            }
+        });
+        unsafe {
+            match aspect {
+                Some(aspect) => {
+                    let ratio = CGSize {
+                        width: f64::from(aspect.width),
+                        height: f64::from(aspect.height),
+                    };
+                    let _: () = msg_send![&*self.window, setContentAspectRatio: ratio];
+                }
+                None => {
+                    let one = CGSize {
+                        width: 1.0,
+                        height: 1.0,
+                    };
+                    let _: () = msg_send![&*self.window, setContentResizeIncrements: one];
+                }
+            }
+        }
+    }
+
     /// Whether the user may resize the window: an app that asks for a fixed size gets a
     /// window without the resize edges and the zoom button.
     pub fn set_resizable(&self, resizable: bool) {
@@ -1989,6 +2069,7 @@ impl Drop for TaskWindow {
     fn drop(&mut self) {
         let window = Retained::as_ptr(&self.window) as usize;
         EVENTS.with(|map| map.borrow_mut().remove(&window));
+        KEPT.with(|kept| kept.borrow_mut().remove(&window));
         KEYABLE.with(|keyable| keyable.borrow_mut().remove(&window));
         // A dialog's window leaves its owner before it closes.
         unsafe {

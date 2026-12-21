@@ -55,10 +55,11 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::compositor::aspect::{corner_rect, fit_in_area, grab_resizes, Aspect, Grab};
 use crate::compositor::caption::BandSample;
 use crate::compositor::grown_window::ScreenRect;
 use crate::compositor::task_windows::fit_within;
-use crate::compositor::window_hosts::{FromHost, ToHost};
+use crate::compositor::window_hosts::{FromHost, MenuAction, ToHost};
 use crate::compositor::window_mode::{
     caption_on_screen, picture_in_picture_place, pointer_reveals_caption, ModeState, WindowMode,
 };
@@ -603,6 +604,9 @@ struct WindowData {
     alt_tap: Cell<AltTap>,
     /// Whether the user may resize the window, as the user's settings for the app say.
     resizable: Cell<bool>,
+    /// The shape the client area keeps while the task's app cannot be resized, as the window
+    /// manager last said: the window then resizes only from its corners, at this ratio.
+    aspect: Cell<Option<Aspect>>,
     /// Whether the pointer at the top edge brings out the title bar of the window while it
     /// fills its monitor, as the user's settings for the app say. Off until the window manager
     /// says otherwise.
@@ -1047,6 +1051,14 @@ unsafe extern "system" fn task_window_proc(
                 menu_chosen(hwnd, data, item);
                 return 0;
             }
+            // The window manager turns a window that keeps its shape.
+            if command == system_menu::TURN_COMMAND {
+                (data.report)(FromHost::MenuChosen {
+                    task_id: data.task_id,
+                    action: MenuAction::Turn,
+                });
+                return 0;
+            }
         }
         // While the pointer is locked for an app's pointer capture or the key map's mouse
         // view, the mouse is theirs alone: nothing of the window's own (its title bar, its
@@ -1271,10 +1283,14 @@ unsafe extern "system" fn task_window_proc(
                 // snap zone): those sizes are taken as they are.
                 if is_edge_drag(data.loop_kind.get(), true) {
                     data.sizing.set(true);
-                    data.drag_edges.set((
-                        matches!(edge, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT),
-                        matches!(edge, WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT),
-                    ));
+                    let left = matches!(edge, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT);
+                    let top = matches!(edge, WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT);
+                    data.drag_edges.set((left, top));
+                    // A window that keeps its shape takes the size of its ratio that follows
+                    // the pointer, with the corner opposite the one dragged where it was.
+                    if let Some(aspect) = data.aspect.get() {
+                        keep_aspect(hwnd, data, aspect, &mut *(lparam as *mut RECT), left, top);
+                    }
                 }
             }
             let result = DefWindowProcW(hwnd, message, wparam, lparam);
@@ -1395,6 +1411,37 @@ unsafe extern "system" fn task_window_proc(
                 }
             }
             step(pos, &mut last, "max_work_area");
+            // A window that keeps its shape takes the largest size of its ratio inside the
+            // area the desktop proposes (a maximise, a snap), in that area's middle. The user's
+            // corner drag was kept to the ratio already (keep_aspect), and the sizes the window
+            // gives itself, for the guest or a turn, have it.
+            if let Some(data) = window_data(hwnd) {
+                if let Some(aspect) = data.aspect.get() {
+                    let desktop = !data.sizing.get()
+                        && !data.self_sizing.get()
+                        && !data.following.get()
+                        && !data.rescaling.get()
+                        && data.shown_mode.get() == WindowMode::Normal;
+                    // A move keeps the size it has, whatever pixel its ratio rounds to.
+                    let mut now: RECT = std::mem::zeroed();
+                    GetWindowRect(hwnd, &mut now);
+                    let resized = (now.right - now.left, now.bottom - now.top) != (pos.cx, pos.cy);
+                    if desktop && resized && pos.flags & SWP_NOSIZE == 0 && IsIconic(hwnd) == 0 {
+                        let (x, y, width, height) = fit_in_area(
+                            aspect,
+                            (pos.x, pos.y, pos.cx.max(1) as u32, pos.cy.max(1) as u32),
+                            frame_of(hwnd),
+                        );
+                        if pos.flags & SWP_NOMOVE == 0 {
+                            pos.x = x;
+                            pos.y = y;
+                        }
+                        pos.cx = width as i32;
+                        pos.cy = height as i32;
+                    }
+                }
+            }
+            step(pos, &mut last, "aspect");
             // DefWindowProc above has already kept the proposed size to WM_GETMINMAXINFO.
             if pos.flags & SWP_NOSIZE == 0 && IsIconic(hwnd) == 0 {
                 if let Some(data) = window_data(hwnd) {
@@ -1735,7 +1782,9 @@ unsafe fn open_window_menu(hwnd: HWND, data: &WindowData, opening: window_menu::
     let layout = data.caption.layout(hwnd);
     let cell = layout.icon_cell().unwrap_or((0, 0, 0, layout.height));
     data.caption.set_menu_open(true);
-    window_menu::show(hwnd, opening, cell, data.resizable.get());
+    let turn = crate::compositor::window_menu::turn_item(data.aspect.get())
+        .filter(|_| data.shown_mode.get() == WindowMode::Normal && IsZoomed(hwnd) == 0);
+    window_menu::show(hwnd, opening, cell, data.resizable.get(), turn);
     data.caption.set_menu_open(false);
     let active = GetForegroundWindow() == hwnd;
     let presenter = data.presenter.borrow().clone();
@@ -2605,8 +2654,106 @@ unsafe fn mode_message(
             };
             Some(code)
         }
+        // A window that keeps its shape resizes only from its corners: its edges are its
+        // border, with no resize cursor.
+        WM_NCHITTEST
+            if data.aspect.get().is_some() && data.shown_mode.get() == WindowMode::Normal =>
+        {
+            let presenter = data.presenter.borrow().clone();
+            let code = data
+                .caption
+                .handle(hwnd, message, wparam, lparam, presenter.as_deref())
+                .unwrap_or_else(|| DefWindowProcW(hwnd, message, wparam, lparam));
+            let keeps = match hit_grab(code) {
+                Some(grab) => grab_resizes(data.aspect.get(), grab),
+                None => true,
+            };
+            Some(if keeps { code } else { HTBORDER as LRESULT })
+        }
         _ => None,
     }
+}
+
+/// Which edges a hit test's resize code grabs; `None` for a code that does not resize.
+fn hit_grab(code: LRESULT) -> Option<Grab> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        HTBOTTOM, HTBOTTOMLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+    };
+    let code = u32::try_from(code).ok()?;
+    let grab = |horizontal, vertical| Grab {
+        horizontal,
+        vertical,
+    };
+    Some(match code {
+        HTLEFT | HTRIGHT => grab(true, false),
+        HTTOP | HTBOTTOM => grab(false, true),
+        HTTOPLEFT | HTTOPRIGHT | HTBOTTOMLEFT | HTBOTTOMRIGHT => grab(true, true),
+        _ => return None,
+    })
+}
+
+/// Keeps the rectangle a corner drag of `hwnd` proposes (`rect`, WM_SIZING's) to the shape the
+/// window keeps: the client area of `aspect` that follows the pointer
+/// ([`Aspect::corner_drag`]), no smaller than the guest gives the task, with the corner
+/// opposite the one dragged (`left`, `top` say which is dragged) where it was. A larger window
+/// than the guest can draw is left to the frame's size, as for any window ([`keep_to_frame`]).
+///
+/// # Safety
+///
+/// `hwnd` is a live window of the calling thread.
+unsafe fn keep_aspect(
+    hwnd: HWND,
+    data: &WindowData,
+    aspect: Aspect,
+    rect: &mut RECT,
+    left: bool,
+    top: bool,
+) {
+    let frame = frame_of(hwnd);
+    let outer = (
+        (rect.right - rect.left).max(1) as u32,
+        (rect.bottom - rect.top).max(1) as u32,
+    );
+    let client = (
+        outer.0.saturating_sub(frame.0).max(1),
+        outer.1.saturating_sub(frame.1).max(1),
+    );
+    let dpi = GetDpiForWindow(hwnd).max(96);
+    let min = crate::compositor::window_sizing::min_client_size(
+        looks().window.model,
+        dpi,
+        data.max_client.get(),
+        data.min_client.get(),
+    );
+    let size = aspect.corner_drag(client, min, None);
+    let (x, y, width, height) = corner_rect(
+        (rect.left, rect.top, outer.0, outer.1),
+        (size.0 + frame.0, size.1 + frame.1),
+        left,
+        top,
+    );
+    *rect = RECT {
+        left: x,
+        top: y,
+        right: x + width as i32,
+        bottom: y + height as i32,
+    };
+}
+
+/// How much `hwnd`'s frame adds to its client area, width by height.
+///
+/// # Safety
+///
+/// `hwnd` is a live window.
+unsafe fn frame_of(hwnd: HWND) -> (u32, u32) {
+    let mut outer: RECT = std::mem::zeroed();
+    let mut client: RECT = std::mem::zeroed();
+    GetWindowRect(hwnd, &mut outer);
+    GetClientRect(hwnd, &mut client);
+    (
+        ((outer.right - outer.left) - (client.right - client.left)).max(0) as u32,
+        ((outer.bottom - outer.top) - (client.bottom - client.top)).max(0) as u32,
+    )
 }
 
 /// Shows `hwnd` in `mode`. The size each mode needs is proposed like any other, so the window
@@ -3012,6 +3159,11 @@ impl Ui {
                             }
                         }
                     }
+                    ToHost::Aspect { task_id, aspect } => {
+                        if let Some(data) = self.open.get(&task_id).and_then(|h| window_data(*h)) {
+                            data.aspect.set(aspect);
+                        }
+                    }
                     ToHost::CaptionTone { task_id, tone } => {
                         if let Some(hwnd) = self.open.get(&task_id) {
                             if let Some(data) = window_data(*hwnd) {
@@ -3311,6 +3463,7 @@ impl Ui {
             revealed_by_keys: Cell::new(false),
             alt_tap: Cell::new(AltTap::default()),
             resizable: Cell::new(true),
+            aspect: Cell::new(None),
             top_edge_reveal: Cell::new(false),
             restore: Cell::new(None),
             self_sizing: Cell::new(false),

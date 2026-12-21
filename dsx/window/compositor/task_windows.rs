@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::marker::PhantomData;
 use std::time::Instant;
 
+use super::aspect::Aspect;
 use super::caption::{reported_tone, CaptionBand, CaptionTone};
 use super::display_model::DisplayModel;
 use super::frame_requests::FrameRequests;
@@ -129,6 +130,14 @@ pub enum WindowChange {
         mode: WindowMode,
         resizable: bool,
         top_edge_reveal: bool,
+    },
+    /// The shape the window's client area keeps while its task's app cannot be resized, or
+    /// `None` for any shape ([`super::aspect`]). Comes when it changes: the task's top activity
+    /// can or cannot be resized from now on, or the window turned. A window that opens has any
+    /// shape until told.
+    Aspect {
+        task_id: i32,
+        aspect: Option<Aspect>,
     },
     /// Whether the app draws its own title bar, and where its controls are in the band, in
     /// the window's client pixels (the task's at the window's scale). Comes with a window that
@@ -616,6 +625,10 @@ pub struct TaskWindows<A, P> {
     queued: Vec<TaskRequest>,
     /// The mode, resizability and top edge reveal each window was last told.
     told_modes: BTreeMap<i32, (WindowMode, bool, bool)>,
+    /// The shape each window keeps while its task's app cannot be resized ([`super::aspect`]).
+    aspects: BTreeMap<i32, Aspect>,
+    /// The shape each window was last told; a window missing here was told none.
+    told_aspects: BTreeMap<i32, Option<Aspect>>,
     /// Where the guest last said the cursor of each task's focused editor is, in the task's
     /// pixels: shown again at a window's new scale, since the window has it in its own.
     cursors: BTreeMap<i32, crate::ime::ImeCursor>,
@@ -719,6 +732,8 @@ impl<A: HostedApp, P> Default for TaskWindows<A, P> {
             just_closed: Vec::new(),
             queued: Vec::new(),
             told_modes: BTreeMap::new(),
+            aspects: BTreeMap::new(),
+            told_aspects: BTreeMap::new(),
             cursors: BTreeMap::new(),
             captures: BTreeSet::new(),
             bands: BTreeMap::new(),
@@ -1005,8 +1020,104 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
     fn retell_modes(&mut self) -> Vec<WindowChange> {
         let open = self.windows();
         open.into_iter()
-            .filter_map(|task_id| self.mode_change(task_id, false))
+            .flat_map(|task_id| self.mode_changes(task_id, false))
             .collect()
+    }
+
+    /// The mode and shape changes `task_id`'s window must hear ([`Self::mode_change`],
+    /// [`Self::aspect_change`]).
+    fn mode_changes(&mut self, task_id: i32, opened: bool) -> Vec<WindowChange> {
+        let mut changes: Vec<WindowChange> =
+            self.mode_change(task_id, opened).into_iter().collect();
+        changes.extend(self.aspect_change(task_id, opened));
+        changes
+    }
+
+    /// The shape `task_id`'s window keeps: the ratio of its client area when its task's top
+    /// activity first could not be resized, turned with the window since; `None` while the app
+    /// can be resized, for an overlay, and for an app the user fixed in size, which keeps its
+    /// size altogether.
+    fn aspect_of(&mut self, task_id: i32) -> Option<Aspect> {
+        let task = self.tasks.get(&task_id)?;
+        let fixed = self
+            .app_windows
+            .get(&task.package_name)
+            .is_some_and(|app| app.fixed_size);
+        if !task.non_resizeable || task.overlay.is_some() || fixed {
+            self.aspects.remove(&task_id);
+            return None;
+        }
+        if let Some(aspect) = self.aspects.get(&task_id) {
+            return Some(*aspect);
+        }
+        let size = self
+            .sizes
+            .get(&task_id)
+            .map(WindowSizing::view)
+            .unwrap_or_else(|| window_size(&task.bounds));
+        let aspect = Aspect::of(size)?;
+        self.aspects.insert(task_id, aspect);
+        Some(aspect)
+    }
+
+    /// The change that tells `task_id`'s window its shape, when it differs from what it was
+    /// last told; a window that has just opened is taken to have any shape.
+    fn aspect_change(&mut self, task_id: i32, opened: bool) -> Option<WindowChange> {
+        if !self.tasks.contains_key(&task_id) {
+            return None;
+        }
+        let now = self.aspect_of(task_id);
+        if opened {
+            self.told_aspects.remove(&task_id);
+        }
+        let told = self.told_aspects.get(&task_id).copied().flatten();
+        self.told_aspects.insert(task_id, now);
+        (told != now).then_some(WindowChange::Aspect {
+            task_id,
+            aspect: now,
+        })
+    }
+
+    /// The window of `task_id` turned to a client area of `size`: the shape it keeps turns with
+    /// it.
+    fn aspect_turned(&mut self, task_id: i32, size: (u32, u32)) {
+        if let Some(aspect) = self.aspects.get_mut(&task_id) {
+            *aspect = aspect.oriented_as(size);
+        }
+    }
+
+    /// The user chose to turn `task_id`'s window between portrait and landscape: offered while
+    /// its app cannot be resized. The window turns to its client area on its side, within what
+    /// the guest can draw and within its monitor's work area, and the shape it keeps turns with
+    /// it. Nothing while the window keeps the size the desktop gave it (maximised, snapped, full
+    /// screen) or the user drags it, nor for a window of any shape.
+    pub fn turn_window(&mut self, task_id: i32) -> Vec<WindowChange> {
+        if !self.has_window(task_id) || self.aspect_of(task_id).is_none() {
+            return Vec::new();
+        }
+        let Some(sizing) = self.sizes.get(&task_id) else {
+            return Vec::new();
+        };
+        if sizing.held() || sizing.is_dragging() {
+            return Vec::new();
+        }
+        let Some(aspect) = self.aspects.get(&task_id).copied() else {
+            return Vec::new();
+        };
+        let Some(turned) = self.turned_view(task_id) else {
+            return Vec::new();
+        };
+        // The turned area keeps the turned ratio exactly, whatever the limits took off it.
+        let turned = aspect.turned().fit_inside(turned);
+        let mut changes = vec![WindowChange::Turn {
+            task_id,
+            width: turned.0,
+            height: turned.1,
+        }];
+        self.aspects.insert(task_id, aspect.turned());
+        self.retell_size(task_id);
+        changes.extend(self.aspect_change(task_id, false));
+        changes
     }
 
     /// Where `task`'s window shows its app's full screen: `None` while it asks for none.
@@ -1265,7 +1376,7 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
             },
         ];
         changes.extend(caption_changes(None, &task, self.scale_of(task_id)));
-        changes.extend(self.mode_change(task_id, true));
+        changes.extend(self.mode_changes(task_id, true));
         changes.extend(self.task_size_change(task_id));
         changes
     }
@@ -1519,6 +1630,8 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
                                 height,
                             });
                             self.retell_size(task.task_id);
+                            // A window that keeps its shape turns it too.
+                            self.aspect_turned(task.task_id, (width, height));
                         } else if let Some((width, height)) = follow {
                             changes.push(WindowChange::Resize {
                                 task_id: task.task_id,
@@ -1527,7 +1640,7 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
                             });
                             self.retell_size(task.task_id);
                         }
-                        changes.extend(self.mode_change(task.task_id, false));
+                        changes.extend(self.mode_changes(task.task_id, false));
                         changes
                     }
                 };
@@ -1542,6 +1655,8 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
                 self.sizes.remove(task_id);
                 self.told_sizes.remove(task_id);
                 self.told_modes.remove(task_id);
+                self.aspects.remove(task_id);
+                self.told_aspects.remove(task_id);
                 self.cursors.remove(task_id);
                 self.captures.remove(task_id);
                 self.bands.remove(task_id);
@@ -2528,6 +2643,8 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
         self.pending.clear();
         self.queued.clear();
         self.told_modes.clear();
+        self.aspects.clear();
+        self.told_aspects.clear();
         self.cursors.clear();
         self.captures.clear();
         self.bands.clear();
@@ -2567,6 +2684,9 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
             .retain(|task_id, _| present.contains(task_id));
         self.pending.retain(|task_id, _| present.contains(task_id));
         self.told_modes
+            .retain(|task_id, _| present.contains(task_id));
+        self.aspects.retain(|task_id, _| present.contains(task_id));
+        self.told_aspects
             .retain(|task_id, _| present.contains(task_id));
         self.cursors.retain(|task_id, _| present.contains(task_id));
         // A new watch says again which tasks hold pointer capture, right after its tasks: until

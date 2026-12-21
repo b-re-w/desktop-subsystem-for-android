@@ -36,7 +36,9 @@ use crate::compositor::resize_queue::DrawnFrames;
 use crate::compositor::shown_windows::{CoverWatch, ShownWindows};
 use crate::compositor::task_windows::WindowChange;
 use crate::compositor::window_hosts::HostedApp;
-use crate::compositor::window_hosts::{FromHost, HostId, MediaButtons, MenuWork, ToHost};
+use crate::compositor::window_hosts::{
+    FromHost, HostId, MediaButtons, MenuAction, MenuWork, ToHost,
+};
 use crate::compositor::window_monitor::{opening_monitor, ClosedSize, DesktopMonitor};
 use crate::media::MediaCommand;
 use crate::tasks::TaskRequest;
@@ -801,6 +803,14 @@ impl<P: Platform> Manager<P> {
                 width,
                 height,
             } => self.windows.window_room(task_id, (width, height)),
+            // The user turned a window that keeps its shape between portrait and landscape.
+            FromHost::MenuChosen {
+                task_id,
+                action: MenuAction::Turn,
+            } => {
+                let changes = self.windows.turn_window(task_id);
+                self.change(changes, now);
+            }
             FromHost::MenuChosen { task_id, action } => {
                 let window = self.resets.window_of(task_id);
                 match self.hosts.menu_chosen(window, action) {
@@ -1228,7 +1238,8 @@ impl<P: Platform> Manager<P> {
                         | ToHost::CaptionBack { .. }
                         | ToHost::ShownTask { .. }
                         | ToHost::Overlay { .. }
-                        | ToHost::Mode { .. } => {}
+                        | ToHost::Mode { .. }
+                        | ToHost::Aspect { .. } => {}
                     }
                     self.platform.send(host, &message);
                     // A window whose task drew before its window host connected: its frames

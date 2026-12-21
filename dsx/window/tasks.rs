@@ -94,6 +94,10 @@ pub struct Task {
     /// when the task started: the app draws in the band although it never asked, and cannot
     /// know where an icon cell would be, so the window draws none.
     pub title_bar_contract_forced: bool,
+    /// Whether the task's top activity cannot be resized, as it declares: its window changes
+    /// size only from its corners, keeping its shape, and turns between portrait and landscape
+    /// ([`crate::compositor::aspect`]).
+    pub non_resizeable: bool,
 }
 
 /// An app overlay window: a window an app adds over other apps with the guest's permission to

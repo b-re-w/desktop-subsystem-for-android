@@ -1449,6 +1449,59 @@ public  final class TaskUpdated extends
     titleBarContractForced_ = false;
   }
 
+  public static final int NON_RESIZEABLE_FIELD_NUMBER = 42;
+  private boolean nonResizeable_;
+  /**
+   * <pre>
+   * Whether the task's top activity cannot be resized: its resize mode is unresizeable
+   * (ActivityInfo.resizeMode RESIZE_MODE_UNRESIZEABLE, from resizeableActivity="false"), or it
+   * declares a smallest or largest aspect ratio. Read from what the activity declares, so the
+   * developer option that forces every activity resizeable does not hide it. The host then lets
+   * the window change size only from its corners, keeping its shape, and turn between portrait
+   * and landscape. False when the agent cannot read it.
+   * </pre>
+   *
+   * <code>bool non_resizeable = 42;</code>
+   * @return The nonResizeable.
+   */
+  @java.lang.Override
+  public boolean getNonResizeable() {
+    return nonResizeable_;
+  }
+  /**
+   * <pre>
+   * Whether the task's top activity cannot be resized: its resize mode is unresizeable
+   * (ActivityInfo.resizeMode RESIZE_MODE_UNRESIZEABLE, from resizeableActivity="false"), or it
+   * declares a smallest or largest aspect ratio. Read from what the activity declares, so the
+   * developer option that forces every activity resizeable does not hide it. The host then lets
+   * the window change size only from its corners, keeping its shape, and turn between portrait
+   * and landscape. False when the agent cannot read it.
+   * </pre>
+   *
+   * <code>bool non_resizeable = 42;</code>
+   * @param value The nonResizeable to set.
+   */
+  private void setNonResizeable(boolean value) {
+    
+    nonResizeable_ = value;
+  }
+  /**
+   * <pre>
+   * Whether the task's top activity cannot be resized: its resize mode is unresizeable
+   * (ActivityInfo.resizeMode RESIZE_MODE_UNRESIZEABLE, from resizeableActivity="false"), or it
+   * declares a smallest or largest aspect ratio. Read from what the activity declares, so the
+   * developer option that forces every activity resizeable does not hide it. The host then lets
+   * the window change size only from its corners, keeping its shape, and turn between portrait
+   * and landscape. False when the agent cannot read it.
+   * </pre>
+   *
+   * <code>bool non_resizeable = 42;</code>
+   */
+  private void clearNonResizeable() {
+    
+    nonResizeable_ = false;
+  }
+
   public static io.github.thisisthepy.dsa.control.v1.TaskUpdated parseFrom(
       java.nio.ByteBuffer data)
       throws com.google.protobuf.InvalidProtocolBufferException {
@@ -3060,6 +3113,61 @@ public  final class TaskUpdated extends
       return this;
     }
 
+    /**
+     * <pre>
+     * Whether the task's top activity cannot be resized: its resize mode is unresizeable
+     * (ActivityInfo.resizeMode RESIZE_MODE_UNRESIZEABLE, from resizeableActivity="false"), or it
+     * declares a smallest or largest aspect ratio. Read from what the activity declares, so the
+     * developer option that forces every activity resizeable does not hide it. The host then lets
+     * the window change size only from its corners, keeping its shape, and turn between portrait
+     * and landscape. False when the agent cannot read it.
+     * </pre>
+     *
+     * <code>bool non_resizeable = 42;</code>
+     * @return The nonResizeable.
+     */
+    @java.lang.Override
+    public boolean getNonResizeable() {
+      return instance.getNonResizeable();
+    }
+    /**
+     * <pre>
+     * Whether the task's top activity cannot be resized: its resize mode is unresizeable
+     * (ActivityInfo.resizeMode RESIZE_MODE_UNRESIZEABLE, from resizeableActivity="false"), or it
+     * declares a smallest or largest aspect ratio. Read from what the activity declares, so the
+     * developer option that forces every activity resizeable does not hide it. The host then lets
+     * the window change size only from its corners, keeping its shape, and turn between portrait
+     * and landscape. False when the agent cannot read it.
+     * </pre>
+     *
+     * <code>bool non_resizeable = 42;</code>
+     * @param value The nonResizeable to set.
+     * @return This builder for chaining.
+     */
+    public Builder setNonResizeable(boolean value) {
+      copyOnWrite();
+      instance.setNonResizeable(value);
+      return this;
+    }
+    /**
+     * <pre>
+     * Whether the task's top activity cannot be resized: its resize mode is unresizeable
+     * (ActivityInfo.resizeMode RESIZE_MODE_UNRESIZEABLE, from resizeableActivity="false"), or it
+     * declares a smallest or largest aspect ratio. Read from what the activity declares, so the
+     * developer option that forces every activity resizeable does not hide it. The host then lets
+     * the window change size only from its corners, keeping its shape, and turn between portrait
+     * and landscape. False when the agent cannot read it.
+     * </pre>
+     *
+     * <code>bool non_resizeable = 42;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearNonResizeable() {
+      copyOnWrite();
+      instance.clearNonResizeable();
+      return this;
+    }
+
     // @@protoc_insertion_point(builder_scope:dsa.control.v1.TaskUpdated)
   }
   @java.lang.Override
@@ -3101,12 +3209,13 @@ public  final class TaskUpdated extends
             "forcedDensityAvailable_",
             "belowTitleBar_",
             "titleBarContractForced_",
+            "nonResizeable_",
           };
           java.lang.String info =
-              "\u0000\u0018\u0000\u0000\u0001)\u0018\u0000\u0001\u0000\u0001\u0004\u0002\t\u0003" +
+              "\u0000\u0019\u0000\u0000\u0001*\u0019\u0000\u0001\u0000\u0001\u0004\u0002\t\u0003" +
               "\u0208\u0004\u0208\u0005\u0007\u0006\u000b\u0007\u000b\b\u000b\t\u000b\n\u000b\u000b" +
               "\f\f\u0006\u0014\f\u0015\u0007\u0016\u0007\u0017\u0007\u0018\u001b\u0019\u0007\u001a" +
-              "\u0007\u001b\f\u001c\t\u001d\u0007(\u0007)\u0007";
+              "\u0007\u001b\f\u001c\t\u001d\u0007(\u0007)\u0007*\u0007";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

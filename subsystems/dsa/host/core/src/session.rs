@@ -9060,6 +9060,7 @@ impl Worker {
                     }),
                     below_title_bar: update.below_title_bar,
                     title_bar_contract_forced: update.title_bar_contract_forced,
+                    non_resizeable: update.non_resizeable,
                 }));
             }
             Some(Body::TaskRemoved(removed)) => {

@@ -3557,6 +3557,7 @@ class TaskUpdated final :
     kForcedDensityAvailableFieldNumber = 29,
     kBelowTitleBarFieldNumber = 40,
     kTitleBarContractForcedFieldNumber = 41,
+    kNonResizeableFieldNumber = 42,
   };
   // repeated .dsa.control.v1.Rect caption_interactive = 24;
   int caption_interactive_size() const;
@@ -3811,6 +3812,15 @@ class TaskUpdated final :
   void _internal_set_title_bar_contract_forced(bool value);
   public:
 
+  // bool non_resizeable = 42;
+  void clear_non_resizeable();
+  bool non_resizeable() const;
+  void set_non_resizeable(bool value);
+  private:
+  bool _internal_non_resizeable() const;
+  void _internal_set_non_resizeable(bool value);
+  public:
+
   // @@protoc_insertion_point(class_scope:dsa.control.v1.TaskUpdated)
  private:
   class _Internal;
@@ -3843,6 +3853,7 @@ class TaskUpdated final :
     bool forced_density_available_;
     bool below_title_bar_;
     bool title_bar_contract_forced_;
+    bool non_resizeable_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
   union { Impl_ _impl_; };
@@ -59629,6 +59640,26 @@ inline void TaskUpdated::_internal_set_title_bar_contract_forced(bool value) {
 inline void TaskUpdated::set_title_bar_contract_forced(bool value) {
   _internal_set_title_bar_contract_forced(value);
   // @@protoc_insertion_point(field_set:dsa.control.v1.TaskUpdated.title_bar_contract_forced)
+}
+
+// bool non_resizeable = 42;
+inline void TaskUpdated::clear_non_resizeable() {
+  _impl_.non_resizeable_ = false;
+}
+inline bool TaskUpdated::_internal_non_resizeable() const {
+  return _impl_.non_resizeable_;
+}
+inline bool TaskUpdated::non_resizeable() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.TaskUpdated.non_resizeable)
+  return _internal_non_resizeable();
+}
+inline void TaskUpdated::_internal_set_non_resizeable(bool value) {
+  
+  _impl_.non_resizeable_ = value;
+}
+inline void TaskUpdated::set_non_resizeable(bool value) {
+  _internal_set_non_resizeable(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.TaskUpdated.non_resizeable)
 }
 
 // -------------------------------------------------------------------

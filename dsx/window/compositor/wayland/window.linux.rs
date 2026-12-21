@@ -369,6 +369,12 @@ impl State {
                 }
                 self.redraw(*task_id);
             }
+            // A window that keeps its shape resizes only from its corners, at its ratio.
+            WindowChange::Aspect { task_id, aspect } => {
+                if let Some(window) = self.windows.get_mut(task_id) {
+                    window.model.aspect = *aspect;
+                }
+            }
             WindowChange::Mode {
                 task_id,
                 mode,

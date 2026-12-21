@@ -114,6 +114,7 @@ pub fn task_to_wire(task: Task) -> types::Task {
         }),
         below_title_bar: task.below_title_bar,
         title_bar_contract_forced: task.title_bar_contract_forced,
+        non_resizeable: task.non_resizeable,
     }
 }
 
@@ -178,6 +179,7 @@ pub fn task_from_wire(task: types::Task) -> Task {
         }),
         below_title_bar: task.below_title_bar,
         title_bar_contract_forced: task.title_bar_contract_forced,
+        non_resizeable: task.non_resizeable,
     }
 }
 

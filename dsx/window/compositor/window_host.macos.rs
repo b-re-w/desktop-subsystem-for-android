@@ -288,6 +288,8 @@ struct State {
     editors: Editors,
     /// Where the screen the app's last window closed on is remembered, and the app.
     records: Option<(Arc<dyn AppPlaces>, String)>,
+    /// The shape each window keeps while its app cannot be resized, as the window manager said.
+    aspects: HashMap<i32, Option<crate::compositor::aspect::Aspect>>,
 }
 
 thread_local! {
@@ -538,6 +540,7 @@ fn handle(message: ToHost) {
         ToHost::Close { task_id } => STATE.with(|state| {
             super::key_map::window_closed(task_id);
             let mut state = state.borrow_mut();
+            state.aspects.remove(&task_id);
             // The app's next window opens on the screen this one closes on.
             if let (Some(window), Some((places, package))) =
                 (state.windows.get(&task_id), state.records.as_ref())
@@ -621,6 +624,13 @@ fn handle(message: ToHost) {
                 window.view_changed(&|_| None);
                 report_held(reports.as_ref(), task_id, window);
             }
+        }),
+        // A window that keeps its shape: AppKit keeps every resize to its ratio.
+        ToHost::Aspect { task_id, aspect } => STATE.with(|state| {
+            if let Some(window) = state.borrow().windows.get(&task_id) {
+                window.set_aspect(aspect);
+            }
+            state.borrow_mut().aspects.insert(task_id, aspect);
         }),
         // The key map hears the controllers through this window host's own GameController
         // observers, as they change, while its window is the key window.
@@ -778,6 +788,20 @@ fn front_task(state: &State) -> Option<i32> {
 }
 
 /// Whether a task window is in front, for the Window menu's Android entries.
+/// How the front window turns between portrait and landscape, while its app cannot be resized
+/// ([`crate::compositor::window_menu::turn_item`]); `None` otherwise, and in full screen.
+fn front_turn() -> Option<crate::compositor::window_menu::TurnItem> {
+    STATE.with(|state| {
+        let state = state.try_borrow().ok()?;
+        let task_id = front_task(&state)?;
+        let window = state.windows.get(&task_id)?;
+        if window.is_full_screen() {
+            return None;
+        }
+        crate::compositor::window_menu::turn_item(state.aspects.get(&task_id).copied().flatten())
+    })
+}
+
 fn has_front_task() -> bool {
     STATE.with(|state| {
         state
@@ -1102,7 +1126,7 @@ pub fn run_window_host(host: MacHostRun) -> Result<(), String> {
 
     // The menu bar, with the guest's window menu's entries in its Window menu. New Window
     // shows once the window manager says the app supports several windows.
-    if let Err(why) = menu_bar::install(false, menu_chosen, has_front_task) {
+    if let Err(why) = menu_bar::install(false, menu_chosen, has_front_task, front_turn) {
         names().log(&format!("the menu bar is incomplete: {why}"));
     }
     // The Dock menu, with the app's shortcuts.
