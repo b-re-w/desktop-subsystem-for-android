@@ -2104,7 +2104,7 @@ impl<W: Copy + Eq + Hash, O: KeyMapOwner> KeyMapWindows<W, O> {
                         window,
                         FileAsk::Export {
                             name: format!("{}-{}.json", map.package_name, map.profile_name()),
-                            text: key_map::export(&map),
+                            text: key_map::export(O::model(), &map),
                         },
                     ));
                 }
@@ -2367,7 +2367,7 @@ impl<W: Copy + Eq + Hash, O: KeyMapOwner> KeyMapWindows<W, O> {
         let Some(editor) = mapped.editor.as_mut() else {
             return out;
         };
-        match key_map::import(text).and_then(|(profile, _)| editor.import(&profile)) {
+        match key_map::import(O::model(), text).and_then(|(profile, _)| editor.import(&profile)) {
             Ok(()) => {
                 mapped.warning = None;
                 out.redraw(window);
@@ -2869,7 +2869,7 @@ mod tests {
         let now = Instant::now();
         windows.toggle_editor(1, true, &frame, now);
         let client = (1000.0, 260.0);
-        let palette = |windows: &mut KeyMapWindows<u32>| {
+        let palette = |windows: &mut KeyMapWindows<u32, TestOwner>| {
             windows
                 .hud(1, &frame, client, 1.0, now)
                 .unwrap()
@@ -2921,7 +2921,7 @@ mod tests {
         windows.window_opened(1, GAME, 7);
         let now = Instant::now();
         windows.toggle_editor(1, true, &frame, now);
-        let folded = |windows: &mut KeyMapWindows<u32>| {
+        let folded = |windows: &mut KeyMapWindows<u32, TestOwner>| {
             windows
                 .scene(1, &frame, now)
                 .and_then(|scene| scene.editor)

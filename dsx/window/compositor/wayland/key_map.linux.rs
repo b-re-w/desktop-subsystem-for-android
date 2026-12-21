@@ -255,9 +255,9 @@ impl State {
                 title,
                 Box::new(move |text| match back {
                     Some(back) => back(task_id, text),
-                    None => log("key map: the imported profile has nowhere to go"),
+                    None => names().log("key map: the imported profile has nowhere to go"),
                 }),
-                log,
+                |line| names().log(line),
             );
         }
         // The touches the mouse view lifted are out first; then its pointer lock follows.
