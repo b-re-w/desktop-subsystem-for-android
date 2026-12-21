@@ -3596,6 +3596,11 @@ pub struct DeviceIdentity {
     pub soc_manufacturer: ::prost::alloc::string::String,
     #[prost(string, tag = "16")]
     pub soc_model: ::prost::alloc::string::String,
+    /// Whether Android declares the device a PC (the android.hardware.type.pc feature): "true" or
+    /// "false". Chosen like the fields above; empty is the default, which follows the host: a
+    /// desktop host is a PC, a phone or tablet host is not.
+    #[prost(string, tag = "17")]
+    pub pc: ::prost::alloc::string::String,
 }
 /// The answer to GetDeviceIdentity and SetDeviceIdentity.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]

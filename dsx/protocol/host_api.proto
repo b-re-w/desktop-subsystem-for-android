@@ -3209,6 +3209,10 @@ message DeviceIdentity {
   // computer does not say.
   string soc_manufacturer = 15;
   string soc_model = 16;
+  // Whether Android declares the device a PC (the android.hardware.type.pc feature): "true" or
+  // "false". Chosen like the fields above; empty is the default, which follows the host: a
+  // desktop host is a PC, a phone or tablet host is not.
+  string pc = 17;
 }
 
 // The answer to GetDeviceIdentity and SetDeviceIdentity.
