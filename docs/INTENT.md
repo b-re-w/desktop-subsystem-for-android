@@ -831,7 +831,7 @@ WSL처럼 DSA(Android)와 DSL(DSX의 Linux 게스트)도 Windows Terminal의 프
 - WebAssembly 호스트 하나가 브라우저와 iOS 둘을 맡아, iOS만을 위한 실행 경로(하이퍼바이저, JIT 권한)가 필요 없다.
 - 순서가 설계를 바꾸지 않게 하면, 어느 호스트가 늦어져도 다른 호스트의 일이 다시 쓰이지 않는다.
 
-시험하는 요구사항은 SPEC FR-50이다. WebAssembly에서 Vulkan을 WebGPU 위에서 실행하는 것이 D4에 맞는지는 아직 정하지 않았다(PROJECT Q19). iOS에서 그래픽을 앱 프로세스의 네이티브 렌더러로 그리는 길은 R146 9절에 조사로만 있고 결정이 아니다.
+**WebAssembly 호스트의 그래픽(2026-12-21 소유자 결정).** 브라우저의 WebAssembly 호스트에서도 D4는 그대로다. 게스트는 Vulkan을 내고, 호스트에서는 WebGPU 위의 Vulkan 실행기가 그것을 실행한다. 게스트의 Vulkan 장치는 WebGPU가 덮을 수 있는 만큼만 알린다. WebGPU에 없는 기능은 호환할 수 있는 방향으로 호환하고(R146 8절의 표: 셰이더 변환, 메모리 그림자 복사, 서브패스를 패스로 나누기, 압축 텍스처 풀기 등), 호환할 방법이 없는 것만 알리지 않는다. 이 결정은 브라우저 호스트에만 해당한다. iOS 앱 호스트는 그래픽을 WebAssembly를 거치지 않고 앱 프로세스에서 네이티브로 그린다(gfxstream 렌더러와 MoltenVK, R146 9절). 브라우저에서 WebGPU와 WebGL 말고 GPU로 가는 다른 출구는 없다(R146 11절).
 
 ## 4. 폐기한 대안
 
