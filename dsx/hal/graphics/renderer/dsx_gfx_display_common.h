@@ -101,6 +101,43 @@ inline dsx::CopyEnd finish_copy(gfxstream::vk::VkEmulation& emu, VkFence fence,
     return end;
 }
 
+inline constexpr uint32_t kGlRgba = 0x1908;
+inline constexpr uint32_t kGlUnsignedByte = 0x1401;
+
+/* The largest frame shown, in pixels on a side. A size beyond it is a broken guest. */
+inline constexpr uint32_t kMaxSide = 16384;
+
+/* Reads a frame back to memory, into `buffer`, which keeps its size from frame to frame. The
+ * frame fills the top-left corner of a ColorBuffer the size of the display, and Vulkan reads
+ * back only a whole ColorBuffer (a part of one fails with "unhandled subrect" and leaves
+ * nothing), so the whole buffer is read and the frame's rows are kept from it
+ * (dsx_frame_crop.h). Returns false when there is no frame to show; otherwise `shown` is the
+ * frame's size, its rows at the start of `buffer` with no padding. */
+inline bool read_frame(uint32_t color_buffer, uint32_t frame_width, uint32_t frame_height,
+                       std::vector<uint8_t>& buffer, dsx::FrameSize* shown) {
+    gfxstream::FrameBuffer* fb = gfxstream::FrameBuffer::getFB();
+    if (!fb) {
+        return false;
+    }
+    auto keep_alive = fb->findColorBuffer(color_buffer);
+    if (!keep_alive) {
+        return false;
+    }
+    const uint32_t buffer_width = keep_alive->getWidth();
+    const uint32_t buffer_height = keep_alive->getHeight();
+    if (buffer_width == 0 || buffer_height == 0 || buffer_width > kMaxSide ||
+        buffer_height > kMaxSide) {
+        return false;
+    }
+    *shown = dsx::frame_in_buffer(buffer_width, buffer_height, frame_width, frame_height);
+    const uint64_t size = uint64_t(buffer_width) * buffer_height * 4;
+    buffer.resize(size);
+    fb->readColorBuffer(color_buffer, 0, 0, int(buffer_width), int(buffer_height), kGlRgba,
+                        kGlUnsignedByte, buffer.data(), size);
+    dsx::keep_top_left(buffer.data(), buffer_width, shown->width, shown->height);
+    return true;
+}
+
 /* Whether a slow copy may be logged now: at most one line every two seconds, so a GPU that
  * stays slow does not fill the log. */
 inline bool slow_copy_may_log() {

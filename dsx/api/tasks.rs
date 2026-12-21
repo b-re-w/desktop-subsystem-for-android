@@ -83,6 +83,7 @@ pub fn task_to_wire(task: Task) -> types::Task {
             StatusBarAppearance::Dark => types::StatusBarAppearance::Dark,
         } as i32,
         status_bar_color: task.status_bar_color,
+        primary_color: task.primary_color,
         orientation: match task.orientation {
             TaskOrientation::Unspecified => types::TaskOrientation::Unspecified,
             TaskOrientation::Portrait => types::TaskOrientation::Portrait,
@@ -153,6 +154,7 @@ pub fn task_from_wire(task: types::Task) -> Task {
         min_height: task.min_height,
         status_bar,
         status_bar_color: task.status_bar_color,
+        primary_color: task.primary_color,
         orientation,
         fullscreen_request,
         picture_in_picture: task.picture_in_picture,

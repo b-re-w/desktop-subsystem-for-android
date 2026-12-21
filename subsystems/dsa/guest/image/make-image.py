@@ -814,20 +814,14 @@ OPENGLES_VERSION = 0x30002
 # Buffers the app streams to the device (DYNAMIC_DRAW, STREAM_DRAW) and glReadPixels' staging
 # still prefer coherence, and ANGLE has no switch for them.
 #
-# One more switch is not about memory: supportsAndroidNativeFenceSync off. Without a virtio-gpu
-# device or a goldfish sync device, the guest Vulkan driver has no way to make a sync fd the
-# host signals, so vkGetFenceFdKHR and vkGetSemaphoreFdKHR succeed and give back -1. ANGLE
-# offered EGL_ANDROID_native_fence_sync on top of that, and every eglDupNativeFenceFDANDROID
-# returned EGL_NO_NATIVE_FENCE_FD_ANDROID with no error: SurfaceFlinger logged "failed to dup
-# EGL native fence sync: 0x3000" for each frame it composed itself (thousands an hour), and
-# GLConsumer's release fence failed outright. With no fd, RenderEngine waits for the GPU on the
-# CPU before handing the frame on, which is what it does without the extension too, so turning
-# it off changes nothing but the noise; GLConsumer moves to EGL_KHR_fence_sync. Upstream ANGLE
-# turns it off on Lavapipe for the same reason.
+# supportsAndroidNativeFenceSync stays on: the guest driver exports each fence as a sync file that
+# /dev/dsa_sync makes and the host's work signals. Turned off, ANGLE leaves
+# EGL_ANDROID_native_fence_sync out, but an app may use it all the same: the ANGLE Chrome brings
+# along assumes it on every Android from 7.0 on, since Android's libEGL does not list it. Each
+# eglCreateSyncKHR then failed, and Chrome handed SurfaceFlinger its buffers with no fence, before
+# the GPU had drawn them.
 ANGLE_MEMORY_PROPS = {
-    "debug.angle.feature_overrides_disabled": (
-        "preferDeviceLocalMemoryHostVisible:supportsAndroidNativeFenceSync"
-    ),
+    "debug.angle.feature_overrides_disabled": "preferDeviceLocalMemoryHostVisible",
     "debug.angle.feature_overrides_enabled": "preferCachedNoncoherentForDynamicStreamBufferUsage",
 }
 
@@ -5731,6 +5725,9 @@ SYNC_DEVICE_CONTEXT = "/dev/dsa_sync u:object_r:gpu_device:s0"
 # why /dev/dsa_graphics_memory could not be opened (dsx_graphics_memory_device.h).
 VULKAN_DRIVER_PAGEMAP_TEXT = b"process made dumpable for the open"
 VULKAN_DRIVER_GRAPHICS_DEVICE_TEXT = b"/dev/dsa_graphics_memory could not be opened (No such device"
+# Text the driver carries only when it makes the sync files of exported fences at /dev/dsa_sync. One
+# without it answers -1 for each, which ANGLE passes on as EGL_ANDROID_native_fence_sync's fence.
+VULKAN_DRIVER_SYNC_DEVICE_TEXT = b"cannot open /dev/dsa_sync"
 
 
 def graphics_memory_access_problems(plat_sepolicy, vendor_file_contexts, vendor_property_contexts,
@@ -5767,6 +5764,9 @@ def graphics_memory_access_problems(plat_sepolicy, vendor_file_contexts, vendor_
         if VULKAN_DRIVER_GRAPHICS_DEVICE_TEXT not in vulkan_driver:
             problems.append("the Vulkan driver predates the graphics memory fixes for apps (it does not "
                             "say why /dev/dsa_graphics_memory could not be opened)")
+        if VULKAN_DRIVER_SYNC_DEVICE_TEXT not in vulkan_driver:
+            problems.append("the Vulkan driver makes no sync file at /dev/dsa_sync for a fence an app "
+                            "exports, so apps show buffers the GPU has not drawn yet")
     return problems
 
 
@@ -8816,8 +8816,10 @@ EDITED_APPS = [SETTINGS_APP]
 # format and name, ART's instruction set and its variant, and the ELF machine number of a
 # binary built for the guest. arm64 is 64-bit only: the guest runs no 32-bit ARM code.
 ARCHES = {
-    "x86_64": {"kernel": "bzImage", "isa": "x86_64", "isa_variant": "x86_64", "elf_machine": 62},
-    "arm64": {"kernel": "Image", "isa": "arm64", "isa_variant": "generic", "elf_machine": 183},
+    "x86_64": {"kernel": "bzImage", "isa": "x86_64", "isa_variant": "x86_64", "elf_machine": 62,
+               "abi": "x86_64"},
+    "arm64": {"kernel": "Image", "isa": "arm64", "isa_variant": "generic", "elf_machine": 183,
+              "abi": "arm64-v8a"},
 }
 DEFAULT_ARCH = "x86_64"
 # The binaries DSA builds for the guest, where the image keeps them.
@@ -9991,6 +9993,122 @@ def edit_apex_apks(data, name, edit, otatools, work):
     return result
 
 
+def apk_native_libraries(infos):
+    """The native libraries of an APK by the ABI it carries them for: {abi: {file name}}, of its
+    zip entries `infos`. Android reads them from lib/<abi>/ alone."""
+    libraries = {}
+    for info in infos:
+        parts = info.filename.split("/")
+        if len(parts) == 3 and parts[0] == "lib" and parts[2].endswith(".so"):
+            libraries.setdefault(parts[1], set()).add(parts[2])
+    return libraries
+
+
+def with_published_native_libraries(built, published, name):
+    """The APK `built` from dsa/apps with the native libraries of `published`, the APK it takes
+    the place of (`name` in the image).
+
+    The Framework build makes each app once, in the x86_64 tree, for the images of every
+    architecture. Its dex and resources are the same for all of them, but a native library a
+    dependency brings (Android 17's Bluetooth app carries DataStore's) is built for x86_64 alone,
+    and Android refuses to install an app whose libraries are all for another processor. The
+    published app is of the same commit and of the image's own architecture, so its libraries
+    are the ones that belong there. An app without any is returned as it is; one with a library
+    the published app lacks is refused, as nothing has that library for this image."""
+    with zipfile.ZipFile(io.BytesIO(built)) as ours:
+        wanted = apk_native_libraries(ours.infolist())
+        if not wanted:
+            return built
+        with zipfile.ZipFile(io.BytesIO(published)) as theirs:
+            have = apk_native_libraries(theirs.infolist())
+            missing = sorted(set.union(*wanted.values())
+                             - (set.intersection(*have.values()) if have else set()))
+            if missing:
+                raise ValueError(f"{name} built from dsa/apps has {', '.join(missing)} for "
+                                 f"{', '.join(sorted(wanted))}, which the published app does not have, "
+                                 "so there is none for the image's own processor")
+            out = io.BytesIO()
+            # Each entry keeps its compression; signing aligns the stored ones again.
+            with zipfile.ZipFile(out, "w") as mixed:
+                for info in ours.infolist():
+                    if not info.filename.startswith("lib/"):
+                        mixed.writestr(info, ours.read(info))
+                for info in theirs.infolist():
+                    if info.filename.startswith("lib/") and not info.is_dir():
+                        mixed.writestr(info, theirs.read(info))
+    print(f"{name} keeps the published app's native libraries for {', '.join(sorted(have))}", flush=True)
+    return out.getvalue()
+
+
+def apk_processor_problems(data, name, arch):
+    """What keeps the APK `data` (`name` in the image) from running on an `arch` guest: native
+    libraries for other processors alone, which makes the package manager refuse the app, or a
+    library that is not of the processor its folder names."""
+    abi = ARCHES[arch]["abi"]
+    machines = {a["abi"]: a["elf_machine"] for a in ARCHES.values()}
+    problems = []
+    with zipfile.ZipFile(io.BytesIO(data)) as apk:
+        libraries = apk_native_libraries(apk.infolist())
+        if libraries and abi not in libraries:
+            problems.append(f"{name} has native libraries for {', '.join(sorted(libraries))} and none for "
+                            f"{abi}, so Android refuses to install it")
+        for folder, files in sorted(libraries.items()):
+            for file in sorted(files):
+                with apk.open(f"lib/{folder}/{file}") as library:
+                    machine = elf_machine(library.read(20))
+                if folder in machines and machine != machines[folder]:
+                    problems.append(f"{name}:lib/{folder}/{file} is not a library for {folder}")
+    return problems
+
+
+# The e_machine of the programs each processor family runs, 32-bit and 64-bit. A guest is
+# 64-bit only, so it runs the one ARCHES names and none of the others.
+PROCESSOR_MACHINES = {3: "32-bit x86", 62: "x86_64", 40: "32-bit ARM", 183: "arm64"}
+
+
+def program_processor_problems(head, name, arch):
+    """The problem of a file that starts with `head`, when it is a program or a library for
+    another processor than `arch`'s. Other ELF files (the BPF programs the kernel loads) are
+    not for a processor."""
+    if len(head) < 20 or head[:4] != b"\x7fELF":
+        return []
+    machine = int.from_bytes(head[18:20], "little")
+    if machine not in PROCESSOR_MACHINES or machine == ARCHES[arch]["elf_machine"]:
+        return []
+    return [f"{name} is built for {PROCESSOR_MACHINES[machine]}, not {arch}"]
+
+
+def processor_problems(signed, arch, otatools, work, env):
+    """Everything in a signed target_files that is for another processor than `arch`'s: each
+    app, program and library of every partition, and those inside every APEX. An image is made
+    from several builds, and one file for the wrong processor can stop its boot: 1.1.1's arm64
+    image of Android 17 had an x86_64 Bluetooth app, and system_server ended again and again
+    without its service."""
+    problems = []
+    with zipfile.ZipFile(signed) as z:
+        for info in z.infolist():
+            name = info.filename
+            if info.is_dir() or name.split("/", 1)[0] not in PARTITION_DIRS:
+                continue
+            if name.endswith(".apk"):
+                problems += apk_processor_problems(z.read(info), name, arch)
+            elif name.endswith((".apex", ".capex")):
+                folder = Path(work).resolve() / "apex-processor-check"
+                _, payload = apex_payload(z.read(info), name, otatools, folder, env)
+                for path in sorted(p for p in payload.rglob("*") if p.is_file() and not p.is_symlink()):
+                    inner = f"{name}:{path.relative_to(payload).as_posix()}"
+                    if path.suffix == ".apk":
+                        problems += apk_processor_problems(path.read_bytes(), inner, arch)
+                    else:
+                        with path.open("rb") as file:
+                            problems += program_processor_problems(file.read(20), inner, arch)
+                shutil.rmtree(folder, ignore_errors=True)
+            else:
+                with z.open(info) as file:
+                    problems += program_processor_problems(file.read(20), name, arch)
+    return problems
+
+
 def edit_permission_apex(data, name, otatools, work, replacement=None):
     """The permission APEX with PermissionController's lists edited (see
     permission_controller_edits), and with `replacement`, PermissionController built from
@@ -10005,7 +10123,7 @@ def edit_permission_apex(data, name, otatools, work, replacement=None):
             return apk
         if replacement is not None:
             print(f"replacing {apk_name} with the app built from apps/", flush=True)
-            apk = replacement
+            apk = with_published_native_libraries(replacement, apk, apk_name)
         return edit_permission_controller_apk(apk, apk_name)
 
     return edit_apex_apks(data, name, edit, otatools, work)
@@ -10026,7 +10144,7 @@ def edit_apex_app(data, name, app, otatools, work, replacement):
         if not apk_name.endswith("/" + apk_file):
             return apk
         print(f"replacing {apk_name} with the app built from apps/", flush=True)
-        return replacement
+        return with_published_native_libraries(replacement, apk, apk_name)
 
     return edit_apex_apks(data, name, edit, otatools, work)
 
@@ -10844,6 +10962,9 @@ def main():
     # Signing packs the permission APEX once more as it signs the apps in it; what it packed
     # must still carry the edit.
     problems = permission_controller_problems(signed, otatools, work, env)
+    # Nothing boots the arm64 image before a release, so a file for the wrong processor has to
+    # stop the image here.
+    problems += processor_problems(signed, args.arch, otatools, work, env)
     if problems:
         raise ValueError("; ".join(problems))
     compile_apps(signed, inputs / spec["files"]["dexpreopt_tools"]["name"], otatools, work, env,

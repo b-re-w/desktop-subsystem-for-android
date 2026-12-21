@@ -646,6 +646,42 @@ mod tests {
     }
 
     #[test]
+    fn fr44_the_title_bar_accent_follows_the_apps_own_colour() {
+        let mut windows = TaskWindows::new();
+        let plain = task(1, "Game", 720, 1280);
+        assert!(windows
+            .apply(&TaskEvent::Updated(plain.clone()))
+            .iter()
+            .all(|change| !matches!(change, WindowChange::AppColor { .. })));
+        let purple = Task {
+            primary_color: 0xFF67_50A4,
+            ..plain.clone()
+        };
+        assert!(windows.apply(&TaskEvent::Updated(purple.clone())).contains(
+            &WindowChange::AppColor {
+                task_id: 1,
+                color: 0xFF67_50A4
+            }
+        ));
+        // Nothing changes, nothing is sent.
+        assert!(windows
+            .apply(&TaskEvent::Updated(purple.clone()))
+            .iter()
+            .all(|change| !matches!(change, WindowChange::AppColor { .. })));
+        // A window that opens with a colour has it from the start.
+        let opened = Task {
+            task_id: 2,
+            ..purple
+        };
+        assert!(windows
+            .apply(&TaskEvent::Updated(opened))
+            .contains(&WindowChange::AppColor {
+                task_id: 2,
+                color: 0xFF67_50A4
+            }));
+    }
+
+    #[test]
     fn fr22_the_icon_becomes_a_back_button_when_the_task_can_go_back() {
         let mut windows = TaskWindows::new();
         let first = task(1, "Settings", 720, 1280);

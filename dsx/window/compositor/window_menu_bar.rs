@@ -18,8 +18,8 @@
 
 use crate::compositor::window_hosts::MenuAction;
 use crate::compositor::window_menu::{guest_items as shared_items, GuestItem, TurnItem};
+use crate::ui_text::key_map::key_map_text;
 use dsx_base::ui_language::UiLanguage;
-use dsx_base::ui_text::key_map::key_map_text;
 use dsx_base::ui_text::window_menu::menu_text as shared_menu_text;
 
 /// One entry of the Window menu, before the window list AppKit adds.

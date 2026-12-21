@@ -9034,6 +9034,7 @@ impl Worker {
                     min_height: update.min_height,
                     status_bar,
                     status_bar_color: update.status_bar_color,
+                    primary_color: update.primary_color,
                     orientation,
                     fullscreen_request,
                     picture_in_picture: update.picture_in_picture,
@@ -9547,6 +9548,8 @@ impl Worker {
             | Some(Body::AudioOutputControl(_))
             | Some(Body::AudioInputOpen(_))
             | Some(Body::AudioInputOpened(_))
+            | Some(Body::AudioLayoutWatch(_))
+            | Some(Body::AudioOutputLayout(_))
             | Some(Body::VideoCapabilities(_))
             | Some(Body::VideoDecoderOpen(_))
             | Some(Body::VideoDecoderOpened(_))

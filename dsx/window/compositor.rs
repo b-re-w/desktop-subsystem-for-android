@@ -86,6 +86,9 @@ pub mod drawn_title_bar;
 pub mod drawn_widget_menu;
 pub mod drawn_window_menu;
 pub mod early_frames;
+#[cfg(target_os = "linux")]
+#[path = "compositor/file_chooser.linux.rs"]
+pub mod file_chooser;
 #[cfg(windows)]
 #[path = "compositor/fluent.mingw.rs"]
 pub mod fluent;
@@ -99,6 +102,9 @@ pub mod frame_buffers;
 pub mod frame_follow;
 pub mod frame_gate;
 pub mod frame_requests;
+#[cfg(windows)]
+#[path = "compositor/frame_section.mingw.rs"]
+pub mod frame_section;
 pub mod frame_stall;
 #[cfg(windows)]
 #[path = "compositor/frames.mingw.rs"]
@@ -164,6 +170,9 @@ pub mod surface_port;
 #[cfg(windows)]
 #[path = "compositor/surfaces.mingw.rs"]
 pub mod surfaces;
+#[cfg(target_os = "linux")]
+#[path = "compositor/symbolic_icons.linux.rs"]
+pub mod symbolic_icons;
 pub mod task_frames;
 pub mod task_windows;
 #[cfg(target_os = "linux")]

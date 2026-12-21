@@ -471,7 +471,7 @@ pub unsafe fn show(
     menu.push(MenuEntry::Item(
         MenuItem::new(
             super::key_mapping::MENU_COMMAND,
-            dsx_base::ui_text::key_map::key_map_text(language).menu_item,
+            crate::ui_text::key_map::key_map_text(language).menu_item,
         )
         .with_shortcut(crate::key_map::MapShortcut::Edit.keys()),
     ));

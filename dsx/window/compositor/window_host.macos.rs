@@ -102,6 +102,8 @@ impl WindowEvents for Events {
     }
 
     fn focused(&mut self, focused: bool) {
+        // The title bar's cells dim with the window's title.
+        super::key_map::title_look_changed(self.task_id);
         if !focused {
             // The keys' releases go to another window now: the key map's touches lift.
             super::key_map::ended(self.task_id, MapEnd::FocusLost);
@@ -209,7 +211,13 @@ impl WindowEvents for Events {
         );
     }
 
+    fn title_look(&mut self) {
+        super::key_map::title_look_changed(self.task_id);
+    }
+
     fn caption(&mut self, band: CaptionBand) {
+        // The key map's HUD starts below the band, so it moves when the band changes.
+        super::key_map::window_changed(self.task_id);
         report(
             &self.reports,
             FromHost::Caption {
@@ -415,6 +423,44 @@ fn report_room(reports: Option<&Reports>, task_id: i32, window: &mut TaskWindow)
                 height,
             },
         );
+    }
+}
+
+/// Watches the accessibility display options for as long as the window host runs: when the
+/// user turns Reduce motion on or off, the key map's press effects and knob follow at once.
+fn watch_reduce_motion() {
+    use block2::RcBlock;
+    use objc2::rc::Retained;
+    unsafe {
+        let Ok(workspaces) = class(c"NSWorkspace") else {
+            return;
+        };
+        let workspace: *mut AnyObject = msg_send![workspaces, sharedWorkspace];
+        let Ok(queues) = class(c"NSOperationQueue") else {
+            return;
+        };
+        let main_queue: *mut AnyObject = msg_send![queues, mainQueue];
+        if workspace.is_null() || main_queue.is_null() {
+            return;
+        }
+        // The workspace posts it on its own notification centre, not the default one.
+        let center: *mut AnyObject = msg_send![workspace, notificationCenter];
+        if center.is_null() {
+            return;
+        }
+        let changed = RcBlock::new(|_note: *mut AnyObject| {
+            super::key_map::reduced_motion_changed();
+        });
+        let none: *mut AnyObject = std::ptr::null_mut();
+        let observer: Option<Retained<AnyObject>> = msg_send![
+            center,
+            addObserverForName: &*ns_string("NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification"),
+            object: none,
+            queue: main_queue,
+            usingBlock: &*changed
+        ];
+        // The window host watches until it quits, which ends the process.
+        std::mem::forget(observer);
     }
 }
 
@@ -681,6 +727,7 @@ fn handle(message: ToHost) {
                 window.set_back(back);
             }
         }),
+        ToHost::AppColor { color, .. } => super::key_map::app_color(color),
         // The window's view holds the pointer for the app's capture while it is the key window.
         ToHost::PointerCapture { task_id, captured } => {
             let view = STATE.with(|state| {
@@ -1089,6 +1136,7 @@ pub fn run_window_host(host: MacHostRun) -> Result<(), String> {
         state.records = host.records.map(|places| (places, package.clone()));
     });
     watch_screen_parameters();
+    watch_reduce_motion();
 
     std::thread::Builder::new()
         .name(names().thread("messages"))

@@ -178,6 +178,7 @@ pub mod stack_tray;
 pub mod start_menu;
 #[cfg(windows)]
 pub(crate) use dsa_host_windows_base::stop_event;
+pub mod tray_icon;
 pub mod ui_automation;
 /// The language DSA's own words are shown in: the shared core's, and on Windows how it is read
 /// from the user's display languages.
