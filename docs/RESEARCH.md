@@ -7402,7 +7402,29 @@ iOS 앱은 네이티브이므로 호스트 렌더러를 앱 프로세스에서 �
 - **브라우저 호스트도 같은 것을?** [추론] 작은 네이티브 도우미(Windows와 macOS와 Linux의 로컬 프로그램)가 루프백 WebSocket으로 같은 렌더러를 돌리면 된다. 하지만 그 도우미를 설치할 수 있는 사용자라면 DSA 네이티브 호스트를 설치하는 편이 낫고, 도우미의 창은 브라우저 밖의 창이 된다. 그래서 브라우저 호스트는 8절(WebGPU)이 기본이고, 도우미는 하지 않는 것을 권한다.
 - **권고:** iOS는 루프백 WebSocket과 앱 안의 gfxstream 렌더러와 MoltenVK. 제어 메시지는 `WKScriptMessageHandlerWithReply`. 이 경로에서는 Q19(WebGPU 위의 Vulkan)가 iOS에 걸리지 않는다.
 
-**확인하지 못한 것.** WKWebView의 WebAssembly 계층이 Safari와 같다는 1차 자료, 사용자 정의 스킴 응답의 COOP/COEP가 격리를 주는지, WKWebView의 WebGPU, 기기별 jetsam 값, CheerpX·v86·QEMU-wasm·Blink(blinkenlights)의 네이티브 대비 배수, Safari의 relaxed SIMD와 꼬리 호출 출시 판, 세 엔진의 분기 힌트, 7절의 시스템 콜 왕복과 `fork` 비용(측정 전).
+### 10. wasm을 하이퍼바이저답지 않게: 격리 칸 자리만 wasm에 (소유자의 틀, 2026-12-21)
+
+소유자의 말: "하이퍼바이저처럼 쓴다는 게 VM을 얹어 놓자는 게 아니다. 우리가 하이퍼바이저를 하이퍼바이저답지 않게 쓰는 것처럼 iOS에서는 wasm을 그렇게 쓰면 안 되냐." D1에서 WHP와 Hypervisor.framework는 게스트 프로세스의 코드를 고치지 않고 돌리고 시스템 콜을 잡는 프로세스마다의 칸일 뿐이고, 커널, 메모리, 파일, 장치, 렌더러는 호스트의 보통 코드다. iOS에서 wasm에 같은 자리만 준다: 게스트 프로세스의 코드(wasm으로 번역해 WebContent의 JIT가 돌린다)와 그 시스템 콜을 커널 호출로 바꾸는 일. 커널 프로세스, 파일, 장치, 렌더러는 앱 안의 네이티브 코드(미리 컴파일, JIT 불필요)로 둔다. 시스템 전체를 wasm 안에서 흉내 내지 않는다. 7절의 대응표는 이 자리에서도 그대로 쓰이고, 바뀌는 것은 커널이 어디 있느냐다.
+
+**쟁점.** 칸은 WebContent 프로세스에, 커널과 렌더러는 앱 프로세스에 있다. 복사는 메모리를 두 배로 만들고(쉴 때 100 MiB 미만이 목표, NFR-1), 소유자는 복사를 받아들이지 않는다. 복사 없는 길을 찾았다.
+
+| 물음 | 찾은 것 | 답 |
+| --- | --- | --- |
+| 앱 프로세스 안에서 wasm이나 JS를 JIT할 수 있나 | [보도] JavaScriptCore 프레임워크(`JSContext`)는 앱 프로세스에서 JIT 없이 돈다. Lucid 기술 블로그(2019), dev.to(2020), Apple 포럼 746159의 답이 모두 WKWebView로 옮기라고 한다. 측정은 JIT 없을 때 약 7.5배 느림(한 측정), Lockdown 모드 약 3분의 1. 앱에 주는 JIT 권한은 없다(1절) | **안 된다.** 앱 프로세스에서 게스트 코드를 빠르게 돌릴 길은 없다. 칸은 WebContent에 있어야 한다 |
+| 앱과 WebContent가 메모리를 나눌 수 있나 | [문서] `WKJSScriptingBuffer`(WebKit 버그 307759 "Promote _WKJSBuffer to API", 2026-02 해결)가 Swift가 정의한 버퍼를 WebView의 JS에 보이게 한다. [보도] Apple 포럼 830260의 엔지니어는 JS에서 Swift로 ArrayBuffer를 넘기는 길은 "지금은 없다"고 답했다. 이 버퍼가 복사 없는 공유 메모리인지, 쓰기가 앱에 바로 보이는지, `SharedArrayBuffer`로 wasm 메모리에 붙일 수 있는지는 문서를 찾지 못했다. IOSurface나 XPC로 WebContent와 메모리를 나누는 공개 API는 찾지 못했다 [추론, 없다고 본다] | **열린 물음.** `WKJSScriptingBuffer`가 공유 매핑이면 길이 생긴다. 첫 실험 대상이다 |
+| 커널을 WebContent 안에 둘 수 있나 | [추론] 커널을 wasm으로 빌드해 같은 WebContent에서 돌리면(커널 인스턴스와 프로세스 인스턴스가 같은 `SharedArrayBuffer`와 Atomics로 이어짐, 7절) 시스템 콜, 페이지, binder, `fork`가 모두 한 프로세스 안에 머문다. 이때 커널 코드는 JIT를 받는다 | **된다.** 대신 커널은 앱의 네이티브 코드가 아니라 wasm이다. 소유자가 말한 "커널은 네이티브"와 어긋나지만, 프로세스 경계에서 복사를 없애는 유일한 확인된 길이다 |
+| 그러면 무엇이 경계를 넘나 | [추론] 장치(소리, 카메라, 위치는 4.7.2 때문에 웹 API로 WebContent 안에서 처리 가능, 3절)와 GPU뿐이다. GPU는 9절처럼 네이티브 렌더러가 GPU 메모리(텍스처, 버퍼)를 갖고, 경계를 넘는 것은 명령 스트림과 업로드뿐이다. 업로드된 데이터는 GPU 메모리로 가고 WebContent 쪽 원본은 게스트가 놓으면 사라지므로 상시 두 벌이 아니다 | 경계를 넘는 것은 작은 명령 스트림과 한 번 지나가는 업로드다. 상주 메모리는 두 배가 되지 않는다 |
+| 파일 | [추론] `/data`와 시스템 이미지를 WebContent 쪽 커널이 읽어야 한다. 앱의 파일을 `WKURLSchemeHandler`로 내려 주면 복사다. 시스템 이미지는 미리 번역한 wasm 모듈로 WebKit 캐시에, `/data`는 WebKit 저장소(OPFS)에 두면 경계를 넘지 않는다 | 파일은 WebContent 쪽 저장소에 둔다. D11의 "캐시 하나"는 이 호스트에서는 WebKit 저장소 하나다 |
+
+**주의.** [보도] WebKit 버그 324968(2026-09-23, 한 건, 확인 안 됨)은 iOS 27에서 일반 http로 낸 페이지가 JIT 없이 돈다고 적는다(스칼라 루프 4~5배, 계산 많은 코드 20~60배 느림). 칸의 페이지는 https나 보안 컨텍스트로 인정되는 사용자 정의 스킴으로 내야 한다. 루프백 `http://127.0.0.1`은 피한다(9절의 WebSocket은 `wss`나 사용자 정의 스킴으로 다시 확인해야 한다).
+
+**답.**
+- 된다: wasm은 격리 칸 자리만 맡고(게스트 코드 실행과 시스템 콜 잡기), WebContent의 JIT를 받는다.
+- 안 된다: 앱 프로세스 안의 JIT, 앱과 WebContent 사이의 확인된 공유 메모리.
+- 복사 없는 설계는 둘 중 하나다. (가) `WKJSScriptingBuffer`가 공유 매핑으로 확인되면 커널을 앱의 네이티브 코드로 두고 시스템 콜과 페이지를 그 버퍼로 주고받는다. (나) 아니면 커널을 wasm으로 같은 WebContent에 두고, 경계는 GPU 명령 스트림과 업로드만 넘는다(렌더러는 네이티브, GPU 메모리는 렌더러의 것).
+- 권고: 첫 실험은 `WKJSScriptingBuffer`가 공유 매핑인지(앱이 쓴 값이 JS에 복사 없이 보이는지, 반대 방향은 되는지)다. 결과가 나오기 전까지 설계는 (나)를 기준으로 하고, core의 커널 코드를 네이티브와 wasm 둘 다로 빌드할 수 있게 둔다(D40의 "순서와 무관한 core 설계").
+
+**확인하지 못한 것.** WKWebView의 WebAssembly 계층이 Safari와 같다는 1차 자료, `WKJSScriptingBuffer`의 메모리 의미와 판, 사용자 정의 스킴 응답의 COOP/COEP가 격리를 주는지, WKWebView의 WebGPU, 기기별 jetsam 값, CheerpX·v86·QEMU-wasm·Blink(blinkenlights)의 네이티브 대비 배수, Safari의 relaxed SIMD와 꼬리 호출 출시 판, 세 엔진의 분기 힌트, 7절의 시스템 콜 왕복과 `fork` 비용(측정 전).
 
 ### 결정
 
