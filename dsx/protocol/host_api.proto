@@ -1832,6 +1832,10 @@ message Task {
   // the task started (see the control protocol's TaskUpdated.title_bar_contract_forced): the
   // window draws no icon cell, and that place is the app's controls or the drag area.
   bool title_bar_contract_forced = 41;
+  // Whether the task's top activity cannot be resized (see the control protocol's
+  // TaskUpdated.non_resizeable): its window changes size only from its corners, keeping its
+  // shape, and turns between portrait and landscape.
+  bool non_resizeable = 42;
 }
 
 // An app overlay window: a window an app adds over other apps with Android's "display over
