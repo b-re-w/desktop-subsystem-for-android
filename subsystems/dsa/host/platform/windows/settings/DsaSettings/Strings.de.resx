@@ -3060,5 +3060,16 @@ Trigger {5}, {6}</value>
   </data>
   <data name="GamesDesign_arcade" xml:space="preserve">
     <value>Arcade</value>
+  <data name="Identity_pc" xml:space="preserve">
+    <value>Als PC ausweisen</value>
+  </data>
+  <data name="Identity_PcFollowsComputer" xml:space="preserve">
+    <value>Standard: folgt diesem Computer</value>
+  </data>
+  <data name="Identity_Changed" xml:space="preserve">
+    <value>Geändert</value>
+  </data>
+  <data name="Identity_pc_Description" xml:space="preserve">
+    <value>Apps, die PCs unterstützen, bieten Layouts für Maus und Tastatur, Hover und Kontextmenüs per Rechtsklick.</value>
   </data>
 </root>

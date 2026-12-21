@@ -3058,5 +3058,16 @@ DSA는 Widevine을 싣거나 다시 배포하지 않습니다.</value>
   </data>
   <data name="GamesDesign_arcade" xml:space="preserve">
     <value>아케이드</value>
+  <data name="Identity_pc" xml:space="preserve">
+    <value>PC로 선언</value>
+  </data>
+  <data name="Identity_PcFollowsComputer" xml:space="preserve">
+    <value>기본값: 이 컴퓨터를 따름</value>
+  </data>
+  <data name="Identity_Changed" xml:space="preserve">
+    <value>변경됨</value>
+  </data>
+  <data name="Identity_pc_Description" xml:space="preserve">
+    <value>PC를 지원하는 앱이 마우스와 키보드용 배치, 마우스 올리기, 오른쪽 클릭 메뉴를 제공합니다.</value>
   </data>
 </root>

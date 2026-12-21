@@ -628,6 +628,14 @@ fn create_kernel_android(
         let root = dsa_host_core::keymint_root::root_key(&keys)?;
         Ok(dsa_host_core::data_disk::data_disk_key(&root))
     });
+    // What this PC says it is, with what the user chose, read at each start: Android reads it
+    // once while it boots.
+    let identity = BootIdentity::new(
+        Arc::new(FileDeviceIdentities::new(config.settings_dir())),
+        sid,
+        Arc::new(crate::computer_identity::read),
+    );
+    let boot_identity = Arc::clone(&identity);
     let launcher = crate::kernel_process::KernelLauncher::new(
         &user.vm_name,
         sid,
@@ -637,6 +645,8 @@ fn create_kernel_android(
         Box::new(move || {
             let mut boot = next_boot.boot(base.clone())?;
             follow_monitors(&mut boot.guest, &owner);
+            boot.properties =
+                Some(boot_identity.boot_properties_of_initrd(boot.guest.initrd.as_deref()));
             Ok(boot)
         }),
         Box::new(move |guest: &AndroidVmConfig| {
@@ -660,11 +670,6 @@ fn create_kernel_android(
         launcher
     };
     let guest = launcher.vm_id_slot();
-    let identity = BootIdentity::new(
-        Arc::new(FileDeviceIdentities::new(config.settings_dir())),
-        sid,
-        Arc::new(crate::computer_identity::read),
-    );
     serve_android(
         host,
         launcher,
@@ -703,6 +708,8 @@ impl HostedBoot {
             guest,
             folders: image.folders,
             bootconfig: image.bootconfig,
+            // The device identity, which the start fills in for its user.
+            properties: None,
         })
     }
 }

@@ -2147,3 +2147,15 @@ msgstr "Hiệu ứng khi nhấn"
 
 msgid "Design"
 msgstr "Thiết kế của ứng dụng này"
+
+msgid "Declare as a PC"
+msgstr "Khai báo là PC"
+
+msgid "Default: follows this computer"
+msgstr "Mặc định: theo máy tính này"
+
+msgid "Changed"
+msgstr "Đã thay đổi"
+
+msgid "Apps that support PCs offer mouse and keyboard layouts, hover and right-click menus."
+msgstr "Ứng dụng hỗ trợ PC sẽ có bố cục cho chuột và bàn phím, hiệu ứng di chuột và menu chuột phải."

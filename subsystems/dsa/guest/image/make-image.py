@@ -3471,6 +3471,9 @@ IDENTITY_IMPORTS = [
     *(f"ro.{p}.build.fingerprint" for p in IDENTITY_PARTITIONS),
     # Build.SOC_MANUFACTURER and Build.SOC_MODEL: the computer's CPU.
     "ro.soc.*",
+    # The pc vendor SKU, set only when the user's device identity says PC: SystemConfig then
+    # reads the PC feature from vendor/etc/permissions/sku_pc (PC_FEATURE).
+    "ro.boot.product.vendor.sku",
 ]
 # Read only for DSA's identity, not for the rest of what edit_props sets: the dlkm partitions'
 # files and the generic ramdisk's, which first stage init hands the second stage.
@@ -6043,6 +6046,13 @@ SU_SOCKET_CONTEXTS = [
 ]
 # Features the VM lacks; SystemConfig drops them wherever else they are declared.
 UNAVAILABLE_FEATURES = "VENDOR/etc/permissions/dsa-unavailable-features.xml"
+# The PC feature (android.hardware.type.pc), declared only when the user's device identity says
+# the device is a PC. SystemConfig reads vendor/etc/permissions/sku_<sku> when the boot sets
+# ro.boot.product.vendor.sku, and the host's boot properties set it to `pc` for a PC, so the
+# choice needs no file written at boot and no change to the framework.
+PC_FEATURE_SKU = "pc"
+PC_FEATURE_DIR = f"VENDOR/etc/permissions/sku_{PC_FEATURE_SKU}"
+PC_FEATURE = f"{PC_FEATURE_DIR}/dsa-pc-feature.xml"
 
 # The guest's control channel daemon, its init script, and the policy that gives it a domain
 # of its own: the one that may read the boot's secret from /proc/bootconfig.
@@ -7410,6 +7420,10 @@ def update_vendor_filesystem_config(fs_config_text, channeld=False, hwcomposer=F
          "vendor/etc/selinux/vendor_service_contexts 0 0 644 capabilities=0x0"),
         ("vendor/etc/permissions/dsa-unavailable-features.xml",
          "vendor/etc/permissions/dsa-unavailable-features.xml 0 0 644 capabilities=0x0"),
+        ("vendor/etc/permissions/sku_pc",
+         "vendor/etc/permissions/sku_pc 0 2000 755 capabilities=0x0"),
+        ("vendor/etc/permissions/sku_pc/dsa-pc-feature.xml",
+         "vendor/etc/permissions/sku_pc/dsa-pc-feature.xml 0 0 644 capabilities=0x0"),
     ]
     if channeld:
         entries += [
@@ -8583,6 +8597,9 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         if VENDOR_PROPERTY_CONTEXTS not in names:
             zout.writestr(VENDOR_PROPERTY_CONTEXTS, update_vendor_property_contexts(""))
         zout.writestr(UNAVAILABLE_FEATURES, unavailable_features(has_bluetooth, fingerprint=has_power))
+        if PC_FEATURE_DIR + "/" not in names:
+            zout.writestr(directory_entry(PC_FEATURE_DIR + "/"), b"")
+        zout.writestr(PC_FEATURE, (HERE / "pc-feature.xml").read_bytes())
         if has_hwcomposer:
             zout.writestr(HWCOMPOSER_BINARY, hwcomposer_payload)
             zout.writestr(HWCOMPOSER_RC, (HWCOMPOSER_DIR / "dsa-hwcomposer.rc").read_bytes())

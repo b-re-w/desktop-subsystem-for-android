@@ -2147,3 +2147,15 @@ msgstr "Эффекты нажатия"
 
 msgid "Design"
 msgstr "Оформление этого приложения"
+
+msgid "Declare as a PC"
+msgstr "Объявить как ПК"
+
+msgid "Default: follows this computer"
+msgstr "По умолчанию: как у этого компьютера"
+
+msgid "Changed"
+msgstr "Изменено"
+
+msgid "Apps that support PCs offer mouse and keyboard layouts, hover and right-click menus."
+msgstr "Приложения с поддержкой ПК предлагают макеты для мыши и клавиатуры, наведение и контекстные меню по правому щелчку."

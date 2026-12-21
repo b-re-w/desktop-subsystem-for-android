@@ -3060,5 +3060,16 @@ DSA 不会附带或转发 Widevine。</value>
   </data>
   <data name="GamesDesign_arcade" xml:space="preserve">
     <value>街机</value>
+  <data name="Identity_pc" xml:space="preserve">
+    <value>声明为 PC</value>
+  </data>
+  <data name="Identity_PcFollowsComputer" xml:space="preserve">
+    <value>默认：跟随此电脑</value>
+  </data>
+  <data name="Identity_Changed" xml:space="preserve">
+    <value>已更改</value>
+  </data>
+  <data name="Identity_pc_Description" xml:space="preserve">
+    <value>支持 PC 的应用会提供适合鼠标和键盘的布局、悬停效果和右键菜单。</value>
   </data>
 </root>

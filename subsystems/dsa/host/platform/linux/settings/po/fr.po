@@ -2147,3 +2147,15 @@ msgstr "Effets à l'appui"
 
 msgid "Design"
 msgstr "Design de cette app"
+
+msgid "Declare as a PC"
+msgstr "Déclarer comme PC"
+
+msgid "Default: follows this computer"
+msgstr "Par défaut : suit cet ordinateur"
+
+msgid "Changed"
+msgstr "Modifié"
+
+msgid "Apps that support PCs offer mouse and keyboard layouts, hover and right-click menus."
+msgstr "Les applications compatibles PC proposent des dispositions pour souris et clavier, le survol et les menus du clic droit."

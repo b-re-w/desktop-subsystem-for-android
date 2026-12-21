@@ -2147,3 +2147,15 @@ msgstr "押したときの効果"
 
 msgid "Design"
 msgstr "このアプリのデザイン"
+
+msgid "Declare as a PC"
+msgstr "PC として宣言"
+
+msgid "Default: follows this computer"
+msgstr "既定: このコンピューターに従う"
+
+msgid "Changed"
+msgstr "変更済み"
+
+msgid "Apps that support PCs offer mouse and keyboard layouts, hover and right-click menus."
+msgstr "PC に対応したアプリは、マウスとキーボード向けのレイアウト、ホバー、右クリックメニューを提供します。"

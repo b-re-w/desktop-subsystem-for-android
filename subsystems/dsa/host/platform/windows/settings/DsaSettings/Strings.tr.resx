@@ -3060,5 +3060,16 @@ Tetikler {5}, {6}</value>
   </data>
   <data name="GamesDesign_arcade" xml:space="preserve">
     <value>Atari</value>
+  <data name="Identity_pc" xml:space="preserve">
+    <value>PC olarak bildir</value>
+  </data>
+  <data name="Identity_PcFollowsComputer" xml:space="preserve">
+    <value>Varsayılan: bu bilgisayarı izler</value>
+  </data>
+  <data name="Identity_Changed" xml:space="preserve">
+    <value>Değiştirildi</value>
+  </data>
+  <data name="Identity_pc_Description" xml:space="preserve">
+    <value>PC'leri destekleyen uygulamalar fare ve klavye düzenleri, üzerine gelme ve sağ tıklama menüleri sunar.</value>
   </data>
 </root>

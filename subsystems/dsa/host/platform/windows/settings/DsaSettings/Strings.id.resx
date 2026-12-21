@@ -3060,5 +3060,16 @@ Pemicu {5}, {6}</value>
   </data>
   <data name="GamesDesign_arcade" xml:space="preserve">
     <value>Arkade</value>
+  <data name="Identity_pc" xml:space="preserve">
+    <value>Nyatakan sebagai PC</value>
+  </data>
+  <data name="Identity_PcFollowsComputer" xml:space="preserve">
+    <value>Bawaan: mengikuti komputer ini</value>
+  </data>
+  <data name="Identity_Changed" xml:space="preserve">
+    <value>Diubah</value>
+  </data>
+  <data name="Identity_pc_Description" xml:space="preserve">
+    <value>Aplikasi yang mendukung PC menawarkan tata letak mouse dan keyboard, efek arahkan kursor, dan menu klik kanan.</value>
   </data>
 </root>

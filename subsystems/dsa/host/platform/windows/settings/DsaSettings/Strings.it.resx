@@ -3060,5 +3060,16 @@ Grilletti {5}, {6}</value>
   </data>
   <data name="GamesDesign_arcade" xml:space="preserve">
     <value>Arcade</value>
+  <data name="Identity_pc" xml:space="preserve">
+    <value>Dichiara come PC</value>
+  </data>
+  <data name="Identity_PcFollowsComputer" xml:space="preserve">
+    <value>Predefinito: segue questo computer</value>
+  </data>
+  <data name="Identity_Changed" xml:space="preserve">
+    <value>Modificato</value>
+  </data>
+  <data name="Identity_pc_Description" xml:space="preserve">
+    <value>Le app che supportano i PC offrono layout per mouse e tastiera, effetti al passaggio del puntatore e menu del clic destro.</value>
   </data>
 </root>

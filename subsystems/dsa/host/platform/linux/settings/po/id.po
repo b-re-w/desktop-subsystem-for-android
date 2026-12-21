@@ -2147,3 +2147,15 @@ msgstr "Efek saat ditekan"
 
 msgid "Design"
 msgstr "Desain aplikasi ini"
+
+msgid "Declare as a PC"
+msgstr "Nyatakan sebagai PC"
+
+msgid "Default: follows this computer"
+msgstr "Bawaan: mengikuti komputer ini"
+
+msgid "Changed"
+msgstr "Diubah"
+
+msgid "Apps that support PCs offer mouse and keyboard layouts, hover and right-click menus."
+msgstr "Aplikasi yang mendukung PC menawarkan tata letak mouse dan keyboard, efek arahkan kursor, dan menu klik kanan."

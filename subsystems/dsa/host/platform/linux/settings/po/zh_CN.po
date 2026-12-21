@@ -2147,3 +2147,15 @@ msgstr "按下效果"
 
 msgid "Design"
 msgstr "此应用的设计"
+
+msgid "Declare as a PC"
+msgstr "声明为 PC"
+
+msgid "Default: follows this computer"
+msgstr "默认：跟随此电脑"
+
+msgid "Changed"
+msgstr "已更改"
+
+msgid "Apps that support PCs offer mouse and keyboard layouts, hover and right-click menus."
+msgstr "支持 PC 的应用会提供适合鼠标和键盘的布局、悬停效果和右键菜单。"

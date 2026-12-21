@@ -3060,5 +3060,16 @@ Cò {5}, {6}</value>
   </data>
   <data name="GamesDesign_arcade" xml:space="preserve">
     <value>Arcade</value>
+  <data name="Identity_pc" xml:space="preserve">
+    <value>Khai báo là PC</value>
+  </data>
+  <data name="Identity_PcFollowsComputer" xml:space="preserve">
+    <value>Mặc định: theo máy tính này</value>
+  </data>
+  <data name="Identity_Changed" xml:space="preserve">
+    <value>Đã thay đổi</value>
+  </data>
+  <data name="Identity_pc_Description" xml:space="preserve">
+    <value>Ứng dụng hỗ trợ PC sẽ có bố cục cho chuột và bàn phím, hiệu ứng di chuột và menu chuột phải.</value>
   </data>
 </root>

@@ -2147,3 +2147,15 @@ msgstr "Basma efektleri"
 
 msgid "Design"
 msgstr "Bu uygulamanın tasarımı"
+
+msgid "Declare as a PC"
+msgstr "PC olarak bildir"
+
+msgid "Default: follows this computer"
+msgstr "Varsayılan: bu bilgisayarı izler"
+
+msgid "Changed"
+msgstr "Değiştirildi"
+
+msgid "Apps that support PCs offer mouse and keyboard layouts, hover and right-click menus."
+msgstr "PC'leri destekleyen uygulamalar fare ve klavye düzenleri, üzerine gelme ve sağ tıklama menüleri sunar."

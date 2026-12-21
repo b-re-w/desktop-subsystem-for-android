@@ -2151,3 +2151,15 @@ msgstr "누를 때 효과"
 
 msgid "Design"
 msgstr "이 앱의 디자인"
+
+msgid "Declare as a PC"
+msgstr "PC로 선언"
+
+msgid "Default: follows this computer"
+msgstr "기본값: 이 컴퓨터를 따름"
+
+msgid "Changed"
+msgstr "변경됨"
+
+msgid "Apps that support PCs offer mouse and keyboard layouts, hover and right-click menus."
+msgstr "PC를 지원하는 앱이 마우스와 키보드용 배치, 마우스 올리기, 오른쪽 클릭 메뉴를 제공합니다."
