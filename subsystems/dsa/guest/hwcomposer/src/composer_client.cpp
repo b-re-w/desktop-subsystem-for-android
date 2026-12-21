@@ -144,6 +144,7 @@ ndk::ScopedAStatus ComposerClient::createLayer(int64_t display, int32_t /*buffer
 ndk::ScopedAStatus ComposerClient::destroyLayer(int64_t display, int64_t layer) {
     CHECK_DISPLAY(display);
     std::lock_guard<std::mutex> lock(mMutex);
+    mTasks->forgetLayer(layer);
     if (!mDisplay.destroyLayer(layer)) {
         return error(composer3::IComposerClient::EX_BAD_LAYER);
     }
@@ -180,6 +181,7 @@ void ComposerClient::executeDisplayCommand(const composer3::DisplayCommand& comm
         using composer3::LayerLifecycleBatchCommandType;
         if (layerCommand.layerLifecycleBatchCommandType == LayerLifecycleBatchCommandType::DESTROY) {
             mDisplay.destroyLayer(layerCommand.layer);
+            mTasks->forgetLayer(layerCommand.layer);
             continue;
         }
         Layer* layer = mDisplay.layer(layerCommand.layer);

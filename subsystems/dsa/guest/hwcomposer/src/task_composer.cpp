@@ -292,11 +292,17 @@ void TaskComposer::uploadCpuWritten(std::vector<CpuLayer>& layers) {
             continue;
         }
         mUploadedAhead.insert(layer.buffer.id);
-        mUploads.upload(mHost, handle, layer.buffer, layer.fresh);
+        mUploads.upload(mHost, handle, layer.buffer, layer.fresh, layer.id, layer.damage,
+                        layer.damageKnown);
     }
     if (!mHost.connected()) {
         hostLost();
     }
+}
+
+void TaskComposer::forgetLayer(int64_t id) {
+    std::lock_guard<std::mutex> lock(mMutex);
+    mUploads.forgetLayer(id);
 }
 
 void TaskComposer::drain() { mPipeline.drain(); }
