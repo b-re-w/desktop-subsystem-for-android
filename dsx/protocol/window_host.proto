@@ -153,6 +153,14 @@ message Frame {
   // means the frame fills the whole texture.
   uint32 width = 4;
   uint32 height = 5;
+  // Where the frame differs from the task's frame before it, in the frame's pixels from its
+  // top left (right and bottom excluded). Without it the whole frame may differ. A frame the
+  // window manager never sent leaves its region to the next one.
+  bool has_damage = 6;
+  int32 damage_left = 7;
+  int32 damage_top = 8;
+  int32 damage_right = 9;
+  int32 damage_bottom = 10;
 }
 
 // Window host to window manager: the frame has been copied out of the texture, so the
@@ -669,6 +677,14 @@ message SurfaceCall {
   uint64 press_at_us = 21;
   // Whether the frame swapchain's statistics are wanted in the answer.
   bool statistics = 22;
+  // For a presented frame: where the frame differs from the last one the window showed, in
+  // the frame's pixels, for the desktop's compositor (DXGI Present1's dirty rectangle). Without
+  // it the whole frame is presented as changed.
+  bool has_dirty = 23;
+  int32 dirty_left = 24;
+  int32 dirty_top = 25;
+  int32 dirty_right = 26;
+  int32 dirty_bottom = 27;
 }
 
 // Window manager to window host: what a SurfaceCall did. A read frame is answered in several

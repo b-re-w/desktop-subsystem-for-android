@@ -49,6 +49,11 @@ struct FrameLayer {
     float alpha = 1.0f;
     uint8_t color[4] = {0, 0, 0, 255};
     int32_t transform = 0;
+    // A new picture came in the buffer with this frame, and where it differs from the one
+    // before it, in buffer rows, when known.
+    bool newPicture = false;
+    dsx::RowBand damage;
+    bool damageKnown = false;
 };
 
 // A layer whose buffer a CPU writes, for the copy of its picture up to the host.
@@ -138,6 +143,8 @@ class TaskComposer {
         // second is there so the host can copy one while the next is composed when it does not
         // (composeTargetSlot).
         uint32_t targets[2] = {0, 0};
+        // Where the next frame differs from the one last posted to the window.
+        FrameDamage damage;
         // The target the last frame was composed into; -1 for none.
         int lastPosted = -1;
         // Steady clock milliseconds until which frames go into the two in turn, after the host

@@ -47,7 +47,7 @@ use crate::compositor::window_buffers::{BufferReport, WindowBuffers};
 use dsx_base::resize_trace::millis;
 use dsx_protocol::window_host::types::{SurfaceAnswer, SurfaceCall};
 use windows::core::{Interface, BOOL};
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, RECT};
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Query, ID3D11Texture2D, D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_MAPPED_SUBRESOURCE,
     D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAP_READ, D3D11_QUERY_DESC, D3D11_QUERY_EVENT,
@@ -62,9 +62,9 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::Win32::Graphics::Dxgi::{
     IDXGIFactoryMedia, IDXGISwapChain2, DXGI_ERROR_FRAME_STATISTICS_DISJOINT,
-    DXGI_ERROR_WAS_STILL_DRAWING, DXGI_FRAME_STATISTICS, DXGI_PRESENT, DXGI_SCALING_STRETCH,
-    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-    DXGI_USAGE_RENDER_TARGET_OUTPUT,
+    DXGI_ERROR_WAS_STILL_DRAWING, DXGI_FRAME_STATISTICS, DXGI_PRESENT, DXGI_PRESENT_PARAMETERS,
+    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
+    DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 
 use super::log::{
@@ -538,7 +538,7 @@ impl WindowSurfaces {
                     self.statistics(call, answer);
                     return Ok(());
                 }
-                self.present_back_buffer((call.width, call.height), answer)?;
+                self.present_back_buffer((call.width, call.height), None, answer)?;
                 self.statistics(call, answer);
                 Ok(())
             }
@@ -833,7 +833,15 @@ impl WindowSurfaces {
             drop(back);
         }
         if !call.keep {
-            self.present_back_buffer(region, answer)?;
+            // Where the frame changed, for the desktop's compositor: the whole region was
+            // copied all the same.
+            let dirty = call.has_dirty.then_some(RECT {
+                left: call.dirty_left,
+                top: call.dirty_top,
+                right: call.dirty_right,
+                bottom: call.dirty_bottom,
+            });
+            self.present_back_buffer(region, dirty, answer)?;
         }
         self.wait_for_copy();
         self.after_frame(call, texture, region, answer, parts)
@@ -987,9 +995,13 @@ impl WindowSurfaces {
 
     /// Presents what is in the frame swapchain's back buffer, whose top-left `size` pixels hold
     /// the frame.
+    /// Presents the frame swapchain's back buffer, `size` pixels of it. `dirty`, when given,
+    /// is where the frame differs from the one shown before it, which the desktop's compositor
+    /// is told (`Present1`); the whole frame otherwise, or when the size changed.
     unsafe fn present_back_buffer(
         &mut self,
         size: (u32, u32),
+        dirty: Option<RECT>,
         answer: &mut SurfaceAnswer,
     ) -> Result<(), String> {
         let Some(chain) = &self.frame else {
@@ -1011,10 +1023,36 @@ impl WindowSurfaces {
                     .SetSourceSize(size.0, size.1)
                     .map_err(|e| failed("setting the size a task window shows", e))?;
             }
+            let mut dirty = dirty.filter(|_| self.shown == size).map(|rect| RECT {
+                left: rect.left.clamp(0, size.0 as i32),
+                top: rect.top.clamp(0, size.1 as i32),
+                right: rect.right.clamp(0, size.0 as i32),
+                bottom: rect.bottom.clamp(0, size.1 as i32),
+            });
+            // An unchanged frame still presents (its statistics and pacing follow it), as one
+            // changed pixel: no dirty rectangle at all would mean the whole frame.
+            if let Some(rect) = dirty.as_mut() {
+                if rect.right <= rect.left || rect.bottom <= rect.top {
+                    *rect = RECT {
+                        left: 0,
+                        top: 0,
+                        right: 1,
+                        bottom: 1,
+                    };
+                }
+            }
+            let parameters = DXGI_PRESENT_PARAMETERS {
+                DirtyRectsCount: u32::from(dirty.is_some()),
+                pDirtyRects: dirty
+                    .as_mut()
+                    .map_or(std::ptr::null_mut(), |rect| rect as *mut RECT),
+                pScrollRect: std::ptr::null_mut(),
+                pScrollOffset: std::ptr::null_mut(),
+            };
             // Sync interval 0: the present is queued without waiting for a vertical blank.
             chain
                 .swapchain
-                .Present(0, DXGI_PRESENT(0))
+                .Present1(0, DXGI_PRESENT(0), &parameters)
                 .ok()
                 .map_err(|e| failed("presenting a task window's frame", e))?;
         }

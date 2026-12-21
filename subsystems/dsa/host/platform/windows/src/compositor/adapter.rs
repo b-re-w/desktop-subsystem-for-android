@@ -539,6 +539,18 @@ struct SharedGraphics {
     said: Option<String>,
 }
 
+/// The renderer this process started, for [`frame_damage`].
+static RENDERER_ENTRY: std::sync::OnceLock<&'static EntryPoints> = std::sync::OnceLock::new();
+
+/// Where the frame the renderer is handing over on this thread changed, as the guest said.
+fn frame_damage() -> Option<[i32; 4]> {
+    let entry = RENDERER_ENTRY.get()?;
+    let mut rect = [0i32; 4];
+    // SAFETY: called only from inside the renderer's frame callback, on its thread; the
+    // renderer writes four integers.
+    (unsafe { (entry.frame_damage)(rect.as_mut_ptr()) } != 0).then_some(rect)
+}
+
 impl NativeBackend {
     /// Starts the renderer `entry` points at, letting it rank the GPUs itself.
     pub fn start(entry: &'static EntryPoints) -> Result<NativeBackend, String> {
@@ -553,6 +565,9 @@ impl NativeBackend {
         request: &GpuRequest,
         features: &[String],
     ) -> Result<(NativeBackend, Option<String>), String> {
+        // Each frame handed to a window says where it changed, for the desktop's compositor.
+        let _ = RENDERER_ENTRY.set(entry);
+        dsx_window::compositor::frames::set_frame_damage_source(frame_damage);
         // The renderer's threads and its lines on standard error go by DSA's program name.
         entry.set_program_name(dsa_host_core::renderer::RENDERER_PROGRAM);
         // SAFETY: each entry point is called as dsx_gfx_backend.h describes it: the log

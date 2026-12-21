@@ -78,6 +78,8 @@ pub struct Window {
     pub(crate) caption_layer: Option<super::gpu::CaptionLayer>,
     /// The GPU frame shown last, drawn again when the title bar changes.
     pub(crate) last_gpu: Option<(u32, crate::compositor::task_frames::GpuFrame)>,
+    /// Where the GPU frames changed since the window last committed one (`frame_damage`).
+    pub(crate) damage: crate::compositor::frame_damage::FrameDamage,
     /// The tone the caption glyphs are drawn in now: `tone` when the app asked for one, else
     /// what the pixels under the band call for, and the fill's tone over a band the window
     /// fills ([`shown_tone`]). `None` while neither a sample nor the app has decided it, when
@@ -224,6 +226,7 @@ impl State {
                 viewport: None,
                 caption_layer: None,
                 last_gpu: None,
+                damage: crate::compositor::frame_damage::FrameDamage::new(),
                 shown_tone: None,
                 gpu_band: BandSample::default(),
                 band_probed: None,
@@ -585,6 +588,11 @@ impl State {
             return;
         }
         if let Some((display_id, frame)) = self.windows.get(&task_id).and_then(|w| w.last_gpu) {
+            // Drawn again whole: the title bar or the size changed around it.
+            let frame = crate::compositor::task_frames::GpuFrame {
+                damage: None,
+                ..frame
+            };
             self.present_gpu(task_id, display_id, frame);
             return;
         }
@@ -889,6 +897,8 @@ impl Window {
         }
         target.commit();
         self.last = Some(frame);
+        // A frame in memory replaced the GPU frame: the next one is drawn whole.
+        self.damage.forget();
     }
 
     /// Which caption button the pointer is over, if any, for the hover look.

@@ -58,6 +58,7 @@ use crate::compositor::frame_buffers::{
     buffers_after_frame, frame_keeps_pace, frame_scale, swapchain_buffers,
     wanted_swapchain_buffers, HiddenBuffers, HiddenFrame, IDLE_SWAPCHAIN_DELAY,
 };
+use crate::compositor::frame_damage::{DamageRect, FrameDamage};
 use crate::compositor::frame_follow::{Arrival, FrameFollow};
 use crate::compositor::grown_window::{in_place_fill, Area, InPlaceFrame, Reshape, ScreenRect};
 use crate::compositor::present_watch::{FrameStatistics, PresentWatch};
@@ -334,6 +335,8 @@ unsafe fn place_caption_visuals(tree: &Tree, placement: CaptionPlacement, hidden
 
 struct State {
     tree: Option<Tree>,
+    /// Where the task's frames changed since the window last presented one.
+    damage: FrameDamage,
     /// The surfaces the window shows, as the window manager placed them in this process.
     frame_surface: Option<Handle>,
     caption_surface: Option<Handle>,
@@ -571,6 +574,7 @@ impl WindowPresenter {
             hwnd,
             link,
             state: Mutex::new(State {
+                damage: FrameDamage::new(),
                 tree: Some(tree),
                 frame_surface: None,
                 caption_surface: None,
@@ -1661,7 +1665,20 @@ impl WindowPresenter {
     /// top-left `content` pixels, and returns once the window manager has copied it out, so
     /// the texture may be written again.
     pub fn present(&self, texture_id: u64, content: (u32, u32)) -> Result<(), String> {
+        self.present_damaged(texture_id, content, None)
+    }
+
+    /// Shows it as [`Self::present`] does, knowing where it differs from the frame before it
+    /// (`None`: anywhere), which the desktop's compositor is told.
+    pub fn present_damaged(
+        &self,
+        texture_id: u64,
+        content: (u32, u32),
+        damage: Option<DamageRect>,
+    ) -> Result<(), String> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        // Counted even when this frame is not shown: the next one carries its change.
+        state.damage.add(damage);
         if state.closed {
             return Ok(());
         }
@@ -2264,6 +2281,12 @@ impl WindowPresenter {
             None
         };
         let capture = frame && state.capture_wanted;
+        // A new frame shown says where it changed; anything else is presented whole.
+        let dirty = if frame && !stage {
+            state.damage.take(region)
+        } else {
+            None
+        };
         let call = SurfaceCall {
             op: SURFACE_OP_PRESENT_FRAME,
             texture_id: texture,
@@ -2279,18 +2302,29 @@ impl WindowPresenter {
             press_y: press.map_or(0.0, |((_, y), _)| y),
             press_at_us: press.map_or(0, |(_, at)| at.as_micros() as u64),
             statistics: Self::watching(state),
+            has_dirty: dirty.is_some(),
+            dirty_left: dirty.map_or(0, |d| d[0]),
+            dirty_top: dirty.map_or(0, |d| d[1]),
+            dirty_right: dirty.map_or(0, |d| d[2]),
+            dirty_bottom: dirty.map_or(0, |d| d[3]),
             ..Default::default()
         };
         let generation = state.wm_generation;
         let answers = match self.ask(state, call, CALL_WAIT) {
             Ok(answers) => answers,
             Err(why) => {
+                // Whether the window manager showed it is not known.
+                state.damage.forget();
                 if generation != 0 && generation != state.wm_generation {
                     self.redraw(state);
                 }
                 return Err(why);
             }
         };
+        if !stage && !frame {
+            // Presented whole: the next frame is compared with it.
+            state.damage.shown_whole();
+        }
         if generation != 0 && generation != state.wm_generation {
             self.redraw(state);
         }

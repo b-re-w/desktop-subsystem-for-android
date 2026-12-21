@@ -177,6 +177,7 @@ Layer* Display::layer(int64_t id) {
 bool Display::applyLayerCommand(Layer& layer, const composer3::LayerCommand& c) {
     if (c.buffer) {
         layer.buffer = layer.slots.apply(*c.buffer);
+        layer.newPicture = true;
         layer.acquireFence.reset(c.buffer->fence.get() >= 0 ? dup(c.buffer->fence.get()) : -1);
     }
     if (c.bufferSlotsToClear) {
@@ -342,6 +343,10 @@ Frame Display::takeFrame() {
             }
         }
         out.transform = layer.transform;
+        out.newPicture = layer.newPicture;
+        out.damage = layer.damage;
+        out.damageKnown = layer.damageKnown;
+        layer.newPicture = false;
         frame.layers.push_back(std::move(out));
     }
     mClientSlots.collect(&frame.clientBuffers);
