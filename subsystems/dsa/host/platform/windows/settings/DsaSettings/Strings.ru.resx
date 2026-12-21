@@ -3022,4 +3022,16 @@ DSA не поставляет и не передаёт Widevine.</value>
   <data name="Allowlist_BadSha256" xml:space="preserve">
     <value>SHA-256 сертификата состоит из 64 шестнадцатеричных цифр (от 0 до 9 и от A до F), с двоеточиями или без.</value>
   </data>
+  <data name="Identity_pc" xml:space="preserve">
+    <value>Объявить как ПК</value>
+  </data>
+  <data name="Identity_PcFollowsComputer" xml:space="preserve">
+    <value>По умолчанию: как у этого компьютера</value>
+  </data>
+  <data name="Identity_Changed" xml:space="preserve">
+    <value>Изменено</value>
+  </data>
+  <data name="Identity_pc_Description" xml:space="preserve">
+    <value>Приложения с поддержкой ПК предлагают макеты для мыши и клавиатуры, наведение и контекстные меню по правому щелчку.</value>
+  </data>
 </root>

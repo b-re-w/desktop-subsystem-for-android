@@ -3022,4 +3022,16 @@ DSA は Widevine を同梱も再配布もしません。</value>
   <data name="Allowlist_BadSha256" xml:space="preserve">
     <value>証明書の SHA-256 は 16 進数 (0 から 9、A から F) 64 桁です。コロンはあってもなくてもかまいません。</value>
   </data>
+  <data name="Identity_pc" xml:space="preserve">
+    <value>PC として宣言</value>
+  </data>
+  <data name="Identity_PcFollowsComputer" xml:space="preserve">
+    <value>既定: このコンピューターに従う</value>
+  </data>
+  <data name="Identity_Changed" xml:space="preserve">
+    <value>変更済み</value>
+  </data>
+  <data name="Identity_pc_Description" xml:space="preserve">
+    <value>PC に対応したアプリは、マウスとキーボード向けのレイアウト、ホバー、右クリックメニューを提供します。</value>
+  </data>
 </root>
