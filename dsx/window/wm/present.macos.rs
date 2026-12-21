@@ -722,6 +722,7 @@ fn announce_frame(shown: &Shown, announce: Announce) {
         sequence: announce.sequence,
         width: announce.content.0,
         height: announce.content.1,
+        ..Default::default()
     }));
 }
 

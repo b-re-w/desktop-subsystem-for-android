@@ -16,6 +16,7 @@
  * thread keeps only the newest frame of each display, so a slow window never makes the
  * guest wait and never shows a stale frame after a newer one. */
 
+#include "dsx_frame_damage.h"
 #include "dsx_gfx_display_common.h"
 #include "dsx_window_import.h"
 
@@ -47,6 +48,8 @@ struct PendingFrame {
     uint32_t color_buffer = 0;
     uint32_t width = 0;
     uint32_t height = 0;
+    /* Where it differs from the frame posted to the display before it. */
+    dsx::FrameDamage damage;
 };
 
 /* A ColorBuffer posted as a display's frame, and when it last was (steady clock). */
@@ -85,6 +88,10 @@ struct Presenter {
     void* pixels_context = nullptr;
 
     /* Only the presentation thread touches these. */
+    /* Frames handed to the embedder so far, and the damage of each display's frames that never
+     * reached it, which its next frame carries too. */
+    uint64_t delivered = 0;
+    std::map<uint32_t, dsx::FrameDamage> undelivered;
     std::map<uint32_t, Target> targets;
     /* Whether frames are read back, decided at the first refused import. */
     dsx::ImportFallback fallback;
@@ -224,6 +231,9 @@ int hooked_set_display_color_buffer(uint32_t display_id, uint32_t color_buffer) 
             frame.height = h;
         }
     }
+    if (FrameBuffer* fb = FrameBuffer::getFB()) {
+        frame.damage.known = fb->dsaTakeComposeDamage(color_buffer, frame.damage.rect);
+    }
     std::lock_guard<std::mutex> lock(s_presenter_mutex);
     if (s_presenter) {
         std::lock_guard<std::mutex> pending_lock(s_presenter->mutex);
@@ -232,6 +242,7 @@ int hooked_set_display_color_buffer(uint32_t display_id, uint32_t color_buffer) 
         if (replaced != s_presenter->pending.end()) {
             /* The newer frame goes instead; the older is never copied. */
             dropped = replaced->second.color_buffer;
+            frame.damage.unite(replaced->second.damage);
         }
         copy_queued(color_buffer);
         s_presenter->pending[display_id] = frame;
@@ -726,6 +737,7 @@ Copied present(Presenter& presenter, uint32_t display_id, const PendingFrame& fr
      * embedder shows the frame. */
     hold.release();
     report_buffers(presenter, display_id, color_buffer, width, height, target);
+    presenter.delivered++;
     presenter.frame_cb(presenter.context, display_id, content_width, content_height);
     return Copied::Done;
 }
@@ -753,6 +765,7 @@ void present_read_back(Presenter& presenter, uint32_t display_id, const PendingF
     /* The frame is in memory: the guest may compose into the color buffer again. */
     hold.release();
     presenter.read_displays.insert(display_id);
+    presenter.delivered++;
     pixels(context, display_id, shown.width, shown.height, presenter.read_buffer.data());
 }
 
@@ -783,6 +796,7 @@ void run(Presenter* presenter) {
                         presenter->targets.erase(it);
                     }
                     presenter->buffers.erase(display_id);
+                    presenter->undelivered.erase(display_id);
                 }
             }
             for (uint32_t display_id : forget) {
@@ -797,9 +811,22 @@ void run(Presenter* presenter) {
         }
         for (const auto& [display_id, frame] : frames) {
             CopyHold hold(frame.color_buffer);
+            dsx::FrameDamage damage = frame.damage;
+            auto missed = presenter->undelivered.find(display_id);
+            if (missed != presenter->undelivered.end()) {
+                damage.unite(missed->second);
+                presenter->undelivered.erase(missed);
+            }
+            const uint64_t before = presenter->delivered;
+            {
+                dsx::FrameDamageScope scope(damage);
             if (presenter->fallback.reading_back() ||
                 present(*presenter, display_id, frame, hold) == Copied::ReadBack) {
                 present_read_back(*presenter, display_id, frame, hold);
+            }
+            }
+            if (presenter->delivered == before) {
+                presenter->undelivered[display_id] = damage;
             }
         }
     }

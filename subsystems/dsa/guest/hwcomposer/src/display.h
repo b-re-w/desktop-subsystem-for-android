@@ -76,6 +76,8 @@ struct Layer {
     // surfaceDamage), in buffer rows; not known until SurfaceFlinger says.
     dsx::RowBand damage;
     bool damageKnown = false;
+    // A buffer came with the commands since the last frame was taken.
+    bool newPicture = false;
 };
 
 class Display {

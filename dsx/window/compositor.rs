@@ -99,6 +99,7 @@ pub mod fluent_dialog;
 #[path = "compositor/fluent_menu.mingw.rs"]
 pub mod fluent_menu;
 pub mod frame_buffers;
+pub mod frame_damage;
 pub mod frame_follow;
 pub mod frame_gate;
 pub mod frame_requests;

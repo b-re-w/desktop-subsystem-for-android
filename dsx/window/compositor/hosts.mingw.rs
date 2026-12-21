@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 use crate::compositor::caption::CaptionBand;
 use crate::compositor::early_frames::EarlyFrames;
 use crate::compositor::frame_buffers::{pixel_texture_fits, texture_fits};
+use crate::compositor::frame_damage::{DamageRect, FrameDamage};
 use crate::compositor::frame_ring::{choose, RingChoice, RingSlot};
 use crate::compositor::frame_stall::Stall;
 use crate::compositor::idle_device::IdleDevice;
@@ -496,6 +497,8 @@ struct RemoteState {
     /// What has reached the window host of the texture and the frames in it.
     early: EarlyFrames,
     sequence: u64,
+    /// Where the frames changed since the window host was last sent one.
+    damage: FrameDamage,
     closed: bool,
 }
 
@@ -564,6 +567,7 @@ impl RemoteWindow {
                 ring: Vec::new(),
                 early,
                 sequence: 0,
+                damage: FrameDamage::new(),
                 closed: false,
             }),
             logger,
@@ -593,6 +597,8 @@ impl RemoteWindow {
         let texture = state.texture.clone();
         let handover = state.early.link(texture.is_some());
         state.link = Some(Arc::clone(&link));
+        // A new window host shows nothing of the frames before.
+        state.damage.forget();
         let Some(texture) = texture else {
             return;
         };
@@ -614,6 +620,8 @@ impl RemoteWindow {
         }
         if let Some(size) = handover.frame {
             let (width, height) = frame_size(&texture, size);
+            // Shown whole: the frames after it are compared with it.
+            state.damage.shown_whole();
             state.sequence += 1;
             let sequence = state.sequence;
             drop(state);
@@ -625,6 +633,7 @@ impl RemoteWindow {
                 sequence,
                 width,
                 height,
+                ..Default::default()
             }));
             trace_stage(
                 self.logger.as_deref(),
@@ -876,12 +885,19 @@ impl FrameTarget for RemoteWindow {
     }
 
     fn present(&self, texture: &HostTexture, size: (u32, u32)) {
+        self.present_damaged(texture, size, None);
+    }
+
+    fn present_damaged(&self, texture: &HostTexture, size: (u32, u32), damage: Option<DamageRect>) {
         let (width, height) = frame_size(texture, size);
-        let (link, sequence) = {
+        let (link, sequence, damage) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if state.closed {
                 return;
             }
+            // Counted before the frame may be held: a frame never sent leaves its change to
+            // the next one.
+            state.damage.add(damage);
             if !state.early.frame((width, height)) {
                 // No window host yet: the frame stays in the texture until one connects, and
                 // is shown then, so the window need not ask the guest for one.
@@ -893,7 +909,8 @@ impl FrameTarget for RemoteWindow {
                 return;
             };
             state.sequence += 1;
-            (link, state.sequence)
+            let damage = state.damage.take((width, height));
+            (link, state.sequence, damage)
         };
         // The app has drawn this size: the next size of a drag may go to it.
         self.drawn
@@ -905,7 +922,20 @@ impl FrameTarget for RemoteWindow {
             sequence,
             width,
             height,
+            has_damage: damage.is_some(),
+            damage_left: damage.map_or(0, |d| d[0]),
+            damage_top: damage.map_or(0, |d| d[1]),
+            damage_right: damage.map_or(0, |d| d[2]),
+            damage_bottom: damage.map_or(0, |d| d[3]),
         }));
+        if !sent {
+            // The window host did not get it: what it shows is not known.
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .damage
+                .forget();
+        }
         // The renderer writes the texture again once this returns, so the window host must
         // have copied the frame out by then.
         let shown = sent && link.wait_presented(self.task_id, sequence, PRESENT_WAIT);

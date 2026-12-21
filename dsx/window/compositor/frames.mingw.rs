@@ -144,6 +144,31 @@ pub trait FrameTarget: Send + Sync {
     /// Shows the frame that was copied into `texture`, which fills its top-left `content`
     /// pixels.
     fn present(&self, texture: &Self::Texture, content: (u32, u32));
+
+    /// Shows it as [`FrameTarget::present`] does, knowing where it differs from the frame
+    /// before it (`None`: anywhere), for the desktop's compositor.
+    fn present_damaged(
+        &self,
+        texture: &Self::Texture,
+        content: (u32, u32),
+        damage: Option<crate::compositor::frame_damage::DamageRect>,
+    ) {
+        let _ = damage;
+        self.present(texture, content);
+    }
+}
+
+/// Where the frame whose callback runs on this thread differs from the frame before it, as the
+/// renderer says; set once by whoever starts the renderer in this process.
+static FRAME_DAMAGE: std::sync::OnceLock<
+    fn() -> Option<crate::compositor::frame_damage::DamageRect>,
+> = std::sync::OnceLock::new();
+
+/// Says how to ask the renderer where the frame being handed over changed.
+pub fn set_frame_damage_source(
+    source: fn() -> Option<crate::compositor::frame_damage::DamageRect>,
+) {
+    let _ = FRAME_DAMAGE.set(source);
 }
 
 type Given<T> = (Arc<T>, Arc<<T as FrameTarget>::Texture>);
@@ -450,7 +475,8 @@ impl<T: FrameTarget + 'static> DisplaySink for FrameRouter<T> {
                     }
                 }
             }
-            window.present(&texture, content);
+            let damage = FRAME_DAMAGE.get().and_then(|source| source());
+            window.present_damaged(&texture, content, damage);
             self.frames_shown.fetch_add(1, Ordering::Relaxed);
         }
     }
