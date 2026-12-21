@@ -164,6 +164,21 @@ pub fn grab_resizes(aspect: Option<Aspect>, grab: Grab) -> bool {
     aspect.is_none() || grab.is_corner()
 }
 
+/// The grab a resize that starts at `point` takes on a window whose frame is `frame`
+/// (`left`, `bottom`, `width`, `height`, in any one unit): a side it starts within `reach` of
+/// moves. Hosts whose window system does not say which edge a drag holds (AppKit) ask this
+/// when the drag begins, so only the corners of a window that keeps a ratio resize there too.
+pub fn grab_at(point: (f64, f64), frame: (f64, f64, f64, f64), reach: f64) -> Grab {
+    let (left, bottom, width, height) = frame;
+    let (x, y) = point;
+    let near =
+        |value: f64, low: f64, size: f64| value - low <= reach || low + size - value <= reach;
+    Grab {
+        horizontal: near(x, left, width),
+        vertical: near(y, bottom, height),
+    }
+}
+
 /// The rectangle `(left, top, width, height)` a corner drag gives a window that was at `start`
 /// and now takes `size`: the corner opposite the one dragged stays where it was. `grab_left`
 /// and `grab_top` say which corner is dragged (the left one, the top one).
@@ -277,6 +292,18 @@ mod tests {
         }
         assert_eq!(Aspect::to_wire(None), (0, 0));
         assert_eq!(Aspect::from_wire(0, 0), None);
+    }
+
+    #[test]
+    fn fr57_a_drag_that_starts_on_an_edge_is_not_a_corner() {
+        let frame = (100.0, 200.0, 400.0, 300.0);
+        assert!(grab_at((100.0, 200.0), frame, 16.0).is_corner());
+        assert!(grab_at((495.0, 490.0), frame, 16.0).is_corner());
+        let edge = grab_at((300.0, 499.0), frame, 16.0);
+        assert!(!edge.is_corner());
+        assert!(!grab_resizes(Aspect::of((4, 3)), edge));
+        assert!(grab_resizes(None, edge));
+        assert!(!grab_at((101.0, 350.0), frame, 16.0).is_corner());
     }
 
     #[test]
