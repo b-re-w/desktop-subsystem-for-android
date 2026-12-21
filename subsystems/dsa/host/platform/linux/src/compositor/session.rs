@@ -1425,6 +1425,7 @@ pub fn run() -> Result<(), String> {
     show_widgets(to_main.clone(), widget_report_receiver);
 
     let key_map_saver = follow_key_maps(to_main.clone());
+    let key_map_imported = to_main.clone();
     let side = DsaSide {
         requests: requests.clone(),
         apps: BTreeMap::new(),
