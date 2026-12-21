@@ -5140,7 +5140,8 @@ FLO 하나를 띄우면 FLO 자체는 162 MiB인데 DSA 전체는 1,220 MiB가 �
 |  | 커널 | bionic | 런타임 | 프레임워크 | 시스템 서비스 | 샌드박스 |
 | --- | --- | --- | --- | --- | --- | --- |
 | [Mac.apk](https://github.com/kksimp/Mac.apk) | 없음 | 흉내 | OpenJDK (ART 아님) | 흉내 | 흉내 | 없음 |
-| droidsim (Android CLI `apksim`) | 없음 | 확인 못 함 | 진짜 ART | 진짜 | 앱 안에서 흉내 | 확인 못 함 |
+| droidsim (Google Android CLI의 `android apksim`) | 없음 | 확인 못 함 | 진짜 ART | 진짜 | 앱 안에서 흉내 | 확인 못 함 |
+| [apksim](https://apksim.dev/latest/) (`aglose/apksim`, R145) | 없음 | macOS 호출로 바꿈 | JVM(HotSpot, ART 아님) | 진짜(Robolectric) | 앱 안에서 흉내 | `sandbox-exec`(보안 경계 아님) |
 | [Anside](https://github.com/Simpleyyt/Anside) | 커널 호출만 흉내 | 진짜(조금 고침) | 진짜 | 진짜 | 진짜 | 없음 |
 | Waydroid | 진짜(호스트와 공유) | 진짜 | 진짜 | 진짜 | 진짜 | 컨테이너 |
 | 지금 DSA | 진짜(VM 안) | 진짜 | 진짜 | 진짜 | 진짜 | SELinux + VM |
@@ -7190,3 +7191,34 @@ B10은 macOS(Apple silicon)에서 커널을 커널 프로세스로, Android 프�
 **남은 일.** 위의 어느 것도 Mac에서 재지 않았다. 결정 2의 고침과 그 위의 macOS 호스트 코드가 남았다. `/proc/vmallocinfo`로 16 KiB 반올림의 비용, 풀 쪽 사본의 낭비, vkms와 압축 EROFS가 실제로 닿는지를 Mac에서 Android 16과 17 이미지로 확인해 이 항목에 더한다. 4 KiB로 정렬된 앱이 backcompat 모드에서 얼마나 도는지는 Android 16과 17 이미지로 재어 이 항목에 더한다.
 
 출처: [QEMU hvf IPA granule 패치 v5](https://patchew.org/QEMU/20260424000544.9617-1-lucaaamaral@gmail.com/), [applevisor vm.rs](https://docs.rs/crate/applevisor/latest/source/src/vm.rs), [XNU vm_memory_entry.c](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/vm/vm_memory_entry.c), [XNU vm_map.c](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/vm/vm_map.c), [XNU posix_shm.c](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/posix_shm.c), [XNU imm_pinned_control_port.c](https://git.saurik.com/apple/xnu.git/blob/HEAD:/tests/imm_pinned_control_port.c), [Enable 16 KB backcompat option](https://source.android.com/docs/core/architecture/16kb-page-size/16kb-backcompat-option), [Support 16 KB page sizes](https://developer.android.com/guide/practices/page-sizes).
+
+## R145. apksim: 커널도 시스템 서비스도 없는 Android 앱 런타임 (2026-12-21)
+
+[apksim](https://apksim.dev/latest/)(`aglose/apksim`, Apache-2.0)이 앱 하나를 쉬게 두면 70 MB라는 말을 듣고 확인했다. Google Android CLI의 `android apksim`(droidsim, R82)과는 다른 프로젝트다. 근거는 사이트의 문서 다섯 쪽(처음, system-design, limitations, performance, license)이고, 직접 돌려 보지는 않았다.
+
+구조:
+
+- 커널도 VM도 없다. macOS(Apple silicon)의 JVM 프로세스 하나가 앱 하나를 돌린다. Linux는 Docker 안에서 화면 없이 돈다. Windows는 말하지 않는다.
+- DEX를 클래스가 올라올 때 JVM 바이트코드로 바꿔 HotSpot이 돌린다. ART가 아니다.
+- 프레임워크는 Robolectric의 Android 17(API 37) 그대로이고, HWUI, Skia, SQLite도 같은 프로세스에서 돈다.
+- system_server가 없다. 앱 밖의 시스템 서비스는 앱 프로세스 안의 Robolectric 흉내가 받는다. `bindService`는 서비스 객체를 그대로 돌려주므로 binder 프로세스 간 통신도 없다.
+- 앱의 arm64 `.so`는 자체 ELF 로더가 올리고, bionic 호출을 macOS 호출로 바꾼다. 구현하지 않은 함수가 많고 Vulkan, AAudio, OpenSL ES는 `dlopen`이 NULL이다.
+- `android:process`는 무시되고 `sharedUserId`도 무시된다. 다른 앱과 인텐트를 주고받지 않는다.
+- 격리는 `sandbox-exec`다. 사이트 스스로 믿을 수 없는 APK를 막는 보안 경계가 아니라고 말한다.
+- 안 되는 것: WebView(빈 화면), Flutter, 네이티브 EGL과 GLES, 실제 카메라와 마이크, Play 서비스.
+
+메모리 (M4 Pro, `scripts/bench.py`, 다섯 번의 중간값):
+
+| 경우 | 메모리 |
+| --- | --- |
+| 작은 Compose 앱, 쉴 때(힙 정리 뒤) | 약 70 MB |
+| 미리 띄워 둔 대기 JVM | 약 45 MB(앱과 합쳐 113 MB) |
+| 큰 앱(12 MB DEX, SQLite, WebRTC) | 185~245 MB |
+| Linux Docker, 쉴 때 | 약 330 MB |
+
+- "쉴 때"는 정의되어 있지 않다. 앱이 그리기를 멈추고 3초 뒤 쓰지 않는 힙을 OS에 돌려준 다음으로 읽힌다.
+- 70 MB에는 커널, 시스템 서비스, 다른 앱이 없다. Android 시스템 전체를 흉내로 뺀 숫자이므로 DSA의 앱이 없을 때 100 MiB 미만(NFR-1)과 같은 잣대가 아니다.
+
+DSA와 다른 점: DSA는 진짜 커널, ART, system_server, binder를 쓰고 실제 앱 전부를 목표로 하며, 격리는 SELinux, 격리 칸, AppContainer의 세 겹이다. apksim은 앱 UI와 로직을 빨리 시험하는 개발 도구다.
+
+결정: 구조는 가져오지 않는다. 두 가지는 B9 메모리 확인 때 DSA의 ART 설정과 비교한다. 쉬는 앱의 힙을 몇 초 뒤 OS에 돌려주는 정리, 그리고 비트맵 같은 네이티브 할당을 GC에 알려 비트맵이 많은 목록의 최고 메모리를 낮춘 일(2.6~8.5 GB에서 약 0.5 GB)이다.
