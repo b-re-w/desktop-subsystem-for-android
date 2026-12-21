@@ -3022,4 +3022,16 @@ Gatilhos {5}, {6}</value>
   <data name="Allowlist_BadSha256" xml:space="preserve">
     <value>O SHA-256 de um certificado tem 64 dígitos hexadecimais (0 a 9 e A a F), com ou sem dois-pontos.</value>
   </data>
+  <data name="Identity_pc" xml:space="preserve">
+    <value>Declarar como PC</value>
+  </data>
+  <data name="Identity_PcFollowsComputer" xml:space="preserve">
+    <value>Padrão: segue este computador</value>
+  </data>
+  <data name="Identity_Changed" xml:space="preserve">
+    <value>Alterado</value>
+  </data>
+  <data name="Identity_pc_Description" xml:space="preserve">
+    <value>Apps compatíveis com PC oferecem layouts para mouse e teclado, efeitos ao passar o cursor e menus de clique direito.</value>
+  </data>
 </root>

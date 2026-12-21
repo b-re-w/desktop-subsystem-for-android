@@ -1619,6 +1619,29 @@ class ImageLayoutTests(unittest.TestCase):
                 self.assertIn(f'<unavailable-feature name="{feature}" />', xml)
             self.assertIn("vendor/etc/permissions/dsa-unavailable-features.xml 0 0 644 capabilities=0x0", fs_config)
 
+    def test_fr17_the_pc_feature_is_in_the_pc_vendor_sku_only(self):
+        # SystemConfig reads vendor/etc/permissions/sku_pc only when the boot sets
+        # ro.boot.product.vendor.sku=pc, so the feature follows the user's device identity
+        # without a file written at boot. The XML holds no native code, so one file serves
+        # x86_64 and arm64 on every Android release.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "target-files.zip"
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("META/vendor_filesystem_config.txt", "vendor/etc/permissions 0 2000 755 capabilities=0x0\n")
+            modified = root / "modified.zip"
+            make_image.modify(source, modified)
+            with zipfile.ZipFile(modified) as archive:
+                names = archive.namelist()
+                xml = archive.read("VENDOR/etc/permissions/sku_pc/dsa-pc-feature.xml").decode()
+                fs_config = archive.read("META/vendor_filesystem_config.txt").decode()
+                withdrawn = archive.read("VENDOR/etc/permissions/dsa-unavailable-features.xml").decode()
+            self.assertIn('<feature name="android.hardware.type.pc" />', xml)
+            self.assertIn("VENDOR/etc/permissions/sku_pc/", names)
+            self.assertNotIn("android.hardware.type.pc", withdrawn)
+            self.assertIn("vendor/etc/permissions/sku_pc 0 2000 755 capabilities=0x0", fs_config)
+            self.assertIn("vendor/etc/permissions/sku_pc/dsa-pc-feature.xml 0 0 644 capabilities=0x0", fs_config)
+
     def test_fr4_nfc_and_telephony_are_not_advertised_without_the_hardware(self):
         # Declared, the NFC service and the phone process start, fail to reach their HALs and
         # time out every few seconds; each ANR dumps the stacks of many processes and takes

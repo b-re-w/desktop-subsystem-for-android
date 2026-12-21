@@ -3022,4 +3022,16 @@ Gatillos {5}, {6}</value>
   <data name="Allowlist_BadSha256" xml:space="preserve">
     <value>El SHA-256 de un certificado tiene 64 dígitos hexadecimales (0 a 9 y A a F), con o sin dos puntos.</value>
   </data>
+  <data name="Identity_pc" xml:space="preserve">
+    <value>Declarar como PC</value>
+  </data>
+  <data name="Identity_PcFollowsComputer" xml:space="preserve">
+    <value>Predeterminado: sigue a este equipo</value>
+  </data>
+  <data name="Identity_Changed" xml:space="preserve">
+    <value>Cambiado</value>
+  </data>
+  <data name="Identity_pc_Description" xml:space="preserve">
+    <value>Las apps compatibles con PC ofrecen diseños para ratón y teclado, efectos al pasar el puntero y menús con clic derecho.</value>
+  </data>
 </root>
