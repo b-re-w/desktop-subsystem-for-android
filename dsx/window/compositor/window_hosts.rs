@@ -1521,6 +1521,7 @@ pub fn window_change(message: &ToHost, package: &str) -> Option<WindowChange> {
             touchable,
             owner_task_id,
         },
+        ToHost::AppColor { task_id, color } => WindowChange::AppColor { task_id, color },
         ToHost::Pad { .. }
         | ToHost::AppMenu { .. }
         | ToHost::AppIcon { .. }

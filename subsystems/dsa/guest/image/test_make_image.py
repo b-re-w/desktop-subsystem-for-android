@@ -12861,7 +12861,7 @@ class AppGraphicsMemoryAccessTests(unittest.TestCase):
         problems = self.problems(driver=self.DRIVER.replace(make_image.VULKAN_DRIVER_SYNC_DEVICE_TEXT, b""))
         self.assertEqual(len(problems), 1)
         self.assertIn("/dev/dsa_sync", problems[0])
-        patch, = (self.HERE.parent.parent / "graphics/patches/guest/mesa").glob("0022-export-a-fence-*.patch")
+        patch, = (self.HERE.parents[3] / "patches/mesa/guest").glob("0022-export-a-fence-*.patch")
         self.assertIn('"' + make_image.VULKAN_DRIVER_SYNC_DEVICE_TEXT.decode() + " (%s)",
                       patch.read_text(encoding="utf-8"))
 

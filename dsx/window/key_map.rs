@@ -174,7 +174,7 @@ pub enum ControlKind {
     Scroll,
     /// The first key tilts the device to the left, the second to the right: the
     /// accelerometer's reading turns while the key is down when the app reads the
-    /// accelerometer ([`crate::sensors::tilt`]), and otherwise a touch at the point drags that
+    /// accelerometer ([`dsx_hal::sensors::tilt`]), and otherwise a touch at the point drags that
     /// way as far as the radius.
     Tilt,
     /// Holding the key opens a wheel of four options around the point, the radius away (up,
@@ -2151,7 +2151,7 @@ impl TouchMapper {
     /// otherwise a drag from the control's point that way.
     fn tilt(&mut self, index: usize, out: &mut Vec<Touch>) {
         let way = self.tilt_way(index);
-        let cell = crate::sensors::tilt();
+        let cell = dsx_hal::sensors::tilt();
         if cell.read() {
             cell.set(way * TILT_ANGLE);
             return;
@@ -3014,7 +3014,7 @@ impl TouchMapper {
         }
         self.held.fill(None);
         self.origin.fill(None);
-        crate::sensors::tilt().set(0.0);
+        dsx_hal::sensors::tilt().set(0.0);
         for index in 0..self.touching.len() {
             if let Some(at) = self.touching[index] {
                 out.push(self.touch(index, TouchPhase::Up, at));
@@ -5161,7 +5161,7 @@ mod tests {
             ],
             ..game_map()
         };
-        assert!(two.checked().is_err());
+        assert!(two.checked(&TEST_GUEST).is_err());
     }
 
     #[test]
@@ -5242,13 +5242,13 @@ mod tests {
     #[test]
     fn fr44_tilt_sends_a_tilted_reading_or_drags() {
         // An app that reads the accelerometer: its reading turns.
-        let upright = crate::sensors::HostReading::Acceleration {
+        let upright = dsx_hal::sensors::HostReading::Acceleration {
             x: 0.0,
             y: 0.0,
             z: 9.8,
         };
-        let crate::sensors::HostReading::Acceleration { x, z, .. } =
-            crate::sensors::tilted(upright, TILT_ANGLE)
+        let dsx_hal::sensors::HostReading::Acceleration { x, z, .. } =
+            dsx_hal::sensors::tilted(upright, TILT_ANGLE)
         else {
             panic!("an acceleration stays one");
         };
@@ -5387,7 +5387,7 @@ mod tests {
         // The hint hidden, and all of it crosses the wire and is checked.
         assert!(editor.toggle_hint(0));
         let map = editor.map.clone();
-        assert!(map.clone().checked().is_ok());
+        assert!(map.clone().checked(&TEST_GUEST).is_ok());
         assert_eq!(KeyMap::from_wire(&map.to_wire()), map);
         let mark = &marks(&map, (0.0, 0.0), size, None)[0];
         assert_eq!(
@@ -5396,10 +5396,10 @@ mod tests {
         );
         let mut faint = map.clone();
         faint.controls[0].opacity = 10;
-        assert!(faint.checked().is_err());
+        assert!(faint.checked(&TEST_GUEST).is_err());
         let mut long = map;
         long.controls[0].name = "x".repeat(MAX_NAME + 1);
-        assert!(long.checked().is_err());
+        assert!(long.checked(&TEST_GUEST).is_err());
     }
 
     #[test]

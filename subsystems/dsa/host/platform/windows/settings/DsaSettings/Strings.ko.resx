@@ -3058,6 +3058,7 @@ DSA는 Widevine을 싣거나 다시 배포하지 않습니다.</value>
   </data>
   <data name="GamesDesign_arcade" xml:space="preserve">
     <value>아케이드</value>
+  </data>
   <data name="Identity_pc" xml:space="preserve">
     <value>PC로 선언</value>
   </data>

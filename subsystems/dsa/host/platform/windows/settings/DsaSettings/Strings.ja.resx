@@ -3060,6 +3060,7 @@ DSA は Widevine を同梱も再配布もしません。</value>
   </data>
   <data name="GamesDesign_arcade" xml:space="preserve">
     <value>アーケード</value>
+  </data>
   <data name="Identity_pc" xml:space="preserve">
     <value>PC として宣言</value>
   </data>
