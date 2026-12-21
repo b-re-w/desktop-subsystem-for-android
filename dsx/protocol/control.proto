@@ -1219,14 +1219,11 @@ enum MemoryReportReason {
   MEMORY_REPORT_REASON_STALL = 2;
   // Tasks no longer wait on memory.
   MEMORY_REPORT_REASON_STALL_ENDED = 3;
-  // The guest reclaimed or trimmed its memory.
-  MEMORY_REPORT_REASON_RECLAIM = 4;
   // An app's processes ended.
   MEMORY_REPORT_REASON_APP_EXIT = 5;
-  // Apps that woke in the background were paged back out to zram.
-  MEMORY_REPORT_REASON_PAGEOUT = 6;
-  // Cold pages in zram were written to its backing disk.
-  MEMORY_REPORT_REASON_WRITEBACK = 7;
+  // The guest's own reclaim, pageout and zram writeback, which it no longer runs.
+  reserved 4, 6, 7;
+  reserved "MEMORY_REPORT_REASON_RECLAIM", "MEMORY_REPORT_REASON_PAGEOUT", "MEMORY_REPORT_REASON_WRITEBACK";
 }
 
 // Host to guest: whether the host computer is short of memory. While it is, the guest gives
