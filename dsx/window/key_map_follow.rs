@@ -42,13 +42,13 @@ pub trait KeyMapService: Send + Sync + 'static {
     /// Connects through `connector` and begins a watch of the maps: every map now with how they
     /// are drawn, and the watch of their changes. An error, in words for the log, when the
     /// service cannot be reached.
-    fn watch(
-        &self,
-        connector: &mut dyn Connector,
-    ) -> Result<((Vec<KeyMap>, KeyMapLook), Self::Changes), String>;
+    fn watch(&self, connector: &mut dyn Connector) -> Result<(Watched, Self::Changes), String>;
     /// Connects through `connector` and keeps `map` in the service.
     fn save(&self, connector: &mut dyn Connector, map: &KeyMap) -> Result<(), SaveError>;
 }
+
+/// Every map the service has now, with how they are drawn.
+pub type Watched = (Vec<KeyMap>, KeyMapLook);
 
 /// Makes a connection to the service's local API.
 pub type Connect = Arc<dyn Fn() -> Box<dyn Connector> + Send + Sync>;
