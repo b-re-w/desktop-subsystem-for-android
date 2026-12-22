@@ -999,7 +999,7 @@ fn fr54_a_multichannel_stream_plays_on_the_same_speakers() {
         guest.as_mut(),
         Body::AudioPcm(AudioPcm {
             position: 0,
-            data: numbered(SpeakerLayout::SURROUND_7_1, 4800),
+            data: numbered(SpeakerLayout::SURROUND_7_1, 4800).into(),
         }),
     );
     guest.close();
