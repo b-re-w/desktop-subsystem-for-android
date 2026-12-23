@@ -36,6 +36,12 @@
 //!   hypervisor off (a common way to switch between Hyper-V and other hypervisors) would be
 //!   read from the wrong one. The provider resolves `{current}` itself.
 //!
+//! Windows turns a feature or the hypervisor on with its next start only, and WMI and the boot
+//! configuration say "on" already before it. What waits is Windows' own word too: DISM's state of
+//! the feature ("install pending"), and the options the running system was started with
+//! (`SystemStartOptions`), which still turn the hypervisor off after the boot configuration was
+//! changed.
+//!
 //! WMI can take seconds, so each WMI reading runs on a thread of its own with its own COM
 //! apartment and is given up after [`WMI_TIMEOUT`]; a value not read in time is unknown.
 
@@ -87,6 +93,19 @@ pub struct RawReadings {
     /// The running boot entry's `hypervisorlaunchtype`: its value, `None` when the entry does
     /// not set it; or why it could not be read.
     pub launch_type: Result<Option<u64>, String>,
+    /// Whether the feature is turned on and waits for a restart; or why that could not be read.
+    pub feature_waits: Result<bool, String>,
+    /// Whether the running system was started with the hypervisor kept off; `None` when that
+    /// could not be read.
+    pub started_without: Option<bool>,
+}
+
+/// Whether a system started with `options` (`SystemStartOptions`, such as ` NOEXECUTE=OPTIN
+/// HYPERVISORLAUNCHTYPE=AUTO`) keeps the hypervisor off.
+pub fn options_keep_hypervisor_off(options: &str) -> bool {
+    options
+        .split_whitespace()
+        .any(|option| option.eq_ignore_ascii_case("HYPERVISORLAUNCHTYPE=OFF"))
 }
 
 /// The host's virtualization as `raw` shows it.
@@ -96,7 +115,9 @@ pub fn interpret(raw: &RawReadings) -> HostVirtualization {
         (Some(false), Some(enabled)) => Reading::Known(enabled),
         _ => Reading::Unknown,
     };
+    let feature_waits = raw.feature_waits == Ok(true);
     let vm_platform_feature = match &raw.features {
+        _ if feature_waits => Reading::Known(true),
         Err(_) => Reading::Unknown,
         Ok(found) => {
             let ours = |state: &dyn Fn(u32) -> bool| {
@@ -119,11 +140,14 @@ pub fn interpret(raw: &RawReadings) -> HostVirtualization {
         Ok(_) => Reading::Known(HypervisorLaunch::Other),
         Err(_) => Reading::Unknown,
     };
+    let launch_waits =
+        raw.started_without == Some(true) && matches!(raw.launch_type, Ok(now) if now != Some(0));
     HostVirtualization {
         firmware_virtualization,
         vm_platform_feature,
         hypervisor_launch,
         hypervisor_running: raw.hypervisor_present == Some(true),
+        restart_pending: feature_waits || launch_waits,
     }
 }
 
@@ -163,6 +187,16 @@ pub fn log_line(raw: &RawReadings, reading: &HostVirtualization) -> String {
         Ok(None) => "not set".to_string(),
         Err(why) => format!("not read: {why}"),
     };
+    let waits = match &raw.feature_waits {
+        Ok(true) => "yes".to_string(),
+        Ok(false) => "no".to_string(),
+        Err(why) => format!("not read: {why}"),
+    };
+    let started = match raw.started_without {
+        Some(true) => "off",
+        Some(false) => "not off",
+        None => "not read",
+    };
     let found = reading.causes();
     let causes = if found.is_empty() {
         "no cause found, so the user is told all three".to_string()
@@ -180,7 +214,8 @@ pub fn log_line(raw: &RawReadings, reading: &HostVirtualization) -> String {
         "virtualization: hypervisor running (CPUID): {running}; firmware virtualization \
          (PF_VIRT_FIRMWARE_ENABLED): {firmware}; hypervisor features (Win32_OptionalFeature): \
          {features}; hypervisor launch type of the running boot entry (BCD {{current}}): \
-         {launch}; {causes}; {}",
+         {launch}; the feature waits for a restart (DISM): {waits}; hypervisor launch type this \
+         system was started with (SystemStartOptions): {started}; {causes}; {}",
         reading.tag()
     )
 }
@@ -257,14 +292,54 @@ pub fn read_raw() -> RawReadings {
         unsafe { IsProcessorFeaturePresent(PF_VIRT_FIRMWARE_ENABLED) != 0 }
     });
     let deadline = std::time::Instant::now() + WMI_TIMEOUT;
-    let features = on_own_thread("dsa-vm-features", wmi::hypervisor_features);
-    let launch_type = on_own_thread("dsa-boot-config", wmi::hypervisor_launch_type);
+    let features = on_own_thread("dsa-vm-features", || {
+        wmi::in_apartment(wmi::hypervisor_features)
+    });
+    let launch_type = on_own_thread("dsa-boot-config", || {
+        wmi::in_apartment(wmi::hypervisor_launch_type)
+    });
+    let feature_waits = on_own_thread("dsa-feature-state", || {
+        crate::virtualization_fix::feature_waits_for_restart(HYPERVISOR_FEATURES[0])
+    });
     RawReadings {
         hypervisor_present,
         firmware_enabled,
         features: features(deadline),
         launch_type: launch_type(deadline),
+        feature_waits: feature_waits(deadline),
+        started_without: start_options().map(|options| options_keep_hypervisor_off(&options)),
     }
+}
+
+/// The options the boot loader started the running Windows with.
+#[cfg(windows)]
+fn start_options() -> Option<String> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
+    let (key, value) = (
+        wide(r"SYSTEM\CurrentControlSet\Control"),
+        wide("SystemStartOptions"),
+    );
+    let mut text = [0u16; 2048];
+    let mut bytes = std::mem::size_of_val(&text) as u32;
+    // SAFETY: NUL-terminated names, and a buffer of the length given.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            text.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    (read == 0).then(|| {
+        let read = &text[..bytes as usize / 2];
+        String::from_utf16_lossy(read)
+            .trim_end_matches('\0')
+            .to_string()
+    })
 }
 
 /// Sets the running boot entry's `hypervisorlaunchtype` to Auto through the BCD WMI provider
@@ -273,11 +348,13 @@ pub fn read_raw() -> RawReadings {
 /// [`WMI_TIMEOUT`].
 #[cfg(windows)]
 pub fn set_hypervisor_launch_auto() -> Result<Vec<String>, String> {
-    let answer = on_own_thread("dsa-boot-config-write", wmi::set_hypervisor_launch_auto);
+    let answer = on_own_thread("dsa-boot-config-write", || {
+        wmi::in_apartment(wmi::set_hypervisor_launch_auto)
+    });
     answer(std::time::Instant::now() + WMI_TIMEOUT)
 }
 
-/// Runs `read` on a thread named `name`, in a COM apartment of its own. Returns what waits for
+/// Runs `read` on a thread named `name`. Returns what waits for
 /// its answer until a deadline; a thread that has not answered by then is left to finish on its
 /// own, and its value is not known.
 #[cfg(windows)]
@@ -289,17 +366,17 @@ fn on_own_thread<T: Send + 'static>(
     let spawned = std::thread::Builder::new()
         .name(name.into())
         .spawn(move || {
-            let _ = send.send(wmi::in_apartment(read));
+            let _ = send.send(read());
         });
     move |deadline: std::time::Instant| {
         if let Err(why) = spawned {
-            return Err(format!("no thread to ask WMI on: {why}"));
+            return Err(format!("no thread to ask Windows on: {why}"));
         }
         answer
             .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
             .unwrap_or_else(|_| {
                 Err(format!(
-                    "WMI did not answer within {} s",
+                    "Windows did not answer within {} s",
                     WMI_TIMEOUT.as_secs()
                 ))
             })

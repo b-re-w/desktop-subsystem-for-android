@@ -100,6 +100,9 @@ Si bcdedit affiche « hypervisorlaunchtype Off », exécutez « bcdedit /set hyp
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
     <value>La configuration de démarrage empêche l'hyperviseur de démarrer (« hypervisorlaunchtype Off »). Exécutez « bcdedit /set hypervisorlaunchtype auto » en tant qu'administrateur.</value>
   </data>
+  <data name="LastReason_VirtualizationRestart" xml:space="preserve">
+    <value>Cet ordinateur ne peut pas exécuter Android, car la virtualisation est désactivée. La version d'Android utilisée est conservée. Ce dont Android a besoin est déjà activé, et Windows ne l'utilise qu'après un redémarrage : redémarrez l'ordinateur.</value>
+  </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Les paramètres avec lesquels Android démarre ne sont pas valides. Mettez à jour ou réinstallez DSA.</value>
   </data>

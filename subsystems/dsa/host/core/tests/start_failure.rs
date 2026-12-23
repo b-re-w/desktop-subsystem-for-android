@@ -333,6 +333,7 @@ mod found {
             vm_platform_feature: Reading::Known(true),
             hypervisor_launch: Reading::Known(HypervisorLaunch::Auto),
             hypervisor_running: false,
+            restart_pending: false,
         };
         change(&mut reading);
         reading
@@ -438,6 +439,37 @@ mod found {
     }
 
     #[test]
+    fn fr14_a_restart_the_system_waits_for_is_all_the_user_is_told() {
+        // Every setting is on already: naming one would have the user change what is right.
+        let waits = reading(|r| r.restart_pending = true);
+        names_only(waits, VirtualizationCause::RestartPending);
+        for lang in UiLanguage::ALL {
+            let text = virtualization_text(lang, &refused(&waits));
+            for setting in ["UEFI/BIOS", "bcdedit", "hypervisorlaunchtype"] {
+                assert!(!text.contains(setting), "{lang:?}: {text}");
+            }
+        }
+        assert_eq!(
+            virtualization_text(UiLanguage::English, &refused(&waits)),
+            "This computer cannot run Android because virtualization is off. The Android \
+             version in use is kept. What Android needs is turned on already, and Windows uses \
+             it only after a restart: restart the computer."
+        );
+        // It travels with the reason, and there is nothing left for software to change.
+        let reason = refused(&waits);
+        assert_eq!(HostVirtualization::from_reason(&reason), Some(waits));
+        assert!(dsa_host_core::virtualization_fix::fixes_in_reason(&reason).is_empty());
+        // A setting that is off as well is what is named.
+        names_only(
+            reading(|r| {
+                r.restart_pending = true;
+                r.vm_platform_feature = Reading::Known(false);
+            }),
+            VirtualizationCause::PlatformFeatureOff,
+        );
+    }
+
+    #[test]
     fn fr14_several_causes_found_are_each_named_and_numbered() {
         let off = reading(|r| {
             r.firmware_virtualization = Reading::Known(false);
@@ -516,7 +548,10 @@ mod found {
     #[test]
     fn fr14_every_language_has_each_virtualization_text() {
         for lang in UiLanguage::ALL {
-            for cause in VirtualizationCause::ALL {
+            for cause in VirtualizationCause::ALL
+                .into_iter()
+                .chain([VirtualizationCause::RestartPending])
+            {
                 let text = virtualization_cause_text(lang, cause);
                 assert!(!text.is_empty(), "{lang:?}: {cause:?}");
                 assert!(!text.contains('\n'), "{lang:?}: {cause:?}: one line");
@@ -538,6 +573,7 @@ mod found {
                         "`hypervisorlaunchtype Off`",
                         "`bcdedit /set hypervisorlaunchtype auto`",
                     ],
+                    VirtualizationCause::RestartPending => &["Android", "Windows"],
                 };
                 for words in words {
                     assert!(text.contains(words), "{lang:?}: {words:?} in {text}");
@@ -607,6 +643,7 @@ mod found {
                 vm_platform_feature: Reading::Known(true),
                 hypervisor_launch: launch,
                 hypervisor_running: true,
+                restart_pending: false,
             };
             assert_eq!(
                 HostVirtualization::from_reason(&with_reading("x", &all)),
