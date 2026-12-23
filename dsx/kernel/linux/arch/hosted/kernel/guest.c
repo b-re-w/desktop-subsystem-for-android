@@ -65,7 +65,7 @@ static void guest_syscall(struct pt_regs *regs)
 	bool traced = test_thread_flag(TIF_SYSCALL_TRACE);
 	bool step = test_thread_flag(TIF_SINGLESTEP);
 	unsigned long arguments[6];
-	long number;
+	long number, result;
 
 	current->thread.in_syscall = true;
 	hosted_syscall_enter(regs);
@@ -86,10 +86,10 @@ static void guest_syscall(struct pt_regs *regs)
 		number = array_index_nospec(number, hosted_syscall_count);
 		syscall_get_arguments(current, regs, arguments);
 		hosted_pass_before(regs, number);
-		syscall_set_return_value(current, regs, 0,
-					 hosted_syscalls[number](arguments[0], arguments[1],
-								 arguments[2], arguments[3],
-								 arguments[4], arguments[5]));
+		if (!hosted_pass_here(regs, number, arguments, &result))
+			result = hosted_syscalls[number](arguments[0], arguments[1], arguments[2],
+							 arguments[3], arguments[4], arguments[5]);
+		syscall_set_return_value(current, regs, 0, result);
 		hosted_pass_after(regs, number);
 	} else if (number != -1) {
 		/* A call the processor's Linux does not have. -1 is one a debugger took away. */
@@ -208,12 +208,11 @@ static void guest_memory(struct pt_regs *regs, const struct hosted_left *left)
  * The host let the thread go (HOSTED_LEFT_AWAY): the task waits, holding no processor, until
  * the thread asks for something, and the loop runs it again then. When the kernel wants the
  * thread first (a signal, or work for its way back to its code), the host takes it back, and it
- * asks; the task waits for that without heeding signals, which it has seen already.
+ * asks; the task waits for that without heeding signals, which it has seen already. `wanted` is
+ * the work it takes the thread back for.
  */
-static void guest_away(struct thread_struct *thread)
+static void guest_away(struct thread_struct *thread, unsigned long wanted)
 {
-	unsigned long wanted = _TIF_SIGPENDING | _TIF_NOTIFY_SIGNAL | _TIF_NOTIFY_RESUME |
-			       _TIF_UPROBE;
 	bool taken = false;
 
 	for (;;) {
@@ -238,9 +237,17 @@ static void guest_away(struct thread_struct *thread)
 	__set_current_state(TASK_RUNNING);
 }
 
+#define AWAY_SIGNALS	(_TIF_SIGPENDING | _TIF_NOTIFY_SIGNAL)
+#define AWAY_ALL	(AWAY_SIGNALS | _TIF_NOTIFY_RESUME | _TIF_UPROBE)
+
 void hosted_guest_away(void)
 {
-	guest_away(&current->thread);
+	guest_away(&current->thread, AWAY_ALL);
+}
+
+void hosted_guest_away_interruptible(void)
+{
+	guest_away(&current->thread, AWAY_SIGNALS);
 }
 
 void hosted_guest_interrupt(void)
@@ -379,7 +386,7 @@ run:
 		case HOSTED_LEFT_INTERRUPT:
 			break;
 		case HOSTED_LEFT_AWAY:
-			guest_away(thread);
+			guest_away(thread, AWAY_ALL);
 			asked = true;
 			break;
 		case HOSTED_LEFT_BROKEN:

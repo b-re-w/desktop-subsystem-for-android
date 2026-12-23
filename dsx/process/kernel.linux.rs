@@ -18,7 +18,7 @@
 //! ([`dsx_kernel::links::hear`]).
 
 use super::{ask_socket, Control};
-use crate::layout::{Layout, PAGE};
+use crate::layout::{Layout, NO_SEQUENCES, PAGE};
 use crate::Start;
 use dsx_kernel::links::{hear, Hearing};
 use dsx_memory::{Peer, Pool, Room, FILE_NUMBERS};
@@ -28,7 +28,7 @@ use dsx_syscall::{Call, Channel, Reply, Request};
 use std::fs::File;
 use std::io::{Error, Result, Write};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -220,8 +220,7 @@ pub struct Guest {
     handing: Mutex<()>,
     /// The channels of the process's threads, closed when it ends.
     channels: Arc<Mutex<Vec<Weak<Channel>>>>,
-    /// Set when the kernel lets go of the process and ends it itself: an end after that is no
-    /// failure to report.
+    /// The kernel lets go of the process: its end is no news.
     let_go: Arc<AtomicBool>,
     _bell: Hearing,
     _end: Hearing,
@@ -275,6 +274,8 @@ impl Guest {
         ];
         let mut command = Command::new(program);
         command.stdin(Stdio::piped());
+        let (name, value) = NO_SEQUENCES;
+        command.env(name, value);
         // SAFETY: only calls the host's C library allows between fork and exec.
         unsafe {
             command.pre_exec(move || {
@@ -338,9 +339,8 @@ impl Guest {
             }
             true
         })?;
-        let (ended, watched) = (child.clone(), channels.clone());
         let let_go = Arc::new(AtomicBool::new(false));
-        let ours = let_go.clone();
+        let (ended, watched, expected) = (child.clone(), channels.clone(), let_go.clone());
         let end = hear(process, move |_| {
             // Whatever the process held is gone: nobody waits for its threads any more.
             for channel in locked(&watched).iter() {
@@ -348,28 +348,13 @@ impl Guest {
                     channel.close();
                 }
             }
-            let status = locked(&ended).try_wait();
-            // A process the kernel did not end itself failed: the guest's kernel sees only that
-            // its threads are gone, so how it ended is said here.
-            if !ours.load(Ordering::Acquire) {
-                match status {
-                    Ok(Some(status)) => match status.signal() {
-                        Some(signal) => eprintln!(
-                            "the host process {pid} of a guest process was ended by signal \
-                             {signal} ({})",
-                            signal_name(signal)
-                        ),
-                        None => eprintln!(
-                            "the host process {pid} of a guest process ended by itself with \
-                             status {}",
-                            status.code().unwrap_or(-1)
-                        ),
-                    },
-                    Ok(None) => {}
-                    Err(why) => eprintln!(
-                        "the host process {pid} of a guest process ended, and how is not known: \
-                         {why}"
-                    ),
+            // A process that ends by itself takes the guest's with it, and the guest's kernel can
+            // only say that it was killed: how the host's ended is said here.
+            if let Ok(Some(status)) = locked(&ended).try_wait() {
+                if !expected.load(Ordering::Acquire) {
+                    eprintln!(
+                        "the host process {pid} of a guest process ended by itself: {status}"
+                    );
                 }
             }
             if let Some(asked) = asked.get() {
@@ -586,20 +571,6 @@ impl Guest {
     }
 }
 
-/// The name of the host's signal `signal`, as the host's C library has it.
-fn signal_name(signal: i32) -> String {
-    // SAFETY: the call returns a string of the C library's that stays valid until the next call
-    // of it on this thread, which is after the copy.
-    let name = unsafe { libc::strsignal(signal) };
-    if name.is_null() {
-        return "a signal the host does not name".into();
-    }
-    // SAFETY: a NUL-terminated string, as said above.
-    unsafe { std::ffi::CStr::from_ptr(name) }
-        .to_string_lossy()
-        .into_owned()
-}
-
 /// What the thread on `thread` says it did, as the host's kernel returns it.
 fn done(thread: &Channel) -> i64 {
     match thread.next() {
@@ -791,11 +762,13 @@ impl crate::guests::Process for Guest {
         thread: &Channel,
         narrowed: &[u64; dsx_kernel::spaces::NARROWED_WORDS],
         all: bool,
+        monotonic: bool,
         all_threads: bool,
     ) {
         thread.reply(Reply::Narrow {
             calls: *narrowed,
             all,
+            monotonic,
             all_threads,
         });
         done(thread);

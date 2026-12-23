@@ -546,10 +546,11 @@ struct hosted_host {
 	unsigned long (*pass_judge)(const unsigned long *program, unsigned long length, unsigned long *narrowed);
 	/*
 	 * Guest thread `thread`, and with `all_threads` every thread of its process, sends the calls
-	 * `narrowed` names (HOSTED_NARROWED_WORDS words, as pass_judge says them), and with `all` every
-	 * call, to this kernel from before it runs on. A thread never sends fewer than it did.
+	 * `narrowed` names (HOSTED_NARROWED_WORDS words, as pass_judge says them), and those `ways`
+	 * names (HOSTED_NARROW_*), to this kernel from before it runs on. A thread never sends fewer
+	 * than it did.
 	 */
-	void (*pass_narrow)(unsigned long thread, const unsigned long *narrowed, unsigned long all, unsigned long all_threads);
+	void (*pass_narrow)(unsigned long thread, const unsigned long *narrowed, unsigned long ways, unsigned long all_threads);
 	/*
 	 * Where guest thread `thread`'s id is cleared when the thread ends (set_tid_address and
 	 * CLONE_CHILD_CLEARTID), 0 for nowhere. The kernel clears it, and the host then wakes whoever
@@ -742,6 +743,60 @@ struct hosted_host {
 	 */
 	unsigned long (*guest_vector_length)(void);
 	/*
+	 * Has the kernel's code in the `len` bytes of its memory from byte `at` be written as the rest of
+	 * its memory is: code it frees once it has started, which runs no more. On a host that never lets
+	 * memory be written and run at once, whole pages of the host's. 1, or 0 when the host could not.
+	 */
+	unsigned long (*code_free)(unsigned long at, unsigned long len);
+	/*
+	 * How often in a second the processor's own counter counts (x86-64's time stamp counter, ARM64's
+	 * virtual counter), where a guest thread's code reads the counter the host does: the kernel and
+	 * the guest's programs then read the time from it, and no program asks the kernel. 0 where the
+	 * host cannot vouch for that; the time is then read with `clock`.
+	 */
+	unsigned long counter_frequency;
+	/*
+	 * How many counts a guest's program waits after it read the counter, before it goes on with the
+	 * time: the counter of a process, with what its processor says it is behind, is behind the host's
+	 * by no more than that, however the host placed the two, so no other process, and no processor,
+	 * then reads an earlier time. 0 where all read one and the same.
+	 */
+	unsigned long counter_slack;
+	/*
+	 * What that counter says now, for a kernel of ARM64: the host's processes read theirs at another
+	 * offset. A kernel of x86-64 reads the counter itself.
+	 */
+	unsigned long (*counter)(void);
+	/*
+	 * Whether the counter may be used now: in the low 32 bits a number for the time since the
+	 * computer last slept, which a processor whose counter was looked at since says of itself (TSC_AUX
+	 * on x86-64), and HOSTED_COUNTER_RESTS while it may not: while the computer goes to sleep, and
+	 * after a sleep whose number was there before. The host sets HOSTED_IRQ_CLOCK in the first
+	 * processor's word when it changes.
+	 */
+	unsigned long (*counter_state)(void);
+	/*
+	 * The kernel, and with it every program, reads the time with `clock` since it saw `state`, which
+	 * has HOSTED_COUNTER_RESTS. The host holds the computer's sleep for this.
+	 */
+	void (*counter_left)(unsigned long state);
+	/*
+	 * How many bytes before the end of the host's pages of a process (host_pages) the host's own
+	 * function for the time is there, as its vDSO has it: long (*)(clockid_t, struct timespec *). It
+	 * gives the time the host's kernel answers a clock_gettime that passes with. 0 where there is
+	 * none.
+	 */
+	unsigned long host_clock;
+	/*
+	 * Guest thread `thread`, in a system call the kernel carries out, makes the futex call `number`
+	 * with the 6 `arguments` on the host itself, in the queues its passed calls wait in and wake. The
+	 * argument `place` is to point at the time `until`, 2 words, seconds and nanoseconds on the
+	 * host's clock; with `place` 6 the call is made as it is. It returns as device_start does, and
+	 * device_called says what the call returned: a negative error number, that of EINTR when
+	 * guest_take ended the wait. Only where some calls pass (passes).
+	 */
+	long (*futex_start)(unsigned long thread, unsigned long number, const unsigned long *arguments, unsigned long place, const unsigned long *until);
+	/*
 	 * The kernel's memory from byte `at`, `length` bytes of whole pieces of HOSTED_SHARE_PIECE,
 	 * is not what it was any more: a program of the host that was given it keeps what is there,
 	 * and nothing of the kernel's goes there again. The host has new memory there, zeros, once the
@@ -750,20 +805,20 @@ struct hosted_host {
 	 */
 	void (*memory_retire)(unsigned long at, unsigned long length);
 	/*
-	 * Has the kernel's code in the `len` bytes of its memory from byte `at` be written as the rest of
-	 * its memory is: code it frees once it has started, which runs no more. On a host that never lets
-	 * memory be written and run at once, whole pages of the host's. 1, or 0 when the host could not.
+	 * Memory for what the kernel uses at addresses of its own alone, as the records of its pages: it
+	 * is the host process's, in no piece of the kernel's memory. kernel_own makes the `length` bytes
+	 * from `address`, between vmalloc_start and vmalloc_end and where nothing is mapped, addresses of
+	 * such memory. The kernel calls it once, before it maps anything. No memory is there yet, and the
+	 * host sets nothing aside: kernel_commit has `length` bytes from `address` be there, zeros where
+	 * they were not. What is there stays there. kernel_free gives back the memory of `length` bytes that
+	 * are there, and what is in them with it: they read as zeros then, or as they were, and take memory
+	 * again once they are written. A touch of what was never there works too, with what memory_ready
+	 * says of that. Where memory_ready is NULL all of it is there from kernel_own on. Each returns 0
+	 * when the host could not.
 	 */
-	unsigned long (*code_free)(unsigned long at, unsigned long len);
-	/*
-	 * The kernel has no use for what its mapping of `pages` pages from `address` holds now, and
-	 * keeps the mapping: the pages are those of its memory from byte `at`, which nothing else uses.
-	 * What is in them is lost, and the host uses their memory for something else until the kernel
-	 * touches them again: they are zeros then, or still what they were. memory_free is not enough
-	 * for pages the kernel uses at such an address, since a host may keep a page's memory for as
-	 * long as the page is at any address. Returns 0 when the host kept them.
-	 */
-	unsigned long (*kernel_free)(unsigned long address, unsigned long pages, unsigned long at);
+	unsigned long (*kernel_own)(unsigned long address, unsigned long length);
+	unsigned long (*kernel_commit)(unsigned long address, unsigned long length);
+	unsigned long (*kernel_free)(unsigned long address, unsigned long length);
 	/*
 	 * The kernel read the `length` bytes, whole pages, of a host file that file_show showed at byte
 	 * `at` of its memory, and holds none of them for that: the host has them in its cache alone

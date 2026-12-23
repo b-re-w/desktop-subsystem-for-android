@@ -748,20 +748,6 @@ impl Pool {
         self.host.discard(at, len, at + len < self.len)
     }
 
-    /// As [`Pool::discard`], for pages whose pieces another view of this process shows and keeps
-    /// ([`crate::Window::discard`]).
-    #[cfg(windows)]
-    pub(crate) fn empty(&self, at: u64, len: u64) -> Result<()> {
-        self.check(at, len)?;
-        if at % PAGE != 0 || len % PAGE != 0 {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                "pages are given back whole",
-            ));
-        }
-        self.host.empty(at, len)
-    }
-
     /// Has this process no longer hold the whole pages of a file shown in the `len` bytes from
     /// `at`, in the pool's room ([`Pool::show_file`]). They stay shown and stay in the host's
     /// cache, which is where this process finds them when it next touches them. A page this

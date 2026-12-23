@@ -37,6 +37,8 @@ typedef struct {
 	 * program, which the new one has them at too: the host's code runs there.
 	 */
 	unsigned long host_at;
+	/* Where [vdso] is (vdso/vma.c). */
+	unsigned long vdso;
 #ifdef CONFIG_HOSTED_TEST_MAPPED_APK
 	/*
 	 * A test: the kernel's page that each page of the space shows, as the host was last told

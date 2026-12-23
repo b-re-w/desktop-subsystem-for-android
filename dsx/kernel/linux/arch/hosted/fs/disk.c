@@ -41,6 +41,7 @@
 #include <linux/dax.h>
 #include <linux/err.h>
 #include <linux/init.h>
+#include <linux/iomap.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/sizes.h>
@@ -51,6 +52,7 @@
 
 #include <asm/host.h>
 
+#include "dax-offsets.h"
 #include "places.h"
 
 struct disk {
@@ -163,6 +165,31 @@ size_t __wrap_dax_copy_to_iter(struct dax_device *dax, pgoff_t page, void *addre
 	if (end > first)
 		hosted_host->file_rest(__pa(first), end - first);
 	return copied;
+}
+
+/*
+ * Files that are only read may have a page in common: a file system keeps equal blocks once, and
+ * a file in a file of the disk (loop.c) has its pages from there. The kernel's records of a page
+ * name one file, unless its file system says, as a program's page fault is answered, that others
+ * may have the page too. Then it counts them, and it does so where the fault brings the page into
+ * the file. It would also take a page that the file has already from every program that maps it
+ * there, so it is told only when the file does not have it yet (--wrap in the Makefile).
+ */
+int __real_iomap_iter(struct iomap_iter *iter, const struct iomap_ops *operations);
+int __wrap_iomap_iter(struct iomap_iter *iter, const struct iomap_ops *operations);
+int __wrap_iomap_iter(struct iomap_iter *iter, const struct iomap_ops *operations)
+{
+	int more = __real_iomap_iter(iter, operations);
+	void *entry;
+
+	if (more <= 0 || !(iter->flags & IOMAP_FAULT) || !(iter->flags & IOMAP_DAX) ||
+	    iter->iomap.type != IOMAP_MAPPED || !sb_rdonly(iter->inode->i_sb))
+		return more;
+	/* The one who answers the fault has the entry locked: it stays as it is until then. */
+	entry = xa_load(&iter->inode->i_mapping->i_pages, iter->pos >> PAGE_SHIFT);
+	if (!entry || (xa_to_value(entry) & (DAX_ENTRY_ZERO | DAX_ENTRY_EMPTY)))
+		iter->iomap.flags |= IOMAP_F_SHARED;
+	return more;
 }
 
 static int disk_zero_page_range(struct dax_device *dax, pgoff_t page, size_t count)

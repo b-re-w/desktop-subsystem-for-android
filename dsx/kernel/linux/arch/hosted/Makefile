@@ -83,11 +83,31 @@ LDFLAGS_vmlinux += --wrap=si_meminfo --wrap=si_mem_available
 # A read of a file on a disk that is a file of the host copies from the host's own pages, which the
 # kernel lets go of once it has, in fs/disk.c.
 ifdef CONFIG_HOSTED_DISK
-LDFLAGS_vmlinux += --wrap=dax_copy_to_iter
+# Files there may have pages in common, which the kernel is told as it maps one, in the same file.
+LDFLAGS_vmlinux += --wrap=dax_copy_to_iter --wrap=iomap_iter
+
+# An ext4 in a file on such a disk, mounted through a loop device, uses the host's own pages of that
+# file, in fs/loop.c.
+ifeq ($(CONFIG_BLK_DEV_LOOP)$(CONFIG_EROFS_FS)$(CONFIG_EXT4_FS),yyy)
+LDFLAGS_vmlinux += --wrap=get_tree_bdev --wrap=fs_dax_get_by_bdev --wrap=fs_put_dax
+endif
 endif
 
 # The tables whose size follows the memory are sized for what the kernel uses, in mm/init.c.
 LDFLAGS_vmlinux += --wrap=alloc_large_system_hash
+
+# The records of the kernel's pages are there only for pages in use, in mm/records.c: it hears of
+# the memory the start hands to the allocator, of the blocks the allocator splits, and of who walks
+# memory in order or isolates a part of it.
+LDFLAGS_vmlinux += --wrap=memblock_free_all --wrap=memblock_free_pages \
+		   --wrap=reserve_bootmem_region --wrap=__set_page_guard \
+		   --wrap=pfn_to_online_page
+ifdef CONFIG_MEMORY_ISOLATION
+LDFLAGS_vmlinux += --wrap=start_isolate_page_range
+endif
+ifdef CONFIG_MEMORY_HOTREMOVE
+LDFLAGS_vmlinux += --wrap=offline_pages
+endif
 
 # Free blocks that page reporting takes off the allocator's lists, and puts back, are counted in
 # mm/report.c, so that an allocation which finds no memory waits for them.

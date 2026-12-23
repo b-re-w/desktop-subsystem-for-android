@@ -40,6 +40,7 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	INIT_LIST_HEAD(&mm->context.pieces);
 	mm->context.passes = NULL;
 	mm->context.host_at = 0;
+	mm->context.vdso = 0;
 	views_open(mm);
 	mm->context.queue = __get_free_pages(GFP_KERNEL | __GFP_ZERO, HOSTED_QUEUE_ORDER);
 	if (!mm->context.queue)
@@ -450,6 +451,47 @@ void hosted_space_around(struct vm_area_struct *vma, unsigned long address)
 		pte_unmap_unlock(first, lock);
 	}
 	hosted_space_sync(mm, start, end);
+}
+
+/*
+ * A driver that gives a program memory (graphics memory, a buffer of the DMA heap, a ring) puts
+ * all its pages in the tables as it is mapped, and tells nobody: a real processor would find them
+ * there. The host learns of them at the first fault, all that one table holds, so a buffer costs
+ * a fault for each 2 MiB and not one for each page. No page comes to be by it: they are all there
+ * already. Whether the program wrote one is asked of nobody, as the driver's memory has no file it
+ * would be written back to, so a page it may write is counted as written at once and does not
+ * come a second time.
+ */
+bool hosted_space_given(struct vm_area_struct *vma, unsigned long address)
+{
+	unsigned long start = max(ALIGN_DOWN(address, PMD_SIZE), vma->vm_start);
+	unsigned long end = min(ALIGN_DOWN(address, PMD_SIZE) + PMD_SIZE, vma->vm_end);
+	struct mm_struct *mm = vma->vm_mm;
+	pte_t *first, *pte;
+	spinlock_t *lock;
+	unsigned long at;
+	pmd_t *pmd;
+
+	/* Code goes the way that has the processor see what was written to it. */
+	if (!(vma->vm_flags & (VM_PFNMAP | VM_MIXEDMAP)) || (vma->vm_flags & VM_EXEC))
+		return false;
+	pmd = table_of(mm, address);
+	first = pmd ? pte_offset_map_lock(mm, pmd, start, &lock) : NULL;
+	if (first) {
+		for (pte = first, at = start; at < end; at += PAGE_SIZE, pte++) {
+			pte_t entry = ptep_get(pte);
+
+			if (!(pte_val(entry) & _PAGE_PRESENT))
+				continue;
+			entry = pte_mkyoung(entry);
+			if (pte_write(entry) && (vma->vm_flags & VM_SHARED))
+				entry = pte_mkdirty(entry);
+			set_pte(pte, entry);
+		}
+		pte_unmap_unlock(first, lock);
+	}
+	hosted_space_sync(mm, start, end);
+	return true;
 }
 
 static void check_file_pages(struct vm_area_struct *vma, unsigned long address, pte_t *ptep,

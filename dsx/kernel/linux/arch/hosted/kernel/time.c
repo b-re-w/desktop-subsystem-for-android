@@ -9,6 +9,19 @@
  * clock (clocksource_default_clock), from a reading taken with the time of day
  * (read_persistent_wall_and_boot_offset), and that very reading is where the clock begins
  * counting.
+ *
+ * Programs read the time without this kernel, from the page of the vDSO (vdso/), where they can
+ * read what the kernel does:
+ *
+ * - The processor's own counter, where the host vouches that a guest thread's code reads the
+ *   one the host does, or one a known little behind it (counter_frequency, counter_slack).
+ *   Timekeeping goes over to it as to any better clock, and off it again while the computer
+ *   sleeps, after which the counter may stand elsewhere: a program that reads the time then makes
+ *   the system call.
+ * - The host's own function for its monotonic clock, where the host's kernel runs the guest's
+ *   code itself (host_clock).
+ *
+ * Elsewhere they make the system call for the clocks that count between the kernel's ticks.
  */
 
 #include <linux/clockchips.h>
@@ -21,6 +34,8 @@
 #include <linux/percpu.h>
 #include <linux/time.h>
 #include <linux/timekeeping.h>
+#include <linux/workqueue.h>
+#include <vdso/datapage.h>
 
 #include <asm/host.h>
 #include <asm/processor.h>
@@ -51,6 +66,83 @@ static struct clocksource hosted_clock = {
 	.mask	= CLOCKSOURCE_MASK(64),
 	.flags	= CLOCK_SOURCE_IS_CONTINUOUS,
 };
+
+/* The counter as a guest's program reads it (asm/vdso/gettimeofday.h). */
+static u64 hosted_counter_read(struct clocksource *clock)
+{
+#ifdef CONFIG_HOSTED_ARM64
+	return hosted_host->counter();
+#else
+	u32 low, high;
+
+	/* Not before what comes before it: a time that was read earlier is never later. */
+	asm volatile("lfence\n\trdtsc" : "=a" (low), "=d" (high) : : "memory");
+	return (u64)high << 32 | low;
+#endif
+}
+
+/* Under the name the processor's Linux gives it, which programs look for. */
+static struct clocksource hosted_counter = {
+#ifdef CONFIG_HOSTED_ARM64
+	.name		 = "arch_sys_counter",
+#else
+	.name		 = "tsc",
+#endif
+	.rating		 = 400,
+	.read		 = hosted_counter_read,
+	.mask		 = CLOCKSOURCE_MASK(64),
+	.flags		 = CLOCK_SOURCE_IS_CONTINUOUS,
+	.vdso_clock_mode = VDSO_CLOCKMODE_COUNTER,
+};
+
+/* Whether hosted_counter is among the kernel's clocks: the work's below, and the start's. */
+static bool counter_used;
+
+static void counter_use(unsigned long state)
+{
+	unsigned long frequency = hosted_host->counter_frequency;
+
+	/* No program looks at it before a clock that reads the counter is on the page. */
+	WRITE_ONCE(vdso_k_time_data->arch_data.epoch, lower_32_bits(state));
+	WRITE_ONCE(vdso_k_time_data->arch_data.slack, hosted_host->counter_slack);
+	/* A clock's frequency is given in 32 bits: in tens of hertz, one of up to 42 GHz fits. */
+	if (frequency > U32_MAX)
+		__clocksource_register_scale(&hosted_counter, 10, frequency / 10);
+	else
+		__clocksource_register_scale(&hosted_counter, 1, frequency);
+	counter_used = true;
+}
+
+/*
+ * The computer goes to sleep, or woke. The counter is left before the first and taken up again
+ * after the second, with the new count of sleeps, which only a guest's processor whose counter
+ * the host looked at since then gives: any other makes the system call. The time itself goes on
+ * from one clock to the other as when a clock is chosen by hand.
+ */
+static void counter_changed(struct work_struct *work)
+{
+	unsigned long state = hosted_host->counter_state();
+	bool rests = state & HOSTED_COUNTER_RESTS;
+
+	if (counter_used &&
+	    (rests || lower_32_bits(state) != vdso_k_time_data->arch_data.epoch)) {
+		if (clocksource_unregister(&hosted_counter)) {
+			pr_warn("time: the processor's counter could not be left\n");
+			return;
+		}
+		counter_used = false;
+	}
+	if (rests)
+		hosted_host->counter_left(state);
+	else if (!counter_used)
+		counter_use(state);
+}
+static DECLARE_WORK(counter_work, counter_changed);
+
+void hosted_clock_interrupt(void)
+{
+	queue_work(system_highpri_wq, &counter_work);
+}
 
 /*
  * Each processor has its timer, which goes off once, when that processor asks. Nothing ticks
@@ -117,6 +209,11 @@ void __init read_persistent_wall_and_boot_offset(struct timespec64 *wall_time,
 /* Timekeeping runs on the host's clock from its start, not on jiffies first. */
 struct clocksource * __init clocksource_default_clock(void)
 {
+	/* Every program has the host's function as far before the vDSO's pages (mm/host.c). */
+	if (hosted_host->host_clock) {
+		vdso_k_time_data->arch_data.host_clock = hosted_host->host_clock;
+		hosted_clock.vdso_clock_mode = VDSO_CLOCKMODE_HOST;
+	}
 	__clocksource_update_freq_hz(&hosted_clock, NSEC_PER_SEC);
 	return &hosted_clock;
 }
@@ -130,6 +227,12 @@ void __init time_init(void)
 	lpj_fine = NSEC_PER_SEC / HZ;
 
 	clocksource_register_hz(&hosted_clock, NSEC_PER_SEC);
+	if (hosted_host->counter_frequency) {
+		unsigned long state = hosted_host->counter_state();
+
+		if (!(state & HOSTED_COUNTER_RESTS))
+			counter_use(state);
+	}
 
 	hosted_timer_start(0);
 }

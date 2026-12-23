@@ -34,6 +34,11 @@ bool hosted_page_attached(struct mm_struct *mm, unsigned long address, unsigned 
  * it the pages around it that the tables hold too.
  */
 void hosted_space_around(struct vm_area_struct *vma, unsigned long address);
+/*
+ * The same for a fault in memory a driver gave the program whole when it was mapped: with the
+ * page, attaches every page of its table that the driver put there. False for other memory.
+ */
+bool hosted_space_given(struct vm_area_struct *vma, unsigned long address);
 
 #ifdef CONFIG_HOSTED_TEST_MAPPED_APK
 /* Compares what the process reads at the page of `address` with the kernel's page (a test). */

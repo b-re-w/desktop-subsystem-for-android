@@ -25,11 +25,24 @@ static int __init report_test(void)
 {
 	unsigned long taken = 0;
 	struct page *page, *next;
+	struct page *blocks[4];
 	struct page *needed;
 	LIST_HEAD(pages);
+	unsigned int i;
 	long held;
 
-	/* Reporting starts two seconds after it is set up, with all the memory free since boot. */
+	/*
+	 * The host is not told of memory that nobody used, so some is used here: what is freed before
+	 * reporting starts, two seconds after it is set up, is in its first reports. The blocks are of
+	 * 32 MiB, and two of the four are in one report however the reports divide them.
+	 */
+	current->thread.leaves_page = true;
+	for (i = 0; i < ARRAY_SIZE(blocks); i++)
+		blocks[i] = alloc_pages(GFP_KERNEL | __GFP_NOWARN, MAX_PAGE_ORDER);
+	current->thread.leaves_page = false;
+	for (i = 0; i < ARRAY_SIZE(blocks); i++)
+		if (blocks[i])
+			__free_pages(blocks[i], MAX_PAGE_ORDER);
 	if (!hosted_report_test_holding(30 * HZ)) {
 		pr_info("hosted_report: FAILED: no report of free memory began\n");
 		return 0;

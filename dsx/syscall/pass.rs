@@ -68,12 +68,17 @@
 //! - **The futex queues** are the host's: every wait and wake that is not a PI lock's passes,
 //!   so one queue holds all of a word's waiters. The wake the guest's kernel owes when a thread
 //!   ends (`CLONE_CHILD_CLEARTID`) is made on the host's queues too: the kernel clears the word,
-//!   and the thread's host code wakes it.
+//!   and the thread's host code wakes it. A futex call that comes to the guest's kernel after all
+//!   (a debugger or the thread's own filters sent it there, or it waits until a time of a time
+//!   namespace) is made on the host's queues too, by the thread itself, once the guest's kernel
+//!   is done with it ([`crate::Reply::Wait`]).
 //! - **The monotonic clock and the wall clock** are the host's: the guest's kernel reads the
 //!   host's own as its own, so reading them (`clock_gettime` and `clock_getres` of
 //!   `CLOCK_REALTIME`, `CLOCK_MONOTONIC` and their coarse forms, `gettimeofday` without a time
 //!   zone, `time`) passes. Setting the wall clock, the time zone, the clocks of processor time
-//!   and the clock of the time since boot are the guest kernel's.
+//!   and the clock of the time since boot are the guest kernel's. A process in a time namespace
+//!   of the guest's has a monotonic clock of its own: the calls that name a time on it go to the
+//!   guest's kernel ([`Entry::monotonic`]).
 //!
 //! # No check of the guest's is skipped
 //!
@@ -315,9 +320,18 @@ pub struct Entry {
     pub waits: bool,
     /// When the call passes: one of these lists of tests holds whole. Empty when it always may.
     pub when: Vec<Vec<Test>>,
+    /// When the call names a time on the monotonic clock: as `when`, and empty when it never does.
+    /// Such a call goes to the guest's kernel on a thread whose clock is not the host's
+    /// ([`Narrowed::add_monotonic`]).
+    pub monotonic: Vec<Vec<Test>>,
 }
 
 impl Entry {
+    /// Whether the call names a time on the monotonic clock.
+    pub fn is_monotonic(&self, arguments: &[u64; 6]) -> bool {
+        (self.monotonic.iter()).any(|tests| tests.iter().all(|test| test.holds(arguments)))
+    }
+
     /// Whether the arguments let the call pass as far as the filter can tell.
     pub fn may_pass(&self, arguments: &[u64; 6]) -> bool {
         self.when.is_empty()
@@ -349,6 +363,13 @@ impl List {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
+            let (line, monotonic) = match line.split_once(';') {
+                Some((line, last)) => match last.trim().strip_prefix("monotonic if ") {
+                    Some(when) => (line.trim(), parse_when(when).map_err(at)?),
+                    None => return Err(at(format!("`{last}` is not `monotonic if WHEN`"))),
+                },
+                None => (line, Vec::new()),
+            };
             let (head, when) = match line.split_once(" if ") {
                 Some((head, when)) => (head, Some(when)),
                 None => (line, None),
@@ -402,6 +423,7 @@ impl List {
                 route,
                 waits,
                 when,
+                monotonic,
             });
         }
         for processor in [Processor::X86_64, Processor::Arm64] {
@@ -445,7 +467,10 @@ impl List {
         let Some(entry) = self.entry(processor, number) else {
             return Decision::Guest;
         };
-        if narrowed.contains(number) || !entry.may_pass(arguments) {
+        if narrowed.contains(number)
+            || !entry.may_pass(arguments)
+            || (narrowed.monotonic() && entry.is_monotonic(arguments))
+        {
             return Decision::Guest;
         }
         match entry.route {
@@ -809,6 +834,7 @@ impl<'a> Descriptors<'a> {
 pub struct Narrowed {
     bits: [u64; NARROWED_WORDS],
     all: bool,
+    monotonic: bool,
 }
 
 /// Room for every call number a processor has: x86-64's end below 512 and ARM64's below 512.
@@ -819,12 +845,14 @@ impl Narrowed {
     pub const NONE: Narrowed = Narrowed {
         bits: [0; NARROWED_WORDS],
         all: false,
+        monotonic: false,
     };
 
     /// Every call is narrowed.
     pub const ALL: Narrowed = Narrowed {
         bits: [0; NARROWED_WORDS],
         all: true,
+        monotonic: false,
     };
 
     pub fn contains(&self, number: u64) -> bool {
@@ -848,9 +876,20 @@ impl Narrowed {
     /// Adds every call that `other` narrows.
     pub fn add_all(&mut self, other: &Narrowed) {
         self.all |= other.all;
+        self.monotonic |= other.monotonic;
         for (word, more) in self.bits.iter_mut().zip(other.bits) {
             *word |= more;
         }
+    }
+
+    /// Narrows the calls that name a time on the monotonic clock ([`Entry::monotonic`]): the
+    /// thread is in a time namespace, whose clock is not the host's.
+    pub fn add_monotonic(&mut self) {
+        self.monotonic = true;
+    }
+
+    pub fn monotonic(&self) -> bool {
+        self.monotonic
     }
 
     /// Whether every call is narrowed.
@@ -858,14 +897,19 @@ impl Narrowed {
         self.all
     }
 
-    /// The calls as a bit for each number, and whether it is all, as a channel carries them.
+    /// The calls narrowed whatever their arguments, as a bit for each number, and whether it is
+    /// all, as a channel carries them.
     pub fn words(&self) -> ([u64; NARROWED_WORDS], bool) {
         (self.bits, self.all)
     }
 
     /// What [`Narrowed::words`] gave.
     pub fn from_words(bits: [u64; NARROWED_WORDS], all: bool) -> Self {
-        Self { bits, all }
+        Self {
+            bits,
+            all,
+            monotonic: false,
+        }
     }
 
     /// The numbers of the list's calls on `processor` that this narrows.

@@ -160,6 +160,8 @@ struct Process {
     pool: Arc<Pool>,
     /// What applying them was made of, in a build that says where the time goes.
     applying: Mutex<Applying>,
+    /// Where the time of its threads that ended went, in such a build.
+    spent: Mutex<Spent>,
 }
 
 impl Process {
@@ -169,8 +171,19 @@ impl Process {
             .unwrap_or_else(|held| held.into_inner())
     }
 
-    /// Says where the time of a thread that ends went.
-    fn say(&self, spent: &mut Spent) {
+    fn spent(&self) -> MutexGuard<'_, Spent> {
+        self.spent.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    /// Takes in where the time of a thread that ends went.
+    fn ended(&self, thread: &Spent) {
+        if cfg!(feature = "settle-dump") {
+            self.spent().join(thread);
+        }
+    }
+
+    /// Says where the time of the threads that ended went, as the process ends.
+    fn say(&self) {
         if !cfg!(feature = "settle-dump") {
             return;
         }
@@ -179,7 +192,7 @@ impl Process {
             let memory = self.memory.lock().unwrap_or_else(|held| held.into_inner());
             self.pool.views().len() + memory.0.views().len()
         };
-        spent.say(&self.applying(), pieces);
+        self.spent().say(&self.applying(), pieces);
     }
 
     /// Writes where this process shows the kernel's memory and host files to the pipe the
@@ -263,6 +276,7 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
         )),
         pool,
         applying: Mutex::default(),
+        spent: Mutex::default(),
     });
     let compartment = step.elapsed();
     let step = Instant::now();
@@ -532,16 +546,18 @@ fn thread(
             // host's kernel carries out calls and holds descriptors of the guest's.
             Reply::Pass(_)
             | Reply::Host(_)
+            | Reply::Wait { .. }
             | Reply::TakeDescriptor { .. }
             | Reply::Narrow { .. } => {
                 return Err("the kernel asked a compartment's thread to pass a call".into())
             }
             Reply::End => {
-                process.say(&mut spent);
+                process.ended(&spent);
                 return Ok(None);
             }
             Reply::Exit(status) => {
-                process.say(&mut spent);
+                process.ended(&spent);
+                process.say();
                 return Ok(Some(status));
             }
         }

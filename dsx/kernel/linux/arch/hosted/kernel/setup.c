@@ -29,6 +29,7 @@
 #include <asm/archrandom.h>
 #include <asm/host.h>
 #include <asm/pgtable.h>
+#include <asm/records.h>
 #include <asm/sections.h>
 #include <asm/setup.h>
 
@@ -166,16 +167,17 @@ void __init setup_arch(char **command_line)
 
 	/*
 	 * What is allocated before the page allocator runs comes from right after the image, where
-	 * the host makes enough ready for it: the records of the pages, which are a 64th of the
-	 * memory, the tables that grow with it, which are less than a 256th, and what every kernel
-	 * has. arch_alloc_page() does it for everything after that.
+	 * the host makes enough ready for it: what every kernel has, the tables that grow with the
+	 * memory up to 2 GiB of it (mm/init.c), which are less than a 256th, and what each
+	 * processor has. arch_alloc_page() does it for everything after that.
 	 */
 	memblock_set_bottom_up(true);
 	if (hosted_host->memory_ready) {
 		unsigned long image = PAGE_ALIGN((unsigned long)_end - hosted_memory_base);
 
 		hosted_host->memory_commit(image, min(memory - image,
-						      memory / 64 + memory / 256 + SZ_8M));
+						      SZ_8M + min(memory, SZ_2G) / 256 +
+						      hosted_host->processors * SZ_256K));
 	}
 
 	/*
@@ -199,6 +201,8 @@ void __init setup_arch(char **command_line)
 		panic("hosted: the host's range for the kernel's mappings is too small");
 
 	/* The records of the pages, before anything looks at one. */
+	if (hosted_records_start(max_pfn))
+		panic("hosted: the host has no room for the records of the kernel's pages");
 	sparse_init();
 
 	/* One zone: no device here needs its memory below some address. */

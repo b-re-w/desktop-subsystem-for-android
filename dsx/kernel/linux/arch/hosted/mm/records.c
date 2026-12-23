@@ -6,25 +6,84 @@
  * memory is there from the start, so for memory it never uses the records would be most of what
  * it holds: 128 MiB for 8 GiB. But the record of a page inside a free block says nothing the
  * block's first record does not: the allocator reads only that one until it splits the block,
- * and writes each record it then needs. So when a free block goes back to the host, the pages
- * of records that only describe its other pages go back with it. The kernel uses them where it
- * maps them (vmemmap), so that is where the host is told of them (kernel_free): a host may keep
- * a page's memory for as long as any address that touched it has it.
+ * and writes each record it then needs.
  *
- * A record page that came back from the host holds either what it held or zeros. A zero record
- * is a free page's record in every field but one: its map count reads 0 where a free page's
- * reads -1. Nothing reads that before the page is allocated, so the allocation sets it. The
- * checks that do read it on the way (debugging, poisoning, clearing at alloc or free) keep
- * the records instead.
+ * So the records are not in the kernel's memory, which would need records again. They are at
+ * addresses of their own (vmemmap) that the host puts memory behind as the kernel asks
+ * (kernel_commit), and that take nothing before:
+ *
+ * - At the start only the first section's are written, those of memory that is in use, and the
+ *   first of each free block.
+ * - When the allocator splits a block, it is about to write the first record of the other half. The
+ *   first time a page block (pageblock_order) is no longer inside one free block, all its records
+ *   come, whatever part of it is used.
+ * - An allocation has the records of all its pages there.
+ * - When a free block goes back to the host, the memory of the pages of records that only describe
+ *   its other pages goes back with it (kernel_free).
+ *
+ * A page of records that is there stays there: the host takes the memory in it, and it can still be
+ * read. Much of the kernel looks at records of pages that are not its own, some of it without a
+ * lock, between a look at the page and a look at its neighbour: nothing says when nobody does. So
+ * which records are there only grows, and what is not there was never used: it is inside a free
+ * block that nobody split, whose first record says so.
+ *
+ * - Who has the zone's lock comes to a page block from a page in it that is used or in a smaller
+ *   free block, so the block's records are there. That holds as well while a free block is off the
+ *   allocator's lists, for the host to be told of it, and its first record does not say it is free.
+ * - Who walks memory in order asks for each page block first (pfn_to_online_page()), and is told
+ *   that one inside a free block that nobody used, or that went back to the host, is no memory it
+ *   can use. Compaction walks like that by itself now and then. It would find nothing in there,
+ *   and what it reads would take memory again that nothing gives back: the free block has gone back
+ *   already. So such a page block is only walked again once a part of it is used.
+ * - Who isolates page blocks, to take memory away, has the records of all of them first.
+ *
+ * The addresses of records that went back can stay a cost to the host without memory in them
+ * (Windows counts them against what it can promise). That is 1/64 of the most memory that was in
+ * use at once since the start, for the blocks that were used are used again before others, and the
+ * kernel's end gives it back.
+ *
+ * A host that has all of it there from the start (memory_ready is NULL) is only told what goes back.
+ *
+ * A record page that is new, or whose memory the host took, holds either what it held or zeros. A
+ * zero record is a free page's record in every field but one: its map count reads 0 where a free
+ * page's reads -1. It is on no list, is not the first of a free block, is not reserved and has no
+ * user, so a walk passes over it as over any page inside a free block. Nothing reads the map count
+ * before the page is allocated, so the allocation sets it. The checks that do read it on the way
+ * (debugging, poisoning, clearing at alloc or free) keep the records instead.
  */
 
 #include <linux/atomic.h>
+#include <linux/bitmap.h>
+#include <linux/memblock.h>
+#include <linux/memory_hotplug.h>
 #include <linux/mm.h>
 #include <linux/mm_types.h>
-#include <linux/vmalloc.h>
+#include <linux/mmzone.h>
+#include <linux/page-flags.h>
+#include <linux/page-isolation.h>
+#include <linux/pageblock-flags.h>
+#include <linux/spinlock.h>
 
 #include <asm/host.h>
 #include <asm/records.h>
+
+#include "../../../mm/internal.h"
+
+/* A bit for each page of records of the kernel's own memory that is there, or NULL: all are. */
+static unsigned long *there __ro_after_init;
+/* The pages that `there` and `walked` speak of the records of. */
+static unsigned long covered __ro_after_init;
+/*
+ * A bit for each page block of those whose records are in use: a part of it was used since its
+ * records last went back to the host, if they did. They are all there then.
+ */
+static unsigned long *walked __ro_after_init;
+
+/*
+ * Up to here no block of the largest size is one that was never used. Under the zone's lock, and of
+ * use once the start is over.
+ */
+static unsigned long used_to;
 
 /* Whether something reads a record of a page that is free or being allocated in full. */
 static bool records_are_read(void)
@@ -33,46 +92,385 @@ static bool records_are_read(void)
 	       page_poisoning_enabled_static() || debug_pagealloc_enabled_static();
 }
 
-/* Gives back the record pages from `start` to `end`, whole pages, which no one uses. */
-static unsigned long give_back(unsigned long start, unsigned long end)
+/* The page of records, counted from the first, that the record of page `pfn` begins in. */
+static unsigned long page_of(unsigned long pfn)
 {
-	unsigned long given = 0;
-	unsigned long from = start;
-	unsigned long run = 0;
-	unsigned long pages = 0;
-	unsigned long address;
+	return (pfn * sizeof(struct page)) >> PAGE_SHIFT;
+}
 
-	for (address = start; address < end; address += PAGE_SIZE) {
-		unsigned long at = vmalloc_to_pfn((void *)address) << PAGE_SHIFT;
+static unsigned long address_of(unsigned long index)
+{
+	return (unsigned long)vmemmap + (index << PAGE_SHIFT);
+}
 
-		if (pages && run + (pages << PAGE_SHIFT) == at) {
-			pages++;
+/* Has the records of `count` pages from page `pfn` be there. */
+static void bring(unsigned long pfn, unsigned long count)
+{
+	unsigned long at, end, from;
+
+	if (!there)
+		return;
+	at = page_of(pfn);
+	end = page_of(min(pfn + count, covered) - 1) + 1;
+	while (at < end) {
+		if (test_bit_acquire(at, there)) {
+			at++;
 			continue;
 		}
-		if (pages && hosted_host->kernel_free(from, pages, run))
-			given += pages;
-		from = address;
-		run = at;
-		pages = 1;
+		for (from = at; at < end && !test_bit(at, there); at++)
+			;
+		/* A host that has no more to give refuses the kernel's touch, which ends it. */
+		if (!hosted_host->kernel_commit(address_of(from), (at - from) << PAGE_SHIFT))
+			continue;
+		smp_mb__before_atomic();
+		for (; from < at; from++)
+			set_bit(from, there);
 	}
-	if (pages && hosted_host->kernel_free(from, pages, run))
-		given += pages;
+}
+
+/* Whether all records of the page block that page `pfn` is in are there. */
+static bool block_there(unsigned long pfn)
+{
+	unsigned long at = page_of(pageblock_start_pfn(pfn));
+	unsigned long end = page_of(pageblock_end_pfn(pfn) - 1) + 1;
+
+	if (there && find_next_zero_bit(there, end, at) < end)
+		return false;
+	/* What is there is read after this (bring()). */
+	smp_rmb();
+	return true;
+}
+
+/*
+ * Has the records of `count` pages from page `pfn` be there before they are used. Whole page blocks
+ * of them can be walked from then on.
+ */
+void hosted_records_commit(unsigned long pfn, unsigned long count)
+{
+	unsigned long block;
+
+	if (pfn >= covered)
+		return;
+	count = min(count, covered - pfn);
+	bring(pfn, count);
+	for (; count >= pageblock_nr_pages; pfn += pageblock_nr_pages, count -= pageblock_nr_pages) {
+		block = pfn >> pageblock_order;
+		if (test_bit(block, walked) || !block_there(pfn))
+			continue;
+		smp_mb__before_atomic();
+		set_bit(block, walked);
+	}
+}
+
+/* Has the records of the whole page block that page `pfn` is in be there. */
+static void commit_block(unsigned long pfn)
+{
+	hosted_records_commit(pageblock_start_pfn(pfn), pageblock_nr_pages);
+}
+
+/* How many pages of records are there. */
+unsigned long hosted_records_there(void)
+{
+	return there ? bitmap_weight(there, page_of(covered)) : page_of(covered);
+}
+
+/*
+ * The addresses for the records are the host's from here on, and the first section's records are
+ * there: the kernel writes those as it starts, and nobody else's (DEFERRED_STRUCT_PAGE_INIT).
+ */
+int __init hosted_records_start(unsigned long pages)
+{
+	unsigned long start = (unsigned long)vmemmap;
+	unsigned int order;
+
+	if (!hosted_host->kernel_own(start, VMALLOC_START - start))
+		return -ENOMEM;
+	covered = ALIGN(pages, PAGES_PER_SECTION);
+	walked = memblock_alloc(BITS_TO_LONGS(covered >> pageblock_order) * sizeof(long),
+				SMP_CACHE_BYTES);
+	if (!walked)
+		return -ENOMEM;
+	if (hosted_host->memory_ready) {
+		there = memblock_alloc(BITS_TO_LONGS(page_of(covered)) * sizeof(long),
+				       SMP_CACHE_BYTES);
+		if (!there)
+			return -ENOMEM;
+	}
+	hosted_records_commit(0, PAGES_PER_SECTION);
+	/* Freeing the last pages looks for free ones after them to join. */
+	for (order = 0; order < MAX_PAGE_ORDER; order++)
+		hosted_records_commit(ALIGN(pages, 1UL << order), 1);
+	return 0;
+}
+
+/* The records from `start` to `end`, of memory that comes later, are all used at once. */
+int hosted_records_later(unsigned long start, unsigned long end)
+{
+	if (start < (unsigned long)(vmemmap + covered))
+		return 0;
+	return hosted_host->kernel_commit(start, end - start) ? 0 : -ENOMEM;
+}
+
+/* The pages of the records of the 2^`order` pages at `page` that hold no other's, nor the first. */
+static bool inside(struct page *page, unsigned int order, unsigned long *from, unsigned long *end)
+{
+	*from = PAGE_ALIGN((unsigned long)(page + 1));
+	*end = (unsigned long)(page + (1UL << order)) & PAGE_MASK;
+	return !records_are_read() && *from < *end;
+}
+
+/*
+ * Gives back the memory of the pages of the records of the free block of 2^`order` pages at `page`,
+ * all but the one its first record is in, and says of how many it went. They can be read as before.
+ * Whoever calls this has the block to itself: it is off the allocator's lists, and nothing writes
+ * its records meanwhile.
+ */
+long hosted_records_give_back(struct page *page, unsigned int order)
+{
+	unsigned long from, end, at, stop, first;
+	long given = 0;
+
+	if (!inside(page, order, &from, &end))
+		return 0;
+	/* Nobody walks them again, so that they take no memory while the block is free. */
+	first = page_to_pfn(page);
+	for (at = 0; first < covered && at + pageblock_nr_pages <= 1UL << order;
+	     at += pageblock_nr_pages)
+		clear_bit((first + at) >> pageblock_order, walked);
+	if (!there) {
+		if (!hosted_host->kernel_free(from, end - from))
+			return 0;
+		return (end - from) >> PAGE_SHIFT;
+	}
+	at = (from - (unsigned long)vmemmap) >> PAGE_SHIFT;
+	end = (end - (unsigned long)vmemmap) >> PAGE_SHIFT;
+	for (at = find_next_bit(there, end, at); at < end; at = find_next_bit(there, end, stop)) {
+		stop = find_next_zero_bit(there, end, at);
+		if (hosted_host->kernel_free(address_of(at), (stop - at) << PAGE_SHIFT))
+			given += stop - at;
+	}
 	return given;
 }
 
 /*
- * Gives back the pages of the records of the free block of 2^`order` pages at `page`, all but
- * the one its first record is in, and says how many went. Whoever calls this has the block to
- * itself: it is off the allocator's lists, and nothing writes its records meanwhile.
+ * Every walk of memory asks for the first page of a block this way before it looks at the rest
+ * of it. A page block whose records are not in use is inside a free block. Taking memory away
+ * isolates that as well, and looks for where the rest of it ends, so it counts there.
  */
-unsigned long hosted_records_give_back(struct page *page, unsigned int order)
-{
-	unsigned long start = PAGE_ALIGN((unsigned long)(page + 1));
-	unsigned long end = (unsigned long)(page + (1UL << order)) & PAGE_MASK;
+static atomic_t taking_away = ATOMIC_INIT(0);
 
-	if (records_are_read() || start >= end)
-		return 0;
-	return give_back(start, end);
+struct page *__real_pfn_to_online_page(unsigned long pfn);
+struct page *__wrap_pfn_to_online_page(unsigned long pfn);
+struct page *__wrap_pfn_to_online_page(unsigned long pfn)
+{
+	if (pfn < covered && !test_bit_acquire(pfn >> pageblock_order, walked)) {
+		if (!atomic_read(&taking_away))
+			return NULL;
+		commit_block(pfn);
+	}
+	return __real_pfn_to_online_page(pfn);
+}
+
+#if defined(CONFIG_MEMORY_ISOLATION) || defined(CONFIG_MEMORY_HOTREMOVE)
+/*
+ * Page blocks are about to be isolated, which goes through every record of theirs, and looks for a
+ * free block they are inside from where the largest one could begin.
+ */
+static void commit_around(unsigned long start, unsigned long end)
+{
+	start = ALIGN_DOWN(start, MAX_ORDER_NR_PAGES);
+	hosted_records_commit(start, ALIGN(end, MAX_ORDER_NR_PAGES) - start);
+}
+#endif
+
+#ifdef CONFIG_MEMORY_ISOLATION
+int __real_start_isolate_page_range(unsigned long start_pfn, unsigned long end_pfn,
+				    enum pb_isolate_mode mode);
+int __wrap_start_isolate_page_range(unsigned long start_pfn, unsigned long end_pfn,
+				    enum pb_isolate_mode mode);
+int __wrap_start_isolate_page_range(unsigned long start_pfn, unsigned long end_pfn,
+				    enum pb_isolate_mode mode)
+{
+	int error;
+
+	atomic_inc(&taking_away);
+	commit_around(start_pfn, end_pfn);
+	error = __real_start_isolate_page_range(start_pfn, end_pfn, mode);
+	atomic_dec(&taking_away);
+	return error;
+}
+#endif
+
+#ifdef CONFIG_MEMORY_HOTREMOVE
+/* This looks at the range's last record before it isolates anything. */
+int __real_offline_pages(unsigned long start_pfn, unsigned long nr_pages, struct zone *zone,
+			 struct memory_group *group);
+int __wrap_offline_pages(unsigned long start_pfn, unsigned long nr_pages, struct zone *zone,
+			 struct memory_group *group);
+int __wrap_offline_pages(unsigned long start_pfn, unsigned long nr_pages, struct zone *zone,
+			 struct memory_group *group)
+{
+	int error;
+
+	atomic_inc(&taking_away);
+	commit_around(start_pfn, start_pfn + nr_pages);
+	error = __real_offline_pages(start_pfn, nr_pages, zone, group);
+	atomic_dec(&taking_away);
+	return error;
+}
+#endif
+
+/*
+ * The allocator asks this of each half it is about to put back as it splits a block, before it
+ * writes the half's first record (debug_guardpage_enabled(), which memblock_free_all() below turns
+ * on). It never leaves a half out here, which is what the question is for.
+ *
+ * A block of a page block or more comes past the half that is one order below a page block before
+ * a smaller part of it is used, so the records of the page block come there, once.
+ */
+bool __wrap___set_page_guard(struct zone *zone, struct page *page, unsigned int order);
+bool __wrap___set_page_guard(struct zone *zone, struct page *page, unsigned int order)
+{
+	if (order >= pageblock_order)
+		hosted_records_commit(page_to_pfn(page), 1);
+	else if (order == pageblock_order - 1)
+		commit_block(page_to_pfn(page));
+	return false;
+}
+
+/* The records of memory that is in use as the kernel starts are written now. */
+void __real_reserve_bootmem_region(phys_addr_t start, phys_addr_t end, int nid);
+void __wrap_reserve_bootmem_region(phys_addr_t start, phys_addr_t end, int nid);
+void __init __wrap_reserve_bootmem_region(phys_addr_t start, phys_addr_t end, int nid)
+{
+	unsigned long from = pageblock_start_pfn(PFN_DOWN(start));
+
+	/* With those of the pages around it in its page blocks. */
+	if (start < end)
+		hosted_records_commit(from, pageblock_align(PFN_UP(end)) - from);
+	__real_reserve_bootmem_region(start, end, nid);
+}
+
+/*
+ * A free block becomes the allocator's as the kernel starts. The kernel would write the records
+ * of all its pages first. Past the first section only its first record is written: the rest
+ * are zeros, as those of a block whose memory the host took are.
+ */
+void __real_memblock_free_pages(struct page *page, unsigned long pfn, unsigned int order);
+void __wrap_memblock_free_pages(struct page *page, unsigned long pfn, unsigned int order);
+void __init __wrap_memblock_free_pages(struct page *page, unsigned long pfn, unsigned int order)
+{
+	int nid = early_pfn_to_nid(pfn);
+	unsigned long count = 1UL << order;
+	unsigned long flags, at;
+	unsigned int above;
+	struct zone *zone;
+
+	if (pfn < NODE_DATA(nid)->first_deferred_pfn) {
+		__real_memblock_free_pages(page, pfn, order);
+		return;
+	}
+	if (records_are_read()) {
+		hosted_records_commit(pfn, count);
+		for (at = 0; at < count; at++)
+			init_deferred_page(pfn + at, nid);
+		__free_pages_core(page, order, MEMINIT_EARLY);
+		return;
+	}
+	if (order < pageblock_order)
+		commit_block(pfn);
+	else
+		hosted_records_commit(pfn, 1);
+	/* The allocator looks whether the block's neighbours are free too, which may come later. */
+	for (above = order; above < MAX_PAGE_ORDER; above++)
+		hosted_records_commit(ALIGN_DOWN(pfn, 1UL << above) ^ (1UL << above), 1);
+	init_deferred_page(pfn, nid);
+	set_page_count(page, 0);
+	for (at = pageblock_nr_pages; at < count; at += pageblock_nr_pages)
+		init_pageblock_migratetype(page + at, MIGRATE_MOVABLE, false);
+	zone = page_zone(page);
+	atomic_long_add(count, &zone->managed_pages);
+	spin_lock_irqsave(&zone->lock, flags);
+	__putback_isolated_page(page, order, get_pageblock_migratetype(page));
+	spin_unlock_irqrestore(&zone->lock, flags);
+}
+
+void __real_memblock_free_all(void);
+void __wrap_memblock_free_all(void);
+void __init __wrap_memblock_free_all(void)
+{
+	pg_data_t *node;
+
+	static_branch_enable(&_debug_guardpage_enabled);
+	__real_memblock_free_all();
+	/* All of memory is the allocator's now: no section is left for later. */
+	for_each_online_pgdat(node)
+		node->first_deferred_pfn = ULONG_MAX;
+}
+
+/* Whether the free block of the largest size that begins at `page` is one nobody used. */
+static bool never_used(struct page *page)
+{
+	unsigned long pfn = page_to_pfn(page);
+
+	return test_bit_acquire(page_of(pfn), there) && !block_there(pfn) && PageBuddy(page) &&
+	       buddy_order(page) == MAX_PAGE_ORDER;
+}
+
+/*
+ * The host has nothing behind the memory of a block that nobody used, so it need not be told of it:
+ * the block is marked as one it was told of. That is once reporting has started, whose first look at
+ * the allocator's lists comes later.
+ */
+void hosted_records_unused_told(void)
+{
+	const unsigned long *ready = hosted_host->memory_ready;
+	unsigned long parts = (PAGE_SIZE << MAX_PAGE_ORDER) >> HOSTED_READY_SHIFT;
+	unsigned long flags, pfn, part;
+	struct zone *zone;
+
+	if (!there)
+		return;
+	for_each_populated_zone(zone) {
+		spin_lock_irqsave(&zone->lock, flags);
+		for (pfn = ALIGN(zone->zone_start_pfn, MAX_ORDER_NR_PAGES);
+		     pfn + MAX_ORDER_NR_PAGES <= min(zone_end_pfn(zone), covered);
+		     pfn += MAX_ORDER_NR_PAGES) {
+			if (!never_used(pfn_to_page(pfn)))
+				continue;
+			/* What the start used for a while and freed is told as any other. */
+			part = (pfn << PAGE_SHIFT) >> HOSTED_READY_SHIFT;
+			if (find_next_bit(ready, part + parts, part) == part + parts)
+				__SetPageReported(pfn_to_page(pfn));
+		}
+		spin_unlock_irqrestore(&zone->lock, flags);
+	}
+}
+
+/*
+ * The free block at `page` went back on the allocator's lists after the host was told of it, last on
+ * its list. If it is of the largest size it goes before the blocks that nobody used, which are on
+ * the list in the order they have in memory: memory that was used is used again first, so there are
+ * records for as much memory as was in use at once, and not in the end for all of it. The caller
+ * has the zone's lock.
+ */
+void hosted_records_put_back(struct page *page)
+{
+	unsigned long pfn = ALIGN_DOWN(page_to_pfn(page), MAX_ORDER_NR_PAGES);
+	struct page *block = pfn_to_page(pfn);
+	struct page *unused;
+
+	if (!there || pfn >= covered || !block_there(pfn) || !PageBuddy(block) ||
+	    buddy_order(block) != MAX_PAGE_ORDER)
+		return;
+	while (used_to < covered && block_there(used_to))
+		used_to += MAX_ORDER_NR_PAGES;
+	if (used_to >= covered)
+		return;
+	unused = pfn_to_page(used_to);
+	if (never_used(unused) && page_zone(unused) == page_zone(block) &&
+	    get_pageblock_migratetype(unused) == get_pageblock_migratetype(block))
+		list_move_tail(&block->buddy_list, &unused->buddy_list);
 }
 
 /* Has the records of the 2^`order` pages at `page` say what a newly allocated page's do. */
@@ -81,6 +479,7 @@ void hosted_records_ready(struct page *page, unsigned int order)
 	unsigned long count = 1UL << order;
 	unsigned long i;
 
+	hosted_records_commit(page_to_pfn(page), count);
 	for (i = 0; i < count; i++)
 		if (!data_race(page[i].page_type))
 			atomic_set(&page[i]._mapcount, -1);

@@ -129,6 +129,7 @@ if (-not $console) {
         "Failed to setup verity for '/odm'"     = 'odm was not mounted with dm-verity'
         'Failed to create bow device'           = 'the kernel has no dm-bow, so /data cannot keep a checkpoint'
         'Failed to add bow target'              = 'the kernel has no dm-bow, so /data cannot keep a checkpoint'
+        'failed to create temporary tombstone'  = 'a program that hung or crashed left no trace, as /data refused the file'
         'controller cpuset is not found'        = 'the cpuset controller Android mounts is missing'
         'swapon_all'                            = 'init started a swap on the kernel process'
         'zram0'                                 = 'init touched zram on the kernel process'

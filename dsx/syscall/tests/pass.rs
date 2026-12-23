@@ -320,6 +320,33 @@ fn fr49_advice_that_changes_what_a_page_holds_stays_with_the_guest_kernel() {
 }
 
 #[test]
+fn fr49_a_thread_in_a_time_namespace_keeps_every_futex_call_that_names_no_time_of_it() {
+    let list = List::first();
+    let mut table = Table::new();
+    let table = table.view();
+    let mut narrowed = Narrowed::NONE;
+    narrowed.add_monotonic();
+    let decide = |number: u64, arguments: &[u64]| {
+        list.decide(X86, number, &args(arguments), &table, &narrowed)
+    };
+    // Wakes, waits for ever, for so long and until a time of the wall clock: the host's queue.
+    for (op, timeout) in [
+        (1, 0),
+        (0, 0),
+        (0, 0x7fff_0000),
+        (9 | 256, 0x7fff_0000),
+        (9, 0),
+    ] {
+        let call = [0x1000, op, 1, timeout];
+        assert_eq!(decide(FUTEX, &call), Decision::Host, "op {op}");
+    }
+    // Until a time of the namespace's clock: the guest's kernel knows which that is.
+    assert_eq!(decide(FUTEX, &[0x1000, 9, 1, 0x7fff_0000]), Decision::Guest);
+    assert_eq!(decide(CLOCK_GETTIME, &[1, 0x1000]), Decision::Guest);
+    assert_eq!(decide(CLOCK_GETTIME, &[0, 0x1000]), Decision::Host);
+}
+
+#[test]
 fn fr49_a_thread_a_debugger_follows_sends_every_call_to_the_guest_kernel() {
     let list = List::first();
     let mut table = Table::new();

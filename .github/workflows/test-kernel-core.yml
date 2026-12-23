@@ -304,8 +304,7 @@ jobs:
           readelf -lh target/release/dsx-process-host | grep -E 'Type:|INTERP' || true
           DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \
             DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
-            cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
-            fr49_a_guest_program_runs_in_its_own_host_process_on_linux
+            cargo test -q -p dsx-process --test guest_linux -- --ignored --nocapture
 
       # The programs and test executables that the build linked are made again by the next run
       # in seconds and are the large part of the folder; the compiled dependencies stay.
@@ -821,6 +820,13 @@ jobs:
           # how much of the image is that, and how much of it is this process's own memory.
           if ! grep -a "hosted: the kernel's image is" "$RUNNER_TEMP/guest.txt"; then
             echo "the host did not say how the pages of the kernel's image are held" >&2
+            exit 1
+          fi
+          # What reading the time took, by a call and through the vDSO. Windows on ARM64 does not
+          # say how a compartment's counter relates to its own, so there the vDSO makes the call
+          # itself, and is not the cheaper one.
+          if ! grep -a "init: the time by a system call took" "$RUNNER_TEMP/guest.txt" || ! grep -a "init: the time through the vDSO took" "$RUNNER_TEMP/guest.txt"; then
+            echo "the first program did not say what reading the time took" >&2
             exit 1
           fi
           # What an app's memory took with large folios and without, and where it was.
@@ -1362,6 +1368,24 @@ jobs:
           # how much of the image is that, and how much of it is this process's own memory.
           if ! grep -a "hosted: the kernel's image is" "$RUNNER_TEMP/guest.txt"; then
             echo "the host did not say how the pages of the kernel's image are held" >&2
+            exit 1
+          fi
+          # Reading the time through the vDSO takes less than a call for it, unless the host found
+          # that this computer's counter cannot be told near enough in a compartment: the vDSO then
+          # makes the call. A virtual machine can be like that; any other reason fails here.
+          asked=$(sed -n 's/.*init: the time by a system call took *\([0-9]*\) ns.*/\1/p' "$RUNNER_TEMP/guest.txt")
+          inside=$(sed -n 's/.*init: the time through the vDSO took *\([0-9]*\) ns.*/\1/p' "$RUNNER_TEMP/guest.txt")
+          echo "reading the time: $asked ns by a system call, $inside ns through the vDSO"
+          if [ -z "$asked" ] || [ -z "$inside" ]; then
+            echo "the first program did not say what reading the time took" >&2
+            exit 1
+          fi
+          if grep -a "programs ask the kernel for the time: a compartment's counter is known only to within" "$RUNNER_TEMP/guest.txt"; then
+            echo "this computer has no counter for the vDSO"
+          elif [ "$inside" -ge "$asked" ]; then
+            grep -a "programs ask the kernel for the time" "$RUNNER_TEMP/guest.txt" || true
+            grep -a "clocksource" "$RUNNER_TEMP/guest.txt" || true
+            echo "reading the time through the vDSO took no less than a system call" >&2
             exit 1
           fi
           # What an app's memory took with large folios and without, and where it was.
