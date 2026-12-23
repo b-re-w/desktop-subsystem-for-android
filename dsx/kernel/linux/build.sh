@@ -166,8 +166,7 @@ make -s ${DSX_KERNEL_KEEP_GOING:+-k} "${flags[@]}" prepare
 
 if [[ "$target" == wasm64-* ]]; then
     # The kernel's own link reads and writes ELF. link.py does what it does for WebAssembly.
-    make -s ${DSX_KERNEL_KEEP_GOING:+-k} "${flags[@]}" vmlinux.a arch/hosted/kernel/vmlinux.lds \
-        init/version-timestamp.o
+    make -s ${DSX_KERNEL_KEEP_GOING:+-k} "${flags[@]}" link_wasm_parts
     python3 "$here/wasm/link.py" --out "$out" --llvm-suffix "$suffix"
     echo "built: $out/vmlinux.wasm" >&2
     exit 0

@@ -30,6 +30,14 @@ KBUILD_CFLAGS += -matomics -mbulk-memory -mmutable-globals -msign-ext
 KBUILD_CFLAGS += -include $(srctree)/arch/hosted/include/asm/compiler_wasm.h
 KBUILD_LDFLAGS += -mwasm64
 LDFLAGS_vmlinux :=
+
+# What link.py links: the kernel's objects, the linker script, and the version, which the kernel's
+# own link compiles at its end in the same way. They are asked for by one name, because a name that
+# ends in .a, .o or .lds makes the kernel's build look for a single file in the folders below, and
+# vmlinux.a is in none.
+PHONY += link_wasm_parts
+link_wasm_parts: vmlinux.a arch/$(SRCARCH)/kernel/vmlinux.lds
+	$(Q)$(MAKE) $(build)=init init/version-timestamp.o
 else
 KBUILD_CFLAGS += -mgeneral-regs-only
 KBUILD_CFLAGS += -fPIE -include $(srctree)/include/linux/hidden.h
