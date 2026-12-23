@@ -556,6 +556,21 @@ impl Section {
         Ok(())
     }
 
+    /// Has this process map none of the pages in the `len` bytes from `at`: they stay in the
+    /// pool's file, and in the other processes that map them.
+    pub(crate) fn let_go(&self, at: u64, len: u64) {
+        // SAFETY: the range is inside the view, as `Pool` checked. The view shares its file, so
+        // the call drops this process's entries for the pages and nothing that is in them. It
+        // fails on no whole page of a mapping that is there.
+        unsafe {
+            libc::madvise(
+                self.view.add(at as usize).cast(),
+                len as usize,
+                libc::MADV_DONTNEED,
+            )
+        };
+    }
+
     pub(crate) fn discard(&self, at: u64, len: u64, _behind: bool) -> Result<()> {
         // SAFETY: the range is inside the file, as `Pool` checked; the call drops the pages'
         // contents in every mapping and nothing else.

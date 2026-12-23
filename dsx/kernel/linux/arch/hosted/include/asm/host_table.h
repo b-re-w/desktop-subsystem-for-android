@@ -837,6 +837,12 @@ struct hosted_host {
 	 * processor's word when it changes.
 	 */
 	unsigned long (*frozen)(void);
+	/*
+	 * The kernel is done with the `length` bytes, whole pages, of its memory at byte `at`, which
+	 * guest processes have in theirs: they are not to count as the kernel's process's. What is in
+	 * them stays, and the kernel has them again as it next touches them.
+	 */
+	void (*page_rest)(unsigned long at, unsigned long length);
 };
 
 #endif

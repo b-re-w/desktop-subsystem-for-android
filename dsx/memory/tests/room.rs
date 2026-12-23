@@ -268,6 +268,30 @@ fn fr51_pages_of_a_file_that_are_read_and_written_are_only_the_hosts_cache() {
     assert_eq!(held(&pool, LEN, 2 * VIEW), (0, 0));
 }
 
+/// What the kernel's process puts in a page that programs share is in the memory of those
+/// programs, and the kernel's process holds none of it once it is done with the page.
+#[test]
+#[cfg(target_os = "linux")]
+fn fr51_a_page_the_kernel_filled_for_programs_is_in_their_memory_alone() {
+    let pool = Pool::create(LEN).unwrap();
+    pool.write(0, &[5; 4 * PAGE as usize]).unwrap();
+    // SAFETY: a descriptor of this test's own, which the view owns.
+    let program = unsafe { Pool::open(libc::dup(pool.handle() as i32) as usize, LEN) }.unwrap();
+    for page in 0..4 {
+        assert_eq!(peek(&program, page * PAGE), 5);
+    }
+    assert_eq!(held(&pool, 0, LEN).0, 4 * PAGE);
+    // The pages in the middle, and not the ones beside them.
+    pool.rest(PAGE, 2 * PAGE).unwrap();
+    assert_eq!(held(&pool, 0, LEN).0, 2 * PAGE);
+    assert_eq!(held(&program, 0, LEN).0, 4 * PAGE);
+    program.write(PAGE, &[6]).unwrap();
+    // What is in them is the same for both, and the kernel has them again when it reads them.
+    assert_eq!((peek(&pool, PAGE), peek(&pool, 2 * PAGE)), (6, 5));
+    assert!(pool.rest(1, PAGE).is_err());
+    assert!(pool.rest(LEN, PAGE).is_err());
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 fn fr51_a_page_of_a_file_that_the_host_cut_short_reads_as_zeros_to_the_kernel() {

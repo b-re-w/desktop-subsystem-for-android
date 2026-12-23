@@ -17,8 +17,10 @@
  * What a program reads with read() goes from the host's file through a page the call takes for
  * the time it runs, where it is decrypted, into the program's memory: the kernel keeps none of
  * it. A page of a file that a program maps is in that program's memory, where the host puts it
- * as it puts a program's own pages; a page that several programs map is in the kernel's memory
- * once, for all of them. A fault reads ahead as the kernel does for a mapped file (around the
+ * as it puts a program's own pages; a page that several programs map is once in memory that all of
+ * them have. The kernel's process has that memory only while it puts a page there or copies from
+ * it: it lets go of each page as it is done with it (hosted_page_rest()), so the page is in the
+ * memory of the programs that map it alone. A fault reads ahead as the kernel does for a mapped file (around the
  * page, or on from where the last read ended, as many pages as the file's readahead allows, and
  * only the page when faults seldom find the pages read ahead), and each page it reads goes into
  * the faulting program's memory as the page itself does. Writes go the same ways back.
@@ -67,6 +69,7 @@
 #include <linux/splice.h>
 #include <linux/statfs.h>
 #include <linux/string.h>
+#include <linux/swap.h>
 #include <linux/uio.h>
 #include <linux/wait.h>
 #include <linux/workqueue.h>
@@ -672,6 +675,7 @@ static void data_folio_bytes(struct folio *folio, void *to)
 		return;
 	hosted_page_here(at);
 	memcpy(to, at, PAGE_SIZE);
+	hosted_page_rest(at);
 }
 
 /* Writes bytes to a page of the file's cache, wherever it is, without moving it. */
@@ -684,6 +688,7 @@ static void data_folio_put(struct folio *folio, size_t offset, const void *from,
 		return;
 	hosted_page_here(at);
 	memcpy(at + offset, from, length);
+	hosted_page_rest(at);
 }
 
 /* -------- read() and write() -------- */
@@ -974,6 +979,7 @@ static void data_place(struct vm_area_struct *vma, struct folio *folio, struct p
 				   page_to_pfn(bytes) << PAGE_SHIFT, thread))
 		return;
 	copy_highpage(folio_page(folio, 0), bytes);
+	hosted_page_rest(folio_address(folio));
 }
 
 /*
@@ -1113,12 +1119,14 @@ again:
 		}
 		/*
 		 * A page another program mapped first is in that program's memory: one that a
-		 * second program maps is in the kernel's, once, for both. It is brought with the
-		 * folio unlocked, as the program that has it may be waiting for the folio.
+		 * second program maps is once in memory that both have, where the first one puts
+		 * it, and the kernel's process has no part in it after that. It is brought with
+		 * the folio unlocked, as the program that has it may be waiting for the folio.
 		 */
 		if (hosted_page_elsewhere_for(folio_address(folio), vmf->vma->vm_mm)) {
 			folio_unlock(folio);
 			hosted_page_here(folio_address(folio));
+			hosted_page_rest(folio_address(folio));
 			folio_put(folio);
 			goto again;
 		}
@@ -1184,33 +1192,59 @@ out:
 }
 
 /*
+ * Whether the cache has a page of `first` to `last` that nothing maps. With `bring`, the bytes
+ * of each such page are brought out of the memory of the program that had it.
+ */
+static bool data_left(struct address_space *mapping, pgoff_t first, pgoff_t last, bool bring)
+{
+	struct folio_batch batch;
+	pgoff_t at = first;
+	bool left = false;
+	unsigned int i;
+
+	folio_batch_init(&batch);
+	while ((bring || !left) && filemap_get_folios(mapping, &at, last, &batch)) {
+		for (i = 0; i < folio_batch_count(&batch); i++) {
+			struct folio *folio = batch.folios[i];
+
+			if (folio_mapped(folio))
+				continue;
+			left = true;
+			if (!bring)
+				break;
+			hosted_page_here(folio_address(folio));
+			hosted_page_rest(folio_address(folio));
+		}
+		folio_batch_release(&batch);
+		cond_resched();
+	}
+	return left;
+}
+
+/*
  * A mapping ends. The pages of it that no other mapping has go to the host's file, if they
  * were written, and leave the cache: their bytes are in the memory of the program that had
- * them, which may end next. One that has to stay is brought into the kernel's memory.
+ * them, which may end next. The processors' lists of new pages hold a page that was read lately,
+ * which would keep it in the cache with no program to be in the memory of: this processor's list
+ * goes first, and the others' when a page is still there. One that somebody else holds, as a
+ * transfer that is under way does, has to stay, and is brought out of the program's memory.
  */
 static void data_vma_close(struct vm_area_struct *vma)
 {
 	struct address_space *mapping = vma->vm_file->f_mapping;
-	pgoff_t first = vma->vm_pgoff, last = first + vma_pages(vma) - 1, at = first;
-	struct folio_batch batch;
-	unsigned int i;
+	pgoff_t first = vma->vm_pgoff, last = first + vma_pages(vma) - 1;
 
 	if (!mapping->nrpages)
 		return;
 	filemap_write_and_wait_range(mapping, (loff_t)first << PAGE_SHIFT,
 				     ((loff_t)last << PAGE_SHIFT) + PAGE_SIZE - 1);
+	lru_add_drain();
 	invalidate_mapping_pages(mapping, first, last);
-	folio_batch_init(&batch);
-	while (filemap_get_folios(mapping, &at, last, &batch)) {
-		for (i = 0; i < folio_batch_count(&batch); i++) {
-			struct folio *folio = batch.folios[i];
-
-			if (!folio_mapped(folio))
-				hosted_page_here(folio_address(folio));
-		}
-		folio_batch_release(&batch);
-		cond_resched();
-	}
+	if (!data_left(mapping, first, last, false))
+		return;
+	lru_add_drain_all();
+	invalidate_mapping_pages(mapping, first, last);
+	data_left(mapping, first, last, true);
 }
 
 /*
@@ -1308,6 +1342,17 @@ static int data_read_folio(struct file *file, struct folio *folio)
 		folio_mark_uptodate(folio);
 	folio_unlock(folio);
 	return err;
+}
+
+bool hosted_data_page(const void *page)
+{
+	struct address_space *mapping;
+
+	/* What is behind the memory is pages of the host's files, whose records say other things. */
+	if (__pa(page) >= hosted_host->memory_size)
+		return false;
+	mapping = folio_mapping(virt_to_folio(page));
+	return mapping && mapping->a_ops == &data_aops;
 }
 
 static const struct address_space_operations data_aops = {

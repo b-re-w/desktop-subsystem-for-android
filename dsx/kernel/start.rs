@@ -2255,6 +2255,15 @@ fn page_drop(at: u64, pages: u64) {
 }
 
 kernel_abi! {
+fn page_rest(at: u64, length: u64) {
+    if let Some(mapped) = mapped() {
+        // Pages the host keeps for this process are as good to the kernel as those it does not.
+        let _ = mapped.memory.rest(at, length);
+    }
+}
+}
+
+kernel_abi! {
 fn space_map(space: u64, guest: u64, pages: u64, at: u64, access: u32) {
     if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
         let access = Access {
