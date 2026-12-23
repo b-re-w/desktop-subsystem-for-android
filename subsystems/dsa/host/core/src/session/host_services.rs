@@ -49,6 +49,8 @@ pub(super) struct HostServices {
     keymint_required: bool,
     /// The root certificates added on the host, as the platform's stores last held them.
     host_certificates: Vec<FoundCertificate>,
+    /// Follows them for as long as the session is there.
+    host_certificates_watch: Option<host_certificates::Watch>,
     /// Whether the user turned off Android's trust in them. On unless they did.
     host_certificates_off: bool,
     /// Tells the session what the host is on the internet by.
@@ -74,6 +76,12 @@ fn reply_of(shared: &Arc<Shared>, commands: &Sender<Command>) -> Arc<dyn Fn(Body
 }
 
 impl Shared {
+    /// Ends what is followed on the host for this session.
+    pub(super) fn stop_following_host(&self) {
+        let certificates = self.services().host_certificates_watch.take();
+        drop(certificates);
+    }
+
     fn services(&self) -> std::sync::MutexGuard<'_, HostServices> {
         self.host_services.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -219,7 +227,7 @@ impl Session {
     /// administrator added to `store`, the platform's trust stores. The store is read now and
     /// followed from then on: each change reaches a running guest at once.
     pub fn serve_host_certificates(&self, store: Arc<dyn HostRootStore>) {
-        host_certificates::watch(
+        let watch = host_certificates::watch(
             store,
             Arc::downgrade(&self.shared),
             |shared: &Shared, found| {
@@ -234,6 +242,7 @@ impl Session {
                 }
             },
         );
+        self.shared.services().host_certificates_watch = Some(watch);
     }
 
     /// Shows Android what the host is on the internet by ([`Session::set_connection`]), now and

@@ -5754,6 +5754,7 @@ impl Drop for Session {
                 .take(),
         );
         self.shared.log_port_stop.stop();
+        self.shared.stop_following_host();
         self.shared.stop_asked();
         let _ = self.commands.send(Command::Shutdown);
         if let Some(worker) = self.worker.take() {
