@@ -3426,6 +3426,23 @@ probed_fault_after:
 	movl	$(kept_none_line_end - kept_none_line), %edx
 	DATA_STEP
 	syscall
+	/* /data is as large as the host's disk, not as the ext4 of 128 MiB, and has its room. */
+	movl	$137, %eax		/* statfs */
+	leaq	data_root(%rip), %rdi
+	leaq	text(%rip), %rsi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movq	text + 8(%rip), %rax	/* f_bsize */
+	imulq	text + 16(%rip), %rax	/* f_blocks */
+	cmpq	$(1 << 30), %rax
+	jb	data_failed
+	movq	text + 24(%rip), %rax	/* f_bfree */
+	testq	%rax, %rax
+	jz	data_failed
+	cmpq	text + 16(%rip), %rax
+	ja	data_failed
 	/* A page of it mapped: what is written there is in the file. */
 	movl	$PAGE, %esi
 	movl	$MAP_SHARED, %r10d

@@ -350,6 +350,7 @@
 .equ	SYS_write, 64
 .equ	SYS_readv, 65
 .equ	SYS_writev, 66
+.equ	SYS_statfs, 43
 .equ	SYS_pread64, 67
 .equ	SYS_pwrite64, 68
 .equ	SYS_ppoll, 73
@@ -6634,6 +6635,22 @@ checks_38:
 	ldr	x2, =(kept_none_line_end - kept_none_line)
 	DATA_STEP
 	call_kernel write
+	/* /data is as large as the host's disk, not as the ext4 of 128 MiB, and has its room. */
+	addr	x0, data_root
+	addr	x1, text
+	DATA_STEP
+	call_kernel statfs
+	cbnz	x0, data_failed
+	addr	x9, text
+	ldp	x10, x0, [x9, #8]	/* f_bsize, f_blocks */
+	mul	x10, x10, x0
+	mov	x11, #(1 << 30)
+	cmp	x10, x11
+	b.lo	data_failed
+	ldr	x10, [x9, #24]		/* f_bfree */
+	cbz	x10, data_failed
+	cmp	x10, x0
+	b.hi	data_failed
 	/* A page of it mapped: what is written there is in the file. */
 	mov	x1, #PAGE
 	mov	x3, #MAP_SHARED
