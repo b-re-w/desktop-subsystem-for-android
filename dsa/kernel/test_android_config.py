@@ -16,6 +16,7 @@ DXG_CONFIG = Path(__file__).with_name("dxg.config")
 DEBUG_CONFIG = Path(__file__).with_name("android-debug.config")
 PROFILE_CONFIG = Path(__file__).with_name("android-memory-profile.config")
 PATCHES = Path(__file__).with_name("patches")
+HOSTED_ARCH = Path(__file__).resolve().parents[2] / "dsx" / "kernel" / "linux" / "arch" / "hosted"
 BUILD = Path(__file__).with_name("build.sh")
 APPLY = Path(__file__).with_name("apply-patches.sh")
 
@@ -67,6 +68,43 @@ class AndroidKernelConfigTests(unittest.TestCase):
         options = fragment_lines(HOSTED_CONFIG)
         self.assertIn("CONFIG_SYNC_FILE=y", options)
         self.assertIn("CONFIG_HOSTED_FENCE=y", options)
+
+    def test_fr32_the_kernel_that_is_a_host_process_finds_the_partitions_of_its_disks(self):
+        # The system's and the user's disk have theirs on the command line. The disk of the
+        # add-ons the user installed has a GPT: Android finds dsa_addons and each image by name.
+        options = fragment_lines(HOSTED_CONFIG)
+        for option in ["CONFIG_CMDLINE_PARTITION=y", "CONFIG_EFI_PARTITION=y"]:
+            self.assertIn(option, options)
+
+    def test_fr34_the_kernel_that_is_a_host_process_hides_su_from_who_may_not_ask(self):
+        # The guard is built in, and starts: a security module CONFIG_LSM does not name never
+        # does. It answers before SELinux, so a hidden su is a missing file, not a denial.
+        options = fragment_lines(HOSTED_CONFIG)
+        self.assertIn("CONFIG_HOSTED_SU_GUARD=y", options)
+        self.assertIn("CONFIG_SECURITYFS=y", options)
+        modules = next(line for line in options if line.startswith("CONFIG_LSM="))
+        self.assertEqual(modules, 'CONFIG_LSM="dsa_su,selinux"')
+
+    def test_fr34_the_hosted_kernels_su_guard_answers_every_way_to_find_su(self):
+        guard = (HOSTED_ARCH / "security" / "su_guard.c").read_text()
+        for hook in ["inode_permission", "inode_getattr", "file_open", "bprm_creds_for_exec"]:
+            self.assertIn(f"LSM_HOOK_INIT({hook}, ", guard)
+        self.assertIn("answer = -ENOENT;", guard)
+        # Off, or with nobody allowed, it is hidden from all.
+        self.assertIn("if (!state->enabled)\n\t\treturn false;", guard)
+        # What the image's init script and the control daemon write, and where.
+        self.assertIn('securityfs_create_dir("dsa_su", NULL)', guard)
+        self.assertIn('securityfs_create_file("control", 0200,', guard)
+        for command in ["path", "allow", "enable", "disable", "reset"]:
+            self.assertIn(f'!strcmp(command, "{command}")', guard)
+        # Its folder is part of the build, and it has a place in each hook's table: the kernel
+        # stops as it starts on a module it does not count.
+        self.assertIn(" security/", (HOSTED_ARCH / "Kbuild").read_text())
+        self.assertIn("obj-$(CONFIG_HOSTED_SU_GUARD) += su_guard.o",
+                      (HOSTED_ARCH / "security" / "Makefile").read_text())
+        count = (HOSTED_ARCH / "include" / "linux" / "lsm_count.h").read_text()
+        self.assertIn("#include_next <linux/lsm_count.h>", count)
+        self.assertIn("#define CAPABILITIES_ENABLED 1, 1,", count)
 
     def test_nfr5_the_debug_fragment_has_the_memory_checks_and_only_an_opt_in_merges_it(self):
         debug = fragment_lines(DEBUG_CONFIG)

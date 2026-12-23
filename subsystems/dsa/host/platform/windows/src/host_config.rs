@@ -577,10 +577,10 @@ impl HostConfig {
         // The service writes the add-on disk as SYSTEM, so a user whose Android disk is in their
         // own profile, which they can change, has it in the machine's folder for them, which
         // only SYSTEM and Administrators write. A `data_dir` folder is the service's own, so it
-        // stays beside the disk there.
+        // stays near the disk there.
         let addon_disk = match disk_in_profile {
             true => self.machine_root().user_addon_disk(sid),
-            false => crate::paths::addon_disk_beside(&disk),
+            false => crate::paths::addon_disk_near(&disk),
         };
         Ok(UserGuest {
             name: format!("{}-{sid}", self.vm_name),

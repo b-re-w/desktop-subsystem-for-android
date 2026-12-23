@@ -81,8 +81,8 @@ pub fn while_inside(
     run()
 }
 
-/// On macOS the service counts each process by its physical footprint and asks no one where
-/// shared memory is shown, so there is no place to answer.
+/// macOS says itself which memory object each region of a process shows, so the service counts
+/// memory that processes share once without asking them, and there is no place to answer.
 pub fn memory_views_place(_names: &Names) -> Option<String> {
     None
 }

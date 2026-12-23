@@ -36,10 +36,10 @@ pub struct Pool {
     code_end: std::sync::atomic::AtomicU64,
     // By its place in the pool, each piece that is lent ([`Pool::lend`]): the file it is now, and
     // where in it the piece is.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     lent: Mutex<BTreeMap<u64, (std::sync::Arc<std::os::fd::OwnedFd>, u64)>>,
     // Whether any piece is lent: a page is none of them without the lock while none is.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     lending: std::sync::atomic::AtomicUsize,
 }
 
@@ -92,9 +92,9 @@ impl Pool {
             files: Mutex::default(),
             code: Mutex::default(),
             code_end: Default::default(),
-            #[cfg(target_os = "linux")]
+            #[cfg(unix)]
             lent: Mutex::default(),
-            #[cfg(target_os = "linux")]
+            #[cfg(unix)]
             lending: Default::default(),
         })
     }
@@ -124,6 +124,8 @@ impl Pool {
             files: Mutex::default(),
             code: Mutex::default(),
             code_end: Default::default(),
+            lent: Mutex::default(),
+            lending: Default::default(),
         })
     }
 
@@ -143,9 +145,9 @@ impl Pool {
             files: Mutex::default(),
             code: Mutex::default(),
             code_end: Default::default(),
-            #[cfg(target_os = "linux")]
+            #[cfg(unix)]
             lent: Mutex::default(),
-            #[cfg(target_os = "linux")]
+            #[cfg(unix)]
             lending: Default::default(),
         })
     }
@@ -161,9 +163,9 @@ impl Pool {
             files: Mutex::default(),
             code: Mutex::default(),
             code_end: Default::default(),
-            #[cfg(target_os = "linux")]
+            #[cfg(unix)]
             lent: Mutex::default(),
-            #[cfg(target_os = "linux")]
+            #[cfg(unix)]
             lending: Default::default(),
         })
     }
@@ -294,14 +296,14 @@ impl Pool {
     /// piece of [`crate::VIEW`] bytes) into a new file of the host's own, one after another from
     /// its start, and maps that file where they were, in this view. The pool's pages there go back
     /// to the host, so the pages are in memory once: the file's. Each piece reads as zeros then.
-    /// Returns a descriptor of the file, which may be given to another process: what it and this
-    /// view write is the same memory.
+    /// Returns a descriptor of the file, which may be given to another process, and which only
+    /// reads unless `write` says so: what it and this view write is the same memory.
     ///
     /// A guest process that maps one of those pages maps it from the file ([`Pool::file_at`]).
     /// The pieces stay lent until [`Pool::retire`] takes them back.
-    #[cfg(target_os = "linux")]
-    pub fn lend(&self, pieces: &[u64]) -> Result<std::os::fd::OwnedFd> {
-        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    #[cfg(unix)]
+    pub fn lend(&self, pieces: &[u64], write: bool) -> Result<std::os::fd::OwnedFd> {
+        use std::os::fd::AsRawFd;
         if pieces.is_empty() {
             return Err(Error::new(ErrorKind::InvalidInput, "no pieces to lend"));
         }
@@ -314,19 +316,8 @@ impl Pool {
                 ));
             }
         }
-        // SAFETY: a name that ends in a zero byte, and plain flags.
-        let file = unsafe { libc::memfd_create(c"lent".as_ptr(), libc::MFD_CLOEXEC) };
-        if file < 0 {
-            return Err(Error::last_os_error());
-        }
-        // SAFETY: a descriptor made above that nothing else owns.
-        let file = std::sync::Arc::new(unsafe { OwnedFd::from_raw_fd(file) });
-        let len = pieces.len() as u64 * crate::VIEW;
-        // SAFETY: the file made above; its new bytes read as zeros and take no memory yet.
-        if unsafe { libc::ftruncate(file.as_raw_fd(), len as libc::off_t) } != 0 {
-            return Err(Error::last_os_error());
-        }
-        let given = file.try_clone()?;
+        let (file, given) = host::lent_file(pieces.len() as u64 * crate::VIEW, write)?;
+        let file = std::sync::Arc::new(file);
         let mut lent = self.lent.lock().unwrap_or_else(|held| held.into_inner());
         for (index, &piece) in pieces.iter().enumerate() {
             let from = index as u64 * crate::VIEW;
@@ -352,7 +343,7 @@ impl Pool {
     /// pool's again, and its file keeps what was in it for whoever still holds the file; any other
     /// piece's pages go back to the host. Each reads as zeros then. Returns the files no piece of
     /// the pool is in any more: the caller has every process let go of them before they close.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     pub fn retire(&self, at: u64, len: u64) -> Result<Vec<std::os::fd::OwnedFd>> {
         self.check(at, len)?;
         if at % crate::VIEW != 0 || len % crate::VIEW != 0 {
@@ -380,24 +371,24 @@ impl Pool {
     }
 
     /// Where the `len` bytes of the pool from `at` are, run by run: how many bytes, the
-    /// descriptor of the file that holds them, and where in it they begin. That is the pool's own
-    /// file but for the pieces that are lent ([`Pool::lend`]).
-    #[cfg(target_os = "linux")]
-    pub(crate) fn sources(&self, at: u64, len: u64) -> Vec<(u64, u32, u64)> {
+    /// descriptor of the file that holds them, and where in it they begin. The descriptor is
+    /// `None` for the pool's own memory, where the run begins at its place in the pool: that is
+    /// all of it but for the pieces that are lent ([`Pool::lend`]).
+    #[cfg(unix)]
+    pub(crate) fn sources(&self, at: u64, len: u64) -> Vec<(u64, Option<u32>, u64)> {
         use std::os::fd::AsRawFd;
-        let own = self.host.handle() as u32;
         if self.lending.load(std::sync::atomic::Ordering::Acquire) == 0 {
-            return vec![(len, own, at)];
+            return vec![(len, None, at)];
         }
         let lent = self.lent.lock().unwrap_or_else(|held| held.into_inner());
-        let mut runs: Vec<(u64, u32, u64)> = Vec::new();
+        let mut runs: Vec<(u64, Option<u32>, u64)> = Vec::new();
         let mut from = at;
         while from < at + len {
             let inside = from % crate::VIEW;
             let to = (from - inside + crate::VIEW).min(at + len);
             let (file, place) = match lent.get(&(from - inside)) {
-                Some((file, start)) => (file.as_raw_fd() as u32, start + inside),
-                None => (own, from),
+                Some((file, start)) => (Some(file.as_raw_fd() as u32), start + inside),
+                None => (None, from),
             };
             match runs.last_mut() {
                 Some((count, last, start)) if *last == file && *start + *count == place => {
@@ -476,7 +467,7 @@ impl Pool {
     pub fn file_at(&self, at: u64) -> Option<(u32, u64)> {
         let inside = at % crate::VIEW;
         if at < self.len {
-            #[cfg(target_os = "linux")]
+            #[cfg(unix)]
             if self.lending.load(std::sync::atomic::Ordering::Acquire) != 0 {
                 use std::os::fd::AsRawFd;
                 let lent = self.lent.lock().unwrap_or_else(|held| held.into_inner());

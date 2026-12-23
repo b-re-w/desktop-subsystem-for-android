@@ -109,7 +109,7 @@ def hosted_problems(name: str, job: str) -> list:
     out = []
     for artifact, asset in HOSTED.items():
         # The Windows x64 installer action takes hosted-kernel-x86_64 itself.
-        takes = any((f"name: {artifact}" in step and "download-artifact" in step)
+        takes = any((names(step, artifact) and "download-artifact" in step)
                     or (artifact == "hosted-kernel-x86_64" and "uses: ./.github/actions/windows-installer" in step)
                     for step in steps(job))
         if not takes:

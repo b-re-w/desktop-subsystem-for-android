@@ -14,9 +14,10 @@
 //!                                    per image (only SYSTEM writes there)
 //!   users\<SID>\                     the disks the service makes for each user, which only
 //!                                    SYSTEM and Administrators write and the user may read:
-//!     addons.vhd                     the user's add-ons (Google Play, an ARM translator), a
-//!                                    fixed disk Android reads only; addons.vhd.next is
-//!                                    the one the next start puts in its place, and
+//!     addons\addons.vhd              the user's add-ons (Google Play, an ARM translator), a
+//!                                    fixed disk Android reads only, in a folder of its own,
+//!                                    which the kernel's process is let into; addons.vhd.next
+//!                                    is the one the next start puts in its place, and
 //!                                    addons.vhd.sha256 holds its images' digests
 //!     pstore.vhd                     the guest kernel's last log, a fixed 4 MiB disk
 //!     zram-backing.vhd               what the guest's zram writes back, a dynamic disk made
@@ -207,9 +208,10 @@ impl MachineRoot {
     pub fn user_dir(&self, sid: &str) -> PathBuf {
         join(&self.0, &["users", sid])
     }
-    /// The user's add-on disk.
+    /// The user's add-on disk, in a folder that holds nothing else, which the kernel's process
+    /// is let into.
     pub fn user_addon_disk(&self, sid: &str) -> PathBuf {
-        join(&self.0, &["users", sid, "addons.vhd"])
+        join(&self.0, &["users", sid, "addons", "addons.vhd"])
     }
     /// The disk the guest kernel of the user's Android kept its last log on in releases that ran
     /// it in a VM. The service removes it as it starts.
@@ -730,6 +732,17 @@ pub fn zram_disk_beside(android_disk: &Path) -> PathBuf {
     match text.rfind(['\\', '/']) {
         Some(end) => join(Path::new(&text[..end]), &["zram-backing.vhd"]),
         None => PathBuf::from("zram-backing.vhd"),
+    }
+}
+
+/// The add-on disk of the user whose Android disk is `android_disk`, which the service keeps:
+/// `addons\addons.vhd` in the same folder, in a folder that holds nothing else, as
+/// [`MachineRoot::user_addon_disk`] has it.
+pub fn addon_disk_near(android_disk: &Path) -> PathBuf {
+    let text = android_disk.to_string_lossy();
+    match text.rfind(['\\', '/']) {
+        Some(end) => join(Path::new(&text[..end]), &["addons", "addons.vhd"]),
+        None => join(Path::new("addons"), &["addons.vhd"]),
     }
 }
 

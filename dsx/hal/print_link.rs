@@ -147,7 +147,7 @@ impl PrintLinks {
 
     /// Serves one connection of the agent's to the `print` link, from its first byte: takes the
     /// memory the kernel gives on it, then as [`PrintLinks::serve_taken`].
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, unix))]
     pub fn serve<S: dsx_kernel::links::lent::Stream + ?Sized>(
         &self,
         connection: &mut S,
@@ -176,10 +176,10 @@ impl PrintLinks {
 }
 
 /// Memory this process took from the kernel, as the print documents read it.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, unix))]
 struct Lent(dsx_kernel::links::lent::Taken);
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, unix))]
 impl SharedRegion for Lent {
     fn as_ptr(&self) -> *mut u8 {
         self.0.as_ptr()

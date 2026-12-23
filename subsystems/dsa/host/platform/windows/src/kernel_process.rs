@@ -115,6 +115,8 @@ pub struct KernelGuest {
     pub processors: u32,
     /// The version of the image this start boots.
     pub image_version: Option<String>,
+    /// The add-ons this start attaches.
+    pub addons: dsa_host_core::addon_disk::AttachedAddons,
 }
 
 /// Supplies more bootconfig lines (`key = "value"`) for each start of the guest.

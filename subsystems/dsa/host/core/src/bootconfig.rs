@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use crate::addon_disk::{self, Addon};
+use crate::addon_disk::{self, AttachedAddons};
 use crate::host_facts::HostFacts;
 use crate::settings::SettingsStore;
 
@@ -17,7 +17,8 @@ const MAGIC: &[u8] = b"#BOOTCONFIG\n";
 const ALIGN: usize = 4;
 
 /// The bootconfig text of one boot of `user`'s Android, which every host builds the same way:
-/// what the add-on disk carries (`attached` is what the boot attaches of it), the ARM
+/// what the add-on disk carries (`attached` is what the boot attaches of it, and how the guest
+/// mounts it), the ARM
 /// translator (the package the user installed, else the default one of the image in
 /// `image_dir`) while the user's setting is on, the Google apps and Widevine the user installed
 /// while their images are on the add-on disk, the memory the VM may grow to (`vm_max_mb`),
@@ -28,14 +29,20 @@ pub fn for_boot(
     store: &dyn SettingsStore,
     user: &str,
     image_dir: Option<&Path>,
-    attached: &[Addon],
+    attached: &AttachedAddons,
     facts: &dyn HostFacts,
     vm_max_mb: Option<u64>,
 ) -> String {
-    addon_disk::bootconfig(attached).to_string()
-        + &crate::arm_translation::bootconfig_for(store, user, image_dir, attached)
-        + &crate::gapps::bootconfig_for(store, user, attached)
-        + &crate::widevine::bootconfig_for(store, user, attached)
+    let addons = &attached.addons[..];
+    let images = addon_disk::bootconfig(addons).to_string()
+        + &crate::arm_translation::bootconfig_for(store, user, image_dir, addons)
+        + &crate::gapps::bootconfig_for(store, user, addons)
+        + &crate::widevine::bootconfig_for(store, user, addons);
+    let images = match attached.mapped {
+        true => addon_disk::mapped_bootconfig(&images),
+        false => images,
+    };
+    images
         + &crate::host_memory::bootconfig(
             facts.physical_memory_kb(),
             vm_max_mb,

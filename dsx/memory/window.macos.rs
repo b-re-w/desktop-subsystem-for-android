@@ -55,26 +55,7 @@ impl Range {
         len: u64,
         access: Access,
     ) -> Result<()> {
-        let host_page = mach::host_page();
-        if at % host_page != 0 || from % host_page != 0 || len % host_page != 0 {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                "the host shows memory in whole pages of its own",
-            ));
-        }
-        if access.write && access.execute {
-            return Err(Error::new(
-                ErrorKind::PermissionDenied,
-                "the host never lets memory be written and run at once",
-            ));
-        }
-        let protection = mach::VM_PROT_READ
-            | if access.write { mach::VM_PROT_WRITE } else { 0 }
-            | if access.execute {
-                mach::VM_PROT_EXECUTE
-            } else {
-                0
-            };
+        let protection = protection(at, from, len, access)?;
         let mut done = 0;
         while done < len {
             let byte = from + done;
@@ -194,6 +175,20 @@ impl Range {
         Ok(())
     }
 
+    /// Shows the `len` bytes of `file`, a descriptor of this process's, from byte `from` at `at`.
+    pub(crate) fn show_file(
+        &self,
+        at: u64,
+        file: u32,
+        from: u64,
+        len: u64,
+        access: Access,
+    ) -> Result<()> {
+        let protection = protection(at, from, len, access)?;
+        // SAFETY: as in `show`.
+        unsafe { mach::file_at(self.base.add(at as usize), file, from, len, protection) }
+    }
+
     pub(crate) fn hide(&self, at: u64, len: u64) -> Result<()> {
         let host_page = mach::host_page();
         if at % host_page != 0 || len % host_page != 0 {
@@ -205,6 +200,31 @@ impl Range {
         // SAFETY: as in `show`: the range is inside this window.
         unsafe { mach::nothing_at(self.base.add(at as usize), len) }
     }
+}
+
+/// What the host calls `access`, for the `len` bytes from byte `from` of some memory shown at `at`,
+/// or why this host does not show them.
+fn protection(at: u64, from: u64, len: u64, access: Access) -> Result<i32> {
+    let host_page = mach::host_page();
+    if at % host_page != 0 || from % host_page != 0 || len % host_page != 0 {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "the host shows memory in whole pages of its own",
+        ));
+    }
+    if access.write && access.execute {
+        return Err(Error::new(
+            ErrorKind::PermissionDenied,
+            "the host never lets memory be written and run at once",
+        ));
+    }
+    let write = if access.write { mach::VM_PROT_WRITE } else { 0 };
+    let run = if access.execute {
+        mach::VM_PROT_EXECUTE
+    } else {
+        0
+    };
+    Ok(mach::VM_PROT_READ | write | run)
 }
 
 impl Drop for Range {

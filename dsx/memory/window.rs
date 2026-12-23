@@ -114,14 +114,26 @@ impl Window {
         {
             let mut place = at;
             for (count, file, start) in pool.sources(from, len) {
-                self.host.show(place, file as usize, start, count, access)?;
+                let file = file.map_or(pool.handle(), |file| file as usize);
+                self.host.show(place, file, start, count, access)?;
                 place += count;
             }
             Ok(())
         }
-        // The pool is entries one after the other, which the window maps from.
+        // The pool is entries one after the other, which the window maps from, but for the pieces
+        // it lent, which are in files of their own.
         #[cfg(target_os = "macos")]
-        self.host.show(at, pool.entries(), from, len, access)
+        {
+            let mut place = at;
+            for (count, file, start) in pool.sources(from, len) {
+                match file {
+                    Some(file) => self.host.show_file(place, file, start, count, access)?,
+                    None => (self.host).show(place, pool.entries(), start, count, access)?,
+                }
+                place += count;
+            }
+            Ok(())
+        }
     }
 
     /// The pages of `pool` the window shows now, each with its place in the pool, for a count of
