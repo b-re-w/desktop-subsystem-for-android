@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use crate::census::{Census, Told};
+use crate::census::{self, Census};
 use crate::counter::Kept;
 use crate::datagrams::Wanted;
 use crate::echoes::{Request, What, OPTIONS};
@@ -359,7 +359,7 @@ static CENSUS: Census = Census::new();
 /// Asks the kernel of this process which processes the guest has and what the kernel uses its
 /// memory for, and waits at most `wait` for it. `None` when no kernel runs or it said nothing.
 /// Any thread may call it but one of the kernel's own.
-pub fn census(wait: std::time::Duration) -> Option<Told> {
+pub fn census(wait: std::time::Duration) -> Option<census::Told> {
     CENSUS.ask(wait, || {
         let time = INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner());
         time.as_ref()
