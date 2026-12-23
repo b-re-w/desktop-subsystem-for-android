@@ -313,6 +313,13 @@ impl KernelLauncher {
             std::fs::create_dir_all(folder)
                 .map_err(|why| format!("creating {}: {why}", folder.display()))?;
             admit(folder, true)?;
+            // The host's programs the guest reaches answer in these alone.
+            container.admit_connecting(folder).map_err(|why| {
+                format!(
+                    "Android could not be let connect to {}: {why}",
+                    folder.display()
+                )
+            })?;
         }
 
         let header = crate::kernel_process::boot_header(
