@@ -345,8 +345,12 @@ static bool grant_device(unsigned long fd, struct file *file, unsigned long obje
 	record = NULL;
 	done = true;
 request:
-	/* A process's table of requests that is full lets no other pass. */
-	if (command && !hosted_host->pass_command(given->space, fd, command))
+	/*
+	 * A process's table of requests that is full lets no other pass. One that passed already
+	 * came here because the host's kernel did not find memory it uses: passed again, it would
+	 * come back for ever.
+	 */
+	if (command && hosted_host->pass_command(given->space, fd, command) != 1)
 		done = false;
 out:
 	spin_unlock(&given->lock);
@@ -398,8 +402,9 @@ static bool pass_device_again(struct pt_regs *regs, unsigned long number)
 			     thread->pass_command);
 	if (!again) {
 		/*
-		 * It cannot pass (the process's table is full, or the descriptor is above those
-		 * that pass): the host's process of the thread makes it once, for this call.
+		 * It cannot pass (the process's table is full, the descriptor is above those that
+		 * pass, or it passed and came back for memory that was not there): the host's
+		 * process of the thread makes it for this call.
 		 */
 		syscall_set_return_value(current, regs, 0,
 					 hosted_device_carry(thread->pass_object, number, arg[1],

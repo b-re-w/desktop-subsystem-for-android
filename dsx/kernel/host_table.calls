@@ -474,8 +474,8 @@ call pass_rights(space: u64, fd: u64, rights: u64)
 /// thread runs on. Its rights were taken away first (pass_rights).
 call pass_close(thread: u64, fd: u64)
 /// The device request `command` on descriptor `fd` of the process of address space `space`,
-/// which has HOSTED_PASS_IOCTL, passes from now on. 0 when the host keeps no more requests for
-/// the process, and the request goes on coming here.
+/// which has HOSTED_PASS_IOCTL, passes from now on. 1 when it did not before, 2 when it did, and 0
+/// when the host keeps no more requests for the process, and the request goes on coming here.
 call pass_command(space: u64, fd: u64, command: u64) -> u64
 /// Which calls that may pass the classic BPF program `program`, `length` instructions of 8
 /// bytes as a seccomp filter has them, does not let through whatever their arguments: a bit

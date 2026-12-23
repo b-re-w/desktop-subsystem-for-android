@@ -1399,6 +1399,14 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # A device's request finds the memory its argument leads to, and is made no more than that
+          # needs.
+          if ! grep -a "hosted_request: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a device's request did not find the memory its argument leads to" >&2
+            grep -a "hosted_request" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # Eight ways for each of the four threads.
           passed=$(grep -ac "Summary: .* passed: 1 failed: 0 xfailed: 0" "$RUNNER_TEMP/tests.txt" || true)
           if [ "$passed" != 32 ]; then

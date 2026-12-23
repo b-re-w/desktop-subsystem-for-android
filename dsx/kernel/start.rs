@@ -2368,7 +2368,11 @@ fn pass_close(thread: u64, fd: u64) {
 kernel_abi! {
 fn pass_command(space: u64, fd: u64, command: u64) -> u64 {
     match (spaces(), space.checked_sub(1)) {
-        (Some(spaces), Some(space)) => u64::from(spaces.pass_command(space, fd, command as u32)),
+        (Some(spaces), Some(space)) => match spaces.pass_command(space, fd, command as u32) {
+            Some(true) => 1,
+            Some(false) => 2,
+            None => 0,
+        },
         _ => 0,
     }
 }

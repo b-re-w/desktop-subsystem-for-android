@@ -313,8 +313,8 @@ pub trait Process: Send + Sync + 'static {
     fn pass_close(&self, _thread: &Channel, _fd: u64) {}
 
     /// As [`Spaces::pass_command`].
-    fn pass_command(&self, _fd: u64, _command: u32) -> bool {
-        false
+    fn pass_command(&self, _fd: u64, _command: u32) -> Option<bool> {
+        None
     }
 
     /// As [`Spaces::pass_narrow`], for the thread on `thread`.
@@ -2542,8 +2542,8 @@ impl<H: Host> Spaces for Guests<H> {
         }
     }
 
-    fn pass_command(&self, space: u64, fd: u64, command: u32) -> bool {
-        (self.process_of(space)).is_some_and(|guest| guest.pass_command(fd, command))
+    fn pass_command(&self, space: u64, fd: u64, command: u32) -> Option<bool> {
+        self.process_of(space)?.pass_command(fd, command)
     }
 
     fn pass_judge(&self, program: &[u64], narrowed: &mut [u64; NARROWED_WORDS]) -> bool {

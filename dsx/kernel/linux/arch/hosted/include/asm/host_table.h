@@ -537,8 +537,8 @@ struct hosted_host {
 	void (*pass_close)(unsigned long thread, unsigned long fd);
 	/*
 	 * The device request `command` on descriptor `fd` of the process of address space `space`,
-	 * which has HOSTED_PASS_IOCTL, passes from now on. 0 when the host keeps no more requests for
-	 * the process, and the request goes on coming here.
+	 * which has HOSTED_PASS_IOCTL, passes from now on. 1 when it did not before, 2 when it did, and 0
+	 * when the host keeps no more requests for the process, and the request goes on coming here.
 	 */
 	unsigned long (*pass_command)(unsigned long space, unsigned long fd, unsigned long command);
 	/*
