@@ -8597,8 +8597,7 @@ COMPILED_ISA = ARCHES[DEFAULT_ARCH]["isa"]
 COMPILED_ISA_VARIANT = ARCHES[DEFAULT_ARCH]["isa_variant"]
 CAPEX_ORIGINAL = "original_apex"
 EMBEDDED_PROFILE = "assets/dexopt/baseline.prof"
-# Where an app's shared libraries are listed when the build left no odex to read them from:
-# the agent declares none.
+# The class loader context of an app that is loaded with no shared library.
 DEFAULT_CLASS_LOADER_CONTEXT = "PCL[]"
 # Compiled against the same boot image as the framework's own odex files.
 FRAMEWORK_ODEX = f"SYSTEM/framework/oat/{COMPILED_ISA}/services.odex"
@@ -8836,10 +8835,248 @@ def oat_files(apk):
     return (f"{folder}/oat/{COMPILED_ISA}/{stem}.odex", f"{folder}/oat/{COMPILED_ISA}/{stem}.vdex")
 
 
-def factory_odex(apk):
-    """Where the build put the app's own (verify only) odex: in system_other."""
-    odex, _ = oat_files(apk)
-    return "SYSTEM_OTHER" + device_path(odex)
+# The shared libraries an app is loaded with, worked out from its manifest the way PackageManager
+# does it (SharedLibrariesImpl, PackageBackwardCompatibility and SystemConfig, which are the same
+# in Android 16 and 17 for what is used here): first the libraries the app cannot do without, then
+# the others, each in the manifest's order, a library the device does not have left out, and a few
+# added or removed by the SDK the app targets. An odex names the libraries it was compiled for, in
+# their order, and ART refuses it when the app is loaded with others. The published build's own
+# odex are no source for the list: an app made from another source has none, and the build lists
+# the libraries of an app that targets an older SDK in another order.
+XML_TYPE_FIRST_INT = 0x10
+XML_TYPE_LAST_INT = 0x1F
+MANIFEST_ATTRIBUTES = {0x01010003: "name", 0x0101028E: "required", 0x01010270: "targetSdkVersion",
+                       0x0101020C: "minSdkVersion"}
+CURRENT_SDK = 10000  # what Android takes for an SDK that has only a codename yet
+# Removed whatever the app asks for: they are on the boot class path now, or gone.
+LIBRARIES_REMOVED = ("wear-sdk", "android.net.ipsec.ike", "com.google.android.maps")
+LIBRARY_PARTITIONS = ("SYSTEM", "VENDOR", "ODM", "PRODUCT", "SYSTEM_EXT")
+# An APK PackageManager looks for in a partition. The others there (overlays, framework-res.apk)
+# hold no code.
+PARTITION_APK = re.compile(r"(?:SYSTEM|SYSTEM_EXT|PRODUCT|VENDOR|ODM)/(?:priv-)?app/.+\.apk")
+
+
+def manifest_elements(axml):
+    """The elements of a compiled manifest, [(tag, {attribute: value})]. A string value is a str,
+    a number or a boolean an int; an attribute whose name was stripped is known by its resource."""
+    file_type, file_header, _ = struct.unpack_from("<HHI", axml, 0)
+    if file_type != XML_FILE:
+        raise ValueError("not a compiled Android XML file")
+    strings, resources, found = [], [], []
+    offset = file_header
+    while offset < len(axml):
+        chunk_type, header_size, size = struct.unpack_from("<HHI", axml, offset)
+        if chunk_type == XML_STRING_POOL:
+            strings = xml_strings(axml, offset)
+        elif chunk_type == XML_RESOURCE_MAP:
+            resources = struct.unpack_from(f"<{(size - header_size) // 4}I", axml, offset + header_size)
+        elif chunk_type == XML_START_ELEMENT:
+            _, tag, start, each, count = struct.unpack_from("<IIHHH", axml, offset + header_size)
+            attributes = {}
+            for i in range(count):
+                _, name, raw, _, _, kind, data = struct.unpack_from(
+                    "<IIIHBBI", axml, offset + header_size + start + i * each)
+                key = MANIFEST_ATTRIBUTES.get(resources[name]) if name < len(resources) else None
+                if kind == XML_TYPE_STRING:
+                    value = strings[data]
+                elif XML_TYPE_FIRST_INT <= kind <= XML_TYPE_LAST_INT:
+                    value = data
+                else:
+                    value = strings[raw] if raw != XML_NO_INDEX else None
+                attributes[key or strings[name]] = value
+            found.append((strings[tag], attributes))
+        offset += size
+    return found
+
+
+def sdk_level(value, default):
+    """An SDK version in a manifest: a number, or a codename for the one being made."""
+    if value is None:
+        return default
+    return int(value) if str(value).isdigit() else CURRENT_SDK
+
+
+class Device:
+    """What PackageManager knows of the device when it works out an app's shared libraries: its
+    SDK, the codenames before it, and each library with its jar and the libraries that one needs."""
+
+    def __init__(self, names, read, apex_files=None):
+        """`names` and `read` are a target_files'. `apex_files` holds the files of the APEXes that
+        say or are a library, by their path on the device ({path: bytes or None})."""
+        props = {}
+        if "SYSTEM/build.prop" in names:
+            props = dict(line.split("=", 1) for line in read("SYSTEM/build.prop").decode().splitlines()
+                         if "=" in line and not line.startswith("#"))
+        self.sdk = int(props.get("ro.build.version.sdk", CURRENT_SDK))
+        self.codenames = set(props.get("ro.build.version.known_codenames", "").split(","))
+        apex_files = apex_files or {}
+        files = {device_path(name) for name in names
+                 if name.split("/", 1)[0] in PARTITION_DIRS and "/" in name} | set(apex_files)
+        self.libraries = {}
+        for partition in LIBRARY_PARTITIONS:
+            for folder in ("sysconfig", "permissions"):
+                prefix = f"{partition}/etc/{folder}/"
+                for name in sorted(n for n in names if n.startswith(prefix) and n.endswith(".xml")):
+                    self._add(read(name), files)
+        for path in sorted(p for p in apex_files if p.endswith(".xml")):
+            self._add(apex_files[path], files)
+
+    def at_least(self, level):
+        """Whether the device has the SDK `level`, a number or a codename."""
+        return self.sdk >= int(level) if level.isdigit() else level in self.codenames
+
+    def _add(self, data, files):
+        for library in ET.fromstring(data):
+            if library.tag not in ("library", "apex-library"):
+                continue
+            name, file = library.get("name"), library.get("file")
+            first, last = library.get("min-device-sdk"), library.get("max-device-sdk")
+            if (name is None or file not in files or (first and not self.at_least(first))
+                    or (last and last.isdigit() and self.sdk > int(last))):
+                continue
+            since, before = library.get("on-bootclasspath-since"), library.get("on-bootclasspath-before")
+            self.libraries[name] = {
+                "file": file,
+                "needs": [n for n in (library.get("dependency") or "").split(":") if n],
+                "before": before,
+                "ignored": bool((since and self.at_least(since)) or (before and not self.at_least(before))),
+            }
+
+    def context(self, manifest):
+        """The class loader context of an app with the compiled `manifest`, or None for an app
+        PackageManager does not install, as the device lacks a library it cannot do without."""
+        required, optional = [], []
+        target = 1
+        for tag, attributes in manifest_elements(manifest):
+            if tag == "uses-sdk":
+                target = sdk_level(attributes.get("targetSdkVersion"),
+                                   sdk_level(attributes.get("minSdkVersion"), 1))
+            elif tag in ("uses-static-library", "uses-sdk-library"):
+                raise ValueError(f"an app asks for the package {attributes.get('name')} as a library, "
+                                 "which the image cannot compile it with")
+            elif tag == "uses-library" and attributes.get("name"):
+                name = attributes["name"]
+                if attributes.get("required", 1) in (0, "false"):
+                    if name not in required + optional:
+                        optional.append(name)
+                else:
+                    if name not in required:
+                        required.append(name)
+                    if name in optional:
+                        optional.remove(name)
+
+        def need(name):
+            if name not in required + optional:
+                required.insert(0, name)
+
+        def drop(name):
+            for names in (required, optional):
+                if name in names:
+                    names.remove(name)
+
+        def needs_too(existing, name):
+            if name not in required + optional:
+                for names in (required, optional):
+                    if existing in names:
+                        names.insert(0, name)
+                        break
+
+        for name in LIBRARIES_REMOVED:
+            drop(name)
+        if target < 28:
+            need("org.apache.http.legacy")
+        for name in ("android.hidl.base-V1.0-java", "android.hidl.manager-V1.0-java"):
+            need(name) if target <= 28 else drop(name)
+        needs_too("android.test.runner", "android.test.mock")
+        if target <= 29:
+            need("android.test.base")
+        else:
+            needs_too("android.test.runner", "android.test.base")
+        for name, library in sorted(self.libraries.items()):
+            before = library["before"]
+            if before and self.at_least(before) and target < (int(before) if before.isdigit() else CURRENT_SDK):
+                need(name)
+            if library["ignored"]:
+                drop(name)
+        if any(name not in self.libraries for name in required):
+            return None
+        return DEFAULT_CLASS_LOADER_CONTEXT + self._encoded(required + optional)
+
+    def _encoded(self, names):
+        """The part of a class loader context that lists the libraries `names`."""
+        loaders = [f"PCL[{self.libraries[name]['file']}]{self._encoded(self.libraries[name]['needs'])}"
+                   for name in names if name in self.libraries]
+        return "{" + "#".join(loaders) + "}" if loaders else ""
+
+
+def apk_manifest(apk):
+    """The compiled manifest of an APK."""
+    with zipfile.ZipFile(io.BytesIO(apk)) as z:
+        return z.read("AndroidManifest.xml")
+
+
+# What the image records of its APEXes when it is made, for check-image.py, which does not unpack
+# them: the files that say or are a shared library, by their path on the device ("libraries", an
+# XML file's text or null for a jar).
+APEX_RECORD = "META/dsa_apex.json"
+# The folders of an unpacked APEX that hold code to compile and what it is compiled with.
+APEX_KEPT_FOLDERS = ("app", "priv-app", "javalib", "etc")
+
+
+def apex_members(names, read):
+    """{module: member} for every APEX the image ships. Of the variants of one module, which
+    differ in their native code, the first."""
+    found = {}
+    for name in sorted(names):
+        if re.fullmatch(rf"(?:{'|'.join(PARTITION_DIRS)})/apex/[^/]+\.c?apex", name):
+            module = apex_module_name(read(name))
+            if module is None:
+                raise ValueError(f"{name} does not say which module it is")
+            found.setdefault(module, name)
+    return found
+
+
+def unpack_apex(z, member, folder, work, otatools, env):
+    """Unpacks the payload of the APEX `member` of the target_files `z` into `folder`."""
+    packed = work / "apex" / Path(member).name
+    packed.parent.mkdir(parents=True, exist_ok=True)
+    packed.write_bytes(z.read(member))
+    if packed.suffix == ".capex":
+        # A compressed APEX is a zip that holds the original one.
+        decompressed = packed.with_suffix(".apex")
+        with zipfile.ZipFile(packed) as capex:
+            decompressed.write_bytes(capex.read(CAPEX_ORIGINAL))
+        packed.unlink()
+        packed = decompressed
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    run(otatools / "bin/deapexer", "--debugfs_path", otatools / "bin/debugfs_static",
+        "--fsckerofs_path", otatools / "bin/fsck.erofs", "extract", packed, folder, env=env)
+    packed.unlink()
+
+
+def unpacked_apex_files(root):
+    """The files of the APEXes unpacked under `root`/apex that say or are a shared library, by
+    their path on the device: the bytes of an XML file, None for a jar."""
+    apexes = root / "apex"
+    found = {}
+    for path in sorted(apexes.glob("*/etc/permissions/*.xml")) + sorted(apexes.glob("*/etc/sysconfig/*.xml")):
+        found["/" + path.relative_to(root).as_posix()] = path.read_bytes()
+    for path in sorted(apexes.glob("*/javalib/*.jar")):
+        found["/" + path.relative_to(root).as_posix()] = None
+    return found
+
+
+def apex_libraries(names, read):
+    """unpacked_apex_files as the image recorded them (APEX_RECORD)."""
+    if APEX_RECORD not in names:
+        return {}
+    return {path: None if text is None else text.encode()
+            for path, text in json.loads(read(APEX_RECORD))["libraries"].items()}
+
+
+def without_checksums(context):
+    """A class loader context as PackageManager writes it: an odex adds each jar's checksum."""
+    return re.sub(r"\*\d+", "", context or DEFAULT_CLASS_LOADER_CONTEXT)
 
 
 def oat_filesystem_config(apk):
@@ -9517,10 +9754,11 @@ def compiled_app_problems(z):
     """What is wrong with the compiled system apps in a target_files: an odex or vdex
     missing, made for another dex than the APK's, with a filter other than speed or
     speed-profile, against another boot image than the framework's, or for other shared
-    libraries than the build's own."""
+    libraries than PackageManager loads the app with."""
     names = set(z.namelist())
     problems = []
     framework = oat_key_values(z.read(FRAMEWORK_ODEX)) if FRAMEWORK_ODEX in names else {}
+    device = Device(names, z.read, apex_libraries(names, z.read))
     for apk in COMPILED_APPS:
         if apk not in names:
             if apk == SETTINGS_APP:
@@ -9544,10 +9782,8 @@ def compiled_app_problems(z):
         if framework and keys.get("bootclasspath-checksums") != framework.get("bootclasspath-checksums"):
             problems.append(f"{odex} was compiled against boot image {keys.get('bootclasspath-checksums')}, "
                             f"but the guest's is {framework.get('bootclasspath-checksums')}")
-        published = factory_odex(apk)
-        expected = (oat_key_values(z.read(published)).get("classpath") if published in names
-                    else DEFAULT_CLASS_LOADER_CONTEXT)
-        if keys.get("classpath") != expected:
+        expected = device.context(apk_manifest(z.read(apk)))
+        if without_checksums(keys.get("classpath")) != expected:
             problems.append(f"{odex} was compiled for shared libraries {keys.get('classpath')}, but "
                             f"the app loads {expected}")
     return problems
@@ -9628,23 +9864,25 @@ def prebuilt_oat_problems(z):
     return problems
 
 
-def compile_jobs(names, read, boot_image_rebuilt=False):
+def compile_jobs(names, read, boot_image_rebuilt=False, device=None):
     """What compile_apps compiles in a signed target_files: [(apk, filter, class loader
     context, whether it has an app image)]. COMPILED_APPS come first, their filter None (speed,
     or speed-profile when the APK carries a profile, see compiler_filter). Then each app the
-    published build compiled (PREBUILT_OAT_RECORD) whose odex no longer matches its APK's dex,
-    with the filter, the shared libraries and the app image it was compiled with; with
+    published build compiled (PREBUILT_OAT_RECORD) whose odex no longer matches its APK's dex or
+    the libraries it is loaded with, with the filter and the app image it was compiled with; with
     `boot_image_rebuilt`, every one of them, as each odex names the boot image it was compiled
-    against (rebuild_boot_images)."""
+    against (rebuild_boot_images). `device` says the libraries (Device)."""
     names = set(names)
+    device = device or Device(names, read)
     jobs = []
     record = json.loads(read(PREBUILT_OAT_RECORD)) if PREBUILT_OAT_RECORD in names else {}
     for apk in COMPILED_APPS:
         if apk not in names:
             continue
-        published = factory_odex(apk)
-        context = (oat_key_values(read(published)).get("classpath", DEFAULT_CLASS_LOADER_CONTEXT)
-                   if published in names else DEFAULT_CLASS_LOADER_CONTEXT)
+        context = device.context(apk_manifest(read(apk)))
+        if context is None:
+            raise ValueError(f"{apk} needs a shared library the image does not have, so Android would "
+                             "not install it")
         # An app the published build shipped with an app image keeps one: it is made against the
         # boot images too, so the published one cannot stay.
         jobs.append((apk, None, context, any(member.endswith(".art")
@@ -9653,11 +9891,16 @@ def compile_jobs(names, read, boot_image_rebuilt=False):
         if apk in COMPILED_APPS or apk not in names:
             continue
         vdex = entry["files"][0][:-len(".odex")] + ".vdex"
+        # A jar has no manifest: the build's own list is the one it is loaded with.
+        context = device.context(apk_manifest(read(apk))) if apk.endswith(".apk") else entry["classpath"]
+        if context is None:
+            continue
         if (not boot_image_rebuilt and vdex in names
-                and vdex_checksums(read(vdex)) == apk_dex_checksums(read(apk))):
+                and vdex_checksums(read(vdex)) == apk_dex_checksums(read(apk))
+                and without_checksums(entry["classpath"]) == without_checksums(context)):
             continue
         app_image = any(member.endswith(".art") for member in entry["files"])
-        jobs.append((apk, entry["filter"], entry["classpath"], app_image))
+        jobs.append((apk, entry["filter"], context, app_image))
     return jobs
 
 
@@ -10164,18 +10407,18 @@ def compile_apps(signed, tools_zip, otatools, work, env, profiles=None, publishe
             print(f"{', '.join(stale)} changed, so the boot images are compiled again", flush=True)
             apexes = {**system_server_apexes(names), **apexes}
         for apex, member in apexes.items():
-            packed = work / "apex" / Path(member).name
-            packed.parent.mkdir(parents=True, exist_ok=True)
-            packed.write_bytes(z.read(member))
-            if packed.suffix == ".capex":
-                # A compressed APEX is a zip that holds the original one.
-                decompressed = packed.with_suffix(".apex")
-                with zipfile.ZipFile(packed) as capex:
-                    decompressed.write_bytes(capex.read(CAPEX_ORIGINAL))
-                packed = decompressed
-            run(otatools / "bin/deapexer", "--debugfs_path", otatools / "bin/debugfs_static",
-                "--fsckerofs_path", otatools / "bin/fsck.erofs", "extract", packed, root / "apex" / apex,
-                env=env)
+            unpack_apex(z, member, root / "apex" / apex, work, otatools, env)
+        # The others say what shared libraries the device has too, and hold some of them.
+        for apex, member in apex_members(names, z.read).items():
+            folder = root / "apex" / apex
+            if folder.exists():
+                continue
+            unpack_apex(z, member, folder, work, otatools, env)
+            for path in folder.iterdir():
+                if path.name not in APEX_KEPT_FOLDERS:
+                    shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
+        apex_files = unpacked_apex_files(root)
+        device = Device(names, z.read, apex_files)
         for image in boot_images:
             if not (root / image.lstrip("/")).parent.joinpath(COMPILED_ISA, Path(image).name).exists():
                 raise ValueError(f"the image has no {COMPILED_ISA} boot image at {image}")
@@ -10216,7 +10459,8 @@ def compile_apps(signed, tools_zip, otatools, work, env, profiles=None, publishe
         for apk in COMPILED_APPS:
             if apk not in names:
                 print(f"not compiling {apk}: the image does not have it", flush=True)
-        for apk, filter, context, app_image in compile_jobs(names, z.read, boot_image_rebuilt=bool(stale)):
+        for apk, filter, context, app_image in compile_jobs(names, z.read, boot_image_rebuilt=bool(stale),
+                                                              device=device):
             data = z.read(apk)
             host_apk = out / apk
             host_apk.parent.mkdir(parents=True, exist_ok=True)
@@ -10281,6 +10525,9 @@ def compile_apps(signed, tools_zip, otatools, work, env, profiles=None, publishe
                 app_rules.append(f"{device_path(art_member).lstrip('/')} 0 0 644 capabilities=0x0")
             rules.setdefault(config, []).extend(app_rules)
 
+        compiled[APEX_RECORD] = json.dumps({
+            "libraries": {path: None if data is None else data.decode() for path, data in apex_files.items()},
+        }, indent=2, sort_keys=True).encode()
         updated = signed.with_name(signed.stem + "-compiled.zip")
         write_compiled_target_files(z, updated, compiled, removed, rules)
     updated.replace(signed)

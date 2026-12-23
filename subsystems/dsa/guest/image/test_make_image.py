@@ -6141,13 +6141,123 @@ def fake_vdex(checksums):
         f"<{len(checksums)}I", *checksums)
 
 
-def fake_apk(*dexes):
+WINDOW_LIBRARIES = [("androidx.window.extensions", False), ("androidx.window.sidecar", False)]
+
+
+def app_manifest(libraries=(), target=37):
+    """The compiled manifest of an app that targets the SDK `target` and asks for `libraries`,
+    [(name, whether it cannot do without)]."""
+    return compiled_xml(("manifest", [("", "package", "an.app")], [
+        ("uses-sdk", [(ANDROID_NS, "targetSdkVersion", str(target))], []),
+        ("application", [(ANDROID_NS, "name", ".App")], [
+            ("uses-library", [(ANDROID_NS, "name", name)]
+             + ([] if required else [(ANDROID_NS, "required", "false")]), [])
+            for name, required in libraries]),
+    ]))
+
+
+def fake_apk(*dexes, libraries=(), target=37):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as z:
         for i, content in enumerate(dexes):
             z.writestr("classes.dex" if i == 0 else f"classes{i + 1}.dex", content)
-        z.writestr("AndroidManifest.xml", b"manifest")
+        z.writestr("AndroidManifest.xml", app_manifest(libraries, target))
     return buffer.getvalue()
+
+
+def library_files():
+    """The shared libraries of the Android 17 image, as its partitions say and hold them."""
+    def permissions(*libraries):
+        return ("<permissions>" + "".join(f'<library name="{name}" file="{file}"{more} />'
+                                          for name, file, more in libraries) + "</permissions>").encode()
+    framework = "/system/framework/"
+    jars = {"android.test.base": "", "android.test.mock": ' dependency="android.test.base"',
+            "android.test.runner": ' dependency="android.test.base:android.test.mock"',
+            "org.apache.http.legacy": "", "android.hidl.base-V1.0-java": "",
+            "android.hidl.manager-V1.0-java": ' dependency="android.hidl.base-V1.0-java"'}
+    window = ["androidx.window.extensions", "androidx.window.sidecar"]
+    return {
+        "SYSTEM/etc/permissions/platform.xml": permissions(
+            *[(name, f"{framework}{name}.jar", more) for name, more in jars.items()],
+            ("an.absent.library", f"{framework}an.absent.library.jar", ""),
+            ("a.boot.library", f"{framework}a.boot.library.jar", ' on-bootclasspath-since="31"')),
+        "SYSTEM/framework/a.boot.library.jar": b"jar",
+        **{f"SYSTEM/framework/{name}.jar": b"jar" for name in jars},
+        "SYSTEM_EXT/etc/permissions/androidx.window.xml": permissions(
+            *[(name, f"/system_ext/framework/{name}.jar", "") for name in window]),
+        **{f"SYSTEM_EXT/framework/{name}.jar": b"jar" for name in window},
+        "SYSTEM/build.prop": b"ro.build.version.sdk=37\nro.build.version.known_codenames=Baklava\n",
+    }
+
+
+class SharedLibraryTests(unittest.TestCase):
+    """The shared libraries an odex is compiled for are the ones PackageManager loads the app
+    with, in its order: ART refuses the odex otherwise."""
+
+    EXTENSIONS = "PCL[/system_ext/framework/androidx.window.extensions.jar]"
+    SIDECAR = "PCL[/system_ext/framework/androidx.window.sidecar.jar]"
+    TEST_BASE = "PCL[/system/framework/android.test.base.jar]"
+    LEGACY = "PCL[/system/framework/org.apache.http.legacy.jar]"
+
+    def context(self, libraries=(), target=37, apex_files=None):
+        files = library_files()
+        return make_image.Device(set(files), files.__getitem__, apex_files).context(app_manifest(libraries, target))
+
+    def test_fr5_an_app_without_libraries_has_an_empty_context(self):
+        self.assertEqual(self.context(), "PCL[]")
+
+    def test_fr5_the_apps_whose_odex_a_boot_refused_get_the_context_it_expected(self):
+        # What artd expected of DsaGallery, DsaMusic and DsaClock, compiled for PCL[], and of
+        # AvatarPicker, which the published build compiled for the same libraries with
+        # android.test.base last (artd's GetBestInfo lines of a first boot of Android 17).
+        self.assertEqual(self.context(WINDOW_LIBRARIES), f"PCL[]{{{self.EXTENSIONS}#{self.SIDECAR}}}")
+        self.assertEqual(self.context(WINDOW_LIBRARIES, target=29),
+                         f"PCL[]{{{self.TEST_BASE}#{self.EXTENSIONS}#{self.SIDECAR}}}")
+
+    def test_fr5_the_libraries_an_app_cannot_do_without_come_first(self):
+        # As the same boot had it for two apps that list org.apache.http.legacy last, one of
+        # which cannot do without it.
+        self.assertEqual(self.context(WINDOW_LIBRARIES + [("org.apache.http.legacy", True)]),
+                         f"PCL[]{{{self.LEGACY}#{self.EXTENSIONS}#{self.SIDECAR}}}")
+        self.assertEqual(self.context(WINDOW_LIBRARIES + [("org.apache.http.legacy", False)]),
+                         f"PCL[]{{{self.EXTENSIONS}#{self.SIDECAR}#{self.LEGACY}}}")
+
+    def test_fr5_a_library_brings_the_ones_it_needs(self):
+        mock = f"PCL[/system/framework/android.test.mock.jar]{{{self.TEST_BASE}}}"
+        self.assertEqual(self.context([("android.test.runner", True)]),
+                         f"PCL[]{{{self.TEST_BASE}#{mock}#PCL[/system/framework/android.test.runner.jar]"
+                         f"{{{self.TEST_BASE}#{mock}}}}}")
+
+    def test_fr5_a_library_the_device_lacks_is_left_out_or_keeps_the_app_out(self):
+        self.assertEqual(self.context([("an.absent.library", False)]), "PCL[]")
+        self.assertIsNone(self.context([("an.absent.library", True)]))
+
+    def test_fr5_a_library_on_the_boot_class_path_is_not_loaded_again(self):
+        self.assertEqual(self.context([("a.boot.library", True)]), "PCL[]")
+
+    def test_fr5_an_apex_brings_libraries_of_its_own(self):
+        jar = "/apex/com.android.x/javalib/x.jar"
+        apex_files = {"/apex/com.android.x/etc/permissions/x.xml":
+                      f'<permissions><library name="x" file="{jar}"/></permissions>'.encode()}
+        self.assertEqual(self.context([("x", False)], apex_files=apex_files), "PCL[]")
+        apex_files[jar] = None
+        self.assertEqual(self.context([("x", False)], apex_files=apex_files), f"PCL[]{{PCL[{jar}]}}")
+
+    def test_fr5_an_attribute_without_a_name_is_known_by_its_resource(self):
+        # aapt2 can strip the names of a manifest's attributes; what is left is a resource map.
+        axml = app_manifest([("org.apache.http.legacy", False)])
+        strings = make_image.xml_strings(axml, 8)
+        wanted = {"name": 0x01010003, "required": 0x0101028E, "targetSdkVersion": 0x01010270}
+        resources = struct.pack(f"<{len(strings)}I", *[wanted.get(s, 0) for s in strings])
+        (pool,) = struct.unpack_from("<I", axml, 12)
+        chunk = struct.pack("<HHI", 0x0180, 8, 8 + len(resources)) + resources
+        for name in wanted:
+            axml = axml.replace(name.encode() + b"\0", b"?" * len(name) + b"\0")
+        mapped = axml[:8 + pool] + chunk + axml[8 + pool:]
+        mapped = mapped[:4] + struct.pack("<I", len(mapped)) + mapped[8:]
+        files = library_files()
+        self.assertEqual(make_image.Device(set(files), files.__getitem__).context(mapped),
+                         f"PCL[]{{{self.LEGACY}}}")
 
 
 class CompiledSystemAppTests(unittest.TestCase):
@@ -6188,8 +6298,6 @@ class CompiledSystemAppTests(unittest.TestCase):
         self.assertEqual(make_image.oat_files(make_image.SETTINGS_APP), (
             "SYSTEM_EXT/priv-app/Settings/oat/x86_64/Settings.odex",
             "SYSTEM_EXT/priv-app/Settings/oat/x86_64/Settings.vdex"))
-        self.assertEqual(make_image.factory_odex(make_image.SETTINGS_APP),
-                         "SYSTEM_OTHER/system_ext/priv-app/Settings/oat/x86_64/Settings.odex")
         self.assertEqual(make_image.device_path("PRODUCT/app/webview/webview.apk"),
                          "/product/app/webview/webview.apk")
 
@@ -6258,15 +6366,17 @@ class CompiledSystemAppTests(unittest.TestCase):
             ["/system/framework/boot.art"], ("PCL[]", "PCL[]"), "speed-profile", profile="/o/D.prof")
         self.assertIn("--profile-file=/o/D.prof", with_profile)
 
-    def _image(self, apk, odex, vdex, framework_checksums="i;2/cb8fc4a6:i;2/f8c5165e", factory=SETTINGS_CONTEXT):
+    LIBRARIES = [("org.apache.http.legacy", True), ("androidx.window.extensions", False)]
+
+    def _image(self, apk, odex, vdex, framework_checksums="i;2/cb8fc4a6:i;2/f8c5165e"):
         buffer = io.BytesIO()
         odex_name, vdex_name = make_image.oat_files(make_image.SETTINGS_APP)
         with zipfile.ZipFile(buffer, "w") as z:
             z.writestr(make_image.SETTINGS_APP, apk)
             z.writestr(make_image.FRAMEWORK_ODEX, fake_odex(**{
                 "bootclasspath": BOOTCLASSPATH, "bootclasspath-checksums": framework_checksums}))
-            z.writestr(make_image.factory_odex(make_image.SETTINGS_APP), fake_odex(classpath=factory, **{
-                "compiler-filter": "verify"}))
+            for name, data in library_files().items():
+                z.writestr(name, data)
             if odex is not None:
                 z.writestr(odex_name, odex)
             if vdex is not None:
@@ -6279,23 +6389,23 @@ class CompiledSystemAppTests(unittest.TestCase):
                             "compilation-reason": "prebuilt"})
 
     def test_fr5_check_accepts_settings_compiled_for_its_own_dex(self):
-        apk = fake_apk(b"dex\n035\0edited", b"dex\n035\0two")
+        apk = fake_apk(b"dex\n035\0edited", b"dex\n035\0two", libraries=self.LIBRARIES)
         vdex = fake_vdex(make_image.apk_dex_checksums(apk))
         self.assertEqual(make_image.compiled_app_problems(self._image(apk, self._settings_odex(), vdex)), [])
 
     def test_fr5_check_rejects_settings_without_an_odex(self):
-        apk = fake_apk(b"dex\n035\0edited")
+        apk = fake_apk(b"dex\n035\0edited", libraries=self.LIBRARIES)
         problems = make_image.compiled_app_problems(self._image(apk, None, None))
         self.assertTrue(any("not compiled" in p for p in problems), problems)
 
     def test_fr5_check_rejects_an_odex_made_for_the_unedited_dex(self):
-        apk = fake_apk(b"dex\n035\0edited")
+        apk = fake_apk(b"dex\n035\0edited", libraries=self.LIBRARIES)
         vdex = fake_vdex([zlib.crc32(b"dex\n035\0original")])
         problems = make_image.compiled_app_problems(self._image(apk, self._settings_odex(), vdex))
         self.assertTrue(any("dex checksums" in p for p in problems), problems)
 
     def test_fr5_check_rejects_verify_another_boot_image_or_other_libraries(self):
-        apk = fake_apk(b"dex\n035\0edited")
+        apk = fake_apk(b"dex\n035\0edited", libraries=self.LIBRARIES)
         vdex = fake_vdex(make_image.apk_dex_checksums(apk))
         for odex, words in [
             (self._settings_odex(filter="verify"), "not speed"),
@@ -8036,14 +8146,21 @@ class PublishedOdexTests(unittest.TestCase):
             BOOTCLASSPATH, ["/system/framework/boot.art"], ("PCL[]", "PCL[]"), "speed", app_image="/o/KeyChain.art")
         self.assertIn("--app-image-file=/o/KeyChain.art", cmd)
         self.assertIn("--compiler-filter=speed", cmd)
+        # So is one whose odex names other libraries than Android loads the app with.
+        other = self.record(self.published(PUBLISHED_KEYCHAIN))
+        other.update(library_files())
+        other[PUBLISHED_KEYCHAIN] = fake_apk(b"dex\n035\0keychain", libraries=WINDOW_LIBRARIES)
+        self.assertEqual(make_image.compile_jobs(other, other.__getitem__), [
+            (PUBLISHED_KEYCHAIN, "speed", f"PCL[]{{{SharedLibraryTests.EXTENSIONS}#{SharedLibraryTests.SIDECAR}}}",
+             False)])
         # The apps users open come first, with their own filters.
         settings = {make_image.SETTINGS_APP: fake_apk(b"dex\n035\0settings")}
         self.assertEqual(make_image.compile_jobs(settings, lambda n: settings[n]),
                          [(make_image.SETTINGS_APP, None, make_image.DEFAULT_CLASS_LOADER_CONTEXT, False)])
 
     def test_fr5_the_apps_whose_dex_is_edited_are_compiled_after_the_edits(self):
-        # Their published odex, in system_other, was made for the unedited dex; dex2oat
-        # verifies the edited methods as it compiles them.
+        # Their published odex was made for the unedited dex; dex2oat verifies the edited
+        # methods as it compiles them.
         for apk in make_image.EDITED_APPS:
             self.assertIn(apk, make_image.COMPILED_APPS)
         self.assertIn(make_image.SETTINGS_APP, make_image.EDITED_APPS)
@@ -10425,7 +10542,7 @@ class BootImageTests(unittest.TestCase):
         apk = "PRODUCT/app/webview/webview.apk"
         self.assertIn(apk, make_image.COMPILED_APPS)
         files = {
-            apk: fake_dex_jar(b"dex\n035\0webview"),
+            apk: fake_apk(b"dex\n035\0webview"),
             make_image.PREBUILT_OAT_RECORD: json.dumps({apk: {
                 "files": [f"PRODUCT/app/webview/oat/{self.ISA}/webview.odex",
                           f"PRODUCT/app/webview/oat/{self.ISA}/webview.vdex",
