@@ -10,7 +10,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 
 use dsx_hal::graphics_link::{Record, DROP_PIECE, GROW_PIECE, PIECE, READY, TABLE};
-use dsx_hal::graphics_memory::{TABLE_UNIT_BYTES, UNIT_TABLE_BYTES};
+use dsx_hal::graphics_memory::{cap_layout_bytes, data_window, TABLE_UNIT_BYTES, UNIT_TABLE_BYTES};
 use dsx_hal::lent_graphics::{
     host::Files, GrowPiece, GrowTable, LentGraphics, ShrinkPiece, ShrinkTable,
 };
@@ -59,6 +59,32 @@ unsafe extern "C" fn set_shared_memory(
         context: context as usize,
     });
     0
+}
+
+/// The window's length and the cap a capped renderer's allocator was given.
+static CAPPED: Mutex<Option<(u64, u64)>> = Mutex::new(None);
+
+#[allow(clippy::too_many_arguments)]
+unsafe extern "C" fn set_capped_memory(
+    _table: *mut u8,
+    _table_len: u64,
+    _slots: *mut u8,
+    _slots_len: u64,
+    _units: u64,
+    _window: *mut u8,
+    window_len: u64,
+    cap: u64,
+    _offsets: *const u64,
+    _lengths: *const u64,
+    _pieces: u32,
+    _grow: Option<GrowPiece>,
+    _shrink: Option<ShrinkPiece>,
+    _grow_table: Option<GrowTable>,
+    _shrink_table: Option<ShrinkTable>,
+    _context: *mut c_void,
+) -> c_int {
+    *CAPPED.lock().unwrap() = Some((window_len, cap));
+    -1
 }
 
 /// A file of `length` bytes of zeros that only this test has.
@@ -189,4 +215,25 @@ fn pr7_the_renderer_and_the_guest_kernel_have_the_same_graphics_memory_on_posix_
     assert_eq!((dropped.what, dropped.a), (DROP_PIECE, offset));
     drop(requests);
     following.join().unwrap().unwrap();
+}
+
+/// With a cap, the window is the one that holds the cap's layout, so a grant under the cap always
+/// finds a place in it, and the renderer's allocator is told the cap it refuses past.
+#[test]
+fn pr7_a_capped_window_holds_the_layout_of_the_cap() {
+    let (cap, host) = (512 << 20, 8 << 30);
+    let graphics = LentGraphics::<Files>::new(set_capped_memory, cap, host, Arc::new(|_: &str| {}));
+    let (mut kernel, renderer) = UnixStream::pair().unwrap();
+    let served = std::thread::spawn(move || {
+        graphics.connection(renderer, |stream| Ok(Box::new(stream.try_clone()?)))
+    });
+    let table = file("capped-table", TABLE_UNIT_BYTES);
+    let backs = Record::new(TABLE, 0, 0, 0);
+    lend(&mut kernel, &table, TABLE_UNIT_BYTES, backs);
+    served.join().unwrap().unwrap_err();
+    let (window, told) = CAPPED.lock().unwrap().expect("the allocator is told");
+    assert_eq!(told, cap);
+    assert_eq!(window, data_window(Some(512), host).unwrap().window_bytes);
+    assert!(window >= cap_layout_bytes(cap).unwrap());
+    assert_ne!(window, data_window(None, host).unwrap().window_bytes);
 }
