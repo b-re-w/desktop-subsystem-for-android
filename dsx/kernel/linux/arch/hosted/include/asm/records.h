@@ -7,4 +7,7 @@ struct page;
 unsigned long hosted_records_give_back(struct page *page, unsigned int order);
 void hosted_records_ready(struct page *page, unsigned int order);
 
+/* The bytes of the tables the kernel made at its start for all its memory. Gone after it. */
+extern unsigned long hosted_tables_size;
+
 #endif

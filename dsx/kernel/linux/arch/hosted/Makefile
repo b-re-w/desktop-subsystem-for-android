@@ -86,6 +86,9 @@ ifdef CONFIG_HOSTED_DISK
 LDFLAGS_vmlinux += --wrap=dax_copy_to_iter
 endif
 
+# The tables whose size follows the memory are sized for what the kernel uses, in mm/init.c.
+LDFLAGS_vmlinux += --wrap=alloc_large_system_hash
+
 # Free blocks that page reporting takes off the allocator's lists, and puts back, are counted in
 # mm/report.c, so that an allocation which finds no memory waits for them.
 ifdef CONFIG_PAGE_REPORTING

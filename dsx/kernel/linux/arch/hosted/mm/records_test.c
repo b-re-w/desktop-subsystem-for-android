@@ -2,7 +2,8 @@
 /*
  * The kernel has all its memory from the start, and the records of a free block of it go back
  * to the host: the host takes them, and an allocation then finds records that say the pages
- * are new, whatever the host left in them.
+ * are new, whatever the host left in them. The tables the kernel makes once for all its memory
+ * do not grow with it past a few MiB.
  */
 
 #include <linux/gfp.h>
@@ -49,8 +50,11 @@ static int __init records_test(void)
 	if (wrong)
 		failed = true;
 	__free_pages(page, order);
-	pr_info("hosted_memory: %s: %lu of %lu pages at the start, %lu of %lu record pages given back, %lu records wrong\n",
-		failed ? "FAILED" : "PASSED", max_pfn, all, given, wanted, wrong);
+	if (!hosted_tables_size || hosted_tables_size > 8 * SZ_1M)
+		failed = true;
+	pr_info("hosted_memory: %s: %lu of %lu pages at the start, %lu of %lu record pages given back, %lu records wrong, %lu bytes of tables\n",
+		failed ? "FAILED" : "PASSED", max_pfn, all, given, wanted, wrong,
+		hosted_tables_size);
 	return 0;
 }
 late_initcall(records_test);
