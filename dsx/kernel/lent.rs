@@ -23,12 +23,11 @@
 //! ever in a piece the program still holds.
 //!
 //! The head, with every number in eight bytes, lowest byte first: [`HEAD`], how many bytes of
-//! memory (0 for none), the access (1 for reading, 2 for reading and writing), how many pieces,
-//! for each piece, in order, its handle in the kernel's process, and then for each piece, in the
-//! same order, its place in the kernel's memory. The places let the program say which of the
-//! kernel's pages it shows where, when the host counts each page that processes share once.
+//! memory (0 for none), the access (1 for reading, 2 for reading and writing), how many pieces, and
+//! for each piece, in order, its handle in the kernel's process.
 //!
-//! On Linux each connection's memory is one file of the host's own (a memfd) that holds its
+//! On Linux and macOS each connection's memory is one file of the host's own that exists only in
+//! memory (a memfd, or a shared memory object whose name is taken away at once) and holds its
 //! pieces one after another, and the kernel's process maps it in place of its own pages there. The
 //! file comes with the head's first byte, as a descriptor the socket carries, and each piece's
 //! handle is where the piece is in that file.
@@ -41,28 +40,28 @@ use std::io::{self, Read};
 #[cfg(windows)]
 #[path = "lent.mingw.rs"]
 mod host;
-#[cfg(target_os = "linux")]
-#[path = "lent.linux.rs"]
+#[cfg(unix)]
+#[path = "lent.posix.rs"]
 mod host;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub use host::lend_file;
 #[cfg(windows)]
 pub use host::{lend_sections, take};
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, unix))]
 pub use host::{Pieces, Stream, Taken};
 
 /// Takes the memory the kernel gives on `stream`, a connection a program of the host accepted,
 /// and maps it side by side: reads the kernel's head, takes the pieces it names and says
 /// [`TAKEN`]. `None` when the head says there is no memory. Nothing else may be read from or
 /// written to the stream before.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, unix))]
 pub fn receive<S: Stream + ?Sized>(stream: &mut S) -> io::Result<Option<Taken>> {
     receive_pieces(stream)?.map(Pieces::map).transpose()
 }
 
 /// As [`receive`], but leaves the pieces unmapped, for a program that maps each one where it
 /// wants it ([`Pieces`]).
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, unix))]
 pub fn receive_pieces<S: Stream + ?Sized>(stream: &mut S) -> io::Result<Option<Pieces>> {
     let Some((head, given)) = host::read_head(stream)? else {
         return Ok(None);
@@ -117,7 +116,7 @@ impl Access {
 }
 
 /// The first eight bytes of the kernel's head.
-pub const HEAD: [u8; 8] = *b"DSXLMEM2";
+pub const HEAD: [u8; 8] = *b"DSXLMEM1";
 
 /// What the program of the host says once it has taken the pieces, before anything it sends.
 pub const TAKEN: [u8; 8] = *b"DSXLTOOK";
@@ -136,8 +135,6 @@ pub struct Head {
     pub access: Access,
     /// Each piece's handle in the kernel's process, in their order.
     pub handles: Vec<u64>,
-    /// Each piece's place in the kernel's memory, in the same order.
-    pub places: Vec<u64>,
 }
 
 impl Head {
@@ -151,12 +148,12 @@ impl Head {
 
     /// The head as it goes over the connection.
     pub fn encode(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(HEAD_LEN + 16 * self.handles.len());
+        let mut bytes = Vec::with_capacity(HEAD_LEN + 8 * self.handles.len());
         bytes.extend_from_slice(&HEAD);
         for word in [self.length, self.access.word(), self.handles.len() as u64] {
             bytes.extend_from_slice(&word.to_le_bytes());
         }
-        for word in self.handles.iter().chain(&self.places) {
+        for word in &self.handles {
             bytes.extend_from_slice(&word.to_le_bytes());
         }
         bytes
@@ -196,18 +193,16 @@ impl Head {
                 "a head that names more memory than its pieces hold",
             ));
         }
-        let mut words = vec![0u8; 16 * count];
-        from.read_exact(&mut words)?;
-        let mut words = words
+        let mut handles = vec![0u8; 8 * count];
+        from.read_exact(&mut handles)?;
+        let handles = handles
             .chunks_exact(8)
-            .map(|word| u64::from_le_bytes(word.try_into().expect("8 bytes")));
-        let handles = words.by_ref().take(count).collect();
-        let places = words.collect();
+            .map(|word| u64::from_le_bytes(word.try_into().expect("8 bytes")))
+            .collect();
         Ok(Some(Head {
             length,
             access,
             handles,
-            places,
         }))
     }
 }
@@ -219,7 +214,7 @@ pub trait Lent: Send {
     fn values(&self) -> &[u64];
 
     /// The file that holds the pieces, which goes with the head's first byte, where a piece is
-    /// no object of its own (Linux).
+    /// no object of its own (Linux and macOS).
     #[cfg(unix)]
     fn file(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
         None

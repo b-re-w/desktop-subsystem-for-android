@@ -10,6 +10,7 @@
 mod spent;
 
 use super::{end_with, live, word_op, Failure, EXTENDED_MOST, FAILED};
+use crate::priority::Ahead;
 use crate::registers;
 use crate::socket::HostSocket;
 use crate::Start;
@@ -18,8 +19,10 @@ use dsx_kernel::spaces::WORD_LOAD;
 use dsx_memory::{AddressSpace, Changes, Pool, VIEW};
 use dsx_syscall::{Channel, Compartment, Reply, Request, Stops, SyscallTrap};
 use spent::{clock, Applying, Asked, Spent, Timed};
+use std::collections::BTreeMap;
 use std::io::BufRead;
-use std::sync::atomic::AtomicU32;
+use std::os::windows::io::{AsHandle, BorrowedHandle, OwnedHandle};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -156,6 +159,8 @@ struct Process {
     /// takes the queued changes and applies them under the one lock, so they are applied in
     /// the order the kernel made them.
     memory: Mutex<(AddressSpace, Changes)>,
+    /// The threads that run the guest's code, by their places in the compartment.
+    seated: Mutex<BTreeMap<usize, Seated>>,
     /// The kernel's memory, where it has a thread's extended state written and read.
     pool: Arc<Pool>,
     /// What applying them was made of, in a build that says where the time goes.
@@ -164,7 +169,72 @@ struct Process {
     spent: Mutex<Spent>,
 }
 
+/// A thread that runs the guest's code, as the one that stops it reaches it.
+struct Seated {
+    thread: OwnedHandle,
+    /// It was made to run ahead ([`Ahead::other`]), until the kernel's answer to its request.
+    ahead: Arc<AtomicBool>,
+}
+
+/// A thread's place among the [`Process::seated`] ones, until the thread is done.
+struct Seat<'a> {
+    process: &'a Process,
+    place: usize,
+    ahead: Arc<AtomicBool>,
+}
+
+impl Seat<'_> {
+    /// The kernel has the thread's request and answered it: nothing waits for the thread more.
+    fn over(&self) {
+        if self.ahead.load(Ordering::Acquire) {
+            self.ahead.store(false, Ordering::Release);
+            Ahead::over();
+        }
+    }
+}
+
+impl Drop for Seat<'_> {
+    fn drop(&mut self) {
+        self.process.seated().remove(&self.place);
+    }
+}
+
 impl Process {
+    fn seated(&self) -> MutexGuard<'_, BTreeMap<usize, Seated>> {
+        self.seated.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    /// The calling thread runs the guest's code at `place` from now on.
+    fn seat(&self, place: usize) -> std::io::Result<Seat<'_>> {
+        // SAFETY: the handle stands for the calling thread, for as long as this runs.
+        let current = unsafe {
+            use windows_sys::Win32::System::Threading::GetCurrentThread;
+            BorrowedHandle::borrow_raw(GetCurrentThread() as _)
+        };
+        let ahead = Arc::new(AtomicBool::new(false));
+        let seated = Seated {
+            thread: current.try_clone_to_owned()?,
+            ahead: ahead.clone(),
+        };
+        self.seated().insert(place, seated);
+        Ok(Seat {
+            process: self,
+            place,
+            ahead,
+        })
+    }
+
+    /// Takes the thread at `place` out of its code. The kernel's processor waits for it to say
+    /// so, so it runs ahead until then where its process is a low one.
+    fn stop(&self, place: usize) -> Result<(), dsx_syscall::Error> {
+        if let Some(seated) = self.seated().get(&place) {
+            if Ahead::other(seated.thread.as_handle()) {
+                seated.ahead.store(true, Ordering::Release);
+            }
+        }
+        self.compartment.stop(place)
+    }
+
     fn applying(&self) -> MutexGuard<'_, Applying> {
         self.applying
             .lock()
@@ -190,26 +260,9 @@ impl Process {
         // Not under the other lock: a thread that applies changes takes that one inside this.
         let pieces = {
             let memory = self.memory.lock().unwrap_or_else(|held| held.into_inner());
-            self.pool.views().len() + memory.0.views().len()
+            self.pool.shown_pieces() + memory.0.file_views()
         };
         self.spent().say(&self.applying(), pieces);
-    }
-
-    /// Writes where this process shows the kernel's memory and host files to the pipe the
-    /// kernel's process gave it as `pipe`, and closes it. A pipe that breaks is the kernel's to
-    /// notice: the process goes on.
-    fn tell_views(&self, pipe: usize) {
-        use std::io::Write;
-        // SAFETY: the kernel's process gave this process the handle, for this alone.
-        let mut pipe = unsafe { names::open(pipe) };
-        let mut views = self.pool.views();
-        views.extend(
-            (self.memory.lock().unwrap_or_else(|held| held.into_inner()))
-                .0
-                .views(),
-        );
-        let views = dsx_memory::views::joined(views);
-        let _ = pipe.write_all(&dsx_memory::views::encode(&views));
     }
 
     /// Applies the changes the kernel queued, for code that runs or is about to.
@@ -225,6 +278,10 @@ impl Process {
     fn apply_as_it_is(&self, began: Option<Instant>) -> Result<(), Failure> {
         let mut memory = self.memory.lock().unwrap_or_else(|held| held.into_inner());
         let (space, changes) = &mut *memory;
+        // Whoever else applies changes waits for this, and the kernel for them.
+        let _ahead = (changes.written() != changes.applied())
+            .then(Ahead::now)
+            .flatten();
         if !cfg!(feature = "settle-dump") {
             return Ok(changes.apply(|taken| space.apply(&self.compartment, taken))?);
         }
@@ -281,6 +338,7 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
             AddressSpace::with_own(pool.clone(), (start.own_at != 0).then_some(start.own_at)),
             changes,
         )),
+        seated: Mutex::default(),
         pool,
         applying: Mutex::default(),
         spent: Mutex::default(),
@@ -295,21 +353,24 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
     std::thread::Builder::new()
         .name("stops".into())
         .stack_size(HOST_STACK)
-        .spawn(move || loop {
-            let (places, apply) = stops.next();
-            for place in places {
-                if let Err(error) = asked.compartment.stop(place) {
-                    // The kernel waits to hear from a thread that this process cannot stop.
-                    eprintln!("the guest process cannot run: {error}");
-                    std::process::exit(FAILED)
+        .spawn(move || {
+            Ahead::always();
+            loop {
+                let (places, apply) = stops.next();
+                for place in places {
+                    if let Err(error) = asked.stop(place) {
+                        // The kernel waits to hear from a thread that this process cannot stop.
+                        eprintln!("the guest process cannot run: {error}");
+                        std::process::exit(FAILED)
+                    }
                 }
-            }
-            if apply {
-                let applied = asked.apply_as_it_is(clock());
-                asked.compartment.fold();
-                if let Err(error) = applied {
-                    eprintln!("the guest process cannot run: {error}");
-                    std::process::exit(FAILED)
+                if apply {
+                    let applied = asked.apply_as_it_is(clock());
+                    asked.compartment.fold();
+                    if let Err(error) = applied {
+                        eprintln!("the guest process cannot run: {error}");
+                        std::process::exit(FAILED)
+                    }
                 }
             }
         })?;
@@ -320,6 +381,7 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
         .name("threads".into())
         .stack_size(HOST_STACK)
         .spawn(move || {
+            Ahead::always();
             let making = std::time::Instant::now();
             if let Err(error) = starts.compartment.awake() {
                 eprintln!("the guest process cannot run: {error}");
@@ -369,10 +431,6 @@ fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
                 proxy::answer(pipe);
                 Ok(())
             }
-            Some(Reply::Views(pipe)) => {
-                starts.tell_views(pipe);
-                Ok(())
-            }
             Some(other) => Err(format!("the kernel asked the control for {other:?}").into()),
             // The kernel's process is gone: there is nothing this process can do alone.
             None => std::process::exit(FAILED),
@@ -411,6 +469,7 @@ fn thread(
     let step = Instant::now();
     let seat = compartment.seat()?;
     let seated = step.elapsed();
+    let place = process.seat(seat.place())?;
 
     // The last thread that began to wait finds that the others wait for as long already. A wait
     // may end a little early, so this does not ask for all of it.
@@ -454,6 +513,7 @@ fn thread(
         let applying = clock();
         process.apply()?;
         spent.applied(applying);
+        place.over();
         match reply {
             Reply::Return(result) => registers::set_result(thread, result)?,
             Reply::Resume => {}
@@ -559,7 +619,6 @@ fn thread(
             Reply::Spawn(_) => return Err("the kernel asked a thread to start another".into()),
             Reply::Names(_) => return Err("the kernel asked a thread for names".into()),
             Reply::Proxy(_) => return Err("the kernel asked a thread for a way".into()),
-            Reply::Views(_) => return Err("the kernel asked a thread for its views".into()),
             Reply::Release(_) => return Err("the kernel asked a thread to let go of pages".into()),
             // Only a host whose kernel is Linux runs a guest's code with no compartment, where the
             // host's kernel carries out calls and holds descriptors of the guest's.

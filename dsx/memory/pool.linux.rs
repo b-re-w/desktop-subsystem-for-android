@@ -10,13 +10,43 @@
 
 use crate::{PAGE, VIEW};
 use std::io::{Error, ErrorKind, Result};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// What a piece of the room shows, in one word: the file's descriptor plus one (so that 0 is
 /// nothing) in the high half, and where in the file the piece begins, in pieces, in the low half.
 fn shown_word(file: u32, from: u64) -> u64 {
     ((u64::from(file) + 1) << 32) | (from / VIEW)
+}
+
+/// A new file of `len` bytes of zeros that exists only in memory and has no name, for pieces the
+/// pool lends (`Pool::lend`): this process's own descriptor of it, and one to give away, which
+/// only reads unless `write` says so. It takes memory only for the pages that are touched.
+pub(crate) fn lent_file(len: u64, write: bool) -> Result<(OwnedFd, OwnedFd)> {
+    // SAFETY: a name that ends in a zero byte, and plain flags.
+    let file = unsafe { libc::memfd_create(c"lent".as_ptr(), libc::MFD_CLOEXEC) };
+    if file < 0 {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: a descriptor made above that nothing else owns.
+    let file = unsafe { OwnedFd::from_raw_fd(file) };
+    // SAFETY: the file made above.
+    if unsafe { libc::ftruncate(file.as_raw_fd(), len as libc::off_t) } != 0 {
+        return Err(Error::last_os_error());
+    }
+    if write {
+        let given = file.try_clone()?;
+        return Ok((file, given));
+    }
+    // A descriptor of the same file that may not write: opened anew, for reading.
+    let path = format!("/proc/self/fd/{}\0", file.as_raw_fd());
+    // SAFETY: a path that ends in a zero byte, and plain flags.
+    let reads = unsafe { libc::open(path.as_ptr().cast(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    if reads < 0 {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: a descriptor made above that nothing else owns.
+    Ok((file, unsafe { OwnedFd::from_raw_fd(reads) }))
 }
 
 pub(crate) struct Section {
@@ -113,29 +143,10 @@ unsafe impl Sync for Section {}
 
 impl Section {
     pub(crate) fn create(len: u64, room: u64, block: u64) -> Result<Self> {
-        // No name in any file system, and closed in a program this process starts: a guest
-        // process is given a descriptor of its own.
-        let name = c"pool".as_ptr();
-        // The file may hold code, said outright where the host knows the flag. A host from
-        // before the flag refuses it and allows code anyway.
-        // SAFETY: the name is a string that ends in a zero byte; the flags are plain values.
-        let mut file = unsafe { libc::memfd_create(name, libc::MFD_CLOEXEC | libc::MFD_EXEC) };
-        if file < 0 && Error::last_os_error().raw_os_error() == Some(libc::EINVAL) {
-            // SAFETY: as above.
-            file = unsafe { libc::memfd_create(name, libc::MFD_CLOEXEC) };
-        }
-        if file < 0 {
-            return Err(Error::last_os_error());
-        }
-        // SAFETY: the descriptor was made above and is this function's own.
-        if unsafe { libc::ftruncate(file, len as libc::off_t) } != 0 {
-            let error = Error::last_os_error();
-            // SAFETY: the descriptor is this function's to close on failure.
-            unsafe { libc::close(file) };
-            return Err(error);
-        }
+        // A guest process is given a descriptor of its own, and may not change the length.
+        let file = crate::fixed_file(c"pool", len, true)?;
         // SAFETY: the descriptor is owned by the result.
-        unsafe { Self::map(file, len, room, Some(block)) }
+        unsafe { Self::map(file.into_raw_fd(), len, room, Some(block)) }
     }
 
     /// # Safety
@@ -459,13 +470,18 @@ impl Section {
         None
     }
 
-    pub(crate) fn committed_pieces(&self) -> Vec<u64> {
-        Vec::new()
+    /// The file is memory alone, so its blocks are the pages it has: those written or read and
+    /// not given back since.
+    pub(crate) fn taken(&self) -> Option<u64> {
+        // SAFETY: the structure is plain data, and zero is a valid value of it.
+        let mut about: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: the descriptor is the pool's own, and `about` is room for the answer.
+        (unsafe { libc::fstat(self.file.as_raw_fd(), &mut about) } == 0)
+            .then_some(about.st_blocks as u64 * 512)
     }
 
-    /// Where this process shows pages of the pool: all of it, from the pool's file.
-    pub(crate) fn shown_parts(&self) -> Vec<(u64, u64)> {
-        vec![(0, self.len as u64)]
+    pub(crate) fn committed_pieces(&self) -> Vec<u64> {
+        Vec::new()
     }
 
     pub(crate) fn shut(&self, at: u64, len: u64, shut: bool) -> Result<()> {

@@ -38,22 +38,28 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::windows::io::FromRawHandle;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
+use dsa_host_core::boot_signs::BootSigns;
+use dsa_host_core::graphics_memory::{data_window, DataWindow};
 use dsa_host_core::host_keys::Secret;
-use dsa_host_core::kernel_launch::{KernelEnd, KernelLink, KernelOffers, KernelStart};
+use dsa_host_core::host_virtualization::HostVirtualization;
+use dsa_host_core::kernel_launch::{KernelLink, KernelOffers, KernelOrders, KernelStart};
+use dsa_host_core::kernel_record::KernelRecord;
 use dsa_host_core::kernel_shares::{KernelShares, KernelSharing};
-use dsa_host_core::session::{GuestExit, GuestLauncher};
-use dsa_host_core::start_failure::FailureSide;
+use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall, MemoryResizer};
+use dsa_host_core::start_failure::{cannot_run_programs, FailureSide};
 use dsa_host_core::vsock_ports::device;
 use dsa_protocol::auth::BootSecret;
+use dsx_memory::host_facts::HostFacts;
 use dsx_process::contain::{Contained, Container, Reachable};
+use dsx_process::hypervisor::Unusable;
 use dsx_process::sign::Signing;
 use windows_sys::Win32::System::Pipes::CreatePipe;
 
-use crate::console_log::{boot_header, ConsoleLog};
+use crate::console_log::{boot_header, ConsoleFile, ConsoleLog, BOOT_WORDS};
 use crate::guest_address::{kernel_container, passing_listener, pipe_name, GuestAddress};
 use crate::guest_listener::GuestSlot;
 use crate::guid::Guid;
@@ -89,15 +95,18 @@ const LINK_MEMORY: [(&str, &str); 2] =
 /// user sets there.
 pub const APP_AUDIO: &str = "app-audio";
 
+/// The service's channel to the kernel's process that says where Android's apps listen for
+/// connections, each time that changes.
+pub const LISTENING_PORTS: &str = "listening-ports";
+
 /// Where the kernel's process asks the service for the files of the user's shared folders.
 const SHARES: &str = "shares";
 
 pub use dsa_host_core::kernel_launch::KernelFolder;
 
-/// The service's channel to the kernel's process that asks, when the user's memory is counted,
-/// where the kernel's process and the guest's processes show memory they share, so that each
-/// such page is counted once.
-pub const MEMORY_VIEWS: &str = "memory-views";
+/// The service's channel to the kernel's process that asks what Android's memory is, when the
+/// user's memory is counted.
+pub const KERNEL_MEMORY: &str = "kernel-memory";
 
 /// The guest one start boots: its kernel and command line, and the memory and processors it
 /// sees.
@@ -115,6 +124,8 @@ pub struct KernelGuest {
     pub processors: u32,
     /// The version of the image this start boots.
     pub image_version: Option<String>,
+    /// The add-ons this start attaches.
+    pub addons: dsa_host_core::addon_disk::AttachedAddons,
 }
 
 /// Supplies more bootconfig lines (`key = "value"`) for each start of the guest.
@@ -158,26 +169,27 @@ pub struct KernelLauncher {
     data_disk_key: Option<DataDiskKey>,
     /// The user's folders their Android may show: none, and it shows none.
     shares: Option<Arc<KernelShares>>,
+    /// The graphics memory the guest may lend the renderer, with the cap the settings put on it:
+    /// none, and it lends none.
+    graphics: Option<DataWindow>,
     /// `dsa-kernel.exe`.
     program: PathBuf,
     /// `dsa-process.exe`, the program of each of Android's processes.
     guest_program: PathBuf,
-    console_log: PathBuf,
+    console: ConsoleFile,
     boot_dir: PathBuf,
     slot: GuestSlot,
+    /// What the kernel that runs is told.
+    orders: KernelOrders,
     running: Option<Running>,
-    /// What the last finished boot's console says, for a start that failed.
-    report: Option<String>,
-    /// Whether the last start got as far as running the kernel.
-    started: bool,
+    /// What the boots showed, for a start that fails or is late.
+    record: KernelRecord,
+    /// Says whether this computer can run Android's programs now, before each start.
+    hypervisor: fn() -> Result<(), Unusable>,
 }
 
 struct Running {
-    /// What the kernel reads: its end is the machine's power button.
-    power_button: Option<File>,
     kernel: Arc<Contained>,
-    watch: Arc<KernelEnd>,
-    console: Arc<Mutex<ConsoleLog>>,
     /// What opens the files of the user's shared folders for the kernel, as long as it runs.
     _sharing: Option<KernelSharing>,
     /// What makes the user's sign-in for a proxy that asks for it, as long as the kernel runs.
@@ -187,10 +199,6 @@ struct Running {
     _reachable: Reachable,
     /// What lets the container into the folders it needs, taken back when this goes.
     _admitted: Admitted,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The folders a container was let into, which are closed to it again when this is dropped, but
@@ -289,11 +297,14 @@ fn new_id() -> Result<Guid, String> {
 }
 
 /// The programs of the host the guest connects to, each with the pipe it listens on and what it
-/// may do with the memory its connections make.
-fn links(id: Guid, by_service: bool) -> Vec<KernelLink> {
+/// may do with the memory its connections make. Without `graphics_memory` the guest has no
+/// graphics memory to lend: its kernel refuses that device, and apps' host-visible memory is
+/// copied through the graphics stream.
+fn links(id: Guid, by_service: bool, graphics_memory: bool) -> Vec<KernelLink> {
     (SERVICE_DEVICES.map(|device| (device, by_service)))
         .into_iter()
         .chain(USER_DEVICES.map(|device| (device, false)))
+        .filter(|(device, _)| graphics_memory || *device != device::GRAPHICS_MEMORY)
         .map(|(device, by_service)| KernelLink {
             device,
             place: crate::pipe::pipe_path(&pipe_name(id, device)),
@@ -304,6 +315,14 @@ fn links(id: Guid, by_service: bool) -> Vec<KernelLink> {
                 .map(|(_, access)| *access),
         })
         .collect()
+}
+
+/// The graphics memory a guest may lend the renderer for a setting of `mb` MiB, on this computer.
+fn graphics_window(mb: Option<u64>) -> Option<DataWindow> {
+    let host_bytes = crate::power::ComputerFacts
+        .physical_memory_kb()
+        .map_or(0, |kb| kb.saturating_mul(1024));
+    data_window(mb, host_bytes)
 }
 
 /// The kernel program's arguments for one start.
@@ -317,6 +336,7 @@ fn arguments(
     shares: bool,
     by_service: bool,
     data_disk: bool,
+    graphics_memory: bool,
 ) -> Vec<String> {
     // The devices the kernel's process uses itself, under the names the user knows.
     let identity = dsa_host_core::IDENTITY;
@@ -332,10 +352,14 @@ fn arguments(
             "--app-audio",
             crate::pipe::pipe_path(&pipe_name(id, APP_AUDIO)),
         ),
-        // Where the memory the guest's processes share is shown, asked when memory is counted.
         (
-            "--memory-views",
-            crate::pipe::pipe_path(&pipe_name(id, MEMORY_VIEWS)),
+            "--listening-ports",
+            crate::pipe::pipe_path(&pipe_name(id, LISTENING_PORTS)),
+        ),
+        // What Android's memory is, asked when memory is counted.
+        (
+            "--kernel-memory",
+            crate::pipe::pipe_path(&pipe_name(id, KERNEL_MEMORY)),
         ),
     ];
     dsa_host_core::kernel_launch::arguments(&KernelStart {
@@ -352,7 +376,7 @@ fn arguments(
             place: crate::pipe::pipe_path(&pipe_name(id, SHARES)),
             by_service,
         }),
-        links: &links(id, by_service),
+        links: &links(id, by_service, graphics_memory),
         names: &names,
         data_disk,
     })
@@ -365,7 +389,7 @@ impl KernelLauncher {
         id: &str,
         user: &str,
         process: &KernelProcess,
-        console_log: PathBuf,
+        console: ConsoleFile,
         boot_dir: PathBuf,
         config: KernelConfigSource,
         bootconfig: BootconfigSource,
@@ -378,20 +402,46 @@ impl KernelLauncher {
             prerequisite: None,
             data_disk_key: None,
             shares: None,
+            graphics: graphics_window(None),
             program: process.program.clone(),
             guest_program: process.guest_program(),
-            console_log,
+            console,
             boot_dir,
             slot: GuestSlot::default(),
+            orders: KernelOrders::default(),
             running: None,
-            report: None,
-            started: false,
+            record: KernelRecord::new(BOOT_WORDS),
+            hypervisor: dsx_process::hypervisor::usable,
         }
+    }
+
+    /// What tells the kernel that runs how fast Android works.
+    pub fn orders(&self) -> KernelOrders {
+        self.orders.clone()
+    }
+
+    /// Where whoever reads Android's log while it boots counts what it shows of a late boot.
+    pub fn log_signs(&self) -> Arc<Mutex<BootSigns>> {
+        self.record.log_signs()
+    }
+
+    /// Has `usable` say before each start whether this computer can run Android's programs, as a
+    /// computer of another kind would.
+    pub fn with_hypervisor(mut self, usable: fn() -> Result<(), Unusable>) -> KernelLauncher {
+        self.hypervisor = usable;
+        self
     }
 
     /// Has the data disk's key come from `key` at each start that names that disk.
     pub fn with_data_disk_key(mut self, key: DataDiskKey) -> KernelLauncher {
         self.data_disk_key = Some(key);
+        self
+    }
+
+    /// Has the guest lend the renderer at most `mb` MiB of graphics memory: no cap when `None`,
+    /// and none at all when 0.
+    pub fn with_graphics_cap(mut self, mb: Option<u64>) -> KernelLauncher {
+        self.graphics = graphics_window(mb);
         self
     }
 
@@ -487,6 +537,7 @@ impl KernelLauncher {
             self.shares.is_some(),
             by_service,
             data_disk_key.is_some(),
+            self.graphics.is_some(),
         );
 
         let mut admitted = Admitted::open(&kernel_container(&self.user), &self.user)?;
@@ -526,16 +577,17 @@ impl KernelLauncher {
             vm.image_version.as_deref(),
             arguments.last().map_or("", String::as_str),
         );
-        let console = Arc::new(Mutex::new(ConsoleLog::begin_boot(
-            &self.console_log,
-            &header,
-        )));
+        let console = ConsoleLog::begin_boot(&self.console, &header);
+        // Where the user's apps and their data are.
+        let data = (folders.iter())
+            .find(|folder| folder.writable)
+            .map(|folder| folder.path.clone());
         let no_pipe = |why| format!("the kernel's console could not be made: {why}");
         let (mut printed, output) = pipe().map_err(no_pipe)?;
-        let (input, mut power_button) = pipe().map_err(no_pipe)?;
+        let (input, mut orders) = pipe().map_err(no_pipe)?;
         // The key is the first of the input, which the pipe holds until the kernel reads it.
         if let Some(key) = &data_disk_key {
-            power_button
+            orders
                 .write_all(key.bytes())
                 .map_err(|why| format!("the kernel's input could not be written: {why}"))?;
         }
@@ -550,26 +602,23 @@ impl KernelLauncher {
         };
         // The thread that reads what the kernel prints is there before the program runs, so
         // there is nothing after it that can fail and leave it running with nobody to end it.
-        let watch = Arc::new(KernelEnd::default());
+        let run = self.record.started(console, data);
         let (follow, followed) = std::sync::mpsc::channel::<(Arc<Contained>, BootFolder)>();
-        let reader = {
-            let (watch, console) = (Arc::clone(&watch), Arc::clone(&console));
-            move || {
-                // None comes when the program could not be started.
-                let Ok((kernel, boot)) = followed.recv() else {
-                    return;
-                };
-                let mut boot = Some(boot);
-                let mut bytes = vec![0; 16 * 1024];
-                while let Ok(read @ 1..) = printed.read(&mut bytes) {
-                    // It prints once it has read its first files, and needs them no more.
-                    boot = None;
-                    lock(&console).record(&bytes[..read]);
-                }
-                let code = kernel.wait().map_err(|why| why.to_string());
-                drop(boot);
-                watch.ended(code);
+        let reader = move || {
+            // None comes when the program could not be started.
+            let Ok((kernel, boot)) = followed.recv() else {
+                return;
+            };
+            let mut boot = Some(boot);
+            let mut bytes = vec![0; 16 * 1024];
+            while let Ok(read @ 1..) = printed.read(&mut bytes) {
+                // It prints once it has read its first files, and needs them no more.
+                boot = None;
+                run.printed(&bytes[..read]);
             }
+            let code = kernel.wait().map_err(|why| why.to_string());
+            drop(boot);
+            run.ended(code);
         };
         thread::Builder::new()
             .name("dsa-kernel".into())
@@ -583,14 +632,12 @@ impl KernelLauncher {
         self.slot.set_process(kernel.id());
         // The kernel's end is the only one left to write with, so reading ends when it does.
         drop((input, output));
+        self.orders.begin(orders);
         let kernel = Arc::new(kernel);
         // The thread waits for this alone, so it is there to take it.
         let _ = follow.send((Arc::clone(&kernel), boot));
         Ok(Running {
-            power_button: Some(power_button),
             kernel,
-            watch,
-            console,
             _sharing: sharing,
             _signing: signing,
             _reachable: reachable,
@@ -604,15 +651,18 @@ impl GuestLauncher for KernelLauncher {
         if self.running.is_some() {
             return Err("Android's kernel is already running".into());
         }
-        (self.report, self.started) = (None, false);
+        self.record.starting();
+        // The programs would not even start, and could not say why.
+        (self.hypervisor)().map_err(|why| cannot_run_programs(why, true))?;
         match self.run(secret) {
             Ok(running) => {
                 self.running = Some(running);
-                self.started = true;
                 Ok(())
             }
             Err(why) => {
                 self.slot.set(None);
+                // No kernel ran, so there is nothing to say of one.
+                self.record.starting();
                 Err(why)
             }
         }
@@ -626,11 +676,12 @@ impl GuestLauncher for KernelLauncher {
             .kernel
             .end()
             .map_err(|why| format!("Android's kernel could not be ended: {why}"))?;
-        if !running.watch.wait(timeout.max(CONSOLE_DRAIN)) {
+        if !self.record.wait(timeout.max(CONSOLE_DRAIN)) {
             return Err("Android's kernel has not ended yet".into());
         }
-        self.report = Some(lock(&running.console).failure_report());
+        self.record.stopped();
         self.slot.set(None);
+        self.orders.end();
         self.running = None;
         Ok(())
     }
@@ -661,40 +712,126 @@ impl GuestLauncher for KernelLauncher {
 
     /// The kernel has the image shut Android down, as a VM's shutdown driver does.
     fn ask_power_off(&mut self, _within: Duration) -> Result<(), String> {
-        let running = self.running.as_mut().ok_or("no kernel runs")?;
-        running.power_button = None;
-        Ok(())
+        match self.orders.end() {
+            true => Ok(()),
+            // It was asked already.
+            false if self.running.is_some() => Ok(()),
+            false => Err("no kernel runs".into()),
+        }
+    }
+
+    /// The guest's kernel freezes each group of Android's programs, as it does for Android's own
+    /// app freezer, so no processor of the host runs any of them. Their memory stays theirs.
+    fn freeze(&mut self) -> Result<(), String> {
+        self.orders.freeze()
+    }
+
+    fn thaw(&mut self) -> Result<(), String> {
+        match self.running {
+            Some(_) => self.orders.thaw(),
+            None => Ok(()),
+        }
     }
 
     fn exited(&mut self) -> Option<String> {
-        self.running.as_ref()?.watch.exited()
+        self.record.exited()
     }
 
     fn notify_exit(&mut self, exit: GuestExit) -> bool {
-        let Some(running) = &self.running else {
-            return false;
-        };
-        running.watch.tell(&self.id, exit);
-        true
+        self.record.notify_exit(&self.id, exit)
     }
 
     fn diagnostics(&mut self) -> Option<String> {
-        self.report.clone().or_else(|| {
-            let running = self.running.as_ref()?;
-            Some(lock(&running.console).failure_report())
-        })
+        self.record.diagnostics()
+    }
+
+    fn crash_console(&mut self) -> Option<String> {
+        self.record.crash_console()
     }
 
     fn failure_side(&mut self) -> FailureSide {
-        match self.started {
-            true => FailureSide::Guest,
-            false => FailureSide::Host,
-        }
+        self.record.failure_side()
+    }
+
+    fn host_virtualization(&mut self) -> HostVirtualization {
+        crate::host_virtualization::read()
+    }
+
+    fn explain_stall(&mut self, stall: GuestStall) -> Option<String> {
+        self.record.explain_stall(stall)
+    }
+
+    fn agent_refused_for_keys(&mut self) -> bool {
+        self.record.agent_refused_for_keys()
     }
 
     fn vm_id(&self) -> Option<String> {
         self.slot.get().map(|address| address.to_string())
     }
+
+    /// Its programs' memory is that of this computer's processes, so nothing of it is a region of
+    /// a computer of its own: decoded video stays with the kernel's process, which shows it.
+    fn shared_memory(&self) -> Vec<dsa_protocol::control::GuestSharedMemory> {
+        Vec::new()
+    }
+
+    /// Each document has memory of its own on its link ([`Self::prints_through_links`]).
+    fn print_region(&self) -> Option<Arc<dyn dsa_host_core::video_slots::SharedRegion>> {
+        None
+    }
+
+    /// The renderer lends each piece of graphics memory on a link, and no window is set aside for
+    /// them, of whatever size: so none is unavailable either.
+    fn graphics_memory(
+        &self,
+    ) -> Option<Arc<dyn dsa_host_core::graphics_memory::GraphicsMemoryHost>> {
+        None
+    }
+
+    fn graphics_memory_unavailable(&self) -> Option<String> {
+        None
+    }
+
+    /// What the renderer is told the settings' cap from: it hands out what the guest lends, and
+    /// keeps to the cap itself.
+    fn fixed_graphics_memory(&self) -> Option<DataWindow> {
+        self.graphics
+    }
+
+    /// A start gives the kernel everything it was to have, or fails: no device of a virtual
+    /// machine can end a process that all the others would need, and the disks are the image's own
+    /// files.
+    fn left_out(&self) -> Option<String> {
+        None
+    }
+
+    /// Android's memory is the ordinary memory of its processes: it has no size to set, grows as
+    /// they ask for it and goes back as they let go of it.
+    fn memory_growth(&self) -> Option<Box<dyn dsa_host_core::memory::GuestMemoryGrowth>> {
+        None
+    }
+
+    /// Never asked, as no growth is given ([`Self::memory_growth`]).
+    fn set_memory_mb(&mut self, _mb: u64) -> Result<(), String> {
+        Err("Android's memory is that of its processes and has no size to set".into())
+    }
+
+    fn memory_resizer(&mut self) -> Option<Box<dyn MemoryResizer>> {
+        None
+    }
+
+    fn memory_growth_failed(&mut self, _why: &str) {}
+
+    /// The kernel answers what is free on Android's data disk with what is free on the host's
+    /// volume, each time a program asks. So nothing has to be told, watched or made smaller
+    /// afterwards: the disk's files are the host's own.
+    fn disk_facts(&mut self) -> Option<dsa_host_core::disk_room::DiskFacts> {
+        None
+    }
+
+    fn watch_disk_volume(&mut self, _changed: dsa_host_core::disk_room::VolumeChanged) {}
+
+    fn guest_disk_space(&mut self, _space: &dsa_host_core::disk_room::GuestSpace) {}
 }
 
 #[cfg(test)]
@@ -706,7 +843,7 @@ mod tests {
     #[test]
     fn pr7_the_renderer_and_the_window_manager_take_their_links_memory() {
         let id = new_id().unwrap();
-        let links = links(id, true);
+        let links = links(id, true, true);
         for (device, access) in [(device::GRAPHICS_MEMORY, "write"), (device::PRINT, "read")] {
             let pipe = crate::pipe::pipe_path(&pipe_name(id, device));
             let link = links.iter().find(|link| link.device == device).unwrap();
@@ -719,6 +856,45 @@ mod tests {
         }
         let lent = links.iter().filter(|link| link.memory.is_some());
         assert_eq!(lent.count(), 2, "no other program takes memory");
+    }
+
+    fn launcher(mb: Option<u64>) -> KernelLauncher {
+        KernelLauncher::new(
+            "test",
+            "S-1-5-21-1-2-3-1001",
+            &KernelProcess {
+                program: "dsa-kernel.exe".into(),
+            },
+            ConsoleFile {
+                path: "console.log".into(),
+                user_folder: None,
+            },
+            "boots".into(),
+            Box::new(|| Err("nothing starts".into())),
+            Box::new(|_| String::new()),
+        )
+        .with_graphics_cap(mb)
+    }
+
+    /// The renderer learns the cap from what the launcher answers, and a setting of 0 leaves the
+    /// guest without the link its graphics memory goes over.
+    #[test]
+    fn pr7_the_configured_cap_on_graphics_memory_reaches_the_renderer() {
+        let cap = |mb| launcher(mb).fixed_graphics_memory().map(|it| it.cap_bytes);
+        assert_eq!(cap(Some(512)), Some(Some(512 << 20)));
+        assert_eq!(cap(None), Some(None), "no cap but the computer's memory");
+        assert_eq!(cap(Some(0)), None);
+
+        let id = new_id().unwrap();
+        let lends = |mb| {
+            let graphics = launcher(mb).graphics.is_some();
+            let links = links(id, true, graphics);
+            let devices: Vec<_> = links.iter().map(|link| link.device).collect();
+            assert!(devices.contains(&device::GRAPHICS), "Android still draws");
+            devices.contains(&device::GRAPHICS_MEMORY)
+        };
+        assert!(lends(None) && lends(Some(512)));
+        assert!(!lends(Some(0)));
     }
 
     #[test]

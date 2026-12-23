@@ -23,6 +23,11 @@ struct hosted_left {
 	 * holds its number.
 	 */
 	unsigned long detail;
+	/*
+	 * HOSTED_LEFT_BROKEN with -ERESTART_RESTARTBLOCK: the moment the thread waits on a futex
+	 * until, in nanoseconds on the host's clock the call names. 0 otherwise.
+	 */
+	unsigned long until;
 };
 
 #define HOSTED_LEFT_SYSCALL	1UL
@@ -44,6 +49,14 @@ struct hosted_left {
  * something (guest_wait), and runs it again then, which brings what it asked.
  */
 #define HOSTED_LEFT_AWAY	7UL
+
+/*
+ * What guest_registers says: every register is there, or the call of a thread that was let go, or
+ * none, as somebody else runs the thread or asks about it.
+ */
+#define HOSTED_REGISTERS_ALL	1UL
+#define HOSTED_REGISTERS_WAITS	2UL
+#define HOSTED_REGISTERS_HELD	3UL
 
 /* What guest_wait says: the host keeps the task from now on, the thread asked, or it kept it. */
 #define HOSTED_WAIT_KEPT	0UL
@@ -262,6 +275,18 @@ struct hosted_network {
 #define HOSTED_IRQ_GUEST	2048UL
 /* The computer goes to sleep, or woke (counter_state). Only the first processor gets it. */
 #define HOSTED_IRQ_CLOCK	4096UL
+/* The host asks what the guest's memory is (mm/census.c). Only the first processor gets it. */
+#define HOSTED_IRQ_CENSUS	16384UL
+/* The guest's programs are to rest, or to go on (frozen). Only the first processor gets it. */
+#define HOSTED_IRQ_FREEZE	8192UL
+
+/*
+ * What a process is to the user (space_state): one they notice, one that works out of sight, and
+ * one that does nothing and is only kept.
+ */
+#define HOSTED_STATE_FRONT	0UL
+#define HOSTED_STATE_BACKGROUND	1UL
+#define HOSTED_STATE_CACHED	2UL
 
 /* In counter_state: the counter is not to be used, as while the computer goes to sleep. */
 #define HOSTED_COUNTER_RESTS	(1UL << 32)
@@ -325,8 +350,33 @@ static inline void hosted_pressure_interrupt(void)
 }
 #endif
 
+/* Has the host told what the guest's memory is (HOSTED_IRQ_CENSUS). */
+void hosted_census_interrupt(void);
+
+/* How many bytes of the kernel's memory programs of the host share now (net/link.c). */
+#ifdef CONFIG_NET
+unsigned long hosted_link_lent(void);
+#else
+static inline unsigned long hosted_link_lent(void)
+{
+	return 0;
+}
+#endif
+
+/* How many pages of files of the host programs have in their memory now (fs/places.c). */
+unsigned long hosted_places_mapped(void);
+
 /* Wakes those who wait on objects of the host's GPU (HOSTED_IRQ_DEVICE). */
 void hosted_device_interrupt(void);
+
+/* Has the guest's programs rest, or go on (HOSTED_IRQ_FREEZE). */
+#ifdef CONFIG_CGROUPS
+void hosted_freeze_interrupt(void);
+#else
+static inline void hosted_freeze_interrupt(void)
+{
+}
+#endif
 
 /* Wakes the tasks whose threads were let go and asked for something (HOSTED_IRQ_GUEST). */
 void hosted_guest_interrupt(void);

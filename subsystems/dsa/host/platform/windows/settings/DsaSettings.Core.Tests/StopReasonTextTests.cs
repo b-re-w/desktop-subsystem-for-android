@@ -59,6 +59,8 @@ public class StopReasonTextTests
     [InlineData("HcsCreateComputeSystem failed (HRESULT 0x80370102): {\"ErrorEvents\":[{\"Message\":\"Cannot create system 'dsa-android' since Hyper-V is not installed on the host.\"}]} (on all 3 attempts, with and without shared memory)")]
     // The service found at its start that no hypervisor runs.
     [InlineData("the hypervisor is not running on this computer, so virtualization is off")]
+    // It runs, as for WSL, and Windows Hypervisor Platform is off.
+    [InlineData("this computer does not let programs use its hypervisor, so virtualization is off for Android")]
     // HCS's words without the code.
     [InlineData("Cannot create system 'dsa-android' since Hyper-V is not installed on the host.")]
     public async Task Fr14_a_host_problem_from_virtualization_being_off_says_how_to_turn_it_on(string why)
@@ -122,6 +124,24 @@ public class StopReasonTextTests
         })
         {
             Assert.Equal(StopReasonText.Virtualization, (await General(reason, causes)).LastReason);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(StringTables.Files), MemberType = typeof(StringTables))]
+    public void Fr14_a_restart_windows_waits_for_is_all_the_user_is_told(string file)
+    {
+        // Every setting is on: naming one would have the user change what is right.
+        var text = TableText.Of(file);
+        var shown = StopReasonText.VirtualizationText(text, new[] { "restart_pending" });
+        Assert.Equal(text.Get(StopReasonText.VirtualizationRestart), shown);
+        foreach (var words in new[] { "UEFI/BIOS", "VT-x", "bcdedit", "hypervisorlaunchtype", "{", "1. " })
+        {
+            Assert.DoesNotContain(words, shown, StringComparison.Ordinal);
+        }
+        foreach (var cause in CauseSentences)
+        {
+            Assert.DoesNotContain(text.Get(cause), shown, StringComparison.Ordinal);
         }
     }
 

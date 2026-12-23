@@ -1,23 +1,27 @@
-//! Another process on macOS: the guest process meets the kernel's process once, over Mach, and
-//! each hands the other the memory entries the two share.
+//! Another process on macOS: the guest process meets the kernel's process once, over Mach, and is
+//! handed the memory entries the two share.
 //!
 //! Descriptors reach a process the kernel's process starts at fixed numbers, but memory entries
 //! are Mach ports, which only a Mach message carries. The kernel's process checks in a name of
 //! its own with the host's bootstrap server, `org.thisisthepy.dsx.kernel.<its process id>`, and
 //! one thread of it waits on that name for as long as it runs. A guest process looks the name of
-//! its parent up, sends its own pages' entry with a port to answer on, and is answered with the
-//! entries of the pool. The host stamps every message with the sender's process id, and only a
+//! its parent up, sends a port to answer on, and is answered with the entries of the pool and the
+//! one its own pages go into. The host stamps every message with the sender's process id, and only a
 //! process the kernel's process started and expects is answered: any other is dropped unanswered.
 //!
-//! The kernel's process maps the guest process's own entry once, to read and write the pages the
-//! process keeps of its own ([`Peer::read`], [`Peer::write`]). The pages are the process's: it
-//! made the entry, and the host counts them in its footprint, not the kernel's.
+//! The kernel's process reads and writes the pages the process keeps of its own ([`Peer::read`],
+//! [`Peer::write`]) through a mapping of that entry, which it makes itself. It maps nothing that
+//! a guest process hands it: such an entry could be of a file, and a file that is shortened takes
+//! the pages of every mapping with it, at the next touch of which the host ends the process. An
+//! entry of new memory has no file, keeps its size, and cannot be emptied by whoever holds it: the
+//! host refuses to make it purgeable. The guest process takes the entry over ([`mach::own`]), so
+//! that the host counts the pages in its footprint and not in the kernel's.
 
 use crate::mach::{self, Port};
 use std::collections::HashMap;
 use std::io::{Error, ErrorKind, Result};
 use std::process::Child;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 const KERN_SUCCESS: i32 = 0;
 const MACH_PORT_RIGHT_RECEIVE: u32 = 1;
@@ -30,7 +34,6 @@ const MACH_RCV_MSG: i32 = 0x2;
 /// The host adds who sent a message (`MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0) |
 /// MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT)`).
 const AUDIT_TRAILER: i32 = 3 << 24;
-const MACH_MSG_PORT_DESCRIPTOR: u8 = 0;
 const MACH_MSG_OOL_PORTS_DESCRIPTOR: u8 = 2;
 /// What a guest process's message is, and what the answer is.
 const ASK: i32 = 0x6473_7801;
@@ -48,16 +51,6 @@ struct Header {
 }
 
 #[repr(C, packed(4))]
-#[derive(Clone, Copy, Default)]
-struct PortDescriptor {
-    name: Port,
-    pad1: u32,
-    pad2: u16,
-    disposition: u8,
-    kind: u8,
-}
-
-#[repr(C, packed(4))]
 #[derive(Clone, Copy)]
 struct PortsDescriptor {
     address: *mut Port,
@@ -68,16 +61,8 @@ struct PortsDescriptor {
     count: u32,
 }
 
-/// What a guest process sends: its own pages' entry.
-#[repr(C, packed(4))]
-#[derive(Clone, Copy, Default)]
-struct Ask {
-    header: Header,
-    count: u32,
-    own: PortDescriptor,
-}
-
-/// What the kernel's process answers: the pool's entries.
+/// What the kernel's process answers: the pool's entries, and the one of the process's own pages
+/// after them. What a guest process sends is a header alone.
 #[repr(C, packed(4))]
 #[derive(Clone, Copy)]
 struct Answer {
@@ -100,7 +85,7 @@ struct Trailer {
 #[repr(C, packed(4))]
 #[derive(Clone, Copy, Default)]
 struct Asked {
-    ask: Ask,
+    header: Header,
     trailer: Trailer,
 }
 
@@ -144,7 +129,8 @@ fn name_of(pid: u32) -> std::ffi::CString {
     std::ffi::CString::new(format!("org.thisisthepy.dsx.kernel.{pid}")).expect("no zero byte")
 }
 
-/// The pages a guest process keeps of its own, as the kernel's process maps them.
+/// The pages a guest process keeps of its own: the kernel's process's mapping of the entry it made
+/// for them.
 struct Own {
     base: usize,
     len: u64,
@@ -157,17 +143,24 @@ unsafe impl Sync for Own {}
 
 impl Drop for Own {
     fn drop(&mut self) {
-        // SAFETY: the mapping made in `Meeting::serve`, which nothing reaches after this.
+        // SAFETY: the mapping made in `Peer::meet`, which nothing reaches after this.
         unsafe { libc::munmap(self.base as *mut _, self.len as usize) };
     }
 }
 
 /// What the kernel's process expects of a guest process it started.
 struct Expected {
-    /// The pool's entries, to answer with.
+    /// The entries to answer with: the pool's, which its maker keeps, and last the one for the
+    /// process's own pages, of which this has a send right.
     entries: Vec<Port>,
-    len: u64,
-    own: Arc<OnceLock<Own>>,
+}
+
+impl Drop for Expected {
+    fn drop(&mut self) {
+        if let Some(&own) = self.entries.last() {
+            mach::release(own);
+        }
+    }
 }
 
 /// The kernel's side of the meetings: the processes it expects, and those that asked before it
@@ -175,7 +168,8 @@ struct Expected {
 #[derive(Default)]
 struct Waiting {
     expected: HashMap<u32, Expected>,
-    early: HashMap<u32, (Port, Port)>,
+    /// The port to answer on.
+    early: HashMap<u32, Port>,
 }
 
 struct Meeting {
@@ -220,7 +214,7 @@ impl Meeting {
             // SAFETY: a buffer as large as said; the host fills it with one message.
             let code = unsafe {
                 mach_msg(
-                    &mut asked.ask.header,
+                    &mut asked.header,
                     MACH_RCV_MSG | AUDIT_TRAILER,
                     0,
                     size_of::<Asked>() as u32,
@@ -232,15 +226,10 @@ impl Meeting {
             if code != KERN_SUCCESS {
                 continue;
             }
-            let Asked { ask, trailer } = asked;
-            let header = ask.header;
-            let own = ask.own.name;
-            let well_formed = header.id == ASK
-                && header.bits & MACH_MSGH_BITS_COMPLEX != 0
-                && { ask.count } == 1
-                && ask.own.kind == MACH_MSG_PORT_DESCRIPTOR;
-            if !well_formed {
-                drop_ports(header.remote, own);
+            // One that carries anything has no room here, and the host lets go of all of it.
+            let Asked { header, trailer } = asked;
+            if header.id != ASK || header.bits & MACH_MSGH_BITS_COMPLEX != 0 {
+                drop_reply(header.remote);
                 continue;
             }
             let pid = trailer.audit[5];
@@ -248,16 +237,16 @@ impl Meeting {
             match waiting.expected.remove(&pid) {
                 Some(expected) => {
                     drop(waiting);
-                    answer(header.remote, own, expected);
+                    answer(header.remote, &expected);
                 }
                 // Only a child of this process is kept for later: whatever else asks is not
                 // one this process started.
                 None if child_of_this(pid) => {
-                    if let Some((reply, own)) = waiting.early.insert(pid, (header.remote, own)) {
-                        drop_ports(reply, own);
+                    if let Some(reply) = waiting.early.insert(pid, header.remote) {
+                        drop_reply(reply);
                     }
                 }
-                None => drop_ports(header.remote, own),
+                None => drop_reply(header.remote),
             }
         }
     }
@@ -281,28 +270,16 @@ fn child_of_this(pid: u32) -> bool {
     got == size && info.pbi_ppid == std::process::id()
 }
 
-/// Lets go of the rights a message carried that is not answered.
-fn drop_ports(reply: Port, own: Port) {
-    for port in [reply, own] {
-        if port != 0 {
-            mach::release(port);
-        }
+/// Lets go of the port of a message that is not answered.
+fn drop_reply(reply: Port) {
+    if reply != 0 {
+        mach::release(reply);
     }
 }
 
-/// Maps the process's `own` entry and answers on `reply` with the pool's entries.
-fn answer(reply: Port, own: Port, expected: Expected) {
-    let len = expected.len.next_multiple_of(mach::host_page());
-    match mach::map_anywhere(own, 0, len, mach::VM_PROT_READ | mach::VM_PROT_WRITE) {
-        Ok(base) => {
-            let _ = expected.own.set(Own {
-                base: base as usize,
-                len,
-            });
-        }
-        Err(error) => eprintln!("a guest process's own pages cannot be reached: {error}"),
-    }
-    mach::release(own);
+/// Answers on `reply` with the entries of `expected`. A right that is good for one message is never
+/// waited for, and one of another kind is refused.
+fn answer(reply: Port, expected: &Expected) {
     let mut message = Answer {
         header: Header {
             bits: MACH_MSG_TYPE_MOVE_SEND_ONCE | MACH_MSGH_BITS_COMPLEX,
@@ -341,26 +318,30 @@ fn answer(reply: Port, own: Port, expected: Expected) {
 
 pub(crate) struct Peer {
     pid: u32,
-    own: Arc<OnceLock<Own>>,
+    own: Own,
 }
 
 impl Peer {
-    /// Expects `child` to meet this process, and answers it with `entries`, the entries of a
-    /// pool of `len` bytes, when it does.
+    /// Makes the memory for the own pages of `child`, a process of a pool of `len` bytes, expects
+    /// it to meet this process, and answers it then with `entries`, the pool's, and that memory's.
     pub(crate) fn meet(child: &Child, entries: &[Port], len: u64) -> Result<Self> {
         let meeting = Meeting::here()?;
         let pid = child.id();
-        let own = Arc::new(OnceLock::new());
+        let len = len.next_multiple_of(mach::host_page());
+        let entry = mach::make_entry(len, false)?;
         let expected = Expected {
-            entries: entries.to_vec(),
+            entries: entries.iter().copied().chain([entry]).collect(),
+        };
+        let access = mach::VM_PROT_READ | mach::VM_PROT_WRITE;
+        let own = Own {
+            base: mach::map_anywhere(entry, 0, len, access)? as usize,
             len,
-            own: own.clone(),
         };
         let mut waiting = meeting.waiting();
         match waiting.early.remove(&pid) {
-            Some((reply, theirs)) => {
+            Some(reply) => {
                 drop(waiting);
-                answer(reply, theirs, expected);
+                answer(reply, &expected);
             }
             None => {
                 waiting.expected.insert(pid, expected);
@@ -374,20 +355,14 @@ impl Peer {
     }
 
     fn reach(&self, address: u64, len: usize) -> Result<*mut u8> {
-        let own = self.own.get().ok_or_else(|| {
-            Error::new(
-                ErrorKind::NotConnected,
-                "the process has not met the kernel yet",
-            )
-        })?;
         let end = address.checked_add(len as u64);
-        if end.is_none_or(|end| end > own.len) {
+        if end.is_none_or(|end| end > self.own.len) {
             return Err(Error::new(
                 ErrorKind::UnexpectedEof,
                 "part of the memory was not there",
             ));
         }
-        Ok((own.base + address as usize) as *mut u8)
+        Ok((self.own.base + address as usize) as *mut u8)
     }
 
     pub(crate) fn read(&self, address: u64, into: &mut [u8]) -> Result<()> {
@@ -410,16 +385,16 @@ impl Drop for Peer {
         if let Ok(meeting) = Meeting::here() {
             let mut waiting = meeting.waiting();
             waiting.expected.remove(&self.pid);
-            if let Some((reply, own)) = waiting.early.remove(&self.pid) {
-                drop_ports(reply, own);
+            if let Some(reply) = waiting.early.remove(&self.pid) {
+                drop_reply(reply);
             }
         }
     }
 }
 
-/// A guest process's side: meets the kernel's process that started this one, hands it `own`, the
-/// entry of this process's own pages, and returns the entries of the pool.
-pub fn meet(own: Port) -> Result<Vec<Port>> {
+/// A guest process's side: meets the kernel's process that started this one, and returns the
+/// entries of the pool and the one for this process's own pages.
+pub fn meet() -> Result<(Vec<Port>, Port)> {
     // SAFETY: a plain query.
     let parent = unsafe { libc::getppid() } as u32;
     let name = name_of(parent);
@@ -436,32 +411,20 @@ pub fn meet(own: Port) -> Result<Vec<Port>> {
         mach::release(service);
         return Err(failed("mach_port_allocate", code));
     }
-    let mut ask = Ask {
-        header: Header {
-            bits: MACH_MSG_TYPE_COPY_SEND
-                | (MACH_MSG_TYPE_MAKE_SEND_ONCE << 8)
-                | MACH_MSGH_BITS_COMPLEX,
-            size: size_of::<Ask>() as u32,
-            remote: service,
-            local: reply,
-            voucher: 0,
-            id: ASK,
-        },
-        count: 1,
-        own: PortDescriptor {
-            name: own,
-            pad1: 0,
-            pad2: 0,
-            disposition: MACH_MSG_TYPE_COPY_SEND as u8,
-            kind: MACH_MSG_PORT_DESCRIPTOR,
-        },
+    let mut ask = Header {
+        bits: MACH_MSG_TYPE_COPY_SEND | (MACH_MSG_TYPE_MAKE_SEND_ONCE << 8),
+        size: size_of::<Header>() as u32,
+        remote: service,
+        local: reply,
+        voucher: 0,
+        id: ASK,
     };
-    // SAFETY: a whole message, then a buffer as large as said for the answer.
+    // SAFETY: a whole message.
     let sent = unsafe {
         mach_msg(
-            &mut ask.header,
+            &mut ask,
             MACH_SEND_MSG,
-            size_of::<Ask>() as u32,
+            size_of::<Header>() as u32,
             0,
             0,
             0,
@@ -522,8 +485,9 @@ pub fn meet(own: Port) -> Result<Vec<Port>> {
     let count = descriptor.count as usize;
     let address = descriptor.address;
     // SAFETY: the host put `count` names there, in memory of this process's that it allocated.
-    let entries = unsafe { std::slice::from_raw_parts(address, count) }.to_vec();
+    let mut entries = unsafe { std::slice::from_raw_parts(address, count) }.to_vec();
     // SAFETY: the host's allocation, read above and not after.
     unsafe { mach_vm_deallocate(task(), address as u64, (count * size_of::<Port>()) as u64) };
-    Ok(entries)
+    let own = entries.pop().ok_or(ErrorKind::InvalidData)?;
+    Ok((entries, own))
 }

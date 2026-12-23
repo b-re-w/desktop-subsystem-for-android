@@ -7,8 +7,7 @@
 
 use dsx_kernel::owners::Owner;
 use dsx_kernel::shown::Shown;
-use dsx_kernel::spaces::{Left, Registers, Spaces, FLAGS, IP, REGISTERS};
-use dsx_memory::views::Key;
+use dsx_kernel::spaces::{Left, Registers, Spaces, State, Told, FLAGS, IP, REGISTERS};
 use dsx_memory::{Access, Pool, PAGE, VIEW};
 use dsx_process::guests::{Guests, KernelMemory};
 use dsx_syscall::Compartment;
@@ -91,6 +90,60 @@ fn a_page_taken_away_is_gone(others: u64) {
                 }
             })
         );
+    });
+    guests.close(space, false);
+}
+
+/// Whoever asks what a thread does while a processor runs its code is told so at once: the thread
+/// may stay in its code for any time.
+#[test]
+fn fr48_the_registers_of_a_thread_that_runs_are_not_waited_for() {
+    if !Compartment::available() {
+        eprintln!("skipped: this computer's hypervisor is off");
+        return;
+    }
+    // again: inc qword [DATA_AT]; jmp again
+    let code = [0x48, 0xFF, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0xEB, 0xF6];
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 4 * PAGE).unwrap();
+    pool.write(CODE, &code).unwrap();
+    let guests = Guests::new(HOST.into());
+    guests.begin(&pool);
+    let space = guests.open(0, QUEUE_PAGES).unwrap();
+    guests.map(space, CODE_AT, 1, CODE, Access::READ_EXECUTE);
+    guests.map(space, DATA_AT, 1, DATA, Access::READ_WRITE);
+    let thread = guests.thread_open(space).unwrap();
+
+    std::thread::scope(|scope| {
+        let (left, why) = mpsc::channel();
+        let guests = &guests;
+        scope.spawn(move || {
+            let mut registers: Registers = [0; REGISTERS];
+            registers[IP] = CODE_AT;
+            registers[FLAGS] = 0x202;
+            let nothing = AtomicU64::new(0);
+            left.send(guests.run(1, thread, &mut registers, true, &nothing))
+        });
+        let began = Instant::now();
+        while counter(&pool) == 0 && began.elapsed() < SOON {
+            std::thread::yield_now();
+        }
+        let (tell, told) = mpsc::channel();
+        scope.spawn(move || {
+            let mut registers: Registers = [0; REGISTERS];
+            tell.send(guests.registers(thread, &mut registers))
+        });
+        let while_it_ran = told.recv_timeout(SOON);
+        guests.interrupt(1);
+        let why = why.recv_timeout(SOON);
+        let mut registers: Registers = [0; REGISTERS];
+        let after = guests.registers(thread, &mut registers);
+
+        assert_ne!(counter(&pool), 0, "the thread never ran");
+        assert_eq!(while_it_ran, Ok(Told::Held));
+        assert_eq!(why, Ok(Left::Interrupt));
+        assert_eq!(after, Told::All);
+        assert!((CODE_AT..CODE_AT + code.len() as u64).contains(&registers[IP]));
     });
     guests.close(space, false);
 }
@@ -273,6 +326,91 @@ fn fr44_a_new_page_is_the_processs_own_until_the_kernel_touches_it() {
     assert_eq!(guest.add(thread), Left::Syscall);
     assert_eq!(guest.word(), 3);
     guest.guests.close(space, false);
+}
+
+/// What Task Manager shows of a guest process follows what the guest says the process is, and it
+/// still does what the kernel asks while it is behind every other program.
+#[test]
+fn fr44_a_guest_process_has_the_priority_of_its_state() {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        GetPriorityClass, GetProcessInformation, OpenProcess, ProcessMemoryPriority,
+        ProcessPowerThrottling, BELOW_NORMAL_PRIORITY_CLASS, IDLE_PRIORITY_CLASS,
+        MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_NORMAL, MEMORY_PRIORITY_VERY_LOW,
+        NORMAL_PRIORITY_CLASS, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_INFORMATION,
+    };
+    let Some(guest) = Adders::new() else { return };
+    let (space, thread) = guest.process(0);
+    guest.hand_out(space);
+    let pid = guest.guests.host_ids()[&space];
+    // The class, whether it is in the efficiency mode, and the priority of its memory.
+    let has = || unsafe {
+        let process = OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid);
+        let mut throttling = PROCESS_POWER_THROTTLING_STATE {
+            Version: 1,
+            ControlMask: 0,
+            StateMask: 0,
+        };
+        let mut memory = MEMORY_PRIORITY_INFORMATION { MemoryPriority: 0 };
+        let size = size_of_val(&throttling) as u32;
+        let told = GetProcessInformation(
+            process,
+            ProcessPowerThrottling,
+            (&raw mut throttling).cast(),
+            size,
+        );
+        assert_ne!(told, 0, "{}", std::io::Error::last_os_error());
+        let size = size_of_val(&memory) as u32;
+        let told = GetProcessInformation(
+            process,
+            ProcessMemoryPriority,
+            (&raw mut memory).cast(),
+            size,
+        );
+        assert_ne!(told, 0, "{}", std::io::Error::last_os_error());
+        let class = GetPriorityClass(process);
+        CloseHandle(process);
+        let saves = throttling.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED != 0;
+        (class, saves, memory.MemoryPriority)
+    };
+    assert_eq!(
+        has(),
+        (NORMAL_PRIORITY_CLASS, false, MEMORY_PRIORITY_NORMAL)
+    );
+    guest.guests.state(space, State::Background);
+    let low = (BELOW_NORMAL_PRIORITY_CLASS, true, MEMORY_PRIORITY_NORMAL);
+    assert_eq!(has(), low);
+    guest.guests.state(space, State::Cached);
+    assert_eq!(has(), (IDLE_PRIORITY_CLASS, true, MEMORY_PRIORITY_VERY_LOW));
+    assert_eq!(guest.add(thread), Left::Syscall);
+    assert_eq!(guest.word(), 1);
+    guest.guests.state(space, State::Front);
+    assert_eq!(
+        has(),
+        (NORMAL_PRIORITY_CLASS, false, MEMORY_PRIORITY_NORMAL)
+    );
+    guest.guests.close(space, false);
+}
+
+/// Windows hands a low class down to a child, so the kernel's process may have been started behind
+/// every other program, and so may each process it starts. They have what the guest says all the
+/// same.
+#[test]
+fn fr44_a_guest_process_has_its_own_priority_whatever_started_the_kernel() {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::IDLE_PRIORITY_CLASS;
+    let run = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "fr44_a_guest_process_has_the_priority_of_its_state",
+            "--exact",
+        ])
+        .creation_flags(IDLE_PRIORITY_CLASS)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&run.stdout);
+    assert!(run.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "{said}");
 }
 
 /// Making a process takes the host thousands of times as long as a call of another process does.
@@ -640,6 +778,78 @@ fn comes_to_be(look: impl Fn() -> bool) -> bool {
     true
 }
 
+/// A piece of the kernel's memory as this test has it by itself, also once the pool let go of it.
+struct OwnView(*mut u64);
+
+impl OwnView {
+    fn of(pool: &Pool, piece: u64) -> OwnView {
+        use windows_sys::Win32::System::Memory::{MapViewOfFile, FILE_MAP_WRITE};
+        let (section, _) = pool.piece(piece).unwrap();
+        // SAFETY: the pool has the piece, so the handle is a section's. The view keeps the
+        // section when the pool closes its handle.
+        let view = unsafe { MapViewOfFile(section as _, FILE_MAP_WRITE, 0, 0, 0) };
+        assert!(!view.Value.is_null(), "{}", std::io::Error::last_os_error());
+        OwnView(view.Value.cast())
+    }
+
+    /// Writes `word` at the piece's byte `at`, a multiple of 8.
+    fn write(&self, at: usize, word: u64) {
+        // SAFETY: the view has the whole piece, and the guest's code does not use this word.
+        unsafe { self.0.add(at / 8).write_volatile(word) };
+    }
+}
+
+impl Drop for OwnView {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Memory::{UnmapViewOfFile, MEMORY_MAPPED_VIEW_ADDRESS};
+        let view = MEMORY_MAPPED_VIEW_ADDRESS {
+            Value: self.0.cast(),
+        };
+        // SAFETY: the view this made, which nobody uses any more.
+        unsafe { UnmapViewOfFile(view) };
+    }
+}
+
+/// Whether process `pid` shows memory whose bytes 64 on are `mark`, as the host says which memory
+/// of others it has.
+fn shows_mark(pid: u32, mark: u64) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use windows_sys::Win32::System::Memory::{
+        VirtualQueryEx, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_MAPPED,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ,
+    };
+    // SAFETY: each call gets memory of this function's to write to, and a process that is asked
+    // for what it has and changed in nothing.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid);
+        assert!(!process.is_null(), "{}", std::io::Error::last_os_error());
+        let (mut at, mut found) = (0usize, false);
+        let mut region: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+        while !found
+            && VirtualQueryEx(process, at as _, &mut region, size_of_val(&region))
+                == size_of_val(&region)
+        {
+            if region.State == MEM_COMMIT && region.Type == MEM_MAPPED {
+                // A view may be of several pieces side by side.
+                for piece in (0..region.RegionSize).step_by(VIEW as usize) {
+                    let from = region.BaseAddress as usize + piece + 64;
+                    let mut word = 0u64;
+                    let read = (&raw mut word).cast();
+                    if ReadProcessMemory(process, from as _, read, 8, std::ptr::null_mut()) != 0 {
+                        found |= word == mark;
+                    }
+                }
+            }
+            at = region.BaseAddress as usize + region.RegionSize;
+        }
+        CloseHandle(process);
+        found
+    }
+}
+
 /// The host has a piece of the kernel's memory back only once no process shows it any more. One
 /// whose threads all wait in the kernel lets go of it all the same, and runs on as before.
 #[test]
@@ -648,22 +858,20 @@ fn nfr1_a_process_that_waits_lets_go_of_a_piece_the_kernel_freed() {
     let (space, thread) = guest.process(0);
     let piece = 2 * VIEW;
     guest.pool.commit(piece, PAGE).unwrap();
+    let mark = 0x7E57_ED00_0000_0000 | u64::from(std::process::id());
+    guest.pool.write(piece + 64, &mark.to_le_bytes()).unwrap();
     guest
         .guests
         .map(space, DATA_AT, 1, piece, Access::READ_WRITE);
     assert_eq!(guest.add(thread), Left::Syscall);
-    let shows = || {
-        let views: Vec<_> = (guest.guests.views().into_iter())
-            .flat_map(|(_, views)| views.unwrap())
-            .collect();
-        views.iter().any(|view| {
-            matches!(view.key, Key::Kernel(at) if at < piece + VIEW && piece < at + view.length)
-        })
-    };
+    let shows = || shows_mark(guest.guests.host_ids()[&space], mark);
     assert!(shows());
     guest.guests.unmap(space, DATA_AT, 1);
+    let own = OwnView::of(&guest.pool, piece);
     let gone = guest.pool.give_back(piece, VIEW).unwrap();
     assert_eq!(gone.len(), 1);
+    // The bytes went with the pages, and who still has the piece has whatever it holds now.
+    own.write(64, mark);
     assert!(shows(), "nothing told the process yet");
     guest.guests.pieces_gone(&gone);
     assert!(comes_to_be(|| !shows()), "the process keeps the piece");

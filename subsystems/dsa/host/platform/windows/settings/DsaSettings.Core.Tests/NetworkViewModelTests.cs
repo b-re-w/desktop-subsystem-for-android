@@ -4,7 +4,8 @@ using Xunit;
 
 namespace Dsa.Settings.Core.Tests;
 
-/// <summary>The Network page: the root certificates Android trusts, and nothing of a network of
+/// <summary>The Network page: this PC's connection, its DNS servers and the ports apps listen on,
+/// the root certificates Android trusts, and nothing of a network of
 /// Android's own, which the VM had.</summary>
 public class NetworkViewModelTests
 {
@@ -60,6 +61,72 @@ public class NetworkViewModelTests
         }
         // The adb port box stays: adb reaches Android through this PC's loopback address.
         Assert.Contains("AdbPortLabel.Text", names);
+    }
+
+    private static string HostNetwork(string connection, string dns, string ports) =>
+        $"{{\"mode\":\"host\",\"connection\":\"{connection}\",\"dns_servers\":[{dns}],\"listening_ports\":[{ports}]}}";
+
+    private static async Task<SettingsViewModel> OnNetwork(string network)
+    {
+        var vm = new SettingsViewModel(new DsaService(Cli(Settings(false, network))), new KeyText());
+        await vm.LoadAsync();
+        return vm;
+    }
+
+    [Theory]
+    [InlineData("ethernet", "Network_ConnectionWired")]
+    [InlineData("wifi", "Network_ConnectionWifi")]
+    [InlineData("cellular", "Network_ConnectionCellular")]
+    [InlineData("none", "Network_ConnectionNone")]
+    public async Task Fr28_the_network_page_shows_what_connects_this_pc(string connection, string text)
+    {
+        var vm = await OnNetwork(HostNetwork(connection, "", ""));
+        Assert.Equal(text, vm.NetworkConnectionText);
+        Assert.True(vm.HasNetworkDetails);
+    }
+
+    [Fact]
+    public async Task Fr28_the_network_page_shows_the_dns_servers()
+    {
+        var vm = await OnNetwork(HostNetwork("wifi", "\"192.168.0.1\",\"2001:db8::53\"", ""));
+        Assert.Equal("192.168.0.1, 2001:db8::53", vm.NetworkDnsText);
+        Assert.Equal("Network_None", (await OnNetwork(HostNetwork("none", "", ""))).NetworkDnsText);
+    }
+
+    [Fact]
+    public async Task Fr28_the_network_page_shows_the_ports_apps_listen_on()
+    {
+        var vm = await OnNetwork(HostNetwork("ethernet", "", "8080,9090"));
+        Assert.Equal("8080, 9090", vm.NetworkPortsText);
+        Assert.Equal("Network_None", (await OnNetwork(HostNetwork("wifi", "", ""))).NetworkPortsText);
+    }
+
+    [Theory]
+    [InlineData("{\"mode\":\"off\"}", "Network_ModeOff")]
+    [InlineData("null", "Network_ModeUnknown")]
+    public async Task Fr28_without_a_network_the_page_says_why_and_shows_no_empty_rows(string network, string text)
+    {
+        var vm = await OnNetwork(network);
+        Assert.Equal(text, vm.NetworkConnectionText);
+        Assert.False(vm.HasNetworkDetails);
+    }
+
+    [Theory]
+    [MemberData(nameof(StringTables.Files), MemberType = typeof(StringTables))]
+    public void Fr28_every_network_status_text_is_in_every_language(string file)
+    {
+        var names = Strings(file).Descendants("data")
+            .Select(d => (string?)d.Attribute("name"))
+            .ToHashSet();
+        foreach (var key in new[]
+        {
+            "NetworkStatusHeader.Text", "NetworkConnectionCard.Header", "Network_ConnectionWired",
+            "Network_ConnectionWifi", "Network_ConnectionCellular", "Network_ConnectionNone", "Network_ModeOff",
+            "Network_ModeUnknown", "NetworkDnsCard.Header", "NetworkPortsCard.Header", "Network_None",
+        })
+        {
+            Assert.Contains(key, names);
+        }
     }
 
     private const string Certificates =

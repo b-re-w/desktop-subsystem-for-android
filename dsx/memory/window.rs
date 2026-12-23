@@ -114,29 +114,25 @@ impl Window {
         {
             let mut place = at;
             for (count, file, start) in pool.sources(from, len) {
-                self.host.show(place, file as usize, start, count, access)?;
+                let file = file.map_or(pool.handle(), |file| file as usize);
+                self.host.show(place, file, start, count, access)?;
                 place += count;
             }
             Ok(())
         }
-        // The pool is entries one after the other, which the window maps from.
+        // The pool is entries one after the other, which the window maps from, but for the pieces
+        // it lent, which are in files of their own.
         #[cfg(target_os = "macos")]
-        self.host.show(at, pool.entries(), from, len, access)
-    }
-
-    /// The pages of `pool` the window shows now, each with its place in the pool, for a count of
-    /// the host's memory ([`crate::views`]). A host whose window maps the pool's own file
-    /// or entries (Linux, macOS) keeps no record of which page is where, and counts what processes share itself:
-    /// it says none.
-    pub fn views(&self, pool: &Pool) -> Vec<crate::views::View> {
-        #[cfg(windows)]
         {
-            self.host.views(&pool.made_places())
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = pool;
-            Vec::new()
+            let mut place = at;
+            for (count, file, start) in pool.sources(from, len) {
+                match file {
+                    Some(file) => self.host.show_file(place, file, start, count, access)?,
+                    None => (self.host).show(place, pool.entries(), start, count, access)?,
+                }
+                place += count;
+            }
+            Ok(())
         }
     }
 
@@ -192,12 +188,17 @@ impl Window {
 
     /// Has the page that holds the byte at `address` be there after the host refused a read or a
     /// write of it. `true` when the same read or write is to be done again, `false` when the
-    /// address is not in the window's own memory or the host has no more to give.
+    /// address is not in the window's own memory. An error when the host has no memory to give
+    /// for it.
     #[cfg(windows)]
-    pub fn touched(&self, address: u64) -> bool {
-        address
-            .checked_sub(self.host.base() as u64)
-            .is_some_and(|at| self.commit(at - at % PAGE, PAGE).is_ok())
+    pub fn touched(&self, address: u64) -> Result<bool> {
+        let at = address.checked_sub(self.host.base() as u64);
+        match at.map(|at| at - at % PAGE) {
+            Some(page) if self.check_own(page, PAGE).is_ok() => {
+                self.commit(page, PAGE).map(|()| true)
+            }
+            _ => Ok(false),
+        }
     }
 
     /// Gives the host back the memory of the `len` bytes from `at` of the window's own memory, which

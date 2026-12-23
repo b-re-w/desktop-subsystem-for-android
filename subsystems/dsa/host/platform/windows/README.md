@@ -141,7 +141,7 @@ that builds their paths. The settings app and the installer follow the same layo
 | `logs\` | `dsa-hostd.log`, each user's Android console, `android-<SID>.log` (what the kernel prints, at most 2 MiB a boot), and `virtualization-fix.log` (what `dsa virtualization fix` changed) |
 | `tmp\` | a folder of its own for each start of a kernel, with the boot's first files, which hold the boot's secret; it goes once the kernel has read them. SYSTEM and Administrators only, and each start's kernel is let into its own folder alone |
 | `kernel-disks\` | the uncompressed copy of the current image's system disk, `<version>.img`, which the kernel boots from (see "The system disk" below); SYSTEM writes, users read |
-| `users\<SID>\` | what the service writes for each user: `addons.vhd`, the add-ons the user installed (the Google apps, an ARM translation package), with a change waiting in `addons.vhd.next` for the next start of Android, and `verified-boot.json`, the hashes of the image files it checked. SYSTEM and Administrators write, the user reads |
+| `users\<SID>\` | what the service writes for each user: `addons\addons.vhd`, in a folder of its own that the kernel is let into, the add-ons the user installed (the Google apps, an ARM translation package), with a change waiting in `addons.vhd.next` for the next start of Android, and `verified-boot.json`, the hashes of the image files it checked. SYSTEM and Administrators write, the user reads |
 
 | Each user (`%LOCALAPPDATA%\DSA`) | |
 |---|---|

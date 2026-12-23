@@ -11,6 +11,8 @@ grep -Fq "PREBUILT_BRANCH: \${{ (github.event_name == 'pull_request' || github.r
   || fail "the image test does not choose the branch its prebuilt parts come from"
 grep -Fq 'FRAMEWORK_BRANCH: ${{ env.PREBUILT_BRANCH }}' "$workflow" \
   || fail "DocumentsUI and the system screens do not come from the tested branch's Framework build"
-grep -Fq -- '--workflow translator.yml --branch "$PREBUILT_BRANCH"' "$workflow" \
+download="$(dirname "$workflow")/../scripts/translator/download-package.sh"
+grep -Fq 'scripts/translator/download-package.sh' "$workflow" \
+  && grep -Fq -- '--workflow translator.yml --branch "$PREBUILT_BRANCH"' "$download" \
   || fail "the ARM translator does not come from the tested branch's Translator build"
 echo "ok: the image test takes its prebuilt parts from the branch it tests"

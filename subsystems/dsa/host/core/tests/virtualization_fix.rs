@@ -30,6 +30,7 @@ fn reading(
         vm_platform_feature: feature,
         hypervisor_launch: launch,
         hypervisor_running: false,
+        restart_pending: false,
     }
 }
 

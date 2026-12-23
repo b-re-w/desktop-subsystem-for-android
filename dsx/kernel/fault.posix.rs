@@ -2,7 +2,7 @@
 //! stack can still be reported.
 
 use std::ffi::{c_int, c_void};
-use std::io;
+use std::io::{self, Write as _};
 use std::mem;
 use std::ptr;
 
@@ -89,6 +89,12 @@ extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_v
         return;
     }
     let (kind, address) = match signal {
+        // The kernel's memory is a file of the host's memory, as long as all of it from the start:
+        // a page the host has none for is refused as one past a file's end is.
+        #[cfg(target_os = "linux")]
+        libc::SIGBUS if cut && touched().is_some_and(crate::start::own_memory_holds) => {
+            (FaultKind::HostMemory, touched())
+        }
         libc::SIGSEGV | libc::SIGBUS => (FaultKind::Access, touched()),
         libc::SIGILL => (FaultKind::Instruction, None),
         libc::SIGFPE => (FaultKind::Arithmetic, None),
@@ -103,11 +109,33 @@ extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_v
         }
         None => {
             // Not the kernel's code. The instruction runs again when this returns and
-            // faults again, and this time the signal does what it does to any process.
+            // faults again, and this time the signal does what it does to any process: it ends
+            // it, without a word of its own.
+            // SAFETY: the information is the handler's own.
+            tell(signal, unsafe { (*info).si_code }, instruction, touched());
             // SAFETY: setting a signal's action back to the default.
             unsafe { libc::signal(signal, libc::SIG_DFL) };
         }
     }
+}
+
+/// Writes what a fault of the host's own code was to the standard error, with nothing that a
+/// signal's handler may not use.
+fn tell(signal: c_int, code: c_int, at: u64, address: Option<u64>) {
+    let mut line = [0u8; 256];
+    let room = line.len();
+    let mut rest = &mut line[..];
+    let _ = writeln!(
+        rest,
+        "the kernel's process cannot go on: signal {signal} (code {code}) in the host's code at \
+         {at:#x}, {:#x} from the handler of its signals, for address {:#x}",
+        // Where the program lies differs from run to run, and this distance does not.
+        at.wrapping_sub(taken as *const () as u64),
+        address.unwrap_or_default(),
+    );
+    let len = room - rest.len();
+    // SAFETY: the bytes live for the call.
+    unsafe { libc::write(libc::STDERR_FILENO, line.as_ptr().cast(), len) };
 }
 
 /// The address a fault touched.

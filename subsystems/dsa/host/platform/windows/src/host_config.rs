@@ -41,6 +41,8 @@
 //! `dsa_host_core::host_config`; this module adds the keys only Windows has and resolves
 //! the user's profile from the registry.
 
+use crate::console_log::ConsoleFile;
+use crate::safe_paths::is_below;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -82,8 +84,9 @@ pub struct UserGuest {
     /// The disk is in the user's own profile, which already admits only them, SYSTEM and
     /// administrators. A disk under `data_dir` is in a folder the service protects itself.
     pub disk_in_profile: bool,
-    /// Where the console of the user's kernel is kept, `android-<SID>.log`.
-    pub console_log: PathBuf,
+    /// Where the console of the user's kernel is kept, `android-<SID>.log`. The service writes it
+    /// as SYSTEM, so one in the user's own folder names that folder.
+    pub console: ConsoleFile,
 }
 
 /// `name` in the folder that holds `path`, a Windows path. Split as text, so it is a
@@ -121,9 +124,9 @@ pub fn profile_disk(local_app_data: &std::path::Path) -> PathBuf {
 
 /// The keys of a configuration for Android in a VM, which Android on the kernel process does
 /// not use: its memory and processors (the kernel takes the computer's as Android uses them),
-/// its ports and sockets, the memory it shared with the window manager and the renderer, its
+/// its ports and sockets, the memory it shared for decoded video and print documents, its
 /// GPU, and running one VM by hand. A file that has them still starts the service.
-pub const VM_KEYS: [&str; 13] = [
+pub const VM_KEYS: [&str; 12] = [
     "memory_mb",
     "processors",
     "page_reporting_order",
@@ -134,7 +137,6 @@ pub const VM_KEYS: [&str; 13] = [
     "direct_mapped_images",
     "video_shared_memory_mb",
     "print_shared_memory_mb",
-    "graphics_shared_memory_mb",
     "gpu_paravirtualization",
     "initrd",
 ];
@@ -219,6 +221,12 @@ pub struct HostConfig {
     /// Android: a frozen Android gets no notifications, alarms or widget updates.
     #[serde(default)]
     pub freeze_after_minutes: Option<u64>,
+    /// A cap in MiB on the memory Android's apps share with the graphics renderer (no cap but
+    /// the computer's memory when absent, 0 for none). Apps' Vulkan host-visible memory and
+    /// gralloc buffers' CPU uploads and read backs go there instead of through the graphics
+    /// stream; what would pass the cap is copied through the stream.
+    #[serde(default)]
+    pub graphics_shared_memory_mb: Option<u64>,
     /// The programs that run Android with its kernel as a program of this host. `kernel` is
     /// that kernel's image, and each start boots the current image of the update store (or the
     /// one `system_image` is in) from the host's uncompressed copy of its system disk, with the
@@ -567,28 +575,32 @@ impl HostConfig {
                 "{sid:?} is not a Windows SID, so no Android is made for it"
             )));
         }
-        let (disk, disk_in_profile) = match &self.data_dir {
-            Some(dir) => (user_data_disk(dir, sid), false),
-            None => (
-                user_root(sid).map_err(HostConfigError)?.android_disk(),
-                true,
-            ),
+        let (disk, user_folder) = match &self.data_dir {
+            Some(dir) => (user_data_disk(dir, sid), None),
+            None => {
+                let root = user_root(sid).map_err(HostConfigError)?;
+                (root.android_disk(), Some(root.dir().to_path_buf()))
+            }
         };
         // The service writes the add-on disk as SYSTEM, so a user whose Android disk is in their
         // own profile, which they can change, has it in the machine's folder for them, which
         // only SYSTEM and Administrators write. A `data_dir` folder is the service's own, so it
-        // stays beside the disk there.
-        let addon_disk = match disk_in_profile {
+        // stays near the disk there.
+        let addon_disk = match user_folder.is_some() {
             true => self.machine_root().user_addon_disk(sid),
-            false => crate::paths::addon_disk_beside(&disk),
+            false => crate::paths::addon_disk_near(&disk),
         };
+        let console_log = self.console_log_path(sid, &disk);
         Ok(UserGuest {
             name: format!("{}-{sid}", self.vm_name),
-            console_log: self.console_log_path(sid, &disk),
+            console: ConsoleFile {
+                user_folder: (user_folder.clone()).filter(|folder| is_below(&console_log, folder)),
+                path: console_log,
+            },
             android_disk: disk,
             addon_disk,
             data_disk_size_gb: self.data_disk_size_gb,
-            disk_in_profile,
+            disk_in_profile: user_folder.is_some(),
         })
     }
 

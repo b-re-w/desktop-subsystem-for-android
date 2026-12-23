@@ -26,16 +26,14 @@
 //! The programs run in the host's kernel only when a socket connects, sends a datagram to an
 //! address it names, or receives one on a socket not connected: nothing runs for each packet,
 //! no packet is copied, held or sent again, and nothing outside the kernel takes part.
-//! Attaching them needs the host's administrator (`CAP_NET_ADMIN`, and `CAP_BPF`); a program
-//! inside cannot take them away, as it has no privilege of the host's and no control group of
-//! its own to move to.
+//! Attaching them needs the host's administrator (`CAP_NET_ADMIN`, and `CAP_BPF`), or the
+//! program that was given those two alone (`guard_main.rs`); a program inside cannot take them
+//! away, as it has no privilege of the host's and no control group of its own to move to.
 
-use dsx_kernel::links::{hear, Hearing};
 use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{Error, Result};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::path::Path;
 
 /// `bpf()`'s commands (`BPF_MAP_CREATE`, `BPF_MAP_UPDATE_ELEM`, `BPF_MAP_DELETE_ELEM`,
 /// `BPF_PROG_LOAD`, `BPF_PROG_ATTACH`, `BPF_BTF_LOAD`).
@@ -353,45 +351,6 @@ pub(super) fn program(ipv6: bool, heard: bool, table: RawFd, peers: RawFd) -> Ve
     it.finish()
 }
 
-/// Whether this process may attach the programs: it has the host's privilege over networks
-/// (`CAP_NET_ADMIN`) and over BPF (`CAP_BPF`, or `CAP_SYS_ADMIN` before Linux 5.8).
-pub(super) fn may_attach() -> bool {
-    #[repr(C)]
-    struct Header {
-        version: u32,
-        pid: i32,
-    }
-    #[repr(C)]
-    #[derive(Clone, Copy, Default)]
-    struct Set {
-        effective: u32,
-        permitted: u32,
-        inheritable: u32,
-    }
-    // The third version of the capabilities' layout, of two words of 32 bits.
-    let mut header = Header {
-        version: 0x2008_0522,
-        pid: 0,
-    };
-    let mut sets = [Set::default(); 2];
-    // SAFETY: the header and two sets, as the third version's layout has them.
-    let asked = unsafe {
-        libc::syscall(
-            libc::SYS_capget,
-            std::ptr::from_mut(&mut header),
-            sets.as_mut_ptr(),
-        )
-    };
-    if asked != 0 {
-        return false;
-    }
-    let has = |bit: usize| sets[bit / 32].effective & (1 << (bit % 32)) != 0;
-    const NET_ADMIN: usize = 12;
-    const SYS_ADMIN: usize = 21;
-    const BPF: usize = 39;
-    has(NET_ADMIN) && (has(BPF) || has(SYS_ADMIN))
-}
-
 /// The guard of one container: the table of the host's own addresses its programs read, and the
 /// host's news of its addresses, which keep the table as the host's.
 pub(super) struct Guard {
@@ -400,10 +359,9 @@ pub(super) struct Guard {
     addresses: Addresses,
 }
 
-/// Attaches the programs to the control group whose folder is `group`, with the table of the
+/// Attaches the programs to the control group whose folder is open as `folder`, with the table of the
 /// host's own addresses filled first.
-pub(super) fn attach(group: &Path) -> Result<Guard> {
-    let folder = File::open(group)?;
+pub(super) fn attach(folder: &File) -> Result<Guard> {
     let table = table()?;
     // The news is heard from before the host is asked for its addresses, so none it gains
     // meanwhile is missed.
@@ -452,23 +410,36 @@ pub(super) fn attach(group: &Path) -> Result<Guard> {
 }
 
 impl Guard {
-    /// Keeps the table as the host's own addresses for as long as the result is kept: each time
-    /// the host tells of an address it gained or lost.
-    pub(super) fn follow(self) -> Result<Hearing> {
+    /// The socket the host tells of its addresses over, and the table that is to follow it.
+    pub(super) fn apart(self) -> (OwnedFd, Table) {
         let Guard {
             table,
             news,
-            mut addresses,
+            addresses,
         } = self;
-        hear(news, move |fd| loop {
-            match addresses.read(fd, table.as_raw_fd()) {
+        (news, Table { table, addresses })
+    }
+}
+
+/// The table of the host's own addresses, which is kept as the host tells of them.
+pub(super) struct Table {
+    table: OwnedFd,
+    addresses: Addresses,
+}
+
+impl Table {
+    /// Takes all the host told over `news`. `false` when nothing more comes from there.
+    pub(super) fn read(&mut self, news: RawFd) -> bool {
+        let Table { table, addresses } = self;
+        loop {
+            match addresses.read(news, table.as_raw_fd()) {
                 Ok(_) => {}
                 Err(why) if why.raw_os_error() == Some(libc::EAGAIN) => return true,
                 Err(why) if why.raw_os_error() == Some(libc::ENOBUFS) => {
                     // The host told of more than there was room for: it is asked again.
                     addresses.asked = true;
                     addresses.fresh.clear();
-                    if let Err(why) = ask_addresses(fd) {
+                    if let Err(why) = ask_addresses(news) {
                         eprintln!("the guard does not follow the host's addresses any more: {why}");
                         return false;
                     }
@@ -478,7 +449,7 @@ impl Guard {
                     return false;
                 }
             }
-        })
+        }
     }
 }
 

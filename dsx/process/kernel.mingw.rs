@@ -4,6 +4,7 @@
 
 use super::{ask_socket, locked, Control};
 use crate::names;
+use crate::priority::Level;
 use crate::tie::Tie;
 use crate::Start;
 use dsx_memory::{Changes, Peer, Pool, PAGE, VIEW};
@@ -12,7 +13,7 @@ use dsx_syscall::{Channel, Reply, Stops};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::io::{Result, Write};
-use std::os::windows::io::{AsRawHandle, IntoRawHandle, OwnedHandle};
+use std::os::windows::io::{AsHandle, AsRawHandle, IntoRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -91,7 +92,7 @@ pub struct Watch(Arc<Watched>);
 struct Watched {
     /// The channels of the process's threads, for as long as the kernel's side holds them.
     channels: Mutex<Vec<Weak<Channel>>>,
-    child: Mutex<Child>,
+    child: Arc<Mutex<Child>>,
     ended: Mutex<Option<Result<ExitStatus>>>,
     told: Condvar,
 }
@@ -107,7 +108,7 @@ impl Watch {
                     .map(|channel| Arc::downgrade(channel))
                     .collect(),
             ),
-            child: Mutex::new(child),
+            child: Arc::new(Mutex::new(child)),
             ended: Mutex::new(None),
             told: Condvar::new(),
         });
@@ -124,6 +125,11 @@ impl Watch {
         // callback's reference keeps until the wait has ended.
         unsafe { SetThreadpoolWait(wait, process, null()) };
         Ok(Self(watched))
+    }
+
+    /// The process that is watched.
+    pub fn child(&self) -> &Arc<Mutex<Child>> {
+        &self.0.child
     }
 
     /// Closes `channel` too when the process ends. Those the kernel's side let go of are
@@ -228,7 +234,7 @@ impl Guest {
             own_at,
             pieces: Mutex::new(BTreeMap::from([queue_piece])),
             _tie: tie,
-            control: Control::new(control),
+            control: Control::new(control, watch.child().clone()),
             stops,
             watch,
         })
@@ -357,7 +363,7 @@ impl Guest {
     /// Asks for a socket of the process's on `channel`, whose thread waits for the kernel's
     /// answer, and returns a handle of this process's own to it. The thread waits again then.
     pub fn socket(&self, channel: &Channel, kind: Socket) -> Result<usize> {
-        self.peer.fetch(ask_socket(channel, kind)?)
+        (self.peer).fetch(ask_socket(channel, kind, self.watch.child())?)
     }
 
     /// Has the process answer names that a program asks for, in datagrams or in a stream, and
@@ -378,18 +384,6 @@ impl Guest {
         let (ours, theirs) = names::pair()?;
         let pipe = self.peer.give(names::value(&theirs))?;
         if !self.control.ask(Reply::Proxy(pipe)) {
-            return Err(std::io::ErrorKind::BrokenPipe.into());
-        }
-        Ok(ours)
-    }
-
-    /// Has the process write where it shows the kernel's memory and host files
-    /// (`dsx_memory::views`), and returns the kernel's end of the pipe it writes them to. The
-    /// process closes its end once written.
-    pub fn views(&self) -> Result<OwnedHandle> {
-        let (ours, theirs) = names::pair()?;
-        let pipe = self.peer.give(names::value(&theirs))?;
-        if !self.control.ask(Reply::Views(pipe)) {
             return Err(std::io::ErrorKind::BrokenPipe.into());
         }
         Ok(ours)
@@ -429,13 +423,21 @@ impl crate::guests::Process for Guest {
         self.control.settle_noting(long, note)
     }
 
-    #[cfg(feature = "settle-dump")]
     fn host_id(&self) -> u32 {
         self.pid
     }
 
+    fn end(&self) {
+        super::end(self.watch.child())
+    }
+
     fn stop(&self, place: u32) {
         Guest::stop(self, place)
+    }
+
+    fn give_level(&self, level: Level) -> Result<()> {
+        // The child's own handle, which stays this process's as long as the child is held.
+        crate::priority::give(locked(&self.watch.0.child).as_handle(), level)
     }
 
     fn own_read(&self, at: u64, _guest: u64, into: &mut [u8]) -> Result<()> {
@@ -504,12 +506,6 @@ impl crate::guests::Process for Guest {
         Ok(Guest::proxy(self)?.into_raw_handle() as usize)
     }
 
-    fn views(&self) -> (u32, Result<Vec<dsx_memory::views::View>>) {
-        let views = Guest::views(self)
-            .and_then(|pipe| dsx_memory::views::decode(&mut std::fs::File::from(pipe)));
-        (self.pid, views)
-    }
-
     fn fetch(&self, handle: usize) -> Result<usize> {
         Guest::fetch(self, handle)
     }
@@ -553,6 +549,7 @@ fn hand_over(
         changes_at,
         changes_pages,
         own_at,
+        barriers: 0,
     };
     let mut input = child
         .stdin

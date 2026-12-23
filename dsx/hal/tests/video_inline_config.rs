@@ -137,6 +137,12 @@ impl VideoDecoder for ParameterSetDecoder {
         changed().ring();
         None
     }
+
+    fn take_report(&mut self) -> dsx_hal::video::DecoderReport {
+        dsx_hal::video::DecoderReport::default()
+    }
+
+    fn use_slots(&mut self, _: std::sync::Arc<dsx_hal::video_slots::StreamSlots>) {}
 }
 
 struct ParameterSetDecoders {
@@ -161,6 +167,14 @@ impl VideoDecoders for ParameterSetDecoders {
             reference: None,
             events: Arc::clone(&self.events),
         }))
+    }
+
+    fn all_closed(&self) {}
+
+    fn decoder_closed(&self) {}
+
+    fn picture_slots(&self) -> Result<std::sync::Arc<dsx_hal::video_slots::PictureSlots>, String> {
+        Err("this test shares no memory with the guest".into())
     }
 }
 

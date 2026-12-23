@@ -163,7 +163,7 @@ fn fr28_imported_certificates_are_listed_with_their_source() {
 #[test]
 fn fr28_missing_certificate_keys_read_as_on_and_empty() {
     // A service from before trusted certificates.
-    let old = Settings::read(&json!({ "render_gpu": "display", "advanced_networking": true }));
+    let old = Settings::read(&json!({ "render_gpu": "display" }));
     assert!(old.host_certificates);
     assert!(old.imported_certificates.is_empty());
 

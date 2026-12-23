@@ -269,6 +269,12 @@
  * and the call returns to the program all the same. So does the read of a request of a FUSE file
  * system into two parts of one page, which holds the page twice. The bytes are right after both.
  *
+ * Then it checks what a C library asks of each thread as it starts: 60. rseq, with which a thread
+ * gives the kernel an area to keep its processor's number in, is a call this kernel does not have,
+ * on any host, and nothing is written to the area. The number is what getcpu says instead. A host's
+ * kernel that took the area would write there whenever the thread runs again, and end the process
+ * once a fork had made the page read-only.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -286,6 +292,11 @@
 #define FUSE_HEADER	40		/* struct fuse_in_header */
 #define FUSE_LEAST	8192		/* FUSE_MIN_READ_BUFFER */
 #define UMOUNT_NOW	3		/* MNT_FORCE, MNT_DETACH */
+
+/* The sixtieth check: a thread's area for rseq, as glibc registers it, and where its fields are. */
+#define RSEQ_SIZE	32
+#define RSEQ_CPU	4
+#define RSEQ_SIGNATURE	0x53053053
 
 /* The requests of asm/hosted_fence.h, and SYNC_IOC_FILE_INFO with where two of its fields are. */
 #define FENCE_CREATE	0xc0104460
@@ -507,6 +518,10 @@
 /* The seventeenth check: the pages a child inherits, and the most faults it may take. */
 #define INHERITED	1024
 #define MOST_FAULTS	(INHERITED / 4)
+/* How long the thirty-fourth check runs code of its own: how often, and the turns of each. */
+#define OWN_TIMES	1024
+#define OWN_TURNS	0x100000
+
 /* Where a process's own count of faults is in what getrusage writes. */
 #define USAGE_FAULTS	64
 /* The fifty-sixth check: the device that makes loop devices, the first of them, their calls. */
@@ -2147,7 +2162,7 @@ fault_after:
 	syscall
 	movl	$219, %ebx
 	cmpq	(%r12), %rax
-	jne	failed
+	jne	far_place_failed
 	movabsq	$0xc30000002ab8, %rcx	/* movl $42, %eax; ret */
 	movq	%rcx, (%rax)
 	call	*%rax
@@ -2925,12 +2940,23 @@ probed_fault_after:
 	cmpq	$2, %rax
 	jne	failed
 2:
-	/* 34. */
+	/*
+	 * 34. The kernel's clock sees which code ran only when it ticks, so the program's own code
+	 * runs until a tick found it. In all its turns, about a third of a second, many ticks come.
+	 */
+	movl	$176, %ebx
+	movl	$OWN_TIMES, %ebp
+1:	movl	$OWN_TURNS, %ecx
+3:	decl	%ecx
+	jnz	3b
 	call	faults
 	movq	usage(%rip), %rax
 	orq	usage + 8(%rip), %rax
-	movl	$176, %ebx
-	jz	failed
+	jnz	4f
+	decl	%ebp
+	jnz	1b
+	jmp	failed
+4:
 
 	/*
 	 * 35. The number of the device for the host's program is in /proc/misc, one to a line
@@ -4647,6 +4673,36 @@ render_done:
 	movl	$(time_agrees_end - time_agrees), %edx
 	syscall
 
+	movl	$60, check_now(%rip)
+	/* 60. The area as glibc fills it before it asks: a processor's number that is none. */
+	movl	$334, %eax		/* rseq */
+	leaq	rseq_area(%rip), %rdi
+	movl	$RSEQ_SIZE, %esi
+	xorl	%edx, %edx
+	movl	$RSEQ_SIGNATURE, %r10d
+	syscall
+	movl	$120, %ebx
+	cmpq	$-38, %rax		/* ENOSYS */
+	jne	check_failed
+	movl	$121, %ebx
+	cmpq	$0, rseq_area + 8(%rip)
+	jne	check_failed
+	cmpl	$0, rseq_area(%rip)
+	jne	check_failed
+	cmpl	$-1, rseq_area + RSEQ_CPU(%rip)
+	jne	check_failed
+	/* What sched_getcpu asks when the area has no number. */
+	movl	$309, %eax		/* getcpu */
+	leaq	rseq_cpu(%rip), %rdi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	movl	$122, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	cmpl	$0, rseq_cpu(%rip)
+	jl	check_failed
+
 	movl	$55, check_now(%rip)
 	/* 55. The ring of a socket no packet comes to, each page read and then written. */
 	movl	$41, %eax		/* socket */
@@ -5133,6 +5189,43 @@ failed:
  * The thirty-ninth check failed: it says at which line of this file, and what the call there
  * returned, then fails with the code in ebx.
  */
+/*
+ * The twenty-second check asked for a page at the place r12 is at and has rax instead: it says
+ * both, then fails with the status in ebx.
+ */
+far_place_failed:
+	movq	%rax, %r14
+	leaq	failure_room(%rip), %rdi
+	leaq	far_refused(%rip), %rsi
+	movl	$(far_refused_end - far_refused), %ecx
+	rep movsb
+	movq	(%r12), %rax
+	call	put_hex
+	cmpq	$-4095, %r14		/* an error number negated? */
+	jae	1f
+	leaq	far_elsewhere(%rip), %rsi
+	movl	$(far_elsewhere_end - far_elsewhere), %ecx
+	rep movsb
+	movq	%r14, %rax
+	call	put_hex
+	jmp	2f
+1:	leaq	far_errno(%rip), %rsi
+	movl	$(far_errno_end - far_errno), %ecx
+	rep movsb
+	movq	%r14, %rax
+	negq	%rax
+	movl	$10, %r9d
+	call	put_number
+2:	movb	$'\n', (%rdi)
+	incq	%rdi
+	leaq	failure_room(%rip), %rsi
+	movq	%rdi, %rdx
+	subq	%rsi, %rdx
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	syscall
+	jmp	failed
+
 /*
  * A check from the fortieth on failed, with the status in ebx. Every status but 7 is an earlier
  * check's already, so it says first which check this was (check_now), and then ends as any.
@@ -10266,6 +10359,15 @@ fault_error_end:
 probed_told:
 	.ascii	"init: check 33: signal, stack, si_addr, CR2, exception, error code, xmm0 and r12 are"
 probed_told_end:
+far_refused:
+	.ascii	"init: a page asked for at "
+far_refused_end:
+far_errno:
+	.ascii	" was refused with errno "
+far_errno_end:
+far_elsewhere:
+	.ascii	" was given at "
+far_elsewhere_end:
 check_failure:
 	.ascii	"init: check "
 check_failure_end:
@@ -10965,6 +11067,12 @@ own_arguments:
  */
 scan:
 	.quad	96, SCAN_AND_PROTECT, 0, 0, 0, 0, 4, 0, 0, IS_WRITTEN, 0, IS_WRITTEN
+/* The sixtieth check: the area as a C library hands it over (no processor yet), and getcpu's. */
+	.balign	32
+rseq_area:
+	.long	0, -1, 0, 0, 0, 0, 0, 0
+rseq_cpu:
+	.long	-1
 	.bss
 	.balign	8
 /* The fifty-ninth check: the two parts of a page it reads to. */

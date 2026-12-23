@@ -31,7 +31,11 @@
 //! the guest's DNS queries.
 //!
 //! [`kernel_link`] is where a program of the host serves a guest whose kernel is a program of this
-//! host, and takes that kernel's connections alone.
+//! host, and takes that kernel's connections alone, and [`kernel_process`] starts and stops that
+//! kernel. [`user_link`] is the same for the user's other
+//! programs, and over it [`graphics_memory_link`] is where the renderer takes the graphics memory
+//! that kernel lends, and [`print_documents_link`] where the print dialog's program takes the
+//! memory of each printed document.
 //!
 //! [`socket_starts`] tells a client of the local API when the service begins listening, by the
 //! socket appearing in its folder.
@@ -46,10 +50,16 @@ pub use dsx_hal::dns::host as dns_resolver;
 #[cfg(unix)]
 pub mod fd_frames;
 pub mod fetch;
+#[cfg(unix)]
+pub mod graphics_memory_link;
 pub mod https_get;
 #[cfg(unix)]
 pub mod kernel_link;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod kernel_process;
 pub mod paths;
+#[cfg(unix)]
+pub mod print_documents_link;
 #[cfg(unix)]
 pub mod process;
 pub use dsa_host_vm::raw_disk;
@@ -65,6 +75,8 @@ pub mod socket_starts;
 #[cfg(unix)]
 pub mod stack_tray;
 pub mod user_languages;
+#[cfg(unix)]
+pub mod user_link;
 #[cfg(target_os = "linux")]
 pub mod users;
 pub use dsa_host_vm::vhdx_to_raw as vhdx;

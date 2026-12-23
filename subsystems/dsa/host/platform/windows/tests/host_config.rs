@@ -42,6 +42,19 @@ fn b8_the_keys_of_android_in_a_vm_are_read_and_left_unused() {
 }
 
 #[test]
+fn pr7_the_cap_on_graphics_memory_is_a_setting() {
+    let parse = |mb: &str| {
+        let key = format!(",\n  \"graphics_shared_memory_mb\": {mb}\n}}");
+        HostConfig::parse(&MINIMAL.replace("\n}", &key)).unwrap()
+    };
+    assert_eq!(parse("512").graphics_shared_memory_mb, Some(512));
+    assert_eq!(parse("0").graphics_shared_memory_mb, Some(0));
+    assert!(parse("512").package_notes.is_empty(), "it is used");
+    let absent = HostConfig::parse(MINIMAL).unwrap();
+    assert_eq!(absent.graphics_shared_memory_mb, None);
+}
+
+#[test]
 fn b8_without_a_kernel_process_android_does_not_start_and_says_why() {
     let config = HostConfig::parse(MINIMAL).unwrap();
     let why = config.kernel_process().unwrap_err();
@@ -209,14 +222,14 @@ fn fr32_the_disks_the_service_writes_are_in_the_machines_folder_not_the_users_pr
         .unwrap();
     assert_eq!(
         alice.addon_disk,
-        PathBuf::from(r"C:\ProgramData\DSA\users\S-1-5-21-1-2-3-1001\addons.vhd")
+        PathBuf::from(r"C:\ProgramData\DSA\users\S-1-5-21-1-2-3-1001\addons\addons.vhd")
     );
     // A data folder is the service's own, so it stays beside the disk there.
     let shared = HostConfig::parse(SERVICE).unwrap();
     let bob = shared.user_guest("S-1-5-21-1-2-3-1002").unwrap();
     assert_eq!(
         bob.addon_disk,
-        PathBuf::from(r"C:\ProgramData\DSA\users\S-1-5-21-1-2-3-1002\addons.vhd")
+        PathBuf::from(r"C:\ProgramData\DSA\users\S-1-5-21-1-2-3-1002\addons\addons.vhd")
     );
 }
 
@@ -385,13 +398,17 @@ fn fr2_each_users_console_is_kept_in_the_service_log_folder() {
         .user_guest_with("S-1-5-21-1-2-3-1001", &profiles)
         .unwrap();
     assert_eq!(
-        alice.console_log,
+        alice.console.path,
         PathBuf::from(r"C:\ProgramData\DSA\logs\android-S-1-5-21-1-2-3-1001.log")
     );
     let bob = config
         .user_guest_with("S-1-5-21-1-2-3-1002", &profiles)
         .unwrap();
-    assert_ne!(alice.console_log, bob.console_log);
+    assert_eq!(
+        alice.console.user_folder, None,
+        "only the service's own folders"
+    );
+    assert_ne!(alice.console.path, bob.console.path);
 }
 
 #[test]
@@ -401,8 +418,13 @@ fn fr2_without_a_service_log_the_console_is_kept_beside_the_users_disk() {
         .user_guest_with("S-1-5-21-1-2-3-1001", &profiles)
         .unwrap();
     assert_eq!(
-        alice.console_log,
+        alice.console.path,
         PathBuf::from(r"C:\Users\alice\AppData\Local\DSA\android-S-1-5-21-1-2-3-1001.log")
+    );
+    // The user can put a link anywhere below their own folder, and the service writes as SYSTEM.
+    assert_eq!(
+        alice.console.user_folder,
+        Some(PathBuf::from(r"C:\Users\alice\AppData\Local\DSA"))
     );
 }
 

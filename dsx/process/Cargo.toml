@@ -32,6 +32,12 @@ path = "bin/kernel.rs"
 # went. Never in a build that ships: the lines of one boot fill its console's log.
 settle-dump = ["dsx-kernel/counts"]
 
+# Linux only: what keeps a user's container from the host's own services, the one program that its
+# installation gives a privilege.
+[[bin]]
+name = "dsx-process-guard"
+path = "guard_main.rs"
+
 [dependencies]
 # The folders whose files a program beside the container opens.
 dsx-files.workspace = true
@@ -61,6 +67,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Environment",
     "Win32_System_IO",
     "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Pipes",
     "Win32_System_RemoteDesktop",
@@ -95,6 +102,7 @@ libc = "0.2"
 windows-sys = { version = "0.61", features = [
     "Win32_Storage_CloudFilters",
     "Win32_System_CorrelationVector",
+    "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
     "Win32_System_Registry",

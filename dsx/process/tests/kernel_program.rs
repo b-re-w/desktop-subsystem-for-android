@@ -2,7 +2,10 @@
 //! process it starts.
 #![cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64")
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
 ))]
 
 use dsx_kernel::links::Keeper;
@@ -31,6 +34,7 @@ fn fr48_the_kernel_starts_the_guest_program_it_is_given() {
         "--guest-program",
         elsewhere.to_str().unwrap(),
         "--power-button",
+        "--orders",
         "vmlinux",
         "console=hvc0",
     ]))
@@ -39,6 +43,7 @@ fn fr48_the_kernel_starts_the_guest_program_it_is_given() {
     assert_eq!(command.guest_program(&SUBSYSTEM).unwrap(), elsewhere);
     assert_eq!(command.memory, 96);
     assert!(command.power_button);
+    assert!(command.orders);
     assert_eq!(command.image, "vmlinux");
     assert_eq!(command.rest, given(&["console=hvc0"]));
 }

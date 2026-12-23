@@ -17,6 +17,9 @@ use std::io::{Error, ErrorKind, Result};
 #[cfg_attr(target_os = "linux", path = "gather.linux.rs")]
 #[cfg_attr(target_os = "macos", path = "gather.macos.rs")]
 mod host;
+#[cfg(unix)]
+#[path = "gather.posix.rs"]
+mod posix;
 
 /// A range of this process's own views of lent pieces, which another part of the program maps
 /// where it wants them: a piece's pages there are committed, a whole piece at a time, when they
@@ -61,9 +64,6 @@ impl Drop for CommittedOnTouch {
 pub struct Gathered {
     host: host::View,
     len: usize,
-    // Which places of the kernel's memory the view shows, for a count of the host's memory
-    // ([`crate::views`]): nothing else in the process keeps them.
-    _shows: Option<crate::views::Registration>,
 }
 
 impl Gathered {
@@ -82,48 +82,26 @@ impl Gathered {
                 ));
             }
         }
-        let host = host::View::new(pool, pieces)?;
-        let shows = crate::views::register(
-            host.base() as u64,
-            pieces
-                .iter()
-                .map(|&at| crate::views::Key::Kernel(at))
-                .collect(),
-        );
         Ok(Self {
-            host,
+            host: host::View::new(pool, pieces)?,
             len: pieces.len() * VIEW as usize,
-            _shows: Some(shows),
         })
     }
 
     /// Shows `sections`, each a section of the host's of [`VIEW`] bytes that this process has a
     /// handle of, one after the other from the view's start: for reading alone, or for writing
-    /// too. `places` says where in the kernel's memory each is, in the same order. The handles
-    /// stay the caller's, who may close them once this returns: the view keeps the memory for
-    /// as long as it lives.
+    /// too. The handles stay the caller's, who may close them once this returns: the view keeps
+    /// the memory for as long as it lives.
     #[cfg(windows)]
-    pub fn of_sections(sections: &[usize], places: &[u64], write: bool) -> Result<Self> {
+    pub fn of_sections(sections: &[usize], write: bool) -> Result<Self> {
         use windows_sys::Win32::System::Memory::{PAGE_READONLY, PAGE_READWRITE};
-        if sections.is_empty() || places.len() != sections.len() {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                "no pieces to show, or not a place for each",
-            ));
+        if sections.is_empty() {
+            return Err(Error::new(ErrorKind::InvalidInput, "no pieces to show"));
         }
         let protect = if write { PAGE_READWRITE } else { PAGE_READONLY };
-        let host = host::View::sections(sections, protect)?;
-        let shows = crate::views::register(
-            host.base() as u64,
-            places
-                .iter()
-                .map(|&at| crate::views::Key::Kernel(at))
-                .collect(),
-        );
         Ok(Self {
-            host,
+            host: host::View::sections(sections, protect)?,
             len: sections.len() * VIEW as usize,
-            _shows: Some(shows),
         })
     }
 
@@ -131,15 +109,14 @@ impl Gathered {
     /// descriptor of, shared: for reading alone, or for writing too. The descriptor stays the
     /// caller's, who may close it once this returns: the view keeps the file for as long as it
     /// lives.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     pub fn of_file(file: std::os::fd::BorrowedFd<'_>, len: usize, write: bool) -> Result<Self> {
         if len == 0 {
             return Err(Error::new(ErrorKind::InvalidInput, "no bytes to show"));
         }
         Ok(Self {
-            host: host::View::file(file, len, write)?,
+            host: posix::of_file(file, len, write)?,
             len,
-            _shows: None,
         })
     }
 

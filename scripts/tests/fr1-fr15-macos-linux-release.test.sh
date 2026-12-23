@@ -37,6 +37,7 @@ DSA-v1.2.0-a17-macos-arm64.pkg
 DSA-v1.2.0-a17-macos-arm64.dmg
 DSA-v1.2.0-a16-macos-arm64.pkg
 DSA-v1.2.0-a16-macos-arm64.dmg
+hosted-kernel-source-arm64-macos.tar.gz
 kernel-source-arm64.tar.gz"
 [[ "$out" == "$expected" ]] || fail "the macOS files are not named DSA-v<version>[-a<major>]-macos-arm64.pkg and .dmg with the arm64 kernel's source: $out"
 # When 18 ships, the names follow the majors given, with no edit here.
@@ -44,6 +45,7 @@ bash "$assets" names --version 1.3.0 --macos "18 17" | grep -qx 'DSA-v1.3.0-a18-
     || fail "a preset for a new major is not named"
 [[ "$(bash "$assets" names --version 1.2.1-dev.7 --macos "")" == "DSA-v1.2.1-dev.7-macos-arm64.pkg
 DSA-v1.2.1-dev.7-macos-arm64.dmg
+hosted-kernel-source-arm64-macos.tar.gz
 kernel-source-arm64.tar.gz" ]] || fail "a Development build's default macOS pair is not named as a release's"
 
 # fr15_a_release_names_the_linux_packages_per_architecture
@@ -118,6 +120,11 @@ grep -Fq -- '--kernel-source .scratch/kernel-source/kernel-source-arm64.tar.gz' 
     || fail "the macOS packages are built without their kernel's source"
 grep -Fq -- '--kernel-source .scratch/kernel-source/kernel-source-arm64.tar.gz' <<<"$(job linux-packages)" \
     || fail "the arm64 Linux packages are built without their kernel's source"
+# The macOS packages run Android with a kernel of their own, built by this run, and the release
+# carries its source.
+grep -Fq 'name: hosted-kernel-arm64-macos' <<<"$(job macos-package)" || fail "the macOS packages do not carry the kernel this run built for them"
+grep -Fq 'hosted-kernel-source-arm64-macos.tar.gz' <<<"$(job macos-package)" || fail "the macOS packages do not take the source of their kernel"
+grep -Fq 'publish-kernel-source.sh" --hosted-macos' "$publish" || fail "the macOS packages are published without their kernel's source"
 # The ARM64 installers carry the kernel dsa-kernel.exe runs, built for arm64, and the release
 # carries its source under its own name.
 installer_arm64="$(job installer-arm64)"

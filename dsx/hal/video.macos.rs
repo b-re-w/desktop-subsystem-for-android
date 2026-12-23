@@ -15,15 +15,19 @@
 //! decoder with its own configuration records, so the guest's software decoders keep them.
 
 use std::ffi::c_void;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
 
 use dsx_base::security::{
     kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks, CFDictionaryCreate,
 };
 
-use crate::camera::{pack_nv12, Plane};
-use crate::video::{Codec, CodecSupport, Packet, Picture, VideoDecoder, VideoDecoders};
+use crate::camera::{pack_nv12_into, stride, Plane};
+use crate::video::{
+    place_picture, Codec, CodecSupport, DecoderReport, Packet, Picture, VideoDecoder, VideoDecoders,
+};
 use crate::video_nal::{length_prefixed, nal_units, ParameterSets};
+use crate::video_slots::{PictureSlots, StreamSlots};
 
 type OSStatus = i32;
 type CFTypeRef = *const c_void;
@@ -182,9 +186,29 @@ const MAX_SIDE_HEVC: u32 = 8192;
 struct Output {
     pictures: Vec<Picture>,
     error: Option<String>,
+    /// Where the stream's pictures go, when it shares memory with the guest.
+    slots: Option<Arc<StreamSlots>>,
+    report: DecoderReport,
 }
 
-unsafe fn copy_picture(id: u64, image: *const c_void) -> Option<Picture> {
+impl Output {
+    /// Drops what waits to be taken, and gives back the slots it is in.
+    fn clear(&mut self) {
+        self.error = None;
+        for picture in self.pictures.drain(..) {
+            if let (Some(slot), Some(slots)) = (picture.slot, &self.slots) {
+                slots.give_back(slot.number);
+            }
+        }
+    }
+}
+
+/// The picture in the session's `image`, copied to where the guest reads it.
+unsafe fn copy_picture(
+    slots: Option<&StreamSlots>,
+    id: u64,
+    image: *const c_void,
+) -> Option<Picture> {
     if image.is_null() || CVPixelBufferGetPlaneCount(image) != 2 {
         return None;
     }
@@ -205,19 +229,16 @@ unsafe fn copy_picture(id: u64, image: *const c_void) -> Option<Picture> {
             bytes_per_row,
         })
     };
-    let frame = match (plane(0), plane(1)) {
-        (Some(luma), Some(chroma)) => pack_nv12(width, height, luma, chroma, 0),
+    let picture = match (plane(0), plane(1)) {
+        (Some(luma), Some(chroma)) => {
+            place_picture(slots, id, (width, height), stride(width), |out| {
+                pack_nv12_into(out, width, height, luma, chroma)
+            })
+        }
         _ => None,
     };
     CVPixelBufferUnlockBaseAddress(image, LOCK_READ_ONLY);
-    frame.map(|frame| Picture {
-        id,
-        width: frame.width,
-        height: frame.height,
-        stride: frame.stride,
-        nv12: frame.nv12,
-        slot: None,
-    })
+    picture
 }
 
 extern "C" fn did_decode(
@@ -243,9 +264,20 @@ extern "C" fn did_decode(
             return;
         }
         // No picture with a good status: a frame the decoder dropped.
-        if let Some(picture) = unsafe { copy_picture(frame as u64, image) } {
-            output.pictures.push(picture);
+        if image.is_null() {
+            return;
         }
+        let started = Instant::now();
+        let picture = unsafe { copy_picture(output.slots.as_deref(), frame as u64, image) };
+        output.report.readback += started.elapsed();
+        output.report.readbacks += 1;
+        if let Some(picture) = &picture {
+            output.report.surface = Some(format!(
+                "a pixel buffer of VideoToolbox; picture {}x{}",
+                picture.width, picture.height
+            ));
+        }
+        output.pictures.extend(picture);
     }));
 }
 
@@ -303,6 +335,10 @@ struct ToolboxDecoder {
 unsafe impl Send for ToolboxDecoder {}
 
 impl ToolboxDecoder {
+    fn output(&self) -> MutexGuard<'_, Output> {
+        self.output.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
     fn take_output(&self) -> Result<Vec<Picture>, String> {
         let mut output = self.output.lock().map_err(|_| "the decoder failed")?;
         let pictures = std::mem::take(&mut output.pictures);
@@ -502,19 +538,48 @@ impl VideoDecoder for ToolboxDecoder {
     }
 
     fn flush(&mut self) {
-        let _ = self.drain();
-        if let Ok(mut output) = self.output.lock() {
-            *output = Output::default();
+        if !self.session.is_null() {
+            // SAFETY: the session this holds.
+            unsafe {
+                VTDecompressionSessionFinishDelayedFrames(self.session);
+                VTDecompressionSessionWaitForAsynchronousFrames(self.session);
+            }
         }
+        self.output().clear();
+    }
+
+    fn take_report(&mut self) -> DecoderReport {
+        std::mem::take(&mut self.output().report)
+    }
+
+    fn use_slots(&mut self, slots: Arc<StreamSlots>) {
+        self.output().slots = Some(slots);
+    }
+
+    fn release(&mut self) -> Option<String> {
+        if self.session.is_null() {
+            return None;
+        }
+        // SAFETY: the session and the format this holds, each let go once.
+        unsafe {
+            self.end_session();
+            release(self.format);
+        }
+        self.format = std::ptr::null();
+        // The stream goes on with another decoder, which has the same slots.
+        self.output().clear();
+        Some("its VideoToolbox session with its pixel buffers".into())
     }
 }
 
 impl Drop for ToolboxDecoder {
     fn drop(&mut self) {
+        // SAFETY: what `release` left, let go once.
         unsafe {
             self.end_session();
             release(self.format);
         }
+        self.output().clear();
     }
 }
 
@@ -546,6 +611,18 @@ impl VideoDecoders for VideoToolboxDecoders {
             }
         }
         out
+    }
+
+    /// The decoders share nothing: each decoder has a session of its own, and lets it go itself.
+    fn all_closed(&self) {}
+
+    /// As [`Self::all_closed`].
+    fn decoder_closed(&self) {}
+
+    /// The memory for pictures is that of the stream's own connection, which is asked first; no
+    /// other is shared with the guest here.
+    fn picture_slots(&self) -> Result<Arc<PictureSlots>, String> {
+        Err("this host shares memory for pictures only through the stream's connection".into())
     }
 
     fn open(

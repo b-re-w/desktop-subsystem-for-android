@@ -368,7 +368,7 @@ impl AddressSpace {
         let (owns, runs) = (own_capacity(room.pool_len), runs_capacity(room.pool_len));
         Ok(Self {
             // SAFETY: the caller's contract; the shelf is the room after the scratch area.
-            shelf: unsafe { Own::shelf(room.scratch() + SCRATCH, pool.len())? },
+            shelf: unsafe { Own::shelf(room.scratch() + SCRATCH, &pool)? },
             pool,
             room,
             // SAFETY: each book's part of the room is its own, writable and page aligned.
@@ -451,13 +451,6 @@ impl AddressSpace {
     /// How many pages are mapped as the kernel said.
     pub fn pages(&self) -> u64 {
         self.runs.pages()
-    }
-
-    /// The views of files this process has, for a count of the host's memory
-    /// ([`crate::views`]). On Linux a file's pages are mapped at their guest addresses from the
-    /// file itself, and the host counts the pages processes share itself: none are said here.
-    pub fn views(&self) -> Vec<crate::views::View> {
-        Vec::new()
     }
 
     /// Applies the kernel's changes, in order, to this process's memory map.
@@ -543,6 +536,16 @@ impl AddressSpace {
         self.shelf.clear(0, self.pool.len())
     }
 
+    /// Has none of the process's own pages be at `pages` pages from `guest`, where the process maps
+    /// something itself next that is no page of the kernel's: a thread's own pages of the host's,
+    /// or a device's memory. The kernel has nothing mapped there any more, but a page it took away
+    /// and still keeps is parked there until it drops it, and it reads and writes it there. Such a
+    /// page goes onto its place on the shelf: what is mapped over it would take its bytes, and
+    /// dropping it would take what is mapped there.
+    pub fn make_way(&mut self, guest: u64, pages: u64) -> Result<()> {
+        self.shelve_parked(guest, pages, |_, _| false)
+    }
+
     /// Maps what of `wanted` is not at `guest` yet.
     fn put(&mut self, guest: u64, wanted: Run) -> Result<()> {
         let mut next = guest;
@@ -566,7 +569,7 @@ impl AddressSpace {
                 gone = from + was.pages * PAGE;
                 self.clear_own(start, run, from, was)?;
             }
-            self.clear_parked(start, run)?;
+            self.shelve_parked(start, run.pages, |guest, at| stays(start, run, guest, at))?;
             match run.from {
                 Source::Pool | Source::File(_) if same => {
                     // SAFETY: the guest's addresses, as the kernel said.
@@ -622,13 +625,19 @@ impl AddressSpace {
         Ok(())
     }
 
-    /// Moves the process's own pages that are parked where `run` goes at `start`, and that are
-    /// not the ones that go there, onto their places on the shelf.
-    fn clear_parked(&mut self, start: u64, run: Run) -> Result<()> {
+    /// Moves the process's own pages that are parked in `count` pages from `start` onto their
+    /// places on the shelf, but for those that `stay`, by their guest address and their place in
+    /// the pool.
+    fn shelve_parked(
+        &mut self,
+        start: u64,
+        count: u64,
+        stay: impl Fn(u64, u64) -> bool,
+    ) -> Result<()> {
         let mut next = start;
-        while let Some((guest, pages, at)) = self.parked.within_from(start, run.pages, next) {
+        while let Some((guest, pages, at)) = self.parked.within_from(start, count, next) {
             next = guest + pages * PAGE;
-            if stays(start, run, guest, at) {
+            if stay(guest, at) {
                 continue;
             }
             // SAFETY: as above.
@@ -731,8 +740,8 @@ impl AddressSpace {
     /// there, parked.
     fn take(&mut self, guest: u64, pages: u64) -> Result<()> {
         // What the process mapped there at the kernel's word and keeps no account of (a device's
-        // memory, `Spaces::map_file`) goes with the range: every part that no run holds and that
-        // holds no parked page of the process's own.
+        // memory, `Spaces::map_file`, which the kernel names once it is to go) goes too: every
+        // part that no run holds and that holds no parked page of the process's own.
         let end = guest + pages * PAGE;
         let mut next = guest;
         loop {

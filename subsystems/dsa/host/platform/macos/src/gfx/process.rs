@@ -11,7 +11,7 @@ use dsa_host_unix::process::end_now;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::os::fd::RawFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -21,6 +21,7 @@ use dsa_host_core::renderer::{
     address_from, follow_device_state, open_renderer, RendererProcessMemory, WindowManagerLink,
     TEXTURES_PER_DISPLAY,
 };
+use dsa_host_core::vsock_ports::device;
 use dsa_host_unix::fd_frames::{stream_at, FdConnection};
 use dsa_protocol::renderer::types::{
     envelope::Body, FrameDone, FramePath as Wire, Started, Target,
@@ -263,6 +264,7 @@ pub fn run(args: &[String], renderer: Option<&'static EntryPoints>) -> ! {
         held: Mutex::new(HashMap::new()),
     });
     let display = (start.display_width.max(1), start.display_height.max(1));
+    let set_shared_memory = renderer.map(|entry| entry.set_shared_graphics_memory);
     let started_renderer = match renderer {
         Some(entry) => Renderer::start(
             entry,
@@ -322,6 +324,22 @@ pub fn run(args: &[String], renderer: Option<&'static EntryPoints>) -> ! {
             Arc::clone(&stop),
         ) {
             link.note(&why);
+        }
+    }
+    // A guest whose kernel is a program of this Mac lends the renderer its graphics memory, on a
+    // socket beside the streams'.
+    if let (Some(set), true, Some(folder)) = (
+        set_shared_memory,
+        renderer.is_some(),
+        Path::new(&start.command_socket).parent(),
+    ) {
+        let place = dsa_host_unix::kernel_link::place(folder, device::GRAPHICS_MEMORY);
+        let notes = Arc::clone(&link);
+        let log = Arc::new(move |line: &str| notes.note(line));
+        if let Err(why) = dsa_host_unix::graphics_memory_link::serve(&place, set, 0, log) {
+            link.note(&format!(
+                "graphics memory: host-visible memory goes through the stream: {why}"
+            ));
         }
     }
 

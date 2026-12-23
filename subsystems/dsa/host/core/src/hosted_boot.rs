@@ -8,6 +8,10 @@
 //!   ([`crate::direct_mapped_disk`]), checked against the hash `image.json` gives. Its
 //!   read-only partitions mount with `dax=always` from the image's mount table for that copy
 //!   (`"direct_mapped"` in `image.json`), the one the direct-mapped mode of a VM uses;
+//! - the user's add-on disk ([`crate::addon_disk`]), while it holds an add-on, is a read-only
+//!   disk of its own ([`with_addon_disk`]). It is a file with a partition table, which the
+//!   kernel reads, and each image is mounted from its partition with `dax=always`, as the
+//!   system's are;
 //! - the user's disk ([`DATA_FILE`]) holds `misc`, `metadata` and `userdata` one after the
 //!   other ([`data_partitions`]). The kernel encrypts it with the data disk's key
 //!   ([`crate::data_disk`]). It is a sparse file: only what Android writes takes room on the
@@ -21,8 +25,9 @@
 //!   disks have, and Android's first stage finds them below the platform device
 //!   [`PLATFORM_DEVICE`].
 //!
-//! The kernel reaches the files through two folders the host lets it into: [`IMAGE_FOLDER`]
-//! (read only) holds the system disk, [`USER_FOLDER`] (the user's, writable) the user's disk.
+//! The kernel reaches the files through the folders the host lets it into: [`IMAGE_FOLDER`]
+//! (read only) holds the system disk, [`USER_FOLDER`] (the user's, writable) the user's disk,
+//! and [`ADDONS_FOLDER`] (read only) the add-on disk, for a start that has one.
 //! What a host supplies is where those folders are and how it makes a sparse file.
 
 use crate::direct_mapped::{
@@ -38,6 +43,10 @@ pub const SYSTEM_DISK: &str = "system";
 pub const IMAGE_FOLDER: &str = "image";
 /// The folder name the kernel reads and writes the user's disk in.
 pub const USER_FOLDER: &str = "user";
+/// The kernel's name of the read-only disk of the add-ons the user installed.
+pub const ADDONS_DISK: &str = "addons";
+/// The folder name the kernel reads the add-on disk from.
+pub const ADDONS_FOLDER: &str = "addons";
 /// The user's disk, in [`USER_FOLDER`].
 pub const DATA_FILE: &str = "data.img";
 /// What the guest's shared folders are reached by instead of a port: the guest mounts each
@@ -174,6 +183,13 @@ pub fn kernel_cmdline(
         words.push(format!("{suffix}{}", support.hosted_fstab()));
     }
     Ok(words.join(" "))
+}
+
+/// `cmdline` ([`kernel_cmdline`]) for a boot that also has the user's add-on disk, the file
+/// `addons_file` in [`ADDONS_FOLDER`]. The disk names its own partitions, so the partition list
+/// does not.
+pub fn with_addon_disk(cmdline: &str, addons_file: &str) -> String {
+    format!("hosted_disk={ADDONS_DISK}={ADDONS_FOLDER}/{addons_file} {cmdline}")
 }
 
 /// Makes the folder of `/data`'s file contents in the user's disk folder `folder`, which the

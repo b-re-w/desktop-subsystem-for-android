@@ -220,6 +220,13 @@ class RealManifest(unittest.TestCase):
             self.assertNotIn("bzImage", notice)
             self.assertNotIn("three years", notice)
 
+    def test_nfr7_the_macos_kernels_source_notice_names_its_own_asset(self):
+        notice = gl.hosted_kernel_source_notice(REPO / "subsystems" / "dsa", "arm64-macos", "v1.2.3")
+        self.assertIn("/releases/download/v1.2.3/hosted-kernel-source-arm64-macos.tar.gz", notice)
+        self.assertIn("DSA.app", notice)
+        self.assertIn("patches it takes for macOS", notice)
+        self.assertNotIn(".exe", notice)
+
     def test_nfr7_components_notice_lists_every_component(self):
         notice = gl.components_notice(REPO / "subsystems" / "dsa")
         for c in gl.load_components(REPO / "subsystems" / "dsa")["component"]:

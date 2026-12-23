@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::addon_disk::{AddonDisk, Format};
 use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::android_settings::AndroidOptionsOf;
 use dsa_host_core::boot_signs::{watch_boot_signs, BootSigns};
@@ -94,7 +95,8 @@ pub fn user_disk(root: &Path) -> PathBuf {
 pub struct UserFiles {
     pub data_disk: PathBuf,
     pub pstore_disk: PathBuf,
-    /// The disk of the add-ons the user installed, which their VM attaches read only.
+    /// The disk of the add-ons the user installed, which their Android reads only, in a folder
+    /// that holds nothing else.
     pub addon_disk: PathBuf,
     /// The disk the guest's zram writes its coldest pages to, made new at each start.
     pub zram_disk: PathBuf,
@@ -108,7 +110,7 @@ impl UserFiles {
         Ok(UserFiles {
             data_disk: user_disk(&root),
             pstore_disk: root.join("pstore.img"),
-            addon_disk: root.join("addons.img"),
+            addon_disk: root.join("addons").join("addons.img"),
             zram_disk: root.join("zram-backing.img"),
             console_log: paths.user_logs(user)?.join("android-console.log"),
             run_dir: paths.user_tmp(user)?,
@@ -362,15 +364,14 @@ pub fn create_user_android(
         // they are installed. Their images are on the add-on disk this boot attaches, which
         // the launcher has readied by now.
         let (store, user) = (Arc::clone(&store), user.to_string());
-        let addons = files.addon_disk.clone();
+        let addons = AddonDisk::of_user(&files.addon_disk, Format::Raw);
         let apps_memory = Arc::clone(&apps_memory_mb);
         let home = account.home.clone();
         let data_space = config.test_data_space;
         let in_session = crate::devices::settings::languages_of(account.clone());
         Box::new(move |image: &ImageFiles| {
-            use dsa_host_core::addon_disk::{AddonDisk, Format};
             let dir = image.initrd.as_deref().and_then(Path::parent);
-            let attached = AddonDisk::new(&addons, Format::Raw).attached();
+            let attached = addons.attached().into();
             // The memory the VM may grow to, which apps see as the device's memory; set by
             // this start's plan. The user's adb public key, so developer mode's adb connects
             // without a prompt the guest cannot show.
@@ -411,16 +412,8 @@ pub fn create_user_android(
     })
     .with_direct_mapped(direct_mapped.cloned());
     if config.network {
-        let (store, user) = (Arc::clone(&store), user.to_string());
-        launcher = launcher.with_networking(
-            Box::new(move || {
-                store
-                    .get(&user)
-                    .map(|settings| settings.advanced_networking)
-                    .unwrap_or(false)
-            }),
-            network_status,
-        );
+        // Never a device of its own on the computer's network.
+        launcher = launcher.with_networking(Box::new(|| false), network_status);
     }
     if let Some(command) = config.window_manager.clone().filter(|c| !c.is_empty()) {
         let mut keeper = WindowManagerKeeper::new(
@@ -919,10 +912,7 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     // read only.
     service = service.with_addon_disks(Arc::new(|user: &str| {
         let files = UserFiles::of(&host_paths(), user)?;
-        Ok(dsa_host_core::addon_disk::AddonDisk::new(
-            files.addon_disk,
-            dsa_host_core::addon_disk::Format::Raw,
-        ))
+        Ok(AddonDisk::of_user(files.addon_disk, Format::Raw))
     }));
     if let Some(updates) = &updates {
         service = service.with_android_versions(Arc::new(StoreVersions {

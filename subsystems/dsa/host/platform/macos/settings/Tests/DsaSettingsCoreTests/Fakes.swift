@@ -68,5 +68,5 @@ final class LanguageText: TextSource {
 
 /// Gives each text's key back, except the DNS fallback, whose servers the tests read.
 final class DnsText: TextSource {
-    func get(_ key: String) -> String { key == "Network_DnsFallback" ? "dns fallback: {0}" : key }
+    func get(_ key: String) -> String { key }
 }

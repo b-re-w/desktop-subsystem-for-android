@@ -293,9 +293,12 @@ pub mod input_relay;
 pub mod install_policy;
 pub mod kernel_boot;
 pub mod kernel_launch;
+pub mod kernel_record;
 pub mod kernel_shares;
 pub mod key_map;
 pub mod key_map_follow;
+#[cfg(feature = "conformance")]
+pub mod test_guest;
 // How the key map's HUD, icons and designs look, and how a host paints it on the CPU, are the
 // shared core's as they are.
 pub use dsx_window::{key_map_hud, key_map_icons, key_map_overlay, key_map_theme};

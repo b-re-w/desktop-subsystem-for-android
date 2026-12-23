@@ -47,6 +47,29 @@ fn fr44_the_kernel_reads_and_writes_the_same_entries() {
     );
 }
 
+#[test]
+fn nfr1_the_pages_in_the_memory_of_a_process_are_named_a_part_at_a_time() {
+    let owners = Owners::new(2000 * PAGE);
+    let held = [3u64, 4, 600, 1999];
+    for (space, page) in (1..).zip(held) {
+        assert!(owners.ready(page * PAGE));
+        owners.set(page * PAGE, Owner::Space { space, guest: 0 });
+    }
+    // One that reads as zeros is nobody's, and one that was brought back is the kernel's.
+    assert!(owners.ready(5 * PAGE));
+    owners.set(5 * PAGE, Owner::New);
+    owners.set(4 * PAGE, Owner::Kernel);
+    let mut room = [0; 2];
+    assert_eq!(owners.away_from(0, &mut room), 2);
+    assert_eq!(room, [3 * PAGE, 600 * PAGE]);
+    assert_eq!(owners.away_from(room[1] + PAGE, &mut room), 1);
+    assert_eq!(room[0], 1999 * PAGE);
+    assert_eq!(owners.away_from(2000 * PAGE, &mut room), 0);
+    assert_eq!(owners.away_in(0, 16 * PAGE), PAGE);
+    assert_eq!(owners.away_in(592 * PAGE, 16 * PAGE), PAGE);
+    assert_eq!(owners.away_in(16 * PAGE, 16 * PAGE), 0);
+}
+
 /// The kernel frees all its memory once as it starts, and reads whose each page is: an entry
 /// that was only read took the host's memory, 16 bytes for each page the computer has.
 #[test]

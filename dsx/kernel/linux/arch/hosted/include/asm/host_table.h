@@ -70,8 +70,13 @@ struct hosted_host {
 	 * it runs on as it stands, with the word at ax as its system call's result if it left
 	 * for a system call. When it leaves for a system call, the host writes the number at
 	 * orig_ax, the six arguments and ip, and nothing else: guest_registers writes all the
-	 * registers when the kernel needs them, and returns 0 if the thread is gone. The host
-	 * never writes orig_ax then, nor cs and ss, which are the kernel's to say.
+	 * registers when the kernel needs them, and returns 1, or 0 if the thread is gone. The host
+	 * never writes orig_ax then, nor cs and ss, which are the kernel's to say. A thread that was
+	 * let go (HOSTED_LEFT_AWAY) cannot be asked: guest_registers returns 2 when the host's kernel
+	 * carries out a call for it, and writes what it writes when a thread leaves for that call,
+	 * and the stack pointer; and 0 when the thread runs its own code. It never waits for a
+	 * thread that runs: it returns 3 while a processor runs the thread, or while another call
+	 * about the thread is not over.
 	 *
 	 * guest_run also returns, with HOSTED_LEFT_INTERRUPT, when an interrupt waits: before
 	 * the code runs if one waits already, and out of the running code when one arrives.
@@ -552,12 +557,6 @@ struct hosted_host {
 	 */
 	void (*pass_narrow)(unsigned long thread, const unsigned long *narrowed, unsigned long ways, unsigned long all_threads);
 	/*
-	 * Where guest thread `thread`'s id is cleared when the thread ends (set_tid_address and
-	 * CLONE_CHILD_CLEARTID), 0 for nowhere. The kernel clears it, and the host then wakes whoever
-	 * waits on that word in its own futex queues.
-	 */
-	void (*guest_clear_tid)(unsigned long thread, unsigned long address);
-	/*
 	 * How many pages of its own the host has in each guest process, and in it for each thread, 0
 	 * for none: where the host's kernel carries out some of a process's calls (passes), the code
 	 * that hands its other calls here runs in the process itself, at its addresses. The kernel sets
@@ -749,6 +748,23 @@ struct hosted_host {
 	 */
 	unsigned long (*code_free)(unsigned long at, unsigned long len);
 	/*
+	 * Whether the host takes the values of guest_debug at all. A host may let no program set
+	 * another's: its threads have no breakpoints then. The first call may wait for the host.
+	 */
+	unsigned long (*breakpoints)(void);
+	/*
+	 * Whether the calls of guest thread `thread` that the host's kernel carries out itself may be
+	 * passed tagged addresses from its next run on, for a kernel of ARM64: 1 for `on`. 1, or 0 with
+	 * the thread as it was when the thread is gone or that kernel lets no program ask for it.
+	 */
+	unsigned long (*pass_tagged)(unsigned long thread, unsigned long on);
+	/*
+	 * The process of address space `space` has nothing of a device's memory (device_map) at `address`
+	 * for `length` bytes any more. No thread of it reaches that memory once space_settle returned.
+	 * Until then the memory stays there whatever space_unmap names.
+	 */
+	void (*device_unmap)(unsigned long space, unsigned long address, unsigned long length);
+	/*
 	 * How often in a second the processor's own counter counts (x86-64's time stamp counter, ARM64's
 	 * virtual counter), where a guest thread's code reads the counter the host does: the kernel and
 	 * the guest's programs then read the time from it, and no program asks the kernel. 0 where the
@@ -797,6 +813,11 @@ struct hosted_host {
 	 */
 	long (*futex_start)(unsigned long thread, unsigned long number, const unsigned long *arguments, unsigned long place, const unsigned long *until);
 	/*
+	 * The process of address space `space`, which no thread was opened in yet, begins registered with
+	 * the commands of membarrier() in `barriers` (bit n is command 1 << n), as its maker is.
+	 */
+	void (*space_barriers)(unsigned long space, unsigned long barriers);
+	/*
 	 * The kernel's memory from byte `at`, `length` bytes of whole pieces of HOSTED_SHARE_PIECE,
 	 * is not what it was any more: a program of the host that was given it keeps what is there,
 	 * and nothing of the kernel's goes there again. The host has new memory there, zeros, once the
@@ -825,6 +846,46 @@ struct hosted_host {
 	 * again. They stay shown, and are the same when they are next touched.
 	 */
 	void (*file_rest)(unsigned long at, unsigned long length);
+	/*
+	 * The program that listens at `place`, a number socket_bind returned, is one of the guest's user
+	 * `user`: the host says so to who asks which ports the guest's programs listen on. The kernel
+	 * calls it before socket_listen.
+	 */
+	void (*socket_user)(unsigned long place, unsigned long user);
+	/*
+	 * The host asked what the guest's memory is (HOSTED_IRQ_CENSUS), and the kernel begins to say it:
+	 * what it said before counts no more.
+	 */
+	void (*census_begin)(void);
+	/*
+	 * A process of the guest: that of the address space `space`, number `pid`, of the user `user`, which
+	 * the kernel ends for its memory as readily as `adjustment` says (oom_score_adj), and its `name`,
+	 * `length` bytes, the first word of its command line as it is now.
+	 */
+	void (*census_process)(unsigned long space, unsigned long pid, unsigned long user, long adjustment, const char *name, unsigned long length);
+	/*
+	 * Writes to `pages` where the next pages from byte `from` on are, at most `room` of them and in
+	 * order, whose bytes are in the memory of a process (page_owners), and returns how many. With fewer
+	 * than `room` there are no more.
+	 */
+	unsigned long (*census_owned)(unsigned long from, unsigned long *pages, unsigned long room);
+	/*
+	 * That was all. `figures` is `count` words, what the kernel uses its memory for in KiB, in the order
+	 * of mm/census.c, or NULL when it could not count.
+	 */
+	void (*census_done)(const unsigned long *figures, unsigned long count);
+	/*
+	 * Address space `space` is of a process that is now `state` to the user: HOSTED_STATE_FRONT, as each
+	 * begins, HOSTED_STATE_BACKGROUND or HOSTED_STATE_CACHED. The host gives its process the priority
+	 * that goes with it. The kernel calls it once for each change, also before the process has a
+	 * thread, and holds locks meanwhile: the host only sets it.
+	 */
+	void (*space_state)(unsigned long space, unsigned long state);
+	/*
+	 * Whether the guest's programs are to rest now: 1 or 0. The host sets HOSTED_IRQ_FREEZE in the first
+	 * processor's word when it changes.
+	 */
+	unsigned long (*frozen)(void);
 	/*
 	 * The entries at `page_owners` are there by the part, each of which speaks of 1 <<
 	 * `page_owners_shift` bytes of the kernel's memory. `page_owners_there` has a byte for each part,
