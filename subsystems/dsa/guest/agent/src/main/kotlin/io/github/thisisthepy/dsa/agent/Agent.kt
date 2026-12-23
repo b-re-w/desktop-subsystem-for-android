@@ -60,7 +60,9 @@ import io.github.thisisthepy.dsa.agent.power.DevicePower
 import io.github.thisisthepy.dsa.agent.power.Lifecycle
 import io.github.thisisthepy.dsa.agent.memory.AppProcesses
 import io.github.thisisthepy.dsa.agent.memory.BackgroundProcesses
+import io.github.thisisthepy.dsa.agent.memory.AppMemoryPort
 import io.github.thisisthepy.dsa.agent.memory.CachedProcesses
+import io.github.thisisthepy.dsa.agent.memory.HiddenApps
 import io.github.thisisthepy.dsa.agent.memory.SpeedUndo
 import io.github.thisisthepy.dsa.agent.memory.SpeedUndoPort
 import io.github.thisisthepy.dsa.agent.memory.ClosedApps
@@ -266,6 +268,8 @@ class Agent(
     shareNotice: (String) -> Unit = {},
     appAudio: AppAudioPort = AppAudioPort.NONE,
     appVolumes: AppVolumeStore = AppVolumeStore.memory(),
+    /** Trims the apps the user cannot see. */
+    appMemory: AppMemoryPort = AppMemoryPort.NONE,
     /** Takes the apps an earlier agent compiled with speed back, once. */
     speedUndoPort: SpeedUndoPort = SpeedUndoPort.NONE,
     /** The default display's windows, among them the apps' overlay windows the host shows. */
@@ -736,6 +740,19 @@ class Agent(
         { frame -> channel.send(frame) },
         log,
         isConnected = { channel.connected },
+    )
+    private val hiddenApps = HiddenApps(
+        appMemory,
+        scheduler,
+        log,
+        clock,
+        playing = { appAudio.playing() },
+        hasForegroundService = appProcesses::hasForegroundService,
+        ownPackage = ownPackage,
+        followBusy = { changed ->
+            appAudio.followPlaying(changed)
+            appProcesses.followForegroundServices(changed)
+        },
     )
     private val speedUndo = SpeedUndo(speedUndoPort, scheduler, log, clock)
     private val networkLocation = NetworkLocation({ frame -> channel.send(frame) }, log, isConnected = { channel.connected })
@@ -1392,20 +1409,25 @@ class Agent(
     }
 
     /**
-     * What the way back from speed follows: whether any window is shown, and the host's power.
-     * Each frame goes on to whatever else acts on it.
+     * What the trims of the apps the user cannot see and the way back from speed follow: which
+     * task windows the user can see, whether any window is shown, and the host's power. Each
+     * frame goes on to whatever else acts on it.
      */
     private fun appMemoryFrame(envelope: Envelope) {
         try {
             when (envelope.bodyCase) {
-                Envelope.BodyCase.SCREEN_STATE -> speedUndo.screen(envelope.screenState.on)
+                Envelope.BodyCase.SCREEN_STATE -> {
+                    hiddenApps.screen(envelope.screenState.on)
+                    speedUndo.screen(envelope.screenState.on)
+                }
+                Envelope.BodyCase.TASKS_SHOWN -> hiddenApps.shown(envelope.tasksShown.taskIdsList.toSet())
                 Envelope.BodyCase.POWER_STATE -> envelope.powerState.let {
                     speedUndo.power(it.acOnline, it.batteryPresent, it.powerSaver)
                 }
                 else -> Unit
             }
         } catch (e: Exception) {
-            log.warn("following the screen and the host's power failed", e)
+            log.warn("following which apps the user can see failed", e)
         }
     }
 
@@ -1793,6 +1815,7 @@ class Agent(
         // Every task's app keeps its processes, a task the host was not told of included.
         cachedProcesses?.tasks(packages + overlays.packages + running.mapNotNull { it.packageName })
         appSound.tasks(packages, reporter.focusedTask()?.let(reporter::reportedPackage))
+        hiddenApps.tasks(reported.mapNotNull { taskId -> reporter.reportedPackage(taskId)?.let { taskId to it } }.toMap())
     }
 
     /**
