@@ -100,7 +100,7 @@
                     </l:RowList.ItemsPanel>
                     <l:RowList.ItemTemplate>
                         <DataTemplate>
-                            <RadioButton GroupName="KeyMapDesign" IsChecked="{Binding Chosen, Mode=OneWay}"
+                            <l:SettingRadioButton GroupName="KeyMapDesign" IsChecked="{Binding Chosen, Mode=OneWay}"
                                          Tag="{Binding Key}" Click="OnDefaultDesign" Margin="0,0,8,8"
                                          AutomationProperties.Name="{Binding Name}">
                                 <RadioButton.Template>
@@ -129,7 +129,7 @@
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
                                 </RadioButton.Template>
-                            </RadioButton>
+                            </l:SettingRadioButton>
                         </DataTemplate>
                     </l:RowList.ItemTemplate>
                 </l:RowList>
@@ -156,14 +156,14 @@
                     <ui:CardControl.Header>
                         <TextBlock Text="{l:Text GamesHintsCard.Header}" Style="{StaticResource CardTitle}" />
                     </ui:CardControl.Header>
-                    <ui:ToggleSwitch IsChecked="{Binding KeyHints, Mode=OneWay}" Click="OnKeyHints"
+                    <l:SettingSwitch IsChecked="{Binding KeyHints, Mode=OneWay}" Click="OnKeyHints"
                                      AutomationProperties.Name="{l:Text GamesHintsCard.Header}" />
                 </ui:CardControl>
                 <ui:CardControl Icon="{ui:SymbolIcon Sparkle24}">
                     <ui:CardControl.Header>
                         <TextBlock Text="{l:Text GamesPressEffectsCard.Header}" Style="{StaticResource CardTitle}" />
                     </ui:CardControl.Header>
-                    <ui:ToggleSwitch IsChecked="{Binding PressEffects, Mode=OneWay}" Click="OnPressEffects"
+                    <l:SettingSwitch IsChecked="{Binding PressEffects, Mode=OneWay}" Click="OnPressEffects"
                                      AutomationProperties.Name="{l:Text GamesPressEffectsCard.Header}" />
                 </ui:CardControl>
 
