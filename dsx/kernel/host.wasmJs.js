@@ -25,6 +25,7 @@ export async function runKernel({ module: url, memory, deadline, commandLine, fi
   const module = await WebAssembly.compileStreaming(fetch(url));
   const bytes = new Uint8Array(memory.buffer);
   const view = new DataView(memory.buffer);
+  const words = new BigInt64Array(memory.buffer);
   // The kernel's text may hold parts of a character at its ends, and may be any bytes.
   const decoder = new TextDecoder();
   const print = (at, length) => {
@@ -94,6 +95,12 @@ export async function runKernel({ module: url, memory, deadline, commandLine, fi
       return 64n;
     },
     guest_vector_length: () => 0n,
+
+    interrupt_send(processor, interrupts) {
+      const word = Number(exports.pending()) / 8 + Number(processor);
+      Atomics.or(words, word, interrupts);
+      Atomics.notify(words, word);
+    },
 
     // What there is none of yet: each answers so, as the table has it.
     input: () => 0n,

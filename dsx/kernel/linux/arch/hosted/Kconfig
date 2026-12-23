@@ -101,7 +101,13 @@ config ARCH_FORCE_MAX_ORDER
 
 # A program's instruction can be a probe: what it does is told to who asked, and it is done.
 config ARCH_SUPPORTS_UPROBES
-	def_bool !HOSTED_WASM
+	def_bool y
+
+# A chunk of the processors' own variables is memory that lies side by side where nothing can be
+# mapped. mm/Kconfig has it so for a kernel of one processor.
+config NEED_PER_CPU_KM
+	def_bool y
+	depends on HOSTED_WASM
 
 config GENERIC_CALIBRATE_DELAY
 	def_bool y
@@ -123,7 +129,6 @@ config PGTABLE_LEVELS
 
 config SMP
 	bool "More than one processor"
-	depends on !HOSTED_WASM
 	select ARCH_USE_QUEUED_RWLOCKS
 	select GENERIC_SMP_IDLE_THREAD
 	help

@@ -75,6 +75,20 @@ HOSTED_EXPORT("start") void __init hosted_start(void)
 }
 
 /*
+ * Where the Worker of a processor after the first enters the kernel, in an instance of the module of
+ * its own, on the stack of the processor's idle task (kernel/smp.c).
+ */
+extern unsigned long hosted_starting_stack;
+asmlinkage void hosted_secondary_begin(void);
+
+void hosted_secondary_entry(const struct hosted_host *host);
+void hosted_secondary_entry(const struct hosted_host *host)
+{
+	set_stack_pointer(hosted_starting_stack);
+	hosted_secondary_begin();
+}
+
+/*
  * Where a new task begins, on a WebAssembly stack the host has just made for it: `at` is on the
  * task's kernel stack, where copy_thread() left its frame, and `left` is the task that switched
  * to it.

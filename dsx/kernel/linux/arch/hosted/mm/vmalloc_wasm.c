@@ -132,6 +132,7 @@ static struct page *take_pages(unsigned int pages, unsigned int order, gfp_t gfp
 
 	gfp &= ~(__GFP_COMP | __GFP_HIGHMEM | __GFP_ZERO);
 	if (gfp & __GFP_NOFAIL) {
+		/* Asked again after a rest, as mm/vmalloc.c does: nothing tells of pages side by side. */
 		while (!(page = alloc_pages_node(node, (gfp & ~__GFP_NOFAIL) | __GFP_NOWARN,
 						 order)))
 			fsleep(USEC_PER_MSEC);

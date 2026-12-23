@@ -61,7 +61,7 @@ static void hosted_irq_handle(unsigned long waiting, struct pt_regs *regs)
 	irq_enter();
 	before = set_irq_regs(regs);
 
-	if (IS_ENABLED(CONFIG_SMP) && (waiting & HOSTED_IRQ_STOP))
+	if (waiting & HOSTED_IRQ_STOP)
 		hosted_stop_this_cpu();
 	if (waiting & HOSTED_IRQ_TIMER)
 		hosted_timer_interrupt();
