@@ -15,7 +15,7 @@ use dsa_host_core::update::service::{
     open_updates, open_updates_or_disable, Download, DownloadAnnouncer, UpdateCheck, UpdateChecker,
     UpdateNotices, Updates, UpdatesConfig, FIRST_CHECK_DELAY, FIRST_IMAGE_RETRY,
 };
-use dsa_host_core::update::store::Fetch;
+use dsa_host_core::update::store::{Fetch, ImageStore};
 use dsa_host_core::update::versions::{AndroidVersions, Channel};
 use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
@@ -435,6 +435,37 @@ fn fr14_nfr3_turned_off_updates_are_checked_once_turned_on_and_not_on_a_clock() 
     assert_eq!(tell.recv_timeout(Duration::from_secs(10)), Ok(true));
     assert!(rig.checker.tick(due + Duration::from_secs(2), &fetch));
     assert!(fetch.calls.load(Ordering::Relaxed) > 0);
+}
+
+/// `dsa android install-image` writes the store from a program of its own while the service runs.
+#[test]
+fn fr14_nfr3_an_image_another_program_installs_is_heard() {
+    let root = scratch("another-program");
+    put_image(&root, "16.0.1");
+    let first = image("16.0.1", 16, 1);
+    let updates = open_updates(config(&root, &first, None), "t")
+        .unwrap()
+        .unwrap();
+    let changed = dsa_host_core::queue::Bell::new();
+    updates.store.ring_on_change(&changed);
+    let other = ImageStore::open(&root, &first).unwrap();
+    let mut seen = 0;
+    for build in [2, 3] {
+        // What was written before has been told once nothing more comes.
+        loop {
+            let before = seen;
+            changed.wait_until(&mut seen, Some(Instant::now() + Duration::from_millis(500)));
+            if seen == before {
+                break;
+            }
+        }
+        let version = format!("16.0.{build}");
+        put_image(&root, &version);
+        assert!(other.adopt_bundled(&image(&version, 16, build)).unwrap());
+        let before = seen;
+        changed.wait_until(&mut seen, Some(Instant::now() + Duration::from_secs(20)));
+        assert_ne!(seen, before, "{version} was not heard");
+    }
 }
 
 #[test]

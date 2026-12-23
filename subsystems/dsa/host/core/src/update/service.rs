@@ -2047,7 +2047,7 @@ pub fn open_updates(config: UpdatesConfig<'_>, build: &str) -> Result<Option<Upd
         notices.set(notice);
     }
     Ok(Some(Updates {
-        store: Arc::new(store),
+        store: Arc::new(store.hearing_other_programs()),
         notices: Arc::new(notices),
         boot_timeout: Duration::from_secs(config.boot_timeout_secs.unwrap_or(300)),
         trial_running: Arc::new(AtomicBool::new(false)),
