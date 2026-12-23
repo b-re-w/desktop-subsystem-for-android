@@ -1076,18 +1076,17 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     }
     let image_updates_available = updates.is_some() && config.image_updates_available();
     let kernel_disks = start_kernel_disks(&config, updates.as_ref(), build);
+    // The system disk of a new image is made as soon as the image is there, in the background,
+    // before the next start of Android needs it.
+    if let Some(updates) = &updates {
+        kernel_disks.follow(&updates.store);
+    }
     if let (Some(updates), Some(settings)) = (&updates, config.update.clone()) {
         let check = UpdateCheck {
             settings,
             updates: updates.clone(),
             store: Arc::clone(&store),
             build: build.to_string(),
-            // A new image was downloaded and checked: the system disk the kernel boots from is
-            // made now, in the background, before the next start of Android needs it.
-            on_new_image: Some({
-                let images = Arc::clone(&kernel_disks);
-                Box::new(move || images.kick()) as Box<dyn Fn() + Send>
-            }),
         };
         let stop = stop_signal.clone();
         if let Err(error) = thread::Builder::new()

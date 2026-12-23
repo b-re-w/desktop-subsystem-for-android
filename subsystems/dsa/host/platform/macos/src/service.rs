@@ -264,6 +264,9 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
             Arc::new(move |line: &str| eprintln!("{log_build}: {line}")),
         )
     };
+    if let Some(updates) = &shared.updates {
+        images.follow(&updates.store);
+    }
     let next_boot = dsa_host_core::kernel_boot::HostedBoot {
         id: name.to_string(),
         store: shared.updates.as_ref().map(|u| Arc::clone(&u.store)),
@@ -654,7 +657,6 @@ pub fn serve(
             updates: updates.clone(),
             store: Arc::clone(&settings),
             build: build.to_string(),
-            on_new_image: None,
         };
         let stop = stop_signal.clone();
         if let Err(why) = thread::Builder::new()

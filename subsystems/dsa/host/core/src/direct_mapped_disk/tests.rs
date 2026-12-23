@@ -1041,6 +1041,7 @@ fn image_folder(root: &Path, version: &str) -> PathBuf {
     fs::rename(&source, dir.join("system.img")).unwrap();
     let manifest = serde_json::json!({
         "version": version,
+        "files": { "system.img": {} },
         "direct_mapped": {
             "fstab_suffix": "dsa_dax",
             "uncompressed_erofs": false,
@@ -1107,6 +1108,49 @@ fn nfr1_a_boot_uses_the_image_disk_until_the_copy_is_made_and_checked() {
     );
     assert!(again.wait_checked("17.0.0-1-2", Duration::from_secs(60)));
     again.stop();
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// The copy of an image that became the current one is made without a boot asking for it,
+/// whoever made it current: here a store of its own over the same folder, as
+/// `dsa android install-image` opens one beside the service.
+#[test]
+fn nfr1_nfr3_the_copy_follows_the_image_store_and_not_a_clock() {
+    use crate::update::policy::InstalledImage;
+    use crate::update::store::ImageStore;
+    let root = scratch("follows");
+    let images_of = |build: u64| {
+        let version = format!("17.0.0-1-{build}");
+        image_folder(&root.join("images"), &version);
+        InstalledImage {
+            version,
+            android_major: 17,
+            build,
+        }
+    };
+    let first = images_of(1);
+    let store = Arc::new(
+        ImageStore::open(&root, &first)
+            .unwrap()
+            .hearing_other_programs(),
+    );
+    let images = DirectMappedImages::start(
+        Store::new(root.join("direct-mapped")),
+        super::worker::current_image(Some(Arc::clone(&store)), None),
+        Box::new(|| Ok(())),
+        Arc::new(|_: &str| {}),
+    );
+    images.follow(&store);
+    assert!(images.wait_checked(&first.version, Duration::from_secs(60)));
+    let second = images_of(2);
+    assert!(store.adopt_bundled(&second).unwrap());
+    assert!(images.wait_checked(&second.version, Duration::from_secs(60)));
+    let third = images_of(3);
+    let other = ImageStore::open(&root, &first).unwrap();
+    assert!(other.adopt_bundled(&third).unwrap());
+    assert!(images.wait_checked(&third.version, Duration::from_secs(60)));
+    images.stop();
+    drop(store);
     let _ = fs::remove_dir_all(&root);
 }
 

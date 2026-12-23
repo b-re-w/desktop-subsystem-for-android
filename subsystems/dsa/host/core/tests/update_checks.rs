@@ -336,7 +336,6 @@ struct Rig {
     updates: Updates,
     settings: Arc<FileSettings>,
     base: Instant,
-    made: Arc<AtomicUsize>,
 }
 
 /// A checker over a store that has its first image (`with_image`) or has none yet.
@@ -355,8 +354,6 @@ fn rig(with_image: bool) -> Rig {
         scratch("rig-settings"),
         &dsa_host_core::android_settings::LAYOUT,
     ));
-    let made = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&made);
     let base = Instant::now();
     let checker = UpdateChecker::new(
         UpdateCheck {
@@ -364,9 +361,6 @@ fn rig(with_image: bool) -> Rig {
             updates: updates.clone(),
             store: Arc::clone(&settings) as Arc<dyn SettingsStore>,
             build: "t".into(),
-            on_new_image: Some(Box::new(move || {
-                counted.fetch_add(1, Ordering::Relaxed);
-            })),
         },
         base,
     )
@@ -376,7 +370,6 @@ fn rig(with_image: bool) -> Rig {
         updates,
         settings,
         base,
-        made,
     }
 }
 
@@ -510,8 +503,12 @@ fn fr14_first_image_failure_tells_when_it_retries() {
 fn fr14_a_new_image_is_announced_and_the_host_told() {
     let mut rig = rig(true);
     let fetch = server_of_a_newer_image();
+    let changed = dsa_host_core::queue::Bell::new();
+    rig.updates.store.ring_on_change(&changed);
     assert!(rig.checker.tick(rig.base + FIRST_CHECK_DELAY, &fetch));
-    assert_eq!(rig.made.load(Ordering::Relaxed), 1);
+    let mut rung = 0;
+    changed.wait_until(&mut rung, Some(Instant::now()));
+    assert_ne!(rung, 0, "who follows the store was not told");
     assert!(rig
         .updates
         .notices

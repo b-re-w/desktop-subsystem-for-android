@@ -668,6 +668,11 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
         eprintln!("{build}: {line}");
     }
     let direct_mapped = start_direct_mapped(&config, updates.as_ref(), build);
+    // The direct-mapped system disk of a new image is made as soon as the image is there, in
+    // the background, before the next start of Android needs it.
+    if let (Some(images), Some(updates)) = (&direct_mapped, &updates) {
+        images.follow(&updates.store);
+    }
     check_raw_system_disk(&config, updates.as_ref(), build);
     if let (Some(updates), Some(settings)) = (&updates, config.update.clone()) {
         let check = UpdateCheck {
@@ -675,11 +680,6 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
             updates: updates.clone(),
             store: Arc::clone(&store),
             build: build.to_string(),
-            // A new image was downloaded and checked: its direct-mapped system disk is made
-            // now, in the background, before the next start of Android needs it.
-            on_new_image: direct_mapped
-                .clone()
-                .map(|images| Box::new(move || images.kick()) as Box<dyn Fn() + Send>),
         };
         let stop = stop_signal.clone();
         if let Err(error) = thread::Builder::new()

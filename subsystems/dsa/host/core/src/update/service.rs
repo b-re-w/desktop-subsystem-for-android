@@ -2080,9 +2080,6 @@ pub struct UpdateCheck {
     pub updates: Updates,
     pub store: Arc<dyn SettingsStore>,
     pub build: String,
-    /// Called after a new image was downloaded and checked, such as to make the image's
-    /// direct-mapped system disk before the next start of Android needs it.
-    pub on_new_image: Option<Box<dyn Fn() + Send>>,
 }
 
 /// Tells the user how a download goes: the notice changes with every whole percent, and the
@@ -2213,9 +2210,6 @@ impl UpdateChecker {
             Ok(Some(notice)) => {
                 eprintln!("{build}: {notice}");
                 updates.notices.set(notice);
-                if let Some(made) = &self.check.on_new_image {
-                    made();
-                }
             }
             Ok(None) => {}
             Err(error) => {
