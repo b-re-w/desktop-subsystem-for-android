@@ -1,4 +1,4 @@
-# The DSA service: runs the Android VM and the local API at /run/dsa/host.sock.
+# The DSA service: runs each user's Android and the local API at /run/dsa/host.sock.
 [Unit]
 Description=Desktop Subsystem for Android service
 Documentation=https://github.com/thisisthepy/desktop-subsystem-for-android
@@ -40,6 +40,9 @@ ProtectSystem=full
 # The repository entries the package wrote, which follow the release channel the settings
 # choose. A folder this distribution does not have is skipped (the leading "-").
 ReadWritePaths=-/etc/apt/sources.list.d -/etc/yum.repos.d -/etc/zypp/repos.d
+# The control group of the container each guest's kernel runs in, which the service manager makes
+# here (a scope) and this service attaches the container's guard to. The others stay read only.
+ReadWritePaths=-/sys/fs/cgroup/system.slice
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 
