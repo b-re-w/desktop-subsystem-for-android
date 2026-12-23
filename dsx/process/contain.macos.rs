@@ -29,7 +29,7 @@
 use std::collections::HashMap;
 use std::ffi::{c_char, CStr, CString};
 use std::fs::File;
-use std::io::{Error, ErrorKind, Read, Result, Write};
+use std::io::{Error, ErrorKind, Result, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
@@ -371,15 +371,16 @@ impl Container {
         }
         let mut running = held(&self.running);
         running.retain(|program| program.strong_count() > 0);
-        let programs = running.iter().filter_map(Weak::upgrade);
-        programs.fold(Ok(()), |done, program| {
-            let told = match program.let_in(&folder, right) {
+        // Every one is told, also after one that could not be.
+        let mut done = Ok(());
+        for program in running.iter().filter_map(Weak::upgrade) {
+            match program.let_in(&folder, right) {
                 // It ended, and its sandbox with it.
-                Err(why) if why.kind() == ErrorKind::BrokenPipe => Ok(()),
-                told => told,
-            };
-            done.and(told)
-        })
+                Err(why) if why.kind() == ErrorKind::BrokenPipe => {}
+                told => done = done.and(told),
+            }
+        }
+        done
     }
 
     pub(crate) fn admit_connecting(&self, place: &Path) -> Result<()> {
@@ -414,7 +415,7 @@ impl Container {
         let profile =
             CString::new(profile(&folders, &sockets)).map_err(|_| ErrorKind::InvalidInput)?;
         let mut command = Command::new(program);
-        let (told, tells) = std::io::pipe()?;
+        let (told, tells) = pipe()?;
         let fd = told.as_raw_fd();
         command
             .args(arguments)
@@ -448,7 +449,7 @@ impl Container {
         };
         let child = command.spawn()?;
         let admission = Arc::new(Admission {
-            pipe: Mutex::new(File::from(OwnedFd::from(tells))),
+            pipe: Mutex::new(File::from(tells)),
             profile: folders.iter().map(|(folder, _)| folder.clone()).collect(),
         });
         held(&self.running).push(Arc::downgrade(&admission));
@@ -458,6 +459,25 @@ impl Container {
             ended: Mutex::new(None),
         })
     }
+}
+
+/// The two ends of a pipe, to read from and to write to, which no program started later has.
+fn pipe() -> Result<(OwnedFd, OwnedFd)> {
+    let mut ends = [0; 2];
+    // SAFETY: room for the two descriptors.
+    if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: both were just made and nothing else holds them.
+    let ends = unsafe { ends.map(|end| OwnedFd::from_raw_fd(end)) };
+    for end in &ends {
+        // SAFETY: a descriptor of this process's.
+        if unsafe { libc::fcntl(end.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+            return Err(Error::last_os_error());
+        }
+    }
+    let [read, write] = ends;
+    Ok((read, write))
 }
 
 /// Whether this process was started in a container, or by a program that was.

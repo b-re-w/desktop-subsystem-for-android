@@ -166,9 +166,9 @@ fn pr7_a_program_in_another_process_maps_the_guests_memory_without_a_copy_on_pos
         .expect("a program that takes memory is given it");
     // A guest process that maps those pages maps them from the lent file, where the kernel's
     // view has them too.
-    let (file, from) = guest.memory.file_at(second + 5).expect("a lent page");
+    let (_file, from) = guest.memory.file_at(second + 5).expect("a lent page");
     #[cfg(target_os = "linux")]
-    assert_ne!(file, guest.memory.handle() as u32);
+    assert_ne!(_file, guest.memory.handle() as u32);
     assert_eq!(from, SHARED_PIECE + 5);
     assert_eq!(guest.memory.file_at(0), None, "a piece that is not lent");
     // SAFETY: the guest's pages, in the order it was given them.
