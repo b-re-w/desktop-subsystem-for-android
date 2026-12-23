@@ -88,6 +88,8 @@ pub enum ImageError {
     Relocation(u32),
     /// The image is code of another processor than the host's.
     Processor(Machine),
+    /// The image does not say what its memory must begin at a multiple of ([`Image::block`]).
+    NoBlock,
     /// The memory given to [`Image::place`] is smaller than [`Image::span`].
     TooSmall { needed: usize, given: usize },
 }
@@ -112,6 +114,11 @@ impl fmt::Display for ImageError {
             ImageError::Processor(machine) => write!(
                 f,
                 "the kernel image is {machine} code, which this host's processor does not run"
+            ),
+            ImageError::NoBlock => f.write_str(
+                "this kernel image does not say what its memory must begin at a multiple of: it \
+                 was built before the kernel said so, and in memory that begins elsewhere it \
+                 writes to wrong places of its disks. Build the kernel again",
             ),
             ImageError::TooSmall { needed, given } => write!(
                 f,
@@ -154,7 +161,7 @@ pub struct Image<'a> {
     entry: u64,
     span: u64,
     dynamic: Option<(u64, u64)>,
-    block: u64,
+    block: Option<u64>,
 }
 
 /// The image as it sits in memory after [`Image::place`].
@@ -198,7 +205,7 @@ impl<'a> Image<'a> {
 
         let mut segments = Vec::new();
         let mut dynamic = None;
-        let mut block = PAGE;
+        let mut block = None;
         let mut span = 0u64;
         for index in 0..count {
             let start = usize::try_from(table)
@@ -257,7 +264,7 @@ impl<'a> Image<'a> {
                                 "its largest block of pages is no power of two",
                             ));
                         }
-                        block = said;
+                        block = Some(said);
                     }
                 }
                 _ => {}
@@ -301,8 +308,8 @@ impl<'a> Image<'a> {
 
     /// What the address of the kernel's memory, whose start the image is placed at, has to be a
     /// multiple of: the largest block of pages the kernel hands out, which the image says itself.
-    /// A page for an image that says nothing.
-    pub fn block(&self) -> u64 {
+    /// `None` for an image that says nothing, which must not be started.
+    pub fn block(&self) -> Option<u64> {
         self.block
     }
 

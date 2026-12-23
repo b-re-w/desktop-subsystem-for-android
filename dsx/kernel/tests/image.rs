@@ -393,10 +393,9 @@ fn with_block(name: &[u8; 4], block: u64) -> Vec<u8> {
 #[test]
 fn fr51_an_image_says_what_its_memory_begins_at_a_multiple_of() {
     let block = |bytes: &[u8]| Image::parse(bytes).map(|image| image.block());
-    assert_eq!(block(&with_block(b"DSX\0", 32 << 20)), Ok(32 << 20));
-    // One that says nothing has no need the host knows of.
-    assert_eq!(block(&Sample::new().bytes), Ok(4096));
-    assert_eq!(block(&with_block(b"XSD\0", 32 << 20)), Ok(4096));
+    assert_eq!(block(&with_block(b"DSX\0", 32 << 20)), Ok(Some(32 << 20)));
+    assert_eq!(block(&Sample::new().bytes), Ok(None));
+    assert_eq!(block(&with_block(b"XSD\0", 32 << 20)), Ok(None));
     for wrong in [0, 3 << 20] {
         assert!(matches!(
             block(&with_block(b"DSX\0", wrong)),

@@ -248,7 +248,7 @@ asmlinkage __visible void __init hosted_begin(const struct hosted_host *host)
 	/* The first sign of life, before anything of the kernel proper has run. */
 	host->print(here, sizeof(here) - 1);
 
-	/* A host that did not read the note must not get as far as a disk. */
+	/* A host that does not read the note must not get as far as a disk. */
 	if (!IS_ALIGNED(host->memory_base, HOSTED_BLOCK)) {
 		host->print(astray, sizeof(astray) - 1);
 		host->halt(1);

@@ -2785,6 +2785,8 @@ fn run_from(
     if Some(image.machine()) != crate::image::Machine::HOST {
         return Err(ImageError::Processor(image.machine()).into());
     }
+    // Without it the memory might begin where the kernel destroys what is on its disks.
+    let block = image.block().ok_or(ImageError::NoBlock)?;
     let span = image.span();
     let view = dsx_memory::VIEW;
     // Where each piece of the image comes from: a piece of its file, or a copy.
@@ -2809,12 +2811,8 @@ fn run_from(
     // page of it, which that process's own view of the pool holds as well.
     // It begins where the kernel can use it: at a multiple of the kernel's largest block.
     let memory = Arc::new(
-        Pool::for_kernel(
-            options.memory as u64,
-            options.file_room as u64,
-            image.block(),
-        )
-        .map_err(StartError::Memory)?,
+        Pool::for_kernel(options.memory as u64, options.file_room as u64, block)
+            .map_err(StartError::Memory)?,
     );
     // The image's code and read-only data are pieces of its file; the rest is committed now,
     // and the rest of the memory when it is first touched.
