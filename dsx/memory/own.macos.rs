@@ -87,7 +87,8 @@ impl Reserved {
             // SAFETY: the bytes are inside the addresses; the caller detached the pages, and
             // nothing reads what was in them.
             let done = unsafe {
-                match (gone.contains(&group), groups.gone(group)) {
+                // They were found in order.
+                match (gone.binary_search(&group).is_ok(), groups.gone(group)) {
                     (true, _) => mach::give_back(self.base.add(group as usize), host_page),
                     (false, true) => Ok(()),
                     (false, false) => {
@@ -102,6 +103,16 @@ impl Reserved {
             page = end;
         }
         failed.map_or(Ok(()), Err)
+    }
+
+    /// Gives back every page that was ever used, to the end of the last host page that held one:
+    /// the places past it were never touched.
+    pub(crate) fn empty(&self) -> Result<()> {
+        let used = {
+            let groups = self.groups.lock().unwrap_or_else(|held| held.into_inner());
+            groups.used()
+        };
+        self.decommit(0, used as usize)
     }
 }
 
