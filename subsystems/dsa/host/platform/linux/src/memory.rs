@@ -2,11 +2,19 @@
 //! graphics renderer (`dsa-gfx`) and the window processes in the user's session, from
 //! `/proc`.
 //!
+//! Where Android's kernel is a program of this host, its process and every process of the guest are
+//! the host's own, and they show the same pages of memory: each counts its part of a page that
+//! others have too (the kernel's proportional set size), so a page counts once over all of them.
+//!
 //! crosvm keeps the guest's memory in a memory file that its sandboxed device processes map
 //! too, so the guest's pages count as shared in crosvm's own `smaps_rollup`. The VM's share is
 //! therefore everything resident or swapped out in the crosvm process, which maps all of it.
 
+use std::path::{Path, PathBuf};
+
 use dsa_host_core::memory::{HostMemory, HostProcessMemory, HostRole};
+
+use crate::users::Account;
 
 /// `VmRSS` from a `/proc/<pid>/status`, in KiB.
 pub fn resident_kb(status: &str) -> Option<u64> {
@@ -103,11 +111,137 @@ pub fn maps_disks(cmdline: &[u8]) -> bool {
         .any(|word| word == b"--pmem" || word.starts_with(b"--pmem="))
 }
 
+/// A process's memory from its `/proc/<pid>/smaps_rollup`, with each page it shares counted in
+/// part, so that the parts of all who have it add up to the page.
+pub fn counted_once(pid: u32, role: HostRole, smaps_rollup: &str) -> Option<HostProcessMemory> {
+    let resident = kb_field(smaps_rollup, "Rss:")?;
+    let part = kb_field(smaps_rollup, "Pss:")?.min(resident);
+    let clean = kb_field(smaps_rollup, "Private_Clean:")?;
+    let dirty = kb_field(smaps_rollup, "Private_Dirty:")?;
+    let swapped = kb_field(smaps_rollup, "SwapPss:").unwrap_or(0);
+    Some(HostProcessMemory {
+        role,
+        pid,
+        working_set_kb: resident,
+        private_kb: clean + dirty + swapped,
+        mapped_kb: kb_field(smaps_rollup, "Pss_File:").unwrap_or(0).min(part),
+        private_working_set_kb: Some(clean + dirty),
+        section_kb: resident - part,
+    })
+}
+
+/// Whether a process whose program is `program` and whose command line is `cmdline` is one of an
+/// Android whose kernel is a program of this host: the kernel's, a guest process's, or the first
+/// of the container both run in.
+pub fn is_guests(program: Option<&Path>, cmdline: &[u8]) -> bool {
+    let name = program
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        // The program of a process that was upgraded under it.
+        .map(|name| name.strip_suffix(" (deleted)").unwrap_or(name));
+    matches!(name, Some("dsa-kernel" | "dsa-process"))
+        || cmdline.split(|&b| b == 0).next() == Some(b"dsx-container-first")
+}
+
+/// This thread alone, acting as another user until it is dropped: the host lets a process be
+/// looked into by its own user, and by an administrator only with a privilege the service has not.
+/// A guest's processes are in a user namespace of their own, which belongs to that user, and the
+/// host asks for the effective user there.
+struct ThreadAs {
+    uid: libc::uid_t,
+    gid: libc::gid_t,
+}
+
+/// `(real, effective, saved)` that leave the real and the saved one as they are.
+fn set_effective(call: libc::c_long, id: u32) -> std::io::Result<()> {
+    let keep = u32::MAX;
+    // The system call itself: the C library's functions change every thread of the process.
+    // SAFETY: plain values.
+    match unsafe { libc::syscall(call, keep, id, keep) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
+impl ThreadAs {
+    /// `None` where this process is that user already.
+    fn user(account: &Account) -> std::io::Result<Option<ThreadAs>> {
+        // SAFETY: no preconditions.
+        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        if uid == account.uid {
+            return Ok(None);
+        }
+        // Dropped on a failure below, which puts the group back.
+        let acting = ThreadAs { uid, gid };
+        set_effective(libc::SYS_setresgid, account.gid)?;
+        set_effective(libc::SYS_setresuid, account.uid)?;
+        Ok(Some(acting))
+    }
+}
+
+impl Drop for ThreadAs {
+    fn drop(&mut self) {
+        // The thread kept its own user as its real and its saved one. One that could not become it
+        // again must do nothing more for the service.
+        let back = set_effective(libc::SYS_setresuid, self.uid)
+            .and_then(|()| set_effective(libc::SYS_setresgid, self.gid));
+        if back.is_err() {
+            std::process::abort();
+        }
+    }
+}
+
+/// The processes of the user `uid` that `/proc` lists, each with its number and its folder there.
+fn processes_of(uid: u32) -> impl Iterator<Item = (u32, PathBuf)> {
+    let entries = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+    entries.filter_map(move |entry| {
+        let pid = entry.file_name().to_str()?.parse().ok()?;
+        let folder = entry.path();
+        let status = std::fs::read_to_string(folder.join("status")).ok()?;
+        (owner_uid(&status) == Some(uid)).then_some((pid, folder))
+    })
+}
+
+/// The processes of `account`'s Android whose kernel is a program of this host, and of its windows.
+fn kernel_processes(account: &Account) -> Vec<HostProcessMemory> {
+    let _acting = match ThreadAs::user(account) {
+        Ok(acting) => acting,
+        Err(why) => {
+            eprintln!("{}: the memory cannot be counted: {why}", account.name);
+            return Vec::new();
+        }
+    };
+    processes_of(account.uid)
+        .filter_map(|(pid, folder)| {
+            let name = std::fs::read_to_string(folder.join("comm")).ok()?;
+            let role = window_role(name.trim()).or_else(|| {
+                let program = std::fs::read_link(folder.join("exe")).ok();
+                let cmdline = std::fs::read(folder.join("cmdline")).unwrap_or_default();
+                is_guests(program.as_deref(), &cmdline).then_some(HostRole::Vm)
+            })?;
+            counted_once(
+                pid,
+                role,
+                &std::fs::read_to_string(folder.join("smaps_rollup")).ok()?,
+            )
+        })
+        .collect()
+}
+
 /// [`HostMemory`] from `/proc`.
-pub struct ProcHostMemory;
+pub struct ProcHostMemory {
+    /// Whether Android's kernel is a program of this host, in place of a VM.
+    pub kernel: bool,
+}
 
 impl HostMemory for ProcHostMemory {
     fn processes(&self, user: &str, vm_id: Option<&str>) -> Vec<HostProcessMemory> {
+        if self.kernel {
+            return crate::users::uid_of(user)
+                .and_then(Account::of_uid)
+                .map(|account| kernel_processes(&account))
+                .unwrap_or_default();
+        }
         let mut found = Vec::new();
         if let Some(pid) = vm_id
             .and_then(|cid| cid.parse().ok())
@@ -118,30 +252,10 @@ impl HostMemory for ProcHostMemory {
         let Ok(uid) = crate::users::uid_of(user) else {
             return found;
         };
-        let Ok(entries) = std::fs::read_dir("/proc") else {
-            return found;
-        };
-        for entry in entries.flatten() {
-            let Some(pid) = entry
-                .file_name()
-                .to_str()
-                .and_then(|n| n.parse::<u32>().ok())
-            else {
-                continue;
-            };
-            let Ok(name) = std::fs::read_to_string(entry.path().join("comm")) else {
-                continue;
-            };
-            let Some(role) = window_role(name.trim()) else {
-                continue;
-            };
-            let owned = std::fs::read_to_string(entry.path().join("status"))
-                .ok()
-                .and_then(|status| owner_uid(&status));
-            if owned == Some(uid) {
-                found.extend(process(pid, role));
-            }
-        }
+        found.extend(processes_of(uid).filter_map(|(pid, folder)| {
+            let name = std::fs::read_to_string(folder.join("comm")).ok()?;
+            process(pid, window_role(name.trim())?)
+        }));
         found
     }
 }
@@ -177,6 +291,38 @@ mod tests {
         assert!(!maps_disks(b"crosvm\0run\0--block\0path=/x.img,ro=true\0"));
         // A path that merely names it is not the option.
         assert!(!maps_disks(b"crosvm\0run\0--block\0path=/--pmem.img\0"));
+    }
+
+    #[test]
+    fn nfr1_a_page_that_guest_processes_share_is_counted_once() {
+        // Two processes with 100 kB of their own and the same 300 kB of the guest's memory, and
+        // the same 40 kB of a file.
+        let rollup = "Rss: 440 kB\nPss: 270 kB\nPss_Anon: 100 kB\nPss_File: 20 kB\n\
+                      Pss_Shmem: 150 kB\nPrivate_Clean: 0 kB\nPrivate_Dirty: 100 kB\n\
+                      Swap: 9 kB\nSwapPss: 7 kB\n";
+        let one = counted_once(7, HostRole::Vm, rollup).unwrap();
+        assert_eq!((one.working_set_kb, one.section_kb), (440, 170));
+        assert_eq!(
+            (one.private_kb, one.private_working_set_kb),
+            (107, Some(100))
+        );
+        assert_eq!(one.mapped_kb, 20);
+        // Both together: 200 of their own, the 300 once, and the file apart from them.
+        assert_eq!(2 * one.own_kb(), 200 + 300);
+        assert_eq!(2 * one.mapped_kb, 40);
+        // What the host did not let be read is no measurement.
+        assert_eq!(counted_once(7, HostRole::Vm, ""), None);
+    }
+
+    #[test]
+    fn nfr1_the_guests_processes_are_known_by_their_program() {
+        let program = |path: &str| is_guests(Some(Path::new(path)), b"");
+        assert!(program("/usr/lib/dsa/bin/dsa-kernel"));
+        assert!(program("/usr/lib/dsa/bin/dsa-process"));
+        assert!(program("/dsa-process (deleted)"));
+        assert!(!program("/usr/bin/dsa-processor"));
+        assert!(is_guests(None, b"dsx-container-first\0"));
+        assert!(!is_guests(None, b"sh\0dsx-container-first\0"));
     }
 
     #[test]

@@ -48,6 +48,11 @@
 //! - **The desktop's proxy settings**, which the program that starts the container follows and
 //!   keeps in a file of a folder of its own, shown read only, as the desktop keeps them where
 //!   the container cannot reach (the user's home, dconf's database).
+//! - **The session of the user it runs as**, where the program that starts it is another's (the
+//!   host's service): that user's home, name and runtime folder in its environment, the
+//!   sockets above from that folder, and the proxy settings a program of the user's keeps there
+//!   ([`share_session`]). The user may sign out and in again, which makes the folder anew: what
+//!   is in the new one is shown as the host makes it (`contain/session.linux.rs`).
 //! - **A control group of its own**: a scope of the host's service manager, which counts the
 //!   memory of every program inside together and says when the computer runs short of it, with
 //!   no limit of the container's own.
@@ -84,9 +89,14 @@ mod keeper;
 // The host's sockets the container's programs make on the host's network.
 #[path = "contain/sockets.linux.rs"]
 mod sockets;
+// The session of the user a container runs as, where another user started it.
+#[path = "contain/session.linux.rs"]
+mod session;
 // The container's first process, as a program of its own.
 #[path = "contain/first.linux.rs"]
 mod first;
+
+pub(crate) use session::{share as share_session, Shared as SharedSession};
 
 /// Why a container is not on the host's network, before the reason of the case.
 const NO_NETWORK: &str = "the guest has no network of the host's, as nothing would keep it from \
@@ -157,6 +167,7 @@ impl User {
 }
 
 pub(crate) struct Container {
+    name: String,
     user: User,
     folders: Mutex<Vec<(PathBuf, Right)>>,
     /// The program of its guest processes, once it is told of.
@@ -164,21 +175,23 @@ pub(crate) struct Container {
 }
 
 impl Container {
-    pub(crate) fn open(_name: &str) -> Result<Self> {
+    pub(crate) fn open(name: &str) -> Result<Self> {
         Ok(Container {
+            name: name.to_string(),
             user: User::this(),
             folders: Mutex::new(Vec::new()),
             guests_run: Mutex::new(None),
         })
     }
 
-    pub(crate) fn open_for(_name: &str, user: &str) -> Result<Self> {
+    pub(crate) fn open_for(name: &str, user: &str) -> Result<Self> {
         let user = User::named(user)?;
         if user != User::this() && User::this().uid != 0 {
             // Only the host's administrator may start a program as another user.
             return Err(ErrorKind::PermissionDenied.into());
         }
         Ok(Container {
+            name: name.to_string(),
             user,
             folders: Mutex::new(Vec::new()),
             guests_run: Mutex::new(None),
@@ -248,12 +261,22 @@ impl Container {
             .ok()
             .unzip();
         // The desktop's proxy settings, which the container cannot read where the desktop
-        // keeps them. Another user's are in that user's session, which is not this program's.
-        let proxy = if self.user == User::this() {
-            outside::publish_proxy()
+        // keeps them. Another user's are in that user's session, which is not this program's:
+        // a program of that session keeps them there.
+        let (proxy, session) = if self.user == User::this() {
+            (outside::publish_proxy(), None)
         } else {
-            None
+            (None, Some(session::Session::of(self.user, &self.name)?))
         };
+        // Heard from before the plan looks at the session, so nothing it gains is missed.
+        let changes = session.as_ref().and_then(|session| {
+            session
+                .changes()
+                .map_err(|why| {
+                    eprintln!("a session the user begins anew is not shown to the guest: {why}")
+                })
+                .ok()
+        });
         let plan = Plan::new(
             program,
             arguments,
@@ -262,7 +285,13 @@ impl Container {
             io,
             inner.as_ref().map(|inner| inner.as_raw_fd()),
             proxy.as_ref(),
+            session.as_ref(),
         )?;
+        let shown = plan.session.as_ref().map(|planned| planned.shown.clone());
+        let session = match (session, changes, shown) {
+            (Some(session), Some(changes), Some(shown)) => Some(session.follow(changes, shown)),
+            _ => None,
+        };
         let (mut contained, group, guard) = plan.start()?;
         drop(inner);
         contained.outside = Some(outside::follow(
@@ -273,6 +302,7 @@ impl Container {
             group,
             guard,
             proxy,
+            session,
             (self.guests_run.lock())
                 .unwrap_or_else(|held| held.into_inner())
                 .clone(),
@@ -284,7 +314,11 @@ impl Container {
 /// A program running inside a container, as a descriptor of its process (a pidfd), which names
 /// that process alone for as long as it is kept.
 pub(crate) struct Contained {
+    /// The container's first process, which this program made: the program itself, or, where
+    /// the container's namespaces were made by a process of its own, that one, which ends as
+    /// the program does.
     process: OwnedFd,
+    /// The program's own number, which its connections to the host's programs come from.
     id: u32,
     ended: Mutex<Option<u32>>,
     /// What is done for it from outside until it ends.
@@ -478,6 +512,8 @@ struct Plan {
     host_devices_at: CString,
     /// The container's end of the socket over which pressure files are opened for it.
     opener: Option<i32>,
+    /// The session of the user the program runs as, where it is not the starter's.
+    session: Option<session::Planned>,
 }
 
 /// Where the new root is built: a tmpfs over the host's `/tmp`, in the container's own mount
@@ -585,9 +621,17 @@ fn served_node(name: &str) -> bool {
     })
 }
 
+/// The system bus's socket, which the sensors' proxy answers on.
+fn system_bus() -> PathBuf {
+    std::env::var("DBUS_SYSTEM_BUS_ADDRESS")
+        .ok()
+        .and_then(|bus| unix_path(&bus))
+        .unwrap_or_else(|| PathBuf::from("/run/dbus/system_bus_socket"))
+}
+
 /// The sockets of the services the guest's devices use, where this user's session has them:
 /// the sound server's (PipeWire's PulseAudio server), PipeWire's own, the session bus (the
-/// portals, the service manager) and the system bus (the sensors' proxy).
+/// portals, the service manager) and the system bus. Another user's are [`session`]'s.
 fn service_sockets() -> Vec<PathBuf> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
     let mut found = Vec::new();
@@ -609,12 +653,7 @@ fn service_sockets() -> Vec<PathBuf> {
         Some(bus) => found.push(bus),
         None => found.extend(runtime.as_ref().map(|run| run.join("bus"))),
     }
-    found.push(
-        std::env::var("DBUS_SYSTEM_BUS_ADDRESS")
-            .ok()
-            .and_then(|bus| unix_path(&bus))
-            .unwrap_or_else(|| PathBuf::from("/run/dbus/system_bus_socket")),
-    );
+    found.push(system_bus());
     found.retain(|path| path.is_absolute() && path.exists());
     found.dedup();
     found
@@ -674,6 +713,7 @@ fn locked_flags(fd: &OwnedFd) -> Result<libc::c_ulong> {
 }
 
 impl Plan {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         program: &Path,
         arguments: &[&str],
@@ -682,6 +722,7 @@ impl Plan {
         io: Option<(&File, &File)>,
         opener: Option<i32>,
         proxy: Option<&dsx_proxy::host::Published>,
+        session: Option<&session::Session>,
     ) -> Result<Self> {
         let program = std::fs::canonicalize(program)?;
         let abi = landlock_abi()?;
@@ -697,8 +738,19 @@ impl Plan {
         }
         // Found where they are a moment ago: one that went since is left out like a system
         // file the host does not have.
-        for served in served_devices().into_iter().chain(service_sockets()) {
+        let sockets = match session {
+            None => service_sockets(),
+            Some(_) => vec![system_bus()],
+        };
+        for served in served_devices().into_iter().chain(sockets) {
             wanted.push((served, Some(true)));
+        }
+        // What the user's session has now of what the container is shown of it.
+        let shown = session.map_or_else(Vec::new, session::Session::now);
+        if let Some(session) = session {
+            for (part, _) in shown.iter().filter(|(_, is)| is.is_some()) {
+                wanted.push((session.folder().join(&part.name), Some(!part.folder)));
+            }
         }
         // The folder the desktop's proxy settings are kept in, read only.
         if let Some(proxy) = proxy {
@@ -760,6 +812,10 @@ impl Plan {
         for path in ["/proc", "/tmp"] {
             make(Path::new(path), &mut made);
         }
+        // There whether or not the user is signed in now.
+        if let Some(session) = session {
+            make(session.folder(), &mut made);
+        }
         let folders = made
             .iter()
             .map(|path| c_path(&root.join(path)))
@@ -775,7 +831,13 @@ impl Plan {
             .map(|argument| argument.as_ptr())
             .chain(std::iter::once(std::ptr::null()))
             .collect();
-        let mut environment = std::env::vars_os()
+        let starter = std::env::vars_os();
+        let environment: Vec<_> = match session {
+            None => starter.collect(),
+            Some(session) => session.environment(starter),
+        };
+        let mut environment = environment
+            .into_iter()
             .filter(|(name, _)| {
                 name != dsx_kernel::pressure::OPENER && name != dsx_proxy::host::PUBLISHED
             })
@@ -792,9 +854,12 @@ impl Plan {
                 dsx_kernel::pressure::OPENER
             )))?);
         }
-        if let Some(proxy) = proxy {
+        let settings = proxy
+            .map(|proxy| proxy.file())
+            .or_else(|| session.and_then(session::Session::proxy_file));
+        if let Some(settings) = settings {
             let mut pair = std::ffi::OsString::from(format!("{}=", dsx_proxy::host::PUBLISHED));
-            pair.push(proxy.file());
+            pair.push(settings);
             environment.push(c_text(&pair)?);
         }
         let envp = environment
@@ -840,6 +905,9 @@ impl Plan {
                 ),
             )?,
             opener,
+            session: session
+                .map(|session| session.plan(root, shown))
+                .transpose()?,
         })
     }
 
@@ -940,7 +1008,7 @@ impl Plan {
         let asking = asking.map(|(ours, _)| ours);
         // SAFETY: the kernel wrote the pidfd of the new process.
         let process = unsafe { OwnedFd::from_raw_fd(pidfd) };
-        let contained = Contained {
+        let mut contained = Contained {
             process,
             id: pid as u32,
             ended: Mutex::new(None),
@@ -1019,22 +1087,38 @@ impl Plan {
                 }
             }
         }
-        let mut failure = [0i32; 2];
-        // SAFETY: `failure` has room for the bytes asked for.
-        let got = unsafe {
-            libc::read(
-                reading.as_raw_fd(),
-                failure.as_mut_ptr().cast(),
-                std::mem::size_of_val(&failure),
-            )
-        };
-        if got > 0 {
+        // The program's number, where it is not the process made here, and then the end of the
+        // pipe as the program starts, or the step that failed.
+        while let Some([step, value]) = next_word(&reading) {
+            if step == PROGRAM {
+                contained.id = value as u32;
+                continue;
+            }
             let _ = contained.wait();
-            let [step, errno] = failure;
-            return Err(step_failed(step, Error::from_raw_os_error(errno)));
+            return Err(step_failed(step, Error::from_raw_os_error(value)));
         }
         let folder = folder.filter(|_| !group.is_empty());
         Ok((contained, folder, guard))
+    }
+}
+
+/// The next word of a container's processes over the report pipe `reading`, or `None` at its
+/// end, which comes as the program starts. Each is written at once and read at once.
+fn next_word(reading: &OwnedFd) -> Option<[i32; 2]> {
+    let mut words = [0i32; 2];
+    loop {
+        // SAFETY: `words` has room for the bytes asked for.
+        let got = unsafe {
+            libc::read(
+                reading.as_raw_fd(),
+                words.as_mut_ptr().cast(),
+                std::mem::size_of_val(&words),
+            )
+        };
+        if got < 0 && Error::last_os_error().kind() == ErrorKind::Interrupted {
+            continue;
+        }
+        return (got == std::mem::size_of_val(&words) as isize).then_some(words);
     }
 }
 
@@ -1252,6 +1336,10 @@ const STEPS: &[&str] = &[
     "waiting to join the container's control group",
 ];
 
+/// In place of a step, for the word that says the program's number as the host's programs know
+/// it: the program itself, in a PID namespace of its own, only knows that it is 1 there.
+const PROGRAM: i32 = -1;
+
 /// Tells the parent which step failed, with the host's error, and ends the process.
 ///
 /// # Safety
@@ -1397,6 +1485,12 @@ unsafe fn child(
             if program > 0 {
                 // This process makes the program's sockets, where it is on the host's network,
                 // and ends as the program does, as a program of its own.
+                //
+                // It is outside the PID namespace the program is the first of, so the number it
+                // has for the program is the host's. The starter reads it before anything the
+                // program says, which waits for this process.
+                let words = [PROGRAM, program];
+                libc::write(report, words.as_ptr().cast(), std::mem::size_of_val(&words));
                 libc::close(report);
                 libc::close(ready[0]);
                 if network {
@@ -1485,12 +1579,13 @@ unsafe fn build(plan: &Plan, report: i32, group: &[u8], handoff: i32) -> ! {
     // SAFETY: the caller's contract; every pointer is into `plan`, which lives until execve.
     unsafe {
         let none = std::ptr::null::<libc::c_char>();
-        // Nothing done here reaches the host's mounts.
+        // Nothing done here reaches the host's mounts, and a drive that the host mounts later in
+        // a folder that is shown is shown too.
         if libc::mount(
             none,
             c"/".as_ptr(),
             none,
-            libc::MS_REC | libc::MS_PRIVATE,
+            libc::MS_REC | libc::MS_SLAVE,
             std::ptr::null(),
         ) != 0
         {
@@ -1544,6 +1639,20 @@ unsafe fn build(plan: &Plan, report: i32, group: &[u8], handoff: i32) -> ! {
                 ) != 0
             {
                 fail(report, Step::Root);
+            }
+            // The user's runtime folder is one of its own too, for what their next session has.
+            if let Some(session) = &plan.session {
+                if folder.as_bytes() == session.folder_at.as_bytes()
+                    && libc::mount(
+                        c"dsx".as_ptr(),
+                        folder.as_ptr(),
+                        c"tmpfs".as_ptr(),
+                        libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+                        c"mode=0700".as_ptr().cast(),
+                    ) != 0
+                {
+                    fail(report, Step::Root);
+                }
             }
         }
         let mut source = [0u8; 32];
@@ -1615,6 +1724,12 @@ unsafe fn build(plan: &Plan, report: i32, group: &[u8], handoff: i32) -> ! {
             fail(report, Step::Places);
         }
         libc::close(host_devices);
+        // The host's runtime folders, which what a session gains later is shown from.
+        if let Some(session) = &plan.session {
+            if !session.hold() {
+                fail(report, Step::Places);
+            }
+        }
         // Mounted while the host's /proc is still there to show the host lets it be.
         if libc::mount(
             c"proc".as_ptr(),
@@ -1818,6 +1933,11 @@ unsafe fn rules(plan: &Plan, report: i32, group: &[u8]) {
             READ_FILE | WRITE_FILE | READ_DIR | TRUNCATE | IOCTL_DEV,
             report,
         );
+        // The user's runtime folder, which holds only what is shown of their session: a rule
+        // for it holds for what is shown there later too.
+        if let Some(session) = &plan.session {
+            add(session.folder.as_ptr(), READ_FILE | READ_DIR, report);
+        }
         add(c"/proc".as_ptr(), READ_FILE | READ_DIR, report);
         add(c"/tmp".as_ptr(), u64::MAX, report);
         // The container's control group, whose pressure file the kernel's process writes its

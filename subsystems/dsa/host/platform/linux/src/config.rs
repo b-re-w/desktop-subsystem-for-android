@@ -83,6 +83,10 @@ pub struct HostConfig {
     /// More kernel command line, after the image's.
     #[serde(default)]
     pub kernel_cmdline: String,
+    /// Android's kernel as a program of this host, in place of a VM. Without it, each user's
+    /// Android runs in a VM.
+    #[serde(default)]
+    pub kernel_process: Option<KernelProcess>,
     /// The crosvm program; by default the one DSA's package installs beside the service.
     #[serde(default, deserialize_with = "optional_path")]
     pub crosvm: Option<PathBuf>,
@@ -168,6 +172,16 @@ pub struct HostConfig {
     /// it, LiteGapps' own project.
     #[serde(default)]
     pub gapps_project: Option<String>,
+}
+
+/// The programs of an Android whose kernel is a program of this host.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KernelProcess {
+    /// `dsa-kernel`, with the program of the guest's processes, `dsa-process`, beside it.
+    pub program: PathBuf,
+    /// The kernel it runs, which is this host's own build, never the image's.
+    pub kernel: PathBuf,
 }
 
 /// What a boot check hands the guest for `/data` (`test_data_space`), as the Windows host hands
@@ -283,6 +297,14 @@ impl HostConfig {
         {
             return Err(ConfigError(
                 "test_data_disk must be an absolute path".into(),
+            ));
+        }
+        // The container is let into the folders of both, by their whole paths.
+        if (config.kernel_process.as_ref())
+            .is_some_and(|p| !p.program.is_absolute() || !p.kernel.is_absolute())
+        {
+            return Err(ConfigError(
+                "kernel_process must name its program and its kernel by absolute paths".into(),
             ));
         }
         if !config.socket.is_absolute() || !config.machine_dir.is_absolute() {
@@ -415,6 +437,28 @@ mod tests {
                 .unwrap()
                 .direct_mapped_images
         );
+    }
+
+    #[test]
+    fn fr48_the_configuration_names_the_kernel_program_and_its_kernel() {
+        let none = HostConfig::parse(r#"{ "image_dir": "/a" }"#).unwrap();
+        assert_eq!(none.kernel_process, None);
+        let config = HostConfig::parse(
+            r#"{ "image_dir": "/a", "kernel_process": {
+                 "program": "/usr/lib/dsa/bin/dsa-kernel", "kernel": "/usr/lib/dsa/kernel/Image" } }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.kernel_process,
+            Some(KernelProcess {
+                program: "/usr/lib/dsa/bin/dsa-kernel".into(),
+                kernel: "/usr/lib/dsa/kernel/Image".into(),
+            })
+        );
+        assert!(HostConfig::parse(
+            r#"{ "image_dir": "/a", "kernel_process": { "program": "dsa-kernel", "kernel": "/k" } }"#
+        )
+        .is_err());
     }
 
     #[test]

@@ -242,8 +242,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Runs `work` with the user's own rights.
-fn with_rights<T>(
+/// Runs `work` with the user's own rights, where `as_user` gives them.
+pub fn with_rights<T>(
     as_user: Option<&FileAccess>,
     work: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
@@ -541,6 +541,9 @@ impl KernelLauncher {
     }
 }
 
+/// The program of each of Android's processes, beside the kernel's.
+const GUEST_PROGRAM: &str = "dsa-process";
+
 /// Lets `container` into what a start of `boot` with `setup` uses, whose first files are in
 /// `first`.
 fn let_in(
@@ -563,6 +566,10 @@ fn let_in(
     {
         admit(folder, false)?;
     }
+    let guests = setup.program.with_file_name(GUEST_PROGRAM);
+    container
+        .guests_run(&guests)
+        .map_err(|why| format!("{} is not there to run: {why}", guests.display()))?;
     for folder in &boot.folders {
         admit(&folder.path, folder.writable)?;
     }
