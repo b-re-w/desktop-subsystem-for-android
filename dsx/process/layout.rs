@@ -17,6 +17,7 @@
 //! | queue | [`QUEUE_PAGES`] pages | the queue of address space changes, mapped from the pool |
 //! | room | `Room::len_for(pool)` | the address space's scratch area and its shelf |
 //! | heap | [`HEAP`] | the C library's memory, and whatever the host's kernel places where the process names no address |
+//! | clock | [`CLOCK`] | the host's own function for the time, with the pages it reads, at the end; the guest's code calls it |
 //!
 //! A thread's run: its channel's page, its handler's stack ([`SIGNAL_STACK`]) and the stack of
 //! the host thread itself ([`THREAD_STACK`]).
@@ -45,6 +46,9 @@ pub const QUEUE_PAGES: u64 = 4;
 /// the host refuses it memory.
 pub const HEAP: u64 = 256 << 20;
 
+/// The room for the pages of the host's own function for the time: more than any host's take.
+pub const CLOCK: u64 = 16 * PAGE;
+
 /// A guest thread's handler's stack, which the trap runs on.
 pub const SIGNAL_STACK: u64 = HOST_THREAD_PAGES * PAGE;
 
@@ -70,6 +74,7 @@ pub struct Layout {
     pub queue: u64,
     pub room: u64,
     pub heap: u64,
+    pub clock: u64,
     /// The whole run, in bytes.
     pub len: u64,
 }
@@ -91,7 +96,8 @@ impl Layout {
             queue,
             room,
             heap,
-            len: heap + HEAP,
+            clock: heap + HEAP,
+            len: heap + HEAP + CLOCK,
         }
     }
 
@@ -144,7 +150,8 @@ mod tests {
         assert_eq!(layout.queue, layout.control + PAGE);
         assert_eq!(layout.room, layout.queue + QUEUE_PAGES * PAGE);
         assert_eq!(layout.heap, layout.room + 4 * PAGE);
-        assert_eq!(layout.len, layout.heap + HEAP);
+        assert_eq!(layout.clock, layout.heap + HEAP);
+        assert_eq!(layout.len, layout.clock + CLOCK);
         assert_eq!(layout.len % PAGE, 0);
     }
 

@@ -4,6 +4,7 @@
 //! pieces, and the host's kernel carries out the calls the guest's kernel lets pass.
 
 use super::{Guests, Host};
+use crate::clock::HostClock;
 use crate::kernel::{Asked, Guest};
 use crate::layout::{self, Layout};
 use dsx_kernel::spaces::NARROWED_WORDS;
@@ -22,6 +23,9 @@ pub struct ThisHost {
     /// The calls that pass, as the processes' trap has them.
     list: List,
     asked: Asked,
+    /// How far the host's own function for the time is before the end of the host's pages of a
+    /// process, or 0.
+    clock: u64,
 }
 
 impl ThisHost {
@@ -103,6 +107,10 @@ impl Host for ThisHost {
         layout::THREAD_PAGES
     }
 
+    fn host_clock(&self) -> u64 {
+        self.clock
+    }
+
     fn runs_free(&self) -> bool {
         true
     }
@@ -127,6 +135,7 @@ impl Guests<ThisHost> {
             image,
             list: List::first(),
             asked: Arc::new(OnceLock::new()),
+            clock: HostClock::find().map_or(0, |clock| clock.before_end()),
         })
     }
 }

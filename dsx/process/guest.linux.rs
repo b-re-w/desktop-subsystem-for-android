@@ -26,7 +26,8 @@
 //! no loader, and nothing of it is anywhere but where it put itself.
 
 use super::{live, word_op, Failure, FAILED};
-use crate::layout::{self, Layout, HEAP, PAGE, STACK};
+use crate::clock::HostClock;
+use crate::layout::{self, Layout, CLOCK, HEAP, PAGE, STACK};
 use crate::Start;
 use dsx_memory::{AddressSpace, Changes, PoolFile, Room};
 use dsx_syscall::channel::Names;
@@ -39,6 +40,7 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{BufRead, Error, Result};
 use std::mem::ManuallyDrop;
+use std::ops::Range;
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
@@ -192,6 +194,13 @@ fn map(at: u64, len: u64, prot: libc::c_int, flags: libc::c_int, fd: RawFd, offs
 fn taken(at: u64, len: u64) -> Op {
     let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
     map(at, len, libc::PROT_NONE, flags, -1, 0)
+}
+
+/// Moves `pages` to `to`, in place of whatever is there.
+fn moved(pages: &Range<u64>, to: u64) -> Op {
+    let len = pages.end - pages.start;
+    let how = (libc::MREMAP_MAYMOVE | libc::MREMAP_FIXED) as u64;
+    call(libc::SYS_mremap, [pages.start, len, len, how, to, 0])
 }
 
 fn bytes_of<T: Copy>(values: &[T]) -> &[u8] {
@@ -459,8 +468,8 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
     );
     let code_len = hop_end - hop;
     let planned = PAGE;
-    let bounce_len =
-        PAGE + layout::up(planned) + layout::up(first.len() as u64) + layout::up(tail.len() as u64);
+    let tail_len = layout::up(tail.len() as u64);
+    let bounce_len = PAGE + layout::up(planned) + layout::up(first.len() as u64) + tail_len + CLOCK;
     let bounce = free_outside(bounce_len, (host_at, host_end))?;
     let (plan_at, first_at) = (bounce + PAGE, bounce + PAGE + layout::up(planned));
     let tail_at = first_at + layout::up(first.len() as u64);
@@ -468,10 +477,30 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
     // The first plan: the host's pages are taken whole, then the copy is mapped into them.
     let private = libc::MAP_PRIVATE;
     let anonymous = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
-    let mut ops = vec![
+    let mut ops = Vec::new();
+    // The host's own function for the time goes to the end of its pages, with what it reads. The
+    // kernel's process looked at its own, which are no other than these.
+    let mut clock = HostClock::find().map_or_else(Vec::new, |clock| clock.maps);
+    let clock_end = clock.last().map_or(0, |vdso| vdso.end);
+    let clock_start = clock.first().map_or(0, |data| data.start);
+    // Where the host had put them among the pages it now takes, they go out of the way first.
+    if clock_start < host_end && clock_end > host_at {
+        let aside = tail_at + tail_len;
+        for pages in &mut clock {
+            let to = aside + (pages.start - clock_start);
+            ops.push(moved(pages, to));
+            *pages = to..to + (pages.end - pages.start);
+        }
+    }
+    ops.extend([
         taken(host_at, layout.heap),
         call(libc::SYS_munmap, [host_at + layout.heap, HEAP, 0, 0, 0, 0]),
-    ];
+        taken(host_at + layout.clock, CLOCK),
+    ]);
+    let clock_end = clock.last().map_or(0, |vdso| vdso.end);
+    for pages in &clock {
+        ops.push(moved(pages, host_end - (clock_end - pages.start)));
+    }
     for load in &elf.loads {
         let from = host_at + load.vaddr / PAGE * PAGE;
         let file_end = host_at + load.vaddr + load.filesz;
@@ -822,7 +851,8 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
     };
     trap::prepare(Setup {
         list: List::first(),
-        host: host_at..host_at + layout.len,
+        // Not the host's function for the time, which the guest's code runs.
+        host: host_at..host_at + layout.clock,
         descriptors: table_at as *const u8,
         socket: trap_socket,
         memory: process,

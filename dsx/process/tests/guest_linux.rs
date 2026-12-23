@@ -31,7 +31,6 @@ const BASE: u64 = 0x40_0000;
 
 /// A static x86_64 program that writes [`SAID`] to its output and ends with [`STATUS`].
 fn program() -> Vec<u8> {
-    const HEADERS: u64 = 64 + 56;
     let mut code = Vec::new();
     // write(1, said, length)
     code.extend([0xb8, 1, 0, 0, 0]);
@@ -50,6 +49,12 @@ fn program() -> Vec<u8> {
     code.extend([0x0f, 0x05]);
     assert_eq!(code.len(), code_len);
     code.extend(SAID);
+    elf(&code)
+}
+
+/// A static x86_64 program of `code`, which it starts at the first byte of.
+fn elf(code: &[u8]) -> Vec<u8> {
+    const HEADERS: u64 = 64 + 56;
     let total = HEADERS + code.len() as u64;
 
     let mut elf = Vec::new();
@@ -82,20 +87,171 @@ fn program() -> Vec<u8> {
     elf
 }
 
-/// The guest's first files: the program as `/init`, the kernel's first program.
-fn first_files() -> Vec<u8> {
-    first_files::with_init(&program())
+// A program that reads the time through the vDSO the kernel gave it. It ends with status 7 when
+// what the vDSO says is always between what two system calls say, and reading the time there
+// took less than the calls, and with another one when not. It refers to nothing by address, and
+// keeps what it needs on its stack.
+std::arch::global_asm!(
+    ".pushsection .rodata.reads_the_time,\"a\",@progbits",
+    ".globl reads_the_time",
+    ".globl reads_the_time_end",
+    "reads_the_time:",
+    // The vDSO's header is where the auxiliary vector says (33), after the environment.
+    "mov rcx, [rsp]",
+    "lea rsi, [rsp + rcx * 8 + 16]",
+    "2: lodsq",
+    "test rax, rax",
+    "jnz 2b",
+    "mov edi, 2",
+    "3: lodsq",
+    "mov rdx, rax",
+    "lodsq",
+    "test rdx, rdx",
+    "jz 90f",
+    "cmp rdx, 33",
+    "jne 3b",
+    "mov rbx, rax",
+    // Its dynamic table (2), and there its table of symbols (4, 5, 6).
+    "mov rsi, [rbx + 32]",
+    "add rsi, rbx",
+    "4: cmp dword ptr [rsi], 2",
+    "je 5f",
+    "add rsi, 56",
+    "jmp 4b",
+    "5: mov rsi, [rsi + 16]",
+    "add rsi, rbx",
+    "6: lodsq",
+    "mov rdx, rax",
+    "lodsq",
+    "add rax, rbx",
+    "cmp rdx, 4",
+    "cmove r8, rax",
+    "cmp rdx, 5",
+    "cmove r9, rax",
+    "cmp rdx, 6",
+    "cmove r10, rax",
+    "test rdx, rdx",
+    "jnz 6b",
+    "mov r8d, [r8 + 4]",
+    "7: mov edi, 3",
+    "test r8d, r8d",
+    "jz 90f",
+    "mov edi, [r10]",
+    "add rdi, r9",
+    "lea rsi, [rip + 95f]",
+    "mov ecx, 21",
+    "repe cmpsb",
+    "je 8f",
+    "add r10, 24",
+    "dec r8d",
+    "jmp 7b",
+    "8: add rbx, [r10 + 8]",
+    // r12 to r14: the times of a call, the vDSO and another call; r15: rounds.
+    "and rsp, -16",
+    "sub rsp, 32",
+    "mov r15d, 10000",
+    "9: call 80f",
+    "mov r12, rax",
+    "call 70f",
+    "mov r13, rax",
+    "call 80f",
+    "mov edi, 4",
+    "cmp r13, r12",
+    "jb 90f",
+    "cmp rax, r13",
+    "jb 90f",
+    "dec r15d",
+    "jnz 9b",
+    // How long ten thousand of each take.
+    "call 80f",
+    "mov r12, rax",
+    "mov r15d, 10000",
+    "22: call 80f",
+    "dec r15d",
+    "jnz 22b",
+    "mov r13, rax",
+    "mov r15d, 10000",
+    "23: call 70f",
+    "dec r15d",
+    "jnz 23b",
+    "sub rax, r13",
+    "sub r13, r12",
+    "mov edi, 5",
+    "cmp rax, r13",
+    "jae 90f",
+    "mov edi, 7",
+    // exit_group
+    "90: mov eax, 231",
+    "syscall",
+    "ud2",
+    // The monotonic time by the vDSO, in nanoseconds: all ones when it failed.
+    "70: sub rsp, 24",
+    "mov edi, 1",
+    "mov rsi, rsp",
+    "call rbx",
+    "jmp 81f",
+    // The same by a system call, clock_gettime.
+    "80: sub rsp, 24",
+    "mov eax, 228",
+    "mov edi, 1",
+    "mov rsi, rsp",
+    "syscall",
+    "81: test eax, eax",
+    "jnz 82f",
+    "imul rax, qword ptr [rsp], 1000000000",
+    "add rax, [rsp + 8]",
+    "add rsp, 24",
+    "ret",
+    "82: mov edi, 6",
+    "jmp 90b",
+    "95: .asciz \"__vdso_clock_gettime\"",
+    "reads_the_time_end:",
+    ".popsection",
+);
+
+extern "C" {
+    static reads_the_time: u8;
+    static reads_the_time_end: u8;
 }
 
 #[test]
 #[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
 fn fr49_a_guest_program_runs_in_its_own_host_process_on_linux() {
+    let said = run_as_first(&program(), "guest-linux");
+    assert!(
+        said.contains(std::str::from_utf8(SAID).unwrap().trim_end()),
+        "the program's line did not come out of the kernel's console"
+    );
+}
+
+#[test]
+#[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
+fn fr49_a_guest_program_on_linux_reads_the_hosts_time_without_a_call() {
+    // A host that sealed its vDSO does not let a process move it, and the guest makes the call.
+    let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+    let vdso = smaps.split_once("[vdso]").expect("the host has no vDSO").1;
+    let flags = vdso.lines().find(|line| line.starts_with("VmFlags:"));
+    if flags.unwrap().split(' ').any(|flag| flag == "sl") {
+        eprintln!("skipped: this host's vDSO is sealed");
+        return;
+    }
+    // SAFETY: both are in the bytes of one section, in this order.
+    let code = unsafe {
+        let (start, end) = (&raw const reads_the_time, &raw const reads_the_time_end);
+        std::slice::from_raw_parts(start, end as usize - start as usize)
+    };
+    run_as_first(&elf(code), "guest-linux-time");
+}
+
+/// Runs the kernel with `program` as its first one, `/init`, which must end with [`STATUS`], and
+/// gives what came out of the kernel's console.
+fn run_as_first(program: &[u8], name: &str) -> String {
     let image = std::env::var_os("DSX_TEST_KERNEL_IMAGE").expect("DSX_TEST_KERNEL_IMAGE");
     let kernel = std::env::var_os("DSX_TEST_PROCESS_KERNEL").expect("DSX_TEST_PROCESS_KERNEL");
-    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("guest-linux");
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
     std::fs::create_dir_all(&folder).unwrap();
     let files = folder.join("first.cpio");
-    std::fs::write(&files, first_files()).unwrap();
+    std::fs::write(&files, first_files::with_init(program)).unwrap();
 
     let mut run = Command::new(kernel)
         .arg("--first-files")
@@ -132,14 +288,11 @@ fn fr49_a_guest_program_runs_in_its_own_host_process_on_linux() {
         "the kernel did not start its first program"
     );
     assert!(
-        said.contains(std::str::from_utf8(SAID).unwrap().trim_end()),
-        "the program's line did not come out of the kernel's console"
-    );
-    assert!(
         said.contains(&format!(
             "Attempted to kill init! exitcode=0x{:08x}",
             u32::from(STATUS) << 8
         )),
         "the program did not end with its status"
     );
+    said.into_owned()
 }
