@@ -9184,6 +9184,7 @@ counted:
  * The thirty-first check's program, in BPF's instructions: what to do, the registers (the source
  * in the high half), an offset and a number. Then what the kernel is asked to load, and to tell.
  */
+	.data
 	.balign	8
 packet_program:
 	.byte	0x61, 0x12; .short 76; .long 0		/* r2 = where the packet begins */
