@@ -6,7 +6,6 @@
 #include <linux/futex.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
-#include <time.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -121,23 +120,17 @@ bool SharedQueue::write(const void* in, size_t size) {
     return true;
 }
 
-uint32_t SharedQueue::wait(uint32_t bits, int64_t timeoutNs) {
-    if (mEventWord == nullptr || bits == 0) return 0;
-    uint32_t old = mEventWord->fetch_and(~bits);
-    if ((old & bits) != 0) {
-        return old & bits;
+bool SharedQueue::waitToRead(size_t size, const std::atomic<bool>& stop) {
+    if (mEventWord == nullptr) return false;
+    for (;;) {
+        // The bit goes before the look: one that is set after it stays, and ends the sleep below.
+        const uint32_t rest = mEventWord->fetch_and(~kQueueNotEmpty) & ~kQueueNotEmpty;
+        if (stop.load()) return false;
+        if (availableToRead() >= size) return true;
+        // Not the private variant: the word is shared with another process.
+        syscall(__NR_futex, reinterpret_cast<uint32_t*>(mEventWord), FUTEX_WAIT_BITSET, rest,
+                nullptr, nullptr, kQueueNotEmpty);
     }
-    timespec deadline{};
-    clock_gettime(CLOCK_MONOTONIC, &deadline);
-    const int64_t end = deadline.tv_nsec + timeoutNs;
-    deadline.tv_sec += static_cast<time_t>(end / 1000000000);
-    deadline.tv_nsec = static_cast<long>(end % 1000000000);
-    // FUTEX_WAIT_BITSET takes an absolute CLOCK_MONOTONIC deadline. Not the private variant:
-    // the word is shared with another process.
-    syscall(__NR_futex, reinterpret_cast<uint32_t*>(mEventWord), FUTEX_WAIT_BITSET, old & ~bits,
-            &deadline, nullptr, bits);
-    old = mEventWord->fetch_and(~bits);
-    return old & bits;
 }
 
 void SharedQueue::wake(uint32_t bits) {
