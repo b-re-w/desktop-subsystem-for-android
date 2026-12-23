@@ -269,6 +269,11 @@
  * told an error, and so it is for a timeline that is closed. A kernel without them has no such
  * device, and the check passes over it.
  *
+ * Then it checks pages of the program that the kernel holds for a while: 59. pages sent over a
+ * connection without a copy (MSG_ZEROCOPY) to an end that reads nothing stay held after the call,
+ * and the call returns to the program all the same. So does the read of a request of a FUSE file
+ * system into two parts of one page, which holds the page twice. The bytes are right after both.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -276,6 +281,17 @@
  * reuse the first checks' statuses, a line says the check's number first. The line goes to the
  * console the kernel opened for the program, which the host process shows.
  */
+/* The fifty-ninth check: what it sends at once, and what linux/socket.h and FUSE have. */
+#define HELD_SIZE	(16 * PAGE)
+#define SO_RCVBUF	8
+#define SO_ZEROCOPY	60
+#define SEND_HELD	0x4000040	/* MSG_ZEROCOPY, MSG_DONTWAIT */
+#define FUSE_DEVICE	0x0ae5		/* 10:229 */
+#define FUSE_FD		99
+#define FUSE_HEADER	40		/* struct fuse_in_header */
+#define FUSE_LEAST	8192		/* FUSE_MIN_READ_BUFFER */
+#define UMOUNT_NOW	3		/* MNT_FORCE, MNT_DETACH */
+
 /* The requests of asm/hosted_fence.h, and SYNC_IOC_FILE_INFO with where two of its fields are. */
 #define FENCE_CREATE	0xc0104460
 #define FENCE_SIGNAL	0x40104461
@@ -8592,6 +8608,159 @@ render_done:
 	call_kernel write
 fences_done:
 
+	/* 59. A page's number is in it, to tell afterwards that it is the page it was. */
+	mov	w9, #59
+	str_at	w9, check_now
+	mov	x0, #0
+	mov	x1, #HELD_SIZE
+	mov	x2, #READ_WRITE
+	mov	x3, #MAP_OWN
+	mov	x4, #-1
+	mov	x5, #0
+	call_kernel mmap
+	mov	w19, #120
+	cmn	x0, #4095
+	b.hs	check_failed
+	mov	x23, x0
+	mov	x9, #0
+1:	str	x9, [x23, x9]
+	add	x9, x9, #PAGE
+	cmp	x9, #HELD_SIZE
+	b.lo	1b
+	/* x22 listens and never takes who comes, with room for less than a page or two. */
+	mov	x0, #AF_INET
+	mov	x1, #SOCK_STREAM
+	mov	x2, #0
+	call_kernel socket
+	mov	w19, #121
+	tbnz	x0, #63, check_failed
+	mov	x22, x0
+	mov	x1, #SOL_SOCKET
+	mov	x2, #SO_RCVBUF
+	addr	x3, held_small
+	mov	x4, #4
+	call_kernel setsockopt
+	cbnz	x0, check_failed
+	mov	x0, x22
+	addr	x1, held_address
+	mov	x2, #16
+	call_kernel bind
+	cbnz	x0, check_failed
+	mov	x0, x22
+	mov	x1, #1
+	call_kernel listen
+	cbnz	x0, check_failed
+	mov	x0, x22
+	addr	x1, held_address
+	addr	x2, held_length
+	call_kernel getsockname
+	cbnz	x0, check_failed
+	/* x24 sends. */
+	mov	x0, #AF_INET
+	mov	x1, #SOCK_STREAM
+	mov	x2, #0
+	call_kernel socket
+	mov	w19, #122
+	tbnz	x0, #63, check_failed
+	mov	x24, x0
+	mov	x1, #SOL_SOCKET
+	mov	x2, #SO_ZEROCOPY
+	addr	x3, held_one
+	mov	x4, #4
+	call_kernel setsockopt
+	cbnz	x0, check_failed
+	mov	x0, x24
+	addr	x1, held_address
+	mov	x2, #16
+	call_kernel connect
+	cbnz	x0, check_failed
+	/* More than the other end has room for: the rest waits in the program's own pages. */
+	mov	x0, x24
+	mov	x1, x23
+	mov	x2, #HELD_SIZE
+	ldr	x3, =SEND_HELD
+	mov	x4, #0
+	mov	x5, #0
+	call_kernel sendto
+	mov	w19, #123
+	cmp	x0, #(4 * PAGE)
+	b.lt	check_failed
+	mov	x0, x24
+	call_kernel close
+	mov	x0, x22
+	call_kernel close
+	mov	w19, #124
+	mov	x9, #0
+1:	ldr	x10, [x23, x9]
+	cmp	x10, x9
+	b.ne	check_failed
+	add	x9, x9, #PAGE
+	cmp	x9, #HELD_SIZE
+	b.lo	1b
+
+	/* The kernel asks a new FUSE file system what it can do: the request is read in two parts. */
+	mov	x0, #AT_FDCWD
+	addr	x1, fuse_node
+	mov	x2, #0020600			/* a character device */
+	mov	x3, #FUSE_DEVICE
+	call_kernel mknodat
+	mov	w19, #125
+	cbnz	x0, check_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, fuse_dir
+	mov	x2, #0700
+	call_kernel mkdirat
+	cbnz	x0, check_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, fuse_node
+	mov	x2, #O_RDWR
+	mov	x3, #0
+	call_kernel openat
+	mov	w19, #126
+	tbnz	x0, #63, check_failed
+	mov	x22, x0
+	mov	x1, #FUSE_FD
+	mov	x2, #0
+	call_kernel dup3
+	cmp	x0, #FUSE_FD
+	b.ne	check_failed
+	mov	x0, x22
+	call_kernel close
+	addr	x0, fuse_type
+	addr	x1, fuse_dir
+	addr	x2, fuse_type
+	mov	x3, #0
+	addr	x4, fuse_options
+	call_kernel mount
+	mov	w19, #127
+	cbnz	x0, check_failed
+	addr	x1, held_parts
+	mov	x9, #FUSE_HEADER
+	stp	x23, x9, [x1]
+	add	x9, x23, #FUSE_HEADER
+	mov	x10, #FUSE_LEAST
+	stp	x9, x10, [x1, #16]
+	mov	x0, #FUSE_FD
+	mov	x2, #2
+	call_kernel readv
+	mov	w19, #128
+	cmp	x0, #FUSE_HEADER
+	b.le	check_failed
+	/* The request begins with its length. */
+	ldr	w9, [x23]
+	cmp	x0, x9
+	b.ne	check_failed
+	addr	x0, fuse_dir
+	mov	x1, #UMOUNT_NOW
+	call_kernel umount2
+	mov	w19, #129
+	cbnz	x0, check_failed
+	mov	x0, #FUSE_FD
+	call_kernel close
+	mov	x0, x23
+	mov	x1, #HELD_SIZE
+	call_kernel munmap
+
 	mov	x0, #1
 	addr	x1, line
 	ldr	x2, =(line_end - line)
@@ -9987,6 +10156,27 @@ inner_numbers:
 inner_again:
 	.asciz	"/inner/again.txt"
 	.data
+/* The fifty-ninth check: where it listens, the options of its sockets, and its file system. */
+	.balign	8
+held_address:
+	.short	AF_INET, 0
+	.byte	127, 0, 0, 1
+	.skip	8
+held_length:
+	.long	16
+held_small:
+	.long	4096
+held_one:
+	.long	1
+fuse_node:
+	.asciz	"/fuse-device"
+fuse_dir:
+	.asciz	"/fuse"
+fuse_type:
+	.asciz	"fuse"
+fuse_options:
+	.asciz	"fd=99,rootmode=40000,user_id=0,group_id=0"
+
 	.balign	8
 /* The program writes the file's number into it. */
 inner_config:
@@ -10785,7 +10975,11 @@ scan:
 	.quad	96, SCAN_AND_PROTECT, 0, 0, 0, 0, 4, 0, 0, IS_WRITTEN, 0, IS_WRITTEN
 	.bss
 	.balign	8
-/* The fifty-fifth check: what it asks of its device, and what a sync file tells. */
+/* The fifty-ninth check: the two parts of a page it reads to. */
+	.balign	8
+held_parts:
+	.skip	32
+/* The fifty-eighth check: what it asks of its device, and what a sync file tells. */
 fence_asked:
 	.skip	16
 fence_info:

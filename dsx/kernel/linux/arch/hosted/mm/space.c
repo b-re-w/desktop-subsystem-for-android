@@ -4,6 +4,7 @@
  * with the kernel's page tables.
  */
 
+#include <linux/fs.h>
 #include <linux/mm.h>
 #include <linux/atomic.h>
 #include <linux/errno.h>
@@ -38,6 +39,7 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	spin_lock_init(&mm->context.lock);
 	mm->context.forked = false;
 	INIT_LIST_HEAD(&mm->context.pieces);
+	mm->context.held = NULL;
 	mm->context.passes = NULL;
 	mm->context.host_at = 0;
 	mm->context.vdso = 0;
@@ -58,6 +60,7 @@ void destroy_context(struct mm_struct *mm)
 {
 	if (!mm->context.space)
 		return;
+	hosted_held_end(mm);
 	hosted_own_pieces_end(mm);
 	hosted_pass_end(mm);
 	/* The host lets go of the pages before the kernel has them back. */

@@ -261,6 +261,11 @@
  * told an error, and so it is for a timeline that is closed. A kernel without them has no such
  * device, and the check passes over it.
  *
+ * Then it checks pages of the program that the kernel holds for a while: 59. pages sent over a
+ * connection without a copy (MSG_ZEROCOPY) to an end that reads nothing stay held after the call,
+ * and the call returns to the program all the same. So does the read of a request of a FUSE file
+ * system into two parts of one page, which holds the page twice. The bytes are right after both.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -268,6 +273,17 @@
  * reuse the first checks' statuses, a line says the check's number first. The line goes to the
  * console the kernel opened for the program, which the host process shows.
  */
+/* The fifty-ninth check: what it sends at once, and what linux/socket.h and FUSE have. */
+#define HELD_SIZE	(16 * PAGE)
+#define SO_RCVBUF	8
+#define SO_ZEROCOPY	60
+#define SEND_HELD	0x4000040	/* MSG_ZEROCOPY, MSG_DONTWAIT */
+#define FUSE_DEVICE	0x0ae5		/* 10:229 */
+#define FUSE_FD		99
+#define FUSE_HEADER	40		/* struct fuse_in_header */
+#define FUSE_LEAST	8192		/* FUSE_MIN_READ_BUFFER */
+#define UMOUNT_NOW	3		/* MNT_FORCE, MNT_DETACH */
+
 /* The requests of asm/hosted_fence.h, and SYNC_IOC_FILE_INFO with where two of its fields are. */
 #define FENCE_CREATE	0xc0104460
 #define FENCE_SIGNAL	0x40104461
@@ -4886,6 +4902,190 @@ render_done:
 	movl	$(fences_line_end - fences_line), %edx
 	syscall
 fences_done:
+
+	/* 59. A page's number is in it, to tell afterwards that it is the page it was. */
+	movl	$59, check_now(%rip)
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$HELD_SIZE, %esi
+	movl	$READ_WRITE, %edx
+	movl	$MAP_OWN, %r10d
+	movq	$-1, %r8
+	xorl	%r9d, %r9d
+	syscall
+	movl	$120, %ebx
+	cmpq	$-4095, %rax
+	jae	check_failed
+	movq	%rax, %r13
+	xorl	%ecx, %ecx
+1:	movq	%rcx, (%r13,%rcx)
+	addq	$PAGE, %rcx
+	cmpq	$HELD_SIZE, %rcx
+	jb	1b
+	/* r12 listens and never takes who comes, with room for less than a page or two. */
+	movl	$41, %eax		/* socket */
+	movl	$AF_INET, %edi
+	movl	$SOCK_STREAM, %esi
+	xorl	%edx, %edx
+	syscall
+	movl	$121, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r12
+	movl	$54, %eax		/* setsockopt */
+	movq	%r12, %rdi
+	movl	$SOL_SOCKET, %esi
+	movl	$SO_RCVBUF, %edx
+	leaq	held_small(%rip), %r10
+	movl	$4, %r8d
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$49, %eax		/* bind */
+	movq	%r12, %rdi
+	leaq	held_address(%rip), %rsi
+	movl	$16, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$50, %eax		/* listen */
+	movq	%r12, %rdi
+	movl	$1, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$51, %eax		/* getsockname */
+	movq	%r12, %rdi
+	leaq	held_address(%rip), %rsi
+	leaq	held_length(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	/* r14 sends. */
+	movl	$41, %eax		/* socket */
+	movl	$AF_INET, %edi
+	movl	$SOCK_STREAM, %esi
+	xorl	%edx, %edx
+	syscall
+	movl	$122, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r14
+	movl	$54, %eax		/* setsockopt */
+	movq	%r14, %rdi
+	movl	$SOL_SOCKET, %esi
+	movl	$SO_ZEROCOPY, %edx
+	leaq	held_one(%rip), %r10
+	movl	$4, %r8d
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$42, %eax		/* connect */
+	movq	%r14, %rdi
+	leaq	held_address(%rip), %rsi
+	movl	$16, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	/* More than the other end has room for: the rest waits in the program's own pages. */
+	movl	$44, %eax		/* sendto */
+	movq	%r14, %rdi
+	movq	%r13, %rsi
+	movl	$HELD_SIZE, %edx
+	movl	$SEND_HELD, %r10d
+	xorl	%r8d, %r8d
+	xorl	%r9d, %r9d
+	syscall
+	movl	$123, %ebx
+	cmpq	$(4 * PAGE), %rax
+	jl	check_failed
+	movl	$3, %eax		/* close */
+	movq	%r14, %rdi
+	syscall
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movl	$124, %ebx
+	xorl	%ecx, %ecx
+1:	cmpq	%rcx, (%r13,%rcx)
+	jne	check_failed
+	addq	$PAGE, %rcx
+	cmpq	$HELD_SIZE, %rcx
+	jb	1b
+
+	/* The kernel asks a new FUSE file system what it can do: the request is read in two parts. */
+	movl	$133, %eax		/* mknod */
+	leaq	fuse_node(%rip), %rdi
+	movl	$0020600, %esi		/* a character device */
+	movl	$FUSE_DEVICE, %edx
+	syscall
+	movl	$125, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$83, %eax		/* mkdir */
+	leaq	fuse_dir(%rip), %rdi
+	movl	$0700, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$2, %eax		/* open */
+	leaq	fuse_node(%rip), %rdi
+	movl	$O_RDWR, %esi
+	syscall
+	movl	$126, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r12
+	movl	$33, %eax		/* dup2 */
+	movq	%r12, %rdi
+	movl	$FUSE_FD, %esi
+	syscall
+	cmpq	$FUSE_FD, %rax
+	jne	check_failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movl	$165, %eax		/* mount */
+	leaq	fuse_type(%rip), %rdi
+	leaq	fuse_dir(%rip), %rsi
+	leaq	fuse_type(%rip), %rdx
+	xorl	%r10d, %r10d
+	leaq	fuse_options(%rip), %r8
+	syscall
+	movl	$127, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	movq	%r13, held_parts(%rip)
+	movq	$FUSE_HEADER, held_parts + 8(%rip)
+	leaq	FUSE_HEADER(%r13), %rax
+	movq	%rax, held_parts + 16(%rip)
+	movq	$FUSE_LEAST, held_parts + 24(%rip)
+	movl	$19, %eax		/* readv */
+	movl	$FUSE_FD, %edi
+	leaq	held_parts(%rip), %rsi
+	movl	$2, %edx
+	syscall
+	movl	$128, %ebx
+	cmpq	$FUSE_HEADER, %rax
+	jle	check_failed
+	/* The request begins with its length. */
+	movl	(%r13), %ecx
+	cmpq	%rcx, %rax
+	jne	check_failed
+	movl	$166, %eax		/* umount2 */
+	leaq	fuse_dir(%rip), %rdi
+	movl	$UMOUNT_NOW, %esi
+	syscall
+	movl	$129, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$3, %eax		/* close */
+	movl	$FUSE_FD, %edi
+	syscall
+	movl	$11, %eax		/* munmap */
+	movq	%r13, %rdi
+	movl	$HELD_SIZE, %esi
+	syscall
 
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
@@ -9736,6 +9936,27 @@ inner_numbers:
 inner_again:
 	.asciz	"/inner/again.txt"
 	.data
+/* The fifty-ninth check: where it listens, the options of its sockets, and its file system. */
+	.balign	8
+held_address:
+	.short	AF_INET, 0
+	.byte	127, 0, 0, 1
+	.skip	8
+held_length:
+	.long	16
+held_small:
+	.long	4096
+held_one:
+	.long	1
+fuse_node:
+	.asciz	"/fuse-device"
+fuse_dir:
+	.asciz	"/fuse"
+fuse_type:
+	.asciz	"fuse"
+fuse_options:
+	.asciz	"fd=99,rootmode=40000,user_id=0,group_id=0"
+
 	.balign	8
 /* The program writes the file's number into it. */
 inner_config:
@@ -10611,7 +10832,11 @@ scan:
 	.quad	96, SCAN_AND_PROTECT, 0, 0, 0, 0, 4, 0, 0, IS_WRITTEN, 0, IS_WRITTEN
 	.bss
 	.balign	8
-/* The fifty-fifth check: what it asks of its device, and what a sync file tells. */
+/* The fifty-ninth check: the two parts of a page it reads to. */
+	.balign	8
+held_parts:
+	.skip	32
+/* The fifty-eighth check: what it asks of its device, and what a sync file tells. */
 fence_asked:
 	.skip	16
 fence_info:
