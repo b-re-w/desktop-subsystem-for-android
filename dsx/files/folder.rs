@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
+use dsx_base::number::number;
+
 use crate::file_share::ninep::{check_name, errno, errno_of};
 
 #[cfg(windows)]
@@ -251,7 +253,7 @@ impl Own {
                 };
                 let path = host::drive(drive).ok_or(errno::ENOENT)?;
                 // A drive with no disk in it is not there.
-                Place::new(path, drive_number(drive)).map_err(|_| errno::ENOENT)?
+                Place::new(path, number(drive.as_bytes())).map_err(|_| errno::ENOENT)?
             }
         };
         let mut whole = place.path.clone();
@@ -379,13 +381,6 @@ const DRIVES: About = About {
     read_only: 1,
     folds: host::FOLDS,
 };
-
-/// A number for the drive called `name` that no other drive is likely to have (FNV-1a).
-fn drive_number(name: &str) -> u64 {
-    name.bytes().fold(0xcbf2_9ce4_8422_2325, |number, byte| {
-        (number ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    })
-}
 
 struct Open {
     /// `None` for the folder that has the drives.

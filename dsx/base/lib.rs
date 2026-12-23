@@ -24,6 +24,7 @@
 //! - [`loaded_modules`]: which libraries a process loaded at each stage, for its log (the
 //!   listing on Windows only).
 //! - [`log_file`]: the host's own log files, moved aside over a size so each stays bounded.
+//! - [`number`]: a number for a text that every build gives alike.
 //! - `objc` (macOS): the part of the Objective-C runtime, Foundation and libdispatch the
 //!   host calls.
 //! - [`percent`]: percent-encoded text.
@@ -60,6 +61,7 @@ pub mod inflate;
 pub mod input_trace;
 pub mod loaded_modules;
 pub mod log_file;
+pub mod number;
 #[cfg(target_os = "macos")]
 #[path = "objc.macos.rs"]
 pub mod objc;
