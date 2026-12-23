@@ -203,12 +203,15 @@ pub fn write_backup(
     out.sync_all().map_err(wrote)
 }
 
+/// Takes the next bytes of a part of a backup as it is read; none when the part ends.
+type TakePart<'a> = dyn FnMut(&Part, &[u8]) -> Result<(), String> + 'a;
+
 /// Reads a backup from its start to its end, giving each part's bytes to `part` as they come
 /// (its name, and the next bytes; none when the part ends), and checks its hash at the end.
 /// What `part` was given means nothing until this returns its header.
 fn read_through(
     input: &mut dyn Read,
-    part: &mut dyn FnMut(&Part, &[u8]) -> Result<(), String>,
+    part: &mut TakePart<'_>,
     progress: &dyn Fn(u64),
 ) -> Result<Header, String> {
     let read = |e: io::Error| match e.kind() {
