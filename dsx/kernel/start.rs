@@ -2022,6 +2022,17 @@ fn kernel_free(address: u64, pages: u64, at: u64) -> u64 {
 
 kernel_abi! {
 fn file_rest(at: u64, length: u64) {
+    if cfg!(feature = "counts") {
+        use std::sync::atomic::AtomicU64;
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        static PAGES: AtomicU64 = AtomicU64::new(0);
+        let calls = CALLS.fetch_add(1, Ordering::Relaxed) + 1;
+        let pages = length / dsx_memory::PAGE;
+        let pages = PAGES.fetch_add(pages, Ordering::Relaxed) + pages;
+        if calls % 4096 == 0 {
+            eprintln!("host file pages let go after a read: {pages} in {calls} calls");
+        }
+    }
     if let Some(mapped) = mapped() {
         // Pages the host keeps for this process are as good to the kernel as those it does not.
         let _ = mapped.memory.rest_file(at, length);
