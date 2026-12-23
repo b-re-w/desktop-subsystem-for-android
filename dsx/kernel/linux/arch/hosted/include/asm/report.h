@@ -4,8 +4,38 @@
 
 #include <linux/types.h>
 
+struct mm_struct;
+
 /* Has the free pages that the processors keep for themselves join the rest (mm/lists.c). */
 void hosted_lists_give_back(void);
+/* Keeps the processors from holding many (mm/lists.c). */
+void hosted_lists_bound(void);
+
+/* Has a round of reports follow, as when a large block was freed (mm/report.c). */
+void hosted_report_round(void);
+
+/* Tells the host of the free blocks below 2^`order` pages, if that was asked for (mm/small.c). */
+void hosted_small_give_back(unsigned int order);
+#ifdef CONFIG_PAGE_REPORTING
+/* An address space is about to let go of its pages, and is gone. */
+void hosted_small_ending(struct mm_struct *mm);
+void hosted_small_ended(struct mm_struct *mm);
+#else
+static inline void hosted_small_ending(struct mm_struct *mm)
+{
+}
+
+static inline void hosted_small_ended(struct mm_struct *mm)
+{
+}
+#endif
+/*
+ * For the test of mm/small.c: how many passes there were, a round now, and one with a pass, which are
+ * over when these return.
+ */
+unsigned long hosted_small_passes(void);
+void hosted_report_round_now(void);
+void hosted_small_test(void);
 
 /*
  * Has the free blocks that wait to be given back go to the host now (mm/report.c). False when none

@@ -136,4 +136,8 @@ endif
 # mm/report.c, so that an allocation which finds no memory waits for them.
 ifdef CONFIG_PAGE_REPORTING
 LDFLAGS_vmlinux += --wrap=__isolate_free_page --wrap=__putback_isolated_page
+# Android lets go of a wake lock as the screen goes off: small free blocks go back (mm/small.c).
+ifdef CONFIG_PM_WAKELOCKS
+LDFLAGS_vmlinux += --wrap=pm_wake_unlock
+endif
 endif

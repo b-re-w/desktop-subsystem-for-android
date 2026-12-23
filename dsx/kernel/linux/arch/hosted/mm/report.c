@@ -135,9 +135,6 @@ static int give_back(struct page_reporting_dev_info *info, struct scatterlist *l
 	hosted_owners_give_back(list, at);
 	if (at)
 		hosted_room_came();
-	/* A round's last report is of what is left over, which is less than a whole one. */
-	if (count < PAGE_REPORTING_CAPACITY)
-		hosted_lists_give_back();
 	return at == count ? 0 : -EIO;
 }
 
@@ -233,6 +230,33 @@ static struct notifier_block reported_back = {
 	.notifier_call = wait_for_reported,
 };
 
+/* A round as reporting does it, which `round` calls. NULL until there can be one. */
+static work_func_t reports;
+
+/* A round of reports, and what is done once its blocks are back on the allocator's lists. */
+static void round(struct work_struct *work)
+{
+	reports(work);
+	hosted_lists_bound();
+	hosted_small_give_back(reporting.order);
+	hosted_lists_give_back();
+}
+
+/* As when a large block is freed: two seconds from now, or with the round that comes already. */
+void hosted_report_round(void)
+{
+	if (smp_load_acquire(&reports))
+		schedule_delayed_work(&reporting.work, 2 * HZ);
+}
+
+#ifdef CONFIG_HOSTED_TEST_MEMORY
+void hosted_report_round_now(void)
+{
+	mod_delayed_work(system_wq, &reporting.work, 0);
+	flush_delayed_work(&reporting.work);
+}
+#endif
+
 static int __init reporting_start(void)
 {
 	int error = register_oom_notifier(&reported_back);
@@ -240,10 +264,14 @@ static int __init reporting_start(void)
 	if (error)
 		return error;
 	error = page_reporting_register(&reporting);
-	if (error)
+	if (error) {
 		unregister_oom_notifier(&reported_back);
-	else
-		hosted_records_unused_told();
-	return error;
+		return error;
+	}
+	/* The first round is two seconds away. */
+	smp_store_release(&reports, reporting.work.work.func);
+	WRITE_ONCE(reporting.work.work.func, round);
+	hosted_records_unused_told();
+	return 0;
 }
 late_initcall(reporting_start);
