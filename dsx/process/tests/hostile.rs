@@ -16,7 +16,7 @@
 use dsx_kernel::owners::Owner;
 use dsx_kernel::spaces::{Left, Registers, Spaces, REGISTERS};
 use dsx_memory::{Access, Changes, Pool, PAGE, VIEW};
-use dsx_process::guests::{Guests, Host, Process};
+use dsx_process::guests::{Begins, Guests, Host, Process};
 use dsx_process::kernel::{ask_socket, Control, Watch};
 use dsx_syscall::channel::Socket;
 use dsx_syscall::{Channel, Reply, Request};
@@ -157,7 +157,7 @@ impl Host for Fake {
         pool: &Arc<Pool>,
         queue_at: u64,
         queue_pages: u64,
-        _host_at: Option<u64>,
+        _begins: Begins,
     ) -> std::io::Result<FakeProcess> {
         let channel = Arc::new(Channel::create(Channel::SPIN)?);
         let theirs = channel.clone();
