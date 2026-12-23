@@ -1172,8 +1172,9 @@ struct Shared {
     /// The user's folders that are shared, where a program of theirs holds them
     /// ([`Session::share_held_folders`]).
     held_folders: Mutex<Option<Arc<HeldFolders>>>,
-    /// Held while the guest is told of the shared folders, so what is older never comes last.
-    telling_folders: Mutex<()>,
+    /// What the guest was last told of the shared folders. Held while it is told, so what is older
+    /// never comes last.
+    telling_folders: Mutex<Option<Body>>,
     /// The token in the address of the guest's shared storage on the host, while the host
     /// serves it.
     /// Says the device name the guest's agent is given each time it connects.
@@ -2194,7 +2195,7 @@ impl Session {
             share_server: Mutex::new(None),
             kernel_shares: Mutex::new(None),
             held_folders: Mutex::new(None),
-            telling_folders: Mutex::new(()),
+            telling_folders: Mutex::new(None),
             device_name: Mutex::new(None),
             display_monitors: Mutex::new(None),
             root_config: Mutex::new(RootElevationNow::default()),
@@ -2528,11 +2529,17 @@ impl Session {
         }
     }
 
-    /// Tells the guest which folders it is to show now.
+    /// Tells the guest which folders it is to show now, unless it was told just that: each word
+    /// has it look at its mounts, and at the media in every folder, again.
     fn tell_shared_folders(&self) {
         let telling = self.shared.telling_folders.lock();
-        let _telling = telling.unwrap_or_else(|e| e.into_inner());
-        if let Some(body) = self.shared.file_sharing_body() {
+        let mut told = telling.unwrap_or_else(|e| e.into_inner());
+        let body = self.shared.file_sharing_body();
+        if *told == body {
+            return;
+        }
+        *told = body.clone();
+        if let Some(body) = body {
             send_quietly(&self.shared, &self.commands, body);
         }
     }
@@ -8404,9 +8411,10 @@ impl Worker {
             {
                 let shared = Arc::clone(&self.shared);
                 let telling = shared.telling_folders.lock();
-                let _telling = telling.unwrap_or_else(|e| e.into_inner());
+                let mut told = telling.unwrap_or_else(|e| e.into_inner());
+                *told = shared.file_sharing_body();
                 if let Some(body @ Body::FileSharing(control::FileSharing { on: true, .. })) =
-                    shared.file_sharing_body()
+                    told.clone()
                 {
                     self.send_body(body);
                 }
