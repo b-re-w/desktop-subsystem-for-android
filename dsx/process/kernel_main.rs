@@ -1,6 +1,6 @@
 //! The kernel's process: enters the kernel in a file and runs the guest's processes.
 //!
-//! `dsx-process-kernel [--inside <container>] [--folder <name>=<path>]...
+//! `dsx-process-kernel [--inside <container> [--as <user>]] [--folder <name>=<path>]...
 //! [--link <name>=<place>]... [--service-link <name>=<place>]... [--memory <MiB>] [--power-button]
 //! [--first-files <archive>] [<the devices' names>]... [--disk-key <disk>]...
 //! <kernel image> [command line]`. The process ends with the code the kernel halted with, or
@@ -43,7 +43,9 @@
 //! With `--inside` it starts itself again in the host's container of that name, which lets
 //! the kernel and its guest processes read the folders of this program and of the image, read
 //! and write the folders given with `--folder`, and reach nothing else of the user's. It waits
-//! for that run and ends with its code.
+//! for that run and ends with its code. `--as` names the user of the host whose container it is
+//! and whom the run inside is, when the host's administrator starts this program, as a service of
+//! the host does for one of its users.
 //!
 //! Whoever measures the guest's memory asks this process, each host its own way, and it answers
 //! with one line on its error output: how much of the kernel's memory no guest process maps,
@@ -100,7 +102,7 @@ struct Reads<'a> {
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 fn inside(
-    name: &str,
+    (name, user): (&str, Option<&str>),
     machine: &[String],
     shared: &[(String, std::path::PathBuf)],
     links: &[dsx_kernel::links::Program],
@@ -135,7 +137,10 @@ fn inside(
     let programs = read.into_iter();
     let shared_paths = shared.iter().map(|(_, path)| path.as_path());
     let folders: Vec<_> = programs.clone().chain(shared_paths.clone()).collect();
-    let container = Container::open(name)?;
+    let container = match user {
+        Some(user) => Container::open_for(name, user)?,
+        None => Container::open(name)?,
+    };
     let mut arguments = Vec::new();
     for (name, path) in shared {
         arguments.push("--folder".to_owned());
@@ -221,13 +226,14 @@ fn ended() -> u32 {
     host::prepare();
     let mut arguments = given.into_iter();
     let usage = format!(
-        "usage: dsx-process-kernel [--inside <container>] [--folder <name>=<path>]... \
+        "usage: dsx-process-kernel [--inside <container> [--as <user>]] [--folder <name>=<path>]... \
          [--link <name>=<place>]... [--service-link <name>=<place>]... \
          [--memory <MiB>] [--power-button] [--first-files <archive>] {} \
          [--disk-key <disk>]... <kernel image> [command line]",
         host::NAME_USAGE
     );
     let mut container = None;
+    let mut user = None;
     let mut folders = Vec::new();
     let mut links = Vec::new();
     let mut memory: usize = 64;
@@ -239,6 +245,10 @@ fn ended() -> u32 {
         let next = arguments.next();
         let known = match next.as_deref().and_then(|next| next.to_str()) {
             Some("--inside") => arguments.next().map(|name| container = Some(name)),
+            Some("--as") => arguments
+                .next()
+                .and_then(|name| name.into_string().ok())
+                .map(|name| user = Some(name)),
             Some("--memory") => arguments
                 .next()
                 .and_then(|size| size.to_str()?.parse().ok())
@@ -291,6 +301,11 @@ fn ended() -> u32 {
             return 2;
         }
     };
+    // Without a container this program is whoever started it.
+    if user.is_some() && container.is_none() {
+        eprintln!("{usage}");
+        return ExitCode::from(2);
+    }
     if let Some(name) = container {
         let image = path;
         let rest: Vec<String> = arguments
@@ -306,7 +321,7 @@ fn ended() -> u32 {
             machine.extend(["--disk-key".to_owned(), disk.clone()]);
         }
         return match inside(
-            &name.to_string_lossy(),
+            (&name.to_string_lossy(), user.as_deref()),
             &machine,
             &folders,
             &links,

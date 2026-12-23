@@ -42,7 +42,7 @@ timed() {
       echo "$(basename "$thread") $(sudo cat "$thread/comm" "$thread/wchan" "$thread/syscall" 2> /dev/null | tr '\n' ' ')"
     done
   done
-  pkill -KILL -x "$(basename "$kernel" | cut -c1-15)" || true
+  sudo pkill -KILL -x "$(basename "$kernel" | cut -c1-15)" || true
   kill "$child" 2> /dev/null || true
   wait "$child" 2> /dev/null || true
   return 124
@@ -137,8 +137,11 @@ inside)
   # elsewhere.
   rm -f "$shared/peer.addr"
   python3 -I -c 'import socket, struct, sys; open(sys.argv[1], "wb").write(struct.pack("<H", 2) + struct.pack(">H", 443) + socket.inet_aton(socket.gethostbyname("github.com")) + bytes(8) + struct.pack("<H", 2) + struct.pack(">H", 123) + socket.inet_aton(socket.gethostbyname("time.cloudflare.com")) + bytes(8))' "$shared/far.addr"
+  # The host's administrator starts it for this user, as the package's service does: only it can
+  # attach the guard that keeps the guest from the host's own services, and without the guard the
+  # container is not on the host's network, which the program asks for.
   # The memory is as much as a whole system is given, so what grows with it is seen too.
-  typed | timed "$echo_program" "$link/echo" "$kernel" --inside dsx.test.kernel --disk-key data \
+  typed | timed "$echo_program" "$link/echo" sudo "$kernel" --inside dsx.test.kernel --as "$(id -un)" --disk-key data \
     --link "echo=$link/echo" --folder "shared=$shared" --folder "link=$link" --memory 8192 \
     --first-files "$out/first.cpio" "$out/vmlinux" "$disks" > "$said" 2>&1 || status=$?
   shown "$said" "$status"
