@@ -515,12 +515,27 @@ fn serve_android(
     }
     session.names_are_the_processes();
     // The kernel's process plays each app's sound as that app in the volume mixer, and hears
-    // from here which app each output plays.
+    // from here which app each output plays and where its icon is. It may not read the apps'
+    // programs itself: the mixer does, as the user.
     let player = served_as(
         crate::kernel_process::APP_AUDIO,
         guest_address::Form::Messages,
     );
-    session.serve_app_audio_player(Box::new(player), build);
+    let owner = sid.to_owned();
+    session.serve_app_audio_player_with_icons(
+        Box::new(player),
+        build,
+        Arc::new(move |package, label| {
+            let apps_dir = crate::paths::user_root_of(&owner).ok()?.apps();
+            // The programs are in the user's own folder, so they are looked for with the user's
+            // rights.
+            crate::safe_fs::as_user(&owner, || {
+                crate::app_exe::mixer_icon(&apps_dir, package, label)
+            })
+            .ok()
+            .flatten()
+        }),
+    );
     // The kernel's process says, when the user's memory is counted, where it and the guest's
     // processes show memory they share, so each such page is counted once.
     let views = served_as(

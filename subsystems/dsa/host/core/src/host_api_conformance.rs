@@ -4318,6 +4318,7 @@ pub fn sample_app_stream(stream: &str, package: &str, volume: f32) -> AppStream 
         },
         volume,
         muted: false,
+        icon: String::new(),
     }
 }
 

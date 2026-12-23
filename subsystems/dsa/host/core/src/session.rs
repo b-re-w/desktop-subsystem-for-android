@@ -5433,11 +5433,6 @@ impl Session {
 }
 
 impl Session {
-    /// Serves the process that plays the guest's sound as each app, where that is not this
-    /// one: a kernel that is a program of this host plays it in its own process, which has no
-    /// local API. Over each connection `listener` takes, it hears which app each output plays
-    /// and how loud, as the guest says it, and gives the guest the volumes the user sets in the
-    /// host's mixer ([`app_audio::serve_player`]). Accepts until the session ends.
     /// Takes the kernel's process's connection on `listener`, over which it says where it and
     /// the guest's processes show memory they share, and hands it to `take` once it passed the
     /// handshake: whoever counts the host's memory asks over it then. The kernel connects
@@ -5479,7 +5474,24 @@ impl Session {
         }
     }
 
-    pub fn serve_app_audio_player(&self, mut listener: Box<dyn Listener>, build: &str) {
+    /// [`Session::serve_app_audio_player_with_icons`] on a host whose mixer shows no icon of
+    /// the service's naming.
+    pub fn serve_app_audio_player(&self, listener: Box<dyn Listener>, build: &str) {
+        self.serve_app_audio_player_with_icons(listener, build, Arc::new(|_: &str, _: &str| None));
+    }
+
+    /// Serves the process that plays the guest's sound as each app, where that is not this
+    /// one: a kernel that is a program of this host plays it in its own process, which has no
+    /// local API. Over each connection `listener` takes, it hears which app each output plays
+    /// and how loud, as the guest says it, with the icon `icon` names for the app's package and
+    /// label, and gives the guest the volumes the user sets in the host's mixer
+    /// ([`app_audio::serve_player`]). Accepts until the session ends.
+    pub fn serve_app_audio_player_with_icons(
+        &self,
+        mut listener: Box<dyn Listener>,
+        build: &str,
+        icon: Arc<app_audio::AppIcon>,
+    ) {
         let (shared, commands) = (Arc::clone(&self.shared), self.commands.clone());
         let build = build.to_owned();
         let spawned = thread::Builder::new()
@@ -5491,8 +5503,12 @@ impl Session {
                     &stop,
                     |error| eprintln!("app audio: the sound's player cannot connect: {error}"),
                     |connection, hold| {
-                        let (shared, commands, build) =
-                            (Arc::clone(&shared), commands.clone(), build.clone());
+                        let (shared, commands, build, icon) = (
+                            Arc::clone(&shared),
+                            commands.clone(),
+                            build.clone(),
+                            Arc::clone(&icon),
+                        );
                         let spawned = thread::Builder::new()
                             .name("dsa-app-audio-player-connection".into())
                             .spawn(move || {
@@ -5514,6 +5530,7 @@ impl Session {
                                     &build,
                                     watch,
                                     background::valid_package,
+                                    &*icon,
                                     &set,
                                     &|line: &str| eprintln!("{line}"),
                                 );

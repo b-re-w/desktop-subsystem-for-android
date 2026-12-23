@@ -4,9 +4,8 @@
 //! `--guest-name` is what the log calls the guest, `--sound-name` the name the guest's sound has
 //! in the host's volume mixer, and `--sound-identity` what that line's identity is made from.
 //! Each app's sound plays as that app there: `--app-audio` is the pipe of the host's service that
-//! says which app each output plays and takes the volumes the user sets, `--app-programs` the
-//! folder of the apps' window programs whose icons their lines show, and `--icon-group` the
-//! icon's resource in those programs.
+//! says which app each output plays and the icon its line shows, and takes the volumes the user
+//! sets.
 //!
 //! Whoever measures the guest's memory sets the event `Local\dsx-kernel-memory-<process id>`.
 //! `--memory-views` is the pipe of the host's service that asks, when the user's memory is
@@ -24,15 +23,12 @@ pub const NAME_OPTIONS: &[&str] = &[
     "--sound-name",
     "--sound-identity",
     "--app-audio",
-    "--app-programs",
-    "--icon-group",
     "--memory-views",
 ];
 
 /// How the usage line writes them.
 pub const NAME_USAGE: &str = "[--guest-name <name>] [--sound-name <name>] \
                               [--sound-identity <text>] [--app-audio <place>] \
-                              [--app-programs <folder>] [--icon-group <id>] \
                               [--memory-views <place>]";
 
 /// The video decoders and the cameras ask a child of this program what this computer has.
@@ -50,25 +46,12 @@ pub fn names() -> Names {
         sound: "Guest".to_owned(),
         sound_identity: "dsx".to_owned(),
         app_audio: None,
-        app_programs: None,
-        icon_group: 0,
         memory_views: None,
     }
 }
 
 /// Takes `value` for the name `option` sets. `None` when it is no such value.
 pub fn name_option(names: &mut Names, option: &str, value: OsString) -> Option<()> {
-    match option {
-        "--app-programs" => {
-            names.app_programs = Some(std::path::absolute(value).ok()?);
-            return Some(());
-        }
-        "--icon-group" => {
-            names.icon_group = value.to_str()?.parse().ok()?;
-            return Some(());
-        }
-        _ => {}
-    }
     let value = value.into_string().ok().filter(|value| !value.is_empty())?;
     match option {
         "--guest-name" => names.guest = value,
@@ -96,13 +79,6 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
     if let Some(place) = &names.memory_views {
         given.extend(["--memory-views".to_owned(), place.clone()]);
     }
-    if let Some(folder) = &names.app_programs {
-        given.extend([
-            "--app-programs".to_owned(),
-            folder.to_string_lossy().into_owned(),
-        ]);
-    }
-    given.extend(["--icon-group".to_owned(), names.icon_group.to_string()]);
     given
 }
 
@@ -141,9 +117,9 @@ pub fn answer_memory_views(
     }
 }
 
-/// The folder the devices read in the container: the apps' window programs, for their icons.
-pub fn read_by_devices(names: &Names) -> Option<&Path> {
-    names.app_programs.as_deref()
+/// The devices read no folder of the host in the container: the service names the apps' icons.
+pub fn read_by_devices(_names: &Names) -> Option<&Path> {
+    None
 }
 
 /// Runs `run` while a proxy that asks who the user is hears it from here, with the user's
