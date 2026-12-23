@@ -9685,12 +9685,16 @@ inner_numbers:
 	.asciz	"/inner/numbers.txt"
 inner_again:
 	.asciz	"/inner/again.txt"
+	.data
 	.balign	8
+/* The program writes the file's number into it. */
 inner_config:
 	.long	0, PAGE				/* the file, and the device's block */
 	.quad	0, 0, 0, PAGE, 0		/* where in the file it begins */
 	.long	0, 0, 0, LOOP_ONCE
 	.skip	240
+	.section .rodata
+	.balign	8
 /* The fifty-fifth check's ring: a page to a block, and how many frames (struct tpacket_req). */
 ring_about:
 	.long	PAGE, RING_PAGES, RING_FRAME, RING_SIZE / RING_FRAME
