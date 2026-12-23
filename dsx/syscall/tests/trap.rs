@@ -594,3 +594,81 @@ fn fr49_a_kick_before_a_thread_has_its_code_takes_it_to_the_kernel() {
     assert_eq!(shared.get(0), 1, "the kernel did not hear that it stopped");
     assert_eq!(shared.get(1), 1, "the thread did not end where it entered");
 }
+
+/// Memory whose changes cannot be applied without a fault, as with a mistake of the host's code.
+struct Faults;
+
+/// Where [`Faults`] reads, and nothing is.
+const NOTHING_AT: u64 = 0x1238;
+
+impl Memory for Faults {
+    fn apply(&self) -> bool {
+        // SAFETY: none: the read faults, which is what the test is about.
+        unsafe { (NOTHING_AT as *const u8).read_volatile() == 0 }
+    }
+    fn renew(&self, _changes_at: u64, _changes_pages: u64) -> bool {
+        false
+    }
+    fn word(&self, _address: u64, _op: u32, _operand: u32, _expected: u32) -> Option<u32> {
+        None
+    }
+    fn code(&self, _address: u64) -> Option<[u8; 2]> {
+        None
+    }
+    fn read_kernel(&self, _at: u64, _bytes: &mut [u8]) -> bool {
+        false
+    }
+    fn write_kernel(&self, _at: u64, _bytes: &[u8]) -> bool {
+        false
+    }
+}
+
+static FAULTS: Faults = Faults;
+
+#[test]
+fn nfr5_a_fault_in_the_handler_says_where_it_was() {
+    let mut pipe = [0i32; 2];
+    // SAFETY: `pipe` is two descriptors of this frame's.
+    assert_eq!(unsafe { libc::pipe(pipe.as_mut_ptr()) }, 0);
+    let [read, write] = pipe;
+    let status = in_child(|| {
+        let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096), false);
+        let channel = Channel::create(Channel::SPIN).unwrap();
+        // SAFETY: a new descriptor of the channel's file, which the kernel's end owns.
+        let kernel = unsafe {
+            let file = libc::fcntl(channel.handles()[0] as i32, libc::F_DUPFD_CLOEXEC, 100);
+            assert!(file >= 100);
+            Channel::open([file as usize, usize::MAX, usize::MAX], Channel::SPIN).unwrap()
+        };
+        trap::prepare(Setup {
+            list: List::first(),
+            host: HOST,
+            descriptors: table,
+            socket: -1,
+            report: write,
+            memory: &FAULTS,
+        })
+        .unwrap();
+        std::thread::spawn(move || {
+            kernel.next();
+            kernel.reply(Reply::Resume);
+            kernel.next()
+        });
+        trap::enter(channel, THREAD_HOST_AT);
+    });
+    let mut said = [0u8; 512];
+    // SAFETY: the descriptors are this test's, and `said` takes as many bytes as asked for.
+    let got = unsafe {
+        libc::close(write);
+        let got = libc::read(read, said.as_mut_ptr().cast(), said.len());
+        libc::close(read);
+        got
+    };
+    let said = String::from_utf8_lossy(&said[..usize::try_from(got).unwrap()]);
+    assert_eq!(status, 125, "{said}");
+    assert!(said.contains("signal 11"), "{said}");
+    assert!(
+        said.contains(&format!("for address {NOTHING_AT:#x}")),
+        "{said}"
+    );
+}
