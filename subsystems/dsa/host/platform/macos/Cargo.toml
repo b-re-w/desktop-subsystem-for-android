@@ -20,6 +20,8 @@ dsx-base.workspace = true
 dsx-files.workspace = true
 dsx-hal.workspace = true
 dsx-memory.workspace = true
+# Where Android's kernel comes for the user's folders, which the window manager opens.
+dsx-process.workspace = true
 # The count of the processors of Android's kernel as a program of this Mac.
 dsx-kernel.workspace = true
 # The frame surfaces shared with the window hosts, and their Mach messages.

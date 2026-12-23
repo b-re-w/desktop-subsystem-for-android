@@ -21,6 +21,8 @@
 //!   connections, the frames' way to them, the screens, the graphics streams, and the loop
 //!   that runs it all.
 //! - `clipboard` (macOS only): the clipboard between the user's pasteboard and their Android.
+//! - `shared_folders` (macOS only): the user's folders, opened for their Android with their consent.
+//! - `workspace` (macOS only): what the Mac says of the apps that run.
 //! - `notifications` (macOS only): the user's notifications, and DSA's own news about updates,
 //!   in the Notification Center.
 //! - [`widget_panels`]: what a widget's panel is on the desktop, its units, input and menu
@@ -47,7 +49,11 @@ pub mod run;
 #[cfg(target_os = "macos")]
 pub use dsx_window::wm::screens;
 #[cfg(target_os = "macos")]
+pub mod shared_folders;
+#[cfg(target_os = "macos")]
 pub use dsx_window::wm::widgets;
+#[cfg(target_os = "macos")]
+pub mod workspace;
 
 /// Writes a line to the window manager's log (standard error, which its launchd agent keeps
 /// in `logs/dsa-wm.log` in the user's DSA folder).

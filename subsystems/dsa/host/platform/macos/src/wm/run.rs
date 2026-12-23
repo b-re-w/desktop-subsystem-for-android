@@ -448,6 +448,15 @@ fn serve(places: Places, stop: Stop) -> Result<(), String> {
         Arc::clone(&launcher),
     );
     super::clipboard::share(places.host_api.clone(), stop.clone());
+    match std::env::var_os("HOME") {
+        Some(home) => super::shared_folders::hold(
+            home.into(),
+            places.user.shared_folders(),
+            places.host_api.clone(),
+            stop.clone(),
+        ),
+        None => log("Android shows no shared folder: the user's home folder is not known"),
+    }
     // Android that crashes is said in the Notification Center, as DSA's own news.
     {
         let news = Mutex::new(news.clone());
