@@ -65,7 +65,12 @@ on:
         required: false
         default: true
       wasm:
-        description: "WebAssembly test: measure what a browser gives the WebAssembly host"
+        description: "WebAssembly test: build the core's kernel for a browser and boot it there"
+        type: boolean
+        required: false
+        default: false
+      wasm_measure:
+        description: "WebAssembly test: also measure what a browser gives the WebAssembly host"
         type: boolean
         required: false
         default: false
@@ -161,6 +166,8 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/test-wasm.yml
+    with:
+      measure: ${{ inputs.wasm_measure }}
 
   installer:
     name: Run the installer test
