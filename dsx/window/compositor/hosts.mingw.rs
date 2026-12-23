@@ -249,10 +249,13 @@ pub struct HostLink {
     next_texture: AtomicU64,
     /// Each task's frame textures now and their IDs, newest last, which the window host's
     /// calls show or copy from.
-    textures: Mutex<HashMap<i32, Vec<(Arc<SharedTexture>, u64)>>>,
+    textures: Mutex<HashMap<i32, FrameTextures>>,
     /// Each task window's swapchains, which the window host's calls draw into.
     surfaces: Mutex<Surfaces>,
 }
+
+/// A task's frame textures and their IDs, newest last.
+type FrameTextures = Vec<(Arc<SharedTexture>, u64)>;
 
 struct ProcessHandle(HANDLE);
 
