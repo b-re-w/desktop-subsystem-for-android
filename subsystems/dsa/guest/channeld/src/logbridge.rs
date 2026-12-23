@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use dsa_protocol::control::{
     envelope::Body, DiagnosticsDone, DiagnosticsFile, Envelope, LogRecord, LogRecords, LogStream,
@@ -48,19 +48,22 @@ pub const AGENT_WAIT: Duration = Duration::from_secs(120);
 /// How long a dump waits for logd's next entry before it takes the dump to be over.
 const DUMP_IDLE: Duration = Duration::from_secs(5);
 
-/// How long one wait for logd or the queue lasts before the bridge looks whether it should
-/// stop.
-const POLL: Duration = Duration::from_millis(100);
-
 /// Every buffer, as the control protocol numbers them.
 const ALL_BUFFERS: u32 = 0b1_1111_1110;
 
 /// Packets from logd, after a request.
 pub trait LogPackets: Send {
-    /// The next packet, waiting at most `timeout`. `Ok(None)` when none came in time; an empty
-    /// packet when logd has closed the reader (a dump is over).
-    fn next(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, String>;
+    /// The next packet, waiting at most `timeout`, or for as long as it takes without one.
+    /// `Ok(None)` when none came in time; an empty packet when logd has closed the reader (a
+    /// dump is over) or its end was asked for ([`LogPackets::end`]).
+    fn next(&mut self, timeout: Option<Duration>) -> Result<Option<Vec<u8>>, String>;
+
+    /// What ends the wait of [`LogPackets::next`], now or later, from any thread.
+    fn end(&self) -> Result<End, String>;
 }
+
+/// Ends something that waits.
+pub type End = Box<dyn FnOnce() + Send>;
 
 /// Opens logd's reader with a request line ([`logd::request`]).
 pub trait LogSource: Send + Sync {
@@ -113,10 +116,58 @@ fn frame(body: Body) -> Vec<u8> {
     dsa_protocol::encode(&Envelope { body: Some(body) })
 }
 
+/// Says that a stream should stop, and wakes what waits meanwhile.
+#[derive(Default)]
+struct Stop {
+    /// Whether it was said, and what ends each wait, by what waits.
+    state: Mutex<(bool, HashMap<&'static str, End>)>,
+    said: Condvar,
+}
+
+impl Stop {
+    fn say(&self) {
+        let ends = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.0 = true;
+            std::mem::take(&mut state.1)
+        };
+        self.said.notify_all();
+        for end in ends.into_values() {
+            end();
+        }
+    }
+
+    fn is_said(&self) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).0
+    }
+
+    /// Has `end` run once the stop is said, now if it was, in place of the one `what` had.
+    fn ends(&self, what: &'static str, end: End) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.0 {
+            drop(state);
+            end();
+        } else {
+            state.1.insert(what, end);
+        }
+    }
+
+    /// Waits for `delay`, or less when the stop is said.
+    fn pause(&self, delay: Duration) {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = self
+            .said
+            .wait_timeout_while(state, delay, |state| !state.0)
+            .unwrap_or_else(|e| e.into_inner());
+    }
+}
+
 /// Records between logd and the port, with the count of those dropped since the last that
 /// went in.
 struct Queue {
     inner: Mutex<(VecDeque<LogRecord>, u64)>,
+    /// Whether nobody takes records any more. Changed under `inner`.
+    closed: AtomicBool,
     ready: Condvar,
     capacity: usize,
 }
@@ -125,6 +176,7 @@ impl Queue {
     fn new(capacity: usize) -> Queue {
         Queue {
             inner: Mutex::new((VecDeque::new(), 0)),
+            closed: AtomicBool::new(false),
             ready: Condvar::new(),
             capacity: capacity.max(2),
         }
@@ -150,11 +202,20 @@ impl Queue {
         self.ready.notify_one();
     }
 
-    fn pop_batch(&self, max: usize, timeout: Duration) -> Vec<LogRecord> {
+    fn close(&self) {
+        let _inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        self.closed.store(true, Ordering::Relaxed);
+        self.ready.notify_all();
+    }
+
+    /// Up to `max` records, once there are any; none when the queue was closed.
+    fn pop_batch(&self, max: usize) -> Vec<LogRecord> {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let (mut inner, _) = self
+        let mut inner = self
             .ready
-            .wait_timeout_while(inner, timeout, |(queue, _)| queue.is_empty())
+            .wait_while(inner, |(queue, _)| {
+                queue.is_empty() && !self.closed.load(Ordering::Relaxed)
+            })
             .unwrap_or_else(|e| e.into_inner());
         let take = inner.0.len().min(max);
         inner.0.drain(..take).collect()
@@ -163,7 +224,7 @@ impl Queue {
 
 struct Running {
     wanted: LogStream,
-    stop: Arc<AtomicBool>,
+    stop: Arc<Stop>,
 }
 
 /// The guest's side of the log stream.
@@ -317,12 +378,12 @@ impl LogBridge {
             }
         }
         if let Some(running) = stream.take() {
-            running.stop.store(true, Ordering::Relaxed);
+            running.stop.say();
         }
         if !on {
             return;
         }
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(Stop::default());
         let (source, connect, last_ns, capacity) = (
             Arc::clone(&self.source),
             Arc::clone(&self.connect),
@@ -353,30 +414,34 @@ fn passes(record: &LogRecord, min_priority: u32) -> bool {
 fn read_logd(
     source: &dyn LogSource,
     wanted: &LogStream,
-    stop: &AtomicBool,
+    stop: &Stop,
     last_ns: &AtomicU64,
     queue: &Queue,
 ) {
     let mut tail = wanted.tail;
     let mut reported = false;
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.is_said() {
         let last = last_ns.load(Ordering::Relaxed);
         let start = if last > 0 { last + 1 } else { logd::now_ns() };
         let request = logd::request(wanted.buffers, false, tail, Some(start));
-        let mut packets = match source.open(&request) {
+        let opened = source.open(&request).and_then(|packets| {
+            stop.ends("logd", packets.end()?);
+            Ok(packets)
+        });
+        let mut packets = match opened {
             Ok(packets) => packets,
             Err(why) => {
                 if !reported {
                     eprintln!("dsa-channeld: cannot read the log: {why}");
                     reported = true;
                 }
-                pause(Duration::from_secs(1), stop);
+                stop.pause(Duration::from_secs(1));
                 continue;
             }
         };
         tail = 0;
-        while !stop.load(Ordering::Relaxed) {
-            match packets.next(POLL) {
+        while !stop.is_said() {
+            match packets.next(None) {
                 Ok(None) => {}
                 Ok(Some(packet)) if packet.is_empty() => break,
                 Ok(Some(packet)) => match logd::parse_entry(&packet) {
@@ -395,14 +460,7 @@ fn read_logd(
             }
         }
         // logd closed the reader (it does so to one that falls far behind): open it again.
-        pause(Duration::from_millis(200), stop);
-    }
-}
-
-fn pause(delay: Duration, stop: &AtomicBool) {
-    let deadline = Instant::now() + delay;
-    while Instant::now() < deadline && !stop.load(Ordering::Relaxed) {
-        thread::sleep(Duration::from_millis(20).min(deadline - Instant::now()));
+        stop.pause(Duration::from_millis(200));
     }
 }
 
@@ -410,11 +468,15 @@ fn run_stream(
     source: Arc<dyn LogSource>,
     connect: &PortConnector,
     wanted: LogStream,
-    stop: Arc<AtomicBool>,
+    stop: Arc<Stop>,
     last_ns: Arc<AtomicU64>,
     capacity: usize,
 ) {
     let queue = Arc::new(Queue::new(capacity));
+    {
+        let queue = Arc::clone(&queue);
+        stop.ends("queue", Box::new(move || queue.close()));
+    }
     let reader = {
         let (queue, stop, wanted, last_ns) = (
             Arc::clone(&queue),
@@ -429,7 +491,7 @@ fn run_stream(
     let mut connection: Option<Box<dyn Connection>> = None;
     let mut delay = Duration::from_millis(100);
     let mut reported = false;
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.is_said() {
         if connection.is_none() {
             match connect() {
                 Ok(opened) => {
@@ -442,13 +504,13 @@ fn run_stream(
                         eprintln!("dsa-channeld: cannot reach the host's log port: {why}");
                         reported = true;
                     }
-                    pause(delay, &stop);
+                    stop.pause(delay);
                     delay = (delay * 2).min(Duration::from_secs(5));
                     continue;
                 }
             }
         }
-        let batch = queue.pop_batch(BATCH, POLL);
+        let batch = queue.pop_batch(BATCH);
         if batch.is_empty() {
             continue;
         }
@@ -485,17 +547,11 @@ fn read_all(
         Ok(packets) => packets,
         Err(why) => return Some(format!("the log could not be read: {why}")),
     };
-    let mut idle = Instant::now();
     loop {
-        match packets.next(POLL) {
-            Ok(None) => {
-                if idle.elapsed() > DUMP_IDLE {
-                    return None;
-                }
-            }
+        match packets.next(Some(DUMP_IDLE)) {
+            Ok(None) => return None,
             Ok(Some(packet)) if packet.is_empty() => return None,
             Ok(Some(packet)) => {
-                idle = Instant::now();
                 if let Ok(record) = logd::parse_entry(&packet) {
                     if passes(&record, min_priority) {
                         if let Err(why) = each(record) {

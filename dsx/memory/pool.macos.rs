@@ -596,13 +596,12 @@ impl Section {
         None
     }
 
-    pub(crate) fn committed_pieces(&self) -> Vec<u64> {
-        Vec::new()
+    pub(crate) fn taken(&self) -> Option<u64> {
+        None
     }
 
-    /// This process shows the whole pool, one entry after the other.
-    pub(crate) fn shown_parts(&self) -> Vec<(u64, u64)> {
-        vec![(0, self.len as u64)]
+    pub(crate) fn committed_pieces(&self) -> Vec<u64> {
+        Vec::new()
     }
 
     pub(crate) fn shut(&self, at: u64, len: u64, shut: bool) -> Result<()> {

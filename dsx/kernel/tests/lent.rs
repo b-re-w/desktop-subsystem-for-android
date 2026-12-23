@@ -389,7 +389,6 @@ fn pr7_a_head_says_no_more_memory_than_its_pieces_hold() {
         length: SHARED_PIECE + 1,
         access: Access::Read,
         handles: vec![4, 8],
-        places: vec![0, 3 * SHARED_PIECE],
     };
     let bytes = head.encode();
     assert_eq!(Head::read(&mut bytes.as_slice()).unwrap(), Some(head));
@@ -398,7 +397,6 @@ fn pr7_a_head_says_no_more_memory_than_its_pieces_hold() {
         length: 3 * SHARED_PIECE,
         access: Access::Write,
         handles: vec![4, 8],
-        places: vec![0, SHARED_PIECE],
     }
     .encode();
     assert!(Head::read(&mut more.as_slice()).is_err());

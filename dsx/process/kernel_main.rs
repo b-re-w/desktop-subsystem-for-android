@@ -292,8 +292,9 @@ struct Reaches<'a> {
     first_files: Option<&'a Path>,
     /// What the devices read of the host's ([`host::read_by_devices`]).
     devices: Option<&'a Path>,
-    /// Where the host's program that says which app each output plays answers.
-    app_audio: Option<&'a str>,
+    /// Where the host's service answers that says which app each output plays, and that is told
+    /// where the guest's programs listen.
+    services: [Option<&'a str>; 3],
     /// Where the host's program that offers folders answers, and who runs it.
     offered: Option<(&'a str, Keeper)>,
 }
@@ -311,7 +312,7 @@ fn inside(
         guest_program,
         first_files,
         devices,
-        app_audio,
+        services,
         offered,
     } = reaches;
     use crate::contain::Container;
@@ -345,7 +346,7 @@ fn inside(
     let folders: Vec<_> = programs.clone().chain(shared_paths.clone()).collect();
     let places: Vec<&str> = (links.iter().map(|link| link.place.as_str()))
         .chain(offered.map(|(place, _)| place))
-        .chain(app_audio)
+        .chain(services.into_iter().flatten())
         .collect();
     let container = Container::open(name)?;
     // The run inside starts the same guest program, wherever it is.
@@ -407,23 +408,106 @@ fn inside(
     Ok(ended)
 }
 
-/// Where this process and each guest process show memory they share, for the host's count of
-/// each such page once: this process says its own, and each guest process its own when asked.
-fn memory_views(guests: &crate::guests::Guests) -> dsx_protocol::host_api::types::MemoryViews {
-    use crate::memory_views::said;
-    use dsx_protocol::host_api::types::{MemoryViews, ProcessMemoryViews};
-    let mut processes = vec![said(std::process::id(), dsx_kernel::start::memory_views())];
-    for (pid, answer) in guests.views() {
-        processes.push(match answer {
-            Ok(views) => said(pid, dsx_memory::views::joined(views)),
-            Err(why) => ProcessMemoryViews {
-                pid,
-                views: Vec::new(),
-                unanswered: why.to_string(),
-            },
-        });
+/// How long the service's question waits for the kernel to say which processes the guest has: one
+/// that runs says it at once.
+const CENSUS_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What the guest's memory is now, each page once: what the kernel's memory takes of the host's,
+/// what the kernel uses it for, and what each guest process on this host runs.
+fn kernel_memory(guests: &crate::guests::Guests) -> dsx_protocol::host_api::types::KernelMemory {
+    use dsx_protocol::host_api::types::{GuestProcess, KernelMemory, KernelMemoryUse};
+    let told = dsx_kernel::start::census(CENSUS_WAIT).unwrap_or_default();
+    let hosts = guests.host_ids();
+    KernelMemory {
+        in_use_kb: guests.taken().map(|bytes| bytes >> 10),
+        used_for: told.figures.map(|has| KernelMemoryUse {
+            shared_memory_kb: has.shared_memory,
+            files_kb: has.files,
+            names_kb: has.names,
+            records_kb: has.records,
+            page_tables_kb: has.page_tables,
+            stacks_kb: has.stacks,
+            per_processor_kb: has.per_processor,
+            lent_kb: has.lent,
+            free_kb: has.free,
+        }),
+        files_in_place_kb: told.figures.map_or(0, |has| has.files_in_place),
+        processes: (told.processes.into_iter())
+            .filter_map(|process| {
+                Some(GuestProcess {
+                    // A space whose process has not started takes nothing of the host's yet.
+                    pid: *hosts.get(&process.space)?,
+                    guest_pid: process.pid,
+                    uid: process.user,
+                    name: process.name,
+                    oom_score_adj: process.adjustment,
+                })
+            })
+            .collect(),
     }
-    MemoryViews { processes }
+}
+
+/// Answers the service at `place`, each time it asks, with what `memory` says then. The thread
+/// waits in a read until a question comes, and ends with the connection: nothing is counted or
+/// kept between questions.
+fn answer_kernel_memory(
+    place: String,
+    build: String,
+    memory: impl Fn() -> dsx_protocol::host_api::types::KernelMemory + Send + 'static,
+) {
+    let log = |line: &str| eprintln!("{line}");
+    let spawned = std::thread::Builder::new()
+        .name("kernel memory".into())
+        .stack_size(256 << 10)
+        .spawn(move || match host::connect_service(&place) {
+            Ok(connection) => {
+                dsx_protocol::kernel_memory::answer(connection, &build, &memory, &log)
+            }
+            Err(why) => log(&format!(
+                "kernel memory: the service cannot be reached, so it counts none of the memory \
+                 the guest's processes share: {why}"
+            )),
+        });
+    if let Err(why) = spawned {
+        log(&format!(
+            "kernel memory: no thread to answer the service: {why}"
+        ));
+    }
+}
+
+/// Tells the service at `place` where the guest's programs listen for connections: what the
+/// returned function is given, now and each time it changed. It runs on a thread of the kernel's,
+/// so it only leaves the news for a thread that sleeps until there is any.
+fn tell_listening_ports(place: String, build: String) -> Option<dsx_kernel::listens::Told> {
+    use dsx_protocol::host_api::types::ListeningPort;
+    use dsx_protocol::listening_ports::{tell, Latest};
+    let latest = Latest::default();
+    let news = latest.clone();
+    let log = |line: &str| eprintln!("{line}");
+    let spawned = std::thread::Builder::new()
+        .name("kernel listening ports".into())
+        .stack_size(256 << 10)
+        .spawn(move || match host::connect_service(&place) {
+            Ok(connection) => tell(connection, &build, &news, &log),
+            Err(why) => log(&format!(
+                "listening ports: the service cannot be reached, so it does not show where the \
+                 guest's programs listen: {why}"
+            )),
+        });
+    if let Err(why) = spawned {
+        log(&format!("listening ports: no thread to tell them: {why}"));
+        return None;
+    }
+    Some(dsx_kernel::listens::Told::new(move |listening| {
+        latest.set(
+            (listening.into_iter())
+                .map(|one| ListeningPort {
+                    port: one.port.into(),
+                    uid: one.user,
+                })
+                .collect(),
+        )
+    }))
 }
 
 /// Gives the kernel's console what comes on the input, until the input ends.
@@ -521,7 +605,11 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
                 guest_program: &guest_program,
                 first_files: first_files.as_deref().map(Path::new),
                 devices: host::read_by_devices(&names),
-                app_audio: names.app_audio.as_deref(),
+                services: [
+                    names.app_audio.as_deref(),
+                    names.listening_ports.as_deref(),
+                    names.kernel_memory.as_deref(),
+                ],
                 offered: (offered.as_ref()).map(|(place, keeper)| (place.as_str(), *keeper)),
             },
             path.as_ref(),
@@ -578,6 +666,9 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         })
     });
     let devices = devices::Devices::new();
+    let build = format!("{} {}", program.name, program.version);
+    let listening = (names.listening_ports.clone())
+        .and_then(|place| tell_listening_ports(place, build.clone()));
     let options = Options {
         memory: memory << 20,
         map_range: 1 << 30,
@@ -592,6 +683,7 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         }),
         links,
         served: devices.served(),
+        listening,
         own_addresses: host::own_addresses(),
         first_files,
         // Its other processors may wait for ever for the one that is gone.
@@ -618,7 +710,7 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         let _ = out.flush();
     };
     let build = format!("{} {}", program.name, program.version);
-    let views_place = host::memory_views_place(&names);
+    let memory_place = names.kernel_memory.clone();
     devices.serve(&build, names);
     // The guests live as long as the process, as does what tells of their memory.
     let guests: &'static Guests = Box::leak(Box::new(Guests::new(guest_program)));
@@ -637,7 +729,9 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
             }
         })
         .ok();
-    host::answer_memory_views(views_place, build, Box::new(move || memory_views(guests)));
+    if let Some(place) = memory_place {
+        answer_kernel_memory(place, build, move || kernel_memory(guests));
+    }
     host::tell_memory_when_asked(Box::new(move || {
         let held = guests.memory();
         eprintln!(

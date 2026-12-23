@@ -19,7 +19,8 @@ on, or services.jar stores its dex unaligned, when the framework overlay's statu
 are not the window title bar's or its navigation bar heights are not 0, when a system
 app users open is not compiled for the guest's boot image and its own dex, when an app the
 published build shipped compiled lost its odex, vdex or app image, or has one made for
-other dex, another boot image or another compiler filter, when the files
+other dex, another boot image or another compiler filter, when a first boot would copy an odex
+to /data or compile an app, when the files
 do not match image.json, when an arm64 image carries an ARM translation package or an x86_64
 image's default one does not match image.json or would be refused by the host, when the patched
 framework image.json names (SurfaceFlinger, libhwui and libEGL from the Framework build) is not
@@ -147,6 +148,9 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     if make_image.ADB_RC not in names:
         problems.append(f"the image has no {make_image.ADB_RC}, so adbd never learns the user's adb key "
                         "and asks for an authorisation no screen can give")
+    if make_image.LANGUAGE_RC not in names:
+        problems.append(f"the image has no {make_image.LANGUAGE_RC}, so a new Android's first boot starts in "
+                        "English whatever the host's language is")
     if f"service.adb.listen_addrs=vsock:{make_image.ADB_VSOCK_PORT}" not in lines:
         problems.append(f"adbd does not listen on vsock port {make_image.ADB_VSOCK_PORT} alone")
     if "persist.sys.usb.config=none" not in lines:
@@ -156,7 +160,7 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
             text = z.read(prop_file).decode(errors="replace")
             for key in make_image.DROPPED_PROPS:
                 if re.search(rf"^{re.escape(key)}=", text, re.M):
-                    problems.append(f"{prop_file} still has {key}, so adbd would listen on TCP")
+                    problems.append(f"{prop_file} still has {key}, which the image must not set")
     channeld_rc = make_image.CHANNELD_RC
     if channeld_rc in names:
         rc = z.read(channeld_rc).decode()
@@ -297,6 +301,9 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     # The apps the published build shipped compiled keep their odex, vdex and app image,
     # valid for their dex and the guest's boot image, with the filter they were compiled with.
     problems += make_image.prebuilt_oat_problems(z)
+    # Every other app is verified when the image is made, so that a first boot, which waits for
+    # both, copies no odex from the other slot's partition and runs no dex2oat.
+    problems += make_image.first_boot_problems(z)
     # The boot images are compiled from the boot class path jars the image ships (framework.jar
     # from the Framework build among them), and every odex against those boot images, or ART
     # throws them away and the framework and the apps run interpreted.

@@ -38,7 +38,3 @@ pub use dsa_host_core::power::{SleepEvent, SLEEP_WAIT};
 pub fn on_sleep_event(hub: &dsa_host_core::power::PowerHub, event: SleepEvent) {
     hub.on_sleep_event(event);
 }
-
-// The clock that stands still while the computer sleeps, which the shared core keeps with `awake`.
-#[cfg(windows)]
-pub use dsx_process::awake::host::awake_time;

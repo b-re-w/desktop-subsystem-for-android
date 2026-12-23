@@ -1,0 +1,88 @@
+Subject: Start in the languages of the host's user
+
+A new Android starts in English and is told the host's languages once its agent connects, which
+is after the first apps have started: every one of them, and the system itself, then takes a
+change of configuration, and the screens of the first boot are made twice. A host whose languages
+changed while Android was stopped does the same to the next boot.
+
+The host now gives its user's languages with the boot (ro.boot.dsa.locales, as the agent would set
+them), and the activity task manager makes them the system's before it makes the first
+configuration from the settings. The host's message then asks for what is there already.
+
+Only well-formed language tags are taken, and nothing changes when the host gives none.
+
+Applies to frameworks/base at
+94b4c163b7dfe5ce3607f7bb8456f9573f7de57d (Android 17), after 0033.
+---
+diff --git a/services/core/java/com/android/server/wm/ActivityTaskManagerService.java b/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
+--- a/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
++++ b/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
+@@ -925,6 +925,60 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
+         mSettingsObserver = new SettingObserver();
+     }
+ 
++    /**
++     * Makes the languages the host gives this boot (ro.boot.dsa.locales, its user's display
++     * languages as a comma separated list of BCP 47 tags) the system's, before the first
++     * configuration is made from the settings, so no app starts in another language and none is
++     * told of a change once the host's settings arrive. Nothing changes when the host gives none.
++     */
++    private void dsaTakeHostLanguages(ContentResolver resolver) {
++        final LocaleList locales = dsaLanguagesOf(SystemProperties.get("ro.boot.dsa.locales", ""));
++        if (locales.isEmpty()) {
++            return;
++        }
++        final String tags = locales.toLanguageTags();
++        final int user = resolver.getUserId();
++        if (!tags.equals(Settings.System.getStringForUser(
++                resolver, Settings.System.SYSTEM_LOCALES, user))) {
++            Settings.System.putStringForUser(
++                    resolver, Settings.System.SYSTEM_LOCALES, tags, user);
++        }
++        // The language the next processes start in, chosen as for a change of the languages:
++        // the first one the system has texts in.
++        int best = 0;
++        if (locales.size() > 1) {
++            if (mSupportedSystemLocales == null) {
++                mSupportedSystemLocales = Resources.getSystem().getAssets().getLocales();
++            }
++            best = Math.max(0, locales.getFirstMatchIndex(mSupportedSystemLocales));
++        }
++        final String language = locales.get(best).toLanguageTag();
++        if (!language.equals(SystemProperties.get("persist.sys.locale"))) {
++            SystemProperties.set("persist.sys.locale", language);
++        }
++        LocaleList.setDefault(locales, best);
++    }
++
++    /**
++     * The languages in {@code tags}, without those that are not well-formed BCP 47 tags or name
++     * no language: the list comes from outside Android.
++     */
++    private static LocaleList dsaLanguagesOf(String tags) {
++        final ArrayList<java.util.Locale> locales = new ArrayList<>();
++        for (String tag : tags.split(",")) {
++            try {
++                final java.util.Locale locale =
++                        new java.util.Locale.Builder().setLanguageTag(tag.trim()).build();
++                if (!locale.getLanguage().isEmpty() && !locales.contains(locale)) {
++                    locales.add(locale);
++                }
++            } catch (java.util.IllformedLocaleException e) {
++                Slog.w(TAG, "The host gave a language that is none: " + tag);
++            }
++        }
++        return new LocaleList(locales.toArray(new java.util.Locale[0]));
++    }
++
+     public void retrieveSettings(ContentResolver resolver) {
+         final boolean freeformWindowManagement =
+                 mContext.getPackageManager().hasSystemFeature(FEATURE_FREEFORM_WINDOW_MANAGEMENT)
+@@ -958,6 +1012,7 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
+         // Transfer any global setting for forcing RTL layout, into a System Property
+         DisplayProperties.debug_force_rtl(forceRtl);
+ 
++        dsaTakeHostLanguages(resolver);
+         final Configuration configuration = new Configuration();
+         Settings.System.getConfiguration(resolver, configuration);
+         if (forceRtl) {

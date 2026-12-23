@@ -21,6 +21,7 @@ use dsx_process::orders::code;
 
 use crate::backup::FileAccess;
 use crate::console_log::utc_timestamp;
+use crate::console_record::ConsoleFile;
 use crate::diagnostics::HostFile;
 use crate::pmsg::{newest, text};
 
@@ -217,9 +218,9 @@ impl Records {
     }
 
     /// Makes the file for the last lines of the boot that starts, in which it finds those of the
-    /// one before, and the end of its console, which `console_log` still has. The lines of a
+    /// one before, and the end of its console, which the log `console` still has. The lines of a
     /// boot whose end nobody saw are kept first.
-    pub fn begin_lines(&self, console_log: &Path) -> io::Result<LastLines> {
+    pub fn begin_lines(&self, console: &ConsoleFile) -> io::Result<LastLines> {
         let lines = LastLines::new(self.with_rights(|| {
             fs::create_dir_all(&self.folder)?;
             let mut open = OpenOptions::new();
@@ -230,7 +231,7 @@ impl Records {
             self.keep_lines(&lines);
         }
         let console = self
-            .with_rights(|| end_of(console_log, CONSOLE))
+            .with_rights(|| end_of(console, CONSOLE))
             .unwrap_or_default();
         let programs = lines.for_next()?;
         lines.begin(&console, newest(&programs, ROOM - console.len()))?;
@@ -303,10 +304,10 @@ fn file_time() -> String {
     utc_timestamp(SystemTime::now()).replace([':', '-'], "")
 }
 
-/// The last whole lines of the file at `path`, in at most `room` bytes.
-fn end_of(path: &Path, room: usize) -> io::Result<Vec<u8>> {
+/// The last whole lines of the log `console`, in at most `room` bytes.
+fn end_of(console: &ConsoleFile, room: usize) -> io::Result<Vec<u8>> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = File::open(path)?;
+    let mut file = console.read().map_err(io::Error::other)?;
     let from = file.metadata()?.len().saturating_sub(room as u64);
     file.seek(SeekFrom::Start(from))?;
     let mut end = Vec::with_capacity(room);
@@ -504,7 +505,11 @@ mod tests {
         line[1] = line.len() as u8;
         let folder = Folder::new();
         fs::create_dir_all(&folder.0).unwrap();
-        let console = folder.0.join("android.log");
+        let log = ConsoleFile {
+            path: folder.0.join("android.log"),
+            user_folder: Some(folder.0.clone()),
+        };
+        let console = &log.path;
         let records = Records::new(folder.0.join("crash"), None);
         let kept = || {
             let files = records.files();
@@ -515,7 +520,7 @@ mod tests {
             logs
         };
         // The first boot finds nothing, and its end is seen.
-        let lines = records.begin_lines(&console).unwrap();
+        let lines = records.begin_lines(&log).unwrap();
         assert_eq!(found(&records).0, 0);
         records.write_end(LastEnd::Running);
         android_writes(&records, &line);
@@ -524,11 +529,11 @@ mod tests {
         assert_eq!(kept().len(), 1);
         assert!(kept()[0].ends_with(" I Tag: last words\n"), "{:?}", kept());
         // The second finds them, and is cut off with the service.
-        fs::write(&console, vec![b'x'; CONSOLE]).unwrap();
-        let mut log = OpenOptions::new().append(true).open(&console).unwrap();
-        log.write_all(b"\nKernel panic\n").unwrap();
+        fs::write(console, vec![b'x'; CONSOLE]).unwrap();
+        let mut written = OpenOptions::new().append(true).open(console).unwrap();
+        written.write_all(b"\nKernel panic\n").unwrap();
         drop(lines);
-        drop(records.begin_lines(&console).unwrap());
+        drop(records.begin_lines(&log).unwrap());
         let (console_length, length, text) = found(&records);
         assert_eq!(&text[..console_length], b"Kernel panic\n");
         assert_eq!(text[console_length..console_length + length], line);
@@ -537,10 +542,32 @@ mod tests {
         android_writes(&records, &[&line[..], &line].concat());
         // The third keeps what nobody did, also when both are of one second.
         fs::remove_file(&records.files()[0].path).unwrap();
-        drop(records.begin_lines(&console).unwrap());
+        drop(records.begin_lines(&log).unwrap());
         assert_eq!(kept().len(), 1);
         assert_eq!(kept()[0].lines().count(), 2);
         assert!((records.files().iter()).all(|file| !file.name.contains(RING)));
+    }
+
+    /// The guest reads what it finds there, so a link in the log's place would show it a file its
+    /// user may not read.
+    #[test]
+    fn fr2_fr21_the_next_boot_finds_nothing_of_what_a_link_in_the_logs_place_leads_to() {
+        let folder = Folder::new();
+        fs::create_dir_all(&folder.0).unwrap();
+        let log = ConsoleFile {
+            path: folder.0.join("android.log"),
+            user_folder: Some(folder.0.clone()),
+        };
+        let other = folder.0.join("other");
+        fs::write(&other, "not the log\n").unwrap();
+        fs::hard_link(&other, &log.path).unwrap();
+        let records = Records::new(folder.0.join("crash"), None);
+        drop(records.begin_lines(&log).unwrap());
+        assert_eq!(found(&records).0, 0);
+        // Under its only name it is the log.
+        fs::remove_file(&other).unwrap();
+        drop(records.begin_lines(&log).unwrap());
+        assert_eq!(found(&records).0, "not the log\n".len());
     }
 
     #[test]

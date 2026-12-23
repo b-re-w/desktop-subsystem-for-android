@@ -9,7 +9,9 @@
 //! Two more host threads wait for the kernel's word while every guest thread may be busy
 //! with its code: one sleeps on the process's line of stops, since only this process can take
 //! a thread out of its compartment, and one on the process's control channel, to start the
-//! threads the kernel asks for, and those that answer names.
+//! threads the kernel asks for, and those that answer names. The first also lets go of memory the
+//! kernel is done with while every guest thread waits: the host has a piece of the pool back
+//! only when no process maps it any more.
 
 use super::{end_with, live, word_op, Failure, EXTENDED_MOST, FAILED};
 use crate::kernel::{receive, send, FILES_SOCKET, HAND_SOCKET};
@@ -60,9 +62,15 @@ struct Process {
 }
 
 impl Process {
-    /// Applies the changes the kernel queued.
+    /// Applies the changes the kernel queued, for code that runs or is about to.
     fn apply(&self) -> Result<(), Failure> {
         let _awake = self.compartment.awake()?;
+        self.apply_as_it_is()
+    }
+
+    /// Applies the changes the kernel queued, whether the process's code is to run or not. A
+    /// compartment that rests goes on resting: the changes hold for it when it is made again.
+    fn apply_as_it_is(&self) -> Result<(), Failure> {
         let mut memory = self.memory.lock().unwrap_or_else(|held| held.into_inner());
         take_files();
         let (space, changes) = &mut *memory;
@@ -125,11 +133,20 @@ fn run(start: Start) -> Result<i32, Failure> {
         .name("stops".into())
         .stack_size(HOST_STACK)
         .spawn(move || loop {
-            for place in stops.next() {
+            let (places, apply) = stops.next();
+            for place in places {
                 if let Err(error) = asked.compartment.stop(place) {
                     // The kernel waits to hear from a thread that this process cannot stop.
                     eprintln!("the guest process cannot run: {error}");
                     crate::crash::leave(FAILED)
+                }
+            }
+            if apply {
+                let applied = asked.apply_as_it_is();
+                asked.compartment.fold();
+                if let Err(error) = applied {
+                    eprintln!("the guest process cannot run: {error}");
+                    std::process::exit(FAILED)
                 }
             }
         })?;

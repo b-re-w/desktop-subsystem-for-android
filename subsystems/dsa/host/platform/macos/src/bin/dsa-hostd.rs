@@ -18,7 +18,13 @@
 //! to `~/Library/LaunchAgents` instead. It says which it did.
 
 #[cfg(target_os = "macos")]
-fn main() {
+fn main() -> std::process::ExitCode {
+    // The service runs this program again to read the user's languages at each start.
+    if std::env::args().nth(1).as_deref() == Some(dsa_host_unix::user_languages::HELPER_ARG) {
+        return dsa_host_unix::user_languages::answer(
+            Ok(dsa_host_macos::devices::settings::read()),
+        );
+    }
     dsa_host_macos::app_service::log_to_agent_file();
     std::process::exit(match macos::run(std::env::args().skip(1).collect()) {
         Ok(()) => 0,

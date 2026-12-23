@@ -336,43 +336,19 @@ pub fn identity(ctx: &Shared) -> gtk::Widget {
     page.root.clone().upcast()
 }
 
-/// Android's network, advanced networking, and the root certificates added to this computer
-/// that Android trusts.
+/// The network Android's apps are on, and the root certificates added to this computer that
+/// Android trusts.
 pub fn network(ctx: &Shared) -> gtk::Widget {
     let page = Rc::new(Page::new());
-    let status = group(&tr("Android's network"), None);
-    let refresh = icon_button("view-refresh-symbolic", &tr("Refresh"));
-    status.set_header_suffix(Some(&refresh));
-    let mode = action_row("", "");
-    mode.set_title_words(&tr("Connection"));
-    status.add(&mode);
-    let (_, address) = {
-        let (row, label) = value_row(&tr("Address"), "");
-        status.add(&row);
-        (row, label)
-    };
-    let (_, dns) = {
-        let (row, label) = value_row(&tr("DNS"), "");
-        status.add(&row);
-        (row, label)
-    };
-    let (_, gateway) = {
-        let (row, label) = value_row(&tr("Gateway"), "");
-        status.add(&row);
-        (row, label)
-    };
-    let problem = action_row(&tr("Advanced networking is not in use"), "");
-    problem.add_prefix(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
-    problem.set_visible(false);
-    status.add(&problem);
+    let status = group(&tr("Status"), None);
+    let connection = action_row(&tr("Connection"), "");
+    status.add(&connection);
+    let (dns_row, dns) = value_row(&tr("DNS"), "");
+    status.add(&dns_row);
+    let (ports_row, ports) = value_row(&tr("Ports apps are listening on"), "");
+    status.add(&ports_row);
     page.add(&status);
 
-    let advanced = group(&tr("Advanced"), None);
-    let restart = action_row(
-        &tr("Restart Android to apply"),
-        &tr("The change applies the next time Android starts. Stop Android on the General page, then open an app."),
-    );
-    restart.set_visible(false);
     // The added root certificates: the switch first, then one row for each certificate, which
     // `certificates` replaces each time the service answers.
     let certificates = Rows::new(group(
@@ -381,7 +357,7 @@ pub fn network(ctx: &Shared) -> gtk::Widget {
     ));
     let certificate_switch: Rc<RefCell<Option<Switch>>> = Rc::default();
     let show: Rc<dyn Fn(Result<Settings, crate::api::Failure>)> = Rc::new({
-        let (page, restart) = (page.clone(), restart.clone());
+        let (page, connection) = (page.clone(), connection.clone());
         let (certificates, certificate_switch) = (certificates.clone(), certificate_switch.clone());
         move |r: Result<Settings, crate::api::Failure>| {
             page.show_failure(&tr("The setting was not changed"), r.as_ref().err());
@@ -402,42 +378,16 @@ pub fn network(ctx: &Shared) -> gtk::Widget {
                 certificates.add(&row);
             }
             let network = settings.network.as_ref();
-            mode.set_subtitle_words(&view::network_mode_text(network));
-            address.set_label(&view::list_or_none(
-                network.map(|n| n.addresses.as_slice()).unwrap_or_default(),
-            ));
-            dns.set_label(&view::network_dns_text(network));
-            gateway.set_label(&network.map(|n| n.gateway.clone()).unwrap_or_default());
-            let why = network.and_then(|n| n.problem.clone());
-            problem.set_visible(why.is_some());
-            problem.set_subtitle_words(why.as_deref().unwrap_or_default());
-            restart.set_visible(view::network_restart_needed(
-                settings.advanced_networking,
-                network,
-            ));
+            connection.set_subtitle_words(&view::network_connection_text(network));
+            let told = view::has_network_details(network);
+            dns_row.set_visible(told);
+            ports_row.set_visible(told);
+            if let Some(network) = network {
+                dns.set_label(&view::list_or_none(&network.dns_servers));
+                ports.set_label(&view::list_or_none(&network.listening_ports));
+            }
         }
     });
-    let switch: Rc<RefCell<Option<Switch>>> = Rc::default();
-    let advanced_switch = {
-        let (ctx, show, slot) = (ctx.clone(), show.clone(), switch.clone());
-        Switch::new(
-            &tr("Advanced networking"),
-            &tr("Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly. Programs on this computer can always reach a server in Android at the address above."),
-            move |on| {
-                let (show, slot) = (show.clone(), slot.clone());
-                request(&ctx, move |c| c.switch("advanced-networking", on), move |r| {
-                    if let (Ok(settings), Some(s)) = (r.as_ref(), slot.borrow().as_ref()) {
-                        s.set(settings.advanced_networking);
-                    }
-                    show(r);
-                });
-            },
-        )
-    };
-    advanced.add(&advanced_switch.row);
-    advanced.add(&restart);
-    *switch.borrow_mut() = Some(advanced_switch);
-    page.add(&advanced);
 
     let trust = {
         let (ctx, show, slot) = (ctx.clone(), show.clone(), certificate_switch.clone());
@@ -462,27 +412,12 @@ pub fn network(ctx: &Shared) -> gtk::Widget {
     page.add(&certificates.group);
     page.add(&developer(ctx, &page));
 
-    let reload = {
-        let (ctx, show, switch) = (ctx.clone(), show.clone(), switch.clone());
-        Rc::new(move || {
-            let (show, switch) = (show.clone(), switch.clone());
-            request(
-                &ctx,
-                |c| c.settings(),
-                move |r| {
-                    if let (Ok(settings), Some(s)) = (r.as_ref(), switch.borrow().as_ref()) {
-                        s.set(settings.advanced_networking);
-                    }
-                    show(r);
-                },
-            );
-        })
-    };
     {
-        let reload = reload.clone();
-        refresh.connect_clicked(move |_| reload());
+        let show = show.clone();
+        request(ctx, |c| c.settings(), move |r| show(r));
     }
-    reload();
+    // Each change of the connection, the DNS servers or the ports comes on the service's watch.
+    follow_settings(&connection, ctx, move |now| show(Ok(now)));
     page.root.clone().upcast()
 }
 

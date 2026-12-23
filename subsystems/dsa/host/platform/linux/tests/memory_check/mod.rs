@@ -91,7 +91,7 @@ pub fn reading(snapshot: &MemorySnapshot, service: ServiceMemory) -> Option<Read
                 (kb + p.working_set_kb, private + p.private_kb, n + 1)
             })
     };
-    let (vm_kb, vm_private_kb, vms) = role(HostRole::Vm);
+    let (vm_kb, vm_private_kb, vms) = role(HostRole::Kernel);
     if vms == 0 {
         return None;
     }
@@ -100,7 +100,8 @@ pub fn reading(snapshot: &MemorySnapshot, service: ServiceMemory) -> Option<Read
     let (app_windows_kb, app_windows_private, app_windows) = role(HostRole::AppWindow);
     let k = &guest.kernel;
     Some(Reading {
-        host_total_kb: snapshot.host_total_kb() + service.resident_kb,
+        host_total_kb: snapshot.host.iter().map(|p| p.working_set_kb).sum::<u64>()
+            + service.resident_kb,
         host_private_kb: vm_private_kb
             + window_manager_private
             + renderer_private

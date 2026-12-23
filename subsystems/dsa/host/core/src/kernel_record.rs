@@ -7,7 +7,7 @@
 //! the same console ([`dsx_process::crash`]), and [`KernelRun::fell`] keeps what it was doing.
 
 use std::fs::File;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -17,7 +17,7 @@ use dsx_process::last_lines::LastLines;
 use dsx_process::orders::code;
 
 use crate::boot_signs::{explain_unfinished_boot, explain_unreachable_agent, BootSigns, BootWords};
-use crate::console_record::ConsoleLog;
+use crate::console_record::{ConsoleFile, ConsoleLog};
 use crate::crash_record::{LastEnd, Records};
 use crate::guest_crash::ConsoleWatch;
 use crate::kernel_launch::KernelEnd;
@@ -57,6 +57,20 @@ impl Console {
 impl KernelRun {
     fn console(&self) -> MutexGuard<'_, Console> {
         self.console.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The kernel's program runs. Until its end is written, whoever finds this knows that there
+    /// was nobody to write it. A program that could not be started leaves the last boot's end.
+    pub fn runs(&self) {
+        if let Some(records) = &self.records {
+            records.write_end(LastEnd::Running);
+        }
+    }
+
+    /// Android's last lines, for a host that gives its program the open file.
+    pub fn with_lines<T>(&self, work: impl FnOnce(&LastLines) -> T) -> Option<T> {
+        let lines = self.lines.lock().unwrap_or_else(|held| held.into_inner());
+        lines.as_ref().map(work)
     }
 
     /// The kernel's program, or one it runs, printed `bytes`. Gives those that said they cannot
@@ -149,11 +163,11 @@ impl KernelRecord {
     }
 
     /// Makes the file for Android's last lines in the boot that starts, which finds the end of
-    /// the last boot in it: before `console_log` has the new boot. Gives where it is. Android runs
-    /// without it too.
-    pub fn begin_lines(&mut self, console_log: &Path) -> Option<PathBuf> {
+    /// the last boot in it: before the log `console` has the new boot. Gives where it is. Android
+    /// runs without it too.
+    pub fn begin_lines(&mut self, console: &ConsoleFile) -> Option<PathBuf> {
         let records = self.records.as_ref()?;
-        match records.begin_lines(console_log) {
+        match records.begin_lines(console) {
             Ok(lines) => {
                 self.lines = Some(lines);
                 Some(records.ring())
@@ -163,12 +177,6 @@ impl KernelRecord {
                 None
             }
         }
-    }
-
-    /// Android's last lines in the boot that starts, for a host that gives its program the open
-    /// file.
-    pub fn lines(&self) -> Option<&LastLines> {
-        self.lines.as_ref()
     }
 
     /// Gives the kernel's program that starts next what it says its end with, first on its
@@ -194,7 +202,8 @@ impl KernelRecord {
         *self.log_signs.lock().unwrap_or_else(|e| e.into_inner()) = BootSigns::default();
     }
 
-    /// The kernel's program was started, and prints to `log`. The user's data is in `data`.
+    /// The kernel's program is about to be started, and prints to `log`. The user's data is in
+    /// `data`.
     pub fn started(&mut self, log: ConsoleLog, data: Option<PathBuf>) -> KernelRun {
         let run = KernelRun {
             console: Arc::new(Mutex::new(Console {
@@ -208,10 +217,6 @@ impl KernelRecord {
             records: self.records.clone(),
             lines: Arc::new(Mutex::new(self.lines.take())),
         };
-        // Until its end is written, whoever finds this knows that there was nobody to write it.
-        if let Some(records) = &self.records {
-            records.write_end(LastEnd::Running);
-        }
         self.run = Some((run.clone(), data));
         run
     }
@@ -344,6 +349,14 @@ mod tests {
         }
     }
 
+    /// The log in `folder`, which the host writes with its user's own rights.
+    fn log_in(folder: &std::path::Path) -> ConsoleFile {
+        ConsoleFile {
+            path: folder.join("android.log"),
+            user_folder: None,
+        }
+    }
+
     fn started() -> (KernelRecord, KernelRun, Folder) {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -351,7 +364,7 @@ mod tests {
         let folder = Folder(std::env::temp_dir().join(name));
         let mut record = KernelRecord::new(WORDS);
         record.starting();
-        let log = ConsoleLog::begin_boot(&folder.0.join("android.log"), "a boot\n");
+        let log = ConsoleLog::begin_boot(&log_in(&folder.0), "a boot\n");
         let run = record.started(log, Some("/data/of/a".into()));
         (record, run, folder)
     }
@@ -431,8 +444,11 @@ mod tests {
         assert_eq!(record.bootconfig(), "");
         let mut boot = |ended: u32, stopping: bool| {
             record.starting();
-            let log = ConsoleLog::begin_boot(&folder.join("android.log"), "a boot\n");
+            let log = ConsoleLog::begin_boot(&log_in(&folder), "a boot\n");
+            let before = record.bootconfig();
             let run = record.started(log, None);
+            assert_eq!(record.bootconfig(), before, "it may not start at all");
+            run.runs();
             let cut_off = record.bootconfig();
             if stopping {
                 record.stopping();
@@ -466,7 +482,7 @@ mod tests {
         let word = std::fs::read(&path).unwrap();
         assert_eq!(word.len(), dsx_process::crash::WORD);
         let word: String = word.iter().map(|byte| format!("{byte:02x}")).collect();
-        let log = ConsoleLog::begin_boot(&folder.join("android.log"), "a boot\n");
+        let log = ConsoleLog::begin_boot(&log_in(&folder), "a boot\n");
         let run = record.started(log, None);
         assert_eq!(run.printed(ENTERED), []);
         let line = format!("dsx-crash {word} kernel 10 11 3 0 0\n");

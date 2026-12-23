@@ -4,14 +4,17 @@
  * to the host: the host takes their memory, no walk of memory is let into them, who looks at them
  * all the same finds no page it can use, and an allocation then finds records that say the pages
  * are new, whatever the host left in them. The tables the kernel makes once for all its memory do
- * not grow with it past a few MiB.
+ * not grow with it past a few MiB. The entries of who has a page, which the host keeps, come with
+ * the first page of a process and go with the free block.
  *
  * While every processor takes and frees blocks of every size and type, the records of each block
  * of the largest size are all there, unless it is one free block, and a free block can be taken off
  * the allocator's lists and put back, which looks at every record of it.
  */
 
+#include <linux/completion.h>
 #include <linux/cpumask.h>
+#include <linux/delay.h>
 #include <linux/gfp.h>
 #include <linux/init.h>
 #include <linux/kthread.h>
@@ -20,10 +23,13 @@
 #include <linux/mmzone.h>
 #include <linux/pageblock-flags.h>
 #include <linux/prandom.h>
+#include <linux/rcupdate.h>
+#include <linux/scatterlist.h>
 #include <linux/sched.h>
 #include <linux/string.h>
 
 #include <asm/host.h>
+#include <asm/own.h>
 #include <asm/records.h>
 
 #include "../../../mm/internal.h"
@@ -174,6 +180,61 @@ static unsigned long __init use_at_once(void)
 	return missing;
 }
 
+/* No program has run yet, however much memory there is. */
+#define MOST_OWNERS	4
+
+/* Who looks at the entry of a page that it does not hold, while the entry's part goes. */
+struct looker {
+	unsigned long pfn;
+	struct completion saw;
+	struct completion done;
+};
+
+static int look(void *of)
+{
+	struct looker *looker = of;
+
+	rcu_read_lock();
+	complete(&looker->saw);
+	/* Long enough for the part to go meanwhile, if nobody waited: this read would then fault. */
+	mdelay(50);
+	READ_ONCE(hosted_host->page_owners[looker->pfn].space);
+	complete(&looker->done);
+	rcu_read_unlock();
+	return 0;
+}
+
+/* Whether the entries of `page`, a block of 2^`order` pages, come and go as they should. */
+static bool __init owners_come_and_go(struct page *page, unsigned int order)
+{
+	struct looker looker = { .pfn = page_to_pfn(page) };
+	struct task_struct *task;
+	struct scatterlist block;
+	unsigned long before = hosted_owners_there(), with;
+	bool waited;
+
+	/* A host that keeps every page in the kernel's memory has no entries. */
+	if (!hosted_host->page_owners)
+		return !before;
+	if (!hosted_host->page_owners_ready(page_to_phys(page)))
+		return false;
+	with = hosted_owners_there();
+	init_completion(&looker.saw);
+	init_completion(&looker.done);
+	task = kthread_run(look, &looker, "hosted-looker");
+	if (IS_ERR(task))
+		return false;
+	wait_for_completion(&looker.saw);
+	sg_init_table(&block, 1);
+	sg_set_page(&block, page, PAGE_SIZE << order, 0);
+	hosted_owners_give_back(&block, 1);
+	waited = completion_done(&looker.done);
+	wait_for_completion(&looker.done);
+	pr_info("hosted_memory: %lu parts of owners, %lu with a page of a process, %lu after, %s who looked\n",
+		before, with, hosted_owners_there(), waited ? "waited for" : "did not wait for");
+	return waited && before <= MOST_OWNERS && with == before + 1 && hosted_owners_there() == before;
+}
+
 static int __init records_test(void)
 {
 	unsigned int order = MAX_PAGE_ORDER;
@@ -225,6 +286,8 @@ static int __init records_test(void)
 		    page[i].flags.f || page[i].mapping)
 			wrong++;
 	if (wrong)
+		failed = true;
+	if (!owners_come_and_go(page, order))
 		failed = true;
 	__free_pages(page, order);
 	/* Most of the memory was never used, and a walk is kept from its records. */

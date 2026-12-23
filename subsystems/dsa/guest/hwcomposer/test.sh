@@ -37,8 +37,17 @@ mkdir -p "$out"
 "$out/refresh_rates_test"
 
 "$cxx" "${flags[@]}" -I"$here/tests" \
+    "$here/src/renderer_watch.cpp" "$here/tests/renderer_watch_test.cpp" -pthread \
+    -o "$out/renderer_watch_test"
+"$out/renderer_watch_test"
+
+"$cxx" "${flags[@]}" -I"$here/tests" \
     "$here/src/vsync_thread.cpp" "$here/tests/vsync_thread_test.cpp" -pthread -o "$out/vsync_thread_test"
 "$out/vsync_thread_test"
+
+"$cxx" "${flags[@]}" -I"$here/tests" \
+    "$here/src/vsync_thread.cpp" "$here/tests/vsync_still_test.cpp" -pthread -o "$out/vsync_still_test"
+"$out/vsync_still_test"
 
 "$cxx" "${flags[@]}" -I"$here/tests" \
     "$here/src/frame_pipeline.cpp" "$here/tests/frame_pipeline_test.cpp" -pthread -o "$out/frame_pipeline_test"

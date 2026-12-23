@@ -154,6 +154,7 @@ fn options() -> Options {
         links: Vec::new(),
         served: Vec::new(),
         own_addresses: None,
+        listening: None,
         on_fault: None,
         on_halt: None,
         last_lines: 0,
@@ -931,6 +932,7 @@ impl OneCall {
 
 impl Spaces for OneCall {
     fn begin(&self, _memory: &Arc<Pool>) {}
+    fn free_owners(&self, _at: u64, _len: u64) {}
     fn addresses(&self) -> (u64, u64) {
         WHOLE
     }

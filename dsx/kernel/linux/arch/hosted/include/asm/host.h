@@ -262,6 +262,8 @@ struct hosted_network {
 #define HOSTED_IRQ_GUEST	2048UL
 /* The computer goes to sleep, or woke (counter_state). Only the first processor gets it. */
 #define HOSTED_IRQ_CLOCK	4096UL
+/* The host asks what the guest's memory is (mm/census.c). Only the first processor gets it. */
+#define HOSTED_IRQ_CENSUS	16384UL
 /* The guest's programs are to rest, or to go on (frozen). Only the first processor gets it. */
 #define HOSTED_IRQ_FREEZE	8192UL
 
@@ -350,6 +352,22 @@ static inline void hosted_pressure_interrupt(void)
 {
 }
 #endif
+
+/* Has the host told what the guest's memory is (HOSTED_IRQ_CENSUS). */
+void hosted_census_interrupt(void);
+
+/* How many bytes of the kernel's memory programs of the host share now (net/link.c). */
+#ifdef CONFIG_NET
+unsigned long hosted_link_lent(void);
+#else
+static inline unsigned long hosted_link_lent(void)
+{
+	return 0;
+}
+#endif
+
+/* How many pages of files of the host programs have in their memory now (fs/places.c). */
+unsigned long hosted_places_mapped(void);
 
 /* Wakes those who wait on objects of the host's GPU (HOSTED_IRQ_DEVICE). */
 void hosted_device_interrupt(void);

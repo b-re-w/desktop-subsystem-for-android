@@ -231,13 +231,6 @@ impl DirectMappedImages {
         ));
         let started = Instant::now();
         let stop = || self.stopping();
-        let checked = || {
-            self.state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .checked
-                .contains(version)
-        };
         let result = self.store.make_unless_there(
             version,
             &source,
@@ -245,7 +238,8 @@ impl DirectMappedImages {
             &support.verified_partitions,
             &mut self.progress_log(version),
             &stop,
-            &checked,
+            &|| self.is_checked(version),
+            &|| self.mark_checked(version),
         );
         match result {
             Ok((ready, made)) => {
@@ -259,7 +253,6 @@ impl DirectMappedImages {
                     },
                     started.elapsed().as_secs_f64()
                 ));
-                self.mark_checked(version);
                 Ok(())
             }
             Err(Failure::Stopped) => Err(format!(
@@ -272,6 +265,11 @@ impl DirectMappedImages {
                 ))
             }
         }
+    }
+
+    fn is_checked(&self, version: &str) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.checked.contains(version)
     }
 
     fn has_failed(&self, version: &str) -> bool {
@@ -401,21 +399,27 @@ impl DirectMappedImages {
         if self.store.path(version).exists() {
             self.set_checking(Some(version));
             let started = Instant::now();
-            let result =
-                self.store
-                    .verify(version, expected, &mut self.progress_log(version), &stop);
+            let result = self.store.verify_unless(
+                version,
+                expected,
+                &mut self.progress_log(version),
+                &stop,
+                &|| self.is_checked(version),
+                &|| self.mark_checked(version),
+            );
             self.set_checking(None);
             match result {
-                Ok(true) => {
+                // A boot made and checked it while this thread waited for the store.
+                Ok(None) => return,
+                Ok(Some(true)) => {
                     log(&format!(
                         "direct-mapped: the system disk copy of {version} matches the image's \
                          hash (checked in {:.1} s)",
                         started.elapsed().as_secs_f64()
                     ));
-                    self.mark_checked(version);
                     return;
                 }
-                Ok(false) => log(&format!(
+                Ok(Some(false)) => log(&format!(
                     "direct-mapped: the system disk copy of {version} does not match the image's \
                      hash; it was removed and is made again"
                 )),
@@ -445,13 +449,14 @@ impl DirectMappedImages {
             gigabytes(total.saturating_sub(std::fs::metadata(&source).map_or(0, |m| m.len()))),
         ));
         let started = Instant::now();
-        let result = self.store.produce(
+        let result = self.store.produce_then(
             version,
             &source,
             expected,
             &support.verified_partitions,
             &mut self.progress_log(version),
             &stop,
+            &|| self.mark_checked(version),
         );
         match result {
             Ok(ready) => {
@@ -462,7 +467,6 @@ impl DirectMappedImages {
                     gigabytes(ready.disk_bytes),
                     started.elapsed().as_secs_f64()
                 ));
-                self.mark_checked(version);
             }
             Err(Failure::Stopped) => log(&format!(
                 "direct-mapped: stopped making the system disk of {version} after {:.0} s; the \

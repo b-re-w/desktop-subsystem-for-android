@@ -25,8 +25,6 @@ using ::aidl::android::hardware::common::fmq::GrantorDescriptor;
 using ::aidl::android::hardware::common::fmq::MQDescriptor;
 using ::aidl::android::hardware::common::fmq::SynchronizedReadWrite;
 
-// How long a stream's thread waits for a command before it checks whether it was closed.
-constexpr int64_t kCommandWaitNs = 100 * 1000 * 1000;
 // The platform's ANDROID_PRIORITY_URGENT_AUDIO.
 constexpr int kUrgentAudioPriority = -19;
 

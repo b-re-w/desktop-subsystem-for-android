@@ -72,6 +72,17 @@ pub fn is_language_tag(tag: &str) -> bool {
         })
 }
 
+/// The region of a BCP 47 tag (its two-letter or three-digit part), in capitals, if it has one.
+fn tag_region(tag: &str) -> Option<String> {
+    tag.split('-')
+        .skip(1)
+        .find(|part| {
+            (part.len() == 2 && part.bytes().all(|b| b.is_ascii_alphabetic()))
+                || (part.len() == 3 && part.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .map(str::to_ascii_uppercase)
+}
+
 /// Whether a time format pattern shows a 24-hour clock (the shared core's).
 pub use dsx_base::hour_format::is_24_hour_pattern;
 
@@ -149,6 +160,46 @@ impl SystemSettings {
         }
     }
 
+    /// The guest's system languages for these settings, as the guest's agent makes them when it
+    /// is told the settings: the display languages, each carrying the regional format's
+    /// preferences as Unicode extensions, the first day of the week (`fw`), the hour cycle
+    /// (`hc`), and the region the format is of when it is another than the language's (`rg`).
+    /// The boot carries them, so Android starts in them rather than being told of a change once
+    /// the agent connects. The agent's tests read the same cases.
+    pub fn guest_languages(&self) -> Vec<String> {
+        const WEEKDAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+        let mut preferences = String::new();
+        if let Some(day) = (self.first_day_of_week as usize)
+            .checked_sub(1)
+            .and_then(|day| WEEKDAYS.get(day))
+        {
+            preferences.push_str(&format!("-fw-{day}"));
+        }
+        preferences.push_str(if self.time_24_hour {
+            "-hc-h23"
+        } else {
+            "-hc-h12"
+        });
+        let format_region = tag_region(&self.regional_format);
+        self.locales
+            .iter()
+            .filter(|tag| !tag.trim().is_empty())
+            .map(|tag| {
+                // An extension the host's tag carries already is left as it is.
+                if tag.contains("-u-") {
+                    return tag.clone();
+                }
+                let region = match &format_region {
+                    Some(region) if format_region != tag_region(tag) => {
+                        format!("-rg-{}zzzz", region.to_ascii_lowercase())
+                    }
+                    _ => String::new(),
+                };
+                format!("{tag}-u{preferences}{region}")
+            })
+            .collect()
+    }
+
     /// The settings a local API message carries, checked.
     pub fn from_wire(settings: &types::SystemSettings) -> SystemSettings {
         SystemSettings {
@@ -177,6 +228,15 @@ impl SystemSettings {
             text_scale_percent: self.text_scale_percent,
         }
     }
+}
+
+/// Reads the languages of a user's system as a start of their Android is made, so Android starts
+/// in them ([`crate::bootconfig::for_boot`]). Each host reads them where its system keeps them
+/// for that user, without waiting for a program of the user's to give them.
+pub trait UserLanguages {
+    /// The languages now, as [`SystemSettings::guest_languages`] makes them, or why they cannot
+    /// be read.
+    fn read(&self) -> Result<Vec<String>, String>;
 }
 
 /// Reads the host's system settings for [`follow`], and says when they may have changed.

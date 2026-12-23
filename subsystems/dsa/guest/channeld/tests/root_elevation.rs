@@ -258,6 +258,7 @@ fn fr35_a_late_helper_receives_the_latest_root_config() {
             0
         );
         assert_eq!(libc::listen(listener.as_raw_fd(), 4), 0);
+        dsa_guest_channeld::su_watch::say_listening(&path).unwrap();
         listener
     };
     let mut poll = libc::pollfd {
@@ -329,6 +330,7 @@ fn helper_socket(path: &std::path::Path) -> std::os::fd::OwnedFd {
             0
         );
         assert_eq!(libc::listen(listener.as_raw_fd(), 4), 0);
+        dsa_guest_channeld::su_watch::say_listening(path).unwrap();
         listener
     }
 }
@@ -388,6 +390,49 @@ fn stand_in_helper(
         // The daemon may have let go already; the helper's answer is then lost, as here.
         let _ = conn.send(&bytes);
     }
+}
+
+// A helper that lets go of the connection without taking the config would do the same again at
+// once. The daemon does not connect over and over: it waits for another helper or another
+// config.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn nfr3_a_helper_that_refuses_the_config_is_tried_again_only_for_another_config() {
+    use dsa_guest_channeld::su_relay::HelperGuard;
+    use std::os::fd::AsRawFd;
+
+    let path = std::env::temp_dir().join(format!("nfr3-refused-{}", std::process::id()));
+    let listener = helper_socket(&path);
+    // How many connections come until none has come for `quiet`, each let go of unanswered.
+    let refuse_all = |quiet: i32| {
+        let mut count = 0;
+        loop {
+            let mut poll = libc::pollfd {
+                fd: listener.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: poll and listener are valid for the call.
+            if unsafe { libc::poll(&mut poll, 1, quiet) } != 1 || count == 100 {
+                return count;
+            }
+            let conn = accept_daemon(&listener);
+            let _ = conn.recv();
+            count += 1;
+        }
+    };
+    let (switch, _) = switch_recorder();
+    let (to_host, _from_guest) = dsa_guest_channeld::to_host::channel();
+    let mut guard = HelperGuard::with_host(switch, Arc::new(SuRelay::new()), to_host);
+    guard.socket = path.clone();
+    guard.write_config(&resolved(true), &[]).unwrap();
+    assert_eq!(refuse_all(1000), 1);
+    let mut other = resolved(true);
+    other.apps[0].level = RootLevel::Remember.into();
+    guard.write_config(&other, &[]).unwrap();
+    // The daemon may find the connection gone only as it sends on it, and then connects anew.
+    assert!((1..=2).contains(&refuse_all(1000)));
+    let _ = std::fs::remove_file(&path);
 }
 
 /// A switch that notes each start and stop of the helper in `events`.
@@ -523,6 +568,7 @@ fn fr35_the_helper_is_handed_the_config_with_the_apps_uids() {
             0
         );
         assert_eq!(libc::listen(listener.as_raw_fd(), 4), 0);
+        dsa_guest_channeld::su_watch::say_listening(&path).unwrap();
         listener
     };
     let (switch, calls) = switch_recorder();

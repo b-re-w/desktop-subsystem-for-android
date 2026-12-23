@@ -371,6 +371,8 @@ class AndroidWidgets(private val context: Context, private val log: Log) : Widge
             },
             Context.RECEIVER_EXPORTED,
         )
+        // Unlocked while the receiver was being registered: the broadcast may have gone by then.
+        // Android sends it once the user is unlocked, so one that comes later is heard.
         if (users.isUserUnlocked && once.compareAndSet(false, true)) {
             try {
                 context.unregisterReceiver(receiver)
@@ -380,24 +382,6 @@ class AndroidWidgets(private val context: Context, private val log: Log) : Widge
             ready()
             return
         }
-        val look = object : Runnable {
-            override fun run() {
-                if (once.get()) return
-                if (!users.isUserUnlocked) {
-                    main.postDelayed(this, UNLOCK_LOOK_MILLIS)
-                    return
-                }
-                if (!once.compareAndSet(false, true)) return
-                try {
-                    context.unregisterReceiver(receiver)
-                } catch (ignored: IllegalArgumentException) {
-                    // Unregistered already.
-                }
-                log.info("the user is unlocked, which no broadcast said; starting the widget host")
-                ready()
-            }
-        }
-        main.postDelayed(look, UNLOCK_LOOK_MILLIS)
     }
 
     override fun providers(): List<WidgetInfo> =
@@ -1722,9 +1706,6 @@ class AndroidWidgets(private val context: Context, private val log: Log) : Widge
 
     private companion object {
         const val HOST_ID = WIDGET_HOST_ID
-
-        /** How often the widget host looks whether the user is unlocked, until it is. */
-        const val UNLOCK_LOOK_MILLIS = 5_000L
 
         /** The longest a read of a widget's views, or an action on one, waits for the main thread. */
         const val MAIN_WAIT_MILLIS = 500L

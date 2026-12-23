@@ -35,9 +35,12 @@ pub struct Names {
     /// The pipe of the host's service that says which app each output of the guest's sound
     /// plays, and takes the volumes the user sets; without it every app plays as one line.
     pub app_audio: Option<String>,
-    /// The pipe of the host's service that asks where the kernel's process and the guest's
-    /// processes show memory they share, when the user's memory is counted.
-    pub memory_views: Option<String>,
+    /// The pipe of the host's service that is told where the guest's programs listen for
+    /// connections.
+    pub listening_ports: Option<String>,
+    /// The pipe of the host's service that asks what the guest's memory is, when the user's
+    /// memory is counted.
+    pub kernel_memory: Option<String>,
 }
 
 /// Serves the device the guest calls `name` on this thread, as long as the process lasts.

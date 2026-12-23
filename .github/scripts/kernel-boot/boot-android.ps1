@@ -159,6 +159,10 @@ if (-not $console) {
         'controller cpuset is not found'        = 'the cpuset controller Android mounts is missing'
         'swapon_all'                            = 'init started a swap on the kernel process'
         'zram0'                                 = 'init touched zram on the kernel process'
+        # A first boot waits for each of these, and the image leaves it nothing of the kind to do.
+        'cppreopts took'                        = 'the first boot copied compiled apps to /data'
+        '--compilation-reason=first-boot'       = 'the first boot compiled an app of the image'
+        'is kOatContextOutOfDate'               = 'an app of the image is compiled for other shared libraries than Android loads it with'
     }
     foreach ($line in $forbidden.Keys) {
         foreach ($where in @(@{ name = $console.Name; text = $text }, @{ name = 'logcat'; text = $logcat })) {
@@ -166,6 +170,13 @@ if (-not $console) {
                 $problems.Add("$($forbidden[$line]): $($where.name) says '$line'")
             }
         }
+    }
+    # Android's APEXes are file systems in files of the image, whose pages are the host's already.
+    # The kernel says which one it keeps a second copy of all the same, and why.
+    $twice = @(Select-String -LiteralPath $console.FullName -SimpleMatch -Pattern 'is in memory twice')
+    $twice | ForEach-Object { Write-Host $_.Line }
+    foreach ($line in ($twice | Where-Object { $_.Line.Contains(', on erofs,') } | Select-Object -First 5)) {
+        $problems.Add("a file of the image is in memory twice: $($line.Line)")
     }
     Select-String -LiteralPath $console.FullName -SimpleMatch -Pattern 'avb', 'verity', 'cpuset', 'bow', '/data' |
         Select-Object -First 80 | ForEach-Object { Write-Host $_.Line }

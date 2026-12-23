@@ -36,6 +36,7 @@ if [ "$status" != 2 ]; then
   echo "the kernel did not end after its panic" >&2
   exit 1
 fi
+bash "$(dirname "$0")/owner-parts.sh" "$said"
 
 $timed "$enter" "$kernel" "rdinit=/none nr_cpus=2" > "$said" 2>&1 || true
 if ! grep -q "smp: Brought up 1 node, 2 CPU" "$said"; then

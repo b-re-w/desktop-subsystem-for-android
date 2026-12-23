@@ -136,22 +136,6 @@ impl Window {
         }
     }
 
-    /// The pages of `pool` the window shows now, each with its place in the pool, for a count of
-    /// the host's memory ([`crate::views`]). A host whose window maps the pool's own file
-    /// or entries (Linux, macOS) keeps no record of which page is where, and counts what processes share itself:
-    /// it says none.
-    pub fn views(&self, pool: &Pool) -> Vec<crate::views::View> {
-        #[cfg(windows)]
-        {
-            self.host.views(&pool.made_places())
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = pool;
-            Vec::new()
-        }
-    }
-
     /// Makes the `len` bytes of addresses from `at`, which show nothing, memory of this process's
     /// own that is in no pool: for what the kernel uses at these addresses alone. It takes no
     /// memory, and nothing the host counts as promised, until a page is committed. Once in a

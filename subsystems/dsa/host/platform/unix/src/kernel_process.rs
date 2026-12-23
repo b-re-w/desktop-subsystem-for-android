@@ -31,7 +31,7 @@ use std::time::{Duration, SystemTime};
 use dsa_host_core::backup::FileAccess;
 use dsa_host_core::boot_initrd::{write_boot_initrd, TransientFile};
 use dsa_host_core::boot_signs::{BootSigns, BootWords};
-use dsa_host_core::console_record::ConsoleLog;
+use dsa_host_core::console_record::{ConsoleFile, ConsoleLog};
 use dsa_host_core::crash_record::Records;
 use dsa_host_core::file_share::{ShareHost, Sharing, FOLDERS};
 use dsa_host_core::host_keys::Secret;
@@ -52,17 +52,31 @@ use crate::kernel_link::{place, Form, KernelProcess};
 pub const KERNEL_CONTAINER: &str = "dsa-kernel";
 
 /// What the service itself serves, each as a device of the guest, and in which form.
-pub const SERVICE_DEVICES: [(&str, Form); 5] = [
+pub const SERVICE_DEVICES: [(&str, Form); 7] = [
     (device::CONTROL, Form::Messages),
     (device::LOG, Form::Messages),
     (device::KEYMINT, Form::Messages),
     (device::ADB, Form::Bytes),
     (APP_AUDIO, Form::Messages),
+    (LISTENING_PORTS, Form::Messages),
+    (KERNEL_MEMORY, Form::Messages),
 ];
 
 /// The service's channel to the kernel's process that says which app each output of Android's
 /// sound plays, and takes the volumes the user sets.
 pub const APP_AUDIO: &str = "app-audio";
+
+/// The service's channel to the kernel's process that says where Android's apps listen for
+/// connections, each time that changes.
+pub const LISTENING_PORTS: &str = "listening-ports";
+
+/// The service's channel to the kernel's process that asks what Android's memory is, when the
+/// user's memory is counted.
+pub const KERNEL_MEMORY: &str = "kernel-memory";
+
+/// Those of [`SERVICE_DEVICES`] that the kernel's process itself connects to: a name it is given,
+/// not a device of the guest.
+const CHANNELS: [&str; 3] = [APP_AUDIO, LISTENING_PORTS, KERNEL_MEMORY];
 
 /// The renderer's devices of the guest, with the port a VM's guest reaches each on.
 pub const GRAPHICS_DEVICES: [(&str, u32); 2] = [
@@ -316,8 +330,7 @@ pub fn links(
         memory,
     };
     let service = (SERVICE_DEVICES.iter())
-        // The sound of each app is a name the kernel is given, not a device of the guest.
-        .filter(|(device, _)| *device != APP_AUDIO)
+        .filter(|(device, _)| !CHANNELS.contains(device))
         .map(|&(device, _)| link(device, place(service, device), by_service, None));
     let graphics = (GRAPHICS_DEVICES.iter())
         .map(|&(device, port)| link(device, graphics(device, port), false, None));
@@ -335,6 +348,14 @@ pub fn names(service: &Path) -> Vec<(&'static str, String)> {
         (
             "--app-audio",
             place(service, APP_AUDIO).display().to_string(),
+        ),
+        (
+            "--listening-ports",
+            place(service, LISTENING_PORTS).display().to_string(),
+        ),
+        (
+            "--kernel-memory",
+            place(service, KERNEL_MEMORY).display().to_string(),
         ),
     ]
 }
@@ -463,7 +484,12 @@ impl KernelLauncher {
         }) {
             eprintln!("what stays of Android's boots may not be kept: {why}");
         }
-        let last_lines = self.record.begin_lines(&setup.console_log);
+        // Written with the user's own rights, so a folder of theirs may be a link.
+        let kept = ConsoleFile {
+            path: setup.console_log.clone(),
+            user_folder: None,
+        };
+        let last_lines = self.record.begin_lines(&kept);
         let shared = (self.shares.as_ref()).map_or_else(Vec::new, KernelShares::folders);
         let arguments = dsa_host_core::kernel_launch::arguments(&KernelStart {
             // The one beside the kernel program.
@@ -505,9 +531,7 @@ impl KernelLauncher {
             Some(&boot.version),
             arguments.last().map_or("", String::as_str),
         );
-        let console = with_rights(as_user, || {
-            Ok(ConsoleLog::begin_boot(&setup.console_log, &header))
-        })?;
+        let console = with_rights(as_user, || Ok(ConsoleLog::begin_boot(&kept, &header)))?;
         // Where the user's apps and their data are.
         let data = (boot.folders.iter())
             .find(|folder| folder.writable)
@@ -544,6 +568,7 @@ impl KernelLauncher {
         self.orders.begin(orders);
         let kernel = Arc::new(kernel);
         let run = self.record.started(console, data);
+        run.runs();
         let reader = {
             let (kernel, process, shares) = (
                 Arc::clone(&kernel),
@@ -877,8 +902,14 @@ mod tests {
                 ("/u/vsock/print.sock", "read")
             ]
         );
-        // The sound of each app is a name the kernel is given, not a device of the guest.
-        assert!(links.iter().all(|link| link.device != APP_AUDIO));
+        // What the kernel's process connects to itself is a name it is given, not a device of
+        // the guest.
+        assert!(links.iter().all(|link| !CHANNELS.contains(&link.device)));
+        let names = names(Path::new("/s"));
+        assert!(names
+            .iter()
+            .any(|(option, place)| *option == "--listening-ports"
+                && place.contains("listening-ports")));
         assert!(links.iter().all(|link| !link.by_service));
     }
 

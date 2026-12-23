@@ -37,7 +37,7 @@ pub(super) struct Sections {
 
 impl Reservations for Sections {
     fn lent(window: &DataWindow, first: Pieces) -> io::Result<Self> {
-        let views = RendererGraphicsMemory::lent(window, first.into_placed(), SHARED_PIECE)?;
+        let views = RendererGraphicsMemory::lent(window, first.into_sections(), SHARED_PIECE)?;
         let watch = |(base, len): (*mut u8, u64)| {
             // SAFETY: the reservation holds the kernel's lent pieces where units are mapped and
             // placeholders elsewhere, and stays as long as `Sections`, which holds this.
@@ -63,7 +63,7 @@ impl Reservations for Sections {
 
     fn map_piece(&self, offset: u64, length: u64, parts: Vec<(u64, Pieces)>) -> io::Result<()> {
         let parts = (parts.into_iter())
-            .map(|(at, pieces)| (at, pieces.into_placed()))
+            .map(|(at, pieces)| (at, pieces.into_sections()))
             .collect();
         (self.views).map_lent_piece(offset, length, parts, SHARED_PIECE)
     }
@@ -73,7 +73,7 @@ impl Reservations for Sections {
     }
 
     fn map_unit(&self, unit: u64, memory: Pieces) -> io::Result<()> {
-        (self.views).map_lent_unit(unit, memory.into_placed(), SHARED_PIECE)
+        (self.views).map_lent_unit(unit, memory.into_sections(), SHARED_PIECE)
     }
 
     fn unmap_unit(&self, unit: u64) {

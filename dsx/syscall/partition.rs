@@ -242,7 +242,8 @@ pub struct Compartment<H: Hypervisor> {
     /// The memory that is attached, by where it is in the compartment.
     regions: Mutex<BTreeMap<u64, Region>>,
     /// The page tables, which are folded while the compartment rests. Taken before the
-    /// partition and the regions.
+    /// partition and the regions, and held by whoever makes the partition stand or go: no
+    /// partition stands over folded tables.
     ways: Mutex<Ways<H::Format>>,
     seats: Seats<H::Saved>,
     /// How often the processors were told to forget the ways their page tables led.
@@ -362,8 +363,11 @@ impl<H: Hypervisor> Compartment<H> {
             drop(held);
             let _waking = self.waking.lock().unwrap_or_else(|held| held.into_inner());
             if self.rests() {
-                drop(self.ways());
+                // Changes may come and be folded again as long as this takes. From the tables'
+                // unfolding until the partition stands they may not: it would go on with the
+                // memory the tables were in before.
                 let made = Partition::new(self.trap)?;
+                let _ways = self.ways();
                 *(self.partition.write()).unwrap_or_else(|held| held.into_inner()) = Some(made);
             }
         }
@@ -418,6 +422,18 @@ impl<H: Hypervisor> Compartment<H> {
         *held = None;
         ways.tables.fold();
         Ok(true)
+    }
+
+    /// Folds the page tables again that a change had unfolded, if the compartment still rests.
+    pub fn fold(&self) {
+        // Whoever has the tables now changes them or makes the compartment stand.
+        let Ok(mut ways) = self.ways.try_lock() else {
+            return;
+        };
+        // It cannot stand up while this has the tables.
+        if self.rests() {
+            ways.tables.fold();
+        }
     }
 
     pub fn awake(&self) -> Result<Awake<'_, H>, Error> {
@@ -790,5 +806,166 @@ impl<H: Hypervisor> Drop for Thread<'_, H> {
             .as_ref()
             .map(|one| (&one.processors, &one.hypervisor));
         self.compartment.seats.leave(&self.seat, processors);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::x86_64::{TABLES_AT, X64};
+    use crate::Pages;
+    use std::cell::{Cell, RefCell};
+
+    /// What a test does as a partition is made.
+    type Meanwhile = Box<dyn FnOnce()>;
+
+    thread_local! {
+        static MEANWHILE: RefCell<Option<Meanwhile>> = const { RefCell::new(None) };
+        static MADE: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// A hypervisor that runs nothing, whose processors are bound to a host thread or not.
+    struct Fake<const BOUND: bool>;
+
+    // SAFETY: it runs no code.
+    unsafe impl<const BOUND: bool> Hypervisor for Fake<BOUND> {
+        type Saved = ();
+        type Reg = ();
+        type Value = ();
+        type Left = ();
+        type Format = X64;
+        type Affinity = ();
+        const BOUND: bool = BOUND;
+        const FORGETS_FIRST: bool = false;
+        const GRAIN: u64 = PAGE;
+
+        fn available() -> bool {
+            true
+        }
+        fn most() -> u32 {
+            1
+        }
+        fn new(_: SyscallTrap) -> Result<Self, Error> {
+            MADE.set(MADE.get() + 1);
+            if let Some(meanwhile) = MEANWHILE.take() {
+                meanwhile();
+            }
+            Ok(Fake)
+        }
+        unsafe fn map(&self, _: u64, _: *mut u8, _: u64, _: bool) -> Result<(), Error> {
+            Ok(())
+        }
+        fn unmap(&self, _: u64, _: u64) -> Result<(), Error> {
+            Ok(())
+        }
+        fn make(&self, _: u32) -> Result<(), Error> {
+            Ok(())
+        }
+        fn unmake(&self, _: u32) -> Result<(), Error> {
+            Ok(())
+        }
+        fn cancel(&self, _: u32) -> Result<(), Error> {
+            Ok(())
+        }
+        fn save(&self, _: u32) -> Result<(), Error> {
+            Ok(())
+        }
+        fn put(&self, _: u32, (): &()) -> Result<(), Error> {
+            Ok(())
+        }
+        fn run(&self, _: u32) -> Result<Ran<()>, Error> {
+            Ok(Ran::Left(()))
+        }
+        fn forget(&self, _: u32) -> Result<Option<u64>, Error> {
+            Ok(None)
+        }
+        fn stopped(&self, _: u32) -> Result<(), Error> {
+            Ok(())
+        }
+        fn outdated((): &()) -> bool {
+            false
+        }
+        fn get(&self, _: u32, _: &[()]) -> Result<Vec<u64>, Error> {
+            Ok(Vec::new())
+        }
+        fn set(&self, _: u32, _: &[((), ())]) -> Result<(), Error> {
+            Ok(())
+        }
+        fn area(&self, _: u32) -> Result<Vec<u8>, Error> {
+            Ok(Vec::new())
+        }
+        fn set_area(&self, _: u32, _: &[u8]) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+
+    /// Has the tables be there if they are folded. Returns whether they were.
+    fn unfolded<const BOUND: bool>(compartment: &Compartment<Fake<BOUND>>) -> bool {
+        let mut moved = false;
+        let mut ways = compartment.ways.lock().unwrap();
+        ways.tables.unfold(|_, _| moved = true);
+        moved
+    }
+
+    /// A compartment with a page attached, and so with tables of its own.
+    fn with_a_page<const BOUND: bool>() -> (Arc<Compartment<Fake<BOUND>>>, Pages) {
+        let ways = Ways::new(1 << 40);
+        let made = Compartment::new(SyscallTrap::Target, ways).unwrap();
+        let mut page = Pages::new(1);
+        let memory = Memory {
+            base: page.bytes_mut().as_mut_ptr(),
+            len: PAGE,
+            write: true,
+        };
+        // SAFETY: the page is kept beside the compartment.
+        unsafe { made.attach_part(1 << 30, memory, 0, PAGE, Access::READ_WRITE) }.unwrap();
+        (Arc::new(made), page)
+    }
+
+    fn stands_over_its_tables<const BOUND: bool>() {
+        let (compartment, _page) = with_a_page::<BOUND>();
+        for _ in 0..3 {
+            assert!(compartment.rest(Duration::ZERO).unwrap());
+            // Other host threads look whether it may rest and fold while one wakes it.
+            let other = compartment.clone();
+            MEANWHILE.set(Some(Box::new(move || {
+                assert!(!other.rest(Duration::ZERO).unwrap());
+                other.fold();
+            })));
+            let awake = compartment.awake().unwrap();
+            assert!(MEANWHILE.take().is_none());
+            // The partition is given the tables' memory at the first touch, and never again.
+            let partition = compartment.partition();
+            let given = compartment.attach_late(partition.as_ref().unwrap(), TABLES_AT);
+            assert_eq!(given, Ok(Some(true)));
+            assert!(!unfolded(&compartment), "it was given what the tables left");
+            compartment.fold();
+            assert!(!unfolded(&compartment), "folded while a partition has them");
+            drop((partition, awake));
+        }
+    }
+
+    #[test]
+    fn nfr1_no_partition_stands_over_folded_tables() {
+        stands_over_its_tables::<false>();
+        // And where a processor answers only the host thread that made it.
+        stands_over_its_tables::<true>();
+    }
+
+    #[test]
+    fn nfr1_what_a_change_unfolded_is_folded_without_taking_a_woken_partition_down() {
+        let (compartment, _page) = with_a_page::<false>();
+        assert!(compartment.rest(Duration::ZERO).unwrap());
+        compartment.detach_part(1 << 30, PAGE);
+        compartment.fold();
+        assert!(unfolded(&compartment), "it still rested");
+
+        // A thread wakes it between the change and the folding.
+        drop(compartment.awake().unwrap());
+        let made = MADE.get();
+        compartment.fold();
+        assert!(!compartment.rests());
+        drop(compartment.awake().unwrap());
+        assert_eq!(MADE.get(), made, "the partition was made again");
     }
 }
