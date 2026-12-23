@@ -297,7 +297,8 @@ impl KernelLauncher {
             data_disk: data_disk_key.is_some(),
         });
 
-        let container = Container::open_for(KERNEL_CONTAINER, &crate::service::local_user())
+        // The agent is the user's own program, so the sandbox is for this process's user.
+        let container = Container::open(KERNEL_CONTAINER)
             .map_err(|why| format!("the sandbox for Android could not be made: {why}"))?;
         let admit = |folder: &Path, writing: bool| {
             match writing {
