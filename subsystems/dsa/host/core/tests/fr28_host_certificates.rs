@@ -105,6 +105,8 @@ impl GuestLauncher for FakeLauncher {
         self.0.set(None);
         Ok(())
     }
+
+    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
 }
 
 /// A host trust store in memory: what the stores hold, with the roots the operating system

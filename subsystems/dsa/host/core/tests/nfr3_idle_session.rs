@@ -136,6 +136,8 @@ impl GuestLauncher for TellingLauncher {
     fn keeps_window_manager(&self) -> bool {
         self.0.lock().keeps_window_manager
     }
+
+    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
 }
 
 fn session(launcher: TellingLauncher, config: SessionConfig) -> (Session, MemoryConnector) {

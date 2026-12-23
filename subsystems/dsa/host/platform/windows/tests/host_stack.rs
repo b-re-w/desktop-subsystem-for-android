@@ -42,6 +42,8 @@ impl GuestLauncher for FakeVm {
         self.slot.set(None);
         Ok(())
     }
+
+    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
 }
 
 /// Where "the guest" reaches the host: the connector of each binding, and the secret the

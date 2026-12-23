@@ -40,6 +40,8 @@ impl GuestLauncher for SharingLauncher {
             length: DEFAULT_REGION_BYTES,
         }]
     }
+
+    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
 }
 
 /// The secret of the boot, once the session has started the guest.

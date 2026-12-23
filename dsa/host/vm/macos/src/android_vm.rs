@@ -511,6 +511,9 @@ impl MacVmLauncher {
 }
 
 impl GuestLauncher for MacVmLauncher {
+    /// The VM's kernel was given the volume's numbers at its start and asks the host nothing.
+    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
+
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         if self.slot.get().is_some() {
             return Err("Android's VM is already running".into());

@@ -696,6 +696,7 @@ const DEVICE_REFUSED: &str = "Android did not start with the device it comes thr
                               would not let the service host the VM's devices (0x80070032))";
 
 impl dsa_host_core::session::GuestLauncher for DeviceRefusedLauncher {
+    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
     fn start(&mut self, _: &dsa_protocol::auth::BootSecret) -> Result<(), String> {
         Ok(())
     }
@@ -793,6 +794,7 @@ const FIXED_INSTEAD: &str = "Android did not start with the device it comes thro
                              size instead";
 
 impl dsa_host_core::session::GuestLauncher for FixedRegionsLauncher {
+    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
     fn start(&mut self, _: &dsa_protocol::auth::BootSecret) -> Result<(), String> {
         Ok(())
     }

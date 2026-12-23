@@ -182,6 +182,9 @@ pub struct KernelLauncher {
 
 struct Running {
     kernel: Arc<Contained>,
+    /// The folder of the user's disk, whose volume `volume_watch` watches once Android has booted.
+    user_folder: Option<PathBuf>,
+    volume_watch: Option<crate::volume_watch::VolumeWatch>,
     /// What opens the files of the user's shared folders for the kernel, as long as it runs.
     _sharing: Option<KernelSharing>,
     /// What makes the user's sign-in for a proxy that asks for it, as long as the kernel runs.
@@ -191,6 +194,12 @@ struct Running {
     _reachable: Reachable,
     /// What lets the container into the folders it needs, taken back when this goes.
     _admitted: Admitted,
+}
+
+/// The folder of the user's disk among the `folders` a kernel is given.
+fn user_folder(folders: &[KernelFolder]) -> Option<PathBuf> {
+    let user = |folder: &&KernelFolder| folder.name == dsa_host_core::hosted_boot::USER_FOLDER;
+    folders.iter().find(user).map(|folder| folder.path.clone())
 }
 
 /// The folders a container was let into, which are closed to it again when this is dropped, but
@@ -599,6 +608,8 @@ impl KernelLauncher {
             .map_err(|why| format!("nothing could read the kernel's console: {why}"))?;
         Ok(Running {
             kernel,
+            user_folder: user_folder(&folders),
+            volume_watch: None,
             _sharing: sharing,
             _signing: signing,
             _reachable: reachable,
@@ -698,6 +709,22 @@ impl GuestLauncher for KernelLauncher {
 
     fn notify_exit(&mut self, exit: GuestExit) -> bool {
         self.record.notify_exit(&self.id, exit)
+    }
+
+    fn watch_disk_volume(&mut self, changed: dsa_host_core::host_volume::VolumeChanged) {
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        let Some(folder) = &running.user_folder else {
+            return;
+        };
+        match crate::volume_watch::VolumeWatch::start(folder, changed) {
+            Ok(watch) => running.volume_watch = Some(watch),
+            Err(why) => eprintln!(
+                "disk: the volume of Android's data cannot be watched, so Android sees a change \
+                 of its free space only at its own look, once a minute: {why}"
+            ),
+        }
     }
 
     fn diagnostics(&mut self) -> Option<String> {

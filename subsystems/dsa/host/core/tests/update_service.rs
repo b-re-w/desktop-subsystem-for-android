@@ -286,6 +286,8 @@ impl GuestLauncher for StoreLauncher {
             FailureSide::Guest
         }
     }
+
+    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
 }
 
 /// A session over the store, with an agent that connects whenever the guest is up.
@@ -536,6 +538,8 @@ impl GuestLauncher for VmEndsDuringBoot {
     fn failure_side(&mut self) -> FailureSide {
         FailureSide::from_ended_vm(self.host_ended_it, Some(true))
     }
+
+    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
 }
 
 /// A user's Android over `store` whose every boot ends as [`VmEndsDuringBoot`] says.
@@ -1426,6 +1430,8 @@ impl GuestLauncher for HostThenSilentGuest {
             FailureSide::Guest
         }
     }
+
+    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
 }
 
 #[test]
@@ -1509,6 +1515,8 @@ impl GuestLauncher for ImageWithoutInitrd {
     fn failure_side(&mut self) -> FailureSide {
         FailureSide::Host
     }
+
+    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
 }
 
 #[test]
@@ -1651,6 +1659,8 @@ impl GuestLauncher for KeyedVerifiedBoot {
     fn left_out(&self) -> Option<String> {
         self.left_out.clone()
     }
+
+    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
 }
 
 /// A user's Android over `store`, whose every start is checked by [`KeyedVerifiedBoot`], after
@@ -1997,6 +2007,8 @@ impl GuestLauncher for VirtualizationOff {
     fn host_virtualization(&mut self) -> dsa_host_core::host_virtualization::HostVirtualization {
         self.reading
     }
+
+    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
 }
 
 /// A user's Android over `store` on a computer whose virtualization is off, and which cannot

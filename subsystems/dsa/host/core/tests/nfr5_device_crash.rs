@@ -83,6 +83,8 @@ impl GuestLauncher for Launcher {
     fn left_out(&self) -> Option<String> {
         self.left_out.clone()
     }
+
+    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
 }
 
 /// What `dsa status` reads as the problem while a VM started by `launcher` runs.

@@ -874,6 +874,9 @@ impl LinuxVmLauncher {
 }
 
 impl GuestLauncher for LinuxVmLauncher {
+    /// The VM's kernel was given the volume's numbers at its start and asks the host nothing.
+    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
+
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         if let Some(mut vm) = self.vm.take() {
             // A VM left from an earlier start goes first; it has no secret this session knows.

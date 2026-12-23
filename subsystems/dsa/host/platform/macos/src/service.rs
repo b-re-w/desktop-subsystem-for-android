@@ -854,6 +854,7 @@ mod tests {
     struct NoGuest;
 
     impl GuestLauncher for NoGuest {
+        fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
         fn start(&mut self, _: &BootSecret) -> Result<(), String> {
             Err("this test starts no Android".into())
         }

@@ -327,6 +327,8 @@ impl GuestLauncher for Launcher {
         self.0.set(None);
         Ok(())
     }
+
+    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
 }
 
 struct Guest {

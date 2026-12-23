@@ -37,6 +37,8 @@
 //! that kernel lends, and [`print_documents_link`] where the print dialog's program takes the
 //! memory of each printed document.
 //!
+//! `volume_watch` (on macOS) says when the volume of the user's Android data changed.
+//!
 //! [`socket_starts`] tells a client of the local API when the service begins listening, by the
 //! socket appearing in its folder.
 
@@ -76,6 +78,8 @@ pub mod stack_tray;
 pub mod user_link;
 #[cfg(target_os = "linux")]
 pub mod users;
+#[cfg(target_os = "macos")]
+pub mod volume_watch;
 pub use dsa_host_vm::vhdx_to_raw as vhdx;
 #[cfg(unix)]
 pub mod wake;

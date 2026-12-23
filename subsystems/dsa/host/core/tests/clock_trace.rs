@@ -29,6 +29,8 @@ impl GuestLauncher for Guest {
         self.0.set(None);
         Ok(())
     }
+
+    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
 }
 
 /// A host clock that moves on 2 ms each time it is read, from 1000 ms.

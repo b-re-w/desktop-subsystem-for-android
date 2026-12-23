@@ -34,6 +34,8 @@ impl GuestLauncher for Launcher {
         self.secret.set(None);
         Ok(())
     }
+
+    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
 }
 
 /// The secret of the boot, once the session has started the guest.

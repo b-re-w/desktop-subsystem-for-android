@@ -63,6 +63,8 @@ impl GuestLauncher for Guest {
     fn vm_id(&self) -> Option<String> {
         Some("6d3a1f2e-0b6c-4c1e-9a55-3f0e7d1c2b4a".into())
     }
+
+    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
 }
 
 /// Remembers which apps' window programs the window manager asked to start.

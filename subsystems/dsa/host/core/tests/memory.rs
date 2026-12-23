@@ -63,6 +63,8 @@ impl GuestLauncher for Guest {
     fn vm_id(&self) -> Option<String> {
         Some("6a5f2a1e-0000-4000-8000-000000000001".into())
     }
+
+    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
 }
 
 /// The host side as a platform would measure it, recording what it was asked.
