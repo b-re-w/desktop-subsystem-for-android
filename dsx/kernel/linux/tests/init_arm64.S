@@ -248,6 +248,10 @@
  * In a time namespace that began a thousand seconds later, the vDSO and the system call both say
  * so. The program says what each way to read the time took.
  *
+ * Then it checks memory a driver gives: 55. the kernel puts all pages of an io_uring's entries in
+ * the program's tables when they are mapped. The program reads and writes each, and they come to it
+ * many at a time: an eighth as many faults as pages at most.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -364,6 +368,7 @@
 .equ	SYS_execve, 221
 .equ	SYS_mmap, 222
 .equ	SYS_mprotect, 226
+.equ	SYS_io_uring_setup, 425
 .equ	SYS_msync, 227
 .equ	SYS_madvise, 233
 .equ	SYS_perf_event_open, 241
@@ -564,6 +569,12 @@
 #define MOST_FAULTS	(INHERITED / 4)
 /* Where a process's own count of faults is in what getrusage writes. */
 #define USAGE_FAULTS	64
+/* The fifty-fifth check: the entries of the ring, the pages they take, and where they are. */
+#define RING_ENTRIES	4096
+#define RING_PAGES	64
+#define RING_SIZE	(RING_PAGES * PAGE)
+#define RING_PLACE	0x10000000
+#define MOST_RING_FAULTS	(RING_PAGES / 8)
 #define USAGE_SIZE	144
 #define READ_WRITE	3
 /* The thirty-eighth check: how often memory comes and goes, and how much each time. */
@@ -8265,6 +8276,48 @@ render_done:
 	mov	x2, #(time_agrees_end - time_agrees)
 	call_kernel write
 
+	mov	w9, #55
+	str_at	w9, check_now
+	/* 55. The ring's entries, each page read and then written. */
+	mov	x0, #RING_ENTRIES
+	addr	x1, ring_about
+	call_kernel io_uring_setup
+	mov	w19, #120
+	tbnz	x0, #63, check_failed
+	mov	x23, x0
+	mov	x0, #0
+	mov	x1, #RING_SIZE
+	mov	x2, #READ_WRITE
+	mov	x3, #1			/* MAP_SHARED */
+	mov	x4, x23
+	mov	x5, #RING_PLACE
+	call_kernel mmap
+	mov	w19, #121
+	cmn	x0, #4095
+	b.hs	check_failed
+	mov	x24, x0
+	bl	faults
+	mov	x25, x22
+	mov	x9, #0
+	mov	w10, #1
+	mov	w19, #122
+1:	ldrb	w11, [x24, x9]
+	cbnz	w11, check_failed
+	strb	w10, [x24, x9]
+	add	x9, x9, #PAGE
+	cmp	x9, #RING_SIZE
+	b.lo	1b
+	bl	faults
+	sub	x22, x22, x25
+	mov	w19, #123
+	cmp	x22, #MOST_RING_FAULTS
+	b.hi	check_failed
+	mov	x0, x24
+	mov	x1, #RING_SIZE
+	call_kernel munmap
+	mov	x0, x23
+	call_kernel close
+
 	mov	x0, #1
 	addr	x1, line
 	ldr	x2, =(line_end - line)
@@ -10156,6 +10209,9 @@ data_step:
 	.skip	8
 failure_room:
 	.skip	128
+/* What io_uring_setup is asked, and says: struct io_uring_params. */
+ring_about:
+	.skip	120
 usage:
 	.skip	USAGE_SIZE
 seen:

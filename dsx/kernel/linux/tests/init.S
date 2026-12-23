@@ -240,6 +240,10 @@
  * kernel lets it, and works from there. In a time namespace that began a thousand seconds later,
  * the vDSO and the system call both say so. The program says what each way to read the time took.
  *
+ * Then it checks memory a driver gives: 55. the kernel puts all pages of an io_uring's entries in
+ * the program's tables when they are mapped. The program reads and writes each, and they come to it
+ * many at a time: an eighth as many faults as pages at most.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -462,6 +466,12 @@
 #define MOST_FAULTS	(INHERITED / 4)
 /* Where a process's own count of faults is in what getrusage writes. */
 #define USAGE_FAULTS	64
+/* The fifty-fifth check: the entries of the ring, the pages they take, and where they are. */
+#define RING_ENTRIES	4096
+#define RING_PAGES	64
+#define RING_SIZE	(RING_PAGES * PAGE)
+#define RING_PLACE	0x10000000
+#define MOST_RING_FAULTS	(RING_PAGES / 8)
 #define USAGE_SIZE	144
 #define READ_WRITE	3
 /* The thirty-eighth check: how often memory comes and goes, and how much each time. */
@@ -4552,6 +4562,51 @@ render_done:
 	movl	$1, %edi
 	leaq	time_agrees(%rip), %rsi
 	movl	$(time_agrees_end - time_agrees), %edx
+	syscall
+
+	movl	$55, check_now(%rip)
+	/* 55. The ring's entries, each page read and then written. */
+	movl	$425, %eax		/* io_uring_setup */
+	movl	$RING_ENTRIES, %edi
+	leaq	ring_about(%rip), %rsi
+	syscall
+	movl	$120, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r13
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$RING_SIZE, %esi
+	movl	$READ_WRITE, %edx
+	movl	$1, %r10d		/* MAP_SHARED */
+	movq	%r13, %r8
+	movl	$RING_PLACE, %r9d
+	syscall
+	movl	$121, %ebx
+	cmpq	$-4095, %rax
+	jae	check_failed
+	movq	%rax, %r14
+	call	faults
+	movq	%r12, %r15
+	xorl	%ecx, %ecx
+	movl	$122, %ebx
+1:	cmpb	$0, (%r14,%rcx)
+	jne	check_failed
+	movb	$1, (%r14,%rcx)
+	addq	$PAGE, %rcx
+	cmpq	$RING_SIZE, %rcx
+	jb	1b
+	call	faults
+	subq	%r15, %r12
+	movl	$123, %ebx
+	cmpq	$MOST_RING_FAULTS, %r12
+	ja	check_failed
+	movl	$11, %eax		/* munmap */
+	movq	%r14, %rdi
+	movl	$RING_SIZE, %esi
+	syscall
+	movl	$3, %eax		/* close */
+	movq	%r13, %rdi
 	syscall
 
 	movl	$1, %eax		/* write */
@@ -9955,6 +10010,9 @@ data_free_after:
 	.skip	8
 failure_room:
 	.skip	128
+/* What io_uring_setup is asked, and says: struct io_uring_params. */
+ring_about:
+	.skip	120
 usage:
 	.skip	USAGE_SIZE
 seen:
