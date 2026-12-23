@@ -57,7 +57,7 @@ unsafe impl Send for Section {}
 unsafe impl Sync for Section {}
 
 impl Section {
-    pub(crate) fn create(len: u64, room: u64) -> Result<Self> {
+    pub(crate) fn create(len: u64, room: u64, block: u64) -> Result<Self> {
         let host_page = mach::host_page();
         if len % host_page != 0 || room % host_page != 0 {
             return Err(Error::new(
@@ -79,7 +79,7 @@ impl Section {
             // its first touch.
             ready: Some((0..parts).map(|_| AtomicU64::new(u64::MAX)).collect()),
         };
-        section.view = section.map(MOST)?;
+        section.view = section.map(MOST, Some(block))?;
         if room != 0 {
             let words = (room / VIEW) as usize * 8;
             // SAFETY: a new mapping anywhere the host chooses, of pages that read as zeros.
@@ -121,13 +121,18 @@ impl Section {
             groups: None,
             ready: None,
         };
-        section.view = section.map(READ_WRITE)?;
+        section.view = section.map(READ_WRITE, None)?;
         Ok(section)
     }
 
-    /// Maps the entries for the pool's length, with the room behind them reaching nothing.
-    fn map(&self, most: i32) -> Result<*mut u8> {
-        let view = mach::reserve((self.len + self.room) as u64)?;
+    /// Maps the entries for the pool's length, with the room behind them reaching nothing: at a
+    /// multiple of `block` for the maker, and anywhere for a process that opens the pool.
+    fn map(&self, most: i32, block: Option<u64>) -> Result<*mut u8> {
+        let len = (self.len + self.room) as u64;
+        let view = match block {
+            Some(block) => mach::reserve_aligned(len, block)?,
+            None => mach::reserve(len)?,
+        };
         // SAFETY: the range was taken above for this, and nothing else uses it.
         let mapped =
             unsafe { mach::map_entries(view, &self.entries, self.len as u64, READ_WRITE, most) };

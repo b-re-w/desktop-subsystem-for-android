@@ -242,6 +242,29 @@ pub(crate) fn reserve(len: u64) -> Result<*mut u8> {
     Ok(at.cast())
 }
 
+/// `len` bytes that reach nothing ([`reserve`]), at a multiple of `block`, which is a power of
+/// two and whole pages of the host's.
+pub(crate) fn reserve_aligned(len: u64, block: u64) -> Result<*mut u8> {
+    // The host aligns to its own page only, so a block more is taken, and what is before and
+    // after the aligned part is let go of.
+    let whole = len
+        .checked_add(block)
+        .ok_or_else(|| Error::from(ErrorKind::OutOfMemory))?;
+    let taken = reserve(whole)?;
+    let before = (taken as u64).next_multiple_of(block) - taken as u64;
+    // SAFETY: inside the range taken above, which is a block longer than what is kept.
+    let at = unsafe { taken.add(before as usize) };
+    // SAFETY: both ends are of the range taken above, and nothing uses them. `before` is less
+    // than a block, so the second is never empty.
+    unsafe {
+        if before != 0 {
+            libc::munmap(taken.cast(), before as usize);
+        }
+        libc::munmap(at.add(len as usize).cast(), (block - before) as usize);
+    }
+    Ok(at)
+}
+
 /// Has the `len` bytes at `at` reach nothing, in place of what was there.
 ///
 /// # Safety
