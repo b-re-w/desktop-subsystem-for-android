@@ -530,11 +530,10 @@ impl Container {
         start.lpAttributeList = attributes;
         // A program started as a user from a service would get the service's window station,
         // which the user may not open: its user32 then fails to start (0xC0000142) before it
-        // runs anything. It gets the user's interactive desktop instead.
-        let mut desktop: Vec<u16> = "winsta0\\default"
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
+        // runs anything. The interactive desktop of the service's session (`winsta0`) is closed to
+        // users too, and the user's own is in another session. With an empty name Windows gives
+        // the program a window station and a desktop of the user it runs as.
+        let mut desktop = [0u16];
         if user.is_some() {
             start.StartupInfo.lpDesktop = desktop.as_mut_ptr();
         }
