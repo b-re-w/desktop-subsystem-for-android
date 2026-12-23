@@ -61,13 +61,6 @@ typedef struct {
 	 */
 	struct xarray *views;
 #endif
-#ifdef CONFIG_HOSTED_ARM64
-	/*
-	 * Where the page is that a signal's handler returns through when its program named no
-	 * way back (kernel/signal_arm64.c).
-	 */
-	unsigned long sigpage;
-#endif
 } mm_context_t;
 
 /* The pages of memory a space is given for the host's use: 2 to this power. */
