@@ -11584,6 +11584,84 @@ class TerminalImageTests(unittest.TestCase):
         self.assertFalse([line for line in rules if "typepermissive" in line or "typetransition" in line])
         self.assertEqual(re.findall(r"\(type\s+(\S+)\)", "\n".join(rules)), ["dsa_shell_prop"])
 
+    # What each release's own sources say of what the shell host rests on, read at the commits
+    # framework-lock.json pins: the names of the groups (system/core's
+    # android_filesystem_config.h), the policy's types and attributes (system/sepolicy's public
+    # folder), and the one program init enters the shell domain by (private/init.te's
+    # domain_trans(init, shell_exec, shell)). None of it differs between the processors.
+    PLATFORM_BY_ANDROID = {
+        release: {
+            "groups": {"shell", "adb", "log", "input", "inet", "net_bt", "net_bt_admin", "sdcard_r",
+                       "sdcard_rw", "net_bw_stats", "readproc", "uhid", "ext_data_rw", "ext_obb_rw",
+                       "readtracefs"},
+            # adb shell's groups, from the adb daemon's main.cpp.
+            "adb_shell": ["adb", "log", "input", "inet", "net_bt", "net_bt_admin", "sdcard_r", "sdcard_rw",
+                          "net_bw_stats", "readproc", "uhid", "ext_data_rw", "ext_obb_rw", "readtracefs"],
+            "policy": {"shell", "vendor_init", "property_type", "vendor_property_type"},
+            "shell_entry": "/system/bin/sh",
+        }
+        for release in ("16", "17")
+    }
+
+    def test_fr46_the_shell_host_fits_every_android_release_and_processor(self):
+        # init refuses a service that names a group the release does not have, and a rule naming
+        # a type it does not declare stops its whole policy compiling.
+        supported = json.loads((self.HERE.parents[1] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.PLATFORM_BY_ANDROID),
+                         sorted(str(m) for m in supported["supported_majors"]),
+                         "give every supported Android release its names here")
+        rc = (self.HERE / "dsa-channeld.rc").read_text()
+        start = rc.index("service dsa_shell ")
+        service = [line.split() for line in rc[start:rc.index("\n\n", start)].splitlines()]
+        groups = next(words[1:] for words in service if words[0] == "group")
+        rules = "\n".join(line for line in self.POLICY.splitlines() if not line.startswith(";"))
+        own = "\n".join(path.read_text() for path in (self.HERE / "sepolicy").glob("*.cil"))
+        declared = set(re.findall(r"\(type\s+(\S+)\)", own))
+        named = {name for rule in re.findall(r"\(allow\s+(\S+)\s+(\S+)", rules) for name in rule}
+        named |= set(re.findall(r"\(typeattributeset\s+(\S+)", rules))
+        for release, platform in self.PLATFORM_BY_ANDROID.items():
+            for arch in make_image.ARCHES:
+                with self.subTest(android=release, arch=arch):
+                    self.assertLessEqual(set(groups), platform["groups"])
+                    self.assertEqual(groups, ["shell"] + platform["adb_shell"])
+                    self.assertLessEqual(named - declared, platform["policy"])
+                    self.assertEqual(service[0][2], platform["shell_entry"])
+                    # The service and its policy name no processor: both images carry the same.
+                    for name in make_image.ARCHES:
+                        self.assertNotIn(name, " ".join(sum(service, [])) + rules)
+
+    def test_fr46_every_release_and_processors_image_carries_the_shell_host(self):
+        for release in self.PLATFORM_BY_ANDROID:
+            for arch in make_image.ARCHES:
+                with self.subTest(android=release, arch=arch), tempfile.TemporaryDirectory() as tmp:
+                    source = Path(tmp) / "target-files.zip"
+                    with zipfile.ZipFile(source, "w") as archive:
+                        archive.writestr("SYSTEM/build.prop", f"ro.build.version.release={release}\n")
+                        archive.writestr("SYSTEM/etc/selinux/plat_sepolicy.cil",
+                                         "(type init)\n(type shell)\n(type vendor_init)\n")
+                        archive.writestr("SYSTEM/etc/selinux/plat_file_contexts",
+                                         "/system/bin/sh u:object_r:shell_exec:s0\n")
+                        archive.writestr("VENDOR/etc/selinux/vendor_file_contexts",
+                                         "/vendor/bin/sh u:object_r:vendor_shell_exec:s0\n")
+                        archive.writestr("META/file_contexts.bin", b"\x8a\xff\x7c\xf9 compiled")
+                        archive.writestr("META/filesystem_config.txt", "system/bin/sh 0 0 755 capabilities=0x0\n")
+                        archive.writestr("META/vendor_filesystem_config.txt",
+                                         "vendor/bin/sh 0 2000 755 capabilities=0x0\n")
+                    daemon = Path(tmp) / "dsa-channeld"
+                    daemon.write_bytes(b"\x7fELF\x02\x01" + bytes(12)
+                                       + struct.pack("<H", make_image.ARCHES[arch]["elf_machine"]) + bytes(44))
+                    modified = Path(tmp) / "modified.zip"
+                    make_image.modify(source, modified, channeld=daemon, arch=arch)
+                    with zipfile.ZipFile(modified) as image:
+                        policy = image.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
+                        scripts = "".join(image.read(name).decode() for name in image.namelist()
+                                          if name.endswith("dsa-channeld.rc"))
+                        self.assertEqual(image.read("VENDOR/bin/dsa-channeld"), daemon.read_bytes())
+                    self.assertIn("service dsa_shell /system/bin/sh ", scripts)
+                    self.assertEqual(policy.count("(type dsa_shell_prop)"), 1)
+                    self.assertIn("connectto", make_image._allowed(policy, "shell", "dsa_channeld",
+                                                                   "unix_stream_socket"))
+
     def test_fr46_only_the_daemon_starts_the_shell_host(self):
         setters = re.findall(r"\(allow\s+(\S+)\s+dsa_shell_prop\s+\(property_service", self.POLICY)
         self.assertEqual(setters, ["dsa_channeld"])
