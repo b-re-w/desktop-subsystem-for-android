@@ -110,6 +110,20 @@ ifdef CONFIG_MEMORY_HOTREMOVE
 LDFLAGS_vmlinux += --wrap=offline_pages
 endif
 
+# A page the host has no memory for never leaves the allocator: every function of it that gives
+# pages to other files is mm/refused.c's first, which says there what the list is.
+LDFLAGS_vmlinux += --wrap=__alloc_frozen_pages_noprof --wrap=__alloc_pages_noprof \
+		   --wrap=__folio_alloc_noprof --wrap=get_free_pages_noprof \
+		   --wrap=get_zeroed_page_noprof --wrap=alloc_pages_exact_noprof \
+		   --wrap=alloc_pages_exact_nid_noprof --wrap=alloc_pages_bulk_noprof \
+		   --wrap=alloc_frozen_pages_nolock_noprof --wrap=alloc_pages_nolock_noprof
+ifdef CONFIG_CONTIG_ALLOC
+LDFLAGS_vmlinux += --wrap=alloc_contig_range_noprof --wrap=alloc_contig_pages_noprof
+endif
+ifdef CONFIG_MIGRATION
+LDFLAGS_vmlinux += --wrap=migrate_pages
+endif
+
 # Free blocks that page reporting takes off the allocator's lists, and puts back, are counted in
 # mm/report.c, so that an allocation which finds no memory waits for them.
 ifdef CONFIG_PAGE_REPORTING

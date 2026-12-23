@@ -7,7 +7,7 @@
 #![cfg(all(windows, target_arch = "x86_64"))]
 
 use dsx_memory::{Access, Change, Pool, PAGE};
-use dsx_process::kernel::Guest;
+use dsx_process::kernel::{Ends, Guest};
 use dsx_syscall::x86_64::{FRAME_FS_BASE, FRAME_RFLAGS, FRAME_RIP};
 use dsx_syscall::{Call, Compartment, Frame, Reply, Request};
 use std::path::Path;
@@ -628,6 +628,48 @@ fn fr48_a_guest_process_ends_when_the_kernel_side_lets_go_of_it() {
         Ok(None),
         "the guest process outlived the kernel's side"
     );
+}
+
+/// The host has a process's memory back only when the process is gone, which is after the kernel let
+/// go of it. The kernel that waits for memory hears of it then, and knows until then that some is
+/// on its way.
+#[test]
+fn nfr2_the_kernel_hears_when_a_process_it_let_go_of_has_ended() {
+    if !hypervisor() {
+        return;
+    }
+    let ends = Arc::new(Ends::default());
+    let (send, told) = std::sync::mpsc::channel();
+    let seen = Arc::downgrade(&ends);
+    ends.tell(Box::new(move || {
+        let _ = send.send(seen.upgrade().map(|ends| ends.leaving()));
+    }));
+    let start = || {
+        let pool = Arc::new(Pool::create(4 * PAGE).unwrap());
+        pool.commit(0, 2 * PAGE).unwrap();
+        let guest = Guest::start(Path::new(HOST), &pool, 0, 2).unwrap();
+        let guest = guest.counted(&ends);
+        started(guest.channel.next());
+        guest
+    };
+    let soon = std::time::Duration::from_secs(10);
+
+    // The kernel lets go of one that runs.
+    let guest = start();
+    assert!(!ends.leaving(), "a process that runs is on no way out");
+    drop(guest);
+    assert_eq!(told.recv_timeout(soon), Ok(Some(false)));
+
+    // One ends by itself, and is let go of when it is gone.
+    let guest = start();
+    guest.channel.reply(Reply::Exit(0));
+    assert_eq!(told.recv_timeout(soon), Ok(Some(false)));
+    drop(guest);
+    assert!(
+        !ends.leaving(),
+        "a process that had ended is still waited for"
+    );
+    assert!(told.try_recv().is_err(), "one end was told twice");
 }
 
 #[test]

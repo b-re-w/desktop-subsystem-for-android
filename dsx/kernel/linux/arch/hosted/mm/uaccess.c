@@ -18,12 +18,15 @@
 #include <asm/futex.h>
 #include <asm/host.h>
 #include <asm/own.h>
+#include <asm/refused.h>
 
 /* A page of the current process, held for the kernel to use: see hold_page(). */
 struct held {
 	void *at;
 	/* The page's bytes are in the process's own memory, not at `at`. */
 	bool elsewhere;
+	/* It is to be in the kernel's, and the host has no memory for it: see no_room(). */
+	bool refused;
 	spinlock_t *lock;
 	unsigned long interrupts;
 };
@@ -55,6 +58,7 @@ static bool hold_page_of(struct mm_struct *mm, struct held *held, unsigned long 
 	pte_t pte;
 
 	held->lock = NULL;
+	held->refused = false;
 	if (!mm)
 		return false;
 	local_irq_save(held->interrupts);
@@ -104,8 +108,10 @@ found:
 	if (!pfn_valid(pte_pfn(pte)))
 		goto absent;
 	held->at = pfn_to_virt(pte_pfn(pte));
-	if (bring)
-		hosted_page_here(held->at);
+	if (bring && !hosted_page_bring(held->at)) {
+		held->refused = true;
+		goto absent;
+	}
 	held->elsewhere = !bring && hosted_page_elsewhere(held->at);
 	return true;
 absent:
@@ -125,6 +131,21 @@ static void let_go(struct held *held)
 	if (held->lock)
 		spin_unlock(held->lock);
 	local_irq_restore(held->interrupts);
+}
+
+/*
+ * A page that was let go of had to come into the kernel's memory, and the host had none for it.
+ * True when it may have now, and the caller is to look again. Who may not wait hears of a fault,
+ * as of a page that is not there, and comes back once a work item has made room.
+ */
+static bool no_room(struct hosted_refusal *refusal)
+{
+	if (faulthandler_disabled() || !preemptible() || rcu_preempt_depth()) {
+		hosted_refused_ask(true);
+		return false;
+	}
+	/* The caller may hold what writing files out needs. */
+	return hosted_refusal_step(GFP_NOIO, 0, refusal);
 }
 
 enum { FROM_USER, TO_USER, CLEAR_USER };
@@ -215,7 +236,10 @@ static bool reached(struct held *page, unsigned long offset, void *kernel, unsig
 
 	if (hosted_host->page_reach(at, bytes, count, what != FROM_USER))
 		return true;
-	hosted_page_here(page->at);
+	if (!hosted_page_bring(page->at)) {
+		page->refused = true;
+		return false;
+	}
 	if (what == FROM_USER)
 		return copied(kernel, page->at + offset, count);
 	return copied(page->at + offset, bytes, count);
@@ -226,6 +250,7 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 				int what)
 {
 	bool write = what != FROM_USER;
+	struct hosted_refusal refusal = {};
 
 	/* A tag in the address (ARM64's top byte) is no part of where the memory is. */
 	address = untagged_addr(address);
@@ -250,6 +275,8 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 		else
 			done = copied(page.at + offset, page_address(ZERO_PAGE(0)), now);
 		let_go(&page);
+		if (page.refused && no_room(&refusal))
+			continue;
 		if (!done)
 			break;
 		address += now;
@@ -283,7 +310,8 @@ unsigned long __clear_user(void __user *to, unsigned long count)
 /*
  * Has the waiting guest thread do the operation on a word of its process's own page, in its
  * process's memory: the page stays where it is, the process's alone. False when the page is the
- * kernel's, or the thread did not; the page is then brought, and the kernel does it.
+ * kernel's, or the thread did not; the page is then brought, and the kernel does it, unless the
+ * host has no memory for that (`refused`).
  */
 static bool word_there(struct held *page, unsigned long address, unsigned long op, u32 operand,
 		       u32 expected, u32 *old)
@@ -295,8 +323,10 @@ static bool word_there(struct held *page, unsigned long address, unsigned long o
 		return false;
 	done = thread ? hosted_host->user_word(thread, address, op, operand, expected) : 0;
 	if (!(done >> 32)) {
-		hosted_page_here(page->at);
-		page->elsewhere = false;
+		if (hosted_page_bring(page->at))
+			page->elsewhere = false;
+		else
+			page->refused = true;
 		return false;
 	}
 	*old = (u32)done;
@@ -317,11 +347,18 @@ int futex_atomic_cmpxchg_inatomic(u32 *uval, u32 __user *uaddr, u32 oldval, u32 
 		*uval = old;
 		return 0;
 	}
+	if (page.refused)
+		goto refused;
 	if (hosted_try_cmpxchg(page.at + offset_in_page(address), &oldval, newval))
 		error = -EIO;
 	let_go(&page);
 	*uval = oldval;
 	return error;
+refused:
+	let_go(&page);
+	/* The caller has the page brought in and tries again. */
+	no_room(&(struct hosted_refusal){});
+	return -EFAULT;
 }
 
 static int futex_result(int op, u32 old, u32 oparg, u32 *new)
@@ -362,6 +399,8 @@ int arch_futex_atomic_op_inuser(int op, u32 oparg, int *oval, u32 __user *uaddr)
 		*oval = held;
 		return 0;
 	}
+	if (page.refused)
+		goto refused;
 	/* The first try is right only for a word of 0, and says what the word holds. */
 	do {
 		expected = held;
@@ -372,6 +411,10 @@ int arch_futex_atomic_op_inuser(int op, u32 oparg, int *oval, u32 __user *uaddr)
 	let_go(&page);
 	*oval = held;
 	return error;
+refused:
+	let_go(&page);
+	no_room(&(struct hosted_refusal){});
+	return -EFAULT;
 unknown:
 	let_go(&page);
 	return -ENOSYS;

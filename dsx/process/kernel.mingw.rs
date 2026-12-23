@@ -18,6 +18,7 @@ use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::ptr::null;
+use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Instant;
 use windows_sys::Win32::Foundation::HANDLE;
@@ -41,6 +42,8 @@ pub struct Guest {
     /// The pieces of the pool the process was given ([`Guest::give_piece`]): where each is, and
     /// its number in the kernel's process ([`Pool::piece`]).
     pieces: Mutex<BTreeMap<u64, u64>>,
+    /// Counts the process among those the kernel let go of from when this goes until it ended.
+    _left: Option<LetGo>,
     /// The process lives while this does: it ends when the kernel's side drops it, and when
     /// the kernel's process ends, however that happens.
     _tie: Tie,
@@ -52,6 +55,69 @@ pub struct Guest {
     watch: Watch,
     /// How long each step of its start took ([`crate::guests::Process::start_steps`]).
     steps: String,
+}
+
+/// The host processes of guest processes that the kernel let go of and that have not ended yet: the
+/// host has their memory back only then.
+#[derive(Default)]
+pub struct Ends {
+    /// Below 0 for a moment when a process ends as the kernel lets go of it.
+    leaving: AtomicI64,
+    told: Mutex<Option<Arc<Told>>>,
+}
+
+type Told = dyn Fn() + Send + Sync;
+
+impl Ends {
+    /// Whether one is on its way out.
+    pub fn leaving(&self) -> bool {
+        self.leaving.load(Ordering::Acquire) > 0
+    }
+
+    /// Calls `told` each time a process is gone, in place of what was given before.
+    pub fn tell(&self, told: Box<dyn Fn() + Send + Sync>) {
+        *locked(&self.told) = Some(told.into());
+    }
+}
+
+/// How far the end of one process is, as [`Ends`] counts it.
+struct Ending {
+    ends: Arc<Ends>,
+    state: AtomicU8,
+}
+
+impl Ending {
+    const RUNS: u8 = 0;
+    const LET_GO: u8 = 1;
+    const ENDED: u8 = 2;
+
+    fn ended(&self) {
+        if self.state.swap(Self::ENDED, Ordering::AcqRel) == Self::LET_GO {
+            self.ends.leaving.fetch_sub(1, Ordering::AcqRel);
+        }
+        let told = locked(&self.ends.told).clone();
+        if let Some(told) = told {
+            told();
+        }
+    }
+}
+
+/// The kernel's hold on a process, for the count of those it let go of.
+struct LetGo(Arc<Ending>);
+
+impl Drop for LetGo {
+    fn drop(&mut self) {
+        let Ending { ends, state } = &*self.0;
+        let was = state.compare_exchange(
+            Ending::RUNS,
+            Ending::LET_GO,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        if was.is_ok() {
+            ends.leaving.fetch_add(1, Ordering::AcqRel);
+        }
+    }
 }
 
 /// The time each step of a start takes, as one line of text.
@@ -95,6 +161,7 @@ struct Watched {
     child: Mutex<Child>,
     ended: Mutex<Option<Result<ExitStatus>>>,
     told: Condvar,
+    ending: Mutex<Option<Arc<Ending>>>,
 }
 
 impl Watch {
@@ -111,6 +178,7 @@ impl Watch {
             child: Mutex::new(child),
             ended: Mutex::new(None),
             told: Condvar::new(),
+            ending: Mutex::new(None),
         });
         let theirs = Arc::into_raw(watched.clone()).cast_mut().cast();
         // SAFETY: the callback takes back the reference given here, once.
@@ -162,7 +230,16 @@ unsafe extern "system" fn ended(
             channel.close();
         }
     }
-    *locked(&watched.ended) = Some(status);
+    // With the lock that [`Guest::counted`] looks with: either it finds the process ended, or this
+    // finds what counts it.
+    let ending = {
+        let mut ended = locked(&watched.ended);
+        *ended = Some(status);
+        locked(&watched.ending).take()
+    };
+    if let Some(ending) = ending {
+        ending.ended();
+    }
     watched.told.notify_all();
     // SAFETY: the wait is this callback's own and is not set again. The host frees it once
     // this callback returns.
@@ -228,11 +305,32 @@ impl Guest {
             pid,
             own_at,
             pieces: Mutex::new(BTreeMap::from([queue_piece])),
+            _left: None,
             _tie: tie,
             control: Control::new(control),
             stops,
             watch,
         })
+    }
+
+    /// The process, counted in `ends` from when the kernel lets go of it until it ended.
+    pub fn counted(mut self, ends: &Arc<Ends>) -> Self {
+        let ending = Arc::new(Ending {
+            ends: ends.clone(),
+            state: AtomicU8::new(Ending::RUNS),
+        });
+        let runs = {
+            let watched = &self.watch.0;
+            let ended = locked(&watched.ended);
+            if ended.is_none() {
+                *locked(&watched.ending) = Some(ending.clone());
+            }
+            ended.is_none()
+        };
+        if runs {
+            self._left = Some(LetGo(ending));
+        }
+        self
     }
 
     /// Reads the bytes of the process's own memory that stand for those from byte `at` of the
@@ -437,6 +535,10 @@ impl crate::guests::Process for Guest {
 
     fn own_write(&self, at: u64, _guest: u64, bytes: &[u8]) -> Result<()> {
         Guest::own_write(self, at, bytes)
+    }
+
+    fn own_have(&self, at: u64) -> Result<()> {
+        Guest::own_have(self, at)
     }
 
     fn give_file(&self, file: u32) -> Result<u32> {

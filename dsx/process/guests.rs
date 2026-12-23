@@ -154,6 +154,14 @@ pub trait Host: Send + Sync + 'static {
     /// for something, or a process ended. Called once, before any process starts, on a host
     /// whose threads run free.
     fn on_asked(&self, _asked: Box<dyn Fn() + Send + Sync>) {}
+
+    /// As [`Spaces::leaving`].
+    fn leaving(&self) -> bool {
+        false
+    }
+
+    /// As [`Spaces::on_ended`].
+    fn on_ended(&self, _ended: Box<dyn Fn() + Send + Sync>) {}
 }
 
 /// One guest process, as the kernel's process reaches it.
@@ -202,6 +210,13 @@ pub trait Process: Send + Sync + 'static {
 
     /// As [`Process::own_read`], writing `bytes` there.
     fn own_write(&self, at: u64, guest: u64, bytes: &[u8]) -> std::io::Result<()>;
+
+    /// Has the process's own page that stands for byte `at` of the pool be there, with what is in
+    /// it. An error when the host has no memory for it. On a host that refuses none there is
+    /// nothing to do.
+    fn own_have(&self, _at: u64) -> std::io::Result<()> {
+        Ok(())
+    }
 
     /// Gives the process the file that the kernel's process has as `file`
     /// ([`Host::file_at`]), and returns what the process calls it in a change.
@@ -353,6 +368,15 @@ pub trait Process: Send + Sync + 'static {
     fn renewed(&self) {}
 }
 
+/// How a thread touched an address: it wrote, it ran code there, or it read.
+fn touch(write: bool, execute: bool) -> Access {
+    Access {
+        read: !write && !execute,
+        write,
+        execute,
+    }
+}
+
 /// Why a thread left its code, as the kernel hears it, from the thread's `request`. It writes
 /// what the kernel reads of a call into `registers`, and what the thread is owed for its next
 /// run into `owed`.
@@ -381,11 +405,15 @@ fn left(request: Option<Request>, registers: &mut Registers, owed: &mut Owed) ->
             execute,
         }) => Left::Memory {
             address,
-            access: Access {
-                read: !write && !execute,
-                write,
-                execute,
-            },
+            access: touch(write, execute),
+        },
+        Some(Request::Refused {
+            address,
+            write,
+            execute,
+        }) => Left::Refused {
+            address,
+            access: touch(write, execute),
         },
         // An interrupt took it out, or one did a while ago and the thread had already
         // left for something else: the kernel looks at what waits and runs it again.
@@ -1839,6 +1867,12 @@ impl<H: Host> Spaces for Guests<H> {
         let Some(its) = self.space(space) else {
             return false;
         };
+        // The process could not go on without a page it is given in a change: where the host has
+        // no memory for it, the page stays the kernel's.
+        let there = locked(&its).guest.clone().map(|guest| guest.own_have(at));
+        if !matches!(there, Some(Ok(()))) {
+            return false;
+        }
         locked(&its).change(Change::Home {
             guest,
             pages: 1,
@@ -2459,6 +2493,14 @@ impl<H: Host> Spaces for Guests<H> {
         }
         let aways = self.aways.clone();
         self.host.on_asked(Box::new(move || aways.rung()));
+    }
+
+    fn leaving(&self) -> bool {
+        self.host.leaving()
+    }
+
+    fn on_ended(&self, ended: Box<dyn Fn() + Send + Sync>) {
+        self.host.on_ended(ended);
     }
 
     fn registers(&self, thread: u64, registers: &mut Registers) -> bool {
@@ -3358,6 +3400,22 @@ mod tests {
         assert_eq!(left_for(touched(false, false)), access(true, false, false));
         assert_eq!(left_for(touched(true, false)), access(false, true, false));
         assert_eq!(left_for(touched(false, true)), access(false, false, true));
+        // The kernel hears that the host refused the process memory, and of the same touch.
+        assert_eq!(
+            left_for(Request::Refused {
+                address: 0x1000,
+                write: true,
+                execute: false,
+            }),
+            Left::Refused {
+                address: 0x1000,
+                access: Access {
+                    read: false,
+                    write: true,
+                    execute: false,
+                },
+            }
+        );
         assert_eq!(
             left_for(Request::Fault { vector: 14 }),
             Left::Fault { vector: 14 }

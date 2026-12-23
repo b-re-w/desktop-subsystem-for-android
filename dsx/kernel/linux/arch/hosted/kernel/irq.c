@@ -18,6 +18,7 @@
 #include <asm/irq_regs.h>
 #include <asm/irqflags.h>
 #include <asm/ptrace.h>
+#include <asm/refused.h>
 #include <asm/stack.h>
 
 /*
@@ -92,6 +93,8 @@ static void hosted_irq_handle(unsigned long waiting, struct pt_regs *regs)
 		hosted_census_interrupt();
 	if (waiting & HOSTED_IRQ_FREEZE)
 		hosted_freeze_interrupt();
+	if (waiting & HOSTED_IRQ_ROOM)
+		hosted_room_came();
 
 	set_irq_regs(before);
 	irq_exit();

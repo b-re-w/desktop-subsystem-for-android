@@ -158,7 +158,7 @@ impl Asked {
             Request::Syscall(call) | Request::Broke { call, .. } => {
                 Asked::Call(call.number, call.arguments[0])
             }
-            Request::Memory { .. } => Asked::Touch,
+            Request::Memory { .. } | Request::Refused { .. } => Asked::Touch,
             _ => Asked::Other,
         }
     }

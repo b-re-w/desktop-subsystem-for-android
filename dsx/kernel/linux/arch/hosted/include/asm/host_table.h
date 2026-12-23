@@ -289,12 +289,13 @@ struct hosted_host {
 	/*
 	 * Which parts of the kernel's memory the host has ready: a bit for each 64 KiB, or NULL on
 	 * a host that has all of it ready. memory_commit has the host make `length` bytes from
-	 * byte `at` ready, and sets their bits. The kernel does so for what it allocates. A touch
-	 * of a part that is not ready works too, but the host reports it on the stack the touch is
-	 * made on, and takes up to 12 KiB there.
+	 * byte `at` ready, and sets their bits, or returns 0 when it has no memory for some of them. The
+	 * kernel does so for what it allocates. A touch of a part that is not ready works too while the
+	 * host has memory, but the host reports it on the stack the touch is made on, and takes up to
+	 * 12 KiB there.
 	 */
 	const unsigned long *memory_ready;
-	void (*memory_commit)(unsigned long at, unsigned long length);
+	unsigned long (*memory_commit)(unsigned long at, unsigned long length);
 	/*
 	 * Connections to programs of the host. link_name puts what the guest calls program `index`,
 	 * counted from 0, in `name` and returns its length, at most `capacity`, or 0 when there is
@@ -882,6 +883,19 @@ struct hosted_host {
 	unsigned long (*page_owners_ready)(unsigned long at);
 	unsigned long (*page_owners_leave)(unsigned long at, unsigned long length);
 	void (*page_owners_free)(unsigned long at, unsigned long length);
+	/*
+	 * Whether the host would have `length` bytes more for the guest now: 0 when it has not, 1 when it
+	 * has, 2 when it has not but a guest process that the kernel let go of has not ended yet, whose
+	 * memory comes then. It finds out by asking for them, so what the host's paging file can still
+	 * grow by counts. After a refusal (memory_commit, kernel_commit, or 0 or 2 here) the host sets
+	 * HOSTED_IRQ_ROOM in the first processor's word whenever a guest process is gone.
+	 *
+	 * memory_ended says that the kernel ended the program `pid` for want of memory, whose
+	 * oom_score_adj is `adj`, and which is called the `length` bytes at `name`: the user can be told
+	 * why it closed.
+	 */
+	unsigned long (*memory_room)(unsigned long length);
+	void (*memory_ended)(unsigned long pid, long adj, const char *name, unsigned long length);
 };
 
 #endif

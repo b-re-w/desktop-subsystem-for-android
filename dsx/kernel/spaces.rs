@@ -257,6 +257,16 @@ pub trait Spaces: Sync {
     /// [`Spaces::woken`] which. Called once, before any thread runs.
     fn on_wake(&self, _wake: Box<dyn Fn() + Send + Sync>) {}
 
+    /// Whether a process that the kernel let go of has not ended yet: its memory is still to come
+    /// back. Always `false` on a host that refuses no memory.
+    fn leaving(&self) -> bool {
+        false
+    }
+
+    /// What the host calls each time a guest process is gone, and its memory with it. The last one
+    /// given holds. Never called on a host that refuses no memory.
+    fn on_ended(&self, _ended: Box<dyn Fn() + Send + Sync>) {}
+
     /// Writes all the thread's registers: every one but [`ORIG_AX`], [`CS`] and [`SS`], which
     /// are the kernel's to say. `false` when the thread is gone.
     fn registers(&self, thread: u64, registers: &mut Registers) -> bool;
@@ -614,6 +624,9 @@ pub enum Left {
     Syscall,
     /// It touched `address` in a way nothing attached there allows.
     Memory { address: u64, access: Access },
+    /// As `Memory`, in a process that the host had no memory for: a page of its own that the
+    /// kernel mapped is not attached for that. The kernel makes room, and maps it again.
+    Refused { address: u64, access: Access },
     /// The processor raised the exception `vector`.
     #[cfg(target_arch = "x86_64")]
     Fault { vector: u64 },

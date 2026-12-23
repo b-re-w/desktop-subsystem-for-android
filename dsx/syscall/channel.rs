@@ -84,6 +84,14 @@ pub enum Request {
         write: bool,
         execute: bool,
     },
+    /// As [`Request::Memory`], in a process that the host has no memory for: a page of its own that
+    /// the kernel mapped is not attached for that, and this may be the touch of it. The kernel makes
+    /// room, and maps it again.
+    Refused {
+        address: u64,
+        write: bool,
+        execute: bool,
+    },
     /// The processor raised an exception: an x86-64 one, by its vector.
     Fault { vector: u8 },
     /// The ARM64 processor raised an exception, which `syndrome` says (ESR_EL1, with its
@@ -303,6 +311,7 @@ const DONE: u32 = 18;
 const BROKE: u32 = 19;
 const EXCEPTION: u32 = 20;
 const KEYS_SET: u32 = 21;
+const REFUSED: u32 = 22;
 
 const RETURN: u32 = 1;
 const RESUME: u32 = 2;
@@ -470,6 +479,11 @@ impl Channel {
                 write,
                 execute,
             } => self.put(MEMORY, &[*address, *write as u64, *execute as u64]),
+            Request::Refused {
+                address,
+                write,
+                execute,
+            } => self.put(REFUSED, &[*address, *write as u64, *execute as u64]),
             Request::Fault { vector } => self.put(FAULT, &[*vector as u64]),
             Request::Exception { syndrome, address } => {
                 self.put(EXCEPTION, &[*syndrome, *address]);
@@ -615,6 +629,11 @@ impl Channel {
             },
             DONE => Request::Done(self.word(0)),
             MEMORY => Request::Memory {
+                address: self.word(0),
+                write: self.word(1) != 0,
+                execute: self.word(2) != 0,
+            },
+            REFUSED => Request::Refused {
                 address: self.word(0),
                 write: self.word(1) != 0,
                 execute: self.word(2) != 0,

@@ -22,6 +22,7 @@
 use super::{Attach, Change, Memory, Run, Runs, Source};
 use crate::file::View;
 use crate::own::Own;
+use crate::refusal::is_refusal;
 use crate::{Pool, PAGE, VIEW};
 use std::borrow::Borrow;
 use std::collections::btree_map::Entry;
@@ -68,6 +69,8 @@ pub struct AddressSpace {
     views: BTreeMap<ViewKey, (View, u64)>,
     // Pages of the process's own went and no thread was told yet to forget where they were.
     dropped: bool,
+    // The host had no memory for a page of the process's own, which was left out.
+    refused: bool,
     // How many pages of each piece of the pool are attached. A piece none of whose pages are
     // is no part of the compartment, and the process has no view of it.
     in_pieces: BTreeMap<u64, u64>,
@@ -114,8 +117,16 @@ impl AddressSpace {
             runs: Runs::default(),
             views: BTreeMap::new(),
             dropped: false,
+            refused: false,
             in_pieces: BTreeMap::new(),
         }
+    }
+
+    /// Whether the host had no memory for a page of the process's own since this was last asked.
+    /// Such a page is not attached, and nothing else is there in its place: the process's touch
+    /// of it reaches the kernel, which makes room and maps it again.
+    pub fn take_refused(&mut self) -> bool {
+        std::mem::take(&mut self.refused)
     }
 
     /// Counts the pages of the pool in `run` as attached, or as attached no more.
@@ -400,10 +411,23 @@ impl AddressSpace {
             return Err(std::io::Error::other("the process has no pages of its own").into());
         };
         let len = pages * PAGE;
-        // A page the process was told of and never had attached is zeros.
-        own.have(place, len)?;
         #[cfg(windows)]
         self.pool.show(at, len)?;
+        // A page the process was told of and never had attached is zeros. The host may have no
+        // memory for one, and then the zeros are written where they are to go: it is the only
+        // kind of page that takes any here.
+        let mut zeros = BTreeSet::new();
+        match own.have(place, len) {
+            Err(why) if is_refusal(&why) => {
+                for page in 0..pages {
+                    match own.have(place + page * PAGE, PAGE) {
+                        Err(why) if is_refusal(&why) => zeros.insert(page),
+                        done => done.map(|()| false)?,
+                    };
+                }
+            }
+            done => done?,
+        }
         let attached: Vec<(u64, Run)> = self
             .attached(guest, pages)
             .into_iter()
@@ -415,14 +439,21 @@ impl AddressSpace {
         }
         self.settle(to)?;
         if let Some(own) = &self.own {
-            // SAFETY: both are `len` bytes of whole pages that are there, one in the pool and
-            // one not, and nothing is attached to write to them meanwhile.
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    own.address(place),
-                    self.pool.address(at),
-                    len as usize,
-                );
+            for page in 0..pages {
+                let to = self.pool.address(at + page * PAGE);
+                // SAFETY: each is a whole page that is there, one in the pool and one not, and
+                // nothing is attached to write to them meanwhile. A page of zeros is not read.
+                unsafe {
+                    if zeros.contains(&page) {
+                        to.write_bytes(0, PAGE as usize);
+                    } else {
+                        std::ptr::copy_nonoverlapping(
+                            own.address(place + page * PAGE),
+                            to,
+                            PAGE as usize,
+                        );
+                    }
+                }
             }
             own.drop_pages(place, len)?;
             self.dropped = true;
@@ -520,7 +551,14 @@ impl AddressSpace {
                     if self.dropped {
                         self.settle(to)?;
                     }
-                    self.own_pages()?.have(run.at, run.pages * PAGE)?;
+                    match self.own_pages()?.have(run.at, run.pages * PAGE) {
+                        Err(why) if is_refusal(&why) => {
+                            self.refused = true;
+                            self.take(to, start, run.pages)?;
+                            continue;
+                        }
+                        done => done?,
+                    }
                 }
                 Source::File(file) => {
                     for (key, at, len) in parts(file, run) {

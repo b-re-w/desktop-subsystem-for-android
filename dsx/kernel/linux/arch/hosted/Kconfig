@@ -220,8 +220,9 @@ config HOSTED_TEST_MEMORY
 	help
 	  Checks, once as the kernel starts, that it has all its memory from the start, that
 	  the records of a free block go back to the host, and that an allocation which needs the
-	  free blocks the host is being told of waits for them and gets them. For a kernel that is
-	  made to be tested.
+	  free blocks the host is being told of waits for them and gets them. Has the host refuse
+	  memory, and checks that no refused page leaves the allocator and that the program which
+	  is needed least is ended when nothing else helps. For a kernel that is made to be tested.
 
 config HOSTED_TEST_SU_GUARD
 	bool "Test that su is there only for the users the host allows"

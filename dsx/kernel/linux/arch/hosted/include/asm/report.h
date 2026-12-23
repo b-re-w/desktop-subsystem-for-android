@@ -8,6 +8,19 @@
 void hosted_lists_give_back(void);
 
 /*
+ * Has the free blocks that wait to be given back go to the host now (mm/report.c). False when none
+ * does. hosted_room_came() says when some went.
+ */
+#ifdef CONFIG_PAGE_REPORTING
+bool hosted_report_now(void);
+#else
+static inline bool hosted_report_now(void)
+{
+	return false;
+}
+#endif
+
+/*
  * For the test of mm/report.c, in a kernel with CONFIG_HOSTED_TEST_MEMORY: the first report of
  * 64 MiB or more keeps its blocks until an allocation waits for them, or until the test lets it
  * go.
