@@ -553,6 +553,7 @@ fn hand_over(
         changes_at,
         changes_pages,
         own_at,
+        barriers: 0,
     };
     let mut input = child
         .stdin

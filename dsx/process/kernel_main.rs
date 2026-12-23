@@ -1,6 +1,7 @@
 //! The kernel's process: enters the kernel in a file and runs the guest's processes.
 //!
-//! `<kernel program> [--inside <container>] [--guest-program <path>] [--folder <name>=<path>]...
+//! `<kernel program> [--inside <container> [--as <user>]] [--guest-program <path>]
+//! [--folder <name>=<path>]...
 //! [--offered <place> | --service-offered <place>] [--link <name>=<place>]...
 //! [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... [--memory <MiB>]
 //! [--power-button] [--first-files <archive>] [<the devices' names>]... [--disk-key <disk>]...
@@ -60,7 +61,9 @@
 //! With `--inside` it starts itself again in the host's container of that name, which lets
 //! the kernel and its guest processes read the folders of this program, of the guest program
 //! and of the image, read and write the folders given with `--folder`, and reach nothing else of
-//! the user's. It waits for that run and ends with its code.
+//! the user's. It waits for that run and ends with its code. `--as` names the user of the host
+//! whose container it is and whom the run inside is, when the host's administrator starts this
+//! program, as a service of the host does for one of its users.
 //!
 //! Whoever measures the guest's memory asks this process, each host its own way, and it answers
 //! with one line on its error output: how much of the kernel's memory no guest process maps,
@@ -84,6 +87,9 @@ use std::process::ExitCode;
 pub struct Command {
     /// The host's container to run in, with `--inside`.
     pub inside: Option<OsString>,
+    /// The user of the host whose container that is, with `--as`; whoever started this program
+    /// without it.
+    pub user: Option<String>,
     /// The program of a guest process, with `--guest-program`, as an absolute path.
     pub guest_program: Option<PathBuf>,
     /// The host's folders the kernel mounts, by name.
@@ -115,6 +121,7 @@ impl Command {
         let mut lent = Vec::new();
         let mut command = Command {
             inside: None,
+            user: None,
             guest_program: None,
             folders: Vec::new(),
             offered: None,
@@ -131,6 +138,10 @@ impl Command {
             let next = arguments.next();
             let known = match next.as_deref().and_then(|next| next.to_str()) {
                 Some("--inside") => arguments.next().map(|name| command.inside = Some(name)),
+                Some("--as") => arguments
+                    .next()
+                    .and_then(|name| name.into_string().ok())
+                    .map(|name| command.user = Some(name)),
                 Some("--guest-program") => arguments
                     .next()
                     .filter(|path| !path.is_empty())
@@ -212,6 +223,10 @@ impl Command {
             known?;
         };
         command.rest = arguments.collect();
+        // Without a container this program is whoever started it.
+        if command.user.is_some() && command.inside.is_none() {
+            return None;
+        }
         // Each program that takes memory is one the host gives.
         for (name, access) in lent {
             let program = command
@@ -236,7 +251,7 @@ impl Command {
 /// The usage line of the kernel's program called `name`.
 pub fn usage(name: &str) -> String {
     format!(
-        "usage: {name} [--inside <container>] [--guest-program <path>] \
+        "usage: {name} [--inside <container> [--as <user>]] [--guest-program <path>] \
          [--folder <name>=<path>]... [--offered <place> | --service-offered <place>] \
          [--link <name>=<place>]... \
          [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... \
@@ -261,7 +276,7 @@ struct Reaches<'a> {
 }
 
 fn inside(
-    name: &str,
+    (name, user): (&str, Option<&str>),
     machine: &[String],
     shared: &[(String, PathBuf)],
     links: &[Program],
@@ -309,7 +324,10 @@ fn inside(
         .chain(offered.map(|(place, _)| place))
         .chain(app_audio)
         .collect();
-    let container = Container::open(name)?;
+    let container = match user {
+        Some(user) => Container::open_for(name, user)?,
+        None => Container::open(name)?,
+    };
     // The run inside starts the same guest program, wherever it is.
     let mut arguments = vec![
         "--guest-program".to_owned(),
@@ -354,6 +372,7 @@ fn inside(
                 .try_for_each(|folder| container.admit_writing(folder))
         })
         .and_then(|()| host::let_connect(&container, &places))
+        .and_then(|()| container.guests_run(guest_program))
         .and_then(|()| {
             host::while_inside(&container, || container.start(&own, &arguments)?.wait())
         });
@@ -364,6 +383,10 @@ fn inside(
         .collect();
     let removed = Container::remove(name);
     let ended = ended?;
+    // The kernel's process says why it ends itself, and nothing when the host ends it.
+    if let Some(why) = crate::ended::by_the_host(ended) {
+        eprintln!("the kernel's process was ended by the host: {why}");
+    }
     dismissed?;
     removed?;
     Ok(ended)
@@ -415,6 +438,7 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
     };
     let Command {
         inside: container,
+        user,
         folders,
         offered,
         links,
@@ -442,7 +466,7 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
             machine.extend(["--disk-key".to_owned(), disk.clone()]);
         }
         return match inside(
-            &name.to_string_lossy(),
+            (&name.to_string_lossy(), user.as_deref()),
             &machine,
             &folders,
             &links,

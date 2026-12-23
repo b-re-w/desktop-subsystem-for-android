@@ -25,6 +25,13 @@
 //! The program is built static and position-independent (`-C target-feature=+crt-static`): it has
 //! no loader, and nothing of it is anywhere but where it put itself.
 
+#[cfg(target_arch = "x86_64")]
+#[path = "guest.linuxX64.rs"]
+mod hop;
+#[cfg(target_arch = "aarch64")]
+#[path = "guest.linuxArm64.rs"]
+mod hop;
+
 use super::{live, word_op, Failure, FAILED};
 use crate::clock::HostClock;
 use crate::layout::{self, Layout, CLOCK, HEAP, NO_SEQUENCES, PAGE, STACK};
@@ -51,8 +58,10 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 /// What the placed copy of the program is started with first, then its start line.
 const PLACED: &str = "--placed";
 
-/// The end of the addresses a program of the host has (47 bits, less the last page).
-const TOP: u64 = 0x7fff_ffff_f000;
+/// The end of the addresses a program of the host has.
+fn top() -> u64 {
+    crate::registers::addresses().1
+}
 
 /// A channel's handle that is not there.
 const NONE: usize = usize::MAX;
@@ -71,106 +80,11 @@ extern "C" {
     fn mallopt(param: libc::c_int, value: libc::c_int) -> libc::c_int;
     /// The first byte of this program's ELF header, where the host put it: its first segment.
     static __ehdr_start: u8;
-    /// The instructions that move the program ([`Plan`]), and where they end.
+    /// The instructions that move the program ([`Plan`]), and where they end: each processor's
+    /// are in its own file.
     fn dsx_hop();
     static dsx_hop_end: u8;
 }
-
-// Carries out a plan's steps, then sets the stack pointer and jumps on. It uses no memory but
-// the plan's and no stack, and refers to nothing by address, so it runs as well from a copy of
-// its bytes anywhere, and from the program's copy before that is relocated. A step that fails
-// ends the process with the status of a guest process that could not run.
-std::arch::global_asm!(
-    ".pushsection .text.dsx_hop,\"ax\",@progbits",
-    ".globl dsx_hop",
-    ".hidden dsx_hop",
-    ".globl dsx_hop_end",
-    ".hidden dsx_hop_end",
-    ".p2align 4",
-    "dsx_hop:",
-    "mov r12, rdi",
-    "mov r13, [r12]",
-    "mov r14, [r12 + 8]",
-    "2:",
-    "test r14, r14",
-    "jz 5f",
-    "mov rax, [r13]",
-    "cmp rax, 1",
-    "je 3f",
-    "cmp rax, 2",
-    "je 4f",
-    "mov rax, [r13 + 8]",
-    "mov rdi, [r13 + 16]",
-    "mov rsi, [r13 + 24]",
-    "mov rdx, [r13 + 32]",
-    "mov r10, [r13 + 40]",
-    "mov r8, [r13 + 48]",
-    "mov r9, [r13 + 56]",
-    "syscall",
-    "cmp rax, -4095",
-    "jae 9f",
-    "jmp 6f",
-    "3:",
-    "mov rdi, [r13 + 16]",
-    "mov rsi, [r13 + 24]",
-    "mov rcx, [r13 + 32]",
-    "cld",
-    "rep movsb",
-    "jmp 6f",
-    "4:",
-    "mov rdi, [r13 + 16]",
-    "mov rcx, [r13 + 24]",
-    "xor eax, eax",
-    "cld",
-    "rep stosb",
-    "6:",
-    "add r13, 64",
-    "dec r14",
-    "jmp 2b",
-    "5:",
-    "mov rsp, [r12 + 16]",
-    "mov rax, [r12 + 24]",
-    "mov rdi, [r12 + 32]",
-    "xor edx, edx",
-    "jmp rax",
-    // A call failed: its step's line (the plan's messages, 16 bytes a step) gets the error's
-    // number in its last three digits before the newline, and goes to the plan's report.
-    "9:",
-    "neg rax",
-    "mov rbx, r13",
-    "sub rbx, [r12]",
-    "shr rbx, 2",
-    "add rbx, [r12 + 40]",
-    "mov rsi, [rbx]",
-    "mov rdx, [rbx + 8]",
-    "test rdx, rdx",
-    "jz 8f",
-    "lea rdi, [rsi + rdx - 2]",
-    "mov ecx, 3",
-    "7:",
-    "mov r8, rax",
-    "and r8d, 15",
-    "add r8d, 48",
-    "cmp r8d, 58",
-    "jb 11f",
-    "add r8d, 39",
-    "11:",
-    "mov byte ptr [rdi], r8b",
-    "shr rax, 4",
-    "dec rdi",
-    "dec ecx",
-    "jnz 7b",
-    "mov rdi, [r12 + 48]",
-    "mov eax, 1",
-    "syscall",
-    "8:",
-    "mov edi, 125",
-    "mov eax, 231",
-    "syscall",
-    "ud2",
-    "dsx_hop_end:",
-    ".popsection",
-);
 
 /// One step of a [`Plan`]: a call to the host's kernel ([`CALL`]), a copy ([`COPY`]: to, from,
 /// length) or zeros ([`ZERO`]: to, length).
@@ -245,44 +159,6 @@ fn messages(ops: &[Op], at: u64, host: (u64, u64)) -> Vec<u8> {
     let mut bytes = bytes_of(&entries).to_vec();
     bytes.extend_from_slice(&lines);
     bytes
-}
-
-/// Lets go of the area the C library registered for this thread's restartable sequences. It is
-/// in memory the move takes away, and the host's kernel writes the thread's processor there each
-/// time the thread is scheduled: once it cannot, it ends the process with SIGSEGV. The placed
-/// copy registers an area of its own, inside the host's pages.
-fn let_go_of_restartable_sequences() -> std::result::Result<(), Failure> {
-    extern "C" {
-        static __rseq_offset: isize;
-        static __rseq_size: u32;
-    }
-    /// The signature the C library registers with on x86_64.
-    const SIGNATURE: u32 = 0x5305_3053;
-    const UNREGISTER: u32 = 1;
-    // SAFETY: values the C library set at its start and does not change.
-    let (offset, size) = unsafe { (__rseq_offset, __rseq_size) };
-    if size == 0 {
-        return Ok(());
-    }
-    let thread: u64;
-    // SAFETY: reads the thread pointer, the first word of the thread's control block.
-    unsafe {
-        std::arch::asm!("mov {}, fs:0", out(reg) thread, options(nostack, readonly, preserves_flags))
-    };
-    let area = thread.wrapping_add_signed(offset as i64);
-    // The C library registers at least the area's first 32 bytes.
-    let len = size.max(32);
-    // SAFETY: plain values; the call only drops the registration of this thread's own area.
-    let done = unsafe { libc::syscall(libc::SYS_rseq, area, len, UNREGISTER, SIGNATURE) };
-    if done != 0 {
-        return Err(format!(
-            "the C library's restartable sequences area at {area:#x} ({len} bytes) cannot be let \
-             go of before the move: {}",
-            Error::last_os_error()
-        )
-        .into());
-    }
-    Ok(())
 }
 
 fn call(number: libc::c_long, arguments: [u64; 6]) -> Op {
@@ -457,7 +333,7 @@ fn read_elf(program: &File) -> std::result::Result<Elf, Failure> {
 }
 
 /// The lowest address a program may map (`vm.mmap_min_addr`).
-fn lowest() -> u64 {
+pub(crate) fn lowest() -> u64 {
     let read = std::fs::read_to_string("/proc/sys/vm/mmap_min_addr").ok();
     let lowest = (read.and_then(|text| text.trim().parse().ok())).unwrap_or(65536);
     layout::up(lowest)
@@ -476,11 +352,11 @@ fn free_outside(len: u64, avoid: (u64, u64)) -> std::result::Result<u64, Failure
         })
         .collect();
     taken.sort_unstable();
-    let mut from = lowest();
-    for (start, end) in taken.into_iter().chain([(TOP, TOP)]) {
+    let (mut from, top) = (lowest(), top());
+    for (start, end) in taken.into_iter().chain([(top, top)]) {
         for at in [from, avoid.1.max(from)] {
             let clear = at + len <= avoid.0 || at >= avoid.1;
-            if at + len <= start.min(TOP) && clear {
+            if at + len <= start.min(top) && clear {
                 return Ok(at);
             }
         }
@@ -546,8 +422,8 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
     let elf = read_elf(&program)?;
     let host_at = start.own_at;
     let layout = Layout::new(elf.image, Room::len_for(start.pool_len));
-    let host_end = host_at + layout.len;
-    if host_at % PAGE != 0 || host_at < lowest() || host_end > TOP {
+    let (host_end, top) = (host_at + layout.len, top());
+    if host_at % PAGE != 0 || host_at < lowest() || host_end > top {
         return Err("the host's pages of the process are not where a program can be".into());
     }
     let stack_at = host_at + layout.stack;
@@ -591,13 +467,14 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
     // The second plan, at the bottom of the copy's stack: everything outside the host's pages
     // is taken, but the copy's heap, which stays free.
     let lowest = lowest();
-    let last = [
+    let mut last = vec![
         taken(lowest, host_at - lowest),
-        taken(host_end, TOP - host_end),
+        taken(host_end, top - host_end),
     ];
+    last.extend(hop::before_start());
     let report = REPORT.load(Ordering::Relaxed) as u64;
     let second_ops = stack_at + std::mem::size_of::<Plan>() as u64;
-    let second_messages = second_ops + std::mem::size_of_val(&last) as u64;
+    let second_messages = second_ops + std::mem::size_of_val(last.as_slice()) as u64;
     let second = Plan {
         ops: second_ops,
         count: last.len() as u64,
@@ -623,12 +500,15 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
     );
     let code_len = hop_end - hop;
     let planned = PAGE;
-    let tail_len = layout::up(tail.len() as u64);
     // The first plan's lines: each step's is at most this long.
     let told = (MOST_OPS as u64) * 16 + (MOST_OPS as u64) * 320;
-    let told_len = layout::up(told);
-    let bounce_len =
-        PAGE + layout::up(planned) + layout::up(first.len() as u64) + tail_len + told_len + CLOCK;
+    let tail_len = layout::up(tail.len() as u64);
+    let bounce_len = PAGE
+        + layout::up(planned)
+        + layout::up(first.len() as u64)
+        + tail_len
+        + layout::up(told)
+        + CLOCK;
     let bounce = free_outside(bounce_len, (host_at, host_end))?;
     let (plan_at, first_at) = (bounce + PAGE, bounce + PAGE + layout::up(planned));
     let tail_at = first_at + layout::up(first.len() as u64);
@@ -645,7 +525,7 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
     let clock_start = clock.first().map_or(0, |data| data.start);
     // Where the host had put them among the pages it now takes, they go out of the way first.
     if clock_start < host_end && clock_end > host_at {
-        let aside = told_at + told_len;
+        let aside = told_at + layout::up(told);
         for pages in &mut clock {
             let to = aside + (pages.start - clock_start);
             ops.push(moved(pages, to));
@@ -733,7 +613,6 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
     if lines.len() as u64 > told {
         return Err("the move's steps take more words to report than it has room for".into());
     }
-    let_go_of_restartable_sequences()?;
 
     // SAFETY: new private memory at addresses this process does not use.
     let made = unsafe {
@@ -755,6 +634,7 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
     // the instructions between the two symbols.
     unsafe {
         std::ptr::copy_nonoverlapping(hop as *const u8, bounce as *mut u8, code_len as usize);
+        hop::code_written(bounce, code_len);
         std::ptr::copy_nonoverlapping(
             planned_bytes.as_ptr(),
             plan_at as *mut u8,
@@ -897,17 +777,15 @@ impl Memory for Process {
         word_op(word, op, operand, expected)
     }
 
-    fn code(&self, address: u64) -> Option<[u8; 2]> {
-        let held = self.held();
-        for at in [address, address + 1] {
-            let (_, access) = held.space.lookup(at)?;
-            if !access.read {
-                return None;
-            }
+    fn make_way(&self, address: u64, len: u64) -> bool {
+        let made = (self.held().space).make_way(address, len.div_ceil(PAGE));
+        if let Err(error) = &made {
+            tell(format_args!(
+                "the host moved no page from {address:#x}: error {}",
+                error.raw_os_error().unwrap_or(0)
+            ));
         }
-        // SAFETY: both bytes are in pages mapped for reading, which stay while the address space
-        // is held.
-        Some(unsafe { (address as *const [u8; 2]).read_unaligned() })
+        made.is_ok()
     }
 
     fn read_kernel(&self, at: u64, bytes: &mut [u8]) -> bool {
@@ -978,6 +856,21 @@ fn own(fd: RawFd, own_from: u64) -> Result<RawFd> {
     Ok(moved)
 }
 
+/// Registers the process with the commands of membarrier() in `barriers`: bit n is command
+/// 1 << n. While the process has this one thread, the host's kernel has nothing to wait for.
+fn register_barriers(barriers: u64) -> Result<()> {
+    for command in (0..u32::BITS).map(|bit| 1u32 << bit) {
+        if barriers & u64::from(command) == 0 {
+            continue;
+        }
+        // SAFETY: plain values.
+        if unsafe { libc::syscall(libc::SYS_membarrier, command, 0u32, 0u32) } != 0 {
+            return Err(Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// The second step: the placed copy runs the guest's threads until the kernel ends the process.
 fn run(start: Start) -> std::result::Result<Infallible, Failure> {
     // SAFETY: plain values, before any thread is made.
@@ -986,6 +879,7 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
     if std::ptr::addr_of!(__ehdr_start) as u64 != host_at {
         return Err("the program did not start where it placed itself".into());
     }
+    register_barriers(start.barriers)?;
     let own_from = trap::own_descriptors()?;
     // Its error output stays the process's own; the guest's 0, 1 and 2 are the guest's.
     // SAFETY: plain values.
@@ -1140,6 +1034,11 @@ impl Threads {
         let file = unsafe { receive(self.socket, self.own_from, false) }
             .and_then(|(_, file)| file)
             .ok_or("the new thread's channel did not come")?;
+        // The guest may have had pages of its own there before, which the kernel still keeps.
+        let process = PROCESS.get().ok_or("the process has no memory yet")?;
+        if !process.make_way(at, layout::THREAD_PAGES * PAGE) {
+            return Err("the new thread's pages are not free".into());
+        }
         let stack = at + layout::THREAD_STACK_AT;
         // SAFETY: the thread's run is the process's own, among the host's pages.
         let mapped = unsafe {
@@ -1227,6 +1126,90 @@ extern "C" fn enter_thread(entered: *mut libc::c_void) -> *mut libc::c_void {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::fd::AsRawFd;
+
+    /// Runs a plan in a process of its own: the status it ends with, and what it reported.
+    fn ends_with(ops: &[Op]) -> (i32, String) {
+        let mut ends = [0; 2];
+        // SAFETY: room for both ends, which this function owns from then on.
+        let (mut said, report) = unsafe {
+            assert_eq!(libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC), 0);
+            (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1]))
+        };
+        // The lines say where they are themselves, and are as long wherever they are.
+        let mut lines = messages(ops, 0, (0, 0));
+        let at = lines.as_ptr() as u64;
+        lines.copy_from_slice(&messages(ops, at, (0, 0)));
+        let mut stack = vec![0u64; 512];
+        let plan = Plan {
+            ops: bytes_of(ops).as_ptr() as u64,
+            count: ops.len() as u64,
+            rsp: (&raw mut stack[508]) as u64 & !15,
+            jump: ended as *const () as u64,
+            next: 7,
+            messages: at,
+            report: report.as_raw_fd() as u64,
+        };
+        // SAFETY: the child only runs the plan, which ends it.
+        unsafe {
+            let child = libc::fork();
+            if child == 0 {
+                let hop: extern "C" fn(*const Plan) -> ! =
+                    std::mem::transmute(dsx_hop as *const ());
+                hop(&plan);
+            }
+            let mut status = 0;
+            assert_eq!(libc::waitpid(child, &mut status, 0), child);
+            assert!(libc::WIFEXITED(status), "the plan ended by {status:#x}");
+            drop(report);
+            let mut line = String::new();
+            std::io::Read::read_to_string(&mut said, &mut line).unwrap();
+            (libc::WEXITSTATUS(status), line)
+        }
+    }
+
+    extern "C" fn ended(first: u64) -> ! {
+        // SAFETY: ends the child at once.
+        unsafe { libc::_exit(first as i32) }
+    }
+
+    #[test]
+    fn fr49_the_steps_of_the_move_run_in_order_and_a_refused_one_ends_the_process() {
+        let from = *b"moved";
+        // Memory both processes see, for what the child's steps wrote.
+        // SAFETY: new shared memory of this test's.
+        let shared = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                4096,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(shared, libc::MAP_FAILED);
+        let at = shared as u64;
+        let step = |kind, arguments| Op {
+            kind,
+            number: 0,
+            arguments,
+        };
+        let copy = step(COPY, [at, from.as_ptr() as u64, 5, 0, 0, 0]);
+        let zero = step(ZERO, [at + 1, 2, 0, 0, 0, 0]);
+        let fine = call(libc::SYS_getpid, [0; 6]);
+        let goes_on = ends_with(&[copy, fine, zero]);
+        assert_eq!(goes_on, (7, String::new()), "goes on with its value");
+        // SAFETY: the memory was made above.
+        let wrote = unsafe { std::slice::from_raw_parts(at as *const u8, 5) };
+        assert_eq!(wrote, b"m\0\0ed");
+        let refused = call(libc::SYS_close, [u64::from(u32::MAX), 0, 0, 0, 0, 0]);
+        let (status, said) = ends_with(&[fine, refused, copy]);
+        assert_eq!(status, 125);
+        let what = format!("step 1, system call {}, failed", libc::SYS_close);
+        assert!(said.contains(&what), "{said}");
+        assert!(said.ends_with("with error 0x009\n"), "EBADF: {said}");
+    }
 
     #[test]
     fn fr49_the_placed_program_finds_its_arguments_and_its_environment() {

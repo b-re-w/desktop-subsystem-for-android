@@ -9818,6 +9818,14 @@ impl Worker {
                     "control channel: dropping a camera message, which belongs on the camera port"
                 );
             }
+            Some(Body::ShellOpen(_))
+            | Some(Body::ShellInput(_))
+            | Some(Body::ShellResize(_))
+            | Some(Body::ShellClose(_))
+            | Some(Body::ShellOutput(_))
+            | Some(Body::ShellExited(_)) => {
+                eprintln!("control channel: dropping a shell message, as no shell was opened");
+            }
             Some(Body::LogRecords(_))
             | Some(Body::DiagnosticsFile(_))
             | Some(Body::DiagnosticsDone(_)) => {

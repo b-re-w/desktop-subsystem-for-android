@@ -24,6 +24,11 @@ typedef struct {
 	unsigned long queue;
 	/* Whether a process was made by fork from this one, and may share pages with it. */
 	bool forked;
+	/*
+	 * Whether the process is a child made by fork whose maker had a device's memory mapped, and
+	 * has yet to have it mapped too (kernel/device.c).
+	 */
+	bool devices_due;
 	/* The pieces of memory that hold its pages alone (mm/own.c), under their own lock. */
 	struct list_head pieces;
 	/* Its pages that a plain get_user_pages() took and that are held (mm/own.c), or NULL. */
@@ -33,6 +38,12 @@ typedef struct {
 	 * does (kernel/pass.c). NULL until the first is passed.
 	 */
 	struct hosted_passes *passes;
+	/*
+	 * The commands of membarrier() that the process registered itself with, where the host's
+	 * kernel carries barriers out (kernel/pass.c): bit n is command 1 << n. A process made by
+	 * fork has its maker's, and a new program none.
+	 */
+	unsigned long barriers;
 	/*
 	 * Where the host's own pages of the process are (mm/host.c), 0 for none. Before a program
 	 * is loaded into a space that a host process goes on with, where they were for the old

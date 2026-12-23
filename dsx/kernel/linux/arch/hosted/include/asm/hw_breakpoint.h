@@ -40,9 +40,17 @@ void hw_breakpoint_pmu_read(struct perf_event *bp);
 #ifdef CONFIG_HAVE_HW_BREAKPOINT
 bool hosted_debug_owed(struct task_struct *task);
 void hosted_debug_give(struct task_struct *task);
+
+/*
+ * Has the host give a stopped thread its debugger's breakpoints now, where the host may still
+ * have none left when the thread runs (one whose own kernel gives them out): the debugger hears
+ * -ENOSPC of it, as of a processor whose breakpoints are taken, and not that they are set.
+ */
+int hosted_debug_try(struct task_struct *task);
 #else
 static inline bool hosted_debug_owed(struct task_struct *task) { return false; }
 static inline void hosted_debug_give(struct task_struct *task) { }
+static inline int hosted_debug_try(struct task_struct *task) { return 0; }
 #endif
 
 struct perf_sample_data;

@@ -8,16 +8,19 @@
 //!
 //! On Linux, `trap.linux.rs` catches the calls as SIGSYS and runs this from the signal's handler.
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[path = "trap.linux.rs"]
 mod host;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 pub use host::{
     enter, kick_signal, own_descriptors, prepare, Memory, Process, Setup, SIGNAL_STACK,
 };
 
 use crate::channel::{Call, Channel, Frame, Reply, Request, Socket};
 use crate::pass::Narrowed;
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+pub use host::sve_length;
 
 /// What the kernel's answers need of a guest thread that waits for them, and of its process.
 pub trait Thread {
@@ -27,7 +30,8 @@ pub trait Thread {
     fn before(&mut self) -> bool;
     /// The call ends with `result`, as the host's kernel returns it.
     fn set_result(&mut self, result: u64);
-    /// The registers a thread's code can see, in [`crate::x86_64::FRAME`]'s order.
+    /// The registers a thread's code can see, in the order of the processor's frame
+    /// ([`crate::x86_64::FRAME`], [`crate::aarch64::FRAME`]).
     fn frame(&self) -> Frame;
     /// Runs on with exactly these registers.
     fn set_frame(&mut self, frame: &Frame);
@@ -102,8 +106,8 @@ pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Reques
             Reply::SetExtended { at, len } => Request::ExtendedSet {
                 taken: thread.set_extended(at, len),
             },
-            // A program of the host cannot give its threads the processor's debug registers on
-            // its own; the kernel hears that the processor did not take them.
+            // A program of the host cannot give its own threads the processor's debug registers:
+            // the kernel's process gives them from outside.
             Reply::SetDebug(_) | Reply::SetDebugPairs(_) => Request::DebugSet { taken: false },
             // Nor its pointer authentication keys, which the host's kernel chooses for it.
             Reply::SetKeys { .. } => Request::KeysSet { taken: false },
