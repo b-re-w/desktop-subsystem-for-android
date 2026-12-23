@@ -18,11 +18,12 @@
 //! ([`dsx_kernel::links::hear`]).
 
 use super::{ask_socket, Control};
+use crate::debug::{self, Ask, Words};
 use crate::layout::{Layout, NO_SEQUENCES, PAGE};
 use crate::Start;
 use dsx_kernel::links::{hear, Hearing};
 use dsx_memory::{Peer, Pool, Room, FILE_NUMBERS};
-use dsx_syscall::channel::{Names, Socket, OWN_DESCRIPTOR};
+use dsx_syscall::channel::{Frame, Names, Socket, OWN_DESCRIPTOR};
 use dsx_syscall::pass::{Descriptors, DESCRIPTORS_LEN};
 use dsx_syscall::{Call, Channel, Reply, Request};
 use std::fs::File;
@@ -33,6 +34,9 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+
+/// The program of a guest process, beside the kernel's own.
+pub const GUEST_PROGRAM: &str = "dsx-process-host";
 
 /// The descriptors the host process starts with, past its input, output and error.
 ///
@@ -289,6 +293,7 @@ impl Guest {
                 if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
                     return Err(Error::last_os_error());
                 }
+                crate::registers::before_program()?;
                 // Out of the way of the numbers they go to first, then where they go, without
                 // the flag that closes them in the program.
                 let mut high = [0; 8];
@@ -589,6 +594,22 @@ impl crate::guests::Process for Guest {
         Guest::thread(self)
     }
 
+    fn set_debug(&self, place: u32, words: &Words) -> Option<bool> {
+        let set = debug::ask(place, &Ask::Set(*words));
+        if let Err(why) = &set {
+            eprintln!("the host did not take a debugger's breakpoints: {why}");
+        }
+        Some(set.is_ok())
+    }
+
+    fn stands_at(&self, words: &Words, frame: &Frame) -> Option<Request> {
+        debug::stands_at(words, frame)
+    }
+
+    fn met(&self, place: u32, words: &Words, request: Request) -> Request {
+        debug::met(request, words, || debug::ask(place, &Ask::Status).ok())
+    }
+
     fn settle(&self) -> bool {
         Guest::settle(self)
     }
@@ -746,10 +767,6 @@ impl crate::guests::Process for Guest {
             all_threads,
         });
         done(thread);
-    }
-
-    fn clear_tid(&self, thread: &Channel, address: u64) {
-        Self::host(thread, libc::SYS_set_tid_address, [address, 0, 0, 0, 0, 0]);
     }
 
     fn thread_ended(&self, _thread: &Channel, host_at: Option<u64>) {

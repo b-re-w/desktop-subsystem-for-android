@@ -155,13 +155,49 @@ void hosted_debug_give(struct task_struct *task)
 		memset(words, 0, sizeof(words));
 	preempt_enable();
 	/*
-	 * A host thread that does not take them is told nothing more: the run goes on without the
-	 * breakpoints, as a processor that has none would.
+	 * The host said that it gives breakpoints, and a debugger's were given when it set them
+	 * (hosted_debug_try). What is refused here is an event of perf's that the host's kernel has
+	 * no free breakpoint for now, which perf counts nothing for, as for one it could not place.
 	 */
 	if (!hosted_host->guest_debug(thread->guest, words))
-		pr_warn_once("hosted: the host does not set a thread's breakpoints\n");
+		pr_warn_ratelimited("hosted: the host has no free breakpoint for a thread now\n");
 	memcpy(thread->debug_given, words, sizeof(words));
 	thread->debug_any = any;
+}
+
+/* The words of a debugger's `count` breakpoints or watchpoints at `slots`. */
+static bool words_of(struct perf_event **slots, int count, unsigned long *words)
+{
+	bool any = false;
+	int slot;
+
+	for (slot = 0; slot < count; slot++) {
+		if (!slots[slot] || slots[slot]->attr.disabled)
+			continue;
+		words[2 * slot] = counter_arch_bp(slots[slot])->address;
+		words[2 * slot + 1] = counter_arch_bp(slots[slot])->control;
+		any = true;
+	}
+	return any;
+}
+
+int hosted_debug_try(struct task_struct *task)
+{
+	struct thread_struct *thread = &task->thread;
+	unsigned long words[HOSTED_DEBUG_WORDS] = {};
+	bool any;
+
+	if (!hosted_host->passes || !thread->guest)
+		return 0;
+	any = words_of(thread->ptrace_bps, hw_breakpoint_slots(TYPE_INST), words);
+	any |= words_of(thread->ptrace_wps, hw_breakpoint_slots(TYPE_DATA), words + WATCH_WORDS);
+	if (!any && !thread->debug_any)
+		return 0;
+	if (!hosted_host->guest_debug(thread->guest, words))
+		return -ENOSPC;
+	memcpy(thread->debug_given, words, sizeof(words));
+	thread->debug_any = any;
+	return 0;
 }
 
 /* Only addresses of a guest process: the kernel's own code is host code. */

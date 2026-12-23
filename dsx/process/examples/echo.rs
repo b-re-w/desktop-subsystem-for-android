@@ -4,7 +4,8 @@
 //!     echo <pipe> <command> [argument...]
 //!
 //! While the command runs, whoever opens the named pipe `\\.\pipe\<pipe>` hears itself, one at
-//! a time. Programs in a container may open it too. Ends with the command's status.
+//! a time. Programs in a container may open it too. On Linux `<pipe>` is the path of a Unix
+//! socket. Ends with the command's status.
 //!
 //! Whoever sends exactly `again!!!` is let go of, and the pipe is made anew, as by a program that
 //! started again; the kernel's process is told that it listens again then. With
@@ -16,7 +17,7 @@
 //! the last one the numbers of two ports is connected to at the first, hears `calling` and then
 //! itself there, and gets `calling` as a datagram at the second.
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn main() {
     use std::process::{exit, Command};
     let mut arguments = std::env::args_os().skip(1);
@@ -31,7 +32,7 @@ fn main() {
         if pipe.serve() {
             drop(pipe);
             pipe = echo::Pipe::new(&name).expect("the pipe could not be made again");
-            echo::listening_again(&name);
+            pipe.listens_again(&name);
         }
     });
     if let Some(file) = std::env::var_os("PEER_ADDRESS") {
@@ -41,12 +42,12 @@ fn main() {
     exit(status.code().unwrap_or(1));
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn main() {
-    eprintln!("only a guest on Windows reaches programs of the host so far");
+    eprintln!("only a guest on Windows or Linux reaches programs of the host here");
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod network {
     use std::io::{copy, Read, Result, Write};
     use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
@@ -129,6 +130,63 @@ mod network {
         });
         Ok(())
     }
+}
+
+#[cfg(target_os = "linux")]
+mod echo {
+    use dsx_kernel::links::Listening;
+    use std::io::{ErrorKind, Read, Result, Write};
+    use std::os::unix::net::UnixListener;
+
+    pub struct Pipe {
+        listener: UnixListener,
+        /// What told the kernel's process that the socket listens, which stays open for as long
+        /// as it does.
+        said: Option<Listening>,
+    }
+
+    impl Pipe {
+        pub fn new(name: &str) -> Result<Self> {
+            match std::fs::remove_file(name) {
+                Err(why) if why.kind() != ErrorKind::NotFound => return Err(why),
+                _ => {}
+            }
+            Ok(Self {
+                listener: UnixListener::bind(name)?,
+                said: None,
+            })
+        }
+
+        /// Answers the next one who connects, until it closes the connection. True when it asked
+        /// for the socket to be made again.
+        pub fn serve(&self) -> bool {
+            let (mut stream, _) = self
+                .listener
+                .accept()
+                .expect("nobody can connect to the socket");
+            let mut bytes = vec![0; 65536];
+            while let Ok(count @ 1..) = stream.read(&mut bytes) {
+                if bytes[..count] == *AGAIN {
+                    return true;
+                }
+                if stream.write_all(&bytes[..count]).is_err() {
+                    break;
+                }
+            }
+            false
+        }
+
+        /// Tells the kernel's process that the socket `name` listens again.
+        pub fn listens_again(&mut self, name: &str) {
+            match dsx_kernel::links::listening_again(name) {
+                Ok(said) => self.said = Some(said),
+                Err(why) => eprintln!("the kernel was not told that {name} listens again: {why}"),
+            }
+        }
+    }
+
+    /// What asks for the socket to be made again.
+    const AGAIN: &[u8] = b"again!!!";
 }
 
 #[cfg(windows)]
@@ -223,13 +281,18 @@ mod echo {
             unsafe { DisconnectNamedPipe(handle) };
             again
         }
+
+        /// Tells the kernel's process that the pipe `name` listens again.
+        pub fn listens_again(&mut self, name: &str) {
+            listening_again(name);
+        }
     }
 
     /// What asks for the pipe to be made again.
     const AGAIN: &[u8] = b"again!!!";
 
     /// Tells the kernel's process that the pipe `name` listens again.
-    pub fn listening_again(name: &str) {
+    fn listening_again(name: &str) {
         use dsx_kernel::links::{listening_again, Inside};
         use dsx_process::contain::Container;
         use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;

@@ -29,7 +29,7 @@ use crate::networks::{Network, Networks};
 use crate::pressure::{Pressure, Stall};
 use crate::shown::Shown;
 use crate::spaces::{
-    Left, NoSpaces, Registers, Spaces, Waited, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
+    Left, NoSpaces, Registers, Spaces, Told, Waited, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
 };
 use crate::time::{processor, set_processor, Shared, Time};
 use dsx_files::folder::{About, Errno, Folders};
@@ -41,6 +41,7 @@ struct LeftWords {
     reason: u64,
     address: u64,
     detail: u64,
+    until: u64,
 }
 
 const LEFT_SYSCALL: u64 = 1;
@@ -117,6 +118,12 @@ pub enum StartError {
         image: usize,
         memory: usize,
     },
+    /// The host's own pages of a guest process leave the guest's programs too few of the
+    /// addresses a process has on this host.
+    TooFewAddresses {
+        host: u64,
+        addresses: u64,
+    },
     /// One of the folders is not there, or may not be opened.
     Folders(io::Error),
     /// The command line has a zero byte in it.
@@ -136,6 +143,13 @@ impl fmt::Display for StartError {
                 f,
                 "the kernel's image and its first files take {image} bytes and its memory is only \
                  {memory}"
+            ),
+            StartError::TooFewAddresses { host, addresses } => write!(
+                f,
+                "a guest process needs {} GiB of addresses to reach the kernel's memory, and this \
+                 computer's kernel gives a process only {} GiB: give the guest less memory",
+                host.div_ceil(1 << 30),
+                addresses >> 30
             ),
             StartError::Folders(why) => {
                 write!(f, "a folder for the kernel could not be opened: {why}")
@@ -750,6 +764,14 @@ fn device_map(
     match gpu.file(object) {
         Some(file) => spaces.map_file(thread, address, length, &file, offset, access),
         None => -i64::from(libc_errno::EBADF),
+    }
+}
+}
+
+kernel_abi! {
+fn device_unmap(space: u64, address: u64, length: u64) {
+    if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
+        spaces.unmap_file(space, address, length);
     }
 }
 }
@@ -2111,6 +2133,7 @@ unsafe fn guest_run(
             reason: LEFT_SYSCALL,
             address: 0,
             detail: 0,
+            until: 0,
         },
         Left::Memory { address, access } => LeftWords {
             reason: LEFT_MEMORY,
@@ -2120,44 +2143,56 @@ unsafe fn guest_run(
                     | (if access.write { ACCESS_WRITE } else { 0 })
                     | (if access.execute { ACCESS_EXECUTE } else { 0 }),
             ),
+            until: 0,
         },
         #[cfg(target_arch = "x86_64")]
         Left::Fault { vector } => LeftWords {
             reason: LEFT_FAULT,
             address: 0,
             detail: vector,
+            until: 0,
         },
         #[cfg(target_arch = "x86_64")]
         Left::Debug { status } => LeftWords {
             reason: LEFT_FAULT,
             address: status,
             detail: 1,
+            until: 0,
         },
         #[cfg(target_arch = "aarch64")]
         Left::Fault { syndrome, address } => LeftWords {
             reason: LEFT_FAULT,
             address,
             detail: syndrome,
+            until: 0,
         },
         Left::Interrupt => LeftWords {
             reason: LEFT_INTERRUPT,
             address: 0,
             detail: 0,
+            until: 0,
         },
         Left::Gone => LeftWords {
             reason: LEFT_GONE,
             address: 0,
             detail: 0,
+            until: 0,
         },
-        Left::Broken { number, result } => LeftWords {
+        Left::Broken {
+            number,
+            result,
+            until,
+        } => LeftWords {
             reason: LEFT_BROKEN,
             address: number,
             detail: result,
+            until,
         },
         Left::Away => LeftWords {
             reason: LEFT_AWAY,
             address: 0,
             detail: 0,
+            until: 0,
         },
     };
     // SAFETY: the kernel gave a place of its own for the answer.
@@ -2173,7 +2208,12 @@ unsafe fn guest_registers(thread: u64, registers: *mut Registers) -> u64 {
     match (spaces(), thread.checked_sub(1)) {
         // SAFETY: the kernel keeps the registers until this returns.
         (Some(spaces), Some(thread)) => {
-            u64::from(spaces.registers(thread, unsafe { &mut *registers }))
+            match spaces.registers(thread, unsafe { &mut *registers }) {
+                Told::Nothing => 0,
+                Told::All => 1,
+                Told::Waits => 2,
+                Told::Held => 3,
+            }
         }
         _ => 0,
     }
@@ -2242,7 +2282,10 @@ kernel_abi! {
 /// CRm * 8 + op2, as it learns them (`crate::ids`), with 0 for what it cannot.
 #[cfg(target_arch = "aarch64")]
 fn processor_ids(ids: *mut u64) -> u64 {
-    let known = crate::ids::read();
+    let mut known = crate::ids::read();
+    if let Some((breakpoints, watchpoints)) = spaces().and_then(|spaces| spaces.breakpoints()) {
+        known[crate::ids::DEBUG] = crate::ids::debug(breakpoints, watchpoints);
+    }
     // SAFETY: the kernel gives room for 64 words of its own, which nothing else uses during
     // the call.
     unsafe { std::ptr::copy_nonoverlapping(known.as_ptr(), ids, known.len()) };
@@ -2352,14 +2395,6 @@ fn pass_narrow(thread: u64, narrowed: *const u64, ways: u64, all_threads: u64) {
 }
 
 kernel_abi! {
-fn guest_clear_tid(thread: u64, address: u64) {
-    if let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) {
-        spaces.clear_tid(thread, address);
-    }
-}
-}
-
-kernel_abi! {
 fn space_barriers(space: u64, barriers: u64) {
     if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
         spaces.register_barriers(space, barriers);
@@ -2445,6 +2480,24 @@ fn guest_keys(thread: u64, keys: *const u64, enabled: u64) -> u64 {
 kernel_abi! {
 fn guest_vector_length() -> u64 {
     spaces().map_or(0, |spaces| spaces.vector_length())
+}
+}
+
+kernel_abi! {
+fn breakpoints() -> u64 {
+    u64::from(!matches!(
+        spaces().and_then(|spaces| spaces.breakpoints()),
+        Some((0, 0))
+    ))
+}
+}
+
+kernel_abi! {
+fn pass_tagged(thread: u64, on: u64) -> u64 {
+    match (spaces(), thread.checked_sub(1)) {
+        (Some(spaces), Some(thread)) => u64::from(spaces.pass_tagged(thread, on != 0)),
+        _ => 0,
+    }
 }
 }
 
@@ -2840,6 +2893,17 @@ fn code_runs(segments: &[crate::image::Segment], grain: u64) -> io::Result<Vec<(
     Ok(runs)
 }
 
+/// Whether a guest process of `addresses` bytes of addresses has enough of them for its program
+/// beside the `host_pages` pages that are the host's own there: at least half. A host may give a
+/// process as few as 512 GiB, and the host's pages grow with the kernel's memory.
+fn addresses_left(addresses: u64, host_pages: u64) -> Result<(), StartError> {
+    let host = host_pages.saturating_mul(dsx_memory::PAGE);
+    if host > addresses / 2 {
+        return Err(StartError::TooFewAddresses { host, addresses });
+    }
+    Ok(())
+}
+
 fn run_from(
     source: Source<'_>,
     mut options: Options,
@@ -2883,6 +2947,9 @@ fn run_from(
         Pool::for_kernel(options.memory as u64, options.file_room as u64, block)
             .map_err(StartError::Memory)?,
     );
+    spaces.begin(&memory);
+    let (user_start, user_end) = spaces.addresses();
+    addresses_left(user_end - user_start, spaces.host_pages())?;
     // The image's code and read-only data are pieces of its file; the rest is committed now,
     // and the rest of the memory when it is first touched.
     for (index, from) in from_file.iter().enumerate() {
@@ -2993,8 +3060,6 @@ fn run_from(
     // this returns and `spaces` can end.
     let spaces: &'static dyn Spaces = unsafe { std::mem::transmute(spaces) };
     SPACES.store(std::ptr::from_ref(&spaces).cast_mut(), Ordering::Release);
-    spaces.begin(&memory);
-    let (user_start, user_end) = spaces.addresses();
     let counted = spaces.counter().and_then(|counter| {
         let time = time.share();
         Kept::new(counter, move || time.raise(0, IRQ_CLOCK))
@@ -3148,6 +3213,25 @@ fn run_from(
         Some(fault) => Ended::Faulted(fault),
         None => Ended::Halted(code),
     })
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::addresses_left;
+
+    #[test]
+    fn fr49_a_guest_whose_processes_have_too_few_addresses_is_refused_with_the_reason() {
+        let pages = |gib: u64| gib << 18;
+        addresses_left(1 << 47, pages(100)).expect("enough");
+        addresses_left(1 << 39, pages(256)).expect("half is enough");
+        addresses_left(1 << 39, 0).expect("a host with none of its own there");
+        let why = addresses_left(1 << 39, pages(256) + 1).expect_err("less than half is left");
+        let shown = why.to_string();
+        assert!(
+            shown.contains("257 GiB") && shown.contains("512 GiB"),
+            "{shown}"
+        );
+    }
 }
 
 #[cfg(test)]

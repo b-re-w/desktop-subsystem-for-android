@@ -50,12 +50,6 @@ void hosted_no_syscall(struct pt_regs *regs)
 	regs->orig_ax = -1;
 }
 
-/* The call's number is at orig_ax, where guest_syscall() reads it. */
-void hosted_syscall_here(struct pt_regs *regs)
-{
-	regs->orig_ax = __NR_restart_syscall;
-}
-
 void hosted_syscall_broken(struct pt_regs *regs, unsigned long number, unsigned long result)
 {
 	regs->orig_ax = number;

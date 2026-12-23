@@ -11,13 +11,15 @@
 //! `guest.linux.rs`, which runs it in the process itself. Each has `main`.
 //!
 //! This file names no host's interface and is built for every host whose kernel's calls are
-//! known here (Windows and Linux); the Windows file on x86_64 and ARM64, the Linux file on
-//! x86_64.
+//! known here, on x86_64 and ARM64.
 
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "guest.mingw.rs"]
 mod host;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 #[path = "guest.linux.rs"]
 mod host;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -25,7 +27,10 @@ mod host;
 mod host;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64"),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 pub use host::*;

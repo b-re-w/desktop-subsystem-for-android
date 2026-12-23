@@ -29,6 +29,21 @@ pub struct Counter {
     pub now: fn() -> u64,
 }
 
+/// What [`Spaces::registers`] wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Told {
+    /// Nothing: the thread is gone, or was let go and runs its own code.
+    Nothing,
+    /// Every register of the thread.
+    All,
+    /// The system call that the host's kernel carries out for the thread, which was let go, as if
+    /// the thread had left for it, and the thread's stack pointer: nothing else.
+    Waits,
+    /// Nothing: a processor runs the thread's code, or another call about the thread is not over.
+    /// It is never waited for here, as its code may run for any time.
+    Held,
+}
+
 /// What the kernel's host does for the address spaces of the guest's processes. The kernel
 /// calls it from its own thread, with a space named by the number [`Spaces::open`] gave.
 pub trait Spaces: Sync {
@@ -252,8 +267,9 @@ pub trait Spaces: Sync {
     fn on_wake(&self, _wake: Box<dyn Fn() + Send + Sync>) {}
 
     /// Writes all the thread's registers: every one but [`ORIG_AX`], [`CS`] and [`SS`], which
-    /// are the kernel's to say. `false` when the thread is gone.
-    fn registers(&self, thread: u64, registers: &mut Registers) -> bool;
+    /// are the kernel's to say. Of a thread that was let go ([`Left::Away`]), which nobody can
+    /// ask, it writes what [`Told::Waits`] says.
+    fn registers(&self, thread: u64, registers: &mut Registers) -> Told;
 
     /// Writes the thread's extended state (its floating point and vector registers, as an
     /// XSAVE area in the standard form) into the kernel's memory at offset `at`, where
@@ -288,6 +304,19 @@ pub trait Spaces: Sync {
         0
     }
 
+    /// How many breakpoints and watchpoints a thread may have ([`Spaces::set_debug`]), where the
+    /// host has a say in it beside its processor: none of either where it gives a program none.
+    fn breakpoints(&self) -> Option<(u8, u8)> {
+        None
+    }
+
+    /// Whether the calls of the ARM64 thread that the host's kernel carries out itself may be
+    /// passed tagged addresses from its next run on. `false`, with the thread as it was, when the
+    /// thread is gone or that kernel lets no program ask for it.
+    fn pass_tagged(&self, _thread: u64, _on: bool) -> bool {
+        false
+    }
+
     /// Whether the host's kernel carries out some of a guest process's calls itself, once the
     /// kernel checked what they use: a host whose kernel is Linux, where a guest process runs
     /// as an ordinary process of it. The calls below are only made when it does.
@@ -312,8 +341,9 @@ pub trait Spaces: Sync {
     /// The process of guest thread `thread` maps `length` bytes of `file` from `offset` at its
     /// address `address`, shared, with `access` (`HOSTED_ACCESS_*`), as the host's kernel maps
     /// that file: a device's memory, such as a GPU's buffer, which only the host's kernel can
-    /// map. The kernel has set the range aside for it and maps no page there itself; the
-    /// mapping goes with the range ([`Spaces::unmap`]). 0, or the error's number negated.
+    /// map. The kernel has set the range aside for it and maps no page there itself: the mapping
+    /// stays whatever [`Spaces::unmap`] names, until [`Spaces::unmap_file`]. It replaces what was
+    /// mapped there before. 0, or the error's number negated.
     fn map_file(
         &self,
         _thread: u64,
@@ -325,6 +355,10 @@ pub trait Spaces: Sync {
     ) -> i64 {
         NOT_SUPPORTED
     }
+
+    /// The process of `space` has nothing of a file that [`Spaces::map_file`] mapped in the
+    /// `length` bytes from `address` any more, once [`Spaces::settle`] returned.
+    fn unmap_file(&self, _space: u64, _address: u64, _length: u64) {}
 
     /// The process of guest thread `thread` holds `file` among its own descriptors, where no
     /// descriptor of the guest's is, for a call the thread then makes with it
@@ -413,10 +447,6 @@ pub trait Spaces: Sync {
         _all_threads: bool,
     ) {
     }
-
-    /// Where guest thread `thread`'s id is cleared when it ends, 0 for nowhere. The kernel
-    /// clears it; the host wakes whoever waits on the word in its own futex queues.
-    fn clear_tid(&self, _thread: u64, _address: u64) {}
 
     /// The process of `space`, which no thread was opened in yet, begins registered with the
     /// commands of membarrier() in `barriers`: bit n is command 1 << n.
@@ -602,8 +632,13 @@ pub enum Left {
     /// The host's kernel broke off the call `number`, which it carried out for the thread
     /// itself, when the kernel asked to have the thread. The call returned `result` (one of
     /// Linux's codes for a call to make again, negated), and the registers stand after its
-    /// instruction.
-    Broken { number: u64, result: u64 },
+    /// instruction. Where that code is of a wait on a futex that goes on to its end, `until` is
+    /// that moment in nanoseconds on the host's clock the call names, and 0 otherwise.
+    Broken {
+        number: u64,
+        result: u64,
+        until: u64,
+    },
     /// The host cannot run the thread any more.
     Gone,
 }
@@ -670,8 +705,8 @@ impl Spaces for NoSpaces {
 
     fn interrupt(&self, _processor: usize) {}
 
-    fn registers(&self, _thread: u64, _registers: &mut Registers) -> bool {
-        false
+    fn registers(&self, _thread: u64, _registers: &mut Registers) -> Told {
+        Told::Nothing
     }
 
     fn extended(&self, _thread: u64, _at: u64, _capacity: u64) -> Option<(u64, u64)> {
@@ -799,8 +834,8 @@ impl Spaces for Recorded {
 
     fn interrupt(&self, _processor: usize) {}
 
-    fn registers(&self, _thread: u64, _registers: &mut Registers) -> bool {
-        false
+    fn registers(&self, _thread: u64, _registers: &mut Registers) -> Told {
+        Told::Nothing
     }
 
     fn extended(&self, _thread: u64, _at: u64, _capacity: u64) -> Option<(u64, u64)> {

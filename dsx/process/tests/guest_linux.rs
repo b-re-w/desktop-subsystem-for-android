@@ -11,12 +11,15 @@
 //! DSX_TEST_KERNEL_IMAGE=<vmlinux> DSX_TEST_PROCESS_KERNEL=target/release/dsx-process-kernel \
 //!     cargo test -p dsx-process --test guest_linux -- --ignored
 //! ```
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#![cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 
 mod first_files;
 
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -39,13 +42,20 @@ const NO_BARRIER: u8 = 9;
 const PRIVATE_EXPEDITED: u8 = 1 << 3;
 const REGISTER_PRIVATE_EXPEDITED: u8 = 1 << 4;
 
-/// A static x86_64 program that waits, starts a thread that ends at once, waits again, registers
-/// itself for barriers, makes a process that has one, waits for it, writes [`SAID`] to its output and ends with
+/// The ELF number of this computer's processor.
+#[cfg(target_arch = "x86_64")]
+const MACHINE: u16 = 62;
+#[cfg(target_arch = "aarch64")]
+const MACHINE: u16 = 183;
+
+/// Code that waits, starts a thread that ends at once, waits again, registers itself for barriers,
+/// makes a process that has one, waits for it, writes the words behind it, [`SAID`], and ends with
 /// [`STATUS`]. The kernel asks the host process's first thread for the new one after that had
 /// nothing to do for a while. As the process is made, the kernel says anew what its maker has at
 /// every address. The new process never registers itself: its maker did, and that is enough on
 /// Linux.
-fn program() -> Vec<u8> {
+#[cfg(target_arch = "x86_64")]
+fn code() -> Vec<u8> {
     let mut code = Vec::new();
     // A tenth of a second, on the stack: sub rsp, 16; mov qword [rsp], 0; mov qword [rsp + 8], ns
     code.extend([0x48, 0x83, 0xec, 0x10]);
@@ -108,22 +118,128 @@ fn program() -> Vec<u8> {
     code.extend([0xbf, STATUS, 0, 0, 0]);
     code.extend([0x0f, 0x05]);
     assert_eq!(code.len(), code_len);
-    code.extend(SAID);
-    elf(&code)
+    code
 }
 
-/// A static x86_64 program of `code`, which it starts at the first byte of.
-fn elf(code: &[u8]) -> Vec<u8> {
-    const HEADERS: u64 = 64 + 56;
+/// As above, for ARM64.
+#[cfg(target_arch = "aarch64")]
+fn code() -> Vec<u8> {
+    /// `movz x<register>, #<value>`
+    fn put(register: u32, value: u32) -> u32 {
+        0xd280_0000 | value << 5 | register
+    }
+    /// `movk x<register>, #<value>, lsl #16`
+    fn put_high(register: u32, value: u32) -> u32 {
+        0xf2a0_0000 | value << 5 | register
+    }
+    const SVC: u32 = 0xd400_0001;
+    const WAIT: u32 = 100_000_000;
+    // mov x0, sp; nanosleep(x0, 0)
+    let wait = [0x9100_03e0, put(1, 0), put(8, 101), SVC];
+    let mut code = vec![
+        // A tenth of a second, on the stack: sub sp, sp, #16; stp xzr, x9, [sp]
+        0xd100_43ff,
+        put(9, WAIT & 0xffff),
+        put_high(9, WAIT >> 16),
+        0xa900_27ff,
+    ];
+    code.extend(wait);
+    code.extend([
+        // clone(CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD, 0, 0, 0, 0): the
+        // thread has its maker's stack pointer and uses no stack.
+        put(0, 0x0f00),
+        put_high(0, 1),
+        put(1, 0),
+        put(2, 0),
+        put(3, 0),
+        put(4, 0),
+        put(8, 220),
+        SVC,
+        // The new thread, which finds 0: exit(0). Its maker goes on past it: cbnz x0
+        0xb500_0000 | 4 << 5,
+        put(0, 0),
+        put(8, 93),
+        SVC,
+    ]);
+    code.extend(wait);
+    code.extend([
+        // membarrier(REGISTER_PRIVATE_EXPEDITED, 0, 0)
+        put(0, REGISTER_PRIVATE_EXPEDITED.into()),
+        put(1, 0),
+        put(2, 0),
+        put(8, 283),
+        SVC,
+        // exit_group(NOT_REGISTERED), unless it returned 0: cbz x0
+        0xb400_0000 | 4 << 5,
+        put(0, NOT_REGISTERED.into()),
+        put(8, 94),
+        SVC,
+        // clone(SIGCHLD, 0, 0, 0, 0): a new process, as fork() makes it.
+        put(0, 17),
+        put(1, 0),
+        put(2, 0),
+        put(3, 0),
+        put(4, 0),
+        put(8, 220),
+        SVC,
+        // The new process, which finds 0, ends with what its barrier returned. Its maker goes on
+        // past it: cbnz x0
+        0xb500_0000 | 8 << 5,
+        put(0, PRIVATE_EXPEDITED.into()),
+        put(1, 0),
+        put(2, 0),
+        put(8, 283),
+        SVC,
+        put(8, 93),
+        SVC,
+        // wait4(-1, sp, 0, 0): movn x0, #0; mov x1, sp
+        0x9280_0000,
+        0x9100_03e1,
+        put(2, 0),
+        put(3, 0),
+        put(8, 260),
+        SVC,
+        // exit_group(NO_BARRIER), unless the status is 0: ldr w9, [sp]; cbz w9
+        0xb940_03e9,
+        0x3400_0009 | 4 << 5,
+        put(0, NO_BARRIER.into()),
+        put(8, 94),
+        SVC,
+        // write(1, said, length), with `adr x1` of the words behind the eight instructions
+        put(0, 1),
+        0x1000_0001 | 7 << 5,
+        put(2, SAID.len() as u32),
+        put(8, 64),
+        SVC,
+        // exit_group(STATUS)
+        put(0, STATUS.into()),
+        put(8, 94),
+        SVC,
+    ]);
+    code.iter().flat_map(|it| it.to_le_bytes()).collect()
+}
+
+/// The length of a program's headers, which its code and its words follow.
+const HEADERS: u64 = 64 + 56;
+
+/// A static program of [`code`].
+fn program() -> Vec<u8> {
+    let mut code = code();
+    code.extend(SAID);
+    elf(&code, 0)
+}
+
+/// A static program of `code`, which begins at its byte `entry`.
+fn elf(code: &[u8], entry: u64) -> Vec<u8> {
     let total = HEADERS + code.len() as u64;
 
     let mut elf = Vec::new();
     elf.extend(b"\x7fELF\x02\x01\x01\0");
     elf.extend([0u8; 8]);
     elf.extend(2u16.to_le_bytes()); // ET_EXEC
-    elf.extend(62u16.to_le_bytes()); // EM_X86_64
+    elf.extend(MACHINE.to_le_bytes());
     elf.extend(1u32.to_le_bytes());
-    elf.extend((BASE + HEADERS).to_le_bytes()); // entry
+    elf.extend((BASE + HEADERS + entry).to_le_bytes()); // entry
     elf.extend(64u64.to_le_bytes()); // program headers
     elf.extend(0u64.to_le_bytes()); // section headers
     elf.extend(0u32.to_le_bytes());
@@ -147,10 +263,32 @@ fn elf(code: &[u8]) -> Vec<u8> {
     elf
 }
 
+#[test]
+#[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
+fn fr49_a_guest_program_runs_in_its_own_host_process_on_linux() {
+    let said = run("guest-linux", &program());
+    assert!(
+        said.contains("Run /init as init process"),
+        "the kernel did not start its first program"
+    );
+    assert!(
+        said.contains(std::str::from_utf8(SAID).unwrap().trim_end()),
+        "the program's line did not come out of the kernel's console"
+    );
+    assert!(
+        said.contains(&format!(
+            "Attempted to kill init! exitcode=0x{:08x}",
+            u32::from(STATUS) << 8
+        )),
+        "the program did not end with its status"
+    );
+}
+
 // A program that reads the time through the vDSO the kernel gave it. It ends with status 7 when
 // what the vDSO says is always between what two system calls say, and reading the time there
 // took less than the calls, and with another one when not. It refers to nothing by address, and
 // keeps what it needs on its stack.
+#[cfg(target_arch = "x86_64")]
 std::arch::global_asm!(
     ".pushsection .rodata.reads_the_time,\"a\",@progbits",
     ".globl reads_the_time",
@@ -269,21 +407,13 @@ std::arch::global_asm!(
     ".popsection",
 );
 
+#[cfg(target_arch = "x86_64")]
 extern "C" {
     static reads_the_time: u8;
     static reads_the_time_end: u8;
 }
 
-#[test]
-#[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
-fn fr49_a_guest_program_runs_in_its_own_host_process_on_linux() {
-    let said = run_as_first(&program(), "guest-linux");
-    assert!(
-        said.contains(std::str::from_utf8(SAID).unwrap().trim_end()),
-        "the program's line did not come out of the kernel's console"
-    );
-}
-
+#[cfg(target_arch = "x86_64")]
 #[test]
 #[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
 fn fr49_a_guest_program_on_linux_reads_the_hosts_time_without_a_call() {
@@ -300,12 +430,24 @@ fn fr49_a_guest_program_on_linux_reads_the_hosts_time_without_a_call() {
         let (start, end) = (&raw const reads_the_time, &raw const reads_the_time_end);
         std::slice::from_raw_parts(start, end as usize - start as usize)
     };
-    run_as_first(&elf(code), "guest-linux-time");
+    let said = run("guest-linux-time", &elf(code, 0));
+    assert!(
+        said.contains(&format!(
+            "Attempted to kill init! exitcode=0x{:08x}",
+            u32::from(STATUS) << 8
+        )),
+        "the program did not end with its status: 4 is a time out of order, 5 one that took long"
+    );
 }
 
-/// Runs the kernel with `program` as its first one, `/init`, which must end with [`STATUS`], and
-/// gives what came out of the kernel's console.
-fn run_as_first(program: &[u8], name: &str) -> String {
+/// Runs the kernel with `program` as its first, and gives what came out of its console.
+fn run(name: &str, program: &[u8]) -> String {
+    run_with(name, program, None, "")
+}
+
+/// [`run`], with a folder of the host's that the guest's kernel knows as `shared`, and `line` as
+/// its command line.
+fn run_with(name: &str, program: &[u8], shared: Option<&Path>, line: &str) -> String {
     let image = std::env::var_os("DSX_TEST_KERNEL_IMAGE").expect("DSX_TEST_KERNEL_IMAGE");
     let kernel = std::env::var_os("DSX_TEST_PROCESS_KERNEL").expect("DSX_TEST_PROCESS_KERNEL");
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -313,10 +455,18 @@ fn run_as_first(program: &[u8], name: &str) -> String {
     let files = folder.join("first.cpio");
     std::fs::write(&files, first_files::with_init(program)).unwrap();
 
-    let mut run = Command::new(kernel)
-        .arg("--first-files")
-        .arg(&files)
-        .arg(image)
+    let mut command = Command::new(kernel);
+    command.arg("--first-files").arg(&files);
+    if let Some(shared) = shared {
+        command
+            .arg("--folder")
+            .arg(format!("shared={}", shared.display()));
+    }
+    command.arg(image);
+    if !line.is_empty() {
+        command.arg(line);
+    }
+    let mut run = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -343,16 +493,439 @@ fn run_as_first(program: &[u8], name: &str) -> String {
     let said = String::from_utf8_lossy(&said);
     let told = String::from_utf8_lossy(&told);
     println!("{said}\n{told}\nthe kernel's process ended: {status:?}");
+    said.into_owned()
+}
+
+/// The system calls of the programs below, by this processor's numbers.
+#[cfg(target_arch = "x86_64")]
+mod number {
+    pub const WRITE: u64 = 1;
+    pub const MMAP: u64 = 9;
+    pub const MPROTECT: u64 = 10;
+    pub const MUNMAP: u64 = 11;
+    pub const MREMAP: u64 = 25;
+    pub const CLONE: u64 = 56;
+    pub const EXECVE: u64 = 59;
+    pub const WAIT4: u64 = 61;
+    pub const EXIT_GROUP: u64 = 231;
+    pub const OPENAT: u64 = 257;
+    pub const MKNODAT: u64 = 259;
+}
+#[cfg(target_arch = "aarch64")]
+mod number {
+    pub const WRITE: u64 = 64;
+    pub const MMAP: u64 = 222;
+    pub const MPROTECT: u64 = 226;
+    pub const MUNMAP: u64 = 215;
+    pub const MREMAP: u64 = 216;
+    pub const CLONE: u64 = 220;
+    pub const EXECVE: u64 = 221;
+    pub const WAIT4: u64 = 260;
+    pub const EXIT_GROUP: u64 = 94;
+    pub const OPENAT: u64 = 56;
+    pub const MKNODAT: u64 = 33;
+}
+
+/// A program written as its steps. Each step has one result, which the next looks at.
+#[derive(Default)]
+struct Steps(Vec<u8>);
+
+#[cfg(target_arch = "x86_64")]
+impl Steps {
+    /// Puts `value` in the register of number `register`.
+    fn put(&mut self, register: u8, value: u64) {
+        self.0.extend([0x48 | register >> 3, 0xb8 | (register & 7)]);
+        self.0.extend(value.to_le_bytes());
+    }
+
+    fn call(&mut self, number: u64, arguments: &[u64]) {
+        // rdi, rsi, rdx, r10, r8, r9
+        for (register, &value) in [7, 6, 2, 10, 8, 9].into_iter().zip(arguments) {
+            self.put(register, value);
+        }
+        self.put(0, number);
+        self.0.extend([0x0f, 0x05]);
+    }
+
+    /// The byte at `address`.
+    fn read(&mut self, address: u64) {
+        self.put(0, address);
+        // movzx eax, byte [rax]
+        self.0.extend([0x0f, 0xb6, 0x00]);
+    }
+
+    fn write(&mut self, address: u64, byte: u8) {
+        self.put(0, address);
+        // mov byte [rax], byte
+        self.0.extend([0xc6, 0x00, byte]);
+    }
+
+    /// Does `steps` only where the result is `value`, or only where it is not.
+    fn branch(&mut self, value: u64, is: bool, steps: &Steps) {
+        // rcx
+        self.put(1, value);
+        // cmp rax, rcx; then jne or je past the steps
+        self.0.extend([0x48, 0x39, 0xc8]);
+        self.0.extend([0x0f, if is { 0x85 } else { 0x84 }]);
+        self.0.extend((steps.0.len() as u32).to_le_bytes());
+        self.0.extend(&steps.0);
+    }
+
+    /// Does `steps` again and again until their result is `value`.
+    fn until(&mut self, value: u64, steps: &Steps) {
+        let from = self.0.len();
+        self.0.extend(&steps.0);
+        self.put(1, value);
+        // cmp rax, rcx; then jne back to the first of the steps
+        self.0.extend([0x48, 0x39, 0xc8, 0x0f, 0x85]);
+        let back = self.0.len() + 4 - from;
+        self.0.extend((-(back as i32)).to_le_bytes());
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+impl Steps {
+    fn word(&mut self, word: u32) {
+        self.0.extend(word.to_le_bytes());
+    }
+
+    /// Puts `value` in the register of number `register`.
+    fn put(&mut self, register: u32, value: u64) {
+        for part in 0..4 {
+            let bits = (value >> (16 * part)) as u16;
+            // movz for the first part, movk for the others
+            let how = if part == 0 { 0xd280_0000 } else { 0xf280_0000 };
+            self.word(how | part << 21 | u32::from(bits) << 5 | register);
+        }
+    }
+
+    fn call(&mut self, number: u64, arguments: &[u64]) {
+        for (register, &value) in (0..).zip(arguments) {
+            self.put(register, value);
+        }
+        self.put(8, number);
+        // svc #0
+        self.word(0xd400_0001);
+    }
+
+    /// The byte at `address`.
+    fn read(&mut self, address: u64) {
+        self.put(9, address);
+        // ldrb w0, [x9]
+        self.word(0x3940_0120);
+    }
+
+    fn write(&mut self, address: u64, byte: u8) {
+        self.put(9, address);
+        self.put(10, byte.into());
+        // strb w10, [x9]
+        self.word(0x3900_012a);
+    }
+
+    /// Does `steps` only where the result is `value`, or only where it is not.
+    fn branch(&mut self, value: u64, is: bool, steps: &Steps) {
+        self.put(9, value);
+        // cmp x0, x9; then b.ne or b.eq past the steps
+        self.word(0xeb09_001f);
+        let past = steps.0.len() as u32 / 4 + 1;
+        self.word(0x5400_0000 | past << 5 | u32::from(is));
+        self.0.extend(&steps.0);
+    }
+
+    /// Does `steps` again and again until their result is `value`.
+    fn until(&mut self, value: u64, steps: &Steps) {
+        let from = self.0.len();
+        self.0.extend(&steps.0);
+        self.put(9, value);
+        // cmp x0, x9; then b.ne back to the first of the steps
+        self.word(0xeb09_001f);
+        let back = -((self.0.len() - from) as i32 / 4);
+        self.word(0x5400_0001 | (back as u32 & 0x7_ffff) << 5);
+    }
+}
+
+impl Steps {
+    /// Ends the process with the status `otherwise` where the result is not `value`.
+    fn expect(&mut self, value: u64, otherwise: u64) {
+        let mut end = Steps::default();
+        end.call(number::EXIT_GROUP, &[otherwise]);
+        self.branch(value, false, &end);
+    }
+}
+
+/// The first byte of the file that stands for a device's memory, and what the processes of
+/// [`device_program`] write behind it.
+const FILLED: u8 = 0x5a;
+const WRITTEN: [u8; 3] = [0x21, 0x33, 0x42];
+/// What a process is ended by that touches an address where it has nothing (SIGSEGV).
+const NOTHING_THERE: u64 = 11;
+
+/// A program that maps the memory of the host's render node of minor number `minor`, makes a
+/// process, and has both use the memory. The new one takes its map away and touches the place.
+/// The first gives its map other rights, moves it, and makes another process, which goes on with
+/// this same program: that finds the node made already, and touches the place where the map was.
+/// Then the first writes [`SAID`] and ends with [`STATUS`].
+fn device_program(minor: u64) -> Vec<u8> {
+    const HERE: u64 = -100i64 as u64;
+    const PAGE: u64 = 4096;
+    const SIZE: u64 = 2 * PAGE;
+    const AT: u64 = 0x1000_0000;
+    const WORD: u64 = 0x1100_0000;
+    const MOVED: u64 = 0x1200_0000;
+    let (node, init) = (b"/gpu\0", b"/init\0");
+    let node_at = BASE + HEADERS;
+    let init_at = node_at + node.len() as u64;
+    let said_at = init_at + init.len() as u64;
+
+    let mut steps = Steps::default();
+    // A character device that everybody may read and write, of DRM's major number.
+    steps.call(
+        number::MKNODAT,
+        &[HERE, node_at, 0o020_666, 226 << 8 | minor],
+    );
+    let mut second = Steps::default();
+    second.read(MOVED);
+    second.call(number::EXIT_GROUP, &[90]);
+    // EEXIST
+    steps.branch(-17i64 as u64, true, &second);
+    steps.expect(0, 91);
+    // To read and write: the first descriptor after the three the program has.
+    steps.call(number::OPENAT, &[HERE, node_at, 2, 0]);
+    steps.expect(3, 92);
+    // Shared, and at that address.
+    steps.call(number::MMAP, &[AT, SIZE, 3, 0x11, 3, 0]);
+    steps.expect(AT, 93);
+    // Memory of its own for wait4's word.
+    steps.call(number::MMAP, &[WORD, PAGE, 3, 0x32, u64::MAX, 0]);
+    steps.expect(WORD, 94);
+    steps.read(AT);
+    steps.expect(FILLED.into(), 95);
+    steps.write(AT + 1, WRITTEN[0]);
+
+    // The new process has the maker's map, and the same memory in it.
+    let mut child = Steps::default();
+    child.read(AT + 1);
+    child.expect(WRITTEN[0].into(), 80);
+    child.write(AT + 2, WRITTEN[1]);
+    child.call(number::MUNMAP, &[AT, SIZE]);
+    child.expect(0, 81);
+    child.read(AT);
+    child.call(number::EXIT_GROUP, &[82]);
+    // SIGCHLD
+    steps.call(number::CLONE, &[17, 0, 0, 0, 0]);
+    steps.branch(0, true, &child);
+    // Its own is there after the new process was made, before it waits for that.
+    steps.read(AT);
+    steps.expect(FILLED.into(), 96);
+    // How a new process ended: by the signal, or with a status of its own.
+    let ended_there = |steps: &mut Steps, otherwise: u64| {
+        steps.call(number::WAIT4, &[u64::MAX, WORD, 0, 0]);
+        steps.read(WORD + 1);
+        steps.expect(0, otherwise);
+        steps.read(WORD);
+        steps.expect(NOTHING_THERE, otherwise + 1);
+    };
+    ended_there(&mut steps, 97);
+    steps.read(AT + 2);
+    steps.expect(WRITTEN[1].into(), 99);
+
+    // To read alone, and to write again.
+    steps.call(number::MPROTECT, &[AT, SIZE, 1]);
+    steps.expect(0, 100);
+    steps.read(AT);
+    steps.expect(FILLED.into(), 101);
+    steps.call(number::MPROTECT, &[AT, SIZE, 3]);
+    steps.expect(0, 102);
+    steps.write(AT + 3, WRITTEN[2]);
+    // MREMAP_MAYMOVE | MREMAP_FIXED
+    steps.call(number::MREMAP, &[AT, SIZE, SIZE, 3, MOVED]);
+    steps.expect(MOVED, 103);
+    steps.read(MOVED + 3);
+    steps.expect(WRITTEN[2].into(), 104);
+    // A process that nobody was made from goes on with a program in the same host process.
+    let mut child = Steps::default();
+    child.read(MOVED);
+    child.expect(FILLED.into(), 83);
+    child.call(number::EXECVE, &[init_at, 0, 0]);
+    child.call(number::EXIT_GROUP, &[84]);
+    steps.call(number::CLONE, &[17, 0, 0, 0, 0]);
+    steps.branch(0, true, &child);
+    ended_there(&mut steps, 105);
+    steps.read(MOVED);
+    steps.expect(FILLED.into(), 107);
+    steps.call(number::WRITE, &[1, said_at, SAID.len() as u64]);
+    steps.call(number::EXIT_GROUP, &[STATUS.into()]);
+
+    let mut code = [&node[..], init, SAID].concat();
+    // An instruction of ARM64 is at a multiple of four.
+    code.resize(code.len().next_multiple_of(4), 0);
+    let entry = code.len() as u64;
+    code.extend(steps.0);
+    elf(&code, entry)
+}
+
+/// The host's kernel maps a device's memory in a guest process, and the guest's kernel has no
+/// page of it. A file stands for the render node, which the host's kernel maps the same way.
+#[test]
+#[ignore = "needs a kernel image, a static host process and a file as a render node (.github/scripts/kernel/with-node.sh)"]
+fn fr49_a_devices_memory_outlives_a_fork_and_goes_with_its_map() {
+    let node = PathBuf::from(std::env::var_os("DSX_TEST_NODE").expect("DSX_TEST_NODE"));
+    let name = node.file_name().unwrap().to_str().unwrap();
+    let minor = name.strip_prefix("renderD").unwrap().parse().unwrap();
+    let mut filled = vec![0; 8192];
+    filled[0] = FILLED;
+    std::fs::write(&node, filled).unwrap();
+    let said = run("guest-device", &device_program(minor));
     assert!(
-        said.contains("Run /init as init process"),
-        "the kernel did not start its first program"
+        said.contains(std::str::from_utf8(SAID).unwrap().trim_end()),
+        "a step of the program did not find what it should: its status says which"
+    );
+    let left = std::fs::read(&node).unwrap();
+    assert_eq!(left[1..4], WRITTEN, "the processes used another memory");
+}
+
+/// What the file of the host says that [`memory_program`] reads, and a byte of the disk's first
+/// page, whose first word is 0.
+const WORDS: &[u8] = b"from the host\n";
+const MARK: usize = 8;
+
+/// A program whose calls use memory that the host's kernel does not find: pages nobody touched,
+/// and one that a new process shares until it is written. Then a thread sleeps on a futex that is
+/// not private while the disk's first page is read straight into the futex's page, which takes the
+/// page into the guest's kernel and back, and a wake has to find the thread. It ends with
+/// [`STATUS`], or with the number of the step that went wrong.
+fn memory_program() -> Vec<u8> {
+    const HERE: u64 = -100i64 as u64;
+    const PAGE: u64 = 4096;
+    const AT: u64 = 0x1000_0000;
+    const PAGES: u64 = 16;
+    const FUTEX: u64 = libc::SYS_futex as u64;
+    const PREAD: u64 = libc::SYS_pread64 as u64;
+    const WAIT: u64 = libc::FUTEX_WAIT as u64;
+    const WAKE: u64 = libc::FUTEX_WAKE as u64;
+    const PRIVATE: u64 = libc::FUTEX_PRIVATE_FLAG as u64;
+    // CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD
+    const THREAD: u64 = 0x1_0f00;
+    let failed = |error: i32| -i64::from(error) as u64;
+    let page = |index: u64| AT + index * PAGE;
+
+    let mut data = Vec::new();
+    let mut place = |bytes: &[u8]| {
+        let at = BASE + HEADERS + data.len() as u64;
+        data.extend(bytes);
+        data.resize(data.len().next_multiple_of(8), 0);
+        at
+    };
+    let time = |seconds: u64, nanoseconds: u64| {
+        [seconds.to_le_bytes(), nanoseconds.to_le_bytes()].concat()
+    };
+    let tenth = place(&time(0, 100_000_000));
+    let minute = place(&time(60, 0));
+    // A name of its own: a kernel for tests has folders built in, as /host.
+    let folder = place(b"/words\0");
+    let shared = place(b"shared\0");
+    let kind = place(b"hosted\0");
+    let options = place(b"uid=0,gid=0\0");
+    let file = place(b"/words/words.txt\0");
+    let disk = place(b"/disk\0");
+
+    let mut steps = Steps::default();
+    // To read and write, private, anonymous and at that address: nothing is there yet.
+    steps.call(number::MMAP, &[AT, PAGES * PAGE, 3, 0x32, u64::MAX, 0]);
+    steps.expect(AT, 20);
+    steps.call(libc::SYS_mkdirat as u64, &[HERE, folder, 0o755]);
+    steps.expect(0, 21);
+    steps.call(libc::SYS_mount as u64, &[shared, folder, kind, 0, options]);
+    steps.expect(0, 22);
+    // The first descriptor after the three the program has.
+    steps.call(number::OPENAT, &[HERE, file, 0, 0]);
+    steps.expect(3, 23);
+    // The guest's kernel makes the first read, and lets those that follow pass.
+    steps.call(PREAD, &[3, page(0), 8, 0]);
+    steps.expect(8, 24);
+    steps.call(PREAD, &[3, page(1), 8, 0]);
+    steps.expect(8, 25);
+    steps.read(page(1));
+    steps.expect(WORDS[0].into(), 26);
+    // Half in one page and half in the next, of which only the first is there.
+    steps.write(page(2), 1);
+    steps.call(PREAD, &[3, page(3) - 4, 8, 0]);
+    steps.expect(8, 27);
+    steps.read(page(3));
+    steps.expect(WORDS[4].into(), 28);
+
+    // The word is 0, as in every new page.
+    steps.call(FUTEX, &[page(4), WAIT | PRIVATE, 1, 0]);
+    steps.expect(failed(libc::EAGAIN), 29);
+    steps.call(FUTEX, &[page(5), WAIT | PRIVATE, 0, tenth]);
+    steps.expect(failed(libc::ETIMEDOUT), 30);
+
+    // A new process shares the page, so nobody writes it before the guest's kernel copied it.
+    steps.write(page(6), 1);
+    let mut child = Steps::default();
+    child.call(number::EXIT_GROUP, &[0]);
+    // SIGCHLD
+    steps.call(number::CLONE, &[17, 0, 0, 0, 0]);
+    steps.branch(0, true, &child);
+    let clock = libc::CLOCK_MONOTONIC as u64;
+    steps.call(libc::SYS_clock_gettime as u64, &[clock, page(6)]);
+    steps.expect(0, 31);
+
+    // The disk, past the guest's cache.
+    steps.call(number::MKNODAT, &[HERE, disk, 0o060_600, 259 << 8]);
+    steps.expect(0, 32);
+    steps.call(number::OPENAT, &[HERE, disk, libc::O_DIRECT as u64, 0]);
+    steps.expect(4, 33);
+    let (word, woken) = (page(8), page(9));
+    steps.write(woken, 0);
+    let mut thread = Steps::default();
+    thread.call(FUTEX, &[word, WAIT, 0, minute]);
+    thread.expect(0, 40);
+    thread.write(woken, 1);
+    thread.call(libc::SYS_exit as u64, &[0]);
+    steps.call(number::CLONE, &[THREAD, 0, 0, 0, 0]);
+    steps.branch(0, true, &thread);
+    let mut a_while = Steps::default();
+    a_while.call(libc::SYS_nanosleep as u64, &[tenth, 0]);
+    // The thread sleeps by then. If it does not yet, the wake finds nobody and is made again.
+    steps.0.extend(&a_while.0);
+    let mut moved = Steps::default();
+    moved.call(PREAD, &[4, word, PAGE, 0]);
+    moved.expect(PAGE, 34);
+    moved.read(word + MARK as u64);
+    moved.expect(FILLED.into(), 35);
+    moved.call(FUTEX, &[word, WAKE, 1]);
+    steps.until(1, &moved);
+    let mut looked = a_while;
+    looked.read(woken);
+    steps.until(1, &looked);
+    steps.call(number::EXIT_GROUP, &[STATUS.into()]);
+
+    let entry = data.len() as u64;
+    data.extend(steps.0);
+    elf(&data, entry)
+}
+
+#[test]
+#[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
+fn fr49_a_passed_call_finds_the_programs_memory_and_a_wake_its_thread_wherever_the_page_is() {
+    let shared = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("guest-memory-shared");
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::write(shared.join("words.txt"), WORDS).unwrap();
+    let mut disk = vec![0; 1 << 20];
+    disk[MARK] = FILLED;
+    std::fs::write(shared.join("disk.img"), disk).unwrap();
+    let said = run_with(
+        "guest-memory",
+        &memory_program(),
+        Some(&shared),
+        "hosted_disk_writable=spare=shared/disk.img",
     );
     assert!(
         said.contains(&format!(
             "Attempted to kill init! exitcode=0x{:08x}",
             u32::from(STATUS) << 8
         )),
-        "the program did not end with its status"
+        "a step of the program did not find what it should: its status says which"
     );
-    said.into_owned()
 }

@@ -99,7 +99,9 @@ pub(crate) fn send(socket: RawFd, bytes: &[u8], fd: Option<RawFd>) -> Result<()>
 
 /// Receives one message of `N` bytes over `socket`, and the descriptor it carries, if any, kept
 /// from the programs this process starts. `None` when the other end is gone, or, with `now`,
-/// when no message waits.
+/// when no message waits. A message with several carries none, and all of them are closed: macOS
+/// opens every descriptor of a message, also those the receiver left no room for, and a guest's
+/// host process is trusted with no more than the one it was asked for.
 pub(crate) fn receive<const N: usize>(
     socket: RawFd,
     now: bool,
@@ -109,7 +111,8 @@ pub(crate) fn receive<const N: usize>(
         iov_base: bytes.as_mut_ptr().cast(),
         iov_len: N,
     };
-    let mut control = [0u64; 4];
+    // The most a message of macOS carries beside its bytes: 2 KiB.
+    let mut control = [0u64; 256];
     // SAFETY: as in `send`.
     let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
     message.msg_iov = &mut io;
@@ -130,7 +133,7 @@ pub(crate) fn receive<const N: usize>(
         }
         break got;
     };
-    if got <= 0 {
+    if got < 0 {
         return None;
     }
     // SAFETY: the host filled the control buffer and its length.
@@ -140,15 +143,22 @@ pub(crate) fn receive<const N: usize>(
         && unsafe {
             (*header).cmsg_level == libc::SOL_SOCKET && (*header).cmsg_type == libc::SCM_RIGHTS
         };
-    let fd = carried.then(|| {
-        // SAFETY: an SCM_RIGHTS message carries a descriptor, now this process's.
-        let fd = unsafe { libc::CMSG_DATA(header).cast::<RawFd>().read_unaligned() };
-        // SAFETY: as above.
-        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
-        // SAFETY: as above.
-        unsafe { OwnedFd::from_raw_fd(fd) }
-    });
-    Some((bytes, fd))
+    let mut first = None;
+    if carried {
+        // SAFETY: plain arithmetic of the header's size, and the length the host wrote.
+        let length = unsafe { (*header).cmsg_len - libc::CMSG_LEN(0) } as usize;
+        for index in 0..length / size_of::<RawFd>() {
+            // SAFETY: an SCM_RIGHTS message carries this many descriptors, now this process's.
+            let fd = unsafe {
+                let fd = (libc::CMSG_DATA(header).cast::<RawFd>().add(index)).read_unaligned();
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                OwnedFd::from_raw_fd(fd)
+            };
+            first = (index == 0).then_some(fd);
+        }
+    }
+    // Only now: a message of no bytes may carry descriptors too.
+    (got > 0).then_some((bytes, first))
 }
 
 /// The numbers of the files a process has now.
@@ -408,5 +418,75 @@ impl crate::guests::Process for Guest {
 
     fn proxy(&self) -> Result<usize> {
         Ok(std::os::fd::IntoRawFd::into_raw_fd(Guest::proxy(self)?) as usize)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    #[test]
+    fn fr48_a_guest_process_leaves_no_descriptor_open_in_the_kernels() {
+        let path = std::env::temp_dir().join(format!("dsx-handed-{}", std::process::id()));
+        let file = std::fs::File::create(&path).unwrap();
+        let which = file.metadata().unwrap().ino();
+        let _ = std::fs::remove_file(&path);
+        // How many descriptors of this process are of the file, which nothing else has open.
+        let open = || {
+            (0..1024)
+                .filter(|&fd| {
+                    // SAFETY: a zeroed stat is valid, and the call only fills it.
+                    unsafe {
+                        let mut about: libc::stat = std::mem::zeroed();
+                        libc::fstat(fd, &mut about) == 0 && about.st_ino == which
+                    }
+                })
+                .count()
+        };
+        let (ours, theirs) = pair().unwrap();
+        for (length_sent, count) in [(1, 1usize), (1, 2), (1, 4), (1, 40), (0, 1), (0, 4)] {
+            let mut byte = 7u8;
+            let mut io = libc::iovec {
+                iov_base: std::ptr::from_mut(&mut byte).cast(),
+                iov_len: length_sent,
+            };
+            let mut control = [0u64; 32];
+            let length = (count * size_of::<RawFd>()) as u32;
+            // SAFETY: a zeroed header is valid; every pointer is this frame's own, with room for
+            // the descriptors.
+            unsafe {
+                assert!(libc::CMSG_SPACE(length) as usize <= size_of_val(&control));
+                let mut message: libc::msghdr = std::mem::zeroed();
+                message.msg_iov = &mut io;
+                message.msg_iovlen = 1;
+                message.msg_control = control.as_mut_ptr().cast();
+                message.msg_controllen = libc::CMSG_SPACE(length);
+                let header = libc::CMSG_FIRSTHDR(&message);
+                (*header).cmsg_level = libc::SOL_SOCKET;
+                (*header).cmsg_type = libc::SCM_RIGHTS;
+                (*header).cmsg_len = libc::CMSG_LEN(length);
+                for index in 0..count {
+                    let place = libc::CMSG_DATA(header).cast::<RawFd>().add(index);
+                    place.write_unaligned(file.as_raw_fd());
+                }
+                assert_eq!(
+                    libc::sendmsg(theirs.as_raw_fd(), &message, 0),
+                    length_sent as isize
+                );
+            }
+            match receive::<1>(ours.as_raw_fd(), false) {
+                Some((byte, fd)) => {
+                    assert_eq!((byte, length_sent), ([7], 1));
+                    assert_eq!(fd.is_some(), count == 1, "{count} came");
+                }
+                None => assert_eq!(length_sent, 0),
+            }
+            assert_eq!(
+                open(),
+                1,
+                "{count} came with {length_sent} bytes and some stayed"
+            );
+        }
     }
 }

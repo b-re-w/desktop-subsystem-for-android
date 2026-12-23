@@ -30,10 +30,15 @@ pub const OPEN_HOST: u8 = 1;
 /// Linux shows every user as who it is; inside, root and every other user the namespace does
 /// not map show as one. It answers 0 for the service, and an error number for anyone else.
 pub const CHECK_SERVICE: u8 = 2;
+/// Not a file either: something of one thread's debug registers, which is said in the bytes after
+/// this one ([`ask_starter`]). No program inside the container may trace another.
+pub const DEBUG: u8 = 3;
 
 #[cfg(target_os = "linux")]
 #[path = "pressure.linux.rs"]
 mod host;
+#[cfg(target_os = "linux")]
+pub use host::ask_starter;
 #[cfg(target_os = "linux")]
 pub(crate) use host::service_at;
 #[cfg(target_os = "macos")]

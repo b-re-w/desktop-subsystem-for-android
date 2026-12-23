@@ -9,6 +9,13 @@
 #include <asm/elf_x86_64.h>
 #endif
 
+/*
+ * The first address a program that names an interpreter may be at; the loader adds a number
+ * chosen at random, and takes no other place when something is there already (mm/host.c).
+ */
+#define ELF_ET_DYN_BASE hosted_program_base()
+unsigned long hosted_program_base(void);
+
 /* The host's own pages are set aside in every program's memory map (mm/host.c). */
 #define ARCH_HAS_SETUP_ADDITIONAL_PAGES 1
 struct linux_binprm;

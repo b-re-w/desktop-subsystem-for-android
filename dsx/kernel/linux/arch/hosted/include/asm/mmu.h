@@ -22,6 +22,11 @@ typedef struct {
 	unsigned long queue;
 	/* Whether a process was made by fork from this one, and may share pages with it. */
 	bool forked;
+	/*
+	 * Whether the process is a child made by fork whose maker had a device's memory mapped, and
+	 * has yet to have it mapped too (kernel/device.c).
+	 */
+	bool devices_due;
 	/* The pieces of memory that hold its pages alone (mm/own.c), under their own lock. */
 	struct list_head pieces;
 	/*

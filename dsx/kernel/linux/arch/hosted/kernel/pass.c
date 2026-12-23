@@ -650,7 +650,7 @@ void hosted_pass_enter(void)
 	struct thread_struct *thread = &current->thread;
 	struct hosted_passes *given;
 	struct pass_record *record;
-	unsigned long tid, fd;
+	unsigned long fd;
 
 	if (!passes())
 		return;
@@ -677,11 +677,6 @@ void hosted_pass_enter(void)
 		if (ways || memchr_inv(thread->pass_narrowed, 0, sizeof(thread->pass_narrowed)))
 			hosted_host->pass_narrow(thread->guest, thread->pass_narrowed, ways,
 						 false);
-	}
-	tid = (unsigned long)current->clear_child_tid;
-	if (tid != thread->pass_tid) {
-		thread->pass_tid = tid;
-		hosted_host->guest_clear_tid(thread->guest, tid);
 	}
 	given = READ_ONCE(current->mm->context.passes);
 	if (!given)
