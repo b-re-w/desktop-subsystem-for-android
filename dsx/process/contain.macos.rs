@@ -75,7 +75,10 @@ fn profile(folders: &[(PathBuf, Right)]) -> String {
            (global-name \"com.apple.mDNSResponder\")\n\
            (global-name \"com.apple.dnssd.service\")\n\
            ; res_query reads the host's resolver settings from configd's DNS service.\n\
-           (global-name \"com.apple.SystemConfiguration.DNSConfiguration\"))\n\
+           (global-name \"com.apple.SystemConfiguration.DNSConfiguration\")\n\
+           ; A program's way to a destination comes from the host's proxy settings, which\n\
+           ; configd keeps.\n\
+           (global-name \"com.apple.SystemConfiguration.configd\"))\n\
          (allow file-read-metadata)\n\
          (allow file-read* file-write-data (literal \"/dev/null\") (literal \"/dev/random\") \
           (literal \"/dev/urandom\"))\n",
@@ -293,7 +296,8 @@ mod tests {
             [
                 "com.apple.mDNSResponder",
                 "com.apple.dnssd.service",
-                "com.apple.SystemConfiguration.DNSConfiguration"
+                "com.apple.SystemConfiguration.DNSConfiguration",
+                "com.apple.SystemConfiguration.configd"
             ]
         );
         assert!(!text.contains("(allow mach-lookup)"));
