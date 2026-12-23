@@ -9040,7 +9040,7 @@ APEX_RECORD = "META/dsa_apex.json"
 APEX_KEPT_FOLDERS = ("app", "priv-app", "javalib", "etc")
 
 
-def apex_members(names, read):
+def shipped_apexes(names, read):
     """{module: member} for every APEX the image ships. Of the variants of one module, which
     differ in their native code, the first."""
     found = {}
@@ -9887,7 +9887,7 @@ def first_boot_problems(z):
             problems.append(f"{apk} has no {odex} or no vdex, so a first boot compiles it")
             continue
         problems += odex_problems(odex, z.read(odex), z.read(vdex), apk_dex_checksums(data), context)
-    modules = apex_members(names, z.read)
+    modules = shipped_apexes(names, z.read)
     record = json.loads(z.read(APEX_RECORD)) if APEX_RECORD in names else {"modules": {}, "apps": {}}
     if modules != record["modules"]:
         problems.append(f"{APEX_RECORD} does not speak of the image's APEXes, so nothing says which apps "
@@ -10543,7 +10543,7 @@ def compile_apps(signed, tools_zip, otatools, work, env, profiles=None, publishe
         for apex, member in apexes.items():
             unpack_apex(z, member, root / "apex" / apex, work, otatools, env)
         # The others say what shared libraries the device has too, and hold some of them.
-        modules = apex_members(names, z.read)
+        modules = shipped_apexes(names, z.read)
         for apex, member in modules.items():
             folder = root / "apex" / apex
             if folder.exists():
