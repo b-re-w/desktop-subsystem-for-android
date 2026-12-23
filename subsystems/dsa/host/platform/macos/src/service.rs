@@ -908,6 +908,11 @@ fn check_raw_system_disk(
     }
 }
 
+/// Where the Terminal app's profiles go, in the user's own DSA folder.
+pub fn terminal_profiles_folder(home: &std::path::Path) -> std::path::PathBuf {
+    home.join("Library/Application Support/DSA/Terminal Profiles")
+}
+
 /// Serves the local API for the user whose home is `home` until `stop` is set, then stops
 /// their Android.
 pub fn serve(
@@ -978,6 +983,28 @@ pub fn serve(
         Ok(updates) => (updates, None),
         Err(disabled) => (None, Some(disabled)),
     };
+    // The Terminal app's profiles, one for each Android version this computer offers, as
+    // `.terminal` files in the user's DSA folder; written at every start.
+    {
+        let majors = updates
+            .as_ref()
+            .and_then(|updates| updates.store.supported_majors().ok())
+            .unwrap_or_default();
+        let written = std::env::current_exe()
+            .map_err(|e| e.to_string())
+            .and_then(|exe| {
+                let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
+                let folder = terminal_profiles_folder(std::path::Path::new(&home));
+                let dsa = exe.with_file_name("dsa").display().to_string();
+                dsa_host_core::terminal::host::write_in(
+                    &folder,
+                    &dsa_host_core::terminal::android_profiles(&dsa, "~", &majors),
+                )
+            });
+        if let Err(why) = written {
+            eprintln!("{build}: terminal profiles: could not write them ({why})");
+        }
+    }
     // Images an older build blamed for this computer's fault are tried again: a start that
     // fails for the computer's sake now is not blamed on them.
     if let Some(line) = updates.as_ref().and_then(|updates| {

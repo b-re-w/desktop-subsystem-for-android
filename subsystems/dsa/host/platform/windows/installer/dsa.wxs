@@ -722,6 +722,14 @@
                       Execute="deferred"
                       Impersonate="no"
                       Return="ignore" />
+        <!-- The terminal's profiles (a JSON fragment in %ProgramData%\Microsoft\Windows Terminal\Fragments\DSA),
+             which the service writes at each start. Not a file of this package either. -->
+        <CustomAction Id="RemoveTerminalProfiles"
+                      FileRef="HostdExe"
+                      ExeCommand="remove-terminal-profiles"
+                      Execute="deferred"
+                      Impersonate="no"
+                      Return="ignore" />
         <CustomAction Id="RemoveUpdates"
                       FileRef="HostdExe"
                       ExeCommand="remove-updates &quot;[DATAFOLDER]updates&quot;"
@@ -947,6 +955,7 @@
             <Custom Action="RemoveMachineData" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
             <Custom Action="RemoveImages" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
             <Custom Action="RemoveUpdates" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
+            <Custom Action="RemoveTerminalProfiles" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
             <!-- Native images: made once the executables are in place (installation, upgrade,
                  repair), removed before the files on a real uninstall. An upgrade removing the
                  version before it leaves them, as the new version has just made its own. -->
