@@ -42,3 +42,54 @@ pub fn write_boot_initrd(
         .map_err(|e| format!("could not write the boot's initrd {}: {e}", path.display()))?;
     Ok(file)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let name = format!("dsa-boot-initrd-{name}-{}", std::process::id());
+            let folder = Self(std::env::temp_dir().join(name));
+            let _ = std::fs::remove_dir_all(&folder.0);
+            std::fs::create_dir_all(&folder.0).unwrap();
+            folder
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn pr6_the_file_with_the_boots_secret_is_gone_once_nobody_holds_it() {
+        let folder = Folder::new("gone");
+        let image = folder.0.join("initrd");
+        std::fs::write(&image, "the image's files").unwrap();
+        let secret = BootSecret::generate().unwrap();
+        let path = folder.0.join("boot/first-files");
+        let file = write_boot_initrd(&image, None, &secret, "more = \"1\"\n", &path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.starts_with("the image's files"));
+        assert!(text.contains(bootconfig_entry(&secret).trim()));
+        drop(file);
+        assert!(!path.exists());
+        // The image's own file never had it.
+        assert_eq!(std::fs::read(&image).unwrap(), b"the image's files");
+    }
+
+    #[test]
+    fn pr6_a_boot_without_the_images_first_files_writes_the_secret_nowhere() {
+        let folder = Folder::new("none");
+        let path = folder.0.join("boot/first-files");
+        let secret = BootSecret::generate().unwrap();
+        let made = write_boot_initrd(&folder.0.join("initrd"), None, &secret, "", &path);
+        assert!(made.is_err());
+        assert!(!path.exists());
+    }
+}
