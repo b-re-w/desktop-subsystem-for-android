@@ -84,7 +84,7 @@ impl Guest {
             own_at,
             pieces: Mutex::new(BTreeMap::from([queue_piece])),
             _tie: tie,
-            control: Control::new(control),
+            control: Control::new(control, watch.child().clone()),
             stops,
             watch,
         })
@@ -213,7 +213,7 @@ impl Guest {
     /// Asks for a socket of the process's on `channel`, whose thread waits for the kernel's
     /// answer, and returns a handle of this process's own to it. The thread waits again then.
     pub fn socket(&self, channel: &Channel, kind: Socket) -> Result<usize> {
-        self.peer.fetch(ask_socket(channel, kind)?)
+        (self.peer).fetch(ask_socket(channel, kind, self.watch.child())?)
     }
 
     /// Has the process answer names that a program asks for, in datagrams or in a stream, and
@@ -262,6 +262,10 @@ impl crate::guests::Process for Guest {
 
     fn settle(&self) -> bool {
         Guest::settle(self)
+    }
+
+    fn end(&self) {
+        super::end(self.watch.child())
     }
 
     fn stop(&self, place: u32) {
