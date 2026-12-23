@@ -15,6 +15,9 @@
 # that one guest needs on top of the ones every guest has. DSX_KERNEL_HOST=macos builds the kernel
 # for macOS on Apple silicon (arm64 only): the patches in macos/ are applied to a checkout of its
 # own (src-macos), and macos/macos.config is added, so the other hosts' kernels stay as they are.
+# DSX_KERNEL_ARCH=wasm builds it for a browser, as WebAssembly that runs ARM64's programs, the same
+# way: with what is in wasm/, in src-wasm and out-wasm. Its last stage makes vmlinux.wasm, and
+# needs LLVM 19 or later, Binaryen and python3. LLVM=-22 names LLVM's version, as for any kernel.
 set -euo pipefail
 
 stage="${1:-vmlinux}"
@@ -30,6 +33,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
 revision="$(grep -v '^#' "$here/revision" | tr -d '[:space:]')"
 work="$repo/.scratch/kernel-core/$revision"
+[[ "${DSX_KERNEL_ARCH:-}" == wasm ]] && DSX_KERNEL_HOST=wasm
 case "${DSX_KERNEL_HOST:-}" in
     '') host_src=src host_out= ;;
     macos)
@@ -39,8 +43,15 @@ case "${DSX_KERNEL_HOST:-}" in
         fi
         host_src=src-macos host_out=-macos
         ;;
+    wasm)
+        if [[ "${DSX_KERNEL_ARCH:-}" != wasm ]]; then
+            echo "a kernel for a browser is built for WebAssembly (DSX_KERNEL_ARCH=wasm)" >&2
+            exit 2
+        fi
+        host_src=src-wasm host_out=
+        ;;
     *)
-        echo "DSX_KERNEL_HOST is macos or empty, not $DSX_KERNEL_HOST" >&2
+        echo "DSX_KERNEL_HOST is macos, wasm or empty, not $DSX_KERNEL_HOST" >&2
         exit 2
         ;;
 esac
@@ -50,8 +61,13 @@ src="${DSX_KERNEL_SRC:-$work/$host_src}"
 case "${DSX_KERNEL_ARCH:-x86_64}" in
     x86_64) target=x86_64-linux-gnu test_init=init.S out="${DSX_KERNEL_OUT:-$work/out}" ;;
     arm64) target=aarch64-linux-gnu test_init=init_arm64.S out="${DSX_KERNEL_OUT:-$work/out-arm64$host_out}" ;;
+    # The kernel's module and the guest's programs are for different processors here.
+    wasm)
+        target=wasm64-unknown-unknown guest_target=aarch64-linux-gnu
+        test_init=init_arm64.S out="${DSX_KERNEL_OUT:-$work/out-wasm}"
+        ;;
     *)
-        echo "DSX_KERNEL_ARCH is x86_64 or arm64, not $DSX_KERNEL_ARCH" >&2
+        echo "DSX_KERNEL_ARCH is x86_64, arm64 or wasm, not $DSX_KERNEL_ARCH" >&2
         exit 2
         ;;
 esac
@@ -79,13 +95,27 @@ cp -r "$here/arch/hosted" "$src/arch/hosted"
 mkdir -p "$out"
 # The kernel's list of compiler targets has an entry for each architecture it knows, read
 # before the architecture's own Makefile. This one's entry is given here instead.
-flags=(-C "$src" "O=$out" ARCH=hosted LLVM=1 CLANG_TARGET_FLAGS_hosted=$target "-j$(nproc)")
+llvm="${LLVM:-1}"
+flags=(-C "$src" "O=$out" ARCH=hosted "LLVM=$llvm" CLANG_TARGET_FLAGS_hosted=$target "-j$(nproc)")
+# What ends the names of LLVM's programs.
+suffix=
+[[ "$llvm" == -* ]] && suffix="$llvm"
+if [[ "$target" == wasm64-* ]]; then
+    # LLVM's linker for WebAssembly is a program of its own.
+    flags+=("LD=wasm-ld$suffix")
+fi
 # The smallest configuration, and on top of it what this kernel needs to be worked on.
 make -s "${flags[@]}" tinyconfig hosted.config
-# An option whose needs are not met is dropped without a word.
+# An option whose needs are not met is dropped without a word. With a second file, what that one
+# says of an option goes before the first's.
 check_kept() {
     local option missed=0
     while read -r option; do
+        if [[ -n "${2:-}" ]]; then
+            local name="${option#\# }"
+            name="${name%%[= ]*}"
+            grep -qE "^(# )?$name[= ]" "$2" && continue
+        fi
         case "$option" in
             CONFIG_*) grep -qxF "$option" "$out/.config" && continue ;;
             # One that cannot be on is not named at all.
@@ -99,12 +129,13 @@ check_kept() {
     done < <(grep -E '^(CONFIG_|# CONFIG_.* is not set$)' <(tr -d '\r' < "$1"))
     [[ "$missed" == 0 ]] || exit 1
 }
-check_kept "$here/arch/hosted/configs/hosted.config"
 if [[ -n "${DSX_KERNEL_HOST:-}" ]]; then
-    cat "$here/$DSX_KERNEL_HOST/$DSX_KERNEL_HOST.config" >> "$out/.config"
+    own="$here/$DSX_KERNEL_HOST/$DSX_KERNEL_HOST.config"
+    cat "$own" >> "$out/.config"
     make -s "${flags[@]}" olddefconfig
-    check_kept "$here/$DSX_KERNEL_HOST/$DSX_KERNEL_HOST.config"
+    check_kept "$own"
 fi
+check_kept "$here/arch/hosted/configs/hosted.config" "${own:-}"
 if [[ -n "${DSX_KERNEL_CONFIG:-}" ]]; then
     # An option given twice takes its last value.
     cat "$DSX_KERNEL_CONFIG" >> "$out/.config"
@@ -116,7 +147,7 @@ if [[ -n "${DSX_KERNEL_TEST_INIT:-}" ]]; then
     program="$DSX_KERNEL_TEST_INIT"
     [[ "$program" == 1 ]] && program="$here/tests/$test_init"
     mkdir -p "$out/test-init"
-    clang --target=$target -nostdlib -static -fuse-ld=lld \
+    "clang$suffix" --target=${guest_target:-$target} -nostdlib -static -fuse-ld=lld \
         -o "$out/test-init/init" "$program"
     # With the console's node, as a guest's own first files have it: the kernel opens it for
     # the program before running it.
@@ -131,6 +162,15 @@ echo "configured: $out/.config" >&2
 
 make -s "${flags[@]}" prepare
 [[ "$stage" == prepare ]] && exit 0
+
+if [[ "$target" == wasm64-* ]]; then
+    # The kernel's own link reads and writes ELF. link.py does what it does for WebAssembly.
+    make -s ${DSX_KERNEL_KEEP_GOING:+-k} "${flags[@]}" vmlinux.a arch/hosted/kernel/vmlinux.lds \
+        init/version-timestamp.o
+    python3 "$here/wasm/link.py" --out "$out" --llvm-suffix "$suffix"
+    echo "built: $out/vmlinux.wasm" >&2
+    exit 0
+fi
 
 # DSX_KERNEL_KEEP_GOING: go on past a file that does not compile, to see every error at once.
 make -s ${DSX_KERNEL_KEEP_GOING:+-k} "${flags[@]}" vmlinux

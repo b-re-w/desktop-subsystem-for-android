@@ -1054,10 +1054,19 @@ ssize_t __wrap_iov_iter_get_pages_alloc2(struct iov_iter *i, struct page ***page
  * waiting, EAGAIN, EPIPE and SIGPIPE. Reading from a pipe into a program is the kernel's own
  * call.
  */
+#ifdef CONFIG_HOSTED_WASM
+/* There a system call takes all six argument registers (asm/syscall_wrapper.h). */
+long __real_sys_vmsplice(HOSTED_SYSCALL_ARGUMENTS);
+long __wrap_sys_vmsplice(HOSTED_SYSCALL_ARGUMENTS);
+#define real_vmsplice(fd, uiov, nr_segs, flags) \
+	__real_sys_vmsplice(fd, (unsigned long)(uiov), nr_segs, flags, 0, 0)
+#else
 long __real_sys_vmsplice(int fd, const struct iovec __user *uiov, unsigned long nr_segs,
 			 unsigned int flags);
 long __wrap_sys_vmsplice(int fd, const struct iovec __user *uiov, unsigned long nr_segs,
 			 unsigned int flags);
+#define real_vmsplice __real_sys_vmsplice
+#endif
 
 static void copied_page_release(struct pipe_inode_info *pipe, struct pipe_buffer *buf)
 {
@@ -1155,8 +1164,8 @@ static ssize_t copy_to_pipe(struct iov_iter *from, struct pipe_inode_info *pipe,
 	return total ? total : ret;
 }
 
-long __wrap_sys_vmsplice(int fd, const struct iovec __user *uiov, unsigned long nr_segs,
-			 unsigned int flags)
+static long vmsplice_copied(int fd, const struct iovec __user *uiov, unsigned long nr_segs,
+			    unsigned int flags)
 {
 	struct iovec iovstack[UIO_FASTIOV];
 	struct iovec *iov = iovstack;
@@ -1166,14 +1175,14 @@ long __wrap_sys_vmsplice(int fd, const struct iovec __user *uiov, unsigned long 
 	ssize_t done;
 
 	if (!hosted_host->page_owners || (flags & ~SPLICE_F_ALL))
-		return __real_sys_vmsplice(fd, uiov, nr_segs, flags);
+		return real_vmsplice(fd, uiov, nr_segs, flags);
 	file = fget(fd);
 	if (!file)
 		return -EBADF;
 	pipe = file->f_mode & FMODE_WRITE ? get_pipe_info(file, true) : NULL;
 	if (!pipe) {
 		fput(file);
-		return __real_sys_vmsplice(fd, uiov, nr_segs, flags);
+		return real_vmsplice(fd, uiov, nr_segs, flags);
 	}
 	done = import_iovec(ITER_SOURCE, uiov, nr_segs, ARRAY_SIZE(iovstack), &iov, &iter);
 	if (done < 0)
@@ -1204,6 +1213,19 @@ out:
 	fput(file);
 	return done;
 }
+
+#ifdef CONFIG_HOSTED_WASM
+long __wrap_sys_vmsplice(HOSTED_SYSCALL_ARGUMENTS)
+{
+	return vmsplice_copied(a0, (const struct iovec __user *)a1, a2, a3);
+}
+#else
+long __wrap_sys_vmsplice(int fd, const struct iovec __user *uiov, unsigned long nr_segs,
+			 unsigned int flags)
+{
+	return vmsplice_copied(fd, uiov, nr_segs, flags);
+}
+#endif
 
 /*
  * /proc/hosted_anon: where the bytes of the reading process's private pages are, for its own

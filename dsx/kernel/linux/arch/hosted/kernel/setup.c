@@ -99,6 +99,14 @@ size_t hosted_random(unsigned long *words, size_t count)
 	return hosted_host->random(words, count) ? count : 0;
 }
 
+#ifdef CONFIG_HOSTED_WASM
+/* The module's linker keeps a word of its own behind the kernel's data, for every later instance. */
+extern char __heap_base[];
+#define image_end __heap_base
+#else
+#define image_end _end
+#endif
+
 void __init setup_arch(char **command_line)
 {
 	unsigned long max_zone_pfn[MAX_NR_ZONES] = { 0 };
@@ -139,7 +147,7 @@ void __init setup_arch(char **command_line)
 	 * The host process put the kernel's image at the start of that range, so the kernel's
 	 * own code and data are pages of the memory it manages and must never be handed out.
 	 */
-	memblock_reserve(0, PAGE_ALIGN((unsigned long)_end - hosted_memory_base));
+	memblock_reserve(0, PAGE_ALIGN((unsigned long)image_end - hosted_memory_base));
 
 	/* The guest's first files are in memory as well, until the kernel has unpacked them. */
 	phys_initrd_start = hosted_host->first_files;
@@ -154,7 +162,7 @@ void __init setup_arch(char **command_line)
 	 */
 	memblock_set_bottom_up(true);
 	if (hosted_host->memory_ready) {
-		unsigned long image = PAGE_ALIGN((unsigned long)_end - hosted_memory_base);
+		unsigned long image = PAGE_ALIGN((unsigned long)image_end - hosted_memory_base);
 
 		hosted_host->memory_commit(image, min(memory - image,
 						      memory / 64 + memory / 256 + SZ_8M));
@@ -177,7 +185,8 @@ void __init setup_arch(char **command_line)
 		set_cpu_present(cpu, true);
 	}
 
-	if (hosted_vmalloc_start >= hosted_vmalloc_end)
+	/* A kernel of WebAssembly maps nothing (mm/vmalloc_wasm.c), and has no such range. */
+	if (!IS_ENABLED(CONFIG_HOSTED_WASM) && hosted_vmalloc_start >= hosted_vmalloc_end)
 		panic("hosted: the host's range for the kernel's mappings is too small");
 
 	/* The records of the pages, before anything looks at one. */
@@ -214,6 +223,7 @@ asmlinkage __visible void __init hosted_begin(const struct hosted_host *host)
 
 	hosted_host = host;
 	hosted_memory_base = host->memory_base;
+#ifdef CONFIG_SPARSEMEM_VMEMMAP
 	hosted_vmemmap_start = host->vmalloc_start;
 	/* Records for all of physical memory and for the pages of files that follow it. */
 	hosted_vmalloc_start = host->vmalloc_start +
@@ -221,6 +231,7 @@ asmlinkage __visible void __init hosted_begin(const struct hosted_host *host)
 						    1UL << SECTION_SIZE_BITS)) *
 				     sizeof(struct page), PMD_SIZE);
 	hosted_vmalloc_end = host->vmalloc_end;
+#endif
 	hosted_irq_pending = host->pending;
 	hosted_user_start = host->user_start;
 	hosted_user_end = host->user_end;
@@ -228,8 +239,10 @@ asmlinkage __visible void __init hosted_begin(const struct hosted_host *host)
 	/* The first sign of life, before anything of the kernel proper has run. */
 	host->print(here, sizeof(here) - 1);
 
-	host->fault_continue((unsigned long)hosted_try_begin, (unsigned long)hosted_try_end,
-			     (unsigned long)hosted_try_failed);
+	/* Where nothing faults, what may not be there is looked at first (mm/maccess_wasm.c). */
+	if (!IS_ENABLED(CONFIG_HOSTED_WASM))
+		host->fault_continue((unsigned long)hosted_try_begin, (unsigned long)hosted_try_end,
+				     (unsigned long)hosted_try_failed);
 
 	if (strscpy(boot_command_line, host->command_line, COMMAND_LINE_SIZE) < 0)
 		host->print(cut, sizeof(cut) - 1);
