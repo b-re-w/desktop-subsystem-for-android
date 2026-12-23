@@ -329,8 +329,9 @@ impl Trapped<'_> {
         let at = self.reg(libc::REG_RIP);
         // The thread may not have run its first instruction at `at`, whose page is then not there:
         // a touch of it here would end the process, with every signal held off.
-        let instruction = self.process.setup.memory.code(at);
-        (instruction == Some(crate::x86_64::SYSCALL_INSTRUCTION)).then(|| Call {
+        let mut instruction = [0; 2];
+        let there = super::read_own(at, &mut instruction);
+        (there && instruction == crate::x86_64::SYSCALL_INSTRUCTION).then(|| Call {
             number: self.reg(libc::REG_RAX),
             arguments: self.arguments(),
             next: at + 2,

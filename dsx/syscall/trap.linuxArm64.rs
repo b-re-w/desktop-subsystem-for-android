@@ -2,7 +2,7 @@
 //! signal's frame, the processor's exceptions as the host's kernel tells a handler, and the
 //! single step, which the host's kernel does not let a program turn on for itself.
 
-use super::{Result, Trapped, SIGNAL_STACK};
+use super::{read_own, Result, Trapped, SIGNAL_STACK};
 use crate::aarch64::{
     self, abort, Records, FPSIMD_MAGIC, FPSIMD_RECORD, FRAME_PC, FRAME_PSTATE, FRAME_SP,
     FRAME_TPIDR, PSTATE_SS, PSTATE_USER, RECORDS_MOST, SVE_HEAD, SVE_LENGTH_MOST, SVE_MAGIC,
@@ -211,36 +211,6 @@ pub(super) unsafe fn raw(number: u64, arguments: [u64; 6]) -> u64 {
         );
     }
     result
-}
-
-/// Reads the process's own memory at `at`, wherever that leads: `false` where the code may not
-/// read, which raises nothing.
-fn read_own(at: u64, bytes: &mut [u8]) -> bool {
-    let here = libc::iovec {
-        iov_base: bytes.as_mut_ptr().cast(),
-        iov_len: bytes.len(),
-    };
-    let there = libc::iovec {
-        iov_base: at as *mut libc::c_void,
-        iov_len: bytes.len(),
-    };
-    // SAFETY: plain call; the host's kernel writes no more than `bytes` holds.
-    let own = unsafe { raw(libc::SYS_getpid as u64, [0; 6]) };
-    // SAFETY: as above.
-    let got = unsafe {
-        raw(
-            libc::SYS_process_vm_readv as u64,
-            [
-                own,
-                std::ptr::from_ref(&here) as u64,
-                1,
-                std::ptr::from_ref(&there) as u64,
-                1,
-                0,
-            ],
-        )
-    };
-    got == bytes.len() as u64
 }
 
 /// The instruction at `at`, where the code may read it.

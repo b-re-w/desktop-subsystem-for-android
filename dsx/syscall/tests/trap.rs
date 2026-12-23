@@ -37,13 +37,6 @@ impl Memory for NoMemory {
     fn word(&self, _address: u64, _op: u32, _operand: u32, _expected: u32) -> Option<u32> {
         None
     }
-    fn code(&self, address: u64) -> Option<[u8; 2]> {
-        // The guest has one page of code, and nothing where it has not been yet.
-        (CODE_AT..CODE_AT + 4095)
-            .contains(&address)
-            // SAFETY: the test mapped the page before the thread ran.
-            .then(|| unsafe { (address as *const [u8; 2]).read_unaligned() })
-    }
     fn read_kernel(&self, _at: u64, _bytes: &mut [u8]) -> bool {
         false
     }
@@ -448,9 +441,6 @@ impl Memory for Faults {
         false
     }
     fn word(&self, _address: u64, _op: u32, _operand: u32, _expected: u32) -> Option<u32> {
-        None
-    }
-    fn code(&self, _address: u64) -> Option<[u8; 2]> {
         None
     }
     fn read_kernel(&self, _at: u64, _bytes: &mut [u8]) -> bool {

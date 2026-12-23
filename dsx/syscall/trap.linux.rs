@@ -58,10 +58,6 @@ pub trait Memory: Sync {
     /// A futex's operation on the word at `address` of the process, or a compare and exchange,
     /// and what the word held before; `None` when no page the process may write is there.
     fn word(&self, address: u64, op: u32, operand: u32, expected: u32) -> Option<u32>;
-    /// The two bytes of the guest's code at `address`, where a system call's instruction would
-    /// be. `None` when they are not both in pages the process may read now: a thread may be
-    /// about to run code whose page it does not have yet.
-    fn code(&self, address: u64) -> Option<[u8; 2]>;
     /// Reads `bytes.len()` bytes at `at` of the kernel's memory.
     fn read_kernel(&self, at: u64, bytes: &mut [u8]) -> bool;
     /// Writes `bytes` at `at` of the kernel's memory.
@@ -330,6 +326,37 @@ unsafe fn state_of(context: *mut libc::c_void) -> Option<&'static mut State> {
     // SAFETY: a guest thread's signal stack starts with its state ([`enter`]), and the handler
     // is the one code that reaches it while it runs.
     Some(unsafe { &mut *context.uc_stack.ss_sp.cast::<State>() })
+}
+
+/// Reads the process's own memory at `at`, wherever that leads: `false` where the code may not
+/// read, which raises nothing. The host's kernel reads it, so a page that is not there, one past
+/// the end of its file and a word a debugger watches do the handler no harm.
+fn read_own(at: u64, bytes: &mut [u8]) -> bool {
+    let here = libc::iovec {
+        iov_base: bytes.as_mut_ptr().cast(),
+        iov_len: bytes.len(),
+    };
+    let there = libc::iovec {
+        iov_base: at as *mut libc::c_void,
+        iov_len: bytes.len(),
+    };
+    // SAFETY: plain call; the host's kernel writes no more than `bytes` holds.
+    let own = unsafe { raw(libc::SYS_getpid as u64, [0; 6]) };
+    // SAFETY: as above.
+    let got = unsafe {
+        raw(
+            libc::SYS_process_vm_readv as u64,
+            [
+                own,
+                std::ptr::from_ref(&here) as u64,
+                1,
+                std::ptr::from_ref(&there) as u64,
+                1,
+                0,
+            ],
+        )
+    };
+    got == bytes.len() as u64
 }
 
 /// What the handler reaches of one waiting guest thread: its frame and its state.
