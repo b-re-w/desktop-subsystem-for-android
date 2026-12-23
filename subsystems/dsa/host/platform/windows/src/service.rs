@@ -338,14 +338,6 @@ pub fn create_user_android(
         data_disk_size_gb: user.data_disk_size_gb,
         make_sparse: crate::sparse_file::make_sparse,
         volume_bytes: crate::sparse_file::volume_bytes,
-        earlier_vm: Some(dsa_host_core::kernel_boot::EarlierVm {
-            disk: user.android_disk.clone(),
-            open: crate::hosted_disks::open_vm_disk,
-            key: {
-                let owner = sid.to_string();
-                Box::new(move || user_data_disk_key(&owner))
-            },
-        }),
     });
     eprintln!("{}", next_boot.0.verifier.describe_key());
     let (store, key_owner) = (settings_store(config), sid.to_string());
@@ -389,22 +381,7 @@ pub fn create_user_android(
         }),
     )
     .with_data_disk_key(data_disk_key)
-    .with_shares(crate::kernel_process::KernelShares::new(sid))
-    .with_on_booted({
-        // The first finished boot on the data carried from the user's VM disk lets that disk
-        // go; a disk in the user's profile is in a folder they may change, held meanwhile.
-        let vm_disk = user.android_disk.clone();
-        let root = user
-            .disk_in_profile
-            .then(|| vm_disk.parent().map(std::path::Path::to_path_buf))
-            .flatten();
-        let id = user.name.clone();
-        Box::new(move || {
-            for note in crate::vm_leftovers::retire_vm_disk(&vm_disk, root.as_deref()) {
-                eprintln!("{id}: {note}");
-            }
-        })
-    });
+    .with_shares(crate::kernel_process::KernelShares::new(sid));
     let launcher = if config.keep_window_manager {
         let mut keeper =
             WindowManagerKeeper::new(UserWindowManager::new(sid), dsa_host_core::IDENTITY);

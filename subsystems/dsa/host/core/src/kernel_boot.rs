@@ -3,20 +3,16 @@
 //! them).
 //!
 //! The host checks the image as a bootloader does before it boots it ([`crate::verified_boot`]).
-//! A host supplies how it makes a sparse file, how large the volume of the user's disk is and,
-//! where its users ran Android in a VM before, how it opens that VM's disk; everything else is
-//! the same on every host.
+//! A host supplies how it makes a sparse file and how large the volume of the user's disk is;
+//! everything else is the same on every host.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::data_migration::{carry_once, Carry, VmData};
 use crate::direct_mapped_disk::worker::DirectMappedImages;
-use crate::host_keys::Secret;
 use crate::hosted_boot::{
-    self, data_disk_bytes, grown_data_bytes, prepare_contents, DATA_FILE, DATA_JOURNAL_BYTES,
-    IMAGE_FOLDER, USER_FOLDER,
+    self, data_disk_bytes, grown_data_bytes, prepare_contents, DATA_FILE, IMAGE_FOLDER, USER_FOLDER,
 };
 use crate::kernel_launch::KernelFolder;
 use crate::verified_boot::{BootImage, CheckedBoot, MappedCopy, Verifier};
@@ -25,16 +21,6 @@ use crate::verified_boot::{BootImage, CheckedBoot, MappedCopy, Verifier};
 pub type MakeSparse = fn(&Path) -> Result<(), String>;
 /// How many bytes the volume has that holds, or will hold, the file at the path: the host's own call.
 pub type VolumeBytes = fn(&Path) -> Result<u64, String>;
-
-/// The disk of the VM a user ran Android in before, whose data the first start carries to the
-/// kernel's disk ([`crate::data_migration`]).
-pub struct EarlierVm {
-    pub disk: PathBuf,
-    /// Opens that disk to read, refusing it while anything else may write it.
-    pub open: fn(&Path) -> Result<fs::File, String>,
-    /// The key of the kernel's disk, asked only when there is something to carry.
-    pub key: Box<dyn Fn() -> Result<Secret, String> + Send + Sync>,
-}
 
 /// What one start boots.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,14 +51,11 @@ pub struct HostedBoot {
     pub data_disk_size_gb: u32,
     pub make_sparse: MakeSparse,
     pub volume_bytes: VolumeBytes,
-    /// The disk of the user's VM before, when they may have had one.
-    pub earlier_vm: Option<EarlierVm>,
 }
 
 impl HostedBoot {
     /// What the next start boots: the image current now, its checked copy of the system disk
-    /// (made now if it is not yet), and the user's disk (the first time carried from their VM's
-    /// disk, or made empty).
+    /// (made now if it is not yet), and the user's disk (made empty the first time).
     pub fn boot(&self) -> Result<KernelImage, String> {
         let current = crate::update::current::current_image(
             self.store.as_deref(),
@@ -118,12 +101,7 @@ impl HostedBoot {
         fs::create_dir_all(&self.user_disks)
             .map_err(|why| format!("creating {}: {why}", self.user_disks.display()))?;
         let volume_bytes = (self.volume_bytes)(&data_disk)?;
-        // A user who ran Android in a VM: their apps and data come along at the first start,
-        // before the user's disk would be made empty.
-        if let Some(vm) = &self.earlier_vm {
-            self.carry(vm, volume_bytes, current.android_major)?;
-        }
-        let version_file = crate::data_migration::version_file(&data_disk);
+        let version_file = hosted_boot::version_file(&data_disk);
         if let Some(major) = current.android_major {
             // What the disk's files held goes with it.
             if crate::data_reset::erase_if_newer(&data_disk, &version_file, major)? {
@@ -171,35 +149,6 @@ impl HostedBoot {
             ],
             bootconfig: verified.bootconfig_for_data(&data_disk, &say),
         })
-    }
-
-    /// Carries the Android data of `vm`'s disk to the user's disk, once.
-    fn carry(&self, vm: &EarlierVm, volume_bytes: u64, major: Option<u32>) -> Result<(), String> {
-        let carried = carry_once(
-            &VmData {
-                vm_disk: &vm.disk,
-                folder: &self.user_disks,
-                disk_bytes: data_disk_bytes(self.data_disk_size_gb, volume_bytes),
-                image_major: major,
-                journal_bytes: DATA_JOURNAL_BYTES,
-            },
-            vm.open,
-            || (vm.key)(),
-            self.make_sparse,
-        )?;
-        match carried {
-            Carry::Carried(carried) => eprintln!(
-                "{}: {}, from {} to {}; the VM's disk is kept until Android has finished booting \
-                 on the carried data",
-                self.id,
-                carried.describe(),
-                vm.disk.display(),
-                self.user_disks.join(DATA_FILE).display()
-            ),
-            Carry::NotCarried(why) => eprintln!("{}: {why}", self.id),
-            Carry::NotNeeded => {}
-        }
-        Ok(())
     }
 }
 

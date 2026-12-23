@@ -81,7 +81,7 @@
 //! - [`memory`]: how much memory a user's Android takes, in the guest and on the host.
 //! - [`host_memory`]: the computer's physical memory, which Google Play sees as the device's.
 //! - [`hosted_boot`]: the disks and kernel command line Android boots with when its kernel is a
-//!   program of the host, and [`data_migration`]: a VM user's Android data carried to its disk.
+//!   program of the host.
 //! - [`window_manager`]: keeping a user's window manager running while their Android runs.
 //! - [`compositor`]: platform-neutral graphics stream bookkeeping, renderer interfaces, and
 //!   which window each task and each frame goes to.
@@ -256,7 +256,6 @@ pub mod computer_identity;
 pub mod console_log;
 pub mod console_record;
 pub mod data_disk;
-pub mod data_migration;
 pub mod data_reset;
 pub mod device_crash;
 pub mod device_identity;

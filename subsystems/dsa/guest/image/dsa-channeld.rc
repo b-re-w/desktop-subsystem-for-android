@@ -119,8 +119,8 @@ service dsa_data_space /vendor/bin/dsa-channeld --data-space ${ro.boot.dsa.data_
     stdio_to_kmsg
 
 # /data's file system as large as its partition, when the host gives no numbers for /data and so
-# nothing grows it as it fills. Android's data carried from a VM's disk keeps the size the VM's
-# ext4 had in a larger partition, and fs_mgr has no step that grows a file system. Once /data is
+# nothing grows it as it fills. A new /data is a template smaller than its partition,
+# a user's disk grows with its volume, and fs_mgr has no step that grows a file system. Once /data is
 # mounted, dsa-channeld --data-fill asks ext4 to grow online (EXT4_IOC_RESIZE_FS) to the
 # partition's end, which the kernel does in its journal, so a stop at any moment leaves a file
 # system that mounts with every file in it. It does nothing with the host's numbers (the kernel

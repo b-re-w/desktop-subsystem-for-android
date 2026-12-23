@@ -14,11 +14,11 @@
 //! if so watches for its death ([`Router::bluetooth_hal_running`]): a daemon that has just
 //! started again does not know what Android's stack holds through that HAL until it says.
 
-use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::aidl;
+use crate::held_calls::{HeldCalls, Way};
 use crate::router::{
     agent_caller, bluetooth_hal_caller, Delivery, Listener, ListenerId, Peer, Router, SendError,
 };
@@ -574,7 +574,7 @@ unsafe fn transact(
             let peer = Peer((ndk.AIBinder_getCallingPid)());
             let listener = Arc::new(BinderListener {
                 binder,
-                held: Mutex::new(VecDeque::new()),
+                held: HeldCalls::default(),
             });
             {
                 let mut listeners = service.listeners.lock().unwrap();
@@ -671,27 +671,17 @@ fn take_held(service: &Service, peer: Peer) {
         .filter_map(|(_, weak)| weak.upgrade())
         .collect();
     for listener in listeners {
-        listener.take_held();
+        listener
+            .held
+            .take_held(|way, frame| listener.frame(way, frame));
     }
 }
 
-/// The most a one-way call can carry: half of a process's binder buffer (1 MiB less two
-/// pages), which one-way calls to it share. A larger call never goes through, however long
-/// it waits, so it is not held.
-const LARGEST_ONE_WAY: usize = (1024 * 1024 - 2 * 4096) / 2;
-
 /// A client's `IChannelListener`, called one way, or waiting for the call to return.
-///
-/// A one-way call fails when the client's binder buffer for one-way calls is full, as it is
-/// while the client is slow to take them (a long garbage collection, say). The call is then
-/// kept, with every later one, in their order, and handed over when the client next calls
-/// the daemon or the next call to it goes through. Dropping it instead lost a piece of an
-/// APK in the middle of an install.
-///
-/// A call that waits takes no part of that buffer, so what is held goes the same way before it.
+/// What it cannot take yet is held ([`crate::held_calls`]).
 struct BinderListener {
     binder: *mut AIBinder,
-    held: Mutex<VecDeque<Vec<u8>>>,
+    held: HeldCalls,
 }
 
 // SAFETY: an AIBinder may be used and released from any thread.
@@ -699,58 +689,13 @@ unsafe impl Send for BinderListener {}
 unsafe impl Sync for BinderListener {}
 
 impl BinderListener {
-    /// Hands over `frame` one way, after every frame held before it; holds it if it does not go
-    /// through.
-    fn hand(&self, frame: &[u8]) -> Delivery {
-        if frame.len() >= LARGEST_ONE_WAY {
-            eprintln!(
-                "a call of {} bytes is larger than a client's binder buffer takes one way",
-                frame.len()
-            );
-            return Delivery::Failed;
-        }
-        let mut held = self.held.lock().unwrap();
-        if let Some(delivery) = self.send_held(&mut held) {
-            return delivery;
-        }
-        if !held.is_empty() {
-            held.push_back(frame.to_vec());
-            return Delivery::Delivered;
-        }
-        match self.frame(FLAG_ONEWAY, frame) {
-            Delivery::Failed => {
-                eprintln!("a client is not taking calls now; keeping them until it does");
-                held.push_back(frame.to_vec());
-                Delivery::Delivered
-            }
-            delivery => delivery,
-        }
-    }
-
-    /// Hands over the frames held, in order, up to the first that does not go through.
-    fn take_held(&self) {
-        let mut held = self.held.lock().unwrap();
-        if let Some(Delivery::Gone) = self.send_held(&mut held) {
-            held.clear();
-        }
-    }
-
-    /// Sends `held` from its front; `None` once it is empty or a call fails, or what became
-    /// of a client that is gone.
-    fn send_held(&self, held: &mut VecDeque<Vec<u8>>) -> Option<Delivery> {
-        while let Some(frame) = held.front() {
-            match self.frame(FLAG_ONEWAY, frame) {
-                Delivery::Delivered => {
-                    held.pop_front();
-                }
-                Delivery::Gone => return Some(Delivery::Gone),
-                Delivery::Failed => return None,
-            }
-        }
-        None
-    }
-
-    fn frame(&self, flags: u32, frame: &[u8]) -> Delivery {
+    /// The client's stub answers nothing to a method declared one way, so of a call that waits only
+    /// its own status comes back. The kernel takes no one-way quota for it.
+    fn frame(&self, way: Way, frame: &[u8]) -> Delivery {
+        let flags = match way {
+            Way::OneWay => FLAG_ONEWAY,
+            Way::Waiting => 0,
+        };
         self.call(aidl::ON_FRAME, flags, |ndk, input| {
             // SAFETY: a parcel prepareTransaction made, and a slice that outlives the call.
             unsafe {
@@ -807,31 +752,12 @@ impl BinderListener {
 
 impl Listener for BinderListener {
     fn deliver(&self, frame: &[u8]) -> Delivery {
-        self.hand(frame)
+        self.held.hand(frame, |way, frame| self.frame(way, frame))
     }
 
     fn deliver_waiting(&self, frame: &[u8]) -> Delivery {
-        // The held frames are taken out first: the client may call the daemon while it takes a
-        // frame, and that call hands over what is held, so the lock is not kept meanwhile.
-        let mut held = std::mem::take(&mut *self.held.lock().unwrap());
-        while let Some(earlier) = held.front() {
-            match self.frame(0, earlier) {
-                Delivery::Delivered => {
-                    held.pop_front();
-                }
-                Delivery::Gone => return Delivery::Gone,
-                Delivery::Failed => {
-                    // They stay before whatever was held meanwhile.
-                    let mut kept = self.held.lock().unwrap();
-                    held.append(&mut kept);
-                    *kept = held;
-                    return Delivery::Failed;
-                }
-            }
-        }
-        // The client's stub answers nothing to a method declared one way, so only the call's
-        // own status comes back. The kernel takes no one-way quota for it.
-        self.frame(0, frame)
+        self.held
+            .hand_waiting(frame, |way, frame| self.frame(way, frame))
     }
 }
 
