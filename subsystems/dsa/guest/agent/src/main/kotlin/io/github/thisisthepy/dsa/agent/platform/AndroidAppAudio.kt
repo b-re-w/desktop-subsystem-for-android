@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.media.audiopolicy.AudioMix
 import android.media.audiopolicy.AudioMixingRule
 import android.media.audiopolicy.AudioPolicy
@@ -128,8 +129,9 @@ class AndroidAppAudio(private val context: Context, private val log: Log) : AppA
      * The apps with a player that is started now. The active playback configurations list
      * every player not yet released, paused and stopped ones too: a video app keeps its player
      * paused, and a game keeps its sound players made for its whole run, so counting every
-     * configuration had every such app "play audio" for as long as it ran. A configuration
-     * whose state cannot be read counts as started.
+     * configuration had every such app "play audio" for as long as it ran, and the apps the user
+     * cannot see were never trimmed. A configuration whose state cannot be read counts as
+     * started, so nothing is trimmed on a guess.
      */
     override fun playing(): Set<String> {
         val playingUids = audio.activePlaybackConfigurations.mapNotNull { configuration ->
@@ -143,6 +145,19 @@ class AndroidAppAudio(private val context: Context, private val log: Log) : AppA
             }
         }.toSet()
         return uids.filterValues { it in playingUids }.keys
+    }
+
+    /**
+     * Audio policy's playback callback (`AudioManager.registerAudioPlaybackCallback`), which it
+     * calls with the players' configurations whenever one changes state, on the main thread.
+     */
+    override fun followPlaying(changed: () -> Unit) {
+        audio.registerAudioPlaybackCallback(
+            object : AudioManager.AudioPlaybackCallback() {
+                override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) = changed()
+            },
+            null,
+        )
     }
 
     private fun uidOf(packageName: String): Int? = try {

@@ -1,23 +1,24 @@
-//! Android with its kernel as a program of this Mac: the session's guest launcher where there is
-//! no VM.
+//! Android with its kernel as a program of this computer, on a host with Unix sockets: the
+//! session's guest launcher where there is no VM.
 //!
-//! A start puts `dsx-process-kernel` in the Mac's sandbox (`dsx_process::contain`) with the
+//! A start puts the kernel program in the host's container (`dsx_process::contain`) with the
 //! kernel, the boot's first files and the folders of Android's disks
-//! (`dsa_host_core::kernel_boot`), and names one Unix socket for each program of the Mac that
-//! Android's services reach ([`dsa_host_unix::kernel_link`]): the agent's own (Android's control
-//! channel, its log, KeyMint's root key, adb, the sound of each app) in the user's `kernel`
-//! folder, and the window manager's (the graphics streams) where the window manager already
-//! listens for the guest. The sandbox is let into those folders and nothing else. What the
-//! kernel prints goes to the console log.
+//! (`dsa_host_core::kernel_boot`), and names one Unix socket for each program of the host that
+//! Android's services reach ([`crate::kernel_link`]): the service's own (Android's control
+//! channel, its log, KeyMint's root key, adb, the sound of each app), and those of the user's
+//! other programs (the graphics streams, the graphics memory, the printed documents). The
+//! container is let into those folders and nothing else. What the kernel prints goes to the
+//! console log.
 //!
 //! Android's sound, microphone, video codecs, cameras and sensors have no socket: the kernel's
-//! process uses those devices itself, as the user's own program, so macOS's privacy prompts and
-//! its in-use indicators apply to it.
+//! process uses those devices itself, as the user's own program, so what the host asks of a
+//! program and shows of it applies to it.
 //!
-//! The agent runs as the user whose Android it is, and so does the kernel. The disk Android's
-//! data is on is encrypted by the kernel with a key made from the KeyMint root key
-//! ([`dsa_host_core::data_disk`]), which the agent writes at the start of the kernel's input, the
-//! only way into that process no other program has.
+//! The kernel runs as the user whose Android it is. A service that runs as another account (a
+//! Linux service running as root) makes each file of a start with the user's own rights
+//! ([`KernelSetup::as_user`]). The disk Android's data is on is encrypted by the kernel with a key
+//! made from the KeyMint root key ([`dsa_host_core::data_disk`]), which is written at the start of
+//! the kernel's input, the only way into that process no other program has.
 
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -27,6 +28,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
+use dsa_host_core::backup::FileAccess;
 use dsa_host_core::boot_initrd::{write_boot_initrd, TransientFile};
 use dsa_host_core::console_record::ConsoleLog;
 use dsa_host_core::host_keys::Secret;
@@ -34,31 +36,29 @@ use dsa_host_core::kernel_launch::{KernelEnd, KernelFolder, KernelLink, KernelSt
 use dsa_host_core::session::{GuestExit, GuestLauncher};
 use dsa_host_core::start_failure::FailureSide;
 use dsa_host_core::vsock_ports::device;
-use dsa_host_unix::kernel_link::{place, KernelProcess};
 use dsa_protocol::auth::BootSecret;
 use dsx_process::contain::{Contained, Container};
 
-/// The name of the sandbox the kernel runs in.
+use crate::kernel_link::{place, Form, KernelProcess};
+
+/// The name of the container the kernel runs in.
 pub const KERNEL_CONTAINER: &str = "dsa-kernel";
 
-/// What the agent itself serves, each as a device of the guest, and in which form.
-pub const AGENT_DEVICES: [(&str, dsa_host_unix::kernel_link::Form); 5] = {
-    use dsa_host_unix::kernel_link::Form::{Bytes, Messages};
-    [
-        (device::CONTROL, Messages),
-        (device::LOG, Messages),
-        (device::KEYMINT, Messages),
-        (device::ADB, Bytes),
-        (APP_AUDIO, Messages),
-    ]
-};
+/// What the service itself serves, each as a device of the guest, and in which form.
+pub const SERVICE_DEVICES: [(&str, Form); 5] = [
+    (device::CONTROL, Form::Messages),
+    (device::LOG, Form::Messages),
+    (device::KEYMINT, Form::Messages),
+    (device::ADB, Form::Bytes),
+    (APP_AUDIO, Form::Messages),
+];
 
-/// The agent's channel to the kernel's process that says which app each output of Android's
+/// The service's channel to the kernel's process that says which app each output of Android's
 /// sound plays, and takes the volumes the user sets.
 pub const APP_AUDIO: &str = "app-audio";
 
-/// The window manager's devices of the guest, with the vsock port it listens for each on.
-pub const WINDOW_MANAGER_DEVICES: [(&str, u32); 2] = [
+/// The renderer's devices of the guest, with the port a VM's guest reaches each on.
+pub const GRAPHICS_DEVICES: [(&str, u32); 2] = [
     (
         device::GRAPHICS,
         dsa_host_core::compositor::GRAPHICS_COMMAND_PORT,
@@ -103,31 +103,40 @@ pub type Prerequisite = Box<dyn FnMut() -> Option<String> + Send>;
 /// How long the last of the console may take to come once the kernel has ended.
 const CONSOLE_DRAIN: Duration = Duration::from_secs(2);
 
-/// Where the programs of the Mac serve the guest.
-#[derive(Clone)]
-pub struct KernelPlaces {
-    /// The folder of the agent's sockets.
-    pub agent: PathBuf,
-    /// The window manager's socket for each port it listens on.
-    pub window_manager: fn(u32) -> PathBuf,
-    /// The folder where the user's programs that take the memory of a connection listen
-    /// ([`LINK_MEMORY`]).
-    pub lent: PathBuf,
+/// What a host starts Android's kernel with.
+pub struct KernelSetup {
+    /// The user's name for their Android, which the log goes by.
+    pub id: String,
+    /// The account of the user whose Android it is, where this process runs as another; without
+    /// it, the kernel runs as this process's own user.
+    pub account: Option<String>,
+    /// The kernel program, beside the program of the guest's processes.
+    pub program: PathBuf,
+    pub console_log: PathBuf,
+    /// Where each start's first files are, in a folder of their own that goes with the start.
+    pub boot_dir: PathBuf,
+    /// The programs of the host that serve the guest ([`links`]).
+    pub links: Vec<KernelLink>,
+    /// The folders those programs' sockets are in, where the kernel says it listens again.
+    pub link_folders: Vec<PathBuf>,
+    /// The options that name the host's own devices as the user knows them, each with its value.
+    pub names: Vec<(&'static str, String)>,
+    /// What else of the host the kernel reads for its devices, where the host has it.
+    pub reads: Vec<PathBuf>,
+    /// The sockets of the host's other programs that the kernel's devices connect to, where the
+    /// host has them.
+    pub sockets: Vec<PathBuf>,
+    /// Runs work on the user's files with the user's own rights, for a service that runs as
+    /// another account; without it, this process is the user's.
+    pub as_user: Option<FileAccess>,
 }
 
 /// Starts and stops Android's kernel process.
 pub struct KernelLauncher {
-    /// The user's name for it, which the log goes by.
-    id: String,
+    setup: KernelSetup,
     boot: KernelBootSource,
     prerequisite: Option<Prerequisite>,
     data_disk_key: Option<DataDiskKey>,
-    /// `dsx-process-kernel`, beside the program of the guest's processes.
-    program: PathBuf,
-    console_log: PathBuf,
-    boot_dir: PathBuf,
-    places: KernelPlaces,
-    relay_dir: PathBuf,
     kernel: KernelProcess,
     running: Option<Running>,
     /// What the last finished boot's console says, for a start that failed.
@@ -147,17 +156,35 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Runs `work` with the user's own rights.
+fn with_rights<T>(
+    as_user: Option<&FileAccess>,
+    work: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let Some(as_user) = as_user else {
+        return work();
+    };
+    let (mut work, mut done) = (Some(work), None);
+    as_user(&mut || done = work.take().map(|work| work()))?;
+    done.unwrap_or_else(|| Err("nothing ran with the user's rights".to_owned()))
+}
+
 /// One boot's first files, in a folder of their own: they hold the boot's secret, and the
-/// sandbox is let into the whole folder.
+/// container is let into the whole folder.
 struct BootFolder {
     files: Option<TransientFile>,
     folder: PathBuf,
+    as_user: Option<FileAccess>,
 }
 
 impl Drop for BootFolder {
     fn drop(&mut self) {
-        self.files = None;
-        let _ = std::fs::remove_dir(&self.folder);
+        let files = self.files.take();
+        let folder = &self.folder;
+        let _ = with_rights(self.as_user.as_ref(), || {
+            drop(files);
+            std::fs::remove_dir(folder).map_err(|why| why.to_string())
+        });
     }
 }
 
@@ -185,54 +212,54 @@ fn new_id() -> Result<String, String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// The links the kernel is given: the agent's sockets and the window manager's.
-pub fn links(places: &KernelPlaces) -> Vec<KernelLink> {
-    let agent = AGENT_DEVICES
-        .iter()
+/// The links the kernel is given: the service's sockets in the folder `service`, which the kernel
+/// checks to be the host's own service when `by_service`, the renderer's for each port of
+/// [`GRAPHICS_DEVICES`], and those of the programs that take a connection's memory
+/// ([`LINK_MEMORY`]) in the folder `lent`.
+pub fn links(
+    service: &Path,
+    by_service: bool,
+    graphics: impl Fn(&'static str, u32) -> PathBuf,
+    lent: &Path,
+) -> Vec<KernelLink> {
+    let link = |device, path: PathBuf, by_service, memory| KernelLink {
+        device,
+        place: path.display().to_string(),
+        by_service,
+        memory,
+    };
+    let service = (SERVICE_DEVICES.iter())
+        // The sound of each app is a name the kernel is given, not a device of the guest.
         .filter(|(device, _)| *device != APP_AUDIO)
-        .map(|(device, _)| (*device, place(&places.agent, device)));
-    let window_manager = WINDOW_MANAGER_DEVICES
-        .iter()
-        .map(|(device, port)| (*device, (places.window_manager)(*port)));
-    let lent = LINK_MEMORY
-        .iter()
-        .map(|(device, _)| (*device, place(&places.lent, device)));
-    agent
-        .chain(window_manager)
-        .chain(lent)
-        .map(|(device, path)| KernelLink {
-            device,
-            place: path.display().to_string(),
-            // The agent is the user's own program, as the kernel is: no service of the Mac's.
-            by_service: false,
-            memory: (LINK_MEMORY.iter())
-                .find(|(lent, _)| *lent == device)
-                .map(|(_, access)| *access),
-        })
-        .collect()
+        .map(|&(device, _)| link(device, place(service, device), by_service, None));
+    let graphics = (GRAPHICS_DEVICES.iter())
+        .map(|&(device, port)| link(device, graphics(device, port), false, None));
+    let lent = (LINK_MEMORY.iter())
+        .map(|&(device, access)| link(device, place(lent, device), false, Some(access)));
+    service.chain(graphics).chain(lent).collect()
+}
+
+/// The options every host names the kernel's devices with, for the service's sockets in the
+/// folder `service`.
+pub fn names(service: &Path) -> Vec<(&'static str, String)> {
+    vec![
+        ("--guest-name", dsa_host_core::IDENTITY.guest.to_owned()),
+        ("--product-name", dsa_host_core::IDENTITY.product.to_owned()),
+        (
+            "--app-audio",
+            place(service, APP_AUDIO).display().to_string(),
+        ),
+    ]
 }
 
 impl KernelLauncher {
-    /// Starts the user's Android with `program`, reading the rest from `boot` at each start.
-    pub fn new(
-        id: &str,
-        program: PathBuf,
-        console_log: PathBuf,
-        boot_dir: PathBuf,
-        places: KernelPlaces,
-        relay_dir: PathBuf,
-        boot: KernelBootSource,
-    ) -> KernelLauncher {
+    /// Starts the user's Android with `setup`, reading the rest from `boot` at each start.
+    pub fn new(setup: KernelSetup, boot: KernelBootSource) -> KernelLauncher {
         KernelLauncher {
-            id: id.to_owned(),
+            setup,
             boot,
             prerequisite: None,
             data_disk_key: None,
-            program,
-            console_log,
-            boot_dir,
-            places,
-            relay_dir,
             kernel: KernelProcess::default(),
             running: None,
             report: None,
@@ -252,14 +279,14 @@ impl KernelLauncher {
         self
     }
 
-    /// Which process is the kernel, for the agent's listeners.
+    /// Which process is the kernel, for the service's listeners.
     pub fn kernel_process(&self) -> KernelProcess {
         self.kernel.clone()
     }
 
     fn run(&mut self, secret: &BootSecret) -> Result<Running, String> {
         let boot = (self.boot)()?;
-        // Android's data is never on the Mac's disk unencrypted: no key, no start.
+        // Android's data is never on the host's disk unencrypted: no key, no start.
         let data_disk_key = match dsa_host_core::data_disk::names_data_disk(&boot.cmdline) {
             true => Some(
                 match &mut self.data_disk_key {
@@ -272,27 +299,30 @@ impl KernelLauncher {
             ),
             false => None,
         };
+        let setup = &self.setup;
+        let as_user = setup.as_user.as_ref();
         let mut first = BootFolder {
             files: None,
-            folder: self.boot_dir.join(new_id()?),
+            folder: setup.boot_dir.join(new_id()?),
+            as_user: setup.as_user.clone(),
         };
         let first_files = first.folder.join("first-files");
-        first.files = Some(write_boot_initrd(
-            &boot.initrd,
-            boot.properties.as_deref(),
-            secret,
-            &boot.bootconfig,
-            &first_files,
-        )?);
-        let names = [
-            ("--guest-name", dsa_host_core::IDENTITY.guest.to_owned()),
-            ("--product-name", dsa_host_core::IDENTITY.product.to_owned()),
-            (
-                "--app-audio",
-                place(&self.places.agent, APP_AUDIO).display().to_string(),
-            ),
-        ];
-        let links = links(&self.places);
+        first.files = Some(with_rights(as_user, || {
+            use std::os::unix::fs::DirBuilderExt;
+            // Only the user may look into it: the files hold the boot's secret.
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&first.folder)
+                .map_err(|why| format!("creating {}: {why}", first.folder.display()))?;
+            write_boot_initrd(
+                &boot.initrd,
+                boot.properties.as_deref(),
+                secret,
+                &boot.bootconfig,
+                &first_files,
+            )
+        })?);
         let arguments = dsa_host_core::kernel_launch::arguments(&KernelStart {
             // The one beside the kernel program.
             guest_program: None,
@@ -304,53 +334,28 @@ impl KernelLauncher {
             folders: &boot.folders,
             // Android shows none of the user's folders on this kernel yet.
             shared: &[],
-            links: &links,
-            names: &names,
+            links: &setup.links,
+            names: &setup.names,
             data_disk: data_disk_key.is_some(),
         });
 
-        let container = Container::open_for(KERNEL_CONTAINER, &crate::service::local_user())
-            .map_err(|why| format!("the sandbox for Android could not be made: {why}"))?;
-        let admit = |folder: &Path, writing: bool| {
-            match writing {
-                true => container.admit_writing(folder),
-                false => container.admit(folder),
-            }
-            .map_err(|why| format!("Android could not be let into {}: {why}", folder.display()))
-        };
-        for folder in [self.program.parent(), boot.kernel.parent()]
-            .into_iter()
-            .flatten()
-        {
-            admit(folder, false)?;
+        let container = match &setup.account {
+            Some(account) => Container::open_for(KERNEL_CONTAINER, account),
+            None => Container::open(KERNEL_CONTAINER),
         }
-        admit(&first.folder, false)?;
-        for folder in &boot.folders {
-            admit(&folder.path, folder.writable)?;
-        }
-        // The kernel makes its `.listens` sockets beside the programs' own.
-        for folder in [&self.places.agent, &self.relay_dir] {
-            std::fs::create_dir_all(folder)
-                .map_err(|why| format!("creating {}: {why}", folder.display()))?;
-            admit(folder, true)?;
-            // The host's programs the guest reaches answer in these alone.
-            container.admit_connecting(folder).map_err(|why| {
-                format!(
-                    "Android could not be let connect to {}: {why}",
-                    folder.display()
-                )
-            })?;
-        }
+        .map_err(|why| format!("the container for Android could not be made: {why}"))?;
+        with_rights(as_user, || let_in(&container, setup, &boot, &first.folder))?;
 
-        let header = crate::kernel_process::boot_header(
+        let header = dsa_host_core::console_log::boot_header(
+            env!("CARGO_PKG_VERSION"),
             SystemTime::now(),
             Some(&boot.version),
             arguments.last().map_or("", String::as_str),
         );
-        let console = Arc::new(Mutex::new(ConsoleLog::begin_boot(
-            &self.console_log,
-            &header,
-        )));
+        let console = with_rights(as_user, || {
+            Ok(ConsoleLog::begin_boot(&setup.console_log, &header))
+        })?;
+        let console = Arc::new(Mutex::new(console));
         let no_pipe = |why| format!("the kernel's console could not be made: {why}");
         let (mut printed, output) = pipe().map_err(no_pipe)?;
         let (input, mut power_button) = pipe().map_err(no_pipe)?;
@@ -363,13 +368,13 @@ impl KernelLauncher {
         drop(data_disk_key);
         self.kernel.starting();
         let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
-        let kernel = match container.start_into(&self.program, &words, &input, &output) {
+        let kernel = match container.start_into(&setup.program, &words, &input, &output) {
             Ok(kernel) => kernel,
             Err(why) => {
                 self.kernel.ended();
                 return Err(format!(
                     "{} could not be started: {why}",
-                    self.program.display()
+                    setup.program.display()
                 ));
             }
         };
@@ -412,9 +417,53 @@ impl KernelLauncher {
     }
 }
 
-/// The line that opens a boot in the console log.
-pub fn boot_header(time: SystemTime, image_version: Option<&str>, cmdline: &str) -> String {
-    dsa_host_core::console_log::boot_header(env!("CARGO_PKG_VERSION"), time, image_version, cmdline)
+/// Lets `container` into what a start of `boot` with `setup` uses, whose first files are in
+/// `first`.
+fn let_in(
+    container: &Container,
+    setup: &KernelSetup,
+    boot: &KernelBoot,
+    first: &Path,
+) -> Result<(), String> {
+    let admit = |folder: &Path, writing: bool| {
+        match writing {
+            true => container.admit_writing(folder),
+            false => container.admit(folder),
+        }
+        .map_err(|why| format!("Android could not be let into {}: {why}", folder.display()))
+    };
+    for folder in [setup.program.parent(), boot.kernel.parent()]
+        .into_iter()
+        .flatten()
+        .chain([first])
+    {
+        admit(folder, false)?;
+    }
+    for folder in &boot.folders {
+        admit(&folder.path, folder.writable)?;
+    }
+    for path in setup.reads.iter().filter(|path| path.exists()) {
+        admit(path, false)?;
+    }
+    // To connect to a Unix socket is to write to it.
+    for path in setup.sockets.iter().filter(|path| path.exists()) {
+        admit(path, true)?;
+    }
+    // The kernel makes its `.listens` sockets beside the programs' own.
+    for folder in &setup.link_folders {
+        std::fs::create_dir_all(folder)
+            .map_err(|why| format!("creating {}: {why}", folder.display()))?;
+        admit(folder, true)?;
+        // The host's programs the guest reaches answer in these alone.
+        #[cfg(target_os = "macos")]
+        container.admit_connecting(folder).map_err(|why| {
+            format!(
+                "Android could not be let connect to {}: {why}",
+                folder.display()
+            )
+        })?;
+    }
+    Ok(())
 }
 
 impl GuestLauncher for KernelLauncher {
@@ -445,7 +494,7 @@ impl GuestLauncher for KernelLauncher {
         Ok(())
     }
 
-    /// The device lender takes each print document's memory on the `print` link ([`LINK_MEMORY`]),
+    /// The program that shows the print dialog takes each document's memory on the `print` link ([`LINK_MEMORY`]),
     /// so nothing is shared for print documents before an app prints.
     fn prints_through_links(&self) -> bool {
         true
@@ -484,7 +533,7 @@ impl GuestLauncher for KernelLauncher {
         let Some(running) = &self.running else {
             return false;
         };
-        running.watch.tell(&self.id, exit);
+        running.watch.tell(&self.setup.id, exit);
         true
     }
 
@@ -507,19 +556,20 @@ impl GuestLauncher for KernelLauncher {
 mod tests {
     use super::*;
 
-    fn window_manager(port: u32) -> PathBuf {
-        PathBuf::from(format!("/u/vsock/{port}.sock"))
+    fn links_of(by_service: bool) -> Vec<KernelLink> {
+        links(
+            Path::new("/s/kernel"),
+            by_service,
+            |_, port| PathBuf::from(format!("/u/vsock/{port}.sock")),
+            Path::new("/u/vsock"),
+        )
     }
 
     #[test]
-    fn fr48_the_kernel_reaches_the_agent_and_the_window_manager_where_they_listen() {
-        let links = links(&KernelPlaces {
-            agent: PathBuf::from("/u/kernel"),
-            window_manager,
-            lent: PathBuf::from("/u/vsock"),
-        });
+    fn fr48_the_kernel_reaches_the_service_and_the_users_programs_where_they_listen() {
+        let links = links_of(false);
         let control = links.iter().find(|link| link.device == device::CONTROL);
-        assert_eq!(control.unwrap().place, "/u/kernel/control.sock");
+        assert_eq!(control.unwrap().place, "/s/kernel/control.sock");
         let graphics = links.iter().find(|link| link.device == device::GRAPHICS);
         assert_eq!(
             graphics.unwrap().place,
@@ -528,7 +578,7 @@ mod tests {
                 dsa_host_core::compositor::GRAPHICS_COMMAND_PORT
             )
         );
-        // The renderer writes the memory it is lent, and the print panel's program only reads.
+        // The renderer writes the memory it is lent, and the print dialog's program only reads.
         let lent: Vec<_> = (links.iter())
             .filter_map(|link| Some((link.place.as_str(), link.memory?)))
             .collect();
@@ -542,5 +592,44 @@ mod tests {
         // The sound of each app is a name the kernel is given, not a device of the guest.
         assert!(links.iter().all(|link| link.device != APP_AUDIO));
         assert!(links.iter().all(|link| !link.by_service));
+    }
+
+    /// The kernel asks of the service's sockets alone that the host's own service answers there:
+    /// the user's programs answer as the user, which the kernel runs as.
+    #[test]
+    fn fr48_only_the_services_devices_are_checked_to_be_the_services() {
+        for link in links_of(true) {
+            let service = SERVICE_DEVICES.iter().any(|(name, _)| *name == link.device);
+            assert_eq!(link.by_service, service, "{}", link.device);
+        }
+    }
+
+    #[test]
+    fn fr48_a_starts_files_are_made_and_removed_with_the_users_rights() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let used = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&used);
+        let as_user: FileAccess = Arc::new(move |run: &mut dyn FnMut()| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            run();
+            Ok(())
+        });
+        assert_eq!(with_rights(Some(&as_user), || Ok(3)), Ok(3));
+        let folder = std::env::temp_dir().join(format!("dsa-first-files-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("first-files");
+        std::fs::write(&file, b"secret").unwrap();
+        drop(BootFolder {
+            files: Some(TransientFile(file)),
+            folder: folder.clone(),
+            as_user: Some(as_user),
+        });
+        assert!(!folder.exists());
+        assert_eq!(used.load(Ordering::SeqCst), 2);
+        let refused: FileAccess = Arc::new(|_: &mut dyn FnMut()| Err("no such user".to_owned()));
+        assert_eq!(
+            with_rights(Some(&refused), || Ok(())),
+            Err("no such user".to_owned())
+        );
     }
 }
