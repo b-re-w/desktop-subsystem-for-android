@@ -8,9 +8,10 @@
 // The files the build leaves in --out: work.x64 and work.arm64 (native), work.wasm (from
 // source), work.translated.wasm and work.checked.wasm (translated from work.arm64), the same
 // for coremark, chain.wasm, probe.wasm, and native.arm64.txt, the output of work.arm64 on an
-// arm64 machine.
+// arm64 machine. A file that could not be built is named with the reason in missing.*.txt: its way
+// is shown as missing, the others are measured, and the program fails in the end.
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { cpus } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -63,10 +64,27 @@ function check(where, found, expected) {
 }
 const KINDS = ["compute", "memory", "calls"];
 
+const reasons = {};
+for (const file of readdirSync(out).filter((each) => /^missing\..*\.txt$/.test(each)))
+  for (const line of readFileSync(path.join(out, file), "utf8").split("\n").filter(Boolean)) {
+    const [program, ...why] = line.split("\t");
+    reasons[program] = why.join(" ") || "its build failed";
+  }
+/** Why `where` cannot run, when a file it needs is not there: recorded, and undefined otherwise. */
+function missing(where, folder, ...files) {
+  const absent = files.filter((file) => !existsSync(path.join(folder, file)));
+  if (!absent.length) return undefined;
+  const why = absent.map((file) => `${file} is missing: ${reasons[file] ?? "it was not handed over"}`).join("; ");
+  failures.push(`${where}: ${why}`);
+  return why;
+}
+
 const run = (program, args) => execFileSync(program, args, { encoding: "utf8", maxBuffer: 1 << 24 });
-results.native.x64 = { ...read(run(path.join(out, "work.x64"), [rounds])), ...read(run(path.join(out, "coremark.x64"), COREMARK)) };
-check("native x86-64", results.native.x64, [...KINDS, "coremark"]);
-if (existsSync(path.join(out, "native.arm64.txt"))) {
+if (!missing("native x86-64", out, "work.x64", "coremark.x64")) {
+  results.native.x64 = { ...read(run(path.join(out, "work.x64"), [rounds])), ...read(run(path.join(out, "coremark.x64"), COREMARK)) };
+  check("native x86-64", results.native.x64, [...KINDS, "coremark"]);
+}
+if (!missing("native arm64", out, "native.arm64.txt")) {
   results.native.arm64 = read(readFileSync(path.join(out, "native.arm64.txt"), "utf8"));
   check("native arm64", results.native.arm64, [...KINDS, "coremark"]);
 }
@@ -110,7 +128,16 @@ for (const name of browsers) {
   const found = (results.browsers[name] = { ways: {}, steps: {} });
   for (const [way, { module, jit }] of Object.entries(WAYS)) {
     const at = (found.ways[way] = {});
+    if (!module) {
+      at.missing = missing(`${name}, ${way}`, unkernel, "dist/unkernel.wasm");
+      if (at.missing) continue;
+    }
     for (const [program, args] of [["work", [rounds]], ["coremark", COREMARK]]) {
+      const absent = missing(`${name}, ${way}, ${program}`, out, module ? module(program) : `${program}.arm64`);
+      if (absent) {
+        at.missing = [at.missing, absent].filter(Boolean).join("; ");
+        continue;
+      }
       await within(name, `${way}, ${program}`, async (step, browser) => {
         const before = browser.memory();
         const answer = module
@@ -125,6 +152,7 @@ for (const name of browsers) {
       });
       console.log(name, way, program, JSON.stringify(at));
     }
+    if (module && !existsSync(path.join(out, module("work")))) continue;
     // The whole module compiled at once: by the browser's fast compiler, and by its best one.
     const url = module ? `/out/${module("work")}` : "/unkernel/dist/unkernel.wasm";
     const size = module ? statSync(path.join(out, module("work"))).size : statSync(path.join(unkernel, "dist/unkernel.wasm")).size;
@@ -142,8 +170,10 @@ for (const name of browsers) {
 
   // The browser's own steps, each in a browser of its own.
   const steps = found.steps;
-  steps.call = await within(name, "calls and returns", (step) => step("chain", { count: 50_000_000 }));
-  steps.probe = await within(name, "calls between instances and suspending", (step) => step("probe", { count: 50_000_000 }));
+  if (!missing(`${name}, calls and returns`, out, "chain.wasm"))
+    steps.call = await within(name, "calls and returns", (step) => step("chain", { count: 50_000_000 }));
+  if (!missing(`${name}, calls between instances and suspending`, out, "probe.wasm"))
+    steps.probe = await within(name, "calls between instances and suspending", (step) => step("probe", { count: 50_000_000 }));
   steps.wake = await within(name, "waking a Worker", (step) => step("wake", { count: 100_000 }));
   steps.memories = await within(name, "how many memories fit", (step) => step("memories", { limit: 400 }));
   steps.worker = await within(name, "an empty Worker", async (step, browser) => {
@@ -195,14 +225,15 @@ const head = (...cells) => {
   row(...cells);
   row(...cells.map(() => "---"));
 };
+const against = (time, base) => (base ? ` (${(time / base.best).toFixed(1)}x)` : "");
 const times = (found, base) =>
-  KINDS.map((kind) => (found[kind] ? `${ms(found[kind].best / 1e6)} (${(found[kind].best / base[kind].best).toFixed(1)}x)` : "-"));
+  KINDS.map((kind) => (found[kind] ? `${ms(found[kind].best / 1e6)}${against(found[kind].best, base?.[kind])}` : "-"));
 for (const [name, found] of Object.entries(results.browsers)) {
   lines.push(`### ${found.version ?? name}`, "", "Best round in ms, and how many times the native x86-64 time on the same machine.", "");
   head("Way", ...KINDS, "CoreMark/s", "module MiB", "private MiB", "shared once MiB", "compile ms");
   for (const [arch, native] of Object.entries(results.native)) row(`native ${arch}`, ...times(native, results.native.x64), native.coremark?.score ?? "-", "-", "-", "-", "-");
   for (const [way, at] of Object.entries(found.ways))
-    row(way, ...times(at, results.native.x64), at.coremark?.score ?? "-", mib(at.process?.size), mib(at.process?.own), mib(at.process?.shared), Object.entries(at.compile ?? {}).map(([tier, took]) => `${tier}: ${ms(took)}`).join("<br>") || "-");
+    row(at.missing ? `${way} (missing: ${at.missing.replaceAll("|", "/")})` : way, ...times(at, results.native.x64), at.coremark?.score ?? "-", mib(at.process?.size), mib(at.process?.own), mib(at.process?.shared), Object.entries(at.compile ?? {}).map(([tier, took]) => `${tier}: ${ms(took)}`).join("<br>") || "-");
   lines.push("", "```json", JSON.stringify(found.steps, null, 2), "```", "");
 }
 if (failures.length) lines.push("### Failures", "", ...failures.map((each) => `- ${each.split("\n")[0]}`));

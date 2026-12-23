@@ -7,6 +7,9 @@
 #                                  as it is and with a page table's check before each access
 #   build-measure.sh x64 <out>     the same programs for x86-64 and, from source, WebAssembly
 #
+# A program that cannot be built does not stop the others: missing.<part>.txt in <out> then has a
+# line for it, the program's name and why, and the script fails when it has built the rest.
+#
 # CoreMark is built from its unchanged sources. The compilers do not turn loops into vector
 # code, on either processor, so that every way runs the same work.
 set -euo pipefail
@@ -16,7 +19,9 @@ out="$(mkdir -p "${2:?the folder for the result}" && cd "$2" && pwd)"
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
 here="$root/dsx/process/tests/wasm"
 work="$root/.scratch/wasm-measure"
+missing="$out/missing.$part.txt"
 mkdir -p "$work"
+: > "$missing"
 
 COREMARK=96a71e474305e2ba177bcc5427a46f5429582bc8
 COREMARK_SHA256=ea88c9859f58d4831784b2523a7cde7b4706b7024d8605a7adeae0867bcef240
@@ -35,58 +40,113 @@ fetch() {
   mv "$work/$3.new" "$work/$3"
 }
 
-fetch "https://codeload.github.com/eembc/coremark/tar.gz/$COREMARK" "$COREMARK_SHA256" coremark
+# attempt <programs> <command...>: runs the command, which stops at its first error. When it fails,
+# the programs it was to build are missing, and the first error it printed says why.
+attempt() {
+  local programs="$1" log="$work/attempt.log" status program
+  shift
+  set +e
+  (set -e; "$@") 2>&1 | tee "$log"
+  status=${PIPESTATUS[0]}
+  set -e
+  [ "$status" = 0 ] && return
+  for program in $programs; do
+    printf '%s\t%s\n' "$program" "$({ grep -i 'error' "$log" || tail -n 1 "$log"; } | head -n 1)" >> "$missing"
+  done
+}
+
+attempt "" fetch "https://codeload.github.com/eembc/coremark/tar.gz/$COREMARK" "$COREMARK_SHA256" coremark
 coremark=("$work"/coremark/core_{list_join,main,matrix,state,util}.c "$work/coremark/posix/core_portme.c"
   -I"$work/coremark" -I"$work/coremark/posix" -DPERFORMANCE_RUN=1 -DITERATIONS=0)
 
 wasi_sdk() {
   local arch="$1" sum="WASI_SDK_SHA256_$1"
   fetch "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-24/wasi-sdk-24.0-$arch-linux.tar.gz" "${!sum}" wasi-sdk
-  wasi="$work/wasi-sdk"
 }
 
+build_arm64_native() {
+  local flags=(-O2 -fno-tree-vectorize -static)
+  gcc "${flags[@]}" -o "$out/work.arm64" "$here/work.c"
+  gcc "${flags[@]}" -DFLAGS_STR='"-O2 -fno-tree-vectorize -static"' -o "$out/coremark.arm64" "${coremark[@]}"
+}
+run_arm64_native() {
+  {
+    "$out/work.arm64" 5
+    "$out/coremark.arm64" 0x0 0x0 0x66 0 7 1 2000
+  } > "$work/native.arm64.txt"
+  cat "$work/native.arm64.txt"
+  cp "$work/native.arm64.txt" "$out/native.arm64.txt"
+}
+prepare_elfconv() {
+  wasi_sdk arm64
+  fetch "https://github.com/yomaytk/elfconv/releases/download/v$ELFCONV/elfconv-v$ELFCONV-linux-aarch64.tar.gz" "$ELFCONV_SHA256" elfconv
+  "$wasi/bin/clang" -O2 -c "$here/table.c" -o "$work/table.o"
+  "$wasi/bin/clang" -O2 -fno-builtin -c "$here/arena.c" -o "$work/arena.o"
+}
+# link <program> <name> <translated code> [more objects]: the name is what the translated program
+# is told its file is called. elfconv's library asks for it and does not have it itself.
+link() {
+  local emulated=(-D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_MMAN)
+  printf 'const char *ORG_ELF_NAME = "%s";\n' "$2" > "$work/name.c"
+  "$wasi/bin/clang" -O2 -c "$work/name.c" -o "$work/name.o"
+  "$wasi/bin/clang++" -O3 -fno-exceptions "${emulated[@]}" -Wl,--wrap=memset -o "$1" \
+    -L"$work/elfconv/lib" "${@:3}" "$work/arena.o" "$work/name.o" -lelfconvwasi \
+    -lwasi-emulated-process-clocks -lwasi-emulated-mman -lwasi-emulated-signal
+}
+# lift <program>: the program's arm64 code as LLVM's, which both ways of translating it begin from.
+lift() {
+  [ -s "$work/$1.bc" ] && return
+  cd "$work/elfconv"
+  ./bin/elflift --arch aarch64 --bc_out "$work/$1.lifted" --target_elf "$out/$1.arm64" \
+    --bitcode_path ./bitcode --target_arch "$(uname -p)" \
+    --float_exception 0 --norm_mode 1 --fork_emulation 0
+  mv "$work/$1.lifted" "$work/$1.bc"
+}
+translate() {
+  lift "$1"
+  link "$out/$1.translated.wasm" "$1" "$work/$1.bc"
+}
+translate_checked() {
+  lift "$1"
+  llvm-dis-16 "$work/$1.bc" -o "$work/$1.ll"
+  python3 "$here/table_check.py" "$work/$1.ll" "$work/$1.checked.ll" > "$out/$1.checked.txt"
+  cat "$out/$1.checked.txt"
+  link "$out/$1.checked.wasm" "$1" "$work/$1.checked.ll" "$work/table.o"
+}
+
+flags=(-O2 -fno-vectorize -fno-slp-vectorize)
+note=(-DFLAGS_STR='"-O2 -fno-vectorize -fno-slp-vectorize"')
+build_x64_native() {
+  clang "${flags[@]}" -static -o "$out/work.x64" "$here/work.c"
+  clang "${flags[@]}" -static "${note[@]}" -o "$out/coremark.x64" "${coremark[@]}"
+}
+build_from_source() {
+  "$wasi/bin/clang" "${flags[@]}" -o "$out/work.wasm" "$here/work.c"
+  "$wasi/bin/clang" "${flags[@]}" "${note[@]}" -o "$out/coremark.wasm" "${coremark[@]}"
+}
+build_steps() {
+  local bare=(--target=wasm32-unknown-unknown -O2 -ffreestanding -nostdlib -Wl,--no-entry)
+  "$wasi/bin/clang" "${bare[@]}" -mtail-call -o "$out/chain.wasm" "$here/chain.c"
+  "$wasi/bin/clang" "${bare[@]}" -o "$out/probe.wasm" "$here/probe.c"
+}
+
+wasi="$work/wasi-sdk"
 case "$part" in
   arm64)
-    wasi_sdk arm64
-    fetch "https://github.com/yomaytk/elfconv/releases/download/v$ELFCONV/elfconv-v$ELFCONV-linux-aarch64.tar.gz" "$ELFCONV_SHA256" elfconv
-    flags=(-O2 -fno-tree-vectorize -static)
-    gcc "${flags[@]}" -o "$out/work.arm64" "$here/work.c"
-    gcc "${flags[@]}" -DFLAGS_STR='"-O2 -fno-tree-vectorize -static"' -o "$out/coremark.arm64" "${coremark[@]}"
-    {
-      "$out/work.arm64" 5
-      "$out/coremark.arm64" 0x0 0x0 0x66 0 7 1 2000
-    } | tee "$out/native.arm64.txt"
-
-    emulated=(-D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_MMAN)
-    "$wasi/bin/clang" -O2 -c "$here/table.c" -o "$work/table.o"
-    "$wasi/bin/clang" -O2 -fno-builtin -c "$here/arena.c" -o "$work/arena.o"
-    link() { # link <program> <translated code> [more objects]
-      "$wasi/bin/clang++" -O3 -fno-exceptions "${emulated[@]}" -Wl,--wrap=memset -o "$1" \
-        -L"$work/elfconv/lib" "${@:2}" "$work/arena.o" -lelfconvwasi \
-        -lwasi-emulated-process-clocks -lwasi-emulated-mman -lwasi-emulated-signal
-    }
+    attempt "work.arm64 coremark.arm64" build_arm64_native
+    attempt native.arm64.txt run_arm64_native
+    # A tool that could not be had fails every program that needs it, each of which says so.
+    attempt "" prepare_elfconv
     for program in work coremark; do
-      code="$work/$program.bc"
-      (cd "$work/elfconv" && ./bin/elflift --arch aarch64 --bc_out "$code" \
-        --target_elf "$out/$program.arm64" --bitcode_path ./bitcode --target_arch "$(uname -p)" \
-        --float_exception 0 --norm_mode 1 --fork_emulation 0)
-      link "$out/$program.translated.wasm" "$code"
-      llvm-dis-16 "$code" -o "$work/$program.ll"
-      python3 "$here/table_check.py" "$work/$program.ll" "$work/$program.checked.ll" | tee "$out/$program.checked.txt"
-      link "$out/$program.checked.wasm" "$work/$program.checked.ll" "$work/table.o"
+      attempt "$program.translated.wasm" translate "$program"
+      attempt "$program.checked.wasm" translate_checked "$program"
     done
     ;;
   x64)
-    wasi_sdk x86_64
-    flags=(-O2 -fno-vectorize -fno-slp-vectorize)
-    note=(-DFLAGS_STR='"-O2 -fno-vectorize -fno-slp-vectorize"')
-    clang "${flags[@]}" -static -o "$out/work.x64" "$here/work.c"
-    clang "${flags[@]}" -static "${note[@]}" -o "$out/coremark.x64" "${coremark[@]}"
-    "$wasi/bin/clang" "${flags[@]}" -o "$out/work.wasm" "$here/work.c"
-    "$wasi/bin/clang" "${flags[@]}" "${note[@]}" -o "$out/coremark.wasm" "${coremark[@]}"
-    bare=(--target=wasm32-unknown-unknown -O2 -ffreestanding -nostdlib -Wl,--no-entry)
-    "$wasi/bin/clang" "${bare[@]}" -mtail-call -o "$out/chain.wasm" "$here/chain.c"
-    "$wasi/bin/clang" "${bare[@]}" -o "$out/probe.wasm" "$here/probe.c"
+    attempt "work.x64 coremark.x64" build_x64_native
+    attempt "" wasi_sdk x86_64
+    attempt "work.wasm coremark.wasm" build_from_source
+    attempt "chain.wasm probe.wasm" build_steps
     ;;
   *)
     echo "build-measure.sh: no part $part" >&2
@@ -94,3 +154,8 @@ case "$part" in
     ;;
 esac
 ls -l "$out"
+if [ -s "$missing" ]; then
+  echo "Not built:" >&2
+  cat "$missing" >&2
+  exit 1
+fi
