@@ -83,6 +83,40 @@ pub fn write_in(folder: &Path, profiles: &[TerminalProfile]) -> Result<Vec<PathB
     Ok(written)
 }
 
+/// The settings files in `folder` with their profiles' names, the newest version first: what
+/// a menu offers to open.
+pub fn written_in(folder: &Path) -> Vec<(String, PathBuf)> {
+    let mut files: Vec<(String, PathBuf)> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            Some((name.strip_suffix(".terminal")?.to_string(), entry.path()))
+        })
+        .collect();
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files
+}
+
+/// Opens the settings file at `path` in the Terminal app, as a double click in the Finder
+/// does: Terminal adds the profile to its own and opens a window that runs its command.
+pub fn open(path: &Path) -> Result<(), String> {
+    let status = std::process::Command::new("/usr/bin/open")
+        .args(["-b", "com.apple.Terminal"])
+        .arg(path)
+        .status()
+        .map_err(|e| format!("the Terminal app could not be asked: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the Terminal app did not open {} ({status})",
+            path.display()
+        ))
+    }
+}
+
 /// Removes the settings files in `folder`, and the folder when nothing else is in it.
 pub fn remove_in(folder: &Path) -> Result<(), String> {
     if !folder.exists() {
@@ -98,6 +132,25 @@ pub fn remove_in(folder: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::terminal::profile;
+
+    #[test]
+    fn fr46_the_profiles_written_are_the_ones_a_menu_offers() {
+        let folder = std::env::temp_dir().join(format!("dsx-terminal-{}", std::process::id()));
+        let of = |label: &str| profile("DSL", label, vec!["dsl".into()], "", "~");
+        write_in(&folder, &[of("Ubuntu 24"), of("Ubuntu 26")]).unwrap();
+        let names = |folder: &Path| -> Vec<String> {
+            written_in(folder)
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect()
+        };
+        assert_eq!(names(&folder), ["DSL (Ubuntu 26)", "DSL (Ubuntu 24)"]);
+        // A version that is offered no longer goes from the folder, and so from the menu.
+        write_in(&folder, &[of("Ubuntu 26")]).unwrap();
+        assert_eq!(names(&folder), ["DSL (Ubuntu 26)"]);
+        remove_in(&folder).unwrap();
+        assert!(!folder.exists() && names(&folder).is_empty());
+    }
 
     #[test]
     fn fr46_a_terminal_profile_runs_the_shell_command() {

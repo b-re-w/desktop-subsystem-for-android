@@ -83,6 +83,17 @@ fn enabled(facts: MenuFacts) -> (bool, bool) {
 }
 
 #[test]
+fn fr46_a_terminal_item_names_its_profile_and_no_other_item_does() {
+    use dsa_host_core::stack_tray::{terminal_profile, OPEN_TERMINAL};
+    assert_eq!(terminal_profile(OPEN_TERMINAL, 2), Some(0));
+    assert_eq!(terminal_profile(OPEN_TERMINAL + 1, 2), Some(1));
+    assert_eq!(terminal_profile(OPEN_TERMINAL + 2, 2), None);
+    for id in [STATE, STOP_ALL, START, START_AT_SIGN_IN, OPEN_SETTINGS] {
+        assert_eq!(terminal_profile(id, 2), None);
+    }
+}
+
+#[test]
 fn fr2_tray_items_that_cannot_apply_are_disabled() {
     let facts = |state, window_manager_runs, busy| MenuFacts {
         state,
