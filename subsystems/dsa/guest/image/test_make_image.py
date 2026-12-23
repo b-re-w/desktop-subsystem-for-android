@@ -5352,6 +5352,12 @@ class SettingsWithoutRemovedAppsTests(unittest.TestCase):
             dex = archive.read("classes2.dex")
         self.assertEqual(dex_code(dex, BRIGHTNESS_CLICK), bytes.fromhex("00000000000012100f00"))
 
+    def test_nfr1_the_screen_goes_off_without_a_picture_of_the_whole_display(self):
+        # Android 16's and 17's name of it. The framework overlay is built from these.
+        name = "config_displayColorFadeDisabled"
+        self.assertIs(make_image.FRAMEWORK_OVERLAY_BOOLEANS[name], True)
+        self.assertIn(f"bool/{name}", make_image.framework_overlaid())
+
     def test_fr1_the_framework_overlay_says_the_device_has_no_adaptive_brightness(self):
         # Cuttlefish's overlay says it has; off, Settings counts its adaptive brightness pages
         # unavailable and the framework never reads the light sensor to set a level.

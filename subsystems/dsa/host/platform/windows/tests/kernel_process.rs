@@ -11,7 +11,7 @@ use dsa_host_core::session::{GuestExit, GuestLauncher};
 use dsa_host_core::start_failure::{virtualization_off, FailureSide};
 use dsa_host_windows::console_log::ConsoleFile;
 use dsa_host_windows::folder_access::access_list;
-use dsa_host_windows::guest_address::{GuestAddress, KERNEL_CONTAINER};
+use dsa_host_windows::guest_address::{kernel_container, GuestAddress};
 use dsa_host_windows::host_config::{KernelProcess, GUEST_PROGRAM, KERNEL_PROGRAM};
 use dsa_host_windows::kernel_process::{KernelBoot, KernelFolder, KernelGuest, KernelLauncher};
 use dsa_protocol::auth::BootSecret;
@@ -97,7 +97,8 @@ fn nfr5_a_kernel_that_ends_is_told_with_what_it_printed() {
     }
     // The kernel stays let into the user's disk folder: letting it in and out writes to each of
     // Android's files, which are many, at every start and every stop.
-    let kernel = Container::identity(KERNEL_CONTAINER).unwrap();
+    let user = dsa_host_windows::pipe::current_user_sid().unwrap();
+    let kernel = Container::identity(&kernel_container(&user)).unwrap();
     assert!(lists[0].contains(&kernel), "{}", lists[0]);
     assert_eq!(lists[0], lists[1]);
     assert_ne!(addresses[0], addresses[1]);
@@ -175,7 +176,7 @@ fn fr2_a_start_that_fails_leaves_nothing_and_the_next_one_works() {
         }),
         Box::new(|_| String::new()),
     )
-    // The kernel here is no program that needs one.
+    // The programs started here are none of Android's, so they run without a hypervisor.
     .with_hypervisor(|| Ok(()));
     let guest = launcher.vm_id_slot();
     let secret = BootSecret::generate().unwrap();

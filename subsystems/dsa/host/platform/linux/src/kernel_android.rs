@@ -186,9 +186,10 @@ pub(crate) fn create(
             let memory_kb = ProcFacts.physical_memory_kb().unwrap_or(0);
             let memory_mb =
                 dsa_host_core::kernel_launch::user_memory_mb(&*store, &owner, memory_kb);
-            // Every app starts at the density of the user's main monitor, which their window
-            // manager records, so the windows that open there ask for no other.
-            let cmdline = crate::monitor_density::with_boot_density(&image.cmdline, &run_dir);
+            // Every app starts at the density of the user's main monitor, so the windows that open
+            // there ask for no other, and the display holds a window on any monitor. The user's
+            // window manager records them.
+            let cmdline = crate::monitors::with_boot_display(&image.cmdline, &run_dir);
             traced.store(guest_traces_input(&cmdline), Ordering::Relaxed);
             let bootconfig = image.bootconfig
                 + &dsa_host_core::bootconfig::for_boot(

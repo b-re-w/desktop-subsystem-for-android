@@ -271,6 +271,12 @@
  * and the call returns to the program all the same. So does the read of a request of a FUSE file
  * system into two parts of one page, which holds the page twice. The bytes are right after both.
  *
+ * Then it checks what a C library asks of each thread as it starts: 60. rseq, with which a thread
+ * gives the kernel an area to keep its processor's number in, is a call this kernel does not have,
+ * on any host, and nothing is written to the area. The number is what getcpu says instead. A host's
+ * kernel that took the area would write there whenever the thread runs again, and end the process
+ * once a fork had made the page read-only.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -288,6 +294,11 @@
 #define FUSE_HEADER	40		/* struct fuse_in_header */
 #define FUSE_LEAST	8192		/* FUSE_MIN_READ_BUFFER */
 #define UMOUNT_NOW	3		/* MNT_FORCE, MNT_DETACH */
+
+/* The sixtieth check: a thread's area for rseq, as glibc registers it, and where its fields are. */
+#define RSEQ_SIZE	32
+#define RSEQ_CPU	4
+#define RSEQ_SIGNATURE	0x53053053
 
 /* The requests of asm/hosted_fence.h, and SYNC_IOC_FILE_INFO with where two of its fields are. */
 #define FENCE_CREATE	0xc0104460
@@ -4665,6 +4676,36 @@ render_done:
 	leaq	time_agrees(%rip), %rsi
 	movl	$(time_agrees_end - time_agrees), %edx
 	syscall
+
+	movl	$60, check_now(%rip)
+	/* 60. The area as glibc fills it before it asks: a processor's number that is none. */
+	movl	$334, %eax		/* rseq */
+	leaq	rseq_area(%rip), %rdi
+	movl	$RSEQ_SIZE, %esi
+	xorl	%edx, %edx
+	movl	$RSEQ_SIGNATURE, %r10d
+	syscall
+	movl	$120, %ebx
+	cmpq	$-38, %rax		/* ENOSYS */
+	jne	check_failed
+	movl	$121, %ebx
+	cmpq	$0, rseq_area + 8(%rip)
+	jne	check_failed
+	cmpl	$0, rseq_area(%rip)
+	jne	check_failed
+	cmpl	$-1, rseq_area + RSEQ_CPU(%rip)
+	jne	check_failed
+	/* What sched_getcpu asks when the area has no number. */
+	movl	$309, %eax		/* getcpu */
+	leaq	rseq_cpu(%rip), %rdi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	movl	$122, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	cmpl	$0, rseq_cpu(%rip)
+	jl	check_failed
 
 	movl	$55, check_now(%rip)
 	/* 55. The ring of a socket no packet comes to, each page read and then written. */
@@ -11118,6 +11159,12 @@ own_arguments:
  */
 scan:
 	.quad	96, SCAN_AND_PROTECT, 0, 0, 0, 0, 4, 0, 0, IS_WRITTEN, 0, IS_WRITTEN
+/* The sixtieth check: the area as a C library hands it over (no processor yet), and getcpu's. */
+	.balign	32
+rseq_area:
+	.long	0, -1, 0, 0, 0, 0, 0, 0
+rseq_cpu:
+	.long	-1
 	.bss
 	.balign	8
 /* The fifty-ninth check: the two parts of a page it reads to. */

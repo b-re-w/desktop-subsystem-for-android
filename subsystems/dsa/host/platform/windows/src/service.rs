@@ -390,6 +390,7 @@ pub fn create_user_android(
         }),
     )
     .with_data_disk_key(data_disk_key)
+    .with_graphics_cap(config.graphics_shared_memory_mb)
     .with_shares(Arc::clone(&shares));
     let launcher = if config.keep_window_manager {
         let mut keeper =

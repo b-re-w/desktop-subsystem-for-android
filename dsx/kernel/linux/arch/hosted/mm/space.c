@@ -47,14 +47,14 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	mm->context.space = hosted_host->space_open(__pa(mm->context.queue),
 						    1UL << HOSTED_QUEUE_ORDER);
 	if (mm->context.space) {
+		/* A process begins as what made it. */
+		hosted_state_tell(task, mm);
 		/*
 		 * A space made by fork is a copy of its maker's, and one for a new program is
 		 * zero, so this is what the new process is registered with.
 		 */
 		if (mm->context.barriers)
 			hosted_host->space_barriers(mm->context.space, mm->context.barriers);
-		/* A process begins as what made it. */
-		hosted_state_tell(task, mm);
 		return 0;
 	}
 	free_pages(mm->context.queue, HOSTED_QUEUE_ORDER);
@@ -74,6 +74,7 @@ void destroy_context(struct mm_struct *mm)
 	free_pages(mm->context.queue, HOSTED_QUEUE_ORDER);
 	mm->context.space = 0;
 	mm->context.queue = 0;
+	hosted_small_ended(mm);
 }
 
 /*

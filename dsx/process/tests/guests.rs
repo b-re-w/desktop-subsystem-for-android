@@ -662,6 +662,12 @@ fn fr44_a_copy_for_one_process_is_in_its_own_memory() {
     assert!(guest.guests.own_copy(to, from, thread));
     assert!(matches!(guest.owner(), Owner::Space { space: whose, .. } if whose == space));
     assert_eq!(guest.own_word(to), Some(7));
+    // What the kernel had there before is not held beside it.
+    guest.pool.shut(to, PAGE, false).unwrap();
+    let mut before = [1; 64];
+    guest.pool.read(to, &mut before).unwrap();
+    assert_eq!(before, [0; 64]);
+    guest.pool.shut(to, PAGE, true).unwrap();
     guest.guests.map(space, DATA_AT, 1, to, Access::READ_WRITE);
     assert_eq!(guest.add(thread), Left::Syscall);
     assert_eq!(guest.own_word(to), Some(8));
@@ -778,6 +784,38 @@ fn comes_to_be(look: impl Fn() -> bool) -> bool {
     true
 }
 
+/// A piece of the kernel's memory as this test has it by itself, also once the pool let go of it.
+struct OwnView(*mut u64);
+
+impl OwnView {
+    fn of(pool: &Pool, piece: u64) -> OwnView {
+        use windows_sys::Win32::System::Memory::{MapViewOfFile, FILE_MAP_WRITE};
+        let (section, _) = pool.piece(piece).unwrap();
+        // SAFETY: the pool has the piece, so the handle is a section's. The view keeps the
+        // section when the pool closes its handle.
+        let view = unsafe { MapViewOfFile(section as _, FILE_MAP_WRITE, 0, 0, 0) };
+        assert!(!view.Value.is_null(), "{}", std::io::Error::last_os_error());
+        OwnView(view.Value.cast())
+    }
+
+    /// Writes `word` at the piece's byte `at`, a multiple of 8.
+    fn write(&self, at: usize, word: u64) {
+        // SAFETY: the view has the whole piece, and the guest's code does not use this word.
+        unsafe { self.0.add(at / 8).write_volatile(word) };
+    }
+}
+
+impl Drop for OwnView {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Memory::{UnmapViewOfFile, MEMORY_MAPPED_VIEW_ADDRESS};
+        let view = MEMORY_MAPPED_VIEW_ADDRESS {
+            Value: self.0.cast(),
+        };
+        // SAFETY: the view this made, which nobody uses any more.
+        unsafe { UnmapViewOfFile(view) };
+    }
+}
+
 /// Whether process `pid` shows memory whose bytes 64 on are `mark`, as the host says which memory
 /// of others it has.
 fn shows_mark(pid: u32, mark: u64) -> bool {
@@ -835,8 +873,11 @@ fn nfr1_a_process_that_waits_lets_go_of_a_piece_the_kernel_freed() {
     let shows = || shows_mark(guest.guests.host_ids()[&space], mark);
     assert!(shows());
     guest.guests.unmap(space, DATA_AT, 1);
+    let own = OwnView::of(&guest.pool, piece);
     let gone = guest.pool.give_back(piece, VIEW).unwrap();
     assert_eq!(gone.len(), 1);
+    // The bytes went with the pages, and who still has the piece has whatever it holds now.
+    own.write(64, mark);
     assert!(shows(), "nothing told the process yet");
     guest.guests.pieces_gone(&gone);
     assert!(comes_to_be(|| !shows()), "the process keeps the piece");

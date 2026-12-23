@@ -813,6 +813,11 @@ struct hosted_host {
 	 */
 	long (*futex_start)(unsigned long thread, unsigned long number, const unsigned long *arguments, unsigned long place, const unsigned long *until);
 	/*
+	 * The process of address space `space`, which no thread was opened in yet, begins registered with
+	 * the commands of membarrier() in `barriers` (bit n is command 1 << n), as its maker is.
+	 */
+	void (*space_barriers)(unsigned long space, unsigned long barriers);
+	/*
 	 * The kernel's memory from byte `at`, `length` bytes of whole pieces of HOSTED_SHARE_PIECE,
 	 * is not what it was any more: a program of the host that was given it keeps what is there,
 	 * and nothing of the kernel's goes there again. The host has new memory there, zeros, once the
@@ -898,11 +903,6 @@ struct hosted_host {
 	unsigned long (*page_owners_ready)(unsigned long at);
 	unsigned long (*page_owners_leave)(unsigned long at, unsigned long length);
 	void (*page_owners_free)(unsigned long at, unsigned long length);
-	/*
-	 * The process of address space `space`, which no thread was opened in yet, begins registered with
-	 * the commands of membarrier() in `barriers` (bit n is command 1 << n), as its maker is.
-	 */
-	void (*space_barriers)(unsigned long space, unsigned long barriers);
 };
 
 #endif

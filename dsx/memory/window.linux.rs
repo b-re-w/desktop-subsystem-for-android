@@ -90,10 +90,8 @@ impl Range {
             return Err(Error::last_os_error());
         }
         // A huge page would hold what lies between the few pages that are used.
-        // SAFETY: the range is the one just mapped; the call changes only what it is made of.
-        unsafe {
-            libc::madvise(made, len as usize, libc::MADV_NOHUGEPAGE);
-        }
+        // SAFETY: the range is the one just mapped.
+        unsafe { crate::own::small_pages(made as u64, len) };
         Ok(())
     }
 

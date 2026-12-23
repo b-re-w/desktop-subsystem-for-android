@@ -24,7 +24,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
@@ -197,6 +197,9 @@ pub type DataDiskKey = Box<dyn FnMut() -> Result<Secret, String> + Send>;
 /// What Android cannot run without, which the session asks for: the user's window manager.
 pub type Prerequisite = Box<dyn FnMut() -> Option<String> + Send>;
 
+/// Runs what reads a kernel's console on a thread of its own, or says why there is none.
+type Reading = Box<dyn FnMut(Box<dyn FnOnce() + Send>) -> io::Result<()> + Send>;
+
 /// How long the last of the console may take to come once the kernel has ended.
 const CONSOLE_DRAIN: Duration = Duration::from_secs(2);
 
@@ -238,6 +241,7 @@ pub struct KernelLauncher {
     data_disk_key: Option<DataDiskKey>,
     /// The user's folders their Android may show: without them, it shows none.
     shares: Option<KernelShares>,
+    reading: Reading,
     kernel: KernelProcess,
     /// What the kernel that runs is told.
     orders: KernelOrders,
@@ -376,6 +380,10 @@ impl KernelLauncher {
             prerequisite: None,
             data_disk_key: None,
             shares: None,
+            reading: Box::new(|read| {
+                let named = thread::Builder::new().name("dsa-kernel".into());
+                named.spawn(read).map(drop)
+            }),
             kernel: KernelProcess::default(),
             orders: KernelOrders::default(),
             running: None,
@@ -515,6 +523,35 @@ impl KernelLauncher {
                 .map_err(|why| format!("the kernel's input could not be written: {why}"))?;
         }
         drop(data_disk_key);
+        // The thread that reads what the kernel prints is there before the program runs, so
+        // nothing after the program's start can fail and leave it, or its number, behind.
+        let run = self.record.started(console, data);
+        let (follow, followed) = mpsc::channel::<(Arc<Contained>, BootFolder)>();
+        let reader = {
+            let (process, shares) = (self.kernel.clone(), self.shares.clone());
+            move || {
+                // None comes when the program could not be started.
+                let Ok((kernel, first)) = followed.recv() else {
+                    return;
+                };
+                let mut first = Some(first);
+                let mut bytes = vec![0; 16 * 1024];
+                while let Ok(read @ 1..) = printed.read(&mut bytes) {
+                    // It prints once it has read its first files, and needs them no more.
+                    first = None;
+                    run.printed(&bytes[..read]);
+                }
+                let code = kernel.wait().map_err(|why| why.to_string());
+                drop(first);
+                process.ended();
+                if let Some(shares) = &shares {
+                    shares.ended();
+                }
+                run.ended(code);
+            }
+        };
+        (self.reading)(Box::new(reader))
+            .map_err(|why| format!("nothing could read the kernel's console: {why}"))?;
         self.kernel.starting();
         let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
         let kernel = match container.start_into(&setup.program, &words, &input, &output) {
@@ -535,34 +572,8 @@ impl KernelLauncher {
         drop((input, output));
         self.orders.begin(orders);
         let kernel = Arc::new(kernel);
-        let run = self.record.started(console, data);
-        let reader = {
-            let (kernel, process, shares) = (
-                Arc::clone(&kernel),
-                self.kernel.clone(),
-                self.shares.clone(),
-            );
-            let mut first = Some(first);
-            move || {
-                let mut bytes = vec![0; 16 * 1024];
-                while let Ok(read @ 1..) = printed.read(&mut bytes) {
-                    // It prints once it has read its first files, and needs them no more.
-                    first = None;
-                    run.printed(&bytes[..read]);
-                }
-                let code = kernel.wait().map_err(|why| why.to_string());
-                drop(first);
-                process.ended();
-                if let Some(shares) = &shares {
-                    shares.ended();
-                }
-                run.ended(code);
-            }
-        };
-        thread::Builder::new()
-            .name("dsa-kernel".into())
-            .spawn(reader)
-            .map_err(|why| format!("nothing could read the kernel's console: {why}"))?;
+        // The thread waits for this alone, so it is there to take it.
+        let _ = follow.send((Arc::clone(&kernel), first));
         Ok(Running { kernel })
     }
 }
@@ -631,9 +642,17 @@ impl GuestLauncher for KernelLauncher {
         self.record.starting();
         // The programs would not even start, and could not say why.
         (self.hypervisor)().map_err(|why| cannot_run_programs(why, false))?;
-        let running = self.run(secret)?;
-        self.running = Some(running);
-        Ok(())
+        match self.run(secret) {
+            Ok(running) => {
+                self.running = Some(running);
+                Ok(())
+            }
+            Err(why) => {
+                // No kernel ran, so there is nothing to say of one.
+                self.record.starting();
+                Err(why)
+            }
+        }
     }
 
     fn stop(&mut self, timeout: Duration) -> Result<(), String> {
@@ -834,6 +853,106 @@ mod tests {
         assert_eq!(lock(&shares.now).shared, ["Music", "Videos"]);
         shares.follow(&sharing(false));
         assert!(lock(&shares.now).shared.is_empty());
+    }
+
+    /// A launcher whose program is `bin/dsa-kernel` in `folder`, where nothing is one yet.
+    fn launcher(folder: &Path) -> KernelLauncher {
+        let _ = std::fs::remove_dir_all(folder);
+        for made in ["bin", "image", "disks", "boots"] {
+            std::fs::create_dir_all(folder.join(made)).unwrap();
+        }
+        let program = folder.join("bin/dsa-kernel");
+        std::fs::write(&program, "not a program").unwrap();
+        let (kernel, initrd) = (folder.join("image/vmlinux"), folder.join("image/initrd"));
+        std::fs::write(&kernel, "kernel").unwrap();
+        std::fs::write(&initrd, "first files").unwrap();
+        let disks = folder.join("disks");
+        let setup = KernelSetup {
+            id: "half".to_owned(),
+            account: None,
+            program,
+            console_log: folder.join("console.log"),
+            words: BootWords {
+                renderer_note: "",
+                start_over: "",
+            },
+            boot_dir: folder.join("boots"),
+            links: Vec::new(),
+            link_folders: Vec::new(),
+            names: Vec::new(),
+            reads: Vec::new(),
+            sockets: Vec::new(),
+            as_user: None,
+        };
+        KernelLauncher::new(
+            setup,
+            Box::new(move || {
+                Ok(KernelBoot {
+                    kernel: kernel.clone(),
+                    initrd: initrd.clone(),
+                    cmdline: String::new(),
+                    version: String::new(),
+                    memory_mb: 1024,
+                    processors: 2,
+                    folders: vec![KernelFolder {
+                        name: "user",
+                        path: disks.clone(),
+                        writable: true,
+                    }],
+                    bootconfig: String::new(),
+                    properties: None,
+                })
+            }),
+        )
+        // The programs started here are none of Android's, so they run without a hypervisor.
+        .with_hypervisor(|| Ok(()))
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("dsa-kernel-{name}-{}", std::process::id()))
+    }
+
+    /// Without a thread to read its console the program is never started: the start says that
+    /// there is no thread, not that the program is none.
+    #[test]
+    fn fr2_no_kernel_is_started_that_nothing_would_read() {
+        let folder = folder("unread");
+        let mut launcher = launcher(&folder);
+        launcher.reading = Box::new(|_| Err(io::ErrorKind::WouldBlock.into()));
+        let secret = BootSecret::generate().unwrap();
+        let why = launcher.start(&secret).unwrap_err();
+        assert!(why.starts_with("nothing could read"), "{why}");
+        assert!(!launcher.can_power_off(), "no guest runs");
+        assert_eq!(launcher.diagnostics(), None, "no kernel ran");
+        assert_eq!(std::fs::read_dir(folder.join("boots")).unwrap().count(), 0);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A start that fails as the program is to run, which is its last step, leaves no file with
+    /// the boot's secret and no running guest.
+    #[test]
+    fn fr2_a_start_that_fails_leaves_nothing_and_the_next_one_works() {
+        let folder = folder("half");
+        let mut launcher = launcher(&folder);
+        let secret = BootSecret::generate().unwrap();
+        let why = launcher.start(&secret).unwrap_err();
+        assert!(why.contains("could not be started"), "{why}");
+        assert!(!launcher.can_power_off(), "no guest runs");
+        assert_eq!(launcher.diagnostics(), None, "no kernel ran");
+        // It would wait for a start that never ends, had this one not been taken back.
+        assert!(!launcher.kernel_process().is(std::process::id()));
+        assert_eq!(std::fs::read_dir(folder.join("boots")).unwrap().count(), 0);
+
+        // The Linux package gives the service the right to make a container, which a test program
+        // may lack on a distribution that asks for it.
+        #[cfg(target_os = "macos")]
+        {
+            std::fs::copy(std::env::current_exe().unwrap(), &launcher.setup.program).unwrap();
+            launcher.start(&secret).unwrap();
+            assert!(launcher.can_power_off());
+            launcher.stop(Duration::from_secs(10)).unwrap();
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     fn links_of(by_service: bool) -> Vec<KernelLink> {

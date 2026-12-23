@@ -417,10 +417,11 @@ pub fn create_user_android(
             crate::image::adopt_legacy_version_record(&disk);
             let boot = planner.plan()?;
             let mut image = boot.files;
-            // Every app starts at the density of the user's main monitor, which their window
-            // manager records, so the windows that open there ask for no other.
+            // Every app starts at the density of the user's main monitor, so the windows that open
+            // there ask for no other, and the display holds a window on any monitor. The user's
+            // window manager records them.
             image.kernel_cmdline =
-                crate::monitor_density::with_boot_density(&image.kernel_cmdline, &run_dir);
+                crate::monitors::with_boot_display(&image.kernel_cmdline, &run_dir);
             traced.store(guest_traces_input(&image.kernel_cmdline), Ordering::Relaxed);
             let grows_to = if grow_memory {
                 boot.memory.grows_to_mb()
@@ -676,6 +677,12 @@ pub(crate) fn approve_root(
 
 /// Has the guest's display follow the monitors of `user`, for as long as `session` lives.
 pub(crate) fn follow_monitors(session: &Arc<Session>, user: &str) {
+    // The display grows to the monitors connected as a window opens.
+    let display_user = user.to_string();
+    session.set_monitor_source(Arc::new(move || {
+        let files = UserFiles::of(&host_paths(), &display_user).ok()?;
+        crate::monitors::read_record(&files.run_dir)
+    }));
     // The guest's display refreshes as fast as the user's fastest monitor, which their window
     // manager records; the power saver profile, which comes with the power, caps it at 60 Hz.
     let (watched, refresh_user) = (Arc::downgrade(session), user.to_string());

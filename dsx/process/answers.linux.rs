@@ -192,12 +192,7 @@ impl Running {
     fn give(&self, pipe: &OwnedFd, question: Question) -> Result<()> {
         let held = locked(&self.held);
         let (socket, _) = held.open.as_ref().ok_or(ErrorKind::BrokenPipe)?;
-        let sent = crate::kernel::send(
-            socket,
-            &[question as u8],
-            Some(pipe.as_raw_fd()),
-            libc::MSG_DONTWAIT,
-        );
+        let sent = crate::kernel::send(socket, &[question as u8], Some(pipe.as_raw_fd()));
         sent.map_err(|error| match error.raw_os_error() {
             // More descriptors are on their way than the host lets the user have.
             Some(libc::ETOOMANYREFS) => ErrorKind::WouldBlock.into(),

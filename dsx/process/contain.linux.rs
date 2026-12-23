@@ -2362,6 +2362,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fr49_the_program_of_the_guest_processes_is_known_through_a_link() {
+        let root = std::env::temp_dir().join(format!("dsx-guests-run-{}", std::process::id()));
+        let (own, link) = (root.join("own"), root.join("link"));
+        std::fs::create_dir_all(&own).unwrap();
+        std::os::unix::fs::symlink(&own, &link).unwrap();
+        std::fs::write(own.join("guest"), "").unwrap();
+        let container = Container::open("dsx-test-guests-run").unwrap();
+        container.guests_run(&link.join("guest")).unwrap();
+        // As the host's kernel says in /proc what a process runs.
+        let known = container.guests_run.lock().unwrap().clone();
+        assert_eq!(known, Some(own.canonicalize().unwrap().join("guest")));
+        // One that is not there is no program to trace the threads of.
+        assert!(container.guests_run(&own.join("none")).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn fr52_the_container_allows_no_call_that_reaches_past_it() {
         for denied in [
             libc::SYS_unshare,

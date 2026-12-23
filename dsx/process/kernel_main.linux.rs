@@ -119,7 +119,7 @@ pub fn prepare() {
     let maps = std::fs::read_to_string("/proc/self/smaps").unwrap_or_default();
     if let Some(why) = refused(page, keys_off(), sealed(&maps)) {
         eprintln!("{why}");
-        std::process::exit(2);
+        std::process::exit(crate::orders::code::NOT_RUN.into());
     }
     // SAFETY: the set is this frame's, and only this thread's mask changes.
     unsafe {

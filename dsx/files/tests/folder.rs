@@ -503,6 +503,44 @@ fn fr51_a_file_opened_direct_goes_past_the_host_cache() {
     );
 }
 
+/// The guest's data is written through the host's cache where a write is of a part of a page, and
+/// read past it: a read has what was just written, without a sync, and the other way round.
+#[test]
+fn fr51_a_file_open_both_ways_holds_the_same_bytes() {
+    const PAGE: usize = 4096;
+    let scratch = Scratch::new("both-ways");
+    let folders = scratch.folders();
+    folders.make(0, b"/contents", FILE).unwrap();
+    let (direct, _) = folders
+        .open(0, b"/contents", READ | WRITE | DIRECT)
+        .unwrap();
+    let (cached, _) = folders.open(0, b"/contents", READ | WRITE).unwrap();
+    let mut room = vec![0u8; 3 * PAGE];
+    let skip = room.as_ptr().align_offset(PAGE);
+    let page = &mut room[skip..skip + PAGE];
+    for turn in 0..32u8 {
+        let at = u64::from(turn % 3) * PAGE as u64;
+        for (from, to, value) in [
+            (cached, direct, 2 * turn + 1),
+            (direct, cached, 2 * turn + 2),
+        ] {
+            page.fill(value);
+            assert_eq!(folders.write(from, at, page), Ok(PAGE));
+            page.fill(0);
+            assert_eq!(folders.read(to, at, page), Ok(PAGE));
+            assert!(page.iter().all(|&byte| byte == value), "turn {turn}");
+        }
+    }
+    // A sync of the one through the cache has everything on the disk, and closing it keeps it.
+    page.fill(0x77);
+    assert_eq!(folders.write(cached, 0, page), Ok(PAGE));
+    folders.sync(cached).unwrap();
+    folders.close(cached);
+    page.fill(0);
+    assert_eq!(folders.read(direct, 0, page), Ok(PAGE));
+    assert!(page.iter().all(|&byte| byte == 0x77));
+}
+
 /// How many bytes of the disk the file has.
 #[cfg(windows)]
 fn on_disk(path: &Path) -> u64 {

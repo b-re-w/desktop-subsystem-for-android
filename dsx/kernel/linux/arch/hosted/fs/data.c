@@ -14,6 +14,11 @@
  * The host's file holds what the file holds as ext4 would put it on its disk: encrypted with
  * the file's own key when the file is encrypted, as Android encrypts its files. It is read and
  * written past the host's cache, in whole pages, so the host keeps no copy of it in memory.
+ * A write of a part of a page is the exception: it goes through the host's cache, with the read of
+ * the rest of the page. A program that adds a few bytes at a time (a log, a database's journal)
+ * then has the page on the host's disk once, when the file is synced or the host writes it, and not
+ * once for each write. Both ways lead to the same bytes: a read past the cache has the host write
+ * what is in it first.
  * What a program reads with read() goes from the host's file through a page the call takes for
  * the time it runs, where it is decrypted, into the program's memory: the kernel keeps none of
  * it. A page of a file that a program maps is in that program's memory, where the host puts it
@@ -131,6 +136,8 @@ struct data_inode {
 	struct mutex host_lock;
 	/* The host's open file, 0 while none is open. */
 	unsigned long host;
+	/* The same open through the host's cache, for parts of pages: 0 until one is written. */
+	unsigned long through;
 	/* How long the host's file is, once it was opened. */
 	loff_t host_end;
 	bool known;
@@ -294,9 +301,9 @@ static int data_path(struct data_fs *fs, unsigned long ino, char *room, size_t s
 	return snprintf(room, size, "%s/%lx/%lx", fs->contents, ino >> 12, ino);
 }
 
-/* Opens the host file of `ino` without making it: 0 for none. */
+/* Opens the host file of `ino`, which `make` makes when there is none: 0 for none. */
 static long data_open_host(struct data_fs *fs, unsigned long ino, struct hosted_about *about,
-			   bool make)
+			   bool make, unsigned int how)
 {
 	char path[PATH_ROOM];
 	unsigned long open;
@@ -306,8 +313,7 @@ static long data_open_host(struct data_fs *fs, unsigned long ino, struct hosted_
 
 	if (length >= sizeof(path))
 		return -ENAMETOOLONG;
-	answer = hosted_host->file_open(fs->folder, path, length,
-					HOSTED_READ | HOSTED_WRITE | HOSTED_DIRECT, about, &open);
+	answer = hosted_host->file_open(fs->folder, path, length, how, about, &open);
 	if (answer != -ENOENT || !make)
 		return answer == -ENOENT ? 0 : answer ?: (long)open;
 	answer = hosted_host->file_make(fs->folder, path, length, HOSTED_FILE, about);
@@ -321,9 +327,55 @@ static long data_open_host(struct data_fs *fs, unsigned long ino, struct hosted_
 	}
 	if (answer && answer != -EEXIST)
 		return answer;
-	answer = hosted_host->file_open(fs->folder, path, length,
-					HOSTED_READ | HOSTED_WRITE | HOSTED_DIRECT, about, &open);
+	answer = hosted_host->file_open(fs->folder, path, length, how, about, &open);
 	return answer ?: (long)open;
+}
+
+static void data_close_host(struct data_inode *di)
+{
+	if (di->through)
+		hosted_host->file_close(di->through);
+	di->through = 0;
+	if (di->host)
+		hosted_host->file_close(di->host);
+	di->host = 0;
+}
+
+/*
+ * The host's file of `inode` for a part of a page, whose file past the cache is `host`. That one
+ * does as well when it cannot be opened a second time.
+ */
+static unsigned long data_through(struct inode *inode, unsigned long host)
+{
+	struct data_inode *di = DI(inode);
+	struct hosted_about about;
+	unsigned long through;
+	long open;
+
+	mutex_lock(&di->host_lock);
+	if (!di->through) {
+		open = data_open_host(FS(inode->i_sb), inode->i_ino, &about, false,
+				      HOSTED_READ | HOSTED_WRITE);
+		if (open > 0)
+			di->through = open;
+	}
+	through = di->through;
+	mutex_unlock(&di->host_lock);
+	return through ?: host;
+}
+
+/*
+ * Has the host's disk have what was written of the file. The host is asked for the file that goes
+ * through its cache if there is one: it says then if what was there could not be written. The
+ * caller holds host_lock.
+ */
+static long data_sync_host(struct data_inode *di)
+{
+	long answer = hosted_host->file_sync(di->through ?: di->host);
+
+	if (!answer)
+		di->unsynced = false;
+	return answer;
 }
 
 /*
@@ -341,7 +393,8 @@ static long data_host(struct inode *inode, bool make)
 		return di->host;
 	/* What a removed file of the same number held goes first. */
 	wait_event(fs->released, !xa_load(&fs->pending, inode->i_ino));
-	open = data_open_host(fs, inode->i_ino, &about, make);
+	open = data_open_host(fs, inode->i_ino, &about, make,
+			      HOSTED_READ | HOSTED_WRITE | HOSTED_DIRECT);
 	if (open <= 0)
 		return open;
 	di->host = open;
@@ -350,8 +403,7 @@ static long data_host(struct inode *inode, bool make)
 		long answer = hosted_host->file_resize(open, 0);
 
 		if (answer) {
-			hosted_host->file_close(open);
-			di->host = 0;
+			data_close_host(di);
 			return answer;
 		}
 		about.size = 0;
@@ -372,10 +424,8 @@ static void data_host_idle(struct inode *inode)
 
 	mutex_lock(&di->host_lock);
 	if (di->host && !di->unsynced && di->durable >= i_size_read(inode) &&
-	    !atomic_read(&di->opens) && !inode->i_mapping->nrpages) {
-		hosted_host->file_close(di->host);
-		di->host = 0;
-	}
+	    !atomic_read(&di->opens) && !inode->i_mapping->nrpages)
+		data_close_host(di);
 	mutex_unlock(&di->host_lock);
 }
 
@@ -488,11 +538,8 @@ static int data_commit(struct inode *inode)
 	int err = 0;
 
 	mutex_lock(&di->host_lock);
-	if (di->host && di->unsynced) {
-		err = hosted_host->file_sync(di->host);
-		if (!err)
-			di->unsynced = false;
-	}
+	if (di->host && di->unsynced)
+		err = data_sync_host(di);
 	size = i_size_read(inode);
 	if (!err && di->durable < size) {
 		err = data_lower_size(inode, size, di->writer ?: current_cred(), di->appends);
@@ -806,12 +853,13 @@ static int data_write_range(struct inode *inode, struct page *pages, loff_t pos,
 {
 	struct address_space *mapping = inode->i_mapping;
 	struct data_inode *di = DI(inode);
-	bool cached[DATA_PAGES] = {};
+	bool cached[DATA_PAGES] = {}, part[DATA_PAGES] = {};
 	size_t from = pos & ~PAGE_MASK;
 	pgoff_t first = pos >> PAGE_SHIFT;
 	unsigned int count = DIV_ROUND_UP(from + length, PAGE_SIZE), i, run;
 	loff_t size = i_size_read(inode), end = pos + length;
 	struct page *old = NULL;
+	unsigned long through = 0;
 	long host;
 	int err;
 
@@ -855,8 +903,11 @@ static int data_write_range(struct inode *inode, struct page *pages, loff_t pos,
 				break;
 			}
 		}
+		if (!through)
+			through = data_through(inode, host);
+		part[i] = true;
 		if (!data || at < size) {
-			err = data_read_pages(inode, host, first + i, old, 1, data);
+			err = data_read_pages(inode, through, first + i, old, 1, data);
 			if (err)
 				break;
 		} else {
@@ -866,11 +917,13 @@ static int data_write_range(struct inode *inode, struct page *pages, loff_t pos,
 		memcpy(page_address(pages + i) + stop, page_address(old) + stop, PAGE_SIZE - stop);
 	}
 	for (i = 0; !err && i < count; i = run) {
-		for (run = i; run < count && !cached[run]; run++)
+		/* Whole pages in one call, and a page of which a part was written in its own way. */
+		for (run = i; run < count && !cached[run] && part[run] == part[i]; run++)
 			;
 		if (run > i)
-			err = data_write_pages(inode, host, (loff_t)(first + i) << PAGE_SHIFT,
-					       pages + i, run - i);
+			err = data_write_pages(inode, part[i] ? through : host,
+					       (loff_t)(first + i) << PAGE_SHIFT, pages + i,
+					       run - i);
 		while (run < count && cached[run])
 			run++;
 	}
@@ -1465,11 +1518,8 @@ static long data_fallocate(struct file *file, int mode, loff_t offset, loff_t le
 		/* What ext4's longer length is to point at is on the host's disk first. */
 		if (!(mode & FALLOC_FL_KEEP_SIZE) && end > di->durable) {
 			mutex_lock(&di->host_lock);
-			if (di->host && di->unsynced) {
-				err = hosted_host->file_sync(di->host);
-				if (!err)
-					di->unsynced = false;
-			}
+			if (di->host && di->unsynced)
+				err = data_sync_host(di);
 			mutex_unlock(&di->host_lock);
 			if (err)
 				goto out;
@@ -1941,11 +1991,8 @@ static int data_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct i
 			err = host < 0 ? host : 0;
 		}
 		/* What ext4 is to point at is on the host's disk first. */
-		if (!err && host && di->unsynced && new > di->durable) {
-			err = hosted_host->file_sync(host);
-			if (!err)
-				di->unsynced = false;
-		}
+		if (!err && host && di->unsynced && new > di->durable)
+			err = data_sync_host(di);
 		if (!err && host && new > old)
 			err = data_clear_tail(inode, host, old);
 		if (!err)
@@ -2466,6 +2513,7 @@ static struct inode *data_alloc_inode(struct super_block *sb)
 		return NULL;
 	di->lower = NULL;
 	di->host = 0;
+	di->through = 0;
 	di->host_end = 0;
 	di->known = false;
 	di->tail_clean = false;
@@ -2509,9 +2557,7 @@ static void data_evict_inode(struct inode *inode)
 
 	truncate_inode_pages_final(&inode->i_data);
 	clear_inode(inode);
-	if (di->host)
-		hosted_host->file_close(di->host);
-	di->host = 0;
+	data_close_host(di);
 	iput(di->lower);
 	di->lower = NULL;
 	if (di->writer)
@@ -2526,7 +2572,8 @@ static void data_evict_inode(struct inode *inode)
 static void data_empty(struct data_fs *fs, unsigned long ino)
 {
 	struct hosted_about about;
-	long open = data_open_host(fs, ino, &about, false);
+	long open = data_open_host(fs, ino, &about, false,
+				   HOSTED_READ | HOSTED_WRITE | HOSTED_DIRECT);
 
 	if (open <= 0)
 		return;

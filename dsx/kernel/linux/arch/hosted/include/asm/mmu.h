@@ -50,6 +50,8 @@ typedef struct {
 	 * program, which the new one has them at too: the host's code runs there.
 	 */
 	unsigned long host_at;
+	/* The pages of its own it had when it ended (mm/small.c), 0 until then. */
+	unsigned long had;
 	/* Where [vdso] is (vdso/vma.c). */
 	unsigned long vdso;
 	/* What the host was last told the process is (mm/state.c), HOSTED_STATE_FRONT at first. */

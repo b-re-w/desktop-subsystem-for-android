@@ -1457,6 +1457,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # Free pages between pages in use go back once much of the memory of processes ended.
+          if ! grep -a "hosted_small: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "small free blocks did not go back to the host" >&2
+            grep -a "hosted_small" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # An allocation that needs the free blocks the host is being told of waits for them and
           # gets them, instead of the kernel being out of memory with most of it free.
           if ! grep -a "hosted_report: PASSED" "$RUNNER_TEMP/tests.txt"; then

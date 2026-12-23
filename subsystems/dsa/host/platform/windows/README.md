@@ -17,8 +17,8 @@ handshake, and prints every state change. Type `start`, `stop`, `freeze`, `statu
 end of input quits, and quitting stops Android first.
 
 - The kernel is the guest's real Linux kernel, run as a program of this host. It runs as the
-  user whose Android it is, in the host's container for it (an AppContainer named
-  `dsa.kernel`). The container is let into the folders of the programs and the kernel, the
+  user whose Android it is, in the host's container for that user's Android (an AppContainer
+  named `dsa.kernel.` and the user's SID). The container is let into the folders of the programs and the kernel, the
   folders of Android's disks, the boot's first files, the folder of the apps' window programs
   (read only, for their icons in the volume mixer) and the folders the user shares, and
   nothing else.
