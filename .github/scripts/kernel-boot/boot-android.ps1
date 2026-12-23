@@ -141,6 +141,13 @@ if (-not $console) {
             }
         }
     }
+    # Android's APEXes are file systems in files of the image, whose pages are the host's already.
+    # The kernel says which one it keeps a second copy of all the same, and why.
+    $twice = @(Select-String -LiteralPath $console.FullName -SimpleMatch -Pattern 'is in memory twice')
+    $twice | ForEach-Object { Write-Host $_.Line }
+    foreach ($line in ($twice | Where-Object { $_.Line.Contains(', on erofs,') } | Select-Object -First 5)) {
+        $problems.Add("a file of the image is in memory twice: $($line.Line)")
+    }
     Select-String -LiteralPath $console.FullName -SimpleMatch -Pattern 'avb', 'verity', 'cpuset', 'bow', '/data' |
         Select-Object -First 80 | ForEach-Object { Write-Host $_.Line }
     # The test kernel's walks of PermissionController.apk, read and mapped, in two programs.

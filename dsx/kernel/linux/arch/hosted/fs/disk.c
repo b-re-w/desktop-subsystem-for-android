@@ -53,6 +53,7 @@
 #include <asm/host.h>
 
 #include "dax-offsets.h"
+#include "loop.h"
 #include "places.h"
 
 struct disk {
@@ -182,8 +183,11 @@ int __wrap_iomap_iter(struct iomap_iter *iter, const struct iomap_ops *operation
 	int more = __real_iomap_iter(iter, operations);
 	void *entry;
 
-	if (more <= 0 || !(iter->flags & IOMAP_FAULT) || !(iter->flags & IOMAP_DAX) ||
-	    iter->iomap.type != IOMAP_MAPPED || !sb_rdonly(iter->inode->i_sb))
+	if (more <= 0 || !(iter->flags & IOMAP_DAX))
+		return more;
+	/* A file in a file of the disk has the holes of that one too. */
+	hosted_loop_holes(iter);
+	if (!(iter->flags & IOMAP_FAULT) || iter->iomap.type != IOMAP_MAPPED || !sb_rdonly(iter->inode->i_sb))
 		return more;
 	/* The one who answers the fault has the entry locked: it stays as it is until then. */
 	entry = xa_load(&iter->inode->i_mapping->i_pages, iter->pos >> PAGE_SHIFT);
