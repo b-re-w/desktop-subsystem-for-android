@@ -195,7 +195,8 @@ pub const IOCTL: u8 = 32;
 /// The calls no list may pass, by name. Each either skips a check of the guest's kernel (SELinux
 /// when a file, a socket or a process is reached, the guest's own seccomp filters, a debugger) or
 /// changes a fact the guest's kernel owns: the descriptor table, the position in a file, the memory
-/// map, the ids of processes and threads, signals, credentials.
+/// map, the ids of processes and threads, signals, credentials. Or it has the host's kernel write
+/// to the process's memory later, when the guest's kernel may have changed it (`rseq`).
 pub const NEVER: &[&str] = &[
     "open",
     "openat",
@@ -230,6 +231,7 @@ pub const NEVER: &[&str] = &[
     "getppid",
     "gettid",
     "set_tid_address",
+    "rseq",
     "set_robust_list",
     "get_robust_list",
     "setuid",
