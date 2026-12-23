@@ -156,6 +156,7 @@ fn options() -> Options {
         own_addresses: None,
         on_fault: None,
         on_halt: None,
+        last_lines: 0,
     }
 }
 

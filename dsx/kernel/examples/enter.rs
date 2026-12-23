@@ -50,6 +50,7 @@ fn main() -> ExitCode {
             std::process::exit(3)
         }),
         on_halt: None,
+        last_lines: 0,
     };
     // Each piece is written through at once, so what the kernel said last is not lost if it
     // takes the process down.

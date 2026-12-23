@@ -229,7 +229,103 @@ std::arch::global_asm!(
     ".popsection",
 );
 
+// A program that prints the last lines of the boot before, the console's and then the programs', and
+// writes ten thousand lines of its own to /dev/pmsg0. It ends with status 7, and with another one
+// when a call failed.
+std::arch::global_asm!(
+    ".pushsection .rodata.keeps_lines,\"a\",@progbits",
+    ".globl keeps_lines",
+    ".globl keeps_lines_end",
+    "keeps_lines:",
+    "sub rsp, 4096",
+    // mkdir, and mount the two file systems.
+    "lea rdi, [rip + 90f]",
+    "mov esi, 493",
+    "mov eax, 83",
+    "syscall",
+    "mov r12d, 2",
+    "lea rsi, [rip + 90f]",
+    "lea rdx, [rip + 91f]",
+    "call 60f",
+    "mov r12d, 3",
+    "lea rsi, [rip + 92f]",
+    "lea rdx, [rip + 93f]",
+    "call 60f",
+    "mov r12d, 4",
+    "lea rdi, [rip + 94f]",
+    "call 50f",
+    "mov r12d, 5",
+    "lea rdi, [rip + 95f]",
+    "call 50f",
+    // open(/dev/pmsg0, O_WRONLY)
+    "mov r12d, 6",
+    "lea rdi, [rip + 96f]",
+    "mov esi, 1",
+    "mov eax, 2",
+    "syscall",
+    "test eax, eax",
+    "js 70f",
+    "mov ebx, eax",
+    "mov r12d, 8",
+    "mov r13d, 10000",
+    "2: mov edi, ebx",
+    "lea rsi, [rip + 97f]",
+    "mov edx, 7",
+    "mov eax, 1",
+    "syscall",
+    "cmp rax, 7",
+    "jne 70f",
+    "dec r13d",
+    "jnz 2b",
+    "mov r12d, 7",
+    // exit_group
+    "70: mov edi, r12d",
+    "mov eax, 231",
+    "syscall",
+    "ud2",
+    // Prints the file rdi names.
+    "50: xor esi, esi",
+    "mov eax, 2",
+    "syscall",
+    "test eax, eax",
+    "js 70b",
+    "mov edi, eax",
+    "lea rsi, [rsp + 8]",
+    "mov edx, 4000",
+    "xor eax, eax",
+    "syscall",
+    "test rax, rax",
+    "jle 70b",
+    "mov rdx, rax",
+    "mov edi, 1",
+    "lea rsi, [rsp + 8]",
+    "mov eax, 1",
+    "syscall",
+    "ret",
+    // Mounts the file system rdx names at rsi.
+    "60: mov rdi, rdx",
+    "xor r10d, r10d",
+    "xor r8d, r8d",
+    "mov eax, 165",
+    "syscall",
+    "test eax, eax",
+    "jnz 70b",
+    "ret",
+    "90: .asciz \"/last\"",
+    "91: .asciz \"pstore\"",
+    "92: .asciz \"/dev\"",
+    "93: .asciz \"devtmpfs\"",
+    "94: .asciz \"/last/console-ramoops-0\"",
+    "95: .asciz \"/last/pmsg-ramoops-0\"",
+    "96: .asciz \"/dev/pmsg0\"",
+    "97: .ascii \"a line\\n\"",
+    "keeps_lines_end:",
+    ".popsection",
+);
+
 extern "C" {
+    static keeps_lines: u8;
+    static keeps_lines_end: u8;
     static reads_the_time: u8;
     static reads_the_time_end: u8;
 }
@@ -237,7 +333,7 @@ extern "C" {
 #[test]
 #[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
 fn fr49_a_guest_program_runs_in_its_own_host_process_on_linux() {
-    let said = run_as_first(&program(), "guest-linux");
+    let said = run_as_first(&program(), "guest-linux", &[]);
     assert!(
         said.contains(std::str::from_utf8(SAID).unwrap().trim_end()),
         "the program's line did not come out of the kernel's console"
@@ -260,12 +356,42 @@ fn fr49_a_guest_program_on_linux_reads_the_hosts_time_without_a_call() {
         let (start, end) = (&raw const reads_the_time, &raw const reads_the_time_end);
         std::slice::from_raw_parts(start, end as usize - start as usize)
     };
-    run_as_first(&elf(code), "guest-linux-time");
+    run_as_first(&elf(code), "guest-linux-time", &[]);
+}
+
+#[test]
+#[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
+fn fr21_what_guest_programs_wrote_last_outlives_the_kernel_and_the_next_boot_has_it() {
+    use dsx_process::last_lines::{LastLines, OPTION, ROOM};
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("guest-linux-last-lines");
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&path)
+        .unwrap();
+    let lines = LastLines::new(file);
+    lines
+        .begin(b"the console before\n", b"the programs before\n")
+        .unwrap();
+    // SAFETY: both are in the bytes of one section, in this order.
+    let code = unsafe {
+        let (start, end) = (&raw const keeps_lines, &raw const keeps_lines_end);
+        std::slice::from_raw_parts(start, end as usize - start as usize)
+    };
+    let options = [OPTION, path.to_str().unwrap()];
+    let said = run_as_first(&elf(code), "guest-linux-lines", &options);
+    assert!(said.contains("the console before") && said.contains("the programs before"));
+    // The kernel's process is gone, and wrote more than there is room for: the newest are left.
+    let written = "a line\n".repeat(10_000);
+    let expected = &written.as_bytes()[written.len() - ROOM..];
+    assert!(lines.left().unwrap().as_deref() == Some(expected));
 }
 
 /// Runs the kernel with `program` as its first one, `/init`, which must end with [`STATUS`], and
-/// gives what came out of the kernel's console.
-fn run_as_first(program: &[u8], name: &str) -> String {
+/// gives what came out of the kernel's console. The kernel's program gets `options` too.
+fn run_as_first(program: &[u8], name: &str, options: &[&str]) -> String {
     let image = std::env::var_os("DSX_TEST_KERNEL_IMAGE").expect("DSX_TEST_KERNEL_IMAGE");
     let kernel = std::env::var_os("DSX_TEST_PROCESS_KERNEL").expect("DSX_TEST_PROCESS_KERNEL");
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -276,6 +402,7 @@ fn run_as_first(program: &[u8], name: &str) -> String {
     let mut run = Command::new(kernel)
         .arg("--first-files")
         .arg(&files)
+        .args(options)
         .arg(image)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

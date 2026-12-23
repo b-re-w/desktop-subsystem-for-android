@@ -687,3 +687,6 @@ call space_state(space: u64, state: u64)
 /// Whether the guest's programs are to rest now: 1 or 0. The host sets HOSTED_IRQ_FREEZE in the first
 /// processor's word when it changes.
 call frozen() -> u64
+/// Where the memory for the programs' last lines is (struct hosted_last_lines), which the program that
+/// started the kernel's process holds too. 0 without any.
+value last_lines u64

@@ -837,6 +837,11 @@ struct hosted_host {
 	 * processor's word when it changes.
 	 */
 	unsigned long (*frozen)(void);
+	/*
+	 * Where the memory for the programs' last lines is (struct hosted_last_lines), which the program that
+	 * started the kernel's process holds too. 0 without any.
+	 */
+	unsigned long last_lines;
 };
 
 #endif

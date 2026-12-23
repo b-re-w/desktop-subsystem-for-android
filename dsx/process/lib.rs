@@ -8,6 +8,8 @@
 //!
 //! - [`awake`]: the time the computer was awake, which a guest's time follows.
 //! - [`contain`]: the host's container that the kernel's process and the guest processes run in.
+//! - [`crash`]: how a program of the guest's that ends wrongly waits until its starter wrote down
+//!   what it was doing.
 //! - [`devices`]: the guest's sound, video codecs, cameras and sensors, which the kernel's
 //!   process serves through the host's own interfaces.
 //! - [`follower`]: what the host programs that follow a guest share: the wait for the service
@@ -20,6 +22,8 @@
 //!   reach one.
 //! - [`hypervisor`]: whether this computer lets a program run a guest's code, asked before a start.
 //! - [`kernel`]: how the kernel's process starts such a process and reaches it.
+//! - [`last_lines`]: the last lines the guest's programs wrote, which outlive the kernel's
+//!   process.
 //! - [`layout`]: where everything of a guest process's host process is among the host's own
 //!   pages of the process, on a host whose guest processes run with no compartment.
 //! - [`orders`]: what the service that started the kernel has it do while it runs.
@@ -78,6 +82,8 @@ pub mod kernel;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod kernel_main;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod last_lines;
 pub mod layout;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),

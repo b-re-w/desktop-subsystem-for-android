@@ -341,7 +341,21 @@ pub fn names(service: &Path) -> Vec<(&'static str, String)> {
 
 /// What stays of each boot of the Android whose console is in `console_log`: beside it.
 pub fn records(console_log: &Path, as_user: Option<FileAccess>) -> Records {
-    Records::new(console_log.with_file_name("crash"), as_user)
+    Records::new(records_folder(console_log), as_user)
+}
+
+fn records_folder(console_log: &Path) -> PathBuf {
+    console_log.with_file_name("crash")
+}
+
+/// Makes `folder`, which only the user who makes it may look into.
+fn private_folder(folder: &Path) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)
+        .map_err(|why| format!("creating {}: {why}", folder.display()))
 }
 
 /// Why this computer cannot run Android's programs, if it cannot.
@@ -434,13 +448,8 @@ impl KernelLauncher {
         let first_files = first.folder.join("first-files");
         let bootconfig = boot.bootconfig.clone() + &self.record.bootconfig();
         first.files = Some(with_rights(as_user, || {
-            use std::os::unix::fs::DirBuilderExt;
-            // Only the user may look into it: the files hold the boot's secret.
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&first.folder)
-                .map_err(|why| format!("creating {}: {why}", first.folder.display()))?;
+            // The files hold the boot's secret.
+            private_folder(&first.folder)?;
             write_boot_initrd(
                 &boot.initrd,
                 boot.properties.as_deref(),
@@ -449,6 +458,12 @@ impl KernelLauncher {
                 &first_files,
             )
         })?);
+        if let Err(why) = with_rights(as_user, || {
+            private_folder(&records_folder(&setup.console_log))
+        }) {
+            eprintln!("what stays of Android's boots may not be kept: {why}");
+        }
+        let last_lines = self.record.begin_lines(&setup.console_log);
         let shared = (self.shares.as_ref()).map_or_else(Vec::new, KernelShares::folders);
         let arguments = dsa_host_core::kernel_launch::arguments(&KernelStart {
             // The one beside the kernel program.
@@ -465,6 +480,7 @@ impl KernelLauncher {
             links: &setup.links,
             names: &setup.names,
             data_disk: data_disk_key.is_some(),
+            last_lines: last_lines.as_deref().and_then(Path::to_str),
         });
 
         let container = match &setup.account {
@@ -473,7 +489,15 @@ impl KernelLauncher {
         }
         .map(Arc::new)
         .map_err(|why| format!("the container for Android could not be made: {why}"))?;
-        with_rights(as_user, || let_in(&container, setup, &boot, &first.folder))?;
+        with_rights(as_user, || {
+            let_in(
+                &container,
+                setup,
+                &boot,
+                &first.folder,
+                last_lines.as_deref(),
+            )
+        })?;
 
         let header = dsa_host_core::console_log::boot_header(
             env!("CARGO_PKG_VERSION"),
@@ -492,7 +516,7 @@ impl KernelLauncher {
         let (mut printed, output) = pipe().map_err(no_pipe)?;
         let (input, mut orders) = pipe().map_err(no_pipe)?;
         self.record.watch(&mut orders)?;
-        // The key is the first of the input after that, which the pipe holds until the kernel reads it.
+        // The key is next on the input, which the pipe holds until the kernel reads it.
         if let Some(key) = &data_disk_key {
             orders
                 .write_all(key.bytes())
@@ -554,12 +578,13 @@ impl KernelLauncher {
 }
 
 /// Lets `container` into what a start of `boot` with `setup` uses, whose first files are in
-/// `first`.
+/// `first` and whose last lines go in the file `last_lines`.
 fn let_in(
     container: &Container,
     setup: &KernelSetup,
     boot: &KernelBoot,
     first: &Path,
+    last_lines: Option<&Path>,
 ) -> Result<(), String> {
     let admit = |folder: &Path, writing: bool| {
         match writing {
@@ -580,6 +605,9 @@ fn let_in(
     }
     for path in setup.reads.iter().filter(|path| path.exists()) {
         admit(path, false)?;
+    }
+    if let Some(file) = last_lines {
+        admit(file, true)?;
     }
     // To connect to a Unix socket is to write to it.
     for path in setup.sockets.iter().filter(|path| path.exists()) {

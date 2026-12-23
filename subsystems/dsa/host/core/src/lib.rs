@@ -317,6 +317,7 @@ pub mod notifications;
 pub mod owner_proof;
 pub mod passkeys;
 pub mod pin_questions;
+pub mod pmsg;
 pub mod portable;
 pub mod power;
 pub mod power_hints;

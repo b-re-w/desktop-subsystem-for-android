@@ -103,6 +103,10 @@ pub struct Options {
     /// the thread of the processor that did, while all of the kernel's memory is still there: a
     /// program that wants a record of a panic says so here, before [`run_with`] returns.
     pub on_halt: Option<OnHalt>,
+    /// Where memory is in this process, for as long as the kernel runs, that the guest's
+    /// programs' last lines go in and that outlives the process, laid out as the kernel's
+    /// `struct hosted_last_lines`. 0 for none.
+    pub last_lines: u64,
 }
 
 /// What hears of the kernel's halt: its code, and the stack pointer it halted with
@@ -3299,6 +3303,7 @@ fn run_from(
         counter_frequency: counted.as_ref().map_or(0, |kept| kept.counter().frequency),
         counter_slack: counted.as_ref().map_or(0, |kept| kept.counter().slack),
         host_clock: spaces.host_clock(),
+        last_lines: options.last_lines,
     };
     let pages_of_files = Shown::new(memory.clone());
     SHOWN.store(

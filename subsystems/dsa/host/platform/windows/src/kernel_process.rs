@@ -54,6 +54,7 @@ use dsa_host_core::vsock_ports::device;
 use dsa_protocol::auth::BootSecret;
 use dsx_process::contain::{Contained, Container, Reachable};
 use dsx_process::hypervisor::Unusable;
+use dsx_process::last_lines;
 use dsx_process::sign::Signing;
 use windows_sys::Win32::System::Pipes::CreatePipe;
 
@@ -317,6 +318,7 @@ fn arguments(
     shares: bool,
     by_service: bool,
     data_disk: bool,
+    last_lines: bool,
 ) -> Vec<String> {
     // The devices the kernel's process uses itself, under the names the user knows.
     let identity = dsa_host_core::IDENTITY;
@@ -355,6 +357,8 @@ fn arguments(
         links: &links(id, by_service),
         names: &names,
         data_disk,
+        // Only the service writes in its folder: it gives the kernel's process the open file.
+        last_lines: last_lines.then_some(last_lines::ON_INPUT),
     })
 }
 
@@ -502,6 +506,7 @@ impl KernelLauncher {
             &more,
             &first_files,
         )?);
+        let last_lines = self.record.begin_lines(&self.console_log).is_some();
         let arguments = arguments(
             &self.guest_program,
             &vm,
@@ -511,6 +516,7 @@ impl KernelLauncher {
             self.shares.is_some(),
             by_service,
             data_disk_key.is_some(),
+            last_lines,
         );
 
         let mut admitted = Admitted::open(KERNEL_CONTAINER, &self.user)?;
@@ -559,7 +565,7 @@ impl KernelLauncher {
         let (mut printed, output) = pipe().map_err(no_pipe)?;
         let (input, mut orders) = pipe().map_err(no_pipe)?;
         self.record.watch(&mut orders)?;
-        // The key is the first of the input after that, which the pipe holds until the kernel reads it.
+        // The key is next on the input, which the pipe holds until the kernel reads it.
         if let Some(key) = &data_disk_key {
             orders
                 .write_all(key.bytes())
@@ -580,6 +586,10 @@ impl KernelLauncher {
             .start_into(&self.program, &words, &input, &output)
             .map_err(|why| format!("{} could not be started: {why}", self.program.display()))?;
         self.slot.set_process(kernel.id());
+        if let Some(Err(why)) = (self.record.lines()).map(|lines| lines.give(&kernel, &mut orders))
+        {
+            eprintln!("the end of Android's log will not be kept: {why}");
+        }
         // The kernel's end is the only one left to write with, so reading ends when it does.
         drop((input, output));
         self.orders.begin(orders);

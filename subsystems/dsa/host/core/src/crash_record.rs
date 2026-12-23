@@ -1,5 +1,5 @@
 //! What stays of a boot of Android after it ends: how it ended, which the next boot is told as
-//! its reason, and what a program that ended wrongly was doing.
+//! its reason, what a program that ended wrongly was doing, and the last lines of Android's log.
 //!
 //! It is the user's own data, in a folder of theirs beside the disks or the logs. It is small (a
 //! dump has the threads and their stacks, and no other memory), only the newest few are kept
@@ -16,17 +16,30 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use dsx_process::crash::{Fallen, REPORTS};
+use dsx_process::last_lines::{LastLines, ROOM};
 use dsx_process::orders::code;
 
 use crate::backup::FileAccess;
 use crate::console_log::utc_timestamp;
 use crate::diagnostics::HostFile;
+use crate::pmsg::{newest, text};
 
-/// How many records of the kernel's process are kept, and as many of Android's processes.
+/// How many records of the kernel's process are kept, as many of Android's processes, and the last
+/// lines of as many boots.
 pub const KEPT: usize = 3;
 
 /// What a record of the kernel's process begins with, and one of a process of Android's.
 const KINDS: [&str; 2] = ["dsa-kernel", "dsa-process"];
+
+/// What the last lines of a boot begin with.
+const LINES: &str = "android-last-lines";
+
+/// The file the last lines of the boot that runs go in (`dsx_process::last_lines`), which no
+/// archive has: [`LINES`] are made of it.
+const RING: &str = "last-lines.ring";
+
+/// The most of the console the next boot finds, of the room it shares with Android's log.
+const CONSOLE: usize = 16 << 10;
 
 /// The file that says how the last boot ended.
 const LAST_END: &str = "last-end.txt";
@@ -108,7 +121,8 @@ pub struct Records {
 }
 
 impl Records {
-    /// The records in `folder`, which is made when there is something to keep.
+    /// The records in `folder`, which is made when there is something to keep, unless the host made
+    /// it before with rights of its own.
     pub fn new(folder: PathBuf, as_user: Option<FileAccess>) -> Records {
         Records { folder, as_user }
     }
@@ -153,8 +167,7 @@ impl Records {
     /// its kind.
     pub fn keep(&self, fallen: &Fallen, ending: &str, write: impl FnOnce(&File) -> io::Result<()>) {
         let kind = KINDS[usize::from(!fallen.kernel)];
-        // A file name of every host's: no colons.
-        let time = utc_timestamp(SystemTime::now()).replace([':', '-'], "");
+        let time = file_time();
         let made = self.with_rights(|| {
             fs::create_dir_all(&self.folder)?;
             // Two of Android's processes may fall within one second.
@@ -187,12 +200,59 @@ impl Records {
                 let _ = self.with_rights(|| fs::remove_file(&path));
             }
         }
-        let _ = self.with_rights(|| {
-            let mut kept = names(&self.folder, |name| name.starts_with(kind));
-            kept.truncate(kept.len().saturating_sub(KEPT));
-            kept.iter()
-                .try_for_each(|name| fs::remove_file(self.folder.join(name)))
+        let _ = self.with_rights(|| self.let_go(kind));
+    }
+
+    /// Removes the oldest records that begin with `kind`.
+    fn let_go(&self, kind: &str) -> io::Result<()> {
+        let mut kept = names(&self.folder, |name| name.starts_with(kind));
+        kept.truncate(kept.len().saturating_sub(KEPT));
+        kept.iter()
+            .try_for_each(|name| fs::remove_file(self.folder.join(name)))
+    }
+
+    /// Where the last lines of the boot that runs are.
+    pub fn ring(&self) -> PathBuf {
+        self.folder.join(RING)
+    }
+
+    /// Makes the file for the last lines of the boot that starts, in which it finds those of the
+    /// one before, and the end of its console, which `console_log` still has. The lines of a
+    /// boot whose end nobody saw are kept first.
+    pub fn begin_lines(&self, console_log: &Path) -> io::Result<LastLines> {
+        let lines = LastLines::new(self.with_rights(|| {
+            fs::create_dir_all(&self.folder)?;
+            let mut open = OpenOptions::new();
+            open.read(true).write(true).create(true).truncate(false);
+            open.open(self.ring())
+        })?);
+        if self.last_end() == Some(LastEnd::Running) {
+            self.keep_lines(&lines);
+        }
+        let console = self
+            .with_rights(|| end_of(console_log, CONSOLE))
+            .unwrap_or_default();
+        let programs = lines.for_next()?;
+        lines.begin(&console, newest(&programs, ROOM - console.len()))?;
+        Ok(lines)
+    }
+
+    /// Writes down the last lines of the boot that ended, for a person.
+    pub fn keep_lines(&self, lines: &LastLines) {
+        let kept = lines.left().and_then(|left| {
+            let text = left.map_or_else(String::new, |left| text(&left));
+            if text.is_empty() {
+                return Ok(());
+            }
+            let name = format!("{LINES}-{}.log", file_time());
+            self.with_rights(|| {
+                fs::write(self.folder.join(name), text)?;
+                self.let_go(LINES)
+            })
         });
+        if let Err(why) = kept {
+            self.not_kept("the end of Android's log", &why);
+        }
     }
 
     fn not_kept(&self, what: &str, why: &io::Error) {
@@ -206,7 +266,9 @@ impl Records {
     pub fn files(&self) -> Vec<HostFile> {
         let found = self.with_rights(|| {
             Ok(names(&self.folder, |name| {
-                name == LAST_END || KINDS.iter().any(|kind| name.starts_with(kind))
+                name == LAST_END
+                    || name.starts_with(LINES)
+                    || KINDS.iter().any(|kind| name.starts_with(kind))
             }))
         });
         (found.unwrap_or_default().iter())
@@ -219,12 +281,12 @@ impl Records {
 /// where it makes them, for the archive: the newest of each kind, as many as DSA would keep.
 pub fn system_reports(home: &Path) -> Vec<HostFile> {
     match REPORTS {
-        Some(folder) => newest(&home.join(folder)),
+        Some(folder) => newest_of(&home.join(folder)),
         None => Vec::new(),
     }
 }
 
-fn newest(folder: &Path) -> Vec<HostFile> {
+fn newest_of(folder: &Path) -> Vec<HostFile> {
     KINDS
         .iter()
         .flat_map(|kind| {
@@ -234,6 +296,26 @@ fn newest(folder: &Path) -> Vec<HostFile> {
         })
         .map(|name| in_archive(folder, &name))
         .collect()
+}
+
+/// The time now for a file's name, which has no colons on every host.
+fn file_time() -> String {
+    utc_timestamp(SystemTime::now()).replace([':', '-'], "")
+}
+
+/// The last whole lines of the file at `path`, in at most `room` bytes.
+fn end_of(path: &Path, room: usize) -> io::Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = File::open(path)?;
+    let from = file.metadata()?.len().saturating_sub(room as u64);
+    file.seek(SeekFrom::Start(from))?;
+    let mut end = Vec::with_capacity(room);
+    file.take(room as u64).read_to_end(&mut end)?;
+    if from > 0 {
+        let whole = end.iter().position(|&byte| byte == b'\n');
+        end.drain(..whole.map_or(0, |at| at + 1));
+    }
+    Ok(end)
 }
 
 /// Whether the file called `name` in the archive is one of the records, which is no log to look
@@ -390,13 +472,75 @@ mod tests {
                 fs::write(folder.0.join(name), "a report").unwrap();
             }
         }
-        let names: Vec<String> = newest(&folder.0)
+        let names: Vec<String> = newest_of(&folder.0)
             .into_iter()
             .map(|file| file.name)
             .collect();
         let expected =
             [3, 4, 5].map(|day| format!("host/crash/dsa-kernel-2026-12-0{day}-120000.ips"));
         assert_eq!(names, expected);
+    }
+
+    /// Writes `text` as Android's programs do through the kernel.
+    fn android_writes(records: &Records, text: &[u8]) {
+        use std::io::{Seek, SeekFrom};
+        let mut ring = OpenOptions::new().write(true).open(records.ring()).unwrap();
+        ring.write_all(&(text.len() as u64).to_ne_bytes()).unwrap();
+        ring.seek(SeekFrom::Start(16)).unwrap();
+        ring.write_all(text).unwrap();
+    }
+
+    /// What the next kernel finds: the two lengths, and the text.
+    fn found(records: &Records) -> (usize, usize, Vec<u8>) {
+        let ring = fs::read(records.ring()).unwrap();
+        let word = |at: usize| u32::from_ne_bytes(ring[at..at + 4].try_into().unwrap()) as usize;
+        (word(8), word(12), ring[16..].to_vec())
+    }
+
+    #[test]
+    fn fr21_androids_last_lines_outlive_every_end_and_the_next_boot_finds_them() {
+        // One line of liblog's in the main log.
+        let mut line = b"l\0\0\0\0\x01\0\0\x01\0\0\0\0\0\0\0\0\0\x04Tag\0last words\0".to_vec();
+        line[1] = line.len() as u8;
+        let folder = Folder::new();
+        fs::create_dir_all(&folder.0).unwrap();
+        let console = folder.0.join("android.log");
+        let records = Records::new(folder.0.join("crash"), None);
+        let kept = || {
+            let files = records.files();
+            let logs: Vec<String> = (files.iter())
+                .filter(|file| file.name.contains(LINES))
+                .map(|file| fs::read_to_string(&file.path).unwrap())
+                .collect();
+            logs
+        };
+        // The first boot finds nothing, and its end is seen.
+        let lines = records.begin_lines(&console).unwrap();
+        assert_eq!(found(&records).0, 0);
+        records.write_end(LastEnd::Running);
+        android_writes(&records, &line);
+        records.write_end(LastEnd::Lost);
+        records.keep_lines(&lines);
+        assert_eq!(kept().len(), 1);
+        assert!(kept()[0].ends_with(" I Tag: last words\n"), "{:?}", kept());
+        // The second finds them, and is cut off with the service.
+        fs::write(&console, vec![b'x'; CONSOLE]).unwrap();
+        let mut log = OpenOptions::new().append(true).open(&console).unwrap();
+        log.write_all(b"\nKernel panic\n").unwrap();
+        drop(lines);
+        drop(records.begin_lines(&console).unwrap());
+        let (console_length, length, text) = found(&records);
+        assert_eq!(&text[..console_length], b"Kernel panic\n");
+        assert_eq!(text[console_length..console_length + length], line);
+        assert_eq!(kept().len(), 1, "a boot whose end was seen is kept once");
+        records.write_end(LastEnd::Running);
+        android_writes(&records, &[&line[..], &line].concat());
+        // The third keeps what nobody did, also when both are of one second.
+        fs::remove_file(&records.files()[0].path).unwrap();
+        drop(records.begin_lines(&console).unwrap());
+        assert_eq!(kept().len(), 1);
+        assert_eq!(kept()[0].lines().count(), 2);
+        assert!((records.files().iter()).all(|file| !file.name.contains(RING)));
     }
 
     #[test]

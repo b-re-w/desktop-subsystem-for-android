@@ -7,12 +7,13 @@
 //! the same console ([`dsx_process::crash`]), and [`KernelRun::fell`] keeps what it was doing.
 
 use std::fs::File;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use dsx_process::contain::Contained;
 use dsx_process::crash::{Fallen, Watch, DUMP};
+use dsx_process::last_lines::LastLines;
 use dsx_process::orders::code;
 
 use crate::boot_signs::{explain_unfinished_boot, explain_unreachable_agent, BootSigns, BootWords};
@@ -30,6 +31,8 @@ pub struct KernelRun {
     console: Arc<Mutex<Console>>,
     end: Arc<KernelEnd>,
     records: Option<Records>,
+    /// Android's last lines, which whoever writes down the end takes.
+    lines: Arc<Mutex<Option<LastLines>>>,
 }
 
 struct Console {
@@ -93,6 +96,12 @@ impl KernelRun {
             (console.said.map_or(code, Ok), console.stopping)
         };
         if let Some(records) = &self.records {
+            let lines = (self.lines.lock())
+                .unwrap_or_else(|held| held.into_inner())
+                .take();
+            if let Some(lines) = &lines {
+                records.keep_lines(lines);
+            }
             records.write_end(LastEnd::of(&code, stopping));
         }
         self.end.ended(code);
@@ -111,6 +120,8 @@ pub struct KernelRecord {
     records: Option<Records>,
     /// What the kernel that starts next says its end with.
     watch: Option<Watch>,
+    /// Where Android's last lines go in the boot that starts next.
+    lines: Option<LastLines>,
 }
 
 impl KernelRecord {
@@ -123,6 +134,7 @@ impl KernelRecord {
             crash: None,
             records: None,
             watch: None,
+            lines: None,
         }
     }
 
@@ -134,6 +146,29 @@ impl KernelRecord {
     /// The bootconfig line that tells the boot that starts why the last one ended.
     pub fn bootconfig(&self) -> String {
         (self.records.as_ref()).map_or_else(String::new, Records::bootconfig)
+    }
+
+    /// Makes the file for Android's last lines in the boot that starts, which finds the end of
+    /// the last boot in it: before `console_log` has the new boot. Gives where it is. Android runs
+    /// without it too.
+    pub fn begin_lines(&mut self, console_log: &Path) -> Option<PathBuf> {
+        let records = self.records.as_ref()?;
+        match records.begin_lines(console_log) {
+            Ok(lines) => {
+                self.lines = Some(lines);
+                Some(records.ring())
+            }
+            Err(why) => {
+                eprintln!("the end of Android's log will not be kept: {why}");
+                None
+            }
+        }
+    }
+
+    /// Android's last lines in the boot that starts, for a host that gives its program the open
+    /// file.
+    pub fn lines(&self) -> Option<&LastLines> {
+        self.lines.as_ref()
     }
 
     /// Gives the kernel's program that starts next what it says its end with, first on its
@@ -155,7 +190,7 @@ impl KernelRecord {
     /// A start begins: nothing of an earlier boot is said of it.
     pub fn starting(&mut self) {
         (self.run, self.report, self.crash) = (None, None, None);
-        self.watch = None;
+        (self.watch, self.lines) = (None, None);
         *self.log_signs.lock().unwrap_or_else(|e| e.into_inner()) = BootSigns::default();
     }
 
@@ -171,6 +206,7 @@ impl KernelRecord {
             })),
             end: Arc::default(),
             records: self.records.clone(),
+            lines: Arc::new(Mutex::new(self.lines.take())),
         };
         // Until its end is written, whoever finds this knows that there was nobody to write it.
         if let Some(records) = &self.records {
