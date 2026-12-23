@@ -168,6 +168,13 @@ config HOSTED_DATA
 	  read and written past the host's cache, and the bytes a program reads are in that
 	  program's memory alone, not in the kernel's.
 
+config HOSTED_FENCE
+	bool "Fences a program of the guest signals itself"
+	select SYNC_FILE
+	help
+	  The device /dev/dsa_sync, for the guest's driver of a GPU whose work a program of the
+	  host does: it gives out sync files at once and signals them when the host is done.
+
 config HOSTED_TEST_BPF
 	bool "Test what runs BPF's programs as the kernel starts"
 	depends on BPF_JIT && NET
