@@ -31,8 +31,16 @@
  *   free block, so the block's records are there. That holds as well while a free block is off the
  *   allocator's lists, for the host to be told of it, and its first record does not say it is free.
  * - Who walks memory in order asks for each page block first (pfn_to_online_page()), and is told
- *   that one whose records are not there is no memory it can use.
+ *   that one inside a free block that nobody used, or that went back to the host, is no memory it
+ *   can use. Compaction walks like that by itself now and then. It would find nothing in there,
+ *   and what it reads would take memory again that nothing gives back: the free block has gone back
+ *   already. So such a page block is only walked again once a part of it is used.
  * - Who isolates page blocks, to take memory away, has the records of all of them first.
+ *
+ * The addresses of records that went back can stay a cost to the host without memory in them
+ * (Windows counts them against what it can promise). That is 1/64 of the most memory that was in
+ * use at once since the start, for the blocks that were used are used again before others, and the
+ * kernel's end gives it back.
  *
  * A host that has all of it there from the start (memory_ready is NULL) is only told what goes back.
  *
@@ -63,8 +71,13 @@
 
 /* A bit for each page of records of the kernel's own memory that is there, or NULL: all are. */
 static unsigned long *there __ro_after_init;
-/* The pages that `there` speaks of the records of. */
+/* The pages that `there` and `walked` speak of the records of. */
 static unsigned long covered __ro_after_init;
+/*
+ * A bit for each page block of those whose records are in use: a part of it was used since its
+ * records last went back to the host, if they did. They are all there then.
+ */
+static unsigned long *walked __ro_after_init;
 
 /*
  * Up to here no block of the largest size is one that was never used. Under the zone's lock, and of
@@ -90,12 +103,12 @@ static unsigned long address_of(unsigned long index)
 	return (unsigned long)vmemmap + (index << PAGE_SHIFT);
 }
 
-/* Has the records of `count` pages from page `pfn` be there before they are used. */
-void hosted_records_commit(unsigned long pfn, unsigned long count)
+/* Has the records of `count` pages from page `pfn` be there. */
+static void bring(unsigned long pfn, unsigned long count)
 {
 	unsigned long at, end, from;
 
-	if (!there || pfn >= covered)
+	if (!there)
 		return;
 	at = page_of(pfn);
 	end = page_of(min(pfn + count, covered) - 1) + 1;
@@ -121,11 +134,32 @@ static bool block_there(unsigned long pfn)
 	unsigned long at = page_of(pageblock_start_pfn(pfn));
 	unsigned long end = page_of(pageblock_end_pfn(pfn) - 1) + 1;
 
-	if (find_next_zero_bit(there, end, at) < end)
+	if (there && find_next_zero_bit(there, end, at) < end)
 		return false;
-	/* What is there is read after this (hosted_records_commit()). */
+	/* What is there is read after this (bring()). */
 	smp_rmb();
 	return true;
+}
+
+/*
+ * Has the records of `count` pages from page `pfn` be there before they are used. Whole page blocks
+ * of them can be walked from then on.
+ */
+void hosted_records_commit(unsigned long pfn, unsigned long count)
+{
+	unsigned long block;
+
+	if (pfn >= covered)
+		return;
+	count = min(count, covered - pfn);
+	bring(pfn, count);
+	for (; count >= pageblock_nr_pages; pfn += pageblock_nr_pages, count -= pageblock_nr_pages) {
+		block = pfn >> pageblock_order;
+		if (test_bit(block, walked) || !block_there(pfn))
+			continue;
+		smp_mb__before_atomic();
+		set_bit(block, walked);
+	}
 }
 
 /* Has the records of the whole page block that page `pfn` is in be there. */
@@ -149,14 +183,19 @@ int __init hosted_records_start(unsigned long pages)
 	unsigned long start = (unsigned long)vmemmap;
 	unsigned int order;
 
-	covered = ALIGN(pages, PAGES_PER_SECTION);
 	if (!hosted_host->kernel_own(start, VMALLOC_START - start))
 		return -ENOMEM;
-	if (!hosted_host->memory_ready)
-		return 0;
-	there = memblock_alloc(BITS_TO_LONGS(page_of(covered)) * sizeof(long), SMP_CACHE_BYTES);
-	if (!there)
+	covered = ALIGN(pages, PAGES_PER_SECTION);
+	walked = memblock_alloc(BITS_TO_LONGS(covered >> pageblock_order) * sizeof(long),
+				SMP_CACHE_BYTES);
+	if (!walked)
 		return -ENOMEM;
+	if (hosted_host->memory_ready) {
+		there = memblock_alloc(BITS_TO_LONGS(page_of(covered)) * sizeof(long),
+				       SMP_CACHE_BYTES);
+		if (!there)
+			return -ENOMEM;
+	}
 	hosted_records_commit(0, PAGES_PER_SECTION);
 	/* Freeing the last pages looks for free ones after them to join. */
 	for (order = 0; order < MAX_PAGE_ORDER; order++)
@@ -188,11 +227,16 @@ static bool inside(struct page *page, unsigned int order, unsigned long *from, u
  */
 long hosted_records_give_back(struct page *page, unsigned int order)
 {
-	unsigned long from, end, at, stop;
+	unsigned long from, end, at, stop, first;
 	long given = 0;
 
 	if (!inside(page, order, &from, &end))
 		return 0;
+	/* Nobody walks them again, so that they take no memory while the block is free. */
+	first = page_to_pfn(page);
+	for (at = 0; first < covered && at + pageblock_nr_pages <= 1UL << order;
+	     at += pageblock_nr_pages)
+		clear_bit((first + at) >> pageblock_order, walked);
 	if (!there) {
 		if (!hosted_host->kernel_free(from, end - from))
 			return 0;
@@ -210,17 +254,17 @@ long hosted_records_give_back(struct page *page, unsigned int order)
 
 /*
  * Every walk of memory asks for the first page of a block this way before it looks at the rest
- * of it. When the block's records are not all there, it is inside a free block that nobody used.
- * Taking memory away looks for where the rest of it ends, though, and that block counts there.
+ * of it. A page block whose records are not in use is inside a free block. Taking memory away
+ * isolates that as well, and looks for where the rest of it ends, so it counts there.
  */
-static atomic_t offlining = ATOMIC_INIT(0);
+static atomic_t taking_away = ATOMIC_INIT(0);
 
 struct page *__real_pfn_to_online_page(unsigned long pfn);
 struct page *__wrap_pfn_to_online_page(unsigned long pfn);
 struct page *__wrap_pfn_to_online_page(unsigned long pfn)
 {
-	if (there && pfn < covered && !block_there(pfn)) {
-		if (!atomic_read(&offlining))
+	if (pfn < covered && !test_bit_acquire(pfn >> pageblock_order, walked)) {
+		if (!atomic_read(&taking_away))
 			return NULL;
 		commit_block(pfn);
 	}
@@ -247,8 +291,13 @@ int __wrap_start_isolate_page_range(unsigned long start_pfn, unsigned long end_p
 int __wrap_start_isolate_page_range(unsigned long start_pfn, unsigned long end_pfn,
 				    enum pb_isolate_mode mode)
 {
+	int error;
+
+	atomic_inc(&taking_away);
 	commit_around(start_pfn, end_pfn);
-	return __real_start_isolate_page_range(start_pfn, end_pfn, mode);
+	error = __real_start_isolate_page_range(start_pfn, end_pfn, mode);
+	atomic_dec(&taking_away);
+	return error;
 }
 #endif
 
@@ -263,10 +312,10 @@ int __wrap_offline_pages(unsigned long start_pfn, unsigned long nr_pages, struct
 {
 	int error;
 
+	atomic_inc(&taking_away);
 	commit_around(start_pfn, start_pfn + nr_pages);
-	atomic_inc(&offlining);
 	error = __real_offline_pages(start_pfn, nr_pages, zone, group);
-	atomic_dec(&offlining);
+	atomic_dec(&taking_away);
 	return error;
 }
 #endif
@@ -352,8 +401,7 @@ void __init __wrap_memblock_free_all(void)
 {
 	pg_data_t *node;
 
-	if (there)
-		static_branch_enable(&_debug_guardpage_enabled);
+	static_branch_enable(&_debug_guardpage_enabled);
 	__real_memblock_free_all();
 	/* All of memory is the allocator's now: no section is left for later. */
 	for_each_online_pgdat(node)
