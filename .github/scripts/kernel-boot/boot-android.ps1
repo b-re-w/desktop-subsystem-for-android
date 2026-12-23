@@ -174,10 +174,6 @@ if (-not $console) {
     if ($mounted.Count -ne 2) {
         $problems.Add("Android was started with an add-on, and the kernel mounted $($mounted.Count) partitions of the add-on disk, not the disk's own and the add-on's image")
     }
-    # The test kernel's walks of PermissionController.apk, read and mapped, in two programs.
-    $walks = @(Select-String -LiteralPath $console.FullName -SimpleMatch -Pattern 'hosted mapped apk:')
-    $walks | ForEach-Object { Write-Host $_.Line }
-    if ($walks.Count -eq 0) { Write-Host 'the kernel said nothing of PermissionController.apk read and mapped' }
 }
 
 if ($problems.Count -gt 0) {

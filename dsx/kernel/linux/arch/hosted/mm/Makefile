@@ -5,4 +5,3 @@ obj-$(CONFIG_HOSTED_ARM64) += maccess_arm64.o code_arm64.o
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += lists_test.o records_test.o report_test.o
 obj-$(CONFIG_PAGE_REPORTING) += lists.o report.o
 obj-$(CONFIG_HOSTED_PROCESS_STATES) += state.o
-obj-$(CONFIG_HOSTED_TEST_MAPPED_APK) += mapped_apk_test.o
