@@ -38,7 +38,10 @@ bool hosted_refusal_step(gfp_t gfp, unsigned int order, struct hosted_refusal *r
  */
 void hosted_refused_ask(bool must);
 
-/* The host may have memory again: it got some back, or a guest process ended (HOSTED_IRQ_ROOM). */
+/*
+ * What hosted_refusal_step() waits for is done: the host got memory back, a round of reports is over,
+ * a guest process ended (HOSTED_IRQ_ROOM), or its memory was taken from it.
+ */
 void hosted_room_came(void);
 
 /* What memory_room() says: none, there is, or a process that ends still has it. */
@@ -49,13 +52,20 @@ unsigned long hosted_room(unsigned long length);
 
 /*
  * In a kernel with CONFIG_HOSTED_TEST_MEMORY: the test (mm/refused_test.c) has the host refuse the
- * calling task everything, also what is there already, until the kernel ends a program for it, or
- * until it is turned off.
+ * calling task everything, also what is there already, until the kernel ends a program for it, or a
+ * second one, or until it is turned off.
  */
-enum hosted_test_refuse { HOSTED_TEST_GIVES, HOSTED_TEST_REFUSES, HOSTED_TEST_UNTIL_KILLED };
+enum hosted_test_refuse {
+	HOSTED_TEST_GIVES,
+	HOSTED_TEST_REFUSES,
+	HOSTED_TEST_UNTIL_KILLED,
+	HOSTED_TEST_UNTIL_SECOND,
+};
 void hosted_test_refuse(enum hosted_test_refuse how);
 /* The program that was ended last for the host, and how many were. */
 int hosted_test_killed(pid_t *last);
+/* How many waits reached their deadline: nothing said that what they waited for was done. */
+int hosted_test_overdue(void);
 #ifdef CONFIG_HOSTED_TEST_MEMORY
 bool hosted_test_refuses(void);
 #else

@@ -29,10 +29,20 @@
  * host to have memory, and tries again. When there is no program left to end, the kernel stops and
  * says so, and the host knows that it was refused memory.
  *
- * Nothing here looks again on a timer. A wait ends when the host got memory back, or when the host
- * process of a guest's program is gone, which the host says (HOSTED_IRQ_ROOM). It ends after a second
- * at the latest, as nothing says when another program of the host lets go of memory, or when the
- * kernel gives up on a program that does not end.
+ * Nothing here looks again on a timer, and nothing waits for another program of the host to let go
+ * of memory: when this kernel has nothing on its way to the host, it ends a program at once. So a
+ * wait is always for something of the kernel's own, and that says when it is done: a round of
+ * reports (mm/report.c), the host process of a program (HOSTED_IRQ_ROOM), or the kernel's own reaper,
+ * which takes the memory of a program that does not end. Each wait has a deadline all the same, as
+ * who waits may hold the lock that the other needs. A deadline that passes is not a look at the same
+ * thing again: who waited goes on to the next step (hosted_refusal_step()).
+ *
+ * Windows says nothing that would fit a wait for its other programs. Its memory resource
+ * notifications are about physical memory, of which there may be plenty as it refuses to promise
+ * more. Its events for what it promised (\KernelObjects\LowCommitCondition, HighCommitCondition,
+ * MaximumCommitCondition) tell of levels: none is set as a full paging file gets some room, only
+ * once little of it is in use. The other hosts refuse nothing, so no wait for a program happens
+ * there.
  */
 
 #include <linux/bug.h>
@@ -54,6 +64,7 @@
 #include <linux/compaction.h>
 #include <linux/wait.h>
 #include <linux/workqueue.h>
+#include <trace/events/oom.h>
 
 #include <asm/host.h>
 #include <asm/records.h>
@@ -82,6 +93,14 @@ early_initcall(hosted_refused_init);
 /* As often as Linux lets reclaim say that it got somewhere before it ends a program. */
 #define MOST_TRIES	16
 
+/*
+ * How long a round of reports, and a program that was told to end, may take at most. The kernel's
+ * reaper waits two seconds for a program, tries for one more to take its memory, and gives up on it
+ * then (oom_reap_task()): after that end_one() ends another one.
+ */
+#define ROUND_ENDS	HZ
+#define PROGRAM_ENDS	(4 * HZ)
+
 /* How often the host may have had memory again, which wakes who waits for it. */
 static atomic_t came = ATOMIC_INIT(0);
 static DECLARE_WAIT_QUEUE_HEAD(room_wait);
@@ -89,6 +108,7 @@ static DECLARE_WAIT_QUEUE_HEAD(room_wait);
 #ifdef CONFIG_HOSTED_TEST_MEMORY
 static enum hosted_test_refuse test_refuse;
 static atomic_t test_killed = ATOMIC_INIT(0);
+static atomic_t test_overdue = ATOMIC_INIT(0);
 static struct task_struct *test_task;
 static pid_t test_last;
 
@@ -107,6 +127,11 @@ int hosted_test_killed(pid_t *last)
 	return atomic_read(&test_killed);
 }
 
+int hosted_test_overdue(void)
+{
+	return atomic_read(&test_overdue);
+}
+
 bool hosted_test_refuses(void)
 {
 	return READ_ONCE(test_refuse) != HOSTED_TEST_GIVES && in_task() && current == test_task;
@@ -118,9 +143,20 @@ static void test_kill(pid_t pid)
 	atomic_inc(&test_killed);
 	if (READ_ONCE(test_refuse) == HOSTED_TEST_UNTIL_KILLED)
 		hosted_test_refuse(HOSTED_TEST_GIVES);
+	else if (READ_ONCE(test_refuse) == HOSTED_TEST_UNTIL_SECOND)
+		WRITE_ONCE(test_refuse, HOSTED_TEST_UNTIL_KILLED);
+}
+
+static void test_late(void)
+{
+	atomic_inc(&test_overdue);
 }
 #else
 static inline void test_kill(pid_t pid)
+{
+}
+
+static inline void test_late(void)
 {
 }
 #endif
@@ -149,10 +185,29 @@ void hosted_room_came(void)
 		wake_up_all(&room_wait);
 }
 
-/* Whether the host may have memory since `seen`, waiting for that a second at most. */
-static bool wait_for_room(int seen)
+/* The reaper took the memory of a program that did not end by itself: the allocator has it. */
+static void reaped(void *data, int pid)
 {
-	return wait_event_timeout(room_wait, atomic_read(&came) != seen, HZ);
+	hosted_room_came();
+}
+
+static int __init hosted_reaped_init(void)
+{
+	/* Without it, who waits for such a program has its deadline. */
+	return register_trace_finish_task_reaping(reaped, NULL);
+}
+early_initcall(hosted_reaped_init);
+
+/*
+ * Waits until what is on its way is there, or came to nothing: something of either kind happened
+ * since `seen`. False when that took longer than `most`.
+ */
+static bool wait_for_room(int seen, long most)
+{
+	if (wait_event_timeout(room_wait, atomic_read(&came) != seen, most))
+		return true;
+	test_late();
+	return false;
 }
 
 /* Has the kernel free some of what it can do without, as an allocation that finds no memory does. */
@@ -196,9 +251,10 @@ static void say_ended(const struct task_struct *chosen)
 
 /*
  * Ends the program that is needed least, unless one is ending already. When there is none, this
- * stops the kernel: "System is deadlocked on memory".
+ * stops the kernel: "System is deadlocked on memory". False when no program is ending now, as there
+ * was free memory after all, or as the caller itself is what ends: there is nothing to wait for.
  */
-static void end_one(void)
+static bool end_one(bool nofail)
 {
 	/*
 	 * What the caller holds (__GFP_FS) does not matter: it was refused memory that reclaim can
@@ -208,13 +264,23 @@ static void end_one(void)
 		.zonelist = node_zonelist(first_memory_node, GFP_KERNEL),
 		.gfp_mask = GFP_KERNEL,
 	};
+	bool ending;
 
 	/* Somebody else does it, whom this waits for with the program. */
 	if (!mutex_trylock(&oom_lock))
-		return;
+		return true;
 	if (out_of_memory(&oc) && oc.chosen && oc.chosen != (void *)-1UL)
 		say_ended(oc.chosen);
+	/*
+	 * A caller that ends may not fail with __GFP_NOFAIL. The reaper takes its memory, and another
+	 * program ends after that.
+	 */
+	ending = oc.chosen || (nofail && tsk_is_oom_victim(current));
 	mutex_unlock(&oom_lock);
+	/* Who found the lock taken waits for a program. */
+	if (!ending)
+		hosted_room_came();
+	return ending;
 }
 
 bool hosted_refusal_step(gfp_t gfp, unsigned int order, struct hosted_refusal *refusal)
@@ -249,21 +315,23 @@ bool hosted_refusal_step(gfp_t gfp, unsigned int order, struct hosted_refusal *r
 	/* What is free goes to the host now, not once enough has gathered. */
 	if (refusal->reported < MOST_TRIES && hosted_report_now()) {
 		refusal->reported++;
-		if (wait_for_room(seen))
+		if (wait_for_room(seen, ROUND_ENDS))
 			return true;
+		/* It may need what the caller holds. */
+		refusal->reported = MOST_TRIES;
 	}
 	if (once)
 		return true;
 	room = hosted_room(length);
 	if (room != HOSTED_ROOM_NONE && refusal->waited < MOST_TRIES) {
 		refusal->waited++;
-		if (room == HOSTED_ROOM_COMING)
-			wait_for_room(seen);
+		if (room == HOSTED_ROOM_COMING && !wait_for_room(seen, PROGRAM_ENDS))
+			refusal->waited = MOST_TRIES;
 		return true;
 	}
 	refusal->waited = 0;
-	end_one();
-	wait_for_room(seen);
+	if (end_one(nofail))
+		wait_for_room(seen, PROGRAM_ENDS);
 	return true;
 }
 
