@@ -724,9 +724,12 @@ impl<H: Host> Guests<H> {
         }
     }
 
-    /// What a process that starts now begins with, if that is known ([`Level::begins`]).
-    fn began(&self) -> Option<Level> {
-        Level::of(State::Front, *locked(&self.speed)).begins()
+    /// Gives this process, which works for them all, the level it is to have as it starts.
+    pub fn begin_work(&self) {
+        let own = Level::of(State::Front, *locked(&self.speed));
+        if let Err(why) = crate::priority::own(own) {
+            eprintln!("the kernel's process could not be made {own:?}: {why}");
+        }
     }
 
     /// Gives the process of `space` the level it is to have, unless it has it.
@@ -2185,7 +2188,6 @@ impl<H: Host> Spaces for Guests<H> {
         let memory = self.memory.get()?.clone();
         let its_space = self.space(space)?;
         let mut started = None;
-        let mut began = None;
         // A space with no process yet has its host process started while nothing is held:
         // the host takes milliseconds to make a process, and every other process's pages
         // would wait for it under `moving`.
@@ -2201,7 +2203,6 @@ impl<H: Host> Spaces for Guests<H> {
             let mut fresh = match unstarted {
                 Some((queue_at, queue_pages, host_at)) => {
                     let starting = std::time::Instant::now();
-                    began = self.began();
                     let guest = (self.host)
                         .start(&memory, queue_at, queue_pages, host_at)
                         .ok()?;
@@ -2226,8 +2227,8 @@ impl<H: Host> Spaces for Guests<H> {
                         known.queue_pages,
                     ));
                     known.guest = Some(guest.clone());
-                    // It begins as this process is, and goes on as what it is for the user.
-                    known.level = began.filter(|_| began == self.began());
+                    // What it begins with is whatever this process has, or was started with.
+                    known.level = None;
                     self.level(&mut known);
                     if let Some(address) = known.host_at.filter(|&now| Some(now) != host_at) {
                         guest.place_host(address);
