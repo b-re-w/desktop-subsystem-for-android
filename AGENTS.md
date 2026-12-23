@@ -332,7 +332,8 @@ These bind the agent and whoever dispatches it equally.
    no host process starts is not delivered. The test is whether someone can use what you
    built without writing the missing piece themselves.
 3. **Whoever reads the report is bound by the same rule.** An "out of scope" in a report is
-   not an answer to be relayed onward; it is a thing to send back.
+   not an answer to be relayed onward; it is a thing to send back. A report of deleted code
+   comes with the list of "Removing or replacing code" 1, and is not accepted without it.
 4. **A background agent never waits on, watches, starts or re-runs CI, and never merges just
    to get a CI run.** It finishes when its change is merged and reports what was not verified.
    The dispatching session checks CI and screenshots on the newest `develop` commit, and sends
@@ -389,6 +390,48 @@ agent with its own idea of the original behaviour, left the windows worse than 1
    compares the captures with 1.0.0. Until then the change is "merged, not verified".
 4. **A requirement does not move to fit the code.** If SPEC and the owner's description
    disagree, ask; do not edit FR-4 to match an implementation.
+
+## Removing or replacing code
+
+These come from 2026-12-23. Taking the VM out of the Windows host on 2026-12-20 also took out
+features that have nothing to do with a VM: the add-on disk (Google Play, ARM translation),
+the reasons a boot stalls or virtualization is off, freeze, the power hints. Hiding `su` was
+never carried to the new kernel. The work had been sorted by the file the code sat in ("the VM's
+modules"), not by what it did for the user. The traits' default methods did nothing, so a
+launcher without a feature still compiled. Its tests were deleted with it. The dispatching
+session looked at the build and the boot, and passed over a commit body that named the loss.
+Nobody noticed for three days, until the owner asked.
+
+1. **List behaviours, not files, before anything is deleted.** The list has a line for each
+   thing the code does that a user, an app or another part can notice: a feature, an event, a
+   message, a setting, a reason shown, a limit, memory given back. Each line gives its SPEC
+   item (or says that it has none), where it lives after the change, and the test that holds
+   it there. The list goes into the pull request. Code that sits in a part to be removed is
+   not removable for that reason.
+2. **"Only the old structure needs it" has to be shown.** Say what a user would lose without
+   it. If the answer is a behaviour the SPEC or 1.0.0 has, it is moved, not deleted. A brief
+   never calls something removable before its SPEC item was read, and an agent that finds such
+   an error in its brief stops there and says so.
+3. **The new home comes first.** Code goes only when its behaviour works in its new place, in
+   the same pull request or an earlier one that is merged. A gap that is meant to be filled
+   later is not deleted yet.
+4. **What is missing does not compile.** A trait that a host or a launcher implements has no
+   default method that quietly does nothing or answers "not supported". One that truly has
+   nothing to give says so in its own code, with the reason.
+5. **A test is deleted only with its successor named.** The list of (1) has every deleted or
+   renamed test, with the test that now covers the same behaviour, or why the behaviour is gone.
+   A test the SPEC names is never left without one: a rename changes the name in the SPEC in
+   the same pull request, and a requirement without a test goes to the owner.
+6. **The dispatching session checks the list itself before merging.** It compares the list with
+   the deleted lines, the deleted tests and the SPEC items they name, and reads every "removed"
+   in a commit body as a question. A build, a boot and a green CI do not answer it: they cannot
+   show a feature that is gone together with its test. Without the list, or with a line that has
+   no new home, the change goes back.
+7. **A replacement is finished when it does what the old one did.** Before a part of a new
+   structure is called done, it is compared with 1.0.0 and with each SPEC item it carries,
+   including what the structure promises (no second copy of a file, memory given back, events
+   and no timers). A promise that was not measured or tested stays open in `PROJECT.md`, by
+   name.
 
 ## Answering the owner
 
