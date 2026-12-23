@@ -36,7 +36,7 @@ use dsx_window::agent_use::{
     fit, secure_picture, AgentAccess, AgentRecord, AgentUses, CaptureSize, FrameCapture, Gesture,
     Input, MouseButton, Refusal, Space, View,
 };
-use dsx_window::input::{PointerAction, PointerEvent, PointerTool};
+use dsx_window::input::{PointerAction, PointerTool};
 use dsx_window::keys::{KeyAction, KeyEvent};
 use dsx_window::screenshot::Shot;
 use dsx_window::tasks::{Task, TaskRequest, TaskRequestError};
@@ -411,7 +411,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         let task = match find_task(&tasks, package, task_id) {
             Ok(task) => task,
             Err(why) => {
-                let code = if guest.state() == dsx_process::session::SessionState::Running {
+                let code = if guest.state().running() {
                     ErrorCode::NoWindow
                 } else {
                     ErrorCode::NotRunning
@@ -1056,6 +1056,7 @@ fn host_clock_ms() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dsx_window::input::PointerEvent;
     use dsx_window::tasks::Bounds;
 
     fn task(task_id: i32, package: &str, focused: bool) -> Task {
