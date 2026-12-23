@@ -162,6 +162,14 @@ impl Sharing {
     pub fn shares(&self, name: &str) -> bool {
         self.on && self.folders.iter().any(|folder| folder == name)
     }
+
+    /// The folders shared now.
+    pub fn names(&self) -> Vec<String> {
+        match self.on {
+            true => self.folders.clone(),
+            false => Vec::new(),
+        }
+    }
 }
 
 /// The sharing setting as the file server reads it.

@@ -308,6 +308,9 @@ pub struct SettingsReport {
     /// The root certificates added to the computer that the caller's Android is given while
     /// `settings.host_certificates` is on. Empty from a service that does not report them.
     pub imported_certificates: Vec<crate::host_certificates::ImportedCertificate>,
+    /// What became of each folder in `settings.shared_folders`, on a host that asks the user for
+    /// each. Empty on the others.
+    pub folder_states: crate::held_folders::FolderStates,
     /// The install policy, and what the organization's policy manages.
     pub install: InstallPolicyReport,
 }
@@ -401,6 +404,7 @@ pub(crate) fn settings_from_wire(mut settings: types::Settings) -> SettingsRepor
         touch_gestures,
         graphics,
         imported_certificates,
+        folder_states,
     } = ServiceSettings::from_wire(settings, &SETTINGS_WIRE);
     SettingsReport {
         settings,
@@ -413,6 +417,7 @@ pub(crate) fn settings_from_wire(mut settings: types::Settings) -> SettingsRepor
         root_approval,
         root_approver_unrecorded,
         imported_certificates,
+        folder_states,
         install,
     }
 }

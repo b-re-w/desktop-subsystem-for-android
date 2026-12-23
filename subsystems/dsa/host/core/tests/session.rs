@@ -5071,6 +5071,119 @@ fn fr29_the_kernel_is_let_into_a_shared_folder_before_the_guest_mounts_it() {
     assert_eq!(shared_folder("Pictures"), "share-Pictures");
 }
 
+/// The user refuses Documents, and answers for Pictures only later: Android starts and runs
+/// meanwhile, the guest is shown the folders that may be opened and no others, and what became of
+/// each is there for the settings. One allowed later appears in the Android that runs.
+#[test]
+fn fr29_macos_folder_denied_by_privacy_consent_is_reported() {
+    use dsa_host_core::file_share::PlainShareHost;
+    use dsa_host_core::folder_keeper::FolderKeeper;
+    use dsa_host_core::held_folders::FolderState::{self, Refused, Shared, Waiting};
+    use dsa_host_core::hosted_boot::KERNEL_FOLDERS;
+    use dsa_host_core::queue::Bell;
+    use std::sync::mpsc::channel;
+    use std::sync::Mutex;
+
+    let folder = |name: &str| (name.to_string(), std::path::PathBuf::from(name));
+    let host = PlainShareHost {
+        folders: ["Documents", "Pictures", "Music"].map(folder).into(),
+        location: "Host".into(),
+    };
+    // What the user allows, and the question for Pictures they have not answered yet.
+    let allows = Arc::new(Mutex::new(vec!["Music"]));
+    let (answer, answers) = channel::<()>();
+    let look = {
+        let (allows, answers) = (Arc::clone(&allows), Mutex::new(answers));
+        Arc::new(move |path: &std::path::Path| {
+            if path.ends_with("Pictures") {
+                let _ = answers.lock().unwrap().recv();
+            }
+            let allows = allows.lock().unwrap();
+            allows.iter().any(|name| path.ends_with(name))
+        })
+    };
+    let keeper = FolderKeeper::new(Arc::new(host), look);
+    keeper.ready();
+
+    let (session, mut agent, _launcher) = active_session();
+    session.share_held_folders("Host".into(), |_| true);
+    let held = session.held_folders().unwrap();
+    let bell = Bell::new();
+    let holder = held.hold(&bell);
+    session.share_folders(
+        true,
+        ["Documents", "Pictures", "Music", "Videos"]
+            .map(String::from)
+            .into(),
+    );
+    let shown = |names: &[&str]| {
+        Body::FileSharing(dsa_protocol::control::FileSharing {
+            on: true,
+            port: KERNEL_FOLDERS,
+            location: "Host".into(),
+            folders: names.iter().map(|name| name.to_string()).collect(),
+        })
+    };
+    // Android runs, with none of them yet.
+    assert_eq!(next_body(&mut agent), shown(&[]));
+
+    keeper.want(held.wanted(holder).unwrap().1);
+    let states = |states: &[(&str, FolderState)]| -> Vec<(String, FolderState)> {
+        let state = |(name, state): &(&str, FolderState)| (name.to_string(), *state);
+        states.iter().map(state).collect()
+    };
+    let until = |wanted: Vec<(String, FolderState)>| {
+        let deadline = std::time::Instant::now() + WAIT;
+        while keeper.states() != wanted {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{:?} did not become {wanted:?}",
+                keeper.states()
+            );
+            thread::yield_now();
+        }
+        if held.told(holder, wanted.clone()) {
+            session.held_folders_changed();
+        }
+        assert_eq!(held.states(), wanted);
+    };
+    // The user has no Videos. The question for Pictures holds up neither of the others.
+    let said = [
+        ("Documents", Refused),
+        ("Pictures", Waiting),
+        ("Music", Shared),
+    ];
+    until(states(&said));
+    assert_eq!(next_body(&mut agent), shown(&["Music"]));
+
+    // They answer for Pictures, and allow Documents in the host's settings.
+    allows.lock().unwrap().extend(["Documents", "Pictures"]);
+    drop(answer);
+    let said = [
+        ("Documents", Refused),
+        ("Pictures", Shared),
+        ("Music", Shared),
+    ];
+    until(states(&said));
+    assert_eq!(next_body(&mut agent), shown(&["Pictures", "Music"]));
+    keeper.look_again();
+    let said = [
+        ("Documents", Shared),
+        ("Pictures", Shared),
+        ("Music", Shared),
+    ];
+    until(states(&said));
+    assert_eq!(
+        next_body(&mut agent),
+        shown(&["Documents", "Pictures", "Music"])
+    );
+
+    // The program that holds them ends, and Android shows none.
+    assert!(held.gone(holder));
+    session.held_folders_changed();
+    assert_eq!(next_body(&mut agent), shown(&[]));
+}
+
 fn file_sharing_on(on: bool, port: u32) -> Body {
     Body::FileSharing(dsa_protocol::control::FileSharing {
         on,

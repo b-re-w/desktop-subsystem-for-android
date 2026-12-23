@@ -25,6 +25,7 @@ pub mod folder;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod folder_watch;
 pub mod guest_view;
+pub mod held_folders;
 pub mod paths;
 pub mod plain_file;
 #[cfg(windows)]

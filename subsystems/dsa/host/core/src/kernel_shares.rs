@@ -57,6 +57,14 @@ pub struct KernelSharing {
     stop: Stop,
 }
 
+impl KernelSharing {
+    /// Has `tell` called each time a kernel has every folder that is shared, and now when one had
+    /// already.
+    pub fn when_followed(&self, tell: impl Fn() + Send + Sync + 'static) {
+        self.run.offered.when_followed(tell);
+    }
+}
+
 impl KernelShares {
     pub fn new() -> Arc<KernelShares> {
         Arc::default()
