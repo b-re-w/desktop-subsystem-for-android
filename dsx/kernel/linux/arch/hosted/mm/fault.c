@@ -82,7 +82,9 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 		 */
 		if (unused)
 			hosted_space_around(vma, address);
-		else if (!hosted_space_given(vma, address))
+		else if ((attached || (access & HOSTED_ACCESS_WRITE) ||
+			  !hosted_space_shown(vma, address)) &&
+			 !hosted_space_given(vma, address))
 			hosted_space_sync(mm, address, address + PAGE_SIZE);
 		hosted_space_check_back(vma, address);
 		mmap_read_unlock(mm);

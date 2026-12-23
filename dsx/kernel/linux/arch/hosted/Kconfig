@@ -154,6 +154,12 @@ config HOSTED_GRANULE_16K
 	  the kernel frees after it has started is in host pages of its own. The patches in
 	  dsx/kernel/linux/macos/ make the rest of the kernel map memory in such blocks.
 
+# Counts in /proc/vmstat how often all of a process's memory was told to the host again
+# (nr_tlb_local_flush_all): the longer its page tables, the dearer. The names are the kernel's.
+config DEBUG_TLBFLUSH
+	def_bool y
+	depends on VM_EVENT_COUNTERS
+
 config HOSTED_DISK
 	bool "Disks that are files of the host"
 	depends on BLOCK && FS_DAX

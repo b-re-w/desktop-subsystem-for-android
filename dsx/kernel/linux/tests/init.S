@@ -247,7 +247,8 @@
  * Then it checks a file system in a file of the disk: 56. an ext4 there, a page into its file, is
  * mounted through a loop device and uses the host's own pages, as /proc/mounts says. Two of its
  * files hold the numbers of the disk's long file, so the disk keeps the pages of all three once,
- * and each is found right while both are mapped. The same ext4 in a file with holes, which are no
+ * and each is found right while both are mapped. Touching a page of a file that is only read
+ * brings the pages around it, so a file takes a quarter as many faults as pages at most. The same ext4 in a file with holes, which are no
  * pages of the host's, is mounted without them and read as right. Without the disk it passes over
  * the check.
  *
@@ -615,6 +616,8 @@
 #define DATA_STEP	movl	$__LINE__, data_step(%rip)
 #define DATA_KEPT_AT	5000
 #define NUMBERS		(80 * PAGE)
+/* The faults that touching each page of them may take: the pages around one come with it. */
+#define MOST_NUMBERS_FAULTS	(NUMBERS / PAGE / 4)
 #define IN_NUMBERS	217096
 /*
  * The thirty-sixth check: what is asked of a userfaultfd, what it is asked for, and what
@@ -5255,7 +5258,19 @@ inner_right:
 	leaq	inner_numbers(%rip), %rdi
 	call	map_numbers
 	movq	%rax, %r13
+	call	faults
+	movq	%r12, %r9
+	movq	%r13, %rax
 	call	numbers_right
+	/* The other file's pages come from the kernel's cache, when the disk gave them. */
+	testl	%r14d, %r14d
+	jnz	8f
+	call	faults
+	subq	%r9, %r12
+	movl	$138, %ebx
+	cmpq	$MOST_NUMBERS_FAULTS, %r12
+	ja	check_failed
+8:
 	leaq	inner_again(%rip), %rdi
 	call	map_numbers
 	movq	%rax, %r15
