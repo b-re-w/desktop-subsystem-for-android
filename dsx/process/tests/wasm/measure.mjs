@@ -6,10 +6,11 @@
 //                    [--browsers chrome,firefox] [--rounds 5]
 //
 // The files the build leaves in --out: work.x64 and work.arm64 (native), work.wasm (from
-// source), work.translated.wasm and work.checked.wasm (translated from work.arm64), the same
-// for coremark, chain.wasm, probe.wasm, and native.arm64.txt, the output of work.arm64 on an
-// arm64 machine. A file that could not be built is named with the reason in missing.*.txt: its way
-// is shown as missing, the others are measured, and the program fails in the end.
+// source), work.translated.wasm, work.direct.wasm, work.checked.wasm and work.checked-direct.wasm
+// (translated from work.arm64), the same for coremark, wake.x64, chain.wasm, probe.wasm, and
+// native.arm64.txt, the output of work.arm64 on an arm64 machine. A file that could not be built is
+// named with the reason in missing.*.txt: its way is shown as missing, the others are measured,
+// and the program fails in the end.
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { cpus } from "node:os";
@@ -89,6 +90,8 @@ if (!missing("native arm64", out, "native.arm64.txt")) {
   check("native arm64", results.native.arm64, [...KINDS, "coremark"]);
 }
 
+if (!missing("waking a thread", out, "wake.x64")) results.native.wake = Number(run(path.join(out, "wake.x64"), ["100000"]));
+
 const page = `${server.url}/page.html`;
 /** Opens a browser, runs `use` with it, and closes it. A failure is recorded and passed over. */
 async function within(name, what, use, flags) {
@@ -116,16 +119,58 @@ async function within(name, what, use, flags) {
 const grown = (before, after) => ({ own: after.own - before.own, shared: after.shared - before.shared });
 const pause = (time) => new Promise((done) => setTimeout(done, time));
 
+/**
+ * The browser's memory once it stands still. A browser goes on starting and tidying up after its page
+ * is there, and tells nobody when it is done, so this looks until three readings in a row agree.
+ */
+async function settled(browser) {
+  const readings = [];
+  for (const start = performance.now(); performance.now() - start < 60_000; await pause(1000)) {
+    readings.push(browser.memory());
+    const last = readings.slice(-3).map(({ own }) => own);
+    if (last.length === 3 && Math.max(...last) - Math.min(...last) < MIB) return { ...readings.at(-1), still: true };
+  }
+  return { ...readings.at(-1), still: false };
+}
+
+const REPEATS = 3;
+/**
+ * What a program adds to the browser's memory: the middle of several browsers, and how far apart
+ * they are. It is no figure when they are further apart than a fifth of it, or never stood still.
+ */
+async function memoryOf(name, way, start) {
+  const found = [];
+  for (let i = 0; i < REPEATS; i++) {
+    const each = await within(name, `${way}, memory`, async (step, browser) => {
+      const before = await settled(browser);
+      const linear = await start(step);
+      const after = await settled(browser);
+      return { ...grown(before, after), linear, still: before.still && after.still };
+    });
+    if (each) found.push(each);
+  }
+  if (!found.length) return undefined;
+  found.sort((a, b) => a.own - b.own);
+  const middle = found[Math.floor(found.length / 2)];
+  const spread = found.at(-1).own - found[0].own;
+  const usable = found.length === REPEATS && found.every(({ still }) => still) && spread < Math.max(middle.own / 5, 2 * MIB);
+  return { own: middle.own, shared: middle.shared, linear: middle.linear, spread, usable };
+}
+
 const WAYS = {
   "from source": { module: (name) => `${name}.wasm` },
   "interpreted (unkernel, no JIT)": { jit: false },
   "translated ahead (elfconv)": { module: (name) => `${name}.translated.wasm` },
+  "translated ahead, calls found at once": { module: (name) => `${name}.direct.wasm` },
   "translated ahead, page table checked": { module: (name) => `${name}.checked.wasm` },
+  "translated ahead, page table checked, calls found at once": { module: (name) => `${name}.checked-direct.wasm` },
   "translated while it runs (unkernel, JIT)": { jit: true },
 };
 
 for (const name of browsers) {
   const found = (results.browsers[name] = { ways: {}, steps: {} });
+  // The same without a program: what the browser itself gains in that time.
+  found.steps.nothing = await memoryOf(name, "no program", async () => undefined);
   for (const [way, { module, jit }] of Object.entries(WAYS)) {
     const at = (found.ways[way] = {});
     if (!module) {
@@ -138,21 +183,28 @@ for (const name of browsers) {
         at.missing = [at.missing, absent].filter(Boolean).join("; ");
         continue;
       }
-      await within(name, `${way}, ${program}`, async (step, browser) => {
-        const before = browser.memory();
+      await within(name, `${way}, ${program}`, async (step) => {
         const answer = module
           ? await step("wasi", { url: `/out/${module(program)}`, args: [program, ...args] })
           : await step("unkernel", { program: `/out/${program}.arm64`, args, jit });
-        const memory = grown(before, browser.memory());
         if (answer.code !== 0) throw new Error(`ended with ${answer.code}: ${answer.output}${answer.errors ?? ""}`);
         const numbers = read(answer.output);
         check(`${name}, ${way}`, numbers, program === "work" ? KINDS : ["coremark"]);
         Object.assign(at, numbers);
-        if (program === "work") at.process = { ...memory, linear: answer.memory, compile: answer.compile, size: answer.size };
+        if (program === "work") at.process = { compile: answer.compile, size: answer.size };
       });
       console.log(name, way, program, JSON.stringify(at));
     }
-    if (module && !existsSync(path.join(out, module("work")))) continue;
+    if (module ? !existsSync(path.join(out, module("work"))) : at.missing) continue;
+    const memory = await memoryOf(name, way, async (step) => {
+      const answer = module
+        ? await step("wasi", { url: `/out/${module("work")}`, args: ["work", "1"] })
+        : await step("unkernel", { program: "/out/work.arm64", args: ["1"], jit });
+      if (answer.code !== 0) throw new Error(`ended with ${answer.code}: ${answer.output}${answer.errors ?? ""}`);
+      return answer.memory;
+    });
+    at.process = { ...at.process, ...memory };
+    console.log(name, way, "memory", JSON.stringify(memory));
     // The whole module compiled at once: by the browser's fast compiler, and by its best one.
     const url = module ? `/out/${module("work")}` : "/unkernel/dist/unkernel.wasm";
     const size = module ? statSync(path.join(out, module("work"))).size : statSync(path.join(unkernel, "dist/unkernel.wasm")).size;
@@ -174,7 +226,10 @@ for (const name of browsers) {
     steps.call = await within(name, "calls and returns", (step) => step("chain", { count: 50_000_000 }));
   if (!missing(`${name}, calls between instances and suspending`, out, "probe.wasm"))
     steps.probe = await within(name, "calls between instances and suspending", (step) => step("probe", { count: 50_000_000 }));
-  steps.wake = await within(name, "waking a Worker", (step) => step("wake", { count: 100_000 }));
+  // There and back: two Workers that sleep in turn, each woken by the other.
+  steps.wake = {};
+  for (const how of ["wait", "waitAsync"])
+    steps.wake[how] = await within(name, `waking a Worker (${how})`, (step) => step("wake", { count: 100_000, how }));
   steps.memories = await within(name, "how many memories fit", (step) => step("memories", { limit: 400 }));
   steps.worker = await within(name, "an empty Worker", async (step, browser) => {
     await step("workers", { count: 1 });
@@ -219,21 +274,23 @@ writeFileSync(option("results"), JSON.stringify(results, null, 2) + "\n");
 
 const mib = (bytes) => (bytes === undefined ? "-" : (bytes / MIB).toFixed(1));
 const ms = (time) => (time === undefined ? "-" : time.toFixed(time < 10 ? 1 : 0));
-const lines = ["## WebAssembly measurements", "", `Machine: ${results.machine}`, ""];
+const lines = ["## WebAssembly measurements", "", `Machine: ${results.machine}`, "", `Waking a thread and being woken back, natively: ${results.native.wake ?? "-"} ns`, ""];
 const row = (...cells) => lines.push(`| ${cells.join(" | ")} |`);
 const head = (...cells) => {
   row(...cells);
   row(...cells.map(() => "---"));
 };
+const held = (process, kind) =>
+  process?.own === undefined ? "-" : process.usable ? mib(process[kind]) : `not usable (${mib(process[kind])}, apart by ${mib(process.spread)})`;
 const against = (time, base) => (base ? ` (${(time / base.best).toFixed(1)}x)` : "");
 const times = (found, base) =>
   KINDS.map((kind) => (found[kind] ? `${ms(found[kind].best / 1e6)}${against(found[kind].best, base?.[kind])}` : "-"));
 for (const [name, found] of Object.entries(results.browsers)) {
   lines.push(`### ${found.version ?? name}`, "", "Best round in ms, and how many times the native x86-64 time on the same machine.", "");
   head("Way", ...KINDS, "CoreMark/s", "module MiB", "private MiB", "shared once MiB", "compile ms");
-  for (const [arch, native] of Object.entries(results.native)) row(`native ${arch}`, ...times(native, results.native.x64), native.coremark?.score ?? "-", "-", "-", "-", "-");
+  for (const [arch, native] of Object.entries(results.native).filter(([, each]) => each.compute)) row(`native ${arch}`, ...times(native, results.native.x64), native.coremark?.score ?? "-", "-", "-", "-", "-");
   for (const [way, at] of Object.entries(found.ways))
-    row(at.missing ? `${way} (missing: ${at.missing.replaceAll("|", "/")})` : way, ...times(at, results.native.x64), at.coremark?.score ?? "-", mib(at.process?.size), mib(at.process?.own), mib(at.process?.shared), Object.entries(at.compile ?? {}).map(([tier, took]) => `${tier}: ${ms(took)}`).join("<br>") || "-");
+    row(at.missing ? `${way} (missing: ${at.missing.replaceAll("|", "/")})` : way, ...times(at, results.native.x64), at.coremark?.score ?? "-", mib(at.process?.size), held(at.process, "own"), held(at.process, "shared"), Object.entries(at.compile ?? {}).map(([tier, took]) => `${tier}: ${ms(took)}`).join("<br>") || "-");
   lines.push("", "```json", JSON.stringify(found.steps, null, 2), "```", "");
 }
 if (failures.length) lines.push("### Failures", "", ...failures.map((each) => `- ${each.split("\n")[0]}`));

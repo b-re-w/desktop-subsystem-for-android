@@ -18,6 +18,12 @@ async function compiled(url) {
   return { module, compile: performance.now() - start, size: bytes.byteLength };
 }
 
+/** Sleeps while the word is `old`. waitAsync goes back to the browser meanwhile, and gives a promise. */
+function asleep(how, words, at, old) {
+  if (how === "waitAsync") return Atomics.waitAsync(words, at, old).value;
+  Atomics.wait(words, at, old);
+}
+
 const steps = {
   async wasi({ url, args }) {
     const { module, compile, size } = await compiled(url);
@@ -91,21 +97,23 @@ const steps = {
     return {};
   },
 
-  answer({ words, count }) {
+  async answer({ words, count, how }) {
     for (let i = 0; i < count; i++) {
-      Atomics.wait(words, 0, i);
+      const turn = asleep(how, words, 0, i);
+      if (turn) await turn;
       Atomics.store(words, 1, i + 1);
       Atomics.notify(words, 1);
     }
     return {};
   },
 
-  ask({ words, count }) {
+  async ask({ words, count, how }) {
     const start = performance.now();
     for (let i = 0; i < count; i++) {
       Atomics.store(words, 0, i + 1);
       Atomics.notify(words, 0);
-      Atomics.wait(words, 1, i);
+      const turn = asleep(how, words, 1, i);
+      if (turn) await turn;
     }
     return { took: performance.now() - start };
   },
@@ -139,8 +147,7 @@ const steps = {
 };
 
 async function sleep({ how, words }) {
-  if (how === "wait") Atomics.wait(words, 0, 0);
-  else await Atomics.waitAsync(words, 0, 0).value;
+  await asleep(how, words, 0, 0);
 }
 
 onmessage = async ({ data: { step, options } }) => {

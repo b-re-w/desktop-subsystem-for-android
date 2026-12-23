@@ -86,7 +86,11 @@ const BROWSERS = {
       browserName: "firefox",
       "moz:firefoxOptions": {
         args: ["-headless"],
-        prefs: { "javascript.options.wasm_js_promise_integration": true },
+        prefs: {
+          "javascript.options.wasm_js_promise_integration": true,
+          // No process is started in advance for a page that never comes: it would count as memory.
+          "dom.ipc.processPrelaunch.enabled": false,
+        },
       },
     }),
   },

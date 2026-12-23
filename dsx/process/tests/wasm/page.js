@@ -67,13 +67,13 @@ const steps = {
     return { count };
   },
 
-  /** Waking a Worker that sleeps in Atomics.wait, and being woken back. */
-  async wake({ count }) {
+  /** Waking a Worker that sleeps, and being woken back. */
+  async wake({ count, how }) {
     const words = new Int32Array(new SharedArrayBuffer(8));
     const [asks, answers] = [worker(), worker()];
     for (const each of [asks, answers]) await each.ask("hold", { mebibytes: 1 }); // both have started
-    const answered = answers.ask("answer", { words, count });
-    const { took } = await asks.ask("ask", { words, count });
+    const answered = answers.ask("answer", { words, count, how });
+    const { took } = await asks.ask("ask", { words, count, how });
     await answered;
     return { nanoseconds: (took * 1e6) / count };
   },
