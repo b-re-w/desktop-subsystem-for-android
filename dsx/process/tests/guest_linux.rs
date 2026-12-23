@@ -32,16 +32,28 @@ const STATUS: u8 = 7;
 /// Where the program is loaded in the guest.
 const BASE: u64 = 0x40_0000;
 
+/// The statuses it ends with instead: it could not register itself for barriers, and the process
+/// it made could not have one.
+const NOT_REGISTERED: u8 = 8;
+const NO_BARRIER: u8 = 9;
+
+/// membarrier()'s commands: a barrier on every processor that runs the process, and what a
+/// process registers itself with first.
+const PRIVATE_EXPEDITED: u8 = 1 << 3;
+const REGISTER_PRIVATE_EXPEDITED: u8 = 1 << 4;
+
 /// The ELF number of this computer's processor.
 #[cfg(target_arch = "x86_64")]
 const MACHINE: u16 = 62;
 #[cfg(target_arch = "aarch64")]
 const MACHINE: u16 = 183;
 
-/// Code that waits, starts a thread that ends at once, waits again, makes a process that ends at
-/// once, waits for it, writes the words behind it, [`SAID`], and ends with [`STATUS`]. The kernel
-/// asks the host process's first thread for the new one after that had nothing to do for a while.
-/// As the process is made, the kernel says anew what its maker has at every address.
+/// Code that waits, starts a thread that ends at once, waits again, registers itself for barriers,
+/// makes a process that has one, waits for it, writes the words behind it, [`SAID`], and ends with
+/// [`STATUS`]. The kernel asks the host process's first thread for the new one after that had
+/// nothing to do for a while. As the process is made, the kernel says anew what its maker has at
+/// every address. The new process never registers itself: its maker did, and that is enough on
+/// Linux.
 #[cfg(target_arch = "x86_64")]
 fn code() -> Vec<u8> {
     let mut code = Vec::new();
@@ -63,12 +75,33 @@ fn code() -> Vec<u8> {
     code.extend([0x85, 0xc0, 0x75, 9]);
     code.extend([0xb8, 60, 0, 0, 0, 0x31, 0xff, 0x0f, 0x05]);
     code.extend(wait);
-    // fork(). The new process, which finds 0: exit(0). Its maker goes on past it.
-    code.extend([0xb8, 57, 0, 0, 0, 0x0f, 0x05, 0x85, 0xc0, 0x75, 9]);
-    code.extend([0xb8, 60, 0, 0, 0, 0x31, 0xff, 0x0f, 0x05]);
-    // wait4(-1, 0, 0, 0)
+    // membarrier(command, 0, 0)
+    let barrier = |command: u8| {
+        let mut call = vec![0xb8, 68, 1, 0, 0, 0xbf, command, 0, 0, 0];
+        call.extend([0x31, 0xf6, 0x31, 0xd2, 0x0f, 0x05]);
+        call
+    };
+    // exit_group(status), unless the test before it found 0
+    let end_with = |status: u8| {
+        let mut call = vec![0x74, 12, 0xb8, 231, 0, 0, 0];
+        call.extend([0xbf, status, 0, 0, 0, 0x0f, 0x05]);
+        call
+    };
+    code.extend(barrier(REGISTER_PRIVATE_EXPEDITED));
+    code.extend([0x85, 0xc0]); // test eax, eax
+    code.extend(end_with(NOT_REGISTERED));
+    // fork(). The new process, which finds 0, ends with what its barrier returned: mov edi, eax;
+    // exit(edi). Its maker goes on past it.
+    let mut child = barrier(PRIVATE_EXPEDITED);
+    child.extend([0x89, 0xc7, 0xb8, 60, 0, 0, 0, 0x0f, 0x05]);
+    code.extend([0xb8, 57, 0, 0, 0, 0x0f, 0x05, 0x85, 0xc0]);
+    code.extend([0x75, child.len() as u8]);
+    code.extend(child);
+    // wait4(-1, rsp, 0, 0)
     code.extend([0xb8, 61, 0, 0, 0, 0x48, 0xc7, 0xc7, 0xff, 0xff, 0xff, 0xff]);
-    code.extend([0x31, 0xf6, 0x31, 0xd2, 0x45, 0x31, 0xd2, 0x0f, 0x05]);
+    code.extend([0x48, 0x89, 0xe6, 0x31, 0xd2, 0x45, 0x31, 0xd2, 0x0f, 0x05]);
+    code.extend([0x83, 0x3c, 0x24, 0]); // cmp dword [rsp], 0
+    code.extend(end_with(NO_BARRIER));
     // write(1, said, length)
     code.extend([0xb8, 1, 0, 0, 0]);
     code.extend([0xbf, 1, 0, 0, 0]);
@@ -130,6 +163,17 @@ fn code() -> Vec<u8> {
     ]);
     code.extend(wait);
     code.extend([
+        // membarrier(REGISTER_PRIVATE_EXPEDITED, 0, 0)
+        put(0, REGISTER_PRIVATE_EXPEDITED.into()),
+        put(1, 0),
+        put(2, 0),
+        put(8, 283),
+        SVC,
+        // exit_group(NOT_REGISTERED), unless it returned 0: cbz x0
+        0xb400_0000 | 4 << 5,
+        put(0, NOT_REGISTERED.into()),
+        put(8, 94),
+        SVC,
         // clone(SIGCHLD, 0, 0, 0, 0): a new process, as fork() makes it.
         put(0, 17),
         put(1, 0),
@@ -138,17 +182,28 @@ fn code() -> Vec<u8> {
         put(4, 0),
         put(8, 220),
         SVC,
-        // The new process, which finds 0: exit(0). Its maker goes on past it: cbnz x0
-        0xb500_0000 | 4 << 5,
-        put(0, 0),
+        // The new process, which finds 0, ends with what its barrier returned. Its maker goes on
+        // past it: cbnz x0
+        0xb500_0000 | 8 << 5,
+        put(0, PRIVATE_EXPEDITED.into()),
+        put(1, 0),
+        put(2, 0),
+        put(8, 283),
+        SVC,
         put(8, 93),
         SVC,
-        // wait4(-1, 0, 0, 0): movn x0, #0
+        // wait4(-1, sp, 0, 0): movn x0, #0; mov x1, sp
         0x9280_0000,
-        put(1, 0),
+        0x9100_03e1,
         put(2, 0),
         put(3, 0),
         put(8, 260),
+        SVC,
+        // exit_group(NO_BARRIER), unless the status is 0: ldr w9, [sp]; cbz w9
+        0xb940_03e9,
+        0x3400_0009 | 4 << 5,
+        put(0, NO_BARRIER.into()),
+        put(8, 94),
         SVC,
         // write(1, said, length), with `adr x1` of the words behind the eight instructions
         put(0, 1),

@@ -657,6 +657,51 @@ message EndDrag {
 // the host's latest text and gives it to the Android when it is next ready.
 message WatchClipboard {}
 
+// Turns the connection into a shell in the caller's Android, for the host's terminal. The
+// service starts the Android first when it is stopped, and wakes it when it is frozen. After
+// the answer (Done), the client sends ShellInput, ShellResize and ShellInputEnd, and the
+// service sends ShellOutput while the shell writes and one ShellExited when it ends, after
+// which the connection closes. A client that goes away hangs the shell up.
+message OpenShell {
+  // The program and its arguments, run without a shell in between; empty for an
+  // interactive shell.
+  repeated string command = 1;
+  // The terminal's size in character cells, when `pty` is set.
+  uint32 rows = 2;
+  uint32 cols = 3;
+  // True when the client is a terminal: the shell gets a terminal of its own. False keeps
+  // standard output and standard error apart and passes bytes unchanged, for pipelines.
+  bool pty = 4;
+}
+
+// On a shell connection (OpenShell), client to service: bytes for the shell's standard input.
+message ShellInput {
+  bytes data = 1;
+}
+
+// On a shell connection, client to service: the terminal changed size.
+message ShellResize {
+  uint32 rows = 1;
+  uint32 cols = 2;
+}
+
+// On a shell connection, client to service: the client's standard input ended.
+message ShellInputEnd {}
+
+// On a shell connection, service to client: what the shell wrote; `stderr` for its standard
+// error.
+message ShellOutput {
+  bytes data = 1;
+  bool stderr = 2;
+}
+
+// On a shell connection, service to client: the shell ended with `exit_code`, or could not
+// start or lost its Android (`error` says why).
+message ShellExited {
+  int32 exit_code = 1;
+  string error = 2;
+}
+
 // Text on a clipboard, on a connection that carries the clipboard (WatchClipboard).
 message ClipboardText {
   string text = 1;
@@ -4126,6 +4171,7 @@ message Request {
     ListGraphicsMemory list_graphics_memory = 842;
     GrowGraphicsTable grow_graphics_table = 843;
     ShrinkGraphicsTable shrink_graphics_table = 844;
+    OpenShell open_shell = 870;
   }
 }
 
@@ -4235,5 +4281,10 @@ message Envelope {
     SettingsChanged settings_changed = 831;
     AndroidVersionsChanged android_versions_changed = 832;
     MemoryChanged memory_changed = 833;
+    ShellInput shell_input = 870;
+    ShellResize shell_resize = 871;
+    ShellInputEnd shell_input_end = 872;
+    ShellOutput shell_output = 873;
+    ShellExited shell_exited = 874;
   }
 }

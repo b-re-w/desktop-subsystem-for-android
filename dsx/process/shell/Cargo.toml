@@ -1,0 +1,15 @@
+[package]
+name = "dsx-shell"
+version = "0.1.0"
+description = "A shell in the guest for the host's terminal: its terminal, its size, its end and its bytes"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+# It runs in the guest, so it needs nothing but the guest's own calls.
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+libc = "0.2"
