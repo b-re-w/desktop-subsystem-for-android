@@ -443,9 +443,14 @@ fn came(task_id: i32) {
         }
         let shared = Arc::clone(&window.shared);
         window.reader.serve(&shared, assistive);
-        // A continuous watch is kept only while the user's assistive program is on, which says
-        // itself when it goes, so there is no later time to look at.
-        window.reader.tick(Some(&shared), assistive, assistive);
+        if window.reader.continuous() && !assistive {
+            // The user turned it off, which the system says itself: its watch ends now, with
+            // no wait for a client that may come back. What it forgot is announced next.
+            window.reader.close(Some(&shared));
+            shared.post();
+        } else {
+            window.reader.tick(Some(&shared), assistive, assistive);
+        }
     });
     forget(&all_gone);
     // Posted with no state in use: a client may ask back at once.
