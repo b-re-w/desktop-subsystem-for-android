@@ -481,6 +481,25 @@ impl UserGuest for Session {
         Session::key(self, event).map_err(request_error)
     }
 
+    fn task_secure(&self, task_id: i32) -> bool {
+        Session::task_secure(self, task_id)
+    }
+
+    fn capture_frame(
+        &self,
+        task_id: i32,
+        capture_id: u64,
+        scale_only: bool,
+    ) -> Result<bool, TaskRequestError> {
+        Ok(Session::capture_frame(
+            self, task_id, capture_id, scale_only,
+        ))
+    }
+
+    fn agent_use(&self, task_id: i32, in_use: bool) {
+        Session::agent_use(self, task_id, in_use);
+    }
+
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
         Session::ime(self, event).map_err(request_error)
     }

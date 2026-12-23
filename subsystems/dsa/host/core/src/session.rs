@@ -1080,6 +1080,9 @@ struct Shared {
     memory_moments: Mutex<Option<crate::power::MemoryMomentHook>>,
     /// The guest's last memory report, and when it arrived. Cleared when the guest stops.
     guest_memory: Mutex<Option<(GuestMemory, Instant)>>,
+    /// The tasks the guest says show a secure screen (a FLAG_SECURE window), whose picture an
+    /// AI agent gets black. Cleared when the guest stops.
+    secure_tasks: Mutex<std::collections::HashSet<i32>>,
     /// The VM's memory as the host last set it, in MiB, while the platform resizes it (see
     /// [`GuestMemoryGrowth`]); `None` when it does not, and while the guest is stopped.
     vm_memory_mb: Mutex<Option<u64>>,
@@ -2128,6 +2131,7 @@ impl Session {
             stops_asked: Mutex::new(Vec::new()),
             memory_moments: Mutex::new(None),
             guest_memory: Mutex::new(None),
+            secure_tasks: Mutex::new(std::collections::HashSet::new()),
             vm_memory_mb: Mutex::new(None),
             problem: Mutex::new(None),
             left_out: Mutex::new(None),
@@ -2822,6 +2826,34 @@ impl Session {
         let (tx, rx) = mpsc::channel();
         *self.incoming.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
         rx
+    }
+
+    /// Whether the guest says task `task_id` shows a secure screen now (a FLAG_SECURE window),
+    /// so a picture an AI agent takes of it is black.
+    pub fn task_secure(&self, task_id: i32) -> bool {
+        self.shared
+            .secure_tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&task_id)
+    }
+
+    /// Asks the window manager for the frame the window of a task shows, for an AI agent's
+    /// picture, through the watches of the tasks; with `scale_only`, only the scale the window
+    /// shows the task at. False when the guest has no such task.
+    pub fn capture_frame(&self, task_id: i32, capture_id: u64, scale_only: bool) -> bool {
+        self.shared.publish_task_told(TaskEvent::CaptureFrame {
+            task_id,
+            capture_id,
+            scale_only,
+        })
+    }
+
+    /// Tells the window manager an AI agent began using a task, or the last one is done, so
+    /// its window says so. False when the guest has no such task.
+    pub fn agent_use(&self, task_id: i32, in_use: bool) -> bool {
+        self.shared
+            .publish_task_told(TaskEvent::AgentUse { task_id, in_use })
     }
 
     /// The guest's last memory report and how old it is. `None` until the agent has sent one
@@ -4458,7 +4490,7 @@ impl Session {
                 period_ns: period.map_or(0, |p| i64::try_from(p.as_nanos()).unwrap_or(0)),
             }),
             // The service takes the answer to a key press; Android has no part in it.
-            TaskRequest::AnswerKeys { .. } => return Ok(()),
+            TaskRequest::AnswerKeys { .. } | TaskRequest::AnswerCapture(_) => return Ok(()),
         };
         self.send(dsa_protocol::encode(&control::Envelope {
             body: Some(body),
@@ -9073,7 +9105,24 @@ impl Worker {
                     non_resizeable: update.non_resizeable,
                 }));
             }
+            Some(Body::TaskSecure(secure)) => {
+                let mut tasks = self
+                    .shared
+                    .secure_tasks
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if secure.secure {
+                    tasks.insert(secure.task_id);
+                } else {
+                    tasks.remove(&secure.task_id);
+                }
+            }
             Some(Body::TaskRemoved(removed)) => {
+                self.shared
+                    .secure_tasks
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&removed.task_id);
                 self.shared.publish_task(TaskEvent::Removed {
                     task_id: removed.task_id,
                 });
@@ -9787,6 +9836,11 @@ impl Worker {
         // And its Bluetooth, so the host lets go of what it ran for it.
         self.shared.bluetooth().guest_gone();
         self.shared.set_guest_memory(None);
+        self.shared
+            .secure_tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.shared.set_vm_memory_mb(None);
         // A dump or diagnostics under way gets no more from this guest.
         self.shared

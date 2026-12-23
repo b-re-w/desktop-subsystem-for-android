@@ -56,6 +56,25 @@ impl<S: Subsystem> Client<S> {
         }))
     }
 
+    /// Gives the service the frame a task's window showed, for an AI agent's picture
+    /// ([`TaskRequest::AnswerCapture`]).
+    pub fn answer_capture_frame(
+        &mut self,
+        capture: &dsx_window::agent_use::FrameCapture,
+    ) -> Result<(), ClientError<S>> {
+        self.done(request::Body::AnswerCaptureFrame(
+            types::AnswerCaptureFrame {
+                capture_id: capture.capture_id,
+                png: capture.png.clone(),
+                width: capture.width,
+                height: capture.height,
+                scale: capture.scale_factor(),
+                no_window: capture.no_window,
+                error: capture.error.clone(),
+            },
+        ))
+    }
+
     /// Tells the service whether the caller's window manager can turn the host's touch
     /// gestures off, which the settings then report.
     pub fn report_touch_gestures(
@@ -259,6 +278,7 @@ impl<S: Subsystem> Client<S> {
             TaskRequest::AnswerKeys { press_id, outcome } => {
                 self.answer_window_keys(*press_id, *outcome)
             }
+            TaskRequest::AnswerCapture(capture) => self.answer_capture_frame(capture),
             TaskRequest::CaptionCompat {
                 below_title_bar,
                 keep_focus,

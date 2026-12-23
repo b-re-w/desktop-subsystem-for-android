@@ -1299,6 +1299,23 @@ impl UserGuest for UpdatingAndroid {
         UserGuest::key(&*self.session, event)
     }
 
+    fn task_secure(&self, task_id: i32) -> bool {
+        UserGuest::task_secure(&*self.session, task_id)
+    }
+
+    fn capture_frame(
+        &self,
+        task_id: i32,
+        capture_id: u64,
+        scale_only: bool,
+    ) -> Result<bool, TaskRequestError> {
+        UserGuest::capture_frame(&*self.session, task_id, capture_id, scale_only)
+    }
+
+    fn agent_use(&self, task_id: i32, in_use: bool) {
+        UserGuest::agent_use(&*self.session, task_id, in_use)
+    }
+
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
         UserGuest::ime(&*self.session, event)
     }
