@@ -5640,48 +5640,36 @@ bool MemoryReportReason_IsValid(int value) {
     case 1:
     case 2:
     case 3:
-    case 4:
     case 5:
-    case 6:
-    case 7:
       return true;
     default:
       return false;
   }
 }
 
-static ::PROTOBUF_NAMESPACE_ID::internal::ExplicitlyConstructed<std::string> MemoryReportReason_strings[8] = {};
+static ::PROTOBUF_NAMESPACE_ID::internal::ExplicitlyConstructed<std::string> MemoryReportReason_strings[5] = {};
 
 static const char MemoryReportReason_names[] =
   "MEMORY_REPORT_REASON_APP_EXIT"
-  "MEMORY_REPORT_REASON_PAGEOUT"
-  "MEMORY_REPORT_REASON_RECLAIM"
   "MEMORY_REPORT_REASON_STALL"
   "MEMORY_REPORT_REASON_STALL_ENDED"
   "MEMORY_REPORT_REASON_STARTED"
-  "MEMORY_REPORT_REASON_UNSPECIFIED"
-  "MEMORY_REPORT_REASON_WRITEBACK";
+  "MEMORY_REPORT_REASON_UNSPECIFIED";
 
 static const ::PROTOBUF_NAMESPACE_ID::internal::EnumEntry MemoryReportReason_entries[] = {
   { {MemoryReportReason_names + 0, 29}, 5 },
-  { {MemoryReportReason_names + 29, 28}, 6 },
-  { {MemoryReportReason_names + 57, 28}, 4 },
-  { {MemoryReportReason_names + 85, 26}, 2 },
-  { {MemoryReportReason_names + 111, 32}, 3 },
-  { {MemoryReportReason_names + 143, 28}, 1 },
-  { {MemoryReportReason_names + 171, 32}, 0 },
-  { {MemoryReportReason_names + 203, 30}, 7 },
+  { {MemoryReportReason_names + 29, 26}, 2 },
+  { {MemoryReportReason_names + 55, 32}, 3 },
+  { {MemoryReportReason_names + 87, 28}, 1 },
+  { {MemoryReportReason_names + 115, 32}, 0 },
 };
 
 static const int MemoryReportReason_entries_by_number[] = {
-  6, // 0 -> MEMORY_REPORT_REASON_UNSPECIFIED
-  5, // 1 -> MEMORY_REPORT_REASON_STARTED
-  3, // 2 -> MEMORY_REPORT_REASON_STALL
-  4, // 3 -> MEMORY_REPORT_REASON_STALL_ENDED
-  2, // 4 -> MEMORY_REPORT_REASON_RECLAIM
+  4, // 0 -> MEMORY_REPORT_REASON_UNSPECIFIED
+  3, // 1 -> MEMORY_REPORT_REASON_STARTED
+  1, // 2 -> MEMORY_REPORT_REASON_STALL
+  2, // 3 -> MEMORY_REPORT_REASON_STALL_ENDED
   0, // 5 -> MEMORY_REPORT_REASON_APP_EXIT
-  1, // 6 -> MEMORY_REPORT_REASON_PAGEOUT
-  7, // 7 -> MEMORY_REPORT_REASON_WRITEBACK
 };
 
 const std::string& MemoryReportReason_Name(
@@ -5690,12 +5678,12 @@ const std::string& MemoryReportReason_Name(
       ::PROTOBUF_NAMESPACE_ID::internal::InitializeEnumStrings(
           MemoryReportReason_entries,
           MemoryReportReason_entries_by_number,
-          8, MemoryReportReason_strings);
+          5, MemoryReportReason_strings);
   (void) dummy;
   int idx = ::PROTOBUF_NAMESPACE_ID::internal::LookUpEnumName(
       MemoryReportReason_entries,
       MemoryReportReason_entries_by_number,
-      8, value);
+      5, value);
   return idx == -1 ? ::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString() :
                      MemoryReportReason_strings[idx].get();
 }
@@ -5703,7 +5691,7 @@ bool MemoryReportReason_Parse(
     ::PROTOBUF_NAMESPACE_ID::ConstStringParam name, MemoryReportReason* value) {
   int int_value;
   bool success = ::PROTOBUF_NAMESPACE_ID::internal::LookUpEnumValue(
-      MemoryReportReason_entries, 8, name, &int_value);
+      MemoryReportReason_entries, 5, name, &int_value);
   if (success) {
     *value = static_cast<MemoryReportReason>(int_value);
   }

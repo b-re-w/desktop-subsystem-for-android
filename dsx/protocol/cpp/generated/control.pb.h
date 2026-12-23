@@ -1591,16 +1591,13 @@ enum MemoryReportReason : int {
   MEMORY_REPORT_REASON_STARTED = 1,
   MEMORY_REPORT_REASON_STALL = 2,
   MEMORY_REPORT_REASON_STALL_ENDED = 3,
-  MEMORY_REPORT_REASON_RECLAIM = 4,
   MEMORY_REPORT_REASON_APP_EXIT = 5,
-  MEMORY_REPORT_REASON_PAGEOUT = 6,
-  MEMORY_REPORT_REASON_WRITEBACK = 7,
   MemoryReportReason_INT_MIN_SENTINEL_DO_NOT_USE_ = std::numeric_limits<int32_t>::min(),
   MemoryReportReason_INT_MAX_SENTINEL_DO_NOT_USE_ = std::numeric_limits<int32_t>::max()
 };
 bool MemoryReportReason_IsValid(int value);
 constexpr MemoryReportReason MemoryReportReason_MIN = MEMORY_REPORT_REASON_UNSPECIFIED;
-constexpr MemoryReportReason MemoryReportReason_MAX = MEMORY_REPORT_REASON_WRITEBACK;
+constexpr MemoryReportReason MemoryReportReason_MAX = MEMORY_REPORT_REASON_APP_EXIT;
 constexpr int MemoryReportReason_ARRAYSIZE = MemoryReportReason_MAX + 1;
 
 const std::string& MemoryReportReason_Name(MemoryReportReason value);

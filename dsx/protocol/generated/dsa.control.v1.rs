@@ -6017,14 +6017,8 @@ pub enum MemoryReportReason {
     Stall = 2,
     /// Tasks no longer wait on memory.
     StallEnded = 3,
-    /// The guest reclaimed or trimmed its memory.
-    Reclaim = 4,
     /// An app's processes ended.
     AppExit = 5,
-    /// Apps that woke in the background were paged back out to zram.
-    Pageout = 6,
-    /// Cold pages in zram were written to its backing disk.
-    Writeback = 7,
 }
 impl MemoryReportReason {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -6037,10 +6031,7 @@ impl MemoryReportReason {
             Self::Started => "MEMORY_REPORT_REASON_STARTED",
             Self::Stall => "MEMORY_REPORT_REASON_STALL",
             Self::StallEnded => "MEMORY_REPORT_REASON_STALL_ENDED",
-            Self::Reclaim => "MEMORY_REPORT_REASON_RECLAIM",
             Self::AppExit => "MEMORY_REPORT_REASON_APP_EXIT",
-            Self::Pageout => "MEMORY_REPORT_REASON_PAGEOUT",
-            Self::Writeback => "MEMORY_REPORT_REASON_WRITEBACK",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -6050,10 +6041,7 @@ impl MemoryReportReason {
             "MEMORY_REPORT_REASON_STARTED" => Some(Self::Started),
             "MEMORY_REPORT_REASON_STALL" => Some(Self::Stall),
             "MEMORY_REPORT_REASON_STALL_ENDED" => Some(Self::StallEnded),
-            "MEMORY_REPORT_REASON_RECLAIM" => Some(Self::Reclaim),
             "MEMORY_REPORT_REASON_APP_EXIT" => Some(Self::AppExit),
-            "MEMORY_REPORT_REASON_PAGEOUT" => Some(Self::Pageout),
-            "MEMORY_REPORT_REASON_WRITEBACK" => Some(Self::Writeback),
             _ => None,
         }
     }
