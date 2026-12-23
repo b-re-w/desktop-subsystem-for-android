@@ -33,6 +33,8 @@ impl UserLanguages for AskedLanguages {
                 String::from_utf8_lossy(&output.stderr).trim()
             ));
         }
+        // What it could not find out, and what it took instead.
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
         languages_of(&output.stdout)
     }
 }

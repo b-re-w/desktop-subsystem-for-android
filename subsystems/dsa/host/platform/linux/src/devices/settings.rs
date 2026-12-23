@@ -10,7 +10,11 @@
 //! `LANG`), as every program in the session uses them. The theme and the accent come from
 //! the desktop portal's settings (`org.freedesktop.appearance`), which GNOME, KDE and the
 //! other desktops fill in, and its change signal says when they change. The clock follows
-//! the desktop's own setting where its portal gives it, else the locale's time format.
+//! GNOME's own setting on the desktops that show it that way, else the locale's time format,
+//! as every other desktop's clock does.
+//!
+//! A start of Android reads the languages and formats before anything of it runs, and asks no
+//! portal for them ([`of_session`]): the portal may only just be starting, or not answer.
 
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -73,15 +77,15 @@ pub fn languages_of(account: Account) -> AskedLanguages {
 
 /// The settings of the desktop session whose bus `DBUS_SESSION_BUS_ADDRESS` names, for a process
 /// started outside it: the session's service manager says the variables its programs begin with.
+/// Only what Android's languages are made of: the languages, the formats, the clock and the first
+/// day of the week. None of it waits for the desktop portal: GNOME's setting of the clock is read
+/// from the user's own settings file.
 pub fn of_session() -> Result<SystemSettings, String> {
-    let settings = DesktopSettings::open();
-    let session = settings
-        .session
-        .as_ref()
-        .ok_or("the user's session bus cannot be reached")?;
+    let session = Connection::session()
+        .map_err(|why| format!("the user's session bus cannot be reached: {why}"))?;
     let silent = |why| format!("the user's session does not say its variables: {why}");
     let manager = proxy(
-        session,
+        &session,
         "org.freedesktop.systemd1",
         "/org/freedesktop/systemd1".into(),
         "org.freedesktop.systemd1.Manager",
@@ -91,7 +95,67 @@ pub fn of_session() -> Result<SystemSettings, String> {
         .get_property("Environment")
         .map_err(|why| silent(why.to_string()))?;
     let var = |name: &str| variable(&variables, name);
-    Ok(settings.read_with(&var))
+    Ok(formats(&var, &|| gnome_clock_of_the_file(&var)))
+}
+
+/// The languages and formats of a session with these variables. `gnome_clock` gives GNOME's
+/// setting of the clock, and is asked on a desktop that follows it.
+fn formats(
+    var: &dyn Fn(&str) -> Option<String>,
+    gnome_clock: &dyn Fn() -> Option<String>,
+) -> SystemSettings {
+    let locales = languages(var);
+    let first = locales.first().cloned().unwrap_or_default();
+    let of_desktop = if follows_gnomes_clock(var) {
+        gnome_clock()
+    } else {
+        None
+    };
+    let time_24_hour = match of_desktop {
+        Some(format) => format == "24h",
+        None => match locale_values(var, &["t_fmt"]).first() {
+            Some(format) => is_24_hour_format(format),
+            // The time format of the C locale, which the session's programs then use.
+            None => {
+                eprintln!("the locale's time format cannot be read: a 24-hour clock is shown");
+                true
+            }
+        },
+    };
+    let week = locale_values(var, &["first_weekday", "week-1stday"]);
+    let first_day_of_week = match week.as_slice() {
+        [first_weekday, date, ..] => first_weekday.parse().map_or(0, |fw| first_day(fw, date)),
+        _ => 0,
+    };
+    SystemSettings {
+        regional_format: regional_format(var, &first),
+        locales,
+        time_24_hour,
+        first_day_of_week,
+        ..SystemSettings::default()
+    }
+}
+
+/// Whether the clock of the session's desktop is GNOME's setting. On any other desktop the setting
+/// can be read as well, and says 24 hours to a user who never saw it.
+fn follows_gnomes_clock(var: &dyn Fn(&str) -> Option<String>) -> bool {
+    var("XDG_CURRENT_DESKTOP").is_some_and(|desktops| {
+        (desktops.split(':')).any(|desktop| ["GNOME", "Unity", "Budgie"].contains(&desktop))
+    })
+}
+
+/// GNOME's setting of the clock, `24h` or `12h`, as its settings tool reads it from the user's
+/// settings file: that asks no service, so there is nothing to wait for.
+fn gnome_clock_of_the_file(var: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let of_settings = ["XDG_CONFIG_HOME", "XDG_DATA_DIRS", "DCONF_PROFILE"];
+    let output = Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "clock-format"])
+        .envs((of_settings.iter()).filter_map(|name| Some((name, var(name)?))))
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    let said = String::from_utf8_lossy(&output.stdout);
+    Some(said.trim().trim_matches('\'').to_owned())
 }
 
 /// The value of `name` among `variables`, each `NAME=value`.
@@ -458,22 +522,10 @@ fn env(name: &str) -> Option<String> {
 impl DesktopSettings {
     /// The settings now, in the locale the session's variables name (`var` returns one).
     fn read_with(&self, var: &dyn Fn(&str) -> Option<String>) -> SystemSettings {
-        let locales = languages(var);
-        let first = locales.first().cloned().unwrap_or_default();
-        let time_24_hour = match self
-            .portal_read("org.gnome.desktop.interface", "clock-format")
-            .and_then(|v| String::try_from(v).ok())
-        {
-            Some(format) => format == "24h",
-            None => locale_values(var, &["t_fmt"])
-                .first()
-                .is_some_and(|f| is_24_hour_format(f)),
-        };
-        let week = locale_values(var, &["first_weekday", "week-1stday"]);
-        let first_day_of_week = match week.as_slice() {
-            [first_weekday, date, ..] => first_weekday.parse().map_or(0, |fw| first_day(fw, date)),
-            _ => 0,
-        };
+        let formats = formats(var, &|| {
+            self.portal_read("org.gnome.desktop.interface", "clock-format")
+                .and_then(|v| String::try_from(v).ok())
+        });
         let dark_mode = self
             .portal_read(APPEARANCE, "color-scheme")
             .and_then(|v| u32::try_from(v).ok())
@@ -504,13 +556,10 @@ impl DesktopSettings {
             .unwrap_or(100);
         SystemSettings {
             time_zone: time_zone(),
-            regional_format: regional_format(var, &first),
-            locales,
-            time_24_hour,
-            first_day_of_week,
             dark_mode,
             accent_color,
             text_scale_percent,
+            ..formats
         }
         .checked()
     }
@@ -672,6 +721,21 @@ mod tests {
             languages(&|name| variable(&session, name)),
             vec!["ko", "en-US", "ko-KR"]
         );
+    }
+
+    #[test]
+    fn fr30_the_clock_is_gnomes_setting_on_its_desktops_alone_and_never_a_silent_guess() {
+        let clock = |desktop: &str, setting: Option<&'static str>| {
+            // The C locale, which every computer has, shows times on a 24-hour clock.
+            let var = vars(&[("XDG_CURRENT_DESKTOP", desktop), ("LC_ALL", "C")]);
+            formats(&var, &|| setting.map(str::to_owned)).time_24_hour
+        };
+        assert!(!clock("ubuntu:GNOME", Some("12h")));
+        assert!(clock("GNOME", Some("24h")));
+        // No portal, or no settings tool: the locale's.
+        assert!(clock("GNOME", None));
+        // Another desktop's clock is the locale's, whatever GNOME's setting would be.
+        assert!(clock("KDE", Some("12h")));
     }
 
     #[test]
