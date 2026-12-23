@@ -13,6 +13,12 @@
  * kernel down to its last reserve. An allocation that may not fail and finds no memory then waits
  * for those blocks to come back, as it would wait for memory being reclaimed, instead of the
  * kernel being out of memory with most of it free.
+ *
+ * What a process has in memory of its own does not come here: it goes back as the process lets go
+ * of it (arch_free_page()). This is for the kernel's own memory. Telling the host of each block at
+ * once would have it take memory away that the kernel is about to use again, and give and clear it
+ * anew. What waiting and the smallest size leave with the host's memory behind it can be read in
+ * /proc/hosted_free.
  */
 
 #include <linux/atomic.h>
@@ -23,8 +29,10 @@
 #include <linux/notifier.h>
 #include <linux/oom.h>
 #include <linux/page_reporting.h>
+#include <linux/proc_fs.h>
 #include <linux/sched.h>
 #include <linux/scatterlist.h>
+#include <linux/seq_file.h>
 #include <linux/sizes.h>
 #include <linux/wait.h>
 #include <linux/workqueue.h>
@@ -47,6 +55,9 @@ static atomic_long_t held = ATOMIC_LONG_INIT(0);
 /* Every page it put back so far, which wakes who waits for them. */
 static atomic_long_t returned = ATOMIC_LONG_INIT(0);
 static DECLARE_WAIT_QUEUE_HEAD(back);
+/* How often the host was told of free memory, and of how many pages since the start. */
+static atomic_long_t calls = ATOMIC_LONG_INIT(0);
+static atomic_long_t given = ATOMIC_LONG_INIT(0);
 /* What of `returned` an allocation that found no memory was told of. Under the OOM lock. */
 static long told;
 
@@ -129,6 +140,8 @@ static int give_back(struct page_reporting_dev_info *info, struct scatterlist *l
 		if (!hosted_host->memory_free(sg_phys(one), one->length))
 			return -EIO;
 		hosted_records_give_back(sg_page(one), get_order(one->length));
+		atomic_long_inc(&calls);
+		atomic_long_add(one->length >> PAGE_SHIFT, &given);
 	}
 	return 0;
 }
@@ -212,9 +225,60 @@ static struct notifier_block reported_back = {
 	.notifier_call = wait_for_reported,
 };
 
+void hosted_report_free(struct hosted_free *free)
+{
+	struct zone *zone;
+	unsigned int order, kind;
+	struct page *page;
+
+	memset(free, 0, sizeof(*free));
+	for_each_populated_zone(zone) {
+		for (order = 0; order < NR_PAGE_ORDERS; order++) {
+			struct free_area *area = &zone->free_area[order];
+
+			if (order < reporting.order) {
+				free->small += READ_ONCE(area->nr_free) << order;
+				continue;
+			}
+			spin_lock_irq(&zone->lock);
+			for (kind = 0; kind < MIGRATE_TYPES; kind++)
+				list_for_each_entry(page, &area->free_list[kind], buddy_list)
+					*(PageReported(page) ? &free->told : &free->waiting) +=
+						1UL << order;
+			spin_unlock_irq(&zone->lock);
+		}
+	}
+	/* Out of the lists while the host is told of them. */
+	free->waiting += atomic_long_read(&held);
+}
+
+/*
+ * What of the kernel's free memory the host has back, and what not. Counted when somebody reads it.
+ *
+ * small	free in blocks under 64 KiB, of which the host is never told
+ * waiting	free in larger blocks, of which it will be within two seconds
+ * told		the host has it back
+ * calls, given	how often the host was told, and of how much, since the start. What of `given` is not
+ *		in `told` any more was used again, or joined a block of which the host was told anew.
+ */
+static int free_show(struct seq_file *file, void *unused)
+{
+	struct hosted_free free;
+
+	hosted_report_free(&free);
+	seq_printf(file, "small: %lu kB\nwaiting: %lu kB\ntold: %lu kB\ncalls: %ld\ngiven: %ld kB\n",
+		   free.small << (PAGE_SHIFT - 10), free.waiting << (PAGE_SHIFT - 10),
+		   free.told << (PAGE_SHIFT - 10), atomic_long_read(&calls),
+		   atomic_long_read(&given) << (PAGE_SHIFT - 10));
+	return 0;
+}
+
 static int __init reporting_start(void)
 {
 	int error = register_oom_notifier(&reported_back);
+
+	if (!proc_create_single("hosted_free", 0444, NULL, free_show))
+		pr_warn("hosted_report: there is no /proc/hosted_free\n");
 
 	if (error)
 		return error;

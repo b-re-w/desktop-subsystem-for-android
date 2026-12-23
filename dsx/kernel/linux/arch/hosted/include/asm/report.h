@@ -4,6 +4,15 @@
 
 #include <linux/types.h>
 
+/* The kernel's free memory, in pages (/proc/hosted_free says what each is). */
+struct hosted_free {
+	unsigned long small;
+	unsigned long waiting;
+	unsigned long told;
+};
+
+void hosted_report_free(struct hosted_free *free);
+
 /*
  * For the test of mm/report.c, in a kernel with CONFIG_HOSTED_TEST_MEMORY: the first report of
  * 64 MiB or more keeps its blocks until an allocation waits for them, or until the test lets it
