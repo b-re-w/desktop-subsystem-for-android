@@ -61,6 +61,13 @@ struct futex_vector;
 void hosted_guest_away_queued(struct futex_vector *queued, unsigned int count);
 
 /*
+ * A signal broke off the wait on a futex the host's kernel carried out for the current thread,
+ * whose registers are `regs`: what restart_syscall goes on with, until `until` nanoseconds on the
+ * host's clock the call names.
+ */
+void hosted_pass_wait_broken(struct pt_regs *regs, unsigned long until);
+
+/*
  * Brings the memory of the current process from `at` on, `length` bytes, so that the host's kernel
  * can use it in the way `access` says (HOSTED_ACCESS_*) for the thread. False when the process has
  * none to use so.

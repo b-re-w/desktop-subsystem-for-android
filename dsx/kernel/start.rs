@@ -41,6 +41,7 @@ struct LeftWords {
     reason: u64,
     address: u64,
     detail: u64,
+    until: u64,
 }
 
 const LEFT_SYSCALL: u64 = 1;
@@ -2132,6 +2133,7 @@ unsafe fn guest_run(
             reason: LEFT_SYSCALL,
             address: 0,
             detail: 0,
+            until: 0,
         },
         Left::Memory { address, access } => LeftWords {
             reason: LEFT_MEMORY,
@@ -2141,44 +2143,56 @@ unsafe fn guest_run(
                     | (if access.write { ACCESS_WRITE } else { 0 })
                     | (if access.execute { ACCESS_EXECUTE } else { 0 }),
             ),
+            until: 0,
         },
         #[cfg(target_arch = "x86_64")]
         Left::Fault { vector } => LeftWords {
             reason: LEFT_FAULT,
             address: 0,
             detail: vector,
+            until: 0,
         },
         #[cfg(target_arch = "x86_64")]
         Left::Debug { status } => LeftWords {
             reason: LEFT_FAULT,
             address: status,
             detail: 1,
+            until: 0,
         },
         #[cfg(target_arch = "aarch64")]
         Left::Fault { syndrome, address } => LeftWords {
             reason: LEFT_FAULT,
             address,
             detail: syndrome,
+            until: 0,
         },
         Left::Interrupt => LeftWords {
             reason: LEFT_INTERRUPT,
             address: 0,
             detail: 0,
+            until: 0,
         },
         Left::Gone => LeftWords {
             reason: LEFT_GONE,
             address: 0,
             detail: 0,
+            until: 0,
         },
-        Left::Broken { number, result } => LeftWords {
+        Left::Broken {
+            number,
+            result,
+            until,
+        } => LeftWords {
             reason: LEFT_BROKEN,
             address: number,
             detail: result,
+            until,
         },
         Left::Away => LeftWords {
             reason: LEFT_AWAY,
             address: 0,
             detail: 0,
+            until: 0,
         },
     };
     // SAFETY: the kernel gave a place of its own for the answer.

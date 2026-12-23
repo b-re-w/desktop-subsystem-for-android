@@ -88,14 +88,8 @@ struct thread_struct {
 	 */
 	HOSTED_THREAD_CPU
 	/*
-	 * Where the host's kernel carries out some calls itself (kernel/pass.c). broke: the
-	 * thread was taken in such a call, which the host's kernel makes again if it is made
-	 * again. restart_here: a call of this kernel's own is made again here, as the thread
-	 * would make it with restart_syscall, which is the host's on such a host.
-	 */
-	bool broke;
-	bool restart_here;
-	/*
+	 * Where the host's kernel carries out some calls itself (kernel/pass.c).
+	 *
 	 * The calls the thread's seccomp filters may refuse, which never pass for it, a bit for
 	 * each by its number, and all when that is every call. told: the host's thread knows.
 	 */
@@ -154,11 +148,6 @@ void hosted_syscall_enter(struct pt_regs *regs);
 void hosted_syscall_again(struct pt_regs *regs, bool restart_block);
 /* The thread did not leave for a system call. */
 void hosted_no_syscall(struct pt_regs *regs);
-/*
- * Has the thread make restart_syscall here, in place of the call a signal broke off, where the
- * host's kernel would carry it out itself (kernel/pass.c).
- */
-void hosted_syscall_here(struct pt_regs *regs);
 /*
  * The host's kernel carried out call `number` for the thread, and a signal broke it off with
  * `result`: the registers are as if the thread had made it here.

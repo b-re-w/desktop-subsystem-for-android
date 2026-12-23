@@ -368,13 +368,18 @@ fn left(request: Option<Request>, registers: &mut Registers, owed: &mut Owed) ->
         // The host's kernel broke off a call it made for the thread. The registers stand after
         // the call's instruction with the call's result, as Linux's do for a call a signal broke
         // off, and what the kernel answers with is the result, as for a call.
-        Some(Request::Broke { call, result }) => {
+        Some(Request::Broke {
+            call,
+            result,
+            until,
+        }) => {
             registers::take_call(&call, registers);
             registers[registers::RESULT] = result;
             *owed = Owed::Result;
             Left::Broken {
                 number: call.number,
                 result,
+                until,
             }
         }
         Some(Request::Memory {
@@ -2979,16 +2984,18 @@ mod tests {
         let mut registers: Registers = [0; spaces::REGISTERS];
         let broke = Request::Broke {
             call,
-            result: 512u64.wrapping_neg(),
+            result: 516u64.wrapping_neg(),
+            until: 7_000,
         };
         assert_eq!(
             left(Some(broke), &mut registers, &mut owed),
             Left::Broken {
                 number: 202,
-                result: 512u64.wrapping_neg()
+                result: 516u64.wrapping_neg(),
+                until: 7_000,
             }
         );
-        assert_eq!(registers[spaces::AX], 512u64.wrapping_neg());
+        assert_eq!(registers[spaces::AX], 516u64.wrapping_neg());
         assert_eq!(registers[spaces::ORIG_AX], 202);
         assert!(matches!(owed, Owed::Result));
 

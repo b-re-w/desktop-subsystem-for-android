@@ -73,11 +73,13 @@ pub enum Request {
     /// The code made a system call.
     Syscall(Call),
     /// The host's kernel broke off `call`, which it carried out for the code itself, when the
-    /// kernel asked to have the thread: the call returned `result` (`-ERESTARTSYS`,
-    /// `-ERESTARTNOINTR` or `-ERESTART_RESTARTBLOCK`, negated as a raw call returns it), and the
-    /// registers stand after its instruction. The kernel makes it again or ends it as Linux
-    /// does with a call a signal broke off: again, it is the host's kernel that makes it.
-    Broke { call: Call, result: u64 },
+    /// kernel asked to have the thread: the call returned `result` (`-ERESTARTSYS` or
+    /// `-ERESTART_RESTARTBLOCK`, as a raw call returns an error), and the registers stand after its
+    /// instruction. The kernel makes it again or ends it as Linux does with a call a signal broke
+    /// off: again, it is the host's kernel that makes it. With `-ERESTART_RESTARTBLOCK` the call
+    /// is a wait on a futex until `until`, in nanoseconds on the host's clock the call names, and
+    /// goes on to that moment. For any other call `until` is 0.
+    Broke { call: Call, result: u64, until: u64 },
     /// The code touched an address in a way nothing attached there allows.
     Memory {
         address: u64,
@@ -457,12 +459,17 @@ impl Channel {
         match &request {
             Request::Start { place } => self.put(START, &[*place as u64]),
             Request::Syscall(call) => self.put_call(SYSCALL, call),
-            Request::Broke { call, result } => {
-                let mut words = [0; 3 + ARGUMENTS];
+            Request::Broke {
+                call,
+                result,
+                until,
+            } => {
+                let mut words = [0; 4 + ARGUMENTS];
                 words[0] = call.number;
                 words[1..=ARGUMENTS].copy_from_slice(&call.arguments);
                 words[1 + ARGUMENTS] = call.next;
                 words[2 + ARGUMENTS] = *result;
+                words[3 + ARGUMENTS] = *until;
                 self.put(BROKE, &words);
             }
             Request::Memory {
@@ -590,6 +597,7 @@ impl Channel {
             BROKE => Request::Broke {
                 call: self.read_call(),
                 result: self.word(2 + ARGUMENTS),
+                until: self.word(3 + ARGUMENTS),
             },
             DONE => Request::Done(self.word(0)),
             MEMORY => Request::Memory {

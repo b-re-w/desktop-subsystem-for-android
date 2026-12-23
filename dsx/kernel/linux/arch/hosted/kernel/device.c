@@ -538,11 +538,17 @@ static long object_ioctl(struct file *file, unsigned int command, unsigned long 
 	return request(file, command, user, HOSTED_PASS_IOCTL);
 }
 
-/* A read of the node's events passes, with its requests. */
+/*
+ * A read of the node's events passes, with its requests. The host's kernel gives one event or more
+ * at the start of `to`, whose page may not be in the process yet: then the call is here again.
+ */
 static ssize_t node_read(struct file *file, char __user *to, size_t length, loff_t *at)
 {
 	struct hosted_object *object = file->private_data;
 
+	if (length && !hosted_pass_bring((unsigned long)to, min(length, PAGE_SIZE),
+					 HOSTED_ACCESS_WRITE))
+		return -EFAULT;
 	if (!hosted_pass_device(file, object->object, HOSTED_PASS_READ | HOSTED_PASS_IOCTL, 0,
 				__NR_read))
 		return hosted_device_carry(object->object, __NR_read, (unsigned long)to, length);

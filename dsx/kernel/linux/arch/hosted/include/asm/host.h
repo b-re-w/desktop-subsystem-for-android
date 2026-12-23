@@ -23,6 +23,11 @@ struct hosted_left {
 	 * holds its number.
 	 */
 	unsigned long detail;
+	/*
+	 * HOSTED_LEFT_BROKEN with -ERESTART_RESTARTBLOCK: the moment the thread waits on a futex
+	 * until, in nanoseconds on the host's clock the call names. 0 otherwise.
+	 */
+	unsigned long until;
 };
 
 #define HOSTED_LEFT_SYSCALL	1UL

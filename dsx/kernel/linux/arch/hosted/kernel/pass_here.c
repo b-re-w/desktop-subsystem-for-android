@@ -37,6 +37,7 @@
 
 #include <asm/host.h>
 #include <asm/pass.h>
+#include <asm/syscall.h>
 #include <asm/unistd.h>
 
 #include "../../../kernel/futex/futex.h"
@@ -191,6 +192,39 @@ static long time_of(const struct __kernel_timespec __user *user, ktime_t *time)
 
 static long wait_again(struct restart_block *restart);
 
+/* The wait goes on until `until` on restart_syscall. What the call that was broken off returns. */
+static long goes_on(u32 __user *word, u32 op, u32 value, ktime_t until, u32 bits)
+{
+	struct restart_block *restart = &current->restart_block;
+
+	restart->futex.uaddr = word;
+	restart->futex.val = value;
+	restart->futex.flags = op;
+	restart->futex.bitset = bits;
+	restart->futex.time = until;
+	return set_restart_fn(restart, wait_again);
+}
+
+/* The operation of a wait that ends after so long, as one that ends at a time. */
+static u32 until_a_time(u32 op)
+{
+	return FUTEX_WAIT_BITSET | (op & FUTEX_PRIVATE_FLAG);
+}
+
+void hosted_pass_wait_broken(struct pt_regs *regs, unsigned long until)
+{
+	unsigned long arg[6];
+	u32 op;
+
+	syscall_get_arguments(current, regs, arg);
+	op = arg[1];
+	if ((op & FUTEX_CMD_MASK) == FUTEX_WAIT)
+		goes_on((u32 __user *)arg[0], until_a_time(op), arg[2], until,
+			FUTEX_BITSET_MATCH_ANY);
+	else
+		goes_on((u32 __user *)arg[0], op, arg[2], until, arg[5]);
+}
+
 /*
  * FUTEX_WAIT_BITSET until `until`. It goes on to that time when a signal without a handler broke
  * it off, and fails with EINTR under any handler.
@@ -198,17 +232,9 @@ static long wait_again(struct restart_block *restart);
 static long wait_until(u32 __user *word, u32 op, u32 value, ktime_t until, u32 bits)
 {
 	unsigned long arg[6] = { (unsigned long)word, op, value, 0, 0, bits };
-	struct restart_block *restart = &current->restart_block;
 	long result = wait_on_host(__NR_futex, arg, 3, until);
 
-	if (result != -ERESTARTSYS)
-		return result;
-	restart->futex.uaddr = word;
-	restart->futex.val = value;
-	restart->futex.flags = op;
-	restart->futex.bitset = bits;
-	restart->futex.time = until;
-	return set_restart_fn(restart, wait_again);
+	return result == -ERESTARTSYS ? goes_on(word, op, value, until, bits) : result;
 }
 
 static long wait_again(struct restart_block *restart)
@@ -253,7 +279,7 @@ static bool futex(const unsigned long *arg, long *result)
 				return true;
 			}
 			until = ktime_add_safe(ktime_get(), until);
-			op = FUTEX_WAIT_BITSET | (op & FUTEX_PRIVATE_FLAG);
+			op = until_a_time(op);
 			bits = FUTEX_BITSET_MATCH_ANY;
 		} else if (!(op & FUTEX_CLOCK_REALTIME)) {
 			until = timens_ktime_to_host(CLOCK_MONOTONIC, until);
@@ -446,6 +472,14 @@ bool hosted_pass_here(struct pt_regs *regs, unsigned long number,
 		return true;
 	case __NR_futex_requeue:
 		return futex_requeue_words(arguments, result);
+	case __NR_getcpu:
+	case __NR_mincore:
+		/*
+		 * Which processor the thread runs on and which pages are in memory are the host's to
+		 * say: the call is here because it found no memory to say it in.
+		 */
+		*result = on_host(number, arguments);
+		return true;
 	case __NR_clock_gettime:
 		return gettime(regs, arguments, result);
 	}

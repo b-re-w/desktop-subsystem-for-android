@@ -10,7 +10,9 @@
 ))]
 
 use dsx_syscall::channel::{Call, Channel, Reply, Request, NARROWED};
-use dsx_syscall::pass::{self, Descriptors, List, Narrowed, Processor, DESCRIPTORS_LEN, READ};
+use dsx_syscall::pass::{
+    self, Descriptors, List, Narrowed, Processor, DESCRIPTORS_LEN, READ, READ_AT,
+};
 use dsx_syscall::trap::{self, Memory, Setup};
 
 /// The host process's own pages in these tests: the test program and its libraries are there,
@@ -22,7 +24,12 @@ const CODE_AT: u64 = 0x1000_0000;
 const STACK_AT: u64 = 0x2000_0000;
 const STACK_LEN: usize = 64 << 10;
 
-use processor::{calls_code, exchange_code, one_call, CLOCK_GETTIME, EXIT, GETPID, READ_CALL};
+use processor::{calls_code, exchange_code, one_call, EXIT, GETPID, READ_CALL};
+
+const FUTEX: u64 = libc::SYS_futex as u64;
+const WAIT: u64 = libc::FUTEX_WAIT as u64;
+const WAKE: u64 = libc::FUTEX_WAKE as u64;
+const PRIVATE: u64 = libc::FUTEX_PRIVATE_FLAG as u64;
 
 /// A test's guest process keeps no memory of its own for the kernel: nothing to follow.
 struct NoMemory;
@@ -150,7 +157,7 @@ fn fr49_a_passed_call_runs_on_the_host_and_any_other_raises_sigsys() {
             libc::sigaction(libc::SIGSYS, &action, std::ptr::null_mut());
         }
         let code = map_at(CODE_AT, 4096);
-        let calls = [CLOCK_GETTIME, GETPID];
+        let calls = [FUTEX, GETPID];
         for (index, number) in calls.iter().enumerate() {
             let bytes = one_call(*number as u32);
             // SAFETY: the page is the child's own and large enough.
@@ -163,20 +170,18 @@ fn fr49_a_passed_call_runs_on_the_host_and_any_other_raises_sigsys() {
         pass::install(&program, false).unwrap();
         type Guest = extern "C" fn(u64, u64, u64, u64) -> u64;
         // SAFETY: the page holds the code written above.
-        let clock: Guest = unsafe { std::mem::transmute(CODE_AT as usize) };
+        let futex: Guest = unsafe { std::mem::transmute(CODE_AT as usize) };
         // SAFETY: as above.
         let getpid: Guest = unsafe { std::mem::transmute(CODE_AT as usize + 64) };
-        let mut time = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // The monotonic clock passes: the host's kernel answers, and no SIGSYS is raised.
-        shared.set(0, clock(1, std::ptr::from_mut(&mut time) as u64, 0, 0));
+        let word = 0u32;
+        let at = std::ptr::from_ref(&word) as u64;
+        // A wake within the process passes: the host's kernel answers that nobody waits, and no
+        // SIGSYS is raised.
+        shared.set(0, futex(at, WAKE | PRIVATE, 1, 0));
         shared.set(1, TRAPPED.load(std::sync::atomic::Ordering::SeqCst));
-        shared.set(2, time.tv_sec as u64 + time.tv_nsec as u64);
-        // The process's processor time is the guest's: SIGSYS, and the handler's answer is the
+        // A wait reads the word, so the handler makes it: SIGSYS, and the handler's answer is the
         // call's result.
-        shared.set(3, clock(2, std::ptr::from_mut(&mut time) as u64, 0, 0));
+        shared.set(3, futex(at, WAIT | PRIVATE, 1, 0));
         shared.set(4, TRAPPED.load(std::sync::atomic::Ordering::SeqCst));
         shared.set(5, getpid(0, 0, 0, 0));
         shared.set(6, TRAPPED.load(std::sync::atomic::Ordering::SeqCst));
@@ -187,9 +192,8 @@ fn fr49_a_passed_call_runs_on_the_host_and_any_other_raises_sigsys() {
     assert_eq!(status, 0);
     assert_eq!(shared.get(0), 0, "the passed call failed");
     assert_eq!(shared.get(1), 0, "the passed call raised SIGSYS");
-    assert_ne!(shared.get(2), 0, "the host's clock was not read");
     assert_eq!(shared.get(3), 0x7eed);
-    assert_eq!(shared.get(4), CLOCK_GETTIME + 1);
+    assert_eq!(shared.get(4), FUTEX + 1);
     assert_eq!(shared.get(5), 0x7eed);
     assert_eq!(shared.get(6), GETPID + 1);
     assert_ne!(shared.get(7), 0x7eed);
@@ -550,6 +554,156 @@ fn fr49_a_futex_call_the_guest_kernel_took_waits_in_the_hosts_queue_and_a_stop_e
     assert_eq!(shared.get(4), 1);
 }
 
+#[test]
+fn fr49_a_passed_call_that_finds_no_memory_or_must_end_goes_to_the_guest_kernel() {
+    /// Nothing is there until the guest's kernel would bring it.
+    const NOWHERE: u64 = 0x1f00_0000;
+    /// A page, and nothing behind it.
+    const BUFFER: u64 = 0x2800_0000;
+    const PAGE: u64 = 4096;
+    const PREAD: u64 = libc::SYS_pread64 as u64;
+    const PREADV: u64 = libc::SYS_preadv as u64;
+    const GETRANDOM: u64 = libc::SYS_getrandom as u64;
+    /// The seconds a wait has, and as much time as the test may take, in nanoseconds.
+    const LATER: u64 = 3600;
+    const SLACK: u64 = 30_000_000_000;
+    // Of the buffer's page: a time, the parts of a preadv, and a word nobody changes from 0.
+    const TIME: u64 = BUFFER;
+    const PARTS: u64 = BUFFER + 64;
+    const WORD: u64 = BUFFER + 128;
+    const INTO: u64 = BUFFER + 1024;
+    let shared = Shared::new();
+    let status = in_child(|| {
+        let mut file = std::env::temp_dir();
+        file.push(format!("dsx-trap-{}", std::process::id()));
+        std::fs::write(&file, b"12345678").unwrap();
+        let open = std::fs::File::open(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        // The guest's descriptor 5, in place of whatever the test runner had there.
+        // SAFETY: a plain call on the child's own descriptors.
+        let there = unsafe { libc::dup2(std::os::fd::IntoRawFd::into_raw_fd(open), 5) };
+        assert_eq!(there, 5);
+        let calls = [
+            (FUTEX, [NOWHERE, WAIT | PRIVATE, 1, 0, 0, 0]),
+            (PREAD, [5, NOWHERE, 8, 0, 0, 0]),
+            // Four bytes find memory, and four do not.
+            (PREAD, [5, BUFFER + PAGE - 4, 8, 0, 0, 0]),
+            (PREADV, [5, PARTS, 2, 0, 0, 0]),
+            (GETRANDOM, [BUFFER + PAGE - 4, 8, 0, 0, 0, 0]),
+            // The file ends before what is asked for: the read is whole.
+            (PREAD, [5, INTO, 100, 0, 0, 0]),
+            (FUTEX, [WORD, WAIT | PRIVATE, 0, TIME, 0, 0]),
+            (FUTEX, [WORD, WAIT | PRIVATE, 0, 0, 0, 0]),
+            (EXIT, [0; 6]),
+        ];
+        let code = map_at(CODE_AT, 4096);
+        let bytes = calls_code(&calls);
+        assert!(bytes.len() <= 4096);
+        // SAFETY: the page is the child's own and large enough.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), code, bytes.len()) };
+        run_from(code);
+        map_at(STACK_AT, STACK_LEN);
+        let buffer = map_at(BUFFER, PAGE as usize).cast::<u64>();
+        for (at, word) in [
+            (TIME, LATER),
+            (PARTS, INTO),
+            (PARTS + 8, 4),
+            (PARTS + 16, NOWHERE),
+            (PARTS + 24, 4),
+        ] {
+            // SAFETY: a word of the child's own page.
+            unsafe { buffer.add((at - BUFFER) as usize / 8).write(word) };
+        }
+        let results = map_at(0x3700_0000, 4096).cast::<u64>();
+        let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096));
+        // SAFETY: the mapping is the table's, aligned and long enough.
+        unsafe { Descriptors::at(table) }.set(5, READ_AT);
+        let channel = Channel::create(Channel::SPIN).unwrap();
+        // SAFETY: a new descriptor of the channel's file, which the kernel's end owns.
+        let kernel = unsafe {
+            let file = libc::fcntl(channel.handles()[0] as i32, libc::F_DUPFD_CLOEXEC, 100);
+            assert!(file >= 100);
+            Channel::open([file as usize, usize::MAX, usize::MAX], Channel::SPIN).unwrap()
+        };
+        trap::prepare(Setup {
+            list: List::first(),
+            host: HOST,
+            descriptors: table,
+            socket: -1,
+            report: 2,
+            memory: &NO_MEMORY,
+        })
+        .unwrap();
+        let results_at = results as u64;
+        let [seconds, nanoseconds] = monotonic(LATER * 1_000_000_000);
+        let ends = seconds * 1_000_000_000 + nanoseconds;
+        let kernel = std::thread::spawn(move || {
+            let Some(Request::Start { place }) = kernel.next() else {
+                panic!("the thread did not start");
+            };
+            let frame = processor::frame(CODE_AT, STACK_AT + STACK_LEN as u64, results_at);
+            kernel.reply(Reply::SetFrame(frame));
+            // Each call that found no memory comes whole, as the thread made it.
+            for (index, (number, arguments)) in calls.iter().take(5).enumerate() {
+                match kernel.next() {
+                    Some(Request::Syscall(call)) => {
+                        assert_eq!((call.number, call.arguments), (*number, *arguments));
+                    }
+                    other => panic!("the thread said {other:?} of call {index}"),
+                }
+                kernel.reply(Reply::Return(100 + index as u64));
+            }
+            // A kick ends each wait, whether it finds the thread still in its code, before the
+            // wait or in it.
+            let mut broke = Vec::new();
+            while broke.len() < 2 {
+                // SAFETY: plain values: the guest thread, which the channel keeps.
+                unsafe {
+                    libc::syscall(libc::SYS_tgkill, libc::getpid(), place, trap::kick_signal())
+                };
+                match kernel.next() {
+                    Some(Request::Stopped) => kernel.reply(Reply::Resume),
+                    Some(Request::Broke {
+                        call,
+                        result,
+                        until,
+                    }) => {
+                        broke.push((call.arguments, result as i64, until));
+                        kernel.reply(Reply::Return(200 + broke.len() as u64));
+                    }
+                    other => panic!("the thread said {other:?} of its wait"),
+                }
+            }
+            match kernel.next() {
+                Some(Request::Syscall(Call { number: EXIT, .. })) => kernel.reply(Reply::End),
+                other => panic!("the thread said {other:?} at its end"),
+            }
+            broke
+        });
+        let after = trap::enter(channel, THREAD_HOST_AT);
+        let broke = kernel.join().unwrap();
+        assert_eq!(after, trap::After::End);
+        // The guest's kernel ends either wait as Linux does: the one with a time goes on to the
+        // moment that time says, counted from the call.
+        let (arguments, result, until) = broke[0];
+        assert_eq!((arguments, result), (calls[6].1, -516));
+        assert!((ends..ends + SLACK).contains(&until));
+        assert_eq!(broke[1], (calls[7].1, -512, 0));
+        for index in 0..8 {
+            // SAFETY: the results page is the child's own; the guest thread is done with it.
+            shared.set(index, unsafe { results.add(index).read() });
+        }
+        // SAFETY: the buffer's page is the child's own.
+        shared.set(8, unsafe {
+            buffer.add((INTO - BUFFER) as usize / 8).read()
+        });
+    });
+    assert_eq!(status, 0, "the child did not run to its end");
+    let said: Vec<u64> = (0..8).map(|index| shared.get(index)).collect();
+    assert_eq!(said, [100, 101, 102, 103, 104, 8, 201, 202]);
+    assert_eq!(shared.get(8), u64::from_ne_bytes(*b"12345678"));
+}
+
 /// Memory whose changes cannot be applied without a fault, as with a mistake of the host's code.
 struct Faults;
 
@@ -634,7 +788,6 @@ mod processor {
     pub const READ_CALL: u64 = 0;
     pub const GETPID: u64 = 39;
     pub const EXIT: u64 = 60;
-    pub const CLOCK_GETTIME: u64 = 228;
 
     /// The registers a thread starts with: its code, its stack and where its results go.
     pub fn frame(code: u64, stack: u64, results: u64) -> Frame {
@@ -724,7 +877,6 @@ mod processor {
     pub const READ_CALL: u64 = 63;
     pub const GETPID: u64 = 172;
     pub const EXIT: u64 = 93;
-    pub const CLOCK_GETTIME: u64 = 113;
 
     /// The registers a thread starts with: its code, its stack and where its results go, x19.
     pub fn frame(code: u64, stack: u64, results: u64) -> Frame {

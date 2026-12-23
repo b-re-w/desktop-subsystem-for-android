@@ -14,7 +14,9 @@ const READ_CALL: u64 = 0;
 const PREAD64: u64 = 17;
 const WRITE_CALL: u64 = 1;
 const PWRITE64: u64 = 18;
+const PWRITEV2: u64 = 328;
 const IOCTL_CALL: u64 = 16;
+const RESTART_SYSCALL: u64 = 219;
 const FUTEX: u64 = 202;
 /// FUTEX_PRIVATE_FLAG.
 const PRIVATE: u64 = 128;
@@ -252,23 +254,31 @@ fn fr49_only_a_futex_private_to_its_process_passes_and_not_what_reads_a_thread_i
 }
 
 #[test]
-fn fr49_a_passed_call_broken_off_ends_as_linux_ends_it() {
+fn fr49_a_call_that_may_wait_is_made_where_the_guest_kernel_can_take_the_thread_out() {
+    // The host's restart of a wait of its own is made by nobody: the guest's kernel has every wait
+    // made again.
     let list = List::first();
-    const ERESTARTSYS: u64 = (-512i64) as u64;
-    const ERESTARTNOINTR: u64 = (-513i64) as u64;
-    const ERESTART_RESTARTBLOCK: u64 = (-516i64) as u64;
-    const RESTART_SYSCALL: u64 = 219;
-    // A call that may wait fails with EINTR under a handler without SA_RESTART.
-    assert_eq!(list.broke_off(X86, READ_CALL), ERESTARTSYS);
-    assert_eq!(list.broke_off(X86, FUTEX), ERESTARTSYS);
-    // One that does not is always made again.
-    assert_eq!(list.broke_off(X86, CLOCK_GETTIME), ERESTARTNOINTR);
-    assert_eq!(list.broke_off(X86, PREAD64), ERESTARTNOINTR);
-    // The host's own restart of a timed wait goes on to its deadline, or fails with EINTR.
-    assert_eq!(list.broke_off(X86, RESTART_SYSCALL), ERESTART_RESTARTBLOCK);
     let mut table = Table::new();
     let table = table.view();
-    assert_eq!(decide(&list, &table, RESTART_SYSCALL, &[]), Decision::Host);
+    assert_eq!(decide(&list, &table, RESTART_SYSCALL, &[]), Decision::Guest);
+    // Under the filter alone nothing would end the wait.
+    let refused = List::parse("futex 202 98 host waits\n").unwrap_err();
+    assert!(refused.contains("waits"), "{refused}");
+    let list = List::parse("futex 202 98 host waits ; memory if arg1 in 128\n").unwrap();
+    assert!(list.entries()[0].waits);
+    assert!(List::parse("time 201 - host ; memory ; often\n").is_err());
+}
+
+#[test]
+fn fr49_a_write_at_the_files_end_stays_with_the_guest_kernel() {
+    let list = List::first();
+    let mut table = Table::new();
+    let table = table.view();
+    table.set(7, WRITE_AT);
+    // pwritev2 at a place, and with RWF_APPEND, which writes at the end whatever the place is.
+    let write = |flags: u64| decide(&list, &table, PWRITEV2, &[7, 0x1000, 1, 4096, 0, flags]);
+    assert_eq!(write(0), Decision::Host);
+    assert_eq!(write(0x10), Decision::Guest);
 }
 
 #[test]

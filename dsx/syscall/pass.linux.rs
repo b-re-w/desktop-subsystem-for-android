@@ -273,9 +273,32 @@ fn test(writer: &mut Writer, test: &Test, pass: Label, fail: Label) {
     }
 }
 
+/// Ends with `answer` when one of the lists of tests `when` holds whole, and goes on after it when
+/// none does.
+fn when_holds(writer: &mut Writer, when: &[Vec<Test>], answer: &[Instruction]) {
+    for tests in when {
+        let holds = writer.label();
+        let alternative = writer.label();
+        for (index, one) in tests.iter().enumerate() {
+            let pass = if index + 1 == tests.len() {
+                holds
+            } else {
+                writer.label()
+            };
+            test(writer, one, pass, alternative);
+            if pass != holds {
+                writer.here(pass);
+            }
+        }
+        writer.here(holds);
+        writer.put_all(answer);
+        writer.here(alternative);
+    }
+}
+
 /// The first filter of every thread of a guest process on `processor`: the list's calls that the
-/// host's kernel carries out whatever their descriptors are, and every call made from the host
-/// process's own pages `host`, run; every other call raises SIGSYS.
+/// host's kernel carries out whatever their descriptors are, with none of the program's memory, and
+/// every call made from the host process's own pages `host`, run; every other call raises SIGSYS.
 pub fn filter(list: &List, processor: Processor, host: &Range<u64>) -> Result<Vec<Instruction>> {
     let mut writer = Writer::default();
     check_arch(&mut writer, processor);
@@ -295,31 +318,21 @@ pub fn filter(list: &List, processor: Processor, host: &Range<u64>) -> Result<Ve
             // A call that passes by its descriptor is the host process's own code's to decide.
             continue;
         };
+        if entry.memory.iter().any(Vec::is_empty) {
+            // The host process's own code makes it each time.
+            continue;
+        }
         let body = writer.label();
         let next = writer.label();
         writer.jump(bpf::JEQ, number, body, next);
         writer.here(body);
+        // Those that use memory first: the host process's own code makes them.
+        when_holds(&mut writer, &entry.memory, trap(processor));
         if entry.when.is_empty() {
             writer.ret(VERDICT_ALLOW);
         } else {
-            for tests in &entry.when {
-                let allow = writer.label();
-                let alternative = writer.label();
-                for (index, one) in tests.iter().enumerate() {
-                    let pass = if index + 1 == tests.len() {
-                        allow
-                    } else {
-                        writer.label()
-                    };
-                    test(&mut writer, one, pass, alternative);
-                    if pass != allow {
-                        writer.here(pass);
-                    }
-                }
-                writer.here(allow);
-                writer.ret(VERDICT_ALLOW);
-                writer.here(alternative);
-            }
+            let allow = Instruction::statement(bpf::RET | bpf::K, VERDICT_ALLOW);
+            when_holds(&mut writer, &entry.when, &[allow]);
             writer.put_all(trap(processor));
         }
         writer.here(next);
@@ -800,6 +813,39 @@ mod tests {
                 assert_eq!(got, answer, "{processor:?}: call {number} {arguments:?}");
                 let got = run_with(program, processor, number, host.start + 2, &arguments);
                 assert_eq!(got, VERDICT_ALLOW, "the host's own call {number}");
+            }
+        }
+    }
+
+    #[test]
+    fn fr49_a_passed_call_that_uses_memory_is_left_to_the_host_code() {
+        let host = 0x7f12_3456_7000..0x7f12_3466_7000;
+        let guest = 0x1000_0000;
+        let list = List::first();
+        for processor in [Processor::X86_64, Processor::Arm64] {
+            let (futex, gettime, getrandom, yields) = match processor {
+                Processor::X86_64 => (202, 228, 318, 24),
+                Processor::Arm64 => (98, 113, 278, 124),
+            };
+            let program = filter(&list, processor, &host).unwrap();
+            for (number, arguments, answer) in [
+                // Wakes and a move without a look at the word: only the queue.
+                (futex, [1, 1 | 128, 1, 0, 0, 0], VERDICT_ALLOW),
+                (futex, [1, 3 | 128, 1, 1, 0, 0], VERDICT_ALLOW),
+                (futex, [1, 10 | 128, 1, 0, 0, 1], VERDICT_ALLOW),
+                // The same of a futex the guest's kernel has.
+                (futex, [1, 1, 1, 0, 0, 0], TRAP),
+                // Waits, and the calls that read or change a word.
+                (futex, [1, 128, 0, 0, 0, 0], TRAP),
+                (futex, [1, 9 | 128 | 256, 0, 0, 0, 1], TRAP),
+                (futex, [1, 4 | 128, 1, 1, 0, 0], TRAP),
+                (futex, [1, 5 | 128, 1, 1, 0, 0], TRAP),
+                (gettime, [1, 2, 0, 0, 0, 0], TRAP),
+                (getrandom, [1, 2, 0, 0, 0, 0], TRAP),
+                (yields, [0; 6], VERDICT_ALLOW),
+            ] {
+                let got = run_with(&program, processor, number, guest, &arguments);
+                assert_eq!(got, answer, "{processor:?}: call {number} {arguments:?}");
             }
         }
     }

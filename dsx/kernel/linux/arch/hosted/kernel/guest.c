@@ -136,7 +136,6 @@ static void guest_signals(struct pt_regs *regs)
 				break;
 			}
 			thread->in_syscall = false;
-			thread->broke = false;
 		}
 		/* The handler's frame has the program's own flags, and a step ends at its entry. */
 		if (step)
@@ -155,21 +154,11 @@ static void guest_signals(struct pt_regs *regs)
 			thread->changed = true;
 			break;
 		case -ERESTART_RESTARTBLOCK:
-			/*
-			 * Where the host's kernel carries out restart_syscall itself, it goes on with
-			 * the host's own call: one of this kernel's is made again here instead.
-			 */
-			if (hosted_host->passes && !thread->broke) {
-				hosted_syscall_here(regs);
-				thread->restart_here = true;
-				break;
-			}
 			hosted_syscall_again(regs, true);
 			thread->changed = true;
 			break;
 		}
 		thread->in_syscall = false;
-		thread->broke = false;
 	}
 	restore_saved_sigmask();
 }
@@ -370,16 +359,8 @@ void hosted_guest(void)
 			resume_user_mode_work(regs);
 			continue;
 		}
-		/* A call of this kernel's own that a signal broke off, made again as it was. */
-		if (thread->restart_here) {
-			local_irq_enable();
-			thread->restart_here = false;
-			guest_syscall(regs);
-			continue;
-		}
 run:
 		thread->in_syscall = false;
-		thread->broke = false;
 		hosted_host->guest_run(thread->guest, (unsigned long *)regs, thread->changed,
 				       &left);
 		thread->whole = false;
@@ -413,7 +394,8 @@ run:
 			/* As if the thread had made the call here and a signal broke it off. */
 			hosted_syscall_broken(regs, left.address, left.detail);
 			thread->in_syscall = true;
-			thread->broke = true;
+			if (left.until)
+				hosted_pass_wait_broken(regs, left.until);
 			if (!signal_pending(current)) {
 				/*
 				 * Nothing for the thread: the host's kernel makes the call again.
@@ -421,13 +403,13 @@ run:
 				 * taken from the host first: those the run did not hand over
 				 * would otherwise go back as they were before the run. The host
 				 * writes neither the call's number nor its first argument, which
-				 * hosted_syscall_broken() kept, and the result stays.
+				 * hosted_syscall_broken() kept, and the result stays. A wait that
+				 * goes on to its end does so by way of restart_syscall.
 				 */
 				hosted_regs_whole(current);
-				hosted_syscall_again(regs, false);
+				hosted_syscall_again(regs, left.until != 0);
 				thread->changed = true;
 				thread->in_syscall = false;
-				thread->broke = false;
 			}
 			break;
 		default:
