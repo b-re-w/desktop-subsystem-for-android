@@ -180,11 +180,15 @@ static void guest_memory(struct pt_regs *regs, const struct hosted_left *left)
 	/* Outside the addresses a process has, there is nothing the kernel could bring. */
 	if (left->address >= hosted_user_start && left->address < hosted_user_end)
 		error = hosted_user_fault(left->address, left->detail, true);
-	/* What a handler reads of the fault: a page fault of user code, and how it touched. */
+	if (!error)
+		return;
+	/*
+	 * What a handler reads of the fault: a page fault of user code, and how it touched. A touch
+	 * that found its page is none, for the handler of a later signal and for the probes, which
+	 * tell by this whether an instruction they moved had an exception of its own.
+	 */
 	hosted_note_memory_fault(thread, left->address, left->detail, error == -EACCES);
 	switch (error) {
-	case 0:
-		return;
 	case -ENOMEM:
 		pagefault_out_of_memory();
 		return;
