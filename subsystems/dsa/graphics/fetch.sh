@@ -101,7 +101,7 @@ fi
 # When the process has started over with a new connection, a stream of the older one takes no
 # sequence number of the new count, its connection is hung up, and an object it gave is lost.
 # A thread that has no connection, or one to a renderer that does not know the process, reports a
-# lost device.
+# lost device. A thread's connection closes when the thread ends, once what it holds is sent.
 for patch in "$mesa_patch_dir"/guest/*.patch; do
     git -C "$mesa_dir" apply --recount --check "$patch"
     git -C "$mesa_dir" apply --recount "$patch"

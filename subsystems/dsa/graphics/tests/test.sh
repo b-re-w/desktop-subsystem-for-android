@@ -214,8 +214,8 @@ upstream=(
     "$here/hvsocket_stream_test.cpp" "$out/HvSocketStream.o" -o "$out/hvsocket_stream_test"
 "$out/hvsocket_stream_test"
 
-# A guest thread's connection from its first call until the thread ends (guest/mesa 0032): Mesa's
-# connection manager, with fake_transports.h in the place of each transport it includes.
+# A guest thread's connection from its first call until the thread ends (guest/mesa 0032 and 0033):
+# Mesa's connection manager, with fake_transports.h in the place of each transport it includes.
 manager="$out/connection-manager"
 mkdir -p "$manager/util"
 cp "$scratch"/mesa3d/src/gfxstream/guest/connection-manager/GfxStreamConnection{,Manager}.{cpp,h} \

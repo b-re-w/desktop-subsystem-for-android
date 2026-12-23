@@ -40,6 +40,8 @@ device, as a desktop embedder of the renderer does.
   the new count into the dead connection
 - gfxstream: Report a lost device on a thread that has no connection to
   the renderer, or one to a renderer that does not know the process
+- gfxstream: Send what a thread's stream holds and close it when the
+  thread ends, after everything else of the thread
 - gfxstream: Answer the Android loader's core command lookups and list
   only the device extensions vkCreateDevice takes
 - gfxstream: Export a fence as a sync file signalled when the host
