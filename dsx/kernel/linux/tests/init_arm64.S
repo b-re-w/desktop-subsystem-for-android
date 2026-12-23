@@ -9750,18 +9750,7 @@ pressure_trigger:
 pressure_trigger_end:
 render_path:
 	.asciz	"/dev/dri/renderD128"
-/* The fifty-second check's file of what the kernel told the program when it started. */
-/* The fifty-fourth check: how each way to read the time names itself with what it took. */
-asked_cost:
-	.ascii	"init: the time by a system call took            "
-asked_digits_end:
-	.ascii	" ns\n"
-asked_cost_end:
-inside_cost:
-	.ascii	"init: the time through the vDSO took            "
-inside_digits_end:
-	.ascii	" ns\n"
-inside_cost_end:
+/* The fifty-fourth check's other words. */
 time_agrees:
 	.ascii	"init: the time is one in every process, and a time namespace's own there\n"
 time_agrees_end:
@@ -9785,6 +9774,7 @@ vdso_names:
 	.asciz	"__kernel_clock_getres"
 	.asciz	"__kernel_rt_sigreturn"
 	.byte	0
+/* The fifty-second check's file of what the kernel told the program when it started. */
 auxv_path:
 	.asciz	"/proc/self/auxv"
 sensors_path:
@@ -10152,6 +10142,17 @@ datagram_cost:
 datagram_digits_end:
 	.ascii	" ns\n"
 datagram_cost_end:
+/* The fifty-fourth check: how each way to read the time names itself with what it took. */
+asked_cost:
+	.ascii	"init: the time by a system call took            "
+asked_digits_end:
+	.ascii	" ns\n"
+asked_cost_end:
+inside_cost:
+	.ascii	"init: the time through the vDSO took            "
+inside_digits_end:
+	.ascii	" ns\n"
+inside_cost_end:
 names_line:
 	.ascii	"init: another computer answered a datagram\n"
 names_line_end:
