@@ -686,6 +686,17 @@ impl Memory for Process {
         word_op(word, op, operand, expected)
     }
 
+    fn make_way(&self, address: u64, len: u64) -> bool {
+        let made = (self.held().space).make_way(address, len.div_ceil(PAGE));
+        if let Err(error) = &made {
+            tell(format_args!(
+                "the host moved no page from {address:#x}: error {}",
+                error.raw_os_error().unwrap_or(0)
+            ));
+        }
+        made.is_ok()
+    }
+
     fn read_kernel(&self, at: u64, bytes: &mut [u8]) -> bool {
         self.pool.read(at, bytes).is_ok()
     }
@@ -914,6 +925,11 @@ impl Threads {
         let file = unsafe { receive(self.socket, self.own_from, false) }
             .and_then(|(_, file)| file)
             .ok_or("the new thread's channel did not come")?;
+        // The guest may have had pages of its own there before, which the kernel still keeps.
+        let process = PROCESS.get().ok_or("the process has no memory yet")?;
+        if !process.make_way(at, layout::THREAD_PAGES * PAGE) {
+            return Err("the new thread's pages are not free".into());
+        }
         let stack = at + layout::THREAD_STACK_AT;
         // SAFETY: the thread's run is the process's own, among the host's pages.
         let mapped = unsafe {

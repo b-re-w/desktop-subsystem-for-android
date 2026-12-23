@@ -69,6 +69,9 @@ pub trait Memory: Sync {
     /// A futex's operation on the word at `address` of the process, or a compare and exchange,
     /// and what the word held before; `None` when no page the process may write is there.
     fn word(&self, address: u64, op: u32, operand: u32, expected: u32) -> Option<u32>;
+    /// Has the process keep none of its own pages at the `len` bytes from `address`, where the
+    /// kernel has it map something of the host's next.
+    fn make_way(&self, address: u64, len: u64) -> bool;
     /// Reads `bytes.len()` bytes at `at` of the kernel's memory.
     fn read_kernel(&self, at: u64, bytes: &mut [u8]) -> bool;
     /// Writes `bytes` at `at` of the kernel's memory.
@@ -636,6 +639,13 @@ impl Thread for Trapped<'_> {
     }
 
     fn host(&mut self, call: &Call) -> u64 {
+        // The guest's kernel maps what the guest asks for itself. This is a device's memory.
+        if call.number == libc::SYS_mmap as u64 {
+            let [address, len, ..] = call.arguments;
+            if !self.process.setup.memory.make_way(address, len) {
+                return (-i64::from(libc::ENOMEM)) as u64;
+            }
+        }
         // SAFETY: the guest's kernel checked the call and asks the host's to carry it out.
         unsafe { raw(call.number, call.arguments) }
     }
