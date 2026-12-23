@@ -325,6 +325,29 @@ message PadInput {
   int32 right_y = 8;
 }
 
+// Window manager to window host: read the frame the task's window shows, for an AI agent's
+// picture of the app, and answer with WindowFrameCaptured naming `capture_id`. The window is
+// not activated, shown or moved; a covered or minimized window is read all the same.
+message CaptureWindowFrame {
+  int32 task_id = 1;
+  uint64 capture_id = 2;
+}
+
+// Window host to window manager: the app's content of the frame the task's window shows (the
+// band of a title bar drawn over it cut off), as a PNG in the task's pixels, and the scale the
+// window shows it at (`scale_num` window pixels per `scale_den` task pixels); or why there is
+// none (`error`), or that the window shows no frame yet (no `png` and no `error`).
+message WindowFrameCaptured {
+  int32 task_id = 1;
+  uint64 capture_id = 2;
+  bytes png = 3;
+  uint32 width = 4;
+  uint32 height = 5;
+  uint32 scale_num = 6;
+  uint32 scale_den = 7;
+  string error = 8;
+}
+
 // Window host to window manager: how the task's window took the keys of PressWindowKeys
 // `press_id`.
 message WindowKeysAnswered {
@@ -806,5 +829,7 @@ message Envelope {
     SetWindowAspect set_window_aspect = 76;
     SetAppColor set_app_color = 77;
     WindowPresented window_presented = 78;
+    CaptureWindowFrame capture_window_frame = 79;
+    WindowFrameCaptured window_frame_captured = 80;
   }
 }

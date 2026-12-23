@@ -1072,6 +1072,16 @@ message PointerCapture {
   bool captured = 2;
 }
 
+// Guest to host, from the agent: whether a task shows a secure screen now, that is whether a
+// window of its app on screen has FLAG_SECURE (a payment or a password screen). Sent when that
+// changes, and for each task that is secure when the control channel connects. A picture an AI
+// agent takes of a secure task is black, as the guest's own screenshots are; the window itself
+// still shows it.
+message TaskSecure {
+  int32 task_id = 1;
+  bool secure = 2;
+}
+
 // Host to guest: the mouse in a task's window while the task holds pointer capture
 // (PointerCapture). One message per event of the mouse, sent as it happens. The agent injects it
 // into the task as Android's own mouse driver reports a captured mouse: a relative mouse event
@@ -4864,5 +4874,6 @@ message Envelope {
     UserAuthRequest user_auth_request = 902;
     UserAuthResult user_auth_result = 903;
     FingerprintTouch fingerprint_touch = 904;
+    TaskSecure task_secure = 837;
   }
 }
