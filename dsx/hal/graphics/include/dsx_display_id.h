@@ -10,8 +10,8 @@
 // carries it, and no message beside it can come too early or too late. A frame nobody spoke for
 // counts as secure.
 //
-// The host shows both alike. Only a reader of the window's picture other than its user (an AI
-// agent's screenshot) looks at the word, and gets a black picture without it.
+// The host shows both alike. Only a picture of the window that is not taken from its own menu
+// (the local API's TakeScreenshot) looks at the word, and is black without it.
 
 #pragma once
 

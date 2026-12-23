@@ -5,7 +5,7 @@ turned on and gives that up when the last one is turned off (ViewRootImpl's
 AccessibilityInteractionConnectionManager), and AccessibilityWindowManager numbers it anew each
 time it registers. DSA's agent has its accessibility service on only while a host client reads
 an app, so the same button of the same window had another node ID (window ID and view ID) each
-time an AI agent looked.
+time a client looked.
 
 The manager now keeps the ID it gave a window by the window's token, in a map that holds the
 token weakly: the window manager holds the token for as long as the window exists, so the entry

@@ -1,6 +1,6 @@
 Subject: SurfaceFlinger: tell the composer which layers are secure
 
-DSA hands an AI agent a picture of an app's window, taken from the frame the host shows, and a
+DSA's local API gives a picture of an app's window, taken from the frame the host shows, and a
 window with FLAG_SECURE gives a black one, as in Android's own screenshots. Only SurfaceFlinger
 knows, for the very frame it presents, whether a layer in it is secure: the window manager's flag
 reaches the host by another way than the frames, before or after them, and does not cover a secure

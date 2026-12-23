@@ -2,7 +2,8 @@
 (Android 16 0010, Android 17 0011).
 
 The hwcomposer posts a frame with a secure layer to another display than one without
-(dsx/hal/graphics/include/dsx_display_id.h), and an AI agent's picture of such a frame is black.
+(dsx/hal/graphics/include/dsx_display_id.h), and the local API's picture of such a frame is
+black.
 Whether the patch applies to the pinned source, in order, is checked by
 .github/scripts/framework/check-patches.sh in the framework build; these tests check what it
 changes."""
