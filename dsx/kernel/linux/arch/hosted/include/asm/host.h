@@ -63,6 +63,13 @@ struct hosted_left {
 #define HOSTED_PASS_IOCTL	32UL
 
 /*
+ * What pass_narrow sends here besides the calls it names: every call, or on that thread those
+ * that name a time on the monotonic clock (reading it, and waiting on a futex until a time).
+ */
+#define HOSTED_NARROW_ALL	1UL
+#define HOSTED_NARROW_MONOTONIC	2UL
+
+/*
  * What the host says of a file. The id and the moment it was made name it while it exists. A
  * host that never gives an id twice says 0 for the moment.
  */

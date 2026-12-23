@@ -307,6 +307,7 @@ pub trait Process: Send + Sync + 'static {
         _thread: &Channel,
         _narrowed: &[u64; NARROWED_WORDS],
         _all: bool,
+        _monotonic: bool,
         _all_threads: bool,
     ) {
     }
@@ -643,6 +644,37 @@ impl<H: Host> Guests<H> {
     /// The thread, and the space it is of.
     fn thread(&self, thread: u64) -> Option<Known<H::Process>> {
         self.held().threads.get(&thread).cloned()
+    }
+
+    /// Has guest thread `thread`, in a call the kernel carries out, do what `reply` says and say
+    /// what came of it, which [`Spaces::called`] takes. 1 when it is let go meanwhile, 0 when its
+    /// answer waits on the channel.
+    fn away_with(&self, thread: u64, reply: Reply) -> i64 {
+        let Some((_, known)) = self.thread(thread) else {
+            return GONE;
+        };
+        let known = locked(&known);
+        let Some(place) = known.place else {
+            return GONE;
+        };
+        if self.host.runs_free() {
+            // Kept before the thread can ask, so its bell finds it.
+            locked(&self.aways.held).threads.insert(
+                thread,
+                Away {
+                    channel: known.channel.clone(),
+                    guest: known.guest.clone(),
+                    place,
+                    task: None,
+                    asked: false,
+                },
+            );
+            known.channel.let_go(reply);
+            1
+        } else {
+            known.channel.reply(reply);
+            0
+        }
     }
 
     /// The process of the space `space`, once it has one.
@@ -2228,37 +2260,28 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn call_away(&self, thread: u64, number: u64, arguments: [u64; 6]) -> i64 {
-        let Some((_, known)) = self.thread(thread) else {
-            return GONE;
-        };
-        let known = locked(&known);
-        let Some(place) = known.place else {
-            return GONE;
-        };
-        let call = Reply::Host(dsx_syscall::Call {
+        let call = dsx_syscall::Call {
             number,
             arguments,
             next: 0,
-        });
-        if self.host.runs_free() {
-            // Kept before the thread can ask, so its bell finds it.
-            locked(&self.aways.held).threads.insert(
-                thread,
-                Away {
-                    channel: known.channel.clone(),
-                    guest: known.guest.clone(),
-                    place,
-                    task: None,
-                    asked: false,
-                },
-            );
-            known.channel.let_go(call);
-            1
-        } else {
-            // Its answer waits on the channel for `called`.
-            known.channel.reply(call);
-            0
-        }
+        };
+        self.away_with(thread, Reply::Host(call))
+    }
+
+    fn futex_away(
+        &self,
+        thread: u64,
+        number: u64,
+        arguments: [u64; 6],
+        place: u64,
+        until: [u64; 2],
+    ) -> i64 {
+        let call = dsx_syscall::Call {
+            number,
+            arguments,
+            next: 0,
+        };
+        self.away_with(thread, Reply::Wait { call, place, until })
     }
 
     fn called(&self, thread: u64) -> i64 {
@@ -2314,11 +2337,13 @@ impl<H: Host> Spaces for Guests<H> {
         thread: u64,
         narrowed: &[u64; NARROWED_WORDS],
         all: bool,
+        monotonic: bool,
         all_threads: bool,
     ) {
         if let Some((_, known)) = self.thread(thread) {
             let known = locked(&known);
-            (known.guest).pass_narrow(&known.channel, narrowed, all, all_threads);
+            let threads = all_threads;
+            (known.guest).pass_narrow(&known.channel, narrowed, all, monotonic, threads);
         }
     }
 

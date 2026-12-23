@@ -327,6 +327,7 @@
 #define TIME_LOCK	0
 #define TIME_LAST	8
 #define TIME_BEFORE	16
+#define TIME_WORD	24		/* a futex, which stays 0 */
 /* The thirty-second check: how many elements the map gets, and the bytes of each. */
 #define LARGE_ELEMENTS	64
 #define LARGE_SIZE	4000
@@ -355,6 +356,7 @@
 #define TIOCGPTN	0x80045430
 #define FUTEX_WAIT	0
 #define FUTEX_WAKE	1
+#define FUTEX_WAIT_BITSET 9
 #define FUTEX_WAKE_OP	5
 #define FUTEX_PRIVATE	128
 /* For FUTEX_WAKE_OP: add 1 to the word. */
@@ -7902,7 +7904,33 @@ time_mover:
 	movl	$7, %r14d
 	jmp	time_child_ends
 
-/* Makes a time namespace whose clock is ahead, and a process in it, which looks. */
+/*
+ * Waits on the futex at TIME_WORD of the page at r13 until rax nanoseconds of the process's own
+ * monotonic clock, and leaves what the call returned in rax.
+ */
+time_waits:
+	subq	$24, %rsp
+	xorl	%edx, %edx
+	movl	$1000000000, %ecx
+	divq	%rcx
+	movq	%rax, (%rsp)
+	movq	%rdx, 8(%rsp)
+	movl	$202, %eax		/* futex */
+	leaq	TIME_WORD(%r13), %rdi
+	movl	$FUTEX_WAIT_BITSET, %esi
+	xorl	%edx, %edx
+	movq	%rsp, %r10
+	xorl	%r8d, %r8d
+	movl	$-1, %r9d
+	syscall
+	addq	$24, %rsp
+	ret
+
+/*
+ * Makes a time namespace whose clock is ahead, and a process in it, which looks. The one in it
+ * then waits on a futex until a time of its clock, which comes when that clock says so, and until
+ * one far off, from which this process wakes it: one outside the namespace.
+ */
 time_namespace:
 	movl	$1, %r14d
 	movl	$272, %eax		/* unshare */
@@ -7947,10 +7975,45 @@ time_namespace:
 	movl	$5, %r14d
 	call	time_between
 	jc	time_child_ends
+	movl	$6, %r14d
+	call	time_inside
+	leaq	10000000(%rax), %r15
+	movq	%r15, %rax
+	call	time_waits
+	cmpq	$-110, %rax		/* ETIMEDOUT */
+	jne	time_child_ends
+	call	time_inside
+	cmpq	%r15, %rax
+	jl	time_child_ends
+	movl	$8, %r14d
+	call	time_inside
+	movabsq	$60000000000, %rcx
+	addq	%rcx, %rax
+	call	time_waits
+	testq	%rax, %rax
+	jnz	time_child_ends
 	movl	$7, %r14d
 	jmp	time_child_ends
 1:	movq	%rax, %r14
-	movl	$0, child_status(%rip)
+	/* Until a wake finds it, or twenty seconds went by: it then says itself that none did. */
+	movl	$20000, %r15d
+2:	movl	$202, %eax		/* futex */
+	leaq	TIME_WORD(%r13), %rdi
+	movl	$FUTEX_WAKE, %esi
+	movl	$1, %edx
+	syscall
+	cmpq	$1, %rax
+	je	3f
+	pushq	$1000000
+	pushq	$0
+	movl	$35, %eax		/* nanosleep */
+	movq	%rsp, %rdi
+	xorl	%esi, %esi
+	syscall
+	addq	$16, %rsp
+	decl	%r15d
+	jnz	2b
+3:	movl	$0, child_status(%rip)
 	call	await
 	movl	%eax, %r14d
 	shrl	$8, %r14d

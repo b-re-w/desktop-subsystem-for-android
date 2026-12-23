@@ -716,11 +716,13 @@ impl crate::guests::Process for Guest {
         thread: &Channel,
         narrowed: &[u64; dsx_kernel::spaces::NARROWED_WORDS],
         all: bool,
+        monotonic: bool,
         all_threads: bool,
     ) {
         thread.reply(Reply::Narrow {
             calls: *narrowed,
             all,
+            monotonic,
             all_threads,
         });
         done(thread);

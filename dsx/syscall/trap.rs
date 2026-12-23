@@ -34,6 +34,9 @@ pub trait Thread {
     /// Makes `call` on the host, from the process's own code, and returns what the host's kernel
     /// returned: a value, or an error's number negated.
     fn host(&mut self, call: &Call) -> u64;
+    /// Makes the futex call `call` on the host ([`Reply::Wait`]) and returns as [`Thread::host`]
+    /// does, with EINTR when the kernel wanted the thread meanwhile.
+    fn wait(&mut self, call: &Call, place: u64, until: [u64; 2]) -> u64;
     /// Takes the descriptor that comes next over the process's socket to the kernel's process
     /// and puts it at `number`, as [`Thread::host`] returns.
     fn take_descriptor(&mut self, number: u64) -> u64;
@@ -126,12 +129,20 @@ pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Reques
                 return After::Run;
             }
             Reply::Host(call) => Request::Done(thread.host(&call)),
+            Reply::Wait { call, place, until } => Request::Done(thread.wait(&call, place, until)),
             Reply::TakeDescriptor { number } => Request::Done(thread.take_descriptor(number)),
             Reply::Narrow {
                 calls,
                 all,
+                monotonic,
                 all_threads,
-            } => Request::Done(thread.narrow(&Narrowed::from_words(calls, all), all_threads)),
+            } => {
+                let mut narrowed = Narrowed::from_words(calls, all);
+                if monotonic {
+                    narrowed.add_monotonic();
+                }
+                Request::Done(thread.narrow(&narrowed, all_threads))
+            }
             // Threads start, and names and proxies are answered, through the process's control
             // channel, never through a thread's own.
             Reply::Spawn(_) | Reply::Names(_) | Reply::Proxy(_) | Reply::Release(_) => {

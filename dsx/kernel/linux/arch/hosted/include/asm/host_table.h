@@ -545,10 +545,11 @@ struct hosted_host {
 	unsigned long (*pass_judge)(const unsigned long *program, unsigned long length, unsigned long *narrowed);
 	/*
 	 * Guest thread `thread`, and with `all_threads` every thread of its process, sends the calls
-	 * `narrowed` names (HOSTED_NARROWED_WORDS words, as pass_judge says them), and with `all` every
-	 * call, to this kernel from before it runs on. A thread never sends fewer than it did.
+	 * `narrowed` names (HOSTED_NARROWED_WORDS words, as pass_judge says them), and those `ways`
+	 * names (HOSTED_NARROW_*), to this kernel from before it runs on. A thread never sends fewer
+	 * than it did.
 	 */
-	void (*pass_narrow)(unsigned long thread, const unsigned long *narrowed, unsigned long all, unsigned long all_threads);
+	void (*pass_narrow)(unsigned long thread, const unsigned long *narrowed, unsigned long ways, unsigned long all_threads);
 	/*
 	 * Where guest thread `thread`'s id is cleared when the thread ends (set_tid_address and
 	 * CLONE_CHILD_CLEARTID), 0 for nowhere. The kernel clears it, and the host then wakes whoever
@@ -784,6 +785,15 @@ struct hosted_host {
 	 * none.
 	 */
 	unsigned long host_clock;
+	/*
+	 * Guest thread `thread`, in a system call the kernel carries out, makes the futex call `number`
+	 * with the 6 `arguments` on the host itself, in the queues its passed calls wait in and wake. The
+	 * argument `place` is to point at the time `until`, 2 words, seconds and nanoseconds on the
+	 * host's clock; with `place` 6 the call is made as it is. It returns as device_start does, and
+	 * device_called says what the call returned: a negative error number, that of EINTR when
+	 * guest_take ended the wait. Only where some calls pass (passes).
+	 */
+	long (*futex_start)(unsigned long thread, unsigned long number, const unsigned long *arguments, unsigned long place, const unsigned long *until);
 };
 
 #endif

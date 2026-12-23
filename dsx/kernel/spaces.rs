@@ -344,6 +344,21 @@ pub trait Spaces: Sync {
         NOT_SUPPORTED
     }
 
+    /// As [`Spaces::call_away`], for a call on a futex that the kernel took from the thread, in the
+    /// host's own queues, which hold every waiter. Its argument `place` is to point at the time
+    /// `until`, in seconds and nanoseconds, kept where the host has room for it; with `place` 6
+    /// the call has none. [`Spaces::take`] ends the wait, and the call has then failed with EINTR.
+    fn futex_away(
+        &self,
+        _thread: u64,
+        _number: u64,
+        _arguments: [u64; 6],
+        _place: u64,
+        _until: [u64; 2],
+    ) -> i64 {
+        NOT_SUPPORTED
+    }
+
     /// What the call that [`Spaces::call_away`] had guest thread `thread` make returned, as a
     /// raw system call returns it. Called once the thread asked.
     fn called(&self, _thread: u64) -> i64 {
@@ -385,11 +400,14 @@ pub trait Spaces: Sync {
 
     /// Guest thread `thread`, and with `all_threads` every thread of its process, sends the
     /// calls `narrowed` names, and with `all` every call, to the kernel from before it runs on.
+    /// With `monotonic` the thread, and never its process with it, also sends those that name a
+    /// time on the monotonic clock.
     fn pass_narrow(
         &self,
         _thread: u64,
         _narrowed: &[u64; NARROWED_WORDS],
         _all: bool,
+        _monotonic: bool,
         _all_threads: bool,
     ) {
     }

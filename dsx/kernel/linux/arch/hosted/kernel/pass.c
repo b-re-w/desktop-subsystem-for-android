@@ -26,7 +26,8 @@
  * system calls, and its own seccomp filters for the calls they may refuse (pass_judge says
  * which). A process in a time namespace of its own has another monotonic clock than the host, so
  * its calls that read that clock, and those that wait on a futex until a time on it, come here
- * too, and with them every other call on a futex, so that one queue holds all who wait.
+ * too. A call on a futex that came here goes on in the host's queues all the same, so that one
+ * queue holds all who wait (pass_here.c).
  * The descriptor table is the process's, and the futex queues, the monotonic clock and
  * the scheduler are the host's, so no fact has two owners.
  */
@@ -498,7 +499,7 @@ static void narrow(unsigned long *narrowed, bool all, bool all_threads)
 		}
 		rcu_read_unlock();
 	}
-	hosted_host->pass_narrow(thread->guest, narrowed, all, all_threads);
+	hosted_host->pass_narrow(thread->guest, narrowed, all ? HOSTED_NARROW_ALL : 0, all_threads);
 }
 
 /*
@@ -614,26 +615,6 @@ static bool in_time_namespace(void)
 #endif
 }
 
-/* The calls whose times are the host's, which are not those of a time namespace. */
-static const unsigned int timed[] = {
-	__NR_clock_gettime, __NR_futex, __NR_futex_waitv,
-	__NR_futex_wake, __NR_futex_wait, __NR_futex_requeue,
-};
-
-/*
- * The process went into a time namespace, which every thread of it is then in. The host is told
- * of these calls with all the others the thread sends here.
- */
-static void narrow_timed(struct thread_struct *thread)
-{
-	unsigned int at;
-
-	for (at = 0; at < ARRAY_SIZE(timed); at++)
-		__set_bit(timed[at], thread->pass_narrowed);
-	thread->pass_timed = true;
-	thread->pass_told = false;
-}
-
 /* Each time before the thread runs its code: what it was given still holds, or it goes. */
 void hosted_pass_enter(void)
 {
@@ -653,15 +634,20 @@ void hosted_pass_enter(void)
 		thread->pass_told = true;
 		narrow(none, true, false);
 	}
-	if (!thread->pass_timed && in_time_namespace())
-		narrow_timed(thread);
+	/* Every thread of a process that went into a time namespace is in it, and comes by here. */
+	if (!thread->pass_timed && in_time_namespace()) {
+		thread->pass_timed = true;
+		thread->pass_told = false;
+	}
 	/* A new host thread has none of the narrowing its filters ask for. */
 	if (!thread->pass_told) {
+		unsigned long ways = (thread->pass_all ? HOSTED_NARROW_ALL : 0) |
+				     (thread->pass_timed ? HOSTED_NARROW_MONOTONIC : 0);
+
 		thread->pass_told = true;
-		if (thread->pass_all ||
-		    memchr_inv(thread->pass_narrowed, 0, sizeof(thread->pass_narrowed)))
-			hosted_host->pass_narrow(thread->guest, thread->pass_narrowed,
-						 thread->pass_all, false);
+		if (ways || memchr_inv(thread->pass_narrowed, 0, sizeof(thread->pass_narrowed)))
+			hosted_host->pass_narrow(thread->guest, thread->pass_narrowed, ways,
+						 false);
 	}
 	tid = (unsigned long)current->clear_child_tid;
 	if (tid != thread->pass_tid) {

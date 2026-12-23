@@ -18,7 +18,7 @@
 #
 # Lines:
 #   # ...                                 a note for this file only
-#   NAME X86_64 ARM64 ROUTE [waits] [if WHEN]
+#   NAME X86_64 ARM64 ROUTE [waits] [if WHEN] [; monotonic if WHEN]
 #                                         one call
 #
 # NAME is the call's name in the kernel's tables. X86_64 and ARM64 are its numbers on each
@@ -43,6 +43,9 @@
 #   argN == V               all 64 bits of argument N are V
 #   argN != V               all 64 bits of argument N are not V
 # A call whose WHEN does not hold goes to the guest's kernel.
+#
+# monotonic says when the call names a time on the monotonic clock: a program in a time namespace
+# of the guest's has another such clock than the host, so there the guest's kernel takes the call.
 
 # Reads and writes of an opened stream: a socket, a pipe, a device. A regular file is never
 # passed for these, because they use the file's position, which the guest's kernel keeps.
@@ -74,10 +77,13 @@ ioctl         16   29   fd 0 ioctl waits
 # The host's futex queues: every wait and wake on a word of the process's memory, so that one
 # queue holds all of a word's waiters and a wake always finds them. Not the calls that read a
 # thread's id out of the word (the PI ones: 6, 7, 8, 11, 12 and 13), whose ids are the guest's.
-futex         202  98   host waits  if arg1 & 0x7f in 0,1,3,4,5,9,10
-futex_waitv   449  449  host waits
+# A wait until a time of the monotonic clock is FUTEX_WAIT_BITSET (9) without FUTEX_CLOCK_REALTIME
+# (0x100), and the two newer waits with clock 1. In a time namespace the guest's kernel takes it,
+# turns the time into the host's and has the host's kernel wait after all, in the same queue.
+futex         202  98   host waits  if arg1 & 0x7f in 0,1,3,4,5,9,10 ; monotonic if arg1 & 0x17f in 9 & arg3 != 0
+futex_waitv   449  449  host waits  ; monotonic if arg3 != 0 & arg4 in 1
 futex_wake    454  454  host
-futex_wait    455  455  host waits
+futex_wait    455  455  host waits  ; monotonic if arg4 != 0 & arg5 in 1
 futex_requeue 456  456  host
 
 # The host's own restarts. A timed wait of the host's that the guest's kernel broke off goes on
@@ -90,7 +96,7 @@ restart_syscall 219 128 host
 # processor time and the time since boot are the guest's own. Setting the wall clock never
 # passes (NEVER in pass.rs). The time zone gettimeofday also gives is the one settimeofday set in
 # the guest's kernel, so a call that asks for it goes there.
-clock_gettime 228  113  host  if arg0 in 0,1,5,6
+clock_gettime 228  113  host  if arg0 in 0,1,5,6 ; monotonic if arg0 in 1,6
 clock_getres  229  114  host  if arg0 in 0,1,5,6
 gettimeofday  96   169  host  if arg1 == 0
 time          201  -    host

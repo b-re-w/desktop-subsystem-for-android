@@ -102,7 +102,7 @@ struct thread_struct {
 	unsigned long pass_narrowed[HOSTED_NARROWED_WORDS];
 	bool pass_all;
 	bool pass_told;
-	/* The calls that read the host's monotonic clock are among them: a time namespace's. */
+	/* The thread is in a time namespace: its calls that name a time on its clock come here. */
 	bool pass_timed;
 	/* Where the host was told that the thread's id is cleared when it ends. */
 	unsigned long pass_tid;

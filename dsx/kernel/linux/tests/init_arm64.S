@@ -453,6 +453,7 @@
 #define TIOCGPTN	0x80045430
 #define FUTEX_WAIT	0
 #define FUTEX_WAKE	1
+#define FUTEX_WAIT_BITSET 9
 #define FUTEX_WAKE_OP	5
 #define FUTEX_PRIVATE	128
 /* For FUTEX_WAKE_OP: add 1 to the word. */
@@ -621,6 +622,7 @@
 #define TIME_LOCK	0
 #define TIME_LAST	8
 #define TIME_BEFORE	16
+#define TIME_WORD	24		/* a futex, which stays 0 */
 #define MAP_SHARED	0x1
 #define MAP_PRIVATE	0x2
 /* The nineteenth check's long file, how much of it the host shows at once, and its rounds. */
@@ -8766,7 +8768,11 @@ time_mover:
 	mov	w24, #7
 	b	time_child_ends
 
-/* Makes a time namespace whose clock is ahead, and a process in it, which looks. */
+/*
+ * Makes a time namespace whose clock is ahead, and a process in it, which looks. The one in it
+ * then waits on a futex until a time of its clock, which comes when that clock says so, and until
+ * one far off, from which this process wakes it: one outside the namespace.
+ */
 time_namespace:
 	mov	w24, #1
 	mov	x0, #CLONE_NEWTIME
@@ -8806,13 +8812,65 @@ time_namespace:
 	mov	w24, #5
 	bl	time_between
 	cbnz	x0, time_child_ends
+	mov	w24, #6
+	bl	time_inside
+	ldr	x9, =10000000
+	add	x25, x0, x9
+	mov	x0, x25
+	bl	time_waits
+	cmn	x0, #110		/* ETIMEDOUT */
+	b.ne	time_child_ends
+	bl	time_inside
+	cmp	x0, x25
+	b.lt	time_child_ends
+	mov	w24, #8
+	bl	time_inside
+	ldr	x9, =60000000000
+	add	x0, x0, x9
+	bl	time_waits
+	cbnz	x0, time_child_ends
 	mov	w24, #7
 	b	time_child_ends
 1:	mov	x24, x0
-	str_at	wzr, child_status
+	/* Until a wake finds it, or twenty seconds went by: it then says itself that none did. */
+	mov	w25, #20000
+2:	add	x0, x23, #TIME_WORD
+	mov	x1, #FUTEX_WAKE
+	mov	x2, #1
+	call_kernel futex
+	cmp	x0, #1
+	b.eq	3f
+	ldr	x9, =1000000
+	stp	xzr, x9, [sp, #-16]!
+	mov	x0, sp
+	mov	x1, #0
+	call_kernel nanosleep
+	add	sp, sp, #16
+	subs	w25, w25, #1
+	b.ne	2b
+3:	str_at	wzr, child_status
 	bl	await
 	lsr	w24, w0, #8
 	b	time_child_ends
+
+/*
+ * Waits on the futex at TIME_WORD of the page at x23 until x0 nanoseconds of the process's own
+ * monotonic clock, and leaves what the call returned in x0.
+ */
+time_waits:
+	ldr	x10, =1000000000
+	udiv	x9, x0, x10
+	msub	x10, x9, x10, x0
+	stp	x9, x10, [sp, #-16]!
+	add	x0, x23, #TIME_WORD
+	mov	x1, #FUTEX_WAIT_BITSET
+	mov	x2, #0
+	mov	x3, sp
+	mov	x4, #0
+	mov	x5, #0xffffffff
+	call_kernel futex
+	add	sp, sp, #16
+	ret
 
 /* Waits for process x24 to stop or end; its status goes to w0. */
 await:

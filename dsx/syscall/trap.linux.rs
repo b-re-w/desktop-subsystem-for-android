@@ -21,6 +21,13 @@
 //! kernel for the thread's first registers. When the kernel ends the thread, the handler puts back
 //! the registers [`enter`] had and returns there.
 
+#[cfg(target_arch = "x86_64")]
+#[path = "open_call.linuxX64.rs"]
+mod open_call;
+#[cfg(target_arch = "aarch64")]
+#[path = "open_call.linuxArm64.rs"]
+mod open_call;
+
 use super::{carry_out, After, Thread};
 use crate::channel::{Call, Channel, Frame, Request, Socket, OWN_DESCRIPTOR};
 use crate::pass::{
@@ -579,6 +586,24 @@ impl Thread for Trapped<'_> {
         unsafe { raw(call.number, call.arguments) }
     }
 
+    fn wait(&mut self, call: &Call, place: u64, until: [u64; 2]) -> u64 {
+        // A `timespec` of the host's: two words of 64 bits, which the call reads as it begins.
+        let mut words = [0; 7];
+        words[0] = call.number;
+        words[1..].copy_from_slice(&call.arguments);
+        if let Some(argument) = usize::try_from(place)
+            .ok()
+            .and_then(|at| words[1..].get_mut(at))
+        {
+            *argument = until.as_ptr() as u64;
+        }
+        // Every signal is held off again after the call, as in the whole handler.
+        let masks = [!(1 << (self.process.kick - 1)), !0];
+        // SAFETY: the words and the time live until the call returned, and the handler's own
+        // stack has room for the kick's, which finds the thread there and touches nothing else.
+        unsafe { open_call::dsx_open_call(words.as_ptr(), masks.as_ptr()) }
+    }
+
     fn take_descriptor(&mut self, number: u64) -> u64 {
         let own_from = self.process.own_from;
         // SAFETY: the socket is the process's own to the kernel's process.
@@ -889,6 +914,11 @@ extern "C" fn on_sigsys(_signal: i32, info: *mut libc::siginfo_t, context: *mut 
 }
 
 extern "C" fn on_kick(_signal: i32, _info: *mut libc::siginfo_t, context: *mut libc::c_void) {
+    // Before anything of the thread's is looked at: its handler below this one is using it.
+    // SAFETY: the handler's own frame.
+    if open_call::kicked(unsafe { &mut *context.cast::<libc::ucontext_t>() }) {
+        return;
+    }
     let Some(process) = Process::get() else {
         return;
     };

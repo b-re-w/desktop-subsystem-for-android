@@ -339,6 +339,7 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
                                 kernel.reply(Reply::Narrow {
                                     calls,
                                     all: false,
+                                    monotonic: false,
                                     all_threads: false,
                                 });
                                 let Some(Request::Done(narrow)) = kernel.next() else {
@@ -398,4 +399,133 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
     assert_eq!(shared.get(13), 0, "the descriptor was not taken");
     assert_eq!(shared.get(14), 0, "the filter was not added");
     assert_eq!(shared.get(15), 1, "the descriptor is not at 9");
+}
+
+/// The time on the host's monotonic clock `later` nanoseconds from now, in seconds and
+/// nanoseconds.
+fn monotonic(later: u64) -> [u64; 2] {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the call fills the structure.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+    let nanoseconds = now.tv_nsec as u64 + later;
+    [
+        now.tv_sec as u64 + nanoseconds / 1_000_000_000,
+        nanoseconds % 1_000_000_000,
+    ]
+}
+
+#[test]
+fn fr49_a_futex_call_the_guest_kernel_took_waits_in_the_hosts_queue_and_a_stop_ends_it() {
+    const FUTEX: u64 = 202;
+    const WAIT_BITSET: u64 = 9;
+    const LATER: u64 = 3_600_000_000_000;
+    const ROUNDS: usize = 200;
+    let failed = |error: i32| (-i64::from(error)) as u64;
+    let shared = Shared::new();
+    let status = in_child(|| {
+        let code = map_at(CODE_AT, 4096, true);
+        // mov eax, getpid; syscall; mov eax, exit; syscall; ud2
+        let bytes = [
+            &[0xb8, GETPID as u8, 0, 0, 0, 0x0f, 0x05][..],
+            &[0xb8, EXIT as u8, 0, 0, 0, 0x0f, 0x05, 0x0f, 0x0b][..],
+        ]
+        .concat();
+        // SAFETY: the page is the child's own and large enough.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), code, bytes.len()) };
+        map_at(STACK_AT, STACK_LEN, false);
+        // The word nobody ever changes from 0.
+        let word = map_at(0x3800_0000, 4096, false) as u64;
+        let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096), false);
+        let channel = Channel::create(Channel::SPIN).unwrap();
+        // SAFETY: a new descriptor of the channel's file, which the kernel's end owns.
+        let kernel = unsafe {
+            let file = libc::fcntl(channel.handles()[0] as i32, libc::F_DUPFD_CLOEXEC, 100);
+            assert!(file >= 100);
+            Channel::open([file as usize, usize::MAX, usize::MAX], Channel::SPIN).unwrap()
+        };
+        trap::prepare(Setup {
+            list: List::first(),
+            host: HOST,
+            descriptors: table,
+            socket: -1,
+            memory: &NO_MEMORY,
+        })
+        .unwrap();
+        let shared = shared.0 as u64;
+        let kernel = std::thread::spawn(move || {
+            let shared = Shared(shared as *mut u64);
+            let Some(Request::Start { place }) = kernel.next() else {
+                panic!("the thread did not start");
+            };
+            let mut frame: Frame = [0; FRAME];
+            frame[4] = STACK_AT + STACK_LEN as u64;
+            frame[FRAME_RIP] = CODE_AT;
+            frame[FRAME_RFLAGS] = 0x202;
+            kernel.reply(Reply::SetFrame(frame));
+            let Some(Request::Syscall(Call { number: GETPID, .. })) = kernel.next() else {
+                panic!("the thread made no call");
+            };
+            let wait = |value: u64, until: [u64; 2]| Reply::Wait {
+                call: Call {
+                    number: FUTEX,
+                    arguments: [word, WAIT_BITSET, value, 0, 0, u64::from(u32::MAX)],
+                    next: 0,
+                },
+                place: 3,
+                until,
+            };
+            let done = || match kernel.next() {
+                Some(Request::Done(result)) => result,
+                other => panic!("the thread said {other:?} of its wait"),
+            };
+            // The word holds something else, and the time comes.
+            kernel.reply(wait(1, monotonic(LATER)));
+            shared.set(0, done());
+            kernel.reply(wait(0, monotonic(1_000_000)));
+            shared.set(1, done());
+            // A stop finds the thread before its wait, in it, or on the way back: it ends every
+            // one, at whichever moment it comes.
+            for round in 0..ROUNDS {
+                kernel.reply(wait(0, monotonic(LATER)));
+                for _ in 0..round * 50 {
+                    std::hint::spin_loop();
+                }
+                // SAFETY: plain values: the guest thread, which the channel keeps.
+                unsafe {
+                    libc::syscall(libc::SYS_tgkill, libc::getpid(), place, trap::kick_signal())
+                };
+                shared.set(2, shared.get(2) + u64::from(done() == failed(libc::EINTR)));
+            }
+            // A wake of another thread's, made as a passed call is, finds it.
+            kernel.reply(wait(0, monotonic(LATER)));
+            // SAFETY: a wake changes no memory.
+            while unsafe { libc::syscall(libc::SYS_futex, word, libc::FUTEX_WAKE, 1) } != 1 {
+                std::thread::yield_now();
+            }
+            shared.set(3, done());
+            kernel.reply(Reply::Return(1));
+            loop {
+                match kernel.next() {
+                    Some(Request::Syscall(Call { number: EXIT, .. })) => break,
+                    // A stop that came as a wait was over anyway.
+                    Some(Request::Stopped) => kernel.reply(Reply::Resume),
+                    other => panic!("the thread said {other:?} at its end"),
+                }
+            }
+            kernel.reply(Reply::End);
+            shared.set(4, 1);
+        });
+        let after = trap::enter(channel, THREAD_HOST_AT);
+        kernel.join().unwrap();
+        assert_eq!(after, trap::After::End);
+    });
+    assert_eq!(status, 0, "the child did not run to its end");
+    assert_eq!(shared.get(0), failed(libc::EAGAIN));
+    assert_eq!(shared.get(1), failed(libc::ETIMEDOUT));
+    assert_eq!(shared.get(2), ROUNDS as u64, "waits that a stop ended");
+    assert_eq!(shared.get(3), 0, "the wake did not find the thread");
+    assert_eq!(shared.get(4), 1);
 }
