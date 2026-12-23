@@ -18,7 +18,7 @@
 //! writes the tree behind its lock and posts to the main thread.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
@@ -659,11 +659,11 @@ fn view_of(this: &AnyObject) -> Option<*const AnyObject> {
     with_window(part_of(this)?.0, |window| window.view)
 }
 
-type Object = unsafe extern "C-unwind" fn(&AnyObject, Sel) -> *mut AnyObject;
-type Flag = unsafe extern "C-unwind" fn(&AnyObject, Sel) -> Bool;
-type Whole = unsafe extern "C-unwind" fn(&AnyObject, Sel) -> isize;
-type Range = unsafe extern "C-unwind" fn(&AnyObject, Sel) -> NSRange;
-type SetFlag = unsafe extern "C-unwind" fn(&AnyObject, Sel, Bool);
+type Object<'a> = unsafe extern "C-unwind" fn(&'a AnyObject, Sel) -> *mut AnyObject;
+type Flag<'a> = unsafe extern "C-unwind" fn(&'a AnyObject, Sel) -> Bool;
+type Whole<'a> = unsafe extern "C-unwind" fn(&'a AnyObject, Sel) -> isize;
+type Range<'a> = unsafe extern "C-unwind" fn(&'a AnyObject, Sel) -> NSRange;
+type SetFlag<'a> = unsafe extern "C-unwind" fn(&'a AnyObject, Sel, Bool);
 
 unsafe extern "C-unwind" fn node_role(this: &AnyObject, _: Sel) -> *mut AnyObject {
     // An element whose node has gone is of no role the client knows.
@@ -1270,7 +1270,7 @@ fn node_class() -> Result<&'static AnyClass, String> {
             let mut b = ClassBuilder::new(&names().class("TaskNode"), superclass)
                 .ok_or("the task node's class is already defined")?;
             for (selector, answer) in [
-                (sel!(accessibilityRole), node_role as Object),
+                (sel!(accessibilityRole), node_role as Object<'_>),
                 (sel!(accessibilitySubrole), node_subrole),
                 (sel!(accessibilityRoleDescription), node_role_description),
                 (sel!(accessibilityLabel), node_label),
@@ -1295,7 +1295,7 @@ fn node_class() -> Result<&'static AnyClass, String> {
                 b.add_method(selector, answer);
             }
             for (selector, answer) in [
-                (sel!(isAccessibilityElement), node_listed as Flag),
+                (sel!(isAccessibilityElement), node_listed as Flag<'_>),
                 (sel!(isAccessibilityEnabled), node_enabled),
                 (sel!(isAccessibilityFocused), node_focused),
                 (sel!(isAccessibilitySelected), node_selected),
@@ -1309,7 +1309,7 @@ fn node_class() -> Result<&'static AnyClass, String> {
                 b.add_method(selector, answer);
             }
             for (selector, answer) in [
-                (sel!(accessibilityRowCount), node_rows as Whole),
+                (sel!(accessibilityRowCount), node_rows as Whole<'_>),
                 (sel!(accessibilityColumnCount), node_columns),
                 (sel!(accessibilityNumberOfCharacters), node_characters),
                 (
@@ -1320,7 +1320,7 @@ fn node_class() -> Result<&'static AnyClass, String> {
                 b.add_method(selector, answer);
             }
             for (selector, answer) in [
-                (sel!(accessibilityRowIndexRange), node_row as Range),
+                (sel!(accessibilityRowIndexRange), node_row as Range<'_>),
                 (sel!(accessibilityColumnIndexRange), node_column),
                 (sel!(accessibilitySelectedTextRange), node_selected_range),
                 (sel!(accessibilityVisibleCharacterRange), node_visible_range),
@@ -1328,7 +1328,10 @@ fn node_class() -> Result<&'static AnyClass, String> {
                 b.add_method(selector, answer);
             }
             for (selector, set) in [
-                (sel!(setAccessibilityFocused:), node_set_focused as SetFlag),
+                (
+                    sel!(setAccessibilityFocused:),
+                    node_set_focused as SetFlag<'_>,
+                ),
                 (sel!(setAccessibilitySelected:), node_set_selected),
                 (sel!(setAccessibilityExpanded:), node_set_expanded),
             ] {
@@ -1380,7 +1383,7 @@ fn scroll_bar_class() -> Result<&'static AnyClass, String> {
             let mut b = ClassBuilder::new(&names().class("TaskScrollBar"), superclass)
                 .ok_or("the task scroll bar's class is already defined")?;
             for (selector, answer) in [
-                (sel!(accessibilityRole), bar_role as Object),
+                (sel!(accessibilityRole), bar_role as Object<'_>),
                 (sel!(accessibilityRoleDescription), bar_role_description),
                 (sel!(accessibilityValue), bar_value),
                 (sel!(accessibilityMinValue), bar_minimum),
@@ -1393,14 +1396,14 @@ fn scroll_bar_class() -> Result<&'static AnyClass, String> {
                 b.add_method(selector, answer);
             }
             for (selector, answer) in [
-                (sel!(isAccessibilityElement), bar_listed as Flag),
+                (sel!(isAccessibilityElement), bar_listed as Flag<'_>),
                 (sel!(isAccessibilityEnabled), node_enabled),
                 (sel!(accessibilityPerformIncrement), bar_forward),
                 (sel!(accessibilityPerformDecrement), bar_back),
             ] {
                 b.add_method(selector, answer);
             }
-            b.add_method(sel!(accessibilityOrientation), bar_orientation as Whole);
+            b.add_method(sel!(accessibilityOrientation), bar_orientation as Whole<'_>);
             b.add_method(
                 sel!(accessibilityFrame),
                 element_frame as unsafe extern "C-unwind" fn(_, _) -> _,
