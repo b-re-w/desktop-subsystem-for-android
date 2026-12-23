@@ -399,6 +399,44 @@ pub fn fragment_json(profiles: &[TerminalProfile]) -> String {
     format!("{{\n  \"profiles\": [\n{}\n  ]\n}}\n", items.join(",\n"))
 }
 
+/// A folder of the host's user that can be shared with the guest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedFolder {
+    /// Its name as the guest shows it.
+    pub name: String,
+    /// Its path on the host.
+    pub host: String,
+    pub sharing: Sharing,
+}
+
+/// Whether the guest can reach a folder now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sharing {
+    On,
+    Off,
+    /// The settings that say so could not be read, and why.
+    Unknown(String),
+}
+
+impl SharedFolder {
+    /// An error unless the folder is shared: a path to one that is not leads nowhere on the
+    /// other side.
+    fn reachable(&self) -> Result<(), String> {
+        match &self.sharing {
+            Sharing::On => Ok(()),
+            Sharing::Off => Err(format!(
+                "sharing is off for the folder {} ({}), so the guest cannot reach it; turn its \
+                 sharing on in the settings first",
+                self.name, self.host
+            )),
+            Sharing::Unknown(why) => Err(format!(
+                "whether the folder {} ({}) is shared with the guest cannot be read: {why}",
+                self.name, self.host
+            )),
+        }
+    }
+}
+
 /// The host's paths a guest path can be reached by.
 #[derive(Debug, Clone, Default)]
 pub struct PathPlaces {
@@ -407,8 +445,8 @@ pub struct PathPlaces {
     /// Where the guest sees the host's shared folders; the first is the one paths are given
     /// in, the others are other names of the same folder.
     pub shared_roots: Vec<String>,
-    /// Each shared folder's name (as the guest shows it) and its path on the host.
-    pub shared: Vec<(String, String)>,
+    /// The folders that can be shared, and whether each one is.
+    pub shared: Vec<SharedFolder>,
     /// The host's path separator.
     pub separator: char,
 }
@@ -441,9 +479,10 @@ pub fn to_guest_path(path: &str, places: &PathPlaces) -> Result<String, String> 
         }
     }
     if let Some(shared_root) = places.shared_roots.first() {
-        for (name, host) in &places.shared {
-            if let Some(rest) = under(&parts, &split_host(host), fold) {
-                let mut guest = format!("{}/{name}", shared_root.trim_end_matches('/'));
+        for folder in &places.shared {
+            if let Some(rest) = under(&parts, &split_host(&folder.host), fold) {
+                folder.reachable()?;
+                let mut guest = format!("{}/{}", shared_root.trim_end_matches('/'), folder.name);
                 for part in rest {
                     guest.push('/');
                     guest.push_str(part);
@@ -469,8 +508,9 @@ pub fn to_host_path(path: &str, places: &PathPlaces) -> Result<String, String> {
         let root: Vec<&str> = prefix.split('/').filter(|p| !p.is_empty()).collect();
         if let Some(rest) = under(&parts, &root, false) {
             if let Some((name, rest)) = rest.split_first() {
-                if let Some((_, host)) = places.shared.iter().find(|(n, _)| n == name) {
-                    let mut host = host.trim_end_matches(['/', '\\']).to_string();
+                if let Some(folder) = places.shared.iter().find(|f| f.name == *name) {
+                    folder.reachable()?;
+                    let mut host = folder.host.trim_end_matches(['/', '\\']).to_string();
                     for part in rest {
                         host.push_str(&sep);
                         host.push_str(part);
@@ -499,7 +539,18 @@ mod tests {
         PathPlaces {
             view_root: Some(r"\\dsx\Android".into()),
             shared_roots: vec!["/sdcard/Host".into(), "/storage/emulated/0/Host".into()],
-            shared: vec![("Documents".into(), r"C:\Users\me\Documents".into())],
+            shared: vec![
+                SharedFolder {
+                    name: "Documents".into(),
+                    host: r"C:\Users\me\Documents".into(),
+                    sharing: Sharing::On,
+                },
+                SharedFolder {
+                    name: "Pictures".into(),
+                    host: r"C:\Users\me\Pictures".into(),
+                    sharing: Sharing::Off,
+                },
+            ],
             separator: '\\',
         }
     }
@@ -669,6 +720,21 @@ mod tests {
             "/data/local/tmp"
         );
         assert!(to_guest_path(r"D:\elsewhere", &p).is_err());
+    }
+
+    #[test]
+    fn fr46_a_folder_whose_sharing_is_off_has_no_path_on_the_other_side() {
+        let mut p = places();
+        for refused in [
+            to_guest_path(r"C:\Users\me\Pictures\a.png", &p),
+            to_host_path("/sdcard/Host/Pictures/a.png", &p),
+        ] {
+            let why = refused.unwrap_err();
+            assert!(why.contains("sharing is off"), "{why}");
+        }
+        p.shared[1].sharing = Sharing::Unknown("no service".into());
+        let why = to_guest_path(r"C:\Users\me\Pictures\a.png", &p).unwrap_err();
+        assert!(why.contains("no service"), "{why}");
     }
 
     #[test]

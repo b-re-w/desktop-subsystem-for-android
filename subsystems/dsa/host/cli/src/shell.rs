@@ -9,13 +9,14 @@
 //! change of the window's size follows to Android as it happens.
 //!
 //! `dsa path <host path>` prints Android's path for a host file; `dsa path -w <Android path>`
-//! prints the host's path for an Android file.
+//! prints the host's path for an Android file. A folder whose sharing is off has no path on
+//! the other side, and the command says so.
 
 use std::io::{IsTerminal, Write};
 use std::time::Duration;
 
 use dsa_host_core::host_api::ShellReply;
-use dsa_host_core::terminal::{self, PathPlaces, ShellSpec};
+use dsa_host_core::terminal::{self, PathPlaces, SharedFolder, Sharing, ShellSpec};
 use dsx_process::console;
 
 /// The exit code for a shell that never ran: the service or Android could not be reached.
@@ -176,6 +177,7 @@ pub fn run_path(args: &[String]) -> i32 {
 fn places() -> PathPlaces {
     use dsx_files::file_share::FOLDERS;
     let folders = user_folders();
+    let sharing = shared_now();
     PathPlaces {
         view_root: view_root(),
         shared_roots: terminal::SHARED_ROOTS
@@ -185,14 +187,38 @@ fn places() -> PathPlaces {
         shared: FOLDERS
             .iter()
             .filter_map(|name| {
-                folders
-                    .as_ref()?
-                    .folder(name)
-                    .map(|path| (name.to_string(), path.display().to_string()))
+                folders.as_ref()?.folder(name).map(|path| SharedFolder {
+                    name: name.to_string(),
+                    host: path.display().to_string(),
+                    sharing: match &sharing {
+                        Ok(on) if on.iter().any(|on| on == name) => Sharing::On,
+                        Ok(_) => Sharing::Off,
+                        Err(why) => Sharing::Unknown(why.clone()),
+                    },
+                })
             })
             .collect(),
         separator: std::path::MAIN_SEPARATOR,
     }
+}
+
+/// The names of the folders the user shares with Android now; none while sharing is off.
+fn shared_now() -> Result<Vec<String>, String> {
+    let mut connector = crate::connector(None)?;
+    let starter = crate::default_starter(None);
+    let settings = crate::connect(
+        &mut *connector,
+        starter.as_deref(),
+        true,
+        Duration::from_secs(10),
+    )?
+    .settings_wire()
+    .map_err(|e| e.to_string())?;
+    Ok(if settings.file_sharing {
+        settings.shared_folders
+    } else {
+        Vec::new()
+    })
 }
 
 /// The folders of the user `dsa` runs as, as the file server finds them.

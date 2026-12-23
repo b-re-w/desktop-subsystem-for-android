@@ -6032,3 +6032,16 @@ fn fr46_dsa_shell_ends_with_the_commands_exit_code_and_works_in_a_pipeline() {
         "a pipe is no terminal"
     );
 }
+
+#[test]
+fn fr46_dsa_path_gives_no_path_for_a_folder_whose_sharing_is_off() {
+    let ((listener, _, _), endpoint) = local_pair();
+    let _service = RunningService::start(listener, Arc::new(FakeAndroids::default()));
+    let shared = "path -w /sdcard/Host/Documents/a.txt";
+
+    dsa(&endpoint, "settings set file-sharing off");
+    let off = dsa_at(&endpoint, shared, b"");
+    assert_eq!(off.status.code(), Some(1));
+    assert!(stderr(&off).contains("sharing is off"), "{}", stderr(&off));
+    assert!(off.stdout.is_empty());
+}
