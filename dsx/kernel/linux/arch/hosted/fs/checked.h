@@ -6,9 +6,12 @@
 #define _HOSTED_CHECKED_H
 
 #include <linux/blk_types.h>
+#include <linux/kconfig.h>
 #include <linux/types.h>
 
 struct checked;
+
+#if IS_BUILTIN(CONFIG_DM_VERITY)
 
 /*
  * The checks of the disk `bdev` when it is one of dm-verity, with the disk that has its pages, in
@@ -26,5 +29,25 @@ struct checked *checked_open(struct block_device *bdev, struct block_device **be
 long checked_pages(struct checked *checked, pgoff_t page, void *address, long count);
 
 void checked_close(struct checked *checked);
+
+#else
+
+/* A kernel without dm-verity has no such disk. */
+static inline struct checked *checked_open(struct block_device *bdev,
+					   struct block_device **behind, const char **why)
+{
+	return NULL;
+}
+
+static inline long checked_pages(struct checked *checked, pgoff_t page, void *address, long count)
+{
+	return count;
+}
+
+static inline void checked_close(struct checked *checked)
+{
+}
+
+#endif
 
 #endif

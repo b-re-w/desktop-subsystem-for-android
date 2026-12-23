@@ -14,7 +14,11 @@ $(obj)/dax-offsets.h: $(obj)/dax-offsets.s FORCE
 targets += dax-offsets.s
 
 ifeq ($(CONFIG_BLK_DEV_LOOP)$(CONFIG_EROFS_FS)$(CONFIG_EXT4_FS),yyy)
-obj-y += loop.o checked.o
+obj-y += loop.o
+# Asks dm-verity's own functions, which the kernel has only with it built in.
+ifeq ($(CONFIG_DM_VERITY),y)
+obj-y += checked.o
+endif
 $(obj)/loop.o: $(obj)/loop-offsets.h
 $(obj)/loop-offsets.h: $(obj)/loop-offsets.s FORCE
 	$(call filechk,offsets,__HOSTED_LOOP_OFFSETS_H__)

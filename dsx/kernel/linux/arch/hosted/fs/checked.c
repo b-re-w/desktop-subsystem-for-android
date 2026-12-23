@@ -17,7 +17,6 @@
 #include <linux/blkdev.h>
 #include <linux/device-mapper.h>
 #include <linux/err.h>
-#include <linux/kconfig.h>
 #include <linux/sched/mm.h>
 #include <linux/slab.h>
 #include <linux/string.h>
@@ -61,8 +60,6 @@ struct checked *checked_open(struct block_device *bdev, struct block_device **be
 	pgoff_t pages = bdev_nr_bytes(bdev) >> PAGE_SHIFT;
 	int held;
 
-	if (!IS_BUILTIN(CONFIG_DM_VERITY))
-		return NULL;
 	md = dm_get_md(bdev->bd_dev);
 	if (!md)
 		return NULL;
