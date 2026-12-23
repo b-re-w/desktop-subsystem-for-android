@@ -43,6 +43,7 @@ pub mod compartment;
 #[cfg(all(target_arch = "aarch64", any(windows, target_os = "macos")))]
 #[path = "compartment_aarch64.rs"]
 pub mod compartment;
+pub mod counter;
 pub mod extended;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
