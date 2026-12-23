@@ -886,11 +886,18 @@ HOSTED_KERNEL_SOURCE_ASSETS = {
     "x86_64": "hosted-kernel-source.tar.gz",
     "arm64": "hosted-kernel-source-arm64.tar.gz",
 }
+# The macOS package's kernel, built with its own patches (dsx/kernel/linux/macos), so with a
+# source of its own.
+MACOS_KERNEL_SOURCE_ASSETS = {"arm64-macos": "hosted-kernel-source-arm64-macos.tar.gz"}
 
 
 def hosted_kernel_source_notice(workspace_dir: Path, arch: str, release_tag: str | None = None) -> str:
     """Where the source of the kernel dsa-kernel.exe runs is: an asset of the release."""
-    asset = HOSTED_KERNEL_SOURCE_ASSETS[arch]
+    macos = arch in MACOS_KERNEL_SOURCE_ASSETS
+    asset = (MACOS_KERNEL_SOURCE_ASSETS if macos else HOSTED_KERNEL_SOURCE_ASSETS)[arch]
+    kernel, program = (("Contents/Resources/kernel/vmlinux in DSA.app", "dsa-kernel") if macos
+                       else ("kernel\\vmlinux", "dsa-kernel.exe"))
+    patches = ", the patches it takes for macOS" if macos else ""
     # The kernel's revision is the shared core's, two folders above the workspace.
     revision_file = workspace_dir.parent.parent / "dsx" / "kernel" / "linux" / "revision"
     revision = "named in dsx/kernel/linux/revision"
@@ -907,15 +914,15 @@ def hosted_kernel_source_notice(workspace_dir: Path, arch: str, release_tag: str
                  f"  on {REPO_URL}/releases")
     return f"""Kernel: where its source is
 
-The kernel (kernel\\vmlinux, for {arch}) is a separate program licensed under the GNU General
-Public License, version 2 (see kernel-GPL-2.0.txt). dsa-kernel.exe loads and runs it as a
+The kernel ({kernel}, for {arch.removesuffix('-macos')}) is a separate program licensed under the GNU General
+Public License, version 2 (see kernel-GPL-2.0.txt). {program} loads and runs it as a
 program of this computer; no DSA program is linked with it.
 
 Its complete corresponding source is published beside it, as
 {where}
 
 The bundle holds Android's common kernel at commit {revision}
-(https://android.googlesource.com/kernel/common), the architecture it runs on and the script
+(https://android.googlesource.com/kernel/common), the architecture it runs on{patches} and the script
 that builds it (dsx/kernel/linux in the source repository), the options Android adds to it,
 the merged configuration the kernel was built with, and how to build it again.
 """
@@ -1147,7 +1154,16 @@ def main():
                         help="the GitHub release this build is published as; the kernel source notice names its asset")
     parser.add_argument("--hosted-kernel", choices=sorted(HOSTED_KERNEL_SOURCE_ASSETS), default=None,
                         help="the processor of the kernel dsa-kernel.exe runs, for a package that carries it rather than the VM's kernel")
+    parser.add_argument("--kernel-notice", choices=sorted(MACOS_KERNEL_SOURCE_ASSETS), default=None,
+                        help="write only this kernel's licence and where its source is into --out-dir")
     args = parser.parse_args()
+
+    if args.kernel_notice:
+        args.out_dir.mkdir(parents=True, exist_ok=True)
+        (args.out_dir / "kernel-GPL-2.0.txt").write_text(KERNEL_GPL_TEXT, encoding="utf-8")
+        (args.out_dir / "kernel-source-offer.txt").write_text(
+            hosted_kernel_source_notice(args.workspace, args.kernel_notice, args.release_tag), encoding="utf-8")
+        return
 
     allow_list = load_deny_allow_list(args.workspace)
     metadata = get_packages_metadata(args.workspace)

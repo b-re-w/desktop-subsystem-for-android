@@ -134,9 +134,14 @@ mod macos {
         println!("image: {}", dir.display());
         println!("kernel: {}", files.kernel.display());
         println!("kernel command line: {}", files.kernel_cmdline);
-        if files.initrd.is_none() {
+        if !files.initrd.as_ref().is_some_and(|initrd| initrd.is_file()) {
             return Err(dsa_host_core::start_failure::no_initrd());
         }
+        match &files.system_disk {
+            Some(disk) if disk.is_file() => Ok(()),
+            Some(disk) => Err(format!("{} is not there", disk.display())),
+            None => Err(format!("the image in {} has no system disk", dir.display())),
+        }?;
         Ok(())
     }
 }

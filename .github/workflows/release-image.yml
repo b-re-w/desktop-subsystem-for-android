@@ -97,7 +97,8 @@
 # (.github/scripts/release/publish-kernel-source.sh), as the x64 installer adds the x86_64 one's
 # (the x86_64 Linux packages') as kernel-source.tar.gz. The Windows installers carry the kernel
 # dsa-kernel.exe runs instead, and add its source as hosted-kernel-source.tar.gz and
-# hosted-kernel-source-arm64.tar.gz; a Development build keeps it in the artifacts that carry the kernel. With the DSA_REPO_GPG_KEY secret the
+# hosted-kernel-source-arm64.tar.gz, and the macOS packages theirs, whose source is
+# hosted-kernel-source-arm64-macos.tar.gz; a Development build keeps it in the artifacts that carry the kernel. With the DSA_REPO_GPG_KEY secret the
 # release then starts "Linux repository release", which signs DSA's Linux package
 # repositories with the new packages; without it the packages register no repository. A
 # development build with an installer keeps the default macOS pair and the Linux packages of
@@ -700,23 +701,25 @@ jobs:
             .scratch/kernel-out/kernel-source.tar.gz
           if-no-files-found: error
 
-  # The kernel the Windows installers carry, which dsa-kernel.exe runs as a program of the
+  # The kernel the Windows installers and the macOS packages carry, which dsa-kernel runs as a program of the
   # computer: the shared core's kernel with Android's options, built from this commit for each
   # processor on a runner of that processor (.github/actions/hosted-kernel). The x64 installer
   # takes hosted-kernel-x86_64 and the ARM64 installer hosted-kernel-arm64, each with its
   # source, which the release publishes beside it (hosted-kernel-source.tar.gz,
-  # hosted-kernel-source-arm64.tar.gz). A Development build builds both too and keeps them as
-  # artifacts. The images, and the macOS and Linux packages, still carry the VM's kernel above.
+  # hosted-kernel-source-arm64.tar.gz). The macOS packages take hosted-kernel-arm64-macos, whose
+  # source is hosted-kernel-source-arm64-macos.tar.gz. A Development build builds both too and keeps them as
+  # artifacts. The images and the Linux packages still carry the VM's kernel above.
   hosted-kernel:
-    name: Build the kernel with Android's options (${{ matrix.arch }})
+    name: Build the kernel with Android's options (${{ matrix.name }})
     needs: channel
     if: ${{ inputs.installer_version != '' || inputs.dev_build }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { arch: x86_64, runner: ubuntu-latest, source: hosted-kernel-source.tar.gz }
-          - { arch: arm64, runner: ubuntu-24.04-arm, source: hosted-kernel-source-arm64.tar.gz }
+          - { name: x86_64, arch: x86_64, runner: ubuntu-latest, source: hosted-kernel-source.tar.gz }
+          - { name: arm64, arch: arm64, runner: ubuntu-24.04-arm, source: hosted-kernel-source-arm64.tar.gz }
+          - { name: arm64-macos, arch: arm64, host: macos, runner: ubuntu-24.04-arm, source: hosted-kernel-source-arm64-macos.tar.gz }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
@@ -726,12 +729,13 @@ jobs:
         uses: ./.github/actions/hosted-kernel
         with:
           arch: ${{ matrix.arch }}
+          host: ${{ matrix.host }}
           out: ${{ github.workspace }}/.scratch/hosted-kernel
           source: ${{ matrix.source }}
 
       - uses: actions/upload-artifact@v4
         with:
-          name: hosted-kernel-${{ matrix.arch }}
+          name: hosted-kernel-${{ matrix.name }}
           path: |
             .scratch/hosted-kernel/vmlinux
             .scratch/hosted-kernel/${{ matrix.source }}
@@ -2209,9 +2213,10 @@ jobs:
   # never stops the Windows installers; the publish job below then names what is missing.
   macos-package:
     name: Build the macOS packages (macos-latest, arm64)
-    needs: [channel, list, published]
+    needs: [channel, hosted-kernel, list, published]
     if: >-
       ${{ !cancelled() && inputs.installer_version != '' && needs.channel.result == 'success' &&
+          needs.hosted-kernel.result == 'success' &&
           (needs.list.result == 'success' || needs.published.result == 'success') &&
           (!inputs.dev_build || needs.published.result == 'success') }}
     runs-on: macos-latest
@@ -2273,12 +2278,20 @@ jobs:
           echo "RENDERER=$PWD/$(dirname "$renderer")" >> "$GITHUB_ENV"
           brew install vulkan-loader molten-vk
 
+      # The kernel Android runs with on a Mac, built by this run, with its source.
+      - name: Take the kernel this run built for macOS
+        uses: actions/download-artifact@v4
+        with:
+          name: hosted-kernel-arm64-macos
+          path: .scratch/hosted-kernel
+
       - name: Build DSA.app, the packages and the disk images
         uses: ./.github/actions/macos-package
         with:
           version: ${{ inputs.installer_version }}
           out: .scratch/macos-package
           cache-key: release-macos-package
+          kernel: .scratch/hosted-kernel/vmlinux
           renderer: ${{ env.RENDERER }}
           preset-majors: ${{ env.PRESET_MAJORS }}
           images: .scratch/macos-images
@@ -2300,7 +2313,9 @@ jobs:
               mv ".scratch/macos-package/DSA-$VERSION-a$major.$kind" "$out/DSA-v$VERSION-a$major-macos-arm64.$kind"
             done
           done
-          # The packages ship the arm64 kernel, so its source goes with them.
+          # The packages ship the kernel Android runs with, and the images in them the arm64
+          # kernel of the VM, so the source of both goes with them.
+          mv .scratch/hosted-kernel/hosted-kernel-source-arm64-macos.tar.gz "$out/"
           mv .scratch/kernel-source/kernel-source-arm64.tar.gz "$out/"
           .github/scripts/release/unix-assets.sh check --version "$VERSION" --macos "$PRESET_MAJORS" "$out"
           # Each disk image holds the package of its name, so the two install the same thing.
@@ -2485,6 +2500,9 @@ jobs:
             --pattern macos-packages --pattern 'linux-packages-*' \
             || echo "::warning::this run kept no macOS or Linux package"
           find .scratch/unix-artifacts -type f \( -name '*.pkg' -o -name '*.dmg' -o -name '*.deb' -o -name '*.rpm' \) \
+            -exec mv {} .scratch/unix-release/ \;
+          # The source of the kernel the macOS packages run Android with.
+          find .scratch/unix-artifacts -type f -name hosted-kernel-source-arm64-macos.tar.gz \
             -exec mv {} .scratch/unix-release/ \;
           # The source of the arm64 kernel, which the macOS and the ARM64 Linux artifacts both
           # carry: one file, since one kernel ships in both.

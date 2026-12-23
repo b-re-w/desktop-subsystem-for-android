@@ -93,6 +93,11 @@ fn fr1_the_packages_configuration_names_its_image_and_takes_updates() {
         config.images_dir.as_deref(),
         Some(Path::new("/Library/Application Support/DSA"))
     );
+    // Android runs with the programs and the kernel the same package installs.
+    let process = config.kernel_process().unwrap();
+    let app = Path::new("/Applications/DSA.app/Contents");
+    assert_eq!(process.program, app.join("MacOS/dsa-kernel"));
+    assert_eq!(process.kernel, app.join("Resources/kernel/vmlinux"));
     let update = config.update.as_ref().unwrap();
     assert!(update.list_url.ends_with("/images-arm64.json"));
     assert_eq!(update.keys().unwrap().len(), 1);
