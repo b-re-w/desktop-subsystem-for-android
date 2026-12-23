@@ -2199,7 +2199,10 @@ kernel_abi! {
 /// CRm * 8 + op2, as it learns them (`crate::ids`), with 0 for what it cannot.
 #[cfg(target_arch = "aarch64")]
 fn processor_ids(ids: *mut u64) -> u64 {
-    let known = crate::ids::read();
+    let mut known = crate::ids::read();
+    if let Some((breakpoints, watchpoints)) = spaces().and_then(|spaces| spaces.breakpoints()) {
+        known[crate::ids::DEBUG] = crate::ids::debug(breakpoints, watchpoints);
+    }
     // SAFETY: the kernel gives room for 64 words of its own, which nothing else uses during
     // the call.
     unsafe { std::ptr::copy_nonoverlapping(known.as_ptr(), ids, known.len()) };
@@ -2389,6 +2392,15 @@ fn guest_keys(thread: u64, keys: *const u64, enabled: u64) -> u64 {
 kernel_abi! {
 fn guest_vector_length() -> u64 {
     spaces().map_or(0, |spaces| spaces.vector_length())
+}
+}
+
+kernel_abi! {
+fn breakpoints() -> u64 {
+    u64::from(!matches!(
+        spaces().and_then(|spaces| spaces.breakpoints()),
+        Some((0, 0))
+    ))
 }
 }
 

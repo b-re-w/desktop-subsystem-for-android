@@ -50,8 +50,8 @@ macro_rules! row {
 ///   process has the keys for addresses off, and the generic key, which cannot be turned off, is
 ///   not said to be there.
 /// - The debug registers (ID_AA64DFR0_EL1). The host's kernel answers the same to every program,
-///   whatever the processor has: how many a debugger gets is asked of it in another way
-///   (`Spaces::breakpoints`).
+///   whatever the processor has. How many a debugger gets it says in another way, which the
+///   register then tells ([`super::debug`]).
 const NOT_GIVEN: [(usize, u64); 3] = [
     (5 * 8, u64::MAX),
     (6 * 8 + 1, 0xff << 4 | 0xff << 24),

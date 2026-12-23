@@ -254,6 +254,12 @@ const FLOATING_POINT_KIND: u64 = 1 << 23;
 /// The end of a single step: the class, and the debug exception's status.
 const STEPPED: u64 = aarch64::EC_STEP << 26 | LONG | 0x22;
 
+/// The classes of the processor's own breakpoints and watchpoints, and the code of the SIGTRAP the
+/// host's kernel raises for one.
+const BREAKPOINT: u64 = 0x30;
+const WATCHPOINT: u64 = 0x34;
+const TRAP_HWBKPT: i32 = 4;
+
 /// The records of a signal's frame begin here in `uc_mcontext`, after its registers and at the next
 /// 16 bytes, and have this much room in it.
 const RESERVED_AT: usize = 288;
@@ -711,6 +717,15 @@ fn exception(
             let kind = FPE_KINDS.iter().find(|(kind, _)| *kind == code);
             let kind = kind.map_or(0, |(_, bit)| FLOATING_POINT_KIND | bit);
             (FLOATING_POINT | kind, pc)
+        }
+        // The address is the breakpoint's, or what was touched for a watchpoint.
+        (libc::SIGTRAP, _) if code == TRAP_HWBKPT => {
+            let class = if address == pc {
+                BREAKPOINT
+            } else {
+                WATCHPOINT
+            };
+            (class << 26 | LONG | 0x22, address & ADDRESS)
         }
         (libc::SIGTRAP, _) => match read(pc) {
             Some(brk) if brk & 0xFFE0_001F == 0xD420_0000 => {

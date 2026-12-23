@@ -73,6 +73,11 @@ pub(crate) fn exception(request: &Request) -> Option<Left> {
     }
 }
 
+/// Whether any breakpoint or watchpoint of these debug registers is on.
+pub(crate) fn debug_any(registers: &[u64; DEBUG_WORDS]) -> bool {
+    registers.chunks_exact(2).any(|pair| pair[1] & 1 != 0)
+}
+
 /// What gives a thread the kernel's debug registers.
 pub(crate) fn debug_reply(registers: [u64; DEBUG_WORDS]) -> Reply {
     Reply::SetDebugPairs(registers)

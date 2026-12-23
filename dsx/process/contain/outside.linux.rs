@@ -17,6 +17,9 @@
 //!   tell the host's service from them by the other end of a connection. It sends the connection
 //!   over the same socket, and this program, outside that namespace, says whether its other end
 //!   is root.
+//! - **A thread's debug registers.** No program inside may trace another, so the guest's kernel has
+//!   no way to give a guest thread a debugger's breakpoints. A process of this program's that joins
+//!   the container's user and PID namespaces may, and reaches the container's threads alone.
 //! - **The desktop's proxy settings.** The desktop keeps them in the user's home or in dconf's
 //!   database, which the container does not hold. This program follows them and keeps them in a
 //!   file of a folder the container is shown, read only, which the guest's processes read for
@@ -30,6 +33,7 @@
 //! namespace.
 
 use super::{served_node, User};
+use crate::debug::{Ask, QUESTION_MOST};
 use dsx_kernel::links::{hear, Hearing};
 use std::ffi::CString;
 use std::io::{Error, Result};
@@ -301,11 +305,12 @@ fn serve_pressure(opener: OwnedFd, process: OwnedFd, group: Option<PathBuf>) -> 
     let host = CString::new(HOST_PRESSURE).map_err(|_| Error::from_raw_os_error(libc::EINVAL))?;
     hear(opener, move |fd: RawFd| {
         loop {
-            let (got, which, given) = asked(fd);
+            let (got, question, given) = asked(fd);
             if got <= 0 {
                 // Nothing more now, or the kernel's process ended.
                 return got < 0 && Error::last_os_error().raw_os_error() == Some(libc::EAGAIN);
             }
+            let which = question[0];
             if which == dsx_kernel::pressure::CHECK_SERVICE {
                 let service = given
                     .as_ref()
@@ -316,6 +321,17 @@ fn serve_pressure(opener: OwnedFd, process: OwnedFd, group: Option<PathBuf>) -> 
             }
             // Only that question comes with a descriptor; one that came with another goes.
             drop(given);
+            if which == dsx_kernel::pressure::DEBUG {
+                let done = match Ask::of(&question[..got as usize]) {
+                    Some((thread, ask)) => debug(fd, process.as_raw_fd(), thread, &ask),
+                    None => Err(Error::from_raw_os_error(libc::EINVAL)),
+                };
+                if let Err(why) = done {
+                    // SAFETY: as above.
+                    unsafe { reply(fd, -1, why.raw_os_error().unwrap_or(libc::EIO)) };
+                }
+                continue;
+            }
             let path = match which {
                 dsx_kernel::pressure::OPEN_GROUP => group.as_ref(),
                 dsx_kernel::pressure::OPEN_HOST => Some(&host),
@@ -335,12 +351,12 @@ fn serve_pressure(opener: OwnedFd, process: OwnedFd, group: Option<PathBuf>) -> 
 }
 
 /// One question of the kernel's process over `socket`: how many bytes came (0 at its end, less
-/// with the host's error), the byte, and the descriptor that came with it, where one did.
-fn asked(socket: RawFd) -> (isize, u8, Option<OwnedFd>) {
-    let mut which = 0u8;
+/// with the host's error), the bytes, and the descriptor that came with them, where one did.
+fn asked(socket: RawFd) -> (isize, [u8; QUESTION_MOST], Option<OwnedFd>) {
+    let mut question = [0u8; QUESTION_MOST];
     let mut part = libc::iovec {
-        iov_base: std::ptr::from_mut(&mut which).cast(),
-        iov_len: 1,
+        iov_base: question.as_mut_ptr().cast(),
+        iov_len: question.len(),
     };
     let mut control = [0u64; 4];
     // SAFETY: a zeroed header is valid; its pointers are set below to this frame's own.
@@ -352,7 +368,7 @@ fn asked(socket: RawFd) -> (isize, u8, Option<OwnedFd>) {
     // SAFETY: every pointer of `message` is to this frame's own, as long as it says.
     let got = unsafe { libc::recvmsg(socket, &mut message, libc::MSG_CMSG_CLOEXEC) };
     if got <= 0 {
-        return (got, which, None);
+        return (got, question, None);
     }
     // SAFETY: the header the call filled, with its control buffer this frame's own.
     let header = unsafe { libc::CMSG_FIRSTHDR(&message) };
@@ -363,7 +379,51 @@ fn asked(socket: RawFd) -> (isize, u8, Option<OwnedFd>) {
     .then(|| unsafe { std::ptr::read_unaligned(libc::CMSG_DATA(header).cast::<RawFd>()) })
     // SAFETY: the descriptor the message gave this program, which nothing else holds.
     .map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
-    (got, which, given)
+    (got, question, given)
+}
+
+/// Asks `ask` of the container's thread `thread`, as the container numbers it, and answers over
+/// `socket`: in a process made for it, whose own child is in the container's PID namespace.
+fn debug(socket: RawFd, pidfd: RawFd, thread: u32, ask: &Ask) -> Result<()> {
+    // SAFETY: the child runs only the plain calls below on what was made before, and ends.
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        return Err(Error::last_os_error());
+    }
+    if pid > 0 {
+        return joined(pid);
+    }
+    // SAFETY: the child of fork, with one thread: plain calls on what was made before. It ends
+    // with 0 only once the answer is given.
+    unsafe {
+        let errno = || *libc::__errno_location();
+        if libc::setns(pidfd, libc::CLONE_NEWUSER | libc::CLONE_NEWPID) != 0 {
+            libc::_exit(errno());
+        }
+        let inside = libc::fork();
+        if inside < 0 {
+            libc::_exit(errno());
+        }
+        if inside > 0 {
+            libc::_exit(match joined(inside) {
+                Ok(()) => 0,
+                Err(why) => why.raw_os_error().unwrap_or(libc::EIO),
+            });
+        }
+        let answer = match crate::debug::stopped(thread, ask) {
+            Ok(answer) => answer,
+            Err(why) => libc::_exit(why.raw_os_error().unwrap_or(libc::EIO)),
+        };
+        let mut bytes = [0u8; 12];
+        bytes[4..].copy_from_slice(&answer.to_ne_bytes());
+        let sent = libc::send(
+            socket,
+            bytes.as_ptr().cast(),
+            bytes.len(),
+            libc::MSG_NOSIGNAL,
+        );
+        libc::_exit(if sent < 0 { errno() } else { 0 })
+    }
 }
 
 /// Whether the other end of the connected Unix socket `fd` is the host's administrator, as this
@@ -501,7 +561,10 @@ mod tests {
             assert_eq!(libc::sendmsg(kernel.as_raw_fd(), &message, 0), 1);
         }
         let (got, asked_for, given) = asked(starter.as_raw_fd());
-        assert_eq!((got, asked_for), (1, dsx_kernel::pressure::CHECK_SERVICE));
+        assert_eq!(
+            (got, asked_for[0]),
+            (1, dsx_kernel::pressure::CHECK_SERVICE)
+        );
         let given = given.expect("the connection came with the question");
         // The other end is this test's own process: the service only where it runs as root.
         // SAFETY: the call only answers.

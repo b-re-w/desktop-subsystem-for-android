@@ -442,8 +442,8 @@ impl Trapped<'_> {
     ///
     /// # Safety
     ///
-    /// `_info` is the handler's own.
-    pub(super) unsafe fn fault(&self, _signal: i32, _info: *const libc::siginfo_t) -> Request {
+    /// `info` is the handler's own.
+    pub(super) unsafe fn fault(&self, _signal: i32, info: *const libc::siginfo_t) -> Request {
         let gregs = &self.context.uc_mcontext.gregs;
         let vector = gregs[libc::REG_TRAPNO as usize] as u64;
         let error = gregs[libc::REG_ERR as usize] as u64;
@@ -453,6 +453,10 @@ impl Trapped<'_> {
                 write: error & FAULT_WRITE != 0,
                 execute: error & FAULT_FETCH != 0,
             },
+            // The signal says whether it was a step or a breakpoint, and not which one: the
+            // kernel's process, which gave the thread its breakpoints, asks the host.
+            // SAFETY: the caller's contract; every siginfo has its code.
+            DEBUG if unsafe { (*info).si_code } == TRAP_HWBKPT => Request::Debug { status: 0 },
             DEBUG => Request::Debug {
                 status: DR6_SINGLE_STEP,
             },
@@ -470,8 +474,9 @@ const DEBUG: u64 = 1;
 /// The bit of a page fault's error code for a write, and the one for fetching an instruction.
 const FAULT_WRITE: u64 = 1 << 1;
 const FAULT_FETCH: u64 = 1 << 4;
-/// DR6's bit for one instruction run (`BS`): a host program gets no other debug exception, since
-/// it cannot set the processor's debug registers.
+/// The code of a SIGTRAP for a breakpoint of the processor's debug registers.
+const TRAP_HWBKPT: i32 = 4;
+/// DR6's bit for one instruction run (`BS`).
 const DR6_SINGLE_STEP: u64 = 1 << 14;
 
 #[cfg(test)]

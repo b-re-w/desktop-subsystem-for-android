@@ -741,6 +741,11 @@ struct hosted_host {
 	 */
 	unsigned long (*guest_vector_length)(void);
 	/*
+	 * Whether the host takes the values of guest_debug at all. A host may let no program set
+	 * another's: its threads have no breakpoints then. The first call may wait for the host.
+	 */
+	unsigned long (*breakpoints)(void);
+	/*
 	 * Whether the calls of guest thread `thread` that the host's kernel carries out itself may be
 	 * passed tagged addresses from its next run on, for a kernel of ARM64: 1 for `on`. 1, or 0 with
 	 * the thread as it was when the thread is gone or that kernel lets no program ask for it.

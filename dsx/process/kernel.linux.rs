@@ -18,6 +18,7 @@
 //! ([`dsx_kernel::links::hear`]).
 
 use super::{ask_socket, Control};
+use crate::debug::{self, Ask, Words};
 use crate::layout::{Layout, PAGE};
 use crate::Start;
 use dsx_kernel::links::{hear, Hearing};
@@ -568,6 +569,18 @@ impl crate::guests::Process for Guest {
 
     fn thread(&self) -> Result<Arc<Channel>> {
         Guest::thread(self)
+    }
+
+    fn set_debug(&self, place: u32, words: &Words) -> Option<bool> {
+        let set = debug::ask(place, &Ask::Set(*words));
+        if let Err(why) = &set {
+            eprintln!("the host did not take a debugger's breakpoints: {why}");
+        }
+        Some(set.is_ok())
+    }
+
+    fn met(&self, place: u32, words: &Words, request: Request) -> Request {
+        debug::met(request, words, || debug::ask(place, &Ask::Status).ok())
     }
 
     fn settle(&self) -> bool {

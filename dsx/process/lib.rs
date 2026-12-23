@@ -8,6 +8,7 @@
 //!
 //! - [`awake`]: the time the computer was awake, which a guest's time follows.
 //! - [`contain`]: the host's container that the kernel's process and the guest processes run in.
+//! - `debug`: a guest thread's breakpoints and watchpoints, on Linux.
 //! - [`devices`]: the guest's sound, video codecs, cameras and sensors, which the kernel's
 //!   process serves through the host's own interfaces.
 //! - [`follower`]: what the host programs that follow a guest share: the wait for the service
@@ -31,6 +32,12 @@
 pub mod awake;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod contain;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[path = "debug.linux.rs"]
+pub(crate) mod debug;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     target_os = "linux",

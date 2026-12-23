@@ -103,8 +103,8 @@ pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Reques
             Reply::SetExtended { at, len } => Request::ExtendedSet {
                 taken: thread.set_extended(at, len),
             },
-            // A program of the host cannot give its threads the processor's debug registers on
-            // its own; the kernel hears that the processor did not take them.
+            // A program of the host cannot give its own threads the processor's debug registers:
+            // the kernel's process gives them from outside.
             Reply::SetDebug(_) | Reply::SetDebugPairs(_) => Request::DebugSet { taken: false },
             // Nor its pointer authentication keys, which the host's kernel chooses for it.
             Reply::SetKeys { .. } => Request::KeysSet { taken: false },

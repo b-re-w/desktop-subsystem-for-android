@@ -272,6 +272,12 @@ pub trait Spaces: Sync {
         0
     }
 
+    /// How many breakpoints and watchpoints a thread may have ([`Spaces::set_debug`]), where the
+    /// host has a say in it beside its processor: none of either where it gives a program none.
+    fn breakpoints(&self) -> Option<(u8, u8)> {
+        None
+    }
+
     /// Whether the calls of the ARM64 thread that the host's kernel carries out itself may be
     /// passed tagged addresses from its next run on. `false`, with the thread as it was, when the
     /// thread is gone or that kernel lets no program ask for it.

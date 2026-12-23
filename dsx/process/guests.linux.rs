@@ -4,9 +4,10 @@
 //! pieces, and the host's kernel carries out the calls the guest's kernel lets pass.
 
 use super::{Guests, Host};
+use crate::debug::{self, Ask};
 use crate::kernel::{Asked, Guest};
 use crate::layout::{self, Layout};
-use dsx_kernel::spaces::NARROWED_WORDS;
+use dsx_kernel::spaces::{DEBUG_WORDS, NARROWED_WORDS};
 use dsx_memory::{Pool, Room};
 use dsx_syscall::pass::{self, Instruction, List, Processor};
 use std::io::{Error, Read, Result};
@@ -39,6 +40,11 @@ impl ThisHost {
 
 impl Host for ThisHost {
     type Process = Guest;
+
+    fn breakpoints(&self) -> Option<(u8, u8)> {
+        static COUNT: OnceLock<(u8, u8)> = OnceLock::new();
+        Some(*COUNT.get_or_init(debug::count))
+    }
 
     // A process holds its own pages only where its guest maps them, or on its shelf.
     const OWN_UNPLACED: bool = false;

@@ -73,6 +73,11 @@ pub trait Host: Send + Sync + 'static {
     /// the process move it into its own ([`Change::Home`]), then lets its copy go.
     const OWN_UNPLACED: bool = true;
 
+    /// As [`Spaces::breakpoints`].
+    fn breakpoints(&self) -> Option<(u8, u8)> {
+        None
+    }
+
     /// Whether a process keeps its own pages side by side in its own memory, each where the
     /// kernel's process chose ([`dsx_memory::slots::Places`]), rather than at the place their
     /// page of the pool names. A host whose page holds several of the guest's (a Mac's 16 KiB)
@@ -309,6 +314,19 @@ pub trait Process: Send + Sync + 'static {
     ) {
     }
 
+    /// Gives the thread at `place` the debug registers `words` from the kernel's process itself,
+    /// and says whether it has them. `None` on a host where the thread takes them
+    /// ([`Reply::SetDebug`], [`Reply::SetDebugPairs`]).
+    fn set_debug(&self, _place: u32, _words: &[u64; DEBUG_WORDS]) -> Option<bool> {
+        None
+    }
+
+    /// What the kernel hears of `request`, which the thread at `place` made while it had the debug
+    /// registers `words`: a breakpoint it met, with what the thread itself could not say of it.
+    fn met(&self, _place: u32, _words: &[u64; DEBUG_WORDS], request: Request) -> Request {
+        request
+    }
+
     /// As [`Spaces::clear_tid`], for the thread on `thread`.
     fn clear_tid(&self, _thread: &Channel, _address: u64) {}
 
@@ -420,6 +438,19 @@ struct Thread<P> {
     /// Where the host's own pages of the thread are ([`Spaces::place_thread_host`]).
     host_at: Option<u64>,
     owed: Owed,
+    /// The debug registers the thread has, when any is on.
+    debug: Option<Box<[u64; DEBUG_WORDS]>>,
+}
+
+impl<P: Process> Thread<P> {
+    /// What the thread left its code for. Of a breakpoint it met, all the host knows.
+    fn next(&self) -> Option<Request> {
+        let request = self.channel.next()?;
+        Some(match (&self.debug, self.place) {
+            (Some(words), Some(place)) => self.guest.met(place, words, request),
+            _ => request,
+        })
+    }
 }
 
 /// A thread, with the space it is of.
@@ -1635,13 +1666,23 @@ impl<H: Host> Spaces for Guests<H> {
         }
         let (_, known) = self.thread(thread)?;
         let known = locked(&known);
+        // Where the host's code in the process touches the word itself, a watchpoint of the
+        // guest's is not for that touch.
+        let debugged = known.debug.as_ref().zip(known.place);
+        if let Some((_, place)) = debugged {
+            known.guest.set_debug(place, &[0; DEBUG_WORDS]);
+        }
         known.channel.reply(Reply::Word {
             address,
             op,
             operand,
             expected,
         });
-        match known.channel.next()? {
+        let held = known.channel.next();
+        if let Some((words, place)) = debugged {
+            known.guest.set_debug(place, words);
+        }
+        match held? {
             Request::Word(held) => held,
             _ => None,
         }
@@ -1970,6 +2011,7 @@ impl<H: Host> Spaces for Guests<H> {
             place,
             host_at: None,
             owed: Owed::Nothing,
+            debug: None,
         };
         held.threads
             .insert(thread, (space, Arc::new(Mutex::new(made))));
@@ -2015,7 +2057,7 @@ impl<H: Host> Spaces for Guests<H> {
         // answered before.
         let away = locked(&self.aways.held).threads.remove(&thread);
         if away.is_some() {
-            let request = known.channel.next();
+            let request = known.next();
             return left(request, registers, &mut known.owed);
         }
         // Before it looks for changes, for `settle`. From here an interrupt takes the
@@ -2057,7 +2099,7 @@ impl<H: Host> Spaces for Guests<H> {
             return Left::Away;
         }
         known.channel.reply(reply);
-        let request = known.channel.next();
+        let request = known.next();
         self.running().remove(&processor);
         left(request, registers, &mut known.owed)
     }
@@ -2168,9 +2210,16 @@ impl<H: Host> Spaces for Guests<H> {
         let Some((_, known)) = self.thread(thread) else {
             return false;
         };
-        let known = locked(&known);
-        known.channel.reply(registers::debug_reply(words));
-        known.channel.next() == Some(Request::DebugSet { taken: true })
+        let mut known = locked(&known);
+        let set = known.place.and_then(|it| known.guest.set_debug(it, &words));
+        let taken = set.unwrap_or_else(|| {
+            known.channel.reply(registers::debug_reply(words));
+            known.channel.next() == Some(Request::DebugSet { taken: true })
+        });
+        if taken {
+            known.debug = registers::debug_any(&words).then(|| Box::new(words));
+        }
+        taken
     }
 
     fn set_keys(&self, thread: u64, keys: [u64; KEY_WORDS], enabled: u64) -> bool {
@@ -2187,6 +2236,10 @@ impl<H: Host> Spaces for Guests<H> {
 
     fn vector_length(&self) -> u64 {
         registers::vector_length()
+    }
+
+    fn breakpoints(&self) -> Option<(u8, u8)> {
+        self.host.breakpoints()
     }
 
     fn pass_tagged(&self, thread: u64, on: bool) -> bool {

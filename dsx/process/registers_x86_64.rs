@@ -76,6 +76,11 @@ pub(crate) fn exception(request: &Request) -> Option<Left> {
     }
 }
 
+/// Whether any breakpoint of these debug registers is on.
+pub(crate) fn debug_any(registers: &[u64; DEBUG_WORDS]) -> bool {
+    registers[DEBUG_WORDS - 1] & 0xff != 0
+}
+
 /// What gives a thread the kernel's debug registers.
 pub(crate) fn debug_reply(registers: [u64; DEBUG_WORDS]) -> Reply {
     Reply::SetDebug(registers)
@@ -91,13 +96,13 @@ pub(crate) fn vector_length() -> u64 {
     0
 }
 
-/// What a compartment's thread has of these registers.
 /// The call a thread makes on the host for its calls there to take tagged addresses, or not: an
 /// x86-64 thread asks for none here.
 pub(crate) fn tagged_call(_on: bool) -> Option<dsx_syscall::Call> {
     None
 }
 
+/// What a compartment's thread has of these registers.
 #[cfg(windows)]
 #[path = "registers_x86_64.mingw.rs"]
 mod compartment;

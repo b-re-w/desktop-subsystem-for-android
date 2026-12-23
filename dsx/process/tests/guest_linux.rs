@@ -11,7 +11,10 @@
 //! DSX_TEST_KERNEL_IMAGE=<vmlinux> DSX_TEST_PROCESS_KERNEL=target/release/dsx-process-kernel \
 //!     cargo test -p dsx-process --test guest_linux -- --ignored
 //! ```
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#![cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 
 mod first_files;
 
@@ -29,9 +32,15 @@ const STATUS: u8 = 7;
 /// Where the program is loaded in the guest.
 const BASE: u64 = 0x40_0000;
 
-/// A static x86_64 program that writes [`SAID`] to its output and ends with [`STATUS`].
-fn program() -> Vec<u8> {
-    const HEADERS: u64 = 64 + 56;
+/// The ELF number of this computer's processor.
+#[cfg(target_arch = "x86_64")]
+const MACHINE: u16 = 62;
+#[cfg(target_arch = "aarch64")]
+const MACHINE: u16 = 183;
+
+/// Code that writes the words behind it, [`SAID`], and ends with [`STATUS`].
+#[cfg(target_arch = "x86_64")]
+fn code() -> Vec<u8> {
     let mut code = Vec::new();
     // write(1, said, length)
     code.extend([0xb8, 1, 0, 0, 0]);
@@ -49,6 +58,36 @@ fn program() -> Vec<u8> {
     code.extend([0xbf, STATUS, 0, 0, 0]);
     code.extend([0x0f, 0x05]);
     assert_eq!(code.len(), code_len);
+    code
+}
+
+/// As above, for ARM64.
+#[cfg(target_arch = "aarch64")]
+fn code() -> Vec<u8> {
+    /// `movz x<register>, #<value>`
+    fn put(register: u32, value: u32) -> u32 {
+        0xd280_0000 | value << 5 | register
+    }
+    const SVC: u32 = 0xd400_0001;
+    let code = [
+        // write(1, said, length), with `adr x1` of the words behind the eight instructions
+        put(0, 1),
+        0x1000_0001 | 7 << 5,
+        put(2, SAID.len() as u32),
+        put(8, 64),
+        SVC,
+        // exit_group(STATUS)
+        put(0, STATUS.into()),
+        put(8, 94),
+        SVC,
+    ];
+    code.iter().flat_map(|it| it.to_le_bytes()).collect()
+}
+
+/// A static program that writes [`SAID`] to its output and ends with [`STATUS`].
+fn program() -> Vec<u8> {
+    const HEADERS: u64 = 64 + 56;
+    let mut code = code();
     code.extend(SAID);
     let total = HEADERS + code.len() as u64;
 
@@ -56,7 +95,7 @@ fn program() -> Vec<u8> {
     elf.extend(b"\x7fELF\x02\x01\x01\0");
     elf.extend([0u8; 8]);
     elf.extend(2u16.to_le_bytes()); // ET_EXEC
-    elf.extend(62u16.to_le_bytes()); // EM_X86_64
+    elf.extend(MACHINE.to_le_bytes());
     elf.extend(1u32.to_le_bytes());
     elf.extend((BASE + HEADERS).to_le_bytes()); // entry
     elf.extend(64u64.to_le_bytes()); // program headers
