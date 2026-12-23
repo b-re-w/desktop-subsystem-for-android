@@ -8525,3 +8525,36 @@ Ubuntu의 값은 다른 사람이 옮겨 둔 사본(`andersrh/kernel-ubuntu-el`,
 **확인하지 못한 것.** 세 길을 실제로 돌려 보지 않았다. 고치기 전에 두 프로세서에서 게스트 프로그램이 하는 시험으로 만든다. 비용은 고치기 전과 뒤에 CI에서 잰다: 통과하는 읽기, 게스트 커널로 가는 콜, 쪽 폴트, 프로세스마다의 개인 메모리와 공유 메모리.
 
 **출처.** [gVisor systrap](https://github.com/google/gvisor/tree/46cdbf6002d64722ff274cb583148eefb72f2a96/pkg/sentry/platform/systrap), [gVisor 플랫폼 안내](https://github.com/google/gvisor/blob/46cdbf6002d64722ff274cb583148eefb72f2a96/g3doc/architecture_guide/platforms.md), [pkeys(7)](https://man7.org/linux/man-pages/man7/pkeys.7.html), [seccomp_unotify(2)](https://man7.org/linux/man-pages/man2/seccomp_unotify.2.html), [PKU Pitfalls](https://www.usenix.org/conference/usenixsecurity20/presentation/connor).
+
+## R162. Linux 호스트에서 Android 17이 처음 부팅했다 (2026-12-23)
+
+### 환경
+
+- CI의 `ubuntu-latest`(x86_64), 논리 프로세서 4개. 실행 51361132742, 브랜치 `feat/linux-android-boot-only`(99f35ce5a).
+- Android 17 이미지 `17.0.0-16373615-9`. 이 이미지는 브랜치에서 새로 만든 것이 아니라 앞선 실행(51319939143)의 것이다.
+- 화면은 화면 장치가 없는 Weston이다.
+
+### 결과
+
+| 값 | 첫 부팅 | 두 번째 부팅(같은 `/data`, ARM 번역기를 설치한 뒤) |
+| --- | --- | --- |
+| `dsa start`부터 부팅이 끝날 때까지(서비스의 기록) | 160.0초 | 47.8초 |
+| SurfaceFlinger의 "Boot is finished" | 134.4초 | 27.4초 |
+| 설정 앱이 그려질 때까지("Displayed") | 6.7초 | 읽지 않았다 |
+
+- 첫 부팅의 160.0초에는 시스템 디스크의 사본을 만드는 17초가 들어 있다.
+- 두 부팅의 logcat에 앱이나 시스템 프로세스가 죽은 기록(`FATAL EXCEPTION`, `Fatal signal`)과 응답하지 않은 기록(`ANR in`)이 없다.
+- 부팅, 끄기, 추가 디스크를 붙인 다시 켜기가 한 번에 통과했다.
+
+### 부팅을 막던 것
+
+- **끝난 스레드를 기다리는 쪽이 깨지 않았다.** 병합 f366cdd74가 Linux 호스트의 `clear_tid()`(ac4729dee)를 남기고, 그것이 기대던 호스트 깨우기(ab61e4b22가 없앴다)를 잃었다. 커널이 깨우게 고쳤다(9a8f898a0).
+- **밀린 인터럽트를 처리하는 자리에서 태스크가 양보하지 않았다.** 다시 양보하게 했다(ab49ceb5d).
+- 둘 다 `develop`에는 없던 결함이다.
+
+### 확인하지 않은 것
+
+- **창의 그림.** 화면을 찍는 도구가 화면의 너비를 0으로 읽고 끝나서(`screenshot.c:101`) 그림이 없다. 창이 열렸다는 근거는 Android의 "Displayed" 기록과 시험의 판정이다.
+- 실제 Linux PC, GPU, arm64, Android 16, 메모리, CPU.
+- 이 브랜치에는 시험용 커밋이 섞여 있다. 제품의 수정만 골라 `feat/b8-memory-back` 위에 다시 놓고 같은 시험을 통과해야 한다.
+- Linux 호스트의 게스트 프로세스가 게스트 커널의 메모리에 닿는 문제(R161, B16)는 그대로다. 이것을 막기 전에는 Linux 릴리스를 내지 않는다.
