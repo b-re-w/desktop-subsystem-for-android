@@ -31,6 +31,7 @@ use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 /// The descriptors the host process starts with, past its input, output and error.
@@ -219,6 +220,8 @@ pub struct Guest {
     handing: Mutex<()>,
     /// The channels of the process's threads, closed when it ends.
     channels: Arc<Mutex<Vec<Weak<Channel>>>>,
+    /// The kernel lets go of the process: its end is no news.
+    let_go: Arc<AtomicBool>,
     _bell: Hearing,
     _end: Hearing,
 }
@@ -334,7 +337,8 @@ impl Guest {
             }
             true
         })?;
-        let (ended, watched) = (child.clone(), channels.clone());
+        let let_go = Arc::new(AtomicBool::new(false));
+        let (ended, watched, expected) = (child.clone(), channels.clone(), let_go.clone());
         let end = hear(process, move |_| {
             // Whatever the process held is gone: nobody waits for its threads any more.
             for channel in locked(&watched).iter() {
@@ -342,7 +346,15 @@ impl Guest {
                     channel.close();
                 }
             }
-            let _ = locked(&ended).try_wait();
+            // A process that ends by itself takes the guest's with it, and the guest's kernel can
+            // only say that it was killed: how the host's ended is said here.
+            if let Ok(Some(status)) = locked(&ended).try_wait() {
+                if !expected.load(Ordering::Acquire) {
+                    eprintln!(
+                        "the host process {pid} of a guest process ended by itself: {status}"
+                    );
+                }
+            }
             if let Some(asked) = asked.get() {
                 asked();
             }
@@ -364,6 +376,7 @@ impl Guest {
             passing: Mutex::new(()),
             handing: Mutex::new(()),
             channels,
+            let_go,
             _bell: bell,
             _end: end,
         })
@@ -553,6 +566,7 @@ fn done(thread: &Channel) -> i64 {
 impl Drop for Guest {
     fn drop(&mut self) {
         // The kernel lets go of the process: it ends here, whatever its threads are doing.
+        self.let_go.store(true, Ordering::Release);
         let mut child = locked(&self.child);
         let _ = child.kill();
         let _ = child.wait();

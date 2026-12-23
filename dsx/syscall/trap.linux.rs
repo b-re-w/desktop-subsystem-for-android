@@ -63,6 +63,9 @@ pub struct Setup {
     pub descriptors: *const u8,
     /// The process's socket to the kernel's process, which descriptors come over.
     pub socket: i32,
+    /// Where the process says why it cannot go on: a descriptor of its own, since the guest's
+    /// descriptors take the numbers a program's output has.
+    pub report: i32,
     pub memory: &'static dyn Memory,
 }
 
@@ -1088,7 +1091,14 @@ fn run(process: &'static Process, mut trapped: Trapped<'_>, request: Request) {
                 unsafe {
                     raw(
                         libc::SYS_write as u64,
-                        [2, piece.as_ptr() as u64, piece.len() as u64, 0, 0, 0],
+                        [
+                            process.setup.report as u64,
+                            piece.as_ptr() as u64,
+                            piece.len() as u64,
+                            0,
+                            0,
+                            0,
+                        ],
                     )
                 };
             }

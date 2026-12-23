@@ -37,7 +37,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{BufRead, Error, Result};
+use std::io::{BufRead, Error, Result, Write};
 use std::mem::ManuallyDrop;
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::FileExt;
@@ -213,6 +213,18 @@ fn report(what: &str) {
             line.len(),
         )
     };
+}
+
+/// As [`report`], with nothing from the heap: a guest thread's handler says it too. What does not
+/// fit the line is cut.
+fn tell(what: std::fmt::Arguments<'_>) {
+    let mut line = [0u8; 512];
+    let room = line.len();
+    let mut rest = &mut line[..];
+    let _ = writeln!(rest, "the guest process cannot go on: {what}");
+    let len = room - rest.len();
+    // SAFETY: the bytes live for the call.
+    unsafe { libc::write(REPORT.load(Ordering::Relaxed), line.as_ptr().cast(), len) };
 }
 
 fn fail(what: &str) -> ! {
@@ -626,12 +638,26 @@ impl Process {
 
     fn apply_held(&self, held: &mut Held) -> bool {
         if !self.take_files(&mut held.space) {
+            tell(format_args!("a file the kernel gave it has no place"));
             return false;
         }
         let Held { space, changes } = held;
-        changes
-            .as_ref()
-            .is_none_or(|changes| changes.apply(|taken| space.apply(taken)).is_ok())
+        let Some(changes) = changes else {
+            return true;
+        };
+        changes.apply(|mut taken| {
+            taken.all(|change| match space.apply([change]) {
+                Ok(()) => true,
+                Err(error) => {
+                    tell(format_args!(
+                        "the host refused {change:?}: {:?}, error {}",
+                        error.kind(),
+                        error.raw_os_error().unwrap_or(0)
+                    ));
+                    false
+                }
+            })
+        })
     }
 }
 
@@ -825,6 +851,7 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
         host: host_at..host_at + layout.len,
         descriptors: table_at as *const u8,
         socket: trap_socket,
+        report: REPORT.load(Ordering::Relaxed),
         memory: process,
     })?;
     let mut threads = Threads {
