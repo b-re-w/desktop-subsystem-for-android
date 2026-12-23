@@ -129,6 +129,24 @@ public class StopReasonTextTests
 
     [Theory]
     [MemberData(nameof(StringTables.Files), MemberType = typeof(StringTables))]
+    public void Fr14_a_restart_windows_waits_for_is_all_the_user_is_told(string file)
+    {
+        // Every setting is on: naming one would have the user change what is right.
+        var text = TableText.Of(file);
+        var shown = StopReasonText.VirtualizationText(text, new[] { "restart_pending" });
+        Assert.Equal(text.Get(StopReasonText.VirtualizationRestart), shown);
+        foreach (var words in new[] { "UEFI/BIOS", "VT-x", "bcdedit", "hypervisorlaunchtype", "{", "1. " })
+        {
+            Assert.DoesNotContain(words, shown, StringComparison.Ordinal);
+        }
+        foreach (var cause in CauseSentences)
+        {
+            Assert.DoesNotContain(text.Get(cause), shown, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(StringTables.Files), MemberType = typeof(StringTables))]
     public void Fr14_each_cause_found_is_named_alone_in_every_language(string file)
     {
         var text = TableText.Of(file);

@@ -394,6 +394,26 @@ fn fr44_a_guest_process_has_the_priority_of_its_state() {
     guest.guests.close(space, false);
 }
 
+/// Windows hands a low class down to a child, so the kernel's process may have been started behind
+/// every other program, and so may each process it starts. They have what the guest says all the
+/// same.
+#[test]
+fn fr44_a_guest_process_has_its_own_priority_whatever_started_the_kernel() {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::IDLE_PRIORITY_CLASS;
+    let run = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "fr44_a_guest_process_has_the_priority_of_its_state",
+            "--exact",
+        ])
+        .creation_flags(IDLE_PRIORITY_CLASS)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&run.stdout);
+    assert!(run.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "{said}");
+}
+
 /// Making a process takes the host thousands of times as long as a call of another process does.
 /// Those calls are answered meanwhile.
 #[test]

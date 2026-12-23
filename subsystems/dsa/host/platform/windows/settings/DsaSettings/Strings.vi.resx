@@ -100,6 +100,9 @@ Nếu bcdedit hiển thị "hypervisorlaunchtype Off", hãy chạy "bcdedit /set
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
     <value>Cấu hình khởi động đang ngăn hypervisor khởi chạy ("hypervisorlaunchtype Off"). Hãy chạy "bcdedit /set hypervisorlaunchtype auto" với quyền quản trị.</value>
   </data>
+  <data name="LastReason_VirtualizationRestart" xml:space="preserve">
+    <value>Máy tính này không chạy được Android vì ảo hóa đang tắt. Phiên bản Android đang dùng được giữ nguyên. Những gì Android cần đã được bật, và Windows chỉ dùng chúng sau khi khởi động lại: hãy khởi động lại máy tính.</value>
+  </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Cài đặt mà Android dùng để khởi động không hợp lệ. Hãy cập nhật hoặc cài đặt lại DSA.</value>
   </data>

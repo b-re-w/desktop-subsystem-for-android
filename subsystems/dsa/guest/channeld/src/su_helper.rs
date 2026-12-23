@@ -532,6 +532,59 @@ mod tests {
         }
     }
 
+    /// The user turns root off while an app has su open and waits for the approval: the guard is
+    /// told to hide su from all, the approval that comes after runs nothing, and whoever still
+    /// reaches the helper is refused without the host being asked.
+    #[test]
+    fn fr35_turning_the_feature_off_hides_su_at_once() {
+        use dsa_protocol::control::RootLevel;
+        if uid() == 0 {
+            // User 0 is never one of Android's apps, so it has no su to lose.
+            return;
+        }
+        let served = Served::new("off");
+        served.set(true, RootLevel::Ask);
+        let start = Frame {
+            kind: su_wire::START,
+            payload: vec![0, 0, 0, 0, 0, 0],
+        };
+        let open = || {
+            let (mut app, server) = UnixStream::pair().unwrap();
+            let (state, relay) = (Arc::clone(&served.state), Arc::clone(&served.relay));
+            let call = std::thread::spawn(move || {
+                call_with(server, state, relay, |_, _, _, _, _| {
+                    panic!("a command ran as root after root was turned off")
+                })
+            });
+            su_wire::write_frame(&mut app, &start).unwrap();
+            (app, call)
+        };
+        let (mut app, call) = open();
+        let Body::SuRequest(asked) = served.hear() else {
+            panic!("the host is asked")
+        };
+
+        let guard = served.set(false, RootLevel::Ask);
+        assert!(guard.starts_with("reset\npath /system/bin/su\n"), "{guard}");
+        assert!(guard.ends_with("disable\n"), "{guard}");
+        assert!(!guard.contains("allow"), "{guard}");
+
+        served.send(Body::SuDecision(dsa_protocol::control::SuDecision {
+            request_id: asked.request_id,
+            approved: true,
+            reason: String::new(),
+        }));
+        let said = su_wire::read_frame(&mut app).unwrap();
+        assert_eq!(said.kind, su_wire::STDERR);
+        let exit = su_wire::read_frame(&mut app).unwrap();
+        assert_eq!(exit.payload, 1i32.to_be_bytes());
+        call.join().unwrap().unwrap();
+
+        let (_app, call) = open();
+        let refused = call.join().unwrap().unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+    }
+
     /// A kernel without the guard would show su to every app, so no setting holds there.
     #[test]
     fn fr34_no_setting_holds_where_the_kernel_has_no_guard() {

@@ -61,6 +61,9 @@ pub struct HostVirtualization {
     pub hypervisor_launch: Reading<HypervisorLaunch>,
     /// Whether a hypervisor runs now.
     pub hypervisor_running: bool,
+    /// Whether the operating system says that a setting read here is on only from the
+    /// computer's next start.
+    pub restart_pending: bool,
 }
 
 impl HostVirtualization {
@@ -71,12 +74,14 @@ impl HostVirtualization {
             vm_platform_feature: Reading::Unknown,
             hypervisor_launch: Reading::Unknown,
             hypervisor_running: false,
+            restart_pending: false,
         }
     }
 
     /// The causes the reading shows to be true, in the order the user fixes them: the
-    /// firmware first, since the others do nothing until it is on. Empty when nothing read
-    /// is a cause, as when nothing could be read.
+    /// firmware first, since the others do nothing until it is on. When nothing is off and
+    /// what was turned on waits for a restart, that alone: the settings are right. Empty when
+    /// nothing read is a cause, as when nothing could be read.
     pub fn causes(&self) -> Vec<VirtualizationCause> {
         let mut causes = Vec::new();
         if self.firmware_virtualization == Reading::Known(false) {
@@ -87,6 +92,9 @@ impl HostVirtualization {
         }
         if self.hypervisor_launch == Reading::Known(HypervisorLaunch::Off) {
             causes.push(VirtualizationCause::HypervisorLaunchOff);
+        }
+        if causes.is_empty() && self.restart_pending {
+            causes.push(VirtualizationCause::RestartPending);
         }
         causes
     }
@@ -103,7 +111,7 @@ impl HostVirtualization {
 
     /// The reading as the tag a reason carries, such as
     /// `[virtualization: firmware=on, platform_feature=on, hypervisor_launch=off,
-    /// hypervisor_running=no]`.
+    /// hypervisor_running=no]`, with `restart_pending=yes` after it while a restart is awaited.
     pub fn tag(&self) -> String {
         let on_off = |reading: Reading<bool>| match reading {
             Reading::Known(true) => "on",
@@ -117,10 +125,15 @@ impl HostVirtualization {
             Reading::Unknown => UNKNOWN,
         };
         format!(
-            "{TAG_START}{FIRMWARE}={}, {FEATURE}={}, {LAUNCH}={launch}, {RUNNING}={}]",
+            "{TAG_START}{FIRMWARE}={}, {FEATURE}={}, {LAUNCH}={launch}, {RUNNING}={}{}]",
             on_off(self.firmware_virtualization),
             on_off(self.vm_platform_feature),
             if self.hypervisor_running { "yes" } else { "no" },
+            if self.restart_pending {
+                format!(", {RESTART}=yes")
+            } else {
+                String::new()
+            },
         )
     }
 
@@ -153,6 +166,7 @@ impl HostVirtualization {
                     }
                 }
                 RUNNING => reading.hypervisor_running = value == "yes",
+                RESTART => reading.restart_pending = value == "yes",
                 _ => {}
             }
         }
@@ -173,6 +187,7 @@ const FIRMWARE: &str = "firmware";
 const FEATURE: &str = "platform_feature";
 const LAUNCH: &str = "hypervisor_launch";
 const RUNNING: &str = "hypervisor_running";
+const RESTART: &str = "restart_pending";
 /// The tag's word for a value that was not read.
 const UNKNOWN: &str = "unknown";
 
@@ -201,10 +216,12 @@ pub enum VirtualizationCause {
     PlatformFeatureOff,
     /// The boot configuration keeps the hypervisor from starting (`hypervisorlaunchtype Off`).
     HypervisorLaunchOff,
+    /// Every setting is on, and one of them only from the computer's next start.
+    RestartPending,
 }
 
 impl VirtualizationCause {
-    /// Every cause, in the order the user fixes them.
+    /// Every setting that can be off, in the order the user fixes them.
     pub const ALL: [VirtualizationCause; 3] = [
         VirtualizationCause::FirmwareOff,
         VirtualizationCause::PlatformFeatureOff,
@@ -218,6 +235,7 @@ impl VirtualizationCause {
             VirtualizationCause::FirmwareOff => "firmware_virtualization_off",
             VirtualizationCause::PlatformFeatureOff => "hypervisor_platform_feature_off",
             VirtualizationCause::HypervisorLaunchOff => "hypervisor_launch_off",
+            VirtualizationCause::RestartPending => "restart_pending",
         }
     }
 
@@ -226,6 +244,7 @@ impl VirtualizationCause {
     pub fn from_name(name: &str) -> Option<VirtualizationCause> {
         VirtualizationCause::ALL
             .into_iter()
+            .chain([VirtualizationCause::RestartPending])
             .find(|cause| cause.as_str() == name)
     }
 }

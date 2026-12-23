@@ -1409,6 +1409,14 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # An app that is not allowed finds no su, and one that had found it has it no more once
+          # root is turned off.
+          if [ "$(grep -ac "hosted_su_guard: PASSED" "$RUNNER_TEMP/tests.txt" || true)" != 2 ]; then
+            echo "su was there for an app that may not see it" >&2
+            grep -a "hosted_su_guard\|dsa_su" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # Eight ways for each of the four threads.
           passed=$(grep -ac "Summary: .* passed: 1 failed: 0 xfailed: 0" "$RUNNER_TEMP/tests.txt" || true)
           if [ "$passed" != 32 ]; then
