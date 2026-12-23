@@ -226,6 +226,14 @@ bool Display::applyLayerCommand(Layer& layer, const composer3::LayerCommand& c) 
     if (c.z) {
         layer.z = c.z->z;
     }
+    if (c.perFrameMetadata) {
+        // A list without the key says nothing new of the layer's secrecy.
+        for (const auto& entry : *c.perFrameMetadata) {
+            if (entry && static_cast<int32_t>(entry->key) == kSecureLayerKey) {
+                layer.notSecure = entry->value == 0.0f;
+            }
+        }
+    }
     if (c.damage) {
         layer.damage = dsx::RowBand{};
         // No rectangles, or SurfaceFlinger's "invalid region" ({0, 0, -1, -1}), says the
@@ -346,6 +354,7 @@ Frame Display::takeFrame() {
         out.newPicture = layer.newPicture;
         out.damage = layer.damage;
         out.damageKnown = layer.damageKnown;
+        out.notSecure = layer.notSecure;
         layer.newPicture = false;
         frame.layers.push_back(std::move(out));
     }

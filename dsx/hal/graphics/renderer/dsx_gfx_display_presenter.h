@@ -31,6 +31,9 @@ struct PendingFrame {
     uint32_t height = 0;
     /* Where it differs from the frame posted to the display before it. */
     dsx::FrameDamage damage;
+    /* The display as the guest named it, with its word on secure layers (dsx_display_id.h),
+     * which is what the embedder is given. Everything here goes by the task's display. */
+    uint32_t shown_as = 0;
 };
 
 /* One exported image. */
@@ -44,6 +47,9 @@ struct Slot {
 struct Display {
     Slot slots[kSlots];
     uint32_t next = 0;
+    /* What the frames in the slots were shown as. An image never holds frames of both kinds:
+     * the embedder may read it while the next frame is copied into it. */
+    uint32_t shown_as = 0;
 };
 
 /* What the host's own way of handing frames over keeps, such as the IOSurfaces imported on

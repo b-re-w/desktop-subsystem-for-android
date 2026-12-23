@@ -50,6 +50,9 @@ struct PendingFrame {
     uint32_t height = 0;
     /* Where it differs from the frame posted to the display before it. */
     dsx::FrameDamage damage;
+    /* The display as the guest named it, with its word on secure layers (dsx_display_id.h),
+     * which is what the embedder is given. Everything here goes by the task's display. */
+    uint32_t shown_as = 0;
 };
 
 /* A ColorBuffer posted as a display's frame, and when it last was (steady clock). */
@@ -221,6 +224,7 @@ int hooked_set_display_color_buffer(uint32_t display_id, uint32_t color_buffer) 
      * guest set just before this frame. */
     PendingFrame frame;
     frame.color_buffer = color_buffer;
+    frame.shown_as = display_id;
     if (s_get_display_pose) {
         int32_t x = 0;
         int32_t y = 0;
@@ -231,6 +235,7 @@ int hooked_set_display_color_buffer(uint32_t display_id, uint32_t color_buffer) 
             frame.height = h;
         }
     }
+    display_id = DSX_TASK_DISPLAY(display_id);
     if (FrameBuffer* fb = FrameBuffer::getFB()) {
         frame.damage.known = fb->dsaTakeComposeDamage(color_buffer, frame.damage.rect);
     }
@@ -546,7 +551,7 @@ Copied present(Presenter& presenter, uint32_t display_id, const PendingFrame& fr
         return Copied::Done;
     }
 
-    void* handle = presenter.target_cb(presenter.context, display_id, width, height);
+    void* handle = presenter.target_cb(presenter.context, frame.shown_as, width, height);
     Target& target = presenter.targets[display_id];
     if (handle != target.handle || width != target.width || height != target.height) {
         destroy_target(*emu, target);
@@ -738,7 +743,7 @@ Copied present(Presenter& presenter, uint32_t display_id, const PendingFrame& fr
     hold.release();
     report_buffers(presenter, display_id, color_buffer, width, height, target);
     presenter.delivered++;
-    presenter.frame_cb(presenter.context, display_id, content_width, content_height);
+    presenter.frame_cb(presenter.context, frame.shown_as, content_width, content_height);
     return Copied::Done;
 }
 
@@ -766,7 +771,7 @@ void present_read_back(Presenter& presenter, uint32_t display_id, const PendingF
     hold.release();
     presenter.read_displays.insert(display_id);
     presenter.delivered++;
-    pixels(context, display_id, shown.width, shown.height, presenter.read_buffer.data());
+    pixels(context, frame.shown_as, shown.width, shown.height, presenter.read_buffer.data());
 }
 
 void run(Presenter* presenter) {
@@ -901,6 +906,7 @@ extern "C" DSX_GFX_EXPORT int dsx_gfx_set_display_callbacks2(dsx_display_target_
 }
 
 extern "C" DSX_GFX_EXPORT void dsx_gfx_forget_display(uint32_t display_id) {
+    display_id = DSX_TASK_DISPLAY(display_id);
     std::lock_guard<std::mutex> lock(s_presenter_mutex);
     Presenter* presenter = s_presenter;
     if (!presenter) {

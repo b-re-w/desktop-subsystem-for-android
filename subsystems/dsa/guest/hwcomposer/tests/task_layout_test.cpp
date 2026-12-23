@@ -395,6 +395,48 @@ TEST(fr3_a_freed_display_is_paired_again) {
               (std::vector<std::pair<int32_t, uint32_t>>{{31, 2u}, {32, 1u}}));
 }
 
+namespace {
+
+LayerSecrecy secrecy(Rect frame, bool inTask, bool client, bool notSecure) {
+    LayerSecrecy layer;
+    layer.frame = frame;
+    layer.inTask = inTask;
+    layer.client = client;
+    layer.notSecure = notSecure;
+    return layer;
+}
+
+}  // namespace
+
+TEST(fr45_a_frame_with_a_secure_layer_goes_to_the_plain_display) {
+    const Rect task{0, 0, 100, 100};
+    // Every layer says it is not secure.
+    EXPECT_TRUE(holdsNoSecureLayer(task, {secrecy(task, true, false, true)}));
+    // One secure layer (a dialog, a video surface) over a window that is not.
+    EXPECT_TRUE(!holdsNoSecureLayer(task, {secrecy(task, true, false, true),
+                                           secrecy(Rect{10, 10, 20, 20}, true, false, false)}));
+    // Another task's secure window says nothing about this one's frame.
+    EXPECT_TRUE(holdsNoSecureLayer(task, {secrecy(task, true, false, true),
+                                          secrecy(task, false, false, false)}));
+    EXPECT_EQ(displayOfFrame(5, true), 69u);
+    EXPECT_EQ(displayOfFrame(5, false), 5u);
+}
+
+TEST(fr45_a_layer_nobody_spoke_for_counts_as_secure) {
+    const Rect task{0, 0, 100, 100};
+    EXPECT_TRUE(!LayerSecrecy{}.notSecure);
+    EXPECT_TRUE(!holdsNoSecureLayer(task, {secrecy(task, true, false, false)}));
+}
+
+TEST(fr45_a_client_layer_is_as_secure_as_what_shares_the_client_target_with_it) {
+    const Rect task{0, 0, 100, 100};
+    // SurfaceFlinger drew both into one buffer, and the task gets its part of that buffer.
+    EXPECT_TRUE(!holdsNoSecureLayer(task, {secrecy(task, true, true, true),
+                                           secrecy(Rect{50, 50, 150, 150}, false, true, false)}));
+    EXPECT_TRUE(holdsNoSecureLayer(task, {secrecy(task, true, true, true),
+                                          secrecy(Rect{200, 0, 300, 100}, false, true, false)}));
+}
+
 TEST(fr3_no_display_is_paired_when_all_are_taken) {
     TaskDisplays displays(1, 2);
     displays.acquire(1);

@@ -39,6 +39,12 @@ struct DisplayConfig {
     static DisplayConfig fromProperties();
 };
 
+// The per-frame metadata key DSA's SurfaceFlinger says a layer's secrecy with: a value of 1 for
+// a secure layer (a window with FLAG_SECURE, a secure surface), 0 for one that is not. The
+// composer interface has no field of its own for it. Kept equal to HWC2::Layer::setSecure in
+// subsystems/dsa/guest/framework/patches/frameworks/native.
+constexpr int32_t kSecureLayerKey = 0x44534101;
+
 // What a gralloc handle from SurfaceFlinger says about its buffer. Only minigbm handles
 // are understood; any other gives an invalid BufferRef.
 BufferRef bufferRefFromHandle(const aidl::android::hardware::common::NativeHandle& handle);
@@ -76,6 +82,8 @@ struct Layer {
     // surfaceDamage), in buffer rows; not known until SurfaceFlinger says.
     dsx::RowBand damage;
     bool damageKnown = false;
+    // SurfaceFlinger said the layer is not secure (kSecureLayerKey); false until it does.
+    bool notSecure = false;
     // A buffer came with the commands since the last frame was taken.
     bool newPicture = false;
 };

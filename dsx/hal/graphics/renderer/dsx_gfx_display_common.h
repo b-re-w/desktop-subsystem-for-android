@@ -13,6 +13,7 @@
 #define DSX_GFX_DISPLAY_COMMON_H
 
 #include "dsx_gfx_backend.h"
+#include "dsx_display_id.h"
 #include "dsx_frame_crop.h"
 #include "dsx_gfx_display.h"
 #include "dsx_gfx_memory.h"
