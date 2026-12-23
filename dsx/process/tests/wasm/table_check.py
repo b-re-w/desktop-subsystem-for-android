@@ -6,8 +6,11 @@ elfconv's code gets the guest's memory as its first argument and adds the guest'
 This rewrites that addition, in LLVM's text form, into a lookup: the address's page is compared
 with one entry of a small table, and table.c fills the entry when it does not match.
 
-It prints how many accesses it rewrote and how many uses of the memory it did not recognise, and
-fails when it recognised none, so a new elfconv cannot turn this into a measurement of nothing.
+The accesses are few in this form: each kind of load and store is one function, which the compiler
+then puts into the translated code wherever the program has such an access.
+
+It prints how many accesses it rewrote. It fails when it recognised none, or did not recognise a use
+of the memory, so a new elfconv cannot turn this into a measurement of less than every access.
 
     table_check.py in.ll out.ll
 """
@@ -18,7 +21,12 @@ LOOKUP = """
 @dsx_table = external global [1024 x { i64, i32, i32 }], align 16
 declare void @dsx_table_miss(i64)
 
-define internal ptr @dsx_lookup(ptr %memory, i64 %address) alwaysinline {
+; The translated code has paths that no run takes on which an address has no value: elfconv enters a
+; function at its jump targets in one place, where some registers are not known. A load there does no
+; harm, but a branch on such an address lets the compiler drop the path, and with it every jump
+; target. `freeze` gives the address some value.
+define internal ptr @dsx_lookup(ptr %memory, i64 %given) alwaysinline {
+  %address = freeze i64 %given
   %page = lshr i64 %address, 12
   %slot = and i64 %page, 1023
   %entry = getelementptr inbounds [1024 x { i64, i32, i32 }], ptr @dsx_table, i64 0, i64 %slot
@@ -80,6 +88,8 @@ def main():
     print(f"accesses checked: {rewritten}, uses of the memory not recognised: {len(missed)}")
     for line in missed[:20]:
         print("  " + line)
+    if missed:
+        sys.exit("some uses of the memory have another form than this expects")
     if not rewritten:
         sys.exit("no access was found: the translated code has another form than this expects")
 
