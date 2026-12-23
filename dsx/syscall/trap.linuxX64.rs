@@ -55,13 +55,18 @@ pub(super) fn handle(
     // SAFETY: a zeroed sigaction is a valid one; the fields set below are plain values.
     let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
     action.sa_sigaction = handler as usize;
-    // On the thread's own signal stack, with every signal held off while it runs. A call the
-    // kick broke off is restarted by the host where Linux restarts calls: the handler then hands
-    // it to the guest's kernel as it stands.
+    // On the thread's own signal stack, with every signal held off while it runs but those of a
+    // fault: one in the handler would end the process without a word. A call the kick broke off is
+    // restarted by the host where Linux restarts calls: the handler then hands it to the guest's
+    // kernel as it stands.
     action.sa_flags =
         libc::SA_SIGINFO | libc::SA_ONSTACK | if restart { libc::SA_RESTART } else { 0 };
     // SAFETY: `action.sa_mask` is this function's own.
     unsafe { libc::sigfillset(&mut action.sa_mask) };
+    for fault in super::FAULTS {
+        // SAFETY: as above.
+        unsafe { libc::sigdelset(&mut action.sa_mask, fault) };
+    }
     // SAFETY: `action` is a whole sigaction; no old one is asked for.
     if unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) } != 0 {
         return Err(Error::last_os_error());
@@ -88,6 +93,11 @@ impl Kept {
         home_extended: [0; HOME_EXTENDED],
         home_len: 0,
     };
+}
+
+/// The processor steps the guest's code where it is: no thread runs any in the host's pages.
+pub(super) fn in_slot(_state: &super::State, _at: u64) -> bool {
+    false
 }
 
 /// A system call made by this code, which the filter lets through: what the host's kernel returns,

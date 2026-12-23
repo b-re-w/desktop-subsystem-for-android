@@ -112,15 +112,18 @@ pub(super) fn handle(
         mask: u64,
     }
     const SA_RESTORER: u64 = 0x0400_0000;
-    // On the thread's own signal stack, with every signal held off while it runs. A call the
-    // kick broke off is restarted by the host where Linux restarts calls: the handler then hands
-    // it to the guest's kernel as it stands.
+    // On the thread's own signal stack, with every signal held off while it runs but those of a
+    // fault: one in the handler would end the process without a word. A call the kick broke off is
+    // restarted by the host where Linux restarts calls: the handler then hands it to the guest's
+    // kernel as it stands.
     let restart = if restart { libc::SA_RESTART } else { 0 };
     let action = Action {
         handler: handler as usize,
         flags: (libc::SA_SIGINFO | libc::SA_ONSTACK | restart) as u64 | SA_RESTORER,
         restorer: dsx_signal_return as *const () as usize,
-        mask: u64::MAX,
+        mask: super::FAULTS
+            .iter()
+            .fold(u64::MAX, |mask, fault| mask & !(1 << (fault - 1))),
     };
     // SAFETY: `action` is a whole action in the kernel's layout, whose mask is 8 bytes long; no
     // old one is asked for.
@@ -174,6 +177,13 @@ impl Kept {
 /// A thread's slot is in the page after its [`super::State`], which no frame gets to: the stack
 /// is far longer.
 const SLOT_AT: u64 = (std::mem::size_of::<super::State>() as u64).next_multiple_of(4096);
+
+/// Whether a thread at `at` runs an instruction of the guest's code in its slot, which is among
+/// the host's pages: what it raises is the guest's.
+pub(super) fn in_slot(state: &super::State, at: u64) -> bool {
+    let slot = std::ptr::from_ref(state) as u64 + SLOT_AT;
+    state.kept.copied.is_some() && (slot..slot + 4 * SLOT as u64).contains(&at)
+}
 
 /// A system call made by this code, which the filter lets through: what the host's kernel returns,
 /// an error's number negated. It touches nothing of the C library, which keeps its error in the

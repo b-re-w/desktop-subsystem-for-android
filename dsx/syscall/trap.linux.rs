@@ -30,7 +30,7 @@ use crate::channel::{Call, Channel, Frame, Request, Socket, OWN_DESCRIPTOR};
 use crate::pass::{
     Decision, Descriptors, Instruction, List, Narrowed, NARROWED_WORDS, NARROWING_MOST,
 };
-use std::io::{Error, Result};
+use std::io::{Error, Result, Write};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -683,7 +683,8 @@ extern "C" fn on_kick(_signal: i32, _info: *mut libc::siginfo_t, context: *mut l
 
 /// The signals the host's kernel raises for an exception of the processor: on a guest thread
 /// whose code made it, the guest's kernel hears of the exception as its own processor would tell
-/// it, and decides. One of the host's own code ends the process as it would end any program.
+/// it, and decides. One of the host's own code, also of these handlers, ends the process, which
+/// first says where it was ([`host_fault`]).
 const FAULTS: [i32; 5] = [
     libc::SIGSEGV,
     libc::SIGBUS,
@@ -695,8 +696,16 @@ const FAULTS: [i32; 5] = [
 extern "C" fn on_fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
     // SAFETY: the handler's own frame.
     let state = Process::get().and_then(|_| unsafe { state_of(context) });
-    let (Some(process), Some(state)) = (Process::get(), state) else {
-        return host_fault(signal);
+    let Some(process) = Process::get() else {
+        // The handlers are set only once the trap is made.
+        return;
+    };
+    // SAFETY: the handler's own frame.
+    let at = cpu::at(unsafe { &*context.cast::<libc::ucontext_t>() });
+    let state = match state {
+        Some(state) if !process.setup.host.contains(&at) || cpu::in_slot(state, at) => state,
+        // SAFETY: the handler's own siginfo.
+        _ => return host_fault(process, signal, unsafe { &*info }, at),
     };
     let mut trapped = Trapped {
         process,
@@ -705,9 +714,6 @@ extern "C" fn on_fault(signal: i32, info: *mut libc::siginfo_t, context: *mut li
         context: unsafe { &mut *context.cast::<libc::ucontext_t>() },
     };
     let stepped = trapped.come_back();
-    if stepped.is_none() && process.setup.host.contains(&cpu::at(trapped.context)) {
-        return host_fault(signal);
-    }
     trapped.state.guest_pointer = process.cpu.thread_pointer();
     // SAFETY: from here to the end the host's own code runs, with the host's thread pointer.
     unsafe { process.cpu.set_thread_pointer(trapped.state.host_pointer) };
@@ -719,13 +725,34 @@ extern "C" fn on_fault(signal: i32, info: *mut libc::siginfo_t, context: *mut li
     run(process, trapped, request);
 }
 
-/// A fault of the host's own code, or of a thread that runs no guest code: the default action,
-/// which ends the process, once the instruction runs again on return.
-fn host_fault(signal: i32) {
-    // SAFETY: a zeroed sigaction is the default action, with no handler.
-    let default: libc::sigaction = unsafe { std::mem::zeroed() };
-    // SAFETY: as above; no old action is asked for.
-    unsafe { libc::sigaction(signal, &default, std::ptr::null_mut()) };
+/// A fault of the host's own code, or of a thread that runs no guest code: the process says what
+/// it was and ends. It leaves no core dump, which would go over all the addresses the process
+/// keeps and take the host long. The thread pointer may be the guest's here, so nothing uses the
+/// thread's own data.
+fn host_fault(process: &Process, signal: i32, info: &libc::siginfo_t, at: u64) {
+    let mut line = [0u8; 256];
+    let room = line.len();
+    let mut rest = &mut line[..];
+    // SAFETY: the signals of a fault have an address, 0 when the host's kernel sent one itself
+    // (code 128).
+    let address = unsafe { info.si_addr() } as u64;
+    let _ = writeln!(
+        rest,
+        "the guest process cannot go on: signal {signal} (code {}) at {at:#x}, {:#x} from the \
+         start of the host's pages, for address {address:#x}",
+        info.si_code,
+        at.wrapping_sub(process.setup.host.start),
+    );
+    let len = room - rest.len();
+    // SAFETY: the bytes live for the call; then the process ends here.
+    unsafe {
+        let (report, text) = (process.setup.report as u64, line.as_ptr() as u64);
+        raw(libc::SYS_write as u64, [report, text, len as u64, 0, 0, 0]);
+        raw(
+            libc::SYS_exit_group as u64,
+            [LOST_STATUS as u64, 0, 0, 0, 0, 0],
+        );
+    }
 }
 
 /// The host signal that takes a guest thread to its kernel while its code runs, as the kernel's
