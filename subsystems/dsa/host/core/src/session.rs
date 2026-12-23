@@ -5668,8 +5668,15 @@ fn serve_log_port_connection(
                     eprintln!("guest log: refused a connection on the log port: {error}");
                     return;
                 }
-                let stop = || shared.log_port_stop.is_stopped();
-                let ended = serve_log_connection(connection.as_mut(), &stop, &mut |message| {
+                let _stopping = match connection.closer() {
+                    Ok(closer) => shared.log_port_stop.close_on_stop(closer),
+                    Err(why) => {
+                        connection.close();
+                        eprintln!("guest log: closed a log connection nothing could end: {why}");
+                        return;
+                    }
+                };
+                let ended = serve_log_connection(connection.as_mut(), &mut |message| {
                     deliver_log(&shared, &commands, message)
                 });
                 if let Err(why) = ended {
