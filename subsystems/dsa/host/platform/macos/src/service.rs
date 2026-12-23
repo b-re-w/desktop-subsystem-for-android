@@ -870,6 +870,24 @@ mod tests {
             *self.0.lock().unwrap() += 1;
             PromptAnswer::Approved
         }
+
+        fn withdraw(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+        fn check_owner(
+            &self,
+            _: &dsa_host_core::root_approval::ApprovalRequest,
+            _: std::time::Duration,
+        ) -> dsa_host_core::root_approval::PromptAnswer {
+            dsa_host_core::root_approval::PromptAnswer::Unavailable(
+                "this test asks no owner".into(),
+            )
+        }
+
+        fn withdraw_owner_check(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+        fn owner(&self) -> Option<dsa_host_core::root_approval::Account> {
+            None
+        }
     }
 
     fn scratch(name: &str) -> PathBuf {

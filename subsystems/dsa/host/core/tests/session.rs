@@ -8737,6 +8737,22 @@ impl dsa_host_core::root_approval::ApprovalPrompt for ApprovingPrompt {
     ) -> dsa_host_core::root_approval::PromptAnswer {
         dsa_host_core::root_approval::PromptAnswer::Approved
     }
+
+    fn withdraw(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+    fn check_owner(
+        &self,
+        _: &dsa_host_core::root_approval::ApprovalRequest,
+        _: std::time::Duration,
+    ) -> dsa_host_core::root_approval::PromptAnswer {
+        dsa_host_core::root_approval::PromptAnswer::Unavailable("this test asks no owner".into())
+    }
+
+    fn withdraw_owner_check(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+    fn owner(&self) -> Option<dsa_host_core::root_approval::Account> {
+        None
+    }
 }
 
 fn su_request(request_id: u64, package: &str) -> Body {
@@ -8807,6 +8823,24 @@ fn fr35_an_app_the_list_does_not_name_yet_is_shown_by_its_name_and_icon() {
         fn ask(&self, request: &ApprovalRequest, _timeout: Duration) -> PromptAnswer {
             self.seen.lock().unwrap().push(request.clone());
             PromptAnswer::Denied
+        }
+
+        fn withdraw(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+        fn check_owner(
+            &self,
+            _: &dsa_host_core::root_approval::ApprovalRequest,
+            _: std::time::Duration,
+        ) -> dsa_host_core::root_approval::PromptAnswer {
+            dsa_host_core::root_approval::PromptAnswer::Unavailable(
+                "this test asks no owner".into(),
+            )
+        }
+
+        fn withdraw_owner_check(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+        fn owner(&self) -> Option<dsa_host_core::root_approval::Account> {
+            None
         }
     }
 
@@ -8904,6 +8938,14 @@ fn fr36_an_app_the_list_does_not_name_yet_is_shown_by_its_name_in_the_owner_chec
             self.seen.lock().unwrap().push(request.clone());
             PromptAnswer::Approved
         }
+
+        fn withdraw(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+        fn withdraw_owner_check(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+        fn owner(&self) -> Option<dsa_host_core::root_approval::Account> {
+            None
+        }
     }
 
     let (session, mut agent, _launcher) = active_session();
@@ -8993,6 +9035,22 @@ impl dsa_host_core::root_approval::ApprovalPrompt for ScriptedPrompt {
             .push(request.package().to_string());
         self.answers.lock().unwrap().remove(0)
     }
+
+    fn withdraw(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+    fn check_owner(
+        &self,
+        _: &dsa_host_core::root_approval::ApprovalRequest,
+        _: std::time::Duration,
+    ) -> dsa_host_core::root_approval::PromptAnswer {
+        dsa_host_core::root_approval::PromptAnswer::Unavailable("this test asks no owner".into())
+    }
+
+    fn withdraw_owner_check(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+    fn owner(&self) -> Option<dsa_host_core::root_approval::Account> {
+        None
+    }
 }
 
 #[test]
@@ -9057,6 +9115,24 @@ fn fr35_the_root_prompt_speaks_the_users_language() {
         fn ask(&self, request: &ApprovalRequest, _timeout: Duration) -> PromptAnswer {
             self.seen.lock().unwrap().push(request.clone());
             PromptAnswer::Approved
+        }
+
+        fn withdraw(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+        fn check_owner(
+            &self,
+            _: &dsa_host_core::root_approval::ApprovalRequest,
+            _: std::time::Duration,
+        ) -> dsa_host_core::root_approval::PromptAnswer {
+            dsa_host_core::root_approval::PromptAnswer::Unavailable(
+                "this test asks no owner".into(),
+            )
+        }
+
+        fn withdraw_owner_check(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+        fn owner(&self) -> Option<dsa_host_core::root_approval::Account> {
+            None
         }
     }
 
@@ -9140,6 +9216,24 @@ fn fr35_apps_sharing_a_user_id_are_approved_as_one_group() {
         fn ask(&self, request: &ApprovalRequest, _timeout: Duration) -> PromptAnswer {
             self.seen.lock().unwrap().push(request.clone());
             PromptAnswer::Approved
+        }
+
+        fn withdraw(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+        fn check_owner(
+            &self,
+            _: &dsa_host_core::root_approval::ApprovalRequest,
+            _: std::time::Duration,
+        ) -> dsa_host_core::root_approval::PromptAnswer {
+            dsa_host_core::root_approval::PromptAnswer::Unavailable(
+                "this test asks no owner".into(),
+            )
+        }
+
+        fn withdraw_owner_check(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+        fn owner(&self) -> Option<dsa_host_core::root_approval::Account> {
+            None
         }
     }
 

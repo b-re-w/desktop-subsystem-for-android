@@ -83,6 +83,14 @@ impl HostKeyStore for MemoryKeys {
         self.0.lock().unwrap().remove(&purpose);
         Ok(())
     }
+
+    fn protection(
+        &self,
+        _: dsa_host_core::host_keys::KeyPurpose,
+    ) -> Result<Option<dsa_host_core::host_keys::KeyProtection>, dsa_host_core::host_keys::KeyError>
+    {
+        Ok(None)
+    }
 }
 
 /// A sealer bound to one user on one computer, as DPAPI and a TPM are: what it seals opens
