@@ -304,7 +304,7 @@ fn ended() -> u32 {
     // Without a container this program is whoever started it.
     if user.is_some() && container.is_none() {
         eprintln!("{usage}");
-        return ExitCode::from(2);
+        return 2;
     }
     if let Some(name) = container {
         let image = path;

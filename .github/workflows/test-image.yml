@@ -1675,6 +1675,8 @@ jobs:
             timeout 300 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
               weston libxkbcommon0 mesa-vulkan-drivers libvulkan1 dbus-daemon && break
             test "$try" -lt 3 || exit 1
+            # A runner's nearest mirror can be too slow to finish in time; the next one is asked.
+            sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt 2>/dev/null || true
           done
 
       # Cargo runs a check from its package's folder, so the check runs from there too. A check
