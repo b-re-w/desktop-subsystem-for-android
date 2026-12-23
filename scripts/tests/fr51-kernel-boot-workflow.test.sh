@@ -8,6 +8,8 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 workflow="$root/.github/workflows/test-image.yml"
 script="$root/.github/scripts/kernel-boot/boot-android.ps1"
+lines="$root/.github/scripts/kernel-boot/kernel-lines.tsv"
+linux_script="$root/.github/scripts/kernel-boot/boot-android.sh"
 job() { sed -n "/^  $1:\$/,/^  [a-z-]*:\$/p" "$workflow"; }
 kernel="$(job hosted-kernel)"
 boot="$(job kernel-boot)"
@@ -52,9 +54,25 @@ fi
 for line in 'androidboot.fstab_suffix=dsa_hosted' 'Returning avb_handle with status: Success' \
     "Failed to setup verity for '/odm'" 'Failed to create bow device' 'controller cpuset is not found' \
     'swapon_all'; do
-  grep -Fq -- "$line" "$script" || { echo "the boot script does not look for: $line"; exit 1; }
+  grep -Fq -- "$line" "$lines" || { echo "the boot scripts do not look for: $line"; exit 1; }
 done
+grep -Fq 'kernel-lines.tsv' "$script"
+grep -Fq 'kernel-lines.tsv' "$linux_script"
 # The logs are kept when the boot fails.
 grep -Fq 'name: kernel-boot-logs-android-${{ matrix.android }}' <<<"$boot"
 grep -Fq 'if: failure()' <<<"$boot"
+
+# The same on Linux: the service with the unit and the profile the package installs, so that it has
+# the capabilities of an installed one, and the kernel process, not a VM.
+linux="$(job kernel-boot-linux)"
+test -n "$linux" || { echo "there is no kernel-boot-linux job"; exit 1; }
+grep -Eq 'needs: \[image, boot-image, hosted-kernel\]' <<<"$linux"
+grep -Fq 'runs-on: ubuntu-latest' <<<"$linux"
+grep -Fq 'DSA_AVB_PUBLIC_KEY=' <<<"$linux"
+grep -Fq 'boot-android.sh' <<<"$linux"
+grep -Fq 'kernel_process: {' "$linux_script"
+grep -Fq 'systemd/dsa-hostd.service' "$linux_script"
+grep -Fq 'apparmor/dsa-container' "$linux_script"
+grep -Fq 'dsa start --wait --timeout "$start_timeout"' "$linux_script"
+if grep -Fq 'crosvm' "$linux_script"; then echo "the Linux boot uses crosvm"; exit 1; fi
 echo "kernel process boot workflow: ok"

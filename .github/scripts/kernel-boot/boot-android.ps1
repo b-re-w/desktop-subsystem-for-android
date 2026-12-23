@@ -116,22 +116,16 @@ if (-not $console) {
     $logcat = (@($logcatPath, (Join-Path $logs 'logcat-stream.txt')) |
         Where-Object { Test-Path -LiteralPath $_ } |
         ForEach-Object { Get-Content -Raw -LiteralPath $_ }) -join "`n"
-    $required = [ordered]@{
-        'androidboot.fstab_suffix=dsa_hosted' = 'the boot did not name the mount table without swap (fstab.dsa_hosted)'
-        'Returning avb_handle with status: Success' = 'first stage init did not open verified boot with the host''s vbmeta digest'
+    # What each host's boot has to print, and must not (kernel-lines.tsv): the line and what its
+    # absence, or its presence, means.
+    $required = [ordered]@{}
+    $forbidden = [ordered]@{}
+    foreach ($entry in Get-Content -LiteralPath (Join-Path $PSScriptRoot 'kernel-lines.tsv')) {
+        $kind, $line, $meaning = $entry -split "`t", 3
+        if ($kind -eq 'required') { $required[$line] = $meaning } else { $forbidden[$line] = $meaning }
     }
     foreach ($line in $required.Keys) {
         if (-not $text.Contains($line)) { $problems.Add($required[$line]) }
-    }
-    $forbidden = [ordered]@{
-        'Failed to read vbmeta partitions'      = 'first stage init found no vbmeta to verify'
-        'Failed to open AvbHandle'              = 'verified boot did not open'
-        "Failed to setup verity for '/odm'"     = 'odm was not mounted with dm-verity'
-        'Failed to create bow device'           = 'the kernel has no dm-bow, so /data cannot keep a checkpoint'
-        'Failed to add bow target'              = 'the kernel has no dm-bow, so /data cannot keep a checkpoint'
-        'controller cpuset is not found'        = 'the cpuset controller Android mounts is missing'
-        'swapon_all'                            = 'init started a swap on the kernel process'
-        'zram0'                                 = 'init touched zram on the kernel process'
     }
     foreach ($line in $forbidden.Keys) {
         foreach ($where in @(@{ name = $console.Name; text = $text }, @{ name = 'logcat'; text = $logcat })) {

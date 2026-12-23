@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Boots an Android image on the kernel process on Linux through the service, as an installed DSA
+# does, and checks that the image and the kernel agree. The Image test runs it on an Ubuntu runner
+# (boot-android.ps1 is the same for Windows).
+#
+#   boot-android.sh --kernel <vmlinux> --programs <folder of dsa, dsa-linux-hostd, dsa-kernel,
+#                   dsa-process, dsa-compositor, dsa-gfx and dsa-devices> --image <image folder>
+#                   --logs <folder> [--package <app>] [--start-timeout <seconds>]
+#
+# The programs, the unit and the AppArmor profile go where the package puts them, and the service is
+# the system's: root with the capabilities of its unit and no others. The kernel runs as this
+# user, in this user's session, with the window manager and the device lender, on a headless
+# Wayland compositor. The script waits for Android to be Active (boot completed and the agent
+# connected), which the CLI hears from the service, and for Android to say it displayed an app's
+# window, which it writes in its log once the window has drawn. The timeouts are the only bound. Then
+# it reads the kernel's console log and Android's log for what the image needs of the kernel
+# (kernel-lines.tsv), and keeps a picture of the desktop beside them.
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+packaging="$here/../../../subsystems/dsa/host/platform/linux/packaging"
+kernel="" programs="" image="" logs="" package=com.android.settings start_timeout=1200
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --kernel) kernel="$2" ;;
+        --programs) programs="$2" ;;
+        --image) image="$(cd "$2" && pwd)" ;;
+        --logs) mkdir -p "$2"; logs="$(cd "$2" && pwd)" ;;
+        --package) package="$2" ;;
+        --start-timeout) start_timeout="$2" ;;
+        *) echo "unknown argument $1" >&2; exit 2 ;;
+    esac
+    shift 2
+done
+for file in "$kernel" "$image/system.vhdx" "$image/image.json" "$programs/dsa" \
+    "$programs"/dsa-{linux-hostd,kernel,process,compositor,gfx,devices}; do
+    [[ -f "$file" ]] || { echo "::error::$file is missing"; exit 1; }
+done
+
+sudo install -d /usr/lib/dsa/bin /usr/lib/dsa/kernel /etc/dsa
+sudo install -m 0755 "$programs"/dsa "$programs"/dsa-* /usr/lib/dsa/bin/
+sudo install -m 0644 "$kernel" /usr/lib/dsa/kernel/vmlinux
+if [[ -d /sys/kernel/security/apparmor ]]; then
+    sudo install -m 0644 "$packaging/apparmor/dsa-container" /etc/apparmor.d/dsa-container
+    sudo apparmor_parser -r -W /etc/apparmor.d/dsa-container
+fi
+jq -n --arg image "$image" '{
+    image_dir: $image,
+    socket: "/run/dsa/host.sock",
+    data_disk_size_gb: 16,
+    kernel_process: { program: "/usr/lib/dsa/bin/dsa-kernel", kernel: "/usr/lib/dsa/kernel/vmlinux" }
+}' | sudo tee /etc/dsa/dsa-hostd.json
+sudo install -m 0644 "$packaging/systemd/dsa-hostd.service" /etc/systemd/system/dsa-hostd.service
+sudo systemctl daemon-reload
+
+# The user's session: their service manager with its bus and /run/user/<uid>, as a sign-in makes
+# them, and a compositor.
+sudo loginctl enable-linger "$USER"
+sudo systemctl start "user@$(id -u).service"
+XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+# The debug protocol lets the screenshot below be taken.
+weston --debug --backend=headless --socket=wayland-dsa --idle-time=0 --width=1920 --height=1080 \
+    > "$logs/weston.log" 2>&1 &
+started=($!)
+timeout 30 bash -c 'until [[ -S "$XDG_RUNTIME_DIR/wayland-dsa" ]]; do sleep 0.2; done'
+export WAYLAND_DISPLAY=wayland-dsa
+
+dsa() { /usr/lib/dsa/bin/dsa "$@"; }
+problems=()
+sudo systemctl start dsa-hostd.service || problems+=("the service did not start")
+/usr/lib/dsa/bin/dsa-compositor > "$logs/compositor.log" 2>&1 &
+started+=($!)
+/usr/lib/dsa/bin/dsa-devices > "$logs/devices.log" 2>&1 &
+started+=($!)
+# Android's log as it comes, from before the boot, so a boot that never completes still leaves its
+# crash records here.
+/usr/lib/dsa/bin/dsa logcat -b all > "$logs/logcat-stream.txt" 2> "$logs/logcat-stream-errors.txt" &
+started+=($!)
+
+boot() {
+    local from=$SECONDS
+    dsa start --wait --timeout "$start_timeout" || { problems+=("Android did not start"); return; }
+    echo "Android was Active $((SECONDS - from)) s after the start"
+    dsa status || problems+=("dsa status failed")
+    dsa launch "$package" || problems+=("$package did not open")
+    # Read as it is written: it ends at the line, or at the time given.
+    grep -Fq -m1 "Displayed $package/" < <(timeout 180 tail -n +1 -f "$logs/logcat-stream.txt") \
+        || problems+=("$package drew no window")
+    (cd "$logs" && weston-screenshooter) || echo "no picture of the desktop was taken"
+    dsa logcat -d -b all > "$logs/logcat.txt" || problems+=("dsa logcat failed")
+}
+if [[ ${#problems[@]} -eq 0 ]]; then boot; fi
+
+dsa stop --wait || problems+=("Android did not stop")
+kill "${started[@]:1}" 2> /dev/null || true
+sudo systemctl stop dsa-hostd.service || true
+kill "${started[0]}" 2> /dev/null || true
+sudo journalctl -u dsa-hostd.service --no-pager > "$logs/dsa-hostd.log" || true
+sudo dmesg > "$logs/dmesg.txt" || true
+cp ~/.local/share/dsa/logs/*.log* "$logs/" 2> /dev/null || true
+
+console="$logs/android-console.log"
+if [[ ! -s "$console" ]]; then
+    problems+=("the kernel wrote no console log")
+else
+    while IFS=$'\t' read -r kind line meaning; do
+        if [[ "$kind" == required ]]; then
+            grep -Fq -- "$line" "$console" || problems+=("$meaning")
+        else
+            for file in "$console" "$logs/logcat.txt" "$logs/logcat-stream.txt"; do
+                if [[ -f "$file" ]] && grep -Fq -- "$line" "$file"; then
+                    problems+=("$meaning: $(basename "$file") says '$line'")
+                fi
+            done
+        fi
+    done < "$here/kernel-lines.tsv"
+    grep -F -e avb -e verity -e cpuset -e bow -e /data "$console" | head -80 || true
+fi
+
+if [[ ${#problems[@]} -gt 0 ]]; then
+    for problem in "${problems[@]}"; do echo "::error::$problem"; done
+    tail -n 60 "$logs/dsa-hostd.log" || true
+    if [[ -s "$console" ]]; then tail -n 60 "$console"; fi
+    exit 1
+fi
+echo "Android booted on the kernel process with its own mount table, verified, and opened a window"

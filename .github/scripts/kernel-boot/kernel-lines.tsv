@@ -1,0 +1,10 @@
+required	androidboot.fstab_suffix=dsa_hosted	the boot did not name the mount table without swap (fstab.dsa_hosted)
+required	Returning avb_handle with status: Success	first stage init did not open verified boot with the host's vbmeta digest
+forbidden	Failed to read vbmeta partitions	first stage init found no vbmeta to verify
+forbidden	Failed to open AvbHandle	verified boot did not open
+forbidden	Failed to setup verity for '/odm'	odm was not mounted with dm-verity
+forbidden	Failed to create bow device	the kernel has no dm-bow, so /data cannot keep a checkpoint
+forbidden	Failed to add bow target	the kernel has no dm-bow, so /data cannot keep a checkpoint
+forbidden	controller cpuset is not found	the cpuset controller Android mounts is missing
+forbidden	swapon_all	init started a swap on the kernel process
+forbidden	zram0	init touched zram on the kernel process
