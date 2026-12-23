@@ -766,11 +766,12 @@ fn memory_program() -> Vec<u8> {
     };
     let tenth = place(&time(0, 100_000_000));
     let minute = place(&time(60, 0));
-    let folder = place(b"/host\0");
+    // A name of its own: a kernel for tests has folders built in, as /host.
+    let folder = place(b"/words\0");
     let shared = place(b"shared\0");
     let kind = place(b"hosted\0");
     let options = place(b"uid=0,gid=0\0");
-    let file = place(b"/host/words.txt\0");
+    let file = place(b"/words/words.txt\0");
     let disk = place(b"/disk\0");
 
     let mut steps = Steps::default();
