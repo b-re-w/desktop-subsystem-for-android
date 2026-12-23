@@ -212,9 +212,6 @@ struct State {
     /// The thread pointer of the guest's code, and of the host's.
     guest_pointer: u64,
     host_pointer: u64,
-    /// Where the guest thread's id is cleared and woken when it ends, as the guest's kernel said
-    /// (`set_tid_address`, `CLONE_CHILD_CLEARTID`): the host thread's own is its C library's.
-    clear_tid: u64,
     /// The thread is about to run guest code for the first time.
     entering: bool,
     /// What the thread keeps of its processor's: the registers and the extended state [`enter`]
@@ -260,7 +257,6 @@ pub fn enter(channel: Channel, stack_at: u64) -> After {
             narrowed: Narrowed::NONE,
             guest_pointer: 0,
             host_pointer: process.cpu.thread_pointer(),
-            clear_tid: 0,
             entering: true,
             kept: cpu::Kept::NEW,
             made: None,
@@ -420,12 +416,6 @@ impl Thread for Trapped<'_> {
     }
 
     fn host(&mut self, call: &Call) -> u64 {
-        if call.number == libc::SYS_set_tid_address as u64 {
-            // The host thread's own word is its C library's: the guest's is cleared and woken
-            // here when the guest thread ends.
-            self.state.clear_tid = call.arguments[0];
-            return 0;
-        }
         // SAFETY: the guest's kernel checked the call and asks the host's to carry it out.
         unsafe { raw(call.number, call.arguments) }
     }
@@ -837,24 +827,6 @@ fn run(process: &'static Process, mut trapped: Trapped<'_>, mut request: Request
     match after {
         After::Run => back_to_guest(process, trapped.state),
         After::End => {
-            let clear = trapped.state.clear_tid;
-            if clear != 0 {
-                // The guest's kernel cleared the word as the thread ended; whoever waits on it
-                // waits on the host's futex queues, which hold the waiters, so the wake is made
-                // there. A waiter of either kind is woken: the private one and the shared one.
-                for op in [
-                    libc::FUTEX_WAKE,
-                    libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG,
-                ] {
-                    // SAFETY: plain values; a wake changes no memory.
-                    unsafe {
-                        raw(
-                            libc::SYS_futex as u64,
-                            [clear, op as u64, i32::MAX as u64, 0, 0, 0],
-                        )
-                    };
-                }
-            }
             trapped.state.after = After::End;
             // Back where [`enter`] took the thread in, with the host's thread pointer, and the
             // registers and the extended state its code had there.

@@ -551,12 +551,6 @@ struct hosted_host {
 	 */
 	void (*pass_narrow)(unsigned long thread, const unsigned long *narrowed, unsigned long ways, unsigned long all_threads);
 	/*
-	 * Where guest thread `thread`'s id is cleared when the thread ends (set_tid_address and
-	 * CLONE_CHILD_CLEARTID), 0 for nowhere. The kernel clears it, and the host then wakes whoever
-	 * waits on that word in its own futex queues.
-	 */
-	void (*guest_clear_tid)(unsigned long thread, unsigned long address);
-	/*
 	 * How many pages of its own the host has in each guest process, and in it for each thread, 0
 	 * for none: where the host's kernel carries out some of a process's calls (passes), the code
 	 * that hands its other calls here runs in the process itself, at its addresses. The kernel sets

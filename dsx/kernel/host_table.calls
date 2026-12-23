@@ -482,10 +482,6 @@ call pass_judge(program: words, length: u64, narrowed: words_out) -> u64
 /// names (HOSTED_NARROW_*), to this kernel from before it runs on. A thread never sends fewer
 /// than it did.
 call pass_narrow(thread: u64, narrowed: words, ways: u64, all_threads: u64)
-/// Where guest thread `thread`'s id is cleared when the thread ends (set_tid_address and
-/// CLONE_CHILD_CLEARTID), 0 for nowhere. The kernel clears it, and the host then wakes whoever
-/// waits on that word in its own futex queues.
-call guest_clear_tid(thread: u64, address: u64)
 /// How many pages of its own the host has in each guest process, and in it for each thread, 0
 /// for none: where the host's kernel carries out some of a process's calls (passes), the code
 /// that hands its other calls here runs in the process itself, at its addresses. The kernel sets

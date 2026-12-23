@@ -65,13 +65,17 @@
 //!   the host's, since the host keeps them in its memory as any program's.
 //! - **Process and thread ids** are the guest's kernel's. Every call that names one, or that
 //!   reads one out of memory (the futex calls of PI locks), goes to it.
-//! - **The futex queues** are the host's: every wait and wake that is not a PI lock's passes,
-//!   so one queue holds all of a word's waiters. The wake the guest's kernel owes when a thread
-//!   ends (`CLONE_CHILD_CLEARTID`) is made on the host's queues too: the kernel clears the word,
-//!   and the thread's host code wakes it. A futex call that comes to the guest's kernel after all
-//!   (a debugger or the thread's own filters sent it there, or it waits until a time of a time
-//!   namespace) is made on the host's queues too, by the thread itself, once the guest's kernel
-//!   is done with it ([`crate::Reply::Wait`]).
+//! - **The queues of a futex private to a process** (`FUTEX_PRIVATE_FLAG`) are the host's, which
+//!   knows the word by the process and its address: every wait and wake that is not a PI lock's
+//!   passes, so one queue holds all of a word's waiters. A call that comes to the guest's kernel
+//!   after all (a debugger or the thread's own filters sent it there, or it waits until a time of a
+//!   time namespace) is made on the host's queues too, by the thread itself, once the guest's
+//!   kernel is done with it ([`crate::Reply::Wait`]).
+//! - **Every other futex** is the guest's kernel's, queues and all. Such a word is known by the
+//!   memory behind it, which processes may share and the guest's kernel wakes by itself (a thread's
+//!   end, `CLONE_CHILD_CLEARTID`; a lock whose holder died). The host's kernel would know it by
+//!   where its page is at the time, and the guest's kernel moves a page between the process and
+//!   itself: a thread that went to sleep before the page moved would never hear of a wake after it.
 //! - **The monotonic clock and the wall clock** are the host's: the guest's kernel reads the
 //!   host's own as its own, so reading them (`clock_gettime` and `clock_getres` of
 //!   `CLOCK_REALTIME`, `CLOCK_MONOTONIC` and their coarse forms, `gettimeofday` without a time

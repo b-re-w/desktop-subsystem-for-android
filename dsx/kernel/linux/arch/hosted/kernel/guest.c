@@ -28,6 +28,8 @@
 #include <asm/syscall.h>
 #include <asm/unistd.h>
 
+#include "../../../kernel/futex/futex.h"
+
 typedef long (*hosted_syscall_t)(unsigned long, unsigned long, unsigned long,
 				 unsigned long, unsigned long, unsigned long);
 extern const hosted_syscall_t hosted_syscalls[];
@@ -203,16 +205,25 @@ static void guest_memory(struct pt_regs *regs, const struct hosted_left *left)
 	}
 }
 
+/* Whether a wake found one of the `count` futexes at `queued`: it left the queue then. */
+static bool futex_woken(struct futex_vector *queued, unsigned int count)
+{
+	for (; count; count--, queued++)
+		if (!READ_ONCE(queued->q.lock_ptr))
+			return true;
+	return false;
+}
 
-/* Give the host's new thread the extended state its maker left for it. */
 /*
  * The host let the thread go (HOSTED_LEFT_AWAY): the task waits, holding no processor, until
  * the thread asks for something, and the loop runs it again then. When the kernel wants the
  * thread first (a signal, or work for its way back to its code), the host takes it back, and it
  * asks; the task waits for that without heeding signals, which it has seen already. `wanted` is
- * the work it takes the thread back for.
+ * the work it takes the thread back for, and `queued` the `count` futexes a wake of which it takes
+ * the thread back for too.
  */
-static void guest_away(struct thread_struct *thread, unsigned long wanted)
+static void guest_away(struct thread_struct *thread, unsigned long wanted,
+		       struct futex_vector *queued, unsigned int count)
 {
 	bool taken = false;
 
@@ -227,7 +238,7 @@ static void guest_away(struct thread_struct *thread, unsigned long wanted)
 			put_task_struct(current);
 		if (waited == HOSTED_WAIT_ASKED)
 			break;
-		if (!taken && (read_thread_flags() & wanted)) {
+		if (!taken && ((read_thread_flags() & wanted) || futex_woken(queued, count))) {
 			__set_current_state(TASK_RUNNING);
 			hosted_host->guest_take(thread->guest);
 			taken = true;
@@ -243,12 +254,17 @@ static void guest_away(struct thread_struct *thread, unsigned long wanted)
 
 void hosted_guest_away(void)
 {
-	guest_away(&current->thread, AWAY_ALL);
+	guest_away(&current->thread, AWAY_ALL, NULL, 0);
 }
 
 void hosted_guest_away_interruptible(void)
 {
-	guest_away(&current->thread, AWAY_SIGNALS);
+	guest_away(&current->thread, AWAY_SIGNALS, NULL, 0);
+}
+
+void hosted_guest_away_queued(struct futex_vector *queued, unsigned int count)
+{
+	guest_away(&current->thread, AWAY_SIGNALS, queued, count);
 }
 
 void hosted_guest_interrupt(void)
@@ -268,6 +284,7 @@ void hosted_guest_interrupt(void)
 	} while (count == ARRAY_SIZE(tasks));
 }
 
+/* Give the host's new thread the extended state its maker left for it. */
 static bool take_extended(struct thread_struct *thread)
 {
 	bool taken;
@@ -389,7 +406,7 @@ run:
 		case HOSTED_LEFT_INTERRUPT:
 			break;
 		case HOSTED_LEFT_AWAY:
-			guest_away(thread, AWAY_ALL);
+			guest_away(thread, AWAY_ALL, NULL, 0);
 			asked = true;
 			break;
 		case HOSTED_LEFT_BROKEN:

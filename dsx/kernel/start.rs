@@ -2376,14 +2376,6 @@ fn pass_narrow(thread: u64, narrowed: *const u64, ways: u64, all_threads: u64) {
 }
 
 kernel_abi! {
-fn guest_clear_tid(thread: u64, address: u64) {
-    if let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) {
-        spaces.clear_tid(thread, address);
-    }
-}
-}
-
-kernel_abi! {
 fn space_host(space: u64, address: u64) {
     if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
         spaces.place_host(space, address);

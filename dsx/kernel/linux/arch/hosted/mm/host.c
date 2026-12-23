@@ -267,34 +267,9 @@ static void take_thread_pages(struct mm_struct *mm, unsigned long address)
 	mmap_write_unlock(mm);
 }
 
-/*
- * Clears the id of a thread that leaves `mm` where the program asked for that (CLONE_CHILD_CLEARTID,
- * set_tid_address). Where the host's kernel holds the futex queues, the host wakes whoever waits
- * on the word once the thread is told to end, so the kernel is left no wake of its own to make.
- * That one would find nobody, and do harm: to look the word up it takes hold of its page, which
- * brings the page from the process's own memory into the kernel's and back. The host's kernel
- * knows a waiter by where the page was as it went to sleep, so one that sleeps meanwhile, for
- * another thread whose id is in that page, would never hear the wake for it.
- */
-static void clear_tid(struct task_struct *task, struct mm_struct *mm)
-{
-	if (!hosted_host->passes || !task->clear_child_tid)
-		return;
-	/*
-	 * As the kernel does: with nobody else there, nobody waits. An address that is not one is
-	 * the program's own mistake.
-	 */
-	if (atomic_read(&mm->mm_users) > 1)
-		put_user(0, task->clear_child_tid);
-	task->clear_child_tid = NULL;
-}
-
 void hosted_deactivate_mm(struct task_struct *task, struct mm_struct *mm)
 {
 	unsigned long address = task->thread.host_pages;
-
-	if (mm)
-		clear_tid(task, mm);
 
 	if (!address || !mm)
 		return;

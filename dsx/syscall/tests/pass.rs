@@ -16,6 +16,8 @@ const WRITE_CALL: u64 = 1;
 const PWRITE64: u64 = 18;
 const IOCTL_CALL: u64 = 16;
 const FUTEX: u64 = 202;
+/// FUTEX_PRIVATE_FLAG.
+const PRIVATE: u64 = 128;
 const CLOCK_GETTIME: u64 = 228;
 const CLOCK_GETRES: u64 = 229;
 const CLOCK_SETTIME: u64 = 227;
@@ -220,25 +222,32 @@ fn fr49_commands_stay_found_as_others_are_taken_away() {
 }
 
 #[test]
-fn fr49_futex_passes_waits_and_wakes_but_not_what_reads_a_thread_id() {
+fn fr49_only_a_futex_private_to_its_process_passes_and_not_what_reads_a_thread_id() {
     let list = List::first();
     let mut table = Table::new();
     let table = table.view();
     let futex = |op: u64, timeout: u64| decide(&list, &table, FUTEX, &[0x1000, op, 1, timeout]);
-    const PRIVATE: u64 = 128;
     const CLOCK_REALTIME: u64 = 256;
-    // A wake, and a wait for ever.
-    assert_eq!(futex(1, 0), Decision::Host);
-    assert_eq!(futex(1 | PRIVATE, 0), Decision::Host);
-    assert_eq!(futex(0, 0), Decision::Host);
-    // Waits for some time, by either clock: one queue holds every waiter of a word, so that a
-    // wake finds them all.
-    assert_eq!(futex(0, 0x7fff_0000), Decision::Host);
-    assert_eq!(futex(9 | PRIVATE, 0x7fff_0000), Decision::Host);
-    assert_eq!(futex(9 | CLOCK_REALTIME, 0x7fff_0000), Decision::Host);
+    // Waits for ever and for some time by either clock, wakes and moves: one queue holds every
+    // waiter of a word, so that a wake finds them all.
+    for op in [0, 1, 3, 4, 5, 9, 10, 9 | CLOCK_REALTIME] {
+        for timeout in [0, 0x7fff_0000] {
+            assert_eq!(futex(op | PRIVATE, timeout), Decision::Host, "op {op}");
+            // Without the flag the word is known by the memory behind it, which the guest's
+            // kernel moves: the waiters are in its own queues.
+            assert_eq!(futex(op, timeout), Decision::Guest, "op {op}");
+        }
+    }
     // PI locks read a thread's id out of the word, and the ids are the guest's.
     for pi in [6, 7, 8, 11, 12, 13] {
         assert_eq!(futex(pi, 0), Decision::Guest, "op {pi}");
+        assert_eq!(futex(pi | PRIVATE, 0), Decision::Guest, "op {pi}");
+    }
+    // futex_waitv, futex_wake, futex_wait and futex_requeue say in memory, or for each word, what
+    // they are: the guest's kernel tells the private ones.
+    for number in [449, 454, 455, 456] {
+        let call = decide(&list, &table, number, &[0x1000, 1, 1, PRIVATE]);
+        assert_eq!(call, Decision::Guest, "call {number}");
     }
 }
 
@@ -337,11 +346,14 @@ fn fr49_a_thread_in_a_time_namespace_keeps_every_futex_call_that_names_no_time_o
         (9 | 256, 0x7fff_0000),
         (9, 0),
     ] {
-        let call = [0x1000, op, 1, timeout];
+        let call = [0x1000, op | PRIVATE, 1, timeout];
         assert_eq!(decide(FUTEX, &call), Decision::Host, "op {op}");
     }
     // Until a time of the namespace's clock: the guest's kernel knows which that is.
-    assert_eq!(decide(FUTEX, &[0x1000, 9, 1, 0x7fff_0000]), Decision::Guest);
+    assert_eq!(
+        decide(FUTEX, &[0x1000, 9 | PRIVATE, 1, 0x7fff_0000]),
+        Decision::Guest
+    );
     assert_eq!(decide(CLOCK_GETTIME, &[1, 0x1000]), Decision::Guest);
     assert_eq!(decide(CLOCK_GETTIME, &[0, 0x1000]), Decision::Host);
 }
@@ -404,7 +416,7 @@ fn fr49_a_guest_filter_keeps_passed_only_the_calls_it_allows_whatever_their_argu
     assert!(!narrowed.contains(READ_CALL));
     let mut table = Table::new();
     let table = table.view();
-    let wake = args(&[0x1000, 1]);
+    let wake = args(&[0x1000, 1 | PRIVATE]);
     assert_eq!(
         list.decide(X86, FUTEX, &wake, &table, &Narrowed::NONE),
         Decision::Host

@@ -765,10 +765,6 @@ impl crate::guests::Process for Guest {
         done(thread);
     }
 
-    fn clear_tid(&self, thread: &Channel, address: u64) {
-        Self::host(thread, libc::SYS_set_tid_address, [address, 0, 0, 0, 0, 0]);
-    }
-
     fn thread_ended(&self, _thread: &Channel, host_at: Option<u64>) {
         if let Some(at) = host_at {
             self.control.release(at);

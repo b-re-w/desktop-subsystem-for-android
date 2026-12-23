@@ -779,7 +779,6 @@ mod tests {
                 Processor::X86_64 => (202, 228),
                 Processor::Arm64 => (98, 113),
             };
-            let (waitv, wake, wait) = (449, 454, 455);
             let mut room = [Instruction::statement(0, 0); NARROWING_MOST];
             let program = narrowing(&list, processor, &host, &narrowed, &mut room);
             for (number, arguments, answer) in [
@@ -793,12 +792,6 @@ mod tests {
                 // A wake, and a requeue, whose count is where a time would be.
                 (futex, [1, 1, 1, time, 0, 0], VERDICT_ALLOW),
                 (futex, [1, 4, 1, 1, 0, 0], VERDICT_ALLOW),
-                (waitv, [1, 1, 0, time, 1, 0], TRAP),
-                (waitv, [1, 1, 0, time, 0, 0], VERDICT_ALLOW),
-                (waitv, [1, 1, 0, 0, 1, 0], VERDICT_ALLOW),
-                (wait, [1, 0, 1, 2, time, 1], TRAP),
-                (wait, [1, 0, 1, 2, time, 0], VERDICT_ALLOW),
-                (wake, [1, 1, 1, time, 1, 1], VERDICT_ALLOW),
                 (gettime, [1, time, 0, 0, 0, 0], TRAP),
                 (gettime, [6, time, 0, 0, 0, 0], TRAP),
                 (gettime, [0, time, 0, 0, 0, 0], VERDICT_ALLOW),

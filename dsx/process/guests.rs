@@ -345,9 +345,6 @@ pub trait Process: Send + Sync + 'static {
         request
     }
 
-    /// As [`Spaces::clear_tid`], for the thread on `thread`.
-    fn clear_tid(&self, _thread: &Channel, _address: u64) {}
-
     /// The thread on `thread`, whose pages of the host's are at `host_at` if it was told so,
     /// was told it ended ([`Reply::End`]). A host whose threads have such pages returns once the
     /// host thread is gone from them: the kernel gives the addresses to something else then.
@@ -2531,13 +2528,6 @@ impl<H: Host> Spaces for Guests<H> {
             let known = locked(&known);
             let threads = all_threads;
             (known.guest).pass_narrow(&known.channel, narrowed, all, monotonic, threads);
-        }
-    }
-
-    fn clear_tid(&self, thread: u64, address: u64) {
-        if let Some((_, known)) = self.thread(thread) {
-            let known = locked(&known);
-            known.guest.clear_tid(&known.channel, address);
         }
     }
 
