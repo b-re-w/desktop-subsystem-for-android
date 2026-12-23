@@ -38,7 +38,7 @@ use dsa_host_core::settings::SettingsStore;
 use dsa_host_core::update::current::current_image;
 use dsa_host_core::update::service::{
     follow_waiting_image, open_updates_or_disable, run_update_checks, StoreVersions, UpdateCheck,
-    Updates, UpdatingAndroid, WAITING_IMAGE_CHECK,
+    Updates, UpdatingAndroid,
 };
 use dsa_host_core::update::store::ImageStore;
 use dsa_host_core::window_manager::{WindowManagerHost, WindowManagerKeeper};
@@ -175,11 +175,11 @@ fn serve_user(
     shared.power.attach(&session);
     // The guest's display refreshes as fast as the Mac's fastest display, and at 60 Hz in Low
     // Power Mode, which comes with the power.
-    let watched = Arc::downgrade(&session);
-    if let Err(why) = thread::Builder::new()
-        .name("dsa-display-power".into())
-        .spawn(move || crate::display_power::follow(watched))
-    {
+    let tmp = shared.user.tmp();
+    let followed = session.follow_monitor_refresh(tmp.clone(), move || {
+        dsa_host_core::guest_refresh::read_record(&tmp)
+    });
+    if let Err(why) = followed {
         eprintln!("display: cannot follow the displays' refresh rate: {why}");
     }
     match &shared.updates {
@@ -196,7 +196,7 @@ fn serve_user(
                 check_now: Arc::clone(&updates.check_now),
             });
             // An image downloaded while the user's Android runs is applied by restarting it.
-            follow_waiting_image(&android, WAITING_IMAGE_CHECK);
+            follow_waiting_image(&android);
             android as Arc<dyn UserAndroid>
         }
     }
@@ -420,6 +420,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
             .map_err(|why| format!("adb's connections cannot be taken: {why}"))?;
     session.set_adb_connect(Arc::new(move |_| links.take(Duration::from_secs(5))));
     session.set_adb_server(crate::adb_discovery::adb_server());
+    session.set_adb_server_starts(crate::adb_discovery::adb_server_starts());
     session.set_adb_advertise(crate::adb_discovery::advertiser());
     // The user's folders are the kernel's own, used with the user's rights while they share them:
     // no file server is in between.
@@ -655,10 +656,10 @@ pub fn serve(
             build: build.to_string(),
             on_new_image: None,
         };
-        let stop = Arc::clone(&stop);
+        let stop = stop_signal.clone();
         if let Err(why) = thread::Builder::new()
             .name("dsa-updates".into())
-            .spawn(move || run_update_checks(check, &CurlFetch, stop))
+            .spawn(move || run_update_checks(check, &CurlFetch, &stop))
         {
             eprintln!("{build}: starting the update check failed: {why}");
         }

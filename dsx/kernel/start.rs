@@ -2366,6 +2366,15 @@ fn page_drop(at: u64, pages: u64) {
 }
 
 kernel_abi! {
+fn page_rest(at: u64, length: u64) {
+    if let Some(mapped) = mapped() {
+        // Pages the host keeps for this process are as good to the kernel as those it does not.
+        let _ = mapped.memory.rest(at, length);
+    }
+}
+}
+
+kernel_abi! {
 /// 1 when the entry of the page at `at` can be written.
 fn page_owners_ready(at: u64) -> u64 {
     u64::from(

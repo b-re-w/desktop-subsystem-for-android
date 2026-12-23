@@ -33,7 +33,7 @@ beside the kernel's own messages (`kernel/console.c`); nothing can be read from 
 kernel's memory at the same addresses of the host process (`mm/vmap.c`, `kernel_map`). BPF's
 programs, seccomp's filters among them, are made into x86-64 code (`net/bpf_jit.c`) in pages that are shown there
 to be run and not written; a test kernel (`tests/own-tests.config`) runs the kernel's own tests of them, of these mappings and of the guard of su (`security/su_guard_test.c`), as it starts. Memory the kernel frees goes
-back to the host until the kernel uses it again (`mm/report.c`, `memory_free`). A page that one process alone uses is in that process's own memory, and the
+back to the host until the kernel uses it again (`mm/report.c`, `memory_free`); `/proc/hosted_free` says how much of it has not. A page that one process alone uses is in that process's own memory, and the
 kernel has its bytes brought before it touches them (`mm/own.c`, `page_bring`). The parts still missing (telling every processor of a change to
 the kernel's own page tables at once: `flush_tlb_all`) stop the kernel and name themselves
 through the host's `print` (`hosted_not_yet`) instead of returning as if they had worked. The

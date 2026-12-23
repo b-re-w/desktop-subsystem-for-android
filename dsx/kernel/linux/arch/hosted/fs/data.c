@@ -17,8 +17,10 @@
  * What a program reads with read() goes from the host's file through a page the call takes for
  * the time it runs, where it is decrypted, into the program's memory: the kernel keeps none of
  * it. A page of a file that a program maps is in that program's memory, where the host puts it
- * as it puts a program's own pages; a page that several programs map is in the kernel's memory
- * once, for all of them. A fault reads ahead as the kernel does for a mapped file (around the
+ * as it puts a program's own pages; a page that several programs map is once in memory that all of
+ * them have. The kernel's process has that memory only while it puts a page there or copies from
+ * it: it lets go of each page as it is done with it (hosted_page_rest()), so the page is in the
+ * memory of the programs that map it alone. A fault reads ahead as the kernel does for a mapped file (around the
  * page, or on from where the last read ended, as many pages as the file's readahead allows, and
  * only the page when faults seldom find the pages read ahead), and each page it reads goes into
  * the faulting program's memory as the page itself does. Writes go the same ways back.
@@ -67,6 +69,7 @@
 #include <linux/splice.h>
 #include <linux/statfs.h>
 #include <linux/string.h>
+#include <linux/swap.h>
 #include <linux/uio.h>
 #include <linux/wait.h>
 #include <linux/workqueue.h>
@@ -79,6 +82,9 @@
 #include <asm/host.h>
 #include <asm/own.h>
 #include <asm/page.h>
+
+#include "data.h"
+#include "grow.h"
 
 /* What the file's key is, and the call that encrypts and decrypts with it. */
 #include "../../../fs/crypto/fscrypt_private.h"
@@ -121,6 +127,11 @@ struct data_fs {
 	wait_queue_head_t released;
 	/* How many times the host's files were read. */
 	atomic_long_t reads;
+	/* How large the host's disk was as the ext4 last grew to it, and what grows it. */
+	unsigned long volume;
+	struct work_struct grow_work;
+	/* Whether a write found no room in the ext4. */
+	bool full;
 };
 
 struct data_inode {
@@ -672,6 +683,7 @@ static void data_folio_bytes(struct folio *folio, void *to)
 		return;
 	hosted_page_here(at);
 	memcpy(to, at, PAGE_SIZE);
+	hosted_page_rest(at);
 }
 
 /* Writes bytes to a page of the file's cache, wherever it is, without moving it. */
@@ -684,6 +696,7 @@ static void data_folio_put(struct folio *folio, size_t offset, const void *from,
 		return;
 	hosted_page_here(at);
 	memcpy(at + offset, from, length);
+	hosted_page_rest(at);
 }
 
 /* -------- read() and write() -------- */
@@ -774,6 +787,42 @@ out:
 	return done ?: err;
 }
 
+/* Gives the ext4 the size of the host's disk, which may have grown since it was made. */
+static void data_grow_work(struct work_struct *work)
+{
+	struct data_fs *fs = container_of(work, struct data_fs, grow_work);
+	bool full = xchg(&fs->full, false);
+	unsigned long total, free;
+	int grown;
+
+	if (hosted_host->folder_space(fs->folder, "/", 1, &total, &free))
+		return;
+	grown = hosted_ext4_grow(fs->lower_sb, total, full);
+	WRITE_ONCE(fs->volume, total);
+	if (grown < 0)
+		pr_err("hosted_data: the ext4 does not grow to the host's disk of %lu bytes: %d\n",
+		       total, grown);
+}
+
+/*
+ * ext4 keeps room in the lower file as `mode` says. The host's disk has the room it says it has
+ * (data_statfs()), so when the ext4 has none it grows to the host's disk first, and is asked again.
+ */
+static int data_keep_room(struct super_block *sb, struct file *lower, int mode, loff_t pos,
+			  loff_t length)
+{
+	struct data_fs *fs = FS(sb);
+	int err = vfs_fallocate(lower, mode, pos, length);
+
+	/* Neither the kernel's own workers nor who frees memory wait for another one here. */
+	if (err != -ENOSPC || (current->flags & (PF_MEMALLOC | PF_WQ_WORKER)))
+		return err;
+	WRITE_ONCE(fs->full, true);
+	queue_work(system_long_wq, &fs->grow_work);
+	flush_work(&fs->grow_work);
+	return vfs_fallocate(lower, mode, pos, length);
+}
+
 /*
  * ext4 keeps room for the `length` bytes from `pos` of the file, which a write fills: it counts
  * them for quotas, and refuses them when there is no room, as it does for its own writes.
@@ -788,7 +837,7 @@ static int data_allocate(struct inode *inode, struct file *lower, loff_t pos, lo
 		return 0;
 	if (pos > di->allocated)
 		di->holes = true;
-	err = vfs_fallocate(lower, FALLOC_FL_KEEP_SIZE, pos, length);
+	err = data_keep_room(inode->i_sb, lower, FALLOC_FL_KEEP_SIZE, pos, length);
 	if (!err && end > di->allocated)
 		di->allocated = end;
 	return err;
@@ -974,6 +1023,7 @@ static void data_place(struct vm_area_struct *vma, struct folio *folio, struct p
 				   page_to_pfn(bytes) << PAGE_SHIFT, thread))
 		return;
 	copy_highpage(folio_page(folio, 0), bytes);
+	hosted_page_rest(folio_address(folio));
 }
 
 /*
@@ -1113,12 +1163,14 @@ again:
 		}
 		/*
 		 * A page another program mapped first is in that program's memory: one that a
-		 * second program maps is in the kernel's, once, for both. It is brought with the
-		 * folio unlocked, as the program that has it may be waiting for the folio.
+		 * second program maps is once in memory that both have, where the first one puts
+		 * it, and the kernel's process has no part in it after that. It is brought with
+		 * the folio unlocked, as the program that has it may be waiting for the folio.
 		 */
 		if (hosted_page_elsewhere_for(folio_address(folio), vmf->vma->vm_mm)) {
 			folio_unlock(folio);
 			hosted_page_here(folio_address(folio));
+			hosted_page_rest(folio_address(folio));
 			folio_put(folio);
 			goto again;
 		}
@@ -1184,33 +1236,59 @@ out:
 }
 
 /*
+ * Whether the cache has a page of `first` to `last` that nothing maps. With `bring`, the bytes
+ * of each such page are brought out of the memory of the program that had it.
+ */
+static bool data_left(struct address_space *mapping, pgoff_t first, pgoff_t last, bool bring)
+{
+	struct folio_batch batch;
+	pgoff_t at = first;
+	bool left = false;
+	unsigned int i;
+
+	folio_batch_init(&batch);
+	while ((bring || !left) && filemap_get_folios(mapping, &at, last, &batch)) {
+		for (i = 0; i < folio_batch_count(&batch); i++) {
+			struct folio *folio = batch.folios[i];
+
+			if (folio_mapped(folio))
+				continue;
+			left = true;
+			if (!bring)
+				break;
+			hosted_page_here(folio_address(folio));
+			hosted_page_rest(folio_address(folio));
+		}
+		folio_batch_release(&batch);
+		cond_resched();
+	}
+	return left;
+}
+
+/*
  * A mapping ends. The pages of it that no other mapping has go to the host's file, if they
  * were written, and leave the cache: their bytes are in the memory of the program that had
- * them, which may end next. One that has to stay is brought into the kernel's memory.
+ * them, which may end next. The processors' lists of new pages hold a page that was read lately,
+ * which would keep it in the cache with no program to be in the memory of: this processor's list
+ * goes first, and the others' when a page is still there. One that somebody else holds, as a
+ * transfer that is under way does, has to stay, and is brought out of the program's memory.
  */
 static void data_vma_close(struct vm_area_struct *vma)
 {
 	struct address_space *mapping = vma->vm_file->f_mapping;
-	pgoff_t first = vma->vm_pgoff, last = first + vma_pages(vma) - 1, at = first;
-	struct folio_batch batch;
-	unsigned int i;
+	pgoff_t first = vma->vm_pgoff, last = first + vma_pages(vma) - 1;
 
 	if (!mapping->nrpages)
 		return;
 	filemap_write_and_wait_range(mapping, (loff_t)first << PAGE_SHIFT,
 				     ((loff_t)last << PAGE_SHIFT) + PAGE_SIZE - 1);
+	lru_add_drain();
 	invalidate_mapping_pages(mapping, first, last);
-	folio_batch_init(&batch);
-	while (filemap_get_folios(mapping, &at, last, &batch)) {
-		for (i = 0; i < folio_batch_count(&batch); i++) {
-			struct folio *folio = batch.folios[i];
-
-			if (!folio_mapped(folio))
-				hosted_page_here(folio_address(folio));
-		}
-		folio_batch_release(&batch);
-		cond_resched();
-	}
+	if (!data_left(mapping, first, last, false))
+		return;
+	lru_add_drain_all();
+	invalidate_mapping_pages(mapping, first, last);
+	data_left(mapping, first, last, true);
 }
 
 /*
@@ -1310,12 +1388,73 @@ static int data_read_folio(struct file *file, struct folio *folio)
 	return err;
 }
 
+bool hosted_data_page(const void *page)
+{
+	struct address_space *mapping;
+
+	/* What is behind the memory is pages of the host's files, whose records say other things. */
+	if (__pa(page) >= hosted_host->memory_size)
+		return false;
+	mapping = folio_mapping(virt_to_folio(page));
+	return mapping && mapping->a_ops == &data_aops;
+}
+
 static const struct address_space_operations data_aops = {
 	.read_folio	= data_read_folio,
 	.writepages	= data_writepages,
 	.dirty_folio	= filemap_dirty_folio,
 	.migrate_folio	= filemap_migrate_folio,
 };
+
+/* -------- a file whose pages are shown -------- */
+
+bool hosted_data_file(struct file *file)
+{
+	return S_ISREG(file_inode(file)->i_mode) && file->f_mapping->a_ops == &data_aops;
+}
+
+/*
+ * A file that is not encrypted is in the host's file as it is, so the host's cache may have it as
+ * it has any file's. What an encrypted one holds, decrypted, may be in no cache of the host's.
+ */
+long hosted_data_open_shown(struct file *file, loff_t length, const char **why)
+{
+	struct inode *inode = file_inode(file);
+	struct data_fs *fs = FS(inode->i_sb);
+	struct hosted_about about;
+	char path[PATH_ROOM];
+	unsigned long open;
+	long answer;
+	int room;
+
+	if (IS_ENCRYPTED(DI(inode)->lower)) {
+		*why = "the file they are in is encrypted, and what it holds may be decrypted in no cache of the host's";
+		return -EPERM;
+	}
+	if (IS_VERITY(inode)) {
+		*why = "fs-verity checks each page that is read of the file they are in";
+		return -EPERM;
+	}
+	/* What was written before goes to the host's file first. */
+	answer = vfs_fsync(file, 0);
+	if (answer) {
+		*why = "the file they are in could not be written to the host's disk";
+		return answer;
+	}
+	*why = "the host does not open the file they are in";
+	room = data_path(fs, inode->i_ino, path, sizeof(path));
+	if (room >= sizeof(path))
+		return -ENAMETOOLONG;
+	answer = hosted_host->file_open(fs->folder, path, room, HOSTED_READ, &about, &open);
+	if (answer)
+		return answer;
+	if (about.size < length) {
+		hosted_host->file_close(open);
+		*why = "the host has not all of the file they are in";
+		return -ENODATA;
+	}
+	return open;
+}
 
 /* -------- files -------- */
 
@@ -1486,7 +1625,8 @@ static long data_fallocate(struct file *file, int mode, loff_t offset, loff_t le
 				goto out;
 		}
 		/* ext4 keeps room for the rest, which counts for quotas. */
-		err = vfs_fallocate(lower, mode & FALLOC_FL_KEEP_SIZE, offset, length);
+		err = data_keep_room(inode->i_sb, lower, mode & FALLOC_FL_KEEP_SIZE, offset,
+				     length);
 	}
 	if (err)
 		goto out;
@@ -2612,6 +2752,7 @@ static int data_sync_fs(struct super_block *sb, int wait)
 static void data_put_super(struct super_block *sb)
 {
 	flush_work(&FS(sb)->release_work);
+	cancel_work_sync(&FS(sb)->grow_work);
 }
 
 /* The size of the host's disk, and what of it is free: that is the room the guest has. */
@@ -2635,6 +2776,9 @@ static int data_statfs(struct dentry *dentry, struct kstatfs *buf)
 	buf->f_blocks = total / buf->f_bsize;
 	buf->f_bfree = free / buf->f_bsize;
 	buf->f_bavail = buf->f_bfree > kept ? buf->f_bfree - kept : 0;
+	/* The host's disk is larger than it was: the ext4 is to have room for all that is free. */
+	if (total > READ_ONCE(fs->volume))
+		queue_work(system_long_wq, &fs->grow_work);
 	return 0;
 }
 
@@ -2858,6 +3002,7 @@ static int data_init_context(struct fs_context *fc)
 	spin_lock_init(&fs->lock);
 	INIT_LIST_HEAD(&fs->releases);
 	INIT_WORK(&fs->release_work, data_release_work);
+	INIT_WORK(&fs->grow_work, data_grow_work);
 	xa_init(&fs->pending);
 	init_waitqueue_head(&fs->released);
 	fc->s_fs_info = fs;

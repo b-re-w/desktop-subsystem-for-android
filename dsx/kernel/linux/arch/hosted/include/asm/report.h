@@ -4,6 +4,15 @@
 
 #include <linux/types.h>
 
+/* The kernel's free memory, in pages (/proc/hosted_free says what each is). */
+struct hosted_free {
+	unsigned long small;
+	unsigned long waiting;
+	unsigned long told;
+};
+
+void hosted_report_free(struct hosted_free *free);
+
 /* Has the free pages that the processors keep for themselves join the rest (mm/lists.c). */
 void hosted_lists_give_back(void);
 

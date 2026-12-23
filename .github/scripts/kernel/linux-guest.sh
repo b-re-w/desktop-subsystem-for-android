@@ -127,9 +127,11 @@ ended)
     exit 1
   fi
   said=$RUNNER_TEMP/again.txt status=0
+  # This one has the data's disk and its ext4 grow to the host's disk as they are used.
+  disks="$disks hosted_disk_grows=data"
   with_programs "$shared" > "$said" 2>&1 || status=$?
   shown "$said" "$status"
-  bash "$here/first-program.sh" again "$said"
+  bash "$here/first-program.sh" again "$said" "$shared"
   ;;
 inside)
   said=$RUNNER_TEMP/inside.txt shared=$RUNNER_TEMP/shared status=0

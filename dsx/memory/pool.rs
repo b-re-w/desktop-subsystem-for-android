@@ -728,6 +728,23 @@ impl Pool {
         Ok(())
     }
 
+    /// Has the process that made the pool no longer hold the whole pages from `at` for `len`
+    /// bytes, which other processes have: what the kernel put there for them is in their memory
+    /// alone then. The pages keep what is in them, and the kernel's process has them again when
+    /// it next touches them.
+    ///
+    /// macOS counts the pool's pages in the footprint of the kernel's process whichever process
+    /// touches them, so nothing changes there.
+    pub fn rest(&self, at: u64, len: u64) -> Result<()> {
+        self.check(at, len)?;
+        if at % PAGE != 0 || len % PAGE != 0 {
+            return Err(Error::new(ErrorKind::InvalidInput, "pages rest whole"));
+        }
+        #[cfg(any(windows, target_os = "linux"))]
+        self.host.let_go(at, len);
+        Ok(())
+    }
+
     /// Has this process no longer hold the whole pages from `at` for `len` bytes. They keep
     /// what is in them, and this process has them again when it next touches them. A process
     /// that attached a page holds it from then on, and so would keep its memory from the host

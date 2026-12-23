@@ -70,7 +70,7 @@
 //!   initrd, which carries each boot's secret and the host's facts to the guest.
 //! - [`erofs`]: erofs images, the read-only file systems the host hands the guest as one file.
 //! - [`erofs_read`]: reading the erofs file systems of Android's image, through [`read_at`].
-//! - [`disk_room`]: the room `/data` has on the host volume, which the session follows.
+//! - [`host_volume`]: when Android has to hear that the host volume of its data changed.
 //! - [`settings`]: the settings a user changes from the settings app, kept by the service.
 //! - [`system_settings`]: the host's time zone, languages, regional format, theme and accent
 //!   color, which each user's Android follows.
@@ -263,10 +263,10 @@ pub mod device_identity;
 pub mod diagnostics;
 pub mod direct_mapped;
 pub mod direct_mapped_disk;
-pub mod disk_room;
 pub mod erofs;
 pub mod erofs_read;
 pub mod files;
+pub mod host_volume;
 pub use dsx_window::flyout;
 pub mod gamepads;
 pub mod games;

@@ -7,7 +7,7 @@ in system/bin, and the linker configuration and binfmt_misc rules in system/etc.
 a folder holding
 
     arm-translation.json   what the package is: name, version, bridge library, ABIs, licence
-    system.img             that tree as an erofs image
+    system.img             that tree as an uncompressed erofs image
 
 The guest mounts the image at /mnt/dsa-arm-translation and binds parts of it onto empty places
 of its own (system/lib64 onto /system_ext/lib64, system/lib64/arm64 and system/bin/arm64 onto
@@ -134,8 +134,10 @@ def manifest(name, version, library, license_id):
 
 
 def make_image(mkfs, staging, image):
-    """The staged tree as an erofs image, with every file owned by root and readable by all."""
-    subprocess.run([mkfs, "--all-root", "-zlz4hc", str(image), str(staging)], check=True)
+    """The staged tree as an erofs image, with every file owned by root and readable by all.
+    Nothing is compressed and every file is stored in chunks of a page, so the kernel shows
+    programs the image's own bytes, which the host keeps once, instead of a copy it unpacked."""
+    subprocess.run([mkfs, "--all-root", "--chunksize=4096", str(image), str(staging)], check=True)
 
 
 def main():

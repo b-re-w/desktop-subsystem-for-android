@@ -87,10 +87,11 @@ ifdef CONFIG_HOSTED_DISK
 LDFLAGS_vmlinux += --wrap=dax_copy_to_iter --wrap=iomap_iter \
 		   --wrap=unmap_mapping_pages
 
-# An ext4 in a file on such a disk, mounted through a loop device, uses the host's own pages of that
-# file, in fs/loop.c.
+# An ext4 or an EROFS in a file on such a disk or of /data, mounted through a loop device or, an
+# EROFS, from the file itself, uses the host's own pages of that file, in fs/loop.c.
 ifeq ($(CONFIG_BLK_DEV_LOOP)$(CONFIG_EROFS_FS)$(CONFIG_EXT4_FS),yyy)
-LDFLAGS_vmlinux += --wrap=get_tree_bdev --wrap=fs_dax_get_by_bdev --wrap=fs_put_dax
+LDFLAGS_vmlinux += --wrap=get_tree_bdev --wrap=get_tree_bdev_flags --wrap=get_tree_nodev \
+		   --wrap=fs_dax_get_by_bdev --wrap=fs_put_dax
 endif
 endif
 

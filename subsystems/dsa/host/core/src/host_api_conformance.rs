@@ -1295,6 +1295,8 @@ pub struct FakeGuests<P> {
     /// another crate can still write `PlainGuests { refused, ..PlainGuests::default() }`,
     /// which a private field refuses.
     pub made: crate::queue::Bells,
+    /// The bells of [`UserGuests::ring_on_change`], given to each Android as it is made.
+    pub followers: Mutex<Vec<crate::queue::Bell>>,
 }
 
 /// One [`PlainGuest`] per user.
@@ -1347,6 +1349,10 @@ impl<P: Default + Send + Sync + 'static> UserGuests<dyn UserAndroid> for FakeGue
         let android: Arc<FakeGuest<P>> = Arc::clone(androids.entry(user.to_string()).or_default());
         drop(androids);
         if made {
+            for bell in self.followers.lock().unwrap().iter() {
+                android.ring_on_status_change(bell);
+                bell.ring();
+            }
             self.made.ring();
         }
         Ok(android)
@@ -1357,6 +1363,12 @@ impl<P: Default + Send + Sync + 'static> UserGuests<dyn UserAndroid> for FakeGue
     }
     fn stop_all(&self, timeout: Duration) -> Vec<(String, SessionState)> {
         stop_every(self.all(), timeout)
+    }
+    fn ring_on_change(&self, bell: &crate::queue::Bell) {
+        self.followers.lock().unwrap().push(bell.clone());
+        for (_, android) in self.all() {
+            android.ring_on_status_change(bell);
+        }
     }
 }
 

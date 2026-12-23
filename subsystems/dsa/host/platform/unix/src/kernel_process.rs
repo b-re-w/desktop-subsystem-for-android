@@ -254,6 +254,18 @@ pub struct KernelLauncher {
 
 struct Running {
     kernel: Arc<Contained>,
+    /// The folder of the user's disk, whose volume `volume_watch` watches once Android has booted.
+    #[cfg(target_os = "macos")]
+    user_folder: Option<PathBuf>,
+    #[cfg(target_os = "macos")]
+    volume_watch: Option<crate::volume_watch::VolumeWatch>,
+}
+
+/// The folder of the user's disk among the `folders` a kernel is given.
+#[cfg(target_os = "macos")]
+fn user_folder(folders: &[KernelFolder]) -> Option<PathBuf> {
+    let user = |folder: &&KernelFolder| folder.name == dsa_host_core::hosted_boot::USER_FOLDER;
+    folders.iter().find(user).map(|folder| folder.path.clone())
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -574,7 +586,13 @@ impl KernelLauncher {
         let kernel = Arc::new(kernel);
         // The thread waits for this alone, so it is there to take it.
         let _ = follow.send((Arc::clone(&kernel), first));
-        Ok(Running { kernel })
+        Ok(Running {
+            kernel,
+            #[cfg(target_os = "macos")]
+            user_folder: user_folder(&boot.folders),
+            #[cfg(target_os = "macos")]
+            volume_watch: None,
+        })
     }
 }
 
@@ -720,6 +738,29 @@ impl GuestLauncher for KernelLauncher {
         self.record.notify_exit(&self.setup.id, exit)
     }
 
+    #[cfg(target_os = "macos")]
+    fn watch_disk_volume(&mut self, changed: dsa_host_core::host_volume::VolumeChanged) {
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        let Some(folder) = &running.user_folder else {
+            return;
+        };
+        match crate::volume_watch::VolumeWatch::start(folder, changed) {
+            Ok(watch) => running.volume_watch = Some(watch),
+            Err(why) => eprintln!(
+                "disk: the volume of Android's data cannot be watched, so Android sees a change \
+                 of its free space only at its own look, once a minute: {why}"
+            ),
+        }
+    }
+
+    /// Linux tells only a program with `CAP_SYS_ADMIN` of the changes on a whole file system
+    /// (fanotify's marks on one), which the service does not have. Android sees the change at its
+    /// own look, once a minute, which asks the host then.
+    #[cfg(target_os = "linux")]
+    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
+
     fn diagnostics(&mut self) -> Option<String> {
         self.record.diagnostics()
     }
@@ -801,17 +842,6 @@ impl GuestLauncher for KernelLauncher {
     }
 
     fn memory_growth_failed(&mut self, _why: &str) {}
-
-    /// The kernel answers what is free on Android's data disk with what is free on the host's
-    /// volume, each time a program asks. So nothing has to be told, watched or made smaller
-    /// afterwards: the disk's files are the host's own.
-    fn disk_facts(&mut self) -> Option<dsa_host_core::disk_room::DiskFacts> {
-        None
-    }
-
-    fn watch_disk_volume(&mut self, _changed: dsa_host_core::disk_room::VolumeChanged) {}
-
-    fn guest_disk_space(&mut self, _space: &dsa_host_core::disk_room::GuestSpace) {}
 }
 
 #[cfg(test)]

@@ -504,9 +504,7 @@ pub trait UserGuests<U: ?Sized>: Send + Sync {
     /// Rings `bell` whenever any user's guest changes its state or VM
     /// ([`UserGuest::ring_on_status_change`]), and when a user's guest is made, so the
     /// service's own work that follows every guest sleeps until then.
-    fn ring_on_change(&self, bell: &Bell) {
-        let _ = bell;
-    }
+    fn ring_on_change(&self, bell: &Bell);
 }
 
 /// One guest per user, each created by `create` the first time its user asks.

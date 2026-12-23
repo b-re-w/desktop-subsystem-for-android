@@ -190,6 +190,9 @@ pub struct KernelLauncher {
 
 struct Running {
     kernel: Arc<Contained>,
+    /// The folder of the user's disk, whose volume `volume_watch` watches once Android has booted.
+    user_folder: Option<PathBuf>,
+    volume_watch: Option<crate::volume_watch::VolumeWatch>,
     /// What opens the files of the user's shared folders for the kernel, as long as it runs.
     _sharing: Option<KernelSharing>,
     /// What makes the user's sign-in for a proxy that asks for it, as long as the kernel runs.
@@ -199,6 +202,12 @@ struct Running {
     _reachable: Reachable,
     /// What lets the container into the folders it needs, taken back when this goes.
     _admitted: Admitted,
+}
+
+/// The folder of the user's disk among the `folders` a kernel is given.
+fn user_folder(folders: &[KernelFolder]) -> Option<PathBuf> {
+    let user = |folder: &&KernelFolder| folder.name == dsa_host_core::hosted_boot::USER_FOLDER;
+    folders.iter().find(user).map(|folder| folder.path.clone())
 }
 
 /// The folders a container was let into, which are closed to it again when this is dropped, but
@@ -638,6 +647,8 @@ impl KernelLauncher {
         let _ = follow.send((Arc::clone(&kernel), boot));
         Ok(Running {
             kernel,
+            user_folder: user_folder(&folders),
+            volume_watch: None,
             _sharing: sharing,
             _signing: signing,
             _reachable: reachable,
@@ -741,6 +752,22 @@ impl GuestLauncher for KernelLauncher {
         self.record.notify_exit(&self.id, exit)
     }
 
+    fn watch_disk_volume(&mut self, changed: dsa_host_core::host_volume::VolumeChanged) {
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        let Some(folder) = &running.user_folder else {
+            return;
+        };
+        match crate::volume_watch::VolumeWatch::start(folder, changed) {
+            Ok(watch) => running.volume_watch = Some(watch),
+            Err(why) => eprintln!(
+                "disk: the volume of Android's data cannot be watched, so Android sees a change \
+                 of its free space only at its own look, once a minute: {why}"
+            ),
+        }
+    }
+
     fn diagnostics(&mut self) -> Option<String> {
         self.record.diagnostics()
     }
@@ -821,17 +848,6 @@ impl GuestLauncher for KernelLauncher {
     }
 
     fn memory_growth_failed(&mut self, _why: &str) {}
-
-    /// The kernel answers what is free on Android's data disk with what is free on the host's
-    /// volume, each time a program asks. So nothing has to be told, watched or made smaller
-    /// afterwards: the disk's files are the host's own.
-    fn disk_facts(&mut self) -> Option<dsa_host_core::disk_room::DiskFacts> {
-        None
-    }
-
-    fn watch_disk_volume(&mut self, _changed: dsa_host_core::disk_room::VolumeChanged) {}
-
-    fn guest_disk_space(&mut self, _space: &dsa_host_core::disk_room::GuestSpace) {}
 }
 
 #[cfg(test)]

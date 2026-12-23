@@ -817,6 +817,9 @@ pub trait SettingsStore: Send + Sync {
     /// Replaces the machine's settings alone, as the service does itself (bringing over a
     /// choice an earlier release kept elsewhere), with no user to act for.
     fn set_machine(&self, machine: MachineSettings) -> Result<(), String>;
+    /// Rings `bell` each time the machine's settings may have changed, for the service's own
+    /// work that follows them. A closed bell is let go.
+    fn ring_on_machine_change(&self, bell: &dsx_protocol::queue::Bell);
     /// The window settings of `user` for every app that has any, by package name.
     fn app_windows(&self, user: &str) -> Result<Vec<AppWindowSettings>, String> {
         let _ = user;
@@ -943,6 +946,8 @@ pub struct FileSettings {
     previous_render_gpu: Option<PreviousRenderGpu>,
     first_channel: ReleaseChannel,
     lock: Mutex<()>,
+    /// Rung when the machine's settings were written.
+    machine_changed: dsx_protocol::queue::Bells,
 }
 
 /// The settings of a service, in its own folder `dir`, with the guest's own keys in `layout`: with `first_channel`, the channel of
@@ -991,6 +996,7 @@ impl FileSettings {
             previous_render_gpu: None,
             first_channel: ReleaseChannel::Stable,
             lock: Mutex::new(()),
+            machine_changed: dsx_protocol::queue::Bells::default(),
         }
     }
 
@@ -1271,6 +1277,7 @@ impl SettingsStore for FileSettings {
             &self.machine_file(),
             &self.kept_machine(&machine_part(settings)),
         )?;
+        self.machine_changed.ring();
         Ok(Settings {
             render_gpu,
             vulkan_driver,
@@ -1291,9 +1298,15 @@ impl SettingsStore for FileSettings {
         })
     }
 
+    fn ring_on_machine_change(&self, bell: &dsx_protocol::queue::Bell) {
+        self.machine_changed.add(bell.clone());
+    }
+
     fn set_machine(&self, machine: MachineSettings) -> Result<(), String> {
         let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        write_json(&self.machine_file(), &self.kept_machine(&machine))
+        write_json(&self.machine_file(), &self.kept_machine(&machine))?;
+        self.machine_changed.ring();
+        Ok(())
     }
 
     fn app_windows(&self, user: &str) -> Result<Vec<AppWindowSettings>, String> {
@@ -1391,6 +1404,8 @@ pub struct MemorySettings {
     last_apps: Mutex<std::collections::HashMap<String, Vec<u8>>>,
     /// Each section's text, by its user (`None` for the machine's) and its name.
     sections: Mutex<std::collections::HashMap<(Option<String>, &'static str), String>>,
+    /// Rung when the machine's settings were set.
+    machine_changed: dsx_protocol::queue::Bells,
 }
 
 impl MemorySettings {
@@ -1430,6 +1445,7 @@ impl SettingsStore for MemorySettings {
             UserSettings::from_settings(settings, render_gpu.clone(), shared_folders.clone()),
         );
         *self.machine.lock().unwrap_or_else(|e| e.into_inner()) = machine_part(settings);
+        self.machine_changed.ring();
         Ok(Settings {
             render_gpu,
             vulkan_driver,
@@ -1446,8 +1462,13 @@ impl SettingsStore for MemorySettings {
             .clone()
     }
 
+    fn ring_on_machine_change(&self, bell: &dsx_protocol::queue::Bell) {
+        self.machine_changed.add(bell.clone());
+    }
+
     fn set_machine(&self, machine: MachineSettings) -> Result<(), String> {
         *self.machine.lock().unwrap_or_else(|e| e.into_inner()) = machine;
+        self.machine_changed.ring();
         Ok(())
     }
 

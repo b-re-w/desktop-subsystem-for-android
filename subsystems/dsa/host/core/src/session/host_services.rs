@@ -17,7 +17,7 @@ use std::time::Duration;
 use dsa_protocol::control::{self, envelope::Body, BackupStatus, PasskeyStatus};
 use dsa_transport::{Connection, Listener};
 
-use super::{send_quietly, Command, Session, SessionError, SessionState, Shared};
+use super::{send_quietly, Command, RefreshInput, Session, SessionError, SessionState, Shared};
 use crate::apk::InstallPart;
 use crate::backup::{
     refusal, BackupReport, BackupService, BACKUP_OFF, BACKUP_RUN_WAIT, PACKAGE_MANAGER,
@@ -49,10 +49,14 @@ pub(super) struct HostServices {
     keymint_required: bool,
     /// The root certificates added on the host, as the platform's stores last held them.
     host_certificates: Vec<FoundCertificate>,
+    /// Follows them for as long as the session is there.
+    host_certificates_watch: Option<host_certificates::Watch>,
     /// Whether the user turned off Android's trust in them. On unless they did.
     host_certificates_off: bool,
     /// Tells the session what the host is on the internet by.
     connection: Option<dsx_hal::connection::Follow>,
+    /// Hears the record of the user's fastest monitor change.
+    monitor_refresh: Option<dsx_files::folder_watch::FolderWatch>,
 }
 
 /// How the KeyMint root key is protected, and why the latest start of Android got none.
@@ -74,6 +78,18 @@ fn reply_of(shared: &Arc<Shared>, commands: &Sender<Command>) -> Arc<dyn Fn(Body
 }
 
 impl Shared {
+    /// Ends what is followed on the host for this session.
+    pub(super) fn stop_following_host(&self) {
+        let (monitor, certificates) = {
+            let mut services = self.services();
+            (
+                services.monitor_refresh.take(),
+                services.host_certificates_watch.take(),
+            )
+        };
+        drop((monitor, certificates));
+    }
+
     fn services(&self) -> std::sync::MutexGuard<'_, HostServices> {
         self.host_services.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -219,7 +235,7 @@ impl Session {
     /// administrator added to `store`, the platform's trust stores. The store is read now and
     /// followed from then on: each change reaches a running guest at once.
     pub fn serve_host_certificates(&self, store: Arc<dyn HostRootStore>) {
-        host_certificates::watch(
+        let watch = host_certificates::watch(
             store,
             Arc::downgrade(&self.shared),
             |shared: &Shared, found| {
@@ -234,6 +250,7 @@ impl Session {
                 }
             },
         );
+        self.shared.services().host_certificates_watch = Some(watch);
     }
 
     /// Shows Android what the host is on the internet by ([`Session::set_connection`]), now and
@@ -245,6 +262,27 @@ impl Session {
             let _ = commands.send(Command::Connection(connection));
         })?;
         self.shared.services().connection = Some(follow);
+        Ok(())
+    }
+
+    /// Has the guest's display refresh as fast as the user's fastest monitor, whose rate a
+    /// program of the user's session records in `folder` and `read` reads: now, and each time
+    /// the host says that a file there was replaced, for as long as this session is there.
+    pub fn follow_monitor_refresh(
+        &self,
+        folder: std::path::PathBuf,
+        read: impl Fn() -> Option<u32> + Send + 'static,
+    ) -> std::io::Result<()> {
+        let commands = self.commands.clone();
+        let mut last = None;
+        let watch = dsx_files::folder_watch::FolderWatch::new(vec![folder], move || {
+            let now = read();
+            if let Some(hz) = now.filter(|_| now != last) {
+                last = now;
+                let _ = commands.send(Command::Refresh(RefreshInput::MonitorHz(hz)));
+            }
+        })?;
+        self.shared.services().monitor_refresh = Some(watch);
         Ok(())
     }
 

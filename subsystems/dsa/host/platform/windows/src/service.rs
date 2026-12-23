@@ -50,7 +50,7 @@ use dsa_host_core::update::program_service::{
 pub use dsa_host_core::update::service::Updates;
 use dsa_host_core::update::service::{
     follow_waiting_image, open_updates_or_disable, run_update_checks, StoreVersions, UpdateCheck,
-    UpdatingAndroid, WAITING_IMAGE_CHECK,
+    UpdatingAndroid,
 };
 use dsa_host_core::update::store::ImageStore;
 use dsa_host_core::vsock_ports::device;
@@ -674,23 +674,18 @@ fn serve_android(
     }
     // The guest's display refreshes as fast as the user's fastest monitor, which their session
     // records; energy saver, which comes with the power, caps it at 60 Hz.
-    let (watched, owner) = (Arc::downgrade(&session), sid.to_string());
-    if let Err(error) = std::thread::Builder::new()
-        .name("dsa-monitor-refresh".into())
-        .spawn(move || {
-            dsa_host_core::guest_refresh::follow_monitors(
-                watched,
-                || {
-                    crate::paths::user_root_of(&owner)
-                        .map(|root| root.dir().to_path_buf())
-                        .ok()
-                        .and_then(|dir| crate::monitors::recorded_refresh(&dir))
-                },
-                dsa_host_core::guest_refresh::MONITOR_POLL,
-            )
-        })
-    {
-        eprintln!("{sid}: display: cannot follow the monitors' refresh rate: {error}");
+    let followed = crate::paths::user_root_of(sid)
+        .map_err(|why| why.to_string())
+        .and_then(|root| {
+            let dir = root.dir().to_path_buf();
+            session
+                .follow_monitor_refresh(dir.clone(), move || {
+                    crate::monitors::recorded_refresh(&dir)
+                })
+                .map_err(|error| error.to_string())
+        });
+    if let Err(why) = followed {
+        eprintln!("{sid}: display: cannot follow the monitors' refresh rate: {why}");
     }
     // How fast Android works follows its power HAL's hints and the user's input: the kernel's
     // process hears each change, and has the host treat Android's processes so.
@@ -727,7 +722,7 @@ fn serve_android(
                 check_now: Arc::clone(&updates.check_now),
             });
             // An image downloaded while the user's Android runs is applied by restarting it.
-            follow_waiting_image(&android, WAITING_IMAGE_CHECK);
+            follow_waiting_image(&android);
             android as Arc<dyn UserAndroid>
         }
     })
@@ -1003,9 +998,6 @@ pub fn serve(config: HostConfig, build: &str, stop: Stop) -> Result<(), String> 
 
 /// [`serve`] once the process is set up.
 fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), String> {
-    // The workers below read the flag between pieces of work; the local API's accept is
-    // ended by `stop_signal` itself, at once.
-    let stop = stop_signal.shared_flag();
     let sddl = config.pipe_sddl.as_deref().unwrap_or(DEFAULT_PIPE_SDDL);
     let listener = NamedPipeListener::bind(&config.pipe_name, sddl)
         .map_err(|e| format!("opening the pipe {:?}: {e}", config.pipe_name))?;
@@ -1097,10 +1089,10 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
                 Box::new(move || images.kick()) as Box<dyn Fn() + Send>
             }),
         };
-        let stop = Arc::clone(&stop);
+        let stop = stop_signal.clone();
         if let Err(error) = thread::Builder::new()
             .name("dsa-updates".into())
-            .spawn(move || run_update_checks(check, &WinHttpFetch::default(), stop))
+            .spawn(move || run_update_checks(check, &WinHttpFetch::default(), &stop))
         {
             eprintln!("{build}: starting the update check failed: {error}");
         }
@@ -1408,8 +1400,9 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         updates.follow_switch(Box::new(move || switch.machine().program_updates));
         let channel = Arc::clone(&store);
         updates.follow_channel(Box::new(move || channel.machine().release_channel()));
+        store.ring_on_machine_change(updates.bell());
         service = service.with_program_updates(updates.clone());
-        let stop = Arc::clone(&stop);
+        let stop = stop_signal.clone();
         if let Err(error) = thread::Builder::new()
             .name("dsa-program-updates".into())
             .spawn(move || {

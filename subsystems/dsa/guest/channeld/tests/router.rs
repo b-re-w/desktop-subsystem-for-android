@@ -96,6 +96,16 @@ fn fr3_frames_from_the_host_reach_every_listener() {
 }
 
 #[test]
+fn nfr9_the_agent_hears_that_the_host_volume_changed_where_the_kernel_asks_the_host_itself() {
+    let (router, _host) = router();
+    let agent = Arc::new(Recorder::default());
+    router.subscribe(AGENT, agent.clone());
+    let changed = frame(Body::GuestDiskSpaceQuery(Default::default()));
+    router.from_host(&changed);
+    assert_eq!(agent.frames(), vec![changed]);
+}
+
+#[test]
 fn nfr1_the_agent_hears_which_task_windows_the_user_can_see() {
     let (router, _host) = router();
     let agent = Arc::new(Recorder::default());

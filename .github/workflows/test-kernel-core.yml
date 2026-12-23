@@ -1276,7 +1276,7 @@ jobs:
           trap '[ $? -eq 0 ] || powershell.exe -NoProfile -NonInteractive -File ../.github/scripts/kernel/cpu-use.ps1 report "$(cygpath -w "$used")" < /dev/null' EXIT
           run() {
             powershell.exe -NoProfile -NonInteractive -File ../.github/scripts/kernel/cpu-use.ps1 mark "$(cygpath -w "$used")" < /dev/null
-            printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$RUNNER_TEMP/ended" target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/ended" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img"
+            printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$RUNNER_TEMP/ended" target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/ended" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img${1:-}"
           }
           synced="init: a file of /data was written and synced"
           # What the kernel prints is read as it comes. At the line, its process is ended with
@@ -1292,10 +1292,13 @@ jobs:
             exit 1
           fi
           status=0
-          run > "$RUNNER_TEMP/again.txt" 2>&1 || status=$?
+          # This one has the data's disk and its ext4 grow to the host's disk as they are used. A
+          # file with holes takes no room for what is added.
+          fsutil.exe sparse setflag "$(cygpath -w "$RUNNER_TEMP/ended/data.img")"
+          run " hosted_disk_grows=data" > "$RUNNER_TEMP/again.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/again.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
-          bash ../.github/scripts/kernel/first-program.sh again "$RUNNER_TEMP/again.txt"
+          bash ../.github/scripts/kernel/first-program.sh again "$RUNNER_TEMP/again.txt" "$RUNNER_TEMP/ended"
 
       # The same, with the kernel's process and the guest processes in the host's container,
       # which refuses them the user's files. What goes in and comes out is as before.
@@ -1403,7 +1406,8 @@ jobs:
           fi
           # An allocation that needs the free blocks the host is being told of waits for them and
           # gets them, instead of the kernel being out of memory with most of it free.
-          if ! grep -a "hosted_report: PASSED" "$RUNNER_TEMP/tests.txt"; then
+          grep -a "hosted_report: " "$RUNNER_TEMP/tests.txt" || true
+          if [ "$(grep -a -c "hosted_report: PASSED" "$RUNNER_TEMP/tests.txt")" -ne 2 ]; then
             echo "an allocation did not get the free memory that a report held" >&2
             grep -a "hosted_report\|oom\|deadlocked on memory" "$RUNNER_TEMP/tests.txt" || true
             tail -n 24 "$RUNNER_TEMP/tests.txt"

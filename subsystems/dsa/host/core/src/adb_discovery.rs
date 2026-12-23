@@ -18,18 +18,20 @@
 //! something changed: the list, the server's end, developer mode, the setting, or Android's
 //! state.
 //!
-//! While no server runs, the host hears one start. No operating system tells when a program
-//! starts listening on a loopback port, but an adb server that starts connects to the ports
-//! emulators use for adb, once each: the odd ports from 5555 to 5585 on `127.0.0.1`, unless the
-//! user's `ADB_EMU` is `0` or `ADB_LOCAL_TRANSPORT_MAX_PORT` ends the scan earlier (adb's
-//! `client/main.cpp`, which starts the scan before the server listens, and its
-//! `client/transport_emulator.cpp`). So while it waits for a server, the platform listens on
-//! [`SERVER_START_PROBE_PORT`] and turns each connection away as a closed port would, which
-//! rings the watch ([`AdbServerStarts`]). The port is held only while no server runs, so an
-//! emulator started next to a running server keeps its usual port. Where the platform cannot
-//! listen there (the port is taken, the user turned the scan off, or the platform cannot turn a
-//! connection away without accepting it), the host looks again after a pause instead
-//! ([`SERVER_LOOK_INTERVAL`]), and says why once.
+//! While no server runs, the host hears one start. How is the platform's ([`AdbServerStarts`]):
+//!
+//! - Where the operating system tells that a port has begun to listen (macOS 14 and later), that.
+//! - Where a file is written by each server once it listens (Linux), that file.
+//! - Otherwise an adb server that starts connects to the ports emulators use for adb, once each:
+//!   the odd ports from 5555 to 5585 on `127.0.0.1`, unless the user's `ADB_EMU` is `0` or
+//!   `ADB_LOCAL_TRANSPORT_MAX_PORT` ends the scan earlier (adb's `client/main.cpp`, which starts
+//!   the scan before the server listens, and its `client/transport_emulator.cpp`). So while it
+//!   waits for a server, the platform listens on [`SERVER_START_PROBE_PORT`] and turns each
+//!   connection away as a closed port would, which rings the watch. The port is held only while
+//!   no server runs, so an emulator started next to a running server keeps its usual port.
+//!
+//! Where none can be done (the port is taken, the user turned the scan off, or the file is out
+//! of reach), the host looks again after a pause ([`SERVER_LOOK_INTERVAL`]), and says why once.
 //!
 //! A user who runs `adb disconnect` means it. When DSA was attached as a ready device, the
 //! same server instance still runs, and DSA is gone from its list, the host leaves it alone
@@ -202,8 +204,10 @@ impl Drop for Instance {
 pub type AdbServerLink = Arc<dyn Fn() -> io::Result<Box<dyn AdbServerStream>> + Send + Sync>;
 
 /// Rings the bell it is given each time an adb server starts on this computer, for as long as
-/// the value it returns is kept: the platform listens on [`SERVER_START_PROBE_PORT`] and turns
-/// each connection away as a closed port would, so the starting server sees nothing there.
+/// the value it returns is kept: the operating system tells the platform that a port began to
+/// listen, or it follows a file each server writes as it starts, or it listens on
+/// [`SERVER_START_PROBE_PORT`] and turns each connection away as a closed port would, so the
+/// starting server sees nothing there.
 /// `Err` says why it cannot, and the watch then looks on [`SERVER_LOOK_INTERVAL`].
 pub type AdbServerStarts = Arc<dyn Fn(Bell) -> Result<Box<dyn Send>, String> + Send + Sync>;
 
@@ -821,10 +825,7 @@ fn watch(
                     Ok(heard) => {
                         hearing = Some(heard);
                         not_heard = None;
-                        eprintln!(
-                            "adb auto-connect: listening on 127.0.0.1:{SERVER_START_PROBE_PORT} \
-                             for an adb server to start"
-                        );
+                        eprintln!("adb auto-connect: listening for an adb server to start");
                         // A server that started before the port listened rang nothing: one
                         // more look finds it.
                         continue;

@@ -134,16 +134,8 @@ pub trait TestGuest: Send + 'static {
         let _ = why;
     }
 
-    fn disk_facts(&mut self) -> Option<crate::disk_room::DiskFacts> {
-        None
-    }
-
-    fn watch_disk_volume(&mut self, changed: crate::disk_room::VolumeChanged) {
+    fn watch_disk_volume(&mut self, changed: crate::host_volume::VolumeChanged) {
         let _ = changed;
-    }
-
-    fn guest_disk_space(&mut self, space: &crate::disk_room::GuestSpace) {
-        let _ = space;
     }
 }
 
@@ -268,15 +260,7 @@ impl<T: TestGuest> GuestLauncher for T {
         TestGuest::memory_growth_failed(self, why)
     }
 
-    fn disk_facts(&mut self) -> Option<crate::disk_room::DiskFacts> {
-        TestGuest::disk_facts(self)
-    }
-
-    fn watch_disk_volume(&mut self, changed: crate::disk_room::VolumeChanged) {
+    fn watch_disk_volume(&mut self, changed: crate::host_volume::VolumeChanged) {
         TestGuest::watch_disk_volume(self, changed)
-    }
-
-    fn guest_disk_space(&mut self, space: &crate::disk_room::GuestSpace) {
-        TestGuest::guest_disk_space(self, space)
     }
 }

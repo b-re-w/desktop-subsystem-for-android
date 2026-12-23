@@ -887,6 +887,12 @@ struct hosted_host {
 	 */
 	unsigned long (*frozen)(void);
 	/*
+	 * The kernel is done with the `length` bytes, whole pages, of its memory at byte `at`, which
+	 * guest processes have in theirs: they are not to count as the kernel's process's. What is in
+	 * them stays, and the kernel has them again as it next touches them.
+	 */
+	void (*page_rest)(unsigned long at, unsigned long length);
+	/*
 	 * The entries at `page_owners` are there by the part, each of which speaks of 1 <<
 	 * `page_owners_shift` bytes of the kernel's memory. `page_owners_there` has a byte for each part,
 	 * 1 for one that is there. The pages that any other speaks of are the kernel's, and nobody touches

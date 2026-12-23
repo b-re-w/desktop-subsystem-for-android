@@ -144,6 +144,8 @@ pub fn kernel_cmdline(
     let mut words = vec![
         format!("hosted_disk={SYSTEM_DISK}={IMAGE_FOLDER}/{system_file}"),
         format!("hosted_disk_writable={data}={USER_FOLDER}/{DATA_FILE}"),
+        // Its size below is the volume's at this start; the kernel follows the volume from there.
+        format!("hosted_disk_grows={data}"),
     ];
     let devices = format!("{BOOT_DEVICES_KEY}=");
     let suffix = format!("{FSTAB_SUFFIX_KEY}=");
@@ -255,8 +257,8 @@ pub fn new_data_bytes(size_gb: u32) -> u64 {
 /// folder), while ext4 keeps the room of every file on this disk. A disk smaller than the
 /// volume would refuse writes that the free space says fit; one as large as the volume never
 /// does, and costs nothing for its size, since the disk is a sparse file that holds only the
-/// ext4's metadata. The kernel reads the disk's size at each start, so a disk is grown to its
-/// volume when a start finds the volume larger ([`grown_data_bytes`]).
+/// ext4's metadata. A volume that grew while Android did not run is seen at the next start
+/// ([`grown_data_bytes`]); one that grows while it runs, by the kernel (`hosted_disk_grows=`).
 pub fn data_disk_bytes(size_gb: u32, volume_bytes: u64) -> u64 {
     new_data_bytes(size_gb).max(volume_bytes & !((1 << 20) - 1))
 }
@@ -300,6 +302,7 @@ mod tests {
         let words: Vec<&str> = line.split_whitespace().collect();
         assert_eq!(words[0], "hosted_disk=system=image/17.0.1.img");
         assert_eq!(words[1], "hosted_disk_writable=data=user/data.img");
+        assert_eq!(words[2], "hosted_disk_grows=data");
         assert!(crate::data_disk::names_data_disk(&line));
         assert!(words.contains(&"androidboot.boot_devices=hosted"), "{line}");
         assert!(

@@ -721,6 +721,10 @@ call space_state(space: u64, state: u64)
 /// Whether the guest's programs are to rest now: 1 or 0. The host sets HOSTED_IRQ_FREEZE in the first
 /// processor's word when it changes.
 call frozen() -> u64
+/// The kernel is done with the `length` bytes, whole pages, of its memory at byte `at`, which
+/// guest processes have in theirs: they are not to count as the kernel's process's. What is in
+/// them stays, and the kernel has them again as it next touches them.
+call page_rest(at: u64, length: u64)
 /// The entries at `page_owners` are there by the part, each of which speaks of 1 <<
 /// `page_owners_shift` bytes of the kernel's memory. `page_owners_there` has a byte for each part,
 /// 1 for one that is there. The pages that any other speaks of are the kernel's, and nobody touches

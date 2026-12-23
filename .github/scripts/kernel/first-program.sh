@@ -4,7 +4,8 @@
 # list, so that no host is asked for less than another.
 #
 #   first-program.sh first <output> <shared folder>: a whole run, and what it left in the folder
-#   first-program.sh again <output>: the run after one that the host ended at once
+#   first-program.sh again <output> <shared folder>: the run after one that the host ended at once,
+#     whose kernel was told to let the data's disk grow (hosted_disk_grows)
 #   first-program.sh inside <output>: a run in the host's container, on the folder of the first
 set -eu
 run=$1
@@ -149,7 +150,7 @@ first)
     exit 1
   fi
   # The guest's data: what it wrote, synced, read back and removed.
-  for line in "init: a file of /data was written and synced" "init: /data read 8 MiB and the kernel kept none of it" "init: a mapped file of /data was read from the host many pages at a time" "init: /data's host files hold only cipher text" "init: a file of /data that was removed left its host file for the next"; do
+  for line in "init: a file of /data was written and synced" "init: /data read 8 MiB and the kernel kept none of it" "init: a mapped file of /data was read from the host many pages at a time" "init: /data's host files hold only cipher text" "init: a file of /data that was removed left its host file for the next" "init: file systems in files of /data have the host's pages" "init: a file system behind dm-verity in a file of /data has the host's pages, and a changed page is an error"; do
     if ! grep -q "$line" "$said"; then
       echo "the guest's data did not do what it should: $line" >&2
       exit 1
@@ -170,12 +171,18 @@ first)
   done
   ;;
 again)
+  shared=$3
   for line in "init: what /data synced was there after the kernel ended" "Attempted to kill init! exitcode=0x00000700"; do
     if ! grep -q "$line" "$said"; then
       echo "what the guest synced before the host ended its kernel is not as it was: $line" >&2
       exit 1
     fi
   done
+  # The disk was made with 128 MiB.
+  if [ "$(stat -c %s "$shared/data.img")" -le 134217728 ] || ! grep -q "resized filesystem to" "$said"; then
+    echo "the guest's data did not grow to the host's disk while it was in use" >&2
+    exit 1
+  fi
   ;;
 inside)
   for line in "Attempted to kill init! exitcode=0x00000700" "init: a guest program runs" "init: a word to a program of the host and back took" "init: a program of the host that started again was waited for and reached" "init: another computer answered" "init: another computer answered a datagram" "init: the host's resolver answered a name" "init: what goes through the host is counted, and kept back" "init: the host's proxy answered for the way" "init: a rule of the guest's own forbids a way, and its last rule leaves the host's" "init: a fence waited for another process, and a killed program's ended with an error" "init: what /data synced was there after the kernel ended"; do

@@ -204,6 +204,12 @@ void hosted_page_here(const void *page)
 		hosted_host->page_bring(__pa(page) & PAGE_MASK, current->thread.guest);
 }
 
+void hosted_page_rest(const void *page)
+{
+	if (hosted_host->page_owners && !hosted_page_elsewhere(page))
+		hosted_host->page_rest(__pa(page) & PAGE_MASK, PAGE_SIZE);
+}
+
 void flush_anon_page(struct vm_area_struct *vma, struct page *page, unsigned long address)
 {
 	hosted_page_here(page_to_virt(page));
@@ -320,8 +326,7 @@ void arch_free_page(struct page *page, int order)
  * process is gone. A copy for another process than the one that runs (as when a process forks)
  * is the kernel's to make.
  */
-void copy_user_highpage(struct page *to, struct page *from, unsigned long address,
-			struct vm_area_struct *vma)
+static void copy_for(struct page *to, struct page *from, struct vm_area_struct *vma)
 {
 	unsigned long thread = current->thread.guest;
 	unsigned long at = page_to_pfn(to) << PAGE_SHIFT;
@@ -339,6 +344,15 @@ void copy_user_highpage(struct page *to, struct page *from, unsigned long addres
 	/* A page of a host file, shown behind the memory: the host's cache has it without us. */
 	if (page_to_phys(from) >= hosted_host->memory_size)
 		hosted_host->file_rest(page_to_phys(from), PAGE_SIZE);
+}
+
+void copy_user_highpage(struct page *to, struct page *from, unsigned long address,
+			struct vm_area_struct *vma)
+{
+	copy_for(to, from, vma);
+	/* Whoever made the copy, the host or the kernel, read it here when it is shared. */
+	if (hosted_data_page(page_address(from)))
+		hosted_page_rest(page_address(from));
 }
 
 /*

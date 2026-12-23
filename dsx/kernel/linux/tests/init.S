@@ -251,8 +251,14 @@
  * brings the pages around it, so a file takes a quarter as many faults as pages at most.
  * A third file has a page of zeros, which the disk leaves out: it reads as zeros, mapped and by a
  * read, a program that writes to its own copy of it changes nobody else's, and the file cannot be
- * opened to be written. The same ext4 in a file with holes from the start does all of it too.
- * Without the disk it passes over the check.
+ * opened to be written. The same ext4 in a file with holes from the start does all of it too, and
+ * so does an EROFS there.
+ * Copies of the ext4 and the EROFS in files of /data are mounted with the host's pages too, and a
+ * copy in a folder of /data that is encrypted without them. One behind dm-verity, as an updated
+ * APEX is, has them as well, in a file of /data and in one of the disk that has holes, and is read
+ * right. When a page of it was changed, or is a hole and was none, that page alone is an error to
+ * a read and SIGBUS to a program that maps it. Without the disk it passes over the check, and
+ * without /data over its part.
  *
  * Then it checks what the kernel's memory manager starts with: 57. the lists of free pages that
  * each processor keeps have their least size, and no thread looks for memory to compact by itself.
@@ -531,6 +537,19 @@
 #define LOOP_CTL_ADD	0x4c80
 #define LOOP_CONFIGURE	0x4c0a
 #define LOOP_ONCE	5		/* to read only, and gone with its last user */
+/* And the device mapper's: its device, its calls (struct dm_ioctl) and the target it is told. */
+#define MAPPER_CONTROL	0xaec		/* 10:236 */
+#define DM_DEV_CREATE	0xc138fd03
+#define DM_DEV_REMOVE	0xc138fd04
+#define DM_DEV_RESUME	0xc138fd06	/* DM_DEV_SUSPEND, without the flag to suspend */
+#define DM_TABLE_LOAD	0xc138fd09
+#define DM_READONLY	1
+#define DM_IOCTL_SIZE	312
+#define DM_TARGET_SIZE	40		/* struct dm_target_spec */
+#define VERITY_TABLE	256		/* the most bytes of a table, with the zero that ends it */
+/* The page that is not as it was, in the second file of the file system. */
+#define CHANGED		(40 * PAGE)
+#define VERITY_SECTORS	(4 << 11)	/* the 4 MiB of the file system */
 /* The fifty-fifth check: a packet socket, how it is asked for a ring, and the ring's pages. */
 #define AF_PACKET	17
 #define SOL_PACKET	263
@@ -3278,6 +3297,14 @@ probed_fault_after:
 	testq	%rax, %rax
 	js	data_failed
 	movq	%rax, data_fd(%rip)
+	/* The kernel looks at the host's disk here, and has the ext4 grow to it when it is to. */
+	movl	$138, %eax		/* fstatfs */
+	movq	data_fd(%rip), %rdi
+	leaq	text(%rip), %rsi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
 	/* The key, which the folder is encrypted with: the same each time the kernel runs. */
 	movl	$16, %eax		/* ioctl */
 	movq	data_fd(%rip), %rdi
@@ -4777,6 +4804,46 @@ render_done:
 	leaq	holes_path(%rip), %rdi
 	movl	$1, %r14d
 	call	inner_right
+	leaq	image_type(%rip), %rax
+	movq	%rax, inner_type_at(%rip)
+	leaq	erofs_path(%rip), %rdi
+	movl	$2, %r14d
+	movl	$2, %ebp
+	call	inner_right
+	/* The same two in files of /data, which are the host's own as they are. */
+	leaq	data_root(%rip), %rdi
+	movl	$2, %eax		/* open */
+	movl	$O_DIRECTORY, %esi
+	syscall
+	testq	%rax, %rax
+	js	5f
+	movq	%rax, %rdi
+	movl	$3, %eax		/* close */
+	syscall
+	leaq	erofs_path(%rip), %rsi
+	leaq	data_erofs_path(%rip), %rdi
+	movl	$3, %r14d
+	movl	$2, %ebp
+	call	copy_right
+	leaq	inner_type(%rip), %rax
+	movq	%rax, inner_type_at(%rip)
+	leaq	payload_path(%rip), %rsi
+	leaq	data_payload_path(%rip), %rdi
+	movl	$4, %r14d
+	movl	$2, %ebp
+	call	copy_right
+	/* And in the folder that is encrypted: what is in there is no page of the host's. */
+	leaq	payload_path(%rip), %rsi
+	leaq	secret_payload_path(%rip), %rdi
+	movl	$5, %r14d
+	movl	$1, %ebp
+	call	copy_right
+	call	verity_right
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	data_shown_line(%rip), %rsi
+	movl	$(data_shown_line_end - data_shown_line), %edx
+	syscall
 5:
 
 	/* 57. */
@@ -5285,10 +5352,66 @@ setting_is:
 	ret
 
 /*
- * Mounts the ext4 in the file named at rdi through loop device r14, and checks its two files. ebp
+ * Copies the file named at rsi to a new one named at rdi, has inner_right check the copy, and
+ * takes it away.
+ */
+copy_right:
+	pushq	%rdi
+	call	copy_file
+	movq	(%rsp), %rdi
+	call	inner_right
+	popq	%rdi
+remove_copy:
+	movl	$87, %eax		/* unlink */
+	syscall
+	movl	$161, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	ret
+
+/* Copies the file named at rsi to a new one named at rdi. */
+copy_file:
+	pushq	%rsi
+	call	open_new
+	popq	%rdi
+	movl	$160, %ebx
+	js	check_failed
+	movl	$2, %eax		/* open, to read */
+	xorl	%esi, %esi
+	syscall
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r13
+1:	movl	$40, %eax		/* sendfile, until nothing is left */
+	movq	%r12, %rdi
+	movq	%r13, %rsi
+	xorl	%edx, %edx
+	movl	$0x100000, %r10d
+	syscall
+	testq	%rax, %rax
+	js	check_failed
+	jnz	1b
+	movl	$3, %eax		/* close */
+	movq	%r13, %rdi
+	syscall
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	ret
+
+/*
+ * Mounts what is in the file named at rdi, of the type inner_type_at says, through loop device
+ * r14, and checks its two files. ebp
  * mounts are to use the host's pages by then. Ends the program when something is not right.
  */
 inner_right:
+	call	loop_on
+	leaq	inner_disk(%rip), %rdi
+	call	inner_mount
+	jmp	inner_checked
+
+/* Makes loop device r14 of the file named at rdi: the file is r12 then, and the device r13. */
+loop_on:
 	movl	$2, %eax		/* open, to read */
 	xorl	%esi, %esi
 	syscall
@@ -5345,14 +5468,19 @@ inner_right:
 	movl	$129, %ebx
 	testq	%rax, %rax
 	jnz	check_failed
+	ret
+
+/* Mounts the disk named at rdi, and closes the loop device r13 and its file r12. */
+inner_mount:
+	pushq	%rdi
 	movl	$83, %eax		/* mkdir, there already the second time */
 	leaq	inner_dir(%rip), %rdi
 	movl	$0755, %esi
 	syscall
 	movl	$165, %eax		/* mount */
-	leaq	inner_disk(%rip), %rdi
+	popq	%rdi
 	leaq	inner_dir(%rip), %rsi
-	leaq	inner_type(%rip), %rdx
+	movq	inner_type_at(%rip), %rdx
 	movl	$MS_RDONLY, %r10d
 	xorl	%r8d, %r8d
 	syscall
@@ -5365,6 +5493,10 @@ inner_right:
 	movl	$3, %eax		/* close */
 	movq	%r12, %rdi
 	syscall
+	ret
+
+/* Ends the program when not ebp mounts use the host's pages. */
+hosts_pages:
 	leaq	mounts_path(%rip), %rdi
 	call	read_whole
 	movl	$131, %ebx
@@ -5375,6 +5507,11 @@ inner_right:
 	movl	$132, %ebx
 	cmpq	%rbp, %rax
 	jne	check_failed
+	ret
+
+/* Checks what inner_mount mounted, as inner_right says, and unmounts it. */
+inner_checked:
+	call	hosts_pages
 	leaq	inner_numbers(%rip), %rdi
 	call	map_numbers
 	movq	%rax, %r13
@@ -5405,6 +5542,7 @@ inner_right:
 	movl	$NUMBERS, %esi
 	syscall
 	call	gap_right
+inner_unmount:
 	movl	$166, %eax		/* umount2 */
 	leaq	inner_dir(%rip), %rdi
 	xorl	%esi, %esi
@@ -5504,6 +5642,219 @@ gap_pages:
 	xorl	%eax, %eax
 	repe scasq
 	jne	check_failed
+	ret
+
+/* Checks a file system behind dm-verity in a file of /data, and one with a page changed. */
+verity_right:
+	leaq	checked_path(%rip), %rsi
+	leaq	data_checked_path(%rip), %rdi
+	call	copy_file
+	leaq	data_checked_path(%rip), %rdi
+	leaq	checked_table(%rip), %rsi
+	movl	$6, %r14d
+	call	verity_whole
+	leaq	data_checked_path(%rip), %rdi
+	call	remove_copy
+	leaq	checked_path(%rip), %rdi
+	leaq	image_table(%rip), %rsi
+	movl	$8, %r14d
+	call	verity_whole
+	leaq	changed_path(%rip), %rsi
+	leaq	data_changed_path(%rip), %rdi
+	call	copy_file
+	leaq	data_changed_path(%rip), %rdi
+	leaq	changed_table(%rip), %rsi
+	movl	$7, %r14d
+	call	verity_broken
+	leaq	data_changed_path(%rip), %rdi
+	call	remove_copy
+	leaq	emptied_path(%rip), %rdi
+	leaq	emptied_table(%rip), %rsi
+	movl	$9, %r14d
+	call	verity_broken
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	checked_line(%rip), %rsi
+	movl	$(checked_line_end - checked_line), %edx
+	syscall
+	ret
+
+/*
+ * Mounts the ext4 in the file named at rdi through dm-verity, on loop device r14 and with the
+ * table named at rsi.
+ */
+verity_mount:
+	pushq	%rsi
+	call	loop_on
+	popq	%rdi
+	call	verity_on
+	leaq	verity_disk(%rip), %rdi
+	jmp	inner_mount
+
+/* Has verity_mount mount one whose pages are all as they were, and checks its files. */
+verity_whole:
+	call	verity_mount
+	movl	$2, %ebp
+	call	inner_checked
+	jmp	verity_off
+
+/* The same for one with a page that is not as it was: that page alone is refused. */
+verity_broken:
+	call	verity_mount
+	movl	$2, %ebp
+	call	hosts_pages
+	/* The file whose pages are as they were is there. */
+	leaq	inner_numbers(%rip), %rdi
+	call	map_numbers
+	movq	%rax, %r13
+	call	numbers_right
+	movl	$11, %eax		/* munmap */
+	movq	%r13, %rdi
+	movl	$NUMBERS, %esi
+	syscall
+	/* A read of the page that was changed fails, and one of the page before it does not. */
+	movl	$2, %eax		/* open, to read */
+	leaq	inner_again(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	movl	$156, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r12
+	movl	$17, %eax		/* pread64 */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$PAGE, %edx
+	movl	$CHANGED, %r10d
+	syscall
+	movl	$157, %ebx
+	cmpq	$-EIO, %rax
+	jne	check_failed
+	movl	$17, %eax		/* pread64 */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$PAGE, %edx
+	movl	$(CHANGED - PAGE), %r10d
+	syscall
+	movl	$158, %ebx
+	cmpq	$PAGE, %rax
+	jne	check_failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	/* And a program that reads it where it is mapped ends with SIGBUS. */
+	leaq	inner_again(%rip), %rdi
+	call	map_numbers
+	movq	%rax, %r13
+	leaq	changed_reader(%rip), %rbx
+	call	forked
+	movl	$159, %ebx
+	cmpl	$SIGBUS, %eax
+	jne	check_failed
+	movl	$11, %eax		/* munmap */
+	movq	%r13, %rdi
+	movl	$NUMBERS, %esi
+	syscall
+	call	inner_unmount
+	jmp	verity_off
+changed_reader:
+	movl	$20, %ebx
+	movb	CHANGED(%r13), %al
+	jmp	failed
+
+/*
+ * Has dm-verity check a disk with the table in the file named at rdi, which names the disk: what
+ * it checks is the disk verity_disk then.
+ */
+verity_on:
+	call	read_whole
+	movl	$150, %ebx
+	js	check_failed
+	cmpq	$VERITY_TABLE, %r15
+	jae	check_failed
+	leaq	text(%rip), %rsi
+	leaq	verity_table(%rip), %rdi
+	movq	%r15, %rcx
+	cld
+	rep movsb
+	movb	$0, (%rdi)
+	movl	$133, %eax		/* mknod, there already the second time */
+	leaq	mapper_path(%rip), %rdi
+	movl	$A_CONTROL, %esi
+	movl	$MAPPER_CONTROL, %edx
+	syscall
+	movl	$DM_DEV_CREATE, %esi
+	xorl	%edx, %edx
+	call	ask_mapper
+	movl	$152, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	verity_about + 40(%rip), %r15d	/* the disk's number */
+	movl	$DM_TABLE_LOAD, %esi
+	movl	$DM_READONLY, %edx
+	call	ask_mapper
+	movl	$153, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$DM_DEV_RESUME, %esi
+	xorl	%edx, %edx
+	call	ask_mapper
+	movl	$154, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$87, %eax		/* unlink, the one of the time before */
+	leaq	verity_disk(%rip), %rdi
+	syscall
+	movl	$133, %eax		/* mknod */
+	leaq	verity_disk(%rip), %rdi
+	movl	$A_DISK, %esi
+	movl	%r15d, %edx
+	syscall
+	ret
+
+/* Takes the disk away that verity_on made. */
+verity_off:
+	movl	$DM_DEV_REMOVE, %esi
+	xorl	%edx, %edx
+	call	ask_mapper
+	movl	$155, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	ret
+
+/* Asks the device mapper esi of the disk of verity_on, with the flags edx: rax is its answer. */
+ask_mapper:
+	leaq	verity_about(%rip), %rdi
+	movl	$(DM_IOCTL_SIZE / 8), %ecx
+	xorl	%eax, %eax
+	cld
+	rep stosq
+	movl	$4, verity_about(%rip)		/* the calls' version */
+	movl	$(DM_IOCTL_SIZE + DM_TARGET_SIZE + VERITY_TABLE), verity_about + 12(%rip)
+	movl	$DM_IOCTL_SIZE, verity_about + 16(%rip)
+	movl	$1, verity_about + 20(%rip)	/* targets */
+	movl	%edx, verity_about + 28(%rip)
+	movq	verity_name(%rip), %rax
+	movq	%rax, verity_about + 48(%rip)
+	movl	%esi, %r8d
+	movl	$2, %eax		/* open */
+	leaq	mapper_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	syscall
+	movl	$151, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r9
+	movl	$16, %eax		/* ioctl */
+	movq	%r9, %rdi
+	movl	%r8d, %esi
+	leaq	verity_about(%rip), %rdx
+	syscall
+	movq	%rax, %r8
+	movl	$3, %eax		/* close */
+	movq	%r9, %rdi
+	syscall
+	movq	%r8, %rax
 	ret
 
 /* Maps the numbers in the file named at rdi, to rax. */
@@ -10155,6 +10506,45 @@ payload_path:
 	.asciz	"/image/payload.img"
 holes_path:
 	.asciz	"/image/holes.img"
+erofs_path:
+	.asciz	"/image/payload.erofs"
+data_payload_path:
+	.asciz	"/data/payload.img"
+data_erofs_path:
+	.asciz	"/data/payload.erofs"
+secret_payload_path:
+	.asciz	"/data/the-thirty-ninth-checks-folder/payload.img"
+data_shown_line:
+	.ascii	"init: file systems in files of /data have the host's pages\n"
+data_shown_line_end:
+checked_path:
+	.asciz	"/image/checked.img"
+checked_table:
+	.asciz	"/image/checked.table"
+data_checked_path:
+	.asciz	"/data/checked.img"
+changed_path:
+	.asciz	"/image/changed.img"
+changed_table:
+	.asciz	"/image/changed.table"
+image_table:
+	.asciz	"/image/image.table"
+emptied_path:
+	.asciz	"/image/lost.img"
+emptied_table:
+	.asciz	"/image/lost.table"
+data_changed_path:
+	.asciz	"/data/changed.img"
+mapper_path:
+	.asciz	"/mapper-control"
+verity_disk:
+	.asciz	"/verity-disk"
+/* Eight bytes, with the zero. */
+verity_name:
+	.asciz	"checked"
+checked_line:
+	.ascii	"init: a file system behind dm-verity in a file of /data has the host's pages, and a changed page is an error\n"
+checked_line_end:
 inner_numbers:
 	.asciz	"/inner/numbers.txt"
 inner_again:
@@ -10186,12 +10576,24 @@ fuse_options:
 	.asciz	"fd=99,rootmode=40000,user_id=0,group_id=0"
 
 	.balign	8
+inner_type_at:
+	.quad	inner_type
 /* The program writes the file's number into it. */
 inner_config:
 	.long	0, PAGE				/* the file, and the device's block */
 	.quad	0, 0, 0, PAGE, 0		/* where in the file it begins */
 	.long	0, 0, 0, LOOP_ONCE
 	.skip	240
+/* What the device mapper is told: its header, the one target of the disk, and that one's table. */
+	.balign	8
+verity_about:
+	.skip	DM_IOCTL_SIZE
+	.quad	0, VERITY_SECTORS
+	.long	0, 0
+	.ascii	"verity"
+	.skip	10
+verity_table:
+	.skip	VERITY_TABLE
 	.section .rodata
 	.balign	8
 /* The fifty-fifth check's ring: a page to a block, and how many frames (struct tpacket_req). */
