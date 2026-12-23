@@ -629,6 +629,15 @@ struct hosted_host {
 	/* Moves the position in `object` as lseek. The new position, or a negative error number. */
 	long (*device_seek)(unsigned long object, long offset, unsigned long whence);
 	/*
+	 * Where the kernel's process itself has `length` bytes of the host's open file or shared object
+	 * `object` from `offset` on, to read, or with `write` to write as well: for one copy between the
+	 * kernel and a device's memory a guest process maps, which has no page of the kernel's. 0 when
+	 * the host does not map it. It is there until device_window_close, and a touch of it may fault
+	 * as a touch of any memory that may not be there does. Both may be called with any lock held.
+	 */
+	unsigned long (*device_window)(unsigned long object, unsigned long offset, unsigned long length, unsigned long write);
+	void (*device_window_close)(unsigned long address, unsigned long length);
+	/*
 	 * Which of `events` (POLLIN, POLLPRI, POLLOUT) `object` is ready for now. With `watch`, when it
 	 * is ready for none, the host also tells once when it is: it sets HOSTED_IRQ_DEVICE in the
 	 * first processor's word, and device_news says which.
