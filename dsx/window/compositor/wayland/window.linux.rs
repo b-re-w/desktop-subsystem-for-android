@@ -398,11 +398,9 @@ impl State {
                 let small = window.apply_mode(shown, work);
                 window.limits();
                 self.after_mode(*task_id);
-                if shown == WindowMode::Overlay {
-                    // An app overlay window floats above the others where its app has it; it
-                    // asks its app for no size.
-                    self.enter_overlay(*task_id);
-                } else {
+                // An app overlay window asks its app for no size. What it is shown in depends on
+                // what it is, which the change after this one says (`WindowChange::Overlay`).
+                if shown != WindowMode::Overlay {
                     self.picture_in_picture(*task_id, small);
                 }
             }
@@ -412,13 +410,21 @@ impl State {
                 top,
                 display,
                 owner_task_id,
+                system_dialog,
                 ..
             } => {
                 // A dialog of the system about one of the app's tasks goes over that task's
-                // window; any other overlay where its app has it.
+                // window; any other overlay where its app has it, an app's above the others.
                 if *owner_task_id != 0 && self.windows.contains_key(owner_task_id) {
                     self.own_dialog(*task_id, *owner_task_id);
                 } else {
+                    if self
+                        .windows
+                        .get(task_id)
+                        .is_some_and(|w| w.model.mode.effective() == WindowMode::Overlay)
+                    {
+                        self.enter_overlay(*task_id, *system_dialog);
+                    }
                     self.place_overlay(*task_id, *left, *top, *display);
                 }
                 self.block_owners();

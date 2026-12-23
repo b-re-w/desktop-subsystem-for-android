@@ -2944,6 +2944,7 @@ mod tests {
             focusable,
             touchable,
             owner_task_id: 0,
+            system_dialog: false,
         }
     }
 
@@ -2979,6 +2980,26 @@ mod tests {
         // Its frames reach its window like a task's.
         windows.apply(&frames(LYRICS, 4));
         assert_eq!(windows.task_for_display(4), Some(LYRICS));
+    }
+
+    #[test]
+    fn fr41_the_window_of_a_system_dialog_is_told_that_it_is_one() {
+        // The system's own ANR is about no task; only this tells it from an app's overlay.
+        let mut dialog = lyrics(158, 82, 508, 138);
+        dialog.package_name = "android".into();
+        if let Some(overlay) = &mut dialog.overlay {
+            overlay.system_dialog = true;
+        }
+        let changes = TaskWindows::new().apply(&TaskEvent::Updated(dialog));
+        assert!(changes.iter().any(|change| matches!(
+            change,
+            WindowChange::Overlay {
+                task_id: LYRICS,
+                owner_task_id: 0,
+                system_dialog: true,
+                ..
+            }
+        )));
     }
 
     #[test]

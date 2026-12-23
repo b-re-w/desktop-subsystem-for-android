@@ -724,6 +724,7 @@ mod tests {
                 focusable: true,
                 touchable: false,
                 owner_task_id: 7,
+                system_dialog: true,
             },
             ToHost::TaskSize {
                 task_id: 5,

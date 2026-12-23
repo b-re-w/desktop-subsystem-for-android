@@ -499,8 +499,8 @@ impl X11Pip {
     }
 
     /// Opens the task's picture-in-picture window, `size` pixels, in the screen's bottom
-    /// right corner, above the other windows.
-    pub fn open(&mut self, task_id: i32, size: (u32, u32), title: &str) -> bool {
+    /// right corner, above the other windows; or, without `above`, among them.
+    pub fn open(&mut self, task_id: i32, size: (u32, u32), title: &str, above: bool) -> bool {
         if self.windows.contains_key(&task_id) {
             return true;
         }
@@ -543,13 +543,15 @@ impl X11Pip {
             AtomEnum::STRING,
             title.as_bytes(),
         );
-        let _ = c.change_property32(
-            PropMode::REPLACE,
-            window,
-            self.above[0],
-            AtomEnum::ATOM,
-            &[self.above[1]],
-        );
+        if above {
+            let _ = c.change_property32(
+                PropMode::REPLACE,
+                window,
+                self.above[0],
+                AtomEnum::ATOM,
+                &[self.above[1]],
+            );
+        }
         if let Some(protocols) = atom(c, b"WM_PROTOCOLS") {
             let _ = c.change_property32(
                 PropMode::REPLACE,
@@ -570,12 +572,14 @@ impl X11Pip {
             &ConfigureWindowAux::new().x(i32::from(x)).y(i32::from(y)),
         );
         // Ask the window manager to keep it above, for one that reads the state only then.
-        let _ = c.send_event(
-            false,
-            self.root,
-            EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
-            ClientMessageEvent::new(32, window, self.above[0], [1, self.above[1], 0, 1, 0]),
-        );
+        if above {
+            let _ = c.send_event(
+                false,
+                self.root,
+                EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+                ClientMessageEvent::new(32, window, self.above[0], [1, self.above[1], 0, 1, 0]),
+            );
+        }
         let _ = c.flush();
         if let Ok(mut by_window) = self.by_window.lock() {
             by_window.insert(window, task_id);

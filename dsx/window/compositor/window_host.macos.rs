@@ -689,6 +689,7 @@ fn handle(message: ToHost) {
             focusable,
             touchable,
             owner_task_id,
+            system_dialog,
         } => STATE.with(|state| {
             let mut state = state.borrow_mut();
             // A dialog of the system about one of the app's tasks goes over that task's window;
@@ -703,7 +704,7 @@ fn handle(message: ToHost) {
                     Some(owner) => unsafe {
                         window.own_dialog(owner_task_id, &*owner, focusable, touchable)
                     },
-                    None => window.place_overlay((left, top), display, touchable),
+                    None => window.place_overlay((left, top), display, touchable, system_dialog),
                 }
             }
             block_owners(&state.windows);

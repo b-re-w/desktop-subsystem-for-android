@@ -204,7 +204,8 @@ pub enum ToHost {
     /// left corner on the guest's display, the display's size, and whether it may take the
     /// keyboard focus and takes pointer input. For a window in [`WindowMode::Overlay`] only.
     /// `owner_task_id` is the task whose window owns it, for a dialog of the system about that
-    /// task; 0 for any other overlay.
+    /// task; 0 for any other overlay. `system_dialog` says the overlay is a dialog of the
+    /// system, about a task or none, whose window others may cover.
     Overlay {
         task_id: i32,
         left: i32,
@@ -213,6 +214,7 @@ pub enum ToHost {
         focusable: bool,
         touchable: bool,
         owner_task_id: i32,
+        system_dialog: bool,
     },
     /// What every window of the app offers in its system menu: New window only when the app
     /// supports several windows. It is about the app, not one window, so it names no task.
@@ -978,6 +980,7 @@ impl<A: HostedApp> WindowHosts<A> {
                 focusable,
                 touchable,
                 owner_task_id,
+                system_dialog,
             } => self.forward(ToHost::Overlay {
                 task_id: *task_id,
                 left: *left,
@@ -986,6 +989,7 @@ impl<A: HostedApp> WindowHosts<A> {
                 focusable: *focusable,
                 touchable: *touchable,
                 owner_task_id: *owner_task_id,
+                system_dialog: *system_dialog,
             }),
         }
     }
@@ -1521,6 +1525,7 @@ pub fn window_change(message: &ToHost, package: &str) -> Option<WindowChange> {
             focusable,
             touchable,
             owner_task_id,
+            system_dialog,
         } => WindowChange::Overlay {
             task_id,
             left,
@@ -1529,6 +1534,7 @@ pub fn window_change(message: &ToHost, package: &str) -> Option<WindowChange> {
             focusable,
             touchable,
             owner_task_id,
+            system_dialog,
         },
         ToHost::AppColor { task_id, color } => WindowChange::AppColor { task_id, color },
         ToHost::Pad { .. }
@@ -1742,6 +1748,7 @@ pub fn to_wire(message: &ToHost) -> Body {
             focusable,
             touchable,
             owner_task_id,
+            system_dialog,
         } => Body::SetOverlay(dsx_protocol::window_host::types::SetOverlay {
             task_id,
             left,
@@ -1751,6 +1758,7 @@ pub fn to_wire(message: &ToHost) -> Body {
             focusable,
             touchable,
             owner_task_id,
+            system_dialog,
         }),
         ToHost::AppMenu { new_window } => {
             Body::AppMenu(dsx_protocol::window_host::types::AppMenu { new_window })
@@ -1931,6 +1939,7 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
             focusable: set.focusable,
             touchable: set.touchable,
             owner_task_id: set.owner_task_id,
+            system_dialog: set.system_dialog,
         },
         Body::AppMenu(menu) => ToHost::AppMenu {
             new_window: menu.new_window,

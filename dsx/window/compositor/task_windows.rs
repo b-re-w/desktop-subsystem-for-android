@@ -177,6 +177,8 @@ pub enum WindowChange {
     /// app moves the overlay. The window host places the window from it
     /// ([`super::overlay_windows`]). `owner_task_id` is the task whose window owns the overlay's
     /// window, for a dialog of the system about that task; 0 for any other overlay.
+    /// `system_dialog` says the overlay is a dialog of the system, about a task or none, whose
+    /// window others may cover ([`super::overlay_windows::stays_on_top`]).
     Overlay {
         task_id: i32,
         left: i32,
@@ -185,6 +187,7 @@ pub enum WindowChange {
         focusable: bool,
         touchable: bool,
         owner_task_id: i32,
+        system_dialog: bool,
     },
 }
 
@@ -326,6 +329,7 @@ impl<A: HostedApp> Overlay<A> {
             focusable: overlay.focusable,
             touchable: overlay.touchable,
             owner_task_id: overlay.owner_task_id,
+            system_dialog: overlay.system_dialog,
         }
     }
 
