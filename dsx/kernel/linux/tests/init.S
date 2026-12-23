@@ -240,6 +240,13 @@
  * kernel lets it, and works from there. In a time namespace that began a thousand seconds later,
  * the vDSO and the system call both say so. The program says what each way to read the time took.
  *
+ * Then it checks the fences a program signals itself, as the driver of a GPU of the host's does:
+ * 55. a fence is not signalled when it is made. Another process signals the second of three, and
+ * the first is signalled before it, and the third is not. A number that was not given is refused.
+ * When the last process that has the timeline is killed, who waits for the third wakes up and is
+ * told an error, and so it is for a timeline that is closed. A kernel without them has no such
+ * device, and the check passes over it.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -247,6 +254,13 @@
  * reuse the first checks' statuses, a line says the check's number first. The line goes to the
  * console the kernel opened for the program, which the host process shows.
  */
+/* The requests of asm/hosted_fence.h, and SYNC_IOC_FILE_INFO with where two of its fields are. */
+#define FENCE_CREATE	0xc0104460
+#define FENCE_SIGNAL	0x40104461
+#define FENCE_INFO	0xc0383e04
+#define FENCE_INFO_SIZE	56
+#define FENCE_STATUS	32
+#define FENCE_COUNT	40
 #define SIGUSR1		10
 #define SIGSEGV		11
 #define SIGALRM		14
@@ -4550,6 +4564,203 @@ render_done:
 	movl	$(time_agrees_end - time_agrees), %edx
 	syscall
 
+	movl	$55, check_now(%rip)
+	/* 55. The device's number is in /proc/misc, as in the thirty-fifth check. */
+	leaq	misc_path(%rip), %rdi
+	call	read_whole
+	movl	$120, %ebx
+	js	check_failed
+	leaq	text(%rip), %rdi
+	addq	%rdi, %r15		/* where what was read ends */
+1:	xorl	%edx, %edx
+2:	cmpq	%r15, %rdi
+	jae	fences_done		/* this kernel has none */
+	movzbl	(%rdi), %eax
+	incq	%rdi
+	cmpb	$'\n', %al
+	je	1b
+	subl	$'0', %eax
+	cmpl	$9, %eax
+	ja	3f
+	imull	$10, %edx, %edx
+	addl	%eax, %edx
+	jmp	2b
+3:	cmpl	$0x5f617364, (%rdi)	/* "dsa_" */
+	jne	2b
+	cmpl	$0x636e7973, 4(%rdi)	/* "sync" */
+	jne	2b
+	movl	%edx, %eax		/* the minor number, in two parts */
+	andl	$0xff, %eax
+	andl	$~0xff, %edx
+	shll	$12, %edx
+	leal	(10 << 8)(%rax,%rdx), %edx
+	movl	$133, %eax		/* mknod */
+	leaq	fence_path(%rip), %rdi
+	movl	$(0020000 | 0600), %esi
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	call	fence_timeline
+	js	check_failed
+	/* Three fences, the first of which nothing has signalled. */
+	movl	$121, %ebx
+	call	fence_made
+	testq	%rax, %rax
+	jnz	check_failed
+	cmpq	$1, fence_asked(%rip)
+	jne	check_failed
+	movl	fence_asked + 8(%rip), %r13d
+	call	fence_made
+	testq	%rax, %rax
+	jnz	check_failed
+	cmpq	$2, fence_asked(%rip)
+	jne	check_failed
+	movl	fence_asked + 8(%rip), %ebp
+	call	fence_made
+	testq	%rax, %rax
+	jnz	check_failed
+	cmpq	$3, fence_asked(%rip)
+	jne	check_failed
+	movl	fence_asked + 8(%rip), %r15d
+	movl	$122, %ebx
+	movl	%r13d, %edi
+	movl	$0, %edx
+	call	fence_waited
+	cmpq	$0, %rax
+	jne	check_failed
+	/* Another process signals up to the second while this one waits: the first comes before it. */
+	movl	$57, %eax		/* fork */
+	syscall
+	movl	$123, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	jnz	1f
+	movl	$2, %esi
+	call	fence_signalled
+	testq	%rax, %rax
+	jnz	failed
+	movl	$7, %ebx
+	jmp	failed
+1:	movq	%rax, %r14
+	movl	$124, %ebx
+	movl	%ebp, %edi
+	movl	$10000, %edx
+	call	fence_waited
+	cmpq	$1, %rax
+	jne	check_failed
+	movl	$125, %ebx
+	movl	%r13d, %edi
+	movl	$0, %edx
+	call	fence_waited
+	cmpq	$1, %rax
+	jne	check_failed
+	movl	$126, %ebx
+	movl	%r13d, %edi
+	call	fence_status
+	cmpl	$1, %eax
+	jne	check_failed
+	movl	$127, %ebx
+	movl	$0, child_status(%rip)
+	call	await
+	cmpl	$0x700, %eax
+	jne	check_failed
+	movl	$128, %ebx
+	movl	%r15d, %edi
+	movl	$0, %edx
+	call	fence_waited
+	cmpq	$0, %rax
+	jne	check_failed
+	movl	$129, %ebx
+	movl	$4, %esi		/* no fence has this number */
+	call	fence_signalled
+	cmpq	$-22, %rax		/* EINVAL */
+	jne	check_failed
+	/* A process that sleeps is the last to have the timeline, and is killed. */
+	movl	$57, %eax		/* fork */
+	syscall
+	movl	$130, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	jnz	2f
+1:	movl	$34, %eax		/* pause */
+	syscall
+	jmp	1b
+2:	movq	%rax, %r14
+	movl	$3, %eax		/* close */
+	movl	%r12d, %edi
+	syscall
+	movl	$131, %ebx
+	movl	%r15d, %edi
+	movl	$0, %edx
+	call	fence_waited
+	cmpq	$0, %rax
+	jne	check_failed
+	movl	$132, %ebx
+	movl	$62, %eax		/* kill */
+	movq	%r14, %rdi
+	movl	$9, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$133, %ebx
+	movl	%r15d, %edi
+	movl	$10000, %edx
+	call	fence_waited
+	cmpq	$1, %rax
+	jne	check_failed
+	movl	$134, %ebx
+	movl	%r15d, %edi
+	call	fence_status
+	cmpl	$-ENOENT, %eax
+	jne	check_failed
+	movl	$135, %ebx
+	movl	$0, child_status(%rip)
+	call	await
+	cmpl	$9, %eax
+	jne	check_failed
+	movl	$3, %eax		/* close */
+	movl	%r13d, %edi
+	syscall
+	movl	$3, %eax		/* close */
+	movl	%ebp, %edi
+	syscall
+	movl	$3, %eax		/* close */
+	movl	%r15d, %edi
+	syscall
+	/* A timeline that is closed. */
+	movl	$136, %ebx
+	call	fence_timeline
+	js	check_failed
+	call	fence_made
+	testq	%rax, %rax
+	jnz	check_failed
+	cmpq	$1, fence_asked(%rip)
+	jne	check_failed
+	movl	fence_asked + 8(%rip), %r13d
+	movl	$3, %eax		/* close */
+	movl	%r12d, %edi
+	syscall
+	movl	$137, %ebx
+	movl	%r13d, %edi
+	movl	$0, %edx
+	call	fence_waited
+	cmpq	$1, %rax
+	jne	check_failed
+	movl	$138, %ebx
+	movl	%r13d, %edi
+	call	fence_status
+	cmpl	$-ENOENT, %eax
+	jne	check_failed
+	movl	$3, %eax		/* close */
+	movl	%r13d, %edi
+	syscall
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	fences_line(%rip), %rsi
+	movl	$(fences_line_end - fences_line), %edx
+	syscall
+fences_done:
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -4595,6 +4806,63 @@ check_failed:
 	syscall
 	movq	%r14, %rbx
 	jmp	failed
+
+/* Opens a timeline of fences as r12. Negative, with the flags of that, when it could not. */
+fence_timeline:
+	movl	$2, %eax		/* open */
+	leaq	fence_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	xorl	%edx, %edx
+	syscall
+	movq	%rax, %r12
+	testq	%rax, %rax
+	ret
+
+/* Makes the next fence of the timeline r12: what the kernel says of it is at fence_asked. */
+fence_made:
+	movq	$0, fence_asked(%rip)
+	movq	$0, fence_asked + 8(%rip)
+	movl	$16, %eax		/* ioctl */
+	movq	%r12, %rdi
+	movl	$FENCE_CREATE, %esi
+	leaq	fence_asked(%rip), %rdx
+	syscall
+	ret
+
+/* Signals the fences of the timeline r12 up to number rsi, without an error. */
+fence_signalled:
+	movq	%rsi, fence_asked(%rip)
+	movq	$0, fence_asked + 8(%rip)
+	movl	$16, %eax		/* ioctl */
+	movq	%r12, %rdi
+	movl	$FENCE_SIGNAL, %esi
+	leaq	fence_asked(%rip), %rdx
+	syscall
+	ret
+
+/* Waits edx milliseconds at most for the sync file edi: 1 when it was signalled, 0 when not. */
+fence_waited:
+	movl	%edi, link_wait(%rip)
+	movl	$1, link_wait + 4(%rip)	/* POLLIN, and nothing came yet */
+	movl	$7, %eax		/* poll */
+	leaq	link_wait(%rip), %rdi
+	movl	$1, %esi
+	syscall
+	testq	%rax, %rax
+	js	1f
+	movzwl	link_wait + 6(%rip), %eax	/* what came: POLLIN alone is 1 */
+1:	ret
+
+/* What the sync file edi tells, to eax: 1 when it was signalled, or its error. */
+fence_status:
+	movl	$0, fence_info + FENCE_STATUS(%rip)
+	movl	$0, fence_info + FENCE_COUNT(%rip)
+	movl	$16, %eax		/* ioctl */
+	movl	$FENCE_INFO, %esi
+	leaq	fence_info(%rip), %rdx
+	syscall
+	movl	fence_info + FENCE_STATUS(%rip), %eax
+	ret
 
 /* Puts the text from label s to s_end at rdi, and leaves rdi behind it. */
 #define PUT(s)	leaq s(%rip), %rsi; movl $(s##_end - s), %ecx; rep movsb
@@ -9066,6 +9334,11 @@ moved_path:
 	.balign	8
 spare_range:
 	.quad	2 * PAGE, PAGE
+fence_path:
+	.asciz	"/fences"
+fences_line:
+	.ascii	"init: a fence waited for another process, and a killed program's ended with an error\n"
+fences_line_end:
 misc_path:
 	.asciz	"/proc/misc"
 link_path:
@@ -9856,6 +10129,11 @@ scan:
 	.quad	96, SCAN_AND_PROTECT, 0, 0, 0, 0, 4, 0, 0, IS_WRITTEN, 0, IS_WRITTEN
 	.bss
 	.balign	8
+/* The fifty-fifth check: what it asks of its device, and what a sync file tells. */
+fence_asked:
+	.skip	16
+fence_info:
+	.skip	FENCE_INFO_SIZE
 /* The check that runs now, from the fortieth on, for what check_failed says. */
 check_now:
 	.skip	4

@@ -248,6 +248,13 @@
  * In a time namespace that began a thousand seconds later, the vDSO and the system call both say
  * so. The program says what each way to read the time took.
  *
+ * Then it checks the fences a program signals itself, as the driver of a GPU of the host's does:
+ * 55. a fence is not signalled when it is made. Another process signals the second of three, and
+ * the first is signalled before it, and the third is not. A number that was not given is refused.
+ * When the last process that has the timeline is killed, who waits for the third wakes up and is
+ * told an error, and so it is for a timeline that is closed. A kernel without them has no such
+ * device, and the check passes over it.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -255,6 +262,13 @@
  * reuse the first checks' statuses, a line says the check's number first. The line goes to the
  * console the kernel opened for the program, which the host process shows.
  */
+/* The requests of asm/hosted_fence.h, and SYNC_IOC_FILE_INFO with where two of its fields are. */
+#define FENCE_CREATE	0xc0104460
+#define FENCE_SIGNAL	0x40104461
+#define FENCE_INFO	0xc0383e04
+#define FENCE_INFO_SIZE	56
+#define FENCE_STATUS	32
+#define FENCE_COUNT	40
 #define SIGUSR1		10
 #define SIGSEGV		11
 #define SIGALRM		14
@@ -8265,6 +8279,200 @@ render_done:
 	mov	x2, #(time_agrees_end - time_agrees)
 	call_kernel write
 
+	mov	w9, #55
+	str_at	w9, check_now
+	/* 55. The device's number is in /proc/misc, as in the thirty-fifth check. */
+	addr	x0, misc_path
+	bl	read_whole
+	mov	w19, #120
+	b.lt	check_failed
+	addr	x9, text
+	add	x25, x25, x9		/* where what was read ends */
+	mov	w13, #10
+1:	mov	w10, #0
+2:	cmp	x9, x25
+	b.hs	fences_done		/* this kernel has none */
+	ldrb	w11, [x9], #1
+	cmp	w11, #'\n'
+	b.eq	1b
+	sub	w11, w11, #'0'
+	cmp	w11, #9
+	b.hi	3f
+	madd	w10, w10, w13, w11
+	b	2b
+3:	ldr	w11, [x9]
+	ldr	w12, =0x5f617364	/* "dsa_" */
+	cmp	w11, w12
+	b.ne	2b
+	ldr	w11, [x9, #4]
+	ldr	w12, =0x636e7973	/* "sync" */
+	cmp	w11, w12
+	b.ne	2b
+	and	w11, w10, #0xff		/* the minor number, in two parts */
+	and	w10, w10, #~0xff
+	lsl	w10, w10, #12
+	add	w10, w10, w11
+	add	w3, w10, #(10 << 8)
+	mov	x0, #AT_FDCWD
+	addr	x1, fence_path
+	mov	x2, #(0020000 | 0600)
+	call_kernel mknodat
+	cbnz	x0, check_failed
+	bl	fence_timeline
+	b.lt	check_failed
+	/* Three fences, the first of which nothing has signalled. */
+	mov	w19, #121
+	bl	fence_made
+	cbnz	x0, check_failed
+	addr	x9, fence_asked
+	ldr	x10, [x9]
+	cmp	x10, #1
+	b.ne	check_failed
+	ldr	w23, [x9, #8]
+	bl	fence_made
+	cbnz	x0, check_failed
+	addr	x9, fence_asked
+	ldr	x10, [x9]
+	cmp	x10, #2
+	b.ne	check_failed
+	ldr	w21, [x9, #8]
+	bl	fence_made
+	cbnz	x0, check_failed
+	addr	x9, fence_asked
+	ldr	x10, [x9]
+	cmp	x10, #3
+	b.ne	check_failed
+	ldr	w26, [x9, #8]
+	mov	w19, #122
+	mov	w0, w23
+	addr	x2, e_no_time
+	bl	fence_waited
+	cmp	x0, #0
+	b.ne	check_failed
+	/* Another process signals up to the second while this one waits: the first comes before it. */
+	bl	time_fork
+	mov	w19, #123
+	tbnz	x0, #63, check_failed
+	cbnz	x0, 1f
+	mov	x1, #2
+	bl	fence_signalled
+	cbnz	x0, failed
+	mov	w19, #7
+	b	failed
+1:	mov	x24, x0
+	mov	w19, #124
+	mov	w0, w21
+	addr	x2, e_ten_seconds
+	bl	fence_waited
+	cmp	x0, #1
+	b.ne	check_failed
+	mov	w19, #125
+	mov	w0, w23
+	addr	x2, e_no_time
+	bl	fence_waited
+	cmp	x0, #1
+	b.ne	check_failed
+	mov	w19, #126
+	mov	w0, w23
+	bl	fence_status
+	cmp	w0, #1
+	b.ne	check_failed
+	mov	w19, #127
+	str_at	wzr, child_status
+	bl	await
+	cmp	w0, #0x700
+	b.ne	check_failed
+	mov	w19, #128
+	mov	w0, w26
+	addr	x2, e_no_time
+	bl	fence_waited
+	cmp	x0, #0
+	b.ne	check_failed
+	mov	w19, #129
+	mov	x1, #4			/* no fence has this number */
+	bl	fence_signalled
+	cmn	x0, #22			/* EINVAL */
+	b.ne	check_failed
+	/* A process that sleeps is the last to have the timeline, and is killed. */
+	bl	time_fork
+	mov	w19, #130
+	tbnz	x0, #63, check_failed
+	cbnz	x0, 2f
+1:	mov	x0, #0
+	mov	x1, #0
+	mov	x2, #0
+	mov	x3, #0
+	mov	x4, #8
+	call_kernel ppoll
+	b	1b
+2:	mov	x24, x0
+	mov	w0, w22
+	call_kernel close
+	mov	w19, #131
+	mov	w0, w26
+	addr	x2, e_no_time
+	bl	fence_waited
+	cmp	x0, #0
+	b.ne	check_failed
+	mov	w19, #132
+	mov	x0, x24
+	mov	x1, #9
+	call_kernel kill
+	cbnz	x0, check_failed
+	mov	w19, #133
+	mov	w0, w26
+	addr	x2, e_ten_seconds
+	bl	fence_waited
+	cmp	x0, #1
+	b.ne	check_failed
+	mov	w19, #134
+	mov	w0, w26
+	bl	fence_status
+	cmn	w0, #ENOENT
+	b.ne	check_failed
+	mov	w19, #135
+	str_at	wzr, child_status
+	bl	await
+	cmp	w0, #9
+	b.ne	check_failed
+	mov	w0, w23
+	call_kernel close
+	mov	w0, w21
+	call_kernel close
+	mov	w0, w26
+	call_kernel close
+	/* A timeline that is closed. */
+	mov	w19, #136
+	bl	fence_timeline
+	b.lt	check_failed
+	bl	fence_made
+	cbnz	x0, check_failed
+	addr	x9, fence_asked
+	ldr	x10, [x9]
+	cmp	x10, #1
+	b.ne	check_failed
+	ldr	w23, [x9, #8]
+	mov	w0, w22
+	call_kernel close
+	mov	w19, #137
+	mov	w0, w23
+	addr	x2, e_no_time
+	bl	fence_waited
+	cmp	x0, #1
+	b.ne	check_failed
+	mov	w19, #138
+	mov	w0, w23
+	bl	fence_status
+	cmn	w0, #ENOENT
+	b.ne	check_failed
+	mov	w0, w23
+	call_kernel close
+	mov	x0, #1
+	addr	x1, fences_line
+	mov	x2, #(fences_line_end - fences_line)
+	call_kernel write
+fences_done:
+
 	mov	x0, #1
 	addr	x1, line
 	ldr	x2, =(line_end - line)
@@ -8591,6 +8799,61 @@ forked:
 	b	await
 1:	ret
 2:	br	x19
+
+/* Opens a timeline of fences as x22. Negative, with the flags of that, when it could not. */
+fence_timeline:
+	mov	x0, #AT_FDCWD
+	addr	x1, fence_path
+	mov	x2, #O_RDWR
+	mov	x3, #0
+	call_kernel openat
+	mov	x22, x0
+	cmp	x0, #0
+	ret
+
+/* Makes the next fence of the timeline x22: what the kernel says of it is at fence_asked. */
+fence_made:
+	addr	x2, fence_asked
+	stp	xzr, xzr, [x2]
+	mov	x0, x22
+	ldr	w1, =FENCE_CREATE
+	call_kernel ioctl
+	ret
+
+/* Signals the fences of the timeline x22 up to number x1, without an error. */
+fence_signalled:
+	addr	x2, fence_asked
+	stp	x1, xzr, [x2]
+	mov	x0, x22
+	ldr	w1, =FENCE_SIGNAL
+	call_kernel ioctl
+	ret
+
+/* Waits for the sync file w0, for the time at x2: 1 when it was signalled, 0 when not. */
+fence_waited:
+	addr	x9, link_wait
+	mov	w10, #1			/* POLLIN, and nothing came yet */
+	stp	w0, w10, [x9]
+	mov	x0, x9
+	mov	x1, #1
+	mov	x3, #0
+	mov	x4, #8
+	call_kernel ppoll
+	tbnz	x0, #63, 1f
+	addr	x9, link_wait
+	ldrh	w0, [x9, #6]		/* what came: POLLIN alone is 1 */
+1:	ret
+
+/* What the sync file w0 tells, to w0: 1 when it was signalled, or its error. */
+fence_status:
+	addr	x2, fence_info
+	str	wzr, [x2, #FENCE_STATUS]
+	str	wzr, [x2, #FENCE_COUNT]
+	ldr	w1, =FENCE_INFO
+	call_kernel ioctl
+	addr	x2, fence_info
+	ldr	w0, [x2, #FENCE_STATUS]
+	ret
 
 /* Makes a process; what clone returns is in x0. */
 time_fork:
@@ -9370,6 +9633,11 @@ moved_path:
 	.balign	8
 spare_range:
 	.quad	2 * PAGE, PAGE
+fence_path:
+	.asciz	"/fences"
+fences_line:
+	.ascii	"init: a fence waited for another process, and a killed program's ended with an error\n"
+fences_line_end:
 misc_path:
 	.asciz	"/proc/misc"
 link_path:
@@ -10094,6 +10362,11 @@ scan:
 	.quad	96, SCAN_AND_PROTECT, 0, 0, 0, 0, 4, 0, 0, IS_WRITTEN, 0, IS_WRITTEN
 	.bss
 	.balign	8
+/* The fifty-fifth check: what it asks of its device, and what a sync file tells. */
+fence_asked:
+	.skip	16
+fence_info:
+	.skip	FENCE_INFO_SIZE
 /* The check that runs now, from the fortieth on, for what check_failed says. */
 check_now:
 	.skip	4
