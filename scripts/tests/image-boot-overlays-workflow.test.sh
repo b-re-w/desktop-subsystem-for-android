@@ -11,9 +11,11 @@ grep -Fq 'echo "args=--arm-translation .scratch/arm-translation" >> "$GITHUB_OUT
 # release takes it. The booted image once carried the newest release's translator instead,
 # built before a fix to the translator's SHA-512 instructions, so the check kept failing on a
 # fault this commit had already fixed.
-grep -Fq 'name="arm-translation-$android-$(python3 subsystems/dsa/guest/arm-translation/digitalis_lock.py version "$android")"' "$workflow"
-grep -Fq -- '--workflow translator.yml --branch "$PREBUILT_BRANCH"' "$workflow"
-grep -Fq 'gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$name" --dir .scratch/arm-translation' "$workflow"
+grep -Fq '.github/scripts/translator/download-package.sh "android${{ matrix.android }}" .scratch/arm-translation' "$workflow"
+download="$(cd "$(dirname "$0")/../.." && pwd)/.github/scripts/translator/download-package.sh"
+grep -Fq 'subsystems/dsa/guest/arm-translation/digitalis_lock.py version "$android"' "$download"
+grep -Fq -- '--workflow translator.yml --branch "$PREBUILT_BRANCH"' "$download"
+grep -Fq 'gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$name" --dir "$folder"' "$download"
 if grep -Fq 'arm-translation.zip -D' "$workflow"; then
   echo "the image test takes a released translator, not the one this commit's lock and patches make" >&2
   exit 1

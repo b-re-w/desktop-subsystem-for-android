@@ -335,9 +335,10 @@ impl UserFolders {
             self.root.join("cache").join("images"),
         ]
     }
-    /// The disk of the add-ons the user installed (raw).
+    /// The disk of the add-ons the user installed (raw), which their Android reads only, in a
+    /// folder that holds nothing else, which the kernel's process is let into.
     pub fn addon_disk(&self) -> PathBuf {
-        self.root.join("addons.img")
+        self.root.join("addons").join("addons.img")
     }
     /// Each boot's initrd, with its secret, while the kernel starts.
     pub fn boot_dir(&self) -> PathBuf {

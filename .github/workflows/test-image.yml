@@ -1031,21 +1031,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          android="android${{ matrix.android }}"
-          name="arm-translation-$android-$(python3 subsystems/dsa/guest/arm-translation/digitalis_lock.py version "$android")"
-          echo "looking for $name"
-          for run in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow translator.yml --branch "$PREBUILT_BRANCH" \
-                         --status success --limit 30 --json databaseId --jq '.[].databaseId'); do
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=$name" \
-              --jq '.artifacts[] | select(.expired | not) | .id' | grep -q . || continue
-            echo "default ARM translator from: Translator build run $run"
-            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$name" --dir .scratch/arm-translation
-            ls -l .scratch/arm-translation
-            echo "args=--arm-translation .scratch/arm-translation" >> "$GITHUB_OUTPUT"
-            exit 0
-          done
-          echo "::error::No passing Translator build run on $PREBUILT_BRANCH has $name, the translator this commit's lock and patches make. Run the Translator build workflow (translator.yml) on $PREBUILT_BRANCH, then this test."
-          exit 1
+          .github/scripts/translator/download-package.sh "android${{ matrix.android }}" .scratch/arm-translation
+          echo "args=--arm-translation .scratch/arm-translation" >> "$GITHUB_OUTPUT"
 
       # Everything that decides the image names its cache entry: the pinned AOSP build
       # (inputs.json), make-image.py and every file beside it (they name the image's build
@@ -1393,7 +1380,7 @@ jobs:
         run: |
           config="$DSX_KERNEL_OUT/.config"
           missing=0
-          for option in CONFIG_BLK_DEV_DM CONFIG_DM_VERITY CONFIG_DM_VERITY_FEC CONFIG_DM_BOW CONFIG_CPUSETS CONFIG_CPUSETS_V1; do
+          for option in CONFIG_BLK_DEV_DM CONFIG_DM_VERITY CONFIG_DM_VERITY_FEC CONFIG_DM_BOW CONFIG_CPUSETS CONFIG_CPUSETS_V1 CONFIG_EFI_PARTITION; do
             grep -qx "$option=y" "$config" || { echo "::error::$option is not on in the kernel that is a program of the host"; missing=1; }
           done
           for option in CONFIG_SWAP CONFIG_ZRAM; do
@@ -1421,7 +1408,9 @@ jobs:
   # run on Mesa's software Vulkan driver. The check waits for Android to be Active (boot completed
   # and the agent connected) and for Settings' window to present its first frame, then reads the
   # kernel's console log and Android's log: the mount table without swap, verified boot and odm's
-  # dm-verity, dm-bow for /data's checkpoint, and the cpuset controller.
+  # dm-verity, dm-bow for /data's checkpoint, and the cpuset controller. Then it installs an
+  # add-on (the ARM translation package made for that Android release), starts Android again, and
+  # checks that the kernel mounted the user's add-on disk and the add-on's image from it.
   #
   # x86_64 only. The arm64 image cannot be booted this way in CI: the only ARM64 Windows runner,
   # windows-11-arm, has no hypervisor, so no isolation compartment can be made there, and no
@@ -1545,9 +1534,12 @@ jobs:
           & "$env:GITHUB_WORKSPACE/.github/scripts/graphics/register-vulkan-driver.ps1" -Manifest $env:DZN_ICD
           Write-Host "Dozen at $dll, dxil.dll from $($dxil.FullName)"
 
-      - name: Boot Android ${{ matrix.android }} on the kernel process and open an app's window
+      - name: Download an add-on to install
+        run: .github/scripts/translator/download-package.sh "android${{ matrix.android }}" .scratch/kernel-boot/addon
+
+      - name: Boot Android ${{ matrix.android }} on the kernel process, open an app's window and boot with an add-on
         shell: pwsh
-        timeout-minutes: 45
+        timeout-minutes: 60
         env:
           VK_ICD_FILENAMES: ${{ env.DZN_ICD }}
           VK_DRIVER_FILES: ${{ env.DZN_ICD }}
@@ -1558,6 +1550,7 @@ jobs:
             -KernelProgram "$scratch\kernel-programs\dsa-kernel.exe" `
             -Programs "$scratch\programs" `
             -Image $env:KERNEL_BOOT_IMAGE `
+            -Addon "$scratch\addon" `
             -Work "$scratch\work"
           exit $LASTEXITCODE
 

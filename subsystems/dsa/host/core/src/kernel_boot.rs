@@ -11,10 +11,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::addon_disk::{AddonDisk, AttachedAddons};
 use crate::backup::FileAccess;
 use crate::direct_mapped_disk::worker::DirectMappedImages;
 use crate::hosted_boot::{
-    self, data_disk_bytes, grown_data_bytes, prepare_contents, DATA_FILE, IMAGE_FOLDER, USER_FOLDER,
+    self, data_disk_bytes, grown_data_bytes, prepare_contents, ADDONS_FOLDER, DATA_FILE,
+    IMAGE_FOLDER, USER_FOLDER,
 };
 use crate::kernel_launch::KernelFolder;
 use crate::verified_boot::{BootImage, CheckedBoot, MappedCopy, VerifiedBoot, Verifier};
@@ -36,6 +38,9 @@ pub struct KernelImage {
     pub folders: Vec<KernelFolder>,
     /// What the bootconfig says of how the image was checked.
     pub bootconfig: String,
+    /// The add-ons this start attaches, for the bootconfig of the user's choices
+    /// ([`crate::bootconfig::for_boot`]).
+    pub addons: AttachedAddons,
 }
 
 /// Where each start's image and disks come from.
@@ -50,6 +55,8 @@ pub struct HostedBoot {
     pub verifier: Verifier,
     /// The folder of the user's disk.
     pub user_disks: PathBuf,
+    /// The disk of the add-ons the user installed, in a folder of its own.
+    pub addon_disk: AddonDisk,
     pub data_disk_size_gb: u32,
     pub make_sparse: MakeSparse,
     pub volume_bytes: VolumeBytes,
@@ -124,12 +131,13 @@ impl HostedBoot {
             .parent()
             .ok_or_else(|| format!("{} is in no folder", copy.path.display()))?
             .to_path_buf();
+        let (addons, addons_folder, cmdline) = attach_addons(&self.addon_disk, cmdline)?;
         Ok(KernelImage {
             kernel: files.kernel,
             initrd: files.initrd,
             cmdline: crate::verified_boot::strip_cmdline(&cmdline),
             version,
-            folders: vec![
+            folders: [
                 KernelFolder {
                     name: IMAGE_FOLDER,
                     path: image_folder,
@@ -140,8 +148,12 @@ impl HostedBoot {
                     path: self.user_disks.clone(),
                     writable: true,
                 },
-            ],
+            ]
+            .into_iter()
+            .chain(addons_folder)
+            .collect(),
             bootconfig,
+            addons,
         })
     }
 
@@ -179,6 +191,39 @@ impl HostedBoot {
         let say = |line: &str| eprintln!("{}: {line}", self.id);
         Ok((data_bytes, verified.bootconfig_for_data(&data_disk, &say)))
     }
+}
+
+/// Readies the user's add-on disk for this start ([`AddonDisk::attach_to_kernel`]): what the
+/// start attaches of it, the folder the kernel reads it from, and `cmdline` naming it. A disk
+/// without add-ons is not attached, and the kernel is let into no folder for it.
+fn attach_addons(
+    disk: &AddonDisk,
+    cmdline: String,
+) -> Result<(AttachedAddons, Option<KernelFolder>, String), String> {
+    let addons = disk.attach_to_kernel();
+    if addons.addons.is_empty() {
+        return Ok((addons, None, cmdline));
+    }
+    let path = disk.path();
+    let (Some(folder), Some(file)) = (
+        path.parent(),
+        path.file_name().and_then(|name| name.to_str()),
+    ) else {
+        return Err(format!(
+            "{} has no name the kernel can read",
+            path.display()
+        ));
+    };
+    let folder = KernelFolder {
+        name: ADDONS_FOLDER,
+        path: folder.to_path_buf(),
+        writable: false,
+    };
+    Ok((
+        addons,
+        Some(folder),
+        hosted_boot::with_addon_disk(&cmdline, file),
+    ))
 }
 
 /// The user's disk in `folder`, made when there is none yet as a sparse file as large as its
@@ -244,6 +289,53 @@ pub fn sparse_already(_path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr32_a_start_gives_the_kernel_the_disk_of_the_add_ons_the_user_installed() {
+        use crate::addon_disk::{Addon, Format};
+        let folder =
+            std::env::temp_dir().join(format!("dsa-kernel-boot-addons-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        for (format, name) in [(Format::Raw, "addons.img"), (Format::Vhd, "addons.vhd")] {
+            let disk = AddonDisk::of_user(folder.join("addons").join(name), format);
+            let line = || "hosted_disk=system=image/a.img init=/init".to_string();
+            // No add-on: no disk, and no folder the kernel is let into.
+            let (addons, none, cmdline) = attach_addons(&disk, line()).unwrap();
+            assert_eq!(addons, AttachedAddons::default());
+            assert_eq!(none, None);
+            assert_eq!(cmdline, line());
+
+            let mut tree = crate::erofs::Builder::new();
+            tree.file("a.apk", 0o644, b"google".to_vec()).unwrap();
+            let mut image = Vec::new();
+            tree.write(&mut image).unwrap();
+            disk.install(Addon::Gapps, image.len() as u64, None, &mut &image[..])
+                .unwrap();
+            let (addons, admitted, cmdline) = attach_addons(&disk, line()).unwrap();
+            assert_eq!(
+                addons,
+                AttachedAddons {
+                    addons: vec![Addon::Gapps],
+                    mapped: true,
+                }
+            );
+            assert_eq!(
+                admitted,
+                Some(KernelFolder {
+                    name: "addons",
+                    path: folder.join("addons"),
+                    writable: false,
+                })
+            );
+            assert_eq!(
+                cmdline,
+                format!("hosted_disk=addons=addons/{name} {}", line())
+            );
+            // The kernel finds the file by that name.
+            assert!(folder.join("addons").join(name).is_file());
+        }
+        fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn fr51_the_users_disk_is_made_once_with_its_size_and_kept() {
