@@ -865,7 +865,10 @@ mod tests {
             &KernelProcess {
                 program: "dsa-kernel.exe".into(),
             },
-            "console.log".into(),
+            ConsoleFile {
+                path: "console.log".into(),
+                user_folder: None,
+            },
             "boots".into(),
             Box::new(|| Err("nothing starts".into())),
             Box::new(|_| String::new()),
