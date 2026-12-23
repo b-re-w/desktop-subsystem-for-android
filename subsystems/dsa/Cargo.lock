@@ -493,8 +493,12 @@ dependencies = [
  "dsa-host-macos",
  "dsa-host-unix",
  "dsa-host-windows",
+ "dsx-base",
+ "dsx-files",
  "dsx-transport",
+ "libc",
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

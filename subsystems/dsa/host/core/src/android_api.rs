@@ -222,6 +222,14 @@ pub trait AndroidUser: Send + Sync {
             "this Android cannot say which apps it has installed".into(),
         ))
     }
+    /// Opens a shell in this Android for the host's terminal, which must be running.
+    fn open_shell(
+        &self,
+        spec: &crate::terminal::ShellSpec,
+    ) -> Result<crate::terminal::Shell, String> {
+        let _ = spec;
+        Err("this Android has no shell for the host's terminal".into())
+    }
 }
 
 /// An Android part that does nothing: what a guest without one answers through.
@@ -447,6 +455,12 @@ impl AndroidUser for Session {
     }
     fn package_state(&self, package: &str) -> Result<Option<InstalledPackage>, TaskRequestError> {
         Session::package_state(self, package, PACKAGE_QUERY_WAIT).map_err(request_error)
+    }
+    fn open_shell(
+        &self,
+        spec: &crate::terminal::ShellSpec,
+    ) -> Result<crate::terminal::Shell, String> {
+        Session::open_shell(self, spec).map_err(|e| e.to_string())
     }
     fn read_addon_image(
         &self,

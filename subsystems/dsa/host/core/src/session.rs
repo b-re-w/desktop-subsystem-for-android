@@ -1102,6 +1102,8 @@ struct Shared {
     /// The task windows being resized live, which hold the guest's refresh rate down until
     /// they end. The caller that sends a resize marks it, and the worker reads it for the rate.
     live_resizes: Mutex<crate::guest_refresh::LiveResizes>,
+    /// The shells the host's terminal has open in the guest.
+    shells: crate::terminal::ShellHub,
     /// Who hears of the text the guest copies.
     clipboard_watchers: Mutex<Vec<crate::queue::Sender<String>>>,
     /// Who hears of the text and the images the guest copies.
@@ -2137,6 +2139,7 @@ impl Session {
             last_transfer: AtomicU32::new(0),
             clock_trace: Mutex::new(None),
             live_resizes: Mutex::new(Default::default()),
+            shells: crate::terminal::ShellHub::new(),
             clipboard_watchers: Mutex::new(Vec::new()),
             clip_watchers: Mutex::new(Vec::new()),
             rumble_watchers: Mutex::new(Vec::new()),
@@ -3684,6 +3687,43 @@ impl Session {
     /// says. While they are not shared, nothing crosses in either direction.
     pub fn share_clipboard(&self, on: bool) {
         let _ = self.commands.send(Command::ShareClipboard(on));
+    }
+
+    /// Opens a shell in the guest for the host's terminal. Its output and its end arrive on
+    /// the returned shell's events; dropping it hangs the shell up. Needs a running guest (a
+    /// frozen one is thawed by the frame that opens it).
+    pub fn open_shell(
+        &self,
+        spec: &crate::terminal::ShellSpec,
+    ) -> Result<crate::terminal::Shell, SessionError> {
+        let (id, events) = self.shared.shells.register();
+        let sink: crate::terminal::MessageSink = {
+            let (shared, commands) = (Arc::clone(&self.shared), self.commands.clone());
+            Box::new(move |id, message| {
+                let frame = crate::terminal::message_frame(id, message);
+                if let Some(result) = shared.send_direct(&frame) {
+                    return result.map_err(|e| e.to_string());
+                }
+                let (reply_tx, reply_rx) = mpsc::channel();
+                commands
+                    .send(Command::Send(frame, reply_tx))
+                    .map_err(|_| SessionError::Gone.to_string())?;
+                reply_rx
+                    .recv()
+                    .map_err(|_| SessionError::Gone.to_string())?
+                    .map_err(|e| e.to_string())
+            })
+        };
+        let forget: Box<dyn Fn(u64) + Send + Sync> = {
+            let shared = Arc::clone(&self.shared);
+            Box::new(move |id| shared.shells.forget(id))
+        };
+        let mut shell = crate::terminal::Shell::new(id, events, sink, forget);
+        if let Err(error) = self.send(crate::terminal::open_frame(id, spec)) {
+            shell.ended();
+            return Err(error);
+        }
+        Ok(shell)
     }
 
     /// The text the guest copies from now on, while sharing is on. The watch lasts across
@@ -9413,6 +9453,9 @@ impl Worker {
                 self.shared.set_location(Wanted::from_control(&request))
             }
             Some(Body::SuRequest(request)) => self.su_request(request),
+            Some(body @ (Body::ShellOutput(_) | Body::ShellExited(_))) => {
+                crate::terminal::from_guest(&self.shared.shells, &body);
+            }
             Some(Body::UserAuthRequest(request)) => self.user_auth_request(request),
             Some(Body::InstallCheck(check)) => self.install_check(check),
             Some(
@@ -9756,6 +9799,8 @@ impl Worker {
         self.shared.clear_tasks();
         // So do its print jobs.
         self.end_print_jobs();
+        // And its shells, which ran in it.
+        self.shared.shells.end_all("Android stopped");
         // And its shares: an outcome that comes later is for no share the next guest has.
         self.shared
             .open_shares

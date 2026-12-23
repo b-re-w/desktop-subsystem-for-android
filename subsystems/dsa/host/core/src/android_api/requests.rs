@@ -336,6 +336,115 @@ impl AndroidApi {
         true
     }
 
+    /// Answers an OpenShell request: starts the caller's Android when it is stopped and waits
+    /// until it runs, opens the shell, then carries the client's input and size to it and its
+    /// output and end to the client, until it ends or the client goes away (which hangs it up).
+    fn open_shell(
+        &self,
+        service: &HostApiService,
+        mut connection: Box<dyn Connection>,
+        peer: &Peer,
+        id: u64,
+        open: types::OpenShell,
+    ) {
+        let opened = service
+            .guests()
+            .guest(&peer.user)
+            .map_err(|why| error(ErrorCode::Unavailable, why))
+            .and_then(|android| {
+                wait_until_running(&*android).map_err(|why| error(ErrorCode::NotRunning, why))?;
+                let spec = crate::terminal::ShellSpec {
+                    command: open.command,
+                    rows: cell_count(open.rows),
+                    cols: cell_count(open.cols),
+                    pty: open.pty,
+                };
+                self.android_parts
+                    .of(&*android)
+                    .open_shell(&spec)
+                    .map_err(|why| error(ErrorCode::Unavailable, why))
+            });
+        let shell = match opened {
+            Ok(shell) => shell,
+            Err(body) => {
+                let _ = send(
+                    &mut *connection,
+                    Body::Response(Response {
+                        id,
+                        body: Some(body),
+                    }),
+                );
+                return;
+            }
+        };
+        let answer = Response {
+            id,
+            body: Some(response::Body::Done(types::Done {})),
+        };
+        if send(&mut *connection, Body::Response(answer)).is_err() {
+            return;
+        }
+        let bell = Bell::new();
+        shell.events().ring(&bell);
+        let shell = Mutex::new(shell);
+        let lock = || shell.lock().unwrap_or_else(|e| e.into_inner());
+        carry_stream::<Dsa>(
+            connection,
+            peer,
+            "carries a shell",
+            bell,
+            |out| loop {
+                let event = lock().events().try_recv();
+                match event {
+                    Ok(crate::terminal::ShellEvent::Output { data, stderr }) => {
+                        if !out.send(Body::ShellOutput(types::ShellOutput { data, stderr })) {
+                            return false;
+                        }
+                    }
+                    Ok(crate::terminal::ShellEvent::Exited { code, error }) => {
+                        lock().ended();
+                        out.send(Body::ShellExited(types::ShellExited {
+                            exit_code: code,
+                            error: error.unwrap_or_default(),
+                        }));
+                        return false;
+                    }
+                    Err(TryRecvError::Empty) => return true,
+                    Err(TryRecvError::Disconnected) => return false,
+                }
+            },
+            |frame, _| match decode(&frame) {
+                Ok(Envelope {
+                    body: Some(Body::ShellInput(input)),
+                }) => lock().input(input.data).is_ok(),
+                Ok(Envelope {
+                    body: Some(Body::ShellResize(size)),
+                }) => lock()
+                    .resize(cell_count(size.rows), cell_count(size.cols))
+                    .is_ok(),
+                Ok(Envelope {
+                    body: Some(Body::ShellInputEnd(_)),
+                }) => lock().end_input().is_ok(),
+                Ok(_) => {
+                    eprintln!(
+                        "local API: a client of {} sent something other than shell input on a \
+                         connection that carries a shell; closing its connection",
+                        peer.user
+                    );
+                    false
+                }
+                Err(why) => {
+                    eprintln!(
+                        "local API: a client of {} sent an unreadable frame on a connection that \
+                         carries a shell ({why}); dropping it",
+                        peer.user
+                    );
+                    true
+                }
+            },
+        );
+    }
+
     /// Answers a WatchClipboard request, then passes the text and the images the client copies
     /// to its Android, and those its Android copies to the client, until the client goes away.
     /// What the client sends that is neither closes the connection; a frame that cannot be read
@@ -1222,6 +1331,10 @@ impl AndroidApi {
                 self.watch_clipboard(service, connection, peer, id);
                 return None;
             }
+            Some(request::Body::OpenShell(open)) => {
+                self.open_shell(service, connection, peer, id, open);
+                return None;
+            }
             Some(request::Body::WatchGamepads(_)) => {
                 self.watch_gamepads(service, connection, peer, id);
                 return None;
@@ -1588,3 +1701,28 @@ fn notification_to_wire(event: NotificationEvent) -> Body {
         }
     }
 }
+
+/// A user's Android as the shared core's shell start needs it.
+struct AndroidToWake<'a>(&'a dyn UserAndroid);
+
+impl crate::terminal::GuestToWake for AndroidToWake<'_> {
+    fn state(&self) -> crate::session::SessionState {
+        self.0.state()
+    }
+    fn start(&self) {
+        self.0.start_because("a shell for the host's terminal");
+    }
+    fn ring_on_change(&self, bell: &Bell) {
+        self.0.ring_on_status_change(bell);
+    }
+    fn last_reason(&self) -> Option<String> {
+        self.0.last_reason()
+    }
+}
+
+/// Starts `android` when it is stopped, and waits until it runs.
+fn wait_until_running(android: &dyn UserAndroid) -> Result<(), String> {
+    crate::terminal::wait_until_running(&AndroidToWake(android), crate::terminal::START_WAIT)
+}
+
+use crate::terminal::cell_count;
