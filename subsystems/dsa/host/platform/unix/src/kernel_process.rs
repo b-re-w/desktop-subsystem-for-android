@@ -237,8 +237,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Runs `work` with the user's own rights.
-fn with_rights<T>(
+/// Runs `work` with the user's own rights, where `as_user` gives them.
+pub fn with_rights<T>(
     as_user: Option<&FileAccess>,
     work: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
