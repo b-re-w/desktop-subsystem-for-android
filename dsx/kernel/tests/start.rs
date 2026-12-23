@@ -334,6 +334,48 @@ fn nfr5_a_fault_in_the_kernels_code_is_reported_and_the_host_process_goes_on() {
     assert_eq!(printed, [MESSAGE.to_vec(), b"quiet".to_vec()]);
 }
 
+/// The kernel's process cannot go on after a fault of the host's own code in it, and says what it
+/// was before the signal ends it.
+#[cfg(unix)]
+#[test]
+fn nfr5_a_fault_of_the_hosts_code_in_the_kernels_process_is_told_before_it_ends() {
+    use std::os::unix::process::ExitStatusExt;
+    const CHILD: &str = "DSX_TEST_HOST_FAULT";
+    const NOWHERE: usize = 0x1238;
+    let _alone = alone();
+    if std::env::var_os(CHILD).is_some() {
+        let mut output = |_: &[u8]| {
+            // SAFETY: nothing is there: the process is to end by it.
+            unsafe { std::hint::black_box(NOWHERE as *const u8).read_volatile() };
+        };
+        let _ = run(&sample(), &options(), &mut output);
+        return;
+    }
+    let ended = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "--nocapture",
+            "nfr5_a_fault_of_the_hosts_code_in_the_kernels_process_is_told_before_it_ends",
+        ])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&ended.stderr);
+    assert!(
+        said.contains("the kernel's process cannot go on: signal "),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!("for address {NOWHERE:#x}")),
+        "{said}"
+    );
+    let signal = ended.status.signal();
+    assert!(
+        matches!(signal, Some(libc::SIGSEGV | libc::SIGBUS)),
+        "{signal:?}"
+    );
+}
+
 #[test]
 fn nfr5_a_fault_on_one_processor_is_told_at_once_while_another_waits() {
     let _alone = alone();

@@ -177,6 +177,10 @@ fn inside(
         .collect();
     let removed = Container::remove(name);
     let ended = ended?;
+    // The kernel's process says why it ends itself, and nothing when the host ends it.
+    if let Some(why) = dsx_process::ended::by_the_host(ended) {
+        eprintln!("the kernel's process was ended by the host: {why}");
+    }
     dismissed?;
     removed?;
     Ok(ended)

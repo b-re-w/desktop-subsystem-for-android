@@ -11,6 +11,7 @@
 //! - `debug`: a guest thread's breakpoints and watchpoints, on Linux.
 //! - [`devices`]: the guest's sound, video codecs, cameras and sensors, which the kernel's
 //!   process serves through the host's own interfaces.
+//! - [`ended`]: whether the host ended a process, from the code it left.
 //! - [`follower`]: what the host programs that follow a guest share: the wait for the service
 //!   to be reachable again, the connection that runs both ways, and their threads.
 //! - [`guest`]: what runs inside the host process of a guest process.
@@ -50,6 +51,8 @@ pub(crate) mod debug;
     target_os = "macos"
 ))]
 pub mod devices;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod ended;
 pub mod follower;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
