@@ -20,13 +20,12 @@ test -f "$script" || { echo "there is no boot script"; exit 1; }
 
 # The kernel is the hosted one with Android's options, and its configuration is checked against
 # what the image needs: dm-verity, dm-bow, the old cpuset controller, and no swap or zram.
-# The test kernel adds its own checks to those options, never others.
-grep -Fq 'DSX_KERNEL_CONFIG: ${{ github.workspace }}/.scratch/kernel-core/hosted-test.config' <<<"$kernel"
-grep -Fq '{ cat dsa/kernel/hosted.config; echo; echo "$KERNEL_CHECKS"; } > "$DSX_KERNEL_CONFIG"' <<<"$kernel"
+# It has no option that is only for a test: the boot is timed on it.
+grep -Fq 'DSX_KERNEL_CONFIG: ${{ github.workspace }}/dsa/kernel/hosted.config' <<<"$kernel"
+if grep -Eq 'CONFIG_[A-Z_]*TEST' <<<"$kernel"; then echo "the kernel that boots Android does a test's work"; exit 1; fi
 for option in CONFIG_DM_VERITY CONFIG_DM_BOW CONFIG_CPUSETS_V1 CONFIG_EFI_PARTITION CONFIG_HOSTED_SU_GUARD CONFIG_LSM CONFIG_SWAP CONFIG_ZRAM; do
   grep -Fq "$option" <<<"$kernel" || { echo "the kernel job does not check $option"; exit 1; }
 done
-grep -Fq 'KERNEL_CHECKS: CONFIG_HOSTED_TEST_MAPPED_APK=y' <<<"$kernel"
 grep -Fq 'KERNEL_ARTIFACT: hosted-kernel' <<<"$kernel"
 # An ARM64 host's kernel is built with the same steps, on an ARM64 runner.
 arm_kernel="$(job hosted-kernel-arm64)"

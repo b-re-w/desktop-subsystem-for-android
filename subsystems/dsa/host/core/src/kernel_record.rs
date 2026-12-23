@@ -197,6 +197,7 @@ impl KernelRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::console_record::ConsoleFile;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     const WORDS: BootWords<'static> = BootWords {
@@ -223,7 +224,13 @@ mod tests {
         let folder = Folder(std::env::temp_dir().join(name));
         let mut record = KernelRecord::new(WORDS);
         record.starting();
-        let log = ConsoleLog::begin_boot(&folder.0.join("android.log"), "a boot\n");
+        let log = ConsoleLog::begin_boot(
+            &ConsoleFile {
+                path: folder.0.join("android.log"),
+                user_folder: None,
+            },
+            "a boot\n",
+        );
         let run = record.started(log, Some("/data/of/a".into()));
         (record, run, folder)
     }

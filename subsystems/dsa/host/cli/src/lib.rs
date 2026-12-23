@@ -371,9 +371,7 @@
 //! mode is on, so `adb devices` and Android Studio list DSA without `adb connect`; `dsa
 //! settings` says whether the adb server lists it. `stop-without-asking` (off by default)
 //! is whether stopping an app that runs in the background skips the question that confirms it.
-//! `advanced-networking` (off by default) puts the user's Android on this computer's network as
-//! a device of its own, so other devices there reach it, instead of behind a NAT network of its
-//! own; it applies the next time Android starts. `touch-gestures-off` (on by default) turns
+//! `touch-gestures-off` (on by default) turns
 //! Windows 11's three- and four-finger touch gestures off while a DSA app window is in front,
 //! so apps get every finger, and puts the user's own value back when another window comes to
 //! the front; `dsa settings` says whether the window manager can do it on this computer.
@@ -421,12 +419,17 @@
 //! sets the account's mode with the one approval.
 //! `dsa settings set <name> <value>` changes one;
 //! the switches take `on` or `off`. `dsa memory` shows how much memory the user's Android
-//! takes, on the host and inside Android. `dsa network` shows how the user's Android reaches
-//! the network: NAT, advanced or none while it is not running, its addresses (a program on this
-//! computer reaches a server in Android at any of them), who answers its DNS queries (this
-//! computer's resolver, or the DNS servers it shows when that does not answer) and its
-//! gateway. With `--json` it prints `mode`, `addresses`, `dns_servers`, `gateway`, `problem`
-//! and `dns_resolver` (`host`, `network`, or empty while nobody can say). `dsa gpus` lists the
+//! takes of this computer: what its processes have alone and what they share, counted once, by
+//! app, by service of Android's, by what its kernel uses it for and by program of DSA's, and then
+//! what Android's own counters say. `dsa network` shows how the user's Android reaches
+//! the network: this computer's own, NAT or none while it is not running, what
+//! connects this computer, its addresses (a program on this computer reaches a server in
+//! Android at any of them), who answers its DNS queries (this
+//! computer's resolver, or the DNS servers it shows), its gateway and the
+//! ports Android's apps listen on. With `--json` it prints `mode`, `connection` (`none`,
+//! `ethernet`, `wifi`, `cellular`, or empty while nobody can say), `addresses`, `dns_servers`,
+//! `gateway`, `problem`, `dns_resolver` (`host`, `network`, or empty while nobody can say) and
+//! `listening_ports`. `dsa gpus` lists the
 //! GPUs of this machine, for choosing the render GPU.
 //!
 //! `dsa arm-translation status` (or `dsa arm-translation`) says whether apps built only for
@@ -575,8 +578,8 @@ use dsa_host_core::files::{FileAction, FileTransfer};
 use dsa_host_core::gapps;
 use dsa_host_core::graphics_state::GraphicsState;
 use dsa_host_core::host_api::{
-    ClientError, HostApiClient, NetworkStatus, ProgramPhase, Status, StatusNews, StatusStream,
-    TaskList,
+    ClientError, HostApiClient, HostConnectionKind, NetworkStatus, ProgramPhase, Status,
+    StatusNews, StatusStream, TaskList,
 };
 use dsa_host_core::memory::MemorySnapshot;
 use dsa_host_core::native_abi;
@@ -940,7 +943,7 @@ pub enum Change {
     ImageUpdates(bool),
     InputTrace(bool),
     ResizeTrace(bool),
-    /// The most memory Android may have, in MiB; 0 for automatic.
+    /// The most memory Android may use, in MiB; 0 for no limit.
     MemoryLimit(u32),
     DeveloperMode(bool),
     AdbPort(u16),
@@ -956,7 +959,6 @@ pub enum Change {
     FileSharing(bool),
     /// The folders to share, in the order the service keeps them.
     SharedFolders(Vec<String>),
-    AdvancedNetworking(bool),
     TouchGesturesOff(bool),
     /// Where every app's clear full screen request shows.
     AppFullScreen(FullScreenPlace),
@@ -1046,7 +1048,12 @@ impl Change {
             "stop-without-asking" => switch().map(Change::StopWithoutAsking),
             "file-sharing" => switch().map(Change::FileSharing),
             "shared-folders" => parse_shared_folders(value).map(Change::SharedFolders),
-            "advanced-networking" => switch().map(Change::AdvancedNetworking),
+            // Scripts written before may still set it.
+            "advanced-networking" => Err(
+                "there is no advanced-networking to choose any more: Android's apps are on this \
+                 computer's own network, as its programs are"
+                    .into(),
+            ),
             "touch-gestures-off" => switch().map(Change::TouchGesturesOff),
             "app-fullscreen" => parse_full_screen_place(name, value).map(Change::AppFullScreen),
             "app-immersive" => parse_full_screen_place(name, value).map(Change::AppImmersive),
@@ -1067,7 +1074,7 @@ impl Change {
                  install-policy, install-allowlist, install-allowlist-add, \
                  install-allowlist-remove, memory-limit, developer-mode, adb-port, adb-auto-connect, \
                  arm-translation, stop-without-asking, file-sharing, shared-folders, \
-                 advanced-networking, touch-gestures-off, app-fullscreen, app-immersive, \
+                 touch-gestures-off, app-fullscreen, app-immersive, \
                  app-top-edge-reveal, image-auto-restart, start-at-sign-in, host-certificates, \
                  vulkan-driver and \
                  device.<field>"
@@ -3767,7 +3774,6 @@ fn settings_json_fields(report: &SettingsReport) -> Value {
         "stop_without_asking": report.settings.stop_without_asking,
         "file_sharing": report.settings.file_sharing,
         "shared_folders": report.settings.shared_folders,
-        "advanced_networking": report.settings.advanced_networking,
         "touch_gestures_off": report.settings.touch_gestures_off,
         "app_fullscreen": report.settings.app_full_screen.fullscreen.name(),
         "app_immersive": report.settings.app_full_screen.immersive.name(),
@@ -3814,34 +3820,43 @@ pub fn describe_certificate_source(source: &str, location: &str) -> String {
     }
 }
 
-/// The network as one JSON object (`mode`, `addresses`, `dns_servers`, `gateway`, `problem`,
-/// `dns_resolver`), or null from a service that does not report it.
+/// What connects the host, as `--json` names it and in words. Empty when nobody can say.
+fn connection_words(kind: HostConnectionKind) -> (&'static str, &'static str) {
+    match kind {
+        HostConnectionKind::Unspecified => ("", ""),
+        HostConnectionKind::None => ("none", "none"),
+        HostConnectionKind::Wired => ("ethernet", "Ethernet"),
+        HostConnectionKind::Wifi => ("wifi", "Wi-Fi"),
+        HostConnectionKind::Cellular => ("cellular", "cellular"),
+    }
+}
+
+/// The network as one JSON object (`mode`, `connection`, `addresses`, `dns_servers`, `gateway`,
+/// `problem`, `dns_resolver`, `listening_ports`), or null from a service that does not report it.
 pub fn network_json(network: Option<&NetworkStatus>) -> Value {
     match network {
         Some(network) => json!({
             "mode": network.mode,
+            "connection": connection_words(network.connection).0,
             "addresses": network.addresses,
             "dns_servers": network.dns_servers,
             "gateway": network.gateway,
             "problem": network.problem,
             "dns_resolver": network.dns_resolver,
+            "listening_ports": network.listening_ports,
         }),
         None => Value::Null,
     }
 }
 
-/// The network, one fact per line, with the advanced networking setting.
+/// The network, one fact per line.
 pub fn describe_network(report: &SettingsReport) -> String {
-    let setting = format!(
-        "Advanced networking: {}",
-        on_off(report.settings.advanced_networking)
-    );
     let Some(network) = &report.network else {
-        return format!("{setting}\nThis service does not report the network; update it.");
+        return "This service does not report the network; update it.".into();
     };
     let mode = match network.mode.as_str() {
+        NetworkStatus::HOST => "this computer's own",
         NetworkStatus::NAT => "NAT (behind this computer)",
-        NetworkStatus::ADVANCED => "advanced (on this computer's network)",
         NetworkStatus::OFF => "none (Android is not running)",
         other => other,
     };
@@ -3852,8 +3867,12 @@ pub fn describe_network(report: &SettingsReport) -> String {
             items.join(", ")
         }
     };
-    let mut lines = vec![setting, format!("Network: {mode}")];
+    let mut lines = vec![format!("Network: {mode}")];
     if network.mode != NetworkStatus::OFF {
+        let connection = connection_words(network.connection).1;
+        if !connection.is_empty() {
+            lines.push(format!("Connection: {connection}"));
+        }
         lines.push(format!("Addresses: {}", list(&network.addresses)));
         lines.push(match network.dns_resolver.as_str() {
             NetworkStatus::DNS_HOST => "DNS: answered by this computer's resolver".to_string(),
@@ -3866,15 +3885,15 @@ pub fn describe_network(report: &SettingsReport) -> String {
         if !network.gateway.is_empty() {
             lines.push(format!("Gateway: {}", network.gateway));
         }
+        if network.mode == NetworkStatus::HOST {
+            let ports: Vec<String> = (network.listening_ports.iter())
+                .map(ToString::to_string)
+                .collect();
+            lines.push(format!("Ports apps listen on: {}", list(&ports)));
+        }
     }
     if let Some(problem) = &network.problem {
         lines.push(format!("Problem: {problem}"));
-    }
-    if report.settings.advanced_networking != (network.mode == NetworkStatus::ADVANCED)
-        && network.mode != NetworkStatus::OFF
-        && network.problem.is_none()
-    {
-        lines.push("The change applies the next time Android starts.".into());
     }
     lines.join("\n")
 }
@@ -4656,8 +4675,8 @@ pub fn describe_settings(report: &SettingsReport) -> String {
         format!(
             "Memory limit: {}",
             match settings.memory_limit_mb {
-                0 => "automatic".to_string(),
-                mb => format!("{mb} MiB"),
+                0 => "none".to_string(),
+                mb => format!("{mb} MiB at most"),
             }
         ),
         if settings.android().developer_mode {
@@ -4689,10 +4708,6 @@ pub fn describe_settings(report: &SettingsReport) -> String {
             } else {
                 format!(" ({})", settings.shared_folders.join(", "))
             }
-        ),
-        format!(
-            "Advanced networking: {} (dsa network shows the addresses)",
-            on_off(settings.advanced_networking)
         ),
         format!(
             "Trust the root certificates added to this computer: {} ({} found)",
@@ -4804,12 +4819,16 @@ pub fn describe_settings(report: &SettingsReport) -> String {
 /// null for the first report), and the reported free memory the host took back in with a
 /// neighbour and the guest reported again.
 ///
-/// Each host process has its private working set (`private_working_set_kb`, Task Manager's
-/// "Memory" column, null where the platform does not count it) and, for the VM, the pages of
-/// the graphics and video sections it shares with the renderer and the window manager
-/// (`section_kb`), apart from the disk file pages (`mapped_kb`). `host_own_kb` leaves both
-/// out, so nothing is counted twice. `ballooned_kb` is memory added while Android ran that
-/// the host has taken back.
+/// `breakdown` is what the memory page shows: `total_kb` is `private_kb` (what each process has
+/// alone, Task Manager's "Memory" column) and `shared_kb` (what processes share, each page once,
+/// null when it could not be counted) together. Beside it are `files_kb`, files this computer
+/// drops when it needs the room, and `free_kb`, what the kernel holds of `shared_kb` and does not
+/// use. `parts` has them by app, service, use and program, and adds up to the total. Each row has
+/// the word its description goes by (`about`), its `title` and `text` in English, and for an app
+/// its `package_name` and whether it is in `front`, in the `background` or `cached`.
+///
+/// `host` has each process by itself. Its `working_set_kb` counts what it shares too, so their
+/// sum is no total. `ballooned_kb` is memory added while Android ran that the host has taken back.
 pub fn memory_json(memory: &MemorySnapshot) -> Value {
     dsa_host_core::memory::snapshot_json(memory)
 }
@@ -5168,7 +5187,6 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
             Change::StopWithoutAsking(on) => wanted.stop_without_asking = *on,
             Change::FileSharing(on) => wanted.file_sharing = *on,
             Change::SharedFolders(folders) => wanted.shared_folders = folders.clone(),
-            Change::AdvancedNetworking(on) => wanted.advanced_networking = *on,
             Change::TouchGesturesOff(on) => wanted.touch_gestures_off = *on,
             Change::AppFullScreen(place) => wanted.app_full_screen.fullscreen = *place,
             Change::AppImmersive(place) => wanted.app_full_screen.immersive = *place,
@@ -7666,8 +7684,7 @@ pub fn follow_status_json(
 
 /// How often `dsa memory --watch` reads the figures no event tells: the working sets of the
 /// host processes that run the user's Android. No OS tells a program when another process's
-/// working set changes: Windows gives it only when asked (`GetProcessMemoryInfo`,
-/// `QueryWorkingSetEx`), Linux only in files read on demand (`/proc/<pid>/status`,
+/// working set changes: Windows gives it only when asked (`GetProcessMemoryInfo`), Linux only in files read on demand (`/proc/<pid>/status`,
 /// `smaps_rollup`), and macOS only through `proc_pid_rusage`; none has a notification of it.
 /// So a page that shows them reads them at the rate it shows them, Task Manager's normal
 /// update speed, and only while it is seen (the settings apps run the watch only then).
@@ -7702,7 +7719,7 @@ fn watch_memory(invocation: &Invocation, connector: &mut dyn Connector) -> ! {
 ///
 /// It reads the report once a watch of the memory begins (asking the guest for a new report),
 /// then once each time the watch says the report changed (a new report of the guest's
-/// memory, the VM's memory grown or given back, a change of state, an app window opened or
+/// memory, a change of state, an app window opened or
 /// closed), and every [`MEMORY_SAMPLE_EVERY`] for the host processes' working sets, which no
 /// event tells. Between connections it waits for the service to start listening, as every
 /// follower does, and it never starts the service. A settings app follows it while its

@@ -241,7 +241,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     use dsa_host_unix::kernel_link::{place, KernelLinkListener};
     use dsa_host_unix::kernel_process::{
         links, names, KernelBoot, KernelLauncher, KernelSetup, KernelShares, APP_AUDIO,
-        SERVICE_DEVICES,
+        KERNEL_MEMORY, LISTENING_PORTS, SERVICE_DEVICES,
     };
     let (config, user) = (&shared.config, &shared.user);
     let process = config.kernel_process()?;
@@ -435,6 +435,10 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     // The kernel's process plays each app's sound as that app, and hears from here which app
     // each output plays.
     session.serve_app_audio_player(take(APP_AUDIO), build);
+    // The network page shows where Android's apps listen, which the kernel's process says.
+    session.serve_listening_ports(take(LISTENING_PORTS), build);
+    // It says too, when the user's memory is counted, what Android's memory is.
+    session.serve_kernel_memory(take(KERNEL_MEMORY), build, name);
     // How fast Android works follows its power HAL's hints and the user's input: the kernel's
     // process hears each change, and has the host treat Android's processes so.
     let hints = session.watch_power_hints();

@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
+use crate::census::{Census, Told};
 use crate::counter::Kept;
 use crate::datagrams::Wanted;
 use crate::echoes::{Request, What, OPTIONS};
@@ -91,6 +92,9 @@ pub struct Options {
     /// from the host's own services ([`crate::guard`]). `None` where the host itself does, or
     /// nothing is to.
     pub own_addresses: Option<crate::guard::Ask>,
+    /// Told where the guest's programs listen for connections, each time that changes
+    /// ([`Links::with_listening`]). `None` when nobody asks.
+    pub listening: Option<crate::listens::Told>,
     /// The guest's first files, as the archive the kernel unpacks (cpio, or several one after
     /// another, each compressed or not). They are put at the end of its memory, which it has
     /// back once they are unpacked. Empty when the kernel carries what it needs inside itself.
@@ -344,6 +348,74 @@ pub fn ask_power_off() {
     if let Some(time) = time.as_ref() {
         time.raise(0, IRQ_POWER);
     }
+}
+
+/// The interrupt that asks the kernel what the guest's memory is. Its first processor takes it.
+const IRQ_CENSUS: u64 = 16384;
+
+/// What the kernel of this process says of the guest's memory.
+static CENSUS: Census = Census::new();
+
+/// Asks the kernel of this process which processes the guest has and what the kernel uses its
+/// memory for, and waits at most `wait` for it. `None` when no kernel runs or it said nothing.
+/// Any thread may call it but one of the kernel's own.
+pub fn census(wait: std::time::Duration) -> Option<Told> {
+    CENSUS.ask(wait, || {
+        let time = INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner());
+        time.as_ref()
+            .map(|time| time.raise(0, IRQ_CENSUS))
+            .is_some()
+    })
+}
+
+kernel_abi! {
+fn census_begin() {
+    CENSUS.begin();
+}
+}
+
+kernel_abi! {
+fn census_process(
+    space: u64,
+    pid: u64,
+    user: u64,
+    adjustment: i64,
+    name: *const u8,
+    length: u64,
+) {
+    // A space is never 0 to the kernel (space_open).
+    let Some(space) = space.checked_sub(1) else {
+        return;
+    };
+    // SAFETY: the kernel passes a name of `length` bytes that it keeps until this returns.
+    let name = unsafe { std::slice::from_raw_parts(name, length as usize) };
+    CENSUS.process(crate::census::Process {
+        space,
+        pid: pid as u32,
+        user: user as u32,
+        adjustment: adjustment as i32,
+        name: String::from_utf8_lossy(name).into_owned(),
+    });
+}
+}
+
+kernel_abi! {
+fn census_owned(from: u64, pages: *mut u64, room: u64) -> u64 {
+    // SAFETY: the kernel passes room of its own that nothing else uses meanwhile.
+    let pages = unsafe { std::slice::from_raw_parts_mut(pages, room as usize) };
+    let owners = spaces().and_then(|spaces| spaces.owners());
+    owners.map_or(0, |owners| owners.away_from(from, pages) as u64)
+}
+}
+
+kernel_abi! {
+fn census_done(figures: *const u64, count: u64) {
+    if figures.is_null() {
+        return CENSUS.end(&[]);
+    }
+    // SAFETY: the kernel passes `count` words that it keeps until this returns.
+    CENSUS.end(unsafe { std::slice::from_raw_parts(figures, count as usize) });
+}
 }
 
 /// The interrupt that tells the kernel that the guest's programs are to rest, or to go on
@@ -1273,6 +1345,14 @@ fn socket_listen(thread: u64, place: u64, backlog: u64) -> i64 {
 }
 
 kernel_abi! {
+fn socket_user(place: u64, user: u64) {
+    if let (Some(links), Ok(user)) = (links(), user.try_into()) {
+        links.listens_for(place, user);
+    }
+}
+}
+
+kernel_abi! {
 fn proxy_open(thread: u64) -> i64 {
     let (Some(links), Some(spaces), Some(thread)) = (links(), spaces(), thread.checked_sub(1))
     else {
@@ -1963,26 +2043,6 @@ struct Mapped {
 }
 
 static MAPPED: AtomicPtr<Mapped> = AtomicPtr::new(std::ptr::null_mut());
-
-/// Held by a thread outside the kernel that reads `MAPPED` ([`memory_views`]), and by the
-/// kernel's end while it lets go of it.
-static MAPPED_READ: Mutex<()> = Mutex::new(());
-
-/// Where this process shows the kernel's memory and the files the kernel shows, for a count of
-/// the host's memory that takes each page processes share once (`dsx_memory::views`): the
-/// pool's pieces and the files in it, the pages the kernel maps a second time, and the views
-/// made for programs of the host that run in this process.
-pub fn memory_views() -> Vec<dsx_memory::views::View> {
-    let mut views = dsx_memory::views::registered_views();
-    // Held so that the kernel's memory does not go while it is read here: the kernel's end
-    // takes it before it lets go of `MAPPED`.
-    let _reading = MAPPED_READ.lock().unwrap_or_else(|held| held.into_inner());
-    if let Some(mapped) = mapped() {
-        views.extend(mapped.memory.views());
-        views.extend(mapped.window.views(&mapped.memory));
-    }
-    dsx_memory::views::joined(views)
-}
 
 /// 1 when `act` was done to the `length` bytes from `address` of the kernel's own mappings.
 fn own_memory(
@@ -3398,6 +3458,10 @@ fn run_from(
         Some(own) => links.with_guard(crate::guard::Guard::new(own.clone())),
         None => links,
     };
+    let links = match options.listening {
+        Some(told) => links.with_listening(told),
+        None => links,
+    };
     LINKS.store(std::ptr::from_ref(&links).cast_mut(), Ordering::Release);
     let networks = Networks::with_own(
         {
@@ -3489,10 +3553,7 @@ fn run_from(
     }
     drop(watch);
     SPACES.store(std::ptr::null_mut(), Ordering::Release);
-    {
-        let _reading = MAPPED_READ.lock().unwrap_or_else(|held| held.into_inner());
-        MAPPED.store(std::ptr::null_mut(), Ordering::Release);
-    }
+    MAPPED.store(std::ptr::null_mut(), Ordering::Release);
     FOLDERS.store(std::ptr::null_mut(), Ordering::Release);
     LINKS.store(std::ptr::null_mut(), Ordering::Release);
     NETWORKS.store(std::ptr::null_mut(), Ordering::Release);

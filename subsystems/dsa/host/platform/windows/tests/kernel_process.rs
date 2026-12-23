@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use dsa_host_core::session::{GuestExit, GuestLauncher};
 use dsa_host_core::start_failure::{virtualization_off, FailureSide};
+use dsa_host_windows::console_log::ConsoleFile;
 use dsa_host_windows::folder_access::access_list;
 use dsa_host_windows::guest_address::{GuestAddress, KERNEL_CONTAINER};
 use dsa_host_windows::host_config::{KernelProcess, GUEST_PROGRAM, KERNEL_PROGRAM};
@@ -16,6 +17,13 @@ use dsa_host_windows::kernel_process::{KernelBoot, KernelFolder, KernelGuest, Ke
 use dsa_protocol::auth::BootSecret;
 use dsx_process::contain::Container;
 use dsx_process::hypervisor::Unusable;
+
+fn kept(path: std::path::PathBuf) -> ConsoleFile {
+    ConsoleFile {
+        path,
+        user_folder: None,
+    }
+}
 
 #[test]
 fn nfr5_a_kernel_that_ends_is_told_with_what_it_printed() {
@@ -42,7 +50,7 @@ fn nfr5_a_kernel_that_ends_is_told_with_what_it_printed() {
         &KernelProcess {
             program: std::env::current_exe().unwrap(),
         },
-        console.clone(),
+        kept(console.clone()),
         boots.clone(),
         Box::new(move || {
             Ok(KernelBoot {
@@ -98,6 +106,31 @@ fn nfr5_a_kernel_that_ends_is_told_with_what_it_printed() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// Where Windows Hypervisor Platform is off, no program is started that could only fail: the
+/// user is told what to turn on, and no image is blamed.
+#[test]
+fn fr1_fr14_no_kernel_starts_where_programs_may_not_use_the_hypervisor() {
+    let folder = std::env::temp_dir().join(format!("dsa-kernel-refused-{}", std::process::id()));
+    let mut launcher = KernelLauncher::new(
+        "test",
+        &dsa_host_windows::pipe::current_user_sid().unwrap(),
+        &KernelProcess {
+            program: std::env::current_exe().unwrap(),
+        },
+        kept(folder.join("console.log")),
+        folder.join("boots"),
+        Box::new(|| panic!("nothing of a boot is made")),
+        Box::new(|_| String::new()),
+    )
+    .with_hypervisor(|| Err(Unusable::NotForPrograms));
+    let why = launcher
+        .start(&BootSecret::generate().unwrap())
+        .unwrap_err();
+    assert!(virtualization_off(&why), "{why}");
+    assert_eq!(launcher.failure_side(), FailureSide::Host);
+    assert!(!folder.exists());
+}
+
 /// A start that fails as the program is to run, which is its last step, leaves nothing: no
 /// address for the programs that listen, no file with the boot's secret, no running guest.
 #[test]
@@ -118,6 +151,7 @@ fn fr2_a_start_that_fails_leaves_nothing_and_the_next_one_works() {
         memory_mb: 1024,
         processors: 2,
         image_version: None,
+        addons: Default::default(),
     };
     let mut launcher = KernelLauncher::new(
         "half",
@@ -125,7 +159,7 @@ fn fr2_a_start_that_fails_leaves_nothing_and_the_next_one_works() {
         &KernelProcess {
             program: program.clone(),
         },
-        folder.join("console.log"),
+        kept(folder.join("console.log")),
         boots.clone(),
         Box::new(move || {
             Ok(KernelBoot {
@@ -158,31 +192,6 @@ fn fr2_a_start_that_fails_leaves_nothing_and_the_next_one_works() {
     launcher.stop(Duration::from_secs(10)).unwrap();
     drop(launcher);
     std::fs::remove_dir_all(&folder).unwrap();
-}
-
-/// Where Windows Hypervisor Platform is off, no program is started that could only fail: the
-/// user is told what to turn on, and no image is blamed.
-#[test]
-fn fr1_fr14_no_kernel_starts_where_programs_may_not_use_the_hypervisor() {
-    let folder = std::env::temp_dir().join(format!("dsa-kernel-refused-{}", std::process::id()));
-    let mut launcher = KernelLauncher::new(
-        "test",
-        &dsa_host_windows::pipe::current_user_sid().unwrap(),
-        &KernelProcess {
-            program: std::env::current_exe().unwrap(),
-        },
-        folder.join("console.log"),
-        folder.join("boots"),
-        Box::new(|| panic!("nothing of a boot is made")),
-        Box::new(|_| String::new()),
-    )
-    .with_hypervisor(|| Err(Unusable::NotForPrograms));
-    let why = launcher
-        .start(&BootSecret::generate().unwrap())
-        .unwrap_err();
-    assert!(virtualization_off(&why), "{why}");
-    assert_eq!(launcher.failure_side(), FailureSide::Host);
-    assert!(!folder.exists());
 }
 
 #[test]

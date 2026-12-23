@@ -80,7 +80,6 @@ pub(super) fn read_head<S: Stream + ?Sized>(stream: &mut S) -> io::Result<Option
 /// reserved) takes the handles; [`Pieces::map`] maps them side by side.
 pub struct Pieces {
     sections: Vec<OwnedHandle>,
-    places: Vec<u64>,
     length: usize,
     access: Access,
 }
@@ -106,22 +105,9 @@ impl Pieces {
         self.sections.iter().map(AsHandle::as_handle)
     }
 
-    /// Each piece's place in the kernel's memory, in their order, as the head says: what the
-    /// program says it shows where, when the host counts each page that processes share once
-    /// (`dsx_memory::views`).
-    pub fn places(&self) -> &[u64] {
-        &self.places
-    }
-
     /// The sections themselves, for a program that keeps them.
     pub fn into_sections(self) -> Vec<OwnedHandle> {
         self.sections
-    }
-
-    /// The sections themselves, each with its place in the kernel's memory ([`Pieces::places`]),
-    /// for a program that keeps them and maps them where it wants.
-    pub fn into_placed(self) -> Vec<(OwnedHandle, u64)> {
-        self.sections.into_iter().zip(self.places).collect()
     }
 
     /// Maps the pieces side by side. The views keep the sections once the handles are closed.
@@ -129,7 +115,7 @@ impl Pieces {
         let sections: Vec<usize> = (self.sections.iter())
             .map(|handle| handle.as_raw_handle() as usize)
             .collect();
-        let view = Gathered::of_sections(&sections, &self.places, self.access == Access::Write)?;
+        let view = Gathered::of_sections(&sections, self.access == Access::Write)?;
         Ok(Taken {
             view,
             length: self.length,
@@ -234,7 +220,6 @@ fn duplicate(pipe: BorrowedHandle<'_>, head: &Head) -> io::Result<Pieces> {
     taken?;
     Ok(Pieces {
         sections,
-        places: head.places.clone(),
         length: head.length as usize,
         access: head.access,
     })

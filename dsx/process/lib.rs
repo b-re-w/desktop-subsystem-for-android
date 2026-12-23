@@ -17,8 +17,6 @@
 //! - [`follower`]: what the host programs that follow a guest share: the wait for the service
 //!   to be reachable again, the connection that runs both ways, and their threads.
 //! - [`guest`]: what runs inside the host process of a guest process.
-//! - [`memory_views`]: where a process of a guest shows memory other processes of it share, as
-//!   the host's service hears it when it counts the user's memory.
 //! - `guests`: the guest's processes as the host of the guest's kernel runs them: what
 //!   answers the kernel's calls with host processes, over what each host does to start and
 //!   reach one.
@@ -108,7 +106,6 @@ pub mod layout;
     target_os = "macos"
 ))]
 pub mod link_listener;
-pub mod memory_views;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(

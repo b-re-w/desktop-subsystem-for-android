@@ -4,8 +4,8 @@ using Dsa.Settings.Core;
 
 namespace Dsa.Settings.Pages;
 
-/// <summary>The root certificates added to this PC that Android trusts, and developer mode: how
-/// adb reaches Android through this PC's loopback address.</summary>
+/// <summary>The network Android's apps are on, the root certificates added to this PC that
+/// Android trusts, and developer mode: how adb reaches Android through this PC's loopback address.</summary>
 public partial class NetworkPage : Page
 {
     private static SettingsViewModel ViewModel => App.Settings;
@@ -14,7 +14,7 @@ public partial class NetworkPage : Page
     {
         InitializeComponent();
         DataContext = ViewModel;
-        // Where adb auto-connect stands, and whether the organization's policy decides developer
+        // The network, where adb auto-connect stands, and whether the organization's policy decides developer
         // mode, are read again when the watch says the settings changed.
         StatusFollow.Attach(this, StatusFollow.Once(news =>
             news.Kind == StatusNewsKind.Settings ? ViewModel.FollowSettingsAsync() : Task.CompletedTask));

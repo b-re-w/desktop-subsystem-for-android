@@ -251,7 +251,9 @@
  * brings the pages around it, so a file takes a quarter as many faults as pages at most.
  * A third file has a page of zeros, which the disk leaves out: it reads as zeros, mapped and by a
  * read, a program that writes to its own copy of it changes nobody else's, and the file cannot be
- * opened to be written. The same ext4 in a file with holes from the start does all of it too.
+ * opened to be written. The numbers read whole are, byte for byte, what a mapping of them shows,
+ * in this program and in another process that opens and maps the file itself. The same ext4 in a
+ * file with holes from the start does all of it too.
  * Without the disk it passes over the check.
  *
  * Then it checks what the kernel's memory manager starts with: 57. the lists of free pages that
@@ -5350,6 +5352,24 @@ inner_right:
 	movq	%r15, %rdi
 	movl	$NUMBERS, %esi
 	syscall
+	call	read_right
+	movl	$57, %eax		/* fork */
+	syscall
+	movl	$147, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	jnz	1f
+	call	read_right
+	movl	$7, %ebx
+	jmp	failed
+1:	pushq	%r14
+	movq	%rax, %r14
+	movl	$0, child_status(%rip)
+	call	await
+	popq	%r14
+	movl	$148, %ebx
+	cmpl	$0x700, %eax
+	jne	check_failed
 	call	gap_right
 	movl	$166, %eax		/* umount2 */
 	leaq	inner_dir(%rip), %rdi
@@ -5358,6 +5378,56 @@ inner_right:
 	movl	$133, %ebx
 	testq	%rax, %rax
 	jnz	check_failed
+	ret
+
+/* Ends the program when a read of the inner numbers and a mapping made here differ in a byte. */
+read_right:
+	leaq	inner_numbers(%rip), %rdi
+	call	map_numbers
+	movq	%rax, %r13
+	movl	$9, %eax		/* mmap, for what is read */
+	xorl	%edi, %edi
+	movl	$NUMBERS, %esi
+	movl	$READ_WRITE, %edx
+	movl	$MAP_OWN, %r10d
+	movq	$-1, %r8
+	xorl	%r9d, %r9d
+	syscall
+	movl	$149, %ebx
+	cmpq	$-4095, %rax
+	jae	check_failed
+	movq	%rax, %r15
+	movl	$2, %eax		/* open, to read */
+	leaq	inner_numbers(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r12
+	xorl	%eax, %eax		/* read */
+	movq	%r12, %rdi
+	movq	%r15, %rsi
+	movl	$NUMBERS, %edx
+	syscall
+	cmpq	$NUMBERS, %rax
+	jne	check_failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movl	$150, %ebx
+	movq	%r15, %rsi
+	movq	%r13, %rdi
+	movl	$(NUMBERS / 8), %ecx
+	repe cmpsq
+	jne	check_failed
+	movl	$11, %eax		/* munmap */
+	movq	%r15, %rdi
+	movl	$NUMBERS, %esi
+	syscall
+	movl	$11, %eax		/* munmap */
+	movq	%r13, %rdi
+	movl	$NUMBERS, %esi
+	syscall
 	ret
 
 /* Ends the program when the file whose second page is zeros is not as it was made. */

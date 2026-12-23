@@ -383,19 +383,6 @@ pub fn run(args: &[String], renderer: Option<&'static dsx_gfx_sys::EntryPoints>)
         end_now(5);
     };
     let link = WindowManagerLink::new(sender);
-    // The renderer maps the graphics memory the guest's kernel lends it: the service hears
-    // where, when it counts the user's memory, so each page counts once. The thread ends with
-    // the process.
-    crate::host_memory::answer_from_this_process(
-        crate::host_config::DEFAULT_PIPE_NAME.to_owned(),
-        "dsa-gfx memory views",
-        dsa_transport::Stop::new(),
-        {
-            let noted = Arc::clone(&link);
-            Box::new(move |line: &str| noted.note(line))
-        },
-    );
-
     // gfxstream's lines, and a panic in this process, go to the window manager's log, so the
     // reason a renderer ended is there even when the process then ends.
     let forward = Arc::clone(&link);

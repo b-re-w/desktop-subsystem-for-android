@@ -234,4 +234,49 @@ impl Owners {
             .filter(|&at| self.word(at, 0).load(Ordering::Acquire) == space)
             .collect()
     }
+
+    /// Writes to `pages` where the first pages from byte `from` on are, in order, whose bytes are
+    /// in the memory of a process, whichever, and returns how many: with fewer than there is room
+    /// for, there are no more.
+    pub fn away_from(&self, from: u64, pages: &mut [u64]) -> usize {
+        let mut count = 0;
+        self.look_through(from.div_ceil(PAGE)..self.pages, |at| {
+            if let Some(next) = pages.get_mut(count) {
+                *next = at;
+                count += 1;
+            }
+            count < pages.len()
+        });
+        count
+    }
+
+    /// How many bytes of the `length` from `at` are in the memory of a process.
+    pub fn away_in(&self, at: u64, length: u64) -> u64 {
+        let mut away = 0;
+        let end = (at + length).div_ceil(PAGE).min(self.pages);
+        self.look_through(at / PAGE..end, |_| {
+            away += PAGE;
+            true
+        });
+        away
+    }
+
+    /// Has `each` look at the pages of `pages` whose bytes are in the memory of a process, in
+    /// order, until it says that it has seen enough. A part cannot go while its entries are read,
+    /// and one can come or go before the next is: whoever waits for that waits for one part.
+    fn look_through(&self, pages: std::ops::Range<u64>, mut each: impl FnMut(u64) -> bool) {
+        let mut page = pages.start;
+        while page < pages.end {
+            let end = ((page / self.part_pages + 1) * self.part_pages).min(pages.end);
+            if self.is_there(page * PAGE) {
+                let _changing = self.changing();
+                for at in (page..end).map(|page| page * PAGE) {
+                    if matches!(self.of(at), Owner::Space { .. }) && !each(at) {
+                        return;
+                    }
+                }
+            }
+            page = end;
+        }
+    }
 }

@@ -259,7 +259,9 @@
  * brings the pages around it, so a file takes a quarter as many faults as pages at most.
  * A third file has a page of zeros, which the disk leaves out: it reads as zeros, mapped and by a
  * read, a program that writes to its own copy of it changes nobody else's, and the file cannot be
- * opened to be written. The same ext4 in a file with holes from the start does all of it too.
+ * opened to be written. The numbers read whole are, byte for byte, what a mapping of them shows,
+ * in this program and in another process that opens and maps the file itself. The same ext4 in a
+ * file with holes from the start does all of it too.
  * Without the disk it passes over the check.
  *
  * Then it checks what the kernel's memory manager starts with: 57. the lists of free pages that
@@ -9026,12 +9028,78 @@ inner_right:
 	mov	x0, x25
 	mov	x1, #NUMBERS
 	call_kernel munmap
+	bl	read_right
+	bl	time_fork
+	mov	w19, #147
+	tbnz	x0, #63, check_failed
+	cbnz	x0, 1f
+	bl	read_right
+	mov	w19, #7
+	b	failed
+1:	mov	x23, x24
+	mov	x24, x0
+	str_at	wzr, child_status
+	bl	await
+	mov	x24, x23
+	mov	w19, #148
+	cmp	w0, #0x700
+	b.ne	check_failed
 	bl	gap_right
 	addr	x0, inner_dir
 	mov	x1, #0
 	call_kernel umount2
 	mov	w19, #133
 	cbnz	x0, check_failed
+	ldp	x29, x30, [sp], #16
+	ret
+
+/* Ends the program when a read of the inner numbers and a mapping made here differ in a byte. */
+read_right:
+	stp	x29, x30, [sp, #-16]!
+	addr	x1, inner_numbers
+	bl	map_numbers
+	mov	x23, x0
+	mov	x0, #0			/* for what is read */
+	mov	x1, #NUMBERS
+	mov	x2, #READ_WRITE
+	mov	x3, #MAP_OWN
+	mov	x4, #-1
+	mov	x5, #0
+	call_kernel mmap
+	mov	w19, #149
+	tbnz	x0, #63, check_failed
+	mov	x25, x0
+	mov	x0, #AT_FDCWD
+	addr	x1, inner_numbers
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, check_failed
+	mov	x22, x0
+	mov	x1, x25
+	mov	x2, #NUMBERS
+	call_kernel read
+	mov	x9, #NUMBERS
+	cmp	x0, x9
+	b.ne	check_failed
+	mov	x0, x22
+	call_kernel close
+	mov	w19, #150
+	mov	x1, x25
+	mov	x2, x23
+	mov	x9, #NUMBERS
+1:	ldr	x3, [x1], #8
+	ldr	x4, [x2], #8
+	cmp	x3, x4
+	b.ne	check_failed
+	subs	x9, x9, #8
+	b.ne	1b
+	mov	x0, x25
+	mov	x1, #NUMBERS
+	call_kernel munmap
+	mov	x0, x23
+	mov	x1, #NUMBERS
+	call_kernel munmap
 	ldp	x29, x30, [sp], #16
 	ret
 

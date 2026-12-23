@@ -842,6 +842,46 @@ struct hosted_host {
 	 */
 	void (*file_rest)(unsigned long at, unsigned long length);
 	/*
+	 * The program that listens at `place`, a number socket_bind returned, is one of the guest's user
+	 * `user`: the host says so to who asks which ports the guest's programs listen on. The kernel
+	 * calls it before socket_listen.
+	 */
+	void (*socket_user)(unsigned long place, unsigned long user);
+	/*
+	 * The host asked what the guest's memory is (HOSTED_IRQ_CENSUS), and the kernel begins to say it:
+	 * what it said before counts no more.
+	 */
+	void (*census_begin)(void);
+	/*
+	 * A process of the guest: that of the address space `space`, number `pid`, of the user `user`, which
+	 * the kernel ends for its memory as readily as `adjustment` says (oom_score_adj), and its `name`,
+	 * `length` bytes, the first word of its command line as it is now.
+	 */
+	void (*census_process)(unsigned long space, unsigned long pid, unsigned long user, long adjustment, const char *name, unsigned long length);
+	/*
+	 * Writes to `pages` where the next pages from byte `from` on are, at most `room` of them and in
+	 * order, whose bytes are in the memory of a process (page_owners), and returns how many. With fewer
+	 * than `room` there are no more.
+	 */
+	unsigned long (*census_owned)(unsigned long from, unsigned long *pages, unsigned long room);
+	/*
+	 * That was all. `figures` is `count` words, what the kernel uses its memory for in KiB, in the order
+	 * of mm/census.c, or NULL when it could not count.
+	 */
+	void (*census_done)(const unsigned long *figures, unsigned long count);
+	/*
+	 * Address space `space` is of a process that is now `state` to the user: HOSTED_STATE_FRONT, as each
+	 * begins, HOSTED_STATE_BACKGROUND or HOSTED_STATE_CACHED. The host gives its process the priority
+	 * that goes with it. The kernel calls it once for each change, also before the process has a
+	 * thread, and holds locks meanwhile: the host only sets it.
+	 */
+	void (*space_state)(unsigned long space, unsigned long state);
+	/*
+	 * Whether the guest's programs are to rest now: 1 or 0. The host sets HOSTED_IRQ_FREEZE in the first
+	 * processor's word when it changes.
+	 */
+	unsigned long (*frozen)(void);
+	/*
 	 * The entries at `page_owners` are there by the part, each of which speaks of 1 <<
 	 * `page_owners_shift` bytes of the kernel's memory. `page_owners_there` has a byte for each part,
 	 * 1 for one that is there. The pages that any other speaks of are the kernel's, and nobody touches
@@ -863,18 +903,6 @@ struct hosted_host {
 	 * the commands of membarrier() in `barriers` (bit n is command 1 << n), as its maker is.
 	 */
 	void (*space_barriers)(unsigned long space, unsigned long barriers);
-	/*
-	 * Address space `space` is of a process that is now `state` to the user: HOSTED_STATE_FRONT, as each
-	 * begins, HOSTED_STATE_BACKGROUND or HOSTED_STATE_CACHED. The host gives its process the priority
-	 * that goes with it. The kernel calls it once for each change, also before the process has a
-	 * thread, and holds locks meanwhile: the host only sets it.
-	 */
-	void (*space_state)(unsigned long space, unsigned long state);
-	/*
-	 * Whether the guest's programs are to rest now: 1 or 0. The host sets HOSTED_IRQ_FREEZE in the first
-	 * processor's word when it changes.
-	 */
-	unsigned long (*frozen)(void);
 };
 
 #endif

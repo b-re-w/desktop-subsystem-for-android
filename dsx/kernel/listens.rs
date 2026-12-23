@@ -72,6 +72,30 @@ pub const WENT: i32 = 103;
 /// The kernel's error number for a socket that is not there (`EBADF`).
 const GONE: i32 = 9;
 
+/// Where a program of the guest listens for connections, on the host as in the guest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Listening {
+    pub port: u16,
+    /// The guest's number for the user the program is one of. Each app of Android's has its own.
+    pub user: u32,
+}
+
+/// What hears where the guest's programs listen.
+#[derive(Clone)]
+pub struct Told(Arc<dyn Fn(Vec<Listening>) + Send + Sync>);
+
+impl Told {
+    pub fn new(hears: impl Fn(Vec<Listening>) + Send + Sync + 'static) -> Told {
+        Told(Arc::new(hears))
+    }
+}
+
+impl std::fmt::Debug for Told {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Told")
+    }
+}
+
 struct State {
     /// The socket for whoever comes next, or for who came.
     next: Option<host::Next>,
@@ -83,6 +107,10 @@ struct State {
     error: i32,
     over: bool,
     closed: bool,
+    /// Others can connect to it.
+    listening: bool,
+    /// Whose program it is, once the kernel said.
+    user: Option<u32>,
 }
 
 /// One such place.
@@ -139,11 +167,43 @@ impl Place {
 
 /// The places of one kernel.
 #[derive(Default)]
-pub(crate) struct Listens(Mutex<BTreeMap<u64, Arc<Place>>>);
+pub(crate) struct Listens {
+    places: Mutex<BTreeMap<u64, Arc<Place>>>,
+    /// Held while it is told, so that whoever changed something last is heard last.
+    told: Option<Mutex<Told>>,
+}
 
 impl Listens {
     fn places(&self) -> MutexGuard<'_, BTreeMap<u64, Arc<Place>>> {
-        self.0.lock().unwrap_or_else(|held| held.into_inner())
+        self.places.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    pub(crate) fn tell(&mut self, told: Told) {
+        self.told = Some(Mutex::new(told));
+    }
+
+    /// Says where programs listen now.
+    fn say(&self) {
+        let Some(told) = &self.told else {
+            return;
+        };
+        let told = told.lock().unwrap_or_else(|held| held.into_inner());
+        let listening = (self.places().values())
+            .filter_map(|place| {
+                let state = place.state();
+                Some(Listening {
+                    port: place.here.port(),
+                    user: state.user.filter(|_| state.listening)?,
+                })
+            })
+            .collect();
+        (told.0)(listening);
+    }
+
+    pub(crate) fn of_user(&self, number: u64, user: u32) {
+        if let Some(place) = self.place(number) {
+            place.state().user = Some(user);
+        }
     }
 
     fn place(&self, number: u64) -> Option<Arc<Place>> {
@@ -170,6 +230,8 @@ impl Listens {
                 error: 0,
                 over: false,
                 closed: false,
+                listening: false,
+                user: None,
             }),
         });
         self.places().insert(place.number, place.clone());
@@ -182,7 +244,13 @@ impl Listens {
     }
 
     pub(crate) fn listen(&self, number: u64, backlog: i32) -> Result<(), i32> {
-        self.place(number).ok_or(GONE)?.socket.listen(backlog)
+        let place = self.place(number).ok_or(GONE)?;
+        place.socket.listen(backlog)?;
+        // A program may say again that it listens, with room for more.
+        if !std::mem::replace(&mut place.state().listening, true) {
+            self.say();
+        }
+        Ok(())
     }
 
     /// Whether whoever comes gets a socket that a guest process made before ([`Self::provide`]).
@@ -249,7 +317,11 @@ impl Listens {
     pub(crate) fn close(&self, number: u64) {
         let place = self.places().remove(&number);
         if let Some(place) = place {
+            let listened = place.state().listening;
             place.end();
+            if listened {
+                self.say();
+            }
         }
     }
 }

@@ -303,6 +303,16 @@ jobs:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: sudo
         run: cargo test -p dsx-process --test contain_linux -- fr28_ fr49_ --nocapture
 
+      # A second computer on a network with this one takes the administrator's rights to make.
+      - name: Test finding and serving another device of the network
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        timeout-minutes: 10
+        working-directory: dsx
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: sudo
+        run: cargo test -p dsx-kernel --test lan -- --nocapture
+
       - name: Check license policy with cargo-deny
         # The licences are the same on every processor, and this is the x86_64 program.
         if: ${{ !cancelled() && runner.os == 'Linux' && runner.arch == 'X64' }}

@@ -8,11 +8,12 @@
 //! process and in every process of the guest, and the renderer has the part it was lent. The host's
 //! own number of a process (its footprint) has such a page in it once for each of them, so a sum
 //! of footprints is far more than the Mac gives up. macOS says of each region of a process which
-//! memory object it shows and from where, so a part of an object is counted in the first process
-//! that shows it, the kernel's process first, and is `section_kb` in the others.
+//! memory object it shows and from where, so what only one process shows is that
+//! process's own, and what several show is counted once beside them.
 
 use std::collections::HashMap;
 
+use dsa_host_core::memory::breakdown::Shared;
 use dsa_host_core::memory::{HostMemory, HostProcessMemory, HostRole};
 
 /// The program Android's kernel runs as.
@@ -47,7 +48,8 @@ fn own_processes() -> Vec<i32> {
 /// starts.
 pub fn role_of(name: &str) -> Option<HostRole> {
     match name {
-        KERNEL_PROGRAM | GUEST_PROGRAM => Some(HostRole::Vm),
+        KERNEL_PROGRAM => Some(HostRole::Kernel),
+        GUEST_PROGRAM => Some(HostRole::GuestProcess),
         "dsa-wm" => Some(HostRole::WindowManager),
         "dsa-gfx" => Some(HostRole::Renderer),
         _ => None,
@@ -135,22 +137,64 @@ impl Counted {
     }
 }
 
+/// The parts of memory objects that more than one of `processes` show.
+fn shown_by_several(processes: &[Vec<Region>]) -> Counted {
+    // Where a process begins and ceases to show an object, each process each part once.
+    let mut edges = HashMap::<u32, Vec<(u64, i32)>>::new();
+    for regions in processes {
+        let mut own = Counted::default();
+        for region in regions.iter().filter(|region| region.length > 0) {
+            own.add(region);
+        }
+        for (object, ranges) in own.0 {
+            let edges = edges.entry(object).or_default();
+            edges.extend(ranges.iter().flat_map(|&(from, to)| [(from, 1), (to, -1)]));
+        }
+    }
+    let mut several = Counted::default();
+    for (object, mut edges) in edges {
+        // One that ceases where another begins shares nothing with it.
+        edges.sort_unstable();
+        let (mut showing, mut from) = (0, 0);
+        for (at, change) in edges {
+            let before = showing;
+            showing += change;
+            if before < 2 && showing >= 2 {
+                from = at;
+            } else if before >= 2 && showing < 2 && at > from {
+                several.0.entry(object).or_default().push((from, at));
+            }
+        }
+    }
+    several
+}
+
+impl Counted {
+    /// How many of `region`'s bytes are among these.
+    fn has(&self, region: &Region) -> u64 {
+        let end = region.offset.saturating_add(region.length);
+        (self.0.get(&region.object).into_iter().flatten())
+            .map(|&(from, to)| to.min(end).saturating_sub(from.max(region.offset)))
+            .sum()
+    }
+}
+
 /// What a process has in RAM, in KiB.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InRam {
     /// All of it, each page once.
     pub all_kb: u64,
-    /// Of it, clean pages of files that no process before it has.
-    pub file_kb: u64,
-    /// Of it, what a process before it has too.
-    pub elsewhere_kb: u64,
+    /// Of it, what no other process shows, without clean pages of files.
+    pub alone_kb: u64,
 }
 
-/// What each of `processes`, by the regions it shows, has in RAM, with each part of an object
-/// counted in the first process that shows it.
-pub fn count_once(processes: &[Vec<Region>]) -> Vec<InRam> {
+/// What each of `processes` has in RAM, by the regions it shows, and what several of them show,
+/// each part of an object once.
+pub fn count_once(processes: &[Vec<Region>]) -> (Vec<InRam>, Shared) {
+    let several = shown_by_several(processes);
     let mut counted = Counted::default();
-    (processes.iter())
+    let mut shared = Shared::default();
+    let each = (processes.iter())
         .map(|regions| {
             // A process that shows the same part twice has it once.
             let mut own = Counted::default();
@@ -161,16 +205,21 @@ pub fn count_once(processes: &[Vec<Region>]) -> Vec<InRam> {
                 let share = |kb: u64, bytes: u64| {
                     (u128::from(kb) * u128::from(bytes) / u128::from(region.length)) as u64
                 };
+                let memory_kb = region.resident_kb.saturating_sub(region.file_kb);
                 let shown = own.add(region);
                 let first = counted.add(region);
-                let resident = share(region.resident_kb, shown);
-                has.all_kb += resident;
-                has.elsewhere_kb += resident.saturating_sub(share(region.resident_kb, first));
-                has.file_kb += share(region.file_kb, first);
+                has.all_kb += share(region.resident_kb, shown);
+                shared.files_kb += share(region.file_kb, first);
+                // What several show is counted at the first of them, and in none of them.
+                let others = several.has(region);
+                let alone = shown.min(region.length.saturating_sub(others));
+                has.alone_kb += share(memory_kb, alone);
+                shared.kb += share(memory_kb, first.saturating_sub(alone));
             }
             has
         })
-        .collect()
+        .collect();
+    (each, shared)
 }
 
 /// `PROC_PIDREGIONPATHINFO`: the region of a process at an address or after it, and its file.
@@ -257,31 +306,31 @@ fn regions(pid: i32) -> Vec<Region> {
 pub struct MacHostMemory;
 
 impl HostMemory for MacHostMemory {
-    fn processes(&self, _user: &str, _vm_id: Option<&str>) -> Vec<HostProcessMemory> {
+    fn measure(
+        &self,
+        _user: &str,
+        _vm_id: Option<&str>,
+    ) -> (Vec<HostProcessMemory>, Option<Shared>) {
         // The agent runs as the user, so all of the user's Android is among its processes.
-        let mut running: Vec<(HostRole, bool, i32)> = (own_processes().into_iter())
-            .filter_map(|pid| {
-                let name = process_name(pid)?;
-                Some((role_of(&name)?, name != KERNEL_PROGRAM, pid))
-            })
+        let mut running: Vec<(HostRole, i32)> = (own_processes().into_iter())
+            .filter_map(|pid| Some((role_of(&process_name(pid)?)?, pid)))
             .collect();
-        // The kernel's process shows all of its memory, so it comes first and counts it.
-        running.sort_by_key(|&(role, not_kernel, pid)| (role.rank(), not_kernel, pid));
-        let shown: Vec<Vec<Region>> = running.iter().map(|&(_, _, pid)| regions(pid)).collect();
-        (running.iter().zip(count_once(&shown)))
-            .filter_map(|(&(role, _, pid), has)| {
+        running.sort_by_key(|&(role, pid)| (role.rank(), pid));
+        let shown: Vec<Vec<Region>> = running.iter().map(|&(_, pid)| regions(pid)).collect();
+        let (each, shared) = count_once(&shown);
+        let processes = (running.iter().zip(each))
+            .filter_map(|(&(role, pid), has)| {
                 let (_, footprint) = process_memory_kb(pid)?;
                 Some(HostProcessMemory {
                     role,
                     pid: pid as u32,
                     working_set_kb: has.all_kb,
                     private_kb: footprint,
-                    mapped_kb: has.file_kb,
-                    private_working_set_kb: None,
-                    section_kb: has.elsewhere_kb,
+                    private_working_set_kb: Some(has.alone_kb),
                 })
             })
-            .collect()
+            .collect();
+        (processes, Some(shared))
     }
 }
 
@@ -291,8 +340,8 @@ mod tests {
 
     #[test]
     fn nfr1_the_kernel_and_androids_processes_are_the_guests_memory() {
-        assert_eq!(role_of("dsa-kernel"), Some(HostRole::Vm));
-        assert_eq!(role_of("dsa-process"), Some(HostRole::Vm));
+        assert_eq!(role_of("dsa-kernel"), Some(HostRole::Kernel));
+        assert_eq!(role_of("dsa-process"), Some(HostRole::GuestProcess));
     }
 
     fn region(object: u32, offset: u64, length: u64, resident_kb: u64) -> Region {
@@ -325,15 +374,17 @@ mod tests {
             },
             region(3, 0, 2 * MIB, 512),
         ];
-        let has = count_once(&[kernel, app, renderer]);
-        let in_ram = |all_kb, file_kb, elsewhere_kb| InRam {
-            all_kb,
-            file_kb,
-            elsewhere_kb,
+        let (has, shared) = count_once(&[kernel, app, renderer]);
+        let in_ram = |all_kb, alone_kb| InRam { all_kb, alone_kb };
+        // The app shares 1 MiB of each piece of the kernel's, and all of its own with the renderer.
+        assert_eq!(has[0], in_ram(4096 + 1024 + 512, 3072 + 768 + 512));
+        assert_eq!(has[1], in_ram(1280 + 256, 0));
+        assert_eq!(has[2], in_ram(64 + 512, 256));
+        let once = Shared {
+            kb: 1024 + 256 + 256,
+            files_kb: 64,
         };
-        assert_eq!(has[0], in_ram(4096 + 1024 + 512, 0, 0));
-        assert_eq!(has[1], in_ram(1280 + 256, 0, 1280));
-        assert_eq!(has[2], in_ram(64 + 512, 64, 256));
+        assert_eq!(shared, once);
     }
 
     #[test]
@@ -342,9 +393,9 @@ mod tests {
             file_kb: 100,
             ..region(7, 0, 1 << 20, 100)
         };
-        let has = count_once(&[vec![code], vec![code]]);
-        assert_eq!((has[0].file_kb, has[0].elsewhere_kb), (100, 0));
-        assert_eq!((has[1].file_kb, has[1].elsewhere_kb), (0, 100));
+        let (has, shared) = count_once(&[vec![code], vec![code]]);
+        assert_eq!((has[0].alone_kb, has[1].alone_kb), (0, 0));
+        assert_eq!((shared.kb, shared.files_kb), (0, 100));
     }
 
     /// Two views of one piece of shared memory are one object to macOS, at the same place.
@@ -352,7 +403,7 @@ mod tests {
     fn nfr1_macos_names_shared_memory_the_same_wherever_it_is_shown() {
         const LENGTH: usize = 1 << 20;
         let me = std::process::id() as i32;
-        let before = count_once(&[regions(me)])[0].all_kb;
+        let before = count_once(&[regions(me)]).0[0].all_kb;
         assert!(before > 0, "macOS listed none of this process's memory");
         let name = std::ffi::CString::new(format!("/dsa-count-{me}")).unwrap();
         // SAFETY: plain calls on a shared memory object this test makes; the views are written

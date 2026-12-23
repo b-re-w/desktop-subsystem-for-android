@@ -9,6 +9,7 @@
 //!   by a program of the guest with its user's rights.
 //! - [`folder`] (Windows, Linux and macOS): the same folders as a file system of the guest's kernel,
 //!   which runs as a host process and calls the host for each file.
+//! - [`plain_file`]: writing on at the end of a file without following a link in its place.
 //! - `safe_fs` (Windows): file operations a service running as SYSTEM makes in a folder its
 //!   user can change, and [`safe_paths`], the path comparisons they check with and the names no
 //!   file can take on some hosts.
@@ -19,6 +20,7 @@ pub mod file_write;
 pub mod folder;
 pub mod guest_view;
 pub mod paths;
+pub mod plain_file;
 #[cfg(windows)]
 #[path = "safe_fs.mingw.rs"]
 pub mod safe_fs;
