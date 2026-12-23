@@ -89,6 +89,8 @@ pub(super) fn opener() -> Result<(OwnedFd, OwnedFd)> {
 /// What a container's program has from outside until it ends.
 pub(super) struct Outside {
     _heard: Vec<Hearing>,
+    /// What keeps the container from the host's own services.
+    _guard: Option<super::keeper::Kept>,
     /// The desktop's proxy settings, kept for the container's programs.
     _proxy: Option<dsx_proxy::host::Published>,
 }
@@ -117,16 +119,16 @@ pub(super) fn follow(
     devices: Option<OwnedFd>,
     opener: Option<OwnedFd>,
     group: Option<PathBuf>,
-    guard: Option<super::guard::Guard>,
+    guard: Option<super::keeper::Kept>,
     proxy: Option<dsx_proxy::host::Published>,
 ) -> Outside {
     let mut heard = Vec::new();
-    if let Some(guard) = guard {
-        match guard.follow() {
-            Ok(hearing) => heard.push(hearing),
-            Err(why) => eprintln!("the guard does not follow the host's addresses: {why}"),
-        }
-    }
+    let guard = guard.and_then(|guard| {
+        guard
+            .follow()
+            .inspect_err(|why| eprintln!("the guard does not follow the host's addresses: {why}"))
+            .ok()
+    });
     if let Some(devices) = devices {
         match process
             .try_clone()
@@ -147,6 +149,7 @@ pub(super) fn follow(
     }
     Outside {
         _heard: heard,
+        _guard: guard,
         _proxy: proxy,
     }
 }

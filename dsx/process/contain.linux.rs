@@ -17,7 +17,8 @@
 //!   inside apart from the host's (a display server's among them) on every kernel: Linux ties
 //!   those names to the network namespace, not to files, so no file rule reaches them.
 //! - **The host's network**, as every program of the host has it, where the container was
-//!   started with the host's administrator's rights: a guest process has the host's own socket
+//!   started with the host's administrator's rights, or where the program that keeps the guard
+//!   below was installed with them: a guest process has the host's own socket
 //!   for each connection of its programs, so the host sees each program go where it goes. The
 //!   socket is made in the host's network namespace by the container's first process, which
 //!   stayed there, as the call that asks for it waits (`contain/sockets.linux.rs`); every packet
@@ -29,9 +30,10 @@
 //!   of its own addresses, is refused at once (`EPERM`), but for its resolver, as an app
 //!   container on Windows reaches no loopback. The host's programs reach the guest's listeners
 //!   there, as other computers do over the network, and a socket of the guest's answers the
-//!   host's programs it heard from. Attaching it needs the administrator: a
-//!   container started without, as by a program of the user's, has no network of the host's at
-//!   all, and says why, as a network without the guard would let it reach the host's services.
+//!   host's programs it heard from. Attaching it needs the administrator, or the one program
+//!   that was given that privilege at its installation (`contain/keeper.linux.rs`): a
+//!   container started without either has no network of the host's at all, and says why, as a
+//!   network without the guard would let it reach the host's services.
 //! - **An IPC namespace**, so no System V object of the host is shared.
 //! - **Landlock**, which holds the same file rules again where a mount namespace alone could be
 //!   got around, keeps programs inside from signalling anything outside the container, and from
@@ -74,6 +76,9 @@ mod outside;
 // What keeps the container from the host's own services on the host's network.
 #[path = "contain/guard.linux.rs"]
 mod guard;
+// Who attaches that and keeps it.
+#[path = "contain/keeper.linux.rs"]
+mod keeper;
 // The host's sockets the container's programs make on the host's network.
 #[path = "contain/sockets.linux.rs"]
 mod sockets;
@@ -802,7 +807,7 @@ impl Plan {
 
     /// Starts the program in its container: its process, and the container's control group
     /// where it has one.
-    fn start(self) -> Result<(Contained, Option<PathBuf>, Option<guard::Guard>)> {
+    fn start(self) -> Result<(Contained, Option<PathBuf>, Option<keeper::Kept>)> {
         // The process says where it failed, and why, over this pipe; it closes when the program
         // starts.
         let mut pipe = [0; 2];
@@ -848,8 +853,8 @@ impl Plan {
         };
         // Where the guard can be attached, the container may be on the host's network, and its
         // first process stays out of its network namespace to make the host's sockets.
-        let guarded = guard::may_attach();
-        let split = other_user || guarded;
+        let keeper = keeper::Keeper::find();
+        let split = other_user || keeper.is_some();
         let namespaces = libc::CLONE_NEWUSER
             | libc::CLONE_NEWNS
             | libc::CLONE_NEWPID
@@ -909,22 +914,23 @@ impl Plan {
         let folder = scope::enter(pid as u32, other_user || User::this().uid == 0).ok();
         // The guard is in place before anything runs in the group, or the container stays off
         // the host's network.
-        let guard = match (&folder, guarded) {
-            (Some(folder), true) => match guard::attach(folder) {
+        let guard = match (&folder, &keeper) {
+            (Some(folder), Some(keeper)) => match keeper.attach(folder) {
                 Ok(guard) => Some(guard),
                 Err(why) => {
                     eprintln!("{NO_NETWORK}: {why}");
                     None
                 }
             },
-            (None, true) => {
+            (None, Some(_)) => {
                 eprintln!("{NO_NETWORK}: the container has no control group of its own");
                 None
             }
-            (_, false) => {
+            (_, None) => {
                 eprintln!(
                     "{NO_NETWORK}: attaching the guard needs the host's administrator \
-                     (CAP_NET_ADMIN and CAP_BPF), which this program does not have"
+                     (CAP_NET_ADMIN and CAP_BPF), which this program does not have, or the \
+                     program dsx-process-guard beside it"
                 );
                 None
             }
