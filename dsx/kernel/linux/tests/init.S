@@ -147,7 +147,10 @@
  * within. Where the guest has a route of its own, the kernel goes by that and not by the host: one
  * that says there is no way there is the program's answer, and one over a device gives the socket
  * the address that the route names. A rule of its own that forbids a user every way is the answer
- * too, and the last rule, for everything that no route took, leaves the way to the host. It asks
+ * too, and the last rule, for everything that no route took, leaves the way to the host. A
+ * program's VPN (TUN) carries what an app sends to the VPN app's file and its answer back, a
+ * socket the VPN app protected goes to the host, and when the VPN ends its device is gone and the
+ * way is the host's. It asks
  * for a name, in a datagram and in a stream, and the host's resolver answers, unless a program of
  * the guest answers names itself.
  * A program of its control group is shown all of that as packets: it finds each byte counted, and
@@ -380,6 +383,21 @@
 #define FRA_UID_RANGE	20
 #define ENETUNREACH	101
 #define EDESTADDRREQ	89
+#define EEXIST		17
+#define ENODEV		19
+#define TUNSETIFF	0x400454ca
+#define IFF_TUN		0x0001
+#define IFF_NO_PI	0x1000
+#define SIOCSIFADDR	0x8916
+#define SOL_SOCKET	1
+#define SO_MARK		36
+#define FR_ACT_TO_TBL	1
+#define FIB_RULE_INVERT	2
+#define FRA_FWMARK	10
+#define FRA_FWMASK	16
+/* The table of a program's VPN, and the mark that protect() puts on the VPN app's own sockets. */
+#define VPN_TABLE	50
+#define PROTECTED	0x20000
 #define NLMSG_ERROR	2
 #define NLMSG_DONE	3
 #define IFA_LOCAL	2
@@ -5521,6 +5539,7 @@ far_away:
 	call	see_networks
 	call	see_routes
 	call	see_rules
+	call	see_vpn
 	call	ask_names
 	call	count_packets
 	call	connect_seen
@@ -5992,6 +6011,217 @@ see_rules:
 	movl	$(rules_line_end - rules_line), %edx
 	syscall
 	ret
+
+/*
+ * A program's VPN, as Android makes one for an app that uses VpnService: a TUN device, a table
+ * with the way through it, and a rule that sends there what is not marked as protected. What an
+ * app sends is then a packet that the VPN app reads from its file, and what the VPN app writes
+ * there comes back to the app. A socket marked as protected, as protect() marks the VPN app's own,
+ * goes past the rule to the host. When the file is closed the device is gone, and the way is the
+ * host's again. A kernel without TUN has no such device, and this is passed over.
+ */
+see_vpn:
+	movb	$'$', %r15b
+	movl	$133, %eax		/* mknod */
+	leaq	tun_path(%rip), %rdi
+	movl	$(0020000 | 0600), %esi
+	movl	$((10 << 8) | 200), %edx
+	syscall
+	testq	%rax, %rax
+	jz	1f
+	cmpq	$-EEXIST, %rax
+	jne	not_outside
+1:	movl	$2, %eax		/* open */
+	leaq	tun_path(%rip), %rdi
+	movl	$(O_RDWR | O_NONBLOCK), %esi
+	syscall
+	cmpq	$-ENODEV, %rax
+	je	9f
+	cmpq	$-ENXIO, %rax
+	je	9f
+	testq	%rax, %rax
+	js	not_outside
+	movq	%rax, tun_file(%rip)
+	movq	%rax, %rdi
+	movl	$16, %eax		/* ioctl */
+	movl	$TUNSETIFF, %esi
+	leaq	tun_device(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	/* Its address, up, and its number for the route. */
+	call	for_datagrams
+	movl	$16, %eax		/* ioctl */
+	movq	%r12, %rdi
+	movl	$SIOCSIFADDR, %esi
+	leaq	tun_address(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movl	$16, %eax		/* ioctl */
+	movq	%r12, %rdi
+	movl	$SIOCSIFFLAGS, %esi
+	leaq	tun_up(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movl	$16, %eax		/* ioctl */
+	movq	%r12, %rdi
+	movl	$SIOCGIFINDEX, %esi
+	leaq	tun_device(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movl	tun_device + 16(%rip), %eax
+	movl	%eax, tun_route_device(%rip)
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	leaq	tun_route(%rip), %rsi
+	movl	$(tun_route_end - tun_route), %edx
+	call	add_route
+	leaq	tun_rule(%rip), %rsi
+	movl	$(tun_rule_end - tun_rule), %edx
+	call	add_route
+	leaq	tun_rule_last(%rip), %rsi
+	movl	$(tun_rule_last_end - tun_rule_last), %edx
+	call	add_route
+
+	/* What the app sends is a packet in the VPN app's file. */
+	movb	$'.', %r15b
+	call	for_datagrams
+	leaq	elsewhere(%rip), %rsi
+	call	connect_datagrams
+	jnz	not_outside
+	movabsq	$0x6e7574206e707676, %rax	/* "vvpn tun" */
+	movq	%rax, text(%rip)
+	xorl	%r8d, %r8d
+	call	send_word
+	jne	not_outside
+	xorl	%eax, %eax		/* read */
+	movq	tun_file(%rip), %rdi
+	leaq	tun_packet(%rip), %rsi
+	movl	$64, %edx
+	syscall
+	cmpq	$36, %rax		/* IPv4 20, UDP 8, the word 8 */
+	jne	not_outside
+	cmpb	$0x45, tun_packet(%rip)
+	jne	not_outside
+	cmpb	$17, tun_packet + 9(%rip)	/* UDP */
+	jne	not_outside
+	movl	elsewhere + 4(%rip), %eax
+	cmpl	%eax, tun_packet + 16(%rip)
+	jne	not_outside
+	movq	text(%rip), %rax
+	cmpq	%rax, tun_packet + 28(%rip)
+	jne	not_outside
+
+	/*
+	 * The VPN app's answer: the same packet the other way. Swapping the addresses leaves the
+	 * header's sum as it was, and a UDP sum of 0 is none.
+	 */
+	movb	$'?', %r15b
+	movl	tun_packet + 12(%rip), %eax
+	movl	tun_packet + 16(%rip), %ecx
+	movl	%ecx, tun_packet + 12(%rip)
+	movl	%eax, tun_packet + 16(%rip)
+	rorl	$16, tun_packet + 20(%rip)	/* the ports */
+	movw	$0, tun_packet + 26(%rip)
+	movl	$1, %eax		/* write */
+	movq	tun_file(%rip), %rdi
+	leaq	tun_packet(%rip), %rsi
+	movl	$36, %edx
+	syscall
+	cmpq	$36, %rax
+	jne	not_outside
+	movl	%r12d, link_wait(%rip)
+	movw	$1, link_wait + 4(%rip)	/* POLLIN */
+	movl	$7, %eax		/* poll */
+	leaq	link_wait(%rip), %rdi
+	movl	$1, %esi
+	movl	$2000, %edx
+	syscall
+	cmpq	$1, %rax
+	jne	not_outside
+	movq	$0, text(%rip)
+	call	take_word
+	jne	not_outside
+	movq	tun_packet + 28(%rip), %rax
+	cmpq	%rax, text(%rip)
+	jne	not_outside
+	movl	elsewhere + 4(%rip), %eax
+	cmpl	%eax, address + 4(%rip)
+	jne	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+
+	/* A protected socket goes to the host, and nothing comes into the file. */
+	movb	$'_', %r15b
+	call	for_datagrams
+	movl	$54, %eax		/* setsockopt */
+	movq	%r12, %rdi
+	movl	$SOL_SOCKET, %esi
+	movl	$SO_MARK, %edx
+	leaq	protected_mark(%rip), %r10
+	movl	$4, %r8d
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	leaq	elsewhere(%rip), %rsi
+	call	connect_datagrams
+	jnz	not_outside
+	movabsq	$0x746365746f727070, %rax	/* "pprotect" */
+	movq	%rax, text(%rip)
+	xorl	%r8d, %r8d
+	call	send_word
+	jne	not_outside
+	xorl	%eax, %eax		/* read */
+	movq	tun_file(%rip), %rdi
+	leaq	tun_packet(%rip), %rsi
+	movl	$64, %edx
+	syscall
+	cmpq	$-EAGAIN, %rax
+	jne	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+
+	/* The VPN ends: its device is gone, and the app's way is the host's again. */
+	movb	$'"', %r15b
+	movl	$3, %eax		/* close */
+	movq	tun_file(%rip), %rdi
+	syscall
+	call	for_datagrams
+	movl	$16, %eax		/* ioctl */
+	movq	%r12, %rdi
+	movl	$SIOCGIFINDEX, %esi
+	leaq	tun_device(%rip), %rdx
+	syscall
+	cmpq	$-ENODEV, %rax
+	jne	not_outside
+	leaq	elsewhere(%rip), %rsi
+	call	connect_datagrams
+	jnz	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movw	$RTM_DELRULE, tun_rule + 4(%rip)
+	movw	$5, tun_rule + 6(%rip)	/* with an answer */
+	leaq	tun_rule(%rip), %rsi
+	movl	$(tun_rule_end - tun_rule), %edx
+	call	add_route
+	movw	$RTM_DELRULE, tun_rule_last + 4(%rip)
+	movw	$5, tun_rule_last + 6(%rip)	/* with an answer */
+	leaq	tun_rule_last(%rip), %rsi
+	movl	$(tun_rule_last_end - tun_rule_last), %edx
+	call	add_route
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	vpn_line(%rip), %rsi
+	movl	$(vpn_line_end - vpn_line), %edx
+	syscall
+9:	ret
 
 /*
  * Names, which the host's resolver answers: in a datagram, in a stream whose program says that it
@@ -8707,6 +8937,9 @@ echoed_line_end:
 rules_line:
 	.ascii	"init: a rule of the guest's own forbids a way, and its last rule leaves the host's\n"
 rules_line_end:
+vpn_line:
+	.ascii	"init: a VPN app's device carried the app's packets, and its protected socket went to the host\n"
+vpn_line_end:
 asked_line:
 	.ascii	"init: the host's resolver answered a name\n"
 asked_line_end:
@@ -8803,6 +9036,71 @@ rule_last:
 	.short	8, FRA_PRIORITY
 	.long	200
 rule_last_end:
+/* A program's VPN: its device, at first and when it is gone, and what it is told to be. */
+tun_path:
+	.asciz	"/tun"
+	.balign	8
+tun_file:
+	.quad	0
+tun_device:
+	.asciz	"tun0"
+	.skip	11
+	.short	IFF_TUN | IFF_NO_PI
+	.skip	22
+tun_address:
+	.asciz	"tun0"
+	.skip	11
+	.short	AF_INET, 0
+	.byte	10, 9, 0, 1
+	.skip	16
+tun_up:
+	.asciz	"tun0"
+	.skip	11
+	.short	1			/* IFF_UP */
+	.skip	22
+/* The way to the address that `elsewhere` names, through the device, in a table of its own. */
+tun_route:
+	.long	tun_route_end - tun_route
+	.short	RTM_NEWROUTE, 0x405
+	.long	1, 0
+	.byte	AF_INET, 32, 0, 0, VPN_TABLE, 4, 253, 1	/* on the device, RTN_UNICAST */
+	.long	0
+	.short	8, 1			/* RTA_DST */
+	.byte	192, 0, 2, 7
+	.short	8, 4			/* RTA_OIF */
+tun_route_device:
+	.long	0
+	.short	8, 7			/* RTA_PREFSRC */
+	.byte	10, 9, 0, 1
+tun_route_end:
+/* What is not marked as protected looks in that table first, as Android's rule for a VPN has it. */
+tun_rule:
+	.long	tun_rule_end - tun_rule
+	.short	RTM_NEWRULE, 0x605
+	.long	1, 0
+	.byte	AF_INET, 0, 0, 0, VPN_TABLE, 0, 0, FR_ACT_TO_TBL
+	.long	FIB_RULE_INVERT
+	.short	8, FRA_PRIORITY
+	.long	100
+	.short	8, FRA_FWMARK
+	.long	PROTECTED
+	.short	8, FRA_FWMASK
+	.long	PROTECTED
+tun_rule_end:
+tun_rule_last:
+	.long	tun_rule_last_end - tun_rule_last
+	.short	RTM_NEWRULE, 0x605
+	.long	1, 0
+	.byte	AF_INET, 0, 0, 0, 0, 0, 0, FR_ACT_UNREACHABLE
+	.long	0
+	.short	8, FRA_PRIORITY
+	.long	200
+tun_rule_last_end:
+protected_mark:
+	.long	PROTECTED
+	.balign	8
+tun_packet:
+	.skip	64
 ping_to:
 	.short	AF_INET, 0
 	.long	0
