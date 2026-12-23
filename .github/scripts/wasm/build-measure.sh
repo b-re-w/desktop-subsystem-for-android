@@ -4,7 +4,8 @@
 #
 #   build-measure.sh arm64 <out>   on an arm64 machine: the arm64 programs, their run on that
 #                                  machine, and their translation to WebAssembly by elfconv,
-#                                  as it is and with a page table's check before each access
+#                                  as it is, with a page table's check before each access, and
+#                                  each of them with calls through a pointer that need no search
 #   build-measure.sh x64 <out>     the same programs for x86-64 and, from source, WebAssembly
 #
 # A program that cannot be built does not stop the others: missing.<part>.txt in <out> then has a
@@ -81,6 +82,7 @@ prepare_elfconv() {
   wasi_sdk arm64
   fetch "https://github.com/yomaytk/elfconv/releases/download/v$ELFCONV/elfconv-v$ELFCONV-linux-aarch64.tar.gz" "$ELFCONV_SHA256" elfconv
   "$wasi/bin/clang" -O2 -c "$here/table.c" -o "$work/table.o"
+  "$wasi/bin/clang" -O2 -c "$here/calls.c" -o "$work/calls.o"
   "$wasi/bin/clang" -O2 -fno-builtin -c "$here/arena.c" -o "$work/arena.o"
 }
 # link <program> <name> <translated code> [more objects]: the name is what the translated program
@@ -93,25 +95,30 @@ link() {
     -L"$work/elfconv/lib" "${@:3}" "$work/arena.o" "$work/name.o" -lelfconvwasi \
     -lwasi-emulated-process-clocks -lwasi-emulated-mman -lwasi-emulated-signal
 }
-# lift <program>: the program's arm64 code as LLVM's, which both ways of translating it begin from.
+# lift <program>: the program's arm64 code as LLVM's text, which every way of translating it begins
+# from, so that they differ in nothing but what is added to it.
 lift() {
-  [ -s "$work/$1.bc" ] && return
+  [ -s "$work/$1.ll" ] && return
   cd "$work/elfconv"
   ./bin/elflift --arch aarch64 --bc_out "$work/$1.lifted" --target_elf "$out/$1.arm64" \
     --bitcode_path ./bitcode --target_arch "$(uname -p)" \
     --float_exception 0 --norm_mode 1 --fork_emulation 0
-  mv "$work/$1.lifted" "$work/$1.bc"
+  llvm-dis-16 "$work/$1.lifted" -o "$work/$1.new.ll"
+  mv "$work/$1.new.ll" "$work/$1.ll"
 }
+# Calls through a pointer go to calls.c instead of elfconv's search.
+direct=-Wl,--wrap=__remill_function_call
 translate() {
   lift "$1"
-  link "$out/$1.translated.wasm" "$1" "$work/$1.bc"
+  link "$out/$1.translated.wasm" "$1" "$work/$1.ll"
+  link "$out/$1.direct.wasm" "$1" "$work/$1.ll" "$work/calls.o" "$direct"
 }
 translate_checked() {
   lift "$1"
-  llvm-dis-16 "$work/$1.bc" -o "$work/$1.ll"
   python3 "$here/table_check.py" "$work/$1.ll" "$work/$1.checked.ll" > "$out/$1.checked.txt"
   cat "$out/$1.checked.txt"
   link "$out/$1.checked.wasm" "$1" "$work/$1.checked.ll" "$work/table.o"
+  link "$out/$1.checked-direct.wasm" "$1" "$work/$1.checked.ll" "$work/table.o" "$work/calls.o" "$direct"
 }
 
 flags=(-O2 -fno-vectorize -fno-slp-vectorize)
@@ -119,6 +126,9 @@ note=(-DFLAGS_STR='"-O2 -fno-vectorize -fno-slp-vectorize"')
 build_x64_native() {
   clang "${flags[@]}" -static -o "$out/work.x64" "$here/work.c"
   clang "${flags[@]}" -static "${note[@]}" -o "$out/coremark.x64" "${coremark[@]}"
+}
+build_wake() {
+  clang -O2 -static -pthread -o "$out/wake.x64" "$here/wake.c"
 }
 build_from_source() {
   "$wasi/bin/clang" "${flags[@]}" -o "$out/work.wasm" "$here/work.c"
@@ -138,12 +148,13 @@ case "$part" in
     # A tool that could not be had fails every program that needs it, each of which says so.
     attempt "" prepare_elfconv
     for program in work coremark; do
-      attempt "$program.translated.wasm" translate "$program"
-      attempt "$program.checked.wasm" translate_checked "$program"
+      attempt "$program.translated.wasm $program.direct.wasm" translate "$program"
+      attempt "$program.checked.wasm $program.checked-direct.wasm" translate_checked "$program"
     done
     ;;
   x64)
     attempt "work.x64 coremark.x64" build_x64_native
+    attempt wake.x64 build_wake
     attempt "" wasi_sdk x86_64
     attempt "work.wasm coremark.wasm" build_from_source
     attempt "chain.wasm probe.wasm" build_steps
