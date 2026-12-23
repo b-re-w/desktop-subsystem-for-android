@@ -20,11 +20,13 @@ pub const NAME_OPTIONS: &[&str] = &[
     "--product-name",
     "--app-audio",
     "--listening-ports",
+    "--kernel-memory",
 ];
 
 /// How the usage line writes them.
 pub const NAME_USAGE: &str = "[--guest-name <name>] [--product-name <name>] \
-                              [--app-audio <socket>] [--listening-ports <socket>]";
+                              [--app-audio <socket>] [--listening-ports <socket>] \
+                              [--kernel-memory <socket>]";
 
 /// The signal that asks for the guest's memory.
 const ASKED: libc::c_int = libc::SIGUSR1;
@@ -62,6 +64,7 @@ pub fn name_option(names: &mut Names, option: &str, value: OsString) -> Option<(
         "--guest-name" => names.guest = value,
         "--product-name" => names.product = value,
         "--listening-ports" => names.listening_ports = Some(value),
+        "--kernel-memory" => names.kernel_memory = Some(value),
         _ => names.app_audio = Some(value),
     }
     Some(())
@@ -81,6 +84,9 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
     if let Some(place) = &names.listening_ports {
         given.extend(["--listening-ports".to_owned(), place.clone()]);
     }
+    if let Some(place) = &names.kernel_memory {
+        given.extend(["--kernel-memory".to_owned(), place.clone()]);
+    }
     given
 }
 
@@ -95,20 +101,6 @@ pub fn while_inside(
     run: impl FnOnce() -> std::io::Result<u32>,
 ) -> std::io::Result<u32> {
     run()
-}
-
-/// macOS says itself which memory object each region of a process shows, so the service counts
-/// memory that processes share once without asking them, and there is no place to answer.
-pub fn memory_views_place(_names: &Names) -> Option<String> {
-    None
-}
-
-/// Nothing to answer, as [`memory_views_place`] says.
-pub fn answer_memory_views(
-    _place: Option<String>,
-    _build: String,
-    _views: Box<dyn Fn() -> dsx_protocol::host_api::types::MemoryViews + Send>,
-) {
 }
 
 /// Lets the container's programs connect to the host's programs at `places`.

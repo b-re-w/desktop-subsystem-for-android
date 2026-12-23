@@ -128,21 +128,6 @@ fn main() {
         &dsa_host_windows::window_names::DSA_WINDOW_NAMES,
         stop.clone(),
     );
-    // The window manager maps memory the guest's kernel lends it (a print job's document): the
-    // service hears where, when it counts the user's memory, so each page counts once.
-    dsa_host_windows::host_memory::answer_from_this_process(
-        config.pipe_name.clone(),
-        "dsa-wm memory views",
-        stop.clone(),
-        {
-            let logger = logger.clone();
-            Box::new(move |line: &str| {
-                if let Some(log) = &logger {
-                    log.log(line);
-                }
-            })
-        },
-    );
     // Whether Android runs: the renderer and the task windows' Direct3D device are kept only
     // while it does. The service's first answer below says where it is now.
     let presence = SharedPresence::new();

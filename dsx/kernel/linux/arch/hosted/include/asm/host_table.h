@@ -831,6 +831,28 @@ struct hosted_host {
 	 * calls it before socket_listen.
 	 */
 	void (*socket_user)(unsigned long place, unsigned long user);
+	/*
+	 * The host asked what the guest's memory is (HOSTED_IRQ_CENSUS), and the kernel begins to say it:
+	 * what it said before counts no more.
+	 */
+	void (*census_begin)(void);
+	/*
+	 * A process of the guest: that of the address space `space`, number `pid`, of the user `user`, which
+	 * the kernel ends for its memory as readily as `adjustment` says (oom_score_adj), and its `name`,
+	 * `length` bytes, the first word of its command line as it is now.
+	 */
+	void (*census_process)(unsigned long space, unsigned long pid, unsigned long user, long adjustment, const char *name, unsigned long length);
+	/*
+	 * Writes to `pages` where the next pages from byte `from` on are, at most `room` of them and in
+	 * order, whose bytes are in the memory of a process (page_owners), and returns how many. With fewer
+	 * than `room` there are no more.
+	 */
+	unsigned long (*census_owned)(unsigned long from, unsigned long *pages, unsigned long room);
+	/*
+	 * That was all. `figures` is `count` words, what the kernel uses its memory for in KiB, in the order
+	 * of mm/census.c, or NULL when it could not count.
+	 */
+	void (*census_done)(const unsigned long *figures, unsigned long count);
 };
 
 #endif

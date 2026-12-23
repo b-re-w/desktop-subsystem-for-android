@@ -407,6 +407,77 @@ fn nfr1_a_pieces_commit_goes_back_when_the_last_process_lets_go_of_it() {
     }
 }
 
+/// A page of the pool that only another process ever touched is counted all the same: the count is
+/// of what the host committed, and not of what the kernel's process has in its working set, which
+/// says nothing of such a page.
+#[test]
+fn nfr1_a_page_that_only_another_process_touched_is_counted_once() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS};
+
+    const PART: u64 = 64 << 10;
+    let pool = Pool::create(4 * VIEW).unwrap();
+    pool.commit(VIEW, PAGE).unwrap();
+    let (piece, _) = pool.piece(VIEW).expect("committed");
+
+    let mut other = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "--nocapture"])
+        .arg("touches_a_page_for_another_test")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut there: HANDLE = std::ptr::null_mut();
+    // SAFETY: a handle of the process started above to the piece, which that process closes.
+    let done = unsafe {
+        DuplicateHandle(
+            GetCurrentProcess(),
+            piece as HANDLE,
+            other.as_raw_handle() as HANDLE,
+            &mut there,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+    };
+    assert_ne!(done, 0);
+    let mut say = other.stdin.take().unwrap();
+    writeln!(say, "{}", there as usize).unwrap();
+    let mut lines = BufReader::new(other.stdout.take().unwrap()).lines();
+    assert!(
+        lines.any(|line| line.unwrap().contains("touched")),
+        "the other process reached the page"
+    );
+
+    assert_eq!(held(&pool, VIEW, 1), 0, "not in this process's working set");
+    assert_eq!(pool.taken(), Some(PART), "and counted, once");
+    // This process touches it too: still once.
+    pool.write(VIEW, &[1]).unwrap();
+    assert_eq!(held(&pool, VIEW, 1), 1);
+    assert_eq!(pool.taken(), Some(PART));
+    drop(say);
+    assert!(other.wait().unwrap().success());
+}
+
+/// The other process of the test above.
+#[test]
+#[ignore = "another test starts it"]
+fn touches_a_page_for_another_test() {
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).unwrap();
+    let piece: usize = line.trim().parse().unwrap();
+    let pool = Pool::open(4 * VIEW).unwrap();
+    // SAFETY: the test that started this process made the handle for this view alone.
+    unsafe { pool.give(VIEW, piece) }.unwrap();
+    let mut read = [1; 1];
+    pool.read(VIEW, &mut read).unwrap();
+    assert_eq!(read, [0]);
+    println!("touched");
+    // Until the test is done, and closes its end.
+    std::io::stdin().read_line(&mut line).unwrap();
+}
+
 /// A second handle of this process to the object of `handle`.
 fn duplicate(handle: HANDLE) -> HANDLE {
     use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS};
@@ -469,26 +540,4 @@ fn fr48_a_hidden_piece_lets_its_neighbours_come_and_go() {
     there.take(3 * VIEW).unwrap();
     there.take(2 * VIEW).unwrap();
     assert_eq!(mapped(&there, 8), 0);
-}
-
-/// Each process that maps the pool says where it shows which piece, so the host counts a piece
-/// the kernel's process and a guest process both have once.
-#[test]
-fn nfr1_the_pool_says_where_it_shows_each_of_its_pieces() {
-    use dsx_memory::views::Key;
-    let pool = Pool::create(4 * VIEW).unwrap();
-    pool.commit(VIEW, 2 * VIEW).unwrap();
-    let views = pool.views();
-    for at in [VIEW, 2 * VIEW] {
-        let address = pool.address(at) as u64;
-        let view = views
-            .iter()
-            .find(|view| (view.address..view.address + view.length).contains(&address))
-            .expect("a committed piece is shown");
-        assert_eq!(
-            view.key.after(address - view.address),
-            Key::Kernel(at),
-            "the piece's own place"
-        );
-    }
 }

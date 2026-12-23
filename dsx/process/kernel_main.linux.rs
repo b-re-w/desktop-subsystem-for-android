@@ -28,6 +28,7 @@ pub const NAME_OPTIONS: &[&str] = &[
     "--app-prefix",
     "--app-audio",
     "--listening-ports",
+    "--kernel-memory",
     "--app-programs",
     "--sensor-buffers",
 ];
@@ -36,7 +37,7 @@ pub const NAME_OPTIONS: &[&str] = &[
 pub const NAME_USAGE: &str = "[--guest-name <name>] [--product-name <name>] \
                               [--sound-name <name>] [--sound-identity <id>] \
                               [--app-prefix <id>] [--app-audio <socket>] \
-                              [--listening-ports <socket>] \
+                              [--listening-ports <socket>] [--kernel-memory <socket>] \
                               [--app-programs <folder>] [--sensor-buffers <socket>]";
 
 /// The signal that asks for the guest's memory.
@@ -90,6 +91,7 @@ pub fn name_option(names: &mut Names, option: &str, value: OsString) -> Option<(
         "--sound-identity" => names.sound_identity = value,
         "--app-prefix" => names.app_prefix = value,
         "--listening-ports" => names.listening_ports = Some(value),
+        "--kernel-memory" => names.kernel_memory = Some(value),
         _ => names.app_audio = Some(value),
     }
     Some(())
@@ -112,6 +114,9 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
     }
     if let Some(place) = &names.listening_ports {
         given.extend(["--listening-ports".to_owned(), place.clone()]);
+    }
+    if let Some(place) = &names.kernel_memory {
+        given.extend(["--kernel-memory".to_owned(), place.clone()]);
     }
     for (option, path) in [
         ("--app-programs", &names.app_programs),
@@ -136,20 +141,6 @@ pub fn while_inside(
     run: impl FnOnce() -> std::io::Result<u32>,
 ) -> std::io::Result<u32> {
     run()
-}
-
-/// Linux counts each page that processes share once itself (a process's proportional set
-/// size), so no one asks where shared memory is shown, and there is no place to answer.
-pub fn memory_views_place(_names: &Names) -> Option<String> {
-    None
-}
-
-/// As on Windows: nothing to answer, as [`memory_views_place`] says.
-pub fn answer_memory_views(
-    _place: Option<String>,
-    _build: String,
-    _views: Box<dyn Fn() -> dsx_protocol::host_api::types::MemoryViews + Send>,
-) {
 }
 
 /// Lets the container's programs connect to the host's programs at `places`.

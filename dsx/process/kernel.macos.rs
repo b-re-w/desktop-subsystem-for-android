@@ -214,6 +214,7 @@ struct FileNumbers {
 
 /// A guest process, from the kernel's side.
 pub struct Guest {
+    pid: u32,
     /// The channel of the process's first thread.
     pub channel: Arc<Channel>,
     /// The process's queue of address space changes.
@@ -293,8 +294,10 @@ impl Guest {
                 return Err(error);
             }
         };
+        let pid = child.id();
         let watch = Watch::start(child, &[&channel, &control])?;
         Ok(Self {
+            pid,
             channel,
             changes: Changes::new(pool.clone(), changes_at, changes_pages),
             peer,
@@ -430,6 +433,10 @@ impl crate::guests::Process for Guest {
 
     fn settle(&self) -> bool {
         Guest::settle(self)
+    }
+
+    fn host_id(&self) -> u32 {
+        self.pid
     }
 
     fn stop(&self, place: u32) {

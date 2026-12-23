@@ -1731,6 +1731,10 @@ impl UserAndroid for UpdatingAndroid {
         UserAndroid::guest_memory(&*self.session)
     }
 
+    fn app_names(&self) -> Vec<crate::memory::breakdown::AppName> {
+        UserAndroid::app_names(&*self.session)
+    }
+
     fn request_guest_memory(&self) -> Result<(), TaskRequestError> {
         UserAndroid::request_guest_memory(&*self.session)
     }

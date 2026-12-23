@@ -7,8 +7,8 @@ use std::sync::{Arc, MutexGuard};
 use std::thread;
 
 use dsa_protocol::host_api::types::{HostConnectionKind, ListeningPort};
-use dsx_hal::connection::{Carrier, Connection as HostConnection};
 use dsa_transport::Listener;
+use dsx_hal::connection::{Carrier, Connection as HostConnection};
 
 use super::{Session, SessionState, Shared};
 use crate::host_api::NetworkStatus;

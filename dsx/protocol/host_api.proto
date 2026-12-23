@@ -2263,91 +2263,157 @@ message GuestMemory {
   uint64 memmap_boot_kb = 36;
 }
 
-// One host process that runs the caller's Android: its VM's memory process, the window
-// manager, the graphics renderer, an app window, the settings app, the service.
+// One host process that runs the caller's Android: its kernel, one of Android's processes, the
+// window manager, the graphics renderer, an app window, the settings app, the service.
 message HostProcessMemory {
-  // What it is: "vm", "window manager", "graphics renderer", "app window", "settings app" or
-  // "service".
+  // What it is: "kernel", "android process", "window manager", "graphics renderer",
+  // "app window", "settings app" or "service".
   string role = 1;
   uint32 pid = 2;
-  // The memory of it resident in RAM now, in KiB.
+  // The memory of it resident in RAM now, in KiB, with the pages it shares: they are in the
+  // working set of every process that has them, so these do not add up.
   uint64 working_set_kb = 3;
   // The memory committed to it alone, in KiB.
   uint64 private_kb = 4;
-  // Of working_set_kb, the pages of files this process counts, in KiB: clean file pages the
-  // host drops without writing anything. A VM's are the disk files it maps directly (the
-  // host's direct-mapped mode). Where the service counts every shared page once, a file page
-  // another process counts is in section_kb instead. 0 from a service that counts none.
-  uint64 mapped_kb = 5;
   // Of working_set_kb, the pages no other process shares, in KiB, when
   // private_working_set_known is set: the figure Task Manager's Memory column shows.
   uint64 private_working_set_kb = 6;
   bool private_working_set_known = 7;
-  // Of working_set_kb, the shared pages another process of the same Android counts, in KiB: a
-  // VM's graphics and video sections, which the renderer and the window manager have too, or,
-  // where the service counts every shared page once, each shared page that another process
-  // counts. A total leaves them out here. 0 where nothing is counted elsewhere.
-  uint64 section_kb = 8;
+  // Were pages counted by walking each working set.
+  reserved 5, 8;
+  reserved "mapped_kb", "section_kb";
 }
 
-// Where a host process of the caller's Android has views of memory that other processes of it
-// share, so that the service counts each such page once (MemoryViews). The service asks the
-// processes that make those views over a channel of its own: the kernel's process for itself
-// and for every Android process it started, and the window manager and the graphics renderer
-// for the memory the kernel lent them. It asks only when a memory report is asked for.
-//
-// The service sends MemoryViewsQuery; the process answers MemoryViews. The kernel's process
-// connects to its own channel of the service; a window process asks the local API with
-// ServeMemoryViews, which the service answers with Done and then keeps the connection for
-// these.
-message MemoryViewsQuery {}
+// Asks the guest's kernel's process what the guest's memory is (KernelMemory). The process
+// connects to a channel of its own of the service and waits there; the service asks only when
+// a memory report is asked for.
+message KernelMemoryQuery {}
 
-// Asks the service to keep this connection to ask where the caller shows shared memory
-// (MemoryViewsQuery), for as long as it is open. Answered with Done, or with an error when the
-// service counts shared pages without asking.
-message ServeMemoryViews {}
-
-// What a view shows.
-enum MemoryViewKind {
-  MEMORY_VIEW_KIND_UNSPECIFIED = 0;
-  // Pages of the guest kernel's memory: `offset` is the first page's place in it. Every
-  // process that shows a page of the kernel's memory shows the same page there.
-  MEMORY_VIEW_KIND_KERNEL_MEMORY = 1;
-  // Pages of a host file: `offset` is the first page's place in the file. The service reads
-  // which file from the view itself.
-  MEMORY_VIEW_KIND_FILE = 2;
-}
-
-// A run of pages one process shows at `address`, `length` bytes, both whole pages.
-message MemoryView {
-  uint64 address = 1;
-  uint64 length = 2;
-  MemoryViewKind kind = 3;
-  uint64 offset = 4;
-}
-
-// The views of one host process.
-message ProcessMemoryViews {
+// What a host process that runs a process of the guest runs, as the guest's kernel knows it when
+// it is asked.
+message GuestProcess {
+  // The host process.
   uint32 pid = 1;
-  repeated MemoryView views = 2;
-  // Set when the process could not say: the service then counts its shared pages by the
-  // share the host gives them, and says so.
-  string unanswered = 3;
+  // The process's number and user in the guest.
+  uint32 guest_pid = 2;
+  uint32 uid = 3;
+  // The guest's name for it: the first word of its command line, as the program last set it.
+  string name = 4;
+  // How readily the guest ends it for its memory (oom_score_adj).
+  sint32 oom_score_adj = 5;
 }
 
-// The answer to MemoryViewsQuery: the process that answers, and for the kernel's process every
-// Android process it started.
-message MemoryViews {
-  repeated ProcessMemoryViews processes = 1;
+// What the guest's kernel uses its memory for, by its own counters, in KiB. A page that lives in
+// the memory of the one process that uses it is in none of them.
+message KernelMemoryUse {
+  // Memory that programs of the guest made to share.
+  uint64 shared_memory_kb = 1;
+  // Contents of files.
+  uint64 files_kb = 2;
+  // Names of files and folders, and what it knows of them, which it can drop.
+  uint64 names_kb = 3;
+  // Records of processes, connections, open files and the like.
+  uint64 records_kb = 4;
+  // Where each process's memory is.
+  uint64 page_tables_kb = 5;
+  // What each thread uses while the kernel works for it.
+  uint64 stacks_kb = 6;
+  // What it keeps once for each processor.
+  uint64 per_processor_kb = 7;
+  // What programs of the host are lent, such as the graphics renderer.
+  uint64 lent_kb = 8;
+  // Free pieces too small for the host to take back.
+  uint64 free_kb = 9;
+}
+
+// The guest's memory as its kernel's process counts it, each page once however many processes
+// show it.
+message KernelMemory {
+  // The kernel's memory that takes room of the host's. All of it is memory the host shares
+  // between processes, also what the kernel alone uses, so no process's private memory has it.
+  // Unset where the host itself counts what processes share.
+  optional uint64 in_use_kb = 1;
+  // Unset when the kernel did not say in time.
+  KernelMemoryUse used_for = 2;
+  // The pages of files of the host that processes of the guest have in their memory in place,
+  // each once. They are the host's file cache, which it drops without writing them.
+  uint64 files_in_place_kb = 3;
+  repeated GuestProcess processes = 4;
+}
+
+// The parts a MemoryBreakdown has.
+enum MemoryPart {
+  MEMORY_PART_UNSPECIFIED = 0;
+  // Apps, a row for each with all its processes.
+  MEMORY_PART_APPS = 1;
+  // Android's own processes.
+  MEMORY_PART_SYSTEM = 2;
+  // Android's kernel: its process, and the memory it shares with the others by what it is for.
+  MEMORY_PART_KERNEL = 3;
+  // DSA's programs on the host.
+  MEMORY_PART_PROGRAMS = 4;
+}
+
+// How an app is in use.
+enum AppPresence {
+  APP_PRESENCE_UNSPECIFIED = 0;
+  // The user sees it.
+  APP_PRESENCE_FRONT = 1;
+  // It works without a window the user sees.
+  APP_PRESENCE_BACKGROUND = 2;
+  // It does nothing and is kept to open again sooner.
+  APP_PRESENCE_CACHED = 3;
+}
+
+// One thing that holds memory.
+message MemoryRow {
+  // Which description it has: a word a client has a text for ("system_server", "renderer").
+  // Empty when nobody described it: `name` is then all there is to say.
+  string about = 1;
+  // An app's own name, or a process's name in Android. Empty where `about` says all.
+  string name = 2;
+  // The app's package, whose icon the list of installed apps has. Empty for no app.
+  string package_name = 3;
+  AppPresence presence = 4;
+  // Its processes on the host. None for memory that processes share.
+  repeated uint32 pids = 5;
+  uint64 size_kb = 6;
+}
+
+// A part of the memory, its rows largest first.
+message MemoryPartUse {
+  MemoryPart part = 1;
+  // Its rows together.
+  uint64 size_kb = 2;
+  repeated MemoryRow rows = 3;
+}
+
+// The memory of the caller's Android and all of DSA's programs on the host, each page once.
+message MemoryBreakdown {
+  // private_kb and shared_kb together, and the parts together.
+  uint64 total_kb = 1;
+  // What each process has alone, over all the parts: what the host's own task list shows.
+  uint64 private_kb = 2;
+  // What processes share, each page once, which the host's task list leaves out. Unset when
+  // nobody could count it: the total is then without it.
+  optional uint64 shared_kb = 3;
+  // The pages of files beside the total: the host drops them when something else needs the
+  // room, and reads them again.
+  uint64 files_kb = 4;
+  // Of shared_kb, what the kernel holds and does not use.
+  uint64 free_kb = 5;
+  repeated MemoryPartUse parts = 6;
 }
 
 // The answer to GetMemory.
 message Memory {
   // Absent until Android has sent its first report since it started.
   GuestMemory guest = 1;
-  // In the order: the VM, the window manager, the graphics renderer, the app windows, the
-  // settings app, the service.
+  // In the order: the kernel, Android's processes, the window manager, the graphics renderer,
+  // the app windows, the settings app, the service.
   repeated HostProcessMemory host = 2;
+  // The same processes by what they are, as a page shows them.
+  MemoryBreakdown breakdown = 3;
 }
 
 // The answer to a request that has nothing to report but that it was carried out.
@@ -4214,7 +4280,6 @@ message Request {
     ListGraphicsMemory list_graphics_memory = 842;
     GrowGraphicsTable grow_graphics_table = 843;
     ShrinkGraphicsTable shrink_graphics_table = 844;
-    ServeMemoryViews serve_memory_views = 846;
   }
 }
 
@@ -4324,8 +4389,8 @@ message Envelope {
     SettingsChanged settings_changed = 831;
     AndroidVersionsChanged android_versions_changed = 832;
     MemoryChanged memory_changed = 833;
-    MemoryViewsQuery memory_views_query = 850;
-    MemoryViews memory_views = 851;
+    KernelMemoryQuery kernel_memory_query = 850;
+    KernelMemory kernel_memory = 851;
     ListeningPorts listening_ports = 852;
   }
 }

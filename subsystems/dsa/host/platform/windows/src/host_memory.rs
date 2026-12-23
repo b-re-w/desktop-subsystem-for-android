@@ -15,39 +15,14 @@
 //! rules that pick the processes are plain functions, tested on every platform; reading the
 //! processes is Windows only.
 //!
-//! These processes share memory: the guest's kernel lends its memory to its processes and to
-//! the renderer and the window manager, and every one of them maps the same program and library
-//! files. A working set counts a shared page in every process that has it, so a sum of working
-//! sets counts it again for each. The report counts each page once instead ([`count_once`]),
-//! from each process's working set as Windows lists it page by page (`QueryWorkingSet`). Windows
-//! says of a page only whether it is shared and by how many (at most seven), not which page it
-//! is, so what each shared page is comes from the processes that map it:
-//!
-//! - A page only this process has is its own.
-//! - A page of a program or library file is the same page in every process that maps that file
-//!   (one section per file), so it is counted once, in the first process that has it, by the
-//!   file and the page's offset in it.
-//! - A page of the kernel's memory, or of a file the kernel or a guest process shows, is the one
-//!   the process that maps it says it is ([`MemoryViewAnswerers`]): the kernel's process says
-//!   it for itself and for every guest process, and the window manager and the renderer for the
-//!   memory the kernel lent them. Each is counted once, by the place in the kernel's memory, or
-//!   by the file and the place in it.
-//! - Any other shared page is one no process of the guest made: a section Windows, a driver or
-//!   another program made and lets these processes map (the graphics driver's shared
-//!   allocations, the system's locale and font data), or a page of a process that could not say
-//!   (it was ending). Which page it is cannot be read, so it is counted as the share Windows
-//!   gives it: one part in as many as the processes that have it, at most seven.
-//!
-//! Each process's report then says what it counts: its own memory and its share of shared
-//! memory ([`HostProcessMemory::own_kb`]), the file pages it counts (`mapped_kb`, which the host
-//! can drop and read again), and what another process counts (`section_kb`). Summed over the
-//! processes, those are the user's Android's memory with each page once, memory apart from
-//! file pages.
+//! Of each process Windows is asked for its counters alone, which costs one call and no walk of
+//! its pages. The private working set is what the process has alone. A shared page is in the
+//! working set of every process that has it, and Windows does not say which page it is, so what
+//! the processes share is not counted here: the guest's kernel says it, each page once
+//! (`dsa_host_core::memory::breakdown`).
 
-use std::collections::HashSet;
-
-use dsa_host_core::memory::{HostProcessMemory, HostRole, MemoryViewAnswerers};
-use dsa_protocol::host_api::types::{MemoryView, MemoryViewKind, ProcessMemoryViews};
+use dsa_host_core::memory::breakdown::Shared;
+use dsa_host_core::memory::{HostProcessMemory, HostRole};
 
 use crate::host_config::{GUEST_PROGRAM, KERNEL_PROGRAM};
 
@@ -92,8 +67,11 @@ pub fn role_of(process: &ProcessInfo, user_sid: &str) -> Option<HostRole> {
     if !process.account.eq_ignore_ascii_case(user_sid) {
         return None;
     }
-    if name.eq_ignore_ascii_case(KERNEL_PROGRAM) || name.eq_ignore_ascii_case(GUEST_PROGRAM) {
-        return Some(HostRole::Vm);
+    if name.eq_ignore_ascii_case(KERNEL_PROGRAM) {
+        return Some(HostRole::Kernel);
+    }
+    if name.eq_ignore_ascii_case(GUEST_PROGRAM) {
+        return Some(HostRole::GuestProcess);
     }
     if name.eq_ignore_ascii_case(WINDOW_MANAGER_EXE) {
         return Some(HostRole::WindowManager);
@@ -125,9 +103,7 @@ pub fn select(processes: &[ProcessInfo], user_sid: &str) -> Vec<HostProcessMemor
                 pid: p.pid,
                 working_set_kb: p.working_set_kb,
                 private_kb: p.private_kb,
-                mapped_kb: 0,
                 private_working_set_kb: p.private_working_set_kb.map(|kb| kb.min(p.working_set_kb)),
-                section_kb: 0,
             })
         })
         .collect();
@@ -135,232 +111,24 @@ pub fn select(processes: &[ProcessInfo], user_sid: &str) -> Vec<HostProcessMemor
     found
 }
 
-/// One page of a process's working set, as [`count_once`] needs it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Page {
-    /// No other process has it.
-    Own,
-    /// A page of the program or library file `file` (a number the walk gives each file) at
-    /// `offset` in its image: the same page in every process that maps that file.
-    Image { file: u32, offset: u64 },
-    /// The page of the kernel's memory at `offset`, as the process that maps it says: the same
-    /// page in every process that shows that place.
-    Kernel { offset: u64 },
-    /// The page of the file `file` (a number the walk gives each file) at `offset`, as the
-    /// process that maps it says: the same page in every process that shows that place of it.
-    File { file: u32, offset: u64 },
-    /// Shared with other processes, `sharers` of them in all as Windows counts them (at most
-    /// seven), and no process said which page it is: with `file`, a view of a data file.
-    Shared { file: bool, sharers: u8 },
-}
-
-/// Which page a page is, for [`count_once`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Identity {
-    Image(u32, u64),
-    File(u32, u64),
-    Kernel(u64),
-}
-
-/// What a reported view says of the page at `address`, `None` outside it: the place in the
-/// kernel's memory, or the place in the view's file. `views` is in address order.
-pub fn reported(views: &[MemoryView], address: u64) -> Option<(MemoryViewKind, u64)> {
-    let at = views.partition_point(|view| view.address + view.length <= address);
-    let view = views.get(at).filter(|view| view.address <= address)?;
-    let kind = MemoryViewKind::try_from(view.kind).ok()?;
-    Some((kind, view.offset + (address - view.address)))
-}
-
-/// Each process's reported views by its number, each list in address order.
-pub fn views_by_process(
-    processes: Vec<ProcessMemoryViews>,
-) -> std::collections::HashMap<u32, Vec<MemoryView>> {
-    let mut by_process: std::collections::HashMap<u32, Vec<MemoryView>> =
-        std::collections::HashMap::new();
-    for process in processes {
-        by_process
-            .entry(process.pid)
-            .or_default()
-            .extend(process.views);
-    }
-    for views in by_process.values_mut() {
-        views.sort_by_key(|view| view.address);
-    }
-    by_process
-}
-
-/// A process's working set, page by page.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Walk {
-    pub pid: u32,
-    pub pages: Vec<Page>,
-}
-
-/// What a process counts when every page is counted once ([`count_once`]), in KiB.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Counted {
-    pub pid: u32,
-    /// Every page of its working set.
-    pub working_set_kb: u64,
-    /// Its own pages and its share of the shared pages that are not file pages.
-    pub own_kb: u64,
-    /// The file pages it counts: its share of a data file's, and the program and library
-    /// pages no process before it counted.
-    pub file_kb: u64,
-}
-
-/// The size of a page of a working set, in KiB.
-const PAGE_KB: u64 = 4;
-
-/// The parts a page is cut into for a share: every share of one to seven processes is a whole
-/// number of them (the least common multiple of 1 to 7), so the shares add up exactly.
-const PARTS: u64 = 420;
-
-/// Counts each page of `walks` once: what each process counts of its working set, in the order
-/// of `walks`. A page that is known (a program or library page, or one a process said) goes to
-/// the first process in `walks` that has it.
-pub fn count_once(walks: &[Walk]) -> Vec<Counted> {
-    let mut seen: HashSet<Identity> = HashSet::new();
-    walks
-        .iter()
-        .map(|walk| {
-            let (mut own, mut file) = (0u64, 0u64);
-            for page in &walk.pages {
-                match *page {
-                    Page::Own => own += PARTS,
-                    Page::Image { file: id, offset } => {
-                        if seen.insert(Identity::Image(id, offset)) {
-                            file += PARTS;
-                        }
-                    }
-                    Page::File { file: id, offset } => {
-                        if seen.insert(Identity::File(id, offset)) {
-                            file += PARTS;
-                        }
-                    }
-                    Page::Kernel { offset } => {
-                        if seen.insert(Identity::Kernel(offset)) {
-                            own += PARTS;
-                        }
-                    }
-                    Page::Shared {
-                        file: is_file,
-                        sharers,
-                    } => {
-                        let share = PARTS / u64::from(sharers.clamp(1, 7));
-                        if is_file {
-                            file += share;
-                        } else {
-                            own += share;
-                        }
-                    }
-                }
-            }
-            Counted {
-                pid: walk.pid,
-                working_set_kb: walk.pages.len() as u64 * PAGE_KB,
-                own_kb: own * PAGE_KB / PARTS,
-                file_kb: file * PAGE_KB / PARTS,
-            }
-        })
-        .collect()
-}
-
-/// Gives each of `found` what [`count_once`] counted for it: its working set as walked, the
-/// file pages it counts as `mapped_kb`, and the pages another process counts as `section_kb`.
-/// A process that could not be walked keeps what its counters said, every page its own.
-pub fn apply_counts(found: &mut [HostProcessMemory], counted: &[Counted]) {
-    for process in found.iter_mut() {
-        let Some(count) = counted.iter().find(|c| c.pid == process.pid) else {
-            continue;
-        };
-        process.working_set_kb = count.working_set_kb;
-        process.mapped_kb = count.file_kb;
-        process.section_kb = count
-            .working_set_kb
-            .saturating_sub(count.own_kb)
-            .saturating_sub(count.file_kb);
-        process.private_working_set_kb = process
-            .private_working_set_kb
-            .map(|kb| kb.min(count.working_set_kb));
-    }
-}
-
-/// Has this process (the window manager or the renderer, which map memory the kernel lent
-/// them) answer the service at the local API `pipe_name`, whenever it counts the user's memory,
-/// with where this process shows that memory, until `stop`. A thread of its own waits in a read
-/// for the question, and for the service to start again when it went away.
-#[cfg(windows)]
-pub fn answer_from_this_process(
-    pipe_name: String,
-    build: &'static str,
-    stop: dsa_transport::Stop,
-    log: Box<dyn Fn(&str) + Send>,
-) {
-    let spawned = std::thread::Builder::new()
-        .name("dsa-memory-views".into())
-        .spawn(move || {
-            let mut connector = crate::pipe::NamedPipeConnector { name: pipe_name };
-            let mut starts = crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME);
-            dsx_process::memory_views::offer(&mut connector, &mut starts, build, &stop, &*log);
-        });
-    if let Err(why) = spawned {
-        eprintln!("memory views: no thread to answer the service: {why}");
-    }
-}
-
-/// The processes of each user's Android that say where they show shared memory: the kernel's
-/// process connects to the service's channel for it, and the window processes to the local API.
-pub static ANSWERERS: MemoryViewAnswerers = MemoryViewAnswerers::new();
-
 /// Measures the processes of each user's Android from the system's process list.
 #[cfg(windows)]
 pub struct WindowsHostMemory;
 
 #[cfg(windows)]
 impl dsa_host_core::memory::HostMemory for WindowsHostMemory {
-    fn take_views_answerer(&self, user: &str, connection: Box<dyn dsa_transport::Connection>) {
-        ANSWERERS.add(user, connection);
-    }
-
-    fn processes(&self, user: &str, _guest: Option<&str>) -> Vec<HostProcessMemory> {
-        let mut found = match system::processes() {
-            Ok(list) => select(&list, user),
+    fn measure(
+        &self,
+        user: &str,
+        _guest: Option<&str>,
+    ) -> (Vec<HostProcessMemory>, Option<Shared>) {
+        match system::processes() {
+            Ok(list) => (select(&list, user), None),
             Err(error) => {
                 eprintln!("memory: cannot list the host's processes: {error}");
-                return Vec::new();
+                (Vec::new(), None)
             }
-        };
-        // Asked, and walked, only when a report is asked for: a walk reads every page entry of
-        // each process.
-        let answered = ANSWERERS.ask(user);
-        for why in &answered.unanswered {
-            eprintln!(
-                "memory: a process of {user}'s Android did not say where it shows shared memory, \
-                 so the shared pages it has count as Windows shares them: {why}"
-            );
         }
-        let reported = views_by_process(answered.processes);
-        let mut files = std::collections::HashMap::new();
-        let walks: Vec<Walk> = found
-            .iter()
-            .filter_map(|p| {
-                let views = reported.get(&p.pid).map_or(&[][..], Vec::as_slice);
-                match system::walk(p.pid, views, &mut files) {
-                    Ok(pages) => Some(Walk { pid: p.pid, pages }),
-                    Err(error) => {
-                        eprintln!(
-                            "memory: cannot walk the working set of process {}, so its shared \
-                             pages count as its own: {error}",
-                            p.pid
-                        );
-                        None
-                    }
-                }
-            })
-            .collect();
-        apply_counts(&mut found, &count_once(&walks));
-        found
     }
 }
 
@@ -383,18 +151,8 @@ mod system {
         PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
     };
 
-    use std::collections::HashMap;
-
-    use windows_sys::Win32::Foundation::ERROR_BAD_LENGTH;
-    use windows_sys::Win32::System::Memory::{
-        VirtualQueryEx, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_IMAGE, MEM_MAPPED,
-    };
-    use windows_sys::Win32::System::ProcessStatus::{K32GetMappedFileNameW, K32QueryWorkingSet};
-    use windows_sys::Win32::System::Threading::PROCESS_QUERY_INFORMATION;
-
-    use super::{file_name, reported, Page, ProcessInfo};
+    use super::{file_name, ProcessInfo};
     use crate::pipe::{token_user_sid, OwnedHandle};
-    use dsa_protocol::host_api::types::{MemoryView, MemoryViewKind};
 
     /// The access a memory query needs. A protected process may grant only the first part,
     /// which is tried next.
@@ -411,6 +169,7 @@ mod system {
         name.to_ascii_lowercase().ends_with(".exe")
     }
 
+    /// `None` for a process that ended meanwhile, which has no memory any more.
     fn measure(pid: u32, exe: &str) -> Option<ProcessInfo> {
         // SAFETY: opening a process by ID for queries only; closed by OwnedHandle.
         let mut handle: HANDLE = unsafe { OpenProcess(ACCESS, 0, pid) };
@@ -486,153 +245,6 @@ mod system {
             counters.PrivateUsage as u64,
             None,
         ))
-    }
-
-    /// A committed region of a view of a file or a program image in a process.
-    struct View {
-        base: usize,
-        end: usize,
-        allocation: usize,
-        image: bool,
-        /// The file's number in the walk's table, `None` for a view of memory.
-        file: Option<u32>,
-    }
-
-    /// The views of files and images in `process`, in address order.
-    fn views(process: &OwnedHandle, files: &mut HashMap<String, u32>) -> Vec<View> {
-        let mut views = Vec::new();
-        let mut names: HashMap<usize, Option<u32>> = HashMap::new();
-        let mut address = 0usize;
-        loop {
-            // SAFETY: plain data, filled by the call.
-            let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
-            // SAFETY: the buffer's size is passed with it.
-            let size = unsafe {
-                VirtualQueryEx(
-                    process.0,
-                    address as *const _,
-                    &mut info,
-                    std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
-                )
-            };
-            if size == 0 || info.RegionSize == 0 {
-                break;
-            }
-            let base = info.BaseAddress as usize;
-            let end = base.saturating_add(info.RegionSize);
-            if info.State == MEM_COMMIT && (info.Type == MEM_IMAGE || info.Type == MEM_MAPPED) {
-                let allocation = info.AllocationBase as usize;
-                let file = *names.entry(allocation).or_insert_with(|| {
-                    let mut name = [0u16; 1024];
-                    // SAFETY: a buffer of the size given; the address is in the view.
-                    let len = unsafe {
-                        K32GetMappedFileNameW(
-                            process.0,
-                            allocation as *const _,
-                            name.as_mut_ptr(),
-                            name.len() as u32,
-                        )
-                    } as usize;
-                    (len > 0).then(|| {
-                        let name = String::from_utf16_lossy(&name[..len]).to_ascii_lowercase();
-                        let next = files.len() as u32;
-                        *files.entry(name).or_insert(next)
-                    })
-                });
-                views.push(View {
-                    base,
-                    end,
-                    allocation,
-                    image: info.Type == MEM_IMAGE,
-                    file,
-                });
-            }
-            if end <= address {
-                break;
-            }
-            address = end;
-        }
-        views
-    }
-
-    /// The pages of `pid`'s working set, each as [`super::count_once`] counts it. `files`
-    /// numbers the files the walks of one report find, so the same file has the same number in
-    /// every process.
-    ///
-    /// `said` is where the process said it shows shared memory, in address order: a shared page
-    /// there is the page it said.
-    pub fn walk(
-        pid: u32,
-        said: &[MemoryView],
-        files: &mut HashMap<String, u32>,
-    ) -> Result<Vec<Page>, String> {
-        // SAFETY: opening a process by ID for queries only; closed by OwnedHandle.
-        let handle = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid) };
-        if handle.is_null() {
-            return Err(io::Error::last_os_error().to_string());
-        }
-        let process = OwnedHandle(handle);
-        // The list: its count, then one entry per page. It may grow between two calls.
-        let mut entries = vec![0usize; 1 + 4096];
-        loop {
-            let bytes = (entries.len() * std::mem::size_of::<usize>()) as u32;
-            // SAFETY: a buffer of the size given.
-            if unsafe { K32QueryWorkingSet(process.0, entries.as_mut_ptr().cast(), bytes) } != 0 {
-                break;
-            }
-            let error = io::Error::last_os_error();
-            if error.raw_os_error() != Some(ERROR_BAD_LENGTH as i32) {
-                return Err(error.to_string());
-            }
-            entries.resize(1 + entries[0] + entries[0] / 8 + 1024, 0);
-        }
-        let count = entries[0].min(entries.len() - 1);
-        let views = views(&process, files);
-        Ok(entries[1..=count]
-            .iter()
-            .map(|&entry| {
-                // Bits 5 to 7: how many processes share the page; bit 8: whether it is shared;
-                // from bit 12: its address.
-                if entry & (1 << 8) == 0 {
-                    return Page::Own;
-                }
-                let sharers = ((entry >> 5) & 0b111) as u8;
-                let address = entry & !0xFFF;
-                let at = views.partition_point(|view| view.end <= address);
-                let view = views.get(at).filter(|view| view.base <= address);
-                match reported(said, address as u64) {
-                    Some((MemoryViewKind::KernelMemory, offset)) => {
-                        return Page::Kernel { offset };
-                    }
-                    // The file is the one Windows names for the view the page is in.
-                    Some((MemoryViewKind::File, offset)) => {
-                        if let Some(file) = view.and_then(|view| view.file) {
-                            return Page::File { file, offset };
-                        }
-                    }
-                    _ => {}
-                }
-                match view {
-                    Some(View {
-                        image: true,
-                        file: Some(file),
-                        allocation,
-                        ..
-                    }) => Page::Image {
-                        file: *file,
-                        offset: (address - allocation) as u64,
-                    },
-                    Some(view) => Page::Shared {
-                        file: view.file.is_some(),
-                        sharers,
-                    },
-                    None => Page::Shared {
-                        file: false,
-                        sharers,
-                    },
-                }
-            })
-            .collect())
     }
 
     /// Every process that may be one of a user's Android, measured.

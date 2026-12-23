@@ -8,9 +8,8 @@
 //! sets.
 //!
 //! Whoever measures the guest's memory sets the event `Local\dsx-kernel-memory-<process id>`.
-//! `--memory-views` is the pipe of the host's service that asks, when the user's memory is
-//! counted, where this process and the guest's processes show memory they share
-//! ([`answer_memory_views`]). `--listening-ports` is the pipe of the host's service that is told
+//! `--kernel-memory` is the pipe of the host's service that asks what the guest's memory is, when
+//! the user's memory is counted. `--listening-ports` is the pipe of the host's service that is told
 //! where the guest's programs listen for connections.
 
 use crate::contain::Container;
@@ -25,14 +24,14 @@ pub const NAME_OPTIONS: &[&str] = &[
     "--sound-identity",
     "--app-audio",
     "--listening-ports",
-    "--memory-views",
+    "--kernel-memory",
 ];
 
 /// How the usage line writes them.
 pub const NAME_USAGE: &str = "[--guest-name <name>] [--sound-name <name>] \
                               [--sound-identity <text>] [--app-audio <place>] \
                               [--listening-ports <place>] \
-                              [--memory-views <place>]";
+                              [--kernel-memory <place>]";
 
 /// The video decoders and the cameras ask a child of this program what this computer has.
 pub fn child_answer(given: &[OsString]) -> Option<String> {
@@ -55,7 +54,7 @@ pub fn names() -> Names {
         sound_identity: "dsx".to_owned(),
         app_audio: None,
         listening_ports: None,
-        memory_views: None,
+        kernel_memory: None,
     }
 }
 
@@ -66,8 +65,8 @@ pub fn name_option(names: &mut Names, option: &str, value: OsString) -> Option<(
         "--guest-name" => names.guest = value,
         "--sound-name" => names.sound = value,
         "--sound-identity" => names.sound_identity = value,
-        "--memory-views" => names.memory_views = Some(value),
         "--listening-ports" => names.listening_ports = Some(value),
+        "--kernel-memory" => names.kernel_memory = Some(value),
         _ => names.app_audio = Some(value),
     }
     Some(())
@@ -89,45 +88,10 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
     if let Some(place) = &names.listening_ports {
         given.extend(["--listening-ports".to_owned(), place.clone()]);
     }
-    if let Some(place) = &names.memory_views {
-        given.extend(["--memory-views".to_owned(), place.clone()]);
+    if let Some(place) = &names.kernel_memory {
+        given.extend(["--kernel-memory".to_owned(), place.clone()]);
     }
     given
-}
-
-/// Where the service asks where shared memory is shown: the place `--memory-views` gave.
-pub fn memory_views_place(names: &Names) -> Option<String> {
-    names.memory_views.clone()
-}
-
-/// Answers the service at `place`, each time it asks, with what `views` says then. The thread
-/// waits in a read of the pipe until a question comes, and ends with the connection: nothing
-/// is counted or kept between questions. Windows counts a page that several processes map in
-/// each of them, so the service needs to hear which page each shared one is.
-pub fn answer_memory_views(
-    place: Option<String>,
-    build: String,
-    views: Box<dyn Fn() -> dsx_protocol::host_api::types::MemoryViews + Send>,
-) {
-    let Some(place) = place else {
-        return;
-    };
-    let spawned = std::thread::Builder::new()
-        .name("kernel memory views".into())
-        .spawn(move || match crate::service_pipe::connect(&place) {
-            Ok(connection) => {
-                dsx_protocol::memory_views::answer(connection, &build, &*views, &|line: &str| {
-                    eprintln!("{line}")
-                })
-            }
-            Err(why) => eprintln!(
-                "memory views: the service's pipe did not open, so the memory the guest's \
-                 processes share is counted as Windows shares it: {why}"
-            ),
-        });
-    if let Err(why) = spawned {
-        eprintln!("memory views: no thread to answer the service: {why}");
-    }
 }
 
 /// The devices read no folder of the host in the container: the service names the apps' icons.

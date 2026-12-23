@@ -184,6 +184,10 @@ pub trait UserAndroid: UserGuest<Subsystem = Dsa> {
     fn guest_memory(&self) -> Option<GuestMemoryReport> {
         None
     }
+    /// The packages and names of the apps installed in this Android, as far as it said them.
+    fn app_names(&self) -> Vec<crate::memory::breakdown::AppName> {
+        Vec::new()
+    }
     /// Asks this Android for a memory report now.
     fn request_guest_memory(&self) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed(
@@ -731,6 +735,10 @@ impl UserAndroid for Session {
 
     fn guest_memory(&self) -> Option<GuestMemoryReport> {
         Session::guest_memory(self)
+    }
+
+    fn app_names(&self) -> Vec<crate::memory::breakdown::AppName> {
+        Session::app_names(self)
     }
 
     fn request_guest_memory(&self) -> Result<(), TaskRequestError> {

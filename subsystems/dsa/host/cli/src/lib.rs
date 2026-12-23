@@ -421,7 +421,9 @@
 //! sets the account's mode with the one approval.
 //! `dsa settings set <name> <value>` changes one;
 //! the switches take `on` or `off`. `dsa memory` shows how much memory the user's Android
-//! takes, on the host and inside Android. `dsa network` shows how the user's Android reaches
+//! takes of this computer: what its processes have alone and what they share, counted once, by
+//! app, by service of Android's, by what its kernel uses it for and by program of DSA's, and then
+//! what Android's own counters say. `dsa network` shows how the user's Android reaches
 //! the network: this computer's own, NAT, advanced or none while it is not running, what
 //! connects this computer, its addresses (a program on this computer reaches a server in
 //! Android at any of them), who answers its DNS queries (this
@@ -943,7 +945,7 @@ pub enum Change {
     ImageUpdates(bool),
     InputTrace(bool),
     ResizeTrace(bool),
-    /// The most memory Android may have, in MiB; 0 for automatic.
+    /// The most memory Android may use, in MiB; 0 for no limit.
     MemoryLimit(u32),
     DeveloperMode(bool),
     AdbPort(u16),
@@ -4684,8 +4686,8 @@ pub fn describe_settings(report: &SettingsReport) -> String {
         format!(
             "Memory limit: {}",
             match settings.memory_limit_mb {
-                0 => "automatic".to_string(),
-                mb => format!("{mb} MiB"),
+                0 => "none".to_string(),
+                mb => format!("{mb} MiB at most"),
             }
         ),
         if settings.android().developer_mode {
@@ -4832,12 +4834,16 @@ pub fn describe_settings(report: &SettingsReport) -> String {
 /// null for the first report), and the reported free memory the host took back in with a
 /// neighbour and the guest reported again.
 ///
-/// Each host process has its private working set (`private_working_set_kb`, Task Manager's
-/// "Memory" column, null where the platform does not count it) and, for the VM, the pages of
-/// the graphics and video sections it shares with the renderer and the window manager
-/// (`section_kb`), apart from the disk file pages (`mapped_kb`). `host_own_kb` leaves both
-/// out, so nothing is counted twice. `ballooned_kb` is memory added while Android ran that
-/// the host has taken back.
+/// `breakdown` is what the memory page shows: `total_kb` is `private_kb` (what each process has
+/// alone, Task Manager's "Memory" column) and `shared_kb` (what processes share, each page once,
+/// null when it could not be counted) together. Beside it are `files_kb`, files this computer
+/// drops when it needs the room, and `free_kb`, what the kernel holds of `shared_kb` and does not
+/// use. `parts` has them by app, service, use and program, and adds up to the total. Each row has
+/// the word its description goes by (`about`), its `title` and `text` in English, and for an app
+/// its `package_name` and whether it is in `front`, in the `background` or `cached`.
+///
+/// `host` has each process by itself. Its `working_set_kb` counts what it shares too, so their
+/// sum is no total. `ballooned_kb` is memory added while Android ran that the host has taken back.
 pub fn memory_json(memory: &MemorySnapshot) -> Value {
     dsa_host_core::memory::snapshot_json(memory)
 }
@@ -7694,8 +7700,7 @@ pub fn follow_status_json(
 
 /// How often `dsa memory --watch` reads the figures no event tells: the working sets of the
 /// host processes that run the user's Android. No OS tells a program when another process's
-/// working set changes: Windows gives it only when asked (`GetProcessMemoryInfo`,
-/// `QueryWorkingSetEx`), Linux only in files read on demand (`/proc/<pid>/status`,
+/// working set changes: Windows gives it only when asked (`GetProcessMemoryInfo`), Linux only in files read on demand (`/proc/<pid>/status`,
 /// `smaps_rollup`), and macOS only through `proc_pid_rusage`; none has a notification of it.
 /// So a page that shows them reads them at the rate it shows them, Task Manager's normal
 /// update speed, and only while it is seen (the settings apps run the watch only then).
@@ -7730,7 +7735,7 @@ fn watch_memory(invocation: &Invocation, connector: &mut dyn Connector) -> ! {
 ///
 /// It reads the report once a watch of the memory begins (asking the guest for a new report),
 /// then once each time the watch says the report changed (a new report of the guest's
-/// memory, the VM's memory grown or given back, a change of state, an app window opened or
+/// memory, a change of state, an app window opened or
 /// closed), and every [`MEMORY_SAMPLE_EVERY`] for the host processes' working sets, which no
 /// event tells. Between connections it waits for the service to start listening, as every
 /// follower does, and it never starts the service. A settings app follows it while its

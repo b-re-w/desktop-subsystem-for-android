@@ -683,3 +683,17 @@ call file_rest(at: u64, length: u64)
 /// `user`: the host says so to who asks which ports the guest's programs listen on. The kernel
 /// calls it before socket_listen.
 call socket_user(place: u64, user: u64)
+/// The host asked what the guest's memory is (HOSTED_IRQ_CENSUS), and the kernel begins to say it:
+/// what it said before counts no more.
+call census_begin()
+/// A process of the guest: that of the address space `space`, number `pid`, of the user `user`, which
+/// the kernel ends for its memory as readily as `adjustment` says (oom_score_adj), and its `name`,
+/// `length` bytes, the first word of its command line as it is now.
+call census_process(space: u64, pid: u64, user: u64, adjustment: i64, name: text, length: u64)
+/// Writes to `pages` where the next pages from byte `from` on are, at most `room` of them and in
+/// order, whose bytes are in the memory of a process (page_owners), and returns how many. With fewer
+/// than `room` there are no more.
+call census_owned(from: u64, pages: words_out, room: u64) -> u64
+/// That was all. `figures` is `count` words, what the kernel uses its memory for in KiB, in the order
+/// of mm/census.c, or NULL when it could not count.
+call census_done(figures: words, count: u64)

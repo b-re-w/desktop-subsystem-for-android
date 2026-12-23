@@ -1591,6 +1591,10 @@ impl UserAndroid for WithProgramStatus {
         self.android.guest_memory()
     }
 
+    fn app_names(&self) -> Vec<crate::memory::breakdown::AppName> {
+        self.android.app_names()
+    }
+
     fn request_guest_memory(&self) -> Result<(), TaskRequestError> {
         self.android.request_guest_memory()
     }

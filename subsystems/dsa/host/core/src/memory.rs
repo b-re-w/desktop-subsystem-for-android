@@ -1,10 +1,10 @@
 //! How much memory a user's Android takes: inside the guest, as the guest's agent reports
-//! it over the control channel, and on the host, the processes that run it (the VM's
-//! memory process, the window manager and each app window), as the platform measures them.
+//! it over the control channel, and on the host, the processes that run it (its kernel's, those
+//! of its own programs, the window manager and each app window), as the platform measures them.
 //!
-//! The guest's report says where its memory goes (page cache, app memory, compressed swap,
-//! the largest processes); the host's numbers say what that costs the host. Together they
-//! show whether memory the guest is not using went back to the host.
+//! What the user is shown is [`breakdown`]: what the host gives for all of it, each page once,
+//! by app and by what the kernel uses. The guest's own report beside it says where its memory
+//! goes by the guest's own counters (page cache, app memory, the largest processes).
 //!
 //! A process's proportional set size (PSS) counts what it has swapped out to zram at the size
 //! the pages had before compression. zram holds them in about a third of that, so a PSS taken
@@ -13,14 +13,18 @@
 //! zram measures ([`MemoryShare`]). Google Play services, which the user chose to install, is
 //! counted on a line of its own, so its cost is not taken for DSA's.
 
+pub mod breakdown;
+
 use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dsa_protocol::control;
 use dsa_protocol::host_api::types;
 use dsa_transport::Stop;
 
+use self::breakdown::{AppName, Measured, Shared};
 use crate::host_api::{UserAndroid, UserAndroids, UserGuests};
 use crate::session::SessionState;
 use crate::tasks::TaskEvent;
@@ -191,22 +195,26 @@ pub struct GuestMemoryReport {
 /// What a host process does for the user's Android.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HostRole {
-    /// The VM's memory: on Windows, its vmmem process.
-    Vm,
+    /// Android's kernel (`dsa-kernel`), or the VM where Android still runs in one.
+    Kernel,
+    /// A process of Android's (`dsa-process`): which one, its kernel says
+    /// ([`breakdown`]).
+    GuestProcess,
     WindowManager,
     /// The graphics renderer process (`dsa-gfx`), which holds the guest's GPU resources.
     Renderer,
     AppWindow,
     /// The settings app (`DsaSettings.exe` on Windows), while it is open.
     Settings,
-    /// The service that runs the VM (`dsa-hostd`), shared by every user of the machine.
+    /// The service that runs Android (`dsa-hostd`), shared by every user of the machine.
     Service,
 }
 
 impl HostRole {
     pub fn name(self) -> &'static str {
         match self {
-            HostRole::Vm => "vm",
+            HostRole::Kernel => "kernel",
+            HostRole::GuestProcess => "android process",
             HostRole::WindowManager => "window manager",
             HostRole::Renderer => "graphics renderer",
             HostRole::AppWindow => "app window",
@@ -216,8 +224,9 @@ impl HostRole {
     }
 
     /// Every role, in the order [`rank`](Self::rank) gives.
-    pub const ALL: [HostRole; 6] = [
-        HostRole::Vm,
+    pub const ALL: [HostRole; 7] = [
+        HostRole::Kernel,
+        HostRole::GuestProcess,
         HostRole::WindowManager,
         HostRole::Renderer,
         HostRole::AppWindow,
@@ -230,15 +239,16 @@ impl HostRole {
         HostRole::ALL.into_iter().find(|role| role.name() == name)
     }
 
-    /// Whether the settings apps' Memory page shows the role's processes, each as a row of
-    /// its own, and counts them in the page's total. The page leaves out the settings app that
+    /// Whether the settings apps' Memory page shows the role's processes and counts them in the
+    /// page's total. The page leaves out the settings app that
     /// shows it: the page reports the memory DSA holds, not what looking at it costs.
     ///
     /// The match names every role, so a new role does not build until it is placed here, and
     /// no process lands in the page's total without a row.
     pub fn on_memory_page(self) -> bool {
         match self {
-            HostRole::Vm
+            HostRole::Kernel
+            | HostRole::GuestProcess
             | HostRole::WindowManager
             | HostRole::Renderer
             | HostRole::AppWindow
@@ -247,16 +257,17 @@ impl HostRole {
         }
     }
 
-    /// Where the role's processes go in a list: the VM, the window manager, the renderer,
-    /// the app windows, the settings app, then the service.
+    /// Where the role's processes go in a list: the kernel, Android's processes, the window
+    /// manager, the renderer, the app windows, the settings app, then the service.
     pub fn rank(self) -> u8 {
         match self {
-            HostRole::Vm => 0,
-            HostRole::WindowManager => 1,
-            HostRole::Renderer => 2,
-            HostRole::AppWindow => 3,
-            HostRole::Settings => 4,
-            HostRole::Service => 5,
+            HostRole::Kernel => 0,
+            HostRole::GuestProcess => 1,
+            HostRole::WindowManager => 2,
+            HostRole::Renderer => 3,
+            HostRole::AppWindow => 4,
+            HostRole::Settings => 5,
+            HostRole::Service => 6,
         }
     }
 }
@@ -266,41 +277,23 @@ impl HostRole {
 pub struct HostProcessMemory {
     pub role: HostRole,
     pub pid: u32,
-    /// Resident in RAM now, `mapped_kb` included.
+    /// Resident in RAM now, what other processes have too included: a sum over processes has
+    /// each shared page many times.
     pub working_set_kb: u64,
     /// Committed to it alone.
     pub private_kb: u64,
-    /// Of `working_set_kb`, the pages of files this process counts: clean pages shared with the
-    /// host's file cache, which the host drops without writing anything and reads again when
-    /// they are next touched, so they are not memory the process holds for itself. A VM's are
-    /// the disk files it maps directly (the direct-mapped mode). Where the platform counts every
-    /// shared page once, a file page that another process counts is in `section_kb` instead,
-    /// so these add up over the processes with each page once. 0 where nothing is counted.
-    pub mapped_kb: u64,
-    /// Of `working_set_kb`, the pages no other process shares: what Task Manager's "Memory"
-    /// column shows. `None` where the platform does not count it.
+    /// Of `working_set_kb`, the pages the process alone has, and none of a file: what the
+    /// host's own list of processes shows (Task Manager's "Memory" column). `None` when the
+    /// platform could not count it.
     pub private_working_set_kb: Option<u64>,
-    /// Of `working_set_kb`, the shared pages another process of the same Android counts: a VM's
-    /// graphics and video sections, which the renderer and the window manager have too, or,
-    /// where the platform counts every shared page once, the part of each shared page that the
-    /// other processes that have it count. Counting them here too would count them twice. 0
-    /// where nothing is counted elsewhere.
-    pub section_kb: u64,
 }
 
 impl HostProcessMemory {
-    /// Its working set without `mapped_kb`: what the settings apps' Memory page shows on the
-    /// process's row.
-    pub fn without_mapped_kb(&self) -> u64 {
-        self.working_set_kb.saturating_sub(self.mapped_kb)
-    }
-
-    /// What the process holds for itself: its working set without `mapped_kb` and without
-    /// `section_kb`, which another process of the same Android counts.
-    pub fn own_kb(&self) -> u64 {
-        self.working_set_kb
-            .saturating_sub(self.mapped_kb)
-            .saturating_sub(self.section_kb)
+    /// What the process has alone. When the platform could not count it, what is committed to
+    /// it, as far as that is in RAM.
+    pub fn alone_kb(&self) -> u64 {
+        self.private_working_set_kb
+            .unwrap_or_else(|| self.private_kb.min(self.working_set_kb))
     }
 }
 
@@ -308,96 +301,94 @@ impl HostProcessMemory {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MemorySnapshot {
     pub guest: Option<GuestMemoryReport>,
-    /// In the order: the VM, the window manager, the graphics renderer, the app windows, the
-    /// settings app, the service.
+    /// In the order of [`HostRole::rank`].
     pub host: Vec<HostProcessMemory>,
+    /// The same processes and what they share, by what they are.
+    pub breakdown: types::MemoryBreakdown,
+}
+
+impl MemorySnapshot {
+    /// The memory of `user`'s `android` now, as `host` measures it and its kernel says it.
+    pub fn of(user: &str, android: &dyn UserAndroid, host: &dyn HostMemory) -> MemorySnapshot {
+        let (processes, shared) = host.measure(user, android.vm_id().as_deref());
+        let measured = Measured {
+            processes,
+            shared,
+            kernel: KERNELS.ask(user),
+        };
+        MemorySnapshot::new(android.guest_memory(), measured, &android.app_names())
+    }
+
+    /// The snapshot of what the platform `measured`, with the names of the installed `apps`.
+    pub fn new(
+        guest: Option<GuestMemoryReport>,
+        measured: Measured,
+        apps: &[AppName],
+    ) -> MemorySnapshot {
+        MemorySnapshot {
+            guest,
+            breakdown: breakdown::breakdown(&measured, apps),
+            host: measured.processes,
+        }
+    }
 }
 
 /// Measures the host processes that run a user's Android. The platform supplies it.
 pub trait HostMemory: Send + Sync {
-    /// The processes of `user`'s Android, whose VM has the runtime ID `vm_id` while it runs.
-    fn processes(&self, user: &str, vm_id: Option<&str>) -> Vec<HostProcessMemory>;
-
-    /// Keeps `connection`, from a process of `user`'s Android that passed the handshake, to ask
-    /// it where it shows shared memory when the user's memory is counted
-    /// ([`MemoryViewAnswerers`]). A host that counts shared pages itself drops it.
-    fn take_views_answerer(&self, user: &str, connection: Box<dyn dsa_transport::Connection>) {
-        let _ = (user, connection);
-    }
+    /// The processes of `user`'s Android now, in the order of [`HostRole::rank`], and what they
+    /// share where the host itself counts it. `vm_id` is the runtime ID of its VM where it runs
+    /// in one.
+    fn measure(&self, user: &str, vm_id: Option<&str>) -> (Vec<HostProcessMemory>, Option<Shared>);
 }
 
-/// The processes of each user's Android that say, when asked, where they show memory they share
-/// with each other: the kernel's process (for itself and every guest process) and the window
-/// processes that map memory the kernel lent them. A host that counts a page several processes
-/// map in each of them (Windows) needs to hear which page each shared one is, to count it once.
+/// The process of each user's Android's kernel, which says when asked what Android's memory is.
 ///
-/// Only the connections are kept: each answerer waits in a read until it is asked, and nothing
-/// is asked but when a memory report is.
+/// Only the connection is kept: the process waits in a read until it is asked, and nothing is
+/// asked but when somebody wants to know.
 #[derive(Default)]
-pub struct MemoryViewAnswerers {
-    by_user: std::sync::Mutex<
-        std::collections::BTreeMap<String, Vec<Box<dyn dsa_transport::Connection>>>,
-    >,
+pub struct Kernels {
+    /// One user's answer is waited for without holding up another's.
+    by_user: std::sync::Mutex<std::collections::BTreeMap<String, Kernel>>,
 }
 
-/// What the answerers of one user said: each process's views, and why each that did not answer
-/// did not.
-#[derive(Debug, Default, Clone, PartialEq)]
-pub struct AnsweredViews {
-    pub processes: Vec<types::ProcessMemoryViews>,
-    pub unanswered: Vec<String>,
-}
+/// The connection to one kernel's process, `None` once it broke.
+type Kernel = Arc<std::sync::Mutex<Option<Box<dyn dsa_transport::Connection>>>>;
 
-impl MemoryViewAnswerers {
-    pub const fn new() -> MemoryViewAnswerers {
-        MemoryViewAnswerers {
+/// The kernels that connected to this service ([`crate::session::Session::serve_kernel_memory`]).
+pub static KERNELS: Kernels = Kernels::new();
+
+impl Kernels {
+    pub const fn new() -> Kernels {
+        Kernels {
             by_user: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         }
     }
 
-    /// Keeps `connection` to ask for `user`'s Android.
-    pub fn add(&self, user: &str, connection: Box<dyn dsa_transport::Connection>) {
+    /// Keeps `connection` to ask the kernel of `user`'s Android, in place of the one before: a
+    /// user has one kernel.
+    pub fn set(&self, user: &str, connection: Box<dyn dsa_transport::Connection>) {
+        let kernel = Arc::new(std::sync::Mutex::new(Some(connection)));
         self.by_user
             .lock()
             .unwrap_or_else(|held| held.into_inner())
-            .entry(user.to_owned())
-            .or_default()
-            .push(connection);
+            .insert(user.to_owned(), kernel);
     }
 
-    /// Asks every answerer of `user`'s Android, one after another. One whose connection broke
-    /// (its process ended) is let go of; one that answered with a process it could not ask says
-    /// why there.
-    pub fn ask(&self, user: &str) -> AnsweredViews {
-        let mut by_user = self.by_user.lock().unwrap_or_else(|held| held.into_inner());
-        let Some(answerers) = by_user.get_mut(user) else {
-            return AnsweredViews::default();
+    /// What the kernel of `user`'s Android says its memory is now. `None` when none runs. A
+    /// connection that broke, as its process ended, is let go of.
+    pub fn ask(&self, user: &str) -> Option<types::KernelMemory> {
+        let kernel = {
+            let by_user = self.by_user.lock().unwrap_or_else(|held| held.into_inner());
+            by_user.get(user)?.clone()
         };
-        let mut answered = AnsweredViews::default();
-        answerers.retain_mut(|connection| {
-            match dsa_protocol::memory_views::ask(&mut **connection) {
-                Ok(views) => {
-                    for process in views.processes {
-                        if process.unanswered.is_empty() {
-                            answered.processes.push(process);
-                        } else {
-                            answered
-                                .unanswered
-                                .push(format!("process {}: {}", process.pid, process.unanswered));
-                        }
-                    }
-                    true
-                }
-                Err(why) => {
-                    answered.unanswered.push(why);
-                    false
-                }
+        let mut connection = kernel.lock().unwrap_or_else(|held| held.into_inner());
+        match dsa_protocol::kernel_memory::ask(&mut **connection.as_mut()?) {
+            Ok(memory) => Some(memory),
+            Err(_) => {
+                *connection = None;
+                None
             }
-        });
-        if answerers.is_empty() {
-            by_user.remove(user);
         }
-        answered
     }
 }
 
@@ -617,8 +608,8 @@ impl GuestMemory {
     /// Free memory the VM still holds as the guest sees it, in KiB: what is free less what the
     /// host has taken back: free blocks below the reporting order and pages freed since the
     /// last reporting pass (the per-CPU lists' free pages are outside MemFree, so not here).
-    /// Reported pages the host took back in without the guest knowing do not show here;
-    /// [`MemorySnapshot::vm_beyond_guest_kb`] shows them. `None` without the guest's counts.
+    /// Reported pages the host took back in without the guest knowing do not show here. `None`
+    /// without the guest's counts.
     pub fn free_not_reported_kb(&self) -> Option<u64> {
         self.page_reporting
             .map(|r| self.mem_free_kb.saturating_sub(r.free_reported_kb))
@@ -633,153 +624,25 @@ impl GuestMemory {
 }
 
 impl MemorySnapshot {
-    /// The host's memory for the user's Android: every process's working set together.
-    pub fn host_total_kb(&self) -> u64 {
-        self.host.iter().map(|p| p.working_set_kb).sum()
-    }
-
-    /// What the settings apps' Memory page shows as its total: the processes it shows as rows
-    /// ([`HostRole::on_memory_page`]), each as its row shows it
-    /// ([`HostProcessMemory::without_mapped_kb`]). Unlike [`host_total_kb`](Self::host_total_kb)
-    /// it leaves out the settings app.
-    pub fn memory_page_total_kb(&self) -> u64 {
-        self.host
-            .iter()
-            .filter(|p| p.role.on_memory_page())
-            .map(HostProcessMemory::without_mapped_kb)
-            .sum()
-    }
-
-    /// Of [`host_total_kb`](Self::host_total_kb), the VM's pages of the disk files it maps
-    /// directly ([`HostProcessMemory::mapped_kb`]).
-    pub fn host_mapped_kb(&self) -> u64 {
-        self.host.iter().map(|p| p.mapped_kb).sum()
-    }
-
-    /// What the user's Android holds on the host for itself: every process's working set
-    /// without the mapped disk pages, which the host can drop at no cost, and without the
-    /// VM's section pages, which the renderer and the window manager count already.
-    pub fn host_own_kb(&self) -> u64 {
-        self.host.iter().map(HostProcessMemory::own_kb).sum()
-    }
-
-    /// Of [`host_total_kb`](Self::host_total_kb), the VM's pages of the graphics and video
-    /// sections ([`HostProcessMemory::section_kb`]).
-    pub fn host_section_kb(&self) -> u64 {
-        self.host.iter().map(|p| p.section_kb).sum()
-    }
-
-    /// Every process's private working set together: the sum of Task Manager's "Memory"
-    /// column. `None` when the platform counts none of them.
-    pub fn host_private_working_set_kb(&self) -> Option<u64> {
-        self.host
-            .iter()
-            .filter_map(|p| p.private_working_set_kb)
-            .reduce(|a, b| a + b)
-    }
-
-    fn role_total_kb(&self, role: HostRole) -> (u64, usize) {
-        self.host
-            .iter()
-            .filter(|p| p.role == role)
-            .fold((0, 0), |(kb, n), p| (kb + p.working_set_kb, n + 1))
-    }
-
-    /// How much more the VM holds on the host than the guest says it uses, in KiB: free guest
-    /// memory the host has not got back. `None` until the guest has reported or without a VM.
-    ///
-    /// What the kernel reserved at boot (its code, the page structures, swiotlb) is outside
-    /// MemTotal, so it is not in the guest's use either, but it is in use for as long as the
-    /// VM runs and the host can never take it back. It counts as used here; counting it as
-    /// free memory not returned would show a gap that no reclaim can close.
-    ///
-    /// The VM's mapped disk pages are left out: the guest's memory does not hold them, and
-    /// counting them would show the disk files the guest read as memory it did not return.
-    pub fn vm_beyond_guest_kb(&self) -> Option<u64> {
-        let guest = &self.guest.as_ref()?.memory;
-        let (vm, count) = self.role_total_kb(HostRole::Vm);
-        let vm = vm.saturating_sub(self.vm_mapped_kb());
-        // The sections are shared regions outside the guest's RAM, so the guest's use does not
-        // hold them either.
-        let vm = vm.saturating_sub(self.vm_section_kb());
-        let held = guest.used_kb() + guest.reserved_at_boot_kb().unwrap_or(0);
-        (count > 0).then(|| vm.saturating_sub(held))
-    }
-
-    fn vm_section_kb(&self) -> u64 {
-        self.host
-            .iter()
-            .filter(|p| p.role == HostRole::Vm)
-            .map(|p| p.section_kb)
-            .sum()
-    }
-
-    fn vm_mapped_kb(&self) -> u64 {
-        self.host
-            .iter()
-            .filter(|p| p.role == HostRole::Vm)
-            .map(|p| p.mapped_kb)
-            .sum()
-    }
-
-    /// One line for the service's log: the host's total and its parts, then what the guest
-    /// last said about its memory.
+    /// One line for the service's log: what all of it takes of the host, each part of the sum a
+    /// field of its own, then what the guest last said its own programs have.
     pub fn summary_line(&self) -> String {
-        let (vm, _) = self.role_total_kb(HostRole::Vm);
-        let (wm, _) = self.role_total_kb(HostRole::WindowManager);
-        let (renderer, _) = self.role_total_kb(HostRole::Renderer);
-        let (apps, app_count) = self.role_total_kb(HostRole::AppWindow);
-        let (settings, _) = self.role_total_kb(HostRole::Settings);
-        let (service, _) = self.role_total_kb(HostRole::Service);
-        let mut line = format!(
-            "memory: host {} MiB (vm {}, window manager {}, graphics renderer {}, {app_count} \
-             app windows {}, settings app {}, service {})",
-            mib(self.host_total_kb()),
-            mib(vm),
-            mib(wm),
-            mib(renderer),
-            mib(apps),
-            mib(settings),
-            mib(service)
-        );
-        if let Some(private) = self.host_private_working_set_kb() {
-            line.push_str(&format!(", private working sets {} MiB", mib(private)));
-        }
-        let sections = self.host_section_kb();
-        if sections > 0 {
-            line.push_str(&format!(
-                "; {} MiB of the vm's are graphics and video section pages the renderer and the \
-                 window manager count too",
-                mib(sections)
-            ));
-        }
-        let mapped = self.host_mapped_kb();
-        if mapped > 0 {
-            line.push_str(&format!(
-                "; {} MiB of the vm's are pages of the disk files it maps, which the host drops \
-                 without writing: {} MiB without them",
-                mib(mapped),
-                mib(self.host_own_kb())
-            ));
-        }
+        let mut line = format!("memory: {}", breakdown::log_fields(&self.breakdown));
         match &self.guest {
             None => line.push_str("; guest has not reported"),
             Some(report) => {
                 let g = &report.memory;
-                let apps = g.apps();
                 let play = g
                     .google_play_share()
                     .map_or("none".to_string(), |play| share_mib(&play));
                 line.push_str(&format!(
-                    "; guest {}/{} MiB used, cache {}, apps {}, swap {} (zram {}), processes {}, \
-                     Google Play services {}, {} s ago",
-                    mib(g.used_kb()),
-                    mib(g.mem_total_kb),
+                    "; guest: cache {}, apps {}, swap {} (zram {}), processes {}, Google Play \
+                     services {}, {} s ago",
                     mib(g.cached_kb + g.buffers_kb),
                     mib(g.anon_pages_kb),
                     mib(g.swap_used_kb()),
                     mib(g.zram_used_kb),
-                    share_mib(&apps),
+                    share_mib(&g.apps()),
                     play,
                     report.age.as_secs()
                 ));
@@ -841,65 +704,10 @@ fn share_mib(share: &MemoryShare) -> String {
 }
 
 impl fmt::Display for MemorySnapshot {
-    /// The report `dsa memory` prints: the summary, then the host processes and the guest's
-    /// details.
+    /// The report `dsa memory` prints: what the settings apps' Memory page shows, then the
+    /// guest's own details.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "Host: {} MiB in all", mib(self.host_total_kb()))?;
-        if let Some(private) = self.host_private_working_set_kb() {
-            writeln!(
-                f,
-                "  {} MiB private working sets (what Task Manager's Memory column adds up to)",
-                mib(private)
-            )?;
-        }
-        let sections = self.host_section_kb();
-        if sections > 0 {
-            writeln!(
-                f,
-                "  {} MiB without the VM's {} MiB of graphics and video sections, which the \
-                 graphics renderer and the window manager count too",
-                mib(self.host_total_kb().saturating_sub(sections)),
-                mib(sections)
-            )?;
-        }
-        let mapped = self.host_mapped_kb();
-        if mapped > 0 {
-            writeln!(
-                f,
-                "  {} MiB without the {} MiB of the disk files the VM maps (clean pages shared \
-                 with the host's file cache, which it drops without writing and reads again \
-                 when Android touches them)",
-                mib(self.host_own_kb()),
-                mib(mapped)
-            )?;
-        }
-        if self.host.is_empty() {
-            writeln!(f, "  no process of this Android is running")?;
-        }
-        for p in &self.host {
-            write!(
-                f,
-                "  {:<17} pid {:<6} {:>6} MiB resident, {:>6} MiB private working set, {:>6} MiB \
-                 committed",
-                p.role.name(),
-                p.pid,
-                mib(p.working_set_kb),
-                p.private_working_set_kb
-                    .map_or("?".to_string(), |kb| mib(kb).to_string()),
-                mib(p.private_kb)
-            )?;
-            if p.mapped_kb > 0 {
-                write!(f, ", {} MiB of it disk file pages", mib(p.mapped_kb))?;
-            }
-            if p.section_kb > 0 {
-                write!(
-                    f,
-                    ", {} MiB of it graphics and video sections",
-                    mib(p.section_kb)
-                )?;
-            }
-            writeln!(f)?;
-        }
+        write!(f, "{}", breakdown::report(&self.breakdown))?;
         let Some(report) = &self.guest else {
             return writeln!(
                 f,
@@ -907,14 +715,7 @@ impl fmt::Display for MemorySnapshot {
             );
         };
         let g = &report.memory;
-        writeln!(
-            f,
-            "Android ({} s ago): {} of {} MiB in use, {} MiB available",
-            report.age.as_secs(),
-            mib(g.used_kb()),
-            mib(g.mem_total_kb),
-            mib(g.mem_available_kb)
-        )?;
+        writeln!(f, "Android's own counters ({} s ago)", report.age.as_secs())?;
         writeln!(
             f,
             "  page cache {} MiB (shared memory {}), buffers {}, reclaimable kernel caches {}",
@@ -974,13 +775,6 @@ impl fmt::Display for MemorySnapshot {
                 f,
                 "  balloon {} MiB (memory added while Android ran that the host has taken back)",
                 mib(g.ballooned_kb)
-            )?;
-        }
-        if let Some(beyond) = self.vm_beyond_guest_kb() {
-            writeln!(
-                f,
-                "  the VM holds {} MiB beyond what Android uses (free memory not yet returned)",
-                mib(beyond)
             )?;
         }
         writeln!(f, "  {}", page_reporting_line(g))?;
@@ -1135,18 +929,9 @@ pub fn snapshot_json(memory: &MemorySnapshot) -> serde_json::Value {
             "pid": p.pid,
             "working_set_kb": p.working_set_kb,
             "private_kb": p.private_kb,
-            "mapped_kb": p.mapped_kb,
             "private_working_set_kb": p.private_working_set_kb,
-            "section_kb": p.section_kb,
-            "on_memory_page": p.role.on_memory_page(),
         })).collect::<Vec<_>>(),
-        "host_total_kb": memory.host_total_kb(),
-        "memory_page_total_kb": memory.memory_page_total_kb(),
-        "host_private_working_set_kb": memory.host_private_working_set_kb(),
-        "host_section_kb": memory.host_section_kb(),
-        "host_mapped_kb": memory.host_mapped_kb(),
-        "host_own_kb": memory.host_own_kb(),
-        "vm_beyond_guest_kb": memory.vm_beyond_guest_kb(),
+        "breakdown": breakdown::json(&memory.breakdown),
     })
 }
 
@@ -1218,12 +1003,11 @@ pub fn snapshot_to_wire(snapshot: &MemorySnapshot) -> types::Memory {
                 pid: p.pid,
                 working_set_kb: p.working_set_kb,
                 private_kb: p.private_kb,
-                mapped_kb: p.mapped_kb,
                 private_working_set_kb: p.private_working_set_kb.unwrap_or(0),
                 private_working_set_known: p.private_working_set_kb.is_some(),
-                section_kb: p.section_kb,
             })
             .collect(),
+        breakdown: Some(snapshot.breakdown.clone()),
     }
 }
 
@@ -1301,17 +1085,13 @@ pub fn snapshot_from_wire(memory: types::Memory) -> MemorySnapshot {
                     pid: p.pid,
                     working_set_kb: p.working_set_kb,
                     private_kb: p.private_kb,
-                    // A service from before the field sends 0, as for a VM that maps nothing.
-                    mapped_kb: p.mapped_kb.min(p.working_set_kb),
                     private_working_set_kb: p
                         .private_working_set_known
                         .then_some(p.private_working_set_kb.min(p.working_set_kb)),
-                    section_kb: p
-                        .section_kb
-                        .min(p.working_set_kb.saturating_sub(p.mapped_kb)),
                 })
             })
             .collect(),
+        breakdown: memory.breakdown.unwrap_or_default(),
     }
 }
 
@@ -1328,18 +1108,14 @@ pub fn summary_lines(
         .filter(|(_, state)| *state != SessionState::Stopped)
         .filter_map(|(user, _)| {
             let android = androids.android(&user).ok()?;
-            let vm_id = android.vm_id();
-            let snapshot = MemorySnapshot {
-                guest: android.guest_memory(),
-                host: host.processes(&user, vm_id.as_deref()),
-            };
+            let snapshot = MemorySnapshot::of(&user, &*android, host);
             Some(format!("{user}: {}", snapshot.summary_line()))
         })
         .collect()
 }
 
 /// Logs the memory of every running user's Android each time `moments` rings, until `stop` is
-/// set: on the host, the VM and window processes, and in the guest, what it last reported
+/// set: on the host, Android's and DSA's processes, and in the guest, what it last reported
 /// ([`summary_lines`]). The service rings it at [`LOG_MOMENTS`]
 /// ([`crate::power::PowerHub::ring_on_memory_moments`]). Each line is written to the service's
 /// log (standard error) after `build`. It runs on a thread of its own and sleeps between lines
@@ -2064,8 +1840,8 @@ mod tests {
     struct NoProcesses;
 
     impl HostMemory for NoProcesses {
-        fn processes(&self, _: &str, _: Option<&str>) -> Vec<HostProcessMemory> {
-            Vec::new()
+        fn measure(&self, _: &str, _: Option<&str>) -> (Vec<HostProcessMemory>, Option<Shared>) {
+            (Vec::new(), None)
         }
     }
 

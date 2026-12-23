@@ -101,4 +101,36 @@ impl Owners {
             .filter(|&at| self.word(at, 0).load(Ordering::Acquire) == space)
             .collect()
     }
+
+    /// Writes to `pages` where the first pages from byte `from` on are, in order, whose bytes are
+    /// in the memory of a process, whichever, and returns how many: with fewer than there is room
+    /// for, there are no more.
+    pub fn away_from(&self, from: u64, pages: &mut [u64]) -> usize {
+        let end = (self.entries.len() / ENTRY) as u64;
+        let (mut page, mut count) = (from.div_ceil(PAGE), 0);
+        while page < end && count < pages.len() {
+            if !self.written[(page / PART) as usize].load(Ordering::Relaxed) {
+                page = (page / PART + 1) * PART;
+                continue;
+            }
+            if self.is_away(page * PAGE) {
+                pages[count] = page * PAGE;
+                count += 1;
+            }
+            page += 1;
+        }
+        count
+    }
+
+    /// How many bytes of the `length` from `at` are in the memory of a process.
+    pub fn away_in(&self, at: u64, length: u64) -> u64 {
+        (at / PAGE..(at + length).div_ceil(PAGE))
+            .filter(|page| self.is_away(page * PAGE))
+            .count() as u64
+            * PAGE
+    }
+
+    fn is_away(&self, at: u64) -> bool {
+        matches!(self.of(at), Owner::Space { .. })
+    }
 }

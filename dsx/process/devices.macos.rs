@@ -40,6 +40,9 @@ pub struct Names {
     /// The Unix socket of the host's service that is told where the guest's programs listen for
     /// connections.
     pub listening_ports: Option<String>,
+    /// The Unix socket of the host's service that asks what the guest's memory is, when the
+    /// user's memory is counted.
+    pub kernel_memory: Option<String>,
 }
 
 impl Default for Names {
@@ -49,6 +52,7 @@ impl Default for Names {
             product: "Desktop Subsystem".to_owned(),
             app_audio: None,
             listening_ports: None,
+            kernel_memory: None,
         }
     }
 }

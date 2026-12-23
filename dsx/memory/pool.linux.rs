@@ -487,13 +487,18 @@ impl Section {
         None
     }
 
-    pub(crate) fn committed_pieces(&self) -> Vec<u64> {
-        Vec::new()
+    /// The file is memory alone, so its blocks are the pages it has: those written or read and
+    /// not given back since.
+    pub(crate) fn taken(&self) -> Option<u64> {
+        // SAFETY: the structure is plain data, and zero is a valid value of it.
+        let mut about: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: the descriptor is the pool's own, and `about` is room for the answer.
+        (unsafe { libc::fstat(self.file.as_raw_fd(), &mut about) } == 0)
+            .then_some(about.st_blocks as u64 * 512)
     }
 
-    /// Where this process shows pages of the pool: all of it, from the pool's file.
-    pub(crate) fn shown_parts(&self) -> Vec<(u64, u64)> {
-        vec![(0, self.len as u64)]
+    pub(crate) fn committed_pieces(&self) -> Vec<u64> {
+        Vec::new()
     }
 
     pub(crate) fn shut(&self, at: u64, len: u64, shut: bool) -> Result<()> {

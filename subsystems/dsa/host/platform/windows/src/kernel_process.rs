@@ -98,10 +98,9 @@ const SHARES: &str = "shares";
 
 pub use dsa_host_core::kernel_launch::KernelFolder;
 
-/// The service's channel to the kernel's process that asks, when the user's memory is counted,
-/// where the kernel's process and the guest's processes show memory they share, so that each
-/// such page is counted once.
-pub const MEMORY_VIEWS: &str = "memory-views";
+/// The service's channel to the kernel's process that asks what Android's memory is, when the
+/// user's memory is counted.
+pub const KERNEL_MEMORY: &str = "kernel-memory";
 
 /// The guest one start boots: its kernel and command line, and the memory and processors it
 /// sees.
@@ -342,10 +341,10 @@ fn arguments(
             "--listening-ports",
             crate::pipe::pipe_path(&pipe_name(id, LISTENING_PORTS)),
         ),
-        // Where the memory the guest's processes share is shown, asked when memory is counted.
+        // What Android's memory is, asked when memory is counted.
         (
-            "--memory-views",
-            crate::pipe::pipe_path(&pipe_name(id, MEMORY_VIEWS)),
+            "--kernel-memory",
+            crate::pipe::pipe_path(&pipe_name(id, KERNEL_MEMORY)),
         ),
     ];
     dsa_host_core::kernel_launch::arguments(&KernelStart {

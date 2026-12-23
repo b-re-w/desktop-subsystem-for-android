@@ -47,13 +47,14 @@ use crate::kernel_link::{place, Form, KernelProcess};
 pub const KERNEL_CONTAINER: &str = "dsa-kernel";
 
 /// What the service itself serves, each as a device of the guest, and in which form.
-pub const SERVICE_DEVICES: [(&str, Form); 6] = [
+pub const SERVICE_DEVICES: [(&str, Form); 7] = [
     (device::CONTROL, Form::Messages),
     (device::LOG, Form::Messages),
     (device::KEYMINT, Form::Messages),
     (device::ADB, Form::Bytes),
     (APP_AUDIO, Form::Messages),
     (LISTENING_PORTS, Form::Messages),
+    (KERNEL_MEMORY, Form::Messages),
 ];
 
 /// The service's channel to the kernel's process that says which app each output of Android's
@@ -64,9 +65,13 @@ pub const APP_AUDIO: &str = "app-audio";
 /// connections, each time that changes.
 pub const LISTENING_PORTS: &str = "listening-ports";
 
+/// The service's channel to the kernel's process that asks what Android's memory is, when the
+/// user's memory is counted.
+pub const KERNEL_MEMORY: &str = "kernel-memory";
+
 /// Those of [`SERVICE_DEVICES`] that the kernel's process itself connects to: a name it is given,
 /// not a device of the guest.
-const CHANNELS: [&str; 2] = [APP_AUDIO, LISTENING_PORTS];
+const CHANNELS: [&str; 3] = [APP_AUDIO, LISTENING_PORTS, KERNEL_MEMORY];
 
 /// The renderer's devices of the guest, with the port a VM's guest reaches each on.
 pub const GRAPHICS_DEVICES: [(&str, u32); 2] = [
@@ -341,6 +346,10 @@ pub fn names(service: &Path) -> Vec<(&'static str, String)> {
         (
             "--listening-ports",
             place(service, LISTENING_PORTS).display().to_string(),
+        ),
+        (
+            "--kernel-memory",
+            place(service, KERNEL_MEMORY).display().to_string(),
         ),
     ]
 }

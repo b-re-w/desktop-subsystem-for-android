@@ -181,11 +181,8 @@ pub trait Process: Send + Sync + 'static {
         self.settle()
     }
 
-    /// The host's number of the process, 0 when the host gives none.
-    #[cfg(feature = "settle-dump")]
-    fn host_id(&self) -> u32 {
-        0
-    }
+    /// The host's number of the process.
+    fn host_id(&self) -> u32;
 
     /// Asks the thread that said `place` in its [`Request::Start`] to leave its code. Its
     /// request is the news that it did.
@@ -261,12 +258,6 @@ pub trait Process: Send + Sync + 'static {
     /// the pipe they go over ([`Spaces::proxy`]).
     fn proxy(&self) -> std::io::Result<usize> {
         Err(std::io::ErrorKind::Unsupported.into())
-    }
-
-    /// The host's number of the process, and where the process says it shows the kernel's
-    /// memory and host files (`dsx_memory::views`), asked now.
-    fn views(&self) -> (u32, std::io::Result<Vec<dsx_memory::views::View>>) {
-        (0, Err(std::io::ErrorKind::Unsupported.into()))
     }
 
     /// A handle of the kernel's process to what the process has as `handle`.
@@ -751,24 +742,33 @@ impl<H: Host> Guests<H> {
         held
     }
 
-    /// Each guest process's host number and where it shows the kernel's memory and host files
-    /// now, as it says when asked (`dsx_memory::views`), or why it could not say (it is
-    /// ending).
-    pub fn views(&self) -> Vec<(u32, std::io::Result<Vec<dsx_memory::views::View>>)> {
-        let spaces: Vec<Arc<Mutex<Space<H>>>> = self.held().spaces.values().cloned().collect();
-        let mut asked = std::collections::BTreeSet::new();
-        // Each is asked outside every lock: its answer comes from another process.
-        let mut answers = Vec::new();
-        for space in spaces {
-            let Some(guest) = locked(&space).guest.clone() else {
-                continue;
-            };
-            // Threads of one process share its space, and spaces may share a process.
-            if asked.insert(Arc::as_ptr(&guest) as *const () as usize) {
-                answers.push(guest.views());
-            }
-        }
-        answers
+    /// The host's number of the process that runs each space, by the space. One the kernel made
+    /// and has not run yet has none.
+    pub fn host_ids(&self) -> BTreeMap<u64, u32> {
+        let spaces: Vec<(u64, Arc<Mutex<Space<H>>>)> = (self.held().spaces.iter())
+            .map(|(&number, space)| (number, space.clone()))
+            .collect();
+        (spaces.into_iter())
+            .filter_map(|(number, space)| {
+                let guest = locked(&space).guest.clone()?;
+                Some((number, guest.host_id()))
+            })
+            .collect()
+    }
+
+    /// How many bytes of the host's memory the kernel's memory takes, each page once however many
+    /// processes show it: what the pool takes ([`Pool::taken`]) without the pages whose bytes are
+    /// in the memory of the process that uses them, where the host counts them. `None` where the
+    /// pool cannot say.
+    ///
+    /// It reads the entry of each page of the pieces that are there and holds nothing that a
+    /// guest's fault waits for.
+    pub fn taken(&self) -> Option<u64> {
+        let (memory, owners) = (self.memory.get()?, self.owners.get()?);
+        let away: u64 = (memory.pieces().into_iter())
+            .map(|at| owners.away_in(at, VIEW.min(memory.len() - at)))
+            .sum();
+        Some(memory.taken()?.saturating_sub(away))
     }
 
     fn held(&self) -> MutexGuard<'_, Held<H>> {
@@ -2677,6 +2677,10 @@ mod tests {
 
         fn settle(&self) -> bool {
             false
+        }
+
+        fn host_id(&self) -> u32 {
+            0
         }
 
         fn stop(&self, _place: u32) {}
