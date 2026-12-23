@@ -182,10 +182,10 @@ impl Window {
     }
 
     /// Has the `len` bytes from `at` of the window's own memory ([`Window::own`]) be there to be
-    /// used: zeros, or what is in them already. Linux and macOS have them there at once.
+    /// used: zeros, or what is in them already. Linux has them there at once.
     pub fn commit(&self, at: u64, len: u64) -> Result<()> {
         self.check_own(at, len)?;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         self.host.commit(at, len)?;
         Ok(())
     }

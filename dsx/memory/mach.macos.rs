@@ -296,7 +296,8 @@ pub(crate) unsafe fn nothing_at(at: *mut u8, len: u64) -> Result<()> {
 ///
 /// `MADV_FREE_REUSABLE`, which would take them out of the footprint at once, does nothing and
 /// reports success for memory whose pages are counted for the task that owns them
-/// ([`LEDGER_TAGGED`]).
+/// ([`LEDGER_TAGGED`]). Memory that is one mapping of its own goes back at once when the mapping
+/// does ([`own_page`]).
 ///
 /// # Safety
 ///
@@ -316,6 +317,39 @@ pub(crate) unsafe fn give_back(at: *mut u8, len: u64) -> Result<()> {
     }
     // SAFETY: the caller's contract; the pages are zeros, which the host may drop.
     if unsafe { libc::madvise(at.cast(), len as usize, libc::MADV_FREE) } != 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Has the host page at `at`, the page number `page` of a range of such pages, be memory of this
+/// process's own that nothing has touched, in place of what was there. The host does both as one:
+/// who reads the page meanwhile reads what was there or zeros.
+///
+/// The host frees the pages of anonymous memory only with the last mapping of the object they are
+/// in, and the pages it maps at once or next to each other are one object. So each page is mapped by
+/// itself, and tagged unlike its neighbours, which keeps the host from joining them: mapping it
+/// again frees the memory in it there and then.
+///
+/// # Safety
+///
+/// The host page at `at` is the caller's to replace.
+pub(crate) unsafe fn own_page(at: *mut u8, page: u64) -> Result<()> {
+    /// The first of the tags the host leaves to programs (`VM_MEMORY_APPLICATION_SPECIFIC_1`).
+    const TAG: libc::c_int = 240;
+    let tag = (TAG + (page % 2) as libc::c_int) << 24;
+    // SAFETY: the caller's contract. For memory of no file the descriptor is the mapping's tag.
+    let made = unsafe {
+        libc::mmap(
+            at.cast(),
+            host_page() as usize,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED,
+            tag,
+            0,
+        )
+    };
+    if made == libc::MAP_FAILED {
         return Err(Error::last_os_error());
     }
     Ok(())
