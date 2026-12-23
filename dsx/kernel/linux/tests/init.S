@@ -328,6 +328,7 @@
 #define TIME_LAST	8
 #define TIME_BEFORE	16
 #define TIME_WORD	24		/* a futex, which stays 0 */
+#define TIME_ALONE	32		/* another, which nobody wakes */
 /* The thirty-second check: how many elements the map gets, and the bytes of each. */
 #define LARGE_ELEMENTS	64
 #define LARGE_SIZE	4000
@@ -4537,7 +4538,12 @@ render_done:
 	call	await
 	movl	$116, %ebx
 	cmpl	$0x700, %eax
-	jne	check_failed
+	je	1f
+	/* Which step it was: 116 and what the process ended with, or 116 when a signal ended it. */
+	shrl	$8, %eax
+	addl	%eax, %ebx
+	jmp	check_failed
+1:
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	time_agrees(%rip), %rsi
@@ -7905,8 +7911,8 @@ time_mover:
 	jmp	time_child_ends
 
 /*
- * Waits on the futex at TIME_WORD of the page at r13 until rax nanoseconds of the process's own
- * monotonic clock, and leaves what the call returned in rax.
+ * Waits on the futex at rdi until rax nanoseconds of the process's own monotonic clock, and leaves
+ * what the call returned in rax.
  */
 time_waits:
 	subq	$24, %rsp
@@ -7916,7 +7922,6 @@ time_waits:
 	movq	%rax, (%rsp)
 	movq	%rdx, 8(%rsp)
 	movl	$202, %eax		/* futex */
-	leaq	TIME_WORD(%r13), %rdi
 	movl	$FUTEX_WAIT_BITSET, %esi
 	xorl	%edx, %edx
 	movq	%rsp, %r10
@@ -7979,6 +7984,7 @@ time_namespace:
 	call	time_inside
 	leaq	10000000(%rax), %r15
 	movq	%r15, %rax
+	leaq	TIME_ALONE(%r13), %rdi
 	call	time_waits
 	cmpq	$-110, %rax		/* ETIMEDOUT */
 	jne	time_child_ends
@@ -7989,6 +7995,7 @@ time_namespace:
 	call	time_inside
 	movabsq	$60000000000, %rcx
 	addq	%rcx, %rax
+	leaq	TIME_WORD(%r13), %rdi
 	call	time_waits
 	testq	%rax, %rax
 	jnz	time_child_ends
