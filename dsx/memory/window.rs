@@ -200,9 +200,10 @@ impl Window {
             .is_some_and(|at| self.commit(at - at % PAGE, PAGE).is_ok())
     }
 
-    /// Gives the host back the `len` bytes from `at` of the window's own memory, and what it
-    /// promised for them. What was in them is lost. They are to be committed again before they
-    /// are used, and read as zeros then, or as they were.
+    /// Gives the host back the memory of the `len` bytes from `at` of the window's own memory, which
+    /// are committed. What was in them is lost: they read as zeros then, or as they were, and take
+    /// memory again once they are written. Where the host counts what it promised, it still does:
+    /// taking that back would have a thread that reads them at that moment fail.
     pub fn discard(&self, at: u64, len: u64) -> Result<()> {
         self.check_own(at, len)?;
         self.host.discard(at, len)

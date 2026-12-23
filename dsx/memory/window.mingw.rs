@@ -7,8 +7,8 @@ use std::io::{Error, Result};
 use std::sync::Mutex;
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_INVALID_ADDRESS, HANDLE};
 use windows_sys::Win32::System::Memory::{
-    MapViewOfFile3, UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2, VirtualFree,
-    MEMORY_MAPPED_VIEW_ADDRESS, MEM_COMMIT, MEM_DECOMMIT, MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE,
+    DiscardVirtualMemory, MapViewOfFile3, UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2,
+    VirtualFree, MEMORY_MAPPED_VIEW_ADDRESS, MEM_COMMIT, MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE,
     MEM_REPLACE_PLACEHOLDER, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, PAGE_EXECUTE_READ,
     PAGE_EXECUTE_READWRITE, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE,
 };
@@ -250,16 +250,11 @@ impl Range {
         }
         // SAFETY: the range is in the window's own memory, as `Window` checked, and the caller
         // has no use for what is in it.
-        let gone = unsafe {
-            VirtualFree(
-                self.base.add(at as usize).cast(),
-                len as usize,
-                MEM_DECOMMIT,
-            )
-        };
-        match gone {
-            0 => Err(Error::last_os_error()),
-            _ => Ok(()),
+        let error =
+            unsafe { DiscardVirtualMemory(self.base.add(at as usize).cast(), len as usize) };
+        match error {
+            0 => Ok(()),
+            _ => Err(Error::from_raw_os_error(error as i32)),
         }
     }
 

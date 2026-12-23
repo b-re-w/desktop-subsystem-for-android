@@ -810,10 +810,11 @@ struct hosted_host {
 	 * from `address`, between vmalloc_start and vmalloc_end and where nothing is mapped, addresses of
 	 * such memory. The kernel calls it once, before it maps anything. No memory is there yet, and the
 	 * host sets nothing aside: kernel_commit has `length` bytes from `address` be there, zeros where
-	 * they were not, and kernel_free gives `length` bytes back with what is in them. The kernel
-	 * commits them again before it uses them. A touch of what is not there works too, with what
-	 * memory_ready says of that. Where memory_ready is NULL all of it is there from kernel_own on, and
-	 * what was given back reads as zeros or as it was. Each returns 0 when the host could not.
+	 * they were not. What is there stays there. kernel_free gives back the memory of `length` bytes that
+	 * are there, and what is in them with it: they read as zeros then, or as they were, and take memory
+	 * again once they are written. A touch of what was never there works too, with what memory_ready
+	 * says of that. Where memory_ready is NULL all of it is there from kernel_own on. Each returns 0
+	 * when the host could not.
 	 */
 	unsigned long (*kernel_own)(unsigned long address, unsigned long length);
 	unsigned long (*kernel_commit)(unsigned long address, unsigned long length);

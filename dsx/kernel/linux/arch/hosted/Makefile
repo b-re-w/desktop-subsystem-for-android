@@ -91,10 +91,16 @@ LDFLAGS_vmlinux += --wrap=alloc_large_system_hash
 
 # The records of the kernel's pages are there only for pages in use, in mm/records.c: it hears of
 # the memory the start hands to the allocator, of the blocks the allocator splits, and of who walks
-# memory in order.
+# memory in order or isolates a part of it.
 LDFLAGS_vmlinux += --wrap=memblock_free_all --wrap=memblock_free_pages \
 		   --wrap=reserve_bootmem_region --wrap=__set_page_guard \
-		   --wrap=pfn_to_online_page --wrap=try_to_compact_pages
+		   --wrap=pfn_to_online_page
+ifdef CONFIG_MEMORY_ISOLATION
+LDFLAGS_vmlinux += --wrap=start_isolate_page_range
+endif
+ifdef CONFIG_MEMORY_HOTREMOVE
+LDFLAGS_vmlinux += --wrap=offline_pages
+endif
 
 # Free blocks that page reporting takes off the allocator's lists, and puts back, are counted in
 # mm/report.c, so that an allocation which finds no memory waits for them.

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 /*
  * The kernel has all its memory from the start, and the records of a free block of it go back
- * to the host: the host takes them, and an allocation then finds records that say the pages
- * are new, whatever the host left in them. The tables the kernel makes once for all its memory
+ * to the host: the host takes their memory, a walk through them finds no page it can use, and an
+ * allocation then finds records that say the pages are new, whatever the host left in them. The tables the kernel makes once for all its memory
  * do not grow with it past a few MiB.
  */
 
@@ -16,6 +16,27 @@
 #include <asm/host.h>
 #include <asm/records.h>
 
+/*
+ * Looks at every record of every page block that a walk of memory is let into, as the kernel's own
+ * walks do, and says how many blocks were kept from it. A record that is not there ends the kernel.
+ */
+static unsigned long __init walk(void)
+{
+	unsigned long pfn, at, kept = 0;
+	struct page *page;
+
+	for (pfn = 0; pfn < max_pfn; pfn += pageblock_nr_pages) {
+		page = pfn_to_online_page(pfn);
+		if (!page) {
+			kept++;
+			continue;
+		}
+		for (at = 0; at < pageblock_nr_pages; at++)
+			(void)READ_ONCE(page[at].page_type);
+	}
+	return kept;
+}
+
 static int __init records_test(void)
 {
 	unsigned int order = MAX_PAGE_ORDER;
@@ -23,7 +44,7 @@ static int __init records_test(void)
 	/* All but the record page the first record is in. */
 	unsigned long wanted = ((count * sizeof(struct page)) >> PAGE_SHIFT) - 1;
 	long given;
-	unsigned long wrong = 0, there, i;
+	unsigned long wrong = 0, there, kept, i;
 	unsigned long all = PFN_DOWN(hosted_host->memory_size);
 	struct page *page;
 	bool failed = false;
@@ -50,7 +71,11 @@ static int __init records_test(void)
 	given = hosted_records_give_back(page, order);
 	if (given != wanted)
 		failed = true;
-	hosted_records_commit(page_to_pfn(page), count);
+	/* They can still be read, and are of no page that anyone could use. */
+	for (i = 1; i < count; i++)
+		if (PageBuddy(page + i) || PageLRU(page + i) || PageReserved(page + i) ||
+		    PageCompound(page + i) || page_ref_count(page + i))
+			wrong++;
 	/* What the host may have left in them: zeros. */
 	memset(page + 1, 0, (count - 1) * sizeof(struct page));
 	hosted_records_ready(page, order);
@@ -61,11 +86,15 @@ static int __init records_test(void)
 	if (wrong)
 		failed = true;
 	__free_pages(page, order);
+	/* Most of the memory was never used, and its records are not there. */
+	kept = walk();
+	if (hosted_host->memory_ready ? kept < max_pfn / pageblock_nr_pages / 2 : kept)
+		failed = true;
 	if (!hosted_tables_size || hosted_tables_size > 8 * SZ_1M)
 		failed = true;
-	pr_info("hosted_memory: %s: %lu of %lu pages at the start, %lu record pages there, %ld of %lu given back, %lu records wrong, %lu bytes of tables\n",
+	pr_info("hosted_memory: %s: %lu of %lu pages at the start, %lu record pages there, %ld of %lu given back, %lu records wrong, %lu page blocks never used, %lu bytes of tables\n",
 		failed ? "FAILED" : "PASSED", max_pfn, all, there, given, wanted, wrong,
-		hosted_tables_size);
+		kept, hosted_tables_size);
 	return 0;
 }
 late_initcall(records_test);

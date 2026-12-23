@@ -77,13 +77,16 @@ fn nfr1_a_windows_own_memory_is_the_hosts_again_once_it_is_given_back() {
     window.discard(64 * PAGE, USED - 64 * PAGE).unwrap();
     let after = held();
     assert!(
-        after.0 < reserved.0 + 4 * MIB && after.1 < reserved.1 + 4 * MIB,
+        after.0 < reserved.0 + 4 * MIB,
         "the host still holds what was given back: {reserved:?}, {used:?}, then {after:?}"
     );
     // SAFETY: as above.
     assert_eq!(unsafe { byte(63).read_volatile() }, 5);
 
-    window.commit(64 * PAGE, 64 * PAGE).unwrap();
+    // Who still looks at what went back reads it, and what is written there is there.
+    // SAFETY: as above.
+    let read = unsafe { byte(65).read_volatile() };
+    assert!(read == 0 || read == 5, "{read}");
     // SAFETY: as above.
     unsafe {
         byte(64).write_volatile(7);

@@ -2087,7 +2087,8 @@ fn kernel_commit(address: u64, length: u64) -> u64 {
         let calls = CALLS.fetch_add(1, Ordering::Relaxed) + 1;
         let pages = length / dsx_memory::PAGE;
         let pages = PAGES.fetch_add(pages, Ordering::Relaxed) + pages;
-        if calls % 1024 == 0 {
+        // Nearly every call is for the records of 4 MiB of memory used for the first time.
+        if calls % 64 == 0 {
             eprintln!("host pages committed for the kernel's records: {pages} in {calls} calls");
         }
     }

@@ -563,10 +563,10 @@ fn nfr1_memory_the_kernel_frees_goes_back_to_the_host() {
 fn nfr1_memory_at_the_kernels_own_addresses_is_there_when_it_asks_and_goes_back() {
     let _alone = alone();
     // Has half of where its own mappings go be memory of the host's, has the page at 0x1000 in it
-    // be there, writes 8 to it, gives it back, has it be there again and writes 2 to it. It halts
-    // with the answer of each of the four calls, a bit each from the first on, and with what it
-    // reads in the 4 bits below them. When one of the first two is refused it halts with the
-    // answers so far, before it writes where nothing is.
+    // be there, writes 8 to it, gives it back, and without asking again reads it, clears it and
+    // writes 2 to it. It halts with the answer of each of the three calls, a bit each from the
+    // first on, and with what it reads in the 4 bits below them. When one of the first two is
+    // refused it halts with the answers so far, before it writes where nothing is.
     let code = [
         0x48, 0x83, 0xec, 0x08, // sub rsp, 8
         0x48, 0x89, 0xfb, // mov rbx, rdi
@@ -582,17 +582,14 @@ fn nfr1_memory_at_the_kernels_own_addresses_is_there_when_it_asks_and_goes_back(
         0xff, 0x93, 0x00, 0x05, 0x00, 0x00, // call [rbx + 1280]: kernel_commit
         0x46, 0x8d, 0x34, 0x70, // lea r14d, [rax + r14 * 2]
         0x41, 0x83, 0xfe, 3, // cmp r14d, 3
-        0x75, 54, // jne to the halt
+        0x75, 41, // jne to the halt
         0x41, 0xc6, 0x45, 0x00, 8, // mov byte [r13], 8
         0x4c, 0x89, 0xef, // mov rdi, r13
         0xbe, 0x00, 0x10, 0x00, 0x00, // mov esi, 0x1000
         0xff, 0x93, 0x08, 0x05, 0x00, 0x00, // call [rbx + 1288]: kernel_free
         0x46, 0x8d, 0x34, 0x70, // lea r14d, [rax + r14 * 2]
-        0x4c, 0x89, 0xef, // mov rdi, r13
-        0xbe, 0x00, 0x10, 0x00, 0x00, // mov esi, 0x1000
-        0xff, 0x93, 0x00, 0x05, 0x00, 0x00, // call [rbx + 1280]: kernel_commit
-        0x46, 0x8d, 0x34, 0x70, // lea r14d, [rax + r14 * 2]
-        0x41, 0xc6, 0x45, 0x00, 2, // mov byte [r13], 2
+        0x41, 0x80, 0x65, 0x00, 0x00, // and byte [r13], 0
+        0x41, 0x80, 0x4d, 0x00, 2, // or byte [r13], 2
         0x41, 0xc1, 0xe6, 4, // shl r14d, 4
         0x45, 0x0a, 0x75, 0x00, // or r14b, [r13]
         0x44, 0x89, 0xf7, // mov edi, r14d
@@ -600,7 +597,7 @@ fn nfr1_memory_at_the_kernels_own_addresses_is_there_when_it_asks_and_goes_back(
         0x0f, 0x0b, // ud2
     ];
     let ended = run(&image_of(&code), &options(), &mut |_| {}).unwrap();
-    assert_eq!(ended, Ended::Halted(0b1111 << 4 | 2));
+    assert_eq!(ended, Ended::Halted(0b111 << 4 | 2));
 }
 
 #[test]

@@ -23,7 +23,6 @@
 #include <linux/notifier.h>
 #include <linux/oom.h>
 #include <linux/page_reporting.h>
-#include <linux/rcupdate.h>
 #include <linux/sched.h>
 #include <linux/scatterlist.h>
 #include <linux/sizes.h>
@@ -123,23 +122,15 @@ static int give_back(struct page_reporting_dev_info *info, struct scatterlist *l
 {
 	struct scatterlist *one;
 	unsigned int at;
-	bool settle = false;
-	int error = 0;
 
 	hold_first(list, count);
 	/* Pages the host kept are offered again when more are freed. */
 	for_each_sg(list, one, count, at) {
 		if (!hosted_host->memory_free(sg_phys(one), one->length))
 			return -EIO;
-		settle |= hosted_records_settle(sg_page(one), get_order(one->length));
+		hosted_records_give_back(sg_page(one), get_order(one->length));
 	}
-	/* Who found one of the pages just before it was freed may still look at its record. */
-	if (settle)
-		synchronize_rcu();
-	for_each_sg(list, one, count, at)
-		if (hosted_records_give_back(sg_page(one), get_order(one->length)) < 0)
-			error = -EBUSY;
-	return error;
+	return 0;
 }
 
 /*
@@ -178,6 +169,7 @@ void __wrap___putback_isolated_page(struct page *page, unsigned int order, int m
 	__real___putback_isolated_page(page, order, mt);
 	if (!reporting_now())
 		return;
+	hosted_records_put_back(page);
 	atomic_long_sub(1L << order, &held);
 	/* Whoever sees the block in `returned` sees it gone from `held` (wait_for_reported()). */
 	smp_mb__after_atomic();
@@ -227,6 +219,8 @@ static int __init reporting_start(void)
 	error = page_reporting_register(&reporting);
 	if (error)
 		unregister_oom_notifier(&reported_back);
+	else
+		hosted_records_unused_told();
 	return error;
 }
 late_initcall(reporting_start);
