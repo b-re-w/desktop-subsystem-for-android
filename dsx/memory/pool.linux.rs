@@ -19,6 +19,36 @@ fn shown_word(file: u32, from: u64) -> u64 {
     ((u64::from(file) + 1) << 32) | (from / VIEW)
 }
 
+/// A new file of `len` bytes of zeros that exists only in memory and has no name, for pieces the
+/// pool lends (`Pool::lend`): this process's own descriptor of it, and one to give away, which
+/// only reads unless `write` says so. It takes memory only for the pages that are touched.
+pub(crate) fn lent_file(len: u64, write: bool) -> Result<(OwnedFd, OwnedFd)> {
+    // SAFETY: a name that ends in a zero byte, and plain flags.
+    let file = unsafe { libc::memfd_create(c"lent".as_ptr(), libc::MFD_CLOEXEC) };
+    if file < 0 {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: a descriptor made above that nothing else owns.
+    let file = unsafe { OwnedFd::from_raw_fd(file) };
+    // SAFETY: the file made above.
+    if unsafe { libc::ftruncate(file.as_raw_fd(), len as libc::off_t) } != 0 {
+        return Err(Error::last_os_error());
+    }
+    if write {
+        let given = file.try_clone()?;
+        return Ok((file, given));
+    }
+    // A descriptor of the same file that may not write: opened anew, for reading.
+    let path = format!("/proc/self/fd/{}\0", file.as_raw_fd());
+    // SAFETY: a path that ends in a zero byte, and plain flags.
+    let reads = unsafe { libc::open(path.as_ptr().cast(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    if reads < 0 {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: a descriptor made above that nothing else owns.
+    Ok((file, unsafe { OwnedFd::from_raw_fd(reads) }))
+}
+
 pub(crate) struct Section {
     file: libc::c_int,
     view: *mut u8,

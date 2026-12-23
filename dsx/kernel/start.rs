@@ -537,21 +537,14 @@ fn lend(memory: &Arc<Pool>) -> Option<crate::links::lent::Lend> {
 /// the host in another process: they move into a file of their own, which the kernel's process
 /// maps where they were, and the program is given a descriptor of that file with only the access
 /// it takes. Nothing else of the kernel's memory is in that file.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn lend(memory: &Arc<Pool>) -> Option<crate::links::lent::Lend> {
-    use std::os::fd::AsFd;
+    use crate::links::lent::{lend_file, Access};
     let memory = Arc::clone(memory);
     Some(Box::new(move |pieces, access| {
-        let file = memory.lend(pieces)?;
-        crate::links::lent::lend_file(file.as_fd(), pieces.len(), access)
+        let file = memory.lend(pieces, access == Access::Write)?;
+        Ok(lend_file(file, pieces.len()))
     }))
-}
-
-/// On this host no program takes the memory of a connection: what the guest shares goes in the
-/// connection's messages.
-#[cfg(not(any(windows, target_os = "linux")))]
-fn lend(_memory: &Arc<Pool>) -> Option<crate::links::lent::Lend> {
-    None
 }
 
 /// The interrupt that tells the kernel to ask for the host's addresses again. Its first processor
@@ -2012,7 +2005,7 @@ fn memory_retire(at: u64, length: u64) {
     // A piece that was lent is the pool's again, and the file it was in goes once every guest
     // process has let go of it: its descriptor's number is how they know it. Any other piece's
     // pages go back to the host, and read as zeros.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
         let Ok(gone) = mapped.memory.retire(at, length) else {
@@ -2025,9 +2018,6 @@ fn memory_retire(at: u64, length: u64) {
         }
         drop(gone);
     }
-    // No piece is lent on another host: the pages go back to it, and read as zeros.
-    #[cfg(not(any(windows, target_os = "linux")))]
-    let _ = mapped.memory.discard(at, length);
 }
 }
 

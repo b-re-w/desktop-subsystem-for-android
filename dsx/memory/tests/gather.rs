@@ -1,5 +1,5 @@
 //! Pieces of a pool side by side: the memory a guest shares with a device of the host.
-#![cfg(any(windows, target_os = "linux"))]
+#![cfg(any(windows, unix))]
 
 use dsx_memory::{Gathered, Pool, VIEW};
 
@@ -148,5 +148,65 @@ fn nfr1_lent_pieces_say_where_they_are_in_the_kernels_memory() {
     assert!(
         Gathered::of_sections(&[first], &[], false).is_err(),
         "a place for each piece"
+    );
+}
+
+/// Pieces the pool lent are one file of the host's own: the pool, a view of the pieces, a window
+/// and whoever is given the file have the same memory, and the pool has its own again, of zeros,
+/// once they are retired.
+#[cfg(unix)]
+#[test]
+fn pr7_lent_pieces_are_the_same_memory_wherever_they_are_shown() {
+    use dsx_memory::{Access, Window};
+    use std::os::fd::AsFd;
+    let pool = Pool::create(4 * VIEW).unwrap();
+    pool.commit(0, 4 * VIEW).unwrap();
+    pool.write(2 * VIEW, &[22]).unwrap();
+    pool.write(3 * VIEW, &[33]).unwrap();
+    assert!(pool.lend(&[VIEW / 2], true).is_err(), "only whole pieces");
+    let file = pool.lend(&[3 * VIEW, VIEW], true).unwrap();
+    let given = Gathered::of_file(file.as_fd(), 2 * VIEW as usize, true).unwrap();
+    drop(file);
+    let gathered = Gathered::new(&pool, &[VIEW, 2 * VIEW, 3 * VIEW]).unwrap();
+    let window = Window::reserve(4 * VIEW).unwrap();
+    let write = Access {
+        read: true,
+        write: true,
+        execute: false,
+    };
+    window.show(0, &pool, 0, 4 * VIEW, write).unwrap();
+    let mut byte = [9];
+    pool.read(3 * VIEW, &mut byte).unwrap();
+    assert_eq!(byte, [0], "a lent piece reads as zeros");
+    // SAFETY: inside the views, which live as long as the test.
+    unsafe {
+        given.as_ptr().add(5).write_volatile(55);
+        assert_eq!(pool.address(3 * VIEW + 5).read_volatile(), 55);
+        let third = 2 * VIEW as usize;
+        assert_eq!(gathered.as_ptr().add(third + 5).read_volatile(), 55);
+        let shown = window.address().add(3 * VIEW as usize + 5);
+        assert_eq!(shown.read_volatile(), 55);
+        // The piece between them is the pool's own still.
+        assert_eq!(
+            gathered.as_ptr().add(VIEW as usize).read_volatile(),
+            22,
+            "a piece that is not lent"
+        );
+    }
+    // The kernel's own marks of its pages leave a lent piece as it is.
+    pool.commit(3 * VIEW, VIEW).unwrap();
+    pool.read(3 * VIEW + 5, &mut byte).unwrap();
+    assert_eq!(byte, [55]);
+    let gone = pool.retire(VIEW, 3 * VIEW).unwrap();
+    assert_eq!(gone.len(), 1, "no piece is in the file any more");
+    pool.commit(3 * VIEW, VIEW).unwrap();
+    pool.read(3 * VIEW + 5, &mut byte).unwrap();
+    assert_eq!(byte, [0], "the pool's memory there is new");
+    pool.write(3 * VIEW + 5, &[66]).unwrap();
+    // SAFETY: as above.
+    assert_eq!(
+        unsafe { given.as_ptr().add(5).read_volatile() },
+        55,
+        "the holder keeps what was there"
     );
 }

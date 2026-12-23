@@ -7,8 +7,8 @@ use crate::{Pool, VIEW};
 use std::io::{Error, Result};
 
 pub(super) struct View {
-    base: *mut u8,
-    len: usize,
+    pub(super) base: *mut u8,
+    pub(super) len: usize,
 }
 
 // SAFETY: the view is raw memory reached through pointers its users answer for.
@@ -43,6 +43,7 @@ impl View {
         for (index, &at) in pieces.iter().enumerate() {
             // A piece the pool lent is mapped from the file that holds it now.
             let (_, file, from) = pool.sources(at, VIEW)[0];
+            let file = file.unwrap_or(pool.handle() as u32);
             // SAFETY: one piece of the range made above; the descriptor is open while this
             // runs, and the mapping keeps the file after it is closed.
             let mapped = unsafe {
@@ -60,33 +61,6 @@ impl View {
             }
         }
         Ok(view)
-    }
-
-    pub(super) fn file(file: std::os::fd::BorrowedFd<'_>, len: usize, write: bool) -> Result<Self> {
-        use std::os::fd::AsRawFd;
-        let access = match write {
-            true => libc::PROT_READ | libc::PROT_WRITE,
-            false => libc::PROT_READ,
-        };
-        // SAFETY: a new mapping anywhere the host chooses; the descriptor is open while this
-        // runs, and the mapping keeps the file after it is closed.
-        let base = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                len,
-                access,
-                libc::MAP_SHARED,
-                file.as_raw_fd(),
-                0,
-            )
-        };
-        if base == libc::MAP_FAILED {
-            return Err(Error::last_os_error());
-        }
-        Ok(Self {
-            base: base.cast(),
-            len,
-        })
     }
 
     pub(super) fn base(&self) -> *mut u8 {

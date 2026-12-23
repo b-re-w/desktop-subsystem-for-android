@@ -307,12 +307,6 @@ pub struct NativeBackend {
     shared_graphics: Mutex<SharedGraphics>,
 }
 
-/// What a callback that backs memory for the renderer's allocator answers, as the allocator
-/// reads it (1, a cap reached, is the allocator's own to say).
-pub(super) const GROW_DONE: c_int = 0;
-pub(super) const GROW_COMMIT_REFUSED: c_int = 2;
-pub(super) const GROW_FAILED: c_int = 3;
-
 /// The service's local API, which lists the cap the settings set on the graphics memory.
 fn service_api() -> crate::pipe::NamedPipeConnector {
     crate::pipe::NamedPipeConnector {
@@ -458,12 +452,7 @@ impl GfxBackend for NativeBackend {
             return;
         }
         let GuestAddress::Kernel(kernel, session) = guest;
-        match super::kernel_graphics::KernelGraphics::serve(
-            self.entry,
-            kernel,
-            session,
-            Self::listed().cap,
-        ) {
+        match super::kernel_graphics::serve(self.entry, kernel, session, Self::listed().cap) {
             Ok(graphics) => shared.kernel = Some((guest, graphics)),
             Err(why) => super::log::renderer_log(
                 b'W',

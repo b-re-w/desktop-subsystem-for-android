@@ -17,6 +17,9 @@ use std::io::{Error, ErrorKind, Result};
 #[cfg_attr(target_os = "linux", path = "gather.linux.rs")]
 #[cfg_attr(target_os = "macos", path = "gather.macos.rs")]
 mod host;
+#[cfg(unix)]
+#[path = "gather.posix.rs"]
+mod posix;
 
 /// A range of this process's own views of lent pieces, which another part of the program maps
 /// where it wants them: a piece's pages there are committed, a whole piece at a time, when they
@@ -131,13 +134,13 @@ impl Gathered {
     /// descriptor of, shared: for reading alone, or for writing too. The descriptor stays the
     /// caller's, who may close it once this returns: the view keeps the file for as long as it
     /// lives.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     pub fn of_file(file: std::os::fd::BorrowedFd<'_>, len: usize, write: bool) -> Result<Self> {
         if len == 0 {
             return Err(Error::new(ErrorKind::InvalidInput, "no bytes to show"));
         }
         Ok(Self {
-            host: host::View::file(file, len, write)?,
+            host: posix::of_file(file, len, write)?,
             len,
             _shows: None,
         })

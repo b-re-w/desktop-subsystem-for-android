@@ -52,7 +52,7 @@ extern "C" fn read_stream(user: *mut c_void, buffer: *mut c_void, count: usize) 
 ///
 /// The renderer takes 0 to mean "nothing yet, ask again" and reads again at once, and only a
 /// negative answer as the end of the stream. A read of 0 bytes from a socket is its end (the
-/// guest's process closed it, or the VM went), so it is answered -1: answered 0, the stream's
+/// guest's process closed it, or Android stopped), so it is answered -1: answered 0, the stream's
 /// thread asked again forever and kept a core busy for each stream the guest had closed.
 fn read_result(read: std::io::Result<usize>) -> c_int {
     match read {
@@ -138,7 +138,7 @@ extern "C" fn on_copied(context: *mut c_void, display_id: u32, width: u32, heigh
     }));
 }
 
-/// A stream both ways, as a vsock connection is.
+/// A stream both ways, as a connection of the guest's is.
 pub trait ReadWrite: Read + Write {
     /// Ends the stream in both directions, so a read waiting on it on another thread ends:
     /// the renderer asks for it when it ends a stream itself. A stream that cannot be shut
