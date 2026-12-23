@@ -12,6 +12,7 @@ GFXSTREAM_PATCH = next((HERE / "patches/guest/gfxstream").glob("0001-*.patch"))
 GENERATION_PATCH = next((HERE / "patches/guest/mesa").glob("0025-*.patch"))
 HANG_UP_PATCH = next((HERE / "patches/guest/gfxstream").glob("0004-*.patch"))
 NO_CONNECTION_PATCH = next((HERE / "patches/guest/mesa").glob("0027-*.patch"))
+THREAD_END_PATCH = next((HERE / "patches/guest/mesa").glob("0028-*.patch"))
 NEXT_RENDERER_PATCH = next((HERE / "patches/guest/gfxstream").glob("0005-*.patch"))
 FETCH = HERE / "fetch.sh"
 HEADER = HERE / "include/dsa_lost_stream.h"
@@ -163,6 +164,14 @@ class StreamLossPatchTests(unittest.TestCase):
         text = "\n".join(added)
         self.assertLess(text.index("const uint32_t generation = dsa::StreamGenerations::current();"),
                         text.index("if (renderControlProcessEnded()) {"))
+
+    def test_nfr1_a_threads_connection_sends_what_it_holds_and_closes_when_the_thread_ends(self):
+        added, removed = file_hunks(THREAD_END_PATCH,
+                                    "src/gfxstream/guest/connection-manager/GfxStreamConnectionManager.cpp")
+        self.assertIn("GfxStreamConnectionManager::~GfxStreamConnectionManager() {}", removed)
+        self.assertIn("static thread_local ThreadInfo sThreadInfo;", removed)
+        self.assertLess(added.index("    mConnections.clear();"), added.index("        mStream->flush();"))
+        self.assertLess(added.index("        mStream->flush();"), added.index("    mStream->decRef();"))
 
     def test_nfr5_fetch_applies_the_guest_patches_after_the_ones_they_build_on(self):
         script = FETCH.read_text(encoding="utf-8")
