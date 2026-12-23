@@ -345,6 +345,11 @@ fn running_guest() -> Guest {
 
 /// A guest whose agent is connected, and which has not finished booting.
 fn booting_guest() -> Guest {
+    booting_guest_showing(None)
+}
+
+/// [`booting_guest`], of a host that already knows which tasks are shown, where given.
+fn booting_guest_showing(tasks: Option<Vec<i32>>) -> Guest {
     let (listener, mut connector) = memory::pair();
     let (log_listener, log_port) = memory::pair();
     let launcher = Launcher::default();
@@ -359,6 +364,9 @@ fn booting_guest() -> Guest {
         },
     ));
     session.serve_log_port(Box::new(log_listener), "dsa-host test");
+    if let Some(tasks) = tasks {
+        session.tasks_shown(tasks).unwrap();
+    }
     session.start();
     let secret = launcher.secret();
     let mut control = connector.connect(WAIT).unwrap();
@@ -508,6 +516,25 @@ fn fr2_androids_log_is_read_for_a_late_boots_reason_only_while_it_boots() {
     while guest.next_stream().on {}
     drop(guest);
     watcher.join().expect("the watcher ends with the session");
+}
+
+/// Android's daemon connects long before Android has booted. Whoever reads the log from then on
+/// has the guest asked for it at once, and the guest is told when nobody reads it any more.
+#[test]
+fn fr21_a_reader_that_comes_while_android_boots_has_its_log_asked_for() {
+    let mut guest = booting_guest_showing(Some(vec![7]));
+    // The host says which tasks are shown once it has told the daemon about the log's readers,
+    // of whom there are none.
+    guest.next(|body| match body {
+        Body::LogStream(_) => panic!("nobody reads the log yet"),
+        Body::TasksShown(_) => Some(()),
+        _ => None,
+    });
+    assert_eq!(guest.session.state(), SessionState::Starting);
+    let watch = guest.session.watch_log(LogFilter::default());
+    assert!(guest.next_stream().on);
+    drop(watch);
+    assert!(!guest.next_stream().on);
 }
 
 #[test]
