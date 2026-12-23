@@ -31,6 +31,8 @@
 //! - [`uninstall`]: what uninstalling needs from `dsa-hostd`, and [`earlier_registrations`]:
 //!   removing the Hyper-V socket registrations of versions that ran Android in a VM (Windows
 //!   only).
+//! - [`firewall_rules`]: the firewall's rules for the program of Android's processes, which the
+//!   installer makes and removes (Windows only).
 //! - [`user_registry`]: removing the keys DSA wrote in each user's classes (Windows only).
 //! - [`account`]: the Windows account the host runs as (Windows only).
 //! - [`render_gpu`]: which GPU the host renderer runs on, and the setting that chooses it.
@@ -87,6 +89,8 @@ pub mod desktop_shortcuts;
 pub mod earlier_registrations;
 #[cfg(windows)]
 pub use dsx_files::file_share::host as file_share;
+#[cfg(windows)]
+pub mod firewall_rules;
 #[cfg(windows)]
 pub use dsx_hal::dns::host as dns_resolver;
 #[cfg(windows)]

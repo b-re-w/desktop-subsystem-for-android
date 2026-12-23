@@ -122,6 +122,10 @@
             <RegistrySearch Id="InstalledImagesFolder" Root="HKLM" Key="SOFTWARE\thisisthepy\DSA" Name="ImagesFolder" Type="raw" Bitness="always64" />
         </Property>
         <SetDirectory Id="IMAGESFOLDER" Value="[PORTABLEIMAGESFOLDER]" Sequence="both" Condition="PORTABLEIMAGESFOLDER" />
+        <!-- Whether an earlier installation made the firewall's rules (SetFirewallRules below). -->
+        <Property Id="FIREWALLRULESMADE" Secure="yes">
+            <RegistrySearch Id="FirewallRulesMade" Root="HKLM" Key="SOFTWARE\thisisthepy\DSA" Name="FirewallRules" Type="raw" Bitness="always64" />
+        </Property>
 
         <?if $(Arch) = arm64 ?>
         <!-- The machine's own processor, read from the registry rather than from the
@@ -751,6 +755,35 @@
                       Execute="deferred"
                       Impersonate="no"
                       Return="ignore" />
+        <!-- An Android app that listens for others does so with its own host process
+             (dsa-process.exe), so without a rule for that program Windows asks the user, by the
+             program's name, whether to let others in. SetFirewallRules decides it: allowed from
+             private networks, blocked from public and domain ones. It makes the rules once and
+             records that beside the installed folders. An update or a repair that finds the
+             record changes nothing, so what the user changed or removed stays so. WiX's firewall
+             extension would put back a rule the user removed, and would find the rules by their
+             names, which the user may change. Where the firewall's service does not answer, the
+             installation goes on: nothing is recorded, and the next update tries again. If an
+             installation that made the rules rolls back, UndoFirewallRules takes them back; a
+             real uninstall removes every rule of the program. -->
+        <CustomAction Id="SetFirewallRules"
+                      BinaryRef="StopProgramsHost"
+                      ExeCommand="set-firewall-rules &quot;[INSTALLFOLDER]&quot;"
+                      Execute="deferred"
+                      Impersonate="no"
+                      Return="ignore" />
+        <CustomAction Id="UndoFirewallRules"
+                      BinaryRef="StopProgramsHost"
+                      ExeCommand="undo-firewall-rules &quot;[INSTALLFOLDER]&quot;"
+                      Execute="rollback"
+                      Impersonate="no"
+                      Return="ignore" />
+        <CustomAction Id="RemoveFirewallRules"
+                      BinaryRef="StopProgramsHost"
+                      ExeCommand="remove-firewall-rules &quot;[INSTALLFOLDER]&quot;"
+                      Execute="deferred"
+                      Impersonate="no"
+                      Return="ignore" />
         <!-- The service's settings, logs and tmp folder in DATAFOLDER are not files of this
              package either. A users folder, where the first releases kept each user's Android
              disk, stays if a disk could not be moved out of it. -->
@@ -970,6 +1003,11 @@
                  again, and before the new one starts. Not while a newer version removes this
                  one: it does this itself. -->
             <Custom Action="RemoveHvSocketRegistrations" After="StopPrograms" Condition="NOT UPGRADINGPRODUCTCODE" />
+            <!-- The firewall's rules: made before the service starts Android, and removed before
+                 the registry key that records them, so that no empty key stays. -->
+            <Custom Action="UndoFirewallRules" After="InstallFiles" Condition="NOT UPGRADINGPRODUCTCODE AND NOT FIREWALLRULESMADE AND $ProcessExe=3" />
+            <Custom Action="SetFirewallRules" After="UndoFirewallRules" Condition="NOT UPGRADINGPRODUCTCODE AND $ProcessExe=3" />
+            <Custom Action="RemoveFirewallRules" Before="RemoveRegistryValues" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?ProcessExe=3 AND $ProcessExe=2" />
             <!-- Only when the user or the command line said yes, and dsa is being installed.
                  Then a restart is recommended, never made: REBOOT is ReallySuppress, so the
                  installation ends with 3010 and setup.exe asks. -->
