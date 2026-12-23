@@ -152,6 +152,10 @@ pub enum WindowChange {
     /// the place of the app's icon. Comes with a window that opens past its first screen, and
     /// with every change.
     CaptionBack { task_id: i32, back: bool },
+    /// The colour the app gives the task as its own, as 0xAARRGGBB (0 for none), which the
+    /// title bar's key map buttons take their accent from. Comes with a window whose app has
+    /// one, and with every change.
+    AppColor { task_id: i32, color: u32 },
     /// The window opened for task `task_id` shows task `shown_task_id` from now on: a task
     /// that took the window over after a GPU reset (see [`super::gpu_reset`]). The window keeps
     /// its ID; what it sends Android itself goes to the task it shows. The task rules never make
@@ -436,6 +440,12 @@ fn caption_changes(previous: Option<&Task>, task: &Task, scale: Scale) -> Vec<Wi
         changes.push(WindowChange::CaptionBack {
             task_id: task.task_id,
             back: task.can_go_back,
+        });
+    }
+    if previous.map_or(0, |previous| previous.primary_color) != task.primary_color {
+        changes.push(WindowChange::AppColor {
+            task_id: task.task_id,
+            color: task.primary_color,
         });
     }
     changes
@@ -874,6 +884,24 @@ impl TaskWindows {
     }
 
     /// The package of the task's root activity, while the task is known.
+    /// Why `task_id`'s window is told the mode it has now, in words for the log: the guest's
+    /// full screen request for the task, picture in picture, and where the user's settings put
+    /// that request. `None` for a task not known.
+    pub fn mode_reason(&self, task_id: i32) -> Option<String> {
+        let task = self.tasks.get(&task_id)?;
+        let own = self.app_windows.get(&task.package_name);
+        Some(format!(
+            "the guest reports full screen request {:?} and picture in picture {}; the app's own \
+             setting is {:?} (immersive {:?}), the defaults are {:?}, so the request goes to {:?}",
+            task.fullscreen_request,
+            task.picture_in_picture,
+            own.map(|app| app.fullscreen),
+            own.map(|app| app.immersive),
+            self.fullscreen_defaults,
+            self.full_screen_place_of(task),
+        ))
+    }
+
     pub fn package_of(&self, task_id: i32) -> Option<&str> {
         self.tasks
             .get(&task_id)
@@ -3135,6 +3163,42 @@ mod tests {
                 change,
                 WindowChange::CaptionMode { interactive, .. } if interactive.len() == 1
             )));
+    }
+
+    #[test]
+    fn fr44_the_title_bar_accent_follows_the_apps_own_colour() {
+        let mut windows = TaskWindows::new();
+        let plain = task(1, "Game", 720, 1280);
+        assert!(windows
+            .apply(&TaskEvent::Updated(plain.clone()))
+            .iter()
+            .all(|change| !matches!(change, WindowChange::AppColor { .. })));
+        let purple = Task {
+            primary_color: 0xFF67_50A4,
+            ..plain.clone()
+        };
+        assert!(windows.apply(&TaskEvent::Updated(purple.clone())).contains(
+            &WindowChange::AppColor {
+                task_id: 1,
+                color: 0xFF67_50A4
+            }
+        ));
+        // Nothing changes, nothing is sent.
+        assert!(windows
+            .apply(&TaskEvent::Updated(purple.clone()))
+            .iter()
+            .all(|change| !matches!(change, WindowChange::AppColor { .. })));
+        // A window that opens with a colour has it from the start.
+        let opened = Task {
+            task_id: 2,
+            ..purple
+        };
+        assert!(windows
+            .apply(&TaskEvent::Updated(opened))
+            .contains(&WindowChange::AppColor {
+                task_id: 2,
+                color: 0xFF67_50A4
+            }));
     }
 
     #[test]

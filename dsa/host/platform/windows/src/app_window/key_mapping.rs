@@ -30,6 +30,8 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+
+use dsa_host_core::ime::{ImeCursor, ImeEditor};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -40,9 +42,13 @@ use dsa_host_core::compositor::caption::CaptionLayout;
 use dsa_host_core::input::{InputEvent, PointerEvent};
 use dsa_host_core::key_map::{EditorPart, KeyMap, MapEnd, Modifiers, PadInput, ShortcutStyle};
 use dsa_host_core::key_map_follow::{self, KeyMapSaver};
-use dsa_host_core::key_map_hud::{self, Align, CaptionKeyMap, KeyMapCell, KeyMapCells, Prim};
+use dsa_host_core::key_map_hud::{
+    self, Align, CaptionKeyMap, KeyMapCell, KeyMapCells, Prim, TitleStyle,
+};
+use dsa_host_core::key_map_theme::{rgb, Face, KeyMapLook};
 use dsa_host_core::key_map_windows::{
-    EditorCommand, EditorMenuEntry, Effects, KeyMapWindows, MouseCapture, MouseState, NOTE_TIME,
+    EditorCommand, EditorMenuEntry, Effects, FileAsk, KeyMapWindows, MouseCapture, MouseState,
+    NOTE_TIME,
 };
 use dsa_host_core::keys::{KeyEvent, KeysOutcome};
 use dsa_host_core::ui_text::key_map::{hud_text, key_map_text, HudText, KeyMapText};
@@ -61,9 +67,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, IsIconic,
     IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, RegisterClassExW,
-    RegisterWindowMessageW, SetCursor, SetTimer, SetWindowLongPtrW, ShowWindow,
+    RegisterWindowMessageW, SetCursor, SetTimer, SetWindowLongPtrW, ShowWindow, TranslateMessage,
     UpdateLayeredWindow, GWL_EXSTYLE, HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_SIZEALL, IDC_SIZENWSE,
-    MA_NOACTIVATE, MSG, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_KEYDOWN, WM_KEYUP,
+    MA_NOACTIVATE, MSG, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_CHAR, WM_KEYDOWN, WM_KEYUP,
     WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP,
     WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN,
     WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDBLCLK,
@@ -98,12 +104,20 @@ pub type FrameOf = unsafe fn(HWND) -> Option<TaskFrame>;
 /// Locks a window's pointer for its mouse view (`true`), or lets it go.
 pub type ViewLock = unsafe fn(HWND, bool);
 
+/// Where the maps the watch brings, and how they are drawn, wait for the UI thread.
+type Arrived = Arc<Mutex<Option<(Vec<KeyMap>, KeyMapLook)>>>;
+
 /// The windows' maps on the UI thread.
 struct State {
+    /// Each window's name field as its input method was last told of it.
+    named: HashMap<isize, (Option<ImeEditor>, Option<ImeCursor>)>,
     package: String,
     host: KeyMapWindows<isize>,
-    /// Where the maps the watch brings wait for the UI thread.
-    arrived: Arc<Mutex<Option<Vec<KeyMap>>>>,
+    /// Where the maps the watch brings, and how they are drawn, wait for the UI thread.
+    arrived: Arrived,
+    /// Windows' accent now, which the title bar's key map buttons are drawn in; read again
+    /// when Windows says its settings changed.
+    accent: u32,
     /// Keeps the maps the user makes in the service.
     saver: KeyMapSaver,
     events: Sender<InputEvent>,
@@ -169,14 +183,14 @@ pub fn start(
     let Some(api) = api else {
         return;
     };
-    let arrived: Arc<Mutex<Option<Vec<KeyMap>>>> = Arc::default();
+    let arrived: Arrived = Arc::default();
     let log: key_map_follow::Log = {
         let logger = logger.clone();
         Arc::new(move |line: &str| note(logger.as_deref(), line))
     };
     let delivered = Arc::clone(&arrived);
-    let on_maps = Box::new(move |maps: Vec<KeyMap>| {
-        *delivered.lock().unwrap_or_else(|e| e.into_inner()) = Some(maps);
+    let on_maps = Box::new(move |maps: Vec<KeyMap>, look: KeyMapLook| {
+        *delivered.lock().unwrap_or_else(|e| e.into_inner()) = Some((maps, look));
         // SAFETY: posting to a window of another thread; a stale handle only fails.
         unsafe {
             PostMessageW(wake as HWND, map_changed_message(), 0, 0);
@@ -200,7 +214,10 @@ pub fn start(
         );
         return;
     }
-    let mut host = KeyMapWindows::new(ShortcutStyle::Control, text()).with_words(words());
+    let mut host = KeyMapWindows::new(ShortcutStyle::Control, text())
+        .with_words(words())
+        .with_language(crate::ui_language::user_language());
+    host.set_reduced_motion(reduce_motion());
     // The HUD sizes its boxes by what DirectWrite lays out, as the overlay draws it.
     match DirectWriteMeasure::new() {
         Ok(measure) => host.set_text_measure(std::rc::Rc::new(measure)),
@@ -216,6 +233,7 @@ pub fn start(
             package: package.to_string(),
             host,
             arrived,
+            accent: crate::compositor::system_settings::accent_color(),
             saver,
             events,
             frame_of,
@@ -223,6 +241,7 @@ pub fn start(
             overlays: HashMap::new(),
             painter: None,
             logger,
+            named: HashMap::new(),
         });
     });
 }
@@ -234,10 +253,22 @@ fn with_state<T>(f: impl FnOnce(&mut State) -> T) -> Option<T> {
         Ok(mut state) => state.as_mut().map(|state| {
             state.host.set_text(text());
             state.host.set_words(words());
+            state.host.set_language(crate::ui_language::user_language());
             f(state)
         }),
         Err(_) => None,
     });
+    // The windows whose name field changed tell their input method now that the state is
+    // free: the input method may answer at once, through `name_ime`.
+    let named = NAME_SYNC.with(|named| std::mem::take(&mut *named.borrow_mut()));
+    for (window, editor, caret) in named {
+        // SAFETY: the windows named are live windows of this thread.
+        unsafe { super::window::name_input(window as HWND, editor, caret) };
+    }
+    let waiting = NAME_EVENTS.with(|events| std::mem::take(&mut *events.borrow_mut()));
+    for (window, event) in waiting {
+        name_ime(window, &event);
+    }
     // The title bars the call changed are drawn now that the state is free to read.
     let captions = CAPTIONS.with(|captions| std::mem::take(&mut *captions.borrow_mut()));
     if let Some(repaint) = CAPTION_REPAINT.with(|repaint| repaint.get()) {
@@ -257,26 +288,68 @@ fn read_state<T>(f: impl FnOnce(&State) -> T) -> Option<T> {
     })
 }
 
+/// Whether the user turned Windows' animations off (Settings > Accessibility > Visual
+/// effects > Animation effects): a press then only flashes, and the knob does not spring.
+fn reduce_motion() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION,
+    };
+    let mut on: i32 = 1;
+    // SAFETY: a BOOL to fill, as SPI_GETCLIENTAREAANIMATION asks.
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut on as *mut i32).cast(),
+            0,
+        )
+    };
+    read != 0 && on == 0
+}
+
+/// Windows said its settings changed (`WM_SETTINGCHANGE`): the animations setting and the
+/// accent are read again, and what they changed is drawn again.
+pub fn settings_changed() {
+    with_state(|state| {
+        let accent = crate::compositor::system_settings::accent_color();
+        let mut out = state.host.set_reduced_motion(reduce_motion());
+        if accent != state.accent {
+            state.accent = accent;
+            for window in state.host.windows() {
+                out.captions.push(window);
+            }
+        }
+        // SAFETY: the windows are live on this thread.
+        unsafe { state.apply(out) };
+    });
+}
+
+/// Windows' title bar style for the key map buttons, in the user's accent.
+fn title_style(accent: u32) -> TitleStyle {
+    let mut style = TitleStyle::WINDOWS;
+    if accent >> 24 != 0 {
+        style.accent = rgb(accent & 0x00ff_ffff, 1.0);
+    }
+    style
+}
+
 /// What the title bar of `window`, laid out as `layout` at `dpi`, shows of its app's key map:
 /// its state, the band's columns the cells cover, and the cells drawn there (premultiplied
 /// BGRA, the cover's width by the band's height). `None` when the app has no map, or the band
-/// has no room for them.
+/// has no room for them. The cells take their colors from the bar `look`.
 pub fn caption_cells(
     window: isize,
     layout: &CaptionLayout,
     dpi: u32,
+    look: &key_map_hud::TitleBarLook,
 ) -> Option<(CaptionKeyMap, (i32, i32), Vec<u8>)> {
     let drawn = STATE.with(|state| {
         let mut state = state.try_borrow_mut().ok()?;
         let state = state.as_mut()?;
         let shown = state.host.caption(window)?;
-        let cells = KeyMapCells::of(layout, dpi, &shown.profile);
+        let cells = KeyMapCells::of(layout, dpi, &shown, &title_style(state.accent));
         let cover = cells.cover(dpi)?;
-        let scale = dpi as f32 / 96.0;
-        let prims = key_map_hud::shifted(
-            cells.prims(&shown, state.host.words(), scale),
-            (-cover.0 as f32, 0.0),
-        );
+        let prims = key_map_hud::shifted(cells.prims_on(&shown, look), (-cover.0 as f32, 0.0));
         let size = ((cover.1 - cover.0).max(1) as u32, layout.height.max(1));
         if state.painter.is_none() {
             // SAFETY: makes Direct2D's objects on this thread.
@@ -300,7 +373,8 @@ pub fn caption_cell_at(
 ) -> Option<KeyMapCell> {
     read_state(|state| {
         let shown = state.host.caption(window)?;
-        KeyMapCells::of(layout, dpi, &shown.profile).at(f64::from(x), f64::from(y))
+        KeyMapCells::of(layout, dpi, &shown, &title_style(state.accent))
+            .at(f64::from(x), f64::from(y))
     })
     .flatten()
 }
@@ -311,7 +385,12 @@ pub fn caption_cell_at(
 pub fn caption_cell_rects(window: isize, layout: &CaptionLayout, dpi: u32) -> KeyMapCells {
     read_state(|state| {
         let shown = state.host.caption(window)?;
-        Some(KeyMapCells::of(layout, dpi, &shown.profile))
+        Some(KeyMapCells::of(
+            layout,
+            dpi,
+            &shown,
+            &title_style(state.accent),
+        ))
     })
     .flatten()
     .unwrap_or_default()
@@ -356,6 +435,18 @@ pub fn window_opened(window: isize, task_id: i32) {
     });
 }
 
+/// The app gave its task a colour of its own (0xAARRGGBB, 0 for none): the title bar's key map
+/// buttons take their accent from it, and Windows' accent while it has none.
+pub fn app_color(color: u32) {
+    with_state(|state| {
+        let package = state.package.clone();
+        let own = (color >> 24 != 0).then_some(color & 0x00ff_ffff);
+        let out = state.host.set_app_color(&package, own);
+        // SAFETY: the app's windows are live on this thread.
+        unsafe { state.apply(out) };
+    });
+}
+
 /// A task window is closing: its touches lift and its overlay goes.
 pub fn window_closed(window: isize) {
     with_state(|state| {
@@ -375,7 +466,7 @@ pub fn window_closed(window: isize) {
 /// The map changed in the service: every window takes it.
 pub fn map_arrived() {
     with_state(|state| {
-        let Some(maps) = state
+        let Some((maps, look)) = state
             .arrived
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -386,7 +477,8 @@ pub fn map_arrived() {
         let frame_of = state.frame_of;
         // SAFETY: called on the windows' thread for its windows.
         let frame = |hwnd: isize| unsafe { frame_of(hwnd as HWND) };
-        let out = state.host.set_maps(&maps, &frame);
+        let mut out = state.host.set_look(&look);
+        out.extend(state.host.set_maps(&maps, &frame));
         // SAFETY: the windows are live on this thread.
         unsafe { state.apply(out) };
     });
@@ -492,6 +584,44 @@ pub fn toggle_editor(window: isize) {
     });
 }
 
+/// What the input method of task window `window` did while the key map editor over it types a
+/// control's name: the name takes it. False when no name is being typed there, so the event is
+/// the app's.
+pub fn name_ime(window: isize, event: &dsa_host_core::ime::ImeEvent) -> bool {
+    let naming = read_state(|state| state.host.naming(window));
+    match naming {
+        Some(true) => {}
+        Some(false) => return false,
+        // The state is in use by a call this event came from inside: it is taken once that
+        // call is done.
+        None => {
+            NAME_EVENTS.with(|events| events.borrow_mut().push((window, event.clone())));
+            return true;
+        }
+    }
+    with_state(|state| {
+        let (_, out) = state.host.name_ime(window, event);
+        // SAFETY: on the windows' thread.
+        unsafe { state.apply(out) };
+    });
+    true
+}
+
+/// A window, the name being typed there as an editor, and its caret.
+type NameField = (isize, Option<ImeEditor>, Option<ImeCursor>);
+
+thread_local! {
+    /// The windows whose name field changed, with the name as an editor and its caret, for
+    /// their input methods once the state is free.
+    static NAME_SYNC: RefCell<Vec<NameField>> =
+        const { RefCell::new(Vec::new()) };
+    /// Input method events that came while the state was in use.
+    static NAME_EVENTS: RefCell<Vec<(isize, dsa_host_core::ime::ImeEvent)>> =
+        const { RefCell::new(Vec::new()) };
+    /// The first half of a character a name's WM_CHAR pair carries.
+    static HIGH_SURROGATE: std::cell::Cell<u16> = const { std::cell::Cell::new(0) };
+}
+
 /// Takes a key or mouse button message of a task window before it is translated or
 /// dispatched, when the map is the window's: true when the message is taken, and must go no
 /// further.
@@ -513,7 +643,17 @@ pub unsafe fn intercept(message: &MSG) -> bool {
     match message.message {
         WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
             let down = matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN);
-            key_message(hwnd, message.wParam, message.lParam, down)
+            // While the editor types a control's name, the key also makes its character,
+            // which comes back as WM_CHAR. A key the map does not take is translated by the
+            // window's loop, as any other.
+            let naming =
+                down && with_state(|state| state.host.naming(hwnd as isize)).unwrap_or(false);
+            let taken = key_message(hwnd, message.wParam, message.lParam, down);
+            if naming && taken {
+                // SAFETY: `message` is this thread's, as the caller says.
+                unsafe { TranslateMessage(message) };
+            }
+            taken
         }
         // The left button works a control only while the mouse view has the mouse; the map
         // says no otherwise, and the click goes on to the window as before.
@@ -533,6 +673,41 @@ pub unsafe fn intercept(message: &MSG) -> bool {
                 8
             };
             mouse_message(hwnd, button, message.message != WM_XBUTTONUP)
+        }
+        // The characters of a control's name being typed in the editor.
+        WM_CHAR if with_state(|state| state.host.naming(hwnd as isize)).unwrap_or(false) => {
+            let unit = message.wParam as u16;
+            let text = HIGH_SURROGATE.with(|high| {
+                if (0xd800..0xdc00).contains(&unit) {
+                    high.set(unit);
+                    return String::new();
+                }
+                let units = match high.replace(0) {
+                    0 => vec![unit],
+                    first => vec![first, unit],
+                };
+                String::from_utf16_lossy(&units)
+            });
+            with_state(|state| {
+                let out = state.host.editor_text(hwnd as isize, &text);
+                state.apply(out);
+            });
+            true
+        }
+        // While the editor is open every key is its own, also one the guest has no code for:
+        // what such a key types never reaches the app.
+        WM_CHAR if with_state(|state| state.host.editing(hwnd as isize)).unwrap_or(false) => true,
+        // A held skill, a floating joystick and an open skill wheel follow the pointer; the
+        // move still goes on to the app.
+        WM_MOUSEMOVE => {
+            let point = point_of(message.lParam);
+            with_state(|state| {
+                let frame_of = state.frame_of;
+                let frame = |hwnd: isize| frame_of(hwnd as HWND);
+                let out = state.host.pointer_at(hwnd as isize, Some(point), &frame);
+                state.apply(out);
+            });
+            false
         }
         // The wheel works a control bound to it; in the editor it is the selected control's.
         WM_MOUSEWHEEL => {
@@ -696,6 +871,10 @@ impl State {
         if let Some(map) = out.save {
             self.saver.save(map);
         }
+        if let Some((window, ask)) = out.file {
+            let more = self.ask_file(window, ask);
+            self.apply(more);
+        }
         // The touches the mouse view lifted are out first; then its pointer lock follows.
         for (window, on) in out.view_lock {
             (self.view_lock)(window as HWND, on);
@@ -705,6 +884,20 @@ impl State {
         }
         for window in out.redraw {
             self.redraw(window as HWND);
+            // The name field as drawn now: the input method composes into it, its
+            // candidates beside its caret, or goes back to the app's editor.
+            let editor = self.host.name_editor(window);
+            let caret = self.host.name_caret(window).map(|r| ImeCursor {
+                left: r[0].floor() as i32,
+                top: r[1].floor() as i32,
+                right: r[2].ceil() as i32,
+                bottom: r[3].ceil() as i32,
+            });
+            let sync = (window, editor, caret);
+            if self.named.get(&window) != Some(&(sync.1.clone(), sync.2)) {
+                self.named.insert(window, (sync.1.clone(), sync.2));
+                NAME_SYNC.with(|named| named.borrow_mut().push(sync));
+            }
         }
         CAPTIONS.with(|captions| {
             let mut captions = captions.borrow_mut();
@@ -716,8 +909,52 @@ impl State {
         });
     }
 
+    /// Shows Windows' file dialog the editor's header asked for, over the window, and does
+    /// what the user picked: reads a profile into the editor, or writes the exported one.
+    ///
+    /// # Safety
+    ///
+    /// `window` is a live window of this thread.
+    unsafe fn ask_file(&mut self, window: isize, ask: FileAsk) -> Effects<isize> {
+        match ask {
+            FileAsk::Import => {
+                let Some(path) = super::file_dialog::pick(window as HWND, None, false) else {
+                    return Effects::default();
+                };
+                match std::fs::read_to_string(&path) {
+                    Ok(text) => self.host.import_profile(window, &text),
+                    Err(why) => {
+                        note(
+                            self.logger.as_deref(),
+                            &format!("key map: cannot read {}: {why}", path.display()),
+                        );
+                        Effects::default()
+                    }
+                }
+            }
+            FileAsk::Export { name, text } => {
+                if let Some(path) = super::file_dialog::pick(window as HWND, Some(&name), true) {
+                    if let Err(why) = std::fs::write(&path, text) {
+                        note(
+                            self.logger.as_deref(),
+                            &format!("key map: cannot write {}: {why}", path.display()),
+                        );
+                    }
+                }
+                Effects::default()
+            }
+        }
+    }
+
     unsafe fn schedule(&self, hwnd: HWND) {
-        match self.host.touch_due(hwnd as isize) {
+        let due = [
+            self.host.touch_due(hwnd as isize),
+            self.host.animation_due(hwnd as isize),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        match due {
             Some(due) => {
                 let wait = due.saturating_duration_since(Instant::now()).as_millis();
                 SetTimer(hwnd, TOUCH_TIMER, (wait as u32).max(1), None);
@@ -791,7 +1028,13 @@ impl State {
             }
         }
         if let Some(painter) = &self.painter {
-            if let Err(why) = painter.draw(overlay.hwnd, (origin.x, origin.y), size, &hud.prims) {
+            if let Err(why) = painter.draw(
+                overlay.hwnd,
+                (origin.x, origin.y),
+                size,
+                &hud.prims,
+                hud.face(),
+            ) {
                 note(
                     self.logger.as_deref(),
                     &format!("key map: drawing over the game failed: {why}"),
@@ -982,7 +1225,8 @@ unsafe extern "system" fn overlay_proc(
             ReleaseCapture();
             with_state(|state| {
                 if let Some(owner) = state.owner_of(hwnd) {
-                    state.host.editor_release(owner as isize);
+                    let out = state.host.editor_release(owner as isize);
+                    state.apply(out);
                 }
             });
             0
@@ -1120,6 +1364,9 @@ unsafe fn editor_menu(hwnd: HWND, point: (f32, f32)) {
     });
 }
 
+/// The title bar's key map cells are written in Windows' own face, as its other buttons are.
+const TITLE_FACE: Face = Face::Text;
+
 /// The HUD's face, as a null-ended name: its labels are monospace, Cascadia Mono where Windows
 /// has it, else Consolas.
 ///
@@ -1127,9 +1374,43 @@ unsafe fn editor_menu(hwnd: HWND, point: (f32, f32)) {
 ///
 /// Calls DirectWrite.
 unsafe fn hud_face(write: &windows::Win32::Graphics::DirectWrite::IDWriteFactory) -> Vec<u16> {
+    face_of(write, Face::Mono)
+}
+
+/// The fonts Windows writes a design's `face` in, the first it has winning.
+fn face_families(face: Face) -> &'static [&'static str] {
+    match face {
+        Face::Mono => &["Cascadia Mono", "Consolas"],
+        Face::Gothic => &["Malgun Gothic", "Segoe UI"],
+        Face::Display => &["Segoe UI Variable Display", "Segoe UI"],
+        Face::Round => &["NanumSquareRound", "Segoe UI Variable Display", "Segoe UI"],
+        Face::Text => &["Segoe UI Variable Text", "Segoe UI"],
+    }
+}
+
+/// The font of a design's `face` that Windows has, as a null-ended name.
+///
+/// # Safety
+///
+/// Calls DirectWrite.
+unsafe fn face_of(
+    write: &windows::Win32::Graphics::DirectWrite::IDWriteFactory,
+    face: Face,
+) -> Vec<u16> {
+    first_family(write, face_families(face))
+}
+
+/// The first of `faces` that Windows has, else the last, as a null-ended name.
+///
+/// # Safety
+///
+/// Calls DirectWrite.
+unsafe fn first_family(
+    write: &windows::Win32::Graphics::DirectWrite::IDWriteFactory,
+    faces: &[&str],
+) -> Vec<u16> {
     use windows::core::BOOL;
     use windows::Win32::Graphics::DirectWrite::IDWriteFontCollection;
-    let faces = ["Cascadia Mono", "Consolas"];
     let mut fonts: Option<IDWriteFontCollection> = None;
     let found = write
         .GetSystemFontCollection(&mut fonts, false)
@@ -1146,7 +1427,8 @@ unsafe fn hud_face(write: &windows::Win32::Graphics::DirectWrite::IDWriteFactory
             })
         });
     found
-        .unwrap_or(&"Consolas")
+        .or(faces.last())
+        .unwrap_or(&"Segoe UI")
         .encode_utf16()
         .chain([0])
         .collect()
@@ -1162,7 +1444,8 @@ fn hud_locale() -> Vec<u16> {
 #[derive(Debug)]
 struct DirectWriteMeasure {
     write: windows::Win32::Graphics::DirectWrite::IDWriteFactory,
-    face: Vec<u16>,
+    /// The face of the HUD being laid out ([`key_map_hud::TextMeasure::use_face`]).
+    face: std::cell::RefCell<Vec<u16>>,
     locale: Vec<u16>,
 }
 
@@ -1178,7 +1461,7 @@ impl DirectWriteMeasure {
             let face = hud_face(&write);
             Ok(DirectWriteMeasure {
                 write,
-                face,
+                face: std::cell::RefCell::new(face),
                 locale: hud_locale(),
             })
         }
@@ -1198,7 +1481,7 @@ impl DirectWriteMeasure {
             let format = self
                 .write
                 .CreateTextFormat(
-                    PCWSTR(self.face.as_ptr()),
+                    PCWSTR(self.face.borrow().as_ptr()),
                     None,
                     if bold {
                         DWRITE_FONT_WEIGHT_BOLD
@@ -1235,6 +1518,20 @@ impl key_map_hud::TextMeasure for DirectWriteMeasure {
             || key_map_hud::text_height(words, px, width),
             |(_, height)| height,
         )
+    }
+
+    fn use_face(&self, face: Face) {
+        // SAFETY: reads DirectWrite's system fonts.
+        *self.face.borrow_mut() = unsafe { face_of(&self.write, face) };
+    }
+
+    fn title_width(&self, words: &str, px: f32, bold: bool) -> Option<f32> {
+        // SAFETY: reads DirectWrite's system fonts.
+        let face = unsafe { face_of(&self.write, TITLE_FACE) };
+        let before = self.face.replace(face);
+        let size = self.metrics(words, px, bold, f32::MAX);
+        self.face.replace(before);
+        size.map(|(width, _)| width)
     }
 }
 
@@ -1333,7 +1630,7 @@ impl Painter {
     /// `prims` drawn into premultiplied BGRA rows of `size`, for a title bar's key map cells.
     unsafe fn pixels(&self, prims: &[Prim], size: (u32, u32)) -> Option<Vec<u8>> {
         let (memory, bitmap, old, bits) = Painter::bitmap(size)?;
-        let drawn = self.paint(memory, size, prims);
+        let drawn = self.paint(memory, size, prims, TITLE_FACE);
         let pixels = drawn.is_ok().then(|| {
             windows_sys::Win32::Graphics::Gdi::GdiFlush();
             std::slice::from_raw_parts(bits as *const u8, (size.0 * size.1 * 4) as usize).to_vec()
@@ -1352,12 +1649,13 @@ impl Painter {
         origin: (i32, i32),
         size: (u32, u32),
         prims: &[Prim],
+        face: Face,
     ) -> windows::core::Result<()> {
         let Some((memory, bitmap, old, _)) = Painter::bitmap(size) else {
             return Err(windows::core::Error::from_thread());
         };
         let screen = GetDC(std::ptr::null_mut());
-        let drawn = self.paint(memory, size, prims);
+        let drawn = self.paint(memory, size, prims, face);
         if drawn.is_ok() {
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
@@ -1393,6 +1691,7 @@ impl Painter {
         dc: windows_sys::Win32::Graphics::Gdi::HDC,
         size: (u32, u32),
         prims: &[Prim],
+        face: Face,
     ) -> windows::core::Result<()> {
         use windows::Win32::Foundation::RECT as WinRect;
         use windows::Win32::Graphics::Direct2D::Common::{
@@ -1444,7 +1743,8 @@ impl Painter {
             None,
         )?;
         let stroke_of = |dashed: bool| dashed.then_some(&dash);
-        let face = hud_face(&self.write);
+        let face = face_of(&self.write, face);
+        let icons = first_family(&self.write, &["Segoe Fluent Icons", "Segoe MDL2 Assets"]);
         let locale = hud_locale();
         let point = |(x, y): (f32, f32)| Vector2 { X: x, Y: y };
         let rect_of = |r: [f32; 4]| D2D_RECT_F {
@@ -1613,6 +1913,64 @@ impl Painter {
                     brush.SetColor(&color(*ink));
                     target.DrawText(
                         &wide,
+                        &format,
+                        &rect_of(*rect),
+                        &brush,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        Default::default(),
+                    );
+                }
+                Prim::Polygon {
+                    points,
+                    fill,
+                    stroke,
+                } => {
+                    if points.len() < 3 {
+                        continue;
+                    }
+                    let geometry = self.factory.CreatePathGeometry()?;
+                    let sink = geometry.Open()?;
+                    sink.BeginFigure(point(points[0]), D2D1_FIGURE_BEGIN_FILLED);
+                    for at in &points[1..] {
+                        sink.AddLine(point(*at));
+                    }
+                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                    sink.Close()?;
+                    if let Some(fill) = fill {
+                        brush.SetColor(&color(*fill));
+                        target.FillGeometry(&geometry, &brush, None::<&ID2D1Brush>);
+                    }
+                    if let Some((line, width)) = stroke {
+                        brush.SetColor(&color(*line));
+                        target.DrawGeometry(&geometry, &brush, *width, None::<&ID2D1StrokeStyle>);
+                    }
+                }
+                Prim::Icon {
+                    rect,
+                    icon,
+                    color: ink,
+                } => {
+                    // Windows' own icon: the Segoe Fluent Icons glyph, as its title bars
+                    // draw theirs.
+                    let side = (rect[2] - rect[0]).min(rect[3] - rect[1]);
+                    if side <= 0.0 {
+                        continue;
+                    }
+                    let format = self.write.CreateTextFormat(
+                        PCWSTR(icons.as_ptr()),
+                        None,
+                        DWRITE_FONT_WEIGHT_NORMAL,
+                        DWRITE_FONT_STYLE_NORMAL,
+                        DWRITE_FONT_STRETCH_NORMAL,
+                        side,
+                        PCWSTR(locale.as_ptr()),
+                    )?;
+                    format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+                    format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                    let glyph: Vec<u16> = icon.fluent_glyph().to_string().encode_utf16().collect();
+                    brush.SetColor(&color(*ink));
+                    target.DrawText(
+                        &glyph,
                         &format,
                         &rect_of(*rect),
                         &brush,

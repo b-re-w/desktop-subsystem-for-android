@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 use dsa_host_core::background::MediaCommand;
 use dsa_host_core::compositor::blank_windows::BlankWatch;
 use dsa_host_core::compositor::early_frames::EarlyFrames;
-use dsa_host_core::compositor::frame_buffers::texture_fits;
+use dsa_host_core::compositor::frame_buffers::{pixel_texture_fits, texture_fits};
 use dsa_host_core::compositor::frame_stall::{FrameStall, Stall};
 use dsa_host_core::compositor::gpu_reset::{GpuResetWindows, Report};
 use dsa_host_core::compositor::idle_device::IdleDevice;
@@ -759,10 +759,15 @@ fn frame_size(texture: &HostTexture, (width, height): (u32, u32)) -> (u32, u32) 
 /// here, apart from those a connected window host numbers from 1.
 static EARLY_TEXTURE: AtomicU64 = AtomicU64::new(1 << 48);
 
-impl FrameTarget for RemoteWindow {
-    type Texture = HostTexture;
-
-    fn texture(&self, width: u32, height: u32) -> Option<Arc<HostTexture>> {
+impl RemoteWindow {
+    /// The window's texture for a frame of `width` x `height` pixels: the one it has while
+    /// `fits` says the frame fits it, otherwise a new one of that size.
+    fn texture_where(
+        &self,
+        width: u32,
+        height: u32,
+        fits: fn((u32, u32), (u32, u32)) -> bool,
+    ) -> Option<Arc<HostTexture>> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.closed || state.link.as_ref().is_some_and(|link| link.is_closed()) {
             return None;
@@ -777,7 +782,7 @@ impl FrameTarget for RemoteWindow {
         let generation = self.gpu.generation();
         if let Some(texture) = &state.texture {
             if texture.shared.generation() == generation
-                && texture_fits(texture.shared.size(), (width, height))
+                && fits(texture.shared.size(), (width, height))
             {
                 return Some(Arc::clone(texture));
             }
@@ -851,6 +856,34 @@ impl FrameTarget for RemoteWindow {
         }
         state.texture = Some(Arc::clone(&texture));
         Some(texture)
+    }
+}
+
+impl FrameTarget for RemoteWindow {
+    type Texture = HostTexture;
+
+    fn texture(&self, width: u32, height: u32) -> Option<Arc<HostTexture>> {
+        self.texture_where(width, height, texture_fits)
+    }
+
+    fn pixel_texture(&self, width: u32, height: u32) -> Option<Arc<HostTexture>> {
+        self.texture_where(width, height, pixel_texture_fits)
+    }
+
+    fn upload(&self, texture: &HostTexture, rgba: &[u8], size: (u32, u32)) -> bool {
+        match texture.shared.upload(rgba, size) {
+            Ok(()) => true,
+            Err(why) => {
+                note(
+                    self.logger.as_deref(),
+                    &format!(
+                        "task {}'s read-back frame was not shown: {why}",
+                        self.task_id
+                    ),
+                );
+                false
+            }
+        }
     }
 
     fn handle(texture: &HostTexture) -> isize {
@@ -1832,15 +1865,40 @@ impl Manager {
     /// The task rules' changes the guest did not cause by ending a task: to the window hosts,
     /// with the IDs of the windows the tasks show.
     fn change(&mut self, changes: Vec<WindowChange>, now: Instant) {
+        self.log_modes(&changes);
         self.closing(&changes);
         let changes = self.resets.changes(changes);
         self.send_to_hosts(changes, now);
+    }
+
+    /// Logs every mode a task window is told, with why the task rules chose it. A mode
+    /// changes rarely, so the line costs nothing between changes.
+    fn log_modes(&self, changes: &[WindowChange]) {
+        for change in changes {
+            if let WindowChange::Mode {
+                task_id,
+                mode,
+                resizable,
+                top_edge_reveal,
+            } = change
+            {
+                let why = self
+                    .windows
+                    .mode_reason(*task_id)
+                    .unwrap_or_else(|| "the task is not known".to_string());
+                self.log(&format!(
+                    "task {task_id}: its window is told mode {mode:?} (resizable {resizable}, \
+                     top edge reveal {top_edge_reveal}): {why}"
+                ));
+            }
+        }
     }
 
     /// The task rules' changes after the guest's tasks changed. A task that ended soon after a
     /// GPU reset keeps its window and its app is started again; the app's new task takes the
     /// window over.
     fn guest_change(&mut self, changes: Vec<WindowChange>, now: Instant) {
+        self.log_modes(&changes);
         self.closing(&changes);
         let outcome = self.resets.guest_changes(changes, now);
         for window in &outcome.kept {
@@ -2176,6 +2234,7 @@ impl Manager {
                         | ToHost::CaptionTone { .. }
                         | ToHost::CaptionMode { .. }
                         | ToHost::CaptionBack { .. }
+                        | ToHost::AppColor { .. }
                         | ToHost::ShownTask { .. }
                         | ToHost::Overlay { .. }
                         | ToHost::Mode { .. } => {}
