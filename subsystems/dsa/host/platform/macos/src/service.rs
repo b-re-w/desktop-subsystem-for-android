@@ -13,7 +13,7 @@
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -802,6 +802,8 @@ fn installer_preset_dir() -> Option<std::path::PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
     use dsa_host_core::root_approval::{ApprovalRequest, PromptAnswer};
     use dsa_host_core::session::GuestLauncher;

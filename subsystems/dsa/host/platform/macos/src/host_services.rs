@@ -24,7 +24,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dsa_host_core::backup::{folder_in, BackupService, BackupSwitch, FileSwitch, MemorySwitch};
-use dsa_host_core::dns::DNS_PORT;
 use dsa_host_core::host_keys::{HardwareOrStore, HostKeyStore, SealedKeys, StoredSealer};
 use dsa_host_core::passkeys::PasskeyService;
 use dsa_host_core::session::Session;
