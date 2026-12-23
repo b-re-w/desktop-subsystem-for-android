@@ -693,7 +693,7 @@ const SETTINGS: &str = "what the user's program keeps";
 /// too, and the proxy settings a program of the user's keeps.
 fn sign_in(uid: u32, gid: u32, greeting: &'static str) {
     let folder = PathBuf::from(format!("/run/user/{uid}"));
-    std::fs::create_dir(&folder).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
     let at = CString::new(folder.to_str().unwrap()).unwrap();
     let options = CString::new(format!("mode=0700,uid={uid},gid={gid}")).unwrap();
     // SAFETY: strings that end in a zero byte.
@@ -724,13 +724,14 @@ fn sign_in(uid: u32, gid: u32, greeting: &'static str) {
     }
 }
 
-/// Takes `/run/user/<uid>` away, as the host does once the user signed out.
+/// Takes the file system at `/run/user/<uid>` away, as the host does once the user signed out. The
+/// folder it was at stays, empty, so that the mounts alone say that the session ended and that the
+/// next one began: a folder made anew would say so too, but it may be looked at before the new
+/// session's file system is there.
 fn sign_out(uid: u32) {
-    let folder = format!("/run/user/{uid}");
-    let at = CString::new(folder.as_str()).unwrap();
+    let at = CString::new(format!("/run/user/{uid}")).unwrap();
     // SAFETY: a string that ends in a zero byte.
     assert_eq!(unsafe { libc::umount2(at.as_ptr(), libc::MNT_DETACH) }, 0);
-    std::fs::remove_dir(folder).unwrap();
 }
 
 /// The container of a user that the host's administrator starts has that user's session, also
