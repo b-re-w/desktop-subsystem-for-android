@@ -64,6 +64,14 @@ struct link_shared {
 	struct page *pieces[];
 };
 
+/* How many pieces such memory has in all, from each being made to its going back. */
+static atomic_long_t lent_pieces;
+
+unsigned long hosted_link_lent(void)
+{
+	return atomic_long_read(&lent_pieces) * HOSTED_SHARE_PIECE;
+}
+
 #define SHARE_ORDER	(ilog2(HOSTED_SHARE_PIECE) - PAGE_SHIFT)
 #define SHARE_PAGES	(1UL << SHARE_ORDER)
 /* The longest name of a program of the host, with its end. */
@@ -85,6 +93,7 @@ static void shared_free(struct work_struct *work)
 		for (page = 0; page < SHARE_PAGES; page++)
 			put_page(shared->pieces[piece] + page);
 	}
+	atomic_long_sub(shared->count, &lent_pieces);
 	kvfree(shared);
 }
 
@@ -510,6 +519,7 @@ static struct link_shared *link_make_shared(struct link_sock *link, unsigned lon
 		split_page(first, SHARE_ORDER);
 		shared->pieces[piece] = first;
 		shared->count = piece + 1;
+		atomic_long_inc(&lent_pieces);
 		shared_fresh(first);
 		at[piece] = page_to_phys(first);
 	}

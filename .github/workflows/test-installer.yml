@@ -552,9 +552,9 @@ jobs:
             }
           }
 
-      # The memory limit, the VM's size and the kernel's breakdown (Memory), freezing now
+      # The memory limit and what holds memory, part by part (Memory), freezing now
       # (General) and the trace switches (Advanced), in both themes and both languages. A
-      # stand-in dsa answers `dsa memory`, since no guest here reports its memory
+      # stand-in dsa answers `dsa memory`, since no Android runs here
       # (memory-fixture.ps1); the settings come from the real service.
       - name: Take pictures of the settings app's memory limit, freeze and trace controls
         run: |

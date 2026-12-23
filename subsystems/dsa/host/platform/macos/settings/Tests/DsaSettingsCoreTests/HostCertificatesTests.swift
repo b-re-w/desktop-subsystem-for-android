@@ -110,7 +110,7 @@ final class HostCertificatesTests: XCTestCase {
 
     func test_fr28_missing_certificate_keys_read_as_on_and_empty() async {
         let (cli, service) = make()
-        cli.answer("settings --json", #"{"advanced_networking":false}"#)
+        cli.answer("settings --json", #"{"clipboard":true}"#)
         let settings = SettingsViewModel(service: service, text: KeyText())
         await settings.load()
         XCTAssertTrue(settings.hostCertificates)

@@ -199,6 +199,7 @@ use dsx_hal::connection::Connection as HostConnection;
 
 mod dns_port;
 mod host_services;
+mod network_now;
 mod power_off;
 pub use host_services::{KeyMintKeyState, RestoreOutcome};
 
@@ -1010,6 +1011,8 @@ struct Shared {
     subscribers: Mutex<Vec<Sender<SessionEvent>>>,
     /// Rung at every change of state ([`Session::ring_on_change`]).
     state_bells: crate::queue::Bells,
+    /// The host's network as the guest is on it ([`Session::network`]).
+    network_now: Mutex<network_now::NetworkNow>,
     /// Rung at each change the memory report shows besides the state: a new report of the
     /// guest's memory, the VM's memory set anew, a task opening or ending
     /// ([`Session::ring_on_memory_change`]).
@@ -2106,6 +2109,7 @@ impl Session {
             changed: Condvar::new(),
             subscribers: Mutex::new(Vec::new()),
             state_bells: crate::queue::Bells::default(),
+            network_now: Mutex::default(),
             memory_bells: crate::queue::Bells::default(),
             tasks: Mutex::new(TaskHub::default()),
             installed_keeper: Mutex::new(None),
@@ -3293,6 +3297,17 @@ impl Session {
         let current = hub.table.snapshot();
         hub.watchers.push(tx);
         TaskWatch { current, events }
+    }
+
+    /// The packages and names of the installed apps, without their icons.
+    pub fn app_names(&self) -> Vec<crate::memory::breakdown::AppName> {
+        let hub = self.shared.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        (hub.table.installed_apps().unwrap_or_default().iter())
+            .map(|app| crate::memory::breakdown::AppName {
+                package: app.package_name.clone(),
+                label: app.label.clone(),
+            })
+            .collect()
     }
 
     /// Shows the installed apps the host kept from before (read through `kept`) until the
@@ -5415,44 +5430,43 @@ impl Session {
 }
 
 impl Session {
-    /// Takes the kernel's process's connection on `listener`, over which it says where it and
-    /// the guest's processes show memory they share, and hands it to `take` once it passed the
-    /// handshake: whoever counts the host's memory asks over it then. The kernel connects
+    /// Takes the kernel's process's connection on `listener`, over which it says what the
+    /// guest's memory is, and keeps it once it passed the handshake: whoever counts the memory
+    /// of `user`'s Android asks over it then ([`crate::memory::KERNELS`]). The kernel connects
     /// again when it starts again.
-    pub fn serve_memory_views(
-        &self,
-        mut listener: Box<dyn Listener>,
-        build: &str,
-        take: Arc<dyn Fn(Box<dyn Connection>) + Send + Sync>,
-    ) {
+    pub fn serve_kernel_memory(&self, mut listener: Box<dyn Listener>, build: &str, user: &str) {
         let stop = self.shared.log_port_stop.clone();
+        let user = user.to_owned();
         let build = build.to_owned();
         let spawned = thread::Builder::new()
-            .name("dsa-memory-views".into())
+            .name("dsa-kernel-memory".into())
             .spawn(move || {
                 let ended = crate::accept_wait::accept_until_stopped(
                     &mut *listener,
                     &stop,
-                    |error| eprintln!("memory views: the kernel cannot connect: {error}"),
-                    |mut connection, hold| match dsa_protocol::memory_views::accept(
+                    |error| eprintln!("kernel memory: the kernel cannot connect: {error}"),
+                    |mut connection, hold| match dsa_protocol::kernel_memory::accept(
                         &mut *connection,
                         &build,
                     ) {
-                        Ok(()) => take(Box::new(HeldConnection {
-                            connection,
-                            _hold: hold,
-                        })),
+                        Ok(()) => {
+                            let connection = Box::new(HeldConnection {
+                                connection,
+                                _hold: hold,
+                            });
+                            crate::memory::KERNELS.set(&user, connection);
+                        }
                         Err(why) => {
-                            eprintln!("memory views: the kernel's connection was refused: {why}")
+                            eprintln!("kernel memory: the kernel's connection was refused: {why}")
                         }
                     },
                 );
                 if let Err(error) = ended {
-                    eprintln!("memory views: the kernel can connect no more: {error}");
+                    eprintln!("kernel memory: the kernel can connect no more: {error}");
                 }
             });
         if let Err(error) = spawned {
-            eprintln!("memory views: the kernel's channel cannot be served: {error}");
+            eprintln!("kernel memory: the kernel's channel cannot be served: {error}");
         }
     }
 
@@ -7751,7 +7765,15 @@ impl Worker {
         if self.connection.as_ref() == Some(&connection) {
             return;
         }
+        self.shared.connection_is(connection.as_ref());
+        // What only the host's side shows is no news to the guest.
+        let told = (self.connection.as_ref())
+            .map(|before| dsx_hal::connection::to_control(before.as_ref()));
+        let same = told == Some(dsx_hal::connection::to_control(connection.as_ref()));
         self.connection = Some(connection);
+        if same {
+            return;
+        }
         match self.state() {
             SessionState::Starting
             | SessionState::Stalled

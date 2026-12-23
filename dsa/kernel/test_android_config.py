@@ -63,6 +63,12 @@ class AndroidKernelConfigTests(unittest.TestCase):
         options = fragment_lines(HOSTED_CONFIG)
         self.assertIn("CONFIG_CPUSETS_V1=y", options)
 
+    def test_pr3_the_kernel_that_is_a_host_process_has_the_fences_the_vulkan_driver_signals(self):
+        # Without the device a fence cannot be exported, and SurfaceFlinger waits for the GPU.
+        options = fragment_lines(HOSTED_CONFIG)
+        self.assertIn("CONFIG_SYNC_FILE=y", options)
+        self.assertIn("CONFIG_HOSTED_FENCE=y", options)
+
     def test_fr32_the_kernel_that_is_a_host_process_finds_the_partitions_of_its_disks(self):
         # The system's and the user's disk have theirs on the command line. The disk of the
         # add-ons the user installed has a GPT: Android finds dsa_addons and each image by name.
@@ -122,12 +128,6 @@ class AndroidKernelConfigTests(unittest.TestCase):
         # Android's ProcessList: PERCEPTIBLE_APP_ADJ and CACHED_APP_MIN_ADJ.
         self.assertIn("#define NOTICED_MOST\t200", state)
         self.assertIn("#define CACHED_LEAST\t900", state)
-
-    def test_pr3_the_kernel_that_is_a_host_process_has_the_fences_the_vulkan_driver_signals(self):
-        # Without the device a fence cannot be exported, and SurfaceFlinger waits for the GPU.
-        options = fragment_lines(HOSTED_CONFIG)
-        self.assertIn("CONFIG_SYNC_FILE=y", options)
-        self.assertIn("CONFIG_HOSTED_FENCE=y", options)
 
     def test_nfr5_the_debug_fragment_has_the_memory_checks_and_only_an_opt_in_merges_it(self):
         debug = fragment_lines(DEBUG_CONFIG)

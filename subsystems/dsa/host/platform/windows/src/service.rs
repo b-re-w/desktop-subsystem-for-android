@@ -173,7 +173,7 @@ pub fn host_logs_of(config: &HostConfig, sid: &str) -> Vec<HostFile> {
         crate::safe_fs::as_user(sid, check).unwrap_or_else(|_| check())
     };
     if let Ok(user) = config.user_guest(sid) {
-        for (name, path) in dsa_host_core::console_log::diagnostic_files(&user.console_log) {
+        for (name, path) in dsa_host_core::console_log::diagnostic_files(&user.console.path) {
             if plain_in_user_root(&path) {
                 files.push(HostFile {
                     name: name.into(),
@@ -363,7 +363,7 @@ pub fn create_user_android(
         &user.name,
         sid,
         process,
-        user.console_log,
+        user.console,
         config.machine_root().tmp(),
         Box::new(move || {
             let mut boot = next_boot.boot()?;
@@ -573,18 +573,18 @@ fn serve_android(
             .flatten()
         }),
     );
-    // The kernel's process says, when the user's memory is counted, where it and the guest's
-    // processes show memory they share, so each such page is counted once.
-    let views = served_as(
-        crate::kernel_process::MEMORY_VIEWS,
+    // The network page shows where Android's apps listen, which the kernel's process says.
+    let ports = served_as(
+        crate::kernel_process::LISTENING_PORTS,
         guest_address::Form::Messages,
     );
-    let user = sid.to_owned();
-    session.serve_memory_views(
-        Box::new(views),
-        build,
-        Arc::new(move |connection| crate::host_memory::ANSWERERS.add(&user, connection)),
+    session.serve_listening_ports(Box::new(ports), build);
+    // The kernel's process says, when the user's memory is counted, what Android's memory is.
+    let memory = served_as(
+        crate::kernel_process::KERNEL_MEMORY,
+        guest_address::Form::Messages,
     );
+    session.serve_kernel_memory(Box::new(memory), build, sid);
     // Developer mode's port is attached to the user's own adb server, and advertised over
     // mDNS on the loopback address, so adb finds it without `adb connect`.
     session.set_adb_server(crate::adb_discovery::adb_server_of(sid));

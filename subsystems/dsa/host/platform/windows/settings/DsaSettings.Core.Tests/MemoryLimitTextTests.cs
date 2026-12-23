@@ -4,9 +4,9 @@ using Xunit;
 
 namespace Dsa.Settings.Core.Tests;
 
-/// <summary>Automatic has no fixed limit on this host: the VM starts small and grows while it
-/// runs up to the PC's memory less what Windows keeps. The Memory page has to say so, because
-/// a size named there reads as a ceiling the user would then raise by hand.</summary>
+/// <summary>Android has no memory limit unless the user sets one, and nothing is reserved for it.
+/// The Memory page has to say so: a size named there reads as a ceiling the user would then raise
+/// by hand, and a limit reads as memory that is taken.</summary>
 public class MemoryLimitTextTests
 {
     private static string Description(string file)
@@ -28,12 +28,18 @@ public class MemoryLimitTextTests
 
     [Theory]
     [MemberData(nameof(StringTables.Files), MemberType = typeof(StringTables))]
-    public void Fr17_automatic_memory_limit_names_no_fixed_size(string file)
+    public void Fr32_no_memory_limit_names_no_fixed_size_and_no_vm(string file)
     {
         var text = Description(file);
         Assert.False(Regex.IsMatch(text, @"\d\s*(GB|GiB)", RegexOptions.IgnoreCase),
-            $"{file} names a size, which reads as a limit on Automatic: {text}");
-        Assert.True(text.Contains("Windows"),
-            $"{file} should say that Automatic stops at the PC's memory less what Windows keeps: {text}");
+            $"{file} names a size, which reads as a limit: {text}");
+        Assert.False(Regex.IsMatch(text, @"\bVM\b"), $"{file} speaks of a VM, and there is none: {text}");
+    }
+
+    [Fact]
+    public void Fr32_the_memory_limit_says_that_nothing_is_reserved()
+    {
+        Assert.Contains("Nothing is reserved", Description("Strings.resx"));
+        Assert.Equal("No limit", StringTables.Load("Strings.resx")["MemoryLimit_Auto"]);
     }
 }

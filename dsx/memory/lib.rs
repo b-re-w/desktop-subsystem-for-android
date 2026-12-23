@@ -55,7 +55,6 @@ pub mod slots;
 pub mod space;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod table;
-pub mod views;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod window;
 

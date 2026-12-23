@@ -2524,88 +2524,159 @@ pub struct GuestMemory {
     #[prost(uint64, tag = "36")]
     pub memmap_boot_kb: u64,
 }
-/// One host process that runs the caller's Android: its VM's memory process, the window
-/// manager, the graphics renderer, an app window, the settings app, the service.
+/// One host process that runs the caller's Android: its kernel, one of Android's processes, the
+/// window manager, the graphics renderer, an app window, the settings app, the service.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct HostProcessMemory {
-    /// What it is: "vm", "window manager", "graphics renderer", "app window", "settings app" or
-    /// "service".
+    /// What it is: "kernel", "android process", "window manager", "graphics renderer",
+    /// "app window", "settings app" or "service".
     #[prost(string, tag = "1")]
     pub role: ::prost::alloc::string::String,
     #[prost(uint32, tag = "2")]
     pub pid: u32,
-    /// The memory of it resident in RAM now, in KiB.
+    /// The memory of it resident in RAM now, in KiB, with the pages it shares: they are in the
+    /// working set of every process that has them, so these do not add up.
     #[prost(uint64, tag = "3")]
     pub working_set_kb: u64,
     /// The memory committed to it alone, in KiB.
     #[prost(uint64, tag = "4")]
     pub private_kb: u64,
-    /// Of working_set_kb, the pages of files this process counts, in KiB: clean file pages the
-    /// host drops without writing anything. A VM's are the disk files it maps directly (the
-    /// host's direct-mapped mode). Where the service counts every shared page once, a file page
-    /// another process counts is in section_kb instead. 0 from a service that counts none.
-    #[prost(uint64, tag = "5")]
-    pub mapped_kb: u64,
     /// Of working_set_kb, the pages no other process shares, in KiB, when
     /// private_working_set_known is set: the figure Task Manager's Memory column shows.
     #[prost(uint64, tag = "6")]
     pub private_working_set_kb: u64,
     #[prost(bool, tag = "7")]
     pub private_working_set_known: bool,
-    /// Of working_set_kb, the shared pages another process of the same Android counts, in KiB: a
-    /// VM's graphics and video sections, which the renderer and the window manager have too, or,
-    /// where the service counts every shared page once, each shared page that another process
-    /// counts. A total leaves them out here. 0 where nothing is counted elsewhere.
-    #[prost(uint64, tag = "8")]
-    pub section_kb: u64,
 }
-/// Where a host process of the caller's Android has views of memory that other processes of it
-/// share, so that the service counts each such page once (MemoryViews). The service asks the
-/// processes that make those views over a channel of its own: the kernel's process for itself
-/// and for every Android process it started, and the window manager and the graphics renderer
-/// for the memory the kernel lent them. It asks only when a memory report is asked for.
-///
-/// The service sends MemoryViewsQuery; the process answers MemoryViews. The kernel's process
-/// connects to its own channel of the service; a window process asks the local API with
-/// ServeMemoryViews, which the service answers with Done and then keeps the connection for
-/// these.
+/// Asks the guest's kernel's process what the guest's memory is (KernelMemory). The process
+/// connects to a channel of its own of the service and waits there; the service asks only when
+/// a memory report is asked for.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct MemoryViewsQuery {}
-/// Asks the service to keep this connection to ask where the caller shows shared memory
-/// (MemoryViewsQuery), for as long as it is open. Answered with Done, or with an error when the
-/// service counts shared pages without asking.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ServeMemoryViews {}
-/// A run of pages one process shows at `address`, `length` bytes, both whole pages.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct MemoryView {
-    #[prost(uint64, tag = "1")]
-    pub address: u64,
-    #[prost(uint64, tag = "2")]
-    pub length: u64,
-    #[prost(enumeration = "MemoryViewKind", tag = "3")]
-    pub kind: i32,
-    #[prost(uint64, tag = "4")]
-    pub offset: u64,
-}
-/// The views of one host process.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct ProcessMemoryViews {
+pub struct KernelMemoryQuery {}
+/// What a host process that runs a process of the guest runs, as the guest's kernel knows it when
+/// it is asked.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GuestProcess {
+    /// The host process.
     #[prost(uint32, tag = "1")]
     pub pid: u32,
-    #[prost(message, repeated, tag = "2")]
-    pub views: ::prost::alloc::vec::Vec<MemoryView>,
-    /// Set when the process could not say: the service then counts its shared pages by the
-    /// share the host gives them, and says so.
-    #[prost(string, tag = "3")]
-    pub unanswered: ::prost::alloc::string::String,
+    /// The process's number and user in the guest.
+    #[prost(uint32, tag = "2")]
+    pub guest_pid: u32,
+    #[prost(uint32, tag = "3")]
+    pub uid: u32,
+    /// The guest's name for it: the first word of its command line, as the program last set it.
+    #[prost(string, tag = "4")]
+    pub name: ::prost::alloc::string::String,
+    /// How readily the guest ends it for its memory (oom_score_adj).
+    #[prost(sint32, tag = "5")]
+    pub oom_score_adj: i32,
 }
-/// The answer to MemoryViewsQuery: the process that answers, and for the kernel's process every
-/// Android process it started.
+/// What the guest's kernel uses its memory for, by its own counters, in KiB. A page that lives in
+/// the memory of the one process that uses it is in none of them.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct KernelMemoryUse {
+    /// Memory that programs of the guest made to share.
+    #[prost(uint64, tag = "1")]
+    pub shared_memory_kb: u64,
+    /// Contents of files.
+    #[prost(uint64, tag = "2")]
+    pub files_kb: u64,
+    /// Names of files and folders, and what it knows of them, which it can drop.
+    #[prost(uint64, tag = "3")]
+    pub names_kb: u64,
+    /// Records of processes, connections, open files and the like.
+    #[prost(uint64, tag = "4")]
+    pub records_kb: u64,
+    /// Where each process's memory is.
+    #[prost(uint64, tag = "5")]
+    pub page_tables_kb: u64,
+    /// What each thread uses while the kernel works for it.
+    #[prost(uint64, tag = "6")]
+    pub stacks_kb: u64,
+    /// What it keeps once for each processor.
+    #[prost(uint64, tag = "7")]
+    pub per_processor_kb: u64,
+    /// What programs of the host are lent, such as the graphics renderer.
+    #[prost(uint64, tag = "8")]
+    pub lent_kb: u64,
+    /// Free pieces too small for the host to take back.
+    #[prost(uint64, tag = "9")]
+    pub free_kb: u64,
+}
+/// The guest's memory as its kernel's process counts it, each page once however many processes
+/// show it.
 #[derive(Clone, PartialEq, ::prost::Message)]
-pub struct MemoryViews {
-    #[prost(message, repeated, tag = "1")]
-    pub processes: ::prost::alloc::vec::Vec<ProcessMemoryViews>,
+pub struct KernelMemory {
+    /// The kernel's memory that takes room of the host's. All of it is memory the host shares
+    /// between processes, also what the kernel alone uses, so no process's private memory has it.
+    /// Unset where the host itself counts what processes share.
+    #[prost(uint64, optional, tag = "1")]
+    pub in_use_kb: ::core::option::Option<u64>,
+    /// Unset when the kernel did not say in time.
+    #[prost(message, optional, tag = "2")]
+    pub used_for: ::core::option::Option<KernelMemoryUse>,
+    /// The pages of files of the host that processes of the guest have in their memory in place,
+    /// each once. They are the host's file cache, which it drops without writing them.
+    #[prost(uint64, tag = "3")]
+    pub files_in_place_kb: u64,
+    #[prost(message, repeated, tag = "4")]
+    pub processes: ::prost::alloc::vec::Vec<GuestProcess>,
+}
+/// One thing that holds memory.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct MemoryRow {
+    /// Which description it has: a word a client has a text for ("system_server", "renderer").
+    /// Empty when nobody described it: `name` is then all there is to say.
+    #[prost(string, tag = "1")]
+    pub about: ::prost::alloc::string::String,
+    /// An app's own name, or a process's name in Android. Empty where `about` says all.
+    #[prost(string, tag = "2")]
+    pub name: ::prost::alloc::string::String,
+    /// The app's package, whose icon the list of installed apps has. Empty for no app.
+    #[prost(string, tag = "3")]
+    pub package_name: ::prost::alloc::string::String,
+    #[prost(enumeration = "AppPresence", tag = "4")]
+    pub presence: i32,
+    /// Its processes on the host. None for memory that processes share.
+    #[prost(uint32, repeated, tag = "5")]
+    pub pids: ::prost::alloc::vec::Vec<u32>,
+    #[prost(uint64, tag = "6")]
+    pub size_kb: u64,
+}
+/// A part of the memory, its rows largest first.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct MemoryPartUse {
+    #[prost(enumeration = "MemoryPart", tag = "1")]
+    pub part: i32,
+    /// Its rows together.
+    #[prost(uint64, tag = "2")]
+    pub size_kb: u64,
+    #[prost(message, repeated, tag = "3")]
+    pub rows: ::prost::alloc::vec::Vec<MemoryRow>,
+}
+/// The memory of the caller's Android and all of DSA's programs on the host, each page once.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct MemoryBreakdown {
+    /// private_kb and shared_kb together, and the parts together.
+    #[prost(uint64, tag = "1")]
+    pub total_kb: u64,
+    /// What each process has alone, over all the parts: what the host's own task list shows.
+    #[prost(uint64, tag = "2")]
+    pub private_kb: u64,
+    /// What processes share, each page once, which the host's task list leaves out. Unset when
+    /// nobody could count it: the total is then without it.
+    #[prost(uint64, optional, tag = "3")]
+    pub shared_kb: ::core::option::Option<u64>,
+    /// The pages of files beside the total: the host drops them when something else needs the
+    /// room, and reads them again.
+    #[prost(uint64, tag = "4")]
+    pub files_kb: u64,
+    /// Of shared_kb, what the kernel holds and does not use.
+    #[prost(uint64, tag = "5")]
+    pub free_kb: u64,
+    #[prost(message, repeated, tag = "6")]
+    pub parts: ::prost::alloc::vec::Vec<MemoryPartUse>,
 }
 /// The answer to GetMemory.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -2613,10 +2684,13 @@ pub struct Memory {
     /// Absent until Android has sent its first report since it started.
     #[prost(message, optional, tag = "1")]
     pub guest: ::core::option::Option<GuestMemory>,
-    /// In the order: the VM, the window manager, the graphics renderer, the app windows, the
-    /// settings app, the service.
+    /// In the order: the kernel, Android's processes, the window manager, the graphics renderer,
+    /// the app windows, the settings app, the service.
     #[prost(message, repeated, tag = "2")]
     pub host: ::prost::alloc::vec::Vec<HostProcessMemory>,
+    /// The same processes by what they are, as a page shows them.
+    #[prost(message, optional, tag = "3")]
+    pub breakdown: ::core::option::Option<MemoryBreakdown>,
 }
 /// The answer to a request that has nothing to report but that it was carried out.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -2864,12 +2938,6 @@ pub struct Settings {
     /// client sends back the list it read. A name the service does not know is refused.
     #[prost(string, repeated, tag = "31")]
     pub shared_folders: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-    /// Whether the caller's Android joins the host's LAN as a device of its own (advanced
-    /// networking), so other devices on the LAN reach it and it reaches them directly. Off by
-    /// default: Android is behind a NAT network the service makes for its VM. It applies from the
-    /// next start of Android.
-    #[prost(bool, tag = "19")]
-    pub advanced_networking: bool,
     /// The caller's network as it stands now. Absent when the service cannot say. A client cannot
     /// change it.
     #[prost(message, optional, tag = "20")]
@@ -3035,22 +3103,23 @@ pub struct ImportedCertificate {
 /// How the caller's Android reaches the network.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct NetworkStatus {
-    /// "nat" (behind the NAT network the service makes for the VM), "advanced" (on the host's
-    /// LAN) or "off" (Android is not running, so there is no network yet).
+    /// "host" (Android uses the host's own network, as any program of the host does), "nat"
+    /// (behind the NAT network the service makes for the VM) or "off" (Android is not running, so
+    /// there is no network yet).
     #[prost(string, tag = "1")]
     pub mode: ::prost::alloc::string::String,
     /// The guest's addresses, IPv4 and IPv6, as the host's network service gave them out. A host
     /// program reaches a server in Android at any of them.
     #[prost(string, repeated, tag = "2")]
     pub addresses: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-    /// The DNS servers the guest is given.
+    /// The DNS servers the guest is given. With mode "host", those the host's own resolver asks,
+    /// the first one it asks first.
     #[prost(string, repeated, tag = "3")]
     pub dns_servers: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     /// The guest's default gateway.
     #[prost(string, tag = "4")]
     pub gateway: ::prost::alloc::string::String,
-    /// Why advanced networking is not in use although it is on, or another problem with the
-    /// network. Empty when there is none.
+    /// What is wrong with the network. Empty when nothing is.
     #[prost(string, tag = "5")]
     pub problem: ::prost::alloc::string::String,
     /// Who answers the guest's DNS queries: "host" while this host's resolver answers them (so
@@ -3059,6 +3128,29 @@ pub struct NetworkStatus {
     /// is not running or still booting, and from a service that cannot say.
     #[prost(string, tag = "6")]
     pub dns_resolver: ::prost::alloc::string::String,
+    /// What connects the host, with mode "host".
+    #[prost(enumeration = "HostConnectionKind", tag = "7")]
+    pub connection: i32,
+    /// The TCP ports Android's apps listen on, with mode "host": the same ports of the host, each
+    /// once and in order.
+    #[prost(uint32, repeated, tag = "8")]
+    pub listening_ports: ::prost::alloc::vec::Vec<u32>,
+}
+/// A TCP port of the host that a program of the guest listens on.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListeningPort {
+    #[prost(uint32, tag = "1")]
+    pub port: u32,
+    /// The guest's number for the user the program is one of.
+    #[prost(uint32, tag = "2")]
+    pub uid: u32,
+}
+/// Where the guest's programs listen for connections from outside the guest: all of them. The
+/// kernel's process sends it on a channel of its own when it connects and each time it changed.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ListeningPorts {
+    #[prost(message, repeated, tag = "1")]
+    pub ports: ::prost::alloc::vec::Vec<ListeningPort>,
 }
 /// Erases the caller's Android data: the apps they installed, their accounts and every app's
 /// data. The service stops the caller's Android, waits for it to stop, and replaces their data
@@ -4546,7 +4638,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844, 846, 870"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844, 870"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -4812,8 +4904,6 @@ pub mod request {
         GrowGraphicsTable(super::GrowGraphicsTable),
         #[prost(message, tag = "844")]
         ShrinkGraphicsTable(super::ShrinkGraphicsTable),
-        #[prost(message, tag = "846")]
-        ServeMemoryViews(super::ServeMemoryViews),
         #[prost(message, tag = "870")]
         OpenShell(super::OpenShell),
     }
@@ -4919,7 +5009,7 @@ pub mod response {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 336, 337, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 123, 124, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800, 820, 821, 822, 823, 830, 831, 832, 833, 850, 851, 870, 871, 872, 873, 874"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 336, 337, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 123, 124, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800, 820, 821, 822, 823, 830, 831, 832, 833, 850, 851, 852, 870, 871, 872, 873, 874"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -5042,9 +5132,11 @@ pub mod envelope {
         #[prost(message, tag = "833")]
         MemoryChanged(super::MemoryChanged),
         #[prost(message, tag = "850")]
-        MemoryViewsQuery(super::MemoryViewsQuery),
+        KernelMemoryQuery(super::KernelMemoryQuery),
         #[prost(message, tag = "851")]
-        MemoryViews(super::MemoryViews),
+        KernelMemory(super::KernelMemory),
+        #[prost(message, tag = "852")]
+        ListeningPorts(super::ListeningPorts),
         #[prost(message, tag = "870")]
         ShellInput(super::ShellInput),
         #[prost(message, tag = "871")]
@@ -6189,36 +6281,78 @@ impl AppRootStatus {
         }
     }
 }
-/// What a view shows.
+/// The parts a MemoryBreakdown has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
-pub enum MemoryViewKind {
+pub enum MemoryPart {
     Unspecified = 0,
-    /// Pages of the guest kernel's memory: `offset` is the first page's place in it. Every
-    /// process that shows a page of the kernel's memory shows the same page there.
-    KernelMemory = 1,
-    /// Pages of a host file: `offset` is the first page's place in the file. The service reads
-    /// which file from the view itself.
-    File = 2,
+    /// Apps, a row for each with all its processes.
+    Apps = 1,
+    /// Android's own processes.
+    System = 2,
+    /// Android's kernel: its process, and the memory it shares with the others by what it is for.
+    Kernel = 3,
+    /// DSA's programs on the host.
+    Programs = 4,
 }
-impl MemoryViewKind {
+impl MemoryPart {
     /// String value of the enum field names used in the ProtoBuf definition.
     ///
     /// The values are not transformed in any way and thus are considered stable
     /// (if the ProtoBuf definition does not change) and safe for programmatic use.
     pub fn as_str_name(&self) -> &'static str {
         match self {
-            Self::Unspecified => "MEMORY_VIEW_KIND_UNSPECIFIED",
-            Self::KernelMemory => "MEMORY_VIEW_KIND_KERNEL_MEMORY",
-            Self::File => "MEMORY_VIEW_KIND_FILE",
+            Self::Unspecified => "MEMORY_PART_UNSPECIFIED",
+            Self::Apps => "MEMORY_PART_APPS",
+            Self::System => "MEMORY_PART_SYSTEM",
+            Self::Kernel => "MEMORY_PART_KERNEL",
+            Self::Programs => "MEMORY_PART_PROGRAMS",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
     pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
         match value {
-            "MEMORY_VIEW_KIND_UNSPECIFIED" => Some(Self::Unspecified),
-            "MEMORY_VIEW_KIND_KERNEL_MEMORY" => Some(Self::KernelMemory),
-            "MEMORY_VIEW_KIND_FILE" => Some(Self::File),
+            "MEMORY_PART_UNSPECIFIED" => Some(Self::Unspecified),
+            "MEMORY_PART_APPS" => Some(Self::Apps),
+            "MEMORY_PART_SYSTEM" => Some(Self::System),
+            "MEMORY_PART_KERNEL" => Some(Self::Kernel),
+            "MEMORY_PART_PROGRAMS" => Some(Self::Programs),
+            _ => None,
+        }
+    }
+}
+/// How an app is in use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum AppPresence {
+    Unspecified = 0,
+    /// The user sees it.
+    Front = 1,
+    /// It works without a window the user sees.
+    Background = 2,
+    /// It does nothing and is kept to open again sooner.
+    Cached = 3,
+}
+impl AppPresence {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "APP_PRESENCE_UNSPECIFIED",
+            Self::Front => "APP_PRESENCE_FRONT",
+            Self::Background => "APP_PRESENCE_BACKGROUND",
+            Self::Cached => "APP_PRESENCE_CACHED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "APP_PRESENCE_UNSPECIFIED" => Some(Self::Unspecified),
+            "APP_PRESENCE_FRONT" => Some(Self::Front),
+            "APP_PRESENCE_BACKGROUND" => Some(Self::Background),
+            "APP_PRESENCE_CACHED" => Some(Self::Cached),
             _ => None,
         }
     }
@@ -6269,6 +6403,44 @@ impl ProgramUpdatePhase {
             "PROGRAM_UPDATE_PHASE_RESTARTING" => Some(Self::Restarting),
             "PROGRAM_UPDATE_PHASE_APPLIED" => Some(Self::Applied),
             "PROGRAM_UPDATE_PHASE_FAILED" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+/// What connects the host to its network.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum HostConnectionKind {
+    /// The service cannot say.
+    Unspecified = 0,
+    /// The host has no connection.
+    None = 1,
+    Wired = 2,
+    Wifi = 3,
+    Cellular = 4,
+}
+impl HostConnectionKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "HOST_CONNECTION_KIND_UNSPECIFIED",
+            Self::None => "HOST_CONNECTION_KIND_NONE",
+            Self::Wired => "HOST_CONNECTION_KIND_WIRED",
+            Self::Wifi => "HOST_CONNECTION_KIND_WIFI",
+            Self::Cellular => "HOST_CONNECTION_KIND_CELLULAR",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "HOST_CONNECTION_KIND_UNSPECIFIED" => Some(Self::Unspecified),
+            "HOST_CONNECTION_KIND_NONE" => Some(Self::None),
+            "HOST_CONNECTION_KIND_WIRED" => Some(Self::Wired),
+            "HOST_CONNECTION_KIND_WIFI" => Some(Self::Wifi),
+            "HOST_CONNECTION_KIND_CELLULAR" => Some(Self::Cellular),
             _ => None,
         }
     }

@@ -19,6 +19,35 @@
                 <ui:InfoBar Title="{l:Text SettingsErrorBar.Title}" Severity="Error" IsClosable="False"
                             IsOpen="{Binding HasError, Mode=OneWay}" Message="{Binding Error, Mode=OneWay}" />
 
+                <!-- The network of this PC, which Android's apps use as its programs do. -->
+                <TextBlock Text="{l:Text NetworkStatusHeader.Text}" Style="{StaticResource SectionHeader}" />
+                <ui:CardControl Icon="{ui:SymbolIcon Globe24}">
+                    <ui:CardControl.Header>
+                        <StackPanel>
+                            <TextBlock Text="{l:Text NetworkConnectionCard.Header}" Style="{StaticResource CardTitle}" />
+                            <TextBlock l:Words.Text="{Binding NetworkConnectionText, Mode=OneWay}" Style="{StaticResource CardDescription}" />
+                        </StackPanel>
+                    </ui:CardControl.Header>
+                </ui:CardControl>
+                <ui:CardControl Icon="{ui:SymbolIcon Server24}"
+                                Visibility="{Binding HasNetworkDetails, Converter={StaticResource Visible}}">
+                    <ui:CardControl.Header>
+                        <StackPanel>
+                            <TextBlock Text="{l:Text NetworkDnsCard.Header}" Style="{StaticResource CardTitle}" />
+                            <TextBlock l:Words.Text="{Binding NetworkDnsText, Mode=OneWay}" Style="{StaticResource CardDescription}" />
+                        </StackPanel>
+                    </ui:CardControl.Header>
+                </ui:CardControl>
+                <ui:CardControl Icon="{ui:SymbolIcon Open24}"
+                                Visibility="{Binding HasNetworkDetails, Converter={StaticResource Visible}}">
+                    <ui:CardControl.Header>
+                        <StackPanel>
+                            <TextBlock Text="{l:Text NetworkPortsCard.Header}" Style="{StaticResource CardTitle}" />
+                            <TextBlock l:Words.Text="{Binding NetworkPortsText, Mode=OneWay}" Style="{StaticResource CardDescription}" />
+                        </StackPanel>
+                    </ui:CardControl.Header>
+                </ui:CardControl>
+
                 <!-- The root certificates a user or an administrator added to this PC, which
                      Android trusts while the switch is on. The change applies at once. -->
                 <TextBlock Text="{l:Text NetworkCertificatesHeader.Text}" Style="{StaticResource SectionHeader}" />
