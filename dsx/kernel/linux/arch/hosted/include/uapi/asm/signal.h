@@ -3,7 +3,7 @@
  * The host processor's, read where the kernel keeps it: x86-64's, or ARM64's. A guest
  * process's programs are built against it.
  */
-#ifdef __aarch64__
+#if defined(__aarch64__) || defined(__wasm__)
 #include "../../../../arm64/include/uapi/asm/signal.h"
 #else
 #include "../../../../x86/include/uapi/asm/signal.h"
