@@ -34,7 +34,7 @@ fn nfr3_the_memory_page_is_kept_live_by_its_own_visibility_events() {
     };
     let status = source("status.rs");
     let memory = &status[status.find("pub fn memory(").unwrap()..];
-    let memory = &memory[..memory.find("\nfn memory_row").unwrap()];
+    let memory = &memory[..memory.find("\nstruct MemoryPartView").unwrap()];
     // rustfmt may put the call's arguments on lines of their own.
     let joined: String = memory.split_whitespace().collect();
     assert!(joined.contains("live(&page.root"));
@@ -57,7 +57,7 @@ fn nfr3_the_memory_page_is_kept_live_by_its_own_visibility_events() {
 
 #[test]
 fn nfr3_each_line_of_the_memory_watch_is_one_report_or_why_there_is_none() {
-    let line = r#"{"event":"memory","guest":null,"host":[],"host_total_kb":0}"#;
+    let line = r#"{"event":"memory","breakdown":{"total_kb":0,"parts":[]}}"#;
     assert!(matches!(Memory::from_watch_line(line), Some(Ok(_))));
     let line = r#"{"event":"unreachable","reason":"cannot reach the DSA service"}"#;
     assert!(matches!(Memory::from_watch_line(line), Some(Err(_))));
