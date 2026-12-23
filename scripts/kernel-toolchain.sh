@@ -232,7 +232,9 @@ check() {
             done
             # A header is checked by compiling what includes it: every file of the architecture,
             # and files of the kernel's own that include the architecture's headers most.
-            ((headers)) && targets+=(arch/hosted/ init/main.o kernel/sched/core.o mm/memory.o fs/namei.o \
+            # The changed files are among the architecture's, and naming one beside it keeps make
+            # from finishing a folder that was never built.
+            ((headers)) && targets=(arch/hosted/ init/main.o kernel/sched/core.o mm/memory.o fs/namei.o \
                 mm/huge_memory.o mm/khugepaged.o mm/pgtable-generic.o mm/pagewalk.o \
                 kernel/events/hw_breakpoint.o fs/proc/task_mmu.o mm/mprotect.o mm/mremap.o \
                 mm/migrate.o mm/rmap.o mm/madvise.o mm/gup.o mm/userfaultfd.o)
