@@ -1756,6 +1756,60 @@ message SuDecision {
   string reason = 3;
 }
 
+// Host to guest, to the control daemon: opens a shell for the host's terminal, as the shell
+// user, in a terminal of its own when `pty` is set. The daemon answers with ShellOutput while
+// the shell writes, and one ShellExited when it ends (or could not start).
+message ShellOpen {
+  // Chosen by the host, unique among the shells it has open in this guest.
+  uint64 shell_id = 1;
+  // The program and its arguments, run as they are without a shell in between; empty for
+  // the user's interactive shell.
+  repeated string command = 2;
+  // The terminal's size in character cells, when `pty` is set.
+  uint32 rows = 3;
+  uint32 cols = 4;
+  // True for a terminal (an interactive session); false for plain pipes, so a command's
+  // standard output and standard error stay apart and its bytes pass unchanged.
+  bool pty = 5;
+}
+
+// Host to guest: bytes the host's terminal typed or piped into a shell's standard input,
+// control characters included, which the terminal turns into signals as it would locally.
+message ShellInput {
+  uint64 shell_id = 1;
+  bytes data = 2;
+}
+
+// Host to guest: the host's terminal window changed size; the shell's terminal follows.
+message ShellResize {
+  uint64 shell_id = 1;
+  uint32 rows = 2;
+  uint32 cols = 3;
+}
+
+// Host to guest: the shell's standard input ended (`eof`), or the host's terminal went away
+// and the shell is hung up (`hang_up`).
+message ShellClose {
+  uint64 shell_id = 1;
+  bool hang_up = 2;
+}
+
+// Guest to host: what a shell wrote. `stderr` is set for its standard error, which only a
+// shell without a terminal has apart.
+message ShellOutput {
+  uint64 shell_id = 1;
+  bytes data = 2;
+  bool stderr = 3;
+}
+
+// Guest to host: a shell ended, with its exit code (128 plus the signal for one a signal
+// ended), or could not start (`error` says why, and the code is 127).
+message ShellExited {
+  uint64 shell_id = 1;
+  int32 exit_code = 2;
+  string error = 3;
+}
+
 // Guest to host, from the agent, which is Android's required package verifier: an install
 // (by any path: a store, a browser or file app, the host, adb) waits for the host's answer,
 // an InstallVerdict with the same request_id. The host decides it by the computer's install
@@ -4864,5 +4918,11 @@ message Envelope {
     UserAuthRequest user_auth_request = 902;
     UserAuthResult user_auth_result = 903;
     FingerprintTouch fingerprint_touch = 904;
+    ShellOpen shell_open = 920;
+    ShellInput shell_input = 921;
+    ShellResize shell_resize = 922;
+    ShellClose shell_close = 923;
+    ShellOutput shell_output = 924;
+    ShellExited shell_exited = 925;
   }
 }
