@@ -5,17 +5,28 @@
  * all the same finds no page it can use, and an allocation then finds records that say the pages
  * are new, whatever the host left in them. The tables the kernel makes once for all its memory do
  * not grow with it past a few MiB.
+ *
+ * While every processor takes and frees blocks of every size and type, the records of each block
+ * of the largest size are all there, unless it is one free block, and a free block can be taken off
+ * the allocator's lists and put back, which looks at every record of it.
  */
 
+#include <linux/cpumask.h>
 #include <linux/gfp.h>
 #include <linux/init.h>
+#include <linux/kthread.h>
 #include <linux/memblock.h>
 #include <linux/mm.h>
 #include <linux/mmzone.h>
+#include <linux/pageblock-flags.h>
+#include <linux/prandom.h>
+#include <linux/sched.h>
 #include <linux/string.h>
 
 #include <asm/host.h>
 #include <asm/records.h>
+
+#include "../../../mm/internal.h"
 
 /*
  * Looks at every record of every page block that a walk of memory is let into, as the kernel's own
@@ -49,6 +60,120 @@ static unsigned long __init open_blocks(struct page *page, unsigned int order)
 	return open;
 }
 
+/*
+ * Takes halves of blocks of the largest size, past the first section, and says how many blocks were
+ * without records after any of them: the other half of a block that was just split is free, and
+ * nobody used it.
+ */
+static unsigned long __init split_some(void)
+{
+	struct page *halves[16];
+	unsigned long missing = 0;
+	unsigned int i;
+
+	/* Without memory of the host behind them: these pages are never touched. */
+	current->thread.leaves_page = true;
+	for (i = 0; i < ARRAY_SIZE(halves); i++) {
+		halves[i] = alloc_pages(GFP_KERNEL | __GFP_NOWARN, MAX_PAGE_ORDER - 1);
+		missing = max(missing, hosted_records_test_missing());
+	}
+	current->thread.leaves_page = false;
+	for (i = 0; i < ARRAY_SIZE(halves); i++)
+		if (halves[i])
+			__free_pages(halves[i], MAX_PAGE_ORDER - 1);
+	return missing;
+}
+
+/*
+ * Takes the first free block of each size from a page block up to `largest`, and of each type, off
+ * the allocator's lists and puts it back, as reporting and compaction do.
+ */
+static void __init isolate_some(unsigned int largest)
+{
+	unsigned long flags;
+	unsigned int order, mt;
+	struct zone *zone;
+	struct page *page;
+
+	for_each_populated_zone(zone) {
+		for (order = pageblock_order; order <= largest; order++) {
+			for (mt = 0; mt < MIGRATE_PCPTYPES; mt++) {
+				spin_lock_irqsave(&zone->lock, flags);
+				page = list_first_entry_or_null(&zone->free_area[order].free_list[mt],
+								struct page, buddy_list);
+				if (page && __isolate_free_page(page, order))
+					__putback_isolated_page(page, order,
+								get_pageblock_migratetype(page));
+				spin_unlock_irqrestore(&zone->lock, flags);
+			}
+		}
+	}
+}
+
+static atomic_t at_work = ATOMIC_INIT(0);
+
+/* Takes and frees blocks up to a page block, of every type, in no order. */
+static int take_and_free(void *seed)
+{
+	static const gfp_t kinds[] = {
+		GFP_KERNEL,
+		GFP_KERNEL | __GFP_RECLAIMABLE,
+		GFP_HIGHUSER_MOVABLE,
+		/* Has a page block kept for blocks like it. */
+		GFP_ATOMIC,
+	};
+	struct { struct page *page; unsigned int order; } taken[64] = {};
+	struct rnd_state state;
+	unsigned int i, at;
+	gfp_t gfp;
+
+	prandom_seed_state(&state, (unsigned long)seed);
+	current->thread.leaves_page = true;
+	for (i = 0; i < 20000; i++) {
+		at = prandom_u32_state(&state) % ARRAY_SIZE(taken);
+		if (taken[at].page) {
+			__free_pages(taken[at].page, taken[at].order);
+			taken[at].page = NULL;
+		} else {
+			gfp = kinds[prandom_u32_state(&state) % ARRAY_SIZE(kinds)];
+			taken[at].order = prandom_u32_state(&state) % (pageblock_order + 1);
+			taken[at].page = alloc_pages(gfp | __GFP_NOWARN | __GFP_NORETRY,
+						     taken[at].order);
+		}
+		cond_resched();
+	}
+	for (at = 0; at < ARRAY_SIZE(taken); at++)
+		if (taken[at].page)
+			__free_pages(taken[at].page, taken[at].order);
+	current->thread.leaves_page = false;
+	atomic_dec(&at_work);
+	return 0;
+}
+
+/* Every processor uses memory at once. The most blocks that were without records meanwhile. */
+static unsigned long __init use_at_once(void)
+{
+	unsigned long missing = 0;
+	struct task_struct *task;
+	unsigned int cpu;
+
+	isolate_some(MAX_PAGE_ORDER);
+	for_each_online_cpu(cpu) {
+		task = kthread_create_on_cpu(take_and_free, (void *)(cpu + 1UL), cpu,
+					     "hosted_memory/%u");
+		if (IS_ERR(task))
+			continue;
+		atomic_inc(&at_work);
+		wake_up_process(task);
+	}
+	while (atomic_read(&at_work)) {
+		isolate_some(MAX_PAGE_ORDER - 1);
+		missing = max(missing, hosted_records_test_missing());
+		cond_resched();
+	}
+	return missing;
+}
+
 static int __init records_test(void)
 {
 	unsigned int order = MAX_PAGE_ORDER;
@@ -56,7 +181,7 @@ static int __init records_test(void)
 	/* All but the record page the first record is in. */
 	unsigned long wanted = ((count * sizeof(struct page)) >> PAGE_SHIFT) - 1;
 	long given;
-	unsigned long wrong = 0, there, kept, i;
+	unsigned long wrong = 0, there, kept, missing, i;
 	unsigned long all = PFN_DOWN(hosted_host->memory_size);
 	struct page *page;
 	bool failed = false;
@@ -106,11 +231,15 @@ static int __init records_test(void)
 	kept = walk();
 	if (kept < max_pfn / pageblock_nr_pages / 2)
 		failed = true;
+	missing = split_some();
+	missing = max(missing, use_at_once());
+	if (missing)
+		failed = true;
 	if (!hosted_tables_size || hosted_tables_size > 8 * SZ_1M)
 		failed = true;
-	pr_info("hosted_memory: %s: %lu of %lu pages at the start, %lu record pages there, %ld of %lu given back, %lu records wrong, %lu page blocks not walked, %lu bytes of tables\n",
+	pr_info("hosted_memory: %s: %lu of %lu pages at the start, %lu record pages there, %ld of %lu given back, %lu records wrong, %lu page blocks not walked, %lu blocks without records, %lu bytes of tables\n",
 		failed ? "FAILED" : "PASSED", max_pfn, all, there, given, wanted, wrong,
-		kept, hosted_tables_size);
+		kept, missing, hosted_tables_size);
 	return 0;
 }
 late_initcall(records_test);

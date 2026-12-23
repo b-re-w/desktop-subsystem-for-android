@@ -154,8 +154,10 @@ void __wrap___putback_isolated_page(struct page *page, unsigned int order, int m
 
 int __wrap___isolate_free_page(struct page *page, unsigned int order)
 {
-	int pages = __real___isolate_free_page(page, order);
+	int pages;
 
+	hosted_records_isolate(page, order);
+	pages = __real___isolate_free_page(page, order);
 	if (pages && reporting_now())
 		atomic_long_add(pages, &held);
 	else if (pages)
