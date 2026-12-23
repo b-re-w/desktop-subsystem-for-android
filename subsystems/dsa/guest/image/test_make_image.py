@@ -8191,7 +8191,7 @@ class PublishedOdexTests(unittest.TestCase):
                          [(viewer, "verify", "PCL[]", False), (provision, "verify", context, False)])
         problems = make_image.first_boot_problems(self.archive(files))
         self.assertEqual(len(problems), 2, problems)
-        self.assertTrue(all("a first boot compiles it" in p for p in problems), problems)
+        self.assertTrue(all("a first boot does not compile it" in p for p in problems), problems)
 
         for apk, classpath in ((viewer, "PCL[]"), (provision, context.replace(".jar", ".jar*12345"))):
             odex, vdex = make_image.oat_files(apk)
@@ -8237,7 +8237,7 @@ class PublishedOdexTests(unittest.TestCase):
             {"modules": {"com.android.tethering": member}, "libraries": {}, "apps": apps}).encode()
         problems = make_image.first_boot_problems(self.archive(files))
         self.assertEqual(len(problems), 1, problems)
-        self.assertIn("a first boot compiles it", problems[0])
+        self.assertIn("a first boot does not compile it", problems[0])
         files[vdex] = fake_vdex(apps[location]["dex"])
         files[odex] = fake_odex(**{"classpath": "PCL[]", "compiler-filter": "verify"})
         self.assertTrue(any("shared libraries" in p for p in make_image.first_boot_problems(self.archive(files))))
@@ -12159,6 +12159,29 @@ class SlimSystemServerTests(unittest.TestCase):
             self.assertIn("dalvik.vm.heapmaxfree=2m", props)
         # ART refuses a multiplier outside 0.1 to 5.
         self.assertTrue(0.1 <= float(make_image.MEMORY_PROPS["dalvik.vm.foreground-heap-growth-multiplier"]) <= 5)
+
+    def test_nfr4_a_first_boot_asks_nothing_about_the_apps_the_image_compiled(self):
+        for given in ("pm.dexopt.first-boot=verify\n", "pm.dexopt.boot-after-ota=verify\n"):
+            props = make_image.edit_props(given + "pm.dexopt.boot-after-mainline-update=verify\n").splitlines()
+            self.assertEqual([p for p in props if p.startswith("pm.dexopt.first-boot=")],
+                             ["pm.dexopt.first-boot=skip"])
+        # After an update of the image or a module, /data holds code made for the one before.
+        self.assertIn("pm.dexopt.boot-after-ota=verify", props)
+        self.assertIn("pm.dexopt.boot-after-mainline-update=verify", props)
+        # vendor_init may not set it.
+        self.assertNotIn("pm.dexopt.first-boot",
+                         make_image.edit_props("pm.dexopt.first-boot=verify\n", vendor=True))
+        # The user's Google apps are not of the build that checked every app's odex.
+        gapps = (make_image.HERE / "gapps-on.prop").read_text(encoding="utf-8").splitlines()
+        self.assertIn("pm.dexopt.first-boot=verify", gapps)
+
+    def test_nfr4_the_image_build_fails_when_an_app_has_no_odex_art_takes(self):
+        # Nothing compiles an app at the first boot, so the build is what has to notice.
+        source = inspect.getsource(make_image.compile_apps)
+        check = source[source.rindex("problems = ("):]
+        for name in ("compiled_app_problems", "prebuilt_oat_problems", "boot_image_problems", "first_boot_problems"):
+            self.assertIn(f"{name}(z)", check)
+        self.assertRegex(check, r"(?s)if problems:\s+(raise|sys\.exit)")
 
     def test_nfr1_system_server_starts_no_isolated_compilation_service_without_kvm(self):
         props = make_image.edit_props("ro.config.isolated_compilation_enabled=true\n").splitlines()

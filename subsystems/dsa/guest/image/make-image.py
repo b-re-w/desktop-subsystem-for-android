@@ -761,6 +761,21 @@ SERVICE_PROPS = {
     "ro.config.isolated_compilation_enabled": "false",
 }
 
+# What a first boot does for each app's code before Android has started. The published build has
+# it compile every app that has no odex yet (verify). In this image each app has one, made for its
+# dex, its shared libraries and this boot image, and the build fails when one is missing or made
+# for something else (first_boot_problems, compiled_app_problems, prebuilt_oat_problems). So the
+# system server asked the ART service about more than a hundred apps, one after the other, while
+# the boot waited, to be told of each that nothing is to do. "skip" is the ART service's own name for
+# not asking. ART itself checks an odex against the dex, the libraries and the boot image each time
+# it opens one, and runs the app's dex without it when they do not match. The first boot after an
+# update of the image (boot-after-ota) and after an update of a module (mainline-update) still go
+# through the apps, since /data then holds code made for the image before. An image with the user's
+# Google apps sets verify again (gapps-on.prop): those files are not of this build.
+FIRST_BOOT_PROPS = {
+    "pm.dexopt.first-boot": "skip",
+}
+
 # The density of the freeform display every task window lives on, by default: a 100% monitor's.
 # The host replaces it on the kernel command line at each boot with the density of the user's
 # main monitor (196 at 150%: Android's desktop dp is 1/117.23 inch and a host pixel at 100%
@@ -3399,7 +3414,7 @@ def permission_controller_edits():
 # product one too for the key attestation property, which only init and a few system services
 # may set. adbd's listening address and the USB configuration are the system's to set too.
 VENDOR_FORBIDDEN_PROPS = {*USER_PROPS, *ADB_PROPS, "sys.use_memfd", *SERVICE_PROPS,
-                          *KEY_ATTESTATION_PROPS}
+                          *FIRST_BOOT_PROPS, *KEY_ATTESTATION_PROPS}
 VENDOR_PROP_FILES = {"VENDOR/build.prop", "ODM/etc/build.prop"}
 
 # The build's own fingerprint is AOSP's, and it stays the same however often DSA's image
@@ -3556,7 +3571,7 @@ def edit_props(text, codec2=False, vendor=False, build_tag=None, product=False, 
     with the imports of the identity the user chose. With `network`, it is the vendor build.prop
     that chooses how the VM's network adapter reaches Android (NETWORK_PROPS)."""
     props_to_apply = {**USER_PROPS, **ADB_PROPS, **GRAPHICS_PROPS, **MEMORY_PROPS, **SERVICE_PROPS,
-                      **LOADER_PROPS, **FRP_PROPS, **KEY_ATTESTATION_PROPS,
+                      **FIRST_BOOT_PROPS, **LOADER_PROPS, **FRP_PROPS, **KEY_ATTESTATION_PROPS,
                       **LOG_PROPS, **(CODEC2_PROPS if codec2 else {}), **(NETWORK_PROPS if network else {})}
     if vendor:
         props_to_apply = {k: v for k, v in props_to_apply.items() if k not in VENDOR_FORBIDDEN_PROPS}
@@ -9861,16 +9876,17 @@ def verified_apps(names, read):
             and apk_dex_checksums(read(name))]
 
 
-# What a first boot compiles every app with that has no odex yet (pm.dexopt.first-boot), and the
-# published build the apps of the other slot's partition: the app's code is checked, not compiled.
-# An app that has such an odex when it first boots has nothing left to do.
+# What the published build has a first boot compile every app with that has no odex yet, and
+# compiles the apps of the other slot's partition with: the app's code is checked, not compiled.
+# Here every app gets it when the image is made, and a first boot does nothing (FIRST_BOOT_PROPS).
 VERIFIED_FILTER = "verify"
 
 
 def first_boot_problems(z):
-    """What a first boot would have to copy or compile before Android has started: odex files in
-    the other slot's partition, and an app whose odex is missing, was made for other dex or for
-    other shared libraries than PackageManager loads it with."""
+    """What a first boot would have to copy before Android has started (odex files in the other
+    slot's partition), and what it would have to compile and does not (FIRST_BOOT_PROPS): an app
+    whose odex is missing, was made for other dex or for other shared libraries than PackageManager
+    loads it with. ART would verify the code of such an app each time it starts."""
     names = set(z.namelist())
     problems = []
     if any(name.startswith(OTHER_SLOT_FOLDER) or name == OTHER_SLOT_IMAGE for name in names):
@@ -9884,7 +9900,7 @@ def first_boot_problems(z):
             continue
         odex, vdex = oat_files(apk)
         if odex not in names or vdex not in names:
-            problems.append(f"{apk} has no {odex} or no vdex, so a first boot compiles it")
+            problems.append(f"{apk} has no {odex} or no vdex, and a first boot does not compile it")
             continue
         problems += odex_problems(odex, z.read(odex), z.read(vdex), apk_dex_checksums(data), context)
     modules = shipped_apexes(names, z.read)
@@ -9895,7 +9911,7 @@ def first_boot_problems(z):
     for location, app in sorted(record["apps"].items()):
         odex, vdex = apex_app_oat_files(location)
         if odex not in names or vdex not in names:
-            problems.append(f"{location} has no {odex} or no vdex, so a first boot compiles it")
+            problems.append(f"{location} has no {odex} or no vdex, and a first boot does not compile it")
             continue
         problems += odex_problems(odex, z.read(odex), z.read(vdex), app["dex"], app["context"])
     return problems
