@@ -141,12 +141,8 @@ fn run(start: Start) -> Result<i32, Failure> {
                 }
             }
             if apply {
-                let applied = asked.apply_as_it_is().and_then(|()| {
-                    if asked.compartment.rests() {
-                        asked.compartment.rest(Duration::ZERO)?;
-                    }
-                    Ok(())
-                });
+                let applied = asked.apply_as_it_is();
+                asked.compartment.fold();
                 if let Err(error) = applied {
                     eprintln!("the guest process cannot run: {error}");
                     std::process::exit(FAILED)
