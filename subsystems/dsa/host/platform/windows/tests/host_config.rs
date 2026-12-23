@@ -42,6 +42,19 @@ fn b8_the_keys_of_android_in_a_vm_are_read_and_left_unused() {
 }
 
 #[test]
+fn pr7_the_cap_on_graphics_memory_is_a_setting() {
+    let parse = |mb: &str| {
+        let key = format!(",\n  \"graphics_shared_memory_mb\": {mb}\n}}");
+        HostConfig::parse(&MINIMAL.replace("\n}", &key)).unwrap()
+    };
+    assert_eq!(parse("512").graphics_shared_memory_mb, Some(512));
+    assert_eq!(parse("0").graphics_shared_memory_mb, Some(0));
+    assert!(parse("512").package_notes.is_empty(), "it is used");
+    let absent = HostConfig::parse(MINIMAL).unwrap();
+    assert_eq!(absent.graphics_shared_memory_mb, None);
+}
+
+#[test]
 fn b8_without_a_kernel_process_android_does_not_start_and_says_why() {
     let config = HostConfig::parse(MINIMAL).unwrap();
     let why = config.kernel_process().unwrap_err();
