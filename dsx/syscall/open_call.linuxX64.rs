@@ -6,14 +6,15 @@
 //! call. It may come at any moment, so the code between letting it in and the call is known by
 //! its addresses: the kick's handler that finds the thread there, or at the call that its signal
 //! broke off and set up to be made again, sends it past the call, which then failed with EINTR.
-//! No kick is lost between the look and the wait, and none breaks off a call that is over.
+//! No kick is lost between the look and the wait, and none breaks off a call that is over: the
+//! caller hears of one that came then beside the call's result.
 
 use std::arch::global_asm;
 
-// long dsx_open_call(const u64 call[7], const u64 masks[2])
+// long dsx_open_call(const u64 call[7], u64 masks[3])
 //
 // `call` is the number and the six arguments, `masks` the signals held off during the call and
-// after it.
+// after it, and then whether the kick came, 0 before the call.
 global_asm!(
     ".pushsection .text.dsx_open_call, \"ax\", @progbits",
     ".hidden dsx_open_call",
@@ -66,7 +67,7 @@ global_asm!(
 );
 
 extern "C" {
-    pub(super) fn dsx_open_call(call: *const u64, masks: *const u64) -> u64;
+    pub(super) fn dsx_open_call(call: *const u64, masks: *mut u64) -> u64;
     fn dsx_open_call_from();
     fn dsx_open_call_at();
     fn dsx_open_call_over();
@@ -74,7 +75,8 @@ extern "C" {
 }
 
 /// Whether the kick, whose handler has `context`, found the thread in [`dsx_open_call`]: it then
-/// has nothing more to do. A call not made yet, or that the kick broke off, has failed with EINTR.
+/// has nothing more to do but to say that it came. A call not made yet, or that the kick broke off,
+/// has failed with EINTR.
 pub(super) fn kicked(context: &mut libc::ucontext_t) -> bool {
     let address = |label: unsafe extern "C" fn()| label as *const () as libc::greg_t;
     let registers = &mut context.uc_mcontext.gregs;
@@ -82,6 +84,9 @@ pub(super) fn kicked(context: &mut libc::ucontext_t) -> bool {
     if !(address(dsx_open_call_from)..=address(dsx_open_call_end)).contains(&at) {
         return false;
     }
+    let masks = registers[libc::REG_R12 as usize] as *mut u64;
+    // SAFETY: r12 holds the caller's `masks` between these addresses.
+    unsafe { masks.add(2).write_volatile(1) };
     if at <= address(dsx_open_call_at) {
         registers[libc::REG_RIP as usize] = address(dsx_open_call_over);
         registers[libc::REG_RAX as usize] = -libc::greg_t::from(libc::EINTR);

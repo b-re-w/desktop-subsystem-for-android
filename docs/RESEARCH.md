@@ -7965,6 +7965,82 @@ R146 6절의 순서는 제안이고 INTENT와 SPEC에 결정이 없다. 소유�
 
 **확인하지 못한 것.** 실제 브라우저에서의 모든 수치, 놓은 메모리가 돌아오는 때, 앱마다의 프로세스 수, Firefox의 메모리 수, Safari의 모듈 캐시, 번역된 모듈의 크기, 인스턴스 사이 호출의 값, WKWebView에서 같은 조건이 서는지(R146), 커널 전체가 `wasm64` 대상으로 컴파일되는지.
 
+## R152. Linux arm64 호스트의 게스트 프로세스: arm64에서 다른 것, 하드웨어 중단점, 16 KiB 쪽 (2026-12-23)
+
+Linux arm64 호스트에서 게스트 프로세스를 x86_64와 같은 방식(호스트 프로세스 하나, seccomp 필터, SIGSYS 처리기, 격리 칸 없음)으로 돌린다(FR-49). arm64에서 무엇이 다른지, 디버거의 하드웨어 중단점을 호스트가 줄 수 있는지, 호스트의 쪽이 16 KiB나 64 KiB면 어떻게 되는지를 찾았다.
+
+**방법.** Linux v6.12의 소스(`arch/arm64/kernel/signal.c`, `syscall.c`, `ptrace.c`, `pointer_auth.c`, `hw_breakpoint.c`, `arch/x86/kernel/ptrace.c`, `traps.c`, `hw_breakpoint.c`, `kernel/ptrace.c`, `kernel/events/core.c`, `security/yama/yama_lsm.c`)와 고정한 게스트 커널(ACK `android17-6.18-2026-12`, `5bdf44a6fa30`)을 읽었다. 배포판의 기본값은 각 배포판의 소스에서 읽었다. 여기의 어느 것도 arm64 컴퓨터에서 재지 않았다. 아래의 [추론]은 소스에서 끌어낸 판단이다.
+
+### 1. arm64에서 다른 것
+
+| 무엇 | Linux arm64가 하는 일 | 그래서 |
+|---|---|---|
+| 시스템 콜의 첫 인자 | SIGSYS를 전할 때 커널은 `x0`을 결과로 본다. 값이 -512, -513, -514, -516이면 콜을 다시 하도록 `pc`를 되돌리거나 `x0`을 `-EINTR`로 덮는다(`do_signal`) | 필터의 답(`si_errno`)에 첫 인자의 아래 절반이 그 값인지를 담고, 처리기가 `x0`과 `pc`를 되살린다 |
+| 시그널에서 돌아오기 | `SA_RESTORER`가 없으면 vDSO의 코드로 돌아간다. 게스트 프로세스에는 호스트의 vDSO가 없다 | 처리기를 등록할 때 `[host]` 안의 돌아오는 코드를 준다 |
+| 벡터 레지스터 | 프레임의 기록(`fpsimd_context`, `sve_context`, 넘치면 `extra_context`)이다. SVE의 길이는 스레드마다 바꿀 수 있다 | 기록을 읽고 다시 쓴다. 길이는 프로세스를 시작할 때 하나로 정한다(`PR_SVE_SET_VL`, `ONEXEC`) |
+| 포인터 서명(PAC) | 키는 호스트 커널이 프로세스마다 정하고 아무도 고를 수 없다. 게스트의 fork는 다른 호스트 프로세스이므로 부모가 서명한 주소를 자식이 확인하지 못한다 | 주소 키를 끈다(`PR_PAC_SET_ENABLED_KEYS`, Linux 5.13). 끈 키의 명령은 아무 일도 하지 않으므로 서명하는 코드도 그대로 돈다. 게스트 커널은 PAC가 없다고 말한다. PAC가 있는데 끌 수 없는 커널이면 시작할 때 거절한다 |
+| 태그 붙은 주소 | 스레드가 `PR_SET_TAGGED_ADDR_CTRL`로 켜야 커널이 받는다 | 게스트가 켜면 그 스레드의 호스트 스레드에도 켠다. 호스트 관리자가 막았으면(`abi.tagged_addr_disabled`) 호스트가 맡은 콜만 그런 주소를 거절한다 |
+| 한 명령씩 돌기 | `PSTATE.SS`를 프로그램이 켤 수 없다 | 명령을 `[host]`의 자리에 베껴 하나만 돌리거나, 자리를 묻는 명령은 값을 계산한다(`step_aarch64.rs`) |
+| 주소의 폭 | 39, 42, 47, 48비트가 있다. Raspberry Pi OS의 4 KiB 커널은 39비트다 | 시작할 때 재어 게스트의 주소 공간과 무작위 비트 수를 맞춘다. 커널 메모리를 붙이고 남는 주소가 절반이 안 되면 이유를 말하고 거절한다 |
+| 코드가 읽는 ID 레지스터 | 코드의 `mrs`에 호스트 커널이 답한다 | 게스트 커널의 `AT_HWCAP`에는 PAC, SME, MTE, BTI가 없지만, `mrs`로 직접 읽는 코드는 호스트의 값을 본다. PAC의 키를 꺼 두었으므로 그 값을 믿고 서명해도 돈다 |
+
+### 2. 하드웨어 중단점
+
+게스트의 디버거가 중단점을 걸면 게스트 커널은 성공을 말했지만 호스트가 스레드에 레지스터를 주지 않아 아무 일도 일어나지 않았다. 처음부터 있던 결함이고, Linux 호스트의 트랩을 더한 커밋(`4f76c6b32`)의 `Reply::SetDebug(_) => Request::DebugSet { taken: false }`가 그 자리다.
+
+| 길 | 찾은 것 |
+|---|---|
+| 스레드가 스스로 `perf_event_open`(`PERF_TYPE_BREAKPOINT`, `attr.sigtrap`, Linux 5.13) | 커널 자체는 `perf_event_paranoid`가 2여도 `exclude_kernel`이면 자기 스레드에 허락한다. Fedora의 커널(kernel-ark)은 2다. Debian 13은 3이고(`CONFIG_SECURITY_PERF_EVENTS_RESTRICT=y`), 3 이상이면 `CAP_SYS_ADMIN`이 없는 프로그램을 모두 거절한다. Ubuntu에도 같은 일을 하는 4단계가 있다. 그 기본값은 소스에서 확인하지 못했다. 컨테이너의 필터도 이 콜을 막는다 |
+| 시작한 프로세스가 `ptrace`로 디버그 레지스터를 쓰기(`PTRACE_POKEUSER`, arm64는 `NT_ARM_HW_BREAK`, `NT_ARM_HW_WATCH`) | 자기 자식이면 Yama의 기본(`ptrace_scope` 1)이 허락한다. `PTRACE_DETACH`는 중단점을 지우지 않는다(`ptrace_disable`은 한 명령씩 돌기만 끈다). 만나면 커널이 그 스레드에 `SIGTRAP`(`TRAP_HWBKPT`)을 준다 |
+
+**결정.** `ptrace`를 쓴다. 디버거가 중단점을 걸 때만 게스트 스레드를 잠깐 붙잡아(`PTRACE_SEIZE`, `PTRACE_INTERRUPT`) 레지스터를 쓰고 놓는다. 그 스레드는 그때 커널의 답을 기다리고 있다. 디버깅하지 않는 프로세스에는 추적자도, 콜도, 메모리도 더 들지 않는다.
+
+- 컨테이너 안에서는 `ptrace`가 막혀 있고, 그대로 둔다(FR-52). 컨테이너를 시작한 프로그램이 대신 한다. 압력 파일을 열어 주는 소켓으로 묻고, 컨테이너의 네임스페이스에 들어간 프로세스가 쓴다. 그 소켓으로 물을 수 있는 것은 셋이다. 레지스터가 몇 개인지, 어느 중단점에 걸렸는지, 레지스터를 넣거나 지우는 일이다. 다른 `ptrace` 요청은 없다. 안에서 준 번호는 믿지 않는다. 컨테이너의 `/proc`에서 그 스레드가 커널 프로세스의 자식이고, 커널 프로세스 자신이 아니며, 커널 프로그램 옆의 `dsx-process-host`를 돌리는지 본다. 붙잡은 뒤에 한 번 더 본다. 개수는 시작한 프로그램이 자기 자식 하나를 만들어 잰다.
+- 컨테이너의 첫 프로세스가 따로 있으면 그 프로세스는 호스트의 PID 네임스페이스에 있다. 그래서 그 pidfd로 `setns(CLONE_NEWPID)`를 하면 호스트의 네임스페이스에 들어가고, 안에서 준 번호가 호스트의 프로세스를 가리킨다. `/proc/<pid>/ns/pid_for_children`에 들어가야 한다 [소스: `kernel/nsproxy.c`의 `validate_nsset`, `kernel/pid_namespace.c`].
+- x86-64의 시그널은 네 중단점 가운데 어느 것인지 말하지 않는다. 만났을 때 `DR6`을 같은 길로 읽는다. arm64는 시그널의 주소로 안다.
+- 호스트의 중단점이 모자라거나 호스트가 `ptrace`를 막으면(`ptrace_scope` 3) 게스트의 디버거는 `ENOSPC`를 받는다. 중단점이 모두 쓰이는 실제 컴퓨터와 같다.
+- arm64의 중단점 수는 코드가 읽는 `ID_AA64DFR0_EL1`에 없으므로(커널이 늘 같은 값을 준다) `NT_ARM_HW_BREAK`의 `dbg_info`에서 읽는다.
+
+### 3. 쪽이 16 KiB나 64 KiB인 호스트
+
+지금은 시작할 때 이유를 말하고 거절한다. Raspberry Pi 5의 기본 커널(`kernel_2712.img`)과 Asahi Linux가 16 KiB이므로 이것으로 끝난 일이 아니다.
+
+**막는 것.** 게스트의 쪽은 4 KiB다(INTENT D1). 이 방식에서는 게스트의 매핑 하나가 호스트의 `mmap` 하나인데, 호스트는 16 KiB보다 작게 매핑하지 못한다. 한 호스트 쪽 안의 4 KiB 넷은 서로 다른 파일, 서로 다른 공유 메모리, 서로 다른 권한일 수 있다.
+
+- 베껴서 모으면 공유 메모리와 파일의 쪽이 갈라진다. 한 프로세스가 쓴 것을 다른 프로세스가 보지 못한다.
+- 권한을 합치면 읽기 전용 쪽과 보호 쪽이 쓰인다. ELF의 세그먼트와 스택의 보호 쪽이 그렇다.
+- 넷 중 하나라도 다르면 그 쪽을 닫아 두고 닿을 때마다 흉내 내면 코드의 읽기와 쓰기를 소프트웨어로 돌리게 된다.
+
+**macOS는 어떻게 하나(R144).** 게스트 코드가 격리 칸 안에서 돈다. 격리 칸의 첫째 단계 표는 4 KiB 단위라 호스트의 16 KiB 블록 안 어느 4 KiB든 가리킨다. 커널이 자기 주소에 만드는 창은 `dsx/kernel/linux/macos/`의 고침으로 16 KiB에 맞춘다.
+
+| 길 | 되는가 | 값 |
+|---|---|---|
+| 게스트 커널도 16 KiB로 | 배포판의 arm64 프로그램은 64 KiB로 정렬되어 대개 돈다 [추론]. 4 KiB로 정렬된 Android 앱은 backcompat 모드로만 돈다. 소유자가 macOS에서 같은 이유로 받지 않았다(R144) | 앱 호환성 |
+| 지금 방식에서 흉내 | 위의 이유로 안 된다 | |
+| KVM을 격리 칸으로 | 된다 [추론]. macOS의 격리 칸과 같은 모양이다. 게스트 프로세스마다 호스트 프로세스 하나, 그 안의 KVM이 앱의 코드만 돌린다. 둘째 단계는 호스트의 쪽(16 KiB), 첫째 단계는 4 KiB다. 프로세서가 4 KiB 단위를 지원해야 하고, Apple silicon과 Cortex-A76은 지원한다 | 아래 |
+| 호스트 커널을 4 KiB로 | Raspberry Pi는 `kernel=kernel8.img`로 일반 커널을 고를 수 있다. Asahi는 16 KiB만 쓴다 | 사용자가 호스트를 바꾼다 |
+
+**될 길은 KVM 격리 칸이다. 지을지는 소유자가 정한다(미정).** 정해질 때까지 16 KiB와 64 KiB 호스트는 시작할 때 거절하고, Raspberry Pi에서 벗어나는 길(`kernel=kernel8.img`)을 메시지에 적는다. Asahi의 `muvm`도 4 KiB 프로그램을 돌리려고 KVM(libkrun)을 쓴다. 다만 `muvm`은 게스트 커널까지 VM에 넣고, 이 길은 앱의 코드만 넣으므로 VM이 아니다(D1의 격리 칸).
+
+- **지을 것.** macOS의 격리 칸(`compartment.macosArm64.rs`)과 같은 표면을 KVM으로 지은 Linux 파일, 블록과 빽빽한 자리로 붙이는 메모리(macOS의 `own`, `window`, `pool`에 있는 규칙을 공통으로 옮긴다), macOS용 고침을 넣은 arm64 커널 이미지, 컨테이너에 `/dev/kvm`을 주는 일.
+- **드는 것.** 시스템 콜마다 `KVM_RUN`에서 나온다. 호스트 커널이 바로 하던 읽기와 쓰기도 한 번 나왔다 들어가므로 4 KiB 호스트보다 느리다. 프로세스마다 VM 구조체와 둘째 단계 표가 든다. 앱의 메모리는 지금처럼 그 호스트 프로세스의 보통 메모리다. 풀이나 예약은 생기지 않는다. 커널 안 매핑은 R144처럼 vmalloc 영역마다 최대 12 KiB가 는다.
+- **잃는 것.** `/dev/kvm`이 없는 16 KiB 호스트(중첩 가상화가 없는 가상 머신)는 계속 거절한다.
+- 4 KiB 호스트는 이 길을 쓰지 않는다. 하이퍼바이저 없이 돌고 콜이 더 빠르다.
+
+값은 16 KiB 컴퓨터에서 잰 것이 아니다. 짓기 전에 Raspberry Pi 5의 기본 커널에서 `KVM_RUN` 왕복과 빈 VM 하나의 메모리를 잰다.
+
+### 4. 호스트가 하는 콜과 게스트의 메모리 (x86_64도 같다)
+
+통과한 콜은 호스트 커널이 하고, 호스트 커널은 게스트 커널이 가져다 놓은 쪽만 안다. 아직 닿지 않은 쪽과 fork 뒤 아직 베끼지 않은 쪽에서는 EFAULT가 나거나 읽기가 짧게 끝난다. CI에서 둘 다 났다. x86_64는 fork 뒤의 `clock_gettime`(51286615741, 상태 93, 원인은 로그와 코드에서 끌어낸 판단), arm64는 첫 `futex`(51279445418, 상태 111)다.
+
+- **메모리를 쓰는 콜은 처리기가 한다.** EFAULT나 짧은 결과가 나오면 콜을 통째로 게스트 커널에 보낸다. 게스트 커널이 쪽을 가져오고 콜을 한다.
+- **futex의 줄은 둘로 나뉜다.** 프로세스 안의 futex(`FUTEX_PRIVATE_FLAG`)는 호스트의 줄에 선다. 호스트가 주소로 구별하므로 쪽이 옮겨져도 같다. 그 밖의 futex는 게스트 커널의 줄에 선다. 호스트는 그것을 쪽의 자리로 구별하는데, 게스트 커널은 직접 입출력 같은 일에서 쪽을 프로세스와 자기 사이로 옮긴다. 그 사이에 잠든 스레드에는 깨우기가 닿지 않는다.
+- R153의 "기다리는 줄은 호스트 커널에 하나다"는 이제 프로세스 안의 futex에만 맞다.
+- **남은 것.** 장치 요청(`ioctl`)의 EFAULT는 그대로 프로그램에 간다. 요청이 가리키는 메모리는 장치만 안다.
+
+시험은 썼고 아직 돌리지 않았다.
+
+출처: [Linux v6.12](https://github.com/torvalds/linux/tree/v6.12), [Debian의 perf 제한 패치](https://salsa.debian.org/kernel-team/linux/-/blob/debian/6.12/trixie/debian/patches/features/all/security-perf-allow-further-restriction-of-perf_event_open.patch), [Fedora kernel-ark](https://gitlab.com/cki-project/kernel-ark/-/blob/os-build/kernel/events/core.c), [Ubuntu의 perf 4단계](https://lists.snapcraft.io/archives/kernel-team/2025-November/164446.html), [Raspberry Pi config.txt](https://www.raspberrypi.com/documentation/computers/config_txt.html), [muvm](https://github.com/AsahiLinux/muvm).
 ## R153. 격리 칸 안에서 시간을 읽기: 호스트마다 카운터가 커널의 시계와 어떤 사이인가 (2026-12-23)
 
 R101, R103, R107은 시간을 묻는 호출을 vDSO로 격리 칸 안에서 끝내자고 적었다. 이 절은 그 vDSO가 읽을 카운터가 커널 프로세스의 시계와 어떤 사이인지 재고, 그에 맞춘 방법을 적는다. 커널의 범용 vDSO(`lib/vdso`)를 그대로 쓰고 `arch/hosted`의 몫만 새로 쓴다.

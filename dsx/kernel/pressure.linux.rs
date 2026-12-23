@@ -162,6 +162,51 @@ pub(crate) fn service_at(fd: RawFd) -> Option<bool> {
     ))
 }
 
+/// Asks the program that started this process's container `question`, whose first byte says what
+/// kind it is ([`super::DEBUG`]), and returns the number it answered. `None` where no such program
+/// gave a socket to ask it over.
+pub fn ask_starter(question: &[u8]) -> Option<io::Result<u64>> {
+    Some(answered(opener()?, question))
+}
+
+/// The answer over `socket` to `question`: an error number, or none and a number. One question is
+/// answered at a time.
+fn answered(socket: &Mutex<OwnedFd>, question: &[u8]) -> io::Result<u64> {
+    let socket = socket.lock().unwrap_or_else(PoisonError::into_inner);
+    let fd = socket.as_raw_fd();
+    // SAFETY: the bytes of `question`, which outlive the call.
+    let sent = unsafe {
+        libc::send(
+            fd,
+            question.as_ptr().cast(),
+            question.len(),
+            libc::MSG_NOSIGNAL,
+        )
+    };
+    if sent < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut answer = [0u8; 12];
+    let got = loop {
+        // SAFETY: room of the size given, of this frame's own.
+        let got = unsafe { libc::recv(fd, answer.as_mut_ptr().cast(), answer.len(), 0) };
+        if got >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            break got;
+        }
+    };
+    if got < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let (errno, number) = answer.split_at(4);
+    match i32::from_ne_bytes(errno.try_into().expect("four bytes")) {
+        _ if got < 4 => Err(io::ErrorKind::UnexpectedEof.into()),
+        0 if got == 12 => Ok(u64::from_ne_bytes(number.try_into().expect("eight bytes"))),
+        // A starter that does not know the question answers without a number.
+        0 => Err(io::ErrorKind::UnexpectedEof.into()),
+        errno => Err(io::Error::from_raw_os_error(errno)),
+    }
+}
+
 /// Asks the opener `which`, with the descriptor `give` where there is one, and returns the
 /// error number it answered and the descriptor it gave, where it gave one. One question is
 /// answered at a time.

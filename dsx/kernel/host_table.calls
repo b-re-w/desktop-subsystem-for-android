@@ -97,8 +97,13 @@ call space_unmap(space: u64, guest: u64, pages: u64)
 /// it runs on as it stands, with the word at ax as its system call's result if it left
 /// for a system call. When it leaves for a system call, the host writes the number at
 /// orig_ax, the six arguments and ip, and nothing else: guest_registers writes all the
-/// registers when the kernel needs them, and returns 0 if the thread is gone. The host
-/// never writes orig_ax then, nor cs and ss, which are the kernel's to say.
+/// registers when the kernel needs them, and returns 1, or 0 if the thread is gone. The host
+/// never writes orig_ax then, nor cs and ss, which are the kernel's to say. A thread that was
+/// let go (HOSTED_LEFT_AWAY) cannot be asked: guest_registers returns 2 when the host's kernel
+/// carries out a call for it, and writes what it writes when a thread leaves for that call,
+/// and the stack pointer; and 0 when the thread runs its own code. It never waits for a
+/// thread that runs: it returns 3 while a processor runs the thread, or while another call
+/// about the thread is not over.
 ///
 /// guest_run also returns, with HOSTED_LEFT_INTERRUPT, when an interrupt waits: before
 /// the code runs if one waits already, and out of the running code when one arrives.
@@ -482,10 +487,6 @@ call pass_judge(program: words, length: u64, narrowed: words_out) -> u64
 /// names (HOSTED_NARROW_*), to this kernel from before it runs on. A thread never sends fewer
 /// than it did.
 call pass_narrow(thread: u64, narrowed: words, ways: u64, all_threads: u64)
-/// Where guest thread `thread`'s id is cleared when the thread ends (set_tid_address and
-/// CLONE_CHILD_CLEARTID), 0 for nowhere. The kernel clears it, and the host then wakes whoever
-/// waits on that word in its own futex queues.
-call guest_clear_tid(thread: u64, address: u64)
 /// How many pages of its own the host has in each guest process, and in it for each thread, 0
 /// for none: where the host's kernel carries out some of a process's calls (passes), the code
 /// that hands its other calls here runs in the process itself, at its addresses. The kernel sets
@@ -621,6 +622,17 @@ call guest_vector_length() -> u64
 /// its memory is: code it frees once it has started, which runs no more. On a host that never lets
 /// memory be written and run at once, whole pages of the host's. 1, or 0 when the host could not.
 call code_free(at: u64, len: u64) -> u64
+/// Whether the host takes the values of guest_debug at all. A host may let no program set
+/// another's: its threads have no breakpoints then. The first call may wait for the host.
+call breakpoints() -> u64
+/// Whether the calls of guest thread `thread` that the host's kernel carries out itself may be
+/// passed tagged addresses from its next run on, for a kernel of ARM64: 1 for `on`. 1, or 0 with
+/// the thread as it was when the thread is gone or that kernel lets no program ask for it.
+call pass_tagged(thread: u64, on: u64) -> u64
+/// The process of address space `space` has nothing of a device's memory (device_map) at `address`
+/// for `length` bytes any more. No thread of it reaches that memory once space_settle returned.
+/// Until then the memory stays there whatever space_unmap names.
+call device_unmap(space: u64, address: u64, length: u64)
 /// How often in a second the processor's own counter counts (x86-64's time stamp counter, ARM64's
 /// virtual counter), where a guest thread's code reads the counter the host does: the kernel and
 /// the guest's programs then read the time from it, and no program asks the kernel. 0 where the

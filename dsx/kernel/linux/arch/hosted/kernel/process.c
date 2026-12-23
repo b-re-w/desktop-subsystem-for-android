@@ -98,10 +98,7 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 		 * The calls its seccomp filters may refuse are the maker's, as the filters are, and
 		 * the new host thread is told of them before it runs (kernel/pass.c).
 		 */
-		thread->broke = false;
-		thread->restart_here = false;
 		thread->pass_told = false;
-		thread->pass_tid = 0;
 		thread->pass_filter = NULL;
 		/* The new host thread's own pages are set aside when it first runs (mm/host.c). */
 		thread->host_pages = 0;

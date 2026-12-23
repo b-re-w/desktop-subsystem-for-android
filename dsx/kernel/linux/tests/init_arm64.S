@@ -2634,7 +2634,7 @@ checks_18:
 	mov	w19, #219
 	ldr	x9, [x22]
 	cmp	x0, x9
-	b.ne	failed
+	b.ne	far_place_failed
 	ldr	w9, =C1_RETURN_42
 	str	w9, [x0]
 	ldr	w9, =C1_RET
@@ -2812,11 +2812,15 @@ look_at_word:
 	.section .rodata
 /*
  * Where the twenty-second check maps a page: the lowest a program may have, the first beyond
- * 39 bits, one in the middle, and one 4 GiB below the top of ARM64's 48 bits.
+ * 39 bits, one in the middle, and one near the top of ARM64's 48 bits. Nothing else is at the
+ * last: a stack begins in the last 1 GiB, and the kernel's own choice of a place for a mapping
+ * is at least 9 MiB below that, the most this stack may grow and its guard. What is further
+ * down may be taken. The host's pages of a process on Linux go there, and are longer than the
+ * memory the kernel has.
  */
 	.balign	8
 c1_far_places:
-	.quad	0x10000, 0x8000000000, 0x555555555000, 0xffff00000000, 0
+	.quad	0x10000, 0x8000000000, 0x555555555000, 0xffffbfc00000, 0
 /* The most bits of a mapping's place that ARM64 chooses at random, with 48 bits and 4 KiB pages. */
 c1_most_random:
 	.ascii	"33"
@@ -8484,6 +8488,41 @@ failed:
 	udf	#0
 
 /*
+ * The twenty-second check asked for a page at x9 and has x0 instead: it says both, then fails
+ * with the status in w19.
+ */
+far_place_failed:
+	mov	x20, x0
+	mov	x21, x9
+	addr	x7, failure_room
+	addr	x1, far_refused
+	ldr	x2, =(far_refused_end - far_refused)
+	bl	copy
+	mov	x0, x21
+	bl	put_hex
+	cmn	x20, #4095		/* an error number negated? */
+	b.hs	1f
+	addr	x1, far_elsewhere
+	ldr	x2, =(far_elsewhere_end - far_elsewhere)
+	bl	copy
+	mov	x0, x20
+	bl	put_hex
+	b	2f
+1:	addr	x1, far_errno
+	ldr	x2, =(far_errno_end - far_errno)
+	bl	copy
+	neg	x0, x20
+	mov	x1, #10
+	bl	put_number
+2:	mov	w9, #'\n'
+	strb	w9, [x7], #1
+	mov	x0, #1
+	addr	x1, failure_room
+	sub	x2, x7, x1
+	call_kernel write
+	b	failed
+
+/*
  * A check from the fortieth on failed, with the status in w19. Every status but 7 is an earlier
  * check's already, so it says first which check this was (check_now), and then ends as any.
  */
@@ -8717,11 +8756,19 @@ handler:
  * and the frame says what happened: si_addr and the frame's fault_address are NOWHERE, and its
  * record of the syndrome says a data abort of user code, a write, to a page that is not there.
  * Whatever it finds, it sends the code on past the write, so that a wrong frame is a failed
- * check and not a loop.
+ * check and not a loop. A fault anywhere else is nobody's check: it says where that was, and what
+ * was touched, and ends the program.
  */
 fault_handler:
 	ldr	x9, [x2, #UC_PC]
 	str_at	x9, fault_was_at
+	addr	x10, fault_at
+	cmp	x9, x10
+	b.eq	1f
+	addr	x10, probed_fault
+	cmp	x9, x10
+	b.ne	fault_elsewhere
+1:
 	ldr_at	x9, fault_goes_on
 	str	x9, [x2, #UC_PC]
 	mov	x9, sp
@@ -8763,6 +8810,34 @@ fault_handler:
 	str_at	w0, seen
 1:	spoil
 	ret
+
+fault_elsewhere:
+	ldr	x19, [x1, #16]		/* si_addr */
+	ldr	x20, [x2, #(UC_PC - 16)]	/* x30, before the stack pointer and the place */
+	addr	x7, failure_room
+	addr	x1, fault_line
+	ldr	x2, =(fault_line_end - fault_line)
+	bl	copy
+	ldr_at	x0, fault_was_at
+	bl	put_hex
+	addr	x1, fault_touched
+	ldr	x2, =(fault_touched_end - fault_touched)
+	bl	copy
+	mov	x0, x19
+	bl	put_hex
+	addr	x1, fault_called
+	ldr	x2, =(fault_called_end - fault_called)
+	bl	copy
+	mov	x0, x20
+	bl	put_hex
+	mov	w9, #'\n'
+	strb	w9, [x7], #1
+	mov	x0, #1
+	addr	x1, failure_room
+	sub	x2, x7, x1
+	call_kernel write
+	mov	w19, #53
+	b	failed
 
 /*
  * The handler of the timer in the fifth case: it notes the signal as the first handler does,
@@ -9417,6 +9492,7 @@ counted:
  * The thirty-first check's program, in BPF's instructions: what to do, the registers (the source
  * in the high half), an offset and a number. Then what the kernel is asked to load, and to tell.
  */
+	.data
 	.balign	8
 packet_program:
 	.byte	0x61, 0x12; .short 76; .long 0		/* r2 = where the packet begins */
@@ -9650,18 +9726,7 @@ pressure_trigger:
 pressure_trigger_end:
 render_path:
 	.asciz	"/dev/dri/renderD128"
-/* The fifty-second check's file of what the kernel told the program when it started. */
-/* The fifty-fourth check: how each way to read the time names itself with what it took. */
-asked_cost:
-	.ascii	"init: the time by a system call took            "
-asked_digits_end:
-	.ascii	" ns\n"
-asked_cost_end:
-inside_cost:
-	.ascii	"init: the time through the vDSO took            "
-inside_digits_end:
-	.ascii	" ns\n"
-inside_cost_end:
+/* The fifty-fourth check's other words. */
 time_agrees:
 	.ascii	"init: the time is one in every process, and a time namespace's own there\n"
 time_agrees_end:
@@ -9685,6 +9750,7 @@ vdso_names:
 	.asciz	"__kernel_clock_getres"
 	.asciz	"__kernel_rt_sigreturn"
 	.byte	0
+/* The fifty-second check's file of what the kernel told the program when it started. */
 auxv_path:
 	.asciz	"/proc/self/auxv"
 sensors_path:
@@ -9762,12 +9828,30 @@ ahead_line:
 ahead_line_end:
 mountstats_path:
 	.asciz	"/proc/self/mountstats"
+far_refused:
+	.ascii	"init: a page asked for at "
+far_refused_end:
+far_errno:
+	.ascii	" was refused with errno "
+far_errno_end:
+far_elsewhere:
+	.ascii	" was given at "
+far_elsewhere_end:
 check_failure:
 	.ascii	"init: check "
 check_failure_end:
 check_status:
 	.ascii	" failed with status "
 check_status_end:
+fault_line:
+	.ascii	"init: a fault at "
+fault_line_end:
+fault_touched:
+	.ascii	", which touched "
+fault_touched_end:
+fault_called:
+	.ascii	", called from "
+fault_called_end:
 data_failure:
 	.ascii	"init: /data failed at line 0x"
 data_failure_end:
@@ -10043,6 +10127,17 @@ datagram_cost:
 datagram_digits_end:
 	.ascii	" ns\n"
 datagram_cost_end:
+/* The fifty-fourth check: how each way to read the time names itself with what it took. */
+asked_cost:
+	.ascii	"init: the time by a system call took            "
+asked_digits_end:
+	.ascii	" ns\n"
+asked_cost_end:
+inside_cost:
+	.ascii	"init: the time through the vDSO took            "
+inside_digits_end:
+	.ascii	" ns\n"
+inside_cost_end:
 names_line:
 	.ascii	"init: another computer answered a datagram\n"
 names_line_end:

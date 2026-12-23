@@ -302,6 +302,57 @@ fn fr49_a_page_of_its_own_that_something_is_mapped_over_keeps_its_bytes_on_the_s
 }
 
 #[test]
+fn fr49_a_page_the_kernel_still_keeps_makes_way_for_what_the_host_maps_there() {
+    let mut g = guest();
+    let room = g.space.room();
+    g.space.apply([own(g.at, 3, 5 * PAGE)]).unwrap();
+    for (index, byte) in [(0, 4), (1, 5), (2, 6)] {
+        fill(g.at + index * PAGE, byte);
+    }
+    let unmap = Change::Unmap {
+        guest: g.at,
+        pages: 3,
+    };
+    g.space.apply([unmap]).unwrap();
+    // The last two pages of the three become a thread's own pages of the host's.
+    let theirs = g.at + PAGE;
+    g.space.make_way(theirs, 2).unwrap();
+    assert!(nothing_at(theirs) && nothing_at(theirs + PAGE));
+    // The kernel finds the pages on their places, and the one beside them where it was.
+    assert_eq!(read(room.shelf(6 * PAGE)), page(5));
+    assert_eq!(read(room.shelf(7 * PAGE)), page(6));
+    assert_eq!(peek(g.at).unwrap(), page(4));
+    // SAFETY: the addresses are the test's, and nothing is there.
+    let mapped = unsafe {
+        libc::mmap(
+            theirs as *mut libc::c_void,
+            2 * PAGE as usize,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED,
+            -1,
+            0,
+        )
+    };
+    assert_eq!(mapped as u64, theirs);
+    fill(theirs, 8);
+    fill(theirs + PAGE, 9);
+    // The kernel lets go of its pages only now, which leaves what is mapped there.
+    let dropped = Change::Drop {
+        pages: 3,
+        at: 5 * PAGE,
+        own: 5 * PAGE,
+    };
+    g.space.apply([dropped]).unwrap();
+    assert_eq!(
+        (read(theirs), read(theirs + PAGE)),
+        (page(8), page(9)),
+        "a page the kernel dropped took what the host had mapped there"
+    );
+    assert!(nothing_at(g.at));
+    assert!(peek(room.shelf(6 * PAGE)).is_err());
+}
+
+#[test]
 fn fr49_a_page_of_its_own_brought_into_the_pool_keeps_its_bytes_where_the_code_has_it() {
     let mut g = guest();
     g.space.apply([own(g.at, 2, 4 * PAGE)]).unwrap();

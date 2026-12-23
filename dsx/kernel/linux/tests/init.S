@@ -2094,7 +2094,7 @@ fault_after:
 	syscall
 	movl	$219, %ebx
 	cmpq	(%r12), %rax
-	jne	failed
+	jne	far_place_failed
 	movabsq	$0xc30000002ab8, %rcx	/* movl $42, %eax; ret */
 	movq	%rcx, (%rax)
 	call	*%rax
@@ -4777,6 +4777,43 @@ failed:
  * The thirty-ninth check failed: it says at which line of this file, and what the call there
  * returned, then fails with the code in ebx.
  */
+/*
+ * The twenty-second check asked for a page at the place r12 is at and has rax instead: it says
+ * both, then fails with the status in ebx.
+ */
+far_place_failed:
+	movq	%rax, %r14
+	leaq	failure_room(%rip), %rdi
+	leaq	far_refused(%rip), %rsi
+	movl	$(far_refused_end - far_refused), %ecx
+	rep movsb
+	movq	(%r12), %rax
+	call	put_hex
+	cmpq	$-4095, %r14		/* an error number negated? */
+	jae	1f
+	leaq	far_elsewhere(%rip), %rsi
+	movl	$(far_elsewhere_end - far_elsewhere), %ecx
+	rep movsb
+	movq	%r14, %rax
+	call	put_hex
+	jmp	2f
+1:	leaq	far_errno(%rip), %rsi
+	movl	$(far_errno_end - far_errno), %ecx
+	rep movsb
+	movq	%r14, %rax
+	negq	%rax
+	movl	$10, %r9d
+	call	put_number
+2:	movb	$'\n', (%rdi)
+	incq	%rdi
+	leaq	failure_room(%rip), %rsi
+	movq	%rdi, %rdx
+	subq	%rsi, %rdx
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	syscall
+	jmp	failed
+
 /*
  * A check from the fortieth on failed, with the status in ebx. Every status but 7 is an earlier
  * check's already, so it says first which check this was (check_now), and then ends as any.
@@ -9428,6 +9465,15 @@ ahead_line:
 ahead_line_end:
 mountstats_path:
 	.asciz	"/proc/self/mountstats"
+far_refused:
+	.ascii	"init: a page asked for at "
+far_refused_end:
+far_errno:
+	.ascii	" was refused with errno "
+far_errno_end:
+far_elsewhere:
+	.ascii	" was given at "
+far_elsewhere_end:
 check_failure:
 	.ascii	"init: check "
 check_failure_end:

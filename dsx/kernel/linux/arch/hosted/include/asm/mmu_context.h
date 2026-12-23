@@ -30,6 +30,9 @@ void hosted_activate_mm(struct mm_struct *prev, struct mm_struct *next);
 /* The host's pages of `mm`, made by fork from `oldmm`, are where `oldmm` has them (mm/host.c). */
 void hosted_host_pages_dup(struct mm_struct *oldmm, struct mm_struct *mm);
 
+/* Has the host map the devices' memory a child's maker had, before the child runs (kernel/device.c). */
+void hosted_devices_inherit(void);
+
 /* The pages of `oldmm` are `mm`'s as well now, until either writes to them. */
 static inline int arch_dup_mmap(struct mm_struct *oldmm, struct mm_struct *mm)
 {

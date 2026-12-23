@@ -10,6 +10,7 @@
 #include <linux/initrd.h>
 #include <linux/jump_label.h>
 #include <linux/linkage.h>
+#include <linux/log2.h>
 #include <linux/memblock.h>
 #include <linux/panic.h>
 #include <linux/pfn.h>
@@ -136,6 +137,13 @@ void __init setup_arch(char **command_line)
 	/* A process is given no address below the first one its compartment has. */
 	if (dac_mmap_min_addr < hosted_user_start)
 		dac_mmap_min_addr = hosted_user_start;
+
+	/*
+	 * A host may give a process fewer addresses than the most of its processor. As many bits
+	 * chosen at random as the processor's own Linux has for that many: an eighth of them.
+	 */
+	mmap_rnd_bits_max = min(mmap_rnd_bits_max, ilog2(TASK_SIZE - 1) + 1 - PAGE_SHIFT - 3);
+	mmap_rnd_bits = min(mmap_rnd_bits, mmap_rnd_bits_max);
 
 	/*
 	 * Physical memory is the one range the host process gave, from address 0, all of it from

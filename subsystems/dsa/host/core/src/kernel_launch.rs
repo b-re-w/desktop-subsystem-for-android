@@ -137,10 +137,7 @@ impl KernelEnd {
 
     /// How the kernel ended by itself, once it has.
     pub fn exited(&self) -> Option<String> {
-        Some(match self.lock().code.as_ref()? {
-            Ok(code) => format!("Android's kernel ended by itself (code {code})"),
-            Err(why) => format!("Android's kernel ended by itself ({why})"),
-        })
+        self.lock().code.as_ref().map(how)
     }
 
     /// Tells `exit` when the kernel has ended (at once, when it has), with a line in the log of
@@ -157,6 +154,17 @@ impl KernelEnd {
             eprintln!("{id}: Android's kernel has ended");
             exit.ended();
         }));
+    }
+}
+
+/// How a kernel's process that ended with `code` did.
+fn how(code: &Result<u32, String>) -> String {
+    match code {
+        Ok(code) => match dsx_process::ended::by_the_host(*code) {
+            Some(why) => format!("the computer's system ended Android's kernel: {why}"),
+            None => format!("Android's kernel ended by itself (code {code})"),
+        },
+        Err(why) => format!("Android's kernel ended by itself ({why})"),
     }
 }
 
@@ -240,5 +248,19 @@ mod tests {
             end.exited().as_deref(),
             Some("Android's kernel ended by itself (code 3)")
         );
+    }
+
+    /// A kernel's process that the computer's system ended said nothing itself.
+    #[test]
+    fn nfr5_a_kernel_that_the_computers_system_ended_is_told_with_what_ended_it() {
+        let (code, what) = if cfg!(windows) {
+            (0xC000_0005, "exception 0xc0000005")
+        } else {
+            (128 + 9, "signal 9 ")
+        };
+        let end = KernelEnd::default();
+        end.ended(Ok(code));
+        let said = end.exited().unwrap();
+        assert!(said.contains(what), "{said}");
     }
 }
