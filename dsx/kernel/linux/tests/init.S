@@ -562,6 +562,7 @@
 #define DRM_IOCTL_VERSION	0xc0406400
 #define EPIPE		32
 #define EROFS		30
+#define EACCES		13
 #define O_CREAT		0x40
 #define O_TRUNC		0x200
 #define O_APPEND	0x400
@@ -5322,6 +5323,16 @@ inner_right:
 
 /* Ends the program when the file whose second page is zeros is not as it was made. */
 gap_right:
+	movl	$165, %eax		/* mount, to be written from now on: nobody can */
+	leaq	inner_disk(%rip), %rdi
+	leaq	inner_dir(%rip), %rsi
+	leaq	inner_type(%rip), %rdx
+	movl	$MS_REMOUNT, %r10d
+	xorl	%r8d, %r8d
+	syscall
+	movl	$146, %ebx
+	cmpq	$-EACCES, %rax
+	jne	check_failed
 	movl	$2, %eax		/* open, to write: nobody can */
 	leaq	inner_gap(%rip), %rdi
 	movl	$O_RDWR, %esi

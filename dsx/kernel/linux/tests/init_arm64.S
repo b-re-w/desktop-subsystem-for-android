@@ -654,6 +654,7 @@
 #define ENOENT		2
 #define EPIPE		32
 #define EROFS		30
+#define EACCES		13
 #define O_CREAT		0x40
 #define O_TRUNC		0x200
 #define O_APPEND	0x400
@@ -8975,6 +8976,15 @@ inner_right:
 /* Ends the program when the file whose second page is zeros is not as it was made. */
 gap_right:
 	stp	x29, x30, [sp, #-16]!
+	addr	x0, inner_disk		/* to be written from now on: nobody can */
+	addr	x1, inner_dir
+	addr	x2, inner_type
+	mov	x3, #MS_REMOUNT
+	mov	x4, #0
+	call_kernel mount
+	mov	w19, #146
+	cmn	x0, #EACCES
+	b.ne	check_failed
 	mov	x0, #AT_FDCWD		/* to write: nobody can */
 	addr	x1, inner_gap
 	mov	x2, #O_RDWR

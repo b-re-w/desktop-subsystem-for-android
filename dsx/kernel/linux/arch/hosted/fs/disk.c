@@ -187,7 +187,8 @@ int __wrap_iomap_iter(struct iomap_iter *iter, const struct iomap_ops *operation
 		return more;
 	/* A file in a file of the disk has the holes of that one too. */
 	hosted_loop_holes(iter);
-	if (!(iter->flags & IOMAP_FAULT) || iter->iomap.type != IOMAP_MAPPED || !sb_rdonly(iter->inode->i_sb))
+	if (!(iter->flags & IOMAP_FAULT) || iter->iomap.type != IOMAP_MAPPED ||
+	    !sb_rdonly(iter->inode->i_sb))
 		return more;
 	/* The one who answers the fault has the entry locked: it stays as it is until then. */
 	entry = xa_load(&iter->inode->i_mapping->i_pages, iter->pos >> PAGE_SHIFT);

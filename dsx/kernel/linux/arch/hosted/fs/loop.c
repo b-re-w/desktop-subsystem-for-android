@@ -81,7 +81,7 @@ void __wrap_fs_put_dax(struct dax_device *dax, void *holder);
 int __real_get_tree_bdev(struct fs_context *fc, fill_super_t fill_super);
 int __wrap_get_tree_bdev(struct fs_context *fc, fill_super_t fill_super);
 
-/* Which page of the outer disk page `page` of the file is, or 0, which is never a file's: a hole. */
+/* Which page of the outer disk page `page` of the file is, or 0 for a hole: no file has page 0. */
 static pgoff_t outer_page(struct shown *shown, pgoff_t page)
 {
 	sector_t block = shown->first + page;
