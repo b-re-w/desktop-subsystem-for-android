@@ -698,6 +698,9 @@ impl UserGuests<dyn UserAndroid> for OneUser {
     fn stop_all(&self, _timeout: Duration) -> Vec<(String, SessionState)> {
         Vec::new()
     }
+    fn ring_on_change(&self, bell: &dsa_host_core::queue::Bell) {
+        self.0.ring_on_change(bell);
+    }
 }
 
 #[test]

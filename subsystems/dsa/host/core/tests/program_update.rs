@@ -1541,6 +1541,9 @@ impl UserGuests<dyn UserAndroid> for StopObserved {
         }
         self.androids.stop_all(timeout)
     }
+    fn ring_on_change(&self, bell: &dsa_host_core::queue::Bell) {
+        self.androids.ring_on_change(bell);
+    }
 }
 
 /// The project's files, noting where the update stood while the setup file downloaded.

@@ -1794,7 +1794,11 @@ impl Shared {
             Some(waiting) => {
                 let _ = waiting.send(state);
             }
-            None => eprintln!("arm translation: dropped the guest's word, which nobody waits for"),
+            None => {
+                eprintln!("arm translation: the guest's word came after the wait for it");
+                // Whoever asked and heard nothing in time asks again now that it answers.
+                self.state_bells.ring();
+            }
         }
     }
 
@@ -1805,7 +1809,10 @@ impl Shared {
             Some(waiting) => {
                 let _ = waiting.send(state);
             }
-            None => eprintln!("gapps: dropped the guest's word, which nobody waits for"),
+            None => {
+                eprintln!("gapps: the guest's word came after the wait for it");
+                self.state_bells.ring();
+            }
         }
     }
 
