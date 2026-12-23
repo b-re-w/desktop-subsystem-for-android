@@ -100,6 +100,9 @@ If bcdedit shows "hypervisorlaunchtype Off", run "bcdedit /set hypervisorlauncht
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
     <value>The boot configuration keeps the hypervisor from starting ("hypervisorlaunchtype Off"). Run "bcdedit /set hypervisorlaunchtype auto" as an administrator.</value>
   </data>
+  <data name="LastReason_VirtualizationRestart" xml:space="preserve">
+    <value>This computer cannot run Android because virtualization is off. The Android version in use is kept. What Android needs is turned on already, and Windows uses it only after a restart: restart the computer.</value>
+  </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>The settings Android starts with are not valid. Update or reinstall DSA.</value>
   </data>

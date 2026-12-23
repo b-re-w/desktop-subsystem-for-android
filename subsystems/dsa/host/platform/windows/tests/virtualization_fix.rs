@@ -22,6 +22,8 @@ fn raw(
         firmware_enabled: Some(true),
         features,
         launch_type: launch,
+        feature_waits: Ok(false),
+        started_without: Some(false),
     }
 }
 

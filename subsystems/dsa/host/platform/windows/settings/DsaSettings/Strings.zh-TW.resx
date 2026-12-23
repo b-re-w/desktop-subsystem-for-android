@@ -100,6 +100,9 @@
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
     <value>開機設定阻止了 Hypervisor 啟動（「hypervisorlaunchtype Off」）。請以系統管理員身分執行「bcdedit /set hypervisorlaunchtype auto」。</value>
   </data>
+  <data name="LastReason_VirtualizationRestart" xml:space="preserve">
+    <value>這台電腦的虛擬化已關閉，因此無法執行 Android。正在使用的 Android 版本會保留。Android 所需的設定已經開啟，Windows 要在重新啟動後才會使用。請重新啟動電腦。</value>
+  </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Android 啟動所用的設定無效。請更新或重新安裝 DSA。</value>
   </data>
