@@ -13,7 +13,9 @@
  *
  * The host shows the pages 64 KiB at a time, when the first of them is asked for, and they stay
  * shown: nobody says when the last use of one is over, and the memory is the host's cache, which
- * it takes back without asking. What stays is the records of the pages.
+ * it takes back without asking. What stays is the records of the pages. A page that the kernel
+ * itself only read, for a program's read(), it lets go of as it is done with it, since a host may
+ * count it as this process's for as long as it does not (dax_copy_to_iter).
  *
  * A disk the guest may write is named with hosted_disk_writable= in the same way. It has no DAX:
  * what is written goes to the host's file, and has reached the host's disk when a flush returns.
@@ -140,6 +142,27 @@ static long disk_direct_access(struct dax_device *dax, pgoff_t page, long count,
 	if (pfn)
 		*pfn = at >> PAGE_SHIFT;
 	return min(PIECE_PAGES - within, disk->pages - page);
+}
+
+/*
+ * Copies `bytes` bytes at `address`, in the host's own pages of a disk, for a read of a file there
+ * (--wrap in the Makefile), and lets go of each page whose end it reached. The page that a read
+ * ends inside of is likely the next one's too: it goes when that reaches its end.
+ */
+size_t __real_dax_copy_to_iter(struct dax_device *dax, pgoff_t page, void *address, size_t bytes,
+			       struct iov_iter *to);
+size_t __wrap_dax_copy_to_iter(struct dax_device *dax, pgoff_t page, void *address, size_t bytes,
+			       struct iov_iter *to);
+size_t __wrap_dax_copy_to_iter(struct dax_device *dax, pgoff_t page, void *address, size_t bytes,
+			       struct iov_iter *to)
+{
+	size_t copied = __real_dax_copy_to_iter(dax, page, address, bytes, to);
+	unsigned long first = (unsigned long)address & PAGE_MASK;
+	unsigned long end = ((unsigned long)address + copied) & PAGE_MASK;
+
+	if (end > first)
+		hosted_host->file_rest(__pa(first), end - first);
+	return copied;
 }
 
 static int disk_zero_page_range(struct dax_device *dax, pgoff_t page, size_t count)

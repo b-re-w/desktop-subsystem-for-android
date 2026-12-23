@@ -764,6 +764,12 @@ struct hosted_host {
 	 * long as the page is at any address. Returns 0 when the host kept them.
 	 */
 	unsigned long (*kernel_free)(unsigned long address, unsigned long pages, unsigned long at);
+	/*
+	 * The kernel read the `length` bytes, whole pages, of a host file that file_show showed at byte
+	 * `at` of its memory, and holds none of them for that: the host has them in its cache alone
+	 * again. They stay shown, and are the same when they are next touched.
+	 */
+	void (*file_rest)(unsigned long at, unsigned long length);
 };
 
 #endif

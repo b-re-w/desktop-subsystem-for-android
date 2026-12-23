@@ -2021,6 +2021,15 @@ fn kernel_free(address: u64, pages: u64, at: u64) -> u64 {
 }
 
 kernel_abi! {
+fn file_rest(at: u64, length: u64) {
+    if let Some(mapped) = mapped() {
+        // Pages the host keeps for this process are as good to the kernel as those it does not.
+        let _ = mapped.memory.rest_file(at, length);
+    }
+}
+}
+
+kernel_abi! {
 fn space_open(queue_at: u64, queue_pages: u64) -> u64 {
     // A space is never 0 to the kernel, so a host's own numbering goes up by one.
     spaces()

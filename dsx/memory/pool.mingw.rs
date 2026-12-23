@@ -738,6 +738,18 @@ impl Section {
         Ok(())
     }
 
+    /// Has this process hold no pages of what is shown in the `len` bytes from `at` in the room:
+    /// they are the host's cache of the file, which has them without this process.
+    pub(crate) fn rest_file(&self, at: u64, len: u64) {
+        let _ = self.each_part(at, len, |_, at, len| {
+            // As in `let_go`. The room follows the pool's own addresses.
+            // SAFETY: the range is inside the room, as `Pool` checked; the call changes only
+            // which pages are in the process's working set, and fails where nothing is shown.
+            unsafe { VirtualUnlock(self.base.add(at as usize).cast(), len as usize) };
+            Ok(())
+        });
+    }
+
     pub(crate) fn let_go(&self, at: u64, len: u64) {
         let _ = self.each_part(at, len, |_, at, len| {
             // Unlocking pages that are not locked takes them out of the process's working set.

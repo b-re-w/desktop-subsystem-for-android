@@ -236,6 +236,9 @@ void copy_user_highpage(struct page *to, struct page *from, unsigned long addres
 			return;
 	}
 	hosted_copy_user_page(page_address(to), page_address(from));
+	/* A page of a host file, shown behind the memory: the host's cache has it without us. */
+	if (page_to_phys(from) >= hosted_host->memory_size)
+		hosted_host->file_rest(page_to_phys(from), PAGE_SIZE);
 }
 
 /*

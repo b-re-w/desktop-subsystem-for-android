@@ -634,3 +634,7 @@ call code_free(at: u64, len: u64) -> u64
 /// for pages the kernel uses at such an address, since a host may keep a page's memory for as
 /// long as the page is at any address. Returns 0 when the host kept them.
 call kernel_free(address: u64, pages: u64, at: u64) -> u64
+/// The kernel read the `length` bytes, whole pages, of a host file that file_show showed at byte
+/// `at` of its memory, and holds none of them for that: the host has them in its cache alone
+/// again. They stay shown, and are the same when they are next touched.
+call file_rest(at: u64, length: u64)

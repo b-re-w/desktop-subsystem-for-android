@@ -80,6 +80,12 @@ LDFLAGS_vmlinux += --wrap=iov_iter_get_pages2 --wrap=iov_iter_get_pages_alloc2
 # who asks how much there is and how much is free gets the host's figures, in mm/pressure.c.
 LDFLAGS_vmlinux += --wrap=si_meminfo --wrap=si_mem_available
 
+# A read of a file on a disk that is a file of the host copies from the host's own pages, which the
+# kernel lets go of once it has, in fs/disk.c.
+ifdef CONFIG_HOSTED_DISK
+LDFLAGS_vmlinux += --wrap=dax_copy_to_iter
+endif
+
 # Free blocks that page reporting takes off the allocator's lists, and puts back, are counted in
 # mm/report.c, so that an allocation which finds no memory waits for them.
 ifdef CONFIG_PAGE_REPORTING

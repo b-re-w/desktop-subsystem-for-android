@@ -762,6 +762,30 @@ impl Pool {
         self.host.empty(at, len)
     }
 
+    /// Has this process no longer hold the whole pages of a file shown in the `len` bytes from
+    /// `at`, in the pool's room ([`Pool::show_file`]). They stay shown and stay in the host's
+    /// cache, which is where this process finds them when it next touches them. A page this
+    /// process holds is in use to the host for as long, however long ago it was read.
+    ///
+    /// Only Windows counts a page as in use because a process touched it once. Linux and macOS
+    /// take a file's page that nobody touches back from every process by themselves, and count
+    /// it as memory there is.
+    pub fn rest_file(&self, at: u64, len: u64) -> Result<()> {
+        let inside = at >= self.len
+            && at
+                .checked_add(len)
+                .is_some_and(|end| end <= self.len + self.room);
+        if !inside || at % PAGE != 0 || len % PAGE != 0 {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "the range is not whole pages inside the room",
+            ));
+        }
+        #[cfg(windows)]
+        self.host.rest_file(at, len);
+        Ok(())
+    }
+
     /// Has this process no longer hold the whole pages from `at` for `len` bytes. They keep
     /// what is in them, and this process has them again when it next touches them. A process
     /// that attached a page holds it from then on, and so would keep its memory from the host
