@@ -457,6 +457,7 @@ fn fr14_dsa_status_names_only_the_causes_of_virtualization_being_off_the_host_fo
         vm_platform_feature: Reading::Known(true),
         hypervisor_launch: Reading::Known(HypervisorLaunch::Off),
         hypervisor_running: false,
+        restart_pending: false,
     };
     let why = with_reading(
         "HcsCreateComputeSystem failed (HRESULT 0x80370102): Cannot create system \
@@ -534,6 +535,7 @@ fn fr1_dsa_status_offers_the_fix_only_for_a_cause_read_as_off() {
         vm_platform_feature: Reading::Known(true),
         hypervisor_launch: Reading::Known(HypervisorLaunch::Off),
         hypervisor_running: false,
+        restart_pending: false,
     };
     let json = dsa_cli::status_json(&status(Some(issue)));
     assert_eq!(

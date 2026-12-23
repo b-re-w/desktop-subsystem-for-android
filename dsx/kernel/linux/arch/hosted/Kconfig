@@ -232,6 +232,14 @@ config HOSTED_TEST_MEMORY
 	  free blocks the host is being told of waits for them and gets them. For a kernel that is
 	  made to be tested.
 
+config HOSTED_TEST_SU_GUARD
+	bool "Test that su is there only for the users the host allows"
+	depends on HOSTED_SU_GUARD
+	help
+	  Checks, once as the kernel starts, that a user who is not allowed finds no su in any way
+	  a program looks for a file, and that one who found it has it no more when the guard is
+	  turned off. For a kernel that is made to be tested.
+
 config HOSTED_TEST_MAPPED_APK
 	bool "Compare an APK of Android's permission APEX read and mapped"
 	depends on TRACEPOINTS

@@ -2131,6 +2131,7 @@ fn fr14_a_refused_start_carries_what_the_host_read_and_names_only_its_causes() {
         vm_platform_feature: Reading::Known(true),
         hypervisor_launch: Reading::Known(HypervisorLaunch::Off),
         hypervisor_running: false,
+        restart_pending: false,
     };
     let store = store_without_an_image();
     check(&store, &both_majors(), "mem://list.json", &trusted()).unwrap();
@@ -2255,6 +2256,7 @@ fn fr1_after_the_fix_and_a_restart_the_image_is_tried_again_without_a_reinstall(
         vm_platform_feature: Reading::Known(true),
         hypervisor_launch: Reading::Known(HypervisorLaunch::Off),
         hypervisor_running: false,
+        restart_pending: false,
     };
     let store = store_without_an_image();
     check(&store, &both_majors(), "mem://list.json", &trusted()).unwrap();

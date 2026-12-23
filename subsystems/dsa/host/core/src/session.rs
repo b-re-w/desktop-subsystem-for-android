@@ -1723,6 +1723,33 @@ impl Shared {
         Some(sender.send(frame).map_err(SessionError::Transport))
     }
 
+    /// Sends the running guest's daemon what the log's readers need of it now, with the newest
+    /// `tail` records first. `None` when no daemon is connected, or the guest is frozen. What is
+    /// needed is read while nothing else can be sent, so the last word the daemon gets is what
+    /// holds however many readers come and go at once.
+    fn send_log_stream(&self, tail: u32) -> Option<Result<(), SessionError>> {
+        let mut sender = self.sender.lock().unwrap_or_else(|e| e.into_inner());
+        let sender = sender.as_mut()?;
+        let state = self.status.lock().unwrap_or_else(|e| e.into_inner()).0;
+        if !matches!(
+            state,
+            SessionState::Starting
+                | SessionState::Stalled
+                | SessionState::Active
+                | SessionState::Dozing
+        ) {
+            return None;
+        }
+        let mut stream = self.logs.lock().unwrap_or_else(|e| e.into_inner()).stream();
+        if stream.on {
+            stream.tail = tail;
+        }
+        let frame = dsa_protocol::encode(&control::Envelope {
+            body: Some(Body::LogStream(stream)),
+        });
+        Some(sender.send(&frame).map_err(SessionError::Transport))
+    }
+
     /// Hands the agent's word on an install to whoever sends that APK. Word on an install
     /// that is not under way is dropped and logged.
     /// Hands the control daemon's word on ARM translation to whoever waits for it.
@@ -5256,17 +5283,16 @@ impl Session {
     /// it to stop, so a guest whose log nobody reads pays nothing for it. The watch lasts
     /// across restarts of the guest: each boot is asked again.
     pub fn watch_log(&self, filter: LogFilter) -> LogWatch {
-        let (id, history, entries, stream) = {
+        let (id, history, entries, first) = {
             let mut hub = self.shared.logs.lock().unwrap_or_else(|e| e.into_inner());
             let first = hub.reader_count() == 0;
             let (id, history, entries) = hub.subscribe(filter);
-            (id, history, entries, (hub.stream(), first))
+            (id, history, entries, first)
         };
-        let (stream, first) = stream;
         if first {
             eprintln!("guest log: a reader is attached; asking Android for its log");
         }
-        send_quietly(&self.shared, &self.commands, Body::LogStream(stream));
+        ask_for_log(&self.shared, &self.commands);
         let shared = Arc::clone(&self.shared);
         let commands = self.commands.clone();
         LogWatch::new(history, entries, move || {
@@ -5283,11 +5309,11 @@ impl Session {
         filter: LogFilter,
         each: impl FnMut(&LogEntry) + Send + 'static,
     ) -> LogTap {
-        let (id, stream) = {
+        let id = {
             let mut hub = self.shared.logs.lock().unwrap_or_else(|e| e.into_inner());
-            (hub.tap(filter, each), hub.stream())
+            hub.tap(filter, each)
         };
-        send_quietly(&self.shared, &self.commands, Body::LogStream(stream));
+        ask_for_log(&self.shared, &self.commands);
         let shared = Arc::downgrade(&self.shared);
         let commands = self.commands.clone();
         LogTap::new(move || {
@@ -5624,15 +5650,35 @@ fn serve_log_port_connection(
 
 /// Takes the reader `id` off the guest's log, and tells the guest what it still has to send.
 fn end_log_reader(shared: &Shared, commands: &Sender<Command>, id: u64) {
-    let stream = {
+    let read = {
         let mut hub = shared.logs.lock().unwrap_or_else(|e| e.into_inner());
         hub.unsubscribe(id);
-        hub.stream()
+        hub.stream().on
     };
-    if !stream.on {
+    if !read {
         eprintln!("guest log: no reader is attached; Android stops sending its log");
     }
-    send_quietly(shared, commands, Body::LogStream(stream));
+    ask_for_log(shared, commands);
+}
+
+/// Tells the guest what its log's readers need of it now. Its daemon reads the log from the
+/// moment it connects, which is long before Android has booted, so it is told then too. One that
+/// connects later is told as it does.
+fn ask_for_log(shared: &Shared, commands: &Sender<Command>) {
+    match shared.send_log_stream(0) {
+        Some(Ok(())) => {}
+        Some(Err(error)) => {
+            eprintln!("control channel: a message to the guest did not go out: {error}")
+        }
+        None => {
+            let stream = shared
+                .logs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .stream();
+            send_quietly(shared, commands, Body::LogStream(stream));
+        }
+    }
 }
 
 /// Hands one message from the log port to whoever waits for it.
@@ -5647,12 +5693,12 @@ fn deliver_log(shared: &Shared, commands: &Sender<Command>, message: LogPortMess
             if !error.is_empty() {
                 eprintln!("guest log: Android cannot send its log: {error}");
             }
-            let stream = {
+            let changed = {
                 let mut hub = shared.logs.lock().unwrap_or_else(|e| e.into_inner());
-                hub.publish(entries).then(|| hub.stream())
+                hub.publish(entries)
             };
-            if let Some(stream) = stream {
-                send_quietly(shared, commands, Body::LogStream(stream));
+            if changed {
+                ask_for_log(shared, commands);
             }
         }
         LogPortMessage::Records {
@@ -8718,15 +8764,17 @@ impl Worker {
         self.follow_disk_space();
         // A new boot's daemon reads no log until it is asked; with readers waiting, it starts
         // with the newest records the boot has logged.
-        let mut stream = self
+        let read = self
             .shared
             .logs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .stream();
-        if stream.on {
-            stream.tail = STREAM_TAIL;
-            self.send_body(Body::LogStream(stream));
+            .stream()
+            .on;
+        if read {
+            if let Some(Err(error)) = self.shared.send_log_stream(STREAM_TAIL) {
+                eprintln!("control channel: a message to the guest did not go out: {error}");
+            }
         }
         // The agent takes the screen to be on when it connects. The session stays Starting
         // until the guest says it is ready.

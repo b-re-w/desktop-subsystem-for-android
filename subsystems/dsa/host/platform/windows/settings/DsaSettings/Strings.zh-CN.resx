@@ -100,6 +100,9 @@
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
     <value>启动配置阻止了虚拟机监控程序启动（“hypervisorlaunchtype Off”）。请以管理员身份运行“bcdedit /set hypervisorlaunchtype auto”。</value>
   </data>
+  <data name="LastReason_VirtualizationRestart" xml:space="preserve">
+    <value>此电脑的虚拟化已关闭，因此无法运行 Android。正在使用的 Android 版本会保留。Android 所需的设置已经开启，Windows 要在重新启动后才会使用。请重新启动电脑。</value>
+  </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Android 启动所用的设置无效。请更新或重新安装 DSA。</value>
   </data>

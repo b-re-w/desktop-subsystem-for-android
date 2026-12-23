@@ -47,6 +47,8 @@
 #include <linux/uaccess.h>
 #include <linux/uidgid.h>
 
+#include "su_guard.h"
+
 /* What lsm_list_modules() calls it: far above the numbers Linux gives its own modules. */
 #define SU_GUARD_ID 900
 
@@ -209,25 +211,15 @@ static int obey(struct state *next, char *line)
 	return -EINVAL;
 }
 
-static ssize_t control_write(struct file *file, const char __user *from, size_t count,
-			     loff_t *position)
+int su_guard_obey(char *text)
 {
 	struct state *next, *before;
-	char *text, *line, *rest;
+	char *line, *rest = text;
 	int err = 0;
 
-	if (!uid_eq(current_fsuid(), GLOBAL_ROOT_UID))
-		return -EPERM;
-	if (!count || count > PAGE_SIZE)
-		return -EINVAL;
-	text = memdup_user_nul(from, count);
-	if (IS_ERR(text))
-		return PTR_ERR(text);
 	next = kzalloc(sizeof(*next), GFP_KERNEL);
-	if (!next) {
-		kfree(text);
+	if (!next)
 		return -ENOMEM;
-	}
 
 	mutex_lock(&changing);
 	before = rcu_dereference_protected(now, lockdep_is_held(&changing));
@@ -238,7 +230,6 @@ static ssize_t control_write(struct file *file, const char __user *from, size_t 
 		memcpy(next->files, before->files, sizeof(next->files));
 		memcpy(next->users, before->users, sizeof(next->users));
 	}
-	rest = text;
 	while (!err && (line = strsep(&rest, "\n")))
 		if (*line)
 			err = obey(next, line);
@@ -250,6 +241,23 @@ static ssize_t control_write(struct file *file, const char __user *from, size_t 
 		kfree(next);
 	else if (before)
 		kfree_rcu(before, rcu);
+	return err;
+}
+
+static ssize_t control_write(struct file *file, const char __user *from, size_t count,
+			     loff_t *position)
+{
+	char *text;
+	int err;
+
+	if (!uid_eq(current_fsuid(), GLOBAL_ROOT_UID))
+		return -EPERM;
+	if (!count || count > PAGE_SIZE)
+		return -EINVAL;
+	text = memdup_user_nul(from, count);
+	if (IS_ERR(text))
+		return PTR_ERR(text);
+	err = su_guard_obey(text);
 	kfree(text);
 	return err ? err : count;
 }
