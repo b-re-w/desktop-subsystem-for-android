@@ -95,6 +95,8 @@ class Registry:
             self.values[name] = -value if node.get("dir") == "-" else value
         elif re.fullmatch(r"-?\d+|0x[0-9a-fA-F]+", node.get("value") or ""):
             self.values[name] = int(node.get("value"), 0)
+        elif node.get("value") == "(~0U)":
+            self.values[name] = 0xFFFFFFFF
 
     def scalar(self, name: str) -> str:
         if name in SCALARS:
@@ -390,7 +392,7 @@ def main() -> int:
 
     for name, fields in structs.items():
         lines.append(f"struct {name}")
-        lines += [f"  {field} {kind}".replace("   ", " ") for field, kind in fields]
+        lines += [f"  {field} {kind}" if field else f"  {kind}" for field, kind in fields]
     lines.append("")
     seen = set()
     for value, root, name in chained:

@@ -20,11 +20,11 @@ struct VkRect2D
   offset S:VkOffset2D
   extent S:VkExtent2D
 struct VkBaseInStructure
- chain
+  chain
 struct VkBaseOutStructure
- chain
+  chain
 struct VkBufferMemoryBarrier
- chain
+  chain
   srcAccessMask u32
   dstAccessMask u32
   srcQueueFamilyIndex u32
@@ -54,7 +54,7 @@ struct VkImageSubresourceRange
   baseArrayLayer u32
   layerCount u32
 struct VkImageMemoryBarrier
- chain
+  chain
   srcAccessMask u32
   dstAccessMask u32
   oldLayout u32
@@ -64,7 +64,7 @@ struct VkImageMemoryBarrier
   image handle
   subresourceRange S:VkImageSubresourceRange
 struct VkMemoryBarrier
- chain
+  chain
   srcAccessMask u32
   dstAccessMask u32
 struct VkPipelineCacheHeaderVersionOne
@@ -81,7 +81,7 @@ struct VkAllocationCallbacks
   pfnInternalAllocation be64
   pfnInternalFree be64
 struct VkApplicationInfo
- chain
+  chain
   pApplicationName opt str
   applicationVersion u32
   pEngineName opt str
@@ -98,7 +98,7 @@ struct VkImageFormatProperties
   sampleCounts u32
   maxResourceSize u64
 struct VkInstanceCreateInfo
- chain
+  chain
   flags u32
   pApplicationInfo opt S:VkApplicationInfo
   enabledLayerCount u32
@@ -301,13 +301,13 @@ struct VkQueueFamilyProperties
   timestampValidBits u32
   minImageTransferGranularity S:VkExtent3D
 struct VkDeviceQueueCreateInfo
- chain
+  chain
   flags u32
   queueFamilyIndex u32
   queueCount u32
   pQueuePriorities vec queueCount f32
 struct VkDeviceCreateInfo
- chain
+  chain
   flags u32
   queueCreateInfoCount u32
   pQueueCreateInfos vec queueCreateInfoCount S:VkDeviceQueueCreateInfo
@@ -325,7 +325,7 @@ struct VkLayerProperties
   implementationVersion u32
   description arr 256 u8
 struct VkSubmitInfo
- chain
+  chain
   waitSemaphoreCount u32
   pWaitSemaphores vec waitSemaphoreCount handle
   pWaitDstStageMask vec waitSemaphoreCount u32
@@ -334,12 +334,12 @@ struct VkSubmitInfo
   signalSemaphoreCount u32
   pSignalSemaphores vec signalSemaphoreCount handle
 struct VkMappedMemoryRange
- chain
+  chain
   memory handle
   offset u64
   size u64
 struct VkMemoryAllocateInfo
- chain
+  chain
   allocationSize u64
   memoryTypeIndex u32
 struct VkMemoryRequirements
@@ -376,7 +376,7 @@ struct VkSparseImageMemoryBindInfo
   bindCount u32
   pBinds vec bindCount S:VkSparseImageMemoryBind
 struct VkBindSparseInfo
- chain
+  chain
   waitSemaphoreCount u32
   pWaitSemaphores vec waitSemaphoreCount handle
   bufferBindCount u32
@@ -398,22 +398,22 @@ struct VkSparseImageMemoryRequirements
   imageMipTailOffset u64
   imageMipTailStride u64
 struct VkFenceCreateInfo
- chain
+  chain
   flags u32
 struct VkSemaphoreCreateInfo
- chain
+  chain
   flags u32
 struct VkEventCreateInfo
- chain
+  chain
   flags u32
 struct VkQueryPoolCreateInfo
- chain
+  chain
   flags u32
   queryType u32
   queryCount u32
   pipelineStatistics u32
 struct VkBufferCreateInfo
- chain
+  chain
   flags u32
   size u64
   usage u32
@@ -421,14 +421,14 @@ struct VkBufferCreateInfo
   queueFamilyIndexCount u32
   pQueueFamilyIndices opt vec queueFamilyIndexCount u32
 struct VkBufferViewCreateInfo
- chain
+  chain
   flags u32
   buffer handle
   format u32
   offset u64
   range u64
 struct VkImageCreateInfo
- chain
+  chain
   flags u32
   imageType u32
   format u32
@@ -454,7 +454,7 @@ struct VkComponentMapping
   b u32
   a u32
 struct VkImageViewCreateInfo
- chain
+  chain
   flags u32
   image handle
   viewType u32
@@ -462,12 +462,12 @@ struct VkImageViewCreateInfo
   components S:VkComponentMapping
   subresourceRange S:VkImageSubresourceRange
 struct VkShaderModuleCreateInfo
- chain
+  chain
   flags u32
   codeSize be64
   pCode vec codeSize/4 u32
 struct VkPipelineCacheCreateInfo
- chain
+  chain
   flags u32
   initialDataSize be64
   pInitialData vec initialDataSize u8
@@ -481,14 +481,14 @@ struct VkSpecializationInfo
   dataSize be64
   pData vec dataSize u8
 struct VkPipelineShaderStageCreateInfo
- chain
+  chain
   flags u32
   stage u32
   module handle
   pName str
   pSpecializationInfo opt S:VkSpecializationInfo
 struct VkComputePipelineCreateInfo
- chain
+  chain
   flags u32
   stage S:VkPipelineShaderStageCreateInfo
   layout handle
@@ -504,19 +504,19 @@ struct VkVertexInputAttributeDescription
   format u32
   offset u32
 struct VkPipelineVertexInputStateCreateInfo
- chain
+  chain
   flags u32
   vertexBindingDescriptionCount u32
   pVertexBindingDescriptions vec vertexBindingDescriptionCount S:VkVertexInputBindingDescription
   vertexAttributeDescriptionCount u32
   pVertexAttributeDescriptions vec vertexAttributeDescriptionCount S:VkVertexInputAttributeDescription
 struct VkPipelineInputAssemblyStateCreateInfo
- chain
+  chain
   flags u32
   topology u32
   primitiveRestartEnable u32
 struct VkPipelineTessellationStateCreateInfo
- chain
+  chain
   flags u32
   patchControlPoints u32
 struct VkViewport
@@ -527,14 +527,14 @@ struct VkViewport
   minDepth f32
   maxDepth f32
 struct VkPipelineViewportStateCreateInfo
- chain
+  chain
   flags u32
   viewportCount u32
   pViewports opt vec viewportCount S:VkViewport
   scissorCount u32
   pScissors opt vec scissorCount S:VkRect2D
 struct VkPipelineRasterizationStateCreateInfo
- chain
+  chain
   flags u32
   depthClampEnable u32
   rasterizerDiscardEnable u32
@@ -547,7 +547,7 @@ struct VkPipelineRasterizationStateCreateInfo
   depthBiasSlopeFactor f32
   lineWidth f32
 struct VkPipelineMultisampleStateCreateInfo
- chain
+  chain
   flags u32
   rasterizationSamples u32
   sampleShadingEnable u32
@@ -564,7 +564,7 @@ struct VkStencilOpState
   writeMask u32
   reference u32
 struct VkPipelineDepthStencilStateCreateInfo
- chain
+  chain
   flags u32
   depthTestEnable u32
   depthWriteEnable u32
@@ -585,7 +585,7 @@ struct VkPipelineColorBlendAttachmentState
   alphaBlendOp u32
   colorWriteMask u32
 struct VkPipelineColorBlendStateCreateInfo
- chain
+  chain
   flags u32
   logicOpEnable u32
   logicOp u32
@@ -593,14 +593,14 @@ struct VkPipelineColorBlendStateCreateInfo
   pAttachments vec attachmentCount S:VkPipelineColorBlendAttachmentState
   blendConstants arr 4 f32
 struct VkPipelineDynamicStateCreateInfo
- chain
+  chain
   flags u32
   dynamicStateCount u32
   pDynamicStates vec dynamicStateCount u32
 struct VkGraphicsPipelineCreateInfo
   hasRasterization be32
   hasTessellation be32
- chain
+  chain
   flags u32
   stageCount u32
   pStages vec stageCount S:VkPipelineShaderStageCreateInfo
@@ -623,14 +623,14 @@ struct VkPushConstantRange
   offset u32
   size u32
 struct VkPipelineLayoutCreateInfo
- chain
+  chain
   flags u32
   setLayoutCount u32
   pSetLayouts vec setLayoutCount handle
   pushConstantRangeCount u32
   pPushConstantRanges vec pushConstantRangeCount S:VkPushConstantRange
 struct VkSamplerCreateInfo
- chain
+  chain
   flags u32
   magFilter u32
   minFilter u32
@@ -648,7 +648,7 @@ struct VkSamplerCreateInfo
   borderColor u32
   unnormalizedCoordinates u32
 struct VkCopyDescriptorSet
- chain
+  chain
   srcSet handle
   srcBinding u32
   srcArrayElement u32
@@ -668,13 +668,13 @@ struct VkDescriptorPoolSize
   type u32
   descriptorCount u32
 struct VkDescriptorPoolCreateInfo
- chain
+  chain
   flags u32
   maxSets u32
   poolSizeCount u32
   pPoolSizes vec poolSizeCount S:VkDescriptorPoolSize
 struct VkDescriptorSetAllocateInfo
- chain
+  chain
   descriptorPool handle
   descriptorSetCount u32
   pSetLayouts vec descriptorSetCount handle
@@ -685,12 +685,12 @@ struct VkDescriptorSetLayoutBinding
   stageFlags u32
   pImmutableSamplers opt vec descriptorCount handle
 struct VkDescriptorSetLayoutCreateInfo
- chain
+  chain
   flags u32
   bindingCount u32
   pBindings vec bindingCount S:VkDescriptorSetLayoutBinding
 struct VkWriteDescriptorSet
- chain
+  chain
   dstSet handle
   dstBinding u32
   dstArrayElement u32
@@ -713,7 +713,7 @@ struct VkAttachmentReference
   attachment u32
   layout u32
 struct VkFramebufferCreateInfo
- chain
+  chain
   flags u32
   renderPass handle
   attachmentCount u32
@@ -741,7 +741,7 @@ struct VkSubpassDependency
   dstAccessMask u32
   dependencyFlags u32
 struct VkRenderPassCreateInfo
- chain
+  chain
   flags u32
   attachmentCount u32
   pAttachments vec attachmentCount S:VkAttachmentDescription
@@ -750,16 +750,16 @@ struct VkRenderPassCreateInfo
   dependencyCount u32
   pDependencies vec dependencyCount S:VkSubpassDependency
 struct VkCommandPoolCreateInfo
- chain
+  chain
   flags u32
   queueFamilyIndex u32
 struct VkCommandBufferAllocateInfo
- chain
+  chain
   commandPool handle
   level u32
   commandBufferCount u32
 struct VkCommandBufferInheritanceInfo
- chain
+  chain
   renderPass handle
   subpass u32
   framebuffer handle
@@ -767,7 +767,7 @@ struct VkCommandBufferInheritanceInfo
   queryFlags u32
   pipelineStatistics u32
 struct VkCommandBufferBeginInfo
- chain
+  chain
   flags u32
   pInheritanceInfo opt S:VkCommandBufferInheritanceInfo
 struct VkBufferCopy
@@ -819,56 +819,56 @@ struct VkImageResolve
   dstOffset S:VkOffset3D
   extent S:VkExtent3D
 struct VkRenderPassBeginInfo
- chain
+  chain
   renderPass handle
   framebuffer handle
   renderArea S:VkRect2D
   clearValueCount u32
   pClearValues opt vec clearValueCount S:VkClearValue
 struct VkPhysicalDeviceSubgroupProperties
- chain
+  chain
   subgroupSize u32
   supportedStages u32
   supportedOperations u32
   quadOperationsInAllStages u32
 struct VkBindBufferMemoryInfo
- chain
+  chain
   buffer handle
   memory handle
   memoryOffset u64
 struct VkBindImageMemoryInfo
- chain
+  chain
   image handle
   memory handle
   memoryOffset u64
 struct VkPhysicalDevice16BitStorageFeatures
- chain
+  chain
   storageBuffer16BitAccess u32
   uniformAndStorageBuffer16BitAccess u32
   storagePushConstant16 u32
   storageInputOutput16 u32
 struct VkMemoryDedicatedRequirements
- chain
+  chain
   prefersDedicatedAllocation u32
   requiresDedicatedAllocation u32
 struct VkMemoryDedicatedAllocateInfo
- chain
+  chain
   image handle
   buffer handle
 struct VkMemoryAllocateFlagsInfo
- chain
+  chain
   flags u32
   deviceMask u32
 struct VkDeviceGroupRenderPassBeginInfo
- chain
+  chain
   deviceMask u32
   deviceRenderAreaCount u32
   pDeviceRenderAreas vec deviceRenderAreaCount S:VkRect2D
 struct VkDeviceGroupCommandBufferBeginInfo
- chain
+  chain
   deviceMask u32
 struct VkDeviceGroupSubmitInfo
- chain
+  chain
   waitSemaphoreCount u32
   pWaitSemaphoreDeviceIndices vec waitSemaphoreCount u32
   commandBufferCount u32
@@ -876,97 +876,97 @@ struct VkDeviceGroupSubmitInfo
   signalSemaphoreCount u32
   pSignalSemaphoreDeviceIndices vec signalSemaphoreCount u32
 struct VkDeviceGroupBindSparseInfo
- chain
+  chain
   resourceDeviceIndex u32
   memoryDeviceIndex u32
 struct VkBindBufferMemoryDeviceGroupInfo
- chain
+  chain
   deviceIndexCount u32
   pDeviceIndices vec deviceIndexCount u32
 struct VkBindImageMemoryDeviceGroupInfo
- chain
+  chain
   deviceIndexCount u32
   pDeviceIndices vec deviceIndexCount u32
   splitInstanceBindRegionCount u32
   pSplitInstanceBindRegions vec splitInstanceBindRegionCount S:VkRect2D
 struct VkPhysicalDeviceGroupProperties
- chain
+  chain
   physicalDeviceCount u32
   physicalDevices arr 32 u32
   subsetAllocation u32
 struct VkDeviceGroupDeviceCreateInfo
- chain
+  chain
   physicalDeviceCount u32
   pPhysicalDevices vec physicalDeviceCount handle
 struct VkBufferMemoryRequirementsInfo2
- chain
+  chain
   buffer handle
 struct VkImageMemoryRequirementsInfo2
- chain
+  chain
   image handle
 struct VkImageSparseMemoryRequirementsInfo2
- chain
+  chain
   image handle
 struct VkMemoryRequirements2
- chain
+  chain
   memoryRequirements S:VkMemoryRequirements
 struct VkSparseImageMemoryRequirements2
- chain
+  chain
   memoryRequirements S:VkSparseImageMemoryRequirements
 struct VkPhysicalDeviceFeatures2
- chain
+  chain
   features S:VkPhysicalDeviceFeatures
 struct VkPhysicalDeviceProperties2
- chain
+  chain
   properties S:VkPhysicalDeviceProperties
 struct VkFormatProperties2
- chain
+  chain
   formatProperties S:VkFormatProperties
 struct VkImageFormatProperties2
- chain
+  chain
   imageFormatProperties S:VkImageFormatProperties
 struct VkPhysicalDeviceImageFormatInfo2
- chain
+  chain
   format u32
   type u32
   tiling u32
   usage u32
   flags u32
 struct VkQueueFamilyProperties2
- chain
+  chain
   queueFamilyProperties S:VkQueueFamilyProperties
 struct VkPhysicalDeviceMemoryProperties2
- chain
+  chain
   memoryProperties S:VkPhysicalDeviceMemoryProperties
 struct VkSparseImageFormatProperties2
- chain
+  chain
   properties S:VkSparseImageFormatProperties
 struct VkPhysicalDeviceSparseImageFormatInfo2
- chain
+  chain
   format u32
   type u32
   samples u32
   usage u32
   tiling u32
 struct VkPhysicalDevicePointClippingProperties
- chain
+  chain
   pointClippingBehavior u32
 struct VkInputAttachmentAspectReference
   subpass u32
   inputAttachmentIndex u32
   aspectMask u32
 struct VkRenderPassInputAttachmentAspectCreateInfo
- chain
+  chain
   aspectReferenceCount u32
   pAspectReferences vec aspectReferenceCount S:VkInputAttachmentAspectReference
 struct VkImageViewUsageCreateInfo
- chain
+  chain
   usage u32
 struct VkPipelineTessellationDomainOriginStateCreateInfo
- chain
+  chain
   domainOrigin u32
 struct VkRenderPassMultiviewCreateInfo
- chain
+  chain
   subpassCount u32
   pViewMasks vec subpassCount u32
   dependencyCount u32
@@ -974,34 +974,34 @@ struct VkRenderPassMultiviewCreateInfo
   correlationMaskCount u32
   pCorrelationMasks vec correlationMaskCount u32
 struct VkPhysicalDeviceMultiviewFeatures
- chain
+  chain
   multiview u32
   multiviewGeometryShader u32
   multiviewTessellationShader u32
 struct VkPhysicalDeviceMultiviewProperties
- chain
+  chain
   maxMultiviewViewCount u32
   maxMultiviewInstanceIndex u32
 struct VkPhysicalDeviceVariablePointersFeatures
- chain
+  chain
   variablePointersStorageBuffer u32
   variablePointers u32
 struct VkPhysicalDeviceProtectedMemoryFeatures
- chain
+  chain
   protectedMemory u32
 struct VkPhysicalDeviceProtectedMemoryProperties
- chain
+  chain
   protectedNoFault u32
 struct VkDeviceQueueInfo2
- chain
+  chain
   flags u32
   queueFamilyIndex u32
   queueIndex u32
 struct VkProtectedSubmitInfo
- chain
+  chain
   protectedSubmit u32
 struct VkSamplerYcbcrConversionCreateInfo
- chain
+  chain
   format u32
   ycbcrModel u32
   ycbcrRange u32
@@ -1011,19 +1011,19 @@ struct VkSamplerYcbcrConversionCreateInfo
   chromaFilter u32
   forceExplicitReconstruction u32
 struct VkSamplerYcbcrConversionInfo
- chain
+  chain
   conversion handle
 struct VkBindImagePlaneMemoryInfo
- chain
+  chain
   planeAspect u32
 struct VkImagePlaneMemoryRequirementsInfo
- chain
+  chain
   planeAspect u32
 struct VkPhysicalDeviceSamplerYcbcrConversionFeatures
- chain
+  chain
   samplerYcbcrConversion u32
 struct VkSamplerYcbcrConversionImageFormatProperties
- chain
+  chain
   combinedImageSamplerDescriptorCount u32
 struct VkDescriptorUpdateTemplateEntry
   dstBinding u32
@@ -1033,7 +1033,7 @@ struct VkDescriptorUpdateTemplateEntry
   offset be64
   stride be64
 struct VkDescriptorUpdateTemplateCreateInfo
- chain
+  chain
   flags u32
   descriptorUpdateEntryCount u32
   pDescriptorUpdateEntries vec descriptorUpdateEntryCount S:VkDescriptorUpdateTemplateEntry
@@ -1047,69 +1047,69 @@ struct VkExternalMemoryProperties
   exportFromImportedHandleTypes u32
   compatibleHandleTypes u32
 struct VkPhysicalDeviceExternalImageFormatInfo
- chain
+  chain
   handleType u32
 struct VkExternalImageFormatProperties
- chain
+  chain
   externalMemoryProperties S:VkExternalMemoryProperties
 struct VkPhysicalDeviceExternalBufferInfo
- chain
+  chain
   flags u32
   usage u32
   handleType u32
 struct VkExternalBufferProperties
- chain
+  chain
   externalMemoryProperties S:VkExternalMemoryProperties
 struct VkPhysicalDeviceIDProperties
- chain
+  chain
   deviceUUID arr 16 u8
   driverUUID arr 16 u8
   deviceLUID arr 8 u8
   deviceNodeMask u32
   deviceLUIDValid u32
 struct VkExternalMemoryImageCreateInfo
- chain
+  chain
   handleTypes u32
 struct VkExternalMemoryBufferCreateInfo
- chain
+  chain
   handleTypes u32
 struct VkExportMemoryAllocateInfo
- chain
+  chain
   handleTypes u32
 struct VkPhysicalDeviceExternalFenceInfo
- chain
+  chain
   handleType u32
 struct VkExternalFenceProperties
- chain
+  chain
   exportFromImportedHandleTypes u32
   compatibleHandleTypes u32
   externalFenceFeatures u32
 struct VkExportFenceCreateInfo
- chain
+  chain
   handleTypes u32
 struct VkExportSemaphoreCreateInfo
- chain
+  chain
   handleTypes u32
 struct VkPhysicalDeviceExternalSemaphoreInfo
- chain
+  chain
   handleType u32
 struct VkExternalSemaphoreProperties
- chain
+  chain
   exportFromImportedHandleTypes u32
   compatibleHandleTypes u32
   externalSemaphoreFeatures u32
 struct VkPhysicalDeviceMaintenance3Properties
- chain
+  chain
   maxPerSetDescriptors u32
   maxMemoryAllocationSize u64
 struct VkDescriptorSetLayoutSupport
- chain
+  chain
   supported u32
 struct VkPhysicalDeviceShaderDrawParametersFeatures
- chain
+  chain
   shaderDrawParameters u32
 struct VkPhysicalDeviceVulkan11Features
- chain
+  chain
   storageBuffer16BitAccess u32
   uniformAndStorageBuffer16BitAccess u32
   storagePushConstant16 u32
@@ -1123,7 +1123,7 @@ struct VkPhysicalDeviceVulkan11Features
   samplerYcbcrConversion u32
   shaderDrawParameters u32
 struct VkPhysicalDeviceVulkan11Properties
- chain
+  chain
   deviceUUID arr 16 u8
   driverUUID arr 16 u8
   deviceLUID arr 8 u8
@@ -1140,7 +1140,7 @@ struct VkPhysicalDeviceVulkan11Properties
   maxPerSetDescriptors u32
   maxMemoryAllocationSize u64
 struct VkPhysicalDeviceVulkan12Features
- chain
+  chain
   samplerMirrorClampToEdge u32
   drawIndirectCount u32
   storageBuffer8BitAccess u32
@@ -1194,7 +1194,7 @@ struct VkConformanceVersion
   subminor u8
   patch u8
 struct VkPhysicalDeviceVulkan12Properties
- chain
+  chain
   driverID u32
   driverName arr 256 u8
   driverInfo arr 256 u8
@@ -1248,11 +1248,11 @@ struct VkPhysicalDeviceVulkan12Properties
   maxTimelineSemaphoreValueDifference u64
   framebufferIntegerColorSampleCounts u32
 struct VkImageFormatListCreateInfo
- chain
+  chain
   viewFormatCount u32
   pViewFormats vec viewFormatCount u32
 struct VkAttachmentDescription2
- chain
+  chain
   flags u32
   format u32
   samples u32
@@ -1263,12 +1263,12 @@ struct VkAttachmentDescription2
   initialLayout u32
   finalLayout u32
 struct VkAttachmentReference2
- chain
+  chain
   attachment u32
   layout u32
   aspectMask u32
 struct VkSubpassDescription2
- chain
+  chain
   flags u32
   pipelineBindPoint u32
   viewMask u32
@@ -1281,7 +1281,7 @@ struct VkSubpassDescription2
   preserveAttachmentCount u32
   pPreserveAttachments vec preserveAttachmentCount u32
 struct VkSubpassDependency2
- chain
+  chain
   srcSubpass u32
   dstSubpass u32
   srcStageMask u32
@@ -1291,7 +1291,7 @@ struct VkSubpassDependency2
   dependencyFlags u32
   viewOffset i32
 struct VkRenderPassCreateInfo2
- chain
+  chain
   flags u32
   attachmentCount u32
   pAttachments vec attachmentCount S:VkAttachmentDescription2
@@ -1302,31 +1302,31 @@ struct VkRenderPassCreateInfo2
   correlatedViewMaskCount u32
   pCorrelatedViewMasks vec correlatedViewMaskCount u32
 struct VkSubpassBeginInfo
- chain
+  chain
   contents u32
 struct VkSubpassEndInfo
- chain
+  chain
 struct VkPhysicalDevice8BitStorageFeatures
- chain
+  chain
   storageBuffer8BitAccess u32
   uniformAndStorageBuffer8BitAccess u32
   storagePushConstant8 u32
 struct VkPhysicalDeviceDriverProperties
- chain
+  chain
   driverID u32
   driverName arr 256 u8
   driverInfo arr 256 u8
   conformanceVersion S:VkConformanceVersion
 struct VkPhysicalDeviceShaderAtomicInt64Features
- chain
+  chain
   shaderBufferInt64Atomics u32
   shaderSharedInt64Atomics u32
 struct VkPhysicalDeviceShaderFloat16Int8Features
- chain
+  chain
   shaderFloat16 u32
   shaderInt8 u32
 struct VkPhysicalDeviceFloatControlsProperties
- chain
+  chain
   denormBehaviorIndependence u32
   roundingModeIndependence u32
   shaderSignedZeroInfNanPreserveFloat16 u32
@@ -1345,11 +1345,11 @@ struct VkPhysicalDeviceFloatControlsProperties
   shaderRoundingModeRTZFloat32 u32
   shaderRoundingModeRTZFloat64 u32
 struct VkDescriptorSetLayoutBindingFlagsCreateInfo
- chain
+  chain
   bindingCount u32
   pBindingFlags opt vec bindingCount u32
 struct VkPhysicalDeviceDescriptorIndexingFeatures
- chain
+  chain
   shaderInputAttachmentArrayDynamicIndexing u32
   shaderUniformTexelBufferArrayDynamicIndexing u32
   shaderStorageTexelBufferArrayDynamicIndexing u32
@@ -1371,7 +1371,7 @@ struct VkPhysicalDeviceDescriptorIndexingFeatures
   descriptorBindingVariableDescriptorCount u32
   runtimeDescriptorArray u32
 struct VkPhysicalDeviceDescriptorIndexingProperties
- chain
+  chain
   maxUpdateAfterBindDescriptorsInAllPools u32
   shaderUniformBufferArrayNonUniformIndexingNative u32
   shaderSampledImageArrayNonUniformIndexingNative u32
@@ -1396,46 +1396,46 @@ struct VkPhysicalDeviceDescriptorIndexingProperties
   maxDescriptorSetUpdateAfterBindStorageImages u32
   maxDescriptorSetUpdateAfterBindInputAttachments u32
 struct VkDescriptorSetVariableDescriptorCountAllocateInfo
- chain
+  chain
   descriptorSetCount u32
   pDescriptorCounts vec descriptorSetCount u32
 struct VkDescriptorSetVariableDescriptorCountLayoutSupport
- chain
+  chain
   maxVariableDescriptorCount u32
 struct VkSubpassDescriptionDepthStencilResolve
- chain
+  chain
   depthResolveMode u32
   stencilResolveMode u32
   pDepthStencilResolveAttachment opt S:VkAttachmentReference2
 struct VkPhysicalDeviceDepthStencilResolveProperties
- chain
+  chain
   supportedDepthResolveModes u32
   supportedStencilResolveModes u32
   independentResolveNone u32
   independentResolve u32
 struct VkPhysicalDeviceScalarBlockLayoutFeatures
- chain
+  chain
   scalarBlockLayout u32
 struct VkImageStencilUsageCreateInfo
- chain
+  chain
   stencilUsage u32
 struct VkSamplerReductionModeCreateInfo
- chain
+  chain
   reductionMode u32
 struct VkPhysicalDeviceSamplerFilterMinmaxProperties
- chain
+  chain
   filterMinmaxSingleComponentFormats u32
   filterMinmaxImageComponentMapping u32
 struct VkPhysicalDeviceVulkanMemoryModelFeatures
- chain
+  chain
   vulkanMemoryModel u32
   vulkanMemoryModelDeviceScope u32
   vulkanMemoryModelAvailabilityVisibilityChains u32
 struct VkPhysicalDeviceImagelessFramebufferFeatures
- chain
+  chain
   imagelessFramebuffer u32
 struct VkFramebufferAttachmentImageInfo
- chain
+  chain
   flags u32
   usage u32
   width u32
@@ -1444,77 +1444,77 @@ struct VkFramebufferAttachmentImageInfo
   viewFormatCount u32
   pViewFormats vec viewFormatCount u32
 struct VkFramebufferAttachmentsCreateInfo
- chain
+  chain
   attachmentImageInfoCount u32
   pAttachmentImageInfos vec attachmentImageInfoCount S:VkFramebufferAttachmentImageInfo
 struct VkRenderPassAttachmentBeginInfo
- chain
+  chain
   attachmentCount u32
   pAttachments vec attachmentCount handle
 struct VkPhysicalDeviceUniformBufferStandardLayoutFeatures
- chain
+  chain
   uniformBufferStandardLayout u32
 struct VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures
- chain
+  chain
   shaderSubgroupExtendedTypes u32
 struct VkPhysicalDeviceSeparateDepthStencilLayoutsFeatures
- chain
+  chain
   separateDepthStencilLayouts u32
 struct VkAttachmentReferenceStencilLayout
- chain
+  chain
   stencilLayout u32
 struct VkAttachmentDescriptionStencilLayout
- chain
+  chain
   stencilInitialLayout u32
   stencilFinalLayout u32
 struct VkPhysicalDeviceHostQueryResetFeatures
- chain
+  chain
   hostQueryReset u32
 struct VkPhysicalDeviceTimelineSemaphoreFeatures
- chain
+  chain
   timelineSemaphore u32
 struct VkPhysicalDeviceTimelineSemaphoreProperties
- chain
+  chain
   maxTimelineSemaphoreValueDifference u64
 struct VkSemaphoreTypeCreateInfo
- chain
+  chain
   semaphoreType u32
   initialValue u64
 struct VkTimelineSemaphoreSubmitInfo
- chain
+  chain
   waitSemaphoreValueCount u32
   pWaitSemaphoreValues opt vec waitSemaphoreValueCount u64
   signalSemaphoreValueCount u32
   pSignalSemaphoreValues opt vec signalSemaphoreValueCount u64
 struct VkSemaphoreWaitInfo
- chain
+  chain
   flags u32
   semaphoreCount u32
   pSemaphores vec semaphoreCount handle
   pValues vec semaphoreCount u64
 struct VkSemaphoreSignalInfo
- chain
+  chain
   semaphore handle
   value u64
 struct VkPhysicalDeviceBufferDeviceAddressFeatures
- chain
+  chain
   bufferDeviceAddress u32
   bufferDeviceAddressCaptureReplay u32
   bufferDeviceAddressMultiDevice u32
 struct VkBufferDeviceAddressInfo
- chain
+  chain
   buffer handle
 struct VkBufferOpaqueCaptureAddressCreateInfo
- chain
+  chain
   opaqueCaptureAddress u64
 struct VkMemoryOpaqueCaptureAddressAllocateInfo
- chain
+  chain
   opaqueCaptureAddress u64
 struct VkDeviceMemoryOpaqueCaptureAddressInfo
- chain
+  chain
   memory handle
 struct VkPhysicalDeviceVulkan13Features
- chain
+  chain
   robustImageAccess u32
   inlineUniformBlock u32
   descriptorBindingInlineUniformBlockUpdateAfterBind u32
@@ -1531,7 +1531,7 @@ struct VkPhysicalDeviceVulkan13Features
   shaderIntegerDotProduct u32
   maintenance4 u32
 struct VkPhysicalDeviceVulkan13Properties
- chain
+  chain
   minSubgroupSize u32
   maxSubgroupSize u32
   maxComputeWorkgroupSubgroups u32
@@ -1581,43 +1581,43 @@ struct VkPipelineCreationFeedback
   flags u32
   duration u64
 struct VkPipelineCreationFeedbackCreateInfo
- chain
+  chain
   pPipelineCreationFeedback S:VkPipelineCreationFeedback
   pipelineStageCreationFeedbackCount u32
   pPipelineStageCreationFeedbacks vec pipelineStageCreationFeedbackCount S:VkPipelineCreationFeedback
 struct VkPhysicalDeviceShaderTerminateInvocationFeatures
- chain
+  chain
   shaderTerminateInvocation u32
 struct VkPhysicalDeviceToolProperties
- chain
+  chain
   name arr 256 u8
   version arr 256 u8
   purposes u32
   description arr 256 u8
   layer arr 256 u8
 struct VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures
- chain
+  chain
   shaderDemoteToHelperInvocation u32
 struct VkPhysicalDevicePrivateDataFeatures
- chain
+  chain
   privateData u32
 struct VkDevicePrivateDataCreateInfo
- chain
+  chain
   privateDataSlotRequestCount u32
 struct VkPrivateDataSlotCreateInfo
- chain
+  chain
   flags u32
 struct VkPhysicalDevicePipelineCreationCacheControlFeatures
- chain
+  chain
   pipelineCreationCacheControl u32
 struct VkMemoryBarrier2
- chain
+  chain
   srcStageMask u64
   srcAccessMask u64
   dstStageMask u64
   dstAccessMask u64
 struct VkBufferMemoryBarrier2
- chain
+  chain
   srcStageMask u64
   srcAccessMask u64
   dstStageMask u64
@@ -1628,7 +1628,7 @@ struct VkBufferMemoryBarrier2
   offset u64
   size u64
 struct VkImageMemoryBarrier2
- chain
+  chain
   srcStageMask u64
   srcAccessMask u64
   dstStageMask u64
@@ -1640,7 +1640,7 @@ struct VkImageMemoryBarrier2
   image handle
   subresourceRange S:VkImageSubresourceRange
 struct VkDependencyInfo
- chain
+  chain
   dependencyFlags u32
   memoryBarrierCount u32
   pMemoryBarriers vec memoryBarrierCount S:VkMemoryBarrier2
@@ -1649,17 +1649,17 @@ struct VkDependencyInfo
   imageMemoryBarrierCount u32
   pImageMemoryBarriers vec imageMemoryBarrierCount S:VkImageMemoryBarrier2
 struct VkSemaphoreSubmitInfo
- chain
+  chain
   semaphore handle
   value u64
   stageMask u64
   deviceIndex u32
 struct VkCommandBufferSubmitInfo
- chain
+  chain
   commandBuffer handle
   deviceMask u32
 struct VkSubmitInfo2
- chain
+  chain
   flags u32
   waitSemaphoreInfoCount u32
   pWaitSemaphoreInfos vec waitSemaphoreInfoCount S:VkSemaphoreSubmitInfo
@@ -1668,34 +1668,34 @@ struct VkSubmitInfo2
   signalSemaphoreInfoCount u32
   pSignalSemaphoreInfos vec signalSemaphoreInfoCount S:VkSemaphoreSubmitInfo
 struct VkPhysicalDeviceSynchronization2Features
- chain
+  chain
   synchronization2 u32
 struct VkPhysicalDeviceZeroInitializeWorkgroupMemoryFeatures
- chain
+  chain
   shaderZeroInitializeWorkgroupMemory u32
 struct VkPhysicalDeviceImageRobustnessFeatures
- chain
+  chain
   robustImageAccess u32
 struct VkBufferCopy2
- chain
+  chain
   srcOffset u64
   dstOffset u64
   size u64
 struct VkCopyBufferInfo2
- chain
+  chain
   srcBuffer handle
   dstBuffer handle
   regionCount u32
   pRegions vec regionCount S:VkBufferCopy2
 struct VkImageCopy2
- chain
+  chain
   srcSubresource S:VkImageSubresourceLayers
   srcOffset S:VkOffset3D
   dstSubresource S:VkImageSubresourceLayers
   dstOffset S:VkOffset3D
   extent S:VkExtent3D
 struct VkCopyImageInfo2
- chain
+  chain
   srcImage handle
   srcImageLayout u32
   dstImage handle
@@ -1703,7 +1703,7 @@ struct VkCopyImageInfo2
   regionCount u32
   pRegions vec regionCount S:VkImageCopy2
 struct VkBufferImageCopy2
- chain
+  chain
   bufferOffset u64
   bufferRowLength u32
   bufferImageHeight u32
@@ -1711,27 +1711,27 @@ struct VkBufferImageCopy2
   imageOffset S:VkOffset3D
   imageExtent S:VkExtent3D
 struct VkCopyBufferToImageInfo2
- chain
+  chain
   srcBuffer handle
   dstImage handle
   dstImageLayout u32
   regionCount u32
   pRegions vec regionCount S:VkBufferImageCopy2
 struct VkCopyImageToBufferInfo2
- chain
+  chain
   srcImage handle
   srcImageLayout u32
   dstBuffer handle
   regionCount u32
   pRegions vec regionCount S:VkBufferImageCopy2
 struct VkImageBlit2
- chain
+  chain
   srcSubresource S:VkImageSubresourceLayers
   srcOffsets arr 2 S:VkOffset3D
   dstSubresource S:VkImageSubresourceLayers
   dstOffsets arr 2 S:VkOffset3D
 struct VkBlitImageInfo2
- chain
+  chain
   srcImage handle
   srcImageLayout u32
   dstImage handle
@@ -1740,14 +1740,14 @@ struct VkBlitImageInfo2
   pRegions vec regionCount S:VkImageBlit2
   filter u32
 struct VkImageResolve2
- chain
+  chain
   srcSubresource S:VkImageSubresourceLayers
   srcOffset S:VkOffset3D
   dstSubresource S:VkImageSubresourceLayers
   dstOffset S:VkOffset3D
   extent S:VkExtent3D
 struct VkResolveImageInfo2
- chain
+  chain
   srcImage handle
   srcImageLayout u32
   dstImage handle
@@ -1755,41 +1755,41 @@ struct VkResolveImageInfo2
   regionCount u32
   pRegions vec regionCount S:VkImageResolve2
 struct VkPhysicalDeviceSubgroupSizeControlFeatures
- chain
+  chain
   subgroupSizeControl u32
   computeFullSubgroups u32
 struct VkPhysicalDeviceSubgroupSizeControlProperties
- chain
+  chain
   minSubgroupSize u32
   maxSubgroupSize u32
   maxComputeWorkgroupSubgroups u32
   requiredSubgroupSizeStages u32
 struct VkPipelineShaderStageRequiredSubgroupSizeCreateInfo
- chain
+  chain
   requiredSubgroupSize u32
 struct VkPhysicalDeviceInlineUniformBlockFeatures
- chain
+  chain
   inlineUniformBlock u32
   descriptorBindingInlineUniformBlockUpdateAfterBind u32
 struct VkPhysicalDeviceInlineUniformBlockProperties
- chain
+  chain
   maxInlineUniformBlockSize u32
   maxPerStageDescriptorInlineUniformBlocks u32
   maxPerStageDescriptorUpdateAfterBindInlineUniformBlocks u32
   maxDescriptorSetInlineUniformBlocks u32
   maxDescriptorSetUpdateAfterBindInlineUniformBlocks u32
 struct VkWriteDescriptorSetInlineUniformBlock
- chain
+  chain
   dataSize u32
   pData vec dataSize u8
 struct VkDescriptorPoolInlineUniformBlockCreateInfo
- chain
+  chain
   maxInlineUniformBlockBindings u32
 struct VkPhysicalDeviceTextureCompressionASTCHDRFeatures
- chain
+  chain
   textureCompressionASTC_HDR u32
 struct VkRenderingAttachmentInfo
- chain
+  chain
   imageView handle
   imageLayout u32
   resolveMode u32
@@ -1799,7 +1799,7 @@ struct VkRenderingAttachmentInfo
   storeOp u32
   clearValue S:VkClearValue
 struct VkRenderingInfo
- chain
+  chain
   flags u32
   renderArea S:VkRect2D
   layerCount u32
@@ -1809,17 +1809,17 @@ struct VkRenderingInfo
   pDepthAttachment opt S:VkRenderingAttachmentInfo
   pStencilAttachment opt S:VkRenderingAttachmentInfo
 struct VkPipelineRenderingCreateInfo
- chain
+  chain
   viewMask u32
   colorAttachmentCount u32
   pColorAttachmentFormats opt vec colorAttachmentCount u32
   depthAttachmentFormat u32
   stencilAttachmentFormat u32
 struct VkPhysicalDeviceDynamicRenderingFeatures
- chain
+  chain
   dynamicRendering u32
 struct VkCommandBufferInheritanceRenderingInfo
- chain
+  chain
   flags u32
   viewMask u32
   colorAttachmentCount u32
@@ -1828,10 +1828,10 @@ struct VkCommandBufferInheritanceRenderingInfo
   stencilAttachmentFormat u32
   rasterizationSamples u32
 struct VkPhysicalDeviceShaderIntegerDotProductFeatures
- chain
+  chain
   shaderIntegerDotProduct u32
 struct VkPhysicalDeviceShaderIntegerDotProductProperties
- chain
+  chain
   integerDotProduct8BitUnsignedAccelerated u32
   integerDotProduct8BitSignedAccelerated u32
   integerDotProduct8BitMixedSignednessAccelerated u32
@@ -1863,31 +1863,31 @@ struct VkPhysicalDeviceShaderIntegerDotProductProperties
   integerDotProductAccumulatingSaturating64BitSignedAccelerated u32
   integerDotProductAccumulatingSaturating64BitMixedSignednessAccelerated u32
 struct VkPhysicalDeviceTexelBufferAlignmentProperties
- chain
+  chain
   storageTexelBufferOffsetAlignmentBytes u64
   storageTexelBufferOffsetSingleTexelAlignment u32
   uniformTexelBufferOffsetAlignmentBytes u64
   uniformTexelBufferOffsetSingleTexelAlignment u32
 struct VkFormatProperties3
- chain
+  chain
   linearTilingFeatures u64
   optimalTilingFeatures u64
   bufferFeatures u64
 struct VkPhysicalDeviceMaintenance4Features
- chain
+  chain
   maintenance4 u32
 struct VkPhysicalDeviceMaintenance4Properties
- chain
+  chain
   maxBufferSize u64
 struct VkDeviceBufferMemoryRequirements
- chain
+  chain
   pCreateInfo S:VkBufferCreateInfo
 struct VkDeviceImageMemoryRequirements
- chain
+  chain
   pCreateInfo S:VkImageCreateInfo
   planeAspect u32
 struct VkSwapchainCreateInfoKHR
- chain
+  chain
   flags u32
   surface handle
   minImageCount u32
@@ -1905,7 +1905,7 @@ struct VkSwapchainCreateInfoKHR
   clipped u32
   oldSwapchain handle
 struct VkPresentInfoKHR
- chain
+  chain
   waitSemaphoreCount u32
   pWaitSemaphores vec waitSemaphoreCount handle
   swapchainCount u32
@@ -1913,57 +1913,57 @@ struct VkPresentInfoKHR
   pImageIndices vec swapchainCount u32
   pResults opt vec swapchainCount u32
 struct VkImageSwapchainCreateInfoKHR
- chain
+  chain
   swapchain handle
 struct VkBindImageMemorySwapchainInfoKHR
- chain
+  chain
   swapchain handle
   imageIndex u32
 struct VkAcquireNextImageInfoKHR
- chain
+  chain
   swapchain handle
   timeout u64
   semaphore handle
   fence handle
   deviceMask u32
 struct VkDeviceGroupPresentCapabilitiesKHR
- chain
+  chain
   presentMask arr 32 u32
   modes u32
 struct VkDeviceGroupPresentInfoKHR
- chain
+  chain
   swapchainCount u32
   pDeviceMasks vec swapchainCount u32
   mode u32
 struct VkDeviceGroupSwapchainCreateInfoKHR
- chain
+  chain
   modes u32
 struct VkRenderingFragmentShadingRateAttachmentInfoKHR
- chain
+  chain
   imageView handle
   imageLayout u32
   shadingRateAttachmentTexelSize S:VkExtent2D
 struct VkRenderingFragmentDensityMapAttachmentInfoEXT
- chain
+  chain
   imageView handle
   imageLayout u32
 struct VkAttachmentSampleCountInfoAMD
- chain
+  chain
   colorAttachmentCount u32
   pColorAttachmentSamples opt vec colorAttachmentCount u32
   depthStencilAttachmentSamples u32
 struct VkMultiviewPerViewAttributesInfoNVX
- chain
+  chain
   perViewAttributes u32
   perViewAttributesPositionXOnly u32
 struct VkImportSemaphoreFdInfoKHR
- chain
+  chain
   semaphore handle
   flags u32
   handleType u32
   fd i32
 struct VkSemaphoreGetFdInfoKHR
- chain
+  chain
   semaphore handle
   handleType u32
 struct VkRectLayerKHR
@@ -1974,76 +1974,76 @@ struct VkPresentRegionKHR
   rectangleCount u32
   pRectangles opt vec rectangleCount S:VkRectLayerKHR
 struct VkPresentRegionsKHR
- chain
+  chain
   swapchainCount u32
   pRegions opt vec swapchainCount S:VkPresentRegionKHR
 struct VkImportFenceFdInfoKHR
- chain
+  chain
   fence handle
   flags u32
   handleType u32
   fd i32
 struct VkFenceGetFdInfoKHR
- chain
+  chain
   fence handle
   handleType u32
 struct VkDeviceQueueGlobalPriorityCreateInfoKHR
- chain
+  chain
   globalPriority u32
 struct VkPhysicalDeviceGlobalPriorityQueryFeaturesKHR
- chain
+  chain
   globalPriorityQuery u32
 struct VkQueueFamilyGlobalPriorityPropertiesKHR
- chain
+  chain
   priorityCount u32
   priorities arr 16 u32
 struct VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR
- chain
+  chain
   pipelineExecutableInfo u32
 struct VkPipelineInfoKHR
- chain
+  chain
   pipeline handle
 struct VkPipelineExecutablePropertiesKHR
- chain
+  chain
   stages u32
   name arr 256 u8
   description arr 256 u8
   subgroupSize u32
 struct VkPipelineExecutableInfoKHR
- chain
+  chain
   pipeline handle
   executableIndex u32
 struct VkPipelineExecutableStatisticValueKHR
   b32 u32
 struct VkPipelineExecutableStatisticKHR
- chain
+  chain
   name arr 256 u8
   description arr 256 u8
   format u32
   value S:VkPipelineExecutableStatisticValueKHR
 struct VkPipelineExecutableInternalRepresentationKHR
- chain
+  chain
   name arr 256 u8
   description arr 256 u8
   isText u32
   dataSize be64
   pData opt vec dataSize u8
 struct VkPipelineLibraryCreateInfoKHR
- chain
+  chain
   libraryCount u32
   pLibraries vec libraryCount handle
 struct VkQueueFamilyCheckpointProperties2NV
- chain
+  chain
   checkpointExecutionStageMask u64
 struct VkCheckpointData2NV
- chain
+  chain
   stage u64
   pCheckpointMarker opt u8
 struct VkPhysicalDeviceMaintenance5FeaturesKHR
- chain
+  chain
   maintenance5 u32
 struct VkPhysicalDeviceMaintenance5PropertiesKHR
- chain
+  chain
   earlyFragmentMultisampleCoverageAfterSampleCounting u32
   earlyFragmentSampleMaskTestBeforeSampleCounting u32
   depthStencilSwizzleOneSupport u32
@@ -2051,30 +2051,30 @@ struct VkPhysicalDeviceMaintenance5PropertiesKHR
   nonStrictSinglePixelWideLinesUseParallelogram u32
   nonStrictWideLinesUseParallelogram u32
 struct VkRenderingAreaInfoKHR
- chain
+  chain
   viewMask u32
   colorAttachmentCount u32
   pColorAttachmentFormats opt vec colorAttachmentCount u32
   depthAttachmentFormat u32
   stencilAttachmentFormat u32
 struct VkImageSubresource2KHR
- chain
+  chain
   imageSubresource S:VkImageSubresource
 struct VkDeviceImageSubresourceInfoKHR
- chain
+  chain
   pCreateInfo S:VkImageCreateInfo
   pSubresource S:VkImageSubresource2KHR
 struct VkSubresourceLayout2KHR
- chain
+  chain
   subresourceLayout S:VkSubresourceLayout
 struct VkPipelineCreateFlags2CreateInfoKHR
- chain
+  chain
   flags u64
 struct VkBufferUsageFlags2CreateInfoKHR
- chain
+  chain
   usage u64
 struct VkPhysicalDeviceLineRasterizationFeaturesKHR
- chain
+  chain
   rectangularLines u32
   bresenhamLines u32
   smoothLines u32
@@ -2082,10 +2082,10 @@ struct VkPhysicalDeviceLineRasterizationFeaturesKHR
   stippledBresenhamLines u32
   stippledSmoothLines u32
 struct VkPhysicalDeviceLineRasterizationPropertiesKHR
- chain
+  chain
   lineSubPixelPrecisionBits u32
 struct VkPipelineRasterizationLineStateCreateInfoKHR
- chain
+  chain
   lineRasterizationMode u32
   stippledLineEnable u32
   lineStippleFactor u32
@@ -2094,29 +2094,29 @@ struct VkNativeBufferUsage2ANDROID
   consumer u64
   producer u64
 struct VkNativeBufferANDROID
- chain
+  chain
   handle opt u32
   stride i32
   format i32
   usage i32
   usage2 S:VkNativeBufferUsage2ANDROID
 struct VkSwapchainImageCreateInfoANDROID
- chain
+  chain
   usage u32
 struct VkPhysicalDevicePresentationPropertiesANDROID
- chain
+  chain
   sharedImage u32
 struct VkDebugReportCallbackCreateInfoEXT
- chain
+  chain
   flags u32
   pfnCallback be64
   pUserData opt u8
 struct VkPhysicalDeviceTransformFeedbackFeaturesEXT
- chain
+  chain
   transformFeedback u32
   geometryStreams u32
 struct VkPhysicalDeviceTransformFeedbackPropertiesEXT
- chain
+  chain
   maxTransformFeedbackStreams u32
   maxTransformFeedbackBuffers u32
   maxTransformFeedbackBufferSize u64
@@ -2128,27 +2128,27 @@ struct VkPhysicalDeviceTransformFeedbackPropertiesEXT
   transformFeedbackRasterizationStreamSelect u32
   transformFeedbackDraw u32
 struct VkPipelineRasterizationStateStreamCreateInfoEXT
- chain
+  chain
   flags u32
   rasterizationStream u32
 struct VkPhysicalDeviceDepthClipEnableFeaturesEXT
- chain
+  chain
   depthClipEnable u32
 struct VkPipelineRasterizationDepthClipStateCreateInfoEXT
- chain
+  chain
   flags u32
   depthClipEnable u32
 struct VkDebugUtilsLabelEXT
- chain
+  chain
   pLabelName str
   color arr 4 f32
 struct VkDebugUtilsObjectNameInfoEXT
- chain
+  chain
   objectType u32
   objectHandle u64
   pObjectName opt str
 struct VkDebugUtilsMessengerCallbackDataEXT
- chain
+  chain
   flags u32
   pMessageIdName opt str
   messageIdNumber i32
@@ -2160,14 +2160,14 @@ struct VkDebugUtilsMessengerCallbackDataEXT
   objectCount u32
   pObjects vec objectCount S:VkDebugUtilsObjectNameInfoEXT
 struct VkDebugUtilsMessengerCreateInfoEXT
- chain
+  chain
   flags u32
   messageSeverity u32
   messageType u32
   pfnUserCallback be64
   pUserData opt u8
 struct VkDebugUtilsObjectTagInfoEXT
- chain
+  chain
   objectType u32
   objectHandle u64
   tagName u64
@@ -2178,100 +2178,100 @@ struct VkDrmFormatModifierPropertiesEXT
   drmFormatModifierPlaneCount u32
   drmFormatModifierTilingFeatures u32
 struct VkDrmFormatModifierPropertiesListEXT
- chain
+  chain
   drmFormatModifierCount u32
   pDrmFormatModifierProperties opt vec drmFormatModifierCount S:VkDrmFormatModifierPropertiesEXT
 struct VkPhysicalDeviceImageDrmFormatModifierInfoEXT
- chain
+  chain
   drmFormatModifier u64
   sharingMode u32
   queueFamilyIndexCount u32
   pQueueFamilyIndices opt vec queueFamilyIndexCount u32
 struct VkImageDrmFormatModifierListCreateInfoEXT
- chain
+  chain
   drmFormatModifierCount u32
   pDrmFormatModifiers vec drmFormatModifierCount u64
 struct VkImageDrmFormatModifierExplicitCreateInfoEXT
- chain
+  chain
   drmFormatModifier u64
   drmFormatModifierPlaneCount u32
   pPlaneLayouts vec drmFormatModifierPlaneCount S:VkSubresourceLayout
 struct VkImageDrmFormatModifierPropertiesEXT
- chain
+  chain
   drmFormatModifier u64
 struct VkDrmFormatModifierProperties2EXT
   drmFormatModifier u64
   drmFormatModifierPlaneCount u32
   drmFormatModifierTilingFeatures u64
 struct VkDrmFormatModifierPropertiesList2EXT
- chain
+  chain
   drmFormatModifierCount u32
   pDrmFormatModifierProperties opt vec drmFormatModifierCount S:VkDrmFormatModifierProperties2EXT
 struct VkImportMemoryHostPointerInfoEXT
- chain
+  chain
   handleType u32
   pHostPointer u8
 struct VkMemoryHostPointerPropertiesEXT
- chain
+  chain
   memoryTypeBits u32
 struct VkPhysicalDeviceExternalMemoryHostPropertiesEXT
- chain
+  chain
   minImportedHostPointerAlignment u64
 struct VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT
- chain
+  chain
   maxVertexAttribDivisor u32
 struct VkVertexInputBindingDivisorDescriptionEXT
   binding u32
   divisor u32
 struct VkPipelineVertexInputDivisorStateCreateInfoEXT
- chain
+  chain
   vertexBindingDivisorCount u32
   pVertexBindingDivisors vec vertexBindingDivisorCount S:VkVertexInputBindingDivisorDescriptionEXT
 struct VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT
- chain
+  chain
   vertexAttributeInstanceRateDivisor u32
   vertexAttributeInstanceRateZeroDivisor u32
 struct VkPhysicalDeviceFragmentDensityMapFeaturesEXT
- chain
+  chain
   fragmentDensityMap u32
   fragmentDensityMapDynamic u32
   fragmentDensityMapNonSubsampledImages u32
 struct VkPhysicalDeviceFragmentDensityMapPropertiesEXT
- chain
+  chain
   minFragmentDensityTexelSize S:VkExtent2D
   maxFragmentDensityTexelSize S:VkExtent2D
   fragmentDensityInvocations u32
 struct VkRenderPassFragmentDensityMapCreateInfoEXT
- chain
+  chain
   fragmentDensityMapAttachment S:VkAttachmentReference
 struct VkValidationFeaturesEXT
- chain
+  chain
   enabledValidationFeatureCount u32
   pEnabledValidationFeatures vec enabledValidationFeatureCount u32
   disabledValidationFeatureCount u32
   pDisabledValidationFeatures vec disabledValidationFeatureCount u32
 struct VkPhysicalDeviceProvokingVertexFeaturesEXT
- chain
+  chain
   provokingVertexLast u32
   transformFeedbackPreservesProvokingVertex u32
 struct VkPhysicalDeviceProvokingVertexPropertiesEXT
- chain
+  chain
   provokingVertexModePerPipeline u32
   transformFeedbackPreservesTriangleFanProvokingVertex u32
 struct VkPipelineRasterizationProvokingVertexStateCreateInfoEXT
- chain
+  chain
   provokingVertexMode u32
 struct VkPhysicalDeviceIndexTypeUint8FeaturesEXT
- chain
+  chain
   indexTypeUint8 u32
 struct VkPhysicalDeviceExtendedDynamicStateFeaturesEXT
- chain
+  chain
   extendedDynamicState u32
 struct VkPhysicalDeviceHostImageCopyFeaturesEXT
- chain
+  chain
   hostImageCopy u32
 struct VkPhysicalDeviceHostImageCopyPropertiesEXT
- chain
+  chain
   copySrcLayoutCount u32
   pCopySrcLayouts opt vec copySrcLayoutCount u32
   copyDstLayoutCount u32
@@ -2279,7 +2279,7 @@ struct VkPhysicalDeviceHostImageCopyPropertiesEXT
   optimalTilingLayoutUUID arr 16 u8
   identicalMemoryTypeRequirements u32
 struct VkMemoryToImageCopyEXT
- chain
+  chain
   pHostPointer u8
   memoryRowLength u32
   memoryImageHeight u32
@@ -2287,7 +2287,7 @@ struct VkMemoryToImageCopyEXT
   imageOffset S:VkOffset3D
   imageExtent S:VkExtent3D
 struct VkImageToMemoryCopyEXT
- chain
+  chain
   pHostPointer u8
   memoryRowLength u32
   memoryImageHeight u32
@@ -2295,21 +2295,21 @@ struct VkImageToMemoryCopyEXT
   imageOffset S:VkOffset3D
   imageExtent S:VkExtent3D
 struct VkCopyMemoryToImageInfoEXT
- chain
+  chain
   flags u32
   dstImage handle
   dstImageLayout u32
   regionCount u32
   pRegions vec regionCount S:VkMemoryToImageCopyEXT
 struct VkCopyImageToMemoryInfoEXT
- chain
+  chain
   flags u32
   srcImage handle
   srcImageLayout u32
   regionCount u32
   pRegions vec regionCount S:VkImageToMemoryCopyEXT
 struct VkCopyImageToImageInfoEXT
- chain
+  chain
   flags u32
   srcImage handle
   srcImageLayout u32
@@ -2318,51 +2318,51 @@ struct VkCopyImageToImageInfoEXT
   regionCount u32
   pRegions vec regionCount S:VkImageCopy2
 struct VkHostImageLayoutTransitionInfoEXT
- chain
+  chain
   image handle
   oldLayout u32
   newLayout u32
   subresourceRange S:VkImageSubresourceRange
 struct VkSubresourceHostMemcpySizeEXT
- chain
+  chain
   size u64
 struct VkHostImageCopyDevicePerformanceQueryEXT
- chain
+  chain
   optimalDeviceAccess u32
   identicalMemoryLayout u32
 struct VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT
- chain
+  chain
   swapchainMaintenance1 u32
 struct VkSwapchainPresentFenceInfoEXT
- chain
+  chain
   swapchainCount u32
   pFences vec swapchainCount handle
 struct VkSwapchainPresentModesCreateInfoEXT
- chain
+  chain
   presentModeCount u32
   pPresentModes vec presentModeCount u32
 struct VkSwapchainPresentModeInfoEXT
- chain
+  chain
   swapchainCount u32
   pPresentModes vec swapchainCount u32
 struct VkSwapchainPresentScalingCreateInfoEXT
- chain
+  chain
   scalingBehavior u32
   presentGravityX u32
   presentGravityY u32
 struct VkReleaseSwapchainImagesInfoEXT
- chain
+  chain
   swapchain handle
   imageIndexCount u32
   pImageIndices vec imageIndexCount u32
 struct VkPhysicalDeviceTexelBufferAlignmentFeaturesEXT
- chain
+  chain
   texelBufferAlignment u32
 struct VkPhysicalDeviceDeviceMemoryReportFeaturesEXT
- chain
+  chain
   deviceMemoryReport u32
 struct VkDeviceMemoryReportCallbackDataEXT
- chain
+  chain
   flags u32
   type u32
   memoryObjectId u64
@@ -2371,91 +2371,91 @@ struct VkDeviceMemoryReportCallbackDataEXT
   objectHandle u64
   heapIndex u32
 struct VkDeviceDeviceMemoryReportCreateInfoEXT
- chain
+  chain
   flags u32
   pfnUserCallback be64
   pUserData u8
 struct VkPhysicalDeviceRobustness2FeaturesEXT
- chain
+  chain
   robustBufferAccess2 u32
   robustImageAccess2 u32
   nullDescriptor u32
 struct VkPhysicalDeviceRobustness2PropertiesEXT
- chain
+  chain
   robustStorageBufferAccessSizeAlignment u64
   robustUniformBufferAccessSizeAlignment u64
 struct VkSamplerCustomBorderColorCreateInfoEXT
- chain
+  chain
   customBorderColor S:VkClearColorValue
   format u32
 struct VkPhysicalDeviceCustomBorderColorPropertiesEXT
- chain
+  chain
   maxCustomBorderColorSamplers u32
 struct VkPhysicalDeviceCustomBorderColorFeaturesEXT
- chain
+  chain
   customBorderColors u32
   customBorderColorWithoutFormat u32
 struct VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT
- chain
+  chain
   graphicsPipelineLibrary u32
 struct VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT
- chain
+  chain
   graphicsPipelineLibraryFastLinking u32
   graphicsPipelineLibraryIndependentInterpolationDecoration u32
 struct VkGraphicsPipelineLibraryCreateInfoEXT
- chain
+  chain
   flags u32
 struct VkPhysicalDeviceYcbcr2Plane444FormatsFeaturesEXT
- chain
+  chain
   ycbcr2plane444Formats u32
 struct VkPhysicalDeviceImageCompressionControlFeaturesEXT
- chain
+  chain
   imageCompressionControl u32
 struct VkImageCompressionControlEXT
- chain
+  chain
   flags u32
   compressionControlPlaneCount u32
   pFixedRateFlags opt vec compressionControlPlaneCount u32
 struct VkImageCompressionPropertiesEXT
- chain
+  chain
   imageCompressionFlags u32
   imageCompressionFixedRateFlags u32
 struct VkPhysicalDevice4444FormatsFeaturesEXT
- chain
+  chain
   formatA4R4G4B4 u32
   formatA4B4G4R4 u32
 struct VkPhysicalDevicePrimitiveTopologyListRestartFeaturesEXT
- chain
+  chain
   primitiveTopologyListRestart u32
   primitiveTopologyPatchListRestart u32
 struct VkPhysicalDeviceExtendedDynamicState2FeaturesEXT
- chain
+  chain
   extendedDynamicState2 u32
   extendedDynamicState2LogicOp u32
   extendedDynamicState2PatchControlPoints u32
 struct VkPhysicalDeviceColorWriteEnableFeaturesEXT
- chain
+  chain
   colorWriteEnable u32
 struct VkPipelineColorWriteCreateInfoEXT
- chain
+  chain
   attachmentCount u32
   pColorWriteEnables vec attachmentCount u32
 struct VkImportColorBufferGOOGLE
- chain
+  chain
   colorBuffer u32
 struct VkImportBufferGOOGLE
- chain
+  chain
   buffer u32
 struct VkCreateBlobGOOGLE
- chain
+  chain
   blobMem u32
   blobFlags u32
   blobId u64
 struct VkPhysicalDeviceImageCompressionControlSwapchainFeaturesEXT
- chain
+  chain
   imageCompressionControlSwapchain u32
 struct VkRayTracingShaderGroupCreateInfoKHR
- chain
+  chain
   type u32
   generalShader u32
   closestHitShader u32
@@ -2463,11 +2463,11 @@ struct VkRayTracingShaderGroupCreateInfoKHR
   intersectionShader u32
   pShaderGroupCaptureReplayHandle opt u8
 struct VkRayTracingPipelineInterfaceCreateInfoKHR
- chain
+  chain
   maxPipelineRayPayloadSize u32
   maxPipelineRayHitAttributeSize u32
 struct VkRayTracingPipelineCreateInfoKHR
- chain
+  chain
   flags u32
   stageCount u32
   pStages vec stageCount S:VkPipelineShaderStageCreateInfo
@@ -2481,14 +2481,14 @@ struct VkRayTracingPipelineCreateInfoKHR
   basePipelineHandle handle
   basePipelineIndex i32
 struct VkPhysicalDeviceRayTracingPipelineFeaturesKHR
- chain
+  chain
   rayTracingPipeline u32
   rayTracingPipelineShaderGroupHandleCaptureReplay u32
   rayTracingPipelineShaderGroupHandleCaptureReplayMixed u32
   rayTracingPipelineTraceRaysIndirect u32
   rayTraversalPrimitiveCulling u32
 struct VkPhysicalDeviceRayTracingPipelinePropertiesKHR
- chain
+  chain
   shaderGroupHandleSize u32
   maxRayRecursionDepth u32
   maxShaderGroupStride u32
@@ -4375,11 +4375,61 @@ command vkCmdSetRayTracingPipelineStackSizeKHR 260219604 none recorded
   commandBuffer handle
   pipelineStackSize u32
 
+const ATTACHMENT_LOAD_OP_CLEAR 1
+const ATTACHMENT_LOAD_OP_DONT_CARE 2
+const ATTACHMENT_STORE_OP_DONT_CARE 1
+const ATTACHMENT_UNUSED 4294967295
+const BORDER_COLOR_FLOAT_OPAQUE_BLACK 2
+const BORDER_COLOR_FLOAT_TRANSPARENT_BLACK 0
+const BORDER_COLOR_INT_OPAQUE_BLACK 3
+const BORDER_COLOR_INT_TRANSPARENT_BLACK 1
+const COMPARE_OP_ALWAYS 7
+const COMPONENT_SWIZZLE_A 6
+const COMPONENT_SWIZZLE_B 5
+const COMPONENT_SWIZZLE_G 4
+const COMPONENT_SWIZZLE_ONE 2
+const COMPONENT_SWIZZLE_R 3
+const COMPONENT_SWIZZLE_ZERO 1
+const CULL_MODE_BACK_BIT 2
+const CULL_MODE_FRONT_BIT 1
+const DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER 1
+const DESCRIPTOR_TYPE_INPUT_ATTACHMENT 10
+const DESCRIPTOR_TYPE_SAMPLED_IMAGE 2
+const DESCRIPTOR_TYPE_SAMPLER 0
+const DESCRIPTOR_TYPE_STORAGE_BUFFER 7
+const DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC 9
+const DESCRIPTOR_TYPE_STORAGE_IMAGE 3
+const DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC 8
+const DYNAMIC_STATE_BLEND_CONSTANTS 4
+const DYNAMIC_STATE_CULL_MODE 1000267000
+const DYNAMIC_STATE_DEPTH_BIAS 3
+const DYNAMIC_STATE_DEPTH_COMPARE_OP 1000267008
+const DYNAMIC_STATE_DEPTH_TEST_ENABLE 1000267006
+const DYNAMIC_STATE_DEPTH_WRITE_ENABLE 1000267007
+const DYNAMIC_STATE_FRONT_FACE 1000267001
+const DYNAMIC_STATE_PRIMITIVE_TOPOLOGY 1000267002
+const DYNAMIC_STATE_SCISSOR 1
+const DYNAMIC_STATE_SCISSOR_WITH_COUNT 1000267004
+const DYNAMIC_STATE_STENCIL_COMPARE_MASK 6
+const DYNAMIC_STATE_STENCIL_OP 1000267011
+const DYNAMIC_STATE_STENCIL_REFERENCE 8
+const DYNAMIC_STATE_STENCIL_TEST_ENABLE 1000267010
+const DYNAMIC_STATE_STENCIL_WRITE_MASK 7
+const DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE 1000267005
+const DYNAMIC_STATE_VIEWPORT 0
+const DYNAMIC_STATE_VIEWPORT_WITH_COUNT 1000267003
 const EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT 1
 const EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT 2
 const EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT 4
 const EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID 1024
 const EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT 1
+const FILTER_LINEAR 1
+const FRONT_FACE_CLOCKWISE 1
+const IMAGE_ASPECT_COLOR_BIT 1
+const IMAGE_ASPECT_DEPTH_BIT 2
+const IMAGE_ASPECT_PLANE_1_BIT 32
+const IMAGE_ASPECT_PLANE_2_BIT 64
+const IMAGE_ASPECT_STENCIL_BIT 4
 const IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT 128
 const IMAGE_CREATE_CUBE_COMPATIBLE_BIT 16
 const IMAGE_CREATE_EXTENDED_USAGE_BIT 256
@@ -4400,19 +4450,48 @@ const IMAGE_USAGE_SAMPLED_BIT 4
 const IMAGE_USAGE_STORAGE_BIT 8
 const IMAGE_USAGE_TRANSFER_DST_BIT 2
 const IMAGE_USAGE_TRANSFER_SRC_BIT 1
+const IMAGE_VIEW_TYPE_3D 2
 result INCOMPLETE 5
+const INDEX_TYPE_UINT16 0
+const INDEX_TYPE_UINT32 1
 const MEMORY_HEAP_DEVICE_LOCAL_BIT 1
 const MEMORY_PROPERTY_DEVICE_LOCAL_BIT 1
 const MEMORY_PROPERTY_HOST_CACHED_BIT 8
 const MEMORY_PROPERTY_HOST_COHERENT_BIT 4
 const MEMORY_PROPERTY_HOST_VISIBLE_BIT 2
 const PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU 3
+const PIPELINE_BIND_POINT_COMPUTE 1
 const POINT_CLIPPING_BEHAVIOR_ALL_CLIP_PLANES 0
+const POLYGON_MODE_FILL 0
+const PRIMITIVE_TOPOLOGY_LINE_LIST 1
+const PRIMITIVE_TOPOLOGY_LINE_STRIP 2
+const PRIMITIVE_TOPOLOGY_POINT_LIST 0
+const PRIMITIVE_TOPOLOGY_TRIANGLE_FAN 5
+const PRIMITIVE_TOPOLOGY_TRIANGLE_LIST 3
+const PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP 4
+const QUERY_RESULT_64_BIT 1
+const QUERY_RESULT_PARTIAL_BIT 8
+const QUERY_RESULT_WAIT_BIT 2
+const QUERY_RESULT_WITH_AVAILABILITY_BIT 4
 const QUEUE_COMPUTE_BIT 2
 const QUEUE_GRAPHICS_BIT 1
 const QUEUE_TRANSFER_BIT 4
+const RENDERING_RESUMING_BIT 4
+const RENDERING_SUSPENDING_BIT 2
 const RESOLVE_MODE_SAMPLE_ZERO_BIT 1
+const SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER 3
+const SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT 1
+const SAMPLER_ADDRESS_MODE_REPEAT 0
+const SAMPLER_MIPMAP_MODE_LINEAR 1
 const SHADER_STAGE_COMPUTE_BIT 32
+const SHADER_STAGE_FRAGMENT_BIT 16
+const SHADER_STAGE_VERTEX_BIT 1
+const STENCIL_OP_DECREMENT_AND_WRAP 7
+const STENCIL_OP_INCREMENT_AND_WRAP 6
+const STENCIL_OP_INVERT 5
+const STENCIL_OP_KEEP 0
+const STENCIL_OP_REPLACE 2
 const SUBGROUP_FEATURE_BASIC_BIT 1
 result SUCCESS 0
 const VENDOR_ID_MESA 65541
+const VERTEX_INPUT_RATE_INSTANCE 1
