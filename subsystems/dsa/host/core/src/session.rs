@@ -7804,6 +7804,8 @@ impl Worker {
 
     /// Tells the guest its display refresh rate, if it changed since it was last told and the
     /// monitors are known. Until they are, the guest keeps the rate it booted with.
+    /// It is the agent that holds the display at the rate, so before one is there nothing is sent:
+    /// it is told when it connects.
     fn update_refresh(&mut self) {
         let Some(monitor_hz) = self.monitor_hz else {
             return;
@@ -7817,7 +7819,9 @@ impl Worker {
             SessionState::Starting
             | SessionState::Stalled
             | SessionState::Active
-            | SessionState::Dozing => {
+            | SessionState::Dozing
+                if self.lifecycle.agent_connected() =>
+            {
                 eprintln!(
                     "lifecycle: the guest's display refreshes at {hz} Hz (fastest monitor \
                      {monitor_hz} Hz, battery saver {}, live resize {})",

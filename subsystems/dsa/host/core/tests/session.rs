@@ -3398,6 +3398,21 @@ fn fr10_battery_saver_caps_the_guest_refresh_rate_at_once_and_lifts_it_when_off(
 }
 
 #[test]
+fn fr10_a_refresh_rate_known_before_the_agent_is_there_is_told_to_it_once() {
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    session.windows_shown(true).unwrap();
+    session.start();
+    // The guest's channel is there, and its agent is not yet.
+    let mut agent = connect_daemon(&mut connector, &launcher);
+    session.set_monitor_refresh(144);
+    report_agent(&session, &mut agent, true);
+    assert_eq!(next_body(&mut agent), display_refresh(144));
+    session.set_monitor_refresh(120);
+    assert_eq!(next_body(&mut agent), display_refresh(120));
+}
+
+#[test]
 fn nfr3_a_new_record_of_the_monitors_rate_reaches_the_guest_when_it_is_written() {
     use dsa_host_core::guest_refresh::{read_record, Recorder};
     let folder = std::env::temp_dir().join(format!("dsa-monitor-refresh-{}", std::process::id()));
