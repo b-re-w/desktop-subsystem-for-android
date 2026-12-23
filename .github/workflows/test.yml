@@ -252,11 +252,12 @@ jobs:
           bash "$GITHUB_WORKSPACE/.github/scripts/ci/apt-update.sh"
           sudo apt-get install -y libgtk-4-dev libadwaita-1-dev erofs-utils
 
-      # Without `--all`: this workspace has no root package, so every member is checked, and
-      # the shared core's packages, which are path dependencies, are left to their own step
-      # below. With `--all` they are added to one command line, which Windows refuses as too
-      # long (os error 206) since the protocol moved into the core.
+      # On Linux only: rustfmt reads every file whatever the target, so one run says it for all,
+      # and cargo hands every target's path to one command, which has grown past what Windows
+      # takes (os error 206). Without `--all`, the shared core's packages, which are path
+      # dependencies, are left to their own step below.
       - name: Check formatting
+        if: runner.os == 'Linux'
         run: cargo fmt --check
 
       - name: Lint
@@ -265,6 +266,7 @@ jobs:
       # The shared core has its own workspace, so the workspace commands above do not reach
       # it: its packages are path dependencies of this one, not members.
       - name: Check the shared core's formatting
+        if: runner.os == 'Linux'
         working-directory: dsx
         run: cargo fmt --all --check
 
