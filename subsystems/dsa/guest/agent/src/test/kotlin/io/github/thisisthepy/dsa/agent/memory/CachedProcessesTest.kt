@@ -283,7 +283,7 @@ class CachedProcessesTest {
         assertEquals(setOf("com.apkpure.aegon", "com.android.webview:webview_service"), names())
         // Kept processes are looked at again later, not on every look.
         val kept = log.lines.count { it.startsWith("info: kept cached com.android.webview:webview_service") }
-        scheduler.advance(CachedProcesses.FALLBACK_INTERVAL_MILLIS)
+        scheduler.advance(15_000)
         policy.check()
         assertEquals(kept, log.lines.count { it.startsWith("info: kept cached com.android.webview:webview_service") })
     }
@@ -357,14 +357,24 @@ class CachedProcessesTest {
     }
 
     @Test
-    fun nfr2_without_the_activity_managers_changes_the_policy_looks_on_the_clock_once_boot_settled() {
+    fun nfr3_without_the_activity_managers_changes_the_policy_says_so_and_never_looks_on_the_clock() {
         processes.followable = false
         processes.processes += cachedEmpty(7529, 10110, "com.google.android.gms.unstable", GMS)
         policy.start()
         scheduler.advance(CachedProcesses.FIRST_DELAY_MILLIS)
         assertTrue(processes.ended.isEmpty())
-        scheduler.advance(CachedProcesses.IDLE_MILLIS + CachedProcesses.FALLBACK_INTERVAL_MILLIS)
+        assertEquals(1, log.lines.count { it.startsWith("warn: the activity manager does not tell") })
+        // The process the first look found is ended as it falls due.
+        scheduler.advance(CachedProcesses.IDLE_MILLIS)
         assertEquals(listOf(GMS), processes.ended)
+        val lists = processes.lists
+        scheduler.advance(day)
+        assertEquals("the policy looked on the clock", lists, processes.lists)
+        assertEquals(0, scheduler.waiting)
+        // What still says that something changed has it look.
+        policy.tasks(setOf("org.example.notes"))
+        scheduler.advance(0)
+        assertEquals(lists + 1, processes.lists)
     }
 
     private val day = 24 * 60 * 60 * 1000L
