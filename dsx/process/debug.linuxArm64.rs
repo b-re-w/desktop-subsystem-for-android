@@ -162,7 +162,7 @@ pub(crate) fn met(
 
 /// The registers that watch the eight bytes at `address` for writes.
 #[cfg(test)]
-pub(super) fn watch(address: u64) -> Words {
+pub(crate) fn watch(address: u64) -> Words {
     let mut words = [0; dsx_kernel::spaces::DEBUG_WORDS];
     // On, at EL0, stores, all eight bytes.
     words[WORDS] = address;

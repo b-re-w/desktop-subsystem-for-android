@@ -25,6 +25,8 @@ mod cpu;
 #[path = "debug.linuxX64.rs"]
 mod cpu;
 
+#[cfg(test)]
+pub(crate) use cpu::watch;
 pub(crate) use cpu::{met, stands_at};
 
 /// A thread's debug registers, as the guest's kernel gives them.

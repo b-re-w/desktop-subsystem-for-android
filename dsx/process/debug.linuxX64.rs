@@ -86,7 +86,7 @@ pub(crate) fn stands_at(_words: &Words, _frame: &Frame) -> Option<Request> {
 
 /// The registers that watch the eight bytes at `address` for writes.
 #[cfg(test)]
-pub(super) fn watch(address: u64) -> Words {
+pub(crate) fn watch(address: u64) -> Words {
     // DR7: the first one on, for writes (1) of eight bytes (2).
     [address, 0, 0, 0, 1 | 1 << 16 | 2 << 18]
 }
