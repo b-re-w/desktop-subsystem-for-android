@@ -13,6 +13,12 @@ use std::io::{Error, Read, Result};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+/// The processor whose calls the guest's programs make.
+const THIS: Processor = match Processor::this() {
+    Some(processor) => processor,
+    None => panic!("the calls that pass are not known for this processor"),
+};
+
 /// The Linux host: guest processes that are each a run of `program`.
 pub struct ThisHost {
     /// The program that is the host process of a guest process.
@@ -90,7 +96,7 @@ impl Host for ThisHost {
                 }
             })
             .collect();
-        let (words, all) = pass::narrowed_by(&program, &self.list, Processor::X86_64).words();
+        let (words, all) = pass::narrowed_by(&program, &self.list, THIS).words();
         *narrowed = words;
         all
     }

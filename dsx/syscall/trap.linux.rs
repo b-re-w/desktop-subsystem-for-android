@@ -14,23 +14,37 @@
 //! [`Process::kick`]. A passed call the signal broke off is handed to the guest's kernel as the
 //! call it is, so the kernel delivers its own signals and restarts the call as Linux would.
 //!
-//! The guest's code keeps its own thread pointer in FS. The handler is host code that uses the
-//! host's, so it puts the host's in FS before anything else and the guest's back last.
+//! The guest's code keeps its own thread pointer where the processor has it (FS on x86-64,
+//! TPIDR_EL0 on ARM64). The handler is host code that uses the host's, so it puts the host's there
+//! before anything else and the guest's back last.
 //!
 //! A thread is entered with [`enter`]: it raises the kick on itself, and the handler asks the
 //! kernel for the thread's first registers. When the kernel ends the thread, the handler puts back
 //! the registers [`enter`] had and returns there.
+//!
+//! What only one processor has (its registers, their place in a signal's frame, its exceptions) is
+//! in the file of that processor, `trap.linuxX64.rs` or `trap.linuxArm64.rs`, the same names in each.
 
 use super::{carry_out, After, Thread};
 use crate::channel::{Call, Channel, Frame, Request, Socket, OWN_DESCRIPTOR};
 use crate::pass::{
-    Decision, Descriptors, Instruction, List, Narrowed, Processor, NARROWED_WORDS, NARROWING_MOST,
+    Decision, Descriptors, Instruction, List, Narrowed, NARROWED_WORDS, NARROWING_MOST,
 };
-use std::arch::asm;
 use std::io::{Error, Result};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
+
+#[cfg(target_arch = "aarch64")]
+#[path = "trap.linuxArm64.rs"]
+mod cpu;
+#[cfg(target_arch = "x86_64")]
+#[path = "trap.linuxX64.rs"]
+mod cpu;
+
+#[cfg(target_arch = "aarch64")]
+pub use cpu::sve_length;
+use cpu::{raw, THIS};
 
 /// What the host process does with the memory of the guest process, which the trap needs while a
 /// thread waits for the kernel: the process's address space follows the kernel's changes, and the
@@ -76,8 +90,8 @@ pub struct Process {
     setup: Setup,
     /// The host signal that takes a guest thread to the kernel while its code runs.
     kick: i32,
-    /// The processor writes and reads FS's base itself: no call to the host's kernel is needed.
-    fsgsbase: bool,
+    /// What the trap has to know of the processor.
+    cpu: cpu::Host,
     /// The calls narrowed on every thread of the process ([`Narrowed`]).
     narrowed: [AtomicU64; NARROWED_WORDS],
     narrowed_all: AtomicBool,
@@ -116,13 +130,11 @@ impl Process {
 /// Makes the process's trap: the handlers of SIGSYS and of the kick, and the first filter on every
 /// thread the process has and will have. Called once, before the first guest thread is entered.
 pub fn prepare(setup: Setup) -> Result<&'static Process> {
-    let program = crate::pass::filter(&setup.list, Processor::X86_64, &setup.host)?;
-    // SAFETY: plain values; the call only reads the host's auxiliary vector.
-    let fsgsbase = unsafe { libc::getauxval(libc::AT_HWCAP2) } & HWCAP2_FSGSBASE != 0;
+    let program = crate::pass::filter(&setup.list, THIS, &setup.host)?;
     let process = Process {
         setup,
         kick: kick_signal(),
-        fsgsbase,
+        cpu: cpu::Host::new(),
         narrowed: Default::default(),
         narrowed_all: AtomicBool::new(false),
         own_from: own_descriptors()?,
@@ -131,10 +143,12 @@ pub fn prepare(setup: Setup) -> Result<&'static Process> {
         Ok(()) => PROCESS.get().expect("set just now"),
         Err(_) => return Err(Error::other("the process's trap is made once")),
     };
-    handle(libc::SIGSYS, on_sigsys, false)?;
-    handle(process.kick, on_kick, true)?;
+    // The restart is for ARM64, whose host kernel looks at the first argument of a call that
+    // raises SIGSYS as if it were a result: with it, it leaves one that reads as -ERESTARTSYS.
+    cpu::handle(libc::SIGSYS, on_sigsys, cfg!(target_arch = "aarch64"))?;
+    cpu::handle(process.kick, on_kick, true)?;
     for signal in FAULTS {
-        handle(signal, on_fault, false)?;
+        cpu::handle(signal, on_fault, false)?;
     }
     crate::pass::install(&program, true)?;
     Ok(process)
@@ -173,63 +187,30 @@ fn own_from(limit: u64) -> u64 {
     crate::pass::DESCRIPTORS.min(limit / 2)
 }
 
-/// The bit of AT_HWCAP2 that says the processor's FS and GS bases may be read and written by
-/// user code (`HWCAP2_FSGSBASE`).
-const HWCAP2_FSGSBASE: u64 = 1 << 1;
-
 /// The kick is this many real-time signals past the first one the C library leaves to programs.
 const KICK_FROM_RTMIN: i32 = 4;
-
-fn handle(
-    signal: i32,
-    handler: extern "C" fn(i32, *mut libc::siginfo_t, *mut libc::c_void),
-    restart: bool,
-) -> Result<()> {
-    // SAFETY: a zeroed sigaction is a valid one; the fields set below are plain values.
-    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
-    action.sa_sigaction = handler as usize;
-    // On the thread's own signal stack, with every signal held off while it runs. A call the
-    // kick broke off is restarted by the host where Linux restarts calls: the handler then hands
-    // it to the guest's kernel as it stands.
-    action.sa_flags =
-        libc::SA_SIGINFO | libc::SA_ONSTACK | if restart { libc::SA_RESTART } else { 0 };
-    // SAFETY: `action.sa_mask` is this function's own.
-    unsafe { libc::sigfillset(&mut action.sa_mask) };
-    // SAFETY: `action` is a whole sigaction; no old one is asked for.
-    if unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) } != 0 {
-        return Err(Error::last_os_error());
-    }
-    Ok(())
-}
 
 /// How many bytes a guest thread's signal stack has: the handler, the kernel's answers and a
 /// filter it may make. Pages it does not touch take no memory.
 pub const SIGNAL_STACK: usize = crate::pass::HOST_THREAD_PAGES as usize * 4096;
-
-/// The most of [`enter`]'s extended state the thread keeps to go back to: more than any XSAVE
-/// area a processor has today (AMX's tiles make one about 11 KiB). A longer area has its first
-/// part put back, which is the state the host's own code may rely on.
-const HOME_EXTENDED: usize = 16 << 10;
 
 /// What a guest thread keeps, at the start of its signal stack, where the handler finds it.
 struct State {
     channel: Channel,
     /// The calls narrowed on this thread alone.
     narrowed: Narrowed,
-    /// FS's base for the guest's code, and for the host's.
-    guest_fs: u64,
-    host_fs: u64,
+    /// The thread pointer of the guest's code, and of the host's.
+    guest_pointer: u64,
+    host_pointer: u64,
     /// Where the guest thread's id is cleared and woken when it ends, as the guest's kernel said
     /// (`set_tid_address`, `CLONE_CHILD_CLEARTID`): the host thread's own is its C library's.
     clear_tid: u64,
     /// The thread is about to run guest code for the first time.
     entering: bool,
-    /// The registers [`enter`] had, to go back to when the thread ends, and its extended state:
-    /// the first `home_len` bytes of `home_extended`. The handler takes no memory from the heap,
-    /// so the room is here, in pages that take memory only once touched.
-    home: [libc::greg_t; 23],
-    home_extended: [u8; HOME_EXTENDED],
-    home_len: usize,
+    /// What the thread keeps of its processor's: the registers and the extended state [`enter`]
+    /// had, to go back to when the thread ends. The handler takes no memory from the heap, so
+    /// the room is here, in pages that take memory only once touched.
+    kept: cpu::Kept,
     /// A socket made for the kernel, which it has taken a descriptor of by its next answer.
     made: Option<i32>,
     after: After,
@@ -267,13 +248,11 @@ pub fn enter(channel: Channel, stack_at: u64) -> After {
         state.write(State {
             channel,
             narrowed: Narrowed::NONE,
-            guest_fs: 0,
-            host_fs: fs_base(process),
+            guest_pointer: 0,
+            host_pointer: process.cpu.thread_pointer(),
             clear_tid: 0,
             entering: true,
-            home: [0; 23],
-            home_extended: [0; HOME_EXTENDED],
-            home_len: 0,
+            kept: cpu::Kept::NEW,
             made: None,
             after: After::Run,
         });
@@ -281,7 +260,7 @@ pub fn enter(channel: Channel, stack_at: u64) -> After {
     let alternate = libc::stack_t {
         ss_sp: stack,
         ss_flags: 0,
-        ss_size: SIGNAL_STACK,
+        ss_size: cpu::HANDLER_STACK,
     };
     // SAFETY: the stack is this thread's own until it is disabled below.
     let after = if unsafe { libc::sigaltstack(&alternate, std::ptr::null_mut()) } != 0 {
@@ -329,98 +308,6 @@ pub fn enter(channel: Channel, stack_at: u64) -> After {
     after
 }
 
-/// A system call made by this code, which the filter lets through: what the host's kernel returns,
-/// an error's number negated. It touches nothing of the C library, which keeps its error in the
-/// thread's own data.
-///
-/// # Safety
-///
-/// The call is one the caller answers for.
-#[inline(always)]
-unsafe fn raw(number: u64, arguments: [u64; 6]) -> u64 {
-    let result: u64;
-    // SAFETY: the caller's contract; `syscall` changes rcx and r11 and nothing else.
-    unsafe {
-        asm!(
-            "syscall",
-            inlateout("rax") number => result,
-            in("rdi") arguments[0],
-            in("rsi") arguments[1],
-            in("rdx") arguments[2],
-            in("r10") arguments[3],
-            in("r8") arguments[4],
-            in("r9") arguments[5],
-            lateout("rcx") _,
-            lateout("r11") _,
-            options(nostack),
-        );
-    }
-    result
-}
-
-const ARCH_SET_FS: u64 = 0x1002;
-const ARCH_GET_FS: u64 = 0x1003;
-const ARCH_SET_GS: u64 = 0x1001;
-const ARCH_GET_GS: u64 = 0x1004;
-
-fn fs_base(process: &Process) -> u64 {
-    if process.fsgsbase {
-        let base: u64;
-        // SAFETY: the processor and the host allow the instruction (AT_HWCAP2).
-        unsafe { asm!("rdfsbase {}", out(reg) base, options(nostack, preserves_flags)) };
-        return base;
-    }
-    let mut base = 0u64;
-    // SAFETY: the host's kernel writes the base into `base`.
-    unsafe {
-        raw(
-            libc::SYS_arch_prctl as u64,
-            [
-                ARCH_GET_FS,
-                std::ptr::from_mut(&mut base) as u64,
-                0,
-                0,
-                0,
-                0,
-            ],
-        )
-    };
-    base
-}
-
-/// # Safety
-///
-/// Nothing of the host's code that runs after this, up to the next change of FS, uses the
-/// thread's own data unless `base` is the host's.
-unsafe fn set_fs_base(process: &Process, base: u64) {
-    if process.fsgsbase {
-        // SAFETY: as in `fs_base`; the caller's contract for what follows.
-        unsafe { asm!("wrfsbase {}", in(reg) base, options(nostack, preserves_flags)) };
-        return;
-    }
-    // SAFETY: plain values; the caller's contract for what follows.
-    unsafe { raw(libc::SYS_arch_prctl as u64, [ARCH_SET_FS, base, 0, 0, 0, 0]) };
-}
-
-fn gs_base() -> u64 {
-    let mut base = 0u64;
-    // SAFETY: the host's kernel writes the base into `base`.
-    unsafe {
-        raw(
-            libc::SYS_arch_prctl as u64,
-            [
-                ARCH_GET_GS,
-                std::ptr::from_mut(&mut base) as u64,
-                0,
-                0,
-                0,
-                0,
-            ],
-        )
-    };
-    base
-}
-
 /// The thread's state, from the signal stack the handler runs on: `None` on a thread of the host
 /// process's own, which has none.
 ///
@@ -445,89 +332,30 @@ struct Trapped<'a> {
     context: &'a mut libc::ucontext_t,
 }
 
-const R: [libc::c_int; 18] = [
-    libc::REG_RAX,
-    libc::REG_RCX,
-    libc::REG_RDX,
-    libc::REG_RBX,
-    libc::REG_RSP,
-    libc::REG_RBP,
-    libc::REG_RSI,
-    libc::REG_RDI,
-    libc::REG_R8,
-    libc::REG_R9,
-    libc::REG_R10,
-    libc::REG_R11,
-    libc::REG_R12,
-    libc::REG_R13,
-    libc::REG_R14,
-    libc::REG_R15,
-    libc::REG_RIP,
-    libc::REG_EFL,
-];
-
 impl Trapped<'_> {
-    fn reg(&self, which: libc::c_int) -> u64 {
-        self.context.uc_mcontext.gregs[which as usize] as u64
+    /// Whether the host's kernel carries `call` out, by what the guest's kernel passed.
+    fn passes(&self, call: &Call) -> bool {
+        self.process.setup.list.decide(
+            THIS,
+            call.number,
+            &call.arguments,
+            &self.process.descriptors(),
+            &self.process.narrowed(&self.state.narrowed),
+        ) == Decision::Host
     }
 
-    fn set_reg(&mut self, which: libc::c_int, value: u64) {
-        self.context.uc_mcontext.gregs[which as usize] = value as libc::greg_t;
-    }
-
-    fn arguments(&self) -> [u64; 6] {
-        [
-            libc::REG_RDI,
-            libc::REG_RSI,
-            libc::REG_RDX,
-            libc::REG_R10,
-            libc::REG_R8,
-            libc::REG_R9,
-        ]
-        .map(|which| self.reg(which))
-    }
-
-    /// The thread's extended state in its signal frame, as the host's kernel laid it out there:
-    /// an XSAVE area in the standard form, and the parts it holds.
-    fn extended_area(&mut self) -> Option<(&mut [u8], u64)> {
-        let area = self.context.uc_mcontext.fpregs.cast::<u8>();
-        if area.is_null() {
-            return None;
+    /// Carries `call` out on the host when it passes. When it does not, what to tell the guest's
+    /// kernel.
+    fn judge(&mut self, call: Call) -> Option<Request> {
+        if !self.passes(&call) {
+            return Some(Request::Syscall(call));
         }
-        // The words the host's kernel leaves in the area's bytes for software: a magic word, the
-        // whole length, the parts, and the XSAVE area's own length.
-        // SAFETY: the frame's area is at least the 512 bytes of FXSAVE, which hold these words.
-        let (magic, features, len) = unsafe {
-            (
-                area.add(SW_BYTES).cast::<u32>().read_unaligned(),
-                area.add(SW_BYTES + 8).cast::<u64>().read_unaligned(),
-                area.add(SW_BYTES + 16).cast::<u32>().read_unaligned(),
-            )
-        };
-        let (len, features) = if magic == FP_XSTATE_MAGIC1 {
-            (len as usize, features)
-        } else {
-            // FXSAVE alone: the x87 and SSE state.
-            (FXSAVE_LEN, 0b11)
-        };
-        // SAFETY: the host's kernel wrote `len` bytes there for this frame.
-        Some((
-            unsafe { std::slice::from_raw_parts_mut(area, len) },
-            features,
-        ))
+        // SAFETY: the guest's kernel passed what the call uses, and the host's carries it out.
+        let result = unsafe { raw(call.number, call.arguments) };
+        self.result_is(result);
+        None
     }
 }
-
-/// Where in FXSAVE's area the host's kernel writes what software reads of the frame
-/// (`struct _fpx_sw_bytes`), and the magic word that says the XSAVE area follows.
-const SW_BYTES: usize = 464;
-const SW_BYTES_END: usize = 512;
-const FXSAVE_LEN: usize = 512;
-const FP_XSTATE_MAGIC1: u32 = 0x4650_5853;
-
-/// The offset of FS's and GS's bases in a frame ([`crate::x86_64::FRAME`]).
-const FRAME_FS: usize = crate::x86_64::FRAME_FS_BASE;
-const FRAME_GS: usize = crate::x86_64::FRAME_GS_BASE;
 
 impl Thread for Trapped<'_> {
     fn before(&mut self) -> bool {
@@ -539,33 +367,15 @@ impl Thread for Trapped<'_> {
     }
 
     fn set_result(&mut self, result: u64) {
-        self.set_reg(libc::REG_RAX, result);
+        self.result_is(result);
     }
 
     fn frame(&self) -> Frame {
-        let mut frame: Frame = [0; crate::channel::FRAME];
-        for (index, which) in R.iter().enumerate() {
-            frame[index] = self.reg(*which);
-        }
-        frame[FRAME_FS] = self.state.guest_fs;
-        frame[FRAME_GS] = gs_base();
-        frame
+        self.registers()
     }
 
     fn set_frame(&mut self, frame: &Frame) {
-        for (index, which) in R.iter().enumerate() {
-            self.set_reg(*which, frame[index]);
-        }
-        self.state.guest_fs = frame[FRAME_FS];
-        if frame[FRAME_GS] != gs_base() {
-            // SAFETY: plain values; GS is not the host code's.
-            unsafe {
-                raw(
-                    libc::SYS_arch_prctl as u64,
-                    [ARCH_SET_GS, frame[FRAME_GS], 0, 0, 0, 0],
-                )
-            };
-        }
+        self.set_registers(frame);
     }
 
     fn host(&mut self, call: &Call) -> u64 {
@@ -624,7 +434,7 @@ impl Thread for Trapped<'_> {
         let mut room = [Instruction::statement(0, 0); NARROWING_MOST];
         let program = crate::pass::narrowing(
             &self.process.setup.list,
-            Processor::X86_64,
+            THIS,
             &self.process.setup.host,
             narrowed,
             &mut room,
@@ -647,41 +457,11 @@ impl Thread for Trapped<'_> {
     }
 
     fn extended(&mut self, at: u64, len: u64) -> (u64, u64) {
-        let memory = self.process.setup.memory;
-        match self.extended_area() {
-            Some((area, features)) if area.len() as u64 <= len => {
-                if memory.write_kernel(at, area) {
-                    (area.len() as u64, features)
-                } else {
-                    (0, features)
-                }
-            }
-            Some((_, features)) => (0, features),
-            None => (0, 0),
-        }
+        self.give_extended(at, len)
     }
 
     fn set_extended(&mut self, at: u64, len: u64) -> bool {
-        let memory = self.process.setup.memory;
-        let Some((area, _)) = self.extended_area() else {
-            return false;
-        };
-        let Ok(len) = usize::try_from(len) else {
-            return false;
-        };
-        if len > area.len() || !(FXSAVE_LEN..=HOME_EXTENDED).contains(&len) {
-            return false;
-        }
-        // Read whole before any of it is taken, on the handler's own stack: the handler takes
-        // nothing from the heap.
-        let mut given = [0u8; HOME_EXTENDED];
-        if !memory.read_kernel(at, &mut given[..len]) {
-            return false;
-        }
-        // The words for software stay the host's: they tell it how to read the area back.
-        area[..SW_BYTES].copy_from_slice(&given[..SW_BYTES]);
-        area[SW_BYTES_END..len].copy_from_slice(&given[SW_BYTES_END..len]);
-        true
+        self.take_extended(at, len)
     }
 
     fn word(&mut self, address: u64, op: u32, operand: u32, expected: u32) -> Option<u32> {
@@ -815,29 +595,6 @@ unsafe fn receive_descriptor(socket: i32, own_from: u64) -> std::result::Result<
     Ok(moved as i32)
 }
 
-/// What a SIGSYS of seccomp says of the call it stopped (`siginfo_t`'s `_sigsys`): the call's
-/// number and the processor kind it was made as.
-///
-/// # Safety
-///
-/// `info` is the handler's own.
-unsafe fn sigsys(info: *const libc::siginfo_t) -> (u64, u32) {
-    // After the three words every siginfo starts with and the padding of the union: the address
-    // of the call, then its number, then its processor kind.
-    // SAFETY: the caller's contract; the host's kernel wrote the union for SIGSYS.
-    unsafe {
-        let base = info.cast::<u8>();
-        (
-            base.add(24).cast::<i32>().read() as u64,
-            base.add(28).cast::<u32>().read(),
-        )
-    }
-}
-
-/// x86-64's general protection fault, which a call of another processor's kind raises where the
-/// guest's kernel has no such calls.
-const GENERAL_PROTECTION: u8 = 13;
-
 extern "C" fn on_sigsys(_signal: i32, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
     let Some(process) = Process::get() else {
         return;
@@ -846,46 +603,24 @@ extern "C" fn on_sigsys(_signal: i32, info: *mut libc::siginfo_t, context: *mut 
     let Some(state) = (unsafe { state_of(context) }) else {
         return;
     };
-    state.guest_fs = fs_base(process);
+    state.guest_pointer = process.cpu.thread_pointer();
     // SAFETY: from here to the end the host's own code runs, with the host's thread pointer.
-    unsafe { set_fs_base(process, state.host_fs) };
-    // SAFETY: the handler's own frame and siginfo.
-    let (number, arch) = unsafe { sigsys(info) };
+    unsafe { process.cpu.set_thread_pointer(state.host_pointer) };
     let mut trapped = Trapped {
         process,
         state,
         // SAFETY: the handler's own frame, which nothing else reaches while it runs.
         context: unsafe { &mut *context.cast::<libc::ucontext_t>() },
     };
-    let arguments = trapped.arguments();
-    let request = if arch != crate::pass::arch_word(Processor::X86_64) {
-        Request::Fault {
-            vector: GENERAL_PROTECTION,
-        }
-    } else {
-        let narrowed = process.narrowed(&trapped.state.narrowed);
-        let decision = process.setup.list.decide(
-            Processor::X86_64,
-            number,
-            &arguments,
-            &process.descriptors(),
-            &narrowed,
-        );
-        let call = Call {
-            number,
-            arguments,
-            next: trapped.reg(libc::REG_RIP),
-        };
-        if decision == Decision::Host {
-            // SAFETY: the guest's kernel passed what the call uses, and the host's carries it out.
-            let result = unsafe { raw(number, arguments) };
-            trapped.set_result(result);
-            back_to_guest(process, trapped.state);
-            return;
-        }
-        Request::Syscall(call)
+    // SAFETY: the handler's own siginfo.
+    let request = match unsafe { trapped.call(info) } {
+        Some(call) => trapped.judge(call),
+        None => Some(cpu::OTHER_KIND),
     };
-    run(process, trapped, request);
+    match request {
+        Some(request) => run(process, trapped, request),
+        None => back_to_guest(process, trapped.state),
+    }
 }
 
 extern "C" fn on_kick(_signal: i32, _info: *mut libc::siginfo_t, context: *mut libc::c_void) {
@@ -898,10 +633,10 @@ extern "C" fn on_kick(_signal: i32, _info: *mut libc::siginfo_t, context: *mut l
     };
     let entering = std::mem::replace(&mut state.entering, false);
     if !entering {
-        state.guest_fs = fs_base(process);
+        state.guest_pointer = process.cpu.thread_pointer();
     }
     // SAFETY: from here to the end the host's own code runs, with the host's thread pointer.
-    unsafe { set_fs_base(process, state.host_fs) };
+    unsafe { process.cpu.set_thread_pointer(state.host_pointer) };
     let mut trapped = Trapped {
         process,
         state,
@@ -909,69 +644,35 @@ extern "C" fn on_kick(_signal: i32, _info: *mut libc::siginfo_t, context: *mut l
         context: unsafe { &mut *context.cast::<libc::ucontext_t>() },
     };
     let request = if entering {
-        trapped.state.home = trapped.context.uc_mcontext.gregs;
-        let mut home = [0u8; HOME_EXTENDED];
-        let mut home_len = 0;
-        if let Some((area, _)) = trapped.extended_area() {
-            home_len = area.len().min(HOME_EXTENDED);
-            home[..home_len].copy_from_slice(&area[..home_len]);
-        }
-        trapped.state.home_extended = home;
-        trapped.state.home_len = home_len;
+        trapped.keep_home();
         // Where the thread runs is its host thread: the kernel's process stops it by that number
         // ([`Process::kick`]).
         // SAFETY: plain values.
         let place = unsafe { raw(libc::SYS_gettid as u64, [0; 6]) } as u32;
         Request::Start { place }
-    } else if process.setup.host.contains(&trapped.reg(libc::REG_RIP)) {
+    } else if let Some(stepped) = trapped.come_back() {
+        stepped
+    } else if process.setup.host.contains(&cpu::at(trapped.context)) {
         // The host's own code, which takes no kick.
         back_to_guest(process, trapped.state);
         return;
     } else {
-        let at = trapped.reg(libc::REG_RIP);
-        // SAFETY: the thread ran code at `at` just now, so its page is there to read.
-        let instruction = unsafe { (at as *const [u8; 2]).read_unaligned() };
-        let number = trapped.reg(libc::REG_RAX);
-        let arguments = trapped.arguments();
-        let passes = instruction == crate::x86_64::SYSCALL_INSTRUCTION
-            && process.setup.list.decide(
-                Processor::X86_64,
-                number,
-                &arguments,
-                &process.descriptors(),
-                &process.narrowed(&trapped.state.narrowed),
-            ) == Decision::Host;
-        if passes {
+        match trapped.call_here().filter(|call| trapped.passes(call)) {
             // A passed call the host's kernel broke off and set up to be made again, or one
             // about to be made. The guest's kernel delivers what made it take the thread, and
             // then has the call made again or fails it as Linux does; made again, it is the
             // host's kernel that makes it once more.
-            let result = process.setup.list.broke_off(Processor::X86_64, number);
-            let call = Call {
-                number,
-                arguments,
-                next: at + 2,
-            };
-            trapped.set_reg(libc::REG_RIP, at + 2);
-            trapped.set_reg(libc::REG_RAX, result);
-            Request::Broke { call, result }
-        } else {
-            Request::Stopped
+            Some(call) => {
+                let result = process.setup.list.broke_off(THIS, call.number);
+                trapped.go_past(&call);
+                trapped.result_is(result);
+                Request::Broke { call, result }
+            }
+            None => Request::Stopped,
         }
     };
     run(process, trapped, request);
 }
-
-/// The processor's exception numbers that a fault's frame names (`REG_TRAPNO`), which the
-/// guest's kernel takes as its own processor's.
-const PAGE_FAULT: u64 = 14;
-const DEBUG: u64 = 1;
-/// The bit of a page fault's error code for a write, and the one for fetching an instruction.
-const FAULT_WRITE: u64 = 1 << 1;
-const FAULT_FETCH: u64 = 1 << 4;
-/// DR6's bit for one instruction run (`BS`): a host program gets no other debug exception, since
-/// it cannot set the processor's debug registers.
-const DR6_SINGLE_STEP: u64 = 1 << 14;
 
 /// The signals the host's kernel raises for an exception of the processor: on a guest thread
 /// whose code made it, the guest's kernel hears of the exception as its own processor would tell
@@ -984,41 +685,29 @@ const FAULTS: [i32; 5] = [
     libc::SIGTRAP,
 ];
 
-extern "C" fn on_fault(signal: i32, _info: *mut libc::siginfo_t, context: *mut libc::c_void) {
+extern "C" fn on_fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
     // SAFETY: the handler's own frame.
     let state = Process::get().and_then(|_| unsafe { state_of(context) });
-    // SAFETY: as above.
-    let frame = unsafe { &mut *context.cast::<libc::ucontext_t>() };
-    let at = frame.uc_mcontext.gregs[libc::REG_RIP as usize] as u64;
     let (Some(process), Some(state)) = (Process::get(), state) else {
         return host_fault(signal);
     };
-    if process.setup.host.contains(&at) {
-        return host_fault(signal);
-    }
-    state.guest_fs = fs_base(process);
-    // SAFETY: from here to the end the host's own code runs, with the host's thread pointer.
-    unsafe { set_fs_base(process, state.host_fs) };
-    let trapped = Trapped {
+    let mut trapped = Trapped {
         process,
         state,
-        context: frame,
+        // SAFETY: the handler's own frame, which nothing else reaches while it runs.
+        context: unsafe { &mut *context.cast::<libc::ucontext_t>() },
     };
-    let gregs = &trapped.context.uc_mcontext.gregs;
-    let vector = gregs[libc::REG_TRAPNO as usize] as u64;
-    let error = gregs[libc::REG_ERR as usize] as u64;
-    let request = match vector {
-        PAGE_FAULT => Request::Memory {
-            address: gregs[libc::REG_CR2 as usize] as u64,
-            write: error & FAULT_WRITE != 0,
-            execute: error & FAULT_FETCH != 0,
-        },
-        DEBUG => Request::Debug {
-            status: DR6_SINGLE_STEP,
-        },
-        vector => Request::Fault {
-            vector: u8::try_from(vector).unwrap_or(u8::MAX),
-        },
+    let stepped = trapped.come_back();
+    if stepped.is_none() && process.setup.host.contains(&cpu::at(trapped.context)) {
+        return host_fault(signal);
+    }
+    trapped.state.guest_pointer = process.cpu.thread_pointer();
+    // SAFETY: from here to the end the host's own code runs, with the host's thread pointer.
+    unsafe { process.cpu.set_thread_pointer(trapped.state.host_pointer) };
+    let request = match stepped {
+        Some(stepped) => stepped,
+        // SAFETY: the handler's own siginfo.
+        None => unsafe { trapped.fault(signal, info) },
     };
     run(process, trapped, request);
 }
@@ -1040,11 +729,20 @@ pub fn kick_signal() -> i32 {
 }
 
 /// Hands `request` to the guest's kernel and leaves the handler as its answers say.
-fn run(process: &'static Process, mut trapped: Trapped<'_>, request: Request) {
+fn run(process: &'static Process, mut trapped: Trapped<'_>, mut request: Request) {
     // SAFETY: the channel lives in the state for as long as the thread does; the reference is
     // only used while `trapped` is.
     let channel: &Channel = unsafe { &*std::ptr::from_ref(&trapped.state.channel) };
-    let after = carry_out(channel, &mut trapped, request);
+    let after = loop {
+        let after = carry_out(channel, &mut trapped, request);
+        if after != After::Run {
+            break after;
+        }
+        match trapped.go_on() {
+            Some(next) => request = next,
+            None => break after,
+        }
+    };
     match after {
         After::Run => back_to_guest(process, trapped.state),
         After::End => {
@@ -1069,13 +767,7 @@ fn run(process: &'static Process, mut trapped: Trapped<'_>, request: Request) {
             trapped.state.after = After::End;
             // Back where [`enter`] took the thread in, with the host's thread pointer, and the
             // registers and the extended state its code had there.
-            trapped.context.uc_mcontext.gregs = trapped.state.home;
-            let home = trapped.state.home_extended;
-            let home_len = trapped.state.home_len;
-            if let Some((area, _)) = trapped.extended_area() {
-                let len = area.len().min(home_len);
-                area[..len].copy_from_slice(&home[..len]);
-            }
+            trapped.go_home();
         }
         After::Exit(status) => {
             // SAFETY: plain values; the process ends here.
@@ -1110,7 +802,7 @@ const LOST_STATUS: i32 = 125;
 fn back_to_guest(process: &Process, state: &mut State) {
     // SAFETY: nothing of the host's code that uses the thread's own data runs after this: the
     // handler returns, and the host's kernel restores the frame.
-    unsafe { set_fs_base(process, state.guest_fs) };
+    unsafe { process.cpu.set_thread_pointer(state.guest_pointer) };
 }
 
 #[cfg(test)]
@@ -1128,12 +820,5 @@ mod tests {
         // A host that allows 65536, as many do: the lower half passes, the host's are above.
         assert_eq!(own_from(65536), 32768);
         assert_eq!(own_from(1024), 512);
-    }
-
-    #[test]
-    fn fr49_the_frame_holds_the_registers_in_the_order_of_a_frame() {
-        assert_eq!(R.len() + 2, crate::x86_64::FRAME.len());
-        assert_eq!(R[crate::x86_64::FRAME_RIP], libc::REG_RIP);
-        assert_eq!(R[crate::x86_64::FRAME_RFLAGS], libc::REG_EFL);
     }
 }

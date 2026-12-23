@@ -547,13 +547,122 @@ pub const SVE_MAGIC: u32 = 0x5356_4501;
 pub const FPSIMD_RECORD: usize = 8 + 4 + 4 + 32 * 16;
 /// The size of a `sve_context` record before its registers: its head, the vector length, its
 /// flags and four bytes of nothing.
-const SVE_HEAD: usize = 16;
+pub const SVE_HEAD: usize = 16;
+/// The longest vectors the architecture allows, in bytes.
+pub const SVE_LENGTH_MOST: u16 = 256;
+/// The most bytes the records of a thread's vector registers take ([`Vectors::records`]).
+pub const RECORDS_MOST: usize = FPSIMD_RECORD + sve_record_len(SVE_LENGTH_MOST);
 
 /// How many bytes the SVE registers of a thread whose vectors are `length` bytes long take, in
 /// the order a signal's frame holds them: Z0 to Z31, then P0 to P15 and FFR, an eighth as long.
-pub fn sve_registers_len(length: u16) -> usize {
-    let length = usize::from(length);
+pub const fn sve_registers_len(length: u16) -> usize {
+    let length = length as usize;
     32 * length + 17 * (length / 8)
+}
+
+/// The size of a `sve_context` record that holds the registers of vectors `length` bytes long.
+pub const fn sve_record_len(length: u16) -> usize {
+    (SVE_HEAD + sve_registers_len(length)).next_multiple_of(16)
+}
+
+/// The head of a `sve_context` record with the registers of vectors `length` bytes long, and no
+/// flags: the thread is not in SME's streaming mode.
+pub fn sve_head(length: u16) -> [u8; SVE_HEAD] {
+    let mut head = [0; SVE_HEAD];
+    head[..4].copy_from_slice(&SVE_MAGIC.to_le_bytes());
+    head[4..8].copy_from_slice(&(sve_record_len(length) as u32).to_le_bytes());
+    head[8..10].copy_from_slice(&length.to_le_bytes());
+    head
+}
+
+/// The parts of an area of records ([`Vectors::records`]), where the area has them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Records<'a> {
+    /// The whole `fpsimd_context` record, [`FPSIMD_RECORD`] bytes.
+    pub fpsimd: &'a [u8],
+    /// The registers of the `sve_context` record, when it has any.
+    pub sve: Option<&'a [u8]>,
+}
+
+/// Finds the records in `area`, for a thread whose processor has SVE registers `sve_length` bytes
+/// long, or none. `None` when the area is not one such a thread can have: no `fpsimd_context`
+/// first, a record of another kind, SVE registers of another length, or SVE on a processor
+/// without it.
+pub fn split_records(area: &[u8], sve_length: Option<u16>) -> Option<Records<'_>> {
+    let word = |at: usize| Some(u32::from_le_bytes(area.get(at..at + 4)?.try_into().ok()?));
+    if word(0)? != FPSIMD_MAGIC || word(4)? as usize != FPSIMD_RECORD {
+        return None;
+    }
+    let mut records = Records {
+        fpsimd: area.get(..FPSIMD_RECORD)?,
+        sve: None,
+    };
+    let mut at = FPSIMD_RECORD;
+    let mut sve_seen = false;
+    while at < area.len() {
+        let (magic, size) = (word(at)?, word(at + 4)? as usize);
+        // An end record, which a kernel may leave behind the others.
+        if magic == 0 && size == 0 {
+            break;
+        }
+        if size < 8 || size % 16 != 0 || area.len() - at < size {
+            return None;
+        }
+        if magic != SVE_MAGIC || sve_seen {
+            return None;
+        }
+        sve_seen = true;
+        let length = sve_length?;
+        let record = &area[at..at + size];
+        let flags = u16::from_le_bytes([*record.get(10)?, *record.get(11)?]);
+        if u16::from_le_bytes([*record.get(8)?, *record.get(9)?]) != length || flags != 0 {
+            return None;
+        }
+        let wanted = sve_registers_len(length);
+        if size >= SVE_HEAD + wanted {
+            records.sve = Some(&record[SVE_HEAD..SVE_HEAD + wanted]);
+        } else if size != SVE_HEAD {
+            return None;
+        }
+        at += size;
+    }
+    Some(records)
+}
+
+/// Writes the records of a thread's vector registers at the start of `into`, as
+/// [`Vectors::records`] lays them out, and returns their length: `fpsimd` is the thread's
+/// `fpsimd_context` record, `sve_length` the length of its Z registers where its processor has
+/// them, and `sve` its SVE registers where it has more of them than its V registers, whose bytes
+/// are then the start of each Z register and all the rest of them zero. Takes nothing from the
+/// heap: a signal's handler may call it.
+pub fn write_records(
+    fpsimd: &[u8],
+    sve_length: Option<u16>,
+    sve: Option<&[u8]>,
+    into: &mut [u8; RECORDS_MOST],
+) -> Option<usize> {
+    into[..FPSIMD_RECORD].copy_from_slice(fpsimd.get(..FPSIMD_RECORD)?);
+    let Some(length) = sve_length else {
+        return Some(FPSIMD_RECORD);
+    };
+    if length > SVE_LENGTH_MOST {
+        return None;
+    }
+    let len = FPSIMD_RECORD + sve_record_len(length);
+    let record = &mut into[FPSIMD_RECORD..len];
+    record.fill(0);
+    record[..SVE_HEAD].copy_from_slice(&sve_head(length));
+    let registers = &mut record[SVE_HEAD..SVE_HEAD + sve_registers_len(length)];
+    match sve {
+        Some(sve) => registers.copy_from_slice(sve.get(..registers.len())?),
+        None => {
+            for (number, v) in fpsimd[16..FPSIMD_RECORD].chunks_exact(16).enumerate() {
+                let at = number * usize::from(length);
+                registers[at..at + 16].copy_from_slice(v);
+            }
+        }
+    }
+    Some(len)
 }
 
 /// A thread's floating point and vector registers, and its SVE registers where its processor
@@ -605,12 +714,8 @@ impl Vectors {
             area.extend(register);
         }
         if let Some(sve) = &self.sve {
-            let size = (SVE_HEAD + sve.registers.len()).next_multiple_of(16);
-            area.extend(SVE_MAGIC.to_le_bytes());
-            area.extend((size as u32).to_le_bytes());
-            area.extend(sve.length.to_le_bytes());
-            // No flags: the thread is not in SME's streaming mode.
-            area.extend([0; 6]);
+            let size = sve_record_len(sve.length);
+            area.extend(sve_head(sve.length));
             area.extend(&sve.registers);
             area.resize(FPSIMD_RECORD + size, 0);
         }
@@ -626,10 +731,12 @@ impl Vectors {
     /// register with zeros above it, and P0 to P15 and FFR are zero, as a kernel takes a frame
     /// with no SVE registers in it.
     pub fn from_records(area: &[u8], sve_length: Option<u16>) -> Option<Self> {
-        let word = |at: usize| Some(u32::from_le_bytes(area.get(at..at + 4)?.try_into().ok()?));
-        if word(0)? != FPSIMD_MAGIC || word(4)? as usize != FPSIMD_RECORD {
-            return None;
-        }
+        let records = split_records(area, sve_length)?;
+        let word = |at: usize| {
+            Some(u32::from_le_bytes(
+                records.fpsimd[at..at + 4].try_into().ok()?,
+            ))
+        };
         let mut vectors = Vectors {
             v: [[0; 16]; 32],
             fpsr: word(8)?,
@@ -638,39 +745,13 @@ impl Vectors {
         };
         for (number, register) in vectors.v.iter_mut().enumerate() {
             let at = 16 + number * 16;
-            register.copy_from_slice(area.get(at..at + 16)?);
+            register.copy_from_slice(&records.fpsimd[at..at + 16]);
         }
-        let mut at = FPSIMD_RECORD;
-        let mut sve_seen = false;
-        while at < area.len() {
-            let (magic, size) = (word(at)?, word(at + 4)? as usize);
-            // An end record, which a kernel may leave behind the others.
-            if magic == 0 && size == 0 {
-                break;
-            }
-            if size < 8 || size % 16 != 0 || area.len() - at < size {
-                return None;
-            }
-            if magic != SVE_MAGIC || sve_seen {
-                return None;
-            }
-            sve_seen = true;
-            let length = sve_length?;
-            let record = &area[at..at + size];
-            let flags = u16::from_le_bytes([*record.get(10)?, *record.get(11)?]);
-            if u16::from_le_bytes([*record.get(8)?, *record.get(9)?]) != length || flags != 0 {
-                return None;
-            }
-            let wanted = sve_registers_len(length);
-            if size >= SVE_HEAD + wanted {
-                vectors.sve = Some(Sve {
-                    length,
-                    registers: record[SVE_HEAD..SVE_HEAD + wanted].to_vec(),
-                });
-            } else if size != SVE_HEAD {
-                return None;
-            }
-            at += size;
+        if let (Some(length), Some(registers)) = (sve_length, records.sve) {
+            vectors.sve = Some(Sve {
+                length,
+                registers: registers.to_vec(),
+            });
         }
         if let (Some(length), None) = (sve_length, &vectors.sve) {
             let mut registers = vec![0; sve_registers_len(length)];
@@ -730,6 +811,34 @@ mod tests {
         assert_eq!(sctlr_keys(0b1000), SCTLR | (1 << 13));
         // The generic key has no bit of its own: it is always on where the processor has it.
         assert_eq!(sctlr_keys(0b1_0000), SCTLR);
+    }
+
+    #[test]
+    fn fr49_records_written_from_a_signals_frame_are_the_ones_the_kernel_reads() {
+        for sve_length in [None, Some(16), Some(32), Some(SVE_LENGTH_MOST)] {
+            let mut vectors = Vectors::zero(sve_length);
+            for (number, v) in vectors.v.iter_mut().enumerate() {
+                *v = [number as u8 + 1; 16];
+            }
+            vectors.fpcr = 0x0100_0000;
+            let mut fpsimd = vectors.records();
+            fpsimd.truncate(FPSIMD_RECORD);
+            // With no SVE registers in the frame, each Z register is its V register.
+            let mut into = [0xFF; RECORDS_MOST];
+            let len = write_records(&fpsimd, sve_length, None, &mut into).unwrap();
+            let read = Vectors::from_records(&into[..len], sve_length).unwrap();
+            assert_eq!(read, Vectors::from_records(&fpsimd, sve_length).unwrap());
+            assert_eq!(read.records(), &into[..len]);
+            // With them, they are as the frame has them.
+            if let Some(length) = sve_length {
+                let registers: Vec<u8> =
+                    (0..sve_registers_len(length)).map(|at| at as u8).collect();
+                let len = write_records(&fpsimd, sve_length, Some(&registers), &mut into).unwrap();
+                let records = split_records(&into[..len], sve_length).unwrap();
+                assert_eq!(records.sve, Some(&registers[..]));
+                assert_eq!(records.fpsimd, &fpsimd[..]);
+            }
+        }
     }
 
     fn word(pages: &[u8], at: u64) -> u32 {

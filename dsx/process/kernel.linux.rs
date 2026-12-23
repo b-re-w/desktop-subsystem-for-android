@@ -279,6 +279,7 @@ impl Guest {
                 if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
                     return Err(Error::last_os_error());
                 }
+                crate::registers::before_program()?;
                 // Out of the way of the numbers they go to first, then where they go, without
                 // the flag that closes them in the program.
                 let mut high = [0; 8];

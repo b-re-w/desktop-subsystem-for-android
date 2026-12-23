@@ -31,8 +31,11 @@ const IN_KERNEL: [usize; GUEST_FRAME.len()] = [
     spaces::GS_BASE,
 ];
 
-/// The addresses a guest process has: what its compartment gives.
-pub(crate) const ADDRESSES: (u64, u64) = (x86_64::USER_START, x86_64::USER_END);
+/// The addresses a guest process has: what its compartment gives, and what Linux gives a program
+/// that asks for no more.
+pub(crate) fn addresses() -> (u64, u64) {
+    (x86_64::USER_START, x86_64::USER_END)
+}
 
 /// Where a system call's result is among the kernel's registers.
 pub(crate) const RESULT: usize = spaces::AX;
@@ -94,6 +97,11 @@ pub(crate) fn vector_length() -> u64 {
 mod compartment;
 #[cfg(windows)]
 pub(crate) use compartment::*;
+#[cfg(target_os = "linux")]
+#[path = "registers.linuxX64.rs"]
+mod host;
+#[cfg(target_os = "linux")]
+pub(crate) use host::*;
 
 const _: () = assert!(x86_64::USER_START % dsx_memory::PAGE == 0);
 const _: () = assert!(x86_64::USER_END % dsx_memory::PAGE == 0);

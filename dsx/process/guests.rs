@@ -22,13 +22,16 @@
 //! `kernel.mingw.rs`; on Linux, `guests.linux.rs`, with the process of `kernel.linux.rs`.
 //!
 //! This file names no host's interface. It is built where the host processes run guest threads'
-//! code: Windows' in a compartment, on x86_64 and ARM64, and Linux's in the process itself, on
-//! x86_64. What differs between processors is in `registers`.
+//! code, on x86_64 and ARM64: Windows' in a compartment, and Linux's in the process itself. What
+//! differs between processors is in `registers`.
 
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "guests.mingw.rs"]
 mod host;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 #[path = "guests.linux.rs"]
 mod host;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -1447,7 +1450,7 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn addresses(&self) -> (u64, u64) {
-        registers::ADDRESSES
+        registers::addresses()
     }
 
     fn open(&self, queue_at: u64, queue_pages: u64) -> Option<u64> {

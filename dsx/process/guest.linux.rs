@@ -25,6 +25,13 @@
 //! The program is built static and position-independent (`-C target-feature=+crt-static`): it has
 //! no loader, and nothing of it is anywhere but where it put itself.
 
+#[cfg(target_arch = "x86_64")]
+#[path = "guest.linuxX64.rs"]
+mod hop;
+#[cfg(target_arch = "aarch64")]
+#[path = "guest.linuxArm64.rs"]
+mod hop;
+
 use super::{live, word_op, Failure, FAILED};
 use crate::layout::{self, Layout, HEAP, PAGE, STACK};
 use crate::Start;
@@ -47,8 +54,10 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 /// What the placed copy of the program is started with first, then its start line.
 const PLACED: &str = "--placed";
 
-/// The end of the addresses a program of the host has (47 bits, less the last page).
-const TOP: u64 = 0x7fff_ffff_f000;
+/// The end of the addresses a program of the host has.
+fn top() -> u64 {
+    crate::registers::addresses().1
+}
 
 /// A channel's handle that is not there.
 const NONE: usize = usize::MAX;
@@ -67,76 +76,11 @@ extern "C" {
     fn mallopt(param: libc::c_int, value: libc::c_int) -> libc::c_int;
     /// The first byte of this program's ELF header, where the host put it: its first segment.
     static __ehdr_start: u8;
-    /// The instructions that move the program ([`Plan`]), and where they end.
+    /// The instructions that move the program ([`Plan`]), and where they end: each processor's
+    /// are in its own file.
     fn dsx_hop();
     static dsx_hop_end: u8;
 }
-
-// Carries out a plan's steps, then sets the stack pointer and jumps on. It uses no memory but
-// the plan's and no stack, and refers to nothing by address, so it runs as well from a copy of
-// its bytes anywhere, and from the program's copy before that is relocated. A step that fails
-// ends the process with the status of a guest process that could not run.
-std::arch::global_asm!(
-    ".pushsection .text.dsx_hop,\"ax\",@progbits",
-    ".globl dsx_hop",
-    ".hidden dsx_hop",
-    ".globl dsx_hop_end",
-    ".hidden dsx_hop_end",
-    ".p2align 4",
-    "dsx_hop:",
-    "mov r12, rdi",
-    "mov r13, [r12]",
-    "mov r14, [r12 + 8]",
-    "2:",
-    "test r14, r14",
-    "jz 5f",
-    "mov rax, [r13]",
-    "cmp rax, 1",
-    "je 3f",
-    "cmp rax, 2",
-    "je 4f",
-    "mov rax, [r13 + 8]",
-    "mov rdi, [r13 + 16]",
-    "mov rsi, [r13 + 24]",
-    "mov rdx, [r13 + 32]",
-    "mov r10, [r13 + 40]",
-    "mov r8, [r13 + 48]",
-    "mov r9, [r13 + 56]",
-    "syscall",
-    "cmp rax, -4095",
-    "jae 9f",
-    "jmp 6f",
-    "3:",
-    "mov rdi, [r13 + 16]",
-    "mov rsi, [r13 + 24]",
-    "mov rcx, [r13 + 32]",
-    "cld",
-    "rep movsb",
-    "jmp 6f",
-    "4:",
-    "mov rdi, [r13 + 16]",
-    "mov rcx, [r13 + 24]",
-    "xor eax, eax",
-    "cld",
-    "rep stosb",
-    "6:",
-    "add r13, 64",
-    "dec r14",
-    "jmp 2b",
-    "5:",
-    "mov rsp, [r12 + 16]",
-    "mov rax, [r12 + 24]",
-    "mov rdi, [r12 + 32]",
-    "xor edx, edx",
-    "jmp rax",
-    "9:",
-    "mov edi, 125",
-    "mov eax, 231",
-    "syscall",
-    "ud2",
-    "dsx_hop_end:",
-    ".popsection",
-);
 
 /// One step of a [`Plan`]: a call to the host's kernel ([`CALL`]), a copy ([`COPY`]: to, from,
 /// length) or zeros ([`ZERO`]: to, length).
@@ -338,11 +282,11 @@ fn free_outside(len: u64, avoid: (u64, u64)) -> std::result::Result<u64, Failure
         })
         .collect();
     taken.sort_unstable();
-    let mut from = lowest();
-    for (start, end) in taken.into_iter().chain([(TOP, TOP)]) {
+    let (mut from, top) = (lowest(), top());
+    for (start, end) in taken.into_iter().chain([(top, top)]) {
         for at in [from, avoid.1.max(from)] {
             let clear = at + len <= avoid.0 || at >= avoid.1;
-            if at + len <= start.min(TOP) && clear {
+            if at + len <= start.min(top) && clear {
                 return Ok(at);
             }
         }
@@ -400,8 +344,8 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
     let elf = read_elf(&program)?;
     let host_at = start.own_at;
     let layout = Layout::new(elf.image, Room::len_for(start.pool_len));
-    let host_end = host_at + layout.len;
-    if host_at % PAGE != 0 || host_at < lowest() || host_end > TOP {
+    let (host_end, top) = (host_at + layout.len, top());
+    if host_at % PAGE != 0 || host_at < lowest() || host_end > top {
         return Err("the host's pages of the process are not where a program can be".into());
     }
     let stack_at = host_at + layout.stack;
@@ -436,10 +380,11 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
     // The second plan, at the bottom of the copy's stack: everything outside the host's pages
     // is taken, but the copy's heap, which stays free.
     let lowest = lowest();
-    let last = [
+    let mut last = vec![
         taken(lowest, host_at - lowest),
-        taken(host_end, TOP - host_end),
+        taken(host_end, top - host_end),
     ];
+    last.extend(hop::before_start());
     let second = Plan {
         ops: stack_at + std::mem::size_of::<Plan>() as u64,
         count: last.len() as u64,
@@ -559,6 +504,7 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
     // the instructions between the two symbols.
     unsafe {
         std::ptr::copy_nonoverlapping(hop as *const u8, bounce as *mut u8, code_len as usize);
+        hop::code_written(bounce, code_len);
         std::ptr::copy_nonoverlapping(
             planned_bytes.as_ptr(),
             plan_at as *mut u8,
@@ -981,4 +927,72 @@ extern "C" fn enter_thread(entered: *mut libc::c_void) -> *mut libc::c_void {
         After::Lost(why) => fail(why),
     }
     std::ptr::null_mut()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{bytes_of, call, dsx_hop, Op, Plan, COPY, ZERO};
+
+    /// Runs a plan in a process of its own and returns the status it ends with.
+    fn ends_with(ops: &[Op]) -> i32 {
+        let mut stack = vec![0u64; 512];
+        let plan = Plan {
+            ops: bytes_of(ops).as_ptr() as u64,
+            count: ops.len() as u64,
+            rsp: (&raw mut stack[508]) as u64 & !15,
+            jump: ended as *const () as u64,
+            next: 7,
+        };
+        // SAFETY: the child only runs the plan, which ends it.
+        unsafe {
+            let child = libc::fork();
+            if child == 0 {
+                let hop: extern "C" fn(*const Plan) -> ! =
+                    std::mem::transmute(dsx_hop as *const ());
+                hop(&plan);
+            }
+            let mut status = 0;
+            assert_eq!(libc::waitpid(child, &mut status, 0), child);
+            assert!(libc::WIFEXITED(status), "the plan ended by {status:#x}");
+            libc::WEXITSTATUS(status)
+        }
+    }
+
+    extern "C" fn ended(first: u64) -> ! {
+        // SAFETY: ends the child at once.
+        unsafe { libc::_exit(first as i32) }
+    }
+
+    #[test]
+    fn fr49_the_steps_of_the_move_run_in_order_and_a_refused_one_ends_the_process() {
+        let from = *b"moved";
+        // Memory both processes see, for what the child's steps wrote.
+        // SAFETY: new shared memory of this test's.
+        let shared = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                4096,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(shared, libc::MAP_FAILED);
+        let at = shared as u64;
+        let step = |kind, arguments| Op {
+            kind,
+            number: 0,
+            arguments,
+        };
+        let copy = step(COPY, [at, from.as_ptr() as u64, 5, 0, 0, 0]);
+        let zero = step(ZERO, [at + 1, 2, 0, 0, 0, 0]);
+        let fine = call(libc::SYS_getpid, [0; 6]);
+        assert_eq!(ends_with(&[copy, fine, zero]), 7, "goes on with its value");
+        // SAFETY: the memory was made above.
+        let wrote = unsafe { std::slice::from_raw_parts(at as *const u8, 5) };
+        assert_eq!(wrote, b"m\0\0ed");
+        let refused = call(libc::SYS_close, [u64::from(u32::MAX), 0, 0, 0, 0, 0]);
+        assert_eq!(ends_with(&[refused, copy]), 125);
+    }
 }
