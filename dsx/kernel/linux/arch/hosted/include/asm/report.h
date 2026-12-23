@@ -4,6 +4,9 @@
 
 #include <linux/types.h>
 
+/* Has the free pages that the processors keep for themselves join the rest (mm/lists.c). */
+void hosted_lists_give_back(void);
+
 /*
  * For the test of mm/report.c, in a kernel with CONFIG_HOSTED_TEST_MEMORY: the first report of
  * 64 MiB or more keeps its blocks until an allocation waits for them, or until the test lets it
@@ -13,5 +16,7 @@ bool hosted_report_test_holding(unsigned long timeout);
 long hosted_report_test_held(void);
 bool hosted_report_test_waited(void);
 void hosted_report_test_release(void);
+/* How many free pages the processors keep, and how many one refill for each brings. */
+unsigned long hosted_lists_test_hold(unsigned long *refill);
 
 #endif

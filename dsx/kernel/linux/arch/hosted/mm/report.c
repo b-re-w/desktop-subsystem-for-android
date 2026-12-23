@@ -132,6 +132,9 @@ static int give_back(struct page_reporting_dev_info *info, struct scatterlist *l
 		hosted_records_give_back(sg_page(one), get_order(one->length));
 	}
 	hosted_owners_give_back(list, at);
+	/* A round's last report is of what is left over, which is less than a whole one. */
+	if (count < PAGE_REPORTING_CAPACITY)
+		hosted_lists_give_back();
 	return at == count ? 0 : -EIO;
 }
 

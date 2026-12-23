@@ -1587,6 +1587,13 @@ jobs:
             exit 1
           fi
           bash ../.github/scripts/kernel/owner-parts.sh "$RUNNER_TEMP/tests.txt"
+          # The free pages that each processor keeps for itself join the rest.
+          if ! grep -a "hosted_lists: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the free pages that the processors keep did not go back" >&2
+            grep -a "hosted_lists" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # An allocation that needs the free blocks the host is being told of waits for them and
           # gets them, instead of the kernel being out of memory with most of it free.
           if ! grep -a "hosted_report: PASSED" "$RUNNER_TEMP/tests.txt"; then
