@@ -246,8 +246,11 @@ pub mod system {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::time::Duration;
 
-    use super::{PressureEvents, PressureWake, Sample, STALL_TRIGGER, STALL_TRIGGER_UNPRIVILEGED};
+    use super::{
+        watch, PressureEvents, PressureWake, Sample, STALL_TRIGGER, STALL_TRIGGER_UNPRIVILEGED,
+    };
     use crate::app_cgroups::system::AppCgroups;
+    use crate::router::Router;
 
     pub const PSI_MEMORY: &str = "/proc/pressure/memory";
 
@@ -292,16 +295,22 @@ pub mod system {
 
     impl KernelEvents {
         /// Without `trigger` a stall is not heard of; the rest is.
-        pub fn new(
-            trigger: Option<OwnedFd>,
-            exits: Option<AppCgroups>,
-        ) -> std::io::Result<KernelEvents> {
-            Ok(KernelEvents {
+        pub fn new(trigger: Option<OwnedFd>, exits: Option<AppCgroups>) -> KernelEvents {
+            KernelEvents {
                 trigger,
                 exits,
                 stalled: false,
-            })
+            }
         }
+    }
+
+    /// Tells the host the guest's memory through `router`: once at the start, then when the
+    /// kernel's stall trigger or an exit in `exits` says that it moved. Returns only when the
+    /// kernel can no longer be waited for.
+    pub fn report(router: &Router, trigger: Option<OwnedFd>, exits: Option<AppCgroups>) {
+        watch(&mut KernelEvents::new(trigger, exits), |report| {
+            router.to_host(report.frame());
+        });
     }
 
     impl PressureEvents for KernelEvents {
