@@ -7590,7 +7590,8 @@ pub fn run_with_starter(
             let path = invocation.output.clone().unwrap_or_default();
             return logs::collect(client, &path);
         }
-        Command::Gpus
+        Command::Agent
+        | Command::Gpus
         | Command::FilesWinFsp
         | Command::FilesInstallWinFsp
         | Command::ApkInfo

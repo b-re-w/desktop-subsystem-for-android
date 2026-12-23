@@ -1219,6 +1219,13 @@ impl DerefMut for HostApiClient {
     }
 }
 
+impl HostApiClient {
+    /// The connection itself, for a request whose answer turns it into a watch.
+    pub fn into_connection(self) -> Box<dyn Connection> {
+        self.0.into_connection()
+    }
+}
+
 impl IntoClient for HostApiClient {
     type Subsystem = Dsa;
 
