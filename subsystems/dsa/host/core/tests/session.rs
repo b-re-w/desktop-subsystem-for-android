@@ -3349,6 +3349,7 @@ fn fr28_the_hosts_connection_reaches_the_guest_when_it_connects_and_when_it_chan
         }],
         mtu: Some(1500),
         proxied: true,
+        dns: Vec::new(),
     };
     let told = |it: Option<Connection>| Body::HostConnection(to_control(it.as_ref()));
     let launcher = FakeLauncher::default();
@@ -3366,6 +3367,126 @@ fn fr28_the_hosts_connection_reaches_the_guest_when_it_connects_and_when_it_chan
     assert_eq!(next_body(&mut agent), told(Some(home(4))));
     session.set_connection(None);
     assert_eq!(next_body(&mut agent), told(None));
+}
+
+/// Waits until the session tells its network as `wanted` says, by the bell of its changes.
+fn wait_for_network(
+    session: &Session,
+    wanted: impl Fn(&dsa_host_core::host_api::NetworkStatus) -> bool,
+) -> dsa_host_core::host_api::NetworkStatus {
+    let bell = dsa_host_core::queue::Bell::new();
+    session.ring_on_change(&bell);
+    let mut seen = 0;
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        if let Some(network) = session.network().filter(&wanted) {
+            return network;
+        }
+        bell.wait_until(&mut seen, Some(deadline));
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            session.network()
+        );
+    }
+}
+
+#[test]
+fn fr28_the_network_shown_is_the_hosts_connection_and_its_dns_servers() {
+    use dsa_host_core::connection::{to_control, Carrier, Connection};
+    use dsa_host_core::host_api::NetworkStatus;
+    use dsa_protocol::host_api::types::HostConnectionKind;
+    let by = |carrier, dns: &[&str]| Connection {
+        carrier,
+        ssid: None,
+        bars: None,
+        metered: false,
+        roaming: false,
+        addresses: Vec::new(),
+        mtu: None,
+        proxied: false,
+        dns: dns.iter().map(|it| it.parse().unwrap()).collect(),
+    };
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    assert_eq!(session.network(), None, "the host has not said yet");
+    let wired = by(Carrier::Wired, &["192.0.2.53"]);
+    session.set_connection(Some(wired.clone()));
+    session.windows_shown(true).unwrap();
+    let off = wait_for_network(&session, |_| true);
+    assert_eq!(off.mode, NetworkStatus::OFF, "Android does not run");
+    session.start();
+    let mut agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    assert_eq!(
+        next_body(&mut agent),
+        Body::HostConnection(to_control(Some(&wired)))
+    );
+    let shown = wait_for_network(&session, |it| it.mode == NetworkStatus::HOST);
+    assert_eq!(shown.connection, HostConnectionKind::Wired);
+    assert_eq!(shown.dns_servers, ["192.0.2.53"]);
+
+    // Other servers alone are shown, and are no news to the guest: what it hears next is the
+    // connection after them.
+    session.set_connection(Some(by(Carrier::Wired, &["9.9.9.9", "2001:db8::53"])));
+    let shown = wait_for_network(&session, |it| it.dns_servers.len() == 2);
+    assert_eq!(shown.dns_servers, ["9.9.9.9", "2001:db8::53"]);
+    let wifi = by(Carrier::Wifi, &["9.9.9.9"]);
+    session.set_connection(Some(wifi.clone()));
+    assert_eq!(
+        next_body(&mut agent),
+        Body::HostConnection(to_control(Some(&wifi)))
+    );
+    session.set_connection(None);
+    let shown = wait_for_network(&session, |it| it.connection == HostConnectionKind::None);
+    assert!(shown.dns_servers.is_empty());
+}
+
+#[test]
+fn fr28_the_listening_ports_shown_follow_the_kernel_and_end_with_it() {
+    use dsa_host_core::connection::{Carrier, Connection};
+    use dsa_protocol::host_api::types::ListeningPort;
+    use dsa_protocol::listening_ports::{tell, Latest};
+    use dsa_transport::Connector;
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    session.set_connection(Some(Connection {
+        carrier: Carrier::Wired,
+        ssid: None,
+        bars: None,
+        metered: false,
+        roaming: false,
+        addresses: Vec::new(),
+        mtu: None,
+        proxied: false,
+        dns: Vec::new(),
+    }));
+    let (listener, mut kernel) = memory::pair();
+    session.serve_listening_ports(Box::new(listener), "dsa-host test");
+    session.windows_shown(true).unwrap();
+    session.start();
+    let _agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+
+    let latest = Latest::default();
+    let connection = kernel.connect(WAIT).unwrap();
+    let news = latest.clone();
+    let telling =
+        thread::spawn(move || tell(connection, "dsa-host test", &news, &|line| panic!("{line}")));
+    let app = |port| ListeningPort { port, uid: 10_123 };
+    // adbd's own port is Android's, not an app's.
+    let system = ListeningPort {
+        port: 5555,
+        uid: 2000,
+    };
+    latest.set(vec![app(9090), system, app(8080)]);
+    wait_for_network(&session, |it| it.listening_ports == [8080, 9090]);
+    latest.set(vec![app(9090)]);
+    wait_for_network(&session, |it| it.listening_ports == [9090]);
+    // The kernel's process ends.
+    latest.end();
+    telling.join().unwrap();
+    wait_for_network(&session, |it| it.listening_ports.is_empty());
 }
 
 fn display_refresh(hz: u32) -> Body {

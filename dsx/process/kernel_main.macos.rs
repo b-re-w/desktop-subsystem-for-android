@@ -3,7 +3,8 @@
 //!
 //! `--guest-name` is what the log calls the guest, `--product-name` the name the camera's and the
 //! microphone's prompts show, and `--app-audio` the Unix socket of the host's service that says
-//! which app each output of the guest's sound plays.
+//! which app each output of the guest's sound plays. `--listening-ports` is the Unix socket of the
+//! service that is told where the guest's programs listen for connections.
 //!
 //! Whoever measures the guest's memory sends this process `SIGUSR1`.
 
@@ -14,10 +15,16 @@ use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::path::Path;
 
 /// The options that name what the devices show.
-pub const NAME_OPTIONS: &[&str] = &["--guest-name", "--product-name", "--app-audio"];
+pub const NAME_OPTIONS: &[&str] = &[
+    "--guest-name",
+    "--product-name",
+    "--app-audio",
+    "--listening-ports",
+];
 
 /// How the usage line writes them.
-pub const NAME_USAGE: &str = "[--guest-name <name>] [--product-name <name>] [--app-audio <socket>]";
+pub const NAME_USAGE: &str = "[--guest-name <name>] [--product-name <name>] \
+                              [--app-audio <socket>] [--listening-ports <socket>]";
 
 /// The signal that asks for the guest's memory.
 const ASKED: libc::c_int = libc::SIGUSR1;
@@ -38,6 +45,11 @@ pub fn prepare() {
     }
 }
 
+/// A connection to the host's service at `place`, in the protocol's frames.
+pub fn connect_service(place: &str) -> std::io::Result<Box<dyn dsx_transport::Connection>> {
+    crate::devices::connect_service(place)
+}
+
 /// The names before any option.
 pub fn names() -> Names {
     Names::default()
@@ -49,6 +61,7 @@ pub fn name_option(names: &mut Names, option: &str, value: OsString) -> Option<(
     match option {
         "--guest-name" => names.guest = value,
         "--product-name" => names.product = value,
+        "--listening-ports" => names.listening_ports = Some(value),
         _ => names.app_audio = Some(value),
     }
     Some(())
@@ -64,6 +77,9 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
     ];
     if let Some(place) = &names.app_audio {
         given.extend(["--app-audio".to_owned(), place.clone()]);
+    }
+    if let Some(place) = &names.listening_ports {
+        given.extend(["--listening-ports".to_owned(), place.clone()]);
     }
     given
 }

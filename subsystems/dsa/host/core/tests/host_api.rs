@@ -166,7 +166,7 @@ fn fr28_advanced_networking_is_the_users_and_the_network_is_reported_with_the_se
             dns_servers: vec!["172.28.0.1".into()],
             gateway: "172.28.0.1".into(),
             problem: None,
-            dns_resolver: String::new(),
+            ..NetworkStatus::default()
         })
     });
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
@@ -211,6 +211,71 @@ fn fr28_advanced_networking_is_the_users_and_the_network_is_reported_with_the_se
             .mode,
         NetworkStatus::OFF
     );
+}
+
+/// The host's network as the settings report it, for an Android whose apps are on it.
+fn on_the_hosts_network() -> dsa_host_core::host_api::NetworkStatus {
+    use dsa_host_core::host_api::NetworkStatus;
+    NetworkStatus {
+        mode: NetworkStatus::HOST.into(),
+        dns_servers: vec!["192.168.0.1".into(), "2001:db8::53".into()],
+        connection: dsa_protocol::host_api::types::HostConnectionKind::Wifi,
+        listening_ports: vec![8080, 9090],
+        ..NetworkStatus::default()
+    }
+}
+
+#[test]
+fn fr28_the_settings_report_the_connection_dns_and_listening_ports_and_say_when_they_change() {
+    use dsa_host_core::host_api::{HostApiService, NetworkStatus, ServiceFacts, StatusNews};
+    use dsa_protocol::host_api::types::HostConnectionKind;
+    let (listener, connector) = local::pair();
+    let androids = Arc::new(FakeAndroids::default());
+    let alices = androids.of("alice").unwrap();
+    alices.set_network(on_the_hosts_network());
+    // No network service of the platform's: the apps are on the host's own network.
+    let service = HostApiService::new(androids, "test service")
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
+        .with_settings(
+            Arc::new(dsa_host_core::settings::MemorySettings::default()),
+            ServiceFacts::default(),
+        );
+    let _service = RunningService::start_service(Box::new(listener), service);
+    let connect = || {
+        HostApiClient::connect(&mut AsAdmin(connector.clone(), "alice", false), "a", WAIT).unwrap()
+    };
+    let mut alice = connect();
+    let mut network = || {
+        let report = alice.settings(&dsa_host_core::android_api::SETTINGS_WIRE);
+        report.unwrap().network.unwrap()
+    };
+    assert_eq!(network(), on_the_hosts_network());
+
+    let mut news = connect().watch_status().unwrap();
+    assert!(matches!(news.next(WAIT), Ok(Some(StatusNews::Status(_)))));
+    // Each of the three alone is news, and is reported then.
+    let changes = [
+        NetworkStatus {
+            connection: HostConnectionKind::Wired,
+            ..on_the_hosts_network()
+        },
+        NetworkStatus {
+            dns_servers: vec!["9.9.9.9".into()],
+            ..on_the_hosts_network()
+        },
+        NetworkStatus {
+            listening_ports: vec![9090],
+            ..on_the_hosts_network()
+        },
+    ];
+    for change in changes {
+        alices.set_network(change.clone());
+        assert!(matches!(
+            news.next(WAIT),
+            Ok(Some(StatusNews::SettingsChanged))
+        ));
+        assert_eq!(network(), change);
+    }
 }
 
 #[test]

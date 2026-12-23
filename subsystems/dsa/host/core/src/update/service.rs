@@ -1271,6 +1271,10 @@ impl UserGuest for UpdatingAndroid {
         UserGuest::fixed_graphics_memory(&*self.session)
     }
 
+    fn network(&self) -> Option<crate::host_api::NetworkStatus> {
+        UserGuest::network(&*self.session)
+    }
+
     fn dns_answered_by_host(&self) -> Option<bool> {
         UserGuest::dns_answered_by_host(&*self.session)
     }

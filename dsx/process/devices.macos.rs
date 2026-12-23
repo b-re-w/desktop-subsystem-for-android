@@ -37,6 +37,9 @@ pub struct Names {
     /// The Unix socket of the host's service that says which app each output of the guest's
     /// sound plays; without it every app plays as one.
     pub app_audio: Option<String>,
+    /// The Unix socket of the host's service that is told where the guest's programs listen for
+    /// connections.
+    pub listening_ports: Option<String>,
 }
 
 impl Default for Names {
@@ -45,6 +48,7 @@ impl Default for Names {
             guest: "the guest".to_owned(),
             product: "Desktop Subsystem".to_owned(),
             app_audio: None,
+            listening_ports: None,
         }
     }
 }
@@ -111,7 +115,7 @@ pub(super) fn serve(
 }
 
 /// A connection to the host's service over its Unix socket at `place`, in the protocol's frames.
-fn connect_service(place: &str) -> io::Result<Box<dyn Connection>> {
+pub(crate) fn connect_service(place: &str) -> io::Result<Box<dyn Connection>> {
     let stream = UnixStream::connect(place)?;
     Ok(Box::new(FramedConnection::new(UnixSocket(stream))))
 }

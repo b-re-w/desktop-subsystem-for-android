@@ -64,8 +64,8 @@ pub use dsx_api::client::{
 pub(crate) use dsx_api::service::error;
 use dsx_api::service::Outbox;
 pub use dsx_api::service::{
-    unknown_request, GuestSettingsWire, NetworkSource, NetworkStatus, NoGuestSettings,
-    ServiceFacts, ServiceSettings, UpdateProgram,
+    unknown_request, GuestSettingsWire, HostConnectionKind, NetworkSource, NetworkStatus,
+    NoGuestSettings, ServiceFacts, ServiceSettings, UpdateProgram,
 };
 use dsx_api::tasks::{shortcut_from_wire, shortcut_to_wire, GuestApp};
 // The service end of the local API is the shared core's, whatever the guest; DSA's guest is
@@ -547,6 +547,10 @@ impl UserGuest for Session {
 
     fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
         Session::fixed_graphics_memory(self)
+    }
+
+    fn network(&self) -> Option<NetworkStatus> {
+        Session::network(self)
     }
 
     fn dns_answered_by_host(&self) -> Option<bool> {

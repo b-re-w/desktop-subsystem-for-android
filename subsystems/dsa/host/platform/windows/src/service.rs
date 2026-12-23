@@ -539,6 +539,12 @@ fn serve_android(
             .flatten()
         }),
     );
+    // The network page shows where Android's apps listen, which the kernel's process says.
+    let ports = served_as(
+        crate::kernel_process::LISTENING_PORTS,
+        guest_address::Form::Messages,
+    );
+    session.serve_listening_ports(Box::new(ports), build);
     // The kernel's process says, when the user's memory is counted, where it and the guest's
     // processes show memory they share, so each such page is counted once.
     let views = served_as(

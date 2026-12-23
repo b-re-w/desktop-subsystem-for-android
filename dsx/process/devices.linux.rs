@@ -57,6 +57,9 @@ pub struct Names {
     /// The Unix socket of the host's service that says which app each output of the guest's
     /// sound plays, and takes the volumes the user sets; without it every app plays as one.
     pub app_audio: Option<String>,
+    /// The Unix socket of the host's service that is told where the guest's programs listen for
+    /// connections.
+    pub listening_ports: Option<String>,
     /// The icon theme folder the apps' icons are installed in (`<folder>/<size>x<size>/apps`),
     /// whose icons the apps' lines show.
     pub app_programs: Option<PathBuf>,
@@ -73,6 +76,7 @@ impl Default for Names {
             sound_identity: "dsx".to_owned(),
             app_prefix: "dsx.".to_owned(),
             app_audio: None,
+            listening_ports: None,
             app_programs: None,
             sensor_buffers: None,
         }
@@ -183,7 +187,7 @@ pub(super) fn serve(
 }
 
 /// A connection to the host's service over its Unix socket at `place`, in the protocol's frames.
-fn connect_service(place: &str) -> io::Result<Box<dyn Connection>> {
+pub(crate) fn connect_service(place: &str) -> io::Result<Box<dyn Connection>> {
     let stream = UnixStream::connect(place)?;
     Ok(Box::new(FramedConnection::new(UnixSocket(stream))))
 }

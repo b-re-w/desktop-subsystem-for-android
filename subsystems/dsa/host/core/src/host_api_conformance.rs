@@ -82,6 +82,7 @@ pub struct FakeGuest<P> {
     state: Mutex<SessionState>,
     /// Rung at each change of `state`.
     state_bells: crate::queue::Bells,
+    network: Mutex<Option<crate::host_api::NetworkStatus>>,
     /// Rung after it takes something a test waits for ([`FakeGuest::ring_when_told`]).
     /// Shared with the ends of its accessibility watches, which ring it from the service's
     /// thread.
@@ -256,6 +257,13 @@ impl<P: Send + Sync + 'static> FakeGuest<P> {
         }
         *now = state;
         drop(now);
+        self.state_bells.ring();
+    }
+
+    /// Has the guest be on the host's network as `network` says, and rings the watches of the
+    /// status, as a session does when the host's network changes.
+    pub fn set_network(&self, network: crate::host_api::NetworkStatus) {
+        *self.network.lock().unwrap() = Some(network);
         self.state_bells.ring();
     }
 
@@ -467,6 +475,7 @@ impl<P: Default> FakeGuest<P> {
         FakeGuest {
             state: Mutex::new(SessionState::Stopped),
             state_bells: crate::queue::Bells::default(),
+            network: Mutex::new(None),
             told_bells: Arc::default(),
             state_looks: Mutex::new(0),
             tasks: Mutex::new((TaskTable::new(), Vec::new())),
@@ -695,6 +704,10 @@ impl<P: Send + Sync + 'static> UserGuest for FakeGuest<P> {
 
     fn image_auto_restart(&self, on: bool) {
         self.image_auto_restart.lock().unwrap().push(on);
+    }
+
+    fn network(&self) -> Option<crate::host_api::NetworkStatus> {
+        self.network.lock().unwrap().clone()
     }
 
     fn dns_answered_by_host(&self) -> Option<bool> {

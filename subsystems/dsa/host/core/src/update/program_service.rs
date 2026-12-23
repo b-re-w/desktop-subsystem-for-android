@@ -1301,6 +1301,10 @@ impl UserGuest for WithProgramStatus {
         self.android.fixed_graphics_memory()
     }
 
+    fn network(&self) -> Option<crate::host_api::NetworkStatus> {
+        self.android.network()
+    }
+
     fn dns_answered_by_host(&self) -> Option<bool> {
         self.android.dns_answered_by_host()
     }

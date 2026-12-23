@@ -233,7 +233,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     use dsa_host_unix::kernel_link::{place, KernelLinkListener};
     use dsa_host_unix::kernel_process::{
         links, names, KernelBoot, KernelLauncher, KernelSetup, KernelShares, APP_AUDIO,
-        SERVICE_DEVICES,
+        LISTENING_PORTS, SERVICE_DEVICES,
     };
     let (config, user) = (&shared.config, &shared.user);
     let process = config.kernel_process()?;
@@ -423,6 +423,8 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     // The kernel's process plays each app's sound as that app, and hears from here which app
     // each output plays.
     session.serve_app_audio_player(take(APP_AUDIO), build);
+    // The network page shows where Android's apps listen, which the kernel's process says.
+    session.serve_listening_ports(take(LISTENING_PORTS), build);
     let prompt = administrator_prompt(user);
     Ok(serve_user(Arc::new(session), shared, name, prompt))
 }

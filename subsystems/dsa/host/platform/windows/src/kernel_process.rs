@@ -89,6 +89,10 @@ const LINK_MEMORY: [(&str, &str); 2] =
 /// user sets there.
 pub const APP_AUDIO: &str = "app-audio";
 
+/// The service's channel to the kernel's process that says where Android's apps listen for
+/// connections, each time that changes.
+pub const LISTENING_PORTS: &str = "listening-ports";
+
 /// Where the kernel's process asks the service for the files of the user's shared folders.
 const SHARES: &str = "shares";
 
@@ -333,6 +337,10 @@ fn arguments(
         (
             "--app-audio",
             crate::pipe::pipe_path(&pipe_name(id, APP_AUDIO)),
+        ),
+        (
+            "--listening-ports",
+            crate::pipe::pipe_path(&pipe_name(id, LISTENING_PORTS)),
         ),
         // Where the memory the guest's processes share is shown, asked when memory is counted.
         (

@@ -47,17 +47,26 @@ use crate::kernel_link::{place, Form, KernelProcess};
 pub const KERNEL_CONTAINER: &str = "dsa-kernel";
 
 /// What the service itself serves, each as a device of the guest, and in which form.
-pub const SERVICE_DEVICES: [(&str, Form); 5] = [
+pub const SERVICE_DEVICES: [(&str, Form); 6] = [
     (device::CONTROL, Form::Messages),
     (device::LOG, Form::Messages),
     (device::KEYMINT, Form::Messages),
     (device::ADB, Form::Bytes),
     (APP_AUDIO, Form::Messages),
+    (LISTENING_PORTS, Form::Messages),
 ];
 
 /// The service's channel to the kernel's process that says which app each output of Android's
 /// sound plays, and takes the volumes the user sets.
 pub const APP_AUDIO: &str = "app-audio";
+
+/// The service's channel to the kernel's process that says where Android's apps listen for
+/// connections, each time that changes.
+pub const LISTENING_PORTS: &str = "listening-ports";
+
+/// Those of [`SERVICE_DEVICES`] that the kernel's process itself connects to: a name it is given,
+/// not a device of the guest.
+const CHANNELS: [&str; 2] = [APP_AUDIO, LISTENING_PORTS];
 
 /// The renderer's devices of the guest, with the port a VM's guest reaches each on.
 pub const GRAPHICS_DEVICES: [(&str, u32); 2] = [
@@ -310,8 +319,7 @@ pub fn links(
         memory,
     };
     let service = (SERVICE_DEVICES.iter())
-        // The sound of each app is a name the kernel is given, not a device of the guest.
-        .filter(|(device, _)| *device != APP_AUDIO)
+        .filter(|(device, _)| !CHANNELS.contains(device))
         .map(|&(device, _)| link(device, place(service, device), by_service, None));
     let graphics = (GRAPHICS_DEVICES.iter())
         .map(|&(device, port)| link(device, graphics(device, port), false, None));
@@ -329,6 +337,10 @@ pub fn names(service: &Path) -> Vec<(&'static str, String)> {
         (
             "--app-audio",
             place(service, APP_AUDIO).display().to_string(),
+        ),
+        (
+            "--listening-ports",
+            place(service, LISTENING_PORTS).display().to_string(),
         ),
     ]
 }
@@ -717,8 +729,14 @@ mod tests {
                 ("/u/vsock/print.sock", "read")
             ]
         );
-        // The sound of each app is a name the kernel is given, not a device of the guest.
-        assert!(links.iter().all(|link| link.device != APP_AUDIO));
+        // What the kernel's process connects to itself is a name it is given, not a device of
+        // the guest.
+        assert!(links.iter().all(|link| !CHANNELS.contains(&link.device)));
+        let names = names(Path::new("/s"));
+        assert!(names
+            .iter()
+            .any(|(option, place)| *option == "--listening-ports"
+                && place.contains("listening-ports")));
         assert!(links.iter().all(|link| !link.by_service));
     }
 

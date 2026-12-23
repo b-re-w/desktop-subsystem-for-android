@@ -199,6 +199,7 @@ use dsx_hal::connection::Connection as HostConnection;
 
 mod dns_port;
 mod host_services;
+mod network_now;
 mod power_off;
 pub use host_services::{KeyMintKeyState, RestoreOutcome};
 
@@ -1069,6 +1070,8 @@ struct Shared {
     subscribers: Mutex<Vec<Sender<SessionEvent>>>,
     /// Rung at every change of state ([`Session::ring_on_change`]).
     state_bells: crate::queue::Bells,
+    /// The host's network as the guest is on it ([`Session::network`]).
+    network_now: Mutex<network_now::NetworkNow>,
     /// Rung at each change the memory report shows besides the state: a new report of the
     /// guest's memory, the VM's memory set anew, a task opening or ending
     /// ([`Session::ring_on_memory_change`]).
@@ -2138,6 +2141,7 @@ impl Session {
             changed: Condvar::new(),
             subscribers: Mutex::new(Vec::new()),
             state_bells: crate::queue::Bells::default(),
+            network_now: Mutex::default(),
             memory_bells: crate::queue::Bells::default(),
             tasks: Mutex::new(TaskHub::default()),
             installed_keeper: Mutex::new(None),
@@ -7736,7 +7740,15 @@ impl Worker {
         if self.connection.as_ref() == Some(&connection) {
             return;
         }
+        self.shared.connection_is(connection.as_ref());
+        // What only the host's side shows is no news to the guest.
+        let told = (self.connection.as_ref())
+            .map(|before| dsx_hal::connection::to_control(before.as_ref()));
+        let same = told == Some(dsx_hal::connection::to_control(connection.as_ref()));
         self.connection = Some(connection);
+        if same {
+            return;
+        }
         match self.state() {
             SessionState::Starting
             | SessionState::Stalled

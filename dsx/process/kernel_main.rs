@@ -254,8 +254,9 @@ struct Reaches<'a> {
     first_files: Option<&'a Path>,
     /// What the devices read of the host's ([`host::read_by_devices`]).
     devices: Option<&'a Path>,
-    /// Where the host's program that says which app each output plays answers.
-    app_audio: Option<&'a str>,
+    /// Where the host's service answers that says which app each output plays, and that is told
+    /// where the guest's programs listen.
+    services: [Option<&'a str>; 2],
     /// Where the host's program that offers folders answers, and who runs it.
     offered: Option<(&'a str, Keeper)>,
 }
@@ -273,7 +274,7 @@ fn inside(
         guest_program,
         first_files,
         devices,
-        app_audio,
+        services,
         offered,
     } = reaches;
     use crate::contain::Container;
@@ -307,7 +308,7 @@ fn inside(
     let folders: Vec<_> = programs.clone().chain(shared_paths.clone()).collect();
     let places: Vec<&str> = (links.iter().map(|link| link.place.as_str()))
         .chain(offered.map(|(place, _)| place))
-        .chain(app_audio)
+        .chain(services.into_iter().flatten())
         .collect();
     let container = Container::open(name)?;
     // The run inside starts the same guest program, wherever it is.
@@ -388,6 +389,41 @@ fn memory_views(guests: &crate::guests::Guests) -> dsx_protocol::host_api::types
     MemoryViews { processes }
 }
 
+/// Tells the service at `place` where the guest's programs listen for connections: what the
+/// returned function is given, now and each time it changed. It runs on a thread of the kernel's,
+/// so it only leaves the news for a thread that sleeps until there is any.
+fn tell_listening_ports(place: String, build: String) -> Option<dsx_kernel::listens::Told> {
+    use dsx_protocol::host_api::types::ListeningPort;
+    use dsx_protocol::listening_ports::{tell, Latest};
+    let latest = Latest::default();
+    let news = latest.clone();
+    let log = |line: &str| eprintln!("{line}");
+    let spawned = std::thread::Builder::new()
+        .name("kernel listening ports".into())
+        .stack_size(256 << 10)
+        .spawn(move || match host::connect_service(&place) {
+            Ok(connection) => tell(connection, &build, &news, &log),
+            Err(why) => log(&format!(
+                "listening ports: the service cannot be reached, so it does not show where the \
+                 guest's programs listen: {why}"
+            )),
+        });
+    if let Err(why) = spawned {
+        log(&format!("listening ports: no thread to tell them: {why}"));
+        return None;
+    }
+    Some(Box::new(move |listening| {
+        latest.set(
+            (listening.into_iter())
+                .map(|one| ListeningPort {
+                    port: one.port.into(),
+                    uid: one.user,
+                })
+                .collect(),
+        )
+    }))
+}
+
 /// The whole life of the kernel's process that `program` names.
 pub fn run(program: &Kernel<'_>) -> ExitCode {
     use crate::guests::Guests;
@@ -450,7 +486,7 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
                 guest_program: &guest_program,
                 first_files: first_files.as_deref().map(Path::new),
                 devices: host::read_by_devices(&names),
-                app_audio: names.app_audio.as_deref(),
+                services: [names.app_audio.as_deref(), names.listening_ports.as_deref()],
                 offered: (offered.as_ref()).map(|(place, keeper)| (place.as_str(), *keeper)),
             },
             path.as_ref(),
@@ -493,6 +529,9 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         key.fill(0);
     }
     let devices = devices::Devices::new();
+    let build = format!("{} {}", program.name, program.version);
+    let listening = (names.listening_ports.clone())
+        .and_then(|place| tell_listening_ports(place, build.clone()));
     let options = Options {
         memory: memory << 20,
         map_range: 1 << 30,
@@ -507,6 +546,7 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         }),
         links,
         served: devices.served(),
+        listening,
         own_addresses: host::own_addresses(),
         first_files,
         // Its other processors may wait for ever for the one that is gone.
@@ -537,7 +577,6 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
             }
         })
         .ok();
-    let build = format!("{} {}", program.name, program.version);
     let views_place = host::memory_views_place(&names);
     devices.serve(&build, names);
     // The guests live as long as the process, as does what tells of their memory.

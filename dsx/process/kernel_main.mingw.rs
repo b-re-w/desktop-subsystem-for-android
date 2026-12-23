@@ -10,7 +10,8 @@
 //! Whoever measures the guest's memory sets the event `Local\dsx-kernel-memory-<process id>`.
 //! `--memory-views` is the pipe of the host's service that asks, when the user's memory is
 //! counted, where this process and the guest's processes show memory they share
-//! ([`answer_memory_views`]).
+//! ([`answer_memory_views`]). `--listening-ports` is the pipe of the host's service that is told
+//! where the guest's programs listen for connections.
 
 use crate::contain::Container;
 use crate::devices::{self, Names};
@@ -23,12 +24,14 @@ pub const NAME_OPTIONS: &[&str] = &[
     "--sound-name",
     "--sound-identity",
     "--app-audio",
+    "--listening-ports",
     "--memory-views",
 ];
 
 /// How the usage line writes them.
 pub const NAME_USAGE: &str = "[--guest-name <name>] [--sound-name <name>] \
                               [--sound-identity <text>] [--app-audio <place>] \
+                              [--listening-ports <place>] \
                               [--memory-views <place>]";
 
 /// The video decoders and the cameras ask a child of this program what this computer has.
@@ -39,6 +42,11 @@ pub fn child_answer(given: &[OsString]) -> Option<String> {
 /// Nothing to set before the process's threads.
 pub fn prepare() {}
 
+/// A connection to the host's service at `place`, in the protocol's frames.
+pub fn connect_service(place: &str) -> std::io::Result<Box<dyn dsx_transport::Connection>> {
+    crate::service_pipe::connect(place)
+}
+
 /// The names before any option.
 pub fn names() -> Names {
     Names {
@@ -46,6 +54,7 @@ pub fn names() -> Names {
         sound: "Guest".to_owned(),
         sound_identity: "dsx".to_owned(),
         app_audio: None,
+        listening_ports: None,
         memory_views: None,
     }
 }
@@ -58,6 +67,7 @@ pub fn name_option(names: &mut Names, option: &str, value: OsString) -> Option<(
         "--sound-name" => names.sound = value,
         "--sound-identity" => names.sound_identity = value,
         "--memory-views" => names.memory_views = Some(value),
+        "--listening-ports" => names.listening_ports = Some(value),
         _ => names.app_audio = Some(value),
     }
     Some(())
@@ -75,6 +85,9 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
     }
     if let Some(place) = &names.app_audio {
         given.extend(["--app-audio".to_owned(), place.clone()]);
+    }
+    if let Some(place) = &names.listening_ports {
+        given.extend(["--listening-ports".to_owned(), place.clone()]);
     }
     if let Some(place) = &names.memory_views {
         given.extend(["--memory-views".to_owned(), place.clone()]);
