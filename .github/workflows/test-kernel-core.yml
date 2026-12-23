@@ -1613,6 +1613,11 @@ jobs:
             echo "the program did not say how long a call took" >&2
             exit 1
           fi
+          # Only this kernel has TUN, so only here does the first program make a VPN.
+          if ! grep -q "init: a VPN app's device carried the app's packets, and its protected socket went to the host" "$RUNNER_TEMP/binder.txt"; then
+            echo "an app's packets did not go through a VPN app's device, or a protected socket did not go to the host" >&2
+            exit 1
+          fi
 
       # The programs and test executables that the build linked are made again by the next run
       # in seconds and are the large part of the folder; the compiled dependencies stay.
