@@ -50,7 +50,7 @@
 //! - [`start_menu`]: a Start menu shortcut for each app installed in the user's Android, which
 //!   Windows search finds (Windows only).
 //! - [`vm_leftovers`]: removing what releases that ran Android in a VM left, as the service
-//!   starts and once Android has booted on the data carried from the VM's disk.
+//!   starts.
 //! - [`ui_language`]: the language DSA's own words are shown in, from the user's Windows
 //!   display language.
 

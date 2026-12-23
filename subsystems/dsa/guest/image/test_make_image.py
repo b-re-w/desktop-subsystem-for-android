@@ -430,11 +430,9 @@ class ImageLayoutTests(unittest.TestCase):
         source = (here.parent / "channeld" / "src" / "data_template.rs").read_text()
         self.assertIn('pub const ON_THE_KERNEL: &str = "kernel";', source)
         self.assertEqual(make_image.DATA_TEMPLATE_JOURNAL_MIB, 128)
-        core = (here.parents[1] / "host" / "core" / "src" / "hosted_boot.rs").read_text()
-        self.assertIn("pub const DATA_JOURNAL_BYTES: u64 = 128 << 20;", core)
 
     def test_nfr9_data_is_grown_to_its_partition_after_it_is_mounted(self):
-        # Android's data carried from a VM's disk keeps the VM's ext4 size in a larger partition,
+        # A new /data is a template smaller than its partition, a user's disk grows with its volume,
         # and fs_mgr grows no file system. Once /data is mounted, a helper asks ext4 to grow
         # online to the partition's end: with the host's numbers in the bootconfig, which it is
         # given (empty when there are none), it leaves /data to the kernel, which grows it as it

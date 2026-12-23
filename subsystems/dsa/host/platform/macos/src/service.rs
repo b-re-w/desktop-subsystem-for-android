@@ -661,7 +661,6 @@ fn create_kernel_android(
         // APFS makes a file sparse as it is made.
         make_sparse: dsa_host_core::kernel_boot::sparse_already,
         volume_bytes: dsa_host_unix::paths::volume_bytes,
-        earlier_vm: None,
     };
     eprintln!("{}", next_boot.verifier.describe_key());
     let (settings, owner) = (Arc::clone(&shared.settings), name.to_string());
