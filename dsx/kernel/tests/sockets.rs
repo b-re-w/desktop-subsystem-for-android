@@ -281,6 +281,35 @@ mod listens {
         assert_eq!(guest.links.state(place), ENDED | BROKEN);
     }
 
+    /// Android has no address of its own to be reached at: whoever listens on every address is
+    /// reached at the computer's, as other devices of its network do.
+    #[test]
+    fn fr28_who_listens_on_every_address_is_reached_at_the_computers_own_on_its_network() {
+        // The address the computer reaches others from; choosing it sends nothing.
+        let from = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        (from.connect("192.0.2.1:9")).expect("the computer has a network");
+        let own = from.local_addr().unwrap().ip();
+        assert!(!own.is_loopback() && !own.is_unspecified());
+        let guest = Guest::new();
+        let anywhere = "0.0.0.0:0".parse().unwrap();
+        let place = guest.links.bind(socket(), anywhere, false).unwrap();
+        guest.links.listen(place, Some(socket()), 8).unwrap();
+        let port = guest.links.here(place).unwrap().port();
+        let mut other = TcpStream::connect((own, port)).unwrap();
+        guest.wait(place, BYTES);
+        let (link, whose) = guest.links.accept(place, Some(socket())).unwrap();
+        // The program sees who connected and at which address, with no address of a middle man.
+        assert_eq!(whose, other.local_addr().unwrap());
+        assert_eq!(guest.links.here(link), Some((own, port).into()));
+        other.write_all(b"hello").unwrap();
+        assert_eq!(guest.receive(link, 5), b"hello");
+        guest.send(link, b"you too");
+        other.set_read_timeout(Some(SOON)).unwrap();
+        let mut back = [0; 7];
+        other.read_exact(&mut back).unwrap();
+        assert_eq!(&back, b"you too");
+    }
+
     #[test]
     fn fr28_the_ports_the_guests_programs_listen_on_are_told_as_they_change() {
         let mut guest = Guest::new();
