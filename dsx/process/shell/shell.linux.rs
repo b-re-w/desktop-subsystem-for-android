@@ -372,8 +372,9 @@ mod tests {
         }
     }
 
-    /// Waits until the shell wrote `what`.
-    fn until(hears: &Receiver<Said>, what: &str) {
+    /// Waits until the shell wrote `what`, and gives all it wrote until then. What came together
+    /// with it is in there too, and is not heard again.
+    fn until(hears: &Receiver<Said>, what: &str) -> String {
         let mut wrote = String::new();
         while !wrote.contains(what) {
             match hears.recv().unwrap() {
@@ -381,6 +382,7 @@ mod tests {
                 Said::Exited(code) => panic!("ended with {code} after {wrote:?}"),
             }
         }
+        wrote
     }
 
     #[test]
@@ -414,8 +416,8 @@ mod tests {
         let script = "trap 'stty size' WINCH; trap 'echo stopped; exit 3' INT; stty size; \
                       echo ready; while :; do sleep 1; done";
         let (mut shell, hears) = shell(script, Some((40, 132)));
-        until(&hears, "40 132");
-        until(&hears, "ready");
+        let wrote = until(&hears, "ready");
+        assert!(wrote.contains("40 132"), "{wrote:?}");
         shell.resize(50, 100).unwrap();
         until(&hears, "50 100");
         shell.write(&[3], None).unwrap();
