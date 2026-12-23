@@ -9807,6 +9807,7 @@ impl Worker {
             | Some(Body::AddonImageRead(_))
             | Some(Body::GappsQuery(_))
             | Some(Body::GoogleDeviceIdQuery(_))
+            | Some(Body::CheckData(_))
             | Some(Body::NotificationClicked(_))
             | Some(Body::NotificationDismissed(_))
             | Some(Body::NotificationButtonClicked(_))
