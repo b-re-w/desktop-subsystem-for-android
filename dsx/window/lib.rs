@@ -7,6 +7,8 @@
 //!   keys, text input and the pointer lock.
 //! - [`app_windows`]: a user's window settings for each app, and what a task's window does
 //!   with them.
+//! - [`ax`]: what a node of a task's tree is to macOS' accessibility clients, and what their
+//!   actions ask of the guest.
 //! - [`compositor`]: the rules a task window's frames follow on their way to the screen.
 //! - [`drag`]: files and text an app drags out of its window onto the host.
 //! - [`guest_model`]: what one guest gives the window layer, its name, its display's numbers
@@ -64,6 +66,7 @@ pub mod agent_use;
 #[path = "app_window.mingw.rs"]
 pub mod app_window;
 pub mod app_windows;
+pub mod ax;
 pub mod background_apps;
 pub mod compositor;
 pub mod drag;

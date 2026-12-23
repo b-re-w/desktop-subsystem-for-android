@@ -61,6 +61,9 @@
 //! the picture-in-picture windows through XWayland where the desktop has no layer shell.
 //! [`clip_formats`] says which of a desktop's clipboard formats carry text and images.
 
+#[cfg(target_os = "macos")]
+#[path = "compositor/accessibility.macos.rs"]
+pub mod accessibility;
 pub mod aspect;
 #[cfg(windows)]
 #[path = "compositor/background.mingw.rs"]

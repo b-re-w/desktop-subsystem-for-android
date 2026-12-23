@@ -40,6 +40,8 @@ use super::pointer::{
     SUBTYPE_TOUCH,
 };
 use super::text_input::TextInputClient;
+use crate::accessibility::{from_screen, to_screen};
+use crate::compositor::accessibility;
 use crate::compositor::key_map::{self, EditorPointer};
 use crate::compositor::title_bar::{band_hit, double_click_action, BandHit, DoubleClick};
 use crate::objc::{class, ns_string, string_of, CGPoint, CGRect, CGSize, NSRange, NOT_FOUND};
@@ -189,6 +191,49 @@ pub fn task_frame(view: &AnyObject) -> TaskFrame {
         task_size: geometry.task,
         in_client: (0.0, 0.0, geometry.client.0 as f32, geometry.client.1 as f32),
         title_bar: with_state(view, |state| state.band_height).unwrap_or(0) as f32,
+    }
+}
+
+/// Where the view shows the task's `bounds` on the screen, in AppKit's points.
+pub fn screen_frame(view: &AnyObject, bounds: Bounds) -> CGRect {
+    unsafe {
+        let own: CGRect = msg_send![view, bounds];
+        let scale = view_scale(view);
+        let shown = to_screen(bounds, geometry(view), (0, 0));
+        let in_view = CGRect {
+            origin: CGPoint {
+                x: shown.left / scale,
+                // The view's y grows upwards.
+                y: own.size.height - (shown.top + shown.height) / scale,
+            },
+            size: CGSize {
+                width: shown.width / scale,
+                height: shown.height / scale,
+            },
+        };
+        let in_window: CGRect =
+            msg_send![view, convertRect: in_view, toView: std::ptr::null::<AnyObject>()];
+        let window: *mut AnyObject = msg_send![view, window];
+        if window.is_null() {
+            return in_window;
+        }
+        msg_send![window, convertRectToScreen: in_window]
+    }
+}
+
+/// The task's pixel the view shows at `point` of the screen; `None` for a view in no window.
+pub fn task_point(view: &AnyObject, point: CGPoint) -> Option<(i32, i32)> {
+    unsafe {
+        let window: *mut AnyObject = msg_send![view, window];
+        if window.is_null() {
+            return None;
+        }
+        let in_window: CGPoint = msg_send![window, convertPointFromScreen: point];
+        let point: CGPoint =
+            msg_send![view, convertPoint: in_window, fromView: std::ptr::null::<AnyObject>()];
+        let own: CGRect = msg_send![view, bounds];
+        let client = client_pixel((point.x, point.y), own.size.height, view_scale(view));
+        Some(from_screen(client, geometry(view), (0, 0)))
     }
 }
 
@@ -1111,6 +1156,48 @@ unsafe extern "C-unwind" fn perform_drag(this: &AnyObject, _: Sel, info: *mut An
     Bool::new(taken.unwrap_or(false))
 }
 
+// Accessibility: the task's tree, in the view it is shown in.
+
+unsafe extern "C-unwind" fn accessibility_children(this: &AnyObject, _: Sel) -> *mut AnyObject {
+    let mut children = accessibility::view_children(this);
+    // The view's own come after the task's: whatever AppKit would have answered.
+    if let Ok(superclass) = class(c"NSView") {
+        let own: *mut AnyObject = msg_send![super(this, superclass), accessibilityChildren];
+        if !own.is_null() {
+            let count: usize = msg_send![own, count];
+            for at in 0..count {
+                let child: Option<Retained<AnyObject>> = msg_send![own, objectAtIndex: at];
+                children.extend(child);
+            }
+        }
+    }
+    accessibility::array(&children).map_or(std::ptr::null_mut(), Retained::autorelease_return)
+}
+
+unsafe extern "C-unwind" fn accessibility_hit(
+    this: &AnyObject,
+    _: Sel,
+    point: CGPoint,
+) -> *mut AnyObject {
+    if let Some(hit) = accessibility::view_hit(this, point) {
+        return Retained::autorelease_return(hit);
+    }
+    match class(c"NSView") {
+        Ok(superclass) => msg_send![super(this, superclass), accessibilityHitTest: point],
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+unsafe extern "C-unwind" fn accessibility_focus(this: &AnyObject, _: Sel) -> *mut AnyObject {
+    if let Some(focus) = accessibility::view_focus(this) {
+        return Retained::autorelease_return(focus);
+    }
+    match class(c"NSView") {
+        Ok(superclass) => msg_send![super(this, superclass), accessibilityFocusedUIElement],
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
 fn view_class() -> Result<&'static AnyClass, String> {
     static CLASS: OnceLock<Result<&'static AnyClass, String>> = OnceLock::new();
     CLASS
@@ -1234,6 +1321,19 @@ fn view_class() -> Result<&'static AnyClass, String> {
             if let Some(protocol) = AnyProtocol::get(c"NSDraggingSource") {
                 b.add_protocol(protocol);
             }
+
+            b.add_method(
+                sel!(accessibilityChildren),
+                accessibility_children as unsafe extern "C-unwind" fn(_, _) -> _,
+            );
+            b.add_method(
+                sel!(accessibilityHitTest:),
+                accessibility_hit as unsafe extern "C-unwind" fn(_, _, _) -> _,
+            );
+            b.add_method(
+                sel!(accessibilityFocusedUIElement),
+                accessibility_focus as unsafe extern "C-unwind" fn(_, _) -> _,
+            );
             Ok(b.register())
         })
         .clone()

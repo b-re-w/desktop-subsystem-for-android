@@ -14,6 +14,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use crate::accessibility::{Node, Role};
 use crate::compositor::caption::CaptionBand;
 use crate::compositor::display_model::DisplayModel;
 use crate::compositor::dock_menu::DockShortcuts;
@@ -31,6 +32,7 @@ use crate::key_map::MapEnd;
 use crate::key_map_follow::KeyMapFeed;
 use crate::program_names::names;
 use crate::records::AppPlaces;
+use crate::ui_automation::AppTrees;
 use dsx_protocol::window_host::types::{envelope::Body, Attach, FramePresented, WindowCovered};
 use dsx_protocol::window_host::{decode, encode_body};
 use dsx_transport::{Connector, FrameSender};
@@ -401,6 +403,7 @@ fn show(task_id: i32, title: &str, size: (u32, u32), focused: bool) {
                     window.activate();
                 }
                 super::key_map::window_opened(task_id, window.view());
+                super::accessibility::opened(task_id, window.view());
                 state.windows.insert(task_id, window);
             }
             Err(why) => names().log(&format!("the window of task {task_id} did not open: {why}")),
@@ -596,6 +599,7 @@ fn handle(message: ToHost) {
         }),
         ToHost::Close { task_id } => STATE.with(|state| {
             super::key_map::window_closed(task_id);
+            super::accessibility::closed(task_id);
             let mut state = state.borrow_mut();
             state.aspects.remove(&task_id);
             // The app's next window opens on the screen this one closes on.
@@ -1188,6 +1192,10 @@ pub struct MacHostRun {
     pub key_map_model: &'static KeyMapModel,
     /// Listens to the game controllers, once the key maps run.
     pub listen_to_pads: Box<dyn FnOnce()>,
+    /// The way to the tasks' accessibility trees.
+    pub trees: AppTrees,
+    /// The guest's role for an accessibility node.
+    pub node_role: fn(&Node) -> Role,
     /// The app's shortcuts in its Dock menu.
     pub dock_shortcuts: Box<dyn DockShortcuts>,
 }
@@ -1281,6 +1289,11 @@ pub fn run_window_host(host: MacHostRun) -> Result<(), String> {
     });
     watch_screen_parameters();
     watch_reduce_motion();
+    super::accessibility::start(super::accessibility::AxGuest {
+        trees: host.trees,
+        role: host.node_role,
+        tasks: tasks.clone(),
+    });
 
     std::thread::Builder::new()
         .name(names().thread("messages"))
