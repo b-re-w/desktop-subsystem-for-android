@@ -1,0 +1,100 @@
+# The WebAssembly host: what a browser gives it and what it costs.
+#
+# Measures the ways of running an arm64 program in a browser, and the browser's own steps the
+# host is built on, in headless Chrome and Firefox. The programs are in dsx/process/tests/wasm/.
+#
+#   arm64 (builds the arm64 programs and translates them) -> measure (runs everything)
+#
+# elfconv, unkernel, CoreMark and the compilers are fetched inside the jobs at fixed versions
+# and used as they are, only to measure. unkernel's kernel is GPL-2.0: it runs as a separate
+# program and nothing of it is kept.
+
+name: WebAssembly test
+
+on:
+  workflow_dispatch:
+  # Checks (checks.yml) runs it as one of its jobs when asked to.
+  workflow_call:
+
+concurrency:
+  # A run in progress always finishes, and only the newest waiting run stays.
+  group: wasm-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  UNKERNEL_VERSION: 0.3.0-261211-8c60aa6
+  UNKERNEL_INTEGRITY: sha512-jT9F0JIsmmdXmi2217tgIWDaE5HtquEUkrlj8mhFLBdKhTqlXebkZUqVgoavG6YUThvKMOQB9dnZreEOrpn+8g==
+
+jobs:
+  arm64:
+    name: Translate the arm64 programs
+    # elfconv's release is built for this system: its libraries have these versions.
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the tools
+        run: |
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc > /dev/null
+          echo "deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-16 main" | sudo tee /etc/apt/sources.list.d/llvm-16.list
+          bash .github/scripts/ci/apt-update.sh -q
+          sudo apt-get install -y -q llvm-16 libdwarf1 libelf1 binutils gcc
+
+      - name: Build and translate the programs
+        run: bash .github/scripts/wasm/build-measure.sh arm64 out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wasm-arm64-programs
+          path: out
+          retention-days: 5
+
+  measure:
+    name: Measure in the browsers
+    needs: arm64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: wasm-arm64-programs
+          path: out
+
+      - name: Install the tools
+        run: |
+          bash .github/scripts/ci/apt-update.sh -q
+          sudo apt-get install -y -q clang libc6-dev
+
+      - name: Build the programs
+        run: bash .github/scripts/wasm/build-measure.sh x64 out
+
+      - name: Fetch unkernel
+        run: |
+          mkdir -p .scratch/wasm-measure/unkernel
+          cd .scratch/wasm-measure
+          curl -fsSL --retry 5 -o unkernel.tgz "https://registry.npmjs.org/unkernel/-/unkernel-$UNKERNEL_VERSION.tgz"
+          sum="sha512-$(openssl dgst -sha512 -binary unkernel.tgz | base64 -w0)"
+          [ "$sum" = "$UNKERNEL_INTEGRITY" ] || { echo "unkernel is not the expected package: $sum" >&2; exit 1; }
+          tar -xzf unkernel.tgz -C unkernel --strip-components=1
+
+      - name: Measure
+        run: |
+          node dsx/process/tests/wasm/measure.mjs --out out \
+            --unkernel .scratch/wasm-measure/unkernel --results wasm-measurements.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wasm-measurements
+          path: |
+            wasm-measurements.json
+            out/*.checked.txt
+            out/native.arm64.txt
+          if-no-files-found: warn
+          retention-days: 30

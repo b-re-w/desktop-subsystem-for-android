@@ -64,6 +64,11 @@ on:
         type: boolean
         required: false
         default: true
+      wasm:
+        description: "WebAssembly test: measure what a browser gives the WebAssembly host"
+        type: boolean
+        required: false
+        default: false
       installer:
         description: "Installer test: build, install and uninstall the Windows installer"
         type: boolean
@@ -86,11 +91,11 @@ on:
 # this workflow's name (github.workflow is the caller's), so it never waits on this group or
 # on a run of that test started on its own.
 #
-# A run that asks for the core kernel test alone has a group of its own. The architecture is
-# written against that test's output, one run after another, and each of those runs would
-# otherwise wait behind a run of everything, or replace one that waits.
+# A run that asks for the core kernel test alone, or the WebAssembly test alone, has a group of
+# its own. What they test is written against their output, one run after another, and each of
+# those runs would otherwise wait behind a run of everything, or replace one that waits.
 concurrency:
-  group: checks-${{ github.ref }}${{ (inputs.core_kernel && !inputs.test && !inputs.graphics && !inputs.image && !inputs.kernel && !inputs.installer && !inputs.linux_package && !inputs.macos_package) && '-core-kernel' || '' }}
+  group: checks-${{ github.ref }}${{ (inputs.core_kernel && !inputs.test && !inputs.graphics && !inputs.image && !inputs.kernel && !inputs.installer && !inputs.linux_package && !inputs.macos_package && !inputs.wasm) && '-core-kernel' || (inputs.wasm && !inputs.core_kernel && !inputs.test && !inputs.graphics && !inputs.image && !inputs.kernel && !inputs.installer && !inputs.linux_package && !inputs.macos_package) && '-wasm' || '' }}
   cancel-in-progress: false
 
 permissions:
@@ -150,6 +155,13 @@ jobs:
       contents: read
     uses: ./.github/workflows/test-kernel-core.yml
 
+  wasm:
+    name: Run the WebAssembly test
+    if: inputs.wasm
+    permissions:
+      contents: read
+    uses: ./.github/workflows/test-wasm.yml
+
   installer:
     name: Run the installer test
     if: inputs.installer
@@ -197,7 +209,7 @@ jobs:
   result:
     name: Report the checks result
     if: always()
-    needs: [test, graphics, image, kernel, core-kernel, installer, real-installer, linux-package, macos-package]
+    needs: [test, graphics, image, kernel, core-kernel, wasm, installer, real-installer, linux-package, macos-package]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
