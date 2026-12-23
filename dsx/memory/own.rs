@@ -89,6 +89,11 @@ impl Own {
         self.check(at, len);
         self.host.decommit(at as usize, len as usize)
     }
+
+    /// Gives the host back every page there is, whoever put it there. The addresses stay.
+    pub(crate) fn empty(&self) -> Result<()> {
+        self.drop_pages(0, self.len)
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -127,6 +132,11 @@ impl Own {
     pub(crate) fn drop_pages(&self, at: u64, len: u64) -> Result<()> {
         self.check(at, len);
         self.host.decommit(at as usize, len as usize)
+    }
+
+    /// Gives the host back every page there is. The places stay, and the entry with them.
+    pub(crate) fn empty(&self) -> Result<()> {
+        self.host.empty()
     }
 }
 

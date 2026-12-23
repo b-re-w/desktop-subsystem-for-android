@@ -57,10 +57,11 @@ fn shown(view: &View, key: ViewKey) -> Memory {
 /// What is attached to one compartment, and from where.
 pub struct AddressSpace {
     pool: Arc<Pool>,
-    // The process's own pages, once it has one.
+    // The process's own pages. Where the kernel's process reaches them, they are here from the
+    // start and stay when the process goes on with another program: the kernel may have put a
+    // page there that this process was told nothing of yet. `None` only where nobody else
+    // reaches them, until the process has its first: no place holds anything then.
     own: Option<Own>,
-    // Where the kernel's process reserved the addresses for them, if it did.
-    own_at: Option<u64>,
     // By guest address, the ranges that are attached now.
     runs: Runs,
     // The views of files that pages are attached from, each with how many.
@@ -93,17 +94,23 @@ impl OwnPages {
 impl AddressSpace {
     /// An empty address space over `pool`.
     pub fn new(pool: Arc<Pool>) -> Self {
-        Self::with_own(pool, None)
+        Self::over(pool, None)
     }
 
     /// An empty address space over `pool`, whose own pages are at `own_at` when the kernel's
     /// process reserved addresses for them there ([`crate::Peer::reserve`]), as many as the pool
-    /// has bytes. It reads and writes them there for the kernel.
+    /// has bytes. It reads and writes them there for the kernel, also before this address space
+    /// was told of any.
+    #[cfg(windows)]
     pub fn with_own(pool: Arc<Pool>, own_at: Option<u64>) -> Self {
+        let own = own_at.map(|at| Own::given(at, pool.len()));
+        Self::over(pool, own)
+    }
+
+    fn over(pool: Arc<Pool>, own: Option<Own>) -> Self {
         Self {
             pool,
-            own: None,
-            own_at,
+            own,
             runs: Runs::default(),
             views: BTreeMap::new(),
             dropped: false,
@@ -336,6 +343,9 @@ impl AddressSpace {
                     own,
                 } => self.home(to, guest, pages, at, own)?,
                 Change::Drop { pages, own: at, .. } => {
+                    // The page may be one the kernel put there and never mapped: a copy for this
+                    // process that turned out not to be needed. With no places made yet, nobody
+                    // put one there.
                     if let Some(own) = &self.own {
                         own.drop_pages(at, pages * PAGE)?;
                         self.dropped = true;
@@ -483,11 +493,7 @@ impl AddressSpace {
     fn own_pages(&mut self) -> std::io::Result<&Own> {
         Ok(match &mut self.own {
             Some(own) => own,
-            none => none.insert(match self.own_at {
-                #[cfg(windows)]
-                Some(at) => Own::given(at, self.pool.len()),
-                _ => Own::beside(self.pool.len())?,
-            }),
+            none => none.insert(Own::beside(self.pool.len())?),
         })
     }
 
@@ -495,9 +501,7 @@ impl AddressSpace {
     /// them before it had the pool, to hand the kernel's process their entry for it.
     #[cfg(target_os = "macos")]
     pub fn with_own_pages(pool: Arc<Pool>, own: OwnPages) -> Self {
-        let mut space = Self::new(pool);
-        space.own = Some(own.0);
-        space
+        Self::over(pool, Some(own.0))
     }
 
     /// Attaches what of `wanted` is not at `guest` yet.
@@ -600,7 +604,9 @@ impl AddressSpace {
         Ok(())
     }
 
-    /// Detaches everything from the compartment `to`. The process's own pages are gone with it.
+    /// Detaches everything from the compartment `to`. The process's own pages are gone with it,
+    /// also those it was never told of. Their places stay the same ones: the kernel's process
+    /// goes on reading and writing the pages of the next program there.
     pub fn clear<T: Attach>(&mut self, to: &T) -> Result<(), T::Error> {
         let attached = self.runs.take_all();
         for (&start, run) in &attached {
@@ -616,8 +622,9 @@ impl AddressSpace {
         for (key, (view, _)) in std::mem::take(&mut self.views) {
             to.release(shown(&view, key))?;
         }
-        if let Some(own) = self.own.take() {
+        if let Some(own) = &self.own {
             to.release(own.memory())?;
+            own.empty()?;
         }
         Ok(())
     }
@@ -640,5 +647,71 @@ impl AddressSpace {
             self.count(piece, false);
         }
         pieces
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use crate::{mach, Access};
+    use std::io::Result;
+
+    /// A compartment that no code runs in.
+    struct Still;
+
+    impl Attach for Still {
+        type Error = std::io::Error;
+
+        unsafe fn attach(&self, _: u64, _: Memory, _: u64, _: u64, _: Access) -> Result<()> {
+            Ok(())
+        }
+
+        fn detach(&self, _: u64, _: u64) -> Result<()> {
+            Ok(())
+        }
+
+        fn settle(&self) -> Result<()> {
+            Ok(())
+        }
+
+        fn release(&self, _: Memory) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The kernel's process maps the entry of a process's own pages once. The next program's
+    /// pages are in it too, and nothing of the first program's is.
+    #[test]
+    fn fr44_the_kernel_reaches_the_own_pages_of_the_next_program_too() {
+        let pool = Arc::new(Pool::create(64 * PAGE).unwrap());
+        let own = OwnPages::new(pool.len()).unwrap();
+        let access = mach::VM_PROT_READ | mach::VM_PROT_WRITE;
+        let kernel = mach::map_anywhere(own.entry(), 0, pool.len(), access).unwrap();
+        // SAFETY: inside the mapping made above, which stays for the test.
+        let seen = |at: u64| unsafe { kernel.add(at as usize).read_volatile() };
+        let mut space = AddressSpace::with_own_pages(pool, own);
+        let map = Change::MapOwn {
+            guest: 0x40_0000,
+            pages: 5,
+            at: 9 * PAGE,
+            own: 0,
+            access: Access::READ_WRITE,
+        };
+        let place = |space: &AddressSpace, at: u64| space.own.as_ref().unwrap().address(at);
+        space.apply(&Still, [map]).unwrap();
+        for page in 0..5 {
+            // SAFETY: the page is there, and only the test uses it.
+            unsafe { place(&space, page * PAGE).write_volatile(7) };
+            assert_eq!(seen(page * PAGE), 7);
+        }
+
+        space.clear(&Still).unwrap();
+        for page in 0..5 {
+            assert_eq!(seen(page * PAGE), 0, "a page of the program before");
+        }
+        space.apply(&Still, [map]).unwrap();
+        // SAFETY: as above.
+        unsafe { place(&space, 4 * PAGE).write_volatile(9) };
+        assert_eq!(seen(4 * PAGE), 9, "the kernel reads another memory");
     }
 }
