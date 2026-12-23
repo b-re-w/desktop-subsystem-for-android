@@ -308,6 +308,7 @@
 .equ	SYS_symlinkat, 36
 .equ	SYS_umount2, 39
 .equ	SYS_mount, 40
+.equ	SYS_fstatfs, 44
 .equ	SYS_ftruncate, 46
 .equ	SYS_fallocate, 47
 .equ	SYS_faccessat, 48
@@ -6436,6 +6437,12 @@ checks_38:
 	call_kernel openat
 	tbnz	x0, #63, data_failed
 	str_at	x0, data_fd
+	/* The kernel looks at the host's disk here, and has the ext4 grow to it when it is to. */
+	addr	x1, text
+	DATA_STEP
+	call_kernel fstatfs
+	cbnz	x0, data_failed
+	ldr_at	x0, data_fd
 	/* The key, which the folder is encrypted with: the same each time the kernel runs. */
 	ldr	x1, =ADD_KEY
 	addr	x2, add_key

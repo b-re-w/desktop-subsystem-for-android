@@ -19,6 +19,8 @@
  *
  * A disk the guest may write is named with hosted_disk_writable= in the same way. It has no DAX:
  * what is written goes to the host's file, and has reached the host's disk when a flush returns.
+ * What hosted_disk_grows=<name> names of these grows while it is used, with its last part, when the
+ * host's volume is larger than it is (hosted_disk_grow()).
  * What the guest says it has no use for any more (a discard) is zeros then, and takes no room on
  * the host's disk. Its file is read and written past the host's cache, in whole pages, so what
  * the kernel's cache has of it is in memory once.
@@ -50,7 +52,10 @@
 
 #include <asm/host.h>
 
+#include <../block/blk.h>
+
 #include "dax-offsets.h"
+#include "grow.h"
 #include "pieces.h"
 #include "places.h"
 
@@ -61,6 +66,8 @@ struct disk {
 	struct pieces pieces;
 	/* The keys of every page (data, tweaks), NULL for a disk the host has no key for. */
 	struct crypto_aes_ctx *cipher;
+	/* Whether it grows with the host's volume. */
+	bool grows;
 	/* The block device's name, for what the kernel's log says of it. */
 	char name[DISK_NAME_LEN];
 };
@@ -359,6 +366,45 @@ static const struct block_device_operations disk_operations = {
 	.submit_bio	= disk_submit,
 };
 
+int hosted_disk_grow(struct block_device *bdev, u64 bytes)
+{
+	struct gendisk *gendisk = bdev->bd_disk;
+	struct disk *disk = gendisk->private_data;
+	static DEFINE_MUTEX(growing);
+	sector_t now, wanted = round_down(bytes, SZ_1M) >> SECTOR_SHIFT;
+	bool grew = false;
+	int error = 0;
+
+	if (gendisk->fops != &disk_operations || !disk->grows)
+		return -ENODEV;
+	mutex_lock(&growing);
+	now = get_capacity(gendisk);
+	if (wanted > now) {
+		error = hosted_host->file_resize(disk->open, wanted << SECTOR_SHIFT);
+		if (error) {
+			pr_err("%s: its file does not grow from %llu to %llu bytes: %d\n", disk->name,
+			       now << SECTOR_SHIFT, wanted << SECTOR_SHIFT, error);
+			goto unlock;
+		}
+		set_capacity_and_notify(gendisk, wanted);
+		now = wanted;
+		grew = true;
+	}
+	/* A part whose disk grew when the part could not is grown now. */
+	if (bdev_is_partition(bdev) && bdev->bd_start_sect + bdev_nr_sectors(bdev) < now) {
+		error = bdev_resize_partition(gendisk, bdev_partno(bdev), bdev->bd_start_sect,
+					      now - bdev->bd_start_sect);
+		if (error)
+			pr_err("%s: its part %u does not grow with it: %d\n", disk->name,
+			       bdev_partno(bdev), error);
+		else
+			grew = true;
+	}
+unlock:
+	mutex_unlock(&growing);
+	return error ?: grew;
+}
+
 /* Opens the file that `path` names: a folder, a '/' and the file's path in it. */
 static int __init file_find(const char *path, unsigned long how, struct hosted_about *about,
 			    unsigned long *open)
@@ -382,7 +428,7 @@ static int __init file_find(const char *path, unsigned long how, struct hosted_a
 }
 
 static int __init disk_add(struct device *parent, const char *name, const char *path,
-			   bool writable)
+			   bool writable, bool grows)
 {
 	struct queue_limits limits = {
 		.physical_block_size	= PAGE_SIZE,
@@ -398,6 +444,7 @@ static int __init disk_add(struct device *parent, const char *name, const char *
 	if (!disk)
 		return -ENOMEM;
 	strscpy(disk->name, name, DISK_NAME_LEN);
+	disk->grows = grows;
 	error = file_find(path,
 			  writable ? HOSTED_READ | HOSTED_WRITE | HOSTED_DIRECT : HOSTED_READ, &about,
 			  &disk->open);
@@ -495,6 +542,16 @@ static int __init writable_ask(char *text)
 }
 __setup("hosted_disk_writable=", writable_ask);
 
+/* The writable disk that grows with the host's volume. */
+static char *grows __initdata;
+
+static int __init grows_ask(char *text)
+{
+	grows = text;
+	return 1;
+}
+__setup("hosted_disk_grows=", grows_ask);
+
 static int __init disks_init(void)
 {
 	struct platform_device *parent;
@@ -512,7 +569,8 @@ static int __init disks_init(void)
 		int error = -EINVAL;
 
 		if (path && *name && strlen(name) < DISK_NAME_LEN && !strchr(name, '/'))
-			error = disk_add(&parent->dev, name, path, asked[number].writable);
+			error = disk_add(&parent->dev, name, path, asked[number].writable,
+					 asked[number].writable && grows && !strcmp(name, grows));
 		if (error)
 			pr_err("%s: no disk of %s: %d\n", name, path ?: "nothing", error);
 	}

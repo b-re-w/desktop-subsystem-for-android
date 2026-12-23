@@ -84,6 +84,7 @@
 #include <asm/page.h>
 
 #include "data.h"
+#include "grow.h"
 
 /* What the file's key is, and the call that encrypts and decrypts with it. */
 #include "../../../fs/crypto/fscrypt_private.h"
@@ -126,6 +127,11 @@ struct data_fs {
 	wait_queue_head_t released;
 	/* How many times the host's files were read. */
 	atomic_long_t reads;
+	/* How large the host's disk was as the ext4 last grew to it, and what grows it. */
+	unsigned long volume;
+	struct work_struct grow_work;
+	/* Whether a write found no room in the ext4. */
+	bool full;
 };
 
 struct data_inode {
@@ -781,6 +787,42 @@ out:
 	return done ?: err;
 }
 
+/* Gives the ext4 the size of the host's disk, which may have grown since it was made. */
+static void data_grow_work(struct work_struct *work)
+{
+	struct data_fs *fs = container_of(work, struct data_fs, grow_work);
+	bool full = xchg(&fs->full, false);
+	unsigned long total, free;
+	int grown;
+
+	if (hosted_host->folder_space(fs->folder, "/", 1, &total, &free))
+		return;
+	grown = hosted_ext4_grow(fs->lower_sb, total, full);
+	WRITE_ONCE(fs->volume, total);
+	if (grown < 0)
+		pr_err("hosted_data: the ext4 does not grow to the host's disk of %lu bytes: %d\n",
+		       total, grown);
+}
+
+/*
+ * ext4 keeps room in the lower file as `mode` says. The host's disk has the room it says it has
+ * (data_statfs()), so when the ext4 has none it grows to the host's disk first, and is asked again.
+ */
+static int data_keep_room(struct super_block *sb, struct file *lower, int mode, loff_t pos,
+			  loff_t length)
+{
+	struct data_fs *fs = FS(sb);
+	int err = vfs_fallocate(lower, mode, pos, length);
+
+	/* Neither the kernel's own workers nor who frees memory wait for another one here. */
+	if (err != -ENOSPC || (current->flags & (PF_MEMALLOC | PF_WQ_WORKER)))
+		return err;
+	WRITE_ONCE(fs->full, true);
+	queue_work(system_long_wq, &fs->grow_work);
+	flush_work(&fs->grow_work);
+	return vfs_fallocate(lower, mode, pos, length);
+}
+
 /*
  * ext4 keeps room for the `length` bytes from `pos` of the file, which a write fills: it counts
  * them for quotas, and refuses them when there is no room, as it does for its own writes.
@@ -795,7 +837,7 @@ static int data_allocate(struct inode *inode, struct file *lower, loff_t pos, lo
 		return 0;
 	if (pos > di->allocated)
 		di->holes = true;
-	err = vfs_fallocate(lower, FALLOC_FL_KEEP_SIZE, pos, length);
+	err = data_keep_room(inode->i_sb, lower, FALLOC_FL_KEEP_SIZE, pos, length);
 	if (!err && end > di->allocated)
 		di->allocated = end;
 	return err;
@@ -1583,7 +1625,8 @@ static long data_fallocate(struct file *file, int mode, loff_t offset, loff_t le
 				goto out;
 		}
 		/* ext4 keeps room for the rest, which counts for quotas. */
-		err = vfs_fallocate(lower, mode & FALLOC_FL_KEEP_SIZE, offset, length);
+		err = data_keep_room(inode->i_sb, lower, mode & FALLOC_FL_KEEP_SIZE, offset,
+				     length);
 	}
 	if (err)
 		goto out;
@@ -2709,6 +2752,7 @@ static int data_sync_fs(struct super_block *sb, int wait)
 static void data_put_super(struct super_block *sb)
 {
 	flush_work(&FS(sb)->release_work);
+	cancel_work_sync(&FS(sb)->grow_work);
 }
 
 /* The size of the host's disk, and what of it is free: that is the room the guest has. */
@@ -2732,6 +2776,9 @@ static int data_statfs(struct dentry *dentry, struct kstatfs *buf)
 	buf->f_blocks = total / buf->f_bsize;
 	buf->f_bfree = free / buf->f_bsize;
 	buf->f_bavail = buf->f_bfree > kept ? buf->f_bfree - kept : 0;
+	/* The host's disk is larger than it was: the ext4 is to have room for all that is free. */
+	if (total > READ_ONCE(fs->volume))
+		queue_work(system_long_wq, &fs->grow_work);
 	return 0;
 }
 
@@ -2955,6 +3002,7 @@ static int data_init_context(struct fs_context *fc)
 	spin_lock_init(&fs->lock);
 	INIT_LIST_HEAD(&fs->releases);
 	INIT_WORK(&fs->release_work, data_release_work);
+	INIT_WORK(&fs->grow_work, data_grow_work);
 	xa_init(&fs->pending);
 	init_waitqueue_head(&fs->released);
 	fc->s_fs_info = fs;

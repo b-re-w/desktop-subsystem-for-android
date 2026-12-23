@@ -1449,7 +1449,7 @@ jobs:
           trap '[ $? -eq 0 ] || powershell.exe -NoProfile -NonInteractive -File ../.github/scripts/kernel/cpu-use.ps1 report "$(cygpath -w "$used")" < /dev/null' EXIT
           run() {
             powershell.exe -NoProfile -NonInteractive -File ../.github/scripts/kernel/cpu-use.ps1 mark "$(cygpath -w "$used")" < /dev/null
-            printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$RUNNER_TEMP/ended" target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/ended" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img"
+            printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$RUNNER_TEMP/ended" target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/ended" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img${1:-}"
           }
           synced="init: a file of /data was written and synced"
           # What the kernel prints is read as it comes. At the line, its process is ended with
@@ -1465,7 +1465,10 @@ jobs:
             exit 1
           fi
           status=0
-          run > "$RUNNER_TEMP/again.txt" 2>&1 || status=$?
+          # This one has the data's disk and its ext4 grow to the host's disk as they are used. A
+          # file with holes takes no room for what is added.
+          fsutil.exe sparse setflag "$(cygpath -w "$RUNNER_TEMP/ended/data.img")"
+          run " hosted_disk_grows=data" > "$RUNNER_TEMP/again.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/again.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           for line in "init: what /data synced was there after the kernel ended" "Attempted to kill init! exitcode=0x00000700"; do
@@ -1474,6 +1477,10 @@ jobs:
               exit 1
             fi
           done
+          if [ "$(stat -c %s "$RUNNER_TEMP/ended/data.img")" -le 134217728 ] || ! grep -q "resized filesystem to" "$RUNNER_TEMP/again.txt"; then
+            echo "the guest's data did not grow to the host's disk while it was in use" >&2
+            exit 1
+          fi
 
       # The same, with the kernel's process and the guest processes in the host's container,
       # which refuses them the user's files. What goes in and comes out is as before.

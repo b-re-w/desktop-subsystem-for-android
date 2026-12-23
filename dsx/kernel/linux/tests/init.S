@@ -3213,6 +3213,14 @@ probed_fault_after:
 	testq	%rax, %rax
 	js	data_failed
 	movq	%rax, data_fd(%rip)
+	/* The kernel looks at the host's disk here, and has the ext4 grow to it when it is to. */
+	movl	$138, %eax		/* fstatfs */
+	movq	data_fd(%rip), %rdi
+	leaq	text(%rip), %rsi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
 	/* The key, which the folder is encrypted with: the same each time the kernel runs. */
 	movl	$16, %eax		/* ioctl */
 	movq	data_fd(%rip), %rdi

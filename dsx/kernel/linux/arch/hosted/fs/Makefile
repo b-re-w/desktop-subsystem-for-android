@@ -2,6 +2,9 @@
 obj-y := folder.o pages.o places.o
 obj-$(CONFIG_HOSTED_DISK) += disk.o pieces.o
 obj-$(CONFIG_HOSTED_DATA) += data.o
+ifeq ($(CONFIG_HOSTED_DISK)$(CONFIG_HOSTED_DATA),yy)
+obj-y += grow.o
+endif
 
 # Numbers that only one of the kernel's own files knows, as asm-offsets.h has them.
 ifdef CONFIG_HOSTED_DISK
