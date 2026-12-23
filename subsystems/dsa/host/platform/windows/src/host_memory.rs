@@ -21,6 +21,7 @@
 //! the processes share is not counted here: the guest's kernel says it, each page once
 //! (`dsa_host_core::memory::breakdown`).
 
+#[cfg(windows)]
 use dsa_host_core::memory::breakdown::Shared;
 use dsa_host_core::memory::{HostProcessMemory, HostRole};
 
