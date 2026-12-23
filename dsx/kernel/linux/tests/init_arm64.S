@@ -8802,11 +8802,19 @@ handler:
  * and the frame says what happened: si_addr and the frame's fault_address are NOWHERE, and its
  * record of the syndrome says a data abort of user code, a write, to a page that is not there.
  * Whatever it finds, it sends the code on past the write, so that a wrong frame is a failed
- * check and not a loop.
+ * check and not a loop. A fault anywhere else is nobody's check: it says where that was, and what
+ * was touched, and ends the program.
  */
 fault_handler:
 	ldr	x9, [x2, #UC_PC]
 	str_at	x9, fault_was_at
+	addr	x10, fault_at
+	cmp	x9, x10
+	b.eq	1f
+	addr	x10, probed_fault
+	cmp	x9, x10
+	b.ne	fault_elsewhere
+1:
 	ldr_at	x9, fault_goes_on
 	str	x9, [x2, #UC_PC]
 	mov	x9, sp
@@ -8848,6 +8856,34 @@ fault_handler:
 	str_at	w0, seen
 1:	spoil
 	ret
+
+fault_elsewhere:
+	ldr	x19, [x1, #16]		/* si_addr */
+	ldr	x20, [x2, #(UC_PC - 16)]	/* x30, before the stack pointer and the place */
+	addr	x7, failure_room
+	addr	x1, fault_line
+	ldr	x2, =(fault_line_end - fault_line)
+	bl	copy
+	ldr_at	x0, fault_was_at
+	bl	put_hex
+	addr	x1, fault_touched
+	ldr	x2, =(fault_touched_end - fault_touched)
+	bl	copy
+	mov	x0, x19
+	bl	put_hex
+	addr	x1, fault_called
+	ldr	x2, =(fault_called_end - fault_called)
+	bl	copy
+	mov	x0, x20
+	bl	put_hex
+	mov	w9, #'\n'
+	strb	w9, [x7], #1
+	mov	x0, #1
+	addr	x1, failure_room
+	sub	x2, x7, x1
+	call_kernel write
+	mov	w19, #53
+	b	failed
 
 /*
  * The handler of the timer in the fifth case: it notes the signal as the first handler does,
@@ -9831,6 +9867,15 @@ check_failure_end:
 check_status:
 	.ascii	" failed with status "
 check_status_end:
+fault_line:
+	.ascii	"init: a fault at "
+fault_line_end:
+fault_touched:
+	.ascii	", which touched "
+fault_touched_end:
+fault_called:
+	.ascii	", called from "
+fault_called_end:
 data_failure:
 	.ascii	"init: /data failed at line 0x"
 data_failure_end:
