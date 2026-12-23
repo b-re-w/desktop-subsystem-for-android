@@ -56,9 +56,16 @@ mkdir -p "$out"
     "$here/memory_types_test.cpp" -o "$out/memory_types_test"
 "$out/memory_types_test"
 
-"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$here/../include" \
+# What the guest driver does when its streams to the renderer end (guest/mesa 0001 and 0025),
+# with several threads taking sequence numbers while the process starts over.
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I"$here/../include" \
     "$here/lost_stream_test.cpp" -o "$out/lost_stream_test"
 "$out/lost_stream_test"
+
+# The connections of the streams that ended (guest/gfxstream 0004).
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I"$here/../include" \
+    "$here/open_streams_test.cpp" -o "$out/open_streams_test"
+"$out/open_streams_test"
 
 # The order the renderer runs a process's calls in, and when it stops waiting (host patch 0058).
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I"$here/../include" \
@@ -200,6 +207,6 @@ upstream=(
 
 "$cxx" -std=c++17 "${upstream[@]}" -I"$here/../include" -c \
     "$scratch/gfxstream/guest/OpenglSystemCommon/HvSocketStream.cpp" -o "$out/HvSocketStream.o"
-"$cxx" -std=c++17 -Wall -Wextra -Werror "${upstream[@]}" \
+"$cxx" -std=c++17 -Wall -Wextra -Werror -pthread "${upstream[@]}" -I"$here/../include" \
     "$here/hvsocket_stream_test.cpp" "$out/HvSocketStream.o" -o "$out/hvsocket_stream_test"
 "$out/hvsocket_stream_test"

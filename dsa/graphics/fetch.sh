@@ -94,6 +94,8 @@ fi
 # thread per process signals it when the host has finished the fence, rather than -1, which
 # ANGLE takes as a failed export. One thread at a time copies a drawing back, so none says it is
 # there while another is still writing it.
+# When the process has started over with a new connection, a stream of the older one takes no
+# sequence number of the new count, its connection is hung up, and an object it gave is lost.
 for patch in "$patch_dir"/guest/mesa/*.patch; do
     git -C "$mesa_dir" apply --recount --check "$patch"
     git -C "$mesa_dir" apply --recount "$patch"

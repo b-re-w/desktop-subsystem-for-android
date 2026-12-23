@@ -9,6 +9,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 MESA_PATCH = next((HERE / "patches/guest/mesa").glob("0001-*.patch"))
 GFXSTREAM_PATCH = next((HERE / "patches/guest/gfxstream").glob("0001-*.patch"))
+GENERATION_PATCH = next((HERE / "patches/guest/mesa").glob("0025-*.patch"))
+HANG_UP_PATCH = next((HERE / "patches/guest/gfxstream").glob("0004-*.patch"))
 FETCH = HERE / "fetch.sh"
 HEADER = HERE / "include/dsa_lost_stream.h"
 
@@ -82,6 +84,54 @@ class StreamLossPatchTests(unittest.TestCase):
         added, _ = file_hunks(MESA_PATCH, "src/gfxstream/guest/vulkan_enc/VulkanStreamGuest.h")
         self.assertIn('#include "dsa_lost_stream.h"', added)
         self.assertIn("class LostStream {", HEADER.read_text(encoding="utf-8"))
+
+    def test_nfr5_no_call_takes_a_number_outside_the_streams_own_generation(self):
+        encoder = "src/gfxstream/guest/vulkan_enc/VkEncoder.cpp"
+        added, removed = file_hunks(GENERATION_PATCH, encoder)
+        self.assertEqual(len([l for l in removed if "ResourceTracker::nextSeqno()" in l]), 215)
+        self.assertEqual(len([l for l in added if "seqno = stream->nextSeqno();" in l]), 215)
+        added, _ = file_hunks(GENERATION_PATCH,
+                              "src/gfxstream/guest/vulkan_enc/vkQueueFlushCommandsGOOGLE_encode_impl.cpp.inl")
+        self.assertIn("uint32_t seqno = stream->nextSeqno();", added)
+        # The count that belonged to no generation is gone.
+        _, removed = file_hunks(GENERATION_PATCH, "src/gfxstream/guest/vulkan/gfxstream_vk_device.cpp")
+        self.assertIn("uint32_t gSeqno = 0;", removed)
+        _, removed = file_hunks(GENERATION_PATCH, "src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp")
+        self.assertIn("static uint32_t* sSeqnoPtr = nullptr;", removed)
+
+    def test_nfr5_a_call_on_an_object_of_an_older_generation_reports_the_lost_device(self):
+        # A new renderer gives the old handles' numbers out again. Every call that takes a number
+        # and an object it can be told by asks for the stream of that object.
+        added, _ = file_hunks(GENERATION_PATCH, "src/gfxstream/guest/vulkan_enc/VkEncoder.cpp")
+        by_object = [l for l in added if re.fullmatch(
+            r"\s*auto stream = mImpl->stream\((instance|physicalDevice|device|queue)\);", l)]
+        self.assertEqual(len(by_object), 211)
+        added, _ = file_hunks(GENERATION_PATCH, "src/gfxstream/guest/vulkan_enc/VkEncoder.cpp.inl")
+        self.assertIn("        if (!handle || goldfish_generation(handle) == m_stream.generation()) {", added)
+        added, _ = file_hunks(GENERATION_PATCH, "src/gfxstream/guest/vulkan_enc/VulkanStreamGuest.cpp")
+        self.assertIn("    GoldfishHandleGeneration::sReading = mLoss.generation();", added)
+
+    def test_nfr5_the_process_registers_again_and_counts_from_zero_in_one_step(self):
+        added, _ = file_hunks(GENERATION_PATCH, "src/gfxstream/guest/vulkan/gfxstream_vk_device.cpp")
+        text = "\n".join(added)
+        self.assertLess(text.index("renderControlResetProcess(dsa::StreamGenerations::beginNew);"),
+                        text.index("dsa::OpenStream::hangUpOlder();"))
+        added, _ = file_hunks(HANG_UP_PATCH, "guest/renderControl_enc/GfxStreamRenderControl.cpp")
+        self.assertIn("    beginNew();", added)
+
+    def test_nfr5_a_call_within_a_call_keeps_the_connection_its_caller_uses(self):
+        added, _ = file_hunks(GENERATION_PATCH, "src/gfxstream/guest/vulkan/gfxstream_vk_device.cpp")
+        self.assertIn("        .hostConnectionRenewFunc = renewConnectionManager,", added)
+        added, _ = file_hunks(GENERATION_PATCH, "src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp")
+        self.assertIn("            auto enc = ResourceTracker::getCurrentEncoder();", added)
+        added, _ = file_hunks(GENERATION_PATCH,
+                              "src/gfxstream/guest/vulkan_enc/HostVisibleMemoryVirtualization.cpp")
+        self.assertIn("ResourceTracker::getCurrentEncoder()->", "\n".join(added))
+
+    def test_nfr5_the_socket_is_hung_up_only_while_its_owner_has_not_closed_it(self):
+        added, _ = file_hunks(HANG_UP_PATCH, "guest/OpenglSystemCommon/HvSocketStream.cpp")
+        self.assertIn("        open_.closing();", added)
+        self.assertIn("    open_.connected(fd_);", added)
 
     def test_nfr5_fetch_applies_the_guest_patches_after_the_ones_they_build_on(self):
         script = FETCH.read_text(encoding="utf-8")
