@@ -114,7 +114,9 @@
  *
  * Then it checks a disk it may write: 30. it writes a word to one in two places, has them go to
  * the disk, says it has no use for the second one any more, and finds only the first in the host's
- * file. Without such a disk it passes over the check.
+ * file. Then it writes 128 KiB to 2 MiB in one call each, every word its own place on the disk,
+ * and finds each where it belongs in the host's file: the kernel holds such a write in one large
+ * block of pages. Without such a disk it passes over the check.
  *
  * Then it checks what BPF's programs may do: 31. the kernel takes one that reads four bytes of a
  * packet at an address that is no multiple of four, as x86-64 and arm64 kernels do, and has made
@@ -618,6 +620,10 @@
 #define A_DISK		0060600
 #define FIRST_DISK	0x10300		/* 259:0 */
 #define SECOND_DISK	0x10301
+/* The large writes of the thirtieth check: from the first length to the last, each twice the one
+ * before, and each to the place that is as far into the disk as it is long. */
+#define LARGE_FIRST	0x20000
+#define LARGE_LAST	0x200000
 #define ENXIO		6
 /* The thirty-ninth check: the disk of the guest's data, its ioctls, and what it writes. */
 #define META_DISK	0x10302		/* 259:2 */
@@ -3122,6 +3128,72 @@ checks_24:
 	bl	count
 	cmp	x0, #1
 	b.ne	failed
+	mov	x0, #0
+	mov	x1, #LARGE_LAST
+	mov	x2, #READ_WRITE
+	mov	x3, #MAP_OWN
+	mov	x4, #-1
+	mov	x5, #0
+	call_kernel mmap
+	mov	w19, #79
+	tbnz	x0, #63, failed
+	mov	x24, x0
+	mov	x25, #LARGE_FIRST
+5:	mov	x9, #0
+6:	add	x10, x25, x9
+	str	x10, [x24, x9]
+	add	x9, x9, #8
+	cmp	x9, x25
+	b.lo	6b
+	mov	x0, x22
+	mov	x1, x24
+	mov	x2, x25
+	mov	x3, x25
+	call_kernel pwrite64
+	cmp	x0, x25
+	b.ne	failed
+	add	x25, x25, x25
+	cmp	x25, #LARGE_LAST
+	b.ls	5b
+	mov	x0, x22
+	call_kernel fsync
+	cbnz	x0, failed
+	mov	x0, #AT_FDCWD
+	addr	x1, spare_file
+	mov	x2, #0			/* to read */
+	mov	x3, #0
+	call_kernel openat
+	mov	w19, #80
+	tbnz	x0, #63, failed
+	mov	x26, x0
+	mov	x25, #LARGE_FIRST
+7:	mov	x0, x26
+	mov	x1, x24
+	mov	x2, x25
+	mov	x3, x25
+	call_kernel pread64
+	cmp	x0, x25
+	b.ne	failed
+	mov	x9, #0
+8:	add	x10, x25, x9
+	ldr	x11, [x24, x9]
+	cmp	x10, x11
+	b.ne	failed
+	add	x9, x9, #8
+	cmp	x9, x25
+	b.lo	8b
+	add	x25, x25, x25
+	cmp	x25, #LARGE_LAST
+	b.ls	7b
+	mov	x0, x26
+	call_kernel close
+	mov	x0, x24
+	mov	x1, #LARGE_LAST
+	call_kernel munmap
+	mov	x0, #1
+	addr	x1, large_line
+	ldr	x2, =(large_line_end - large_line)
+	call_kernel write
 1:
 	b	checks_31
 
@@ -5292,10 +5364,7 @@ see_vpn:
 	mov	x4, #0
 	bl	send_word
 	b.ne	not_outside
-	ldr_at	x0, tun_file
-	addr	x1, tun_packet
-	mov	x2, #64
-	call_kernel read
+	bl	take_packet
 	cmp	x0, #36				/* IPv4 20, UDP 8, the word 8 */
 	b.ne	not_outside
 	addr	x9, tun_packet
@@ -5371,10 +5440,7 @@ see_vpn:
 	mov	x4, #0
 	bl	send_word
 	b.ne	not_outside
-	ldr_at	x0, tun_file
-	addr	x1, tun_packet
-	mov	x2, #64
-	call_kernel read
+	bl	take_packet
 	cmn	x0, #EAGAIN
 	b.ne	not_outside
 	e_close	x22
@@ -6115,6 +6181,25 @@ send_word:
 1:	call_kernel sendto
 	cmp	x0, #8
 	ret
+
+/*
+ * Takes the next IPv4 packet from the VPN app's file into `tun_packet`. The device is up for IPv6
+ * too, so the kernel may send packets of its own there at any time, such as those that say which
+ * groups it listens to. A VPN app gets those as well, and here they are passed over.
+ */
+take_packet:
+	ldr_at	x0, tun_file
+	addr	x1, tun_packet
+	mov	x2, #64
+	call_kernel read
+	cmp	x0, #0
+	b.le	1f
+	addr	x9, tun_packet
+	ldrb	w10, [x9]
+	lsr	w10, w10, #4
+	cmp	w10, #6
+	b.eq	take_packet
+1:	ret
 
 /* Takes a datagram, whose goes to `address`. Equal: it has eight bytes. */
 take_word:
@@ -8899,6 +8984,9 @@ spare_file:
 spare_word:
 	.ascii	"init: a word for the disk"
 spare_word_end:
+large_line:
+	.ascii	"init: large writes to a disk are where they belong in the host's file\n"
+large_line_end:
 mapped_path:
 	.asciz	"/host/mapped.txt"
 long_path:
