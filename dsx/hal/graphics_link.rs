@@ -404,7 +404,7 @@ fn covered<M>(
 /// Takes the memory of one of the kernel's connections, `stream`, accepted by a program of the
 /// host, and what the kernel says it backs. Nothing may be read from or written to the stream
 /// before.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, unix))]
 pub fn take<S: dsx_kernel::links::lent::Stream + ?Sized>(
     stream: &mut S,
 ) -> io::Result<(dsx_kernel::links::lent::Pieces, Backs)> {
