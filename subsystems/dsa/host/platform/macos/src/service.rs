@@ -984,25 +984,33 @@ pub fn serve(
         Err(disabled) => (None, Some(disabled)),
     };
     // The Terminal app's profiles, one for each Android version this computer offers, as
-    // `.terminal` files in the user's DSA folder; written at every start.
+    // `.terminal` files in the user's DSA folder: written now and again when the image store
+    // records other versions. The menu bar item opens them.
     {
-        let majors = updates
-            .as_ref()
-            .and_then(|updates| updates.store.supported_majors().ok())
-            .unwrap_or_default();
-        let written = std::env::current_exe()
-            .map_err(|e| e.to_string())
-            .and_then(|exe| {
-                let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
-                let folder = terminal_profiles_folder(std::path::Path::new(&home));
-                let dsa = exe.with_file_name("dsa").display().to_string();
-                dsa_host_core::terminal::host::write_in(
-                    &folder,
-                    &dsa_host_core::terminal::android_profiles(&dsa, "~", &majors),
-                )
-            });
-        if let Err(why) = written {
-            eprintln!("{build}: terminal profiles: could not write them ({why})");
+        let write = {
+            let (folder, build) = (terminal_profiles_folder(home), build.to_string());
+            move |majors: &[u32]| {
+                let written = std::env::current_exe()
+                    .map_err(|e| e.to_string())
+                    .and_then(|exe| {
+                        let dsa = exe.with_file_name("dsa").display().to_string();
+                        dsa_host_core::terminal::host::write_in(
+                            &folder,
+                            &dsa_host_core::terminal::android_profiles(&dsa, "~", majors),
+                        )
+                    });
+                if let Err(why) = written {
+                    eprintln!("{build}: terminal profiles: could not write them ({why})");
+                }
+            }
+        };
+        match &updates {
+            Some(updates) => {
+                if let Err(why) = updates.store.follow_versions(write) {
+                    eprintln!("{build}: terminal profiles: the versions could not be read ({why})");
+                }
+            }
+            None => write(&[]),
         }
     }
     // Images an older build blamed for this computer's fault are tried again: a start that

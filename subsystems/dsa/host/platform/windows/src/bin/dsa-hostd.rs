@@ -336,6 +336,9 @@ mod windows_host {
         };
         let first = config.bundled_image.as_ref().unwrap_or(configured);
         let store = ImageStore::open_as(root, first, &build()).map_err(|e| e.to_string())?;
+        // This process records the image, not the service, so it updates the terminal's
+        // profiles when the image brings another Android version.
+        dsa_host_windows::terminal_profiles::follow(&store);
         let folder = std::path::Path::new(folder);
         let mut shown = None;
         let image = install_from_folder(&store, folder, &keys, &mut |copy| {

@@ -1398,14 +1398,12 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         Ok(updates) => (updates, None),
         Err(disabled) => (None, Some(disabled)),
     };
-    // The terminal's profiles, one for each Android version this computer offers; written at
-    // every start, so the installation (which starts the service) adds them.
-    let majors = updates
-        .as_ref()
-        .and_then(|updates| updates.store.supported_majors().ok())
-        .unwrap_or_default();
-    if let Err(why) = crate::terminal_profiles::write(&majors) {
-        eprintln!("terminal profiles: could not write them ({why})");
+    // The terminal's profiles, one for each Android version this computer offers: written now,
+    // so the installation (which starts the service) adds them, and again when the image store
+    // records other versions. Without a store, one profile opens the Android there is.
+    match &updates {
+        Some(updates) => crate::terminal_profiles::follow(&updates.store),
+        None => crate::terminal_profiles::write_or_log(&[]),
     }
     // Whether this computer can run a VM at all, read once: a hypervisor does not come or go
     // without a restart of the computer.
