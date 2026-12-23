@@ -62,7 +62,6 @@ pub mod connection;
 pub mod display_refresh;
 pub mod dns;
 pub mod dns_servers;
-pub mod dns_servers;
 pub mod gamepads;
 pub mod geocode;
 pub mod graphics_link;
