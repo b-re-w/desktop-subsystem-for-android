@@ -18,12 +18,13 @@
 //! ([`dsx_kernel::links::hear`]).
 
 use super::{ask_socket, Control};
+use crate::debug::{self, Ask, Words};
 use crate::layout::{Layout, NO_SEQUENCES, PAGE};
 use crate::priority::Level;
 use crate::Start;
 use dsx_kernel::links::{hear, Hearing};
 use dsx_memory::{Peer, Pool, Room, FILE_NUMBERS};
-use dsx_syscall::channel::{Names, Socket, OWN_DESCRIPTOR};
+use dsx_syscall::channel::{Frame, Names, Socket, OWN_DESCRIPTOR};
 use dsx_syscall::pass::{Descriptors, DESCRIPTORS_LEN};
 use dsx_syscall::{Call, Channel, Reply, Request};
 use std::fs::File;
@@ -55,7 +56,13 @@ pub const DESCRIPTORS: RawFd = 9;
 pub const BELL: RawFd = 10;
 
 /// What a [`Start`] carries on Linux, where the handles are these fixed descriptors.
-pub fn start_line(pool_len: u64, changes_at: u64, changes_pages: u64, host_at: u64) -> Start {
+pub fn start_line(
+    pool_len: u64,
+    changes_at: u64,
+    changes_pages: u64,
+    host_at: u64,
+    barriers: u64,
+) -> Start {
     const NONE: usize = usize::MAX;
     Start {
         pool: POOL as usize,
@@ -70,6 +77,7 @@ pub fn start_line(pool_len: u64, changes_at: u64, changes_pages: u64, host_at: u
         changes_at,
         changes_pages,
         own_at: host_at,
+        barriers,
     }
 }
 
@@ -237,15 +245,13 @@ struct FileNumbers {
 }
 
 impl Guest {
-    /// Starts `program`, the host process of a guest process, over `pool`, with the host's pages
-    /// of the process at `host_at` as `layout` says. Its queue of changes is in `changes_pages`
-    /// pages of the pool from `changes_at`. `asked` is called whenever it rings its bell or ends.
+    /// Starts `program`, the host process of a guest process, over `pool`, with what `start`
+    /// ([`start_line`]) says and the host's pages of the process as `layout` says. `asked` is
+    /// called whenever it rings its bell or ends.
     pub fn start(
         program: &Path,
         pool: &Arc<Pool>,
-        changes_at: u64,
-        changes_pages: u64,
-        host_at: u64,
+        start: Start,
         layout: Layout,
         asked: Asked,
     ) -> Result<Self> {
@@ -285,6 +291,7 @@ impl Guest {
                 if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
                     return Err(Error::last_os_error());
                 }
+                crate::registers::before_program()?;
                 // Out of the way of the numbers they go to first, then where they go, without
                 // the flag that closes them in the program.
                 let mut high = [0; 8];
@@ -306,10 +313,9 @@ impl Guest {
         drop((image, trap_theirs, control_theirs, files_theirs));
         let pid = child.id() as libc::pid_t;
         let ready = Peer::of(&child).and_then(|peer| {
-            let line = start_line(pool.len(), changes_at, changes_pages, host_at).to_line();
             let mut input =
                 (child.stdin.take()).ok_or_else(|| Error::other("the new process has no input"))?;
-            input.write_all(line.as_bytes())?;
+            input.write_all(start.to_line().as_bytes())?;
             Ok(peer)
         });
         let peer = match ready {
@@ -368,8 +374,8 @@ impl Guest {
             pid,
             child,
             peer,
-            room: Room::new(host_at + layout.room, pool.len()),
-            host_at,
+            room: Room::new(start.own_at + layout.room, pool.len()),
+            host_at: start.own_at,
             control: Control::new(control),
             trap_socket,
             control_socket,
@@ -586,6 +592,22 @@ impl crate::guests::Process for Guest {
         Guest::thread(self)
     }
 
+    fn set_debug(&self, place: u32, words: &Words) -> Option<bool> {
+        let set = debug::ask(place, &Ask::Set(*words));
+        if let Err(why) = &set {
+            eprintln!("the host did not take a debugger's breakpoints: {why}");
+        }
+        Some(set.is_ok())
+    }
+
+    fn stands_at(&self, words: &Words, frame: &Frame) -> Option<Request> {
+        debug::stands_at(words, frame)
+    }
+
+    fn met(&self, place: u32, words: &Words, request: Request) -> Request {
+        debug::met(request, words, || debug::ask(place, &Ask::Status).ok())
+    }
+
     fn settle(&self) -> bool {
         Guest::settle(self)
     }
@@ -761,10 +783,6 @@ impl crate::guests::Process for Guest {
             all_threads,
         });
         done(thread);
-    }
-
-    fn clear_tid(&self, thread: &Channel, address: u64) {
-        Self::host(thread, libc::SYS_set_tid_address, [address, 0, 0, 0, 0, 0]);
     }
 
     fn thread_ended(&self, _thread: &Channel, host_at: Option<u64>) {

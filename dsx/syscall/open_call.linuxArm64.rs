@@ -4,10 +4,10 @@
 
 use std::arch::global_asm;
 
-// long dsx_open_call(const u64 call[7], const u64 masks[2])
+// long dsx_open_call(const u64 call[7], u64 masks[3])
 //
 // `call` is the number and the six arguments, `masks` the signals held off during the call and
-// after it.
+// after it, and then whether the kick came, 0 before the call.
 global_asm!(
     ".pushsection .text.dsx_open_call, \"ax\", @progbits",
     ".balign 4",
@@ -56,7 +56,7 @@ global_asm!(
 );
 
 extern "C" {
-    pub(super) fn dsx_open_call(call: *const u64, masks: *const u64) -> u64;
+    pub(super) fn dsx_open_call(call: *const u64, masks: *mut u64) -> u64;
     fn dsx_open_call_from();
     fn dsx_open_call_at();
     fn dsx_open_call_over();
@@ -64,13 +64,17 @@ extern "C" {
 }
 
 /// Whether the kick, whose handler has `context`, found the thread in [`dsx_open_call`]: it then
-/// has nothing more to do. A call not made yet, or that the kick broke off, has failed with EINTR.
+/// has nothing more to do but to say that it came. A call not made yet, or that the kick broke off,
+/// has failed with EINTR.
 pub(super) fn kicked(context: &mut libc::ucontext_t) -> bool {
     let address = |label: unsafe extern "C" fn()| label as *const () as u64;
     let at = context.uc_mcontext.pc;
     if !(address(dsx_open_call_from)..=address(dsx_open_call_end)).contains(&at) {
         return false;
     }
+    let masks = context.uc_mcontext.regs[20] as *mut u64;
+    // SAFETY: x20 holds the caller's `masks` between these addresses.
+    unsafe { masks.add(2).write_volatile(1) };
     if at <= address(dsx_open_call_at) {
         context.uc_mcontext.pc = address(dsx_open_call_over);
         context.uc_mcontext.regs[0] = -i64::from(libc::EINTR) as u64;

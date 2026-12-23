@@ -27,6 +27,10 @@ struct thread_info {
 	.cpu = 0,				\
 }
 
+/* A new program begins, before anything of it is mapped (mm/host.c). */
+void hosted_setup_new_exec(void);
+#define arch_setup_new_exec hosted_setup_new_exec
+
 #endif /* __ASSEMBLY__ */
 
 #define TIF_SIGPENDING		0

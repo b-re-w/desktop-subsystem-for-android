@@ -25,6 +25,10 @@ pub struct Start {
     /// as the pool has bytes, or 0 when it did not. On Linux, where the host's pages of the
     /// process are.
     pub own_at: u64,
+    /// The commands of membarrier() the process registers itself with before it does anything
+    /// else, as its maker did: bit n is command 1 << n. None but on Linux, where the host's
+    /// kernel makes the guest's barriers.
+    pub barriers: u64,
 }
 
 impl Start {
@@ -44,6 +48,7 @@ impl Start {
             self.changes_at,
             self.changes_pages,
             self.own_at,
+            self.barriers,
         ];
         let mut line = values.map(|value| value.to_string()).join(" ");
         line.push('\n');
@@ -56,7 +61,7 @@ impl Start {
             .split_ascii_whitespace()
             .map(|value| value.parse().ok())
             .collect::<Option<_>>()?;
-        let [pool, pool_len, call, kernel, caller, control_call, control_kernel, control_caller, marks, asked, changes_at, changes_pages, own_at] =
+        let [pool, pool_len, call, kernel, caller, control_call, control_kernel, control_caller, marks, asked, changes_at, changes_pages, own_at, barriers] =
             values[..]
         else {
             return None;
@@ -74,6 +79,7 @@ impl Start {
             changes_at,
             changes_pages,
             own_at,
+            barriers,
         })
     }
 }
@@ -93,13 +99,15 @@ mod tests {
             changes_at: 0x3000,
             changes_pages: 2,
             own_at: 0x7FF0_0000_0000,
+            barriers: 1 << 4,
         };
         assert_eq!(Start::from_line(&start.to_line()), Some(start));
         assert_eq!(Start::from_line("1\n"), None);
         assert_eq!(Start::from_line("1 2 3 4 5 6 7\n"), None);
         assert_eq!(Start::from_line("1 2 3 4 5 6 7 8 9\n"), None);
         assert_eq!(Start::from_line("1 2 3 4 5 6 7 8 9 10 11 12\n"), None);
-        assert_eq!(Start::from_line("x x x x x x x x x x x x x\n"), None);
+        assert_eq!(Start::from_line("1 2 3 4 5 6 7 8 9 10 11 12 13\n"), None);
+        assert_eq!(Start::from_line("x x x x x x x x x x x x x x\n"), None);
         assert_eq!(Start::from_line(""), None);
     }
 }

@@ -2686,7 +2686,7 @@ checks_18:
 	mov	w19, #219
 	ldr	x9, [x22]
 	cmp	x0, x9
-	b.ne	failed
+	b.ne	far_place_failed
 	ldr	w9, =C1_RETURN_42
 	str	w9, [x0]
 	ldr	w9, =C1_RET
@@ -2864,11 +2864,15 @@ look_at_word:
 	.section .rodata
 /*
  * Where the twenty-second check maps a page: the lowest a program may have, the first beyond
- * 39 bits, one in the middle, and one 4 GiB below the top of ARM64's 48 bits.
+ * 39 bits, one in the middle, and one near the top of ARM64's 48 bits. Nothing else is at the
+ * last: a stack begins in the last 1 GiB, and the kernel's own choice of a place for a mapping
+ * is at least 9 MiB below that, the most this stack may grow and its guard. What is further
+ * down may be taken. The host's pages of a process on Linux go there, and are longer than the
+ * memory the kernel has.
  */
 	.balign	8
 c1_far_places:
-	.quad	0x10000, 0x8000000000, 0x555555555000, 0xffff00000000, 0
+	.quad	0x10000, 0x8000000000, 0x555555555000, 0xffffbfc00000, 0
 /* The most bits of a mapping's place that ARM64 chooses at random, with 48 bits and 4 KiB pages. */
 c1_most_random:
 	.ascii	"33"
@@ -8802,6 +8806,41 @@ failed:
 	udf	#0
 
 /*
+ * The twenty-second check asked for a page at x9 and has x0 instead: it says both, then fails
+ * with the status in w19.
+ */
+far_place_failed:
+	mov	x20, x0
+	mov	x21, x9
+	addr	x7, failure_room
+	addr	x1, far_refused
+	ldr	x2, =(far_refused_end - far_refused)
+	bl	copy
+	mov	x0, x21
+	bl	put_hex
+	cmn	x20, #4095		/* an error number negated? */
+	b.hs	1f
+	addr	x1, far_elsewhere
+	ldr	x2, =(far_elsewhere_end - far_elsewhere)
+	bl	copy
+	mov	x0, x20
+	bl	put_hex
+	b	2f
+1:	addr	x1, far_errno
+	ldr	x2, =(far_errno_end - far_errno)
+	bl	copy
+	neg	x0, x20
+	mov	x1, #10
+	bl	put_number
+2:	mov	w9, #'\n'
+	strb	w9, [x7], #1
+	mov	x0, #1
+	addr	x1, failure_room
+	sub	x2, x7, x1
+	call_kernel write
+	b	failed
+
+/*
  * A check from the fortieth on failed, with the status in w19. Every status but 7 is an earlier
  * check's already, so it says first which check this was (check_now), and then ends as any.
  */
@@ -10492,6 +10531,15 @@ ahead_line:
 ahead_line_end:
 mountstats_path:
 	.asciz	"/proc/self/mountstats"
+far_refused:
+	.ascii	"init: a page asked for at "
+far_refused_end:
+far_errno:
+	.ascii	" was refused with errno "
+far_errno_end:
+far_elsewhere:
+	.ascii	" was given at "
+far_elsewhere_end:
 check_failure:
 	.ascii	"init: check "
 check_failure_end:

@@ -41,6 +41,31 @@ macro_rules! row {
     };
 }
 
+/// What of the host's answers is not so for a guest process, as it is a process of the host's
+/// kernel: these bits of these registers read 0.
+///
+/// - Pointer authentication (APA, API, GPA and GPI of ID_AA64ISAR1_EL1, GPA3 and APA3 of
+///   ID_AA64ISAR2_EL1). The host's kernel gives each process keys of its own that nobody can set,
+///   and a guest's fork goes on in another process with its maker's signed pointers. So a guest
+///   process has the keys for addresses off, and the generic key, which cannot be turned off, is
+///   not said to be there.
+/// - The debug registers (ID_AA64DFR0_EL1). The host's kernel answers the same to every program,
+///   whatever the processor has. How many a debugger gets it says in another way, which the
+///   register then tells ([`super::debug`]).
+const NOT_GIVEN: [(usize, u64); 3] = [
+    (5 * 8, u64::MAX),
+    (6 * 8 + 1, 0xff << 4 | 0xff << 24),
+    (6 * 8 + 2, 0xff << 8),
+];
+
+/// Takes away what a guest process is not given.
+fn given(mut ids: [u64; IDS]) -> [u64; IDS] {
+    for (place, taken) in NOT_GIVEN {
+        ids[place] &= !taken;
+    }
+    ids
+}
+
 /// MIDR_EL1, MPIDR_EL1 and REVIDR_EL1 are at these places, the only ones of CRm 0 that the
 /// host's kernel answers.
 const MIDR: usize = 0;
@@ -61,7 +86,7 @@ pub(super) fn read() -> [u64; IDS] {
         row!(ids, 5);
         row!(ids, 6);
         row!(ids, 7);
-        return ids;
+        return given(ids);
     }
     let file = |name: &str| {
         let path = format!("/sys/devices/system/cpu/cpu0/regs/identification/{name}");
@@ -77,6 +102,25 @@ pub(super) fn read() -> [u64; IDS] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr49_a_guest_is_not_shown_signed_pointers_it_does_not_have() {
+        let shown = given([u64::MAX; IDS]);
+        // APA, API, GPA and GPI, then GPA3 and APA3: four bits each.
+        for (register, field) in [(49, 4), (49, 8), (49, 24), (49, 28), (50, 8), (50, 12)] {
+            assert_eq!(
+                shown[register] >> field & 0xf,
+                0,
+                "{register} at bit {field}"
+            );
+        }
+        assert_eq!(shown[40], 0, "the debug registers");
+        // Everything beside them stays: the fields before and after, and every other register.
+        assert_eq!(shown[49], !0xff00_0ff0);
+        assert_eq!(shown[50], !0xff00);
+        let others = (0..IDS).filter(|place| ![40, 49, 50].contains(place));
+        assert!(others.into_iter().all(|place| shown[place] == u64::MAX));
+    }
 
     #[test]
     fn fr48_the_linux_host_reads_the_id_registers_without_an_instruction_linux_refuses() {

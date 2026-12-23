@@ -31,8 +31,11 @@ const IN_KERNEL: [usize; GUEST_FRAME.len()] = [
     spaces::GS_BASE,
 ];
 
-/// The addresses a guest process has: what its compartment gives.
-pub(crate) const ADDRESSES: (u64, u64) = (x86_64::USER_START, x86_64::USER_END);
+/// The addresses a guest process has: what its compartment gives, and what Linux gives a program
+/// that asks for no more.
+pub(crate) fn addresses() -> (u64, u64) {
+    (x86_64::USER_START, x86_64::USER_END)
+}
 
 /// Where a system call's result is among the kernel's registers.
 pub(crate) const RESULT: usize = spaces::AX;
@@ -73,6 +76,11 @@ pub(crate) fn exception(request: &Request) -> Option<Left> {
     }
 }
 
+/// Whether any breakpoint of these debug registers is on.
+pub(crate) fn debug_any(registers: &[u64; DEBUG_WORDS]) -> bool {
+    registers[DEBUG_WORDS - 1] & 0xff != 0
+}
+
 /// What gives a thread the kernel's debug registers.
 pub(crate) fn debug_reply(registers: [u64; DEBUG_WORDS]) -> Reply {
     Reply::SetDebug(registers)
@@ -88,12 +96,23 @@ pub(crate) fn vector_length() -> u64 {
     0
 }
 
+/// The call a thread makes on the host for its calls there to take tagged addresses, or not: an
+/// x86-64 thread asks for none here.
+pub(crate) fn tagged_call(_on: bool) -> Option<dsx_syscall::Call> {
+    None
+}
+
 /// What a compartment's thread has of these registers.
 #[cfg(windows)]
 #[path = "registers_x86_64.mingw.rs"]
 mod compartment;
 #[cfg(windows)]
 pub(crate) use compartment::*;
+#[cfg(target_os = "linux")]
+#[path = "registers.linuxX64.rs"]
+mod host;
+#[cfg(target_os = "linux")]
+pub(crate) use host::*;
 
 const _: () = assert!(x86_64::USER_START % dsx_memory::PAGE == 0);
 const _: () = assert!(x86_64::USER_END % dsx_memory::PAGE == 0);

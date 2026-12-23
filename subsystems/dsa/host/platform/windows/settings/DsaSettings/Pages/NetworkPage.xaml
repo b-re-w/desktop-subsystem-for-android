@@ -58,7 +58,7 @@
                             <TextBlock Text="{l:Text HostCertificatesCard.Description}" Style="{StaticResource CardDescription}" />
                         </StackPanel>
                     </ui:CardControl.Header>
-                    <ui:ToggleSwitch x:Name="HostCertificatesSwitch" IsChecked="{Binding HostCertificates, Mode=OneWay}"
+                    <l:SettingSwitch x:Name="HostCertificatesSwitch" IsChecked="{Binding HostCertificates, Mode=OneWay}"
                                      IsEnabled="{Binding CanChange, Mode=OneWay}" Click="OnHostCertificatesToggled"
                                      AutomationProperties.Name="{l:Text HostCertificatesCard.Header}" />
                 </ui:CardControl>
@@ -101,7 +101,7 @@
                             </StackPanel>
                         </StackPanel>
                     </ui:CardControl.Header>
-                    <ui:ToggleSwitch x:Name="DeveloperModeSwitch" IsChecked="{Binding DeveloperMode, Mode=OneWay}"
+                    <l:SettingSwitch x:Name="DeveloperModeSwitch" IsChecked="{Binding DeveloperMode, Mode=OneWay}"
                                      IsEnabled="{Binding CanChangeDeveloperMode, Mode=OneWay}" Click="OnDeveloperModeToggled"
                                      AutomationProperties.Name="{l:Text DeveloperModeCard.Header}" />
                 </ui:CardControl>
@@ -119,7 +119,7 @@
                             </StackPanel>
                         </StackPanel>
                     </ui:CardControl.Header>
-                    <ui:ToggleSwitch x:Name="AdbAutoConnectSwitch" IsChecked="{Binding AdbAutoConnect, Mode=OneWay}"
+                    <l:SettingSwitch x:Name="AdbAutoConnectSwitch" IsChecked="{Binding AdbAutoConnect, Mode=OneWay}"
                                      IsEnabled="{Binding CanChangeDeveloperMode, Mode=OneWay}" Click="OnAdbAutoConnectToggled"
                                      AutomationProperties.Name="{l:Text AdbAutoConnectCard.Header}" />
                 </ui:CardControl>
