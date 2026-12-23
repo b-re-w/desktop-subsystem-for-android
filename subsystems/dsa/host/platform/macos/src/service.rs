@@ -226,6 +226,14 @@ fn administrator_prompt(user: &UserFolders) -> Arc<dyn ApprovalPrompt> {
     )
 }
 
+/// What this host tells the user about a late boot that no other host would.
+const BOOT_WORDS: dsa_host_core::boot_signs::BootWords<'static> =
+    dsa_host_core::boot_signs::BootWords {
+        renderer_note: "The renderer (dsa-gfx) is started by DSA's window manager (dsa-wm), which \
+                        must run in your login session; its log is in DSA's logs folder.",
+        start_over: "run `dsa stop` and move",
+    };
+
 /// The user's Android, whose kernel is a program of this Mac (`kernel_process` in the
 /// configuration), with its session and everything the agent serves it.
 fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, String> {
@@ -341,6 +349,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
             account: None,
             program: process.program.clone(),
             console_log: user.console_log(),
+            words: BOOT_WORDS,
             boot_dir: user.boot_dir(),
             // The agent is the user's own program, as the kernel is: no service of the Mac's.
             links: links(
@@ -372,6 +381,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
         None => launcher,
     };
     let (kernel, orders) = (launcher.kernel_process(), launcher.orders());
+    let log_signs = launcher.log_signs();
     // The agent's sockets, which take the connections of the running kernel alone.
     let mut listeners = std::collections::HashMap::new();
     for (device, form) in SERVICE_DEVICES {
@@ -435,8 +445,17 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     {
         eprintln!("{name}: power: cannot follow Android's power hints: {error}");
     }
+    let session = Arc::new(session);
+    // What Android's log shows while it boots, for the reason of a boot that is late.
+    let (watched, user_name) = (Arc::downgrade(&session), name.to_string());
+    if let Err(error) = std::thread::Builder::new()
+        .name("dsa-boot-signs".into())
+        .spawn(move || dsa_host_core::boot_signs::watch_boot_signs(watched, log_signs))
+    {
+        eprintln!("{user_name}: guest log: cannot read Android's boot for its problems: {error}");
+    }
     let prompt = administrator_prompt(user);
-    Ok(serve_user(Arc::new(session), shared, name, prompt))
+    Ok(serve_user(session, shared, name, prompt))
 }
 /// The user's own folders, shared with their Android. The agent runs as the user, so the
 /// file system checks each access against the user's own rights.

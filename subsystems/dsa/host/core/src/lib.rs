@@ -293,6 +293,7 @@ pub mod input_relay;
 pub mod install_policy;
 pub mod kernel_boot;
 pub mod kernel_launch;
+pub mod kernel_record;
 pub mod kernel_shares;
 pub mod key_map;
 pub mod key_map_follow;

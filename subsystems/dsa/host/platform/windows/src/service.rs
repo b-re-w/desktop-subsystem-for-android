@@ -392,8 +392,12 @@ pub fn create_user_android(
     } else {
         launcher
     };
-    let (guest, orders) = (launcher.vm_id_slot(), launcher.orders());
-    serve_android(host, launcher, guest, orders, shares, identity, trace_on)
+    let running = Running {
+        guest: launcher.vm_id_slot(),
+        orders: launcher.orders(),
+        log_signs: launcher.log_signs(),
+    };
+    serve_android(host, launcher, running, shares, identity, trace_on)
 }
 
 /// What [`serve_android`] serves a user's Android with.
@@ -451,13 +455,21 @@ impl HostedBoot {
     }
 }
 
-/// Runs a user's Android, which `launcher` starts and which is at `guest` while it runs and takes
-/// `orders`, with everything the service does for it.
+/// What the service reaches a user's running Android by.
+struct Running {
+    /// Where it is while it runs.
+    guest: crate::guest_listener::GuestSlot,
+    /// What tells its kernel how fast it works.
+    orders: dsa_host_core::kernel_launch::KernelOrders,
+    /// Where what its log shows of a late boot is counted.
+    log_signs: Arc<std::sync::Mutex<dsa_host_core::boot_signs::BootSigns>>,
+}
+
+/// Runs a user's Android, which `launcher` starts, with everything the service does for it.
 fn serve_android(
     host: Host<'_>,
     launcher: impl dsa_host_core::session::GuestLauncher,
-    guest: crate::guest_listener::GuestSlot,
-    orders: dsa_host_core::kernel_launch::KernelOrders,
+    running: Running,
     shares: Arc<dsa_host_core::kernel_shares::KernelShares>,
     boot_identity: Arc<BootIdentity>,
     trace_on: Arc<AtomicBool>,
@@ -470,6 +482,11 @@ fn serve_android(
         power,
         guest_files,
     } = host;
+    let Running {
+        guest,
+        orders,
+        log_signs,
+    } = running;
     // What the guest asks the service itself for, each as a device of its kernel: in the
     // protocol's messages, or as plain bytes.
     let served_as = |device: &'static str, form: guest_address::Form| {
@@ -605,6 +622,14 @@ fn serve_android(
         });
     }
     let session = Arc::new(session);
+    // What Android's log shows while it boots, for the reason of a boot that is late.
+    let (watched, user_name) = (Arc::downgrade(&session), sid.to_string());
+    if let Err(error) = std::thread::Builder::new()
+        .name("dsa-boot-signs".into())
+        .spawn(move || dsa_host_core::boot_signs::watch_boot_signs(watched, log_signs))
+    {
+        eprintln!("{user_name}: guest log: cannot read Android's boot for its problems: {error}");
+    }
     if let Some(power) = power {
         power.attach(&session);
     }

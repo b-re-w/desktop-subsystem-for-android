@@ -38,16 +38,16 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::windows::io::FromRawHandle;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
+use dsa_host_core::boot_signs::BootSigns;
 use dsa_host_core::host_keys::Secret;
-use dsa_host_core::kernel_launch::{
-    KernelEnd, KernelLink, KernelOffers, KernelOrders, KernelStart,
-};
+use dsa_host_core::kernel_launch::{KernelLink, KernelOffers, KernelOrders, KernelStart};
+use dsa_host_core::kernel_record::KernelRecord;
 use dsa_host_core::kernel_shares::{KernelShares, KernelSharing};
-use dsa_host_core::session::{GuestExit, GuestLauncher};
+use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall};
 use dsa_host_core::start_failure::FailureSide;
 use dsa_host_core::vsock_ports::device;
 use dsa_protocol::auth::BootSecret;
@@ -55,7 +55,7 @@ use dsx_process::contain::{Contained, Container, Reachable};
 use dsx_process::sign::Signing;
 use windows_sys::Win32::System::Pipes::CreatePipe;
 
-use crate::console_log::{boot_header, ConsoleLog};
+use crate::console_log::{boot_header, ConsoleLog, BOOT_WORDS};
 use crate::guest_address::{passing_listener, pipe_name, GuestAddress, KERNEL_CONTAINER};
 use crate::guest_listener::GuestSlot;
 use crate::guid::Guid;
@@ -172,16 +172,12 @@ pub struct KernelLauncher {
     /// What the kernel that runs is told.
     orders: KernelOrders,
     running: Option<Running>,
-    /// What the last finished boot's console says, for a start that failed.
-    report: Option<String>,
-    /// Whether the last start got as far as running the kernel.
-    started: bool,
+    /// What the boots showed, for a start that fails or is late.
+    record: KernelRecord,
 }
 
 struct Running {
     kernel: Arc<Contained>,
-    watch: Arc<KernelEnd>,
-    console: Arc<Mutex<ConsoleLog>>,
     /// What opens the files of the user's shared folders for the kernel, as long as it runs.
     _sharing: Option<KernelSharing>,
     /// What makes the user's sign-in for a proxy that asks for it, as long as the kernel runs.
@@ -191,10 +187,6 @@ struct Running {
     _reachable: Reachable,
     /// What lets the container into the folders it needs, taken back when this goes.
     _admitted: Admitted,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The folders a container was let into, which are closed to it again when this is dropped, but
@@ -389,14 +381,18 @@ impl KernelLauncher {
             slot: GuestSlot::default(),
             orders: KernelOrders::default(),
             running: None,
-            report: None,
-            started: false,
+            record: KernelRecord::new(BOOT_WORDS),
         }
     }
 
     /// What tells the kernel that runs how fast Android works.
     pub fn orders(&self) -> KernelOrders {
         self.orders.clone()
+    }
+
+    /// Where whoever reads Android's log while it boots counts what it shows of a late boot.
+    pub fn log_signs(&self) -> Arc<Mutex<BootSigns>> {
+        self.record.log_signs()
     }
 
     /// Has the data disk's key come from `key` at each start that names that disk.
@@ -536,10 +532,11 @@ impl KernelLauncher {
             vm.image_version.as_deref(),
             arguments.last().map_or("", String::as_str),
         );
-        let console = Arc::new(Mutex::new(ConsoleLog::begin_boot(
-            &self.console_log,
-            &header,
-        )));
+        let console = ConsoleLog::begin_boot(&self.console_log, &header);
+        // Where the user's apps and their data are.
+        let data = (folders.iter())
+            .find(|folder| folder.writable)
+            .map(|folder| folder.path.clone());
         let no_pipe = |why| format!("the kernel's console could not be made: {why}");
         let (mut printed, output) = pipe().map_err(no_pipe)?;
         let (input, mut orders) = pipe().map_err(no_pipe)?;
@@ -568,24 +565,20 @@ impl KernelLauncher {
         drop((input, output));
         self.orders.begin(orders);
         let kernel = Arc::new(kernel);
-        let watch = Arc::new(KernelEnd::default());
+        let run = self.record.started(console, data);
         let reader = {
-            let (kernel, watch, console) = (
-                Arc::clone(&kernel),
-                Arc::clone(&watch),
-                Arc::clone(&console),
-            );
+            let kernel = Arc::clone(&kernel);
             let mut boot = Some(boot);
             move || {
                 let mut bytes = vec![0; 16 * 1024];
                 while let Ok(read @ 1..) = printed.read(&mut bytes) {
                     // It prints once it has read its first files, and needs them no more.
                     boot = None;
-                    lock(&console).record(&bytes[..read]);
+                    run.printed(&bytes[..read]);
                 }
                 let code = kernel.wait().map_err(|why| why.to_string());
                 drop(boot);
-                watch.ended(code);
+                run.ended(code);
             }
         };
         thread::Builder::new()
@@ -594,8 +587,6 @@ impl KernelLauncher {
             .map_err(|why| format!("nothing could read the kernel's console: {why}"))?;
         Ok(Running {
             kernel,
-            watch,
-            console,
             _sharing: sharing,
             _signing: signing,
             _reachable: reachable,
@@ -609,11 +600,10 @@ impl GuestLauncher for KernelLauncher {
         if self.running.is_some() {
             return Err("Android's kernel is already running".into());
         }
-        (self.report, self.started) = (None, false);
+        self.record.starting();
         match self.run(secret) {
             Ok(running) => {
                 self.running = Some(running);
-                self.started = true;
                 Ok(())
             }
             Err(why) => {
@@ -631,10 +621,10 @@ impl GuestLauncher for KernelLauncher {
             .kernel
             .end()
             .map_err(|why| format!("Android's kernel could not be ended: {why}"))?;
-        if !running.watch.wait(timeout.max(CONSOLE_DRAIN)) {
+        if !self.record.wait(timeout.max(CONSOLE_DRAIN)) {
             return Err("Android's kernel has not ended yet".into());
         }
-        self.report = Some(lock(&running.console).failure_report());
+        self.record.stopped();
         self.slot.set(None);
         self.orders.end();
         self.running = None;
@@ -689,29 +679,31 @@ impl GuestLauncher for KernelLauncher {
     }
 
     fn exited(&mut self) -> Option<String> {
-        self.running.as_ref()?.watch.exited()
+        self.record.exited()
     }
 
     fn notify_exit(&mut self, exit: GuestExit) -> bool {
-        let Some(running) = &self.running else {
-            return false;
-        };
-        running.watch.tell(&self.id, exit);
-        true
+        self.record.notify_exit(&self.id, exit)
     }
 
     fn diagnostics(&mut self) -> Option<String> {
-        self.report.clone().or_else(|| {
-            let running = self.running.as_ref()?;
-            Some(lock(&running.console).failure_report())
-        })
+        self.record.diagnostics()
+    }
+
+    fn crash_console(&mut self) -> Option<String> {
+        self.record.crash_console()
     }
 
     fn failure_side(&mut self) -> FailureSide {
-        match self.started {
-            true => FailureSide::Guest,
-            false => FailureSide::Host,
-        }
+        self.record.failure_side()
+    }
+
+    fn explain_stall(&mut self, stall: GuestStall) -> Option<String> {
+        self.record.explain_stall(stall)
+    }
+
+    fn agent_refused_for_keys(&mut self) -> bool {
+        self.record.agent_refused_for_keys()
     }
 
     fn vm_id(&self) -> Option<String> {
