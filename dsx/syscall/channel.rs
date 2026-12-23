@@ -11,7 +11,7 @@
 //! neither side sleeps, and a call costs no trip through the host's scheduler. When they stop,
 //! both sides are asleep and nothing runs.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{fence, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
@@ -351,6 +351,10 @@ pub(crate) struct Slot {
     // Which request, then which reply, and the words that belong to it.
     kind: AtomicU32,
     words: [AtomicU64; WORDS],
+    // The call the thread has the host's kernel make, and how often it began or ended one: odd
+    // while it is in one ([`Channel::waits_in`]).
+    waits: AtomicU32,
+    waits_in: [AtomicU64; 3 + ARGUMENTS],
 }
 
 /// Which of the two sleepers a wake is for.
@@ -740,6 +744,57 @@ impl Channel {
     /// channel is closed: [`Channel::next`] does not wait then.
     pub fn asked(&self) -> bool {
         matches!(self.slot().state.load(Ordering::SeqCst), CALLED | CLOSED)
+    }
+
+    /// The thread has the host's kernel make `call` now, in which it may wait, with its stack at
+    /// `stack`: for a kernel's side that let it go and is asked what the thread does
+    /// ([`Channel::waiting`]). A few stores before a call that may sleep.
+    pub fn waits_in(&self, call: &Call, stack: u64) {
+        let slot = self.slot();
+        let count = slot.waits.load(Ordering::Relaxed);
+        // Whoever reads one of the words below finds the count that ended the call before, too.
+        fence(Ordering::Release);
+        let [number, next, at, arguments @ ..] = &slot.waits_in;
+        number.store(call.number, Ordering::Relaxed);
+        next.store(call.next, Ordering::Relaxed);
+        at.store(stack, Ordering::Relaxed);
+        for (to, &from) in arguments.iter().zip(&call.arguments) {
+            to.store(from, Ordering::Relaxed);
+        }
+        slot.waits.store(count | 1, Ordering::Release);
+    }
+
+    /// The call of [`Channel::waits_in`] is over.
+    pub fn waits_no_more(&self) {
+        let waits = &self.slot().waits;
+        // Odd before, and even from here on.
+        waits.store(
+            waits.load(Ordering::Relaxed).wrapping_add(1),
+            Ordering::Release,
+        );
+    }
+
+    /// The call the thread is in on the host, and where its stack is. `None` when it runs its own
+    /// code or goes from one to the other. It asks the thread nothing, which hears nothing while it
+    /// was let go ([`Channel::let_go`]).
+    pub fn waiting(&self) -> Option<(Call, u64)> {
+        let slot = self.slot();
+        let count = slot.waits.load(Ordering::Acquire);
+        if count % 2 == 0 {
+            return None;
+        }
+        let words: [u64; 3 + ARGUMENTS] =
+            std::array::from_fn(|index| slot.waits_in[index].load(Ordering::Relaxed));
+        fence(Ordering::Acquire);
+        if slot.waits.load(Ordering::Relaxed) != count {
+            return None;
+        }
+        let call = Call {
+            number: words[0],
+            arguments: std::array::from_fn(|index| words[3 + index]),
+            next: words[1],
+        };
+        Some((call, words[2]))
     }
 
     /// Sends a system call and waits for its result: [`Channel::request`] for a kernel's side

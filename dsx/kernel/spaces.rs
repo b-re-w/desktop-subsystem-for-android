@@ -29,6 +29,21 @@ pub struct Counter {
     pub now: fn() -> u64,
 }
 
+/// What [`Spaces::registers`] wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Told {
+    /// Nothing: the thread is gone, or was let go and runs its own code.
+    Nothing,
+    /// Every register of the thread.
+    All,
+    /// The system call that the host's kernel carries out for the thread, which was let go, as if
+    /// the thread had left for it, and the thread's stack pointer: nothing else.
+    Waits,
+    /// Nothing: a processor runs the thread's code, or another call about the thread is not over.
+    /// It is never waited for here, as its code may run for any time.
+    Held,
+}
+
 /// What the kernel's host does for the address spaces of the guest's processes. The kernel
 /// calls it from its own thread, with a space named by the number [`Spaces::open`] gave.
 pub trait Spaces: Sync {
@@ -252,8 +267,9 @@ pub trait Spaces: Sync {
     fn on_wake(&self, _wake: Box<dyn Fn() + Send + Sync>) {}
 
     /// Writes all the thread's registers: every one but [`ORIG_AX`], [`CS`] and [`SS`], which
-    /// are the kernel's to say. `false` when the thread is gone.
-    fn registers(&self, thread: u64, registers: &mut Registers) -> bool;
+    /// are the kernel's to say. Of a thread that was let go ([`Left::Away`]), which nobody can
+    /// ask, it writes what [`Told::Waits`] says.
+    fn registers(&self, thread: u64, registers: &mut Registers) -> Told;
 
     /// Writes the thread's extended state (its floating point and vector registers, as an
     /// XSAVE area in the standard form) into the kernel's memory at offset `at`, where
@@ -685,8 +701,8 @@ impl Spaces for NoSpaces {
 
     fn interrupt(&self, _processor: usize) {}
 
-    fn registers(&self, _thread: u64, _registers: &mut Registers) -> bool {
-        false
+    fn registers(&self, _thread: u64, _registers: &mut Registers) -> Told {
+        Told::Nothing
     }
 
     fn extended(&self, _thread: u64, _at: u64, _capacity: u64) -> Option<(u64, u64)> {
@@ -814,8 +830,8 @@ impl Spaces for Recorded {
 
     fn interrupt(&self, _processor: usize) {}
 
-    fn registers(&self, _thread: u64, _registers: &mut Registers) -> bool {
-        false
+    fn registers(&self, _thread: u64, _registers: &mut Registers) -> Told {
+        Told::Nothing
     }
 
     fn extended(&self, _thread: u64, _at: u64, _capacity: u64) -> Option<(u64, u64)> {

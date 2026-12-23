@@ -50,6 +50,14 @@ struct hosted_left {
  */
 #define HOSTED_LEFT_AWAY	7UL
 
+/*
+ * What guest_registers says: every register is there, or the call of a thread that was let go, or
+ * none, as somebody else runs the thread or asks about it.
+ */
+#define HOSTED_REGISTERS_ALL	1UL
+#define HOSTED_REGISTERS_WAITS	2UL
+#define HOSTED_REGISTERS_HELD	3UL
+
 /* What guest_wait says: the host keeps the task from now on, the thread asked, or it kept it. */
 #define HOSTED_WAIT_KEPT	0UL
 #define HOSTED_WAIT_ASKED	1UL

@@ -536,11 +536,23 @@ fn fr49_a_futex_call_the_guest_kernel_took_waits_in_the_hosts_queue_and_a_stop_e
             }
             // A wake of another thread's, made as a passed call is, finds it.
             kernel.reply(wait(0, monotonic(LATER)));
+            // The kernel's side is told of the wait without a word to the thread, which hears
+            // none: the call as the guest's kernel had it made, and the guest's stack.
+            let (told, stack) = loop {
+                if let Some(told) = kernel.waiting() {
+                    break told;
+                }
+                std::thread::yield_now();
+            };
+            let futex = libc::SYS_futex as u64;
+            let there = told.number == futex && told.arguments[..3] == [word, WAIT_BITSET, 0];
+            shared.set(5, u64::from(there && stack == STACK_AT + STACK_LEN as u64));
             // SAFETY: a wake changes no memory.
             while unsafe { libc::syscall(libc::SYS_futex, word, libc::FUTEX_WAKE, 1) } != 1 {
                 std::thread::yield_now();
             }
             shared.set(3, done());
+            shared.set(6, u64::from(kernel.waiting().is_none()));
             kernel.reply(Reply::Return(1));
             loop {
                 match kernel.next() {
@@ -563,6 +575,8 @@ fn fr49_a_futex_call_the_guest_kernel_took_waits_in_the_hosts_queue_and_a_stop_e
     assert_eq!(shared.get(2), ROUNDS as u64, "waits that a stop ended");
     assert_eq!(shared.get(3), 0, "the wake did not find the thread");
     assert_eq!(shared.get(4), 1);
+    assert_eq!(shared.get(5), 1, "the wait was not told");
+    assert_eq!(shared.get(6), 1, "a wait that was over was told");
 }
 
 #[test]

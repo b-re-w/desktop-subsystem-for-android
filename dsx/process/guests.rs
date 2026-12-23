@@ -41,7 +41,9 @@ pub use host::*;
 
 use crate::registers::{self, from_frame, to_frame};
 use dsx_kernel::owners::{Owner, Owners};
-use dsx_kernel::spaces::{self, Left, Registers, Spaces, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS};
+use dsx_kernel::spaces::{
+    self, Left, Registers, Spaces, Told, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
+};
 use dsx_memory::slots::Places;
 use dsx_memory::{Access, Change, Changes, Pool, PAGE, VIEW};
 use dsx_syscall::channel::Socket;
@@ -49,7 +51,7 @@ use dsx_syscall::{Channel, Frame, Reply, Request};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 
 /// EOPNOTSUPP negated: what a call the host does not make returns.
 const NOT_SUPPORTED: i64 = -95;
@@ -546,6 +548,12 @@ impl<P: Process> Aways<P> {
         }
     }
 
+    /// Whether `thread` was let go, and the kernel has not taken what it asked since. Whoever holds
+    /// the thread finds this unchanged meanwhile.
+    fn let_go(&self, thread: u64) -> bool {
+        locked(&self.held).threads.contains_key(&thread)
+    }
+
     /// Whether a thread of `guest` was let go.
     fn has(&self, guest: &Arc<P>) -> bool {
         (locked(&self.held).threads.values()).any(|away| Arc::ptr_eq(&away.guest, guest))
@@ -776,6 +784,10 @@ impl<H: Host> Guests<H> {
             return false;
         };
         let known = locked(&known);
+        // One that was let go waits for nothing the kernel says: what it asks next would be lost.
+        if self.aways.let_go(thread) {
+            return false;
+        }
         let caught_up =
             (self.space(space)).is_some_and(|space| locked(&space).catch_up(&known.channel));
         if !caught_up {
@@ -2132,14 +2144,15 @@ impl<H: Host> Spaces for Guests<H> {
 
     fn thread_close(&self, thread: u64) {
         // The kernel's task closes its thread itself, so it does not wait for it meanwhile.
-        locked(&self.aways.held).threads.remove(&thread);
         let gone = self.held().threads.remove(&thread);
-        if let Some((space, thread)) = gone {
-            let thread = locked(&thread);
-            thread.channel.reply(Reply::End);
-            thread.guest.thread_ended(&thread.channel, thread.host_at);
+        if let Some((space, known)) = gone {
+            let known = locked(&known);
+            // Not before the thread is held: whoever holds it asks one that was not let go.
+            locked(&self.aways.held).threads.remove(&thread);
+            known.channel.reply(Reply::End);
+            known.guest.thread_ended(&known.channel, known.host_at);
             // The host's thread is gone from its pages: the addresses are the kernel's again.
-            if let (Some(at), Some(space)) = (thread.host_at, self.space(space)) {
+            if let (Some(at), Some(space)) = (known.host_at, self.space(space)) {
                 locked(&space).kept.remove(&at);
             }
         }
@@ -2282,25 +2295,40 @@ impl<H: Host> Spaces for Guests<H> {
         self.host.on_asked(Box::new(move || aways.rung()));
     }
 
-    fn registers(&self, thread: u64, registers: &mut Registers) -> bool {
+    fn registers(&self, thread: u64, registers: &mut Registers) -> Told {
         let Some((_, known)) = self.thread(thread) else {
-            return false;
+            return Told::Nothing;
         };
-        let known = locked(&known);
+        // Whoever runs the thread holds it until it leaves its code.
+        let known = match known.try_lock() {
+            Ok(known) => known,
+            Err(TryLockError::Poisoned(held)) => held.into_inner(),
+            Err(TryLockError::WouldBlock) => return Told::Held,
+        };
+        if self.aways.let_go(thread) {
+            return match known.channel.waiting() {
+                Some((call, stack)) => {
+                    registers::take_call(&call, registers);
+                    registers[spaces::SP] = stack;
+                    Told::Waits
+                }
+                None => Told::Nothing,
+            };
+        }
         // A frame the thread has not had yet is what its registers are.
         if let Owed::Frame(frame) = &known.owed {
             from_frame(frame, registers);
-            return true;
+            return Told::All;
         }
         known.channel.reply(Reply::WantFrame);
         let Some(Request::Frame(frame)) = known.channel.next() else {
-            return false;
+            return Told::Nothing;
         };
         from_frame(&frame, registers);
         if let Owed::Returned(result) = known.owed {
             registers[registers::RESULT] = result;
         }
-        true
+        Told::All
     }
 
     fn extended(&self, thread: u64, at: u64, capacity: u64) -> Option<(u64, u64)> {
@@ -2474,11 +2502,12 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn called(&self, thread: u64) -> i64 {
-        locked(&self.aways.held).threads.remove(&thread);
         let Some((_, known)) = self.thread(thread) else {
             return GONE;
         };
+        // Held before it counts as back: until its answer is taken, nobody else asks it anything.
         let known = locked(&known);
+        locked(&self.aways.held).threads.remove(&thread);
         match known.channel.next() {
             Some(Request::Done(result)) => result as i64,
             _ => GONE,

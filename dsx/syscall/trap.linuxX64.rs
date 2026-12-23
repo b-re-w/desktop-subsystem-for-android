@@ -329,6 +329,11 @@ impl Trapped<'_> {
         self.set_reg(libc::REG_RAX, result);
     }
 
+    /// Where the guest's code has its stack.
+    pub(super) fn stack(&self) -> u64 {
+        self.reg(libc::REG_RSP)
+    }
+
     /// The registers of the guest's code, in [`crate::x86_64::FRAME`]'s order.
     pub(super) fn registers(&self) -> Frame {
         let mut frame: Frame = [0; crate::channel::FRAME];

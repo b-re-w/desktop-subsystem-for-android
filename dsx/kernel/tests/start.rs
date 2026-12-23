@@ -4,7 +4,7 @@
 
 use dsx_kernel::fault::FaultKind;
 use dsx_kernel::image::ImageError;
-use dsx_kernel::spaces::{Left, Page, Recorded, Registers, Spaces, ORIG_AX, WHOLE};
+use dsx_kernel::spaces::{Left, Page, Recorded, Registers, Spaces, Told, ORIG_AX, WHOLE};
 use dsx_kernel::start::{ask_power_off, give_input, run, run_with, Ended, Options, StartError};
 use dsx_memory::Access;
 use dsx_memory::Pool;
@@ -841,8 +841,8 @@ impl Spaces for OneCall {
         registers[ORIG_AX] = 60;
         Left::Syscall
     }
-    fn registers(&self, _thread: u64, _registers: &mut Registers) -> bool {
-        false
+    fn registers(&self, _thread: u64, _registers: &mut Registers) -> Told {
+        Told::Nothing
     }
     fn extended(&self, thread: u64, at: u64, capacity: u64) -> Option<(u64, u64)> {
         self.saw(format!("extended of {thread} at {at:#x} in {capacity:#x}"));

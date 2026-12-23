@@ -7,7 +7,7 @@
 
 use dsx_kernel::owners::Owner;
 use dsx_kernel::shown::Shown;
-use dsx_kernel::spaces::{Left, Registers, Spaces, FLAGS, IP, REGISTERS};
+use dsx_kernel::spaces::{Left, Registers, Spaces, Told, FLAGS, IP, REGISTERS};
 use dsx_memory::{Access, Pool, PAGE, VIEW};
 use dsx_process::guests::{Guests, KernelMemory};
 use dsx_syscall::Compartment;
@@ -90,6 +90,60 @@ fn a_page_taken_away_is_gone(others: u64) {
                 }
             })
         );
+    });
+    guests.close(space, false);
+}
+
+/// Whoever asks what a thread does while a processor runs its code is told so at once: the thread
+/// may stay in its code for any time.
+#[test]
+fn fr48_the_registers_of_a_thread_that_runs_are_not_waited_for() {
+    if !Compartment::available() {
+        eprintln!("skipped: this computer's hypervisor is off");
+        return;
+    }
+    // again: inc qword [DATA_AT]; jmp again
+    let code = [0x48, 0xFF, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0xEB, 0xF6];
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 4 * PAGE).unwrap();
+    pool.write(CODE, &code).unwrap();
+    let guests = Guests::new(HOST.into());
+    guests.begin(&pool);
+    let space = guests.open(0, QUEUE_PAGES).unwrap();
+    guests.map(space, CODE_AT, 1, CODE, Access::READ_EXECUTE);
+    guests.map(space, DATA_AT, 1, DATA, Access::READ_WRITE);
+    let thread = guests.thread_open(space).unwrap();
+
+    std::thread::scope(|scope| {
+        let (left, why) = mpsc::channel();
+        let guests = &guests;
+        scope.spawn(move || {
+            let mut registers: Registers = [0; REGISTERS];
+            registers[IP] = CODE_AT;
+            registers[FLAGS] = 0x202;
+            let nothing = AtomicU64::new(0);
+            left.send(guests.run(1, thread, &mut registers, true, &nothing))
+        });
+        let began = Instant::now();
+        while counter(&pool) == 0 && began.elapsed() < SOON {
+            std::thread::yield_now();
+        }
+        let (tell, told) = mpsc::channel();
+        scope.spawn(move || {
+            let mut registers: Registers = [0; REGISTERS];
+            tell.send(guests.registers(thread, &mut registers))
+        });
+        let while_it_ran = told.recv_timeout(SOON);
+        guests.interrupt(1);
+        let why = why.recv_timeout(SOON);
+        let mut registers: Registers = [0; REGISTERS];
+        let after = guests.registers(thread, &mut registers);
+
+        assert_ne!(counter(&pool), 0, "the thread never ran");
+        assert_eq!(while_it_ran, Ok(Told::Held));
+        assert_eq!(why, Ok(Left::Interrupt));
+        assert_eq!(after, Told::All);
+        assert!((CODE_AT..CODE_AT + code.len() as u64).contains(&registers[IP]));
     });
     guests.close(space, false);
 }

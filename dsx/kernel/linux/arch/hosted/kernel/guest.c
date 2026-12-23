@@ -43,11 +43,19 @@ void hosted_regs_whole(struct task_struct *task)
 		     HOSTED_REGISTERS * sizeof(unsigned long));
 
 	unsigned long result = regs_return_value(&thread->regs);
+	unsigned long told;
 
 	if (thread->whole || !thread->guest)
 		return;
+	/*
+	 * No processor runs the thread: the task is the current one, or stopped for whoever traces
+	 * it. So only another question about it can hold it, for as long as that takes.
+	 */
+	while ((told = hosted_host->guest_registers(thread->guest, (unsigned long *)&thread->regs)) ==
+	       HOSTED_REGISTERS_HELD)
+		cpu_relax();
 	/* A thread that is gone has no registers to give: the next run ends the task. */
-	if (hosted_host->guest_registers(thread->guest, (unsigned long *)&thread->regs))
+	if (told == HOSTED_REGISTERS_ALL)
 		thread->whole = true;
 	/*
 	 * The thread still holds the call's number or argument where the result goes; what the

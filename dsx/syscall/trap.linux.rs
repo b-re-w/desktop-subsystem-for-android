@@ -419,7 +419,10 @@ impl Trapped<'_> {
         }
         // The guest's kernel passed what the call uses, and the host's carries it out.
         let (result, kicked) = if entry.waits {
-            self.open(&made)
+            self.state.channel.waits_in(&call, self.stack());
+            let done = self.open(&made);
+            self.state.channel.waits_no_more();
+            done
         } else {
             // SAFETY: as above, and no signal of the thread's waits for such a call.
             (unsafe { raw(made.number, made.arguments) }, false)
@@ -646,11 +649,15 @@ impl Thread for Trapped<'_> {
                 return (-i64::from(libc::ENOMEM)) as u64;
             }
         }
+        self.state.channel.waits_in(call, self.stack());
         // SAFETY: the guest's kernel checked the call and asks the host's to carry it out.
-        unsafe { raw(call.number, call.arguments) }
+        let result = unsafe { raw(call.number, call.arguments) };
+        self.state.channel.waits_no_more();
+        result
     }
 
     fn wait(&mut self, call: &Call, place: u64, until: [u64; 2]) -> u64 {
+        self.state.channel.waits_in(call, self.stack());
         // A `timespec` of the host's: two words of 64 bits, which the call reads as it begins.
         let mut call = *call;
         if let Some(argument) = usize::try_from(place)
@@ -662,6 +669,7 @@ impl Thread for Trapped<'_> {
         // The guest's kernel, which had the thread make the call, looks at what waits for the
         // thread once it has the result.
         let (result, _) = self.open(&call);
+        self.state.channel.waits_no_more();
         std::hint::black_box(&until);
         result
     }

@@ -29,7 +29,7 @@ use crate::networks::{Network, Networks};
 use crate::pressure::{Pressure, Stall};
 use crate::shown::Shown;
 use crate::spaces::{
-    Left, NoSpaces, Registers, Spaces, Waited, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
+    Left, NoSpaces, Registers, Spaces, Told, Waited, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
 };
 use crate::time::{processor, set_processor, Shared, Time};
 use dsx_files::folder::{About, Errno, Folders};
@@ -2208,7 +2208,12 @@ unsafe fn guest_registers(thread: u64, registers: *mut Registers) -> u64 {
     match (spaces(), thread.checked_sub(1)) {
         // SAFETY: the kernel keeps the registers until this returns.
         (Some(spaces), Some(thread)) => {
-            u64::from(spaces.registers(thread, unsafe { &mut *registers }))
+            match spaces.registers(thread, unsafe { &mut *registers }) {
+                Told::Nothing => 0,
+                Told::All => 1,
+                Told::Waits => 2,
+                Told::Held => 3,
+            }
         }
         _ => 0,
     }
