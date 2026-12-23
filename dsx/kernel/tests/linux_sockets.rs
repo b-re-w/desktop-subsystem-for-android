@@ -347,14 +347,19 @@ fn fr49_asking_for_a_connection_nobody_answers_does_not_wait() {
 
 #[test]
 fn fr49_a_connection_nobody_answers_says_why() {
-    let gone = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let to = gone.local_addr().unwrap();
-    drop(gone);
     let guest = Guest::new(&[]);
+    // A port that is held and not listened at: one let go may be the next socket's of anybody.
+    let held = guest
+        .links
+        .bind(socket(false), (Ipv4Addr::LOCALHOST, 0).into(), false)
+        .unwrap();
+    let to = guest.links.here(held).unwrap();
     let link = guest.links.connect(socket(false), None, to).unwrap();
-    let state = guest.wait(link, ENDED);
+    let state = guest.wait(link, MADE | ENDED);
     assert_eq!(state & MADE, 0);
     assert_eq!(guest.links.error(link), libc::ECONNREFUSED);
+    guest.links.close(link);
+    guest.links.close(held);
 }
 
 #[test]
