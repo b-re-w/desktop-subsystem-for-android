@@ -557,11 +557,6 @@ struct hosted_host {
 	 */
 	void (*guest_clear_tid)(unsigned long thread, unsigned long address);
 	/*
-	 * The process of address space `space`, which no thread was opened in yet, begins registered with
-	 * the commands of membarrier() in `barriers` (bit n is command 1 << n), as its maker is.
-	 */
-	void (*space_barriers)(unsigned long space, unsigned long barriers);
-	/*
 	 * How many pages of its own the host has in each guest process, and in it for each thread, 0
 	 * for none: where the host's kernel carries out some of a process's calls (passes), the code
 	 * that hands its other calls here runs in the process itself, at its addresses. The kernel sets
@@ -800,6 +795,11 @@ struct hosted_host {
 	 * guest_take ended the wait. Only where some calls pass (passes).
 	 */
 	long (*futex_start)(unsigned long thread, unsigned long number, const unsigned long *arguments, unsigned long place, const unsigned long *until);
+	/*
+	 * The process of address space `space`, which no thread was opened in yet, begins registered with
+	 * the commands of membarrier() in `barriers` (bit n is command 1 << n), as its maker is.
+	 */
+	void (*space_barriers)(unsigned long space, unsigned long barriers);
 };
 
 #endif

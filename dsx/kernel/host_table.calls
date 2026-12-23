@@ -486,9 +486,6 @@ call pass_narrow(thread: u64, narrowed: words, ways: u64, all_threads: u64)
 /// CLONE_CHILD_CLEARTID), 0 for nowhere. The kernel clears it, and the host then wakes whoever
 /// waits on that word in its own futex queues.
 call guest_clear_tid(thread: u64, address: u64)
-/// The process of address space `space`, which no thread was opened in yet, begins registered with
-/// the commands of membarrier() in `barriers` (bit n is command 1 << n), as its maker is.
-call space_barriers(space: u64, barriers: u64)
 /// How many pages of its own the host has in each guest process, and in it for each thread, 0
 /// for none: where the host's kernel carries out some of a process's calls (passes), the code
 /// that hands its other calls here runs in the process itself, at its addresses. The kernel sets
@@ -658,3 +655,6 @@ value host_clock u64
 /// device_called says what the call returned: a negative error number, that of EINTR when
 /// guest_take ended the wait. Only where some calls pass (passes).
 call futex_start(thread: u64, number: u64, arguments: words, place: u64, until: words) -> i64
+/// The process of address space `space`, which no thread was opened in yet, begins registered with
+/// the commands of membarrier() in `barriers` (bit n is command 1 << n), as its maker is.
+call space_barriers(space: u64, barriers: u64)
