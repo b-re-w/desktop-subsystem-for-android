@@ -317,9 +317,10 @@ impl Trapped<'_> {
     /// The call the thread is about to make, when it stands at one.
     pub(super) fn call_here(&self) -> Option<Call> {
         let at = self.reg(libc::REG_RIP);
-        // SAFETY: the thread ran code at `at` just now, so its page is there to read.
-        let instruction = unsafe { (at as *const [u8; 2]).read_unaligned() };
-        (instruction == crate::x86_64::SYSCALL_INSTRUCTION).then(|| Call {
+        // The thread may not have run its first instruction at `at`, whose page is then not there:
+        // a touch of it here would end the process, with every signal held off.
+        let instruction = self.process.setup.memory.code(at);
+        (instruction == Some(crate::x86_64::SYSCALL_INSTRUCTION)).then(|| Call {
             number: self.reg(libc::REG_RAX),
             arguments: self.arguments(),
             next: at + 2,

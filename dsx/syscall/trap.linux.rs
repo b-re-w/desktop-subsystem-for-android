@@ -58,6 +58,10 @@ pub trait Memory: Sync {
     /// A futex's operation on the word at `address` of the process, or a compare and exchange,
     /// and what the word held before; `None` when no page the process may write is there.
     fn word(&self, address: u64, op: u32, operand: u32, expected: u32) -> Option<u32>;
+    /// The two bytes of the guest's code at `address`, where a system call's instruction would
+    /// be. `None` when they are not both in pages the process may read now: a thread may be
+    /// about to run code whose page it does not have yet.
+    fn code(&self, address: u64) -> Option<[u8; 2]>;
     /// Reads `bytes.len()` bytes at `at` of the kernel's memory.
     fn read_kernel(&self, at: u64, bytes: &mut [u8]) -> bool;
     /// Writes `bytes` at `at` of the kernel's memory.
