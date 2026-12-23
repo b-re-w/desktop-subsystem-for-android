@@ -1103,6 +1103,27 @@ const EXAMPLE_CONTENTS: [(u64, &[u8]); 3] = [
 ];
 
 #[test]
+fn fr56_a_carry_says_which_file_system_the_data_is_on() {
+    // statfs(2) of an ext4 of the UUID 00112233-4455-6677-8899-aabbccddeeff.
+    let uuid = hex("00112233445566778899aabbccddeeff");
+    let id = 0x8888_8888_8888_8888;
+    assert_eq!(file_system_id(uuid[..].try_into().unwrap()), id);
+    let dir = folder("file-system");
+    let (mut disk, parts) = vm_disk(&PARTS);
+    let len = PARTS.iter().find(|p| p.0 == "userdata").unwrap().1 as usize;
+    let mut ext4 = ext4(len);
+    ext4[1024 + 0x68..1024 + 0x78].copy_from_slice(&uuid);
+    ext4[1024 + 0x68] ^= 1;
+    fill_with(&mut disk, &parts, &ext4);
+    let vm = place(&dir, &vhdx_like_qemu_img(&disk, MIB as usize), None);
+    let Carry::Carried(done) = carry(&vm, &dir.join(KERNEL_DISK_FOLDER), 0, None).unwrap() else {
+        panic!("the disk was not carried");
+    };
+    assert_eq!(done.file_system, id ^ 1);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn fr56_the_example_data_carries_to_the_example_files() {
     let dir = folder("example");
     let (mut disk, parts) = vm_disk(&PARTS);
@@ -1123,6 +1144,46 @@ fn fr56_the_example_data_carries_to_the_example_files() {
         );
     }
     check_files(&kernel, &[12, 13, 18]);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The example of the disk itself: the number (4 bytes, little endian) and the 4096 encrypted
+/// bytes of each page that is not a hole, under the key of [`secret`]. It was made by a program
+/// of its own, not by the code tested here, and 2.0 is tested against the same file.
+const EXAMPLE_PAGES: &[u8] = include_bytes!("../../tests/data/v2-carry/data.pages");
+
+#[test]
+fn fr56_the_example_data_carries_to_the_example_disk() {
+    let dir = folder("example-disk");
+    let (mut disk, parts) = vm_disk(&PARTS);
+    fill(&mut disk, &parts);
+    let vm = place(&dir, &vhdx_like_qemu_img(&disk, MIB as usize), None);
+    let kernel = dir.join(KERNEL_DISK_FOLDER);
+    assert!(matches!(
+        carry(&vm, &kernel, 0, None).unwrap(),
+        Carry::Carried(_)
+    ));
+    let data = fs::read(kernel.join(DATA_FILE)).unwrap();
+    let held: Vec<(u32, &[u8])> = data
+        .chunks(PAGE as usize)
+        .enumerate()
+        .filter(|(_, page)| page.iter().any(|&b| b != 0))
+        .map(|(number, page)| (number as u32, page))
+        .collect();
+    let expected: Vec<(u32, &[u8])> = EXAMPLE_PAGES
+        .chunks(4 + PAGE as usize)
+        .map(|record| {
+            let (number, page) = record.split_at(4);
+            (u32::from_le_bytes(number.try_into().unwrap()), page)
+        })
+        .collect();
+    assert_eq!(
+        held.iter().map(|page| page.0).collect::<Vec<_>>(),
+        expected.iter().map(|page| page.0).collect::<Vec<_>>()
+    );
+    for (held, expected) in held.iter().zip(&expected) {
+        assert!(held.1 == expected.1, "page {} differs", held.0);
+    }
     fs::remove_dir_all(&dir).unwrap();
 }
 
