@@ -1068,3 +1068,189 @@ fn fr28_a_guest_program_hears_at_once_that_who_answers_names_died() {
         "its status says which step went wrong: 25 is a question that nobody answered or refused"
     );
 }
+
+/// What [`looked_at_program`] says once it runs, and then waits.
+const LOOK: &[u8] = b"fr49: look at this process now\n";
+
+/// A program that uses a page of its own, says [`LOOK`] and sleeps.
+fn looked_at_program() -> Vec<u8> {
+    const AT: u64 = 0x1000_0000;
+    let mut data = LOOK.to_vec();
+    data.resize(data.len().next_multiple_of(8), 0);
+    let long = BASE + HEADERS + data.len() as u64;
+    data.extend(600u64.to_le_bytes());
+    data.extend(0u64.to_le_bytes());
+    let mut steps = Steps::default();
+    // To read and write, private, anonymous and at that address.
+    steps.call(number::MMAP, &[AT, 4096, 3, 0x32, u64::MAX, 0]);
+    steps.expect(AT, 20);
+    steps.write(AT, 1);
+    steps.call(number::WRITE, &[1, BASE + HEADERS, LOOK.len() as u64]);
+    steps.expect(LOOK.len() as u64, 21);
+    steps.call(libc::SYS_nanosleep as u64, &[long, 0]);
+    steps.call(number::EXIT_GROUP, &[STATUS.into()]);
+    let entry = data.len() as u64;
+    data.extend(steps.0);
+    elf(&data, entry)
+}
+
+/// One line of a process's `/proc/<pid>/maps`.
+#[derive(Debug)]
+struct Mapped {
+    from: u64,
+    to: u64,
+    writable: bool,
+    shared: bool,
+    name: String,
+}
+
+fn maps(pid: u32) -> Vec<Mapped> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/maps")).unwrap();
+    (text.lines())
+        .map(|line| {
+            let mut words = line.split_ascii_whitespace();
+            let (from, to) = words.next().unwrap().split_once('-').unwrap();
+            let rights = words.next().unwrap().as_bytes();
+            Mapped {
+                from: u64::from_str_radix(from, 16).unwrap(),
+                to: u64::from_str_radix(to, 16).unwrap(),
+                writable: rights[1] == b'w',
+                shared: rights[3] == b's',
+                name: words.skip(3).collect::<Vec<_>>().join(" "),
+            }
+        })
+        .collect()
+}
+
+/// The host processes of guest processes that run for the kernel's process `kernel`: each with
+/// the line it was started with.
+fn guests_of(kernel: u32) -> Vec<(u32, dsx_process::Start)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(|it| it.parse().ok()) else {
+            continue;
+        };
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+        let parent = status.lines().find_map(|line| line.strip_prefix("PPid:"));
+        if parent.and_then(|it| it.trim().parse().ok()) != Some(kernel) {
+            continue;
+        }
+        let line = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        let mut words = line.split(|&byte| byte == 0);
+        if words.nth(1) != Some(b"--placed") {
+            continue;
+        }
+        let start = words.next().map(String::from_utf8_lossy);
+        if let Some(start) = start.and_then(|it| dsx_process::Start::from_line(&it)) {
+            found.push((pid, start));
+        }
+    }
+    found
+}
+
+/// Runs the kernel with [`looked_at_program`] as its first program, and has `look` look at the
+/// program's host process while it sleeps.
+fn while_it_runs(name: &str, look: impl FnOnce(u32, dsx_process::Start)) {
+    let image = std::env::var_os("DSX_TEST_KERNEL_IMAGE").expect("DSX_TEST_KERNEL_IMAGE");
+    let kernel = std::env::var_os("DSX_TEST_PROCESS_KERNEL").expect("DSX_TEST_PROCESS_KERNEL");
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    let files = folder.join("first.cpio");
+    std::fs::write(&files, first_files::with_init(&looked_at_program())).unwrap();
+    let mut run = Command::new(kernel)
+        .arg("--first-files")
+        .arg(&files)
+        .arg(image)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("the kernel's process did not start");
+    let pid = run.id();
+    let mut out = run.stdout.take().unwrap();
+    let (send, says) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut said, mut some) = (Vec::new(), [0; 4096]);
+        let word = LOOK.trim_ascii_end();
+        while let Ok(count @ 1..) = out.read(&mut some) {
+            let before = said.len();
+            said.extend(&some[..count]);
+            let from = before.saturating_sub(word.len());
+            if said[from..].windows(word.len()).any(|it| it == word) {
+                let _ = send.send(true);
+            }
+        }
+        println!("{}", String::from_utf8_lossy(&said));
+        let _ = send.send(false);
+    });
+    let runs = says.recv_timeout(Duration::from_secs(120)) == Ok(true);
+    let guests = guests_of(pid);
+    let looked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert!(runs, "the program did not say that it runs");
+        let [(guest, start)] = guests[..] else {
+            panic!("one guest process was to run: {guests:?}");
+        };
+        look(guest, start);
+    }));
+    let _ = run.kill();
+    let _ = run.wait();
+    if let Err(why) = looked {
+        std::panic::resume_unwind(why);
+    }
+}
+
+/// What is looked at is the descriptors and the mappings a guest process has while its program
+/// waits, not what a program could do to get others.
+#[test]
+#[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
+fn fr49_a_guest_process_has_no_descriptor_of_the_kernels_memory() {
+    while_it_runs("guest-descriptors", |guest, _| {
+        let mut held = Vec::new();
+        for entry in std::fs::read_dir(format!("/proc/{guest}/fd")).unwrap() {
+            let entry = entry.unwrap();
+            let what = std::fs::read_link(entry.path()).unwrap();
+            held.push(format!("{:?} {}", entry.file_name(), what.display()));
+        }
+        println!("the guest process's descriptors: {held:#?}");
+        let pool = held.iter().filter(|it| it.contains("memfd:pool"));
+        assert_eq!(pool.count(), 0, "the kernel's memory is among {held:?}");
+    });
+}
+
+#[test]
+#[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
+fn fr49_a_guest_process_cannot_write_the_queue_of_changes_or_the_books() {
+    use dsx_memory::Room;
+    use dsx_process::layout::Layout;
+    while_it_runs("guest-maps", |guest, start| {
+        let program = std::env::var_os("DSX_TEST_PROCESS_KERNEL").unwrap();
+        let program = Path::new(&program).with_file_name("dsx-process-host");
+        let image = dsx_process::layout::image_len(&std::fs::read(program).unwrap()).unwrap();
+        let layout = Layout::new(image, Room::len_for(start.pool_len));
+        let room = Room::new(start.own_at + layout.room, start.pool_len);
+        // The shelf has the program's own pages that are at none of its addresses. They are its
+        // memory like any other.
+        let shelf = room.shelf(0)..room.shelf(0) + start.pool_len;
+        let (queue, books) = (
+            start.own_at + layout.queue..start.own_at + layout.room,
+            shelf.end..room.at() + room.len(),
+        );
+        let maps = maps(guest);
+        let writable = |range: &std::ops::Range<u64>| {
+            (maps.iter())
+                .filter(|it| it.writable && it.from < range.end && it.to > range.start)
+                .collect::<Vec<_>>()
+        };
+        let host = start.own_at..start.own_at + layout.len;
+        let pool: Vec<&Mapped> = (writable(&host).into_iter())
+            .filter(|it| it.shared && it.name.contains("memfd:pool"))
+            .filter(|it| it.from < shelf.start || it.to > shelf.end)
+            .collect();
+        let (queue, books) = (writable(&queue), writable(&books));
+        println!("of the pool: {pool:#x?}\nthe queue: {queue:#x?}\nthe books: {books:#x?}");
+        assert!(
+            pool.is_empty() && queue.is_empty() && books.is_empty(),
+            "the program can write what says where its memory is"
+        );
+    });
+}

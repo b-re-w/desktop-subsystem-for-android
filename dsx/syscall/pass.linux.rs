@@ -694,6 +694,125 @@ mod tests {
         }
     }
 
+    /// The host's pages of the process the tests below ask about, and an address of the guest's.
+    const HOST: Range<u64> = 0x7f12_3456_7000..0x7f12_3466_7000;
+    const GUEST: u64 = 0x1000_0000;
+
+    /// The calls the host may carry out for a guest thread at all, whatever their arguments: those
+    /// of the list but ioctl(), whose commands no filter can tell for each descriptor, and the few
+    /// the handler of a call needs to come back from it, to wait and to end.
+    fn fixed(processor: Processor) -> Vec<u32> {
+        let ioctl = [16, 29][processor.column()];
+        let listed = List::first();
+        let mut numbers: Vec<u32> = (listed.entries().iter())
+            .filter_map(|entry| entry.numbers[processor.column()])
+            .filter(|&number| number != ioctl)
+            .collect();
+        numbers.extend(match processor {
+            // rt_sigprocmask, rt_sigreturn, exit, sigaltstack, arch_prctl, exit_group, seccomp
+            Processor::X86_64 => &[14, 15, 60, 131, 158, 231, 317][..],
+            // exit, exit_group, sigaltstack, rt_sigprocmask, rt_sigreturn, seccomp
+            Processor::Arm64 => &[93, 94, 132, 135, 139, 277][..],
+        });
+        numbers
+    }
+
+    /// Arguments that calls differ by: none, a descriptor of the guest's, small numbers, and each
+    /// with something in the upper half of the argument, which the calls that take a whole number
+    /// do not look at.
+    fn arguments() -> Vec<[u64; 6]> {
+        let mut all = Vec::new();
+        for first in [0, 3, 1 << 32, 1 << 32 | 3, u64::MAX] {
+            for second in [0, 1, 128, 9 | 128, 1 << 32 | 128, 1 << 32] {
+                for last in [0, 1 << 32, u64::MAX] {
+                    all.push([first, second, 0, last, 0, last]);
+                }
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn fr49_a_guest_threads_filter_answers_from_the_number_and_the_arguments_alone() {
+        for processor in [Processor::X86_64, Processor::Arm64] {
+            let program = filter(&List::first(), processor, &HOST).unwrap();
+            let mut by_address = Vec::new();
+            for number in 0..600 {
+                let differs = arguments().iter().any(|arguments| {
+                    let from = |ip| run_with(&program, processor, number, ip, arguments);
+                    let guest = from(GUEST);
+                    [HOST.start + 4, HOST.start + 0x1234, HOST.end]
+                        .iter()
+                        .any(|&ip| from(ip) != guest)
+                });
+                if differs {
+                    by_address.push(number);
+                }
+            }
+            assert!(
+                by_address.is_empty(),
+                "{processor:?}: who makes them decides for {} calls: {by_address:?}",
+                by_address.len()
+            );
+        }
+    }
+
+    #[test]
+    fn fr49_a_guest_threads_filter_refuses_every_call_outside_the_fixed_list() {
+        for processor in [Processor::X86_64, Processor::Arm64] {
+            let program = filter(&List::first(), processor, &HOST).unwrap();
+            let fixed = fixed(processor);
+            let ran: Vec<u32> = (0..600)
+                .chain([X32, X32 | 1, u32::MAX])
+                .filter(|number| !fixed.contains(number))
+                .filter(|&number| {
+                    arguments().iter().any(|arguments| {
+                        [GUEST, HOST.start + 4, HOST.end].iter().any(|&ip| {
+                            let answer = run_with(&program, processor, number, ip, arguments);
+                            answer & 0xffff_0000 != TRAP
+                        })
+                    })
+                })
+                .collect();
+            assert!(
+                ran.is_empty(),
+                "{processor:?}: {} calls run that are not on the fixed list: {ran:?}",
+                ran.len()
+            );
+        }
+    }
+
+    #[test]
+    fn fr49_a_guest_threads_filter_refuses_a_descriptor_of_the_processs_own() {
+        let own_from = super::super::DESCRIPTORS;
+        for processor in [Processor::X86_64, Processor::Arm64] {
+            let list = List::first();
+            let program = filter(&list, processor, &HOST).unwrap();
+            for entry in list.entries() {
+                let (Route::Descriptor { .. }, Some(number)) =
+                    (entry.route, entry.numbers[processor.column()])
+                else {
+                    continue;
+                };
+                for own in [own_from, own_from + 7, u64::from(u32::MAX)] {
+                    // The host's kernel looks at the lower half of a descriptor alone.
+                    for descriptor in [own, own | 1 << 32, own | u64::from(u32::MAX) << 32] {
+                        for ip in [GUEST, HOST.start + 4] {
+                            let arguments = [descriptor, 0, 0, 0, 0, 0];
+                            let answer = run_with(&program, processor, number, ip, &arguments);
+                            assert_eq!(
+                                answer & 0xffff_0000,
+                                TRAP,
+                                "{processor:?}: {} on descriptor {descriptor:#x} from {ip:#x}",
+                                entry.name
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn fr49_only_a_call_from_the_host_pages_runs_whatever_it_is() {
         let host = 0x7f12_3456_7000..0x7f12_3466_7000;
