@@ -6098,11 +6098,7 @@ see_vpn:
 	xorl	%r8d, %r8d
 	call	send_word
 	jne	not_outside
-	xorl	%eax, %eax		/* read */
-	movq	tun_file(%rip), %rdi
-	leaq	tun_packet(%rip), %rsi
-	movl	$64, %edx
-	syscall
+	call	take_packet
 	cmpq	$36, %rax		/* IPv4 20, UDP 8, the word 8 */
 	jne	not_outside
 	cmpb	$0x45, tun_packet(%rip)
@@ -6176,11 +6172,7 @@ see_vpn:
 	xorl	%r8d, %r8d
 	call	send_word
 	jne	not_outside
-	xorl	%eax, %eax		/* read */
-	movq	tun_file(%rip), %rdi
-	leaq	tun_packet(%rip), %rsi
-	movl	$64, %edx
-	syscall
+	call	take_packet
 	cmpq	$-EAGAIN, %rax
 	jne	not_outside
 	movl	$3, %eax		/* close */
@@ -7010,6 +7002,25 @@ send_word:
 1:	syscall
 	cmpq	$8, %rax
 	ret
+
+/*
+ * Takes the next IPv4 packet from the VPN app's file into `tun_packet`. The device is up for IPv6
+ * too, so the kernel may send packets of its own there at any time, such as those that say which
+ * groups it listens to. A VPN app gets those as well, and here they are passed over.
+ */
+take_packet:
+	xorl	%eax, %eax		/* read */
+	movq	tun_file(%rip), %rdi
+	leaq	tun_packet(%rip), %rsi
+	movl	$64, %edx
+	syscall
+	testq	%rax, %rax
+	jle	1f
+	movb	tun_packet(%rip), %cl
+	shrb	$4, %cl
+	cmpb	$6, %cl
+	je	take_packet
+1:	ret
 
 /* Takes a datagram, whose goes to `address`. Equal: it has eight bytes. */
 take_word:
