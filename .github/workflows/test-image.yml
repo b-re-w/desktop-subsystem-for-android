@@ -1670,6 +1670,8 @@ jobs:
               weston libxkbcommon0 mesa-vulkan-drivers libvulkan1 dbus-user-session gnome-keyring \
               libglib2.0-bin && break
             test "$try" -lt 3 || exit 1
+            # A runner's nearest mirror can be too slow to finish in time; the next one is asked.
+            sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt 2>/dev/null || true
           done
 
       - name: Download an add-on to install
