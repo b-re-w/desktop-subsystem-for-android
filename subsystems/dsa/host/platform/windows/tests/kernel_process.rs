@@ -143,6 +143,7 @@ fn fr2_a_start_that_fails_leaves_nothing_and_the_next_one_works() {
         memory_mb: 1024,
         processors: 2,
         image_version: None,
+        addons: Default::default(),
     };
     let mut launcher = KernelLauncher::new(
         "half",
