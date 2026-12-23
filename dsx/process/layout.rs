@@ -56,6 +56,13 @@ pub const THREAD_STACK: u64 = 32 * PAGE;
 /// then its host thread's stack.
 pub const THREAD_PAGES: u64 = 1 + (SIGNAL_STACK + THREAD_STACK) / PAGE;
 
+/// What the host process's C library is told in its environment, by name and value: to register
+/// no restartable sequence area (glibc's setting; another C library registers none). The host's
+/// kernel writes to a registered area each time its thread runs again after a wait. The area of
+/// the program as the host started it is gone once the program has moved, and the host's kernel
+/// would end the process when the thread wakes next.
+pub const NO_SEQUENCES: (&str, &str) = ("GLIBC_TUNABLES", "glibc.pthread.rseq=0");
+
 /// Where each part of a thread's run is, from the run's start.
 pub const THREAD_CHANNEL: u64 = 0;
 pub const THREAD_SIGNAL_STACK: u64 = PAGE;

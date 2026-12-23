@@ -38,10 +38,30 @@ const MACHINE: u16 = 62;
 #[cfg(target_arch = "aarch64")]
 const MACHINE: u16 = 183;
 
-/// Code that writes the words behind it, [`SAID`], and ends with [`STATUS`].
+/// Code that waits, starts a thread that ends at once, waits again, writes the words behind it,
+/// [`SAID`], and ends with [`STATUS`]. The kernel asks the host process's first thread for the new
+/// one after that had nothing to do for a while.
 #[cfg(target_arch = "x86_64")]
 fn code() -> Vec<u8> {
     let mut code = Vec::new();
+    // A tenth of a second, on the stack: sub rsp, 16; mov qword [rsp], 0; mov qword [rsp + 8], ns
+    code.extend([0x48, 0x83, 0xec, 0x10]);
+    code.extend([0x48, 0xc7, 0x04, 0x24, 0, 0, 0, 0]);
+    code.extend([0x48, 0xc7, 0x44, 0x24, 0x08]);
+    code.extend(100_000_000u32.to_le_bytes());
+    // nanosleep(rsp, 0)
+    let wait = [0xb8, 35, 0, 0, 0, 0x48, 0x89, 0xe7, 0x31, 0xf6, 0x0f, 0x05];
+    code.extend(wait);
+    // clone(CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD, 0, 0, 0, 0): the
+    // thread has its maker's stack pointer and uses no stack.
+    code.extend([0xb8, 56, 0, 0, 0, 0xbf]);
+    code.extend(0x1_0f00u32.to_le_bytes());
+    code.extend([0x31, 0xf6, 0x31, 0xd2, 0x45, 0x31, 0xd2, 0x45, 0x31, 0xc0]);
+    code.extend([0x0f, 0x05]);
+    // The new thread, which finds 0: exit(0). Its maker goes on past it.
+    code.extend([0x85, 0xc0, 0x75, 9]);
+    code.extend([0xb8, 60, 0, 0, 0, 0x31, 0xff, 0x0f, 0x05]);
+    code.extend(wait);
     // write(1, said, length)
     code.extend([0xb8, 1, 0, 0, 0]);
     code.extend([0xbf, 1, 0, 0, 0]);
@@ -68,8 +88,41 @@ fn code() -> Vec<u8> {
     fn put(register: u32, value: u32) -> u32 {
         0xd280_0000 | value << 5 | register
     }
+    /// `movk x<register>, #<value>, lsl #16`
+    fn put_high(register: u32, value: u32) -> u32 {
+        0xf2a0_0000 | value << 5 | register
+    }
     const SVC: u32 = 0xd400_0001;
-    let code = [
+    const WAIT: u32 = 100_000_000;
+    // mov x0, sp; nanosleep(x0, 0)
+    let wait = [0x9100_03e0, put(1, 0), put(8, 101), SVC];
+    let mut code = vec![
+        // A tenth of a second, on the stack: sub sp, sp, #16; stp xzr, x9, [sp]
+        0xd100_43ff,
+        put(9, WAIT & 0xffff),
+        put_high(9, WAIT >> 16),
+        0xa900_27ff,
+    ];
+    code.extend(wait);
+    code.extend([
+        // clone(CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD, 0, 0, 0, 0): the
+        // thread has its maker's stack pointer and uses no stack.
+        put(0, 0x0f00),
+        put_high(0, 1),
+        put(1, 0),
+        put(2, 0),
+        put(3, 0),
+        put(4, 0),
+        put(8, 220),
+        SVC,
+        // The new thread, which finds 0: exit(0). Its maker goes on past it: cbnz x0
+        0xb500_0000 | 4 << 5,
+        put(0, 0),
+        put(8, 93),
+        SVC,
+    ]);
+    code.extend(wait);
+    code.extend([
         // write(1, said, length), with `adr x1` of the words behind the eight instructions
         put(0, 1),
         0x1000_0001 | 7 << 5,
@@ -80,11 +133,11 @@ fn code() -> Vec<u8> {
         put(0, STATUS.into()),
         put(8, 94),
         SVC,
-    ];
+    ]);
     code.iter().flat_map(|it| it.to_le_bytes()).collect()
 }
 
-/// A static program that writes [`SAID`] to its output and ends with [`STATUS`].
+/// A static program of [`code`].
 fn program() -> Vec<u8> {
     const HEADERS: u64 = 64 + 56;
     let mut code = code();

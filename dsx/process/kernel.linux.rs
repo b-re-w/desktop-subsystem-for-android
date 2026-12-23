@@ -19,7 +19,7 @@
 
 use super::{ask_socket, Control};
 use crate::debug::{self, Ask, Words};
-use crate::layout::{Layout, PAGE};
+use crate::layout::{Layout, NO_SEQUENCES, PAGE};
 use crate::Start;
 use dsx_kernel::links::{hear, Hearing};
 use dsx_memory::{Peer, Pool, Room, FILE_NUMBERS};
@@ -278,6 +278,8 @@ impl Guest {
         ];
         let mut command = Command::new(program);
         command.stdin(Stdio::piped());
+        let (name, value) = NO_SEQUENCES;
+        command.env(name, value);
         // SAFETY: only calls the host's C library allows between fork and exec.
         unsafe {
             command.pre_exec(move || {
