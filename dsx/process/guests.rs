@@ -3158,6 +3158,10 @@ mod tests {
 
         fn stop(&self, _place: u32) {}
 
+        fn give_level(&self, _level: Level) -> std::io::Result<()> {
+            Ok(())
+        }
+
         fn own_read(&self, _at: u64, _guest: u64, _into: &mut [u8]) -> std::io::Result<()> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
