@@ -1,13 +1,13 @@
 //! Memory a program of the guest makes for its connection to a program of the host in another
-//! process, on a Linux host: the pieces move out of the kernel's one file of memory into a file of
+//! process, on a Linux or macOS host: the pieces move out of the kernel's memory into a file of
 //! their own, the program is given that file over its socket, and nothing is copied.
-#![cfg(target_os = "linux")]
+#![cfg(unix)]
 
 use dsx_kernel::links::lent::{self, Access, Lent};
 use dsx_kernel::links::{Keeper, Links, Program, BROKEN, BYTES, ENDED, MADE, SHARED_PIECE, SPACE};
 use dsx_memory::Pool;
 use std::io::{Read, Write};
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -64,9 +64,9 @@ impl Guest {
             let pool = Arc::clone(&pool);
             let gone = Arc::clone(&gone);
             move |at: &[u64], access| {
-                let file = pool.lend(at)?;
+                let file = pool.lend(at, access == Access::Write)?;
                 Ok(Box::new(Watched {
-                    lent: lent::lend_file(file.as_fd(), at.len(), access)?,
+                    lent: lent::lend_file(file, at.len()),
                     gone: Arc::clone(&gone),
                 }) as Box<dyn Lent>)
             }
@@ -131,7 +131,7 @@ fn place(name: &str) -> PathBuf {
 }
 
 #[test]
-fn pr7_a_program_in_another_process_maps_the_guests_memory_without_a_copy_on_linux() {
+fn pr7_a_program_in_another_process_maps_the_guests_memory_without_a_copy_on_posix_hosts() {
     let place = place("both");
     let listener = UnixListener::bind(&place).unwrap();
     let guest = Guest::new(place.to_str().unwrap(), Some(Access::Write), 4);
@@ -167,6 +167,7 @@ fn pr7_a_program_in_another_process_maps_the_guests_memory_without_a_copy_on_lin
     // A guest process that maps those pages maps them from the lent file, where the kernel's
     // view has them too.
     let (file, from) = guest.memory.file_at(second + 5).expect("a lent page");
+    #[cfg(target_os = "linux")]
     assert_ne!(file, guest.memory.handle() as u32);
     assert_eq!(from, SHARED_PIECE + 5);
     assert_eq!(guest.memory.file_at(0), None, "a piece that is not lent");
@@ -188,6 +189,13 @@ fn pr7_a_program_in_another_process_maps_the_guests_memory_without_a_copy_on_lin
     );
     guest.links.close(link);
     host.join().unwrap();
+    // What marks the kernel's pages used leaves a lent piece as it is.
+    guest.memory.commit(second, SHARED_PIECE).unwrap();
+    // SAFETY: as above.
+    assert_eq!(
+        unsafe { guest.byte(second as usize + 7).read_volatile() },
+        0x77
+    );
     // Retired, the pieces are the pool's again, of zeros, and the lent file goes from the
     // kernel's process once no piece is in it.
     let gone = guest.memory.retire(second, SHARED_PIECE).unwrap();
@@ -201,7 +209,7 @@ fn pr7_a_program_in_another_process_maps_the_guests_memory_without_a_copy_on_lin
 }
 
 #[test]
-fn pr7_a_program_that_reads_is_given_no_more_than_reading_on_linux() {
+fn pr7_a_program_that_reads_is_given_no_more_than_reading_on_posix_hosts() {
     let place = place("reads");
     let listener = UnixListener::bind(&place).unwrap();
     let guest = Guest::new(place.to_str().unwrap(), Some(Access::Read), 2);
@@ -241,7 +249,7 @@ fn pr7_a_program_that_reads_is_given_no_more_than_reading_on_linux() {
 }
 
 #[test]
-fn pr7_a_program_that_takes_no_memory_is_given_none_on_linux() {
+fn pr7_a_program_that_takes_no_memory_is_given_none_on_posix_hosts() {
     let place = place("none");
     let listener = UnixListener::bind(&place).unwrap();
     let guest = Guest::new(place.to_str().unwrap(), None, 1);
