@@ -158,6 +158,20 @@ pub(crate) unsafe trait Hypervisor: Sized + Send + Sync {
     /// there.
     fn outdated(left: &Self::Left) -> bool;
 
+    /// How often the counter of a processor became another one than the one its host looked at,
+    /// as a number that is another one each time: the computer slept. It is asked before every
+    /// run. Where the counter stays the host's, always the same.
+    fn clock() -> u32 {
+        0
+    }
+
+    /// Has the counter that the code on processor `index` reads be the host's, as near as
+    /// [`crate::counter`] says, and has it say that it is the one of `clock`; or has it say
+    /// that it is not.
+    fn set_clock(&self, _index: u32, _clock: u32) -> Result<(), Error> {
+        Ok(())
+    }
+
     /// The values of `registers` on processor `index`, in their order.
     fn get(&self, index: u32, registers: &[Self::Reg]) -> Result<Vec<u64>, Error>;
 
@@ -667,7 +681,7 @@ impl<H: Hypervisor> Thread<'_, H> {
     }
 
     /// Has the processor follow the last telling to forget where the page tables led, if it
-    /// has not yet.
+    /// has not yet, and have the host's counter if the computer slept since it got it.
     fn follow(&self, held: &Held<H>) -> Result<(), Error> {
         let processor = held.processor();
         let told = self.compartment.forgets.load(Ordering::SeqCst);
@@ -687,6 +701,11 @@ impl<H: Hypervisor> Thread<'_, H> {
             processor.outdated.store(false, Ordering::Relaxed);
             processor.forgot.store(told, Ordering::SeqCst);
             self.compartment.moved();
+        }
+        let clock = H::clock();
+        if processor.clock.load(Ordering::Relaxed) != u64::from(clock) {
+            (held.partition().hypervisor).set_clock(held.index, clock)?;
+            processor.clock.store(u64::from(clock), Ordering::Relaxed);
         }
         Ok(())
     }

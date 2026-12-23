@@ -22,7 +22,7 @@ const CODE_AT: u64 = 0x1000_0000;
 const STACK_AT: u64 = 0x2000_0000;
 const STACK_LEN: usize = 64 << 10;
 
-use processor::{exchange_code, one_call, CLOCK_GETTIME, EXIT, GETPID, READ_CALL};
+use processor::{calls_code, exchange_code, one_call, CLOCK_GETTIME, EXIT, GETPID, READ_CALL};
 
 /// A test's guest process keeps no memory of its own for the kernel: nothing to follow.
 struct NoMemory;
@@ -311,6 +311,7 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
                                 kernel.reply(Reply::Narrow {
                                     calls,
                                     all: false,
+                                    monotonic: false,
                                     all_threads: false,
                                 });
                                 let Some(Request::Done(narrow)) = kernel.next() else {
@@ -424,6 +425,129 @@ fn fr49_a_kick_before_a_thread_has_its_code_takes_it_to_the_kernel() {
     assert_eq!(status, 0, "the process did not live through the kick");
     assert_eq!(shared.get(0), 1, "the kernel did not hear that it stopped");
     assert_eq!(shared.get(1), 1, "the thread did not end where it entered");
+}
+
+/// The time on the host's monotonic clock `later` nanoseconds from now, in seconds and
+/// nanoseconds.
+fn monotonic(later: u64) -> [u64; 2] {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the call fills the structure.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+    let nanoseconds = now.tv_nsec as u64 + later;
+    [
+        now.tv_sec as u64 + nanoseconds / 1_000_000_000,
+        nanoseconds % 1_000_000_000,
+    ]
+}
+
+#[test]
+fn fr49_a_futex_call_the_guest_kernel_took_waits_in_the_hosts_queue_and_a_stop_ends_it() {
+    const WAIT_BITSET: u64 = 9;
+    const LATER: u64 = 3_600_000_000_000;
+    const ROUNDS: usize = 200;
+    let failed = |error: i32| (-i64::from(error)) as u64;
+    let shared = Shared::new();
+    let status = in_child(|| {
+        let code = map_at(CODE_AT, 4096);
+        let bytes = calls_code(&[(GETPID, [0; 6]), (EXIT, [0; 6])]);
+        // SAFETY: the page is the child's own and large enough.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), code, bytes.len()) };
+        run_from(code);
+        map_at(STACK_AT, STACK_LEN);
+        let results = map_at(0x3700_0000, 4096) as u64;
+        // The word nobody ever changes from 0.
+        let word = map_at(0x3800_0000, 4096) as u64;
+        let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096));
+        let channel = Channel::create(Channel::SPIN).unwrap();
+        // SAFETY: a new descriptor of the channel's file, which the kernel's end owns.
+        let kernel = unsafe {
+            let file = libc::fcntl(channel.handles()[0] as i32, libc::F_DUPFD_CLOEXEC, 100);
+            assert!(file >= 100);
+            Channel::open([file as usize, usize::MAX, usize::MAX], Channel::SPIN).unwrap()
+        };
+        trap::prepare(Setup {
+            list: List::first(),
+            host: HOST,
+            descriptors: table,
+            socket: -1,
+            report: 2,
+            memory: &NO_MEMORY,
+        })
+        .unwrap();
+        let shared = shared.0 as u64;
+        let kernel = std::thread::spawn(move || {
+            let shared = Shared(shared as *mut u64);
+            let Some(Request::Start { place }) = kernel.next() else {
+                panic!("the thread did not start");
+            };
+            let frame = processor::frame(CODE_AT, STACK_AT + STACK_LEN as u64, results);
+            kernel.reply(Reply::SetFrame(frame));
+            let Some(Request::Syscall(Call { number: GETPID, .. })) = kernel.next() else {
+                panic!("the thread made no call");
+            };
+            let wait = |value: u64, until: [u64; 2]| Reply::Wait {
+                call: Call {
+                    number: libc::SYS_futex as u64,
+                    arguments: [word, WAIT_BITSET, value, 0, 0, u64::from(u32::MAX)],
+                    next: 0,
+                },
+                place: 3,
+                until,
+            };
+            let done = || match kernel.next() {
+                Some(Request::Done(result)) => result,
+                other => panic!("the thread said {other:?} of its wait"),
+            };
+            // The word holds something else, and the time comes.
+            kernel.reply(wait(1, monotonic(LATER)));
+            shared.set(0, done());
+            kernel.reply(wait(0, monotonic(1_000_000)));
+            shared.set(1, done());
+            // A stop finds the thread before its wait, in it, or on the way back: it ends every
+            // one, at whichever moment it comes.
+            for round in 0..ROUNDS {
+                kernel.reply(wait(0, monotonic(LATER)));
+                for _ in 0..round * 50 {
+                    std::hint::spin_loop();
+                }
+                // SAFETY: plain values: the guest thread, which the channel keeps.
+                unsafe {
+                    libc::syscall(libc::SYS_tgkill, libc::getpid(), place, trap::kick_signal())
+                };
+                shared.set(2, shared.get(2) + u64::from(done() == failed(libc::EINTR)));
+            }
+            // A wake of another thread's, made as a passed call is, finds it.
+            kernel.reply(wait(0, monotonic(LATER)));
+            // SAFETY: a wake changes no memory.
+            while unsafe { libc::syscall(libc::SYS_futex, word, libc::FUTEX_WAKE, 1) } != 1 {
+                std::thread::yield_now();
+            }
+            shared.set(3, done());
+            kernel.reply(Reply::Return(1));
+            loop {
+                match kernel.next() {
+                    Some(Request::Syscall(Call { number: EXIT, .. })) => break,
+                    // A stop that came as a wait was over anyway.
+                    Some(Request::Stopped) => kernel.reply(Reply::Resume),
+                    other => panic!("the thread said {other:?} at its end"),
+                }
+            }
+            kernel.reply(Reply::End);
+            shared.set(4, 1);
+        });
+        let after = trap::enter(channel, THREAD_HOST_AT);
+        kernel.join().unwrap();
+        assert_eq!(after, trap::After::End);
+    });
+    assert_eq!(status, 0, "the child did not run to its end");
+    assert_eq!(shared.get(0), failed(libc::EAGAIN));
+    assert_eq!(shared.get(1), failed(libc::ETIMEDOUT));
+    assert_eq!(shared.get(2), ROUNDS as u64, "waits that a stop ended");
+    assert_eq!(shared.get(3), 0, "the wake did not find the thread");
+    assert_eq!(shared.get(4), 1);
 }
 
 /// Memory whose changes cannot be applied without a fault, as with a mistake of the host's code.
@@ -562,6 +686,34 @@ mod processor {
         code.extend_from_slice(&[0x0f, 0x0b]); // ud2: never reached
         code
     }
+
+    /// Code that makes `calls`, each a number and its arguments, one after the other. The result
+    /// of each goes in a word from the frame's `results` on.
+    pub fn calls_code(calls: &[(u64, [u64; 6])]) -> Vec<u8> {
+        let mut code = Vec::new();
+        for (index, (number, arguments)) in calls.iter().enumerate() {
+            // mov <register>, <argument>: rdi, rsi, rdx, r10, r8 and r9
+            let into = [
+                [0x48, 0xbf],
+                [0x48, 0xbe],
+                [0x48, 0xba],
+                [0x49, 0xba],
+                [0x49, 0xb8],
+                [0x49, 0xb9],
+            ];
+            for (register, argument) in into.iter().zip(arguments) {
+                code.extend_from_slice(register);
+                code.extend_from_slice(&argument.to_le_bytes());
+            }
+            code.push(0xb8); // mov eax, <number>
+            code.extend_from_slice(&(*number as u32).to_le_bytes());
+            code.extend_from_slice(&[0x0f, 0x05]);
+            code.extend_from_slice(&[0x48, 0x89, 0x83]); // mov [rbx + <8 * index>], rax
+            code.extend_from_slice(&(8 * index as u32).to_le_bytes());
+        }
+        code.extend_from_slice(&[0x0f, 0x0b]); // ud2: never reached
+        code
+    }
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -611,6 +763,26 @@ mod processor {
         code.extend(read);
         // The last is udf: never reached.
         code.extend([keep(2), put(0, 0), put(8, EXIT as u32), SVC, 0]);
+        bytes(&code)
+    }
+
+    /// Code that makes `calls`, each a number and its arguments, one after the other. The result
+    /// of each goes in a word from the frame's `results` on.
+    pub fn calls_code(calls: &[(u64, [u64; 6])]) -> Vec<u8> {
+        let mut code = Vec::new();
+        for (index, (number, arguments)) in calls.iter().enumerate() {
+            for (register, argument) in arguments.iter().enumerate() {
+                code.push(put(register as u32, *argument as u32 & 0xffff));
+                for part in 1..4u32 {
+                    // movk x<register>, #<part of the argument>, lsl #<16 * part>
+                    let bits = (*argument >> (16 * part)) as u32 & 0xffff;
+                    code.push(0xf280_0000 | part << 21 | bits << 5 | register as u32);
+                }
+            }
+            code.extend([put(8, *number as u32), SVC]);
+            code.push(0xf900_0000 | (index as u32) << 10 | 19 << 5); // str x0, [x19, #8 * index]
+        }
+        code.push(0); // udf: never reached
         bytes(&code)
     }
 

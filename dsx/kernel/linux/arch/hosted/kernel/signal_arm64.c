@@ -11,8 +11,8 @@
  * handler's stack can be walked through it. The registers are the kernel's; the extended state
  * is the host's, which writes its records into pages of the kernel and takes them back from them.
  *
- * A handler returns to the address the program named (SA_RESTORER), or else to a page of the
- * kernel's in every program, which makes rt_sigreturn.
+ * A handler returns to the address the program named (SA_RESTORER), or else to the vDSO's code
+ * that makes rt_sigreturn (vdso/sigreturn_arm64.S).
  */
 
 #include <linux/errno.h>
@@ -34,6 +34,7 @@
 #include <asm/sigcontext.h>
 #include <asm/ucontext.h>
 #include <asm/unistd.h>
+#include <asm/vdso.h>
 
 #include "cpu_arm64.h"
 
@@ -162,7 +163,7 @@ int hosted_signal_frame(struct ksignal *signal, struct pt_regs *regs)
 	if (signal->ka.sa.sa_flags & SA_RESTORER)
 		returns_to = (unsigned long)signal->ka.sa.sa_restorer;
 	else
-		returns_to = current->mm->context.sigpage;
+		returns_to = hosted_vdso_sigreturn(current->mm);
 	if (!returns_to)
 		return -EFAULT;
 
@@ -370,66 +371,4 @@ SYSCALL_DEFINE0(rt_sigreturn)
 bad:
 	force_sig(SIGSEGV);
 	return 0;
-}
-
-/*
- * The page a handler returns to when the program names no way back: `mov x8, #__NR_rt_sigreturn`
- * and `svc #0`, as ARM64's Linux has in its vDSO. It is one page of the kernel's, in every
- * program's memory.
- */
-#define MOVZ_X8			0xd2800008U
-#define SVC_0			0xd4000001U
-
-static struct page *sigpage_pages[2];
-
-static int sigpage_mremap(const struct vm_special_mapping *mapping,
-			  struct vm_area_struct *moved)
-{
-	moved->vm_mm->context.sigpage = moved->vm_start;
-	return 0;
-}
-
-static const struct vm_special_mapping sigpage_mapping = {
-	.name = "[sigpage]",
-	.pages = sigpage_pages,
-	.mremap = sigpage_mremap,
-};
-
-static int __init hosted_sigpage_init(void)
-{
-	struct page *page = alloc_page(GFP_KERNEL | __GFP_ZERO);
-	u32 *code;
-
-	if (!page)
-		return -ENOMEM;
-	code = page_address(page);
-	code[0] = cpu_to_le32(MOVZ_X8 | __NR_rt_sigreturn << 5);
-	code[1] = cpu_to_le32(SVC_0);
-	hosted_host->code_written((unsigned long)code, 2 * sizeof(*code));
-	sigpage_pages[0] = page;
-	return 0;
-}
-core_initcall(hosted_sigpage_init);
-
-int hosted_sigpage_setup(struct mm_struct *mm)
-{
-	struct vm_area_struct *vma;
-	unsigned long address;
-
-	if (!sigpage_pages[0])
-		return -ENOMEM;
-	if (mmap_write_lock_killable(mm))
-		return -EINTR;
-	address = get_unmapped_area(NULL, 0, PAGE_SIZE, 0, 0);
-	if (!IS_ERR_VALUE(address)) {
-		vma = _install_special_mapping(mm, address, PAGE_SIZE,
-					       VM_READ | VM_EXEC | VM_MAYREAD | VM_MAYEXEC,
-					       &sigpage_mapping);
-		if (IS_ERR(vma))
-			address = PTR_ERR(vma);
-		else
-			mm->context.sigpage = address;
-	}
-	mmap_write_unlock(mm);
-	return IS_ERR_VALUE(address) ? (int)address : 0;
 }

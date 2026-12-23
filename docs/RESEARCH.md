@@ -8030,6 +8030,58 @@ Linux arm64 호스트에서 게스트 프로세스를 x86_64와 같은 방식(�
 값은 16 KiB 컴퓨터에서 잰 것이 아니다. 짓기 전에 Raspberry Pi 5의 기본 커널에서 `KVM_RUN` 왕복과 빈 VM 하나의 메모리를 잰다.
 
 출처: [Linux v6.12](https://github.com/torvalds/linux/tree/v6.12), [Debian의 perf 제한 패치](https://salsa.debian.org/kernel-team/linux/-/blob/debian/6.12/trixie/debian/patches/features/all/security-perf-allow-further-restriction-of-perf_event_open.patch), [Fedora kernel-ark](https://gitlab.com/cki-project/kernel-ark/-/blob/os-build/kernel/events/core.c), [Ubuntu의 perf 4단계](https://lists.snapcraft.io/archives/kernel-team/2025-November/164446.html), [Raspberry Pi config.txt](https://www.raspberrypi.com/documentation/computers/config_txt.html), [muvm](https://github.com/AsahiLinux/muvm).
+## R153. 격리 칸 안에서 시간을 읽기: 호스트마다 카운터가 커널의 시계와 어떤 사이인가 (2026-12-23)
+
+R101, R103, R107은 시간을 묻는 호출을 vDSO로 격리 칸 안에서 끝내자고 적었다. 이 절은 그 vDSO가 읽을 카운터가 커널 프로세스의 시계와 어떤 사이인지 재고, 그에 맞춘 방법을 적는다. 커널의 범용 vDSO(`lib/vdso`)를 그대로 쓰고 `arch/hosted`의 몫만 새로 쓴다.
+
+**방법.** Windows 11 빌드 26300, Intel Core Ultra 9 185H(Family 6 Model 170, 논리 프로세서 22개), WHP. Python ctypes로 WHP를 부르고 파티션 안에서 짧은 기계어를 돌리는 탐침으로 쟀다. 커널은 android17-6.18-2026-12(`5bdf44a6fa30`)다. macOS와 Linux의 내용은 문서와 소스를 읽은 것이고 재지 않았다.
+
+### 1. Windows x86-64
+
+| 확인한 것 | 결과 |
+| --- | --- |
+| `WHvX64RegisterTscVirtualOffset` | 늘 0으로 읽히고, 쓰면 0xC0350005로 실패한다. `rdtsc`로 나왔을 때의 `VirtualOffset`도 0이다 |
+| 새 파티션의 TSC | 0 가까이에서 시작한다. TSC에 호스트의 값을 써도 쓰는 사이에 지난 만큼 뒤처지고(탐침에서 100,000~250,000), 그 양을 알 수 없다 |
+| `TSC_ADJUST` | 쓴 만큼 정확히 움직인다. 프로세서마다 따로이고, 나중에 만든 프로세서는 물려받지 않는다 |
+| `TSC_AUX` | 쓸 수 있고 0에서 시작한다. `rdtscp`가 카운터와 한 번에 읽는다 |
+| 공유 메모리로 묻고 답해 잰 차이의 범위 | 같은 코어의 두 스레드 130~210, 다른 코어 530~580, 고정하지 않으면 664~920, LP-E 코어 700~1,264 (모두 TSC 눈금, 약 3 GHz) |
+| 한 파티션의 프로세서 4개 | 서로의 범위가 10 눈금 안에서 맞는다 |
+| 호스트 프로세서끼리의 TSC | 같지 않다. 쌍마다 -114~+162 눈금이고, 한 쌍에서는 53 눈금(약 18 ns) 뒤로 가는 것이 보였다 |
+| 진동수 | `WHvCapabilityCodeProcessorClockFrequency` 2,995,199,599, QPC로 잰 값 2,995,204,256 (1.5 ppm 차이) |
+| 잔 시간 | `KUSER_SHARED_DATA`의 `InterruptTimeBias`가 `QueryInterruptTime`에서 `QueryUnbiasedInterruptTime`을 뺀 값과 같다 |
+| 잠들기 전의 알림 | `PowerRegisterSuspendResumeNotification`이 권한을 낮춘 토큰에서도 등록된다. 실제로 재우지는 않았다 |
+
+- **차이를 0으로 만들 수 없다.** WHP는 오프셋을 알려 주지 않는다. 범위로만 알 수 있으므로 카운터를 범위의 위쪽 끝만큼 뒤로 옮긴다. 그러면 게스트의 카운터는 호스트보다 앞서지 않고, 뒤처짐은 정한 폭을 넘지 않는다.
+- **폭만큼 기다린다.** 읽은 뒤 카운터가 그 폭만큼 갈 때까지 돌고 나서 값을 준다. 그 뒤에 읽는 쪽은 다른 프로세스든 커널이든 더 이른 시각을 볼 수 없다. 호스트 프로세서끼리도 어긋나므로 이 기다림은 오프셋을 정확히 알아도 있어야 한다. 폭은 측정의 범위 256 ns와 프로세서끼리의 차이 64 ns를 더한 320 ns다. 한 번 읽는 값은 약 350 ns로 보고 [추론], 시스템 콜은 R103의 나갔다 오기에 넘기기를 더한 6~10 µs다.
+- **재는 값.** 프로세서를 만들 때 64번 묻고 답해 약 0.1 ms다. 프로세서를 만드는 일은 약 3 ms다. 되풀이해 재지 않는다.
+- **표시.** 잰 프로세서만 `TSC_AUX`에 지금의 회차(잔 시간에서 만든 값)를 가진다. 회차가 페이지의 것과 다르면 vDSO는 시스템 콜을 부른다. 재지 못한 프로세서도 같다.
+- **절전.** 잠들기 전의 알림에서 커널이 자기 방법(clocksource 바꾸기)으로 카운터를 놓고, 호스트는 놓았다는 말을 듣고 나서 잠든다. 깬 뒤에 새 회차로 다시 쓴다.
+- **믿지 못하는 컴퓨터.** invariant TSC, `rdtscp`, QPC가 TSC를 바로 읽는다는 표시, 게스트가 `rdtscp`를 쓸 수 있다는 WHP의 답이 모두 있어야 한다. 하나라도 없으면 처음부터 시스템 콜이다. Windows가 가상 머신 안에서 돌 때도 이 답으로 정한다.
+
+### 2. Windows arm64
+
+게스트의 가상 카운터와 호스트의 카운터 사이의 오프셋을 WHP가 알려 주지 않고, 카운터와 한 번에 읽히는 표시(x86-64의 `TSC_AUX`)도 없다. 잰 값이 아직 맞는지 프로그램이 알 수 없으므로 `clock_gettime`의 정밀 시계는 시스템 콜로 남긴다. 거친(coarse) 시계, `time`에 해당하는 값, `clock_getres`는 페이지만 읽으므로 안에서 끝난다.
+
+### 3. macOS arm64
+
+`hv_vcpu_set_vtimer_offset(vcpu, 0)`이면 게스트의 `CNTVCT_EL0`가 `mach_absolute_time`이 읽는 값이다. 기다림이 필요 없다(폭 0). 자는 동안 `mach_absolute_time`이 멈추는 것도 게스트가 똑같이 본다 [추론].
+
+### 4. Linux 호스트
+
+- **호스트의 시간 페이지를 그대로 쓴다.** `pass.calls`가 이미 시계 0, 1, 5, 6의 호출을 호스트 커널에 넘기므로, 호스트 vDSO의 함수를 불러도 같은 시계다. 호스트 커널이 답과 vDSO의 답 사이의 순서를 지킨다.
+- **방법.** 게스트 프로세스가 호스트의 `[vvar]`부터 `[vdso]`까지를 호스트 몫 페이지의 끝으로 옮긴다(`mremap`). 게스트의 vDSO는 그 바로 뒤에 있고, 함수까지의 거리는 모든 프로세스에서 같다. 커널의 vvar 페이지에 그 거리를 적는다.
+- **봉인한 호스트.** 호스트 커널이 이 매핑을 봉인하면(`CONFIG_MSEAL_SYSTEM_MAPPINGS`) 옮기지도 떼지도 못한다. 그런 호스트에서는 시간만이 아니라 게스트 프로세스가 아예 시작하지 못한다. 프로세스가 처음에 호스트 몫 밖의 주소를 모두 비우기 때문이고, 이 방법이 생기기 전에도 같았다. fork한 프로세스는 만든 쪽과 같은 주소를 가져야 하는데 봉인된 자리는 프로세스마다 다르므로, 그 자리를 비켜 가려면 주소 무작위화를 끄고 게스트 커널이 그 구간을 모든 프로그램에서 빼 두어야 한다. 이 설정은 `CONFIG_CHECKPOINT_RESTORE`가 꺼져야 켜지고(6.18 `security/Kconfig`), 그 도움말은 gVisor와 rr도 깨진다고 적는다. Android의 `gki_defconfig`는 켠다. 데스크톱 배포판의 설정은 확인하지 않았다. GitHub의 Linux 러너가 봉인한다고 본 적이 있으나 틀렸다. 그때의 `EPERM`은 주소 0부터 매핑해 `vm.mmap_min_addr`에 걸린 것이었다.
+- **거친 시계.** 게스트 커널의 페이지는 게스트의 프로세서가 모두 쉬면 오래될 수 있어, 거친 시계와 `time`도 호스트의 함수로 읽는다.
+- **time namespace 안.** 단조 시계가 호스트와 다르다. vDSO는 호스트의 함수가 답한 시각에 그 이름공간의 vvar 페이지에 있는 오프셋을 더한다. 호스트의 함수는 스스로 시스템 콜을 부를 수 있고 그 호출은 게스트 커널로 온다. 게스트 커널은 호스트 몫 페이지에서 온 호출에는 오프셋 없는 시각을 답하므로 두 번 더해지지 않는다.
+- **time namespace와 futex.** 기다리는 줄은 호스트 커널에 하나다. 이름공간의 시각으로 끝나는 기다림(`FUTEX_WAIT_BITSET`의 단조 시계, `futex_waitv`와 `futex_wait`의 시계 1)만 게스트 커널로 온다. 깨우기, 얼마 동안의 기다림, 벽시계까지의 기다림은 그대로 호스트가 받는다. 게스트 커널은 시각을 호스트의 것으로 바꾸고(`timens_ktime_to_host`) 그 스레드가 호스트에서 기다리게 한다. 그래서 이름공간 안과 밖이 같은 줄에 선다. 디버거나 프로그램의 seccomp 필터 때문에 게스트 커널로 온 futex 호출도 같은 길로 호스트의 줄에 선다. 그전에는 그런 호출이 게스트 커널의 줄에 섰으므로, 같은 단어를 기다리는 다른 스레드의 깨우기가 닿지 않았다(코드로 확인, 재현하지 않음).
+
+### 5. 어디서나
+
+- vvar 페이지는 커널의 데이터 한 장이고 모든 프로세스가 같은 장을 읽기 전용으로 붙인다. time namespace마다 한 장이 더 있다(업스트림과 같다). 커널의 timekeeping이 쓰므로 새 타이머는 없다.
+- 페이지에는 업스트림의 내용과 회차, 폭, 호스트 함수까지의 거리만 있다. 거리는 같은 프로세스 안의 두 주소의 차이이고 주소가 아니다.
+- `getcpu`는 시스템 콜이다. 호스트가 스레드를 옮길 때 알려 주지 않으므로 안에서 답하려면 옮길 때마다 프로세서에 적어야 하고, 그 값은 묻지 않는 스레드도 낸다.
+
+**확인하지 못한 것.** 완성된 vDSO 한 번의 실제 시간, HVF와 Linux 호스트에서의 동작, 실제 절전과 최대 절전, 컨테이너 안에서 절전 알림이 오는지, AMD와 다른 Intel에서 프로세서끼리의 차이. 첫 값은 `init.S`가 찍는 두 줄(시스템 콜과 vDSO)로 CI가 잰다.
 
 ## R154. 게스트가 디스크에 쓴 것과 디스크에서 읽은 것이 다른 자리에 놓인 원인: 커널 메모리의 시작 주소 (2026-12-23)
 

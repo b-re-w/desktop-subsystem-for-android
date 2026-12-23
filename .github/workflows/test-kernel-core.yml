@@ -320,7 +320,8 @@ jobs:
           DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \
             DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
             cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
-            fr49_a_guest_program_runs_in_its_own_host_process_on_linux
+            fr49_a_guest_program_runs_in_its_own_host_process_on_linux \
+            fr49_a_guest_program_on_linux_reads_the_hosts_time_without_a_call
           # The memory of a device, which only the host's kernel maps, for a process and its child.
           DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \
             DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
@@ -1238,6 +1239,15 @@ jobs:
           cat "$RUNNER_TEMP/guest.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           bash ../.github/scripts/kernel/first-program.sh first "$RUNNER_TEMP/guest.txt" "$RUNNER_TEMP/shared"
+          # Reading the time through the vDSO takes less than a call for it.
+          asked=$(sed -n 's/.*init: the time by a system call took *\([0-9]*\) ns.*/\1/p' "$RUNNER_TEMP/guest.txt")
+          inside=$(sed -n 's/.*init: the time through the vDSO took *\([0-9]*\) ns.*/\1/p' "$RUNNER_TEMP/guest.txt")
+          echo "reading the time: $asked ns by a system call, $inside ns through the vDSO"
+          if [ "$inside" -ge "$asked" ]; then
+            grep -a "clocksource" "$RUNNER_TEMP/guest.txt" || true
+            echo "reading the time through the vDSO took no less than a system call" >&2
+            exit 1
+          fi
 
       # The host ends the kernel's process at once, as a crash or a power cut of the host's
       # own would, right after the guest said its fsync returned. The kernel started next

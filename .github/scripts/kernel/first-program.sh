@@ -112,6 +112,12 @@ first)
     echo "the host did not say how the pages of the kernel's image are held" >&2
     exit 1
   fi
+  # What reading the time took, by a call and through the vDSO. Where the host cannot vouch for
+  # the processor's counter the vDSO makes the call itself, and is not the cheaper one.
+  if ! grep -a "init: the time by a system call took" "$said" || ! grep -a "init: the time through the vDSO took" "$said"; then
+    echo "the first program did not say what reading the time took" >&2
+    exit 1
+  fi
   # What an app's memory took with large folios and without, and where it was.
   if ! grep -a "init: an app's 32 MiB" "$said"; then
     echo "the first program did not say what an app's memory took" >&2
