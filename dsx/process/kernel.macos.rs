@@ -132,7 +132,7 @@ pub(crate) fn receive<const N: usize>(
         }
         break got;
     };
-    if got <= 0 {
+    if got < 0 {
         return None;
     }
     // SAFETY: the host filled the control buffer and its length.
@@ -156,7 +156,8 @@ pub(crate) fn receive<const N: usize>(
             first = (index == 0).then_some(fd);
         }
     }
-    Some((bytes, first))
+    // Only now: a message of no bytes may carry descriptors too.
+    (got > 0).then_some((bytes, first))
 }
 
 /// The numbers of the files a process has now.
@@ -442,12 +443,12 @@ mod tests {
                 })
                 .count()
         };
-        let (ours, theirs) = std::os::unix::net::UnixDatagram::pair().unwrap();
-        for count in [1usize, 2, 4, 40] {
+        let (ours, theirs) = pair().unwrap();
+        for (length_sent, count) in [(1, 1usize), (1, 2), (1, 4), (1, 40), (0, 1), (0, 4)] {
             let mut byte = 7u8;
             let mut io = libc::iovec {
                 iov_base: std::ptr::from_mut(&mut byte).cast(),
-                iov_len: 1,
+                iov_len: length_sent,
             };
             let mut control = [0u64; 32];
             let length = (count * size_of::<RawFd>()) as u32;
@@ -468,13 +469,23 @@ mod tests {
                     let place = libc::CMSG_DATA(header).cast::<RawFd>().add(index);
                     place.write_unaligned(file.as_raw_fd());
                 }
-                assert_eq!(libc::sendmsg(theirs.as_raw_fd(), &message, 0), 1);
+                assert_eq!(
+                    libc::sendmsg(theirs.as_raw_fd(), &message, 0),
+                    length_sent as isize
+                );
             }
-            let (byte, fd) = receive::<1>(ours.as_raw_fd(), false).unwrap();
-            assert_eq!(byte, [7]);
-            assert_eq!(fd.is_some(), count == 1, "{count} came");
-            drop(fd);
-            assert_eq!(open(), 1, "{count} came and some stayed");
+            match receive::<1>(ours.as_raw_fd(), false) {
+                Some((byte, fd)) => {
+                    assert_eq!((byte, length_sent), ([7], 1));
+                    assert_eq!(fd.is_some(), count == 1, "{count} came");
+                }
+                None => assert_eq!(length_sent, 0),
+            }
+            assert_eq!(
+                open(),
+                1,
+                "{count} came with {length_sent} bytes and some stayed"
+            );
         }
     }
 }

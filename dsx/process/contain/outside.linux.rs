@@ -381,9 +381,10 @@ fn asked(socket: RawFd) -> (isize, Option<[u8; QUESTION_MOST]>, Option<OwnedFd>)
     message.msg_controllen = unsafe { libc::CMSG_LEN(std::mem::size_of::<RawFd>() as u32) } as _;
     // SAFETY: every pointer of `message` is to this frame's own, as long as it says.
     let got = unsafe { libc::recvmsg(socket, &mut message, libc::MSG_CMSG_CLOEXEC) };
-    if got <= 0 {
+    if got < 0 {
         return (got, None, None);
     }
+    // A message of no bytes may carry a descriptor too, which is owned as any other.
     // SAFETY: the header the call filled, with its control buffer this frame's own.
     let header = unsafe { libc::CMSG_FIRSTHDR(&message) };
     // SAFETY: as above; a message of rights here carries one descriptor.
@@ -712,7 +713,13 @@ mod tests {
             drop(given);
             assert_eq!(open(), 1, "{count} descriptors came and some stayed");
         }
-        // So are more bytes than any question has.
+        // A message of no bytes looks like the socket's end, and leaves none either.
+        send(&[], 1);
+        let (got, _, given) = asked(starter.as_raw_fd());
+        assert_eq!(got, 0);
+        drop(given);
+        assert_eq!(open(), 1, "a descriptor that came with no bytes stayed");
+        // More bytes than any question has are a wrong question too.
         send(&[which[0]; QUESTION_MOST + 1], 1);
         assert!(asked(starter.as_raw_fd()).1.is_none());
         assert_eq!(open(), 1);
