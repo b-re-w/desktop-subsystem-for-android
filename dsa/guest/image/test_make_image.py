@@ -10407,6 +10407,39 @@ class FrameworkImageTests(unittest.TestCase):
             # An image without a framework has nothing to check.
             self.assertEqual(make_image.check_framework({"arch": "x86_64"}, [], None), [])
 
+    def _pointer_place(self, daemon, library):
+        files = {"VENDOR/bin/dsa-channeld": b"\x7fELF" + daemon, make_image.INPUT_LIBRARY: b"\x7fELF" + library}
+        return make_image.pointer_place_problems(list(files), files.__getitem__)
+
+    def test_fr5_an_image_with_both_halves_of_the_mouse_passes(self):
+        self.assertEqual(self._pointer_place(make_image.PLACE_MARK_DAEMON, make_image.PLACE_MARK_LIBRARY), [])
+
+    def test_fr5_an_old_input_library_beside_the_new_daemon_is_refused(self):
+        problems = self._pointer_place(make_image.PLACE_MARK_DAEMON, b"published")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("the pointer never moves", problems[0])
+
+    def test_fr5_an_old_daemon_beside_the_new_input_library_is_refused(self):
+        problems = self._pointer_place(b"old", make_image.PLACE_MARK_LIBRARY)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("dsa-channeld's mouse says no place", problems[0])
+
+    def test_fr5_an_image_with_neither_half_or_without_a_file_is_refused(self):
+        self.assertEqual(len(self._pointer_place(b"old", b"published")), 1)
+        self.assertEqual(len(make_image.pointer_place_problems([], None)), 2)
+
+    def test_fr5_the_marks_are_the_texts_the_two_sources_have(self):
+        repo = Path(make_image.__file__).resolve().parents[3]
+        daemon = (repo / "dsa/guest/channeld/src/guest_mouse.rs").read_text(encoding="utf-8")
+        self.assertIn(make_image.PLACE_MARK_DAEMON.decode(), daemon)
+        patches = list((repo / "dsa/guest/framework/patches/frameworks/native").glob(
+            "android*/*-put-the-guests-mouse-pointer-where-it-says.patch"))
+        self.assertEqual(len(patches), 2)
+        for patch in patches:
+            self.assertIn(make_image.PLACE_MARK_LIBRARY.decode(), patch.read_text(encoding="utf-8"))
+        check = Path(make_image.__file__).with_name("check-image.py").read_text(encoding="utf-8")
+        self.assertIn("make_image.pointer_place_problems(names, z.read)", check)
+
 
 class ServicesJarImageTests(unittest.TestCase):
     """services.jar from the Framework build, built from source with the window manager that
