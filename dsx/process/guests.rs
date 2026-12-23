@@ -1570,12 +1570,18 @@ impl<H: Host> Space<H> {
                 guest.piece_taken(piece);
                 queue.push(Change::Take { at: piece });
             }
-            // A process that ended needs no piece; its change goes nowhere either.
-            if let Ok(theirs) = guest.give_piece(piece, handle, made) {
-                queue.push(Change::Give {
-                    at: piece,
-                    handle: theirs,
-                });
+            match guest.give_piece(piece, handle, made) {
+                Ok(theirs) => {
+                    queue.push(Change::Give {
+                        at: piece,
+                        handle: theirs,
+                    });
+                }
+                // It is to let go of others first. The change waits: without the piece it would
+                // have the process map memory that it does not have.
+                Err(why) if why.kind() == std::io::ErrorKind::WouldBlock => return false,
+                // A process that ended needs no piece; its change goes nowhere either.
+                Err(_) => {}
             }
         }
         true
