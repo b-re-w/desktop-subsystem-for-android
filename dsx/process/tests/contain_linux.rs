@@ -8,6 +8,7 @@
 #![cfg(target_os = "linux")]
 
 use dsx_process::contain::Container;
+use std::ffi::CString;
 use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::{
@@ -138,9 +139,41 @@ fn fr52_a_program_in_the_linux_container_is_refused_what_it_was_not_let_into() {
     unsafe { libc::close(listening) };
 }
 
+/// A file of an admitted folder is moved to another folder there, also in the place of one, by
+/// both of the C library's calls: each makes the system call it likes.
+fn moves(shared: &std::path::Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let folder = shared.join("moved");
+    std::fs::create_dir_all(&folder).unwrap();
+    let (from, to) = (shared.join("made"), folder.join("there"));
+    let name = |path: &std::path::Path| CString::new(path.as_os_str().as_bytes()).unwrap();
+    for replaced in [false, true] {
+        if !replaced {
+            let _ = std::fs::remove_file(&to);
+        }
+        std::fs::write(&from, b"renamed").unwrap();
+        std::fs::rename(&from, &to).expect("a file is moved to another folder");
+        std::fs::write(&from, b"renamed at").unwrap();
+        // SAFETY: two names that end in zero and outlive the call.
+        let done = unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                name(&from).as_ptr(),
+                libc::AT_FDCWD,
+                name(&to).as_ptr(),
+                0,
+            )
+        };
+        let why = std::io::Error::last_os_error();
+        assert_eq!(done, 0, "a file is not moved over another: {why}");
+        assert_eq!(std::fs::read(&to).unwrap(), b"renamed at");
+    }
+}
+
 fn inside() {
     let (shared, kept) = folders();
     std::fs::write(shared.join("written"), b"from inside").expect("the shared folder");
+    moves(&shared);
     let refused = std::fs::read(kept.join("secret"));
     assert!(refused.is_err(), "a file outside was read");
     // The program is the first of its own processes.
