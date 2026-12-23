@@ -58,9 +58,10 @@ Linux gives its functions. It reads one page that the kernel's timekeeping write
 maps to read only, and one of three things beside it:
 
 - the processor's counter, where the host vouches for it (`counter_frequency` in
-  `asm/host_table.h`). On Windows on x86-64 a compartment's counter is behind the host's by at
-  most `counter_slack`, so the vDSO waits that long before it gives the time, and nobody who reads
-  after it sees an earlier one. The kernel leaves the counter while the computer sleeps.
+  `asm/host_table.h`). On Windows on x86-64 a compartment's counter is behind the host's by as
+  much as the processor says beside it (`TSC_AUX`), to within `counter_slack`, so the vDSO adds the
+  one and waits for the other before it gives the time, and nobody who reads after it sees an
+  earlier one. The kernel leaves the counter while the computer sleeps.
 - the host's own function, where the host's kernel runs the guest's code itself (`host_clock`,
   Linux): the guest process moves the host's vDSO to the end of the host's pages (`mm/host.c`).
   A host whose kernel seals its vDSO in place (`CONFIG_MSEAL_SYSTEM_MAPPINGS`) runs no guest process.

@@ -13,9 +13,10 @@ struct arch_vdso_time_data {
 	 */
 	__u64 host_clock;
 	/*
-	 * x86-64: what the processor says beside its counter (TSC_AUX) while the counter is as near
-	 * the one the kernel reads as `slack` says. A processor that the host has not looked at
-	 * since the computer slept says something else.
+	 * x86-64: what the processor says beside its counter (TSC_AUX) above HOSTED_COUNTER_LAG,
+	 * while the counter and that lag together are as near the one the kernel reads as `slack`
+	 * says. A processor that the host has not looked at since the computer slept says something
+	 * else.
 	 */
 	__u32 epoch;
 	/*

@@ -20,9 +20,11 @@ pub struct Counter {
     pub frequency: u64,
     /// How many counts a guest process's may be behind the kernel's.
     pub slack: u64,
-    /// What a processor whose counter may be used says beside it: another number after each
-    /// sleep of the computer, and never 0.
+    /// What a processor whose counter may be used says beside it: never 0, and nearly always
+    /// another number after a sleep of the computer.
     pub epoch: fn() -> u32,
+    /// How long the computer slept since it started: another number after each sleep.
+    pub slept: fn() -> u64,
     /// What the kernel's says now.
     pub now: fn() -> u64,
 }

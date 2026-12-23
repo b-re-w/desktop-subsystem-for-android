@@ -1241,11 +1241,20 @@ jobs:
           cat "$RUNNER_TEMP/guest.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           bash ../.github/scripts/kernel/first-program.sh first "$RUNNER_TEMP/guest.txt" "$RUNNER_TEMP/shared"
-          # Reading the time through the vDSO takes less than a call for it.
+          # Reading the time through the vDSO takes less than a call for it, unless the host found
+          # that this computer's counter cannot be told near enough in a compartment: the vDSO then
+          # makes the call. A virtual machine can be like that; any other reason fails here.
           asked=$(sed -n 's/.*init: the time by a system call took *\([0-9]*\) ns.*/\1/p' "$RUNNER_TEMP/guest.txt")
           inside=$(sed -n 's/.*init: the time through the vDSO took *\([0-9]*\) ns.*/\1/p' "$RUNNER_TEMP/guest.txt")
           echo "reading the time: $asked ns by a system call, $inside ns through the vDSO"
-          if [ "$inside" -ge "$asked" ]; then
+          if [ -z "$asked" ] || [ -z "$inside" ]; then
+            echo "the first program did not say what reading the time took" >&2
+            exit 1
+          fi
+          if grep -a "programs ask the kernel for the time: a compartment's counter is known only to within" "$RUNNER_TEMP/guest.txt"; then
+            echo "this computer has no counter for the vDSO"
+          elif [ "$inside" -ge "$asked" ]; then
+            grep -a "programs ask the kernel for the time" "$RUNNER_TEMP/guest.txt" || true
             grep -a "clocksource" "$RUNNER_TEMP/guest.txt" || true
             echo "reading the time through the vDSO took no less than a system call" >&2
             exit 1
