@@ -604,11 +604,9 @@ dependencies = [
  "dsx-hal",
  "dsx-kernel",
  "dsx-memory",
- "dsx-process",
  "dsx-protocol",
  "dsx-transport",
  "dsx-window",
- "getrandom 0.2.17",
  "libc",
  "objc2",
  "objc2-foundation",
@@ -625,7 +623,10 @@ dependencies = [
  "dsa-host-vm",
  "dsx-hal",
  "dsx-kernel",
+ "dsx-process",
+ "dsx-protocol",
  "dsx-transport",
+ "getrandom 0.2.17",
  "libc",
 ]
 

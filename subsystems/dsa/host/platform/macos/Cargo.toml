@@ -23,10 +23,8 @@ dsx-base.workspace = true
 dsx-files.workspace = true
 dsx-hal.workspace = true
 dsx-memory.workspace = true
-# Android's kernel as a program of this Mac: its container and the count of its processors.
+# The count of the processors of Android's kernel as a program of this Mac.
 dsx-kernel.workspace = true
-dsx-process.workspace = true
-getrandom = "0.2"
 # The frame surfaces shared with the window hosts, and their Mach messages.
 dsx-window.workspace = true
 dsa-protocol.workspace = true

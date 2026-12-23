@@ -621,6 +621,9 @@ fn create_kernel_android(
 ) -> Result<Arc<dyn UserAndroid>, String> {
     use dsa_host_core::direct_mapped_disk::{worker::DirectMappedImages, Store};
     use dsa_host_unix::kernel_link::{place, KernelLinkListener};
+    use dsa_host_unix::kernel_process::{
+        links, names, KernelBoot, KernelLauncher, KernelSetup, APP_AUDIO, SERVICE_DEVICES,
+    };
     let (config, user) = (&shared.config, &shared.user);
     let build = &shared.build;
     // The uncompressed copy of the image's system disk the kernel boots from, made in the
@@ -703,7 +706,7 @@ fn create_kernel_android(
                     .as_deref(),
             ))
             + dsa_host_core::adb_links::BOOTCONFIG;
-        Ok(crate::kernel_process::KernelBoot {
+        Ok(KernelBoot {
             kernel: image.kernel,
             initrd,
             cmdline,
@@ -718,26 +721,28 @@ fn create_kernel_android(
             ),
         })
     });
-    let places = crate::kernel_process::KernelPlaces {
-        agent: user.kernel_links(),
-        lent: user.relay_dir(),
-        window_manager: {
-            fn window_manager(port: u32) -> PathBuf {
-                relay_socket(
-                    &crate::host_config::user_folders_in(&user_folders().home),
-                    port,
-                )
-            }
-            window_manager
+    let served = user.kernel_links();
+    let launcher = KernelLauncher::new(
+        KernelSetup {
+            id: name.to_string(),
+            // The agent runs as the user whose Android it is.
+            account: None,
+            program: process.program.clone(),
+            console_log: user.console_log(),
+            boot_dir: user.boot_dir(),
+            // The agent is the user's own program, as the kernel is: no service of the Mac's.
+            links: links(
+                &served,
+                false,
+                |_, port| relay_socket(user, port),
+                &user.relay_dir(),
+            ),
+            link_folders: vec![served.clone(), user.relay_dir()],
+            names: names(&served),
+            reads: Vec::new(),
+            sockets: Vec::new(),
+            as_user: None,
         },
-    };
-    let launcher = crate::kernel_process::KernelLauncher::new(
-        name,
-        process.program.clone(),
-        user.console_log(),
-        user.boot_dir(),
-        places.clone(),
-        user.relay_dir(),
         boot,
     )
     .with_data_disk_key(Box::new(|| {
@@ -756,10 +761,9 @@ fn create_kernel_android(
     let kernel = launcher.kernel_process();
     // The agent's sockets, which take the connections of the running kernel alone.
     let mut listeners = std::collections::HashMap::new();
-    for (device, form) in crate::kernel_process::AGENT_DEVICES {
-        let listener =
-            KernelLinkListener::bind(&place(&places.agent, device), form, kernel.clone())
-                .map_err(|why| format!("Android's {device} cannot be served: {why}"))?;
+    for (device, form) in SERVICE_DEVICES {
+        let listener = KernelLinkListener::bind(&place(&served, device), form, kernel.clone())
+            .map_err(|why| format!("Android's {device} cannot be served: {why}"))?;
         listeners.insert(device, Box::new(listener) as Box<dyn Listener>);
     }
     let mut take = |device: &str| {
@@ -799,7 +803,7 @@ fn create_kernel_android(
     session.names_are_the_processes();
     // The kernel's process plays each app's sound as that app, and hears from here which app
     // each output plays.
-    session.serve_app_audio_player(take(crate::kernel_process::APP_AUDIO), build);
+    session.serve_app_audio_player(take(APP_AUDIO), build);
     let session = Arc::new(session);
     shared.power.attach(&session);
     let watched = Arc::downgrade(&session);

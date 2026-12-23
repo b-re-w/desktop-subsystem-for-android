@@ -31,7 +31,8 @@
 //! the guest's DNS queries.
 //!
 //! [`kernel_link`] is where a program of the host serves a guest whose kernel is a program of this
-//! host, and takes that kernel's connections alone. [`user_link`] is the same for the user's other
+//! host, and takes that kernel's connections alone, and [`kernel_process`] starts and stops that
+//! kernel. [`user_link`] is the same for the user's other
 //! programs, and over it [`graphics_memory_link`] is where the renderer takes the graphics memory
 //! that kernel lends, and [`print_documents_link`] where the print dialog's program takes the
 //! memory of each printed document.
@@ -52,6 +53,8 @@ pub mod graphics_memory_link;
 pub mod https_get;
 #[cfg(unix)]
 pub mod kernel_link;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod kernel_process;
 pub mod paths;
 #[cfg(unix)]
 pub mod print_documents_link;
