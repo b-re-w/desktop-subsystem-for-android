@@ -757,6 +757,12 @@ struct hosted_host {
 	 * the thread as it was when the thread is gone or that kernel lets no program ask for it.
 	 */
 	unsigned long (*pass_tagged)(unsigned long thread, unsigned long on);
+	/*
+	 * The process of address space `space` has nothing of a device's memory (device_map) at `address`
+	 * for `length` bytes any more. No thread of it reaches that memory once space_settle returned.
+	 * Until then the memory stays there whatever space_unmap names.
+	 */
+	void (*device_unmap)(unsigned long space, unsigned long address, unsigned long length);
 };
 
 #endif

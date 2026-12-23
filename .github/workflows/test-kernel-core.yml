@@ -321,6 +321,12 @@ jobs:
             DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
             cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
             fr49_a_guest_program_runs_in_its_own_host_process_on_linux
+          # The memory of a device, which only the host's kernel maps, for a process and its child.
+          DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \
+            DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
+            CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$GITHUB_WORKSPACE/.github/scripts/kernel/with-node.sh" \
+            cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
+            fr49_a_devices_memory_outlives_a_fork_and_goes_with_its_map
 
       # The kernel's own first program, tests/init.S, in guest processes of this host: processes,
       # threads, signals, memory, files, disks and the network, with the lines the Windows job
@@ -687,6 +693,12 @@ jobs:
             DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
             cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
             fr49_a_guest_program_runs_in_its_own_host_process_on_linux
+          # The memory of a device, which only the host's kernel maps, for a process and its child.
+          DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \
+            DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
+            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER="$GITHUB_WORKSPACE/.github/scripts/kernel/with-node.sh" \
+            cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
+            fr49_a_devices_memory_outlives_a_fork_and_goes_with_its_map
 
       # The kernel's own first program, tests/init_arm64.S, in guest processes of this host: processes,
       # threads, signals, memory, files, disks and the network, with the lines the Windows job

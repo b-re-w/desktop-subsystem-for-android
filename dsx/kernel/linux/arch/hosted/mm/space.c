@@ -25,6 +25,7 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 {
 	spin_lock_init(&mm->context.lock);
 	mm->context.forked = false;
+	mm->context.devices_due = false;
 	INIT_LIST_HEAD(&mm->context.pieces);
 	mm->context.passes = NULL;
 	mm->context.host_at = 0;

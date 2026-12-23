@@ -309,8 +309,9 @@ pub trait Spaces: Sync {
     /// The process of guest thread `thread` maps `length` bytes of `file` from `offset` at its
     /// address `address`, shared, with `access` (`HOSTED_ACCESS_*`), as the host's kernel maps
     /// that file: a device's memory, such as a GPU's buffer, which only the host's kernel can
-    /// map. The kernel has set the range aside for it and maps no page there itself; the
-    /// mapping goes with the range ([`Spaces::unmap`]). 0, or the error's number negated.
+    /// map. The kernel has set the range aside for it and maps no page there itself: the mapping
+    /// stays whatever [`Spaces::unmap`] names, until [`Spaces::unmap_file`]. It replaces what was
+    /// mapped there before. 0, or the error's number negated.
     fn map_file(
         &self,
         _thread: u64,
@@ -322,6 +323,10 @@ pub trait Spaces: Sync {
     ) -> i64 {
         NOT_SUPPORTED
     }
+
+    /// The process of `space` has nothing of a file that [`Spaces::map_file`] mapped in the
+    /// `length` bytes from `address` any more, once [`Spaces::settle`] returned.
+    fn unmap_file(&self, _space: u64, _address: u64, _length: u64) {}
 
     /// The process of guest thread `thread` holds `file` among its own descriptors, where no
     /// descriptor of the guest's is, for a call the thread then makes with it

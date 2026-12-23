@@ -440,6 +440,9 @@ struct Space<H: Host> {
     /// and ends. The kernel's tables have nothing there, and what it takes away from the ranges
     /// around them stays away from them ([`Space::unmap`]).
     kept: BTreeMap<u64, u64>,
+    /// Where the process has files mapped that the kernel's tables know nothing of
+    /// ([`Spaces::map_file`]), as `kept` has the host's own pages. None overlaps another.
+    devices: BTreeMap<u64, u64>,
     /// Where every process keeps its own pages, on a host whose processes keep them side by side
     /// ([`Host::OWN_SLOTS`]).
     places: Option<Arc<Mutex<Places>>>,
@@ -1266,19 +1269,40 @@ impl<H: Host> Space<H> {
             files: BTreeMap::new(),
             host_at: None,
             kept: BTreeMap::new(),
+            devices: BTreeMap::new(),
             places,
         }
     }
 
+    /// The runs of `runs` that hold an address from `from` to `to`, each by where it begins and
+    /// ends.
+    fn within(runs: &BTreeMap<u64, u64>, from: u64, to: u64) -> Vec<(u64, u64)> {
+        (runs.range(..to).rev())
+            .map(|(&at, &until)| (at, until))
+            .take_while(|&(_, until)| until > from)
+            .collect()
+    }
+
+    /// Forgets that a device's memory is mapped from `from` to `to`.
+    fn forget_devices(&mut self, from: u64, to: u64) {
+        for (at, until) in Self::within(&self.devices, from, to) {
+            self.devices.remove(&at);
+            if at < from {
+                self.devices.insert(at, from);
+            }
+            if until > to {
+                self.devices.insert(to, until);
+            }
+        }
+    }
+
     /// Queues that nothing is at `guest` for `pages` pages any more, but for the host's own
-    /// pages there, which are none of the kernel's.
+    /// pages and the devices' memory there, which the kernel's tables have nothing of.
     fn unmap(&mut self, guest: u64, pages: u64) {
         let end = guest + pages * PAGE;
-        let mut kept: Vec<(u64, u64)> = (self.kept.range(..end).rev())
-            .map(|(&at, &until)| (at, until))
-            .take_while(|&(_, until)| until > guest)
-            .collect();
-        kept.reverse();
+        let mut kept = Self::within(&self.kept, guest, end);
+        kept.extend(Self::within(&self.devices, guest, end));
+        kept.sort_unstable();
         let mut from = guest;
         for (at, until) in kept.into_iter().chain([(end, end)]) {
             if from < at {
@@ -1971,6 +1995,10 @@ impl<H: Host> Spaces for Guests<H> {
         // The process has the new queue's piece through the old queue, before it reads the new
         // one.
         old.wants(changes_at - changes_at % VIEW);
+        // The old program's devices are not the new one's.
+        for (at, until) in std::mem::take(&mut old.devices) {
+            old.unmap(at, (until - at) / PAGE);
+        }
         if !old.catch_up(&known.channel) {
             return;
         }
@@ -2333,11 +2361,44 @@ impl<H: Host> Spaces for Guests<H> {
         offset: u64,
         access: u64,
     ) -> i64 {
-        let Some((_, known)) = self.thread(thread) else {
+        let Some((number, known)) = self.thread(thread) else {
+            return GONE;
+        };
+        let Some(space) = self.space(number) else {
             return GONE;
         };
         let known = locked(&known);
-        (known.guest).map_file(&known.channel, address, length, file, offset, access)
+        let before = {
+            let mut space = locked(&space);
+            let before = space.devices.clone();
+            // From here on, what the kernel takes away leaves the range.
+            space.forget_devices(address, address + length);
+            space.devices.insert(address, address + length);
+            if !space.catch_up(&known.channel) {
+                space.devices = before;
+                return GONE;
+            }
+            before
+        };
+        // What it took away there before goes before the file comes.
+        known.channel.reply(Reply::Apply);
+        let mapped = if known.channel.next() == Some(Request::Applied) {
+            (known.guest).map_file(&known.channel, address, length, file, offset, access)
+        } else {
+            GONE
+        };
+        if mapped < 0 {
+            locked(&space).devices = before;
+        }
+        mapped
+    }
+
+    fn unmap_file(&self, space: u64, address: u64, length: u64) {
+        if let Some(space) = self.space(space) {
+            let mut space = locked(&space);
+            space.forget_devices(address, address + length);
+            space.unmap(address, length / PAGE);
+        }
     }
 
     fn give_file(&self, thread: u64, file: &std::fs::File) -> i64 {
@@ -2803,6 +2864,29 @@ mod tests {
         assert_eq!(left(4, 3), [], "only the host's");
         assert_eq!(left(7, 2), [(7, 2)], "between them");
         assert_eq!(left(0, 1), [(0, 1)], "before them");
+    }
+
+    #[test]
+    fn fr49_a_devices_memory_stays_until_the_kernel_says_that_it_goes() {
+        let mut space = space(false);
+        space.kept.insert(20 * PAGE, 22 * PAGE);
+        space.devices.insert(4 * PAGE, 10 * PAGE);
+        let left = |space: &mut Space<NoHost>| -> Vec<(u64, u64)> {
+            space.unmap(0, 24);
+            (space.late.drain(..))
+                .map(|change| match change {
+                    Change::Unmap { guest, pages } => (guest / PAGE, pages),
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        };
+        // As a fork says anew what the process has.
+        assert_eq!(left(&mut space), [(0, 4), (10, 10), (22, 2)]);
+        // The middle of it goes.
+        space.forget_devices(6 * PAGE, 8 * PAGE);
+        assert_eq!(left(&mut space), [(0, 4), (6, 2), (10, 10), (22, 2)]);
+        space.forget_devices(0, 24 * PAGE);
+        assert_eq!(left(&mut space), [(0, 20), (22, 2)], "the host's stay");
     }
 
     #[test]

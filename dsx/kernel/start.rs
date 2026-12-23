@@ -767,6 +767,14 @@ fn device_map(
 }
 
 kernel_abi! {
+fn device_unmap(space: u64, address: u64, length: u64) {
+    if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
+        spaces.unmap_file(space, address, length);
+    }
+}
+}
+
+kernel_abi! {
 fn device_seek(object: u64, offset: i64, whence: u64) -> i64 {
     match gpu() {
         Some(gpu) => gpu
