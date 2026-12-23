@@ -7,7 +7,7 @@
 
 use dsx_kernel::owners::Owner;
 use dsx_kernel::shown::Shown;
-use dsx_kernel::spaces::{Left, Registers, Spaces, FLAGS, IP, REGISTERS};
+use dsx_kernel::spaces::{Left, Registers, Spaces, State, FLAGS, IP, REGISTERS};
 use dsx_memory::{Access, Pool, PAGE, VIEW};
 use dsx_process::guests::{Guests, KernelMemory};
 use dsx_syscall::Compartment;
@@ -269,6 +269,71 @@ fn fr44_a_new_page_is_the_processs_own_until_the_kernel_touches_it() {
     // From now on both have the same page.
     assert_eq!(guest.add(thread), Left::Syscall);
     assert_eq!(guest.word(), 3);
+    guest.guests.close(space, false);
+}
+
+/// What Task Manager shows of a guest process follows what the guest says the process is, and it
+/// still does what the kernel asks while it is behind every other program.
+#[test]
+fn fr44_a_guest_process_has_the_priority_of_its_state() {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        GetPriorityClass, GetProcessInformation, OpenProcess, ProcessMemoryPriority,
+        ProcessPowerThrottling, BELOW_NORMAL_PRIORITY_CLASS, IDLE_PRIORITY_CLASS,
+        MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_NORMAL, MEMORY_PRIORITY_VERY_LOW,
+        NORMAL_PRIORITY_CLASS, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_INFORMATION,
+    };
+    let Some(guest) = Adders::new() else { return };
+    let (space, thread) = guest.process(0);
+    guest.hand_out(space);
+    let pid = guest.guests.host_ids()[&space];
+    // The class, whether it is in the efficiency mode, and the priority of its memory.
+    let has = || unsafe {
+        let process = OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid);
+        let mut throttling = PROCESS_POWER_THROTTLING_STATE {
+            Version: 1,
+            ControlMask: 0,
+            StateMask: 0,
+        };
+        let mut memory = MEMORY_PRIORITY_INFORMATION { MemoryPriority: 0 };
+        let size = size_of_val(&throttling) as u32;
+        let told = GetProcessInformation(
+            process,
+            ProcessPowerThrottling,
+            (&raw mut throttling).cast(),
+            size,
+        );
+        assert_ne!(told, 0, "{}", std::io::Error::last_os_error());
+        let size = size_of_val(&memory) as u32;
+        let told = GetProcessInformation(
+            process,
+            ProcessMemoryPriority,
+            (&raw mut memory).cast(),
+            size,
+        );
+        assert_ne!(told, 0, "{}", std::io::Error::last_os_error());
+        let class = GetPriorityClass(process);
+        CloseHandle(process);
+        let saves = throttling.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED != 0;
+        (class, saves, memory.MemoryPriority)
+    };
+    assert_eq!(
+        has(),
+        (NORMAL_PRIORITY_CLASS, false, MEMORY_PRIORITY_NORMAL)
+    );
+    guest.guests.state(space, State::Background);
+    let low = (BELOW_NORMAL_PRIORITY_CLASS, true, MEMORY_PRIORITY_NORMAL);
+    assert_eq!(has(), low);
+    guest.guests.state(space, State::Cached);
+    assert_eq!(has(), (IDLE_PRIORITY_CLASS, true, MEMORY_PRIORITY_VERY_LOW));
+    assert_eq!(guest.add(thread), Left::Syscall);
+    assert_eq!(guest.word(), 1);
+    guest.guests.state(space, State::Front);
+    assert_eq!(
+        has(),
+        (NORMAL_PRIORITY_CLASS, false, MEMORY_PRIORITY_NORMAL)
+    );
     guest.guests.close(space, false);
 }
 

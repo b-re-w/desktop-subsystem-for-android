@@ -59,6 +59,8 @@ public class StopReasonTextTests
     [InlineData("HcsCreateComputeSystem failed (HRESULT 0x80370102): {\"ErrorEvents\":[{\"Message\":\"Cannot create system 'dsa-android' since Hyper-V is not installed on the host.\"}]} (on all 3 attempts, with and without shared memory)")]
     // The service found at its start that no hypervisor runs.
     [InlineData("the hypervisor is not running on this computer, so virtualization is off")]
+    // It runs, as for WSL, and Windows Hypervisor Platform is off.
+    [InlineData("this computer does not let programs use its hypervisor, so virtualization is off for Android")]
     // HCS's words without the code.
     [InlineData("Cannot create system 'dsa-android' since Hyper-V is not installed on the host.")]
     public async Task Fr14_a_host_problem_from_virtualization_being_off_says_how_to_turn_it_on(string why)

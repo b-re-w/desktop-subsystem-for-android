@@ -166,7 +166,7 @@ use crate::gapps::GuestGapps;
 use crate::geocode::{self, GeocodeError, GeocodeErrorKind, GeocodeOutcome, GeocodeQuery};
 use crate::guest_log::{
     serve_log_connection, DiagnosticsEvent, LogDumpEvent, LogEntry, LogFilter, LogHub,
-    LogPortMessage, LogWatch, STREAM_TAIL,
+    LogPortMessage, LogTap, LogWatch, STREAM_TAIL,
 };
 use crate::ime::{ImeCursor, ImeEditor, ImeEvent};
 use crate::input::{CaptureInput, PointerAction, PointerEvent};
@@ -5344,15 +5344,30 @@ impl Session {
         let shared = Arc::clone(&self.shared);
         let commands = self.commands.clone();
         LogWatch::new(history, entries, move || {
-            let stream = {
-                let mut hub = shared.logs.lock().unwrap_or_else(|e| e.into_inner());
-                hub.unsubscribe(id);
-                hub.stream()
-            };
-            if !stream.on {
-                eprintln!("guest log: no reader is attached; Android stops sending its log");
+            end_log_reader(&shared, &commands, id)
+        })
+    }
+
+    /// Has `each` called with every new record of the guest's log that passes `filter`, as it
+    /// arrives and on the thread it arrives on, until the tap is dropped. Like a watch
+    /// ([`Session::watch_log`]) it asks the guest to read its log, and lasts across restarts of
+    /// the guest.
+    pub fn tap_log(
+        &self,
+        filter: LogFilter,
+        each: impl FnMut(&LogEntry) + Send + 'static,
+    ) -> LogTap {
+        let (id, stream) = {
+            let mut hub = self.shared.logs.lock().unwrap_or_else(|e| e.into_inner());
+            (hub.tap(filter, each), hub.stream())
+        };
+        send_quietly(&self.shared, &self.commands, Body::LogStream(stream));
+        let shared = Arc::downgrade(&self.shared);
+        let commands = self.commands.clone();
+        LogTap::new(move || {
+            if let Some(shared) = shared.upgrade() {
+                end_log_reader(&shared, &commands, id);
             }
-            send_quietly(&shared, &commands, Body::LogStream(stream));
         })
     }
 
@@ -5678,6 +5693,19 @@ fn serve_log_port_connection(
     if let Err(error) = spawned {
         eprintln!("guest log: a log connection cannot be served: {error}");
     }
+}
+
+/// Takes the reader `id` off the guest's log, and tells the guest what it still has to send.
+fn end_log_reader(shared: &Shared, commands: &Sender<Command>, id: u64) {
+    let stream = {
+        let mut hub = shared.logs.lock().unwrap_or_else(|e| e.into_inner());
+        hub.unsubscribe(id);
+        hub.stream()
+    };
+    if !stream.on {
+        eprintln!("guest log: no reader is attached; Android stops sending its log");
+    }
+    send_quietly(shared, commands, Body::LogStream(stream));
 }
 
 /// Hands one message from the log port to whoever waits for it.

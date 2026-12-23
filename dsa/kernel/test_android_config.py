@@ -106,6 +106,29 @@ class AndroidKernelConfigTests(unittest.TestCase):
         self.assertIn("#include_next <linux/lsm_count.h>", count)
         self.assertIn("#define CAPABILITIES_ENABLED 1, 1,", count)
 
+    def test_fr10_the_hosted_kernel_rests_androids_programs_when_the_host_asks(self):
+        # The host's order comes as an interrupt, and the kernel's own freezer of control groups
+        # carries it out, for each group at the top.
+        irq = (HOSTED_ARCH / "kernel" / "irq.c").read_text()
+        self.assertIn("HOSTED_IRQ_FREEZE", irq)
+        self.assertIn("hosted_freeze_interrupt();", irq)
+        self.assertIn("obj-$(CONFIG_CGROUPS) += freeze.o",
+                      (HOSTED_ARCH / "kernel" / "Makefile").read_text())
+        freezer = (HOSTED_ARCH / "kernel" / "freeze.c").read_text()
+        self.assertIn("cgroup_freeze(child->cgroup, freeze);", freezer)
+
+    def test_fr44_the_hosted_kernel_tells_the_host_what_each_process_is_to_the_user(self):
+        # Android writes oom_score_adj whenever a process's state changes, and the kernel hears of
+        # each write: nothing looks at the processes in between.
+        self.assertIn("CONFIG_HOSTED_PROCESS_STATES=y", fragment_lines(HOSTED_CONFIG))
+        self.assertIn("obj-$(CONFIG_HOSTED_PROCESS_STATES) += state.o",
+                      (HOSTED_ARCH / "mm" / "Makefile").read_text())
+        state = (HOSTED_ARCH / "mm" / "state.c").read_text()
+        self.assertIn("register_trace_oom_score_adj_update(score_changed, NULL)", state)
+        # Android's ProcessList: PERCEPTIBLE_APP_ADJ and CACHED_APP_MIN_ADJ.
+        self.assertIn("#define NOTICED_MOST\t200", state)
+        self.assertIn("#define CACHED_LEAST\t900", state)
+
     def test_nfr5_the_debug_fragment_has_the_memory_checks_and_only_an_opt_in_merges_it(self):
         debug = fragment_lines(DEBUG_CONFIG)
         for option in ["CONFIG_DEBUG_VM=y", "CONFIG_KFENCE=y", "CONFIG_PAGE_OWNER=y", "CONFIG_DEBUG_LIST=y",

@@ -32,6 +32,7 @@
 #include <asm/pass.h>
 #include <asm/pgtable.h>
 #include <asm/processor.h>
+#include <asm/state.h>
 #include <asm/tlbflush.h>
 
 static void views_open(struct mm_struct *mm);
@@ -46,14 +47,18 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	mm->context.passes = NULL;
 	mm->context.host_at = 0;
 	mm->context.vdso = 0;
+	mm->context.state = HOSTED_STATE_FRONT;
 	views_open(mm);
 	mm->context.queue = __get_free_pages(GFP_KERNEL | __GFP_ZERO, HOSTED_QUEUE_ORDER);
 	if (!mm->context.queue)
 		return -ENOMEM;
 	mm->context.space = hosted_host->space_open(__pa(mm->context.queue),
 						    1UL << HOSTED_QUEUE_ORDER);
-	if (mm->context.space)
+	if (mm->context.space) {
+		/* A process begins as what made it. */
+		hosted_state_tell(task, mm);
 		return 0;
+	}
 	free_pages(mm->context.queue, HOSTED_QUEUE_ORDER);
 	mm->context.queue = 0;
 	return -ENOMEM;
@@ -92,6 +97,8 @@ void hosted_activate_mm(struct mm_struct *prev, struct mm_struct *next)
 		/* The host process's own pages stay where they are (mm/host.c). */
 		next->context.host_at = prev->context.host_at;
 	}
+	/* It may have changed since the new space was made. */
+	hosted_state_tell(current, next);
 }
 
 /* Pages in a row that the host is told of in one call: attached alike, or all absent. */

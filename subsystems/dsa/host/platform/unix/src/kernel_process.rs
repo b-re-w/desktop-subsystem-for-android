@@ -30,16 +30,20 @@ use std::time::{Duration, SystemTime};
 
 use dsa_host_core::backup::FileAccess;
 use dsa_host_core::boot_initrd::{write_boot_initrd, TransientFile};
+use dsa_host_core::boot_signs::{BootSigns, BootWords};
 use dsa_host_core::console_record::ConsoleLog;
 use dsa_host_core::file_share::{ShareHost, Sharing, FOLDERS};
 use dsa_host_core::host_keys::Secret;
+use dsa_host_core::host_virtualization::HostVirtualization;
 use dsa_host_core::hosted_boot::shared_folder;
-use dsa_host_core::kernel_launch::{KernelEnd, KernelFolder, KernelLink, KernelStart};
-use dsa_host_core::session::{GuestExit, GuestLauncher};
-use dsa_host_core::start_failure::FailureSide;
+use dsa_host_core::kernel_launch::{KernelFolder, KernelLink, KernelOrders, KernelStart};
+use dsa_host_core::kernel_record::KernelRecord;
+use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall};
+use dsa_host_core::start_failure::{cannot_run_programs, FailureSide};
 use dsa_host_core::vsock_ports::device;
 use dsa_protocol::auth::BootSecret;
 use dsx_process::contain::{Contained, Container};
+use dsx_process::hypervisor::Unusable;
 
 use crate::kernel_link::{place, Form, KernelProcess};
 
@@ -206,6 +210,8 @@ pub struct KernelSetup {
     /// The kernel program, beside the program of the guest's processes.
     pub program: PathBuf,
     pub console_log: PathBuf,
+    /// What this host says of a late boot that no other host would.
+    pub words: BootWords<'static>,
     /// Where each start's first files are, in a folder of their own that goes with the start.
     pub boot_dir: PathBuf,
     /// The programs of the host that serve the guest ([`links`]).
@@ -233,18 +239,17 @@ pub struct KernelLauncher {
     /// The user's folders their Android may show: without them, it shows none.
     shares: Option<KernelShares>,
     kernel: KernelProcess,
+    /// What the kernel that runs is told.
+    orders: KernelOrders,
     running: Option<Running>,
-    /// What the last finished boot's console says, for a start that failed.
-    report: Option<String>,
-    started: bool,
+    /// What the boots showed, for a start that fails or is late.
+    record: KernelRecord,
+    /// Says whether this computer can run Android's programs now, before each start.
+    hypervisor: fn() -> Result<(), Unusable>,
 }
 
 struct Running {
-    /// What the kernel reads: its end is the machine's power button.
-    power_button: Option<File>,
     kernel: Arc<Contained>,
-    watch: Arc<KernelEnd>,
-    console: Arc<Mutex<ConsoleLog>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -354,20 +359,44 @@ pub fn names(service: &Path) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// Why this computer cannot run Android's programs, if it cannot.
+pub fn cannot_run() -> Option<String> {
+    let why = dsx_process::hypervisor::usable().err()?;
+    Some(cannot_run_programs(why, false))
+}
+
 impl KernelLauncher {
     /// Starts the user's Android with `setup`, reading the rest from `boot` at each start.
     pub fn new(setup: KernelSetup, boot: KernelBootSource) -> KernelLauncher {
         KernelLauncher {
+            record: KernelRecord::new(setup.words),
+            hypervisor: dsx_process::hypervisor::usable,
             setup,
             boot,
             prerequisite: None,
             data_disk_key: None,
             shares: None,
             kernel: KernelProcess::default(),
+            orders: KernelOrders::default(),
             running: None,
-            report: None,
-            started: false,
         }
+    }
+
+    /// What tells the kernel that runs how fast Android works.
+    pub fn orders(&self) -> KernelOrders {
+        self.orders.clone()
+    }
+
+    /// Where whoever reads Android's log while it boots counts what it shows of a late boot.
+    pub fn log_signs(&self) -> Arc<Mutex<BootSigns>> {
+        self.record.log_signs()
+    }
+
+    /// Has `usable` say before each start whether this computer can run Android's programs, as a
+    /// computer of another kind would.
+    pub fn with_hypervisor(mut self, usable: fn() -> Result<(), Unusable>) -> KernelLauncher {
+        self.hypervisor = usable;
+        self
     }
 
     /// Has the data disk's key come from `key` at each start that names that disk.
@@ -467,13 +496,16 @@ impl KernelLauncher {
         let console = with_rights(as_user, || {
             Ok(ConsoleLog::begin_boot(&setup.console_log, &header))
         })?;
-        let console = Arc::new(Mutex::new(console));
+        // Where the user's apps and their data are.
+        let data = (boot.folders.iter())
+            .find(|folder| folder.writable)
+            .map(|folder| folder.path.clone());
         let no_pipe = |why| format!("the kernel's console could not be made: {why}");
         let (mut printed, output) = pipe().map_err(no_pipe)?;
-        let (input, mut power_button) = pipe().map_err(no_pipe)?;
+        let (input, mut orders) = pipe().map_err(no_pipe)?;
         // The key is the first of the input, which the pipe holds until the kernel reads it.
         if let Some(key) = &data_disk_key {
-            power_button
+            orders
                 .write_all(key.bytes())
                 .map_err(|why| format!("the kernel's input could not be written: {why}"))?;
         }
@@ -496,13 +528,12 @@ impl KernelLauncher {
         }
         // The kernel's end is the only one left to write with, so reading ends when it does.
         drop((input, output));
+        self.orders.begin(orders);
         let kernel = Arc::new(kernel);
-        let watch = Arc::new(KernelEnd::default());
+        let run = self.record.started(console, data);
         let reader = {
-            let (kernel, watch, console, process, shares) = (
+            let (kernel, process, shares) = (
                 Arc::clone(&kernel),
-                Arc::clone(&watch),
-                Arc::clone(&console),
                 self.kernel.clone(),
                 self.shares.clone(),
             );
@@ -512,7 +543,7 @@ impl KernelLauncher {
                 while let Ok(read @ 1..) = printed.read(&mut bytes) {
                     // It prints once it has read its first files, and needs them no more.
                     first = None;
-                    lock(&console).record(&bytes[..read]);
+                    run.printed(&bytes[..read]);
                 }
                 let code = kernel.wait().map_err(|why| why.to_string());
                 drop(first);
@@ -520,19 +551,14 @@ impl KernelLauncher {
                 if let Some(shares) = &shares {
                     shares.ended();
                 }
-                watch.ended(code);
+                run.ended(code);
             }
         };
         thread::Builder::new()
             .name("dsa-kernel".into())
             .spawn(reader)
             .map_err(|why| format!("nothing could read the kernel's console: {why}"))?;
-        Ok(Running {
-            power_button: Some(power_button),
-            kernel,
-            watch,
-            console,
-        })
+        Ok(Running { kernel })
     }
 }
 
@@ -590,10 +616,11 @@ impl GuestLauncher for KernelLauncher {
         if self.running.is_some() {
             return Err("Android's kernel is already running".into());
         }
-        (self.report, self.started) = (None, false);
+        self.record.starting();
+        // The programs would not even start, and could not say why.
+        (self.hypervisor)().map_err(|why| cannot_run_programs(why, false))?;
         let running = self.run(secret)?;
         self.running = Some(running);
-        self.started = true;
         Ok(())
     }
 
@@ -605,10 +632,11 @@ impl GuestLauncher for KernelLauncher {
             .kernel
             .end()
             .map_err(|why| format!("Android's kernel could not be ended: {why}"))?;
-        if !running.watch.wait(timeout.max(CONSOLE_DRAIN)) {
+        if !self.record.wait(timeout.max(CONSOLE_DRAIN)) {
             return Err("Android's kernel has not ended yet".into());
         }
-        self.report = Some(lock(&running.console).failure_report());
+        self.record.stopped();
+        self.orders.end();
         self.running = None;
         Ok(())
     }
@@ -639,35 +667,59 @@ impl GuestLauncher for KernelLauncher {
 
     /// The kernel has the image shut Android down, as a VM's shutdown driver does.
     fn ask_power_off(&mut self, _within: Duration) -> Result<(), String> {
-        let running = self.running.as_mut().ok_or("no kernel runs")?;
-        running.power_button = None;
-        Ok(())
+        match self.orders.end() {
+            true => Ok(()),
+            // It was asked already.
+            false if self.running.is_some() => Ok(()),
+            false => Err("no kernel runs".into()),
+        }
+    }
+
+    /// The guest's kernel freezes each group of Android's programs, as it does for Android's own
+    /// app freezer, so no processor of the host runs any of them. Their memory stays theirs.
+    fn freeze(&mut self) -> Result<(), String> {
+        self.orders.freeze()
+    }
+
+    fn thaw(&mut self) -> Result<(), String> {
+        match self.running {
+            Some(_) => self.orders.thaw(),
+            None => Ok(()),
+        }
     }
 
     fn exited(&mut self) -> Option<String> {
-        self.running.as_ref()?.watch.exited()
+        self.record.exited()
     }
 
     fn notify_exit(&mut self, exit: GuestExit) -> bool {
-        let Some(running) = &self.running else {
-            return false;
-        };
-        running.watch.tell(&self.setup.id, exit);
-        true
+        self.record.notify_exit(&self.setup.id, exit)
     }
 
     fn diagnostics(&mut self) -> Option<String> {
-        self.report.clone().or_else(|| {
-            let running = self.running.as_ref()?;
-            Some(lock(&running.console).failure_report())
-        })
+        self.record.diagnostics()
+    }
+
+    fn crash_console(&mut self) -> Option<String> {
+        self.record.crash_console()
     }
 
     fn failure_side(&mut self) -> FailureSide {
-        match self.started {
-            true => FailureSide::Guest,
-            false => FailureSide::Host,
-        }
+        self.record.failure_side()
+    }
+
+    /// These hosts have no switch, feature or boot setting of virtualization to read: a start
+    /// that cannot run here says why by itself, and never that virtualization is off.
+    fn host_virtualization(&mut self) -> HostVirtualization {
+        HostVirtualization::unknown()
+    }
+
+    fn explain_stall(&mut self, stall: GuestStall) -> Option<String> {
+        self.record.explain_stall(stall)
+    }
+
+    fn agent_refused_for_keys(&mut self) -> bool {
+        self.record.agent_refused_for_keys()
     }
 }
 

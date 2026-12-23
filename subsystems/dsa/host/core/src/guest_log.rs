@@ -598,10 +598,17 @@ pub enum DiagnosticsEvent {
     Done(Option<String>),
 }
 
+/// What takes a reader's records.
+enum Sink {
+    Queue(crate::queue::SyncSender<LogEntry>),
+    /// Called for each as it is published, so nothing is kept for it and none is lost.
+    Call(Box<dyn FnMut(&LogEntry) + Send>),
+}
+
 struct Reader {
     id: u64,
     filter: LogFilter,
-    queue: crate::queue::SyncSender<LogEntry>,
+    sink: Sink,
     /// Records this reader lost since the last one it was given.
     dropped: u64,
 }
@@ -651,15 +658,25 @@ impl LogHub {
             .cloned()
             .collect();
         let (queue, entries) = crate::queue::sync_channel(self.queue);
+        let id = self.add(filter, Sink::Queue(queue));
+        (id, history, entries)
+    }
+
+    /// Adds a reader that is given each new record as it comes, on the thread it came on: `each`
+    /// must not wait for anything. Returns its ID.
+    pub fn tap(&mut self, filter: LogFilter, each: impl FnMut(&LogEntry) + Send + 'static) -> u64 {
+        self.add(filter, Sink::Call(Box::new(each)))
+    }
+
+    fn add(&mut self, filter: LogFilter, sink: Sink) -> u64 {
         self.next_reader += 1;
-        let id = self.next_reader;
         self.readers.push(Reader {
-            id,
+            id: self.next_reader,
             filter,
-            queue,
+            sink,
             dropped: 0,
         });
-        (id, history, entries)
+        self.next_reader
     }
 
     /// Removes a reader. Returns whether it was there.
@@ -710,8 +727,15 @@ impl LogHub {
                 if !reader.filter.passes(&entry) || gone.contains(&reader.id) {
                     continue;
                 }
+                let queue = match &mut reader.sink {
+                    Sink::Queue(queue) => queue,
+                    Sink::Call(each) => {
+                        each(&entry);
+                        continue;
+                    }
+                };
                 if reader.dropped > 0 {
-                    match reader.queue.try_send(LogEntry::dropped(reader.dropped)) {
+                    match queue.try_send(LogEntry::dropped(reader.dropped)) {
                         Ok(()) => reader.dropped = 0,
                         Err(TrySendError::Full(_)) => {
                             reader.dropped += 1;
@@ -723,7 +747,7 @@ impl LogHub {
                         }
                     }
                 }
-                match reader.queue.try_send(entry.clone()) {
+                match queue.try_send(entry.clone()) {
                     Ok(()) => {}
                     Err(TrySendError::Full(_)) => reader.dropped += 1,
                     Err(TrySendError::Disconnected(_)) => gone.push(reader.id),
@@ -841,6 +865,24 @@ impl LogWatch {
 impl Drop for LogWatch {
     fn drop(&mut self) {
         if let Some(on_end) = self.on_end.take() {
+            on_end();
+        }
+    }
+}
+
+/// A reader that is given each new record as it comes, until this is dropped
+/// ([`crate::session::Session::tap_log`]).
+pub struct LogTap(Option<Box<dyn FnOnce() + Send>>);
+
+impl LogTap {
+    pub fn new(on_end: impl FnOnce() + Send + 'static) -> LogTap {
+        LogTap(Some(Box::new(on_end)))
+    }
+}
+
+impl Drop for LogTap {
+    fn drop(&mut self) {
+        if let Some(on_end) = self.0.take() {
             on_end();
         }
     }

@@ -1,11 +1,12 @@
 //! The guest's log stream and the diagnostics, through the session's public API and the
 //! local API, over the in-memory transport.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use dsa_host_core::android_api::AndroidService;
+use dsa_host_core::boot_signs::{watch_boot_signs, BootSigns};
 use dsa_host_core::diagnostics::{crc32, lines_of_user, write_archive, HostFile, ZipWriter};
 use dsa_host_core::guest_log::{
     read_log_frame, DiagnosticsEvent, LogBuffer, LogDumpEvent, LogEntry, LogFilter, LogHub,
@@ -336,6 +337,13 @@ struct Guest {
 }
 
 fn running_guest() -> Guest {
+    let mut guest = booting_guest();
+    guest.boot();
+    guest
+}
+
+/// A guest whose agent is connected, and which has not finished booting.
+fn booting_guest() -> Guest {
     let (listener, mut connector) = memory::pair();
     let (log_listener, log_port) = memory::pair();
     let launcher = Launcher::default();
@@ -360,15 +368,6 @@ fn running_guest() -> Guest {
         WAIT,
     )
     .unwrap();
-    control
-        .send(&encode(&Envelope {
-            body: Some(Body::GuestBoot(control::GuestBoot {
-                boot_completed: true,
-                agent_connected: true,
-            })),
-        }))
-        .unwrap();
-    assert!(session.wait_for(SessionState::Active, WAIT));
     Guest {
         session,
         launcher,
@@ -378,6 +377,18 @@ fn running_guest() -> Guest {
 }
 
 impl Guest {
+    fn boot(&mut self) {
+        self.control
+            .send(&encode(&Envelope {
+                body: Some(Body::GuestBoot(control::GuestBoot {
+                    boot_completed: true,
+                    agent_connected: true,
+                })),
+            }))
+            .unwrap();
+        assert!(self.session.wait_for(SessionState::Active, WAIT));
+    }
+
     /// The next message of a kind `pick` takes, skipping the others the host sends.
     fn next<T>(&mut self, pick: impl Fn(Body) -> Option<T>) -> T {
         let deadline = Instant::now() + WAIT;
@@ -462,6 +473,40 @@ fn fr21_the_guest_streams_only_while_a_reader_is_attached() {
 
     drop(watch);
     assert!(!guest.next_stream().on);
+}
+
+#[test]
+fn fr2_androids_log_is_read_for_a_late_boots_reason_only_while_it_boots() {
+    let mut guest = booting_guest();
+    let signs = Arc::new(Mutex::new(BootSigns::default()));
+    let watcher = {
+        let (session, signs) = (Arc::downgrade(&guest.session), Arc::clone(&signs));
+        thread::spawn(move || watch_boot_signs(session, signs))
+    };
+    assert!(guest.next_stream().on, "Android sends its log as it boots");
+    let after = guest.session.watch_log(LogFilter::default());
+    let mut log = guest.connect_log();
+    send_records(
+        &mut log,
+        0,
+        &[entry(
+            LogBuffer::Main,
+            ERROR,
+            "servicemanager",
+            "avc:  denied  { find } for pid=812 \
+             name=io.github.thisisthepy.dsa.channel.IChannel/default \
+             scontext=u:r:priv_app:s0",
+        )],
+        false,
+    );
+    // Whoever reads the log is given a record after it was counted.
+    after.entries.recv_timeout(WAIT).unwrap();
+    assert!(signs.lock().unwrap().agent_refused_for_keys());
+    drop(after);
+    guest.boot();
+    while guest.next_stream().on {}
+    drop(guest);
+    watcher.join().expect("the watcher ends with the session");
 }
 
 #[test]

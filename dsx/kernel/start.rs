@@ -30,7 +30,7 @@ use crate::networks::{Network, Networks};
 use crate::pressure::{Pressure, Stall};
 use crate::shown::Shown;
 use crate::spaces::{
-    Left, NoSpaces, Registers, Spaces, Waited, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
+    Left, NoSpaces, Registers, Spaces, State, Waited, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
 };
 use crate::time::{processor, set_processor, Shared, Time};
 use dsx_files::folder::{About, Errno, Folders};
@@ -327,6 +327,8 @@ static POWER: AtomicBool = AtomicBool::new(false);
 /// programs and writes what is not on its disks yet, and [`run`] returns once it has. One that
 /// has not started yet is asked when it starts. Any thread may call it.
 pub fn ask_power_off() {
+    // Programs that rest would end at no signal: they go on first.
+    ask_freeze(false);
     let time = INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner());
     POWER.store(true, Ordering::Release);
     if let Some(time) = time.as_ref() {
@@ -335,7 +337,7 @@ pub fn ask_power_off() {
 }
 
 /// The interrupt that asks the kernel what the guest's memory is. Its first processor takes it.
-const IRQ_CENSUS: u64 = 8192;
+const IRQ_CENSUS: u64 = 16384;
 
 /// What the kernel of this process says of the guest's memory.
 static CENSUS: Census = Census::new();
@@ -399,6 +401,33 @@ fn census_done(figures: *const u64, count: u64) {
     }
     // SAFETY: the kernel passes `count` words that it keeps until this returns.
     CENSUS.end(unsafe { std::slice::from_raw_parts(figures, count as usize) });
+}
+}
+
+/// The interrupt that tells the kernel that the guest's programs are to rest, or to go on
+/// ([`frozen`]). Its first processor takes it.
+const IRQ_FREEZE: u64 = 8192;
+
+/// Whether the guest's programs are to rest.
+static FROZEN: AtomicBool = AtomicBool::new(false);
+
+/// Has the guest's programs rest, each where it is, until this is called again with `false`: the
+/// kernel's own freezer stops them, and keeps what the guest froze itself as it is. They use no
+/// processor meanwhile and their memory stays. Any thread may call it. A kernel that has no
+/// programs yet has none to stop.
+pub fn ask_freeze(freeze: bool) {
+    let time = INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner());
+    if FROZEN.swap(freeze, Ordering::AcqRel) == freeze {
+        return;
+    }
+    if let Some(time) = time.as_ref() {
+        time.raise(0, IRQ_FREEZE);
+    }
+}
+
+kernel_abi! {
+fn frozen() -> u64 {
+    u64::from(FROZEN.load(Ordering::Acquire))
 }
 }
 
@@ -2191,6 +2220,14 @@ fn space_close(space: u64, shared: u64) {
 }
 
 kernel_abi! {
+fn space_state(space: u64, state: u64) {
+    if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
+        spaces.state(space, State::of(state));
+    }
+}
+}
+
+kernel_abi! {
 fn page_bring(at: u64, thread: u64) {
     if let Some(spaces) = spaces() {
         spaces.bring(at, thread.checked_sub(1));
@@ -3337,6 +3374,9 @@ fn run_from(
         if POWER.load(Ordering::Acquire) {
             time.shared().raise(0, IRQ_POWER);
         }
+        if FROZEN.load(Ordering::Acquire) {
+            time.shared().raise(0, IRQ_FREEZE);
+        }
     }
     // The calling thread is the first processor while it is in the kernel, and runs where it
     // ran before once the kernel ends.
@@ -3363,6 +3403,7 @@ fn run_from(
     *INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner()) = None;
     // What was typed for this kernel, or asked of it, is not for one that starts later.
     POWER.store(false, Ordering::Release);
+    FROZEN.store(false, Ordering::Release);
     INPUT
         .lock()
         .unwrap_or_else(|held| held.into_inner())

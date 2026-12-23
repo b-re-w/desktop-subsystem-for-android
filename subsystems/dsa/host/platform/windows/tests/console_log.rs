@@ -91,7 +91,7 @@ fn fr2_a_refused_agent_is_counted_with_its_domain_and_gets_a_way_out_that_keeps_
     assert!(said.contains("priv_app"), "{said}");
     assert!(said.contains("signed with other keys"), "{said}");
     assert!(said.contains("move android.vhdx"), "{said}");
-    assert!(said.contains("which stay in the file you moved"), "{said}");
+    assert!(said.contains("which stay in what you moved"), "{said}");
 }
 
 #[test]

@@ -11,6 +11,7 @@
 //!   process ([`dsx_memory::Peer::meet`]): the pool's entries, for the entry of its own pages.
 
 use super::{ask_socket, Control};
+use crate::priority::Level;
 use crate::tie::Tie;
 use crate::Start;
 use dsx_memory::{Changes, Peer, Pool};
@@ -66,6 +67,8 @@ fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Watch {
     /// The channels of the process's threads, for as long as the kernel's side holds them.
     channels: Arc<Mutex<Vec<Weak<Channel>>>>,
+    /// The process's number, until its end is taken in: the host may give it to another then.
+    there: Arc<Mutex<Option<libc::pid_t>>>,
     ended: Mutex<Receiver<Result<ExitStatus>>>,
 }
 
@@ -79,10 +82,18 @@ impl Watch {
         ));
         let (send, ended) = mpsc::channel();
         let watched = channels.clone();
+        let pid = child.id() as libc::pid_t;
+        let there = Arc::new(Mutex::new(Some(pid)));
+        let known = there.clone();
         std::thread::Builder::new()
             .name("guest process watch".into())
             .spawn(move || {
-                let status = child.wait();
+                wait_for_end(pid);
+                let status = {
+                    let mut there = locked(&known);
+                    *there = None;
+                    child.wait()
+                };
                 for channel in locked(&watched).iter() {
                     if let Some(channel) = channel.upgrade() {
                         channel.close();
@@ -92,8 +103,14 @@ impl Watch {
             })?;
         Ok(Self {
             channels,
+            there,
             ended: Mutex::new(ended),
         })
+    }
+
+    /// Does `work` with the process's number, unless it has ended.
+    fn while_there(&self, work: impl FnOnce(libc::pid_t) -> Result<()>) -> Result<()> {
+        locked(&self.there).map_or(Ok(()), work)
     }
 
     /// Closes `channel` too when the process ends. Those the kernel's side let go of are
@@ -111,6 +128,20 @@ impl Watch {
             .unwrap_or_else(|held| held.into_inner())
             .recv()
             .unwrap_or_else(|_| Err(Error::other("the watch of the process is gone")))
+    }
+}
+
+/// Waits until the child `pid` has ended, and leaves its end to be taken in.
+fn wait_for_end(pid: libc::pid_t) {
+    loop {
+        // SAFETY: zeros are a valid record, which the call fills.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let how = libc::WEXITED | libc::WNOWAIT;
+        // SAFETY: as above.
+        let done = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, how) };
+        if done == 0 || Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return;
+        }
     }
 }
 
@@ -441,6 +472,11 @@ impl crate::guests::Process for Guest {
 
     fn stop(&self, place: u32) {
         Guest::stop(self, place)
+    }
+
+    fn give_level(&self, level: Level) -> Result<()> {
+        self.watch
+            .while_there(|pid| crate::priority::give(pid, level))
     }
 
     fn own_read(&self, at: u64, _guest: u64, into: &mut [u8]) -> Result<()> {

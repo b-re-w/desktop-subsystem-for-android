@@ -16,9 +16,13 @@
 //! - `guests`: the guest's processes as the host of the guest's kernel runs them: what
 //!   answers the kernel's calls with host processes, over what each host does to start and
 //!   reach one.
+//! - [`hypervisor`]: whether this computer lets a program run a guest's code, asked before a start.
 //! - [`kernel`]: how the kernel's process starts such a process and reaches it.
 //! - [`layout`]: where everything of a guest process's host process is among the host's own
 //!   pages of the process, on a host whose guest processes run with no compartment.
+//! - [`orders`]: what the service that started the kernel has it do while it runs.
+//! - [`priority`]: how the host treats the kernel's process and each guest process beside its other
+//!   programs, by what the process is to the user.
 //! - [`programs`]: the kernel's program and the program of a guest process, as a subsystem
 //!   ships them under its own names.
 //! - [`link_listener`]: the place where a program of the host answers the guest.
@@ -56,6 +60,8 @@ pub mod guest;
 ))]
 pub mod guests;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod hypervisor;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod kernel;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
@@ -76,6 +82,10 @@ pub mod link_listener;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod names;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod orders;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod priority;
 pub mod programs;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),

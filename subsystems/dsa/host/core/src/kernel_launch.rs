@@ -5,11 +5,16 @@
 //! devices at) and the names its own devices are shown under; it starts the program in its
 //! container and reads its console. The rest is here, so every host starts the kernel alike.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
+use dsx_process::orders::Order;
+use dsx_process::priority::Speed;
+
 use crate::bootconfig::CMDLINE_FLAG;
+use crate::power_hints::Performance;
 use crate::session::GuestExit;
 
 /// A folder of the host the kernel reads Android's disks from, by the name its command line
@@ -82,6 +87,7 @@ pub fn arguments(start: &KernelStart<'_>) -> Vec<String> {
     }
     arguments.extend([
         "--power-button".to_owned(),
+        "--orders".to_owned(),
         "--memory".to_owned(),
         start.memory_mb.to_string(),
     ]);
@@ -132,6 +138,55 @@ pub fn arguments(start: &KernelStart<'_>) -> Vec<String> {
     arguments
 }
 
+/// The input of the kernel's program while it runs, which every clone writes to: each line is an
+/// order ([`dsx_process::orders`]), and its end is the machine's power button.
+#[derive(Clone, Default)]
+pub struct KernelOrders(Arc<Mutex<Option<Box<dyn Write + Send>>>>);
+
+impl KernelOrders {
+    fn lock(&self) -> MutexGuard<'_, Option<Box<dyn Write + Send>>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A kernel starts that reads `input`.
+    pub fn begin(&self, input: impl Write + Send + 'static) {
+        *self.lock() = Some(Box::new(input));
+    }
+
+    /// Ends the input: a kernel that still runs has the image shut Android down, as a VM's
+    /// shutdown driver does. Says whether there was one.
+    pub fn end(&self) -> bool {
+        self.lock().take().is_some()
+    }
+
+    fn give(&self, order: Order) -> Result<(), String> {
+        let mut input = self.lock();
+        let input = input.as_mut().ok_or("Android's kernel does not run")?;
+        (input.write_all(order.line().as_bytes()))
+            .and_then(|()| input.flush())
+            .map_err(|why| format!("Android's kernel does not take orders: {why}"))
+    }
+
+    /// Has every program of Android's rest where it is.
+    pub fn freeze(&self) -> Result<(), String> {
+        self.give(Order::Rest)
+    }
+
+    /// Lets them go on.
+    pub fn thaw(&self) -> Result<(), String> {
+        self.give(Order::GoOn)
+    }
+
+    /// Has Android work as `performance` says, by the priority the host gives its processes.
+    pub fn perform(&self, performance: Performance) -> Result<(), String> {
+        self.give(Order::Work(match performance {
+            Performance::Full => Speed::Full,
+            Performance::Normal => Speed::Usual,
+            Performance::Efficient => Speed::Frugal,
+        }))
+    }
+}
+
 /// The end of the kernel's process, which the thread that reads its console tells.
 #[derive(Default)]
 pub struct KernelEnd {
@@ -171,6 +226,11 @@ impl KernelEnd {
             .wait_timeout_while(self.lock(), timeout, |end| end.code.is_none())
             .unwrap_or_else(|e| e.into_inner());
         end.code.is_some()
+    }
+
+    /// The code the kernel's process ended with, or why that is not known, once it has.
+    pub fn code(&self) -> Option<Result<u32, String>> {
+        self.lock().code.clone()
     }
 
     /// How the kernel ended by itself, once it has.
@@ -248,6 +308,7 @@ mod tests {
             "--guest-program",
             "/p/guest",
             "--power-button",
+            "--orders",
             "--memory",
             "8192",
             "--first-files",
@@ -275,6 +336,46 @@ mod tests {
             arguments.last().unwrap(),
             &format!("maxcpus=8 {CMDLINE_FLAG} ro")
         );
+    }
+
+    /// What was written to a kernel's input.
+    #[derive(Clone, Default)]
+    struct Input(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Input {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn fr10_freezing_and_thawing_are_orders_the_kernel_reads() {
+        let (orders, input) = (KernelOrders::default(), Input::default());
+        assert!(orders.freeze().is_err(), "no kernel runs");
+        orders.begin(input.clone());
+        orders.freeze().unwrap();
+        orders.clone().thaw().unwrap();
+        orders.perform(Performance::Efficient).unwrap();
+        let written = String::from_utf8(input.0.lock().unwrap().clone()).unwrap();
+        let read: Vec<_> = written.lines().map(Order::parse).collect();
+        assert_eq!(
+            read,
+            [
+                Some(Order::Rest),
+                Some(Order::GoOn),
+                Some(Order::Work(Speed::Frugal))
+            ]
+        );
+        assert!(orders.end());
+        assert!(!orders.end());
+        assert!(orders.thaw().is_err());
+        // The kernel saw the end of its input: nothing holds it any longer.
+        assert_eq!(Arc::strong_count(&input.0), 1);
     }
 
     #[test]

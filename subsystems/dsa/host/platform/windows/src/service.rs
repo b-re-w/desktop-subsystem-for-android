@@ -392,8 +392,12 @@ pub fn create_user_android(
     } else {
         launcher
     };
-    let guest = launcher.vm_id_slot();
-    serve_android(host, launcher, guest, shares, identity, trace_on)
+    let running = Running {
+        guest: launcher.vm_id_slot(),
+        orders: launcher.orders(),
+        log_signs: launcher.log_signs(),
+    };
+    serve_android(host, launcher, running, shares, identity, trace_on)
 }
 
 /// What [`serve_android`] serves a user's Android with.
@@ -451,12 +455,21 @@ impl HostedBoot {
     }
 }
 
-/// Runs a user's Android, which `launcher` starts and which is at `guest` while it runs, with
-/// everything the service does for it.
+/// What the service reaches a user's running Android by.
+struct Running {
+    /// Where it is while it runs.
+    guest: crate::guest_listener::GuestSlot,
+    /// What tells its kernel how fast it works.
+    orders: dsa_host_core::kernel_launch::KernelOrders,
+    /// Where what its log shows of a late boot is counted.
+    log_signs: Arc<std::sync::Mutex<dsa_host_core::boot_signs::BootSigns>>,
+}
+
+/// Runs a user's Android, which `launcher` starts, with everything the service does for it.
 fn serve_android(
     host: Host<'_>,
     launcher: impl dsa_host_core::session::GuestLauncher,
-    guest: crate::guest_listener::GuestSlot,
+    running: Running,
     shares: Arc<dsa_host_core::kernel_shares::KernelShares>,
     boot_identity: Arc<BootIdentity>,
     trace_on: Arc<AtomicBool>,
@@ -469,6 +482,11 @@ fn serve_android(
         power,
         guest_files,
     } = host;
+    let Running {
+        guest,
+        orders,
+        log_signs,
+    } = running;
     // What the guest asks the service itself for, each as a device of its kernel: in the
     // protocol's messages, or as plain bytes.
     let served_as = |device: &'static str, form: guest_address::Form| {
@@ -593,17 +611,33 @@ fn serve_android(
         keymint_listener,
         &config.settings_dir(),
     );
-    // A computer that runs no hypervisor cannot start Android at all: the status says so, and
-    // how to turn virtualization on, before the user's first start is refused for it. Once the
-    // service has read what keeps the hypervisor off, it names only that.
-    if hypervisor_present() == Some(false) {
-        let why = dsa_host_core::start_failure::HYPERVISOR_NOT_RUNNING;
-        session.report_host_unready(&match crate::host_virtualization::reading_at_start() {
-            Some(reading) => dsa_host_core::host_virtualization::with_reading(why, &reading),
-            None => why.to_string(),
-        });
-    }
+    // A computer that does not let programs use a hypervisor cannot start Android at all: the
+    // status says so, and the one thing to turn on once the service has read it, before the
+    // user's first start is refused for it.
     let session = Arc::new(session);
+    if let Err(why) = dsx_process::hypervisor::usable() {
+        let why = dsa_host_core::start_failure::cannot_run_programs(why, true);
+        if dsa_host_core::start_failure::virtualization_off(&why) {
+            let refused = Arc::downgrade(&session);
+            crate::host_virtualization::when_read(move |reading| {
+                if let Some(session) = refused.upgrade() {
+                    session.report_host_unready(&dsa_host_core::host_virtualization::with_reading(
+                        &why, &reading,
+                    ));
+                }
+            });
+        } else {
+            session.report_host_unready(&why);
+        }
+    }
+    // What Android's log shows while it boots, for the reason of a boot that is late.
+    let (watched, user_name) = (Arc::downgrade(&session), sid.to_string());
+    if let Err(error) = std::thread::Builder::new()
+        .name("dsa-boot-signs".into())
+        .spawn(move || dsa_host_core::boot_signs::watch_boot_signs(watched, log_signs))
+    {
+        eprintln!("{user_name}: guest log: cannot read Android's boot for its problems: {error}");
+    }
     if let Some(power) = power {
         power.attach(&session);
     }
@@ -640,6 +674,18 @@ fn serve_android(
         })
     {
         eprintln!("{sid}: display: cannot follow the monitors' refresh rate: {error}");
+    }
+    // How fast Android works follows its power HAL's hints and the user's input: the kernel's
+    // process hears each change, and has the host treat Android's processes so.
+    let hints = session.watch_power_hints();
+    let user_name = sid.to_string();
+    if let Err(error) = std::thread::Builder::new()
+        .name("dsa-guest-power".into())
+        .spawn(move || {
+            dsa_host_core::power_hints::follow(hints, &user_name, |wanted| orders.perform(wanted))
+        })
+    {
+        eprintln!("{sid}: power: cannot follow Android's power hints: {error}");
     }
     // Each time a task's window opens, the session reads the monitors the user's session
     // recorded, and the guest's display grows when they need more of it.
@@ -1005,27 +1051,17 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         Ok(updates) => (updates, None),
         Err(disabled) => (None, Some(disabled)),
     };
-    // Whether this computer can run Android's processes at all, read once: a hypervisor does not come or go
-    // without a restart of the computer.
-    let hypervisor = hypervisor_present();
-    if hypervisor == Some(false) {
-        eprintln!(
-            "{build}: {}; Android cannot start until virtualization is turned on in the \
-             computer's firmware, the Windows feature Windows Hypervisor Platform is on, and the \
-             boot configuration does not turn the hypervisor off (hypervisorlaunchtype); \
-             reading which of them it is",
-            dsa_host_core::start_failure::HYPERVISOR_NOT_RUNNING
-        );
+    // Whether this computer can run Android's processes at all, asked here and before each start.
+    let hypervisor = dsx_process::hypervisor::usable();
+    if let Err(why) = hypervisor {
+        eprintln!("{build}: Android cannot start: {why}; reading what is turned off");
         // Without waiting: WMI can take seconds, and the service answers meanwhile.
         crate::host_virtualization::read_in_background();
     }
     // Images an older build blamed for this computer's fault are tried again once it runs a
     // hypervisor.
     if let Some(line) = updates.as_ref().and_then(|updates| {
-        dsa_host_core::update::service::retry_host_failures(
-            &updates.store,
-            hypervisor != Some(false),
-        )
+        dsa_host_core::update::service::retry_host_failures(&updates.store, hypervisor.is_ok())
     }) {
         eprintln!("{build}: {line}");
     }
