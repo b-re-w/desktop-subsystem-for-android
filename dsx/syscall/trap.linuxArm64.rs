@@ -2,7 +2,7 @@
 //! signal's frame, the processor's exceptions as the host's kernel tells a handler, and the
 //! single step, which the host's kernel does not let a program turn on for itself.
 
-use super::{Process, Result, Trapped, SIGNAL_STACK};
+use super::{Result, Trapped, SIGNAL_STACK};
 use crate::aarch64::{
     self, abort, Records, FPSIMD_MAGIC, FPSIMD_RECORD, FRAME_PC, FRAME_PSTATE, FRAME_SP,
     FRAME_TPIDR, PSTATE_SS, PSTATE_USER, RECORDS_MOST, SVE_HEAD, SVE_LENGTH_MOST, SVE_MAGIC,
@@ -691,12 +691,14 @@ fn exception(
 ) -> Request {
     /// The top byte of an address is a program's own.
     const ADDRESS: u64 = (1 << 56) - 1;
+    /// `FPE_FLTINV`, `FPE_FLTDIV`, `FPE_FLTOVF`, `FPE_FLTUND` and `FPE_FLTRES`, and the bits of the
+    /// syndrome that say the same.
     const FPE_KINDS: [(i32, u64); 5] = [
-        (libc::FPE_FLTINV, 1 << 0),
-        (libc::FPE_FLTDIV, 1 << 1),
-        (libc::FPE_FLTOVF, 1 << 2),
-        (libc::FPE_FLTUND, 1 << 3),
-        (libc::FPE_FLTRES, 1 << 4),
+        (7, 1 << 0),
+        (3, 1 << 1),
+        (4, 1 << 2),
+        (5, 1 << 3),
+        (6, 1 << 4),
     ];
     let (syndrome, address) = match (signal, syndrome) {
         (libc::SIGSEGV | libc::SIGBUS, Some(syndrome)) => {
@@ -855,7 +857,7 @@ mod tests {
         for (signal, code, syndrome) in [
             (libc::SIGTRAP, 1, 0xF200_0005),
             (libc::SIGILL, 1, 0x0200_0000),
-            (libc::SIGFPE, libc::FPE_FLTDIV, 0xB280_0002),
+            (libc::SIGFPE, 3, 0xB280_0002),
         ] {
             assert_eq!(
                 tell(signal, code, Some(0x9200_0047)),

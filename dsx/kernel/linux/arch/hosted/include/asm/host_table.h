@@ -741,6 +741,12 @@ struct hosted_host {
 	 */
 	unsigned long (*guest_vector_length)(void);
 	/*
+	 * Has the kernel's code in the `len` bytes of its memory from byte `at` be written as the rest of
+	 * its memory is: code it frees once it has started, which runs no more. On a host that never lets
+	 * memory be written and run at once, whole pages of the host's. 1, or 0 when the host could not.
+	 */
+	unsigned long (*code_free)(unsigned long at, unsigned long len);
+	/*
 	 * Whether the host takes the values of guest_debug at all. A host may let no program set
 	 * another's: its threads have no breakpoints then. The first call may wait for the host.
 	 */
@@ -751,12 +757,6 @@ struct hosted_host {
 	 * the thread as it was when the thread is gone or that kernel lets no program ask for it.
 	 */
 	unsigned long (*pass_tagged)(unsigned long thread, unsigned long on);
-	/*
-	 * Has the kernel's code in the `len` bytes of its memory from byte `at` be written as the rest of
-	 * its memory is: code it frees once it has started, which runs no more. On a host that never lets
-	 * memory be written and run at once, whole pages of the host's. 1, or 0 when the host could not.
-	 */
-	unsigned long (*code_free)(unsigned long at, unsigned long len);
 };
 
 #endif

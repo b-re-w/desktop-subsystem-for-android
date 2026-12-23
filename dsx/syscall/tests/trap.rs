@@ -385,7 +385,7 @@ fn fr49_a_kick_before_a_thread_has_its_code_takes_it_to_the_kernel() {
     let status = in_child(|| {
         // Where the thread is to run, and nothing is: its page comes with its first instruction.
         const NOWHERE: u64 = CODE_AT + 0x1_0000;
-        let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096), false);
+        let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096));
         let channel = Channel::create(Channel::SPIN).unwrap();
         // SAFETY: a new descriptor of the channel's file, which the kernel's end owns.
         let kernel = unsafe {
