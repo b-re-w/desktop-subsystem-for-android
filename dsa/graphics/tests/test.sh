@@ -60,6 +60,11 @@ mkdir -p "$out"
     "$here/lost_stream_test.cpp" -o "$out/lost_stream_test"
 "$out/lost_stream_test"
 
+# The order the renderer runs a process's calls in, and when it stops waiting (host patch 0058).
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I"$here/../include" \
+    "$here/sequence_number_test.cpp" -o "$out/sequence_number_test"
+"$out/sequence_number_test"
+
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$here/../include" \
     "$here/cpu_readback_test.cpp" -o "$out/cpu_readback_test"
 "$out/cpu_readback_test"
