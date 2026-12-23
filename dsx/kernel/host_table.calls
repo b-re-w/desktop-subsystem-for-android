@@ -45,6 +45,7 @@ type pending unsigned long * | *const AtomicU64
 # Addresses the kernel reads and the host only gives.
 type owners struct hosted_owner * | u64
 type ready const unsigned long * | u64
+type there const unsigned char * | u64
 
 /// The kernel's physical memory: where it begins in the host process, and its size.
 value memory_base u64
@@ -705,3 +706,18 @@ call space_state(space: u64, state: u64)
 /// Whether the guest's programs are to rest now: 1 or 0. The host sets HOSTED_IRQ_FREEZE in the first
 /// processor's word when it changes.
 call frozen() -> u64
+/// The entries at `page_owners` are there by the part, each of which speaks of 1 <<
+/// `page_owners_shift` bytes of the kernel's memory. `page_owners_there` has a byte for each part,
+/// 1 for one that is there. The pages that any other speaks of are the kernel's, and nobody touches
+/// their entries, so that the host needs no memory for them.
+///
+/// page_owners_ready has the part of the page at `at` be there, and returns 0 when the host has
+/// no memory for it. The parts that speak of nothing but the `length` bytes from `at`, which are
+/// free and stay so meanwhile, go in two steps: page_owners_leave has them be there no more for who
+/// looks from then on, and returns how many it was. page_owners_free lets go of their memory, once
+/// nobody of the kernel is at an entry that was there when it looked.
+value page_owners_shift u64
+value page_owners_there there
+call page_owners_ready(at: u64) -> u64
+call page_owners_leave(at: u64, length: u64) -> u64
+call page_owners_free(at: u64, length: u64)

@@ -60,6 +60,7 @@ fn fr32_a_boots_bootconfig_names_the_computers_memory_and_no_add_ons_when_none_a
         &AttachedAddons::default(),
         &Facts(Some(16 * 1024 * 1024), None),
         Some(16 * 1024),
+        &InKorean,
     );
     assert!(
         text.contains("kernel.dsa_host_memory.total_kb = \"16777216\"\n"),
@@ -73,6 +74,7 @@ fn fr32_a_boots_bootconfig_names_the_computers_memory_and_no_add_ons_when_none_a
         &AttachedAddons::default(),
         &Facts(None, None),
         None,
+        &InKorean,
     );
     assert!(!unknown.contains("total_kb"), "{unknown}");
 }
@@ -90,6 +92,7 @@ fn fr32_a_boots_bootconfig_names_the_memory_the_computer_is_installed_with() {
         &AttachedAddons::default(),
         &Facts(Some(33_043_084), Some(32 * 1024 * 1024)),
         None,
+        &InKorean,
     );
     assert!(
         text.contains(
@@ -127,6 +130,7 @@ fn fr32_a_boot_that_maps_the_add_on_disk_mounts_each_image_from_its_own_partitio
             },
             &Facts(None, None),
             None,
+            &InKorean,
         )
     };
     for (mapped, place) in [(true, "dax"), (false, "disk")] {
@@ -138,6 +142,46 @@ fn fr32_a_boot_that_maps_the_add_on_disk_mounts_each_image_from_its_own_partitio
         let image = format!("androidboot.dsa.arm_translation_image = \"{place}\"\n");
         assert!(text.contains(&image), "{text}");
     }
+}
+
+/// A user whose system is in Korean.
+struct InKorean;
+
+impl dsa_host_core::system_settings::UserLanguages for InKorean {
+    fn read(&self) -> Result<Vec<String>, String> {
+        Ok(vec!["ko-KR-u-fw-sun-hc-h12".into()])
+    }
+}
+
+#[test]
+fn fr30_a_start_reads_the_users_languages_and_goes_on_when_it_cannot() {
+    use dsa_host_core::bootconfig::for_boot;
+    use dsa_host_core::settings::MemorySettings;
+    use dsa_host_core::system_settings::UserLanguages;
+    struct Unreadable;
+    impl UserLanguages for Unreadable {
+        fn read(&self) -> Result<Vec<String>, String> {
+            Err("the user is not signed in".into())
+        }
+    }
+    let boot = |languages: &dyn UserLanguages| {
+        let (store, facts) = (MemorySettings::default(), Facts(None, None));
+        for_boot(
+            &store,
+            "user",
+            None,
+            &AttachedAddons::default(),
+            &facts,
+            None,
+            languages,
+        )
+    };
+    assert!(
+        boot(&InKorean).contains("androidboot.dsa.locales = \"ko-KR-u-fw-sun-hc-h12\"\n"),
+        "{}",
+        boot(&InKorean)
+    );
+    assert!(!boot(&Unreadable).contains("androidboot.dsa.locale"));
 }
 
 /// A host that reads its memory both ways.
@@ -162,4 +206,19 @@ fn fr17_the_bootconfig_still_ends_an_initrd_with_the_identity_file() {
     let booted = append(&combined, "androidboot.example = \"1\"");
     assert!(booted.ends_with(b"#BOOTCONFIG\n"));
     assert_eq!(&booted[..combined.len()], &combined[..]);
+}
+
+#[test]
+fn fr30_a_boot_carries_the_languages_and_nothing_when_there_are_none() {
+    use dsa_host_core::bootconfig::languages;
+    let tags = [
+        "ko-KR-u-fw-sun-hc-h12".to_string(),
+        "en-US-u-fw-sun-hc-h12-rg-krzzzz".to_string(),
+    ];
+    assert_eq!(
+        languages(&tags),
+        "androidboot.dsa.locales = \"ko-KR-u-fw-sun-hc-h12,en-US-u-fw-sun-hc-h12-rg-krzzzz\"\n\
+         androidboot.dsa.locale = \"ko-KR-u-fw-sun-hc-h12\"\n"
+    );
+    assert_eq!(languages(&[]), "");
 }

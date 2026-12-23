@@ -574,6 +574,30 @@ impl KernelLauncher {
             Some(shares) => Some(self.offer(shares, id, session)?),
             None => None,
         };
+        // The thread that reads what the kernel prints is there before the program runs, so
+        // there is nothing after it that can fail and leave it running with nobody to end it.
+        let run = self.record.started(console, data);
+        let (follow, followed) = std::sync::mpsc::channel::<(Arc<Contained>, BootFolder)>();
+        let reader = move || {
+            // None comes when the program could not be started.
+            let Ok((kernel, boot)) = followed.recv() else {
+                return;
+            };
+            let mut boot = Some(boot);
+            let mut bytes = vec![0; 16 * 1024];
+            while let Ok(read @ 1..) = printed.read(&mut bytes) {
+                // It prints once it has read its first files, and needs them no more.
+                boot = None;
+                run.printed(&bytes[..read]);
+            }
+            let code = kernel.wait().map_err(|why| why.to_string());
+            drop(boot);
+            run.ended(code);
+        };
+        thread::Builder::new()
+            .name("dsa-kernel".into())
+            .spawn(reader)
+            .map_err(|why| format!("nothing could read the kernel's console: {why}"))?;
         let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
         let kernel = admitted
             .container
@@ -584,26 +608,8 @@ impl KernelLauncher {
         drop((input, output));
         self.orders.begin(orders);
         let kernel = Arc::new(kernel);
-        let run = self.record.started(console, data);
-        let reader = {
-            let kernel = Arc::clone(&kernel);
-            let mut boot = Some(boot);
-            move || {
-                let mut bytes = vec![0; 16 * 1024];
-                while let Ok(read @ 1..) = printed.read(&mut bytes) {
-                    // It prints once it has read its first files, and needs them no more.
-                    boot = None;
-                    run.printed(&bytes[..read]);
-                }
-                let code = kernel.wait().map_err(|why| why.to_string());
-                drop(boot);
-                run.ended(code);
-            }
-        };
-        thread::Builder::new()
-            .name("dsa-kernel".into())
-            .spawn(reader)
-            .map_err(|why| format!("nothing could read the kernel's console: {why}"))?;
+        // The thread waits for this alone, so it is there to take it.
+        let _ = follow.send((Arc::clone(&kernel), boot));
         Ok(Running {
             kernel,
             _sharing: sharing,
@@ -629,6 +635,8 @@ impl GuestLauncher for KernelLauncher {
             }
             Err(why) => {
                 self.slot.set(None);
+                // No kernel ran, so there is nothing to say of one.
+                self.record.starting();
                 Err(why)
             }
         }

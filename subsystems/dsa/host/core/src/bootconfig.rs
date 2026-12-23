@@ -9,6 +9,7 @@ use std::path::Path;
 use crate::addon_disk::{self, AttachedAddons};
 use crate::host_facts::HostFacts;
 use crate::settings::SettingsStore;
+use crate::system_settings::UserLanguages;
 
 /// The kernel command line word that makes the kernel read the bootconfig.
 pub const CMDLINE_FLAG: &str = "bootconfig";
@@ -24,7 +25,9 @@ const ALIGN: usize = 4;
 /// while their images are on the add-on disk, the memory the VM may grow to (`vm_max_mb`),
 /// which apps see as the device's memory, and the computer's physical memory and the memory it
 /// is installed with (both read from `facts` at each start), which Google Play sees as the
-/// device's memory and the advertised memory.
+/// device's memory and the advertised memory, and the languages of the user's system, which
+/// `user_languages` reads as the start is made. When they cannot be read, Android starts in the
+/// languages it has, and the log says why.
 pub fn for_boot(
     store: &dyn SettingsStore,
     user: &str,
@@ -32,7 +35,15 @@ pub fn for_boot(
     attached: &AttachedAddons,
     facts: &dyn HostFacts,
     vm_max_mb: Option<u64>,
+    user_languages: &dyn UserLanguages,
 ) -> String {
+    let in_languages = user_languages.read().unwrap_or_else(|why| {
+        eprintln!(
+            "{user}: the languages of the user's system cannot be read, so Android starts in \
+             those it has: {why}"
+        );
+        Vec::new()
+    });
     let addons = &attached.addons[..];
     let images = addon_disk::bootconfig(addons).to_string()
         + &crate::arm_translation::bootconfig_for(store, user, image_dir, addons)
@@ -48,6 +59,21 @@ pub fn for_boot(
             vm_max_mb,
             facts.installed_memory_kb(),
         )
+        + &languages(&in_languages)
+}
+
+/// The bootconfig lines that start Android in `languages`, its user's system languages as
+/// [`SystemSettings::guest_languages`](crate::system_settings::SystemSettings::guest_languages)
+/// makes them: the whole list, and the first one by itself, which the guest's first processes
+/// start in. Nothing when there are none, and Android then keeps the languages it has.
+pub fn languages(languages: &[String]) -> String {
+    match languages.first() {
+        Some(first) => format!(
+            "androidboot.dsa.locales = \"{}\"\nandroidboot.dsa.locale = \"{first}\"\n",
+            languages.join(",")
+        ),
+        None => String::new(),
+    }
 }
 
 /// `initrd` followed by `text` as bootconfig: the text, NUL-terminated and padded with NULs

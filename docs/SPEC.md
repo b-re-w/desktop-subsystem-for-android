@@ -1362,7 +1362,7 @@ Android의 샌드박스는 진짜 커널이 그대로 하고, Windows와의 경�
 - NTFS 검사가 FAT/exFAT 드라이브를 막는다.
 - 수용 기준: `portable.json`의 읽기와 쓰기, 상대 경로 해석, 계정 추가, 설치/업데이트/다시 가리키기 판단을 확인하는 테스트(`fr46_portable_*`)가 있고, 통과한다.
 - 수용 기준: `apps\`를 다시 쓰면 현재 계정의 앱 바로 가기만 현재 경로로 남고, 휴대용 모드의 창 관리자가 앱 설치와 제거 때 `apps\`의 바로 가기를 쓰고 지우는 테스트(`fr46_portable_apps_*`)가 있고, 통과한다.
-- 수용 기준: 다른 PC에서 이름으로 찾은 계정의 폴더와 SID가 바뀌고, `datas\<SID>\`, `configs\`, `images\`, `apps\`의 접근 목록이 위와 같으며, 키 백업이 복구 키로만 열리고 그 키로 루트 키가 복원되는 테스트(`fr46_portable_account_is_found_by_sid_then_by_name`, `fr46_portable_access_lists_name_the_account_and_let_vms_read_its_disk`, `fr46_portable_key_backup_opens_only_with_its_recovery_key`, `fr46_portable_android_does_not_start_until_the_keys_are_restored`, `fr46_portable_a_newer_dsa_is_downloaded_from_the_signed_program_list`)가 있고, 통과한다. 키 백업이 없는 계정이 다른 PC에서 실행되면 안드로이드가 시작되지 않고 이유가 보인다. (수동 확인)
+- 수용 기준: 다른 PC에서 이름으로 찾은 계정의 폴더와 SID가 바뀌고, `datas\<SID>\`, `configs\`, `images\`, `apps\`의 접근 목록이 위와 같으며, 키 백업이 복구 키로만 열리고 그 키로 루트 키가 복원되는 테스트(`fr46_portable_account_is_found_by_sid_then_by_name`, `fr53_portable_access_lists_name_the_account_and_no_one_else`, `fr46_portable_key_backup_opens_only_with_its_recovery_key`, `fr46_portable_android_does_not_start_until_the_keys_are_restored`, `fr46_portable_a_newer_dsa_is_downloaded_from_the_signed_program_list`)가 있고, 통과한다. 키 백업이 없는 계정이 다른 PC에서 실행되면 안드로이드가 시작되지 않고 이유가 보인다. (수동 확인)
 - 수용 기준: 릴리스가 `dsa-portable-<version>.zip`을 설치 파일 옆에 올린다. (릴리스 확인)
 - 수용 기준: DSA가 없는 PC의 NTFS USB 드라이브에서 `dsa-portable.exe`를 실행하면 DSA가 설치되고, 안드로이드 디스크가 `datas\<SID>\android.vhdx`에 생기며, 시작 메뉴에 앱 바로 가기가 생기지 않고 `apps\`에 생긴다. 그 드라이브를 다른 PC로 옮겨 실행하면 같은 앱과 데이터가 열린다(키 복원 뒤). (수동 확인)
 
@@ -1478,7 +1478,7 @@ hwcomposer는 SurfaceFlinger가 레이어마다 주는 바뀐 영역(`surfaceDam
 
 남은 측정: 커널 프로세스의 실제 크기(지금 VM 커널은 회수 불가 slab 77, 페이지 표 28, vmalloc 41 MiB), 호스트가 건드리지 않은 페이지를 내보내는 속도, 앱이 떠 있을 때의 값. 측정 순서는 PROJECT에 있다.
 
-- 수용 기준: 위 ART와 zygote 규칙이 이미지와 에이전트에 있다(`nfr1_art_keeps_less_free_heap_without_lowering_what_an_app_may_use`, `nfr1_zygote_does_not_preload_what_a_desktop_never_uses`, `nfr1_a_hidden_app_is_trimmed_then_compacted_once`, `nfr1_an_app_playing_audio_or_with_a_foreground_service_gets_only_ui_hidden`, `nfr1_a_covered_window_counts_as_hidden_but_does_not_let_the_guest_sleep`).
+- 수용 기준: 위 ART와 zygote 규칙이 이미지와 에이전트에 있다(`nfr1_art_keeps_less_free_heap_without_lowering_what_an_app_may_use`, `nfr1_zygote_does_not_preload_what_a_desktop_never_uses`, `nfr1_a_hidden_app_receives_ui_hidden_after_ten_seconds_and_background_after_two_minutes`, `nfr1_an_app_playing_audio_or_with_a_foreground_service_gets_only_ui_hidden`, `nfr1_a_covered_window_counts_as_hidden_but_does_not_let_the_guest_sleep`).
 - 수용 기준: 실제 PC에서 앱이 없을 때 DSA 전체의 실제 RAM이 100 MiB 미만이다. FLO를 연 상태의 값을 같은 방법으로 적는다. (수동 확인, 수치와 환경을 기록한다)
 
 ### NFR-2 메모리 반환 (`Draft`)

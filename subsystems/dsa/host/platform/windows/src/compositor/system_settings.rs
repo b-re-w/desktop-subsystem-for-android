@@ -16,11 +16,14 @@
 //! current user's `TextScaleFactor` under `Software\Microsoft\Accessibility`. Windows tells
 //! running apps of a change through WinRT, not with a broadcast every window hears, so that
 //! key is watched for changes too ([`TextSizeWatch`]).
+//!
+//! The languages a boot starts Android in are read by the service itself, from the registry hive
+//! of the user ([`SignedInUser`]).
 
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
-use dsa_host_core::system_settings::{self, SystemSettings, SystemSettingsSource};
+use dsa_host_core::system_settings::{self, SystemSettings, SystemSettingsSource, UserLanguages};
 use dsa_transport::{Closer, Connector, Stop};
 use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 
@@ -167,6 +170,26 @@ fn ui_languages() -> Vec<String> {
     multi_string(&buffer)
 }
 
+/// The display languages of the computer, which a user who chose none has.
+fn computer_languages() -> Vec<String> {
+    use windows_sys::Win32::Globalization::{GetSystemPreferredUILanguages, MUI_LANGUAGE_NAME};
+    let mut buffer = [0u16; 1024];
+    let (mut count, mut length) = (0u32, buffer.len() as u32);
+    // SAFETY: a buffer of the length passed.
+    let read = unsafe {
+        GetSystemPreferredUILanguages(
+            MUI_LANGUAGE_NAME,
+            &mut count,
+            buffer.as_mut_ptr(),
+            &mut length,
+        )
+    };
+    if read == 0 {
+        return Vec::new();
+    }
+    multi_string(&buffer)
+}
+
 /// The locale the user formats dates, times and numbers by.
 fn regional_format() -> String {
     use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
@@ -271,6 +294,116 @@ pub fn read() -> SystemSettings {
             ACCESSIBILITY_KEY,
             TEXT_SCALE_FACTOR,
         )),
+    }
+}
+
+/// A user who is signed in, by their SID. Windows keeps what [`read`] asks it for in the hive of
+/// each user, which is loaded while they are signed in, so the service reads it there as it
+/// starts their Android.
+pub struct SignedInUser(pub String);
+
+/// The key of the user's regional format, under the root of their hive.
+const INTERNATIONAL: &str = "Control Panel\\International";
+
+/// Where the display languages of a user are, the first that has any holding: what an
+/// administrator set for the user, then what the user chose.
+const DISPLAY_LANGUAGES: [&str; 2] = [
+    "Software\\Policies\\Microsoft\\Control Panel\\Desktop",
+    "Control Panel\\Desktop",
+];
+
+impl SignedInUser {
+    /// The strings of the value `name` of `key` in the user's hive: one of a plain string, and
+    /// none of a value that is not there.
+    fn strings(&self, key: &str, name: &str) -> Result<Vec<String>, String> {
+        use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA};
+        use windows_sys::Win32::System::Registry::{
+            RegGetValueW, HKEY_USERS, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ,
+        };
+        let (path, value) = (wide(&format!("{}\\{key}", self.0)), wide(name));
+        let mut units = vec![0u16; 256];
+        loop {
+            let mut size = (units.len() * 2) as u32;
+            // SAFETY: null-terminated names and a buffer of the size passed.
+            let status = unsafe {
+                RegGetValueW(
+                    HKEY_USERS,
+                    path.as_ptr(),
+                    value.as_ptr(),
+                    RRF_RT_REG_SZ | RRF_RT_REG_MULTI_SZ,
+                    std::ptr::null_mut(),
+                    units.as_mut_ptr().cast(),
+                    &mut size,
+                )
+            };
+            match status {
+                0 => return Ok(multi_string(&units[..size as usize / 2])),
+                ERROR_FILE_NOT_FOUND => return Ok(Vec::new()),
+                ERROR_MORE_DATA => units.resize(size as usize / 2 + 1, 0),
+                _ => {
+                    return Err(format!(
+                        "{key}\\{name} of the user: {}",
+                        std::io::Error::from_raw_os_error(status as i32)
+                    ))
+                }
+            }
+        }
+    }
+
+    /// What Windows says for `kind` in `locale` when the user changed nothing.
+    fn unchanged(locale: &str, kind: u32) -> Option<String> {
+        use windows_sys::Win32::Globalization::{GetLocaleInfoEx, LOCALE_NOUSEROVERRIDE};
+        let (name, mut buffer) = (wide(locale), [0u16; 128]);
+        // SAFETY: a null-terminated name and a buffer of the length passed.
+        let length = unsafe {
+            GetLocaleInfoEx(
+                name.as_ptr(),
+                kind | LOCALE_NOUSEROVERRIDE,
+                buffer.as_mut_ptr(),
+                buffer.len() as i32,
+            )
+        };
+        (length > 0).then(|| from_wide(&buffer))
+    }
+
+    /// The settings of the user that Android's languages are made of.
+    fn settings(&self) -> Result<SystemSettings, String> {
+        use windows_sys::Win32::Globalization::{LOCALE_IFIRSTDAYOFWEEK, LOCALE_SSHORTTIME};
+        let one = |name| {
+            self.strings(INTERNATIONAL, name)
+                .map(|found| found.into_iter().next())
+        };
+        // Every hive has the regional format: without it the user is not signed in, or this is
+        // no user's SID.
+        let regional_format = one("LocaleName")?
+            .ok_or("Windows has no regional format of the user, who must be signed in")?;
+        let clock =
+            one("sShortTime")?.or_else(|| Self::unchanged(&regional_format, LOCALE_SSHORTTIME));
+        let week = one("iFirstDayOfWeek")?
+            .or_else(|| Self::unchanged(&regional_format, LOCALE_IFIRSTDAYOFWEEK));
+        let mut locales = Vec::new();
+        for key in DISPLAY_LANGUAGES {
+            if locales.is_empty() {
+                locales = self.strings(key, "PreferredUILanguages")?;
+            }
+        }
+        if locales.is_empty() {
+            locales = computer_languages();
+        }
+        Ok(SystemSettings {
+            locales,
+            time_24_hour: clock.is_some_and(|format| is_24_hour(&format)),
+            first_day_of_week: week.map_or(0, |day| first_day_from_windows(&day)),
+            regional_format,
+            ..SystemSettings::default()
+        }
+        .checked())
+    }
+}
+
+impl UserLanguages for SignedInUser {
+    fn read(&self) -> Result<Vec<String>, String> {
+        self.settings().map(|settings| settings.guest_languages())
     }
 }
 
@@ -719,6 +852,23 @@ mod tests {
         let units: Vec<u16> = "ko-KR\0en-US\0\0".encode_utf16().collect();
         assert_eq!(multi_string(&units), vec!["ko-KR", "en-US"]);
         assert!(multi_string(&[0, 0]).is_empty());
+    }
+
+    /// The service reads the user's hive and the window manager asks Windows: both must give
+    /// Android the same languages, or it changes them again once the agent connects.
+    #[test]
+    fn fr30_the_service_reads_the_languages_the_window_manager_does() {
+        let sid = crate::account::current_user_sid().expect("the SID of this user");
+        assert_eq!(
+            SignedInUser(sid).read().expect("this user is signed in"),
+            read().checked().guest_languages()
+        );
+    }
+
+    #[test]
+    fn fr30_a_user_who_is_not_signed_in_has_no_languages_to_read() {
+        let nobody = SignedInUser("S-1-5-21-1-2-3-4".into());
+        assert!(nobody.read().is_err());
     }
 
     #[test]

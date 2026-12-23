@@ -298,7 +298,7 @@ impl HostProcessMemory {
 }
 
 /// Everything known about a user's Android's memory at one moment.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct MemorySnapshot {
     pub guest: Option<GuestMemoryReport>,
     /// In the order of [`HostRole::rank`].

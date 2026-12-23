@@ -476,6 +476,11 @@ impl crate::guests::Process for Guest {
         Guest::piece_gone(self, piece, made)
     }
 
+    fn let_go(&self) -> bool {
+        self.stops.apply();
+        true
+    }
+
     fn given(&self) -> Vec<u64> {
         Guest::given(self)
     }

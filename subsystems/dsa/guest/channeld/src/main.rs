@@ -75,7 +75,7 @@ mod daemon {
     use dsa_guest_channeld::gapps::{self, Gapps, GuestFacts};
     use dsa_guest_channeld::key_map_touch::KeyMapTouchscreen;
     use dsa_guest_channeld::logbridge::{
-        files_in, DiagnosticFiles, LogBridge, LogPackets, LogSource, PortConnector,
+        files_in, DiagnosticFiles, End, LogBridge, LogPackets, LogSource, PortConnector,
     };
     use dsa_guest_channeld::logd::{LogdSocket, LOGDR_SOCKET};
     use dsa_guest_channeld::router::{Peer, Router};
@@ -102,9 +102,17 @@ mod daemon {
     struct LogdPackets(LogdSocket);
 
     impl LogPackets for LogdPackets {
-        fn next(&mut self, timeout: std::time::Duration) -> Result<Option<Vec<u8>>, String> {
-            let millis = timeout.as_millis().min(i32::MAX as u128) as i32;
+        fn next(
+            &mut self,
+            timeout: Option<std::time::Duration>,
+        ) -> Result<Option<Vec<u8>>, String> {
+            let millis = timeout.map_or(-1, |limit| limit.as_millis().min(i32::MAX as u128) as i32);
             self.0.next(millis).map_err(|e| e.to_string())
+        }
+
+        fn end(&self) -> Result<End, String> {
+            let end = self.0.end().map_err(|e| e.to_string())?;
+            Ok(Box::new(end))
         }
     }
 
@@ -633,12 +641,12 @@ mod daemon {
     ///
     /// The list is read again only when it changes: an inotify watch on it wakes the thread
     /// when the package manager writes a new one. A first boot writes the list while it boots,
-    /// so a list that is not there yet is looked for again once Android has booted. Only when
-    /// it cannot be watched is it read every [`POLL`](dsa_guest_channeld::host_memory::POLL).
+    /// so a list that is not there yet is looked for again once Android has booted. A watch
+    /// that cannot be made is an error: it is said, with what no longer happens.
     #[cfg(target_os = "android")]
     fn name_host_memory_apps() {
         use dsa_guest_channeld::host_memory::{
-            HostMemoryApps, ListWatch, APPS, POLL, PROPERTY, REAL_SIZE_APPS, REAL_SIZE_PROPERTY,
+            HostMemoryApps, ListWatch, APPS, PROPERTY, REAL_SIZE_APPS, REAL_SIZE_PROPERTY,
         };
         use dsa_guest_channeld::su_relay::PACKAGES_LIST;
         let mut lists = [
@@ -656,30 +664,25 @@ mod daemon {
             ),
         ];
         let path = std::path::Path::new(PACKAGES_LIST);
-        let mut watch: Option<ListWatch> = None;
-        // Whether the list was looked for after the boot, and whether the clock was said.
-        let (mut booted, mut told) = (false, false);
-        loop {
-            // The watch goes on before the list is read, so a change in between wakes it.
-            if watch.is_none() {
-                match ListWatch::new(path) {
-                    Ok(made) => watch = Some(made),
-                    Err(why) if why.kind() == std::io::ErrorKind::NotFound && !booted => {
-                        wait_for_property(c"vendor.dsa.boot_completed", |value| value == "1");
-                        booted = true;
-                        continue;
-                    }
-                    Err(why) if !told => {
-                        say!(
-                            "cannot watch {PACKAGES_LIST} ({why}); it is read every {} seconds \
-                             instead",
-                            POLL.as_secs()
-                        );
-                        told = true;
-                    }
-                    Err(_) => {}
-                }
+        // The watch goes on before the list is read, so a change in between wakes it.
+        let made = match ListWatch::new(path) {
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => {
+                wait_for_property(c"vendor.dsa.boot_completed", |value| value == "1");
+                ListWatch::new(path)
             }
+            made => made,
+        };
+        let mut watch = match made {
+            Ok(watch) => watch,
+            Err(why) => {
+                say!(
+                    "error: cannot watch {PACKAGES_LIST} ({why}): Google Play sees the memory \
+                     the VM may grow to, and the agent reports it as the guest's"
+                );
+                return;
+            }
+        };
+        loop {
             let text = std::fs::read_to_string(PACKAGES_LIST).ok();
             for (apps, property, what, otherwise) in &mut lists {
                 if let Some(value) = apps.look(text.as_deref()) {
@@ -692,14 +695,14 @@ mod daemon {
                     }
                 }
             }
-            match watch.as_mut().map(|watch| watch.wait(None)) {
-                Some(Ok(_)) => {}
-                // Watched again from the top; one that cannot be made falls back to the clock.
-                Some(Err(why)) => {
-                    say!("the watch on {PACKAGES_LIST} ended ({why}); watching it again");
-                    watch = None;
-                }
-                None => thread::sleep(POLL),
+            if let Err(why) = watch.wait(None) {
+                say!(
+                    "error: the watch on {PACKAGES_LIST} ended ({why}): the {} and the {} stay \
+                     as they are until Android starts again",
+                    lists[0].2,
+                    lists[1].2
+                );
+                return;
             }
         }
     }

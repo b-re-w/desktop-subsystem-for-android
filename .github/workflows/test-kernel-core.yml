@@ -261,6 +261,7 @@ jobs:
             echo "the kernel did not end after its panic" >&2
             exit 1
           fi
+          bash ../.github/scripts/kernel/owner-parts.sh "$RUNNER_TEMP/kernel.txt"
           # Told to have fewer processors than the host gives, the kernel has that many.
           timeout 120 target/debug/examples/enter "$DSX_KERNEL_OUT/vmlinux" "rdinit=/none nr_cpus=2" > "$RUNNER_TEMP/kernel.txt" 2>&1 || true
           if ! grep -q "smp: Brought up 1 node, 2 CPU" "$RUNNER_TEMP/kernel.txt"; then
@@ -1175,6 +1176,7 @@ jobs:
             echo "the kernel did not end after its panic" >&2
             exit 1
           fi
+          bash ../.github/scripts/kernel/owner-parts.sh "$RUNNER_TEMP/kernel.txt"
           # Told to have fewer processors than the host gives, the kernel has that many.
           ../.github/scripts/kernel/timed.sh 120 target/debug/examples/enter.exe ../.scratch/kernel-core/out/vmlinux "rdinit=/none nr_cpus=2" > "$RUNNER_TEMP/kernel.txt" 2>&1 || true
           if ! grep -q "smp: Brought up 1 node, 2 CPU" "$RUNNER_TEMP/kernel.txt"; then
@@ -1581,6 +1583,14 @@ jobs:
           if ! grep -a "hosted_memory: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "the kernel did not have its memory at the start, or kept the records of free memory" >&2
             grep -a "hosted_memory\|hosted: no more" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          bash ../.github/scripts/kernel/owner-parts.sh "$RUNNER_TEMP/tests.txt"
+          # The free pages that each processor keeps for itself join the rest.
+          if ! grep -a "hosted_lists: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the free pages that the processors keep did not go back" >&2
+            grep -a "hosted_lists" "$RUNNER_TEMP/tests.txt" || true
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi

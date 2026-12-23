@@ -7,11 +7,11 @@
 //! run a thread of a space and hears why the thread left its code. [`Spaces`] is what a host
 //! answers those calls with.
 
-use crate::owners::Owners;
+use crate::owners::{Owner, Owners};
 use dsx_memory::{Access, Pool};
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// The processor's own counter, which the kernel and the programs of a guest process both read.
 #[derive(Debug, Clone, Copy)]
@@ -52,6 +52,11 @@ pub trait Spaces: Sync {
     fn owners(&self) -> Option<&Owners> {
         None
     }
+
+    /// The `len` bytes of the kernel's memory from `at` are free and stay so during the call:
+    /// what [`Spaces::owners`] keeps of nothing but them, and was told of before
+    /// ([`Owners::leave`]), goes back to the host ([`Owners::let_go`]), while nobody looks at it.
+    fn free_owners(&self, at: u64, len: u64);
 
     /// The kernel is about to touch what is in the page at `at` of its memory. When this
     /// returns, the bytes are there, and they stay there. `thread` waits for the kernel just now
@@ -159,7 +164,8 @@ pub trait Spaces: Sync {
 
     /// The pieces of the kernel's memory at these places, each with its number
     /// ([`dsx_memory::Pool::piece`]), are gone: every page of them was free. A process that was
-    /// given one lets go of it.
+    /// given one lets go of it, also when all its threads wait, and so does one of the pages of
+    /// its own that are free. Without a piece it is about those alone.
     fn pieces_gone(&self, _gone: &[(u64, u64)]) {}
 
     /// The kernel has no use for the space any more. Nothing of it is named again. With
@@ -660,6 +666,8 @@ pub const WHOLE: (u64, u64) = (0, 1 << 48);
 impl Spaces for NoSpaces {
     fn begin(&self, _memory: &Arc<Pool>) {}
 
+    fn free_owners(&self, _at: u64, _len: u64) {}
+
     fn addresses(&self) -> (u64, u64) {
         WHOLE
     }
@@ -727,6 +735,8 @@ pub struct Page {
 #[derive(Default)]
 pub struct Recorded {
     spaces: Mutex<Record>,
+    keeps_owners: bool,
+    owners: OnceLock<(Arc<Pool>, Owners)>,
 }
 
 #[derive(Default)]
@@ -738,6 +748,15 @@ struct Record {
 impl Recorded {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Spaces of a host whose processes have pages in memory of their own, so that the kernel
+    /// reads and writes the entries of who has a page ([`Spaces::owners`]).
+    pub fn with_owners() -> Self {
+        Self {
+            keeps_owners: true,
+            ..Self::default()
+        }
     }
 
     /// How many spaces were ever opened.
@@ -765,7 +784,47 @@ impl Recorded {
 const PAGE: u64 = dsx_memory::PAGE;
 
 impl Spaces for Recorded {
-    fn begin(&self, _memory: &Arc<Pool>) {}
+    fn begin(&self, memory: &Arc<Pool>) {
+        if self.keeps_owners {
+            let _ = (self.owners).set((memory.clone(), Owners::new(memory.len())));
+        }
+    }
+
+    fn owners(&self) -> Option<&Owners> {
+        self.owners.get().map(|(_, owners)| owners)
+    }
+
+    fn free_owners(&self, at: u64, len: u64) {
+        // As in the calls below, nobody else of this process looks at an entry meanwhile.
+        let _record = self.record();
+        if let Some((_, owners)) = self.owners.get() {
+            owners.let_go(at, len);
+        }
+    }
+
+    // With no process there is nowhere else for a page's bytes: it is new or here.
+    fn bring(&self, at: u64, _thread: Option<u64>) {
+        let _record = self.record();
+        if let Some((memory, owners)) = self.owners.get() {
+            if owners.of(at) == Owner::New {
+                let zeros = [0; PAGE as usize];
+                (memory
+                    .commit(at, PAGE)
+                    .and_then(|()| memory.write(at, &zeros)))
+                .expect("the page is in the kernel's memory");
+                owners.set(at, Owner::Kernel);
+            }
+        }
+    }
+
+    fn drop_pages(&self, at: u64, pages: u64) {
+        let _record = self.record();
+        if let Some((_, owners)) = self.owners.get() {
+            for page in 0..pages {
+                owners.set(at + page * PAGE, Owner::Kernel);
+            }
+        }
+    }
 
     fn addresses(&self) -> (u64, u64) {
         WHOLE

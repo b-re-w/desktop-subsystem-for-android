@@ -101,6 +101,8 @@ pub fn run() -> io::Result<()> {
     if unsafe { libc::listen(app_fd, 32) } != 0 || unsafe { libc::listen(relay_fd, 4) } != 0 {
         return Err(io::Error::last_os_error());
     }
+    // The daemon waits for this to connect.
+    crate::su_watch::say_listening(std::path::Path::new(crate::su_relay::HELPER_SOCKET))?;
     // SAFETY: app_fd is owned by this process and is a stream socket from init.
     let apps = unsafe { UnixListener::from_raw_fd(app_fd) };
     let mut seed = [0; 8];

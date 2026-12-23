@@ -16,6 +16,7 @@ use dsx_process::priority::Speed;
 use crate::bootconfig::CMDLINE_FLAG;
 use crate::power_hints::Performance;
 use crate::session::GuestExit;
+use crate::settings::SettingsStore;
 
 /// A folder of the host the kernel reads Android's disks from, by the name its command line
 /// gives the files in it (`hosted_disk=system=image/<file>`).
@@ -77,6 +78,30 @@ pub struct KernelStart<'a> {
     pub names: &'a [(&'static str, String)],
     /// Whether the key of the disk Android's data is on comes first on the kernel's input.
     pub data_disk: bool,
+}
+
+/// The memory a start gives the kernel, in MiB: all the host has (`host_kb`), or the user's limit
+/// (`limit_mb`, 0 for none) when that is less. It is what Android may use, not what it is given:
+/// the kernel takes each page from the host as it is first used, so nothing is kept for it.
+pub fn memory_mb(host_kb: u64, limit_mb: u32) -> u32 {
+    let host = u32::try_from(host_kb / 1024).unwrap_or(u32::MAX);
+    match limit_mb {
+        0 => host,
+        limit => limit.min(host),
+    }
+}
+
+/// [`memory_mb`] with the limit `user` has in `settings` as a start asks for it. Settings that
+/// cannot be read stop no start: the log says so, and there is no limit then.
+pub fn user_memory_mb(settings: &dyn SettingsStore, user: &str, host_kb: u64) -> u32 {
+    let limit = match settings.get(user) {
+        Ok(settings) => settings.memory_limit_mb,
+        Err(why) => {
+            eprintln!("Android starts with no limit of its memory: {why}");
+            0
+        }
+    };
+    memory_mb(host_kb, limit)
 }
 
 /// The kernel program's arguments for `start`.
@@ -263,6 +288,29 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+
+    #[test]
+    fn fr32_the_kernel_is_given_the_users_limit_or_all_the_host_has() {
+        const HOST_KB: u64 = 16 << 20;
+        let settings = crate::settings::MemorySettings::default();
+        assert_eq!(user_memory_mb(&settings, "me", HOST_KB), 16384, "no limit");
+        let limited = |mb| {
+            let mut changed = settings.get("me").unwrap();
+            changed.memory_limit_mb = mb;
+            settings.set("me", &changed).unwrap();
+            // The next start asks again.
+            user_memory_mb(&settings, "me", HOST_KB)
+        };
+        assert_eq!(limited(4096), 4096);
+        assert_eq!(limited(65536), 16384, "never more than the host has");
+        assert_eq!(limited(0), 16384, "the limit is gone");
+        limited(4096);
+        assert_eq!(
+            user_memory_mb(&settings, "another", HOST_KB),
+            16384,
+            "each user has their own"
+        );
+    }
 
     #[test]
     fn fr48_the_kernel_program_is_given_the_same_arguments_on_every_host() {

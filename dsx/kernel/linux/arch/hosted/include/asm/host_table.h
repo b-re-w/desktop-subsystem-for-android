@@ -865,6 +865,23 @@ struct hosted_host {
 	 * processor's word when it changes.
 	 */
 	unsigned long (*frozen)(void);
+	/*
+	 * The entries at `page_owners` are there by the part, each of which speaks of 1 <<
+	 * `page_owners_shift` bytes of the kernel's memory. `page_owners_there` has a byte for each part,
+	 * 1 for one that is there. The pages that any other speaks of are the kernel's, and nobody touches
+	 * their entries, so that the host needs no memory for them.
+	 *
+	 * page_owners_ready has the part of the page at `at` be there, and returns 0 when the host has
+	 * no memory for it. The parts that speak of nothing but the `length` bytes from `at`, which are
+	 * free and stay so meanwhile, go in two steps: page_owners_leave has them be there no more for who
+	 * looks from then on, and returns how many it was. page_owners_free lets go of their memory, once
+	 * nobody of the kernel is at an entry that was there when it looked.
+	 */
+	unsigned long page_owners_shift;
+	const unsigned char *page_owners_there;
+	unsigned long (*page_owners_ready)(unsigned long at);
+	unsigned long (*page_owners_leave)(unsigned long at, unsigned long length);
+	void (*page_owners_free)(unsigned long at, unsigned long length);
 };
 
 #endif

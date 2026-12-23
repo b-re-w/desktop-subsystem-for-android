@@ -299,10 +299,11 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
             .ok_or_else(dsa_host_core::start_failure::no_initrd)?;
         let dir = initrd.parent().map(Path::to_path_buf).unwrap_or_default();
         // The guest sees this Mac's memory and processors as its own: the kernel takes pages
-        // from the Mac only as Android uses them, so all of it is offered.
+        // from the Mac only as Android uses them, so all of it is offered unless the user set a
+        // limit.
         let memory_kb =
             dsx_memory::host_facts::HostFacts::physical_memory_kb(&MacFacts).unwrap_or(0);
-        let memory_mb = u32::try_from(memory_kb / 1024).unwrap_or(u32::MAX);
+        let memory_mb = dsa_host_core::kernel_launch::user_memory_mb(&*settings, &owner, memory_kb);
         let monitors = crate::display_power::connected_monitors();
         let cmdline = with_display_size(&image.cmdline, display_or_smallest(monitors.as_deref()));
         let cmdline = with_display_density(
@@ -317,6 +318,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
                 &image.addons,
                 &MacFacts,
                 Some(u64::from(memory_mb)),
+                &crate::devices::settings::languages_at_start(),
             )
             + &dsa_host_core::adb_keys::bootconfig(&dsa_host_core::adb_keys::key_files(
                 &user_folders().home,

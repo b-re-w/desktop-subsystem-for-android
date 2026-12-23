@@ -157,8 +157,9 @@ object ProcessRecords {
  * changed ([BackgroundProcesses.follow]: a process started or ended, its foreground activities
  * or services changed, an app's uid crossed the service or the perceptible level, or one
  * process's score changed), when the tasks change, on each connection, and at the moment the
- * first process followed becomes due to end. While nothing changes and nothing is due, nothing wakes. Only when the
- * activity manager's changes cannot be followed does it look every [FALLBACK_INTERVAL_MILLIS].
+ * first process followed becomes due to end. While nothing changes and nothing is due, nothing
+ * wakes. When the activity manager's changes cannot be followed that is an error, and it is said
+ * once: the processes are then looked at for the other reasons alone.
  *
  * Each process ended is logged with its memory: `ended cached <name> (pid N, cached T s, no
  * task window): PSS P MiB, R MiB resident and S MiB swapped out to zram`.
@@ -214,9 +215,6 @@ class CachedProcesses(
 
     private var unreadable = false
 
-    /** Whether the activity manager tells of the processes' changes. */
-    private var following = false
-
     /** Whether boot has settled, after which changes are looked at. */
     private var settled = false
 
@@ -235,7 +233,7 @@ class CachedProcesses(
      * falls due.
      */
     fun start(firstDelayMillis: Long = FIRST_DELAY_MILLIS) {
-        following = try {
+        val following = try {
             processes.follow { uid -> scheduler.post { changed(uid) } }
         } catch (e: Exception) {
             log.warn("could not follow the activity manager's process changes", e)
@@ -244,7 +242,9 @@ class CachedProcesses(
         val looks = if (following) {
             "a look at each change of the processes and when one falls due"
         } else {
-            "a look every ${FALLBACK_INTERVAL_MILLIS / 1000} s, since the processes' changes cannot be followed"
+            // Said as the error it is: nothing takes the changes' place.
+            log.warn("the activity manager does not tell of its processes' changes; idle ones stay until a window opens or closes or the host connects")
+            "a look when a window opens or closes, when the host connects and when one falls due"
         }
         log.info(
             "ending app processes left cached (after ${idleMillis / 1000} s) or running only services " +
@@ -273,7 +273,7 @@ class CachedProcesses(
 
     /** Looks once, right after whatever else is waiting; changes in a burst share one look. */
     private fun lookSoon() {
-        if (!settled || !following || lookPosted) return
+        if (!settled || lookPosted) return
         lookPosted = true
         scheduler.post {
             lookPosted = false
@@ -289,7 +289,7 @@ class CachedProcesses(
             log.warn("looking for idle cached processes failed", e)
         }
         val now = clock()
-        val next = if (following) nextDue(now) else now + FALLBACK_INTERVAL_MILLIS
+        val next = nextDue(now)
         val posted = dueAt
         if (next == null) {
             // A look posted for a process that is gone does nothing when its time comes.
@@ -599,12 +599,6 @@ class CachedProcesses(
     }
 
     companion object {
-        /**
-         * How often the processes are looked at when the activity manager's changes cannot be
-         * followed: with nothing to wake on, a look on the clock is all that finds an idle one.
-         */
-        const val FALLBACK_INTERVAL_MILLIS = 15_000L
-
         /**
          * How long a process stays cached before it is ended: past the quiet spell after a
          * job or a bound call ends, in which the same work often comes back.

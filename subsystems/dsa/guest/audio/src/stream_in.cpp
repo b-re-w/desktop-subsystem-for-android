@@ -104,11 +104,7 @@ void StreamIn::work() {
     StreamFormat format;
     format.bufferFrames = static_cast<uint32_t>(mBufferFrames);
     InputStreamLogic logic(*mHost, clock, format, mMuted);
-    while (!mClosed.load()) {
-        if (mCommands.availableToRead() < sizeof(StreamDescriptor::Command)) {
-            mCommands.wait(kQueueNotEmpty, kCommandWaitNs);
-            continue;
-        }
+    while (mCommands.waitToRead(sizeof(StreamDescriptor::Command), mClosed)) {
         StreamDescriptor::Command command;
         uint8_t raw[sizeof(StreamDescriptor::Command)];
         mCommands.read(raw, sizeof(raw));

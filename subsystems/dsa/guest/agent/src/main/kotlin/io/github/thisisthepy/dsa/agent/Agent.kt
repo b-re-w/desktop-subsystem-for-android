@@ -583,7 +583,6 @@ class Agent(
         { frame -> channel.send(frame) },
         log,
         post = { work -> scheduler.post(work) },
-        later = { delay, work -> scheduler.postDelayed(delay, work) },
     )
     private val printer = HostPrinter(
         { frame -> channel.send(frame) },
@@ -942,8 +941,7 @@ class Agent(
         try {
             launcherApps.listen { scheduler.post(::requestAppsRefresh) }
         } catch (e: Exception) {
-            log.warn("listening to installed apps failed; trying again", e)
-            scheduler.postDelayed(RETRY_MILLIS, ::listenToApps)
+            log.warn("listening to installed apps failed; the host's list stays as it is until it connects again", e)
         }
     }
 
@@ -987,8 +985,7 @@ class Agent(
         try {
             shortcuts.listen { packageName -> scheduler.post { shortcutsChanged(packageName) } }
         } catch (e: Exception) {
-            log.warn("listening to the apps' shortcuts failed; trying again", e)
-            scheduler.postDelayed(RETRY_MILLIS, ::listenToShortcuts)
+            log.warn("listening to the apps' shortcuts failed; they are read with the list of apps alone", e)
         }
     }
 
@@ -1104,8 +1101,7 @@ class Agent(
         try {
             tasks.listen { scheduler.post(::requestRefresh) }
         } catch (e: Exception) {
-            log.warn("listening to task changes failed; trying again", e)
-            scheduler.postDelayed(RETRY_MILLIS, ::listen)
+            log.warn("listening to task changes failed; the host hears of the windows only when it connects", e)
         }
     }
 

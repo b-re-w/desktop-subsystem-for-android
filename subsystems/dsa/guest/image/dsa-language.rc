@@ -1,0 +1,13 @@
+# The language Android's processes start in. The host passes its user's first language in each
+# boot's bootconfig (androidboot.dsa.locale, which init reads as ro.boot.dsa.locale), and the
+# zygote reads persist.sys.locale once, as it starts, so a new Android's first boot is in that
+# language from its first process on. The whole list of languages (ro.boot.dsa.locales) is taken by
+# the activity task manager before it makes the first configuration.
+#
+# In post-fs-data, after init.rc's own part of it: the properties kept on /data are loaded there, and
+# would otherwise replace the value set here. The zygote starts after it. A host that says nothing
+# leaves the property as it is.
+#
+# A system script, because a vendor script's commands run as vendor_init, which may not set it.
+on post-fs-data && property:ro.boot.dsa.locale=*
+    setprop persist.sys.locale ${ro.boot.dsa.locale}

@@ -8,6 +8,17 @@
 bool hosted_page_elsewhere(const void *page);
 
 struct mm_struct;
+struct page;
+struct scatterlist;
+
+/*
+ * Gives the host back what it keeps of who has the pages of the `count` free blocks in `list`,
+ * which the caller has to itself. May sleep: see mm/own.c.
+ */
+void hosted_owners_give_back(struct scatterlist *list, unsigned int count);
+
+/* How many parts of the entries of who has a page the host holds memory for. */
+unsigned long hosted_owners_there(void);
 
 /*
  * Whether the bytes of the page at `page` are in the memory of another process than that of

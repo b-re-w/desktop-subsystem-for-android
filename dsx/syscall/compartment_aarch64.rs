@@ -175,6 +175,13 @@ impl Compartment {
         self.host.rest(quiet)
     }
 
+    /// Gives the host back what the page tables have room for beside their entries, if the
+    /// compartment still rests: attaching and detaching made that room again. One that a thread
+    /// woke meanwhile is left as it is.
+    pub fn fold(&self) {
+        self.host.fold();
+    }
+
     /// Keeps the compartment from resting until the result goes. One that rests is made again.
     pub fn awake(&self) -> Result<Awake<'_>, Error> {
         self.host.awake().map(Awake)

@@ -321,7 +321,7 @@ pub fn create_user_android(
     // Set each time a start's command line is made, which says whether the guest traces input.
     let trace_on = Arc::new(AtomicBool::new(false));
     let traced = Arc::clone(&trace_on);
-    let next_boot = HostedBoot(dsa_host_core::kernel_boot::HostedBoot {
+    let boot = dsa_host_core::kernel_boot::HostedBoot {
         id: user.name.clone(),
         store: host.updates.map(|updates| Arc::clone(&updates.store)),
         configured: config.configured_image_dir(),
@@ -340,9 +340,14 @@ pub fn create_user_android(
         data_disk_size_gb: user.data_disk_size_gb,
         make_sparse: crate::sparse_file::make_sparse,
         volume_bytes: crate::sparse_file::volume_bytes,
-    });
-    eprintln!("{}", next_boot.0.verifier.describe_key());
+    };
+    eprintln!("{}", boot.verifier.describe_key());
     let (store, key_owner) = (settings_store(config), sid.to_string());
+    let next_boot = HostedBoot {
+        boot,
+        settings: Arc::clone(&store),
+        user: key_owner.clone(),
+    };
     let keys_owner = sid.to_string();
     let data_disk_key = Box::new(move || user_data_disk_key(&keys_owner));
     // What this PC says it is, with what the user chose, read at each start: Android reads it
@@ -379,6 +384,7 @@ pub fn create_user_android(
                 &guest.addons,
                 &crate::power::ComputerFacts,
                 Some(u64::from(guest.memory_mb)),
+                &crate::compositor::system_settings::SignedInUser(key_owner.clone()),
             ) + &dsa_host_core::adb_keys::bootconfig(&crate::profile::adb_key_files(&key_owner))
                 + dsa_host_core::adb_links::BOOTCONFIG
         }),
@@ -422,16 +428,22 @@ fn user_data_disk_key(sid: &str) -> Result<dsa_host_core::host_keys::Secret, Str
     Ok(dsa_host_core::data_disk::data_disk_key(&root))
 }
 
-/// What each start of a user's Android boots ([`dsa_host_core::kernel_boot`]), with the whole of
-/// this computer's memory and processors, which the kernel takes from Windows only as Android
+/// What each start of a user's Android boots ([`dsa_host_core::kernel_boot`]), with this
+/// computer's processors and its memory, which the kernel takes from Windows only as Android
 /// uses them.
-struct HostedBoot(dsa_host_core::kernel_boot::HostedBoot);
+struct HostedBoot {
+    boot: dsa_host_core::kernel_boot::HostedBoot,
+    /// Where the user's limit of the memory is, and who the user is there.
+    settings: Arc<dyn SettingsStore>,
+    user: String,
+}
 
 impl HostedBoot {
     fn boot(&self) -> Result<crate::kernel_process::KernelBoot, String> {
-        let image = self.0.boot()?;
+        let image = self.boot.boot()?;
         // The guest sees this computer's memory and processors as its own. The kernel's memory
-        // is an address range it gives pages to only as they are used, so all of it is offered.
+        // is an address range it gives pages to only as they are used, so all of it is offered
+        // unless the user set a limit.
         let memory_kb =
             dsx_memory::host_facts::HostFacts::physical_memory_kb(&crate::power::ComputerFacts)
                 .ok_or("Windows does not say how much memory this computer has")?;
@@ -439,7 +451,11 @@ impl HostedBoot {
             kernel: image.kernel,
             initrd: image.initrd,
             kernel_cmdline: image.cmdline,
-            memory_mb: u32::try_from(memory_kb / 1024).unwrap_or(u32::MAX),
+            memory_mb: dsa_host_core::kernel_launch::user_memory_mb(
+                &*self.settings,
+                &self.user,
+                memory_kb,
+            ),
             // Every processor of every group, as the kernel's process starts them.
             processors: u32::try_from(dsx_kernel::processors::count()).unwrap_or(u32::MAX),
             image_version: Some(image.version),
