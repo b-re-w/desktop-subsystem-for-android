@@ -622,11 +622,11 @@ pub trait GuestLauncher: Send + 'static {
     /// it off.
     fn graphics_memory_unavailable(&self) -> Option<String>;
 
-    /// The data window the running guest's graphics memory was configured with, when it goes
-    /// through fixed regions (`crate::graphics_memory::fixed_regions`) instead of a window that
-    /// grows and shrinks: the renderer hands those regions out itself, without asking the
-    /// service, so it is told the cap the settings set from this. None while the
-    /// guest has a window, and while its graphics memory goes through neither.
+    /// The data window the running guest's graphics memory was configured with, when the renderer
+    /// hands it out itself, without asking the service: the guest lends each piece on a link of
+    /// its own, or it goes through fixed regions (`crate::graphics_memory::fixed_regions`). The
+    /// renderer is told the cap the settings set from this. None while the guest has a window
+    /// the service backs, and while its graphics memory goes through neither.
     fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow>;
 
     /// What the launcher left out of the last start while Android still started, and why, as a
@@ -9856,6 +9856,14 @@ impl Worker {
                 eprintln!(
                     "control channel: dropping a camera message, which belongs on the camera port"
                 );
+            }
+            Some(Body::ShellOpen(_))
+            | Some(Body::ShellInput(_))
+            | Some(Body::ShellResize(_))
+            | Some(Body::ShellClose(_))
+            | Some(Body::ShellOutput(_))
+            | Some(Body::ShellExited(_)) => {
+                eprintln!("control channel: dropping a shell message, as no shell was opened");
             }
             Some(Body::LogRecords(_))
             | Some(Body::DiagnosticsFile(_))

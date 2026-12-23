@@ -15,6 +15,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::ptr::{null, null_mut};
+use std::sync::{Mutex, PoisonError};
 use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, LocalFree, DUPLICATE_SAME_ACCESS, ERROR_ALREADY_EXISTS,
     ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, WAIT_ABANDONED, WAIT_OBJECT_0,
@@ -249,6 +250,11 @@ impl Container {
 
     /// The identifier of the container `name`, which this thread's user has from now on.
     fn profile(name: &str) -> Result<PSID> {
+        // The host's call is not made for two callers at once: of one name, one of them fails, or
+        // is told that the container is there before its folders and settings are, and a program
+        // started then is not found.
+        static MAKING: Mutex<()> = Mutex::new(());
+        let _alone = MAKING.lock().unwrap_or_else(PoisonError::into_inner);
         let name = wide(name.as_ref());
         let mut this: PSID = null_mut();
         // SAFETY: the name ends with a zero and is given as the display name and the

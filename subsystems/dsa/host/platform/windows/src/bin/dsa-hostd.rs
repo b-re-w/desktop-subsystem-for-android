@@ -462,6 +462,7 @@ mod windows_host {
         use std::os::windows::io::FromRawHandle;
 
         use dsa_host_core::log_file::RotatingLog;
+        use windows_sys::Win32::Storage::FileSystem::WriteFile;
         use windows_sys::Win32::System::Pipes::CreatePipe;
 
         let mut log = RotatingLog::open(path)
@@ -485,22 +486,41 @@ mod windows_host {
             unsafe { CloseHandle(write) };
             return Err(format!("writing the log to {}: {why}", path.display()));
         }
-        thread::Builder::new()
+        let written = thread::Builder::new()
             .name("service log".into())
             .spawn(move || {
                 let mut buffer = vec![0u8; 64 * 1024];
                 loop {
                     match reader.read(&mut buffer) {
-                        Ok(0) => return,
+                        Ok(0) => return reader,
                         Ok(n) => {
                             let _ = log.write(&buffer[..n]);
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                        Err(_) => return,
+                        Err(_) => return reader,
                     }
                 }
             })
             .map_err(|e| format!("starting the service's log: {e}"))?;
+        // The process ends soon after the service says it stopped, and the thread with it.
+        let write = write as usize;
+        scm::before_stopped(move || {
+            // What is written from here on goes nowhere, as in a program without a standard
+            // error. An empty write is read as such, after everything written before it.
+            // SAFETY: the pipe's write end, which stays open as long as the process.
+            unsafe {
+                SetStdHandle(STD_ERROR_HANDLE, std::ptr::null_mut());
+                let mut none = 0;
+                let end = std::ptr::null_mut();
+                if WriteFile(write as HANDLE, [].as_ptr(), 0, &mut none, end) == 0 {
+                    return;
+                }
+            }
+            // The pipe's read end stays too, for a thread that is writing a line right now.
+            if let Ok(reader) = written.join() {
+                std::mem::forget(reader);
+            }
+        });
         Ok(())
     }
 

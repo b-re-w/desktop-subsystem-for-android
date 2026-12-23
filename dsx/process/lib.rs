@@ -7,11 +7,15 @@
 //! the guest process's own.
 //!
 //! - [`awake`]: the time the computer was awake, which a guest's time follows.
+//! - `console`: the terminal a command line runs in: its size, raw input, and its keys and
+//!   size changes carried to a shell in the guest.
 //! - [`contain`]: the host's container that the kernel's process and the guest processes run in.
 //! - [`crash`]: how a program of the guest's that ends wrongly waits until its starter wrote down
 //!   what it was doing.
+//! - `debug`: a guest thread's breakpoints and watchpoints, on Linux.
 //! - [`devices`]: the guest's sound, video codecs, cameras and sensors, which the kernel's
 //!   process serves through the host's own interfaces.
+//! - [`ended`]: whether the host ended a process, from the code it left.
 //! - [`follower`]: what the host programs that follow a guest share: the wait for the service
 //!   to be reachable again, the connection that runs both ways, and their threads.
 //! - [`guest`]: what runs inside the host process of a guest process.
@@ -22,6 +26,7 @@
 //! - [`kernel`]: how the kernel's process starts such a process and reaches it.
 //! - [`last_lines`]: the last lines the guest's programs wrote, which outlive the kernel's
 //!   process.
+//! - `keys`: pointer authentication as Linux gives it to a program on ARM64.
 //! - [`layout`]: where everything of a guest process's host process is among the host's own
 //!   pages of the process, on a host whose guest processes run with no compartment.
 //! - [`orders`]: what the service that started the kernel has it do while it runs.
@@ -31,32 +36,43 @@
 //!   ships them under its own names.
 //! - [`link_listener`]: the place where a program of the host answers the guest.
 //! - `registers`: a guest thread's registers on the processor this is built for, as the kernel
-//!   keeps them and as its compartment does.
+//!   keeps them and as its compartment, or its own host process, does.
 //! - [`session`]: a guest's session as the host sees it: its states and the rules that move it
 //!   from one to the next.
+//! - `shell_client`: a subsystem's command line at one end of a shell in the guest.
+//! - [`terminal`]: the host's terminal: shells in a guest, their profiles in the host's
+//!   terminal program, and the path rule between host and guest.
 //! - [`sign`]: the user's sign-in for a proxy that asks for it, made beside the container.
 //! - [`Start`]: what the kernel's process hands a guest process when it starts it.
 //! - [`tie`]: a guest process's life, tied to the kernel's process.
 
 pub mod awake;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 #[path = "clock.linux.rs"]
 mod clock;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod console;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod contain;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-// No guest runs on this host yet, so only the starter's side is used there.
-#[cfg_attr(
-    all(target_os = "linux", not(target_arch = "x86_64")),
-    allow(dead_code)
-)]
 pub mod crash;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[path = "debug.linux.rs"]
+pub(crate) mod debug;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     target_os = "linux",
     target_os = "macos"
 ))]
 pub mod devices;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod ended;
 pub mod follower;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
@@ -66,7 +82,10 @@ pub mod follower;
 pub mod guest;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64"),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 pub mod guests;
@@ -75,11 +94,16 @@ pub mod hypervisor;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod kernel;
 #[cfg(any(
-    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64"),
+    all(
+        any(windows, target_os = "linux"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod kernel_main;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[path = "keys.linuxArm64.rs"]
+pub mod keys;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod last_lines;
 pub mod layout;
@@ -91,7 +115,10 @@ pub mod layout;
 pub mod link_listener;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64"),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod names;
@@ -102,20 +129,28 @@ pub mod priority;
 pub mod programs;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64"),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod proxy;
 #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 #[path = "registers_x86_64.rs"]
 mod registers;
-#[cfg(all(any(windows, target_os = "macos"), target_arch = "aarch64"))]
+#[cfg(all(
+    any(windows, target_os = "linux", target_os = "macos"),
+    target_arch = "aarch64"
+))]
 #[path = "registers_aarch64.rs"]
 mod registers;
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "service_pipe.mingw.rs"]
 mod service_pipe;
 pub mod session;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod shell_client;
 #[cfg(windows)]
 pub mod sign;
 #[cfg(any(
@@ -124,6 +159,7 @@ pub mod sign;
 ))]
 mod socket;
 mod start;
+pub mod terminal;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod tie;
 

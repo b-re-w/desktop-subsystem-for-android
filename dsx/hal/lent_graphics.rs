@@ -154,7 +154,9 @@ impl<R: Reservations> LentGraphics<R> {
             self.link.came(backs, memory);
             return Ok(());
         }
-        let window = data_window(None, self.host_bytes)
+        // A capped window holds the cap's layout, so the cap and not a lack of room refuses.
+        let cap_mb = (self.cap != 0).then_some(self.cap >> 20);
+        let window = data_window(cap_mb, self.host_bytes)
             .ok_or_else(|| "the host's memory leaves no window for graphics memory".to_string())?;
         let lent = Arc::new(Lent {
             views: R::lent(&window, memory)

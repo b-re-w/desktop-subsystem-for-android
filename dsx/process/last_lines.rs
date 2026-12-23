@@ -126,10 +126,6 @@ fn in_order(held: &[u8]) -> Option<Vec<u8>> {
 
 /// The kernel's process maps the file that `named` names, or whose number comes on the `input`.
 /// Gives the address, where it stays for the process's life.
-#[cfg_attr(
-    all(target_os = "linux", not(target_arch = "x86_64")),
-    allow(dead_code)
-)]
 pub(crate) fn map(named: &str, input: impl std::io::Read) -> Result<u64> {
     host::map(named, input)
 }

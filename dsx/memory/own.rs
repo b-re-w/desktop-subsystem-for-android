@@ -99,12 +99,19 @@ impl Own {
 #[cfg(target_os = "macos")]
 impl Own {
     /// Places for the pages of a process of a pool of `len` bytes, side by side from the first:
-    /// a memory entry the process makes, and a mapping of it. None of them holds a page yet.
-    pub(crate) fn beside(len: u64) -> Result<Self> {
+    /// in `entry`, the memory entry the kernel's process made for them. None of them holds a page
+    /// yet.
+    pub(crate) fn given(entry: u32, len: u64) -> Result<Self> {
         Ok(Self {
-            host: host::Reserved::new(len as usize)?,
+            host: host::Reserved::of(entry, len as usize)?,
             len,
         })
+    }
+
+    /// As [`Own::given`], in memory that this process makes and no other reaches.
+    pub(crate) fn beside(len: u64) -> Result<Self> {
+        let entry = crate::mach::make_entry(len.next_multiple_of(crate::mach::host_page()), false)?;
+        Self::given(entry, len)
     }
 
     /// All the places.
@@ -114,11 +121,6 @@ impl Own {
             len: self.len.next_multiple_of(crate::mach::host_page()),
             write: true,
         }
-    }
-
-    /// The memory entry the places are, which the kernel's process maps to read and write them.
-    pub(crate) fn entry(&self) -> u32 {
-        self.host.entry()
     }
 
     /// Has the pages from `at` for `len` bytes be there. One that was not reads as zeros; one
@@ -142,16 +144,19 @@ impl Own {
 
 #[cfg(target_os = "linux")]
 impl Own {
-    /// The shelf for the pages of a pool of `len` bytes, at `base`, where nothing of this process
-    /// is. None of its places holds a page yet.
+    /// The shelf for the pages of the pool of the file `pool`, at `base`, where nothing of this
+    /// process is. None of its places holds a page yet. The descriptor it keeps has a number
+    /// above that of the pool's file, among those the process keeps for itself.
     ///
     /// # Safety
     ///
-    /// The `len` bytes from `base` are this value's from now on: whatever was mapped there goes.
-    pub(crate) unsafe fn shelf(base: u64, len: u64) -> Result<Self> {
+    /// The bytes from `base`, as many as the pool has, are this value's from now on: whatever was
+    /// mapped there goes.
+    pub(crate) unsafe fn shelf(base: u64, pool: &crate::PoolFile) -> Result<Self> {
+        let len = pool.len();
         Ok(Self {
             // SAFETY: the caller's contract.
-            host: unsafe { host::Reserved::at(base, len as usize)? },
+            host: unsafe { host::Reserved::at(base, len as usize, pool)? },
             len,
         })
     }

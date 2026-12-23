@@ -32,6 +32,12 @@ path = "bin/kernel.rs"
 # went. Never in a build that ships: the lines of one boot fill its console's log.
 settle-dump = ["dsx-kernel/counts"]
 
+# Linux only: what keeps a user's container from the host's own services, the one program that its
+# installation gives a privilege.
+[[bin]]
+name = "dsx-process-guard"
+path = "guard_main.rs"
+
 [dependencies]
 # The folders whose files a program beside the container opens.
 dsx-files.workspace = true

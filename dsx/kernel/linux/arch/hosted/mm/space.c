@@ -42,6 +42,7 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 {
 	spin_lock_init(&mm->context.lock);
 	mm->context.forked = false;
+	mm->context.devices_due = false;
 	INIT_LIST_HEAD(&mm->context.pieces);
 	mm->context.held = NULL;
 	mm->context.passes = NULL;
@@ -57,6 +58,12 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	if (mm->context.space) {
 		/* A process begins as what made it. */
 		hosted_state_tell(task, mm);
+		/*
+		 * A space made by fork is a copy of its maker's, and one for a new program is
+		 * zero, so this is what the new process is registered with.
+		 */
+		if (mm->context.barriers)
+			hosted_host->space_barriers(mm->context.space, mm->context.barriers);
 		return 0;
 	}
 	free_pages(mm->context.queue, HOSTED_QUEUE_ORDER);
@@ -86,12 +93,14 @@ void destroy_context(struct mm_struct *mm)
  * process has no thread on the host, and `prev` is not its own.
  *
  * Nor can it when a process that was forked from the old program may still use pages that are
- * in the host process's memory: they go when it runs the new one.
+ * in the host process's memory: they go when it runs the new one. Nor when the old program
+ * registered the process for barriers, which the host's kernel never takes back from a process:
+ * the new program has none.
  */
 void hosted_activate_mm(struct mm_struct *prev, struct mm_struct *next)
 {
 	if (current->thread.guest && prev->context.space && !prev->context.forked &&
-	    atomic_read(&prev->mm_users) == 1) {
+	    !prev->context.barriers && atomic_read(&prev->mm_users) == 1) {
 		hosted_host->space_pass(prev->context.space, next->context.space,
 					current->thread.guest);
 		/* The host process's own pages stay where they are (mm/host.c). */

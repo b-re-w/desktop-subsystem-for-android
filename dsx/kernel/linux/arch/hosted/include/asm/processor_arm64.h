@@ -41,7 +41,8 @@
  *
  * Its pointer authentication keys (keys), which of APIA, APIB, APDA and APDB sign and
  * authenticate (keys_enabled, as PR_PAC_APIAKEY to PR_PAC_APDBKEY), and whether its host thread
- * has them (keys_given). sve_inherit: PR_SVE_VL_INHERIT, which a new program keeps.
+ * has them (keys_given). tagged_given: whether the host's kernel takes tagged addresses from its
+ * host thread, where that kernel carries out calls itself. sve_inherit: PR_SVE_VL_INHERIT, which a new program keeps.
  */
 #define HOSTED_THREAD_CPU						\
 	unsigned long fault_address;					\
@@ -55,6 +56,7 @@
 	unsigned long keys[HOSTED_KEY_WORDS];				\
 	unsigned long keys_enabled;					\
 	bool keys_given;						\
+	bool tagged_given;						\
 	bool sve_inherit;
 
 #ifndef __ASSEMBLY__
@@ -87,6 +89,13 @@ u64 hosted_user_pstate(struct task_struct *task, u64 pstate);
  */
 void hosted_keys_new(struct task_struct *task);
 void hosted_keys_prepare(struct task_struct *task);
+
+/*
+ * A thread that may pass tagged addresses to system calls may pass them to those the host's
+ * kernel carries out itself too: that kernel is told before the thread runs once the program
+ * changed it (kernel/abi_arm64.c).
+ */
+void hosted_tagged_prepare(struct task_struct *task);
 
 /*
  * What prctl() answers on ARM64 (kernel/abi_arm64.c), as ARM64's Linux does on a processor with

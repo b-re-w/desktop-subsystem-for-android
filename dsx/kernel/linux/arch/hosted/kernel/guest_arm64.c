@@ -56,16 +56,6 @@ void hosted_no_syscall(struct pt_regs *regs)
 }
 
 /*
- * guest_syscall() takes the call's number from x8 and its first argument from x0, as the host
- * hands a call over, so both are put where the thread had them when it made the call.
- */
-void hosted_syscall_here(struct pt_regs *regs)
-{
-	regs->regs[0] = regs->orig_x0;
-	regs->regs[8] = __NR_restart_syscall;
-}
-
-/*
  * The host wrote the call's arguments, x8 and pc as for a call that comes here: x0 is still the
  * first argument, which the result takes the place of.
  */

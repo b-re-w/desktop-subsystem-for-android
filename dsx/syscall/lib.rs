@@ -59,6 +59,8 @@ mod processors;
 #[cfg(target_os = "macos")]
 #[path = "shared.macos.rs"]
 mod shared;
+#[path = "step_aarch64.rs"]
+pub mod step;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod stop;
 #[cfg(any(

@@ -5,11 +5,15 @@
 //! macOS counts no stall time a program can read. The source's events bound each stretch in which
 //! the guest's programs stall for memory, and the stall is counted from their times
 //! ([`super::Tracker`]): a warning is `some` (macOS compresses and pages out some memory), and
-//! critical is `full` (every program that runs waits for its pages). A watch is woken by a
-//! dispatch timer, set once to the moment its stall reaches what it asked for, and only while the
+//! critical is `full` (every program that runs waits for its pages).
+//!
+//! The level itself says what programs are to do, so which watches it fires is the core's rule
+//! ([`super::Stall::met_by`]), and they fire at once: at the event, or when they are added while
+//! the level already meets them. While the level lasts they fire again as their stall reaches what
+//! they asked for, by a dispatch timer that is set once for that moment, and only while the
 //! pressure is not normal.
 
-use super::{Figures, Level, Stall};
+use super::{Figures, Level, Stall, Tracker};
 use std::ffi::c_void;
 use std::io;
 use std::time::Instant;
@@ -139,12 +143,26 @@ unsafe impl Send for Shared {}
 // SAFETY: as above.
 unsafe impl Sync for Shared {}
 
+/// The level the system's event says, as the core takes it.
+fn level_of(data: usize) -> Level {
+    if data & DISPATCH_MEMORYPRESSURE_CRITICAL != 0 {
+        Level::Critical
+    } else if data & DISPATCH_MEMORYPRESSURE_WARN != 0 {
+        Level::Warn
+    } else {
+        Level::Normal
+    }
+}
+
 impl Shared {
-    /// Tells the waiters of the watches due at `now`, and sets the timer for the next one.
-    fn wake(&self, now: Instant) {
+    /// Has `change` change what the tracker knows and say which watches fire for it, tells their
+    /// waiters and those of the watches due at `now`, and sets the timer for the next one.
+    fn wake(&self, now: Instant, change: impl FnOnce(&mut Tracker) -> Vec<u64>) {
         let (due, next) = {
             let mut tracker = super::tracker();
-            (tracker.due(now), tracker.next())
+            let mut due = change(&mut tracker);
+            due.extend(tracker.due(now));
+            (due, tracker.next())
         };
         let start = match next {
             Some(at) => {
@@ -211,16 +229,21 @@ impl Watches {
             return Err(io::ErrorKind::Unsupported.into());
         }
         let now = Instant::now();
-        super::tracker().add(watch, stall, now);
-        self.0.wake(now);
+        self.0.wake(now, |tracker| {
+            tracker.add(watch, stall, now);
+            tracker.met(Some(watch), now)
+        });
         Ok(())
     }
 
     pub(super) fn remove(&self, watch: u64) {
-        super::tracker().remove(watch);
-        if !self.0.timer.is_null() {
-            self.0.wake(Instant::now());
+        if self.0.timer.is_null() {
+            return;
         }
+        self.0.wake(Instant::now(), |tracker| {
+            tracker.remove(watch);
+            Vec::new()
+        });
     }
 }
 
@@ -244,21 +267,16 @@ extern "C" fn pressure_changed(context: *mut c_void) {
     let now = Instant::now();
     // SAFETY: the source this handler belongs to.
     let data = unsafe { dispatch_source_get_data(shared.pressure) };
-    let level = if data & DISPATCH_MEMORYPRESSURE_CRITICAL != 0 {
-        Level::Full
-    } else if data & DISPATCH_MEMORYPRESSURE_WARN != 0 {
-        Level::Some
-    } else {
-        Level::Plenty
-    };
-    super::tracker().level(level, now);
-    shared.wake(now);
+    shared.wake(now, |tracker| {
+        tracker.level(level_of(data), now);
+        tracker.met(None, now)
+    });
 }
 
 extern "C" fn deadline(context: *mut c_void) {
     // SAFETY: as above.
     let shared = unsafe { &*(context as *const Shared) };
-    shared.wake(Instant::now());
+    shared.wake(Instant::now(), |_| Vec::new());
 }
 
 #[cfg(test)]
@@ -271,6 +289,18 @@ mod tests {
         assert!(figures.total > 0);
         assert!(figures.free <= figures.available, "{figures:?}");
         assert!(figures.available <= figures.total, "{figures:?}");
+    }
+
+    #[test]
+    fn fr49_the_macos_pressure_levels_map_to_the_cores() {
+        assert_eq!(level_of(DISPATCH_MEMORYPRESSURE_NORMAL), Level::Normal);
+        assert_eq!(level_of(DISPATCH_MEMORYPRESSURE_WARN), Level::Warn);
+        assert_eq!(level_of(DISPATCH_MEMORYPRESSURE_CRITICAL), Level::Critical);
+        for level in [Level::Normal, Level::Warn, Level::Critical] {
+            let mut tracker = Tracker::new();
+            tracker.level(level, Instant::now());
+            assert_eq!(tracker.said(), level);
+        }
     }
 
     #[test]

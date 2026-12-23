@@ -8,7 +8,7 @@
 //!   when it applies them, and the rest (a new thread's channel, a pipe of names or of a proxy,
 //!   a socket the process made) over the handing socket, one at a time.
 //! - Memory entries are Mach ports, which the process is answered with when it meets the kernel's
-//!   process ([`dsx_memory::Peer::meet`]): the pool's entries, for the entry of its own pages.
+//!   process ([`dsx_memory::Peer::meet`]): the pool's entries, and the one for its own pages.
 
 use super::{ask_socket, Control};
 use crate::priority::Level;
@@ -17,11 +17,12 @@ use crate::Start;
 use dsx_memory::{Changes, Peer, Pool};
 use dsx_syscall::channel::{Names, Socket};
 use dsx_syscall::{Channel, Reply, Stops};
+use std::collections::VecDeque;
 use std::io::{Error, Result, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
@@ -54,6 +55,7 @@ pub fn start_line(pool_len: u64, changes_at: u64, changes_pages: u64) -> Start {
         changes_at,
         changes_pages,
         own_at: 0,
+        barriers: 0,
     }
 }
 
@@ -69,12 +71,13 @@ pub struct Watch {
     channels: Arc<Mutex<Vec<Weak<Channel>>>>,
     /// The process's number, until its end is taken in: the host may give it to another then.
     there: Arc<Mutex<Option<libc::pid_t>>>,
+    child: Arc<Mutex<Child>>,
     ended: Mutex<Receiver<Result<ExitStatus>>>,
 }
 
 impl Watch {
     /// Watches `child`, whose channels so far are `channels`, from a thread of its own.
-    pub fn start(mut child: std::process::Child, channels: &[&Arc<Channel>]) -> Result<Self> {
+    pub fn start(child: Child, channels: &[&Arc<Channel>]) -> Result<Self> {
         let channels = Arc::new(Mutex::new(
             (channels.iter())
                 .map(|channel| Arc::downgrade(channel))
@@ -85,14 +88,17 @@ impl Watch {
         let pid = child.id() as libc::pid_t;
         let there = Arc::new(Mutex::new(Some(pid)));
         let known = there.clone();
+        let child = Arc::new(Mutex::new(child));
+        let waited = child.clone();
         std::thread::Builder::new()
             .name("guest process watch".into())
             .spawn(move || {
+                // Not locked while it runs: whoever ends it needs it then.
                 wait_for_end(pid);
                 let status = {
                     let mut there = locked(&known);
                     *there = None;
-                    child.wait()
+                    locked(&waited).wait()
                 };
                 for channel in locked(&watched).iter() {
                     if let Some(channel) = channel.upgrade() {
@@ -104,6 +110,7 @@ impl Watch {
         Ok(Self {
             channels,
             there,
+            child,
             ended: Mutex::new(ended),
         })
     }
@@ -111,6 +118,11 @@ impl Watch {
     /// Does `work` with the process's number, unless it has ended.
     fn while_there(&self, work: impl FnOnce(libc::pid_t) -> Result<()>) -> Result<()> {
         locked(&self.there).map_or(Ok(()), work)
+    }
+
+    /// The process that is watched.
+    pub fn child(&self) -> &Arc<Mutex<Child>> {
+        &self.child
     }
 
     /// Closes `channel` too when the process ends. Those the kernel's side let go of are
@@ -151,7 +163,9 @@ pub(crate) fn pair() -> Result<(OwnedFd, OwnedFd)> {
     crate::names::pair()
 }
 
-/// Sends `bytes`, with `fd` if there is one, as one message over `socket`.
+/// Sends `bytes`, with `fd` if there is one, as one message over `socket`. When the other end has
+/// not taken what was sent before and there is no room, this does not wait for it:
+/// [`std::io::ErrorKind::WouldBlock`].
 pub(crate) fn send(socket: RawFd, bytes: &[u8], fd: Option<RawFd>) -> Result<()> {
     let mut io = libc::iovec {
         iov_base: bytes.as_ptr().cast_mut().cast(),
@@ -176,7 +190,7 @@ pub(crate) fn send(socket: RawFd, bytes: &[u8], fd: Option<RawFd>) -> Result<()>
         }
     }
     // SAFETY: the message's buffers live for the call.
-    if unsafe { libc::sendmsg(socket, &message, 0) } < 0 {
+    if unsafe { libc::sendmsg(socket, &message, libc::MSG_DONTWAIT) } < 0 {
         return Err(Error::last_os_error());
     }
     Ok(())
@@ -184,7 +198,9 @@ pub(crate) fn send(socket: RawFd, bytes: &[u8], fd: Option<RawFd>) -> Result<()>
 
 /// Receives one message of `N` bytes over `socket`, and the descriptor it carries, if any, kept
 /// from the programs this process starts. `None` when the other end is gone, or, with `now`,
-/// when no message waits.
+/// when no message waits. A message with several carries none, and all of them are closed: macOS
+/// opens every descriptor of a message, also those the receiver left no room for, and a guest's
+/// host process is trusted with no more than the one it was asked for.
 pub(crate) fn receive<const N: usize>(
     socket: RawFd,
     now: bool,
@@ -194,7 +210,8 @@ pub(crate) fn receive<const N: usize>(
         iov_base: bytes.as_mut_ptr().cast(),
         iov_len: N,
     };
-    let mut control = [0u64; 4];
+    // The most a message of macOS carries beside its bytes: 2 KiB.
+    let mut control = [0u64; 256];
     // SAFETY: as in `send`.
     let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
     message.msg_iov = &mut io;
@@ -215,7 +232,7 @@ pub(crate) fn receive<const N: usize>(
         }
         break got;
     };
-    if got <= 0 {
+    if got < 0 {
         return None;
     }
     // SAFETY: the host filled the control buffer and its length.
@@ -225,15 +242,22 @@ pub(crate) fn receive<const N: usize>(
         && unsafe {
             (*header).cmsg_level == libc::SOL_SOCKET && (*header).cmsg_type == libc::SCM_RIGHTS
         };
-    let fd = carried.then(|| {
-        // SAFETY: an SCM_RIGHTS message carries a descriptor, now this process's.
-        let fd = unsafe { libc::CMSG_DATA(header).cast::<RawFd>().read_unaligned() };
-        // SAFETY: as above.
-        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
-        // SAFETY: as above.
-        unsafe { OwnedFd::from_raw_fd(fd) }
-    });
-    Some((bytes, fd))
+    let mut first = None;
+    if carried {
+        // SAFETY: plain arithmetic of the header's size, and the length the host wrote.
+        let length = unsafe { (*header).cmsg_len - libc::CMSG_LEN(0) } as usize;
+        for index in 0..length / size_of::<RawFd>() {
+            // SAFETY: an SCM_RIGHTS message carries this many descriptors, now this process's.
+            let fd = unsafe {
+                let fd = (libc::CMSG_DATA(header).cast::<RawFd>().add(index)).read_unaligned();
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                OwnedFd::from_raw_fd(fd)
+            };
+            first = (index == 0).then_some(fd);
+        }
+    }
+    // Only now: a message of no bytes may carry descriptors too.
+    (got > 0).then_some((bytes, first))
 }
 
 /// The numbers of the files a process has now.
@@ -241,6 +265,10 @@ pub(crate) fn receive<const N: usize>(
 struct FileNumbers {
     free: Vec<u32>,
     next: u32,
+    /// Those taken back that the process has not been told of, oldest first: there was no room.
+    untold: VecDeque<u32>,
+    /// How many messages were sent.
+    sent: u64,
 }
 
 /// A guest process, from the kernel's side.
@@ -337,7 +365,7 @@ impl Guest {
             file_numbers: Mutex::default(),
             hand_socket: Mutex::new(hand_socket),
             _tie: tie,
-            control: Control::new(control),
+            control: Control::new(control, watch.child().clone()),
             stops,
             watch,
         })
@@ -362,7 +390,11 @@ impl Guest {
     /// process is gone.
     fn hand_and_ask(&self, fd: RawFd, reply: Reply) -> bool {
         let socket = locked(&self.hand_socket);
-        if send(socket.as_raw_fd(), &[0], Some(fd)).is_err() {
+        if let Err(error) = send(socket.as_raw_fd(), &[0], Some(fd)) {
+            // The process took the one before when it answered for it.
+            if error.kind() == std::io::ErrorKind::WouldBlock {
+                super::end(self.watch.child());
+            }
             return false;
         }
         self.control.ask(reply)
@@ -381,13 +413,18 @@ impl Guest {
 
     /// Has the process apply what is queued in [`Guest::changes`] and returns when it did.
     pub fn settle(&self) -> bool {
-        self.control.settle()
+        let settled = self.control.settle();
+        if settled {
+            let _ = self.tell_taken(&mut locked(&self.file_numbers));
+        }
+        settled
     }
 
     /// The process maps pages of the kernel's process's `file` from now on, by the number this
     /// returns: the descriptor it keeps the file at.
     pub fn give_file(&self, file: u32) -> Result<u32> {
         let mut numbers = locked(&self.file_numbers);
+        self.tell_taken(&mut numbers)?;
         let number = match numbers.free.pop() {
             Some(number) => number,
             None if numbers.next < FILES => {
@@ -406,24 +443,41 @@ impl Guest {
             numbers.free.push(number);
             return Err(error);
         }
+        numbers.sent += 1;
         Ok(number)
     }
 
     /// Takes back what [`Guest::give_file`] gave as `number`.
     pub fn take_file(&self, number: u32) {
         let mut numbers = locked(&self.file_numbers);
-        let _ = send(self.files_socket.as_raw_fd(), &number.to_ne_bytes(), None);
-        numbers.free.push(number);
+        numbers.untold.push_back(number);
+        // What has no room is told once the process took what is there ([`Guest::settle`]).
+        let _ = self.tell_taken(&mut numbers);
+    }
+
+    /// Tells the process of the files that were taken back, as far as there is room. A number is
+    /// another file's only after.
+    fn tell_taken(&self, numbers: &mut FileNumbers) -> Result<()> {
+        while let Some(&number) = numbers.untold.front() {
+            send(self.files_socket.as_raw_fd(), &number.to_ne_bytes(), None)?;
+            numbers.sent += 1;
+            numbers.untold.pop_front();
+            numbers.free.push(number);
+        }
+        Ok(())
     }
 
     /// Asks for a socket of the process's on `channel`, whose thread waits for the kernel's
     /// answer, and returns a descriptor of this process's own to it.
     pub fn socket(&self, channel: &Channel, kind: Socket) -> Result<usize> {
         let socket = locked(&self.hand_socket);
-        ask_socket(channel, kind)?;
-        let (_, fd) =
-            receive::<1>(socket.as_raw_fd(), false).ok_or(std::io::ErrorKind::BrokenPipe)?;
-        let fd = fd.ok_or_else(|| Error::other("the guest process sent no socket"))?;
+        ask_socket(channel, kind, self.watch.child())?;
+        // The process sent it before it answered.
+        let sent = receive::<1>(socket.as_raw_fd(), true).and_then(|(_, fd)| fd);
+        let Some(fd) = sent else {
+            super::end(self.watch.child());
+            return Err(Error::other("the guest process sent no socket"));
+        };
         Ok(std::os::fd::IntoRawFd::into_raw_fd(fd) as usize)
     }
 
@@ -471,6 +525,14 @@ impl crate::guests::Process for Guest {
         self.pid
     }
 
+    fn end(&self) {
+        super::end(self.watch.child())
+    }
+
+    fn files_sent(&self) -> u64 {
+        locked(&self.file_numbers).sent
+    }
+
     fn stop(&self, place: u32) {
         Guest::stop(self, place)
     }
@@ -506,5 +568,75 @@ impl crate::guests::Process for Guest {
 
     fn proxy(&self) -> Result<usize> {
         Ok(std::os::fd::IntoRawFd::into_raw_fd(Guest::proxy(self)?) as usize)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    #[test]
+    fn fr48_a_guest_process_leaves_no_descriptor_open_in_the_kernels() {
+        let path = std::env::temp_dir().join(format!("dsx-handed-{}", std::process::id()));
+        let file = std::fs::File::create(&path).unwrap();
+        let which = file.metadata().unwrap().ino();
+        let _ = std::fs::remove_file(&path);
+        // How many descriptors of this process are of the file, which nothing else has open.
+        let open = || {
+            (0..1024)
+                .filter(|&fd| {
+                    // SAFETY: a zeroed stat is valid, and the call only fills it.
+                    unsafe {
+                        let mut about: libc::stat = std::mem::zeroed();
+                        libc::fstat(fd, &mut about) == 0 && about.st_ino == which
+                    }
+                })
+                .count()
+        };
+        let (ours, theirs) = pair().unwrap();
+        for (length_sent, count) in [(1, 1usize), (1, 2), (1, 4), (1, 40), (0, 1), (0, 4)] {
+            let mut byte = 7u8;
+            let mut io = libc::iovec {
+                iov_base: std::ptr::from_mut(&mut byte).cast(),
+                iov_len: length_sent,
+            };
+            let mut control = [0u64; 32];
+            let length = (count * size_of::<RawFd>()) as u32;
+            // SAFETY: a zeroed header is valid; every pointer is this frame's own, with room for
+            // the descriptors.
+            unsafe {
+                assert!(libc::CMSG_SPACE(length) as usize <= size_of_val(&control));
+                let mut message: libc::msghdr = std::mem::zeroed();
+                message.msg_iov = &mut io;
+                message.msg_iovlen = 1;
+                message.msg_control = control.as_mut_ptr().cast();
+                message.msg_controllen = libc::CMSG_SPACE(length);
+                let header = libc::CMSG_FIRSTHDR(&message);
+                (*header).cmsg_level = libc::SOL_SOCKET;
+                (*header).cmsg_type = libc::SCM_RIGHTS;
+                (*header).cmsg_len = libc::CMSG_LEN(length);
+                for index in 0..count {
+                    let place = libc::CMSG_DATA(header).cast::<RawFd>().add(index);
+                    place.write_unaligned(file.as_raw_fd());
+                }
+                assert_eq!(
+                    libc::sendmsg(theirs.as_raw_fd(), &message, 0),
+                    length_sent as isize
+                );
+            }
+            match receive::<1>(ours.as_raw_fd(), false) {
+                Some((byte, fd)) => {
+                    assert_eq!((byte, length_sent), ([7], 1));
+                    assert_eq!(fd.is_some(), count == 1, "{count} came");
+                }
+                None => assert_eq!(length_sent, 0),
+            }
+            assert_eq!(
+                open(),
+                1,
+                "{count} came with {length_sent} bytes and some stayed"
+            );
+        }
     }
 }

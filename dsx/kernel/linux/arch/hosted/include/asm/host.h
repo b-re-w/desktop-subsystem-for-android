@@ -23,6 +23,11 @@ struct hosted_left {
 	 * holds its number.
 	 */
 	unsigned long detail;
+	/*
+	 * HOSTED_LEFT_BROKEN with -ERESTART_RESTARTBLOCK: the moment the thread waits on a futex
+	 * until, in nanoseconds on the host's clock the call names. 0 otherwise.
+	 */
+	unsigned long until;
 };
 
 #define HOSTED_LEFT_SYSCALL	1UL
@@ -44,6 +49,14 @@ struct hosted_left {
  * something (guest_wait), and runs it again then, which brings what it asked.
  */
 #define HOSTED_LEFT_AWAY	7UL
+
+/*
+ * What guest_registers says: every register is there, or the call of a thread that was let go, or
+ * none, as somebody else runs the thread or asks about it.
+ */
+#define HOSTED_REGISTERS_ALL	1UL
+#define HOSTED_REGISTERS_WAITS	2UL
+#define HOSTED_REGISTERS_HELD	3UL
 
 /* What guest_wait says: the host keeps the task from now on, the thread asked, or it kept it. */
 #define HOSTED_WAIT_KEPT	0UL

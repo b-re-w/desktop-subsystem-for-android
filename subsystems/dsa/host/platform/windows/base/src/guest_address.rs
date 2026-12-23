@@ -22,8 +22,13 @@ pub enum GuestAddress {
 /// What the text form of [`GuestAddress::Kernel`] begins with.
 const KERNEL: &str = "kernel:";
 
-/// The container of the host that the kernel's process and the guest's processes run in.
-pub const KERNEL_CONTAINER: &str = "dsa.kernel";
+/// The container of the host that the kernel's process and the guest's processes of the user
+/// `user` (a SID) run in. Each user's Android has one of its own: the folders a container is let
+/// into, and what is taken from it as an Android stops, are then that Android's alone, and no
+/// user's Android is let near the disks of another's. Windows takes up to 64 characters.
+pub fn kernel_container(user: &str) -> String {
+    format!("dsa.kernel.{user}")
+}
 
 /// The name of the pipe behind which a program of the host serves the guest's device `device`.
 pub fn pipe_name(kernel: Guid, device: &str) -> String {
@@ -65,7 +70,7 @@ mod listen {
     use dsa_transport::{Listener, TransportError};
     use dsx_process::contain::Container;
 
-    use super::{pipe_name, GuestAddress, KERNEL_CONTAINER};
+    use super::{kernel_container, pipe_name, GuestAddress};
     use crate::guest_listener::GuestSlot;
     use crate::guid::Guid;
     pub use crate::pipe::LinkForm as Form;
@@ -112,7 +117,7 @@ mod listen {
     ) -> Result<LinkListener, TransportError> {
         let GuestAddress::Kernel(kernel, session) = guest;
         let slot = slot.clone();
-        let container = Container::identity(KERNEL_CONTAINER)?;
+        let container = Container::identity(&kernel_container(user))?;
         LinkListener::bind_for_process(
             &pipe_name(kernel, device),
             &current_user_sid()?,
@@ -135,10 +140,11 @@ mod listen {
         device: &str,
         pass: impl FnMut(OwnedHandle) + Send + 'static,
     ) -> Result<Box<dyn Listener>, TransportError> {
-        let container = Container::identity(KERNEL_CONTAINER)?;
+        let user = current_user_sid()?;
+        let container = Container::identity(&kernel_container(&user))?;
         let link = LinkListener::bind(
             &pipe_name(kernel, device),
-            &current_user_sid()?,
+            &user,
             Some(Inside {
                 session,
                 container: &container,
@@ -152,7 +158,7 @@ mod listen {
     /// listens again for its device `device`, so the guest's programs that wait for it connect
     /// again: what served their connections went away, and the pipe they come through stayed.
     pub fn listening_again(kernel: Guid, session: u32, device: &str) -> std::io::Result<()> {
-        let container = Container::identity(KERNEL_CONTAINER)?;
+        let container = Container::identity(&kernel_container(&current_user_sid()?))?;
         dsx_kernel::links::listening_again(
             &pipe_path(&pipe_name(kernel, device)),
             Some(Inside {
@@ -170,10 +176,11 @@ mod listen {
         device: &str,
         form: Form,
     ) -> Result<Box<dyn Listener>, TransportError> {
-        let container = Container::identity(KERNEL_CONTAINER)?;
+        let user = current_user_sid()?;
+        let container = Container::identity(&kernel_container(&user))?;
         Ok(Box::new(LinkListener::bind(
             &pipe_name(kernel, device),
-            &current_user_sid()?,
+            &user,
             Some(Inside {
                 session,
                 container: &container,
@@ -208,5 +215,20 @@ mod tests {
         let other = Guid::new(1, 2, 3, [0; 8]);
         assert_ne!(pipe_name(ID, "graphics"), pipe_name(other, "graphics"));
         assert_ne!(pipe_name(ID, "graphics"), pipe_name(ID, "control"));
+    }
+
+    #[test]
+    fn fr52_each_users_kernel_has_a_container_of_its_own_with_a_name_windows_takes() {
+        // The longest a user's SID gets: of a domain, and of an account in the cloud.
+        let users = [
+            "S-1-5-21-4294967295-4294967295-4294967295-4294967295",
+            "S-1-12-1-4294967295-4294967295-4294967295-4294967295",
+        ];
+        assert_ne!(kernel_container(users[0]), kernel_container(users[1]));
+        for name in users.map(kernel_container) {
+            assert!(name.len() <= 64, "{name}");
+            let taken = |c: char| c.is_ascii_alphanumeric() || "-._ ".contains(c);
+            assert!(name.chars().all(taken), "{name}");
+        }
     }
 }

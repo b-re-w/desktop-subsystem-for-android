@@ -21,7 +21,6 @@
 //! the processes share is not counted here: the guest's kernel says it, each page once
 //! (`dsa_host_core::memory::breakdown`).
 
-use dsa_host_core::memory::breakdown::Shared;
 use dsa_host_core::memory::{HostProcessMemory, HostRole};
 
 use crate::host_config::{GUEST_PROGRAM, KERNEL_PROGRAM};
@@ -121,7 +120,10 @@ impl dsa_host_core::memory::HostMemory for WindowsHostMemory {
         &self,
         user: &str,
         _guest: Option<&str>,
-    ) -> (Vec<HostProcessMemory>, Option<Shared>) {
+    ) -> (
+        Vec<HostProcessMemory>,
+        Option<dsa_host_core::memory::breakdown::Shared>,
+    ) {
         match system::processes() {
             Ok(list) => (select(&list, user), None),
             Err(error) => {

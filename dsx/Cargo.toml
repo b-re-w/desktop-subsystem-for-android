@@ -15,6 +15,7 @@ members = [
     "kernel",
     "memory",
     "process",
+    "process/shell",
     "protocol",
     "protocol/codegen",
     "protocol/schema",
@@ -42,6 +43,7 @@ dsx-proxy = { path = "hal/proxy" }
 dsx-process = { path = "process" }
 dsx-protocol = { path = "protocol" }
 dsx-protocol-schema = { path = "protocol/schema" }
+dsx-shell = { path = "process/shell" }
 dsx-syscall = { path = "syscall" }
 dsx-transport = { path = "protocol/transport" }
 dsx-window = { path = "window" }
