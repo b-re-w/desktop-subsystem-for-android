@@ -259,6 +259,9 @@
  * pages of the host's, is mounted without them and read as right. Without the disk it passes over
  * the check.
  *
+ * Then it checks what the kernel's memory manager starts with: 57. the lists of free pages that
+ * each processor keeps have their least size, and no thread looks for memory to compact by itself.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -8360,6 +8363,20 @@ render_done:
 	mov	x26, #1
 	bl	inner_right
 5:
+
+	/* 57. */
+	mov	w9, #57
+	str_at	w9, check_now
+	addr	x1, lists_path
+	addr	x25, lists_are
+	mov	x24, #(lists_are_end - lists_are)
+	mov	w19, #125
+	bl	setting_is
+	addr	x1, compacting_path
+	addr	x25, compacting_is
+	mov	x24, #(compacting_is_end - compacting_is)
+	mov	w19, #126
+	bl	setting_is
 	mov	x0, #1
 	addr	x1, line
 	ldr	x2, =(line_end - line)
@@ -8395,6 +8412,33 @@ check_failed:
 	sub	x2, x7, x1
 	call_kernel write
 	b	failed
+
+/* Ends the program with w19 when the file named at x1 does not hold the x24 bytes at x25. */
+setting_is:
+	mov	x0, #AT_FDCWD
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, check_failed
+	mov	x22, x0
+	sub	sp, sp, #32
+	mov	x1, sp
+	mov	x2, #32
+	call_kernel read
+	cmp	x0, x24
+	b.ne	check_failed
+	mov	x9, #0
+1:	ldrb	w10, [sp, x9]
+	ldrb	w11, [x25, x9]
+	cmp	w10, w11
+	b.ne	check_failed
+	add	x9, x9, #1
+	cmp	x9, x24
+	b.lo	1b
+	add	sp, sp, #32
+	mov	x0, x22
+	call_kernel close
+	ret
 
 /*
  * Mounts the ext4 in the file named at x1 through loop device x24, and checks its two files. x26
@@ -9576,6 +9620,17 @@ at_six:
 	.skip	15
 	.byte	1
 	.long	0
+/* The fifty-seventh check: two settings, and what they are. */
+lists_path:
+	.asciz	"/proc/sys/vm/percpu_pagelist_high_fraction"
+lists_are:
+	.ascii	"1048576\n"
+lists_are_end:
+compacting_path:
+	.asciz	"/proc/sys/vm/compaction_proactiveness"
+compacting_is:
+	.ascii	"0\n"
+compacting_is_end:
 /* The fifty-sixth check's names, and what the loop device is told (struct loop_config). */
 loop_control_path:
 	.asciz	"/loop-control"

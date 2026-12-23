@@ -251,6 +251,9 @@
  * pages of the host's, is mounted without them and read as right. Without the disk it passes over
  * the check.
  *
+ * Then it checks what the kernel's memory manager starts with: 57. the lists of free pages that
+ * each processor keeps have their least size, and no thread looks for memory to compact by itself.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -4656,6 +4659,19 @@ render_done:
 	movl	$1, %ebp
 	call	inner_right
 5:
+
+	/* 57. */
+	movl	$57, check_now(%rip)
+	leaq	lists_path(%rip), %rdi
+	leaq	lists_are(%rip), %rbp
+	movl	$(lists_are_end - lists_are), %r14d
+	movl	$125, %ebx
+	call	setting_is
+	leaq	compacting_path(%rip), %rdi
+	leaq	compacting_is(%rip), %rbp
+	movl	$(compacting_is_end - compacting_is), %r14d
+	movl	$126, %ebx
+	call	setting_is
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -4701,6 +4717,34 @@ check_failed:
 	syscall
 	movq	%r14, %rbx
 	jmp	failed
+
+/* Ends the program with ebx when the file named at rdi does not hold the r14 bytes at rbp. */
+setting_is:
+	movl	$2, %eax		/* open, to read */
+	xorl	%esi, %esi
+	syscall
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r12
+	subq	$24, %rsp
+	xorl	%eax, %eax		/* read */
+	movq	%r12, %rdi
+	movq	%rsp, %rsi
+	movl	$24, %edx
+	syscall
+	cmpq	%r14, %rax
+	jne	check_failed
+	movq	%rsp, %rsi
+	movq	%rbp, %rdi
+	movq	%r14, %rcx
+	cld
+	repe cmpsb
+	jne	check_failed
+	addq	$24, %rsp
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	ret
 
 /*
  * Mounts the ext4 in the file named at rdi through loop device r14, and checks its two files. ebp
@@ -9318,6 +9362,17 @@ at_six:
 	.skip	15
 	.byte	1
 	.long	0
+/* The fifty-seventh check: two settings, and what they are. */
+lists_path:
+	.asciz	"/proc/sys/vm/percpu_pagelist_high_fraction"
+lists_are:
+	.ascii	"1048576\n"
+lists_are_end:
+compacting_path:
+	.asciz	"/proc/sys/vm/compaction_proactiveness"
+compacting_is:
+	.ascii	"0\n"
+compacting_is_end:
 /* The fifty-sixth check's names, and what the loop device is told (struct loop_config). */
 loop_control_path:
 	.asciz	"/loop-control"

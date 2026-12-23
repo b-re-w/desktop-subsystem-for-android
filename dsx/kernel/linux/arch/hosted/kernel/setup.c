@@ -118,6 +118,23 @@ size_t hosted_random(unsigned long *words, size_t count)
 	return hosted_host->random(words, count) ? count : 0;
 }
 
+/*
+ * Settings of the memory manager (vm.*) that this kernel starts with, which a guest can change.
+ *
+ * Each processor keeps free pages on lists of its own. Those pages are free to the kernel, but the
+ * host is not told of them (mm/report.c), so it keeps memory behind them. Left to itself the
+ * kernel lets the lists hold as much as the zone's low watermark between them at any time, which
+ * Android raises by 192 MiB for a large display, and up to an eighth of all memory while programs
+ * allocate. A share this small gives each list its least size, four batches: 1 MiB at most.
+ *
+ * kcompactd looks twice a second whether free memory is in pieces, and wakes an idle kernel for
+ * it. It would act when the pieces are most of the zone. The zone here is as large as the host's
+ * memory and most of it is whole blocks that nobody used, so it never would. Compaction for an
+ * allocation that finds no block of its size does not need this.
+ */
+static const char hosted_defaults[] __initconst =
+	"sysctl.vm.percpu_pagelist_high_fraction=1048576 sysctl.vm.compaction_proactiveness=0 ";
+
 void __init setup_arch(char **command_line)
 {
 	unsigned long max_zone_pfn[MAX_NR_ZONES] = { 0 };
@@ -261,7 +278,9 @@ asmlinkage __visible void __init hosted_begin(const struct hosted_host *host)
 	host->fault_continue((unsigned long)hosted_try_begin, (unsigned long)hosted_try_end,
 			     (unsigned long)hosted_try_failed);
 
-	if (strscpy(boot_command_line, host->command_line, COMMAND_LINE_SIZE) < 0)
+	/* The defaults first: a setting the host's line gives as well is the one that counts. */
+	if (strscpy(boot_command_line, hosted_defaults, COMMAND_LINE_SIZE) < 0 ||
+	    strlcat(boot_command_line, host->command_line, COMMAND_LINE_SIZE) >= COMMAND_LINE_SIZE)
 		host->print(cut, sizeof(cut) - 1);
 
 	start_kernel();
