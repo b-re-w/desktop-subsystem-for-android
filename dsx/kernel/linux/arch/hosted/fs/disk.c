@@ -42,26 +42,23 @@
 #include <linux/err.h>
 #include <linux/init.h>
 #include <linux/iomap.h>
-#include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/unaligned.h>
-#include <linux/xarray.h>
 
 #include <asm/host.h>
 
 #include "dax-offsets.h"
+#include "pieces.h"
 #include "places.h"
 
 struct disk {
-	/* The host's number for the open file, and how many whole pages the file has. */
+	/* The host's number for the open file. */
 	unsigned long open;
-	unsigned long pages;
-	/* The place of each piece that is shown, by the piece's number in the file. */
-	struct xarray pieces;
-	struct mutex showing;
+	/* Its pages, for a disk that is only read. */
+	struct pieces pieces;
 	/* The keys of every page (data, tweaks), NULL for a disk the host has no key for. */
 	struct crypto_aes_ctx *cipher;
 	/* The block device's name, for what the kernel's log says of it. */
@@ -72,78 +69,12 @@ struct disk {
 #define BOUNCE_ORDER	4
 #define BOUNCE_SIZE	(PAGE_SIZE << BOUNCE_ORDER)
 
-/* Has the host show piece `number`, and returns its place, or an error. */
-static long piece_show(struct disk *disk, unsigned long number)
-{
-	long place = place_take();
-	long shown;
-	int error;
-
-	if (place < 0) {
-		pr_err_ratelimited("%s: no place to show bytes %lu to %lu of its file in: %ld\n",
-				   disk->name, number << PIECE_SHIFT, (number + 1) << PIECE_SHIFT,
-				   place);
-		return place;
-	}
-	shown = hosted_host->file_show(disk->open, (unsigned long)disk, number << PIECE_SHIFT,
-				       place_at(place), false);
-	if (shown <= 0) {
-		pr_err_ratelimited("%s: the host does not show bytes %lu to %lu of its file: %ld\n",
-				   disk->name, number << PIECE_SHIFT, (number + 1) << PIECE_SHIFT,
-				   shown);
-		place_give(place);
-		return shown ?: -EIO;
-	}
-	error = -EIO;
-	/* Less than the file had when the kernel started: somebody else made it shorter. */
-	if (shown >> PAGE_SHIFT >= min(PIECE_PAGES, disk->pages - number * PIECE_PAGES))
-		error = xa_err(xa_store(&disk->pieces, number, xa_mk_value(place), GFP_NOFS));
-	else
-		pr_err_ratelimited("%s: the host shows %ld bytes from byte %lu of its file, fewer than the disk has there\n",
-				   disk->name, shown, number << PIECE_SHIFT);
-	if (error) {
-		hosted_host->file_hide(place_at(place));
-		place_give(place);
-		return error;
-	}
-	return place;
-}
-
-static long piece_place(struct disk *disk, unsigned long number)
-{
-	void *entry = xa_load(&disk->pieces, number);
-	long place;
-
-	if (entry)
-		return xa_to_value(entry);
-	mutex_lock(&disk->showing);
-	entry = xa_load(&disk->pieces, number);
-	place = entry ? xa_to_value(entry) : piece_show(disk, number);
-	mutex_unlock(&disk->showing);
-	return place;
-}
-
 static long disk_direct_access(struct dax_device *dax, pgoff_t page, long count,
 			       enum dax_access_mode mode, void **address, unsigned long *pfn)
 {
 	struct disk *disk = dax_get_private(dax);
-	unsigned long within = page % PIECE_PAGES;
-	unsigned long at;
-	long place;
 
-	if (!disk)
-		return -ENXIO;
-	if (page >= disk->pages)
-		return -ERANGE;
-	place = piece_place(disk, page / PIECE_PAGES);
-	if (place < 0)
-		return place;
-	at = place_at(place) + (within << PAGE_SHIFT);
-	if (address)
-		*address = __va(at);
-	if (pfn)
-		*pfn = at >> PAGE_SHIFT;
-	return min(PIECE_PAGES - within, disk->pages - page);
+	return disk ? pieces_access(&disk->pieces, page, address, pfn) : -ENXIO;
 }
 
 /*
@@ -466,15 +397,13 @@ static int __init disk_add(struct device *parent, const char *name, const char *
 	disk = kzalloc(sizeof(*disk), GFP_KERNEL);
 	if (!disk)
 		return -ENOMEM;
-	xa_init(&disk->pieces);
-	mutex_init(&disk->showing);
 	strscpy(disk->name, name, DISK_NAME_LEN);
 	error = file_find(path,
 			  writable ? HOSTED_READ | HOSTED_WRITE | HOSTED_DIRECT : HOSTED_READ, &about,
 			  &disk->open);
 	if (error)
 		goto free;
-	disk->pages = about.size >> PAGE_SHIFT;
+	pieces_start(&disk->pieces, disk->open, about.size >> PAGE_SHIFT, disk->name);
 	if (writable) {
 		disk->cipher = disk_cipher(name);
 		if (IS_ERR(disk->cipher)) {
@@ -507,7 +436,7 @@ static int __init disk_add(struct device *parent, const char *name, const char *
 	gendisk->private_data = disk;
 	strscpy(gendisk->disk_name, name, DISK_NAME_LEN);
 	/* What is left after the last whole page is no part of the disk. */
-	set_capacity(gendisk, disk->pages << (PAGE_SHIFT - SECTOR_SHIFT));
+	set_capacity(gendisk, disk->pieces.pages << (PAGE_SHIFT - SECTOR_SHIFT));
 	set_disk_ro(gendisk, !writable);
 	if (dax) {
 		error = dax_add_host(dax, gendisk);

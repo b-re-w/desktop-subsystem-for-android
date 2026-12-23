@@ -248,8 +248,10 @@
  * mounted through a loop device and uses the host's own pages, as /proc/mounts says. Two of its
  * files hold the numbers of the disk's long file, so the disk keeps the pages of all three once,
  * and each is found right while both are mapped. The same ext4 in a file with holes, which are no
- * pages of the host's, is mounted without them and read as right. Without the disk it passes over
- * the check.
+ * pages of the host's, is mounted without them and read as right. So is an EROFS there, with them.
+ * Copies of the ext4 and the EROFS in files of /data are mounted with the host's pages too, and a
+ * copy in a folder of /data that is encrypted without them. Without the disk it passes over the
+ * check, and without /data over its part.
  *
  * Then it checks what the kernel's memory manager starts with: 57. the lists of free pages that
  * each processor keeps have their least size, and no thread looks for memory to compact by itself.
@@ -4658,6 +4660,45 @@ render_done:
 	movl	$1, %r14d
 	movl	$1, %ebp
 	call	inner_right
+	leaq	image_type(%rip), %rax
+	movq	%rax, inner_type_at(%rip)
+	leaq	erofs_path(%rip), %rdi
+	movl	$2, %r14d
+	movl	$2, %ebp
+	call	inner_right
+	/* The same two in files of /data, which are the host's own as they are. */
+	leaq	data_root(%rip), %rdi
+	movl	$2, %eax		/* open */
+	movl	$O_DIRECTORY, %esi
+	syscall
+	testq	%rax, %rax
+	js	5f
+	movq	%rax, %rdi
+	movl	$3, %eax		/* close */
+	syscall
+	leaq	erofs_path(%rip), %rsi
+	leaq	data_erofs_path(%rip), %rdi
+	movl	$3, %r14d
+	movl	$2, %ebp
+	call	copy_right
+	leaq	inner_type(%rip), %rax
+	movq	%rax, inner_type_at(%rip)
+	leaq	payload_path(%rip), %rsi
+	leaq	data_payload_path(%rip), %rdi
+	movl	$4, %r14d
+	movl	$2, %ebp
+	call	copy_right
+	/* And in the folder that is encrypted: what is in there is no page of the host's. */
+	leaq	payload_path(%rip), %rsi
+	leaq	secret_payload_path(%rip), %rdi
+	movl	$5, %r14d
+	movl	$1, %ebp
+	call	copy_right
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	data_shown_line(%rip), %rsi
+	movl	$(data_shown_line_end - data_shown_line), %edx
+	syscall
 5:
 
 	/* 57. */
@@ -4747,7 +4788,50 @@ setting_is:
 	ret
 
 /*
- * Mounts the ext4 in the file named at rdi through loop device r14, and checks its two files. ebp
+ * Copies the file named at rsi to a new one named at rdi, has inner_right check the copy, and
+ * takes it away.
+ */
+copy_right:
+	pushq	%rdi
+	pushq	%rsi
+	call	open_new
+	popq	%rdi
+	movl	$140, %ebx
+	js	check_failed
+	movl	$2, %eax		/* open, to read */
+	xorl	%esi, %esi
+	syscall
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r13
+1:	movl	$40, %eax		/* sendfile, until nothing is left */
+	movq	%r12, %rdi
+	movq	%r13, %rsi
+	xorl	%edx, %edx
+	movl	$0x100000, %r10d
+	syscall
+	testq	%rax, %rax
+	js	check_failed
+	jnz	1b
+	movl	$3, %eax		/* close */
+	movq	%r13, %rdi
+	syscall
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movq	(%rsp), %rdi
+	call	inner_right
+	popq	%rdi
+	movl	$87, %eax		/* unlink */
+	syscall
+	movl	$141, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	ret
+
+/*
+ * Mounts what is in the file named at rdi, of the type inner_type_at says, through loop device
+ * r14, and checks its two files. ebp
  * mounts are to use the host's pages by then. Ends the program when something is not right.
  */
 inner_right:
@@ -4814,7 +4898,7 @@ inner_right:
 	movl	$165, %eax		/* mount */
 	leaq	inner_disk(%rip), %rdi
 	leaq	inner_dir(%rip), %rsi
-	leaq	inner_type(%rip), %rdx
+	movq	inner_type_at(%rip), %rdx
 	movl	$MS_RDONLY, %r10d
 	xorl	%r8d, %r8d
 	syscall
@@ -9386,11 +9470,24 @@ payload_path:
 	.asciz	"/image/payload.img"
 holes_path:
 	.asciz	"/image/holes.img"
+erofs_path:
+	.asciz	"/image/payload.erofs"
+data_payload_path:
+	.asciz	"/data/payload.img"
+data_erofs_path:
+	.asciz	"/data/payload.erofs"
+secret_payload_path:
+	.asciz	"/data/the-thirty-ninth-checks-folder/payload.img"
+data_shown_line:
+	.ascii	"init: file systems in files of /data have the host's pages\n"
+data_shown_line_end:
 inner_numbers:
 	.asciz	"/inner/numbers.txt"
 inner_again:
 	.asciz	"/inner/again.txt"
 	.balign	8
+inner_type_at:
+	.quad	inner_type
 inner_config:
 	.long	0, PAGE				/* the file, and the device's block */
 	.quad	0, 0, 0, PAGE, 0		/* where in the file it begins */

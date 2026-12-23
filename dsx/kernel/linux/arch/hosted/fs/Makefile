@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 obj-y := folder.o pages.o places.o
-obj-$(CONFIG_HOSTED_DISK) += disk.o
+obj-$(CONFIG_HOSTED_DISK) += disk.o pieces.o
 obj-$(CONFIG_HOSTED_DATA) += data.o
 
 # Numbers that only one of the kernel's own files knows, as asm-offsets.h has them.
@@ -11,7 +11,7 @@ $(obj)/dax-offsets.h: $(obj)/dax-offsets.s FORCE
 targets += dax-offsets.s
 
 ifeq ($(CONFIG_BLK_DEV_LOOP)$(CONFIG_EROFS_FS)$(CONFIG_EXT4_FS),yyy)
-obj-y += loop.o
+obj-y += loop.o checked.o
 $(obj)/loop.o: $(obj)/loop-offsets.h
 $(obj)/loop-offsets.h: $(obj)/loop-offsets.s FORCE
 	$(call filechk,offsets,__HOSTED_LOOP_OFFSETS_H__)

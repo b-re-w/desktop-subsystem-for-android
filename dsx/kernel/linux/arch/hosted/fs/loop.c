@@ -2,18 +2,28 @@
 /*
  * File systems in a file that is the host's own pages.
  *
- * Android keeps parts of its system (APEXes) as an ext4 each, in a file of a disk that is a file
- * of the host (disk.c), and mounts them through loop devices. The pages of the outer file are the
- * host's. A loop device is a disk like any other to the kernel though, which would read each page
- * of the inner files into memory of its own: a second copy of what the host has already.
+ * Android keeps parts of its system in files that hold a file system each: its APEXes, an ext4
+ * or an EROFS, mounted through loop devices, and the packages of DSA's, an EROFS mounted from the
+ * file itself. The kernel would read each page of the files in there into memory of its own: a
+ * second copy of what the host has already.
  *
- * So an ext4 that is mounted to be read only from such a loop device gets the outer file's pages
- * themselves (DAX): each page of the loop device is a page of the outer file, whose place on its
- * own disk the outer file system says, and that disk shows it. The loop device still reads what
- * the file system keeps to know its files.
+ * So such a file system, mounted to be read only, gets the pages of the outer file themselves
+ * (DAX). The outer file is one of two kinds:
  *
- * The outer file has to have every page: a hole in it is no page of the host's, and a file system
- * in such a file is mounted as ever.
+ * - A file on a disk that is a file of the host (disk.c), in an EROFS that uses that disk's pages.
+ *   Each page of the outer file is a page of that disk, whose place the EROFS says.
+ * - A file of hosted_data (data.c) that is not encrypted, as Android's updated APEXes and those it
+ *   unpacked are. What it holds is in a file of the host as it is, which is shown a piece at a
+ *   time (pieces.c). Nobody may write the outer file for as long as it is mounted. What an
+ *   encrypted file holds is decrypted in no cache of the host's, so a file system in one is
+ *   mounted as ever.
+ *
+ * Between the loop device and the file system there may be a disk of dm-verity, as Android has it
+ * for an APEX that was not in its image: each page is checked as it is used first (checked.c).
+ * What the file system keeps to know its files is still read through the devices.
+ *
+ * The outer file has to have every page: a hole in it is no page of the host's. A file system
+ * whose pages are not the host's is mounted as ever, and the kernel's log says so, with why.
  */
 
 #define pr_fmt(fmt) "hosted_loop: " fmt
@@ -41,23 +51,35 @@
 #undef test_opt
 #include <../fs/ext4/ext4.h>
 
+#include <asm/host.h>
+
+#include "checked.h"
+#include "data.h"
 #include "loop-offsets.h"
+#include "pieces.h"
+#include "places.h"
 
 typedef int (*fill_super_t)(struct super_block *sb, struct fs_context *fc);
 
-/* A loop device whose file's pages a mount uses. */
+/* A file whose pages a mount uses, as those of a disk. */
 struct shown {
 	struct list_head list;
+	/* The disk that is mounted, NULL for a file that is mounted itself. */
 	struct block_device *bdev;
 	/* What the file system asks for the pages, and the file they are in, held open. */
 	struct dax_device *dax;
 	struct file *file;
-	/* The file's first page that is the loop device's, and how many are. */
+	/* The file's first page that is the disk's, and how many are. */
 	pgoff_t first;
 	pgoff_t pages;
-	/* The disk of the file's file system, and the page of it that this begins at. */
+	/* What checks each page before its first use, NULL when nothing does. */
+	struct checked *checked;
+	/* In an EROFS: the disk of the file's file system, and the page of it that begins it. */
 	struct dax_device *outer;
 	pgoff_t outer_first;
+	/* In hosted_data: the pages of the host's file, which nobody may write meanwhile. */
+	struct pieces pieces;
+	bool in_data;
 };
 
 static LIST_HEAD(all_shown);
@@ -71,6 +93,12 @@ void __real_fs_put_dax(struct dax_device *dax, void *holder);
 void __wrap_fs_put_dax(struct dax_device *dax, void *holder);
 int __real_get_tree_bdev(struct fs_context *fc, fill_super_t fill_super);
 int __wrap_get_tree_bdev(struct fs_context *fc, fill_super_t fill_super);
+int __real_get_tree_bdev_flags(struct fs_context *fc, fill_super_t fill_super,
+			       unsigned int flags);
+int __wrap_get_tree_bdev_flags(struct fs_context *fc, fill_super_t fill_super,
+			       unsigned int flags);
+int __real_get_tree_nodev(struct fs_context *fc, fill_super_t fill_super);
+int __wrap_get_tree_nodev(struct fs_context *fc, fill_super_t fill_super);
 
 /* Which page of the outer disk page `page` of the file is, or 0, which is never a file's. */
 static pgoff_t outer_page(struct shown *shown, pgoff_t page)
@@ -80,18 +108,13 @@ static pgoff_t outer_page(struct shown *shown, pgoff_t page)
 	return bmap(file_inode(shown->file), &block) ? 0 : block;
 }
 
-static long shown_direct_access(struct dax_device *dax, pgoff_t page, long count,
-				enum dax_access_mode mode, void **address, unsigned long *pfn)
+/* Where page `page` of the outer file is on its disk, and how many from it on are there. */
+static long outer_access(struct shown *shown, pgoff_t page, long count, enum dax_access_mode mode,
+			 void **address, unsigned long *pfn)
 {
-	struct shown *shown = dax_get_private(dax);
+	pgoff_t at = outer_page(shown, page);
 	long there, together = 1;
-	pgoff_t at;
 
-	if (!shown)
-		return -ENXIO;
-	if (page >= shown->pages)
-		return -ERANGE;
-	at = outer_page(shown, page);
 	if (!at)
 		return -EIO;
 	there = dax_direct_access(shown->outer, shown->outer_first + at, count, mode, address,
@@ -99,10 +122,35 @@ static long shown_direct_access(struct dax_device *dax, pgoff_t page, long count
 	if (there <= 0)
 		return there ?: -EIO;
 	/* Pages that follow each other in the file may be anywhere on the disk. */
-	there = min3(there, count, (long)(shown->pages - page));
+	there = min(there, count);
 	while (together < there && outer_page(shown, page + together) == at + together)
 		together++;
 	return together;
+}
+
+static long shown_direct_access(struct dax_device *dax, pgoff_t page, long count,
+				enum dax_access_mode mode, void **address, unsigned long *pfn)
+{
+	struct shown *shown = dax_get_private(dax);
+	void *at;
+	long there;
+
+	if (!shown)
+		return -ENXIO;
+	if (page >= shown->pages)
+		return -ERANGE;
+	count = min_t(long, count, shown->pages - page);
+	there = shown->in_data ? pieces_access(&shown->pieces, shown->first + page, &at, pfn) :
+				 outer_access(shown, page, count, mode, &at, pfn);
+	if (there <= 0)
+		return there ?: -EIO;
+	there = min(there, count);
+	/* None goes to anybody that was not checked: a read is told of fewer when one is wrong. */
+	if (shown->checked)
+		there = checked_pages(shown->checked, page, at, there);
+	if (there > 0 && address)
+		*address = at;
+	return there;
 }
 
 static int shown_zero_page_range(struct dax_device *dax, pgoff_t page, size_t count)
@@ -123,6 +171,13 @@ static void shown_free(struct shown *shown)
 	}
 	if (shown->outer)
 		__real_fs_put_dax(shown->outer, NULL);
+	if (shown->in_data) {
+		pieces_end(&shown->pieces);
+		hosted_host->file_close(shown->pieces.open);
+		allow_write_access(shown->file);
+	}
+	if (shown->checked)
+		checked_close(shown->checked);
 	fput(shown->file);
 	kfree(shown);
 }
@@ -134,7 +189,7 @@ static struct shown *shown_take(struct dax_device *dax, struct block_device *bde
 
 	spin_lock(&shown_lock);
 	list_for_each_entry(shown, &all_shown, list) {
-		if (shown->dax != dax && shown->bdev != bdev)
+		if (dax ? shown->dax != dax : shown->bdev != bdev)
 			continue;
 		list_del(&shown->list);
 		spin_unlock(&shown_lock);
@@ -167,10 +222,10 @@ static struct file *loop_file(struct block_device *bdev, loff_t *offset)
 }
 
 /*
- * Whether the pages of `file` are the host's: its file system is an EROFS on one disk, to which
- * it says where they are, and none of them changes.
+ * Whether `file` is one of an EROFS on one disk that has the disk's own pages: the EROFS says where
+ * they are, and none of them changes.
  */
-static bool file_is_shown(struct file *file)
+static bool file_is_outer(struct file *file)
 {
 	struct inode *inode = file_inode(file);
 	struct super_block *sb = inode->i_sb;
@@ -179,54 +234,126 @@ static bool file_is_shown(struct file *file)
 	       sb->s_bdev && sb->s_blocksize == PAGE_SIZE && !EROFS_SB(sb)->devs->extra_devices;
 }
 
-/* Whether the ext4 on `bdev` can have its files' pages from a device: it has to say itself. */
-static bool ext4_can_show(struct block_device *bdev)
+/*
+ * Whether the file system that begins at byte `offset` of `file`, an EROFS or an ext4, can have
+ * its files' pages from a device: it has to say itself.
+ */
+static bool can_show(struct file *file, loff_t offset, bool erofs, const char **why)
 {
-	struct folio *folio = read_mapping_folio(bdev->bd_mapping, 0, NULL);
-	const struct ext4_super_block *super;
-	bool can;
+	union {
+		struct erofs_super_block erofs;
+		struct ext4_super_block ext4;
+	} *super = kmalloc(sizeof(*super), GFP_KERNEL);
+	bool can = false;
 
-	if (IS_ERR(folio))
+	BUILD_BUG_ON(EROFS_SUPER_OFFSET != SZ_1K);
+	*why = "its first bytes could not be read";
+	if (!super)
 		return false;
-	super = folio_address(folio) + SZ_1K;
-	can = super->s_magic == cpu_to_le16(EXT4_SUPER_MAGIC) &&
-	      le32_to_cpu(super->s_log_block_size) == PAGE_SHIFT - EXT4_MIN_BLOCK_LOG_SIZE &&
-	      !(super->s_feature_incompat & cpu_to_le32(EXT4_FEATURE_INCOMPAT_INLINE_DATA));
-	folio_put(folio);
+	offset += SZ_1K;
+	if (kernel_read(file, super, sizeof(*super), &offset) == sizeof(*super)) {
+		*why = "its blocks are not pages, or it keeps small files inside its own records";
+		if (erofs)
+			can = super->erofs.magic == cpu_to_le32(EROFS_SUPER_MAGIC_V1) &&
+			      super->erofs.blkszbits == PAGE_SHIFT;
+		else
+			can = super->ext4.s_magic == cpu_to_le16(EXT4_SUPER_MAGIC) &&
+			      le32_to_cpu(super->ext4.s_log_block_size) ==
+				      PAGE_SHIFT - EXT4_MIN_BLOCK_LOG_SIZE &&
+			      !(super->ext4.s_feature_incompat &
+				cpu_to_le32(EXT4_FEATURE_INCOMPAT_INLINE_DATA));
+	}
+	kfree(super);
 	return can;
 }
 
-/* Has the pages of `bdev` shown to who mounts it, if they are the host's. */
-static bool shown_make(struct block_device *bdev)
+/* Has the pages of the outer file be there for `shown`, from the kind of file it is. */
+static bool shown_find(struct shown *shown, const char **why)
 {
-	loff_t offset, bytes = bdev_nr_bytes(bdev), hole;
-	struct shown *shown;
-	struct file *file;
+	struct file *file = shown->file;
+	loff_t end = (loff_t)(shown->first + shown->pages) << PAGE_SHIFT;
 	u64 start = 0;
+	long open;
 
-	file = loop_file(bdev, &offset);
-	if (!file)
+	if (file_is_outer(file)) {
+		if (vfs_llseek(file, (loff_t)shown->first << PAGE_SHIFT, SEEK_HOLE) < end) {
+			*why = "the file it is in has holes";
+			return false;
+		}
+		*why = "the disk of the file it is in does not have the host's pages";
+		shown->outer = __real_fs_dax_get_by_bdev(file_inode(file)->i_sb->s_bdev, &start,
+							 NULL, NULL);
+		shown->outer_first = start >> PAGE_SHIFT;
+		return shown->outer;
+	}
+	if (!hosted_data_file(file)) {
+		*why = "the file it is in is compressed, or on no disk of the host's pages";
 		return false;
-	/* The bytes after a file's last whole page may be beside what the file system keeps. */
-	if (!file_is_shown(file) || !bytes || !PAGE_ALIGNED(offset) || !PAGE_ALIGNED(bytes) ||
-	    offset + bytes > round_down(i_size_read(file_inode(file)), PAGE_SIZE) ||
-	    !ext4_can_show(bdev))
-		goto put;
-	hole = vfs_llseek(file, offset, SEEK_HOLE);
-	if (hole < offset + bytes)
-		goto put;
+	}
+	*why = "this host shows no files";
+	if (!places_exist())
+		return false;
+	*why = "the file it is in may be written";
+	if (deny_write_access(file))
+		return false;
+	open = hosted_data_open_shown(file, end, why);
+	if (open < 0) {
+		allow_write_access(file);
+		return false;
+	}
+	pieces_start(&shown->pieces, open, shown->first + shown->pages, "a file of /data");
+	shown->in_data = true;
+	return true;
+}
+
+/*
+ * Has the pages of `bdev`, or of `file` with `bdev` NULL, shown to who mounts it, if they are the
+ * host's. NULL when they are not, with why in `why`.
+ */
+static struct shown *shown_make(struct block_device *bdev, struct file *file, bool erofs,
+				const char **why)
+{
+	struct block_device *behind = bdev;
+	loff_t offset = 0, bytes;
+	struct shown *shown;
+
+	*why = "there is no memory";
 	shown = kzalloc(sizeof(*shown), GFP_KERNEL);
 	if (!shown)
-		goto put;
+		return NULL;
 	shown->bdev = bdev;
-	shown->file = file;
+	if (bdev) {
+		shown->checked = checked_open(bdev, &behind, why);
+		if (IS_ERR(shown->checked)) {
+			kfree(shown);
+			return NULL;
+		}
+		*why = "it is on a disk that is no file";
+		shown->file = loop_file(behind, &offset);
+		bytes = bdev_nr_bytes(bdev);
+	} else {
+		/* An opened file of its own, as loop_file() has it. */
+		shown->file = dentry_open(&file->f_path, O_RDONLY | O_LARGEFILE, file->f_cred);
+		if (IS_ERR(shown->file))
+			shown->file = NULL;
+		*why = "the file it is in could not be opened again";
+		bytes = round_down(i_size_read(file_inode(file)), PAGE_SIZE);
+	}
+	if (!shown->file) {
+		if (shown->checked)
+			checked_close(shown->checked);
+		kfree(shown);
+		return NULL;
+	}
 	shown->first = offset >> PAGE_SHIFT;
 	shown->pages = bytes >> PAGE_SHIFT;
-	shown->outer = __real_fs_dax_get_by_bdev(file_inode(file)->i_sb->s_bdev, &start, NULL,
-						 NULL);
-	if (!shown->outer)
+	*why = "it does not begin and end at pages of the file it is in";
+	/* The bytes after a file's last whole page may be beside what the file system keeps. */
+	if (!bytes || !PAGE_ALIGNED(offset) || !PAGE_ALIGNED(bytes) ||
+	    offset + bytes > round_down(i_size_read(file_inode(shown->file)), PAGE_SIZE) ||
+	    !can_show(shown->file, offset, erofs, why) || !shown_find(shown, why))
 		goto free;
-	shown->outer_first = start >> PAGE_SHIFT;
+	*why = "there is no memory";
 	shown->dax = alloc_dax(shown, &shown_operations);
 	if (IS_ERR(shown->dax)) {
 		shown->dax = NULL;
@@ -235,48 +362,118 @@ static bool shown_make(struct block_device *bdev)
 	spin_lock(&shown_lock);
 	list_add(&shown->list, &all_shown);
 	spin_unlock(&shown_lock);
-	return true;
+	return shown;
 free:
 	shown_free(shown);
-	return false;
-put:
-	fput(file);
-	return false;
+	return NULL;
 }
 
-/* What ext4 fills a super block with, always the same: learnt as it first mounts. */
+/* What each file system fills a super block with, always the same: learnt as it first mounts. */
 static fill_super_t ext4_fill;
+static fill_super_t erofs_fill;
+
+/* Says of a mount that the kernel keeps pages of its files in memory of its own, and why. */
+static void say_kept(struct fs_context *fc, const char *what, const char *why)
+{
+	pr_info("the kernel keeps a copy of what is read of %s in the %s of %s: %s\n", what,
+		fc->fs_type->name, fc->source ?: "no name", why);
+}
 
 /*
  * Mounts an ext4 for the first time, whose disk is open by now. When the disk's pages are the
  * host's, it is mounted as if its options had said to use them.
  */
-static int fill_shown(struct super_block *sb, struct fs_context *fc)
+static int fill_ext4(struct super_block *sb, struct fs_context *fc)
 {
-	bool made = shown_make(sb->s_bdev);
+	const char *why = "its options do not ask for the host's pages";
+	struct shown *shown = NULL;
+	bool made;
 	int error = 0;
 
+	if (!blk_queue_dax(sb->s_bdev->bd_disk->queue))
+		shown = shown_make(sb->s_bdev, NULL, false, &why);
+	made = shown;
 	if (made)
 		error = vfs_parse_fs_string(fc, "dax", "always");
 	if (!error)
 		error = READ_ONCE(ext4_fill)(sb, fc);
 	/* Who mounted it gave it back already if it had taken it. */
 	if (made && error) {
-		struct shown *shown = shown_take(NULL, sb->s_bdev);
-
+		shown = shown_take(NULL, sb->s_bdev);
 		if (shown)
 			shown_free(shown);
 	}
+	if (!error && !(EXT4_SB(sb)->s_mount_opt & EXT4_MOUNT_DAX_ALWAYS))
+		say_kept(fc, "the files", made ? "it does not take the host's pages" : why);
 	return error;
 }
 
-/* Every file system on one disk is mounted through this (--wrap in the Makefile). */
+/*
+ * As fill_ext4(), an EROFS, on a disk or in a file that is mounted itself. One in a file is not
+ * asked for a disk's pages, so they are put where it looks for them. Either way it gives them back
+ * as its mount ends, or fails.
+ */
+static int fill_erofs(struct super_block *sb, struct fs_context *fc)
+{
+	const char *why = "its options do not ask for the host's pages";
+	struct erofs_sb_info *sbi = EROFS_SB(sb);
+	struct shown *shown = NULL;
+	bool made;
+	int error;
+
+	if (sbi->opt.mount_opt & EROFS_MOUNT_DAX_NEVER)
+		why = "its options ask for that";
+	else if (!sb->s_bdev && sbi->dif0.file)
+		shown = shown_make(NULL, sbi->dif0.file, true, &why);
+	else if (sb->s_bdev && !blk_queue_dax(sb->s_bdev->bd_disk->queue))
+		shown = shown_make(sb->s_bdev, NULL, true, &why);
+	made = shown;
+	if (made) {
+		sbi->opt.mount_opt |= EROFS_MOUNT_DAX_ALWAYS;
+		if (!sb->s_bdev)
+			sbi->dif0.dax_dev = shown->dax;
+	}
+	error = READ_ONCE(erofs_fill)(sb, fc);
+	if (error) {
+		/* Not taken yet: nobody else gives it back. */
+		if (made && !sbi->dif0.dax_dev) {
+			shown = shown_take(NULL, sb->s_bdev);
+			if (shown)
+				shown_free(shown);
+		}
+		return error;
+	}
+	if (!(sbi->opt.mount_opt & EROFS_MOUNT_DAX_ALWAYS))
+		say_kept(fc, "the files", made ? "it does not take the host's pages" : why);
+	else if (sbi->available_compr_algs || erofs_sb_has_zero_padding(sbi))
+		say_kept(fc, "the compressed files", "the host has no pages of what they hold");
+	return 0;
+}
+
+/* Every file system on one disk is mounted through one of these (--wrap in the Makefile). */
 int __wrap_get_tree_bdev(struct fs_context *fc, fill_super_t fill_super)
 {
 	if (!(fc->sb_flags & SB_RDONLY) || strcmp(fc->fs_type->name, "ext4"))
 		return __real_get_tree_bdev(fc, fill_super);
 	WRITE_ONCE(ext4_fill, fill_super);
-	return __real_get_tree_bdev(fc, fill_shown);
+	return __real_get_tree_bdev(fc, fill_ext4);
+}
+
+int __wrap_get_tree_bdev_flags(struct fs_context *fc, fill_super_t fill_super, unsigned int flags)
+{
+	if (strcmp(fc->fs_type->name, "erofs"))
+		return __real_get_tree_bdev_flags(fc, fill_super, flags);
+	WRITE_ONCE(erofs_fill, fill_super);
+	return __real_get_tree_bdev_flags(fc, fill_erofs, flags);
+}
+
+/* An EROFS that is mounted from a file. */
+int __wrap_get_tree_nodev(struct fs_context *fc, fill_super_t fill_super)
+{
+	if (strcmp(fc->fs_type->name, "erofs"))
+		return __real_get_tree_nodev(fc, fill_super);
+	WRITE_ONCE(erofs_fill, fill_super);
+	return __real_get_tree_nodev(fc, fill_erofs);
 }
 
 struct dax_device *__wrap_fs_dax_get_by_bdev(struct block_device *bdev, u64 *start, void *holder,

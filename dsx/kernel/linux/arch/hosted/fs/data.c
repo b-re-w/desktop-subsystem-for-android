@@ -83,6 +83,8 @@
 #include <asm/own.h>
 #include <asm/page.h>
 
+#include "data.h"
+
 /* What the file's key is, and the call that encrypts and decrypts with it. */
 #include "../../../fs/crypto/fscrypt_private.h"
 /* What the ext4's own mount is called, for where this one is said to be. */
@@ -1361,6 +1363,56 @@ static const struct address_space_operations data_aops = {
 	.dirty_folio	= filemap_dirty_folio,
 	.migrate_folio	= filemap_migrate_folio,
 };
+
+/* -------- a file whose pages are shown -------- */
+
+bool hosted_data_file(struct file *file)
+{
+	return S_ISREG(file_inode(file)->i_mode) && file->f_mapping->a_ops == &data_aops;
+}
+
+/*
+ * A file that is not encrypted is in the host's file as it is, so the host's cache may have it as
+ * it has any file's. What an encrypted one holds, decrypted, may be in no cache of the host's.
+ */
+long hosted_data_open_shown(struct file *file, loff_t length, const char **why)
+{
+	struct inode *inode = file_inode(file);
+	struct data_fs *fs = FS(inode->i_sb);
+	struct hosted_about about;
+	char path[PATH_ROOM];
+	unsigned long open;
+	long answer;
+	int room;
+
+	if (IS_ENCRYPTED(DI(inode)->lower)) {
+		*why = "the file they are in is encrypted, and what it holds may be decrypted in no cache of the host's";
+		return -EPERM;
+	}
+	if (IS_VERITY(inode)) {
+		*why = "fs-verity checks each page that is read of the file they are in";
+		return -EPERM;
+	}
+	/* What was written before goes to the host's file first. */
+	answer = vfs_fsync(file, 0);
+	if (answer) {
+		*why = "the file they are in could not be written to the host's disk";
+		return answer;
+	}
+	*why = "the host does not open the file they are in";
+	room = data_path(fs, inode->i_ino, path, sizeof(path));
+	if (room >= sizeof(path))
+		return -ENAMETOOLONG;
+	answer = hosted_host->file_open(fs->folder, path, room, HOSTED_READ, &about, &open);
+	if (answer)
+		return answer;
+	if (about.size < length) {
+		hosted_host->file_close(open);
+		*why = "the host has not all of the file they are in";
+		return -ENODATA;
+	}
+	return open;
+}
 
 /* -------- files -------- */
 

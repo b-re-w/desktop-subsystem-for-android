@@ -6,7 +6,8 @@
 # An EROFS image as a guest's system has it for the host's pages to be its files': not
 # compressed, with the end of each file in a block of its own, and with equal pages kept once
 # (chunks of a page). Two of its files hold an ext4 a page into them, as Android's APEXes do:
-# payload.img has every page, and holes.img is the same file with its zeros left out. It needs
+# payload.img has every page, and holes.img is the same file with its zeros left out. A third,
+# payload.erofs, holds an EROFS with the same files in the same way. It needs
 # mkfs.erofs (erofs-utils), mkfs.ext4 (e2fsprogs) and cpio.
 #
 # The data's disk is an empty ext4 with what Android's /data has: encryption, fs-verity, names
@@ -27,7 +28,9 @@ truncate -s 4M "$files/ext4.img"
 mkfs.ext4 -q -F -b 4096 -m 0 -O ^has_journal,^orphan_file -d "$files/inner" "$files/ext4.img"
 { head -c 4096 /dev/zero; cat "$files/ext4.img"; } > "$files/payload.img"
 cp --sparse=always "$files/payload.img" "$files/holes.img"
-rm -r "$files/inner" "$files/ext4.img"
+mkfs.erofs -b4096 -Enoinline_data --chunksize=4096 -T0 --all-root "$files/inner.img" "$files/inner"
+{ head -c 4096 /dev/zero; cat "$files/inner.img"; } > "$files/payload.erofs"
+rm -r "$files/inner" "$files/inner.img" "$files/ext4.img"
 rm -f "$2"
 mkfs.erofs -b4096 -Enoinline_data --chunksize=4096 -T0 --all-root "$2" "$files"
 

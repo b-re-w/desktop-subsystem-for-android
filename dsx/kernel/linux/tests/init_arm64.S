@@ -256,8 +256,10 @@
  * mounted through a loop device and uses the host's own pages, as /proc/mounts says. Two of its
  * files hold the numbers of the disk's long file, so the disk keeps the pages of all three once,
  * and each is found right while both are mapped. The same ext4 in a file with holes, which are no
- * pages of the host's, is mounted without them and read as right. Without the disk it passes over
- * the check.
+ * pages of the host's, is mounted without them and read as right. So is an EROFS there, with them.
+ * Copies of the ext4 and the EROFS in files of /data are mounted with the host's pages too, and a
+ * copy in a folder of /data that is encrypted without them. Without the disk it passes over the
+ * check, and without /data over its part.
  *
  * Then it checks what the kernel's memory manager starts with: 57. the lists of free pages that
  * each processor keeps have their least size, and no thread looks for memory to compact by itself.
@@ -321,6 +323,7 @@
 .equ	SYS_writev, 66
 .equ	SYS_pread64, 67
 .equ	SYS_pwrite64, 68
+.equ	SYS_sendfile, 71
 .equ	SYS_ppoll, 73
 .equ	SYS_newfstatat, 79
 .equ	SYS_fstat, 80
@@ -8362,6 +8365,42 @@ render_done:
 	mov	x24, #1
 	mov	x26, #1
 	bl	inner_right
+	addr	x9, image_type
+	str_at	x9, inner_type_at
+	addr	x1, erofs_path
+	mov	x24, #2
+	mov	x26, #2
+	bl	inner_right
+	/* The same two in files of /data, which are the host's own as they are. */
+	mov	x0, #AT_FDCWD
+	addr	x1, data_root
+	mov	x2, #O_DIRECTORY
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, 5f
+	call_kernel close
+	addr	x1, erofs_path
+	addr	x0, data_erofs_path
+	mov	x24, #3
+	mov	x26, #2
+	bl	copy_right
+	addr	x9, inner_type
+	str_at	x9, inner_type_at
+	addr	x1, payload_path
+	addr	x0, data_payload_path
+	mov	x24, #4
+	mov	x26, #2
+	bl	copy_right
+	/* And in the folder that is encrypted: what is in there is no page of the host's. */
+	addr	x1, payload_path
+	addr	x0, secret_payload_path
+	mov	x24, #5
+	mov	x26, #1
+	bl	copy_right
+	mov	x0, #1
+	addr	x1, data_shown_line
+	ldr	x2, =(data_shown_line_end - data_shown_line)
+	call_kernel write
 5:
 
 	/* 57. */
@@ -8441,7 +8480,47 @@ setting_is:
 	ret
 
 /*
- * Mounts the ext4 in the file named at x1 through loop device x24, and checks its two files. x26
+ * Copies the file named at x1 to a new one named at x0, has inner_right check the copy, and takes
+ * it away.
+ */
+copy_right:
+	stp	x29, x30, [sp, #-32]!
+	stp	x0, x1, [sp, #16]
+	bl	open_new
+	mov	w19, #140
+	b.mi	check_failed
+	mov	x0, #AT_FDCWD
+	ldr	x1, [sp, #24]
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, check_failed
+	mov	x23, x0
+1:	mov	x0, x22			/* until nothing is left */
+	mov	x1, x23
+	mov	x2, #0
+	mov	x3, #0x100000
+	call_kernel sendfile
+	tbnz	x0, #63, check_failed
+	cbnz	x0, 1b
+	mov	x0, x23
+	call_kernel close
+	mov	x0, x22
+	call_kernel close
+	ldr	x1, [sp, #16]
+	bl	inner_right
+	mov	x0, #AT_FDCWD
+	ldr	x1, [sp, #16]
+	mov	x2, #0
+	call_kernel unlinkat
+	mov	w19, #141
+	cbnz	x0, check_failed
+	ldp	x29, x30, [sp], #32
+	ret
+
+/*
+ * Mounts what is in the file named at x1, of the type inner_type_at says, through loop device
+ * x24, and checks its two files. x26
  * mounts are to use the host's pages by then. Ends the program when something is not right.
  */
 inner_right:
@@ -8503,7 +8582,7 @@ inner_right:
 	call_kernel mkdirat
 	addr	x0, inner_disk
 	addr	x1, inner_dir
-	addr	x2, inner_type
+	ldr_at	x2, inner_type_at
 	mov	x3, #MS_RDONLY
 	mov	x4, #0
 	call_kernel mount
@@ -9644,11 +9723,24 @@ payload_path:
 	.asciz	"/image/payload.img"
 holes_path:
 	.asciz	"/image/holes.img"
+erofs_path:
+	.asciz	"/image/payload.erofs"
+data_payload_path:
+	.asciz	"/data/payload.img"
+data_erofs_path:
+	.asciz	"/data/payload.erofs"
+secret_payload_path:
+	.asciz	"/data/the-thirty-ninth-checks-folder/payload.img"
+data_shown_line:
+	.ascii	"init: file systems in files of /data have the host's pages\n"
+data_shown_line_end:
 inner_numbers:
 	.asciz	"/inner/numbers.txt"
 inner_again:
 	.asciz	"/inner/again.txt"
 	.balign	8
+inner_type_at:
+	.quad	inner_type
 inner_config:
 	.long	0, PAGE				/* the file, and the device's block */
 	.quad	0, 0, 0, PAGE, 0		/* where in the file it begins */
