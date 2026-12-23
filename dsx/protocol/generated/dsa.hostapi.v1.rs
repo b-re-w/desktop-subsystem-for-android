@@ -1316,6 +1316,11 @@ pub struct AppAudioStream {
     pub volume: f32,
     #[prost(bool, tag = "5")]
     pub muted: bool,
+    /// The icon of the app's line in the host's volume mixer, as the host names an icon (on
+    /// Windows a program and its resource, "path,-id"). Only the service says it, and only to the
+    /// process that plays the guest's sound; empty when the app has none of its own.
+    #[prost(string, tag = "6")]
+    pub icon: ::prost::alloc::string::String,
 }
 /// The outputs of the caller's Android's sound, the whole list.
 #[derive(Clone, PartialEq, ::prost::Message)]
