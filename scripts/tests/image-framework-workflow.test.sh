@@ -23,6 +23,13 @@ grep -Fq 'args+=(--framework .scratch/framework)' <<<"$key" \
 grep -Eq '^ +\.scratch/agent \.scratch/framework$' <<<"$key" \
   || { echo "the image's cache key does not name the framework's files"; exit 1; }
 
+# Only a release made with its framework input off asks for the published framework; one that
+# should have the patched one and did not get it is refused.
+asks="$(grep -rn -- '--published-framework' "$repo_root/.github" || true)"
+[[ "$(wc -l <<<"$asks")" == 1 ]] && grep -Fq "release-image.yml" <<<"$asks" \
+  && grep -Fq "\${{ !inputs.framework && '--published-framework' || '' }}" <<<"$asks" \
+  || { echo "a workflow makes images without the patched framework: $asks"; exit 1; }
+
 # The script looks for the artifact the Framework build keeps, and stops when there is none.
 script="$repo_root/.github/scripts/framework/download-framework.sh"
 grep -Fq 'name: framework-${{ matrix.android }}-${{ matrix.arch }}-${{ steps.pins.outputs.version }}' \
