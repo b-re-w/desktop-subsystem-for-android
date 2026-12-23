@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+//! The place as a Unix socket that only the user's programs open. The other side of every
+//! connection is asked who it is, which the host answers.
+
+use super::Carries;
+use dsx_transport::stream::{
+    accept_when_ready, shut_down_both_ways, FramedConnection, RawStreamConnection, Readiness,
+    StreamSocket,
+};
+use dsx_transport::{Closer, Connection, Listener, TransportError};
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// One end of a connection.
+struct Socket(UnixStream);
+
+impl Read for Socket {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buffer)
+    }
+}
+
+impl Write for Socket {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl StreamSocket for Socket {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        self.0.set_read_timeout(timeout)
+    }
+
+    fn shutdown(&mut self) {
+        shut_down_both_ways(|how| self.0.shutdown(how));
+    }
+
+    fn try_clone(&self) -> io::Result<Socket> {
+        self.0.try_clone().map(Socket)
+    }
+}
+
+/// The user at the other end of `stream`.
+fn user_of(stream: &UnixStream) -> io::Result<libc::uid_t> {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: plain data; the call fills it, and is told its size.
+        let mut who: libc::ucred = unsafe { std::mem::zeroed() };
+        let mut length = size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: as above.
+        let told = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                std::ptr::from_mut(&mut who).cast(),
+                &mut length,
+            )
+        };
+        if told != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(who.uid)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let (mut user, mut group) = (0, 0);
+        // SAFETY: the call writes the two numbers.
+        if unsafe { libc::getpeereid(stream.as_raw_fd(), &mut user, &mut group) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(user)
+    }
+}
+
+/// Fails when the other end of `stream` is another user's program.
+fn of_this_user(stream: UnixStream) -> io::Result<UnixStream> {
+    // SAFETY: has no arguments and cannot fail.
+    if user_of(&stream)? != unsafe { libc::geteuid() } {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(stream)
+}
+
+/// Listens at a socket file, which goes when this is dropped.
+pub struct LinkListener {
+    listener: UnixListener,
+    place: PathBuf,
+    carries: Carries,
+    /// Written by the closer and never read, so that every wait after it ends too.
+    stop: (Arc<UnixStream>, UnixStream),
+}
+
+impl LinkListener {
+    /// Listens at `place`, a path no other program listens at. A file that a program left when
+    /// it ended is replaced.
+    pub fn bind(place: &str, carries: Carries) -> io::Result<LinkListener> {
+        let place = Path::new(place);
+        match std::fs::symlink_metadata(place) {
+            Ok(there) if there.file_type().is_socket() => match UnixStream::connect(place) {
+                Ok(_) => return Err(io::ErrorKind::AddrInUse.into()),
+                Err(_) => std::fs::remove_file(place)?,
+            },
+            Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let listener = UnixListener::bind(place)?;
+        std::fs::set_permissions(place, std::fs::Permissions::from_mode(0o600))?;
+        listener.set_nonblocking(true)?;
+        let (rings, hears) = UnixStream::pair()?;
+        Ok(LinkListener {
+            listener,
+            place: place.to_owned(),
+            carries,
+            stop: (Arc::new(rings), hears),
+        })
+    }
+}
+
+impl Drop for LinkListener {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.place);
+    }
+}
+
+fn readiness(stop: i32, listening: i32, timeout: Option<Duration>) -> io::Result<Readiness> {
+    let mut waits = [stop, listening].map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    let millis = timeout.map_or(-1, |left| {
+        left.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32
+    });
+    // SAFETY: two entries, which outlive the call.
+    if unsafe { libc::poll(waits.as_mut_ptr(), 2, millis) } < 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::Interrupted {
+            return Ok(Readiness::Ready);
+        }
+        return Err(error);
+    }
+    Ok(match waits.map(|wait| wait.revents != 0) {
+        [true, _] => Readiness::Closed,
+        [_, true] => Readiness::Ready,
+        _ => Readiness::TimedOut,
+    })
+}
+
+impl Listener for LinkListener {
+    fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
+        let (stop, listening) = (self.stop.1.as_raw_fd(), self.listener.as_raw_fd());
+        let stream = accept_when_ready(
+            timeout,
+            || of_this_user(self.listener.accept()?.0),
+            |left| readiness(stop, listening, left),
+        )?;
+        // macOS hands a connection the listener's own mode.
+        stream.set_nonblocking(false)?;
+        Ok(match self.carries {
+            Carries::Frames => Box::new(FramedConnection::new(Socket(stream))),
+            Carries::Bytes => Box::new(RawStreamConnection::new(Socket(stream))),
+        })
+    }
+
+    fn closer(&self) -> Closer {
+        let rings = Arc::clone(&self.stop.0);
+        Closer::new(move || {
+            let _ = (&*rings).write(&[1]);
+        })
+    }
+}
+
+/// Connects a program of the user to the place, which must be one of the user's own.
+pub fn connect(place: &str) -> io::Result<Box<dyn Connection>> {
+    let stream = of_this_user(UnixStream::connect(place)?)?;
+    Ok(Box::new(FramedConnection::new(Socket(stream))))
+}
