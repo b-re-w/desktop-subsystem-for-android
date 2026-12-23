@@ -85,6 +85,8 @@ static void hosted_irq_handle(unsigned long waiting, struct pt_regs *regs)
 		hosted_device_interrupt();
 	if (waiting & HOSTED_IRQ_GUEST)
 		hosted_guest_interrupt();
+	if (waiting & HOSTED_IRQ_CLOCK)
+		hosted_clock_interrupt();
 
 	set_irq_regs(before);
 	irq_exit();

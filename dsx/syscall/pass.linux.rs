@@ -4,8 +4,8 @@
 //! first instruction on: it lets the host's kernel carry out the calls the list sends there, and
 //! a call of the process's own host code, and has the host's kernel raise SIGSYS for every other
 //! call. A thread whose guest program adds a seccomp filter of its own, or that a debugger
-//! follows, gets one more ([`narrowing`]), which raises SIGSYS for the passed calls that must reach
-//! the guest's kernel on that thread after all. The host's kernel runs every filter a thread has,
+//! follows, or that is in a time namespace, gets one more ([`narrowing`]), which raises SIGSYS for
+//! the passed calls that must reach the guest's kernel on that thread after all. The host's kernel runs every filter a thread has,
 //! and SIGSYS wins over letting a call run.
 
 use super::{
@@ -264,8 +264,12 @@ pub fn filter(list: &List, processor: Processor, host: &Range<u64>) -> Result<Ve
 }
 
 /// The most instructions a filter of [`narrowing`] has: the check of the host's code, the load
-/// of the call's number, two for each call it may name, and the last answer.
-pub const NARROWING_MOST: usize = 2 * AT_LEAST_MOST + 2 + 2 * NARROWED_CALLS + 1;
+/// of the call's number, two for each call it may name, the checks of those that name a time, and
+/// the last answer.
+pub const NARROWING_MOST: usize = 2 * AT_LEAST_MOST + 2 + 2 * NARROWED_CALLS + MONOTONIC_MOST + 1;
+
+/// Room for the checks of the calls that name a time on the monotonic clock.
+const MONOTONIC_MOST: usize = 64;
 
 /// The most instructions [`at_least`] writes.
 const AT_LEAST_MOST: usize = 5;
@@ -298,6 +302,61 @@ impl Fixed<'_> {
         ));
     }
 
+    /// As the function [`test`] writes it: on to the instruction after it when `one` holds, to
+    /// the one at `fail` when not.
+    fn test(&mut self, one: &Test, fail: usize) {
+        let pass = self.len + test_len(one);
+        let load = |offset| Instruction::statement(bpf::LD | bpf::W | bpf::ABS, offset);
+        match one {
+            Test::In {
+                argument,
+                mask,
+                values,
+            } => {
+                self.put(load(argument_low(*argument)));
+                if *mask != u32::MAX {
+                    let and = bpf::ALU | bpf::AND | bpf::K;
+                    self.put(Instruction::statement(and, *mask));
+                }
+                for (index, value) in values.iter().enumerate() {
+                    let last = index + 1 == values.len();
+                    let no = if last { fail } else { self.len + 1 };
+                    self.jump(bpf::JEQ, *value, pass, no);
+                }
+            }
+            Test::Is { argument, value } => {
+                self.put(load(argument_low(*argument)));
+                self.jump(bpf::JEQ, *value as u32, self.len + 1, fail);
+                self.put(load(argument_high(*argument)));
+                self.jump(bpf::JEQ, (*value >> 32) as u32, pass, fail);
+            }
+            Test::IsNot { argument, value } => {
+                self.put(load(argument_low(*argument)));
+                self.jump(bpf::JEQ, *value as u32, self.len + 1, pass);
+                self.put(load(argument_high(*argument)));
+                self.jump(bpf::JEQ, (*value >> 32) as u32, fail, pass);
+            }
+        }
+    }
+
+    /// The call of number `number` raises SIGSYS when one of the lists of tests `when` holds
+    /// whole, and runs otherwise. The number is in the accumulator before, and still is for any
+    /// other call after.
+    fn trap_when(&mut self, number: u32, when: &[Vec<Test>]) {
+        let tests_len = |tests: &[Test]| tests.iter().map(test_len).sum::<usize>() + 1;
+        let len = when.iter().map(|tests| tests_len(tests)).sum::<usize>() + 1;
+        let body = self.len + 1;
+        self.jump(bpf::JEQ, number, body, body + len);
+        for tests in when {
+            let next = self.len + tests_len(tests);
+            for one in tests {
+                self.test(one, next);
+            }
+            self.put(Instruction::statement(bpf::RET | bpf::K, TRAP));
+        }
+        self.put(Instruction::statement(bpf::RET | bpf::K, VERDICT_ALLOW));
+    }
+
     /// As [`at_least`] writes it, with `yes` and `no` where the instructions it goes on to are.
     fn at_least(&mut self, value: u64, yes: usize, no: usize) {
         let (high, low) = ((value >> 32) as u32, value as u32);
@@ -315,6 +374,14 @@ impl Fixed<'_> {
     }
 }
 
+/// How many instructions [`Fixed::test`] writes for `one`.
+fn test_len(one: &Test) -> usize {
+    match one {
+        Test::In { mask, values, .. } => 1 + usize::from(*mask != u32::MAX) + values.len(),
+        Test::Is { .. } | Test::IsNot { .. } => 4,
+    }
+}
+
 /// How many instructions [`at_least`] writes for `value`.
 fn at_least_len(value: u64) -> usize {
     if value as u32 == 0 {
@@ -325,8 +392,9 @@ fn at_least_len(value: u64) -> usize {
 }
 
 /// The filter a thread gets on top of its first one when calls the list passes must reach the
-/// guest's kernel on that thread: those `narrowed` names raise SIGSYS, unless the host process's
-/// own code makes them. It is written into `into`, and is the start of it.
+/// guest's kernel on that thread: those `narrowed` names raise SIGSYS, and on a thread with a
+/// monotonic clock of its own ([`Narrowed::add_monotonic`]) those that name a time on it, unless
+/// the host process's own code makes them. It is written into `into`, and is the start of it.
 ///
 /// The trap writes it from its signal handler, so nothing here takes memory from the program's
 /// allocator.
@@ -355,6 +423,14 @@ pub fn narrowing<'a>(
             let trap = program.len + 1;
             program.jump(bpf::JEQ, number, trap, trap + 1);
             program.put(Instruction::statement(bpf::RET | bpf::K, TRAP));
+        }
+        for entry in (list.entries().iter()).filter(|_| narrowed.monotonic()) {
+            if let (Some(number), false) = (
+                entry.numbers[processor.column()],
+                entry.monotonic.is_empty(),
+            ) {
+                program.trap_when(number, &entry.monotonic);
+            }
         }
         program.put(Instruction::statement(bpf::RET | bpf::K, VERDICT_ALLOW));
     }
@@ -451,7 +527,22 @@ mod tests {
     /// What the filter answers a call `number` made with the address `ip` after its instruction,
     /// arguments all 0: a plain run of the few instructions the filters here are made of.
     fn run(program: &[Instruction], processor: Processor, number: u32, ip: u64) -> u32 {
+        run_with(program, processor, number, ip, &[0; 6])
+    }
+
+    /// As [`run`], with the call's arguments.
+    fn run_with(
+        program: &[Instruction],
+        processor: Processor,
+        number: u32,
+        ip: u64,
+        arguments: &[u64; 6],
+    ) -> u32 {
         let mut data = [0u32; 16];
+        for (index, argument) in arguments.iter().enumerate() {
+            data[(argument_low(index) / 4) as usize] = *argument as u32;
+            data[(argument_high(index) / 4) as usize] = (*argument >> 32) as u32;
+        }
         data[(NR / 4) as usize] = number;
         data[(ARCH / 4) as usize] = arch_word(processor);
         data[(IP_LOW / 4) as usize] = ip as u32;
@@ -525,6 +616,52 @@ mod tests {
         );
         assert_eq!(run(&program, Processor::X86_64, 39, host.end + 2), TRAP);
         assert_eq!(run(&program, Processor::X86_64, 39, host.start - 2), TRAP);
+    }
+
+    #[test]
+    fn fr49_in_a_time_namespace_only_the_calls_that_name_a_time_trap() {
+        let host = 0x7f12_3456_7000..0x7f12_3466_7000;
+        let guest = 0x1000_0000;
+        let list = List::first();
+        let mut narrowed = Narrowed::NONE;
+        narrowed.add_monotonic();
+        // A pointer whose low word alone is 0 is one all the same.
+        let (time, high) = (0x7fff_1234_5678, 0x5_0000_0000);
+        for processor in [Processor::X86_64, Processor::Arm64] {
+            let (futex, gettime) = match processor {
+                Processor::X86_64 => (202, 228),
+                Processor::Arm64 => (98, 113),
+            };
+            let (waitv, wake, wait) = (449, 454, 455);
+            let mut room = [Instruction::statement(0, 0); NARROWING_MOST];
+            let program = narrowing(&list, processor, &host, &narrowed, &mut room);
+            for (number, arguments, answer) in [
+                // FUTEX_WAIT_BITSET until a monotonic time, private or not.
+                (futex, [1, 9, 0, time, 0, 0], TRAP),
+                (futex, [1, 9 | 128, 0, high, 0, 0], TRAP),
+                // For ever, until a time of the wall clock, and for so long.
+                (futex, [1, 9, 0, 0, 0, 0], VERDICT_ALLOW),
+                (futex, [1, 9 | 256, 0, time, 0, 0], VERDICT_ALLOW),
+                (futex, [1, 0, 0, time, 0, 0], VERDICT_ALLOW),
+                // A wake, and a requeue, whose count is where a time would be.
+                (futex, [1, 1, 1, time, 0, 0], VERDICT_ALLOW),
+                (futex, [1, 4, 1, 1, 0, 0], VERDICT_ALLOW),
+                (waitv, [1, 1, 0, time, 1, 0], TRAP),
+                (waitv, [1, 1, 0, time, 0, 0], VERDICT_ALLOW),
+                (waitv, [1, 1, 0, 0, 1, 0], VERDICT_ALLOW),
+                (wait, [1, 0, 1, 2, time, 1], TRAP),
+                (wait, [1, 0, 1, 2, time, 0], VERDICT_ALLOW),
+                (wake, [1, 1, 1, time, 1, 1], VERDICT_ALLOW),
+                (gettime, [1, time, 0, 0, 0, 0], TRAP),
+                (gettime, [6, time, 0, 0, 0, 0], TRAP),
+                (gettime, [0, time, 0, 0, 0, 0], VERDICT_ALLOW),
+            ] {
+                let got = run_with(program, processor, number, guest, &arguments);
+                assert_eq!(got, answer, "{processor:?}: call {number} {arguments:?}");
+                let got = run_with(program, processor, number, host.start + 2, &arguments);
+                assert_eq!(got, VERDICT_ALLOW, "the host's own call {number}");
+            }
+        }
     }
 
     #[test]

@@ -218,6 +218,17 @@ pub enum Reply {
     /// kernel needs the host process to do for it, such as closing the host's descriptor of a
     /// guest descriptor that is gone. Only a host whose kernel is Linux sends it.
     Host(Call),
+    /// Make this futex call on the host from the process's own code and say [`Request::Done`]:
+    /// one the kernel took, whose word's waiters are in the host's queues. With `place` 6 it is
+    /// made as it is; otherwise its argument `place` points at a time of the process's own code,
+    /// `until`, in seconds and nanoseconds. A thread the kernel wants meanwhile
+    /// ([`crate::Stops::stop`]) leaves its wait, which has then failed with EINTR. Only a host
+    /// whose kernel is Linux sends it.
+    Wait {
+        call: Call,
+        place: u64,
+        until: [u64; 2],
+    },
     /// Take the host descriptor that comes next over the process's own socket, put it at
     /// `number`, and say [`Request::Done`]: the kernel passes a descriptor of the guest's to the
     /// host. Only a host whose kernel is Linux sends it.
@@ -225,10 +236,12 @@ pub enum Reply {
     /// Send these calls, which the list passes, to the kernel from now on, on this thread or on
     /// every thread of the process, and say [`Request::Done`]: the guest's own seccomp filter
     /// might not allow them, or a debugger follows the thread. `calls` is a bit for each call's
-    /// number, and `all` all calls. Only a host whose kernel is Linux sends it.
+    /// number, and `all` all calls. `monotonic` is those that name a time on the monotonic clock,
+    /// on this thread alone: it is in a time namespace. Only a host whose kernel is Linux sends it.
     Narrow {
         calls: [u64; NARROWED],
         all: bool,
+        monotonic: bool,
         all_threads: bool,
     },
     /// The process ends with this status, whatever its other threads are doing.
@@ -314,6 +327,7 @@ const NARROW: u32 = 20;
 const RELEASE: u32 = 21;
 const SET_DEBUG_PAIRS: u32 = 22;
 const SET_KEYS: u32 = 23;
+const WAIT: u32 = 24;
 
 const IDLE: u32 = 0;
 const CALLED: u32 = 1;
@@ -526,6 +540,11 @@ impl Channel {
             },
             PASS => Reply::Pass(self.read_call()),
             HOST => Reply::Host(self.read_call()),
+            WAIT => Reply::Wait {
+                call: self.read_call(),
+                place: self.word(2 + ARGUMENTS),
+                until: [self.word(3 + ARGUMENTS), self.word(4 + ARGUMENTS)],
+            },
             TAKE_DESCRIPTOR => Reply::TakeDescriptor {
                 number: self.word(0),
             },
@@ -533,6 +552,7 @@ impl Channel {
                 calls: std::array::from_fn(|index| self.word(index)),
                 all: self.word(NARROWED) & 1 != 0,
                 all_threads: self.word(NARROWED) & 2 != 0,
+                monotonic: self.word(NARROWED) & 4 != 0,
             },
             WORD => Reply::Word {
                 address: self.word(0),
@@ -665,15 +685,26 @@ impl Channel {
             } => self.put(RENEW, &[*changes_at, *changes_pages]),
             Reply::Pass(call) => self.put_call(PASS, call),
             Reply::Host(call) => self.put_call(HOST, call),
+            Reply::Wait { call, place, until } => {
+                let mut words = [0; 5 + ARGUMENTS];
+                words[0] = call.number;
+                words[1..=ARGUMENTS].copy_from_slice(&call.arguments);
+                words[1 + ARGUMENTS] = call.next;
+                words[2 + ARGUMENTS] = *place;
+                words[3 + ARGUMENTS..].copy_from_slice(until);
+                self.put(WAIT, &words);
+            }
             Reply::TakeDescriptor { number } => self.put(TAKE_DESCRIPTOR, &[*number]),
             Reply::Narrow {
                 calls,
                 all,
+                monotonic,
                 all_threads,
             } => {
                 let mut words = [0; NARROWED + 1];
                 words[..NARROWED].copy_from_slice(calls);
-                words[NARROWED] = u64::from(*all) | u64::from(*all_threads) << 1;
+                words[NARROWED] =
+                    u64::from(*all) | u64::from(*all_threads) << 1 | u64::from(*monotonic) << 2;
                 self.put(NARROW, &words);
             }
         }

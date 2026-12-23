@@ -545,10 +545,11 @@ struct hosted_host {
 	unsigned long (*pass_judge)(const unsigned long *program, unsigned long length, unsigned long *narrowed);
 	/*
 	 * Guest thread `thread`, and with `all_threads` every thread of its process, sends the calls
-	 * `narrowed` names (HOSTED_NARROWED_WORDS words, as pass_judge says them), and with `all` every
-	 * call, to this kernel from before it runs on. A thread never sends fewer than it did.
+	 * `narrowed` names (HOSTED_NARROWED_WORDS words, as pass_judge says them), and those `ways`
+	 * names (HOSTED_NARROW_*), to this kernel from before it runs on. A thread never sends fewer
+	 * than it did.
 	 */
-	void (*pass_narrow)(unsigned long thread, const unsigned long *narrowed, unsigned long all, unsigned long all_threads);
+	void (*pass_narrow)(unsigned long thread, const unsigned long *narrowed, unsigned long ways, unsigned long all_threads);
 	/*
 	 * Where guest thread `thread`'s id is cleared when the thread ends (set_tid_address and
 	 * CLONE_CHILD_CLEARTID), 0 for nowhere. The kernel clears it, and the host then wakes whoever
@@ -746,6 +747,54 @@ struct hosted_host {
 	 * memory be written and run at once, whole pages of the host's. 1, or 0 when the host could not.
 	 */
 	unsigned long (*code_free)(unsigned long at, unsigned long len);
+	/*
+	 * How often in a second the processor's own counter counts (x86-64's time stamp counter, ARM64's
+	 * virtual counter), where a guest thread's code reads the counter the host does: the kernel and
+	 * the guest's programs then read the time from it, and no program asks the kernel. 0 where the
+	 * host cannot vouch for that; the time is then read with `clock`.
+	 */
+	unsigned long counter_frequency;
+	/*
+	 * How many counts a guest's program waits after it read the counter, before it goes on with the
+	 * time: the counter of a process, with what its processor says it is behind, is behind the host's
+	 * by no more than that, however the host placed the two, so no other process, and no processor,
+	 * then reads an earlier time. 0 where all read one and the same.
+	 */
+	unsigned long counter_slack;
+	/*
+	 * What that counter says now, for a kernel of ARM64: the host's processes read theirs at another
+	 * offset. A kernel of x86-64 reads the counter itself.
+	 */
+	unsigned long (*counter)(void);
+	/*
+	 * Whether the counter may be used now: in the low 32 bits a number for the time since the
+	 * computer last slept, which a processor whose counter was looked at since says of itself (TSC_AUX
+	 * on x86-64), and HOSTED_COUNTER_RESTS while it may not: while the computer goes to sleep, and
+	 * after a sleep whose number was there before. The host sets HOSTED_IRQ_CLOCK in the first
+	 * processor's word when it changes.
+	 */
+	unsigned long (*counter_state)(void);
+	/*
+	 * The kernel, and with it every program, reads the time with `clock` since it saw `state`, which
+	 * has HOSTED_COUNTER_RESTS. The host holds the computer's sleep for this.
+	 */
+	void (*counter_left)(unsigned long state);
+	/*
+	 * How many bytes before the end of the host's pages of a process (host_pages) the host's own
+	 * function for the time is there, as its vDSO has it: long (*)(clockid_t, struct timespec *). It
+	 * gives the time the host's kernel answers a clock_gettime that passes with. 0 where there is
+	 * none.
+	 */
+	unsigned long host_clock;
+	/*
+	 * Guest thread `thread`, in a system call the kernel carries out, makes the futex call `number`
+	 * with the 6 `arguments` on the host itself, in the queues its passed calls wait in and wake. The
+	 * argument `place` is to point at the time `until`, 2 words, seconds and nanoseconds on the
+	 * host's clock; with `place` 6 the call is made as it is. It returns as device_start does, and
+	 * device_called says what the call returned: a negative error number, that of EINTR when
+	 * guest_take ended the wait. Only where some calls pass (passes).
+	 */
+	long (*futex_start)(unsigned long thread, unsigned long number, const unsigned long *arguments, unsigned long place, const unsigned long *until);
 };
 
 #endif

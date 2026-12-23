@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+/*
+ * Calls that came to this kernel although the host's kernel holds what they are about, on a host
+ * whose kernel carries out some calls itself (kernel/pass.c).
+ *
+ * The queues of every futex but a PI one are the host's, so that a wake finds all who wait on a
+ * word. A thread's call on one still comes here when something looks at the thread's calls (a
+ * debugger, the thread's own seccomp filters) or when it waits until a time on the clock of a
+ * time namespace. This kernel then does what only it can, lets the filters judge and turns the
+ * time into the host's, and has the thread make the call on the host. The task sleeps meanwhile
+ * as in any call that waits, holding no processor, and a signal takes the thread out of a wait.
+ *
+ * The host's coarse clocks go by the host's tick, which this kernel does not see: the thread reads
+ * them on the host too. The host's own function for the time (asm/vdso/gettimeofday.h) makes a
+ * system call where the host's counter cannot be read. It is to say the host's time whoever asks,
+ * and the vDSO adds a time namespace's offset to what it says.
+ */
+
+#include <linux/futex.h>
+#include <linux/ktime.h>
+#include <linux/mm_types.h>
+#include <linux/ptrace.h>
+#include <linux/restart_block.h>
+#include <linux/sched.h>
+#include <linux/sched/signal.h>
+#include <linux/time_namespace.h>
+#include <linux/timekeeping.h>
+#include <linux/uaccess.h>
+
+#include <asm/host.h>
+#include <asm/pass.h>
+#include <asm/unistd.h>
+
+/* The place of a call's argument that points at a time, and what stands for none. */
+#define NO_TIME		6
+
+/* Has the thread make a call on the host that never waits. What it returned. */
+static long on_host(unsigned long number, const unsigned long *arg)
+{
+	unsigned long thread = current->thread.guest;
+	long result = hosted_host->device_start(thread, number, arg);
+
+	if (result < 0)
+		return result;
+	/* Let go: the task waits for the thread to ask, holding no processor. */
+	if (result)
+		hosted_guest_away_interruptible();
+	return hosted_host->device_called(thread);
+}
+
+/*
+ * Has the thread wait on the host, until `until` on the host's clock when `place` says
+ * where the call takes a time. What it returned, or -ERESTARTSYS when a signal broke it off.
+ */
+static long wait_on_host(unsigned long number, const unsigned long *arg, unsigned long place,
+			 ktime_t until)
+{
+	unsigned long thread = current->thread.guest;
+	struct timespec64 time = ktime_to_timespec64(until);
+	unsigned long words[2] = { time.tv_sec, time.tv_nsec };
+	long result;
+
+	for (;;) {
+		result = hosted_host->futex_start(thread, number, arg, place, words);
+		if (result < 0)
+			return result;
+		if (result)
+			hosted_guest_away_interruptible();
+		result = hosted_host->device_called(thread);
+		if (result != -EINTR)
+			return result;
+		if (signal_pending(current))
+			return -ERESTARTSYS;
+		/* The host broke it off for something that is over: the wait goes on. */
+	}
+}
+
+/* The program's time at `user`, as this kernel's other waits take it. */
+static long time_of(const struct __kernel_timespec __user *user, ktime_t *time)
+{
+	struct timespec64 given;
+
+	if (get_timespec64(&given, user))
+		return -EFAULT;
+	if (!timespec64_valid(&given))
+		return -EINVAL;
+	*time = timespec64_to_ktime(given);
+	return 0;
+}
+
+static long wait_again(struct restart_block *restart);
+
+/*
+ * FUTEX_WAIT_BITSET until `until`. It goes on to that time when a signal without a handler broke
+ * it off, and fails with EINTR under any handler.
+ */
+static long wait_until(u32 __user *word, u32 op, u32 value, ktime_t until, u32 bits)
+{
+	unsigned long arg[6] = { (unsigned long)word, op, value, 0, 0, bits };
+	struct restart_block *restart = &current->restart_block;
+	long result = wait_on_host(__NR_futex, arg, 3, until);
+
+	if (result != -ERESTARTSYS)
+		return result;
+	restart->futex.uaddr = word;
+	restart->futex.val = value;
+	restart->futex.flags = op;
+	restart->futex.bitset = bits;
+	restart->futex.time = until;
+	return set_restart_fn(restart, wait_again);
+}
+
+static long wait_again(struct restart_block *restart)
+{
+	restart->fn = do_no_restart_syscall;
+	return wait_until(restart->futex.uaddr, restart->futex.flags, restart->futex.val,
+			  restart->futex.time, restart->futex.bitset);
+}
+
+/* futex(): false when the call is this kernel's own, as one on a PI futex is. */
+static bool futex(const unsigned long *arg, long *result)
+{
+	u32 op = arg[1], bits = arg[5];
+	ktime_t until;
+
+	switch (op & FUTEX_CMD_MASK) {
+	case FUTEX_WAKE:
+	case FUTEX_WAKE_BITSET:
+	case FUTEX_WAKE_OP:
+	case FUTEX_REQUEUE:
+	case FUTEX_CMP_REQUEUE:
+		*result = on_host(__NR_futex, arg);
+		return true;
+	case FUTEX_WAIT:
+	case FUTEX_WAIT_BITSET:
+		if (!arg[3]) {
+			*result = wait_on_host(__NR_futex, arg, NO_TIME, 0);
+			return true;
+		}
+		*result = time_of((const struct __kernel_timespec __user *)arg[3], &until);
+		if (*result)
+			return true;
+		if ((op & FUTEX_CMD_MASK) == FUTEX_WAIT) {
+			/* For so long: until then, so that one broken off ends no later. */
+			if (op & FUTEX_CLOCK_REALTIME) {
+				*result = -ENOSYS;
+				return true;
+			}
+			until = ktime_add_safe(ktime_get(), until);
+			op = FUTEX_WAIT_BITSET | (op & FUTEX_PRIVATE_FLAG);
+			bits = FUTEX_BITSET_MATCH_ANY;
+		} else if (!(op & FUTEX_CLOCK_REALTIME)) {
+			until = timens_ktime_to_host(CLOCK_MONOTONIC, until);
+		}
+		*result = wait_until((u32 __user *)arg[0], op, arg[2], until, bits);
+		return true;
+	}
+	return false;
+}
+
+/* A wait of the newer calls, whose argument `place` is a time on the clock the next one names. */
+static long wait_on(unsigned long number, const unsigned long *arg, unsigned long place)
+{
+	clockid_t clock = arg[place + 1];
+	ktime_t until;
+	long error;
+
+	/* Without a time, or with one on no clock such a call takes: the host says which. */
+	if (!arg[place] || (clock != CLOCK_MONOTONIC && clock != CLOCK_REALTIME))
+		return wait_on_host(number, arg, NO_TIME, 0);
+	error = time_of((const struct __kernel_timespec __user *)arg[place], &until);
+	if (error)
+		return error;
+	if (clock == CLOCK_MONOTONIC)
+		until = timens_ktime_to_host(CLOCK_MONOTONIC, until);
+	return wait_on_host(number, arg, place, until);
+}
+
+/*
+ * Whether the call was made from the host's pages of the process, where the program has nothing of
+ * its own: by the host's function for the time.
+ */
+static bool from_host(struct pt_regs *regs)
+{
+	unsigned long from = current->mm->context.host_at;
+	unsigned long length = hosted_host->host_pages << PAGE_SHIFT;
+
+	return from && instruction_pointer(regs) - from - 1 < length;
+}
+
+/* clock_gettime(): false when this kernel's own is right. */
+static bool gettime(struct pt_regs *regs, const unsigned long *arg, long *result)
+{
+	struct __kernel_timespec __user *user = (struct __kernel_timespec __user *)arg[1];
+	struct timespec64 now;
+
+	switch ((clockid_t)arg[0]) {
+	case CLOCK_MONOTONIC:
+		if (!from_host(regs))
+			return false;
+		ktime_get_ts64(&now);
+		*result = put_timespec64(&now, user);
+		return true;
+	case CLOCK_REALTIME_COARSE:
+	case CLOCK_MONOTONIC_COARSE:
+		/* Where the host cannot write yet, this kernel does, which brings the page. */
+		if (clear_user(user, sizeof(*user)) || on_host(__NR_clock_gettime, arg) ||
+		    get_timespec64(&now, user))
+			return false;
+		*result = 0;
+		if ((clockid_t)arg[0] == CLOCK_MONOTONIC_COARSE && !from_host(regs)) {
+			timens_add_monotonic(&now);
+			*result = put_timespec64(&now, user);
+		}
+		return true;
+	}
+	return false;
+}
+
+bool hosted_pass_here(struct pt_regs *regs, unsigned long number,
+		      const unsigned long *arguments, long *result)
+{
+	if (!hosted_host->passes)
+		return false;
+	switch (number) {
+	case __NR_futex:
+		return futex(arguments, result);
+	case __NR_futex_waitv:
+		*result = wait_on(number, arguments, 3);
+		return true;
+	case __NR_futex_wait:
+		*result = wait_on(number, arguments, 4);
+		return true;
+	case __NR_futex_wake:
+	case __NR_futex_requeue:
+		*result = on_host(number, arguments);
+		return true;
+	case __NR_clock_gettime:
+		return gettime(regs, arguments, result);
+	}
+	return false;
+}

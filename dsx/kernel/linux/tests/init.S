@@ -232,6 +232,14 @@
  * again, says what one sleep took, and on average one takes less than two. A host whose waits
  * end on its own clock's tick (15.6 ms on Windows by default) would make each sleep that long.
  *
+ * Then it checks the time that is read without a call: 54. the kernel put its vDSO into the
+ * program, with the names this processor's Linux has there, and /proc/self/maps shows it. The
+ * program may not write the kernel's page of the time, nor have the kernel write there. What the
+ * vDSO says lies between what a system call says before and after, and never goes back from one
+ * process to another, four of which look in turn, some by a call. The vDSO may be moved, where the
+ * kernel lets it, and works from there. In a time namespace that began a thousand seconds later,
+ * the vDSO and the system call both say so. The program says what each way to read the time took.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -303,6 +311,24 @@
 #define USAGE_KERNEL	16
 #define USAGE_ASKED	128
 #define USAGE_FORCED	136
+/* The fifty-fourth check. */
+#define AT_SYSINFO_EHDR	33
+#define PT_DYNAMIC	2
+#define DT_HASH		4
+#define DT_STRTAB	5
+#define DT_SYMTAB	6
+#define VVAR_PAGES	4		/* [vvar], right before the vDSO */
+#define LOOKERS		4
+#define TIME_LOOKS	2000
+#define CLONE_NEWTIME	0x80
+/* How much later the time namespace's clock is: a thousand seconds, in nanoseconds. */
+#define NAMESPACE_LATER	1000000000000
+/* In the memory the processes share: the lock, the last time any saw, and the namespace's. */
+#define TIME_LOCK	0
+#define TIME_LAST	8
+#define TIME_BEFORE	16
+#define TIME_WORD	24		/* a futex, which stays 0 */
+#define TIME_ALONE	32		/* another, which nobody wakes */
 /* The thirty-second check: how many elements the map gets, and the bytes of each. */
 #define LARGE_ELEMENTS	64
 #define LARGE_SIZE	4000
@@ -331,6 +357,7 @@
 #define TIOCGPTN	0x80045430
 #define FUTEX_WAIT	0
 #define FUTEX_WAKE	1
+#define FUTEX_WAIT_BITSET 9
 #define FUTEX_WAKE_OP	5
 #define FUTEX_PRIVATE	128
 /* For FUTEX_WAKE_OP: add 1 to the word. */
@@ -4327,6 +4354,202 @@ render_done:
 	cmpq	$(SLEEPS * MOST_SLEEP), %rax
 	jae	check_failed
 
+	movl	$54, check_now(%rip)
+	/* 54. The vDSO's header is where the auxiliary vector says. */
+	leaq	own_auxv_path(%rip), %rdi
+	call	read_whole
+	movl	$100, %ebx
+	js	check_failed
+	leaq	text(%rip), %rsi
+	leaq	(%rsi,%r15), %rdi
+	movl	$101, %ebx
+1:	cmpq	%rdi, %rsi
+	jae	check_failed
+	movq	(%rsi), %rax
+	movq	8(%rsi), %rdx
+	addq	$16, %rsi
+	cmpq	$AT_SYSINFO_EHDR, %rax
+	jne	1b
+	movq	%rdx, vdso_at(%rip)
+	movl	$102, %ebx
+	cmpl	$0x464c457f, (%rdx)	/* "\177ELF" */
+	jne	check_failed
+	/* Its tables, as a program's loader finds them. */
+	movzwl	56(%rdx), %ecx
+	movq	32(%rdx), %rsi
+	addq	%rdx, %rsi
+2:	movl	$103, %ebx
+	testl	%ecx, %ecx
+	jz	check_failed
+	cmpl	$PT_DYNAMIC, (%rsi)
+	je	3f
+	addq	$56, %rsi
+	decl	%ecx
+	jmp	2b
+3:	movq	16(%rsi), %rsi
+	addq	%rdx, %rsi
+4:	movq	(%rsi), %rax
+	movq	8(%rsi), %rdi
+	addq	%rdx, %rdi
+	addq	$16, %rsi
+	cmpq	$DT_HASH, %rax
+	cmoveq	%rdi, %r8
+	cmpq	$DT_STRTAB, %rax
+	cmoveq	%rdi, %r9
+	cmpq	$DT_SYMTAB, %rax
+	cmoveq	%rdi, %r10
+	testq	%rax, %rax
+	jnz	4b
+	movq	%r8, vdso_hash(%rip)
+	movq	%r9, vdso_strings(%rip)
+	movq	%r10, vdso_symbols(%rip)
+	/* Every name is there. */
+	leaq	vdso_names(%rip), %r12
+5:	movq	%r12, %rdi
+	call	vdso_symbol
+	movl	$104, %ebx
+	testq	%rax, %rax
+	jz	check_failed
+	cmpq	$0, vdso_clock(%rip)
+	jne	6f
+	movq	%rax, vdso_clock(%rip)
+6:	incq	%r12
+	cmpb	$0, -1(%r12)
+	jne	6b
+	cmpb	$0, (%r12)
+	jne	5b
+	leaq	maps_path(%rip), %rdi
+	call	read_whole
+	movl	$105, %ebx
+	js	check_failed
+	leaq	vdso_name(%rip), %rsi
+	movl	$(vdso_name_end - vdso_name), %edx
+	call	count
+	movl	$106, %ebx
+	cmpq	$1, %rax
+	jne	check_failed
+	leaq	vvar_name(%rip), %rsi
+	movl	$(vvar_name_end - vvar_name), %edx
+	call	count
+	cmpq	$1, %rax
+	jne	check_failed
+	/* The kernel's page is not to be written: not by the program, nor by a call of it. */
+	movq	vdso_at(%rip), %r13
+	subq	$(VVAR_PAGES * PAGE), %r13
+	movl	$10, %eax		/* mprotect */
+	movq	%r13, %rdi
+	movl	$PAGE, %esi
+	movl	$READ_WRITE, %edx
+	syscall
+	movl	$107, %ebx
+	testq	%rax, %rax
+	jns	check_failed
+	movq	%r13, %rsi
+	call	now
+	movl	$108, %ebx
+	cmpq	$-14, %rax		/* EFAULT */
+	jne	check_failed
+	/* What the vDSO says lies between what two calls say. */
+	movl	$TIME_LOOKS, %r12d
+1:	call	time_between
+	movl	$109, %ebx
+	jc	check_failed
+	decl	%r12d
+	jnz	1b
+	/* What each way takes. */
+	leaq	began(%rip), %rsi
+	call	now
+	movl	$CALLS, %r12d
+1:	call	time_asked
+	decl	%r12d
+	jnz	1b
+	movl	$CALLS, %ecx
+	leaq	asked_cost(%rip), %rsi
+	movl	$(asked_cost_end - asked_cost), %edx
+	leaq	asked_digits_end(%rip), %rdi
+	call	say_cost
+	leaq	began(%rip), %rsi
+	call	now
+	movl	$CALLS, %r12d
+1:	call	time_inside
+	decl	%r12d
+	jnz	1b
+	movl	$CALLS, %ecx
+	leaq	inside_cost(%rip), %rsi
+	movl	$(inside_cost_end - inside_cost), %edx
+	leaq	inside_digits_end(%rip), %rdi
+	call	say_cost
+	/* Four processes look at the time in turn, whichever comes: it never goes back. */
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$PAGE, %esi
+	movl	$READ_WRITE, %edx
+	movl	$0x21, %r10d		/* SHARED, ANONYMOUS */
+	movq	$-1, %r8
+	xorl	%r9d, %r9d
+	syscall
+	movl	$110, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, time_shared(%rip)
+	movl	$LOOKERS, %r12d
+1:	movl	$57, %eax		/* fork */
+	syscall
+	movl	$111, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	jz	time_looker
+	pushq	%rax
+	decl	%r12d
+	jnz	1b
+	movl	$LOOKERS, %r12d
+	xorl	%r13d, %r13d
+2:	popq	%r14
+	movl	$0, child_status(%rip)
+	call	await
+	xorl	$0x700, %eax
+	orl	%eax, %r13d
+	decl	%r12d
+	jnz	2b
+	movl	$112, %ebx
+	testl	%r13d, %r13d
+	jnz	check_failed
+	/* A process moves it, and one makes a time namespace. */
+	movl	$57, %eax		/* fork */
+	syscall
+	movl	$113, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	jz	time_mover
+	movq	%rax, %r14
+	movl	$0, child_status(%rip)
+	call	await
+	movl	$114, %ebx
+	cmpl	$0x700, %eax
+	jne	check_failed
+	movl	$57, %eax		/* fork */
+	syscall
+	movl	$115, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	jz	time_namespace
+	movq	%rax, %r14
+	movl	$0, child_status(%rip)
+	call	await
+	movl	$116, %ebx
+	cmpl	$0x700, %eax
+	je	1f
+	/* Which step it was: 116 and what the process ended with, or 116 when a signal ended it. */
+	shrl	$8, %eax
+	addl	%eax, %ebx
+	jmp	check_failed
+1:
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	time_agrees(%rip), %rsi
+	movl	$(time_agrees_end - time_agrees), %edx
+	syscall
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -7535,6 +7758,274 @@ thread:
 	syscall
 	ud2
 
+/* Where the vDSO has the function whose name is at rdi, to rax, or 0. */
+vdso_symbol:
+	movq	vdso_hash(%rip), %rax
+	movl	4(%rax), %ecx		/* how many symbols */
+	movq	vdso_symbols(%rip), %rsi
+1:	xorl	%eax, %eax
+	testl	%ecx, %ecx
+	jz	4f
+	movl	(%rsi), %r8d
+	addq	vdso_strings(%rip), %r8
+	xorl	%edx, %edx
+2:	movb	(%rdi,%rdx), %al
+	cmpb	(%r8,%rdx), %al
+	jne	3f
+	incq	%rdx
+	testb	%al, %al
+	jnz	2b
+	movq	8(%rsi), %rax
+	testq	%rax, %rax
+	jz	3f
+	addq	vdso_at(%rip), %rax
+4:	ret
+3:	addq	$24, %rsi
+	decl	%ecx
+	jmp	1b
+
+/* The time through the vDSO, in nanoseconds, to rax. It keeps what a function keeps. */
+time_inside:
+	pushq	%rbp
+	movq	%rsp, %rbp
+	subq	$16, %rsp
+	andq	$-16, %rsp
+	movl	$CLOCK_MONOTONIC, %edi
+	movq	%rsp, %rsi
+	call	*vdso_clock(%rip)
+	cltq
+	testq	%rax, %rax
+	jnz	1f
+	imulq	$1000000000, (%rsp), %rax
+	addq	8(%rsp), %rax
+1:	leave
+	ret
+
+/* The same by a system call. */
+time_asked:
+	subq	$16, %rsp
+	movq	%rsp, %rsi
+	call	now
+	imulq	$1000000000, (%rsp), %rax
+	addq	8(%rsp), %rax
+	addq	$16, %rsp
+	ret
+
+/* The carry says that the vDSO's time is not between those of a call before and one after. */
+time_between:
+	pushq	%r12
+	pushq	%r13
+	call	time_asked
+	movq	%rax, %r12
+	call	time_inside
+	movq	%rax, %r13
+	call	time_asked
+	cmpq	%r12, %r13		/* carry: the vDSO's is earlier */
+	jc	1f
+	cmpq	%r13, %rax		/* carry: the later call's is */
+1:	popq	%r13
+	popq	%r12
+	ret
+
+/*
+ * One of the processes that look at the time in turn: under the lock, what it sees is no earlier
+ * than what the last one saw. Every fourth look is a call.
+ */
+time_looker:
+	movq	time_shared(%rip), %r13
+	movl	$TIME_LOOKS, %r12d
+	movl	$7, %r14d
+1:	movl	$1, %eax
+	xchgl	%eax, TIME_LOCK(%r13)
+	testl	%eax, %eax
+	jz	2f
+	movl	$24, %eax		/* sched_yield */
+	syscall
+	jmp	1b
+2:	testl	$3, %r12d
+	jz	3f
+	call	time_inside
+	jmp	4f
+3:	call	time_asked
+4:	cmpq	TIME_LAST(%r13), %rax
+	jae	5f
+	movl	$1, %r14d
+5:	movq	%rax, TIME_LAST(%r13)
+	movl	$0, TIME_LOCK(%r13)
+	decl	%r12d
+	jnz	1b
+time_child_ends:
+	movl	$231, %eax		/* exit_group */
+	movl	%r14d, %edi
+	syscall
+	ud2
+
+/*
+ * Moves [vvar] and [vdso] elsewhere, side by side, and reads the time there. Where the kernel has
+ * them stay, moving them fails, and nothing is moved.
+ */
+time_mover:
+	movl	$1, %r14d
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$(64 * PAGE), %esi
+	xorl	%edx, %edx
+	movl	$MAP_OWN, %r10d
+	movq	$-1, %r8
+	xorl	%r9d, %r9d
+	syscall
+	testq	%rax, %rax
+	js	time_child_ends
+	movq	%rax, %r12
+	movl	$25, %eax		/* mremap */
+	movq	vdso_at(%rip), %rdi
+	subq	$(VVAR_PAGES * PAGE), %rdi
+	movl	$(VVAR_PAGES * PAGE), %esi
+	movl	$(VVAR_PAGES * PAGE), %edx
+	movl	$3, %r10d		/* MAYMOVE, FIXED */
+	movq	%r12, %r8
+	syscall
+	cmpq	$-1, %rax		/* EPERM */
+	je	1f
+	cmpq	%r12, %rax
+	jne	time_child_ends
+	/* The vDSO's length: its first segment's, in whole pages. */
+	movq	vdso_at(%rip), %rdi
+	movq	32(%rdi), %rax
+	movq	40(%rdi,%rax), %rsi
+	addq	$(PAGE - 1), %rsi
+	andq	$-PAGE, %rsi
+	movq	%rsi, %rdx
+	leaq	(VVAR_PAGES * PAGE)(%r12), %r8
+	movl	$3, %r10d
+	movl	$25, %eax		/* mremap */
+	syscall
+	leaq	(VVAR_PAGES * PAGE)(%r12), %r8
+	cmpq	%r8, %rax
+	jne	time_child_ends
+	subq	vdso_at(%rip), %rax
+	addq	%rax, vdso_clock(%rip)
+1:	call	time_between
+	jc	time_child_ends
+	movl	$7, %r14d
+	jmp	time_child_ends
+
+/*
+ * Waits on the futex at rdi until rax nanoseconds of the process's own monotonic clock, and leaves
+ * what the call returned in rax.
+ */
+time_waits:
+	subq	$24, %rsp
+	xorl	%edx, %edx
+	movl	$1000000000, %ecx
+	divq	%rcx
+	movq	%rax, (%rsp)
+	movq	%rdx, 8(%rsp)
+	movl	$202, %eax		/* futex */
+	movl	$FUTEX_WAIT_BITSET, %esi
+	xorl	%edx, %edx
+	movq	%rsp, %r10
+	xorl	%r8d, %r8d
+	movl	$-1, %r9d
+	syscall
+	addq	$24, %rsp
+	ret
+
+/*
+ * Makes a time namespace whose clock is ahead, and a process in it, which looks. The one in it
+ * then waits on a futex until a time of its clock, which comes when that clock says so, and until
+ * one far off, from which this process wakes it: one outside the namespace.
+ */
+time_namespace:
+	movl	$1, %r14d
+	movl	$272, %eax		/* unshare */
+	movl	$CLONE_NEWTIME, %edi
+	syscall
+	testq	%rax, %rax
+	jnz	time_child_ends
+	movl	$2, %r14d
+	movl	$2, %eax		/* open, to write */
+	leaq	offsets_path(%rip), %rdi
+	movl	$1, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	time_child_ends
+	movq	%rax, %rdi
+	movl	$1, %eax		/* write */
+	leaq	offsets_said(%rip), %rsi
+	movl	$(offsets_said_end - offsets_said), %edx
+	syscall
+	cmpq	$(offsets_said_end - offsets_said), %rax
+	jne	time_child_ends
+	movq	time_shared(%rip), %r13
+	call	time_inside
+	movq	%rax, TIME_BEFORE(%r13)
+	movl	$3, %r14d
+	movl	$57, %eax		/* fork */
+	syscall
+	testq	%rax, %rax
+	js	time_child_ends
+	jnz	1f
+	movl	$4, %r14d
+	call	time_inside
+	subq	TIME_BEFORE(%r13), %rax
+	movabsq	$NAMESPACE_LATER, %rcx
+	cmpq	%rcx, %rax
+	jl	time_child_ends
+	/* Not added twice either. */
+	addq	%rcx, %rcx
+	cmpq	%rcx, %rax
+	jge	time_child_ends
+	movl	$5, %r14d
+	call	time_between
+	jc	time_child_ends
+	movl	$6, %r14d
+	call	time_inside
+	leaq	10000000(%rax), %r15
+	movq	%r15, %rax
+	leaq	TIME_ALONE(%r13), %rdi
+	call	time_waits
+	cmpq	$-110, %rax		/* ETIMEDOUT */
+	jne	time_child_ends
+	call	time_inside
+	cmpq	%r15, %rax
+	jl	time_child_ends
+	movl	$8, %r14d
+	call	time_inside
+	movabsq	$60000000000, %rcx
+	addq	%rcx, %rax
+	leaq	TIME_WORD(%r13), %rdi
+	call	time_waits
+	testq	%rax, %rax
+	jnz	time_child_ends
+	movl	$7, %r14d
+	jmp	time_child_ends
+1:	movq	%rax, %r14
+	/* Until a wake finds it, or twenty seconds went by: it then says itself that none did. */
+	movl	$20000, %r15d
+2:	movl	$202, %eax		/* futex */
+	leaq	TIME_WORD(%r13), %rdi
+	movl	$FUTEX_WAKE, %esi
+	movl	$1, %edx
+	syscall
+	cmpq	$1, %rax
+	je	3f
+	pushq	$1000000
+	pushq	$0
+	movl	$35, %eax		/* nanosleep */
+	movq	%rsp, %rdi
+	xorl	%esi, %esi
+	syscall
+	addq	$16, %rsp
+	decl	%r15d
+	jnz	2b
+3:	movl	$0, child_status(%rip)
+	call	await
+	movl	%eax, %r14d
+	shrl	$8, %r14d
+	jmp	time_child_ends
+
 /* Waits for process r14 to stop or end; its status goes to eax. */
 await:
 	movl	$61, %eax		/* wait4 */
@@ -9000,6 +9491,48 @@ datagram_cost:
 datagram_digits_end:
 	.ascii	" ns\n"
 datagram_cost_end:
+/* The fifty-fourth check: how each way to read the time names itself with what it took. */
+asked_cost:
+	.ascii	"init: the time by a system call took            "
+asked_digits_end:
+	.ascii	" ns\n"
+asked_cost_end:
+inside_cost:
+	.ascii	"init: the time through the vDSO took            "
+inside_digits_end:
+	.ascii	" ns\n"
+inside_cost_end:
+time_agrees:
+	.ascii	"init: the time is one in every process, and a time namespace's own there\n"
+time_agrees_end:
+own_auxv_path:
+	.asciz	"/proc/self/auxv"
+maps_path:
+	.asciz	"/proc/self/maps"
+offsets_path:
+	.asciz	"/proc/self/timens_offsets"
+offsets_said:
+	.ascii	"1 1000 0\n"
+offsets_said_end:
+vdso_name:
+	.ascii	"[vdso]"
+vdso_name_end:
+vvar_name:
+	.ascii	"[vvar]"
+vvar_name_end:
+/* The names the vDSO has; the first is the one this program calls. */
+vdso_names:
+	.asciz	"__vdso_clock_gettime"
+	.asciz	"__vdso_gettimeofday"
+	.asciz	"__vdso_time"
+	.asciz	"__vdso_getcpu"
+	.asciz	"__vdso_clock_getres"
+	.asciz	"clock_gettime"
+	.asciz	"gettimeofday"
+	.asciz	"time"
+	.asciz	"getcpu"
+	.asciz	"clock_getres"
+	.byte	0
 sleep_cost:
 	.ascii	"init: a sleep of a millisecond took            "
 sleep_digits_end:
@@ -9403,6 +9936,21 @@ cpus:
 threads:
 	.skip	8
 /* Two timespecs: when the token set out, and when it came back for the last time. */
+	.balign	8
+/* The vDSO: where it is, its tables, and its function for the time. */
+vdso_at:
+	.skip	8
+vdso_hash:
+	.skip	8
+vdso_strings:
+	.skip	8
+vdso_symbols:
+	.skip	8
+vdso_clock:
+	.skip	8
+/* The memory the processes that look at the time share. */
+time_shared:
+	.skip	8
 began:
 	.skip	16
 ended:

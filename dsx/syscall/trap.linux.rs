@@ -21,13 +21,20 @@
 //! kernel for the thread's first registers. When the kernel ends the thread, the handler puts back
 //! the registers [`enter`] had and returns there.
 
+#[cfg(target_arch = "x86_64")]
+#[path = "open_call.linuxX64.rs"]
+mod open_call;
+#[cfg(target_arch = "aarch64")]
+#[path = "open_call.linuxArm64.rs"]
+mod open_call;
+
 use super::{carry_out, After, Thread};
 use crate::channel::{Call, Channel, Frame, Request, Socket, OWN_DESCRIPTOR};
 use crate::pass::{
     Decision, Descriptors, Instruction, List, Narrowed, Processor, NARROWED_WORDS, NARROWING_MOST,
 };
 use std::arch::asm;
-use std::io::{Error, Result};
+use std::io::{Error, Result, Write};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -44,6 +51,10 @@ pub trait Memory: Sync {
     /// A futex's operation on the word at `address` of the process, or a compare and exchange,
     /// and what the word held before; `None` when no page the process may write is there.
     fn word(&self, address: u64, op: u32, operand: u32, expected: u32) -> Option<u32>;
+    /// The two bytes of the guest's code at `address`, where a system call's instruction would
+    /// be. `None` when they are not both in pages the process may read now: a thread may be
+    /// about to run code whose page it does not have yet.
+    fn code(&self, address: u64) -> Option<[u8; 2]>;
     /// Reads `bytes.len()` bytes at `at` of the kernel's memory.
     fn read_kernel(&self, at: u64, bytes: &mut [u8]) -> bool;
     /// Writes `bytes` at `at` of the kernel's memory.
@@ -63,6 +74,9 @@ pub struct Setup {
     pub descriptors: *const u8,
     /// The process's socket to the kernel's process, which descriptors come over.
     pub socket: i32,
+    /// Where the process says why it cannot go on: a descriptor of its own, since the guest's
+    /// descriptors take the numbers a program's output has.
+    pub report: i32,
     pub memory: &'static dyn Memory,
 }
 
@@ -188,13 +202,17 @@ fn handle(
     // SAFETY: a zeroed sigaction is a valid one; the fields set below are plain values.
     let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
     action.sa_sigaction = handler as usize;
-    // On the thread's own signal stack, with every signal held off while it runs. A call the
-    // kick broke off is restarted by the host where Linux restarts calls: the handler then hands
+    // On the thread's own signal stack, with every signal held off while it runs but those of a
+    // fault: one in the handler would end the process without a word. A call the kick broke off is restarted by the host where Linux restarts calls: the handler then hands
     // it to the guest's kernel as it stands.
     action.sa_flags =
         libc::SA_SIGINFO | libc::SA_ONSTACK | if restart { libc::SA_RESTART } else { 0 };
     // SAFETY: `action.sa_mask` is this function's own.
     unsafe { libc::sigfillset(&mut action.sa_mask) };
+    for fault in FAULTS {
+        // SAFETY: as above.
+        unsafe { libc::sigdelset(&mut action.sa_mask, fault) };
+    }
     // SAFETY: `action` is a whole sigaction; no old one is asked for.
     if unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) } != 0 {
         return Err(Error::last_os_error());
@@ -579,6 +597,24 @@ impl Thread for Trapped<'_> {
         unsafe { raw(call.number, call.arguments) }
     }
 
+    fn wait(&mut self, call: &Call, place: u64, until: [u64; 2]) -> u64 {
+        // A `timespec` of the host's: two words of 64 bits, which the call reads as it begins.
+        let mut words = [0; 7];
+        words[0] = call.number;
+        words[1..].copy_from_slice(&call.arguments);
+        if let Some(argument) = usize::try_from(place)
+            .ok()
+            .and_then(|at| words[1..].get_mut(at))
+        {
+            *argument = until.as_ptr() as u64;
+        }
+        // Every signal is held off again after the call, as in the whole handler.
+        let masks = [!(1 << (self.process.kick - 1)), !0];
+        // SAFETY: the words and the time live until the call returned, and the handler's own
+        // stack has room for the kick's, which finds the thread there and touches nothing else.
+        unsafe { open_call::dsx_open_call(words.as_ptr(), masks.as_ptr()) }
+    }
+
     fn take_descriptor(&mut self, number: u64) -> u64 {
         let own_from = self.process.own_from;
         // SAFETY: the socket is the process's own to the kernel's process.
@@ -889,6 +925,11 @@ extern "C" fn on_sigsys(_signal: i32, info: *mut libc::siginfo_t, context: *mut 
 }
 
 extern "C" fn on_kick(_signal: i32, _info: *mut libc::siginfo_t, context: *mut libc::c_void) {
+    // Before anything of the thread's is looked at: its handler below this one is using it.
+    // SAFETY: the handler's own frame.
+    if open_call::kicked(unsafe { &mut *context.cast::<libc::ucontext_t>() }) {
+        return;
+    }
     let Some(process) = Process::get() else {
         return;
     };
@@ -929,11 +970,12 @@ extern "C" fn on_kick(_signal: i32, _info: *mut libc::siginfo_t, context: *mut l
         return;
     } else {
         let at = trapped.reg(libc::REG_RIP);
-        // SAFETY: the thread ran code at `at` just now, so its page is there to read.
-        let instruction = unsafe { (at as *const [u8; 2]).read_unaligned() };
+        // The signal may have come before the thread's first instruction at `at`, whose page is
+        // then not there: a touch of it here would end the process, with every signal held off.
+        let instruction = process.setup.memory.code(at);
         let number = trapped.reg(libc::REG_RAX);
         let arguments = trapped.arguments();
-        let passes = instruction == crate::x86_64::SYSCALL_INSTRUCTION
+        let passes = instruction == Some(crate::x86_64::SYSCALL_INSTRUCTION)
             && process.setup.list.decide(
                 Processor::X86_64,
                 number,
@@ -975,7 +1017,8 @@ const DR6_SINGLE_STEP: u64 = 1 << 14;
 
 /// The signals the host's kernel raises for an exception of the processor: on a guest thread
 /// whose code made it, the guest's kernel hears of the exception as its own processor would tell
-/// it, and decides. One of the host's own code ends the process as it would end any program.
+/// it, and decides. One of the host's own code, also of these handlers, ends the process, which
+/// first says where it was ([`host_fault`]).
 const FAULTS: [i32; 5] = [
     libc::SIGSEGV,
     libc::SIGBUS,
@@ -984,18 +1027,21 @@ const FAULTS: [i32; 5] = [
     libc::SIGTRAP,
 ];
 
-extern "C" fn on_fault(signal: i32, _info: *mut libc::siginfo_t, context: *mut libc::c_void) {
+extern "C" fn on_fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
     // SAFETY: the handler's own frame.
     let state = Process::get().and_then(|_| unsafe { state_of(context) });
     // SAFETY: as above.
     let frame = unsafe { &mut *context.cast::<libc::ucontext_t>() };
     let at = frame.uc_mcontext.gregs[libc::REG_RIP as usize] as u64;
-    let (Some(process), Some(state)) = (Process::get(), state) else {
-        return host_fault(signal);
+    let Some(process) = Process::get() else {
+        // The handlers are set only once the trap is made.
+        return;
     };
-    if process.setup.host.contains(&at) {
-        return host_fault(signal);
-    }
+    let state = match state {
+        Some(state) if !process.setup.host.contains(&at) => state,
+        // SAFETY: the handler's own siginfo.
+        _ => return host_fault(process, signal, unsafe { &*info }, at),
+    };
     state.guest_fs = fs_base(process);
     // SAFETY: from here to the end the host's own code runs, with the host's thread pointer.
     unsafe { set_fs_base(process, state.host_fs) };
@@ -1023,13 +1069,34 @@ extern "C" fn on_fault(signal: i32, _info: *mut libc::siginfo_t, context: *mut l
     run(process, trapped, request);
 }
 
-/// A fault of the host's own code, or of a thread that runs no guest code: the default action,
-/// which ends the process, once the instruction runs again on return.
-fn host_fault(signal: i32) {
-    // SAFETY: a zeroed sigaction is the default action, with no handler.
-    let default: libc::sigaction = unsafe { std::mem::zeroed() };
-    // SAFETY: as above; no old action is asked for.
-    unsafe { libc::sigaction(signal, &default, std::ptr::null_mut()) };
+/// A fault of the host's own code, or of a thread that runs no guest code: the process says what
+/// it was and ends. It leaves no core dump, which would go over all the addresses the process
+/// keeps and take the host long. The thread pointer may be the guest's here, so nothing uses the
+/// thread's own data.
+fn host_fault(process: &Process, signal: i32, info: &libc::siginfo_t, at: u64) {
+    let mut line = [0u8; 256];
+    let room = line.len();
+    let mut rest = &mut line[..];
+    // SAFETY: the signals of a fault have an address, 0 when the host's kernel sent one itself
+    // (code 128).
+    let address = unsafe { info.si_addr() } as u64;
+    let _ = writeln!(
+        rest,
+        "the guest process cannot go on: signal {signal} (code {}) at {at:#x}, {:#x} from the \
+         start of the host's pages, for address {address:#x}",
+        info.si_code,
+        at.wrapping_sub(process.setup.host.start),
+    );
+    let len = room - rest.len();
+    // SAFETY: the bytes live for the call; then the process ends here.
+    unsafe {
+        let (report, text) = (process.setup.report as u64, line.as_ptr() as u64);
+        raw(libc::SYS_write as u64, [report, text, len as u64, 0, 0, 0]);
+        raw(
+            libc::SYS_exit_group as u64,
+            [LOST_STATUS as u64, 0, 0, 0, 0, 0],
+        );
+    }
 }
 
 /// The host signal that takes a guest thread to its kernel while its code runs, as the kernel's
@@ -1088,7 +1155,14 @@ fn run(process: &'static Process, mut trapped: Trapped<'_>, request: Request) {
                 unsafe {
                     raw(
                         libc::SYS_write as u64,
-                        [2, piece.as_ptr() as u64, piece.len() as u64, 0, 0, 0],
+                        [
+                            process.setup.report as u64,
+                            piece.as_ptr() as u64,
+                            piece.len() as u64,
+                            0,
+                            0,
+                            0,
+                        ],
                     )
                 };
             }
