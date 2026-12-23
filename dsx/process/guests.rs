@@ -1083,6 +1083,21 @@ impl<H: Host> Guests<H> {
             .filter(|&at| owners.of(at) == Owner::New)
             .collect();
         self.bring_pages(owners, &here, None);
+        let mut new: Option<(u64, u64)> = None;
+        for at in (0..pages).map(|page| at + page * PAGE) {
+            match (owners.of(at) == Owner::New, &mut new) {
+                (true, Some((_, pages))) => *pages += 1,
+                (true, None) => new = Some((at, 1)),
+                (false, _) => {
+                    if let Some((first, pages)) = new.take() {
+                        self.leave(first, pages);
+                    }
+                }
+            }
+        }
+        if let Some((first, pages)) = new {
+            self.leave(first, pages);
+        }
         let mut runs: Vec<(u64, u64, bool)> = Vec::new();
         for page in 0..pages {
             let at = at + page * PAGE;
@@ -1410,8 +1425,20 @@ impl<H: Host> Guests<H> {
         }
         // Where the process has it is said when the kernel maps it ([`Guests::placed`]).
         owners.set(to, Owner::Space { space, guest: 0 });
+        self.leave(to, 1);
         self.shut(to, 1, true);
         true
+    }
+
+    /// Gives the host back what the `pages` pages from `at` hold in the kernel's memory, as their
+    /// bytes are in a process's from now on. The kernel may have used them for something else before,
+    /// and a page it frees goes to the host only with a large free block around it: what it wrote there
+    /// would be held beside the process's page for as long as the process has it.
+    fn leave(&self, at: u64, pages: u64) {
+        if let Some(memory) = self.memory.get() {
+            // A host that does not take them back holds them until they are the kernel's again.
+            let _ = memory.empty(at, pages * PAGE);
+        }
     }
 
     /// Writes zeros to the page at `at` in the kernel's memory.
@@ -3411,6 +3438,44 @@ mod tests {
         let one = guests.space(1).unwrap();
         let written = locked(&one).queue.as_ref().unwrap().written();
         assert_eq!(written, 3, "the piece, the page, and that the piece goes");
+    }
+
+    /// The kernel used the pages before, and hands them out for a process alone.
+    #[test]
+    fn nfr1_new_pages_of_a_process_hold_nothing_in_the_kernels_memory() {
+        let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+        pool.commit(0, 3 * VIEW).unwrap();
+        pool.write(0, &vec![0xEE; 3 * VIEW as usize]).unwrap();
+        let guests = Guests::with_host(PieceHost);
+        guests.begin(&pool);
+        let (space, _) = space_with_pieces();
+        (guests.held().spaces).insert(1, Arc::new(Mutex::new(space)));
+        let owners = guests.owners.get().unwrap();
+        // More than a piece, and then one page among others in use.
+        for (first, pages) in [(VIEW - PAGE, VIEW / PAGE + 2), (2 * VIEW + 4 * PAGE, 1)] {
+            for at in (0..pages).map(|page| first + page * PAGE) {
+                assert!(owners.ready(at));
+                owners.set(at, Owner::New);
+            }
+            let (runs, _) = guests.placed(1, 0x10_0000, pages, first);
+            assert_eq!(runs, [(first, pages, true)]);
+            pool.shut(first, pages * PAGE, false).unwrap();
+            let mut there = vec![1; (pages * PAGE) as usize];
+            pool.read(first, &mut there).unwrap();
+            assert!(there.iter().all(|&byte| byte == 0), "held a second time");
+        }
+        #[cfg(windows)]
+        assert_eq!(pool.committed(), 3 * VIEW, "the pieces stay");
+        for at in [
+            VIEW - 2 * PAGE,
+            2 * VIEW + PAGE,
+            2 * VIEW + 3 * PAGE,
+            2 * VIEW + 5 * PAGE,
+        ] {
+            let mut byte = [0];
+            pool.read(at, &mut byte).unwrap();
+            assert_eq!(byte, [0xEE], "a page beside them is as it was");
+        }
     }
 
     #[test]

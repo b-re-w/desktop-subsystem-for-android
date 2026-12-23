@@ -662,6 +662,12 @@ fn fr44_a_copy_for_one_process_is_in_its_own_memory() {
     assert!(guest.guests.own_copy(to, from, thread));
     assert!(matches!(guest.owner(), Owner::Space { space: whose, .. } if whose == space));
     assert_eq!(guest.own_word(to), Some(7));
+    // What the kernel had there before is not held beside it.
+    guest.pool.shut(to, PAGE, false).unwrap();
+    let mut before = [1; 64];
+    guest.pool.read(to, &mut before).unwrap();
+    assert_eq!(before, [0; 64]);
+    guest.pool.shut(to, PAGE, true).unwrap();
     guest.guests.map(space, DATA_AT, 1, to, Access::READ_WRITE);
     assert_eq!(guest.add(thread), Left::Syscall);
     assert_eq!(guest.own_word(to), Some(8));
