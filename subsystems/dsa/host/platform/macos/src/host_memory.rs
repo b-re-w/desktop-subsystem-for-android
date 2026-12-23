@@ -1,16 +1,15 @@
 //! The host's share of the user's Android on macOS.
 //!
-//! The Virtualization framework runs each VM in an XPC service process,
-//! `com.apple.Virtualization.VirtualMachine`, which launchd starts and Activity Monitor
-//! shows. Its parent is launchd, not the agent, so the agent tells its VM's process apart by
-//! which one appeared when it started the VM ([`vm_processes`] before and after). The user's
-//! window manager (`dsa-wm`) and the graphics renderer it starts (`dsa-gfx`) are found by
-//! name among the user's processes.
+//! Android is its kernel's process (`dsa-kernel`) and a process for each of Android's own
+//! (`dsa-process`), all the user's. They, the user's window manager (`dsa-wm`) and the graphics
+//! renderer it starts (`dsa-gfx`) are found by name among the user's processes.
 
 use dsa_host_core::memory::{HostMemory, HostProcessMemory, HostRole};
 
-/// The name of the framework's VM process.
-pub const VM_PROCESS: &str = "com.apple.Virtualization.VirtualMachine";
+/// The program Android's kernel runs as.
+pub const KERNEL_PROGRAM: &str = "dsa-kernel";
+/// The program each of Android's processes runs as.
+pub const GUEST_PROGRAM: &str = "dsa-process";
 
 /// Every process of this user, by process ID.
 fn own_processes() -> Vec<i32> {
@@ -34,18 +33,12 @@ fn own_processes() -> Vec<i32> {
         .collect()
 }
 
-/// The process IDs of every VM process of this user.
-pub fn vm_processes() -> Vec<i32> {
-    own_processes()
-        .into_iter()
-        .filter(|&pid| process_name(pid).is_some_and(|n| n == VM_PROCESS))
-        .collect()
-}
-
-/// What a process of the user's session named `name` does for their Android: the window
-/// manager, or the graphics renderer it starts.
+/// What a process of the user's session named `name` does for their Android: it is
+/// Android's kernel or one of Android's processes, the window manager, or the graphics renderer it
+/// starts.
 pub fn role_of(name: &str) -> Option<HostRole> {
     match name {
+        KERNEL_PROGRAM | GUEST_PROGRAM => Some(HostRole::Vm),
         "dsa-wm" => Some(HostRole::WindowManager),
         "dsa-gfx" => Some(HostRole::Renderer),
         _ => None,
@@ -92,13 +85,8 @@ pub fn process_memory_kb(pid: i32) -> Option<(u64, u64)> {
     (result == 0).then_some((info.ri_resident_size / 1024, info.ri_phys_footprint / 1024))
 }
 
-// The VM process of the running VM is the VM crate's: its launcher records it.
-pub use dsa_host_vm_macos::android_vm::VmProcess;
-
-/// The host memory of this agent's user: their VM's process.
-pub struct MacHostMemory {
-    pub vm: VmProcess,
-}
+/// The host memory of this agent's user: their Android's processes.
+pub struct MacHostMemory;
 
 impl HostMemory for MacHostMemory {
     fn processes(&self, _user: &str, _vm_id: Option<&str>) -> Vec<HostProcessMemory> {
@@ -108,21 +96,14 @@ impl HostMemory for MacHostMemory {
                 pid: pid as u32,
                 working_set_kb: resident,
                 private_kb: footprint,
-                // The VM maps no disk directly here: Virtualization.framework has no
-                // persistent memory device.
+                // A footprint has no clean file pages in it.
                 mapped_kb: 0,
                 private_working_set_kb: None,
                 section_kb: 0,
             })
         };
-        let mut found: Vec<HostProcessMemory> = self
-            .vm
-            .get()
-            .and_then(|pid| measure(pid, HostRole::Vm))
-            .into_iter()
-            .collect();
-        // The agent runs as the user, so the user's own window manager and renderer are
-        // among its processes.
+        let mut found: Vec<HostProcessMemory> = Vec::new();
+        // The agent runs as the user, so all of the user's Android is among its processes.
         for pid in own_processes() {
             if let Some(role) = process_name(pid).as_deref().and_then(role_of) {
                 found.extend(measure(pid, role));
@@ -136,6 +117,12 @@ impl HostMemory for MacHostMemory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nfr1_the_kernel_and_androids_processes_are_the_guests_memory() {
+        assert_eq!(role_of("dsa-kernel"), Some(HostRole::Vm));
+        assert_eq!(role_of("dsa-process"), Some(HostRole::Vm));
+    }
 
     #[test]
     fn nfr5_the_renderers_memory_shows_under_its_own_process() {

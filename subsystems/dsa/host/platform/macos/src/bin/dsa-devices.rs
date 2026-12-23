@@ -12,8 +12,8 @@
 //! game controllers and the Mac's settings all need the user's session: its sound devices,
 //! its privacy prompts, its print panel, its browser. So this program runs as the user,
 //! started at login by its launchd agent (installed by `dsa-hostd install-agent`). It serves
-//! the guest's device ports, which `dsa-hostd` relays from the VM to sockets in the user's
-//! DSA folder (`vsock/<port>.sock`), and follows the local API at the user's socket (or
+//! the guest's device ports on sockets in the user's DSA folder (`vsock/<port>.sock`), which Android's kernel
+//! connects to, and follows the local API at the user's socket (or
 //! `--socket <path>`).
 //!
 //! The passkey prompts of the user's Android apps come here too: the Mac's passkeys are used
