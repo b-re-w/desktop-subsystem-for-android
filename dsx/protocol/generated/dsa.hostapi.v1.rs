@@ -643,6 +643,62 @@ pub struct EndDrag {
 /// the host's latest text and gives it to the Android when it is next ready.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WatchClipboard {}
+/// Turns the connection into a shell in the caller's Android, for the host's terminal. The
+/// service starts the Android first when it is stopped, and wakes it when it is frozen. After
+/// the answer (Done), the client sends ShellInput, ShellResize and ShellInputEnd, and the
+/// service sends ShellOutput while the shell writes and one ShellExited when it ends, after
+/// which the connection closes. A client that goes away hangs the shell up.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct OpenShell {
+    /// The program and its arguments, run without a shell in between; empty for an
+    /// interactive shell.
+    #[prost(string, repeated, tag = "1")]
+    pub command: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// The terminal's size in character cells, when `pty` is set.
+    #[prost(uint32, tag = "2")]
+    pub rows: u32,
+    #[prost(uint32, tag = "3")]
+    pub cols: u32,
+    /// True when the client is a terminal: the shell gets a terminal of its own. False keeps
+    /// standard output and standard error apart and passes bytes unchanged, for pipelines.
+    #[prost(bool, tag = "4")]
+    pub pty: bool,
+}
+/// On a shell connection (OpenShell), client to service: bytes for the shell's standard input.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ShellInput {
+    #[prost(bytes = "vec", tag = "1")]
+    pub data: ::prost::alloc::vec::Vec<u8>,
+}
+/// On a shell connection, client to service: the terminal changed size.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ShellResize {
+    #[prost(uint32, tag = "1")]
+    pub rows: u32,
+    #[prost(uint32, tag = "2")]
+    pub cols: u32,
+}
+/// On a shell connection, client to service: the client's standard input ended.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ShellInputEnd {}
+/// On a shell connection, service to client: what the shell wrote; `stderr` for its standard
+/// error.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ShellOutput {
+    #[prost(bytes = "vec", tag = "1")]
+    pub data: ::prost::alloc::vec::Vec<u8>,
+    #[prost(bool, tag = "2")]
+    pub stderr: bool,
+}
+/// On a shell connection, service to client: the shell ended with `exit_code`, or could not
+/// start or lost its Android (`error` says why).
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ShellExited {
+    #[prost(int32, tag = "1")]
+    pub exit_code: i32,
+    #[prost(string, tag = "2")]
+    pub error: ::prost::alloc::string::String,
+}
 /// Text on a clipboard, on a connection that carries the clipboard (WatchClipboard).
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ClipboardText {
@@ -4435,7 +4491,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844, 870"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -4701,6 +4757,8 @@ pub mod request {
         GrowGraphicsTable(super::GrowGraphicsTable),
         #[prost(message, tag = "844")]
         ShrinkGraphicsTable(super::ShrinkGraphicsTable),
+        #[prost(message, tag = "870")]
+        OpenShell(super::OpenShell),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -4804,7 +4862,7 @@ pub mod response {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 336, 337, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 123, 124, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800, 820, 821, 822, 823, 830, 831, 832, 833"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 336, 337, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 123, 124, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800, 820, 821, 822, 823, 830, 831, 832, 833, 870, 871, 872, 873, 874"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -4926,6 +4984,16 @@ pub mod envelope {
         AndroidVersionsChanged(super::AndroidVersionsChanged),
         #[prost(message, tag = "833")]
         MemoryChanged(super::MemoryChanged),
+        #[prost(message, tag = "870")]
+        ShellInput(super::ShellInput),
+        #[prost(message, tag = "871")]
+        ShellResize(super::ShellResize),
+        #[prost(message, tag = "872")]
+        ShellInputEnd(super::ShellInputEnd),
+        #[prost(message, tag = "873")]
+        ShellOutput(super::ShellOutput),
+        #[prost(message, tag = "874")]
+        ShellExited(super::ShellExited),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.

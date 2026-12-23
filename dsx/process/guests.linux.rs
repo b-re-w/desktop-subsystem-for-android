@@ -3,10 +3,10 @@
 //! ([`crate::kernel::Guest`]). It maps the pool's pages from the pool's file, so it is given no
 //! pieces, and the host's kernel carries out the calls the guest's kernel lets pass.
 
-use super::{Guests, Host};
+use super::{Begins, Guests, Host};
 use crate::clock::HostClock;
 use crate::debug;
-use crate::kernel::{Asked, Guest};
+use crate::kernel::{start_line, Asked, Guest};
 use crate::layout::{self, Layout};
 use dsx_kernel::spaces::NARROWED_WORDS;
 use dsx_memory::{Pool, Room};
@@ -58,13 +58,13 @@ impl Host for ThisHost {
         pool: &Arc<Pool>,
         queue_at: u64,
         queue_pages: u64,
-        host_at: Option<u64>,
+        begins: Begins,
     ) -> Result<Guest> {
         let image = self
             .image
             .as_ref()
             .map_err(|why| Error::other(why.clone()))?;
-        let host_at = host_at.ok_or_else(|| {
+        let host_at = begins.host_at.ok_or_else(|| {
             Error::other("the guest's kernel did not say where the host's pages of the process are")
         })?;
         if queue_pages > layout::QUEUE_PAGES {
@@ -74,15 +74,8 @@ impl Host for ThisHost {
         }
         let layout = Layout::new(*image, Room::len_for(pool.len()));
         let asked = self.asked.clone();
-        Guest::start(
-            &self.program,
-            pool,
-            queue_at,
-            queue_pages,
-            host_at,
-            layout,
-            asked,
-        )
+        let start = start_line(pool.len(), queue_at, queue_pages, host_at, begins.barriers);
+        Guest::start(&self.program, pool, start, layout, asked)
     }
 
     fn file_at(pool: &Pool, at: u64) -> Option<(u32, u64)> {
