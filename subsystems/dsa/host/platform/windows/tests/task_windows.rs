@@ -36,6 +36,7 @@ use dsa_host_windows::compositor::{Compositor, CompositorConfig};
 use dsa_transport::local::{self, MemoryLocalConnector, Peer};
 use dsa_transport::memory::{self, MemoryConnector};
 use dsa_transport::{Connection, Connector, Listener, Stop, TransportError};
+use dsx_window::compositor::frame_ring::RING_MAX;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -951,19 +952,31 @@ fn fr4_frames_of_a_resizing_task_reuse_one_texture_and_each_is_shown() {
     let open = windows_of(&running, 1);
 
     // The guest keeps the task's buffers at its display's size and draws each frame into
-    // their top-left region, so every frame of the resize comes in the same texture.
+    // their top-left region, so every frame of the resize comes in the window's own
+    // textures. Where the compositor shows a texture itself, the window turns over at most
+    // RING_MAX of them (one on the screen, one being let go, one written) and never makes
+    // another; where it copies, one texture is all it has.
     let handle = running.wait_for("display 3 to reach task 1's window", || {
         sink.target(3, 1280, 720)
     });
+    let mut textures = BTreeSet::from([handle]);
     for step in 0..12u32 {
         let size = (400 + 10 * step, 300 + 8 * step);
         resize_to(open[0].hwnd, size.0 as i32 + 16, size.1 as i32 + 39);
-        assert_eq!(
-            sink.target(3, 1280, 720),
-            Some(handle),
-            "a frame of {}x{} made a new texture",
+        let texture = sink.target(3, 1280, 720);
+        assert!(
+            texture.is_some(),
+            "a frame of {}x{} found no texture",
             size.0,
             size.1
+        );
+        textures.extend(texture);
+        assert!(
+            textures.len() <= RING_MAX,
+            "a frame of {}x{} made a new texture: {:?}",
+            size.0,
+            size.1,
+            textures
         );
         let started = Instant::now();
         sink.frame(3, size);
@@ -1477,6 +1490,8 @@ fn fr4_a_maximised_task_window_shows_its_task_1_to_1_without_a_new_texture_or_a_
         sink.frame(3, (width as u32, height as u32));
         handle
     });
+    // The window's textures: the first, and the ones it turns over, at most RING_MAX.
+    let mut textures: BTreeSet<_> = texture.into_iter().collect();
 
     // Only the requests the maximise makes count, not the ones the window made opening.
     running.wait_for_opening(1, hwnd);
@@ -1493,8 +1508,9 @@ fn fr4_a_maximised_task_window_shows_its_task_1_to_1_without_a_new_texture_or_a_
     // at once: the guest's frame, smaller than that, is shown in its middle 1:1, in the same
     // texture, and the window does not shrink to it.
     assert_fills_its_work_area(hwnd, "maximised");
-    if let (Some(sink), Some(texture)) = (&sink, texture) {
-        assert_eq!(sink.target(3, 1280, 720), Some(texture), "a new texture");
+    if let (Some(sink), Some(_)) = (&sink, texture) {
+        textures.extend(sink.target(3, 1280, 720));
+        assert!(textures.len() <= RING_MAX, "a new texture: {textures:?}");
         sink.frame(3, max);
         thread::sleep(Duration::from_millis(300));
         assert_fills_its_work_area(hwnd, "after a frame of the guest's largest size");
@@ -1509,8 +1525,9 @@ fn fr4_a_maximised_task_window_shows_its_task_1_to_1_without_a_new_texture_or_a_
     running.wait_for("the task to be reconfigured", || {
         (resizes_since(&running, before, 1) == reconfigured).then_some(())
     });
-    if let (Some(sink), Some(texture)) = (&sink, texture) {
-        assert_eq!(sink.target(3, 1280, 720), Some(texture), "a new texture");
+    if let (Some(sink), Some(_)) = (&sink, texture) {
+        textures.extend(sink.target(3, 1280, 720));
+        assert!(textures.len() <= RING_MAX, "a new texture: {textures:?}");
         sink.frame(3, max);
     }
     // The window stays maximised on its work area, and the guest is asked for nothing larger
