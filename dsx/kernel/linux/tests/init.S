@@ -244,6 +244,13 @@
  * the program's tables when it is mapped. The program reads and writes each, and they come to it
  * many at a time: an eighth as many faults as pages at most.
  *
+ * Then it checks a file system in a file of the disk: 56. an ext4 there, a page into its file, is
+ * mounted through a loop device and uses the host's own pages, as /proc/mounts says. Two of its
+ * files hold the numbers of the disk's long file, so the disk keeps the pages of all three once,
+ * and each is found right while both are mapped. The same ext4 in a file with holes, which are no
+ * pages of the host's, is mounted without them and read as right. Without the disk it passes over
+ * the check.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -466,6 +473,13 @@
 #define MOST_FAULTS	(INHERITED / 4)
 /* Where a process's own count of faults is in what getrusage writes. */
 #define USAGE_FAULTS	64
+/* The fifty-sixth check: the device that makes loop devices, the first of them, their calls. */
+#define A_CONTROL	0020600
+#define LOOP_CONTROL	0xaed		/* 10:237 */
+#define FIRST_LOOP	0x700		/* 7:0 */
+#define LOOP_CTL_ADD	0x4c80
+#define LOOP_CONFIGURE	0x4c0a
+#define LOOP_ONCE	5		/* to read only, and gone with its last user */
 /* The fifty-fifth check: a packet socket, how it is asked for a ring, and the ring's pages. */
 #define AF_PACKET	17
 #define SOL_PACKET	263
@@ -4622,6 +4636,26 @@ render_done:
 	movq	%r13, %rdi
 	syscall
 
+	/* 56. */
+	movl	$56, check_now(%rip)
+	leaq	numbers_path(%rip), %rdi
+	movl	$2, %eax		/* open, to read */
+	xorl	%esi, %esi
+	syscall
+	testq	%rax, %rax
+	js	5f
+	movq	%rax, %rdi
+	movl	$3, %eax		/* close */
+	syscall
+	leaq	payload_path(%rip), %rdi
+	xorl	%r14d, %r14d
+	movl	$2, %ebp		/* mounts that use the host's pages: the disk's, and it */
+	call	inner_right
+	leaq	holes_path(%rip), %rdi
+	movl	$1, %r14d
+	movl	$1, %ebp
+	call	inner_right
+5:
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -4667,6 +4701,170 @@ check_failed:
 	syscall
 	movq	%r14, %rbx
 	jmp	failed
+
+/*
+ * Mounts the ext4 in the file named at rdi through loop device r14, and checks its two files. ebp
+ * mounts are to use the host's pages by then. Ends the program when something is not right.
+ */
+inner_right:
+	movl	$2, %eax		/* open, to read */
+	xorl	%esi, %esi
+	syscall
+	movl	$125, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r12
+	movl	%eax, inner_config(%rip)
+	movl	$133, %eax		/* mknod, there already the second time */
+	leaq	loop_control_path(%rip), %rdi
+	movl	$A_CONTROL, %esi
+	movl	$LOOP_CONTROL, %edx
+	syscall
+	movl	$2, %eax		/* open, to read */
+	leaq	loop_control_path(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	movl	$126, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r13
+	movq	%rax, %rdi
+	movl	$16, %eax		/* ioctl */
+	movl	$LOOP_CTL_ADD, %esi
+	movq	%r14, %rdx
+	syscall
+	movl	$127, %ebx
+	cmpq	%r14, %rax
+	jne	check_failed
+	movl	$3, %eax		/* close */
+	movq	%r13, %rdi
+	syscall
+	movl	$87, %eax		/* unlink, the one of the time before */
+	leaq	inner_disk(%rip), %rdi
+	syscall
+	movl	$133, %eax		/* mknod */
+	leaq	inner_disk(%rip), %rdi
+	movl	$A_DISK, %esi
+	leal	FIRST_LOOP(%r14), %edx
+	syscall
+	movl	$2, %eax		/* open, to read */
+	leaq	inner_disk(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	movl	$128, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r13
+	movq	%rax, %rdi
+	movl	$16, %eax		/* ioctl */
+	movl	$LOOP_CONFIGURE, %esi
+	leaq	inner_config(%rip), %rdx
+	syscall
+	movl	$129, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$83, %eax		/* mkdir, there already the second time */
+	leaq	inner_dir(%rip), %rdi
+	movl	$0755, %esi
+	syscall
+	movl	$165, %eax		/* mount */
+	leaq	inner_disk(%rip), %rdi
+	leaq	inner_dir(%rip), %rsi
+	leaq	inner_type(%rip), %rdx
+	movl	$MS_RDONLY, %r10d
+	xorl	%r8d, %r8d
+	syscall
+	movl	$130, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$3, %eax		/* close */
+	movq	%r13, %rdi
+	syscall
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	leaq	mounts_path(%rip), %rdi
+	call	read_whole
+	movl	$131, %ebx
+	js	check_failed
+	leaq	image_options(%rip), %rsi
+	movl	$(image_options_end - image_options), %edx
+	call	count
+	movl	$132, %ebx
+	cmpq	%rbp, %rax
+	jne	check_failed
+	leaq	inner_numbers(%rip), %rdi
+	call	map_numbers
+	movq	%rax, %r13
+	call	numbers_right
+	leaq	inner_again(%rip), %rdi
+	call	map_numbers
+	movq	%rax, %r15
+	call	numbers_right
+	movq	%r13, %rax
+	call	numbers_right
+	movl	$11, %eax		/* munmap */
+	movq	%r13, %rdi
+	movl	$NUMBERS, %esi
+	syscall
+	/* The other file has them still. */
+	movq	%r15, %rax
+	call	numbers_right
+	movl	$11, %eax		/* munmap */
+	movq	%r15, %rdi
+	movl	$NUMBERS, %esi
+	syscall
+	movl	$166, %eax		/* umount2 */
+	leaq	inner_dir(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	movl	$133, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	ret
+
+/* Maps the numbers in the file named at rdi, to rax. */
+map_numbers:
+	movl	$2, %eax		/* open, to read */
+	xorl	%esi, %esi
+	syscall
+	movl	$134, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r12
+	movl	$NUMBERS, %esi
+	movl	$MAP_PRIVATE, %r10d
+	call	map_file
+	movl	$135, %ebx
+	js	check_failed
+	pushq	%rax
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	popq	%rax
+	ret
+
+/* Ends the program when a page at rax does not begin with its line's number, 512 lines a page. */
+numbers_right:
+	movl	$136, %ebx
+	movq	%rax, %rdi
+	xorl	%r8d, %r8d
+1:	movq	%rdi, %rsi
+	xorl	%eax, %eax
+	movl	$7, %ecx
+2:	movzbl	(%rsi), %edx
+	imull	$10, %eax, %eax
+	leal	-'0'(%rax,%rdx), %eax
+	incq	%rsi
+	decl	%ecx
+	jnz	2b
+	cmpl	%r8d, %eax
+	jne	check_failed
+	addq	$PAGE, %rdi
+	addl	$(PAGE / 8), %r8d
+	cmpl	$(NUMBERS / 8), %r8d
+	jne	1b
+	ret
 
 /* Puts the text from label s to s_end at rdi, and leaves rdi behind it. */
 #define PUT(s)	leaq s(%rip), %rsi; movl $(s##_end - s), %ecx; rep movsb
@@ -9120,6 +9318,29 @@ at_six:
 	.skip	15
 	.byte	1
 	.long	0
+/* The fifty-sixth check's names, and what the loop device is told (struct loop_config). */
+loop_control_path:
+	.asciz	"/loop-control"
+inner_disk:
+	.asciz	"/inner-disk"
+inner_dir:
+	.asciz	"/inner"
+inner_type:
+	.asciz	"ext4"
+payload_path:
+	.asciz	"/image/payload.img"
+holes_path:
+	.asciz	"/image/holes.img"
+inner_numbers:
+	.asciz	"/inner/numbers.txt"
+inner_again:
+	.asciz	"/inner/again.txt"
+	.balign	8
+inner_config:
+	.long	0, PAGE				/* the file, and the device's block */
+	.quad	0, 0, 0, PAGE, 0		/* where in the file it begins */
+	.long	0, 0, 0, LOOP_ONCE
+	.skip	240
 /* The fifty-fifth check's ring: a page to a block, and how many frames (struct tpacket_req). */
 ring_about:
 	.long	PAGE, RING_PAGES, RING_FRAME, RING_SIZE / RING_FRAME

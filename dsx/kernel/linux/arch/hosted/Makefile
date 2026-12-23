@@ -83,7 +83,14 @@ LDFLAGS_vmlinux += --wrap=si_meminfo --wrap=si_mem_available
 # A read of a file on a disk that is a file of the host copies from the host's own pages, which the
 # kernel lets go of once it has, in fs/disk.c.
 ifdef CONFIG_HOSTED_DISK
-LDFLAGS_vmlinux += --wrap=dax_copy_to_iter
+# Files there may have pages in common, which the kernel is told as it maps one, in the same file.
+LDFLAGS_vmlinux += --wrap=dax_copy_to_iter --wrap=iomap_iter
+
+# An ext4 in a file on such a disk, mounted through a loop device, uses the host's own pages of that
+# file, in fs/loop.c.
+ifeq ($(CONFIG_BLK_DEV_LOOP)$(CONFIG_EROFS_FS)$(CONFIG_EXT4_FS),yyy)
+LDFLAGS_vmlinux += --wrap=get_tree_bdev --wrap=fs_dax_get_by_bdev --wrap=fs_put_dax
+endif
 endif
 
 # The tables whose size follows the memory are sized for what the kernel uses, in mm/init.c.

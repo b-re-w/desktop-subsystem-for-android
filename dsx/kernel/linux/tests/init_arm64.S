@@ -252,6 +252,13 @@
  * the program's tables when it is mapped. The program reads and writes each, and they come to it
  * many at a time: an eighth as many faults as pages at most.
  *
+ * Then it checks a file system in a file of the disk: 56. an ext4 there, a page into its file, is
+ * mounted through a loop device and uses the host's own pages, as /proc/mounts says. Two of its
+ * files hold the numbers of the disk's long file, so the disk keeps the pages of all three once,
+ * and each is found right while both are mapped. The same ext4 in a file with holes, which are no
+ * pages of the host's, is mounted without them and read as right. Without the disk it passes over
+ * the check.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -568,6 +575,13 @@
 #define MOST_FAULTS	(INHERITED / 4)
 /* Where a process's own count of faults is in what getrusage writes. */
 #define USAGE_FAULTS	64
+/* The fifty-sixth check: the device that makes loop devices, the first of them, their calls. */
+#define A_CONTROL	0020600
+#define LOOP_CONTROL	0xaed		/* 10:237 */
+#define FIRST_LOOP	0x700		/* 7:0 */
+#define LOOP_CTL_ADD	0x4c80
+#define LOOP_CONFIGURE	0x4c0a
+#define LOOP_ONCE	5		/* to read only, and gone with its last user */
 /* The fifty-fifth check: a packet socket, how it is asked for a ring, and the ring's pages. */
 #define AF_PACKET	17
 #define SOL_PACKET	263
@@ -8327,6 +8341,25 @@ render_done:
 	mov	x0, x23
 	call_kernel close
 
+	/* 56. */
+	mov	w9, #56
+	str_at	w9, check_now
+	mov	x0, #AT_FDCWD
+	addr	x1, numbers_path
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, 5f
+	call_kernel close
+	addr	x1, payload_path
+	mov	x24, #0
+	mov	x26, #2			/* mounts that use the host's pages: the disk's, and it */
+	bl	inner_right
+	addr	x1, holes_path
+	mov	x24, #1
+	mov	x26, #1
+	bl	inner_right
+5:
 	mov	x0, #1
 	addr	x1, line
 	ldr	x2, =(line_end - line)
@@ -8362,6 +8395,160 @@ check_failed:
 	sub	x2, x7, x1
 	call_kernel write
 	b	failed
+
+/*
+ * Mounts the ext4 in the file named at x1 through loop device x24, and checks its two files. x26
+ * mounts are to use the host's pages by then. Ends the program when something is not right.
+ */
+inner_right:
+	stp	x29, x30, [sp, #-16]!
+	mov	x0, #AT_FDCWD
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	mov	w19, #125
+	tbnz	x0, #63, check_failed
+	mov	x22, x0
+	str_at	w0, inner_config
+	mov	x0, #AT_FDCWD		/* there already the second time */
+	addr	x1, loop_control_path
+	mov	x2, #A_CONTROL
+	mov	x3, #LOOP_CONTROL
+	call_kernel mknodat
+	mov	x0, #AT_FDCWD
+	addr	x1, loop_control_path
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	mov	w19, #126
+	tbnz	x0, #63, check_failed
+	mov	x23, x0
+	mov	x1, #LOOP_CTL_ADD
+	mov	x2, x24
+	call_kernel ioctl
+	mov	w19, #127
+	cmp	x0, x24
+	b.ne	check_failed
+	mov	x0, x23
+	call_kernel close
+	mov	x0, #AT_FDCWD		/* the one of the time before */
+	addr	x1, inner_disk
+	mov	x2, #0
+	call_kernel unlinkat
+	mov	x0, #AT_FDCWD
+	addr	x1, inner_disk
+	mov	x2, #A_DISK
+	add	x3, x24, #FIRST_LOOP
+	call_kernel mknodat
+	mov	x0, #AT_FDCWD
+	addr	x1, inner_disk
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	mov	w19, #128
+	tbnz	x0, #63, check_failed
+	mov	x23, x0
+	mov	x1, #LOOP_CONFIGURE
+	addr	x2, inner_config
+	call_kernel ioctl
+	mov	w19, #129
+	cbnz	x0, check_failed
+	mov	x0, #AT_FDCWD		/* there already the second time */
+	addr	x1, inner_dir
+	mov	x2, #0755
+	call_kernel mkdirat
+	addr	x0, inner_disk
+	addr	x1, inner_dir
+	addr	x2, inner_type
+	mov	x3, #MS_RDONLY
+	mov	x4, #0
+	call_kernel mount
+	mov	w19, #130
+	cbnz	x0, check_failed
+	mov	x0, x23
+	call_kernel close
+	mov	x0, x22
+	call_kernel close
+	addr	x0, mounts_path
+	bl	read_whole
+	mov	w19, #131
+	b.mi	check_failed
+	addr	x1, image_options
+	ldr	x2, =(image_options_end - image_options)
+	bl	count
+	mov	w19, #132
+	cmp	x0, x26
+	b.ne	check_failed
+	addr	x1, inner_numbers
+	bl	map_numbers
+	mov	x23, x0
+	bl	numbers_right
+	addr	x1, inner_again
+	bl	map_numbers
+	mov	x25, x0
+	bl	numbers_right
+	mov	x0, x23
+	bl	numbers_right
+	mov	x0, x23
+	mov	x1, #NUMBERS
+	call_kernel munmap
+	/* The other file has them still. */
+	mov	x0, x25
+	bl	numbers_right
+	mov	x0, x25
+	mov	x1, #NUMBERS
+	call_kernel munmap
+	addr	x0, inner_dir
+	mov	x1, #0
+	call_kernel umount2
+	mov	w19, #133
+	cbnz	x0, check_failed
+	ldp	x29, x30, [sp], #16
+	ret
+
+/* Maps the numbers in the file named at x1, to x0. */
+map_numbers:
+	stp	x29, x30, [sp, #-16]!
+	mov	x0, #AT_FDCWD
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	mov	w19, #134
+	tbnz	x0, #63, check_failed
+	mov	x22, x0
+	mov	x1, #NUMBERS
+	mov	x3, #MAP_PRIVATE
+	bl	map_file
+	mov	w19, #135
+	b.mi	check_failed
+	mov	x27, x0
+	mov	x0, x22
+	call_kernel close
+	mov	x0, x27
+	ldp	x29, x30, [sp], #16
+	ret
+
+/* Ends the program when a page at x0 does not begin with its line's number, 512 lines a page. */
+numbers_right:
+	mov	w19, #136
+	mov	w4, #0
+	mov	w5, #10
+	mov	w6, #(NUMBERS / 8)
+1:	mov	x1, x0
+	mov	w3, #0
+	mov	w2, #7
+2:	ldrb	w7, [x1], #1
+	sub	w7, w7, #'0'
+	madd	w3, w3, w5, w7
+	subs	w2, w2, #1
+	b.ne	2b
+	cmp	w3, w4
+	b.ne	check_failed
+	add	x0, x0, #PAGE
+	add	w4, w4, #(PAGE / 8)
+	cmp	w4, w6
+	b.ne	1b
+	ret
 
 /*
  * Leaves x9 zero when x19 to x29, the stack pointer, v0 and v8 to v15 hold what fill_registers
@@ -9389,6 +9576,29 @@ at_six:
 	.skip	15
 	.byte	1
 	.long	0
+/* The fifty-sixth check's names, and what the loop device is told (struct loop_config). */
+loop_control_path:
+	.asciz	"/loop-control"
+inner_disk:
+	.asciz	"/inner-disk"
+inner_dir:
+	.asciz	"/inner"
+inner_type:
+	.asciz	"ext4"
+payload_path:
+	.asciz	"/image/payload.img"
+holes_path:
+	.asciz	"/image/holes.img"
+inner_numbers:
+	.asciz	"/inner/numbers.txt"
+inner_again:
+	.asciz	"/inner/again.txt"
+	.balign	8
+inner_config:
+	.long	0, PAGE				/* the file, and the device's block */
+	.quad	0, 0, 0, PAGE, 0		/* where in the file it begins */
+	.long	0, 0, 0, LOOP_ONCE
+	.skip	240
 /* The fifty-fifth check's ring: a page to a block, and how many frames (struct tpacket_req). */
 ring_about:
 	.long	PAGE, RING_PAGES, RING_FRAME, RING_SIZE / RING_FRAME
