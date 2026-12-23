@@ -154,6 +154,20 @@ pub struct Reachable {
     _rule: host::Reachable,
 }
 
+/// What a program of the user's shares of their session with the container that the host's
+/// service runs for them ([`Container::open_for`]): the desktop's proxy settings, which only the
+/// session's own programs can read. They are kept for as long as this is, and follow the desktop.
+#[cfg(target_os = "linux")]
+pub struct SharedSession {
+    _shared: host::SharedSession,
+}
+
+/// Shares this program's session with the container `name` ([`SharedSession`]).
+#[cfg(target_os = "linux")]
+pub fn share_session(name: &str) -> Result<SharedSession> {
+    host::share_session(name).map(|shared| SharedSession { _shared: shared })
+}
+
 /// A program running inside a container.
 pub struct Contained(host::Contained);
 
@@ -163,8 +177,8 @@ impl Contained {
         self.0.wait()
     }
 
-    /// The number the host knows the program's process by. No other process has it while this
-    /// is kept, also once the program has ended.
+    /// The number the host knows the program's own process by, which its connections to the
+    /// host's programs come from. No other process has it while the program runs.
     pub fn id(&self) -> u32 {
         self.0.id()
     }

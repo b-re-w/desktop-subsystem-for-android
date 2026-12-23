@@ -506,8 +506,8 @@ fn root_in(map: &str) -> Option<u32> {
 /// is not asked. The connection goes to the program that started the container, which is
 /// outside the namespace and sees who the other side really is
 /// (`dsx_kernel::pressure::CHECK_SERVICE`), once for each connection. Where no such program can
-/// be asked, nobody is the service. The service's place is also in a folder that only it can
-/// write to.
+/// be asked, nobody is the service. The place itself says nothing: the user's own programs may
+/// write to its folder too.
 fn kept_by(fd: RawFd, keeper: Keeper) -> bool {
     let Some(user) = poll::peer_user(fd) else {
         return false;

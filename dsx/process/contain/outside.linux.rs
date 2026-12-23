@@ -21,6 +21,8 @@
 //!   database, which the container does not hold. This program follows them and keeps them in a
 //!   file of a folder the container is shown, read only, which the guest's processes read for
 //!   each connection a program asks them for (`dsx_proxy::host::Published`).
+//! - **The user's session**, where the container is another user's than this program's: what of it
+//!   the container is shown, as the user signs out and in again (`session.linux.rs`).
 //! - **The host's own addresses**, which the container's guard keeps its programs from
 //!   (`guard.linux.rs`): the host tells of each address it gains or loses, and the guard's
 //!   table follows.
@@ -111,6 +113,7 @@ pub(super) fn publish_proxy() -> Option<dsx_proxy::host::Published> {
 /// by `devices`, and the pressure files the kernel's process asks for over `opener`, of its
 /// control group `group` where it has one, and the host's addresses its `guard` keeps the
 /// container from, where it has one.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn follow(
     process: &OwnedFd,
     user: User,
@@ -119,6 +122,7 @@ pub(super) fn follow(
     group: Option<PathBuf>,
     guard: Option<super::guard::Guard>,
     proxy: Option<dsx_proxy::host::Published>,
+    session: Option<super::session::Followed>,
 ) -> Outside {
     let mut heard = Vec::new();
     if let Some(guard) = guard {
@@ -134,6 +138,17 @@ pub(super) fn follow(
         {
             Ok(hearing) => heard.push(hearing),
             Err(why) => eprintln!("cameras the host gains are not shown to the guest: {why}"),
+        }
+    }
+    if let Some(session) = session {
+        match process
+            .try_clone()
+            .and_then(|process| session.hear(process))
+        {
+            Ok(hearing) => heard.push(hearing),
+            Err(why) => {
+                eprintln!("a session the user begins anew is not shown to the guest: {why}")
+            }
         }
     }
     if let Some(opener) = opener {
@@ -207,7 +222,7 @@ fn inotify_names(buffer: &[u8]) -> Vec<&[u8]> {
 }
 
 /// The waiting of this program for a joining process it made: what it ended with.
-fn joined(pid: libc::pid_t) -> Result<()> {
+pub(super) fn joined(pid: libc::pid_t) -> Result<()> {
     let mut status = 0;
     loop {
         // SAFETY: `status` is this frame's own; the process is this program's child.
@@ -223,6 +238,30 @@ fn joined(pid: libc::pid_t) -> Result<()> {
         (true, 0) => Ok(()),
         (true, errno) => Err(Error::from_raw_os_error(errno)),
         _ => Err(Error::from_raw_os_error(libc::ECHILD)),
+    }
+}
+
+/// Has this process, a child of fork with one thread, join `namespaces` of the container whose
+/// first process is `pidfd` and that runs as `user`.
+///
+/// The host's service first becomes that user, whose namespaces they are: it is root without
+/// the privilege to look into another user's processes or to administer the host, and the owner
+/// of a namespace needs neither.
+///
+/// # Safety
+///
+/// Called in a child of fork only. Only plain calls.
+pub(super) unsafe fn join(pidfd: RawFd, user: User, namespaces: libc::c_int) -> bool {
+    // SAFETY: the caller's contract. The calls are the kernel's own, as the C library's would
+    // speak with threads that a child of fork does not have.
+    unsafe {
+        if libc::geteuid() != user.uid
+            && (libc::syscall(libc::SYS_setresgid, user.gid, user.gid, user.gid) != 0
+                || libc::syscall(libc::SYS_setresuid, user.uid, user.uid, user.uid) != 0)
+        {
+            return false;
+        }
+        libc::setns(pidfd, namespaces) == 0
     }
 }
 
@@ -250,7 +289,7 @@ fn show(process: &OwnedFd, user: User, name: &[u8], there: bool) -> Result<()> {
     // ends with what failed.
     unsafe {
         let errno = || *libc::__errno_location();
-        if libc::setns(pidfd, libc::CLONE_NEWUSER | libc::CLONE_NEWNS) != 0 {
+        if !join(pidfd, user, libc::CLONE_NEWUSER | libc::CLONE_NEWNS) {
             libc::_exit(errno());
         }
         // The container's `/dev` is its user's: what is made there is theirs.
