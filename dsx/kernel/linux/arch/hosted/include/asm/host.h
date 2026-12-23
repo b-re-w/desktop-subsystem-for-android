@@ -278,6 +278,8 @@ struct hosted_network {
 
 /* The code the kernel halts with when it panicked. */
 #define HOSTED_HALT_PANIC	2
+/* The code it halts with when the guest asked to start again, and not to be off. */
+#define HOSTED_HALT_RESTART	7
 
 extern const struct hosted_host *hosted_host;
 

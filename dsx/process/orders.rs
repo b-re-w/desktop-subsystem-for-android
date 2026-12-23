@@ -18,11 +18,14 @@ pub mod code {
     pub const UNUSABLE: u8 = 5;
     /// The host refused the running kernel memory it cannot go on without.
     pub const HOST_REFUSED: u8 = 6;
+    /// The guest asked to start again (`HOSTED_HALT_RESTART`): the kernel ended by itself, as in
+    /// [`HALTED`].
+    pub const RESTARTED: u8 = 7;
 
     /// The codes that mean the kernel ran and ended by itself. Every other end is the host's
     /// doing: a program the host ends has 1, a signal's or an exception's code. The kernel halts
     /// with 1 only where the program and the kernel do not belong together.
-    pub const KERNELS_OWN: [u8; 3] = [HALTED, PANICKED, FAULTED];
+    pub const KERNELS_OWN: [u8; 4] = [HALTED, RESTARTED, PANICKED, FAULTED];
 }
 
 /// One order, and the line that says it.
