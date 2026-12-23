@@ -100,6 +100,7 @@ pub mod fluent_dialog;
 pub mod fluent_menu;
 pub mod frame_buffers;
 pub mod frame_damage;
+pub mod frame_display;
 pub mod frame_follow;
 pub mod frame_gate;
 pub mod frame_requests;

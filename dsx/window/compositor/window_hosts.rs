@@ -2133,6 +2133,7 @@ pub fn report_to_wire(report: &FromHost) -> Body {
             scale_num: capture.scale.0,
             scale_den: capture.scale.1,
             error: capture.error.clone(),
+            no_secure_layer: capture.no_secure_layer,
         }),
     }
 }
@@ -2220,7 +2221,8 @@ pub fn report_from_wire(body: &Body) -> Option<FromHost> {
                 height: captured.height,
                 scale: (captured.scale_num, captured.scale_den),
                 // A window host answers only for a window it shows.
-                no_window: captured.png.is_empty() && captured.error.is_empty(),
+                no_window: captured.width == 0 && captured.error.is_empty(),
+                no_secure_layer: captured.no_secure_layer,
                 error: captured.error.clone(),
             },
         },

@@ -29,6 +29,7 @@ class FakeNode(
     override val key: Any,
     var info: NodeInfo,
     var children: List<FakeNode> = emptyList(),
+    override val stableId: String = "w1-$key",
 ) : NodeHandle {
     val performed = mutableListOf<Pair<NodeAction, String>>()
     var reads = 0

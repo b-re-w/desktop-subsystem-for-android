@@ -92,6 +92,15 @@ interface NodeHandle {
     /** Equal for the same node read twice; the node's ID within an epoch follows it. */
     val key: Any
 
+    /**
+     * What names the node for as long as its window and it live, whoever reads it and however
+     * long after: Android's own ID of the window and of the node in it. The agent keeps nothing
+     * for it, so it neither ends with a watch nor outlives the window. Empty when the source
+     * has none.
+     */
+    val stableId: String
+        get() = ""
+
     fun info(): NodeInfo
 
     fun children(): List<NodeHandle>
@@ -264,6 +273,9 @@ interface WidgetNodes {
  */
 private class AddedNode(private val parent: NodeHandle, private val kind: String, private val index: Int, private val info: NodeInfo) : NodeHandle {
     override val key: Any = Triple(parent.key, kind, index)
+
+    override val stableId: String
+        get() = parent.stableId.ifEmpty { return "" } + "-" + kind[0] + Integer.toHexString(index)
 
     override fun info(): NodeInfo = info
 
@@ -844,7 +856,7 @@ class AccessibilityExport(
         } catch (e: Exception) {
             return false
         }
-        val node = toNode(id, previous.childIdsList, info, bounds)
+        val node = toNode(id, previous.childIdsList, info, bounds, handle.stableId)
         val changed = LinkedHashMap<Int, AccessibilityNode>()
         if (node != previous) changed[id] = node
         sendFocus(target, state, id, handle, info, changed, event)
@@ -871,7 +883,7 @@ class AccessibilityExport(
         if (!info.visible) return false
         val id = state.ids.getOrPut(handle.key) { state.nextId++ }
         val changed = LinkedHashMap<Int, AccessibilityNode>()
-        changed[id] = toNode(id, emptyList(), info, bounds)
+        changed[id] = toNode(id, emptyList(), info, bounds, handle.stableId)
         if (id !in parentNode.childIdsList) changed[parentId] = parentNode.toBuilder().addChildIds(id).build()
         sendFocus(target, state, id, handle, info, changed, event)
         state.dirty[parent.key] = parent
@@ -1348,7 +1360,7 @@ class AccessibilityExport(
                     nodes += ReadNode(child, childInfo)
                 }
                 next++
-                bytes += toNode(place + 1, node.children.map { it + 1 }, node.info, task).serializedSize
+                bytes += toNode(place + 1, node.children.map { it + 1 }, node.info, task, node.handle.stableId).serializedSize
             }
         } catch (e: Busy) {
             // The node being read when the app showed it was busy has only some children: its
@@ -1369,7 +1381,7 @@ class AccessibilityExport(
         var accessibilityFocus = 0
         for ((place, node) in read.nodes.withIndex()) {
             val id = ids[place]
-            nodes[id] = toNode(id, node.children.map { ids[it] }, node.info, task)
+            nodes[id] = toNode(id, node.children.map { ids[it] }, node.info, task, node.handle.stableId)
             handles[id] = node.handle
             if (place < read.processed) complete += id
             if (node.info.focused && focus == 0) focus = id
@@ -1477,9 +1489,10 @@ class AccessibilityExport(
         const val MAX_IDS = 4 * MAX_NODES
 
         /** The node as the host takes it: bounds relative to the task's window, text capped. */
-        fun toNode(id: Int, children: List<Int>, info: NodeInfo, task: TaskBounds): AccessibilityNode {
+        fun toNode(id: Int, children: List<Int>, info: NodeInfo, task: TaskBounds, stableId: String = ""): AccessibilityNode {
             val builder = AccessibilityNode.newBuilder()
                 .setId(id)
+                .setStableId(stableId)
                 .addAllChildIds(children)
                 .setClassName(info.className.take(MAX_TEXT))
                 .setText(info.text.take(MAX_TEXT))

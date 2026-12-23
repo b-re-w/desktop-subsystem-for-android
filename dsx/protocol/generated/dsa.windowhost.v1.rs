@@ -123,6 +123,12 @@ pub struct FrameTexture {
     pub width: u32,
     #[prost(uint32, tag = "5")]
     pub height: u32,
+    /// Every frame in this texture is known to hold no secure layer (a FLAG_SECURE window or a
+    /// secure surface). A window whose frames change in that gets another texture, so a texture
+    /// never holds frames of both kinds. Unset: they may hold one, and an AI agent's picture of
+    /// the window is black.
+    #[prost(bool, tag = "6")]
+    pub no_secure_layer: bool,
 }
 /// Window manager to window host: a new frame of the task is in the texture. The window
 /// manager does not write the texture again until the window host answers FramePresented.
@@ -348,7 +354,8 @@ pub struct CaptureWindowFrame {
 /// Window host to window manager: the app's content of the frame the task's window shows (the
 /// band of a title bar drawn over it cut off), as a PNG in the task's pixels, and the scale the
 /// window shows it at (`scale_num` window pixels per `scale_den` task pixels); or why there is
-/// none (`error`), or that the window shows no frame yet (no `png` and no `error`).
+/// none (`error`), or that the window shows no frame yet (no size and no `error`). A frame that
+/// is not known to hold no secure layer comes as its size and scale alone, without `png`.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WindowFrameCaptured {
     #[prost(int32, tag = "1")]
@@ -367,6 +374,8 @@ pub struct WindowFrameCaptured {
     pub scale_den: u32,
     #[prost(string, tag = "8")]
     pub error: ::prost::alloc::string::String,
+    #[prost(bool, tag = "9")]
+    pub no_secure_layer: bool,
 }
 /// Window host to window manager: how the task's window took the keys of PressWindowKeys
 /// `press_id`.
@@ -881,6 +890,9 @@ pub struct SurfaceAnswer {
     pub has_sync_refresh: bool,
     #[prost(uint32, tag = "37")]
     pub statistics_sync_refresh: u32,
+    /// The frame read back is known to hold no secure layer (FrameTexture's `no_secure_layer`).
+    #[prost(bool, tag = "38")]
+    pub no_secure_layer: bool,
 }
 /// The one message type on the wire. Each frame carries exactly one.
 #[derive(Clone, PartialEq, ::prost::Message)]

@@ -310,9 +310,6 @@ class Agent(
         onProperty = ::onProperty,
     )
     private val reporter = TaskReporter(ownPackage, apps) { frame -> channel.send(frame) }
-
-    /** Which tasks show a FLAG_SECURE window, so an AI agent's picture of them is black. */
-    private val secureTasks = io.github.thisisthepy.dsa.agent.tasks.SecureTasks { frame -> channel.send(frame) }
     private val requests = HostRequests(
         ownPackage,
         actions,
@@ -924,31 +921,12 @@ class Agent(
             log.warn("reporting the app overlay windows failed", e)
             return
         }
-        reportSecureTasks()
         val now = overlays.reported
         for (overlayId in now - before) log.info("app overlay window $overlayId is shown on the host")
         for (overlayId in before - now) log.info("app overlay window $overlayId is gone")
         syncInputBounds()
         // An app that only has an overlay keeps its processes like one with a task.
         if (now != before) requestRefresh()
-    }
-
-    /**
-     * Tells the host which of the tasks it was told about show a FLAG_SECURE window now, from
-     * the display's windows as last listed.
-     */
-    private fun reportSecureTasks() {
-        if (!channel.connected) return
-        val tasks = reporter.reported.mapNotNull { taskId ->
-            val packageName = reporter.reportedPackage(taskId) ?: return@mapNotNull null
-            val bounds = reporter.reportedBounds(taskId) ?: return@mapNotNull null
-            taskId to (packageName to bounds)
-        }.toMap()
-        try {
-            secureTasks.update(lastWindows, tasks)
-        } catch (e: Exception) {
-            log.warn("telling the host which tasks are secure failed", e)
-        }
     }
 
     /**
@@ -1185,8 +1163,6 @@ class Agent(
         channel.send(Envelope.newBuilder().setAgentConnected(AgentConnected.getDefaultInstance()).build().toByteArray())
         reporter.resend()
         overlays.resend()
-        secureTasks.resend()
-        reportSecureTasks()
         // After the tasks, so the host knows the task that holds capture.
         pointerCapture.resend()
         settingsSync.connected()
@@ -1813,7 +1789,6 @@ class Agent(
             if (controls.isEmpty()) moved else moved.copy(captionInteractive = controls)
         }
         reporter.update(placedTasks, arranger.display)
-        reportSecureTasks()
         pastFirstScreen = placedTasks.filter { it.canGoBack }.map { it.taskId }.toSet()
         val reported = reporter.reported
         val told = reported.mapNotNull { taskId -> reporter.reportedBounds(taskId)?.let { taskId to it } }.toMap()

@@ -36,6 +36,7 @@ use super::shm::ShmBuffer;
 use super::State;
 use crate::compositor::dmabuf_read::{read_linear, DmabufReader, Imported, Rows};
 use crate::compositor::drawn_title_bar::rows_band_sample;
+use crate::compositor::frame_display::{holds_no_secure_layer, task_display};
 use crate::compositor::task_frames::{
     app_rows, band_probe_rows, Frame, GpuFrame, GpuImage, DRM_FORMAT_MOD_LINEAR,
 };
@@ -160,6 +161,10 @@ impl State {
             width: read.width,
             height: read.count,
             pixels: read.pixels,
+            no_secure_layer: self
+                .gpu_buffers
+                .get(&(display_id, frame.slot))
+                .is_some_and(|gpu| holds_no_secure_layer(gpu.image.display_id)),
         })
     }
 
@@ -279,7 +284,7 @@ impl State {
         );
         params.destroy();
         let replaced = self.gpu_buffers.insert(
-            (image.display_id, image.slot),
+            (task_display(image.display_id), image.slot),
             GpuBuffer {
                 buffer,
                 size: (image.width, image.height),

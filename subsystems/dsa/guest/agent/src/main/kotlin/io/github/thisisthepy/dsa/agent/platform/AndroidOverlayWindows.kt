@@ -84,7 +84,6 @@ class AndroidOverlayWindows(private val log: Log) : OverlaySource {
                 visible = handle.inputConfig and NOT_VISIBLE == 0 && handle.alpha > 0f && !frame.isEmpty,
                 focusable = handle.inputConfig and NOT_FOCUSABLE == 0,
                 touchable = handle.inputConfig and NOT_TOUCHABLE == 0,
-                secure = handle.layoutParamsFlags and FLAG_SECURE != 0,
             )
         }
         return out
@@ -95,8 +94,5 @@ class AndroidOverlayWindows(private val log: Log) : OverlaySource {
         const val NOT_VISIBLE = 1 shl 1
         const val NOT_FOCUSABLE = 1 shl 2
         const val NOT_TOUCHABLE = 1 shl 3
-
-        // WindowManager.LayoutParams.FLAG_SECURE.
-        const val FLAG_SECURE = 0x2000
     }
 }

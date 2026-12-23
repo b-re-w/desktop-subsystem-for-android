@@ -119,6 +119,10 @@ pub fn agent_capture(
             let scale = presenter.scale();
             let capture = match presenter.capture() {
                 Ok(Some(frame)) => match app_content(&frame) {
+                    // A frame not known to hold no secure layer never leaves as a picture.
+                    Some(shot) if !frame.no_secure_layer => {
+                        FrameCapture::secure(capture_id, (shot.width, shot.height), scale)
+                    }
                     Some(shot) => match crate::compositor::png::with_com(|| encode_png(&shot)) {
                         Ok(png) => FrameCapture {
                             capture_id,
@@ -126,6 +130,7 @@ pub fn agent_capture(
                             width: shot.width,
                             height: shot.height,
                             scale,
+                            no_secure_layer: true,
                             ..FrameCapture::default()
                         },
                         Err(why) => FrameCapture {
@@ -395,6 +400,7 @@ mod tests {
             height,
             rgba,
             band,
+            no_secure_layer: false,
         }
     }
 

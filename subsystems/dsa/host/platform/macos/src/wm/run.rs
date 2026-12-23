@@ -492,6 +492,7 @@ fn serve(places: Places, stop: Stop) -> Result<(), String> {
     let mut manager = Manager::new(platform);
     // A window that opens with no frame asks the guest for its task's frame until one arrives.
     manager.watch_frames(drawn);
+    manager.speak(crate::ui_language::current);
     // The title bar band on each screen, as measured so far: a measure before the wake was
     // in place was heard by no one.
     manager.caption_geometry();

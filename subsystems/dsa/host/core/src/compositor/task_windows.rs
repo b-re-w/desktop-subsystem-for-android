@@ -119,6 +119,28 @@ mod tests {
     }
 
     #[test]
+    fn fr45_a_windows_title_says_in_the_users_language_that_an_agent_uses_it() {
+        let mut windows = TaskWindows::new();
+        windows.speak(|| crate::ui_language::UiLanguage::Korean);
+        windows.apply(&TaskEvent::Updated(system_task()));
+        let used = |in_use| TaskEvent::AgentUse {
+            task_id: 144,
+            in_use,
+        };
+        let title = |title: &str| {
+            vec![WindowChange::Retitle {
+                task_id: 144,
+                title: title.into(),
+            }]
+        };
+        assert_eq!(
+            windows.apply(&used(true)),
+            title("Android 시스템 (AI 에이전트)")
+        );
+        assert_eq!(windows.apply(&used(false)), title("Android 시스템"));
+    }
+
+    #[test]
     fn fr3_a_task_that_gets_no_window_says_why() {
         let mut windows = TaskWindows::new();
         let mut bad = task(7, "Odd", 400, 600);

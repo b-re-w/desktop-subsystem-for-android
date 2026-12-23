@@ -71,6 +71,7 @@ impl<S: Subsystem> Client<S> {
                 scale: capture.scale_factor(),
                 no_window: capture.no_window,
                 error: capture.error.clone(),
+                no_secure_layer: capture.no_secure_layer,
             },
         ))
     }

@@ -204,6 +204,9 @@ pub struct NodeStates {
 pub struct Node {
     /// Unique among the nodes of one epoch, never 0.
     pub id: u32,
+    /// What names the node in every epoch and watch, for as long as its window and it live;
+    /// empty when the guest cannot say.
+    pub stable_id: String,
     pub children: Vec<u32>,
     pub class_name: String,
     pub text: String,
@@ -560,6 +563,7 @@ impl TreeUpdate {
                 let bounds = node.bounds.unwrap_or_default();
                 Node {
                     id: node.id,
+                    stable_id: capped(node.stable_id),
                     children: node.child_ids,
                     class_name: capped(node.class_name),
                     text: capped(node.text),
@@ -653,6 +657,7 @@ impl TreeUpdate {
                 .iter()
                 .map(|node| wire::AccessibilityNode {
                     id: node.id,
+                    stable_id: node.stable_id.clone(),
                     child_ids: node.children.clone(),
                     class_name: node.class_name.clone(),
                     text: node.text.clone(),
@@ -732,6 +737,7 @@ impl TreeUpdate {
                 .into_iter()
                 .map(|node| control::AccessibilityNode {
                     id: node.id,
+                    stable_id: node.stable_id,
                     child_ids: node.child_ids,
                     class_name: node.class_name,
                     text: node.text,
@@ -983,6 +989,17 @@ impl Tree {
 
     pub fn node(&self, id: u32) -> Option<&Node> {
         self.nodes.get(&id)
+    }
+
+    /// The node whose [`Node::stable_id`] is `stable_id`, by the ID it has in this epoch.
+    pub fn by_stable_id(&self, stable_id: &str) -> Option<u32> {
+        if stable_id.is_empty() {
+            return None;
+        }
+        self.nodes
+            .values()
+            .find(|node| node.stable_id == stable_id)
+            .map(|node| node.id)
     }
 
     pub fn roots(&self) -> &[u32] {

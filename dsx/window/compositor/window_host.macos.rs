@@ -147,7 +147,9 @@ impl WindowEvents for Events {
             on_main(move || {
                 STATE.with(|state| {
                     if let Ok(mut state) = state.try_borrow_mut() {
-                        state.textures.retain(|_, (task, _)| *task != task_id);
+                        state
+                            .textures
+                            .retain(|_, texture| texture.task_id != task_id);
                     }
                 })
             });
@@ -279,15 +281,24 @@ impl InputSink for Input {
     }
 }
 
+/// A surface the window manager puts a task's frames in.
+struct FrameSurface {
+    task_id: i32,
+    /// Whether every frame in it is known to hold no secure layer.
+    no_secure_layer: bool,
+    surface: Surface,
+}
+
 #[derive(Default)]
 struct State {
     windows: HashMap<i32, TaskWindow>,
-    /// Each frame texture, by its ID: the task it is for and its surface.
-    textures: HashMap<u64, (i32, Surface)>,
+    /// Each frame texture, by its ID.
+    textures: HashMap<u64, FrameSurface>,
     /// Surfaces that came as Mach ports before their `FrameTexture`, by texture ID.
     arrived: HashMap<u64, Surface>,
-    /// Textures announced before their surface's Mach port came: the task of each.
-    awaited: HashMap<u64, i32>,
+    /// Textures announced before their surface's Mach port came: the task of each, and whether
+    /// its frames are known to hold no secure layer.
+    awaited: HashMap<u64, (i32, bool)>,
     reports: Option<Reports>,
     input: Option<Sender<InputEvent>>,
     files: Option<Sender<PathBuf>>,
@@ -406,7 +417,7 @@ fn window_view_changed(state: &mut State, task_id: i32) {
         ..
     } = state;
     if let Some(window) = windows.get_mut(&task_id) {
-        window.view_changed(&|texture_id| textures.get(&texture_id).map(|(_, surface)| surface));
+        window.view_changed(&|texture_id| textures.get(&texture_id).map(|t| &t.surface));
         report_held(reports.as_ref(), task_id, window);
         report_room(reports.as_ref(), task_id, window);
     }
@@ -600,8 +611,10 @@ fn handle(message: ToHost) {
             state.windows.remove(&task_id);
             // A dialog of the system that went gives its owner's input back.
             block_owners(&state.windows);
-            state.textures.retain(|_, (task, _)| *task != task_id);
-            state.awaited.retain(|_, task| *task != task_id);
+            state
+                .textures
+                .retain(|_, texture| texture.task_id != task_id);
+            state.awaited.retain(|_, (task, _)| *task != task_id);
             if state.windows.is_empty() {
                 // The app has no window left: its Dock icon goes with this process.
                 quit();
@@ -906,7 +919,7 @@ fn screenshot(state: &State, task_id: i32) -> Result<(), String> {
     let (texture_id, content) = window
         .shown_frame()
         .ok_or("the app has not drawn its window yet")?;
-    let (_, surface) = state
+    let FrameSurface { surface, .. } = state
         .textures
         .get(&texture_id)
         .ok_or("the window's frame is gone")?;
@@ -919,29 +932,31 @@ fn screenshot(state: &State, task_id: i32) -> Result<(), String> {
 }
 
 /// The frame task `task_id`'s window shows, for an AI agent's picture: its app's content
-/// without the band of an app's own title bar, and the scale the window shows it at. `None`
-/// when no window shows the task.
-fn agent_frame(
-    state: &State,
-    task_id: i32,
-) -> Option<Result<(crate::screenshot::Shot, (u32, u32)), String>> {
+/// without the band of an app's own title bar, the scale the window shows it at, and whether it
+/// is known to hold no secure layer. `None` when no window shows the task.
+fn agent_frame(state: &State, task_id: i32) -> Option<Result<AgentFrame, String>> {
     let window = state.windows.get(&task_id)?;
-    let read = || -> Result<(crate::screenshot::Shot, (u32, u32)), String> {
+    let read = || -> Result<AgentFrame, String> {
         let (texture_id, content) = window
             .shown_frame()
             .ok_or_else(|| "the app has not drawn its window yet".to_string())?;
-        let (_, surface) = state
+        let frame = state
             .textures
             .get(&texture_id)
             .ok_or_else(|| "the window's frame is gone".to_string())?;
         let band = window.band_rows_in_frame();
-        let shot = surface
+        let shot = frame
+            .surface
             .read(|pixels, stride| screenshot::app_content(pixels, stride, content, band))?
             .ok_or_else(|| "the window shows nothing under its title bar".to_string())?;
-        Ok((shot, window.frame_scale()))
+        Ok((shot, window.frame_scale(), frame.no_secure_layer))
     };
     Some(read())
 }
+
+/// A frame read for an AI agent's picture: its pixels, the scale the window shows it at, and
+/// whether it is known to hold no secure layer.
+type AgentFrame = (crate::screenshot::Shot, (u32, u32), bool);
 
 /// Answers an AI agent's picture `capture_id` with `frame`, encoded as a PNG on a thread of
 /// its own so the windows keep answering.
@@ -949,12 +964,12 @@ fn answer_capture(
     reports: Reports,
     task_id: i32,
     capture_id: u64,
-    frame: Option<Result<(crate::screenshot::Shot, (u32, u32)), String>>,
+    frame: Option<Result<AgentFrame, String>>,
 ) {
     use crate::agent_use::FrameCapture;
     let send =
         move |capture: FrameCapture| report(&reports, FromHost::FrameCaptured { task_id, capture });
-    let (shot, scale) = match frame {
+    let (shot, scale, no_secure_layer) = match frame {
         None => return send(FrameCapture::no_window(capture_id)),
         Some(Err(why)) => {
             return send(FrameCapture {
@@ -965,6 +980,14 @@ fn answer_capture(
         }
         Some(Ok(frame)) => frame,
     };
+    // A frame not known to hold no secure layer never leaves as a picture.
+    if !no_secure_layer {
+        return send(FrameCapture::secure(
+            capture_id,
+            (shot.width, shot.height),
+            scale,
+        ));
+    }
     let encode = move || {
         let png = dsx_base::png::encode(
             &dsx_base::png::Rgba {
@@ -980,6 +1003,7 @@ fn answer_capture(
             width: shot.width,
             height: shot.height,
             scale,
+            no_secure_layer,
             ..FrameCapture::default()
         }
     };
@@ -999,14 +1023,15 @@ fn answer_capture(
 /// How many surfaces a task's frames use at once; older ones are let go.
 const SURFACES_PER_TASK: usize = 2;
 
-/// Takes `surface` as texture `texture_id` of task `task_id`, letting go of the task's
-/// surfaces the window manager no longer uses.
-fn keep_texture(state: &mut State, task_id: i32, texture_id: u64, surface: Surface) {
-    state.textures.insert(texture_id, (task_id, surface));
+/// Takes `texture` as texture `texture_id`, letting go of its task's surfaces the window
+/// manager no longer uses.
+fn keep_texture(state: &mut State, texture_id: u64, texture: FrameSurface) {
+    let task_id = texture.task_id;
+    state.textures.insert(texture_id, texture);
     let mut ids: Vec<u64> = state
         .textures
         .iter()
-        .filter(|(_, (task, _))| *task == task_id)
+        .filter(|(_, texture)| texture.task_id == task_id)
         .map(|(id, _)| *id)
         .collect();
     ids.sort_unstable();
@@ -1017,15 +1042,21 @@ fn keep_texture(state: &mut State, task_id: i32, texture_id: u64, surface: Surfa
 }
 
 /// From now on task `task_id`'s frames may arrive in texture `texture_id`: the surface with
-/// global ID `handle`, or, when `handle` is 0, the surface sent as a Mach port.
-fn texture(task_id: i32, texture_id: u64, handle: u64) {
+/// global ID `handle`, or, when `handle` is 0, the surface sent as a Mach port. Every frame in
+/// it is known to hold no secure layer when `no_secure_layer` says so.
+fn texture(task_id: i32, texture_id: u64, handle: u64, no_secure_layer: bool) {
+    let of = move |surface| FrameSurface {
+        task_id,
+        no_secure_layer,
+        surface,
+    };
     if handle == 0 {
         STATE.with(|state| {
             let mut state = state.borrow_mut();
             match state.arrived.remove(&texture_id) {
-                Some(surface) => keep_texture(&mut state, task_id, texture_id, surface),
+                Some(surface) => keep_texture(&mut state, texture_id, of(surface)),
                 None => {
-                    state.awaited.insert(texture_id, task_id);
+                    state.awaited.insert(texture_id, (task_id, no_secure_layer));
                 }
             }
         });
@@ -1036,7 +1067,7 @@ fn texture(task_id: i32, texture_id: u64, handle: u64) {
         .and_then(Surface::lookup)
     {
         Ok(surface) => STATE.with(|state| {
-            keep_texture(&mut state.borrow_mut(), task_id, texture_id, surface);
+            keep_texture(&mut state.borrow_mut(), texture_id, of(surface));
         }),
         Err(why) => names().log(&format!("task {task_id}'s frames cannot be shown: {why}")),
     }
@@ -1047,7 +1078,15 @@ fn surface_arrived(texture_id: u64, surface: Surface) {
     STATE.with(|state| {
         let mut state = state.borrow_mut();
         match state.awaited.remove(&texture_id) {
-            Some(task_id) => keep_texture(&mut state, task_id, texture_id, surface),
+            Some((task_id, no_secure_layer)) => keep_texture(
+                &mut state,
+                texture_id,
+                FrameSurface {
+                    task_id,
+                    no_secure_layer,
+                    surface,
+                },
+            ),
             None => {
                 // Its FrameTexture is still on the way. Only the newest few are kept, so a
                 // surface whose announcement never comes is not held for long.
@@ -1069,7 +1108,7 @@ fn frame(task_id: i32, texture_id: u64, sequence: u64, content: (u32, u32)) {
             reports,
             ..
         } = &mut *state;
-        if let (Some(window), Some((_, surface))) =
+        if let (Some(window), Some(FrameSurface { surface, .. })) =
             (windows.get_mut(&task_id), textures.get(&texture_id))
         {
             if let Err(why) = window.present_surface(texture_id, surface, content) {
@@ -1260,7 +1299,7 @@ pub fn run_window_host(host: MacHostRun) -> Result<(), String> {
             let Some(body) = envelope.body else { continue };
             match body {
                 Body::FrameTexture(t) => {
-                    on_main(move || texture(t.task_id, t.texture_id, t.handle))
+                    on_main(move || texture(t.task_id, t.texture_id, t.handle, t.no_secure_layer))
                 }
                 Body::Frame(f) => {
                     on_main(move || frame(f.task_id, f.texture_id, f.sequence, (f.width, f.height)))

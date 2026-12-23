@@ -1080,9 +1080,6 @@ struct Shared {
     memory_moments: Mutex<Option<crate::power::MemoryMomentHook>>,
     /// The guest's last memory report, and when it arrived. Cleared when the guest stops.
     guest_memory: Mutex<Option<(GuestMemory, Instant)>>,
-    /// The tasks the guest says show a secure screen (a FLAG_SECURE window), whose picture an
-    /// AI agent gets black. Cleared when the guest stops.
-    secure_tasks: Mutex<std::collections::HashSet<i32>>,
     /// The VM's memory as the host last set it, in MiB, while the platform resizes it (see
     /// [`GuestMemoryGrowth`]); `None` when it does not, and while the guest is stopped.
     vm_memory_mb: Mutex<Option<u64>>,
@@ -2131,7 +2128,6 @@ impl Session {
             stops_asked: Mutex::new(Vec::new()),
             memory_moments: Mutex::new(None),
             guest_memory: Mutex::new(None),
-            secure_tasks: Mutex::new(std::collections::HashSet::new()),
             vm_memory_mb: Mutex::new(None),
             problem: Mutex::new(None),
             left_out: Mutex::new(None),
@@ -2826,16 +2822,6 @@ impl Session {
         let (tx, rx) = mpsc::channel();
         *self.incoming.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
         rx
-    }
-
-    /// Whether the guest says task `task_id` shows a secure screen now (a FLAG_SECURE window),
-    /// so a picture an AI agent takes of it is black.
-    pub fn task_secure(&self, task_id: i32) -> bool {
-        self.shared
-            .secure_tasks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(&task_id)
     }
 
     /// Asks the window manager for the frame the window of a task shows, for an AI agent's
@@ -3587,6 +3573,34 @@ impl Session {
         approval.approve_owner_mode(crate::root_approval::ApprovalRequest::owner_mode(
             &self.shared.prompt_language(),
         ))
+    }
+
+    /// Asks the account's owner, through the owner check root requests use, to let AI agents use
+    /// `package`, or, with `None`, to let the agents the owner stopped work again. `Ok` names
+    /// who confirmed; `Err` says why not, including when this host has no owner check.
+    pub fn confirm_agents(&self, package: Option<&str>) -> Result<String, String> {
+        let approval = self
+            .shared
+            .root_approval
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|(approval, _)| Arc::clone(approval));
+        let Some(approval) = approval else {
+            return Err("this computer cannot check that its owner is at it".into());
+        };
+        let app = package.map(|package| {
+            self.shared
+                .installed_app(package)
+                .unwrap_or_else(|| AppInfo {
+                    package_name: package.to_string(),
+                    ..Default::default()
+                })
+        });
+        approval.confirm_user(
+            crate::root_approval::ApprovalRequest::agents(app)
+                .with_language(&self.shared.prompt_language()),
+        )
     }
 
     /// Gives the guest's agent the device name `source` says each time it connects, which the
@@ -9105,24 +9119,7 @@ impl Worker {
                     non_resizeable: update.non_resizeable,
                 }));
             }
-            Some(Body::TaskSecure(secure)) => {
-                let mut tasks = self
-                    .shared
-                    .secure_tasks
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                if secure.secure {
-                    tasks.insert(secure.task_id);
-                } else {
-                    tasks.remove(&secure.task_id);
-                }
-            }
             Some(Body::TaskRemoved(removed)) => {
-                self.shared
-                    .secure_tasks
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&removed.task_id);
                 self.shared.publish_task(TaskEvent::Removed {
                     task_id: removed.task_id,
                 });
@@ -9836,11 +9833,6 @@ impl Worker {
         // And its Bluetooth, so the host lets go of what it ran for it.
         self.shared.bluetooth().guest_gone();
         self.shared.set_guest_memory(None);
-        self.shared
-            .secure_tasks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
         self.shared.set_vm_memory_mb(None);
         // A dump or diagnostics under way gets no more from this guest.
         self.shared

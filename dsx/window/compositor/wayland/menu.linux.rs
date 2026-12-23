@@ -778,15 +778,21 @@ impl State {
         };
         let image = frame.and_then(|(frame, band)| {
             screenshot::app_content(&frame.pixels, frame.width, frame.height, band)
+                .map(|image| (image, frame.no_secure_layer))
                 .ok_or_else(|| "the window shows nothing under its title bar".to_string())
         });
         let capture = match image {
-            Ok(image) => FrameCapture {
+            // A frame not known to hold no secure layer never leaves as a picture.
+            Ok((image, false)) => {
+                FrameCapture::secure(capture_id, (image.width, image.height), scale)
+            }
+            Ok((image, true)) => FrameCapture {
                 capture_id,
                 png: png::encode(&image, false),
                 width: image.width,
                 height: image.height,
                 scale,
+                no_secure_layer: true,
                 ..FrameCapture::default()
             },
             Err(error) => FrameCapture {

@@ -1299,10 +1299,6 @@ impl UserGuest for UpdatingAndroid {
         UserGuest::key(&*self.session, event)
     }
 
-    fn task_secure(&self, task_id: i32) -> bool {
-        UserGuest::task_secure(&*self.session, task_id)
-    }
-
     fn capture_frame(
         &self,
         task_id: i32,
@@ -1314,6 +1310,10 @@ impl UserGuest for UpdatingAndroid {
 
     fn agent_use(&self, task_id: i32, in_use: bool) {
         UserGuest::agent_use(&*self.session, task_id, in_use)
+    }
+
+    fn confirm_agents(&self, package: Option<&str>) -> Result<String, String> {
+        UserGuest::confirm_agents(&*self.session, package)
     }
 
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {

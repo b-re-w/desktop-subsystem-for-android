@@ -1438,6 +1438,7 @@ pub fn run() -> Result<(), String> {
     let mut wm = Wm::new(OwnWindowsPlatform::new(desktop, Box::new(side)));
     // A window that opens with no frame asks the guest for its task's frame until one arrives.
     wm.watch_frames(drawn.clone());
+    wm.speak(ui_language);
     let mut main = Main {
         wm,
         input,

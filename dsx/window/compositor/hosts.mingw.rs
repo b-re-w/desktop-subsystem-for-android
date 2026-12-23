@@ -690,11 +690,13 @@ static EARLY_TEXTURE: AtomicU64 = AtomicU64::new(1 << 48);
 
 impl RemoteWindow {
     /// The window's texture for a frame of `width` x `height` pixels: the one it has while
-    /// `fits` says the frame fits it, otherwise a new one of that size.
+    /// `fits` says the frame fits it, otherwise a new one of that size. A texture holds either
+    /// frames with `no_secure_layer` or frames not known to be so, never both.
     fn texture_where(
         &self,
         width: u32,
         height: u32,
+        no_secure_layer: bool,
         fits: fn((u32, u32), (u32, u32)) -> bool,
     ) -> Option<Arc<HostTexture>> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -723,7 +725,16 @@ impl RemoteWindow {
                     free: texture.shared.is_free(),
                 })
                 .collect();
-            match choose(&slots, (width, height), generation, fits) {
+            let other_kind = state
+                .ring
+                .first()
+                .is_some_and(|texture| texture.shared.no_secure_layer() != no_secure_layer);
+            let choice = if other_kind {
+                RingChoice::Replace
+            } else {
+                choose(&slots, (width, height), generation, fits)
+            };
+            match choice {
                 RingChoice::Use(index) => {
                     let texture = Arc::clone(&state.ring[index]);
                     state.texture = Some(Arc::clone(&texture));
@@ -785,7 +796,7 @@ impl RemoteWindow {
         // size, which they do only when its display does.
         let started = Instant::now();
         let shared = match self.gpu.shared_texture(width, height) {
-            Ok(shared) => shared,
+            Ok(shared) => shared.for_frames(no_secure_layer),
             Err(why) => {
                 note(self.logger.as_deref(), &why);
                 return None;
@@ -856,12 +867,17 @@ impl RemoteWindow {
 impl FrameTarget for RemoteWindow {
     type Texture = HostTexture;
 
-    fn texture(&self, width: u32, height: u32) -> Option<Arc<HostTexture>> {
-        self.texture_where(width, height, texture_fits)
+    fn texture(&self, width: u32, height: u32, no_secure_layer: bool) -> Option<Arc<HostTexture>> {
+        self.texture_where(width, height, no_secure_layer, texture_fits)
     }
 
-    fn pixel_texture(&self, width: u32, height: u32) -> Option<Arc<HostTexture>> {
-        self.texture_where(width, height, pixel_texture_fits)
+    fn pixel_texture(
+        &self,
+        width: u32,
+        height: u32,
+        no_secure_layer: bool,
+    ) -> Option<Arc<HostTexture>> {
+        self.texture_where(width, height, no_secure_layer, pixel_texture_fits)
     }
 
     fn upload(&self, texture: &HostTexture, rgba: &[u8], size: (u32, u32)) -> bool {
@@ -1397,6 +1413,7 @@ pub fn manage<A: HostedApp + Send + 'static>(setup: ManagerSetup<A>) {
     let mut manager = Manager::new(desktop);
     // A window that opens with no frame asks the guest for its task's frame until one arrives.
     manager.watch_frames(drawn);
+    manager.speak(dsx_base::ui_language::host::user_language);
     // The title bar band at each monitor's density, now and whenever Windows says the monitors
     // changed: a change before the wake was in place was heard by no one.
     if let Ok(mut wake) = MONITORS_WAKE.lock() {

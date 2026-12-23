@@ -481,10 +481,6 @@ impl UserGuest for Session {
         Session::key(self, event).map_err(request_error)
     }
 
-    fn task_secure(&self, task_id: i32) -> bool {
-        Session::task_secure(self, task_id)
-    }
-
     fn capture_frame(
         &self,
         task_id: i32,
@@ -498,6 +494,10 @@ impl UserGuest for Session {
 
     fn agent_use(&self, task_id: i32, in_use: bool) {
         Session::agent_use(self, task_id, in_use);
+    }
+
+    fn confirm_agents(&self, package: Option<&str>) -> Result<String, String> {
+        Session::confirm_agents(self, package)
     }
 
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {

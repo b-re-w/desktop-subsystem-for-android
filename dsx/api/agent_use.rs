@@ -7,13 +7,19 @@
 //! owner reads.
 //!
 //! - [`CaptureApp`](types::CaptureApp): the window manager reads the frame the task's window
-//!   shows from the task's buffer and gives it here; a task the guest says shows a secure
-//!   screen gives a black picture of the same size instead.
+//!   shows from the task's buffer and gives it here; a frame not known to hold no secure layer
+//!   gives a black picture of the same size instead.
 //! - [`AgentInput`](types::AgentInput): the gesture's events go to the task straight through the
 //!   control channel, each at its time, so the owner's pointer, keyboard and focus are never
 //!   touched. The window's title says an agent uses it while the gesture lasts.
 //! - [`AgentWatchTree`](types::AgentWatchTree): the task's accessibility tree, as a watch, so
 //!   the node IDs stay as long as the agent watches.
+//!
+//! An agent runs as the same user as the owner's own programs, so the account a request comes from
+//! does not say which of the two sent it. Anything that lets agents do more (allowing an app,
+//! letting stopped agents go on) therefore asks the owner to confirm it is them, in the host's own
+//! check of the person ([`UserGuest::confirm_agents`]); taking an app back and stopping agents ask
+//! nobody. A guest whose host has no such check lets no agent in.
 //!
 //! Stopping agents closes every connection an agent holds open: a gesture under way lifts its
 //! fingers and lets go of its keys, and a watch ends.
@@ -33,7 +39,7 @@ use dsx_window::agent_use::{
 use dsx_window::input::{PointerAction, PointerEvent, PointerTool};
 use dsx_window::keys::{KeyAction, KeyEvent};
 use dsx_window::screenshot::Shot;
-use dsx_window::tasks::{Task, TaskRequestError};
+use dsx_window::tasks::{Task, TaskRequest, TaskRequestError};
 
 use crate::dispatch::{ApiService, UserGuest};
 use crate::service::error;
@@ -465,6 +471,59 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         })
     }
 
+    /// Has the owner confirm it is them before agents may use `package`, or, with `None`, before
+    /// the stopped agents go on. Blocks until the owner answered, or did not in time.
+    fn owner_lets_agents(&self, peer: &Peer, package: Option<&str>) -> Result<(), response::Body> {
+        let guest = self
+            .guests()
+            .guest(&peer.user)
+            .map_err(|why| error(ErrorCode::Unavailable, why))?;
+        let what = package.map_or_else(
+            || "letting AI agents work again".to_string(),
+            |package| format!("letting AI agents use {package}"),
+        );
+        match guest.confirm_agents(package) {
+            Ok(owner) => {
+                eprintln!("local API: {owner} confirmed {what}");
+                Ok(())
+            }
+            Err(why) => {
+                eprintln!("local API: {} asked for {what}, refused: {why}", peer.user);
+                Err(error(
+                    ErrorCode::NotAllowed,
+                    format!("{what} needs this computer's owner to confirm it: {why}"),
+                ))
+            }
+        }
+    }
+
+    /// Answers AgentLaunchApp.
+    pub(crate) fn agent_launch_app(
+        &self,
+        peer: &Peer,
+        launch: &types::AgentLaunchApp,
+    ) -> response::Body {
+        let package = &launch.package_name;
+        let what = "opened the app";
+        if let Err(refusal) = self.agent_access(&peer.user).permits(package) {
+            self.record_agent(peer, package, 0, what, &refusal.to_string());
+            return refused(refusal);
+        }
+        let guest = match self.guests().guest(&peer.user) {
+            Ok(guest) => guest,
+            Err(why) => return error(ErrorCode::Unavailable, why),
+        };
+        match guest.request(TaskRequest::Launch {
+            package_name: package.clone(),
+        }) {
+            Ok(()) => {
+                self.record_agent(peer, package, 0, what, "");
+                response::Body::Done(types::Done {})
+            }
+            Err(why) => request_error(why),
+        }
+    }
+
     /// Answers GetAgentAccess, SetAgentAccess and StopAgents.
     pub(crate) fn serve_agent_access(
         &self,
@@ -483,6 +542,11 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 }
                 let package = set.package_name.clone();
                 let allowed = set.allowed;
+                if allowed && !self.agent_access(&peer.user).allowed.contains(&package) {
+                    if let Err(refused) = self.owner_lets_agents(peer, Some(&package)) {
+                        return refused;
+                    }
+                }
                 eprintln!(
                     "local API: {} {} AI agents {package}",
                     peer.user,
@@ -494,6 +558,11 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             }
             Req::StopAgents(stop) => {
                 let stopped = stop.stopped;
+                if !stopped && self.agent_access(&peer.user).stopped {
+                    if let Err(refused) = self.owner_lets_agents(peer, None) {
+                        return refused;
+                    }
+                }
                 let changed = self.change_agent_access(&peer.user, &mut |access| {
                     access.stopped = stopped;
                 });
@@ -566,6 +635,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 width: answer.width,
                 height: answer.height,
                 scale,
+                no_secure_layer: answer.no_secure_layer,
                 no_window: answer.no_window,
                 error: answer.error,
             });
@@ -594,27 +664,27 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             Ok(frame) => frame,
             Err(body) => return body,
         };
-        let decoded = match dsx_base::png::decode(&frame.png) {
-            Ok(image) => Shot {
-                width: image.width,
-                height: image.height,
-                rgba: image.pixels,
-            },
-            Err(why) => {
-                return error(
-                    ErrorCode::Unavailable,
-                    format!("the window manager's picture could not be read: {why}"),
-                )
+        // The guest's rule: a secure screen never shows in a screenshot. The frame itself says
+        // it holds none; one that says nothing came without its pixels.
+        let secure = !frame.no_secure_layer;
+        let shot = if secure {
+            secure_picture(frame.width, frame.height)
+        } else {
+            match dsx_base::png::decode(&frame.png) {
+                Ok(image) => Shot {
+                    width: image.width,
+                    height: image.height,
+                    rgba: image.pixels,
+                },
+                Err(why) => {
+                    return error(
+                        ErrorCode::Unavailable,
+                        format!("the window manager's picture could not be read: {why}"),
+                    )
+                }
             }
         };
-        let view = View::new(decoded.width, decoded.height, frame.scale);
-        // The guest's rule: a secure screen never shows in a screenshot.
-        let secure = guest.task_secure(task_id);
-        let shot = if secure {
-            secure_picture(decoded.width, decoded.height)
-        } else {
-            decoded
-        };
+        let view = View::new(shot.width, shot.height, frame.scale);
         let shot = fit(shot, size, &view);
         self.record_agent(
             peer,

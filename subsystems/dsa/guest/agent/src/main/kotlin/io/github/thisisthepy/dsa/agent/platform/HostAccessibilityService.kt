@@ -364,6 +364,15 @@ private class AndroidNode(
     // AccessibilityNodeInfo is equal for the same view of the same window, however often read.
     override val key: Any = node
 
+    // The window's ID stays its own while the window lives, and the view's while the view does.
+    override val stableId: String
+        get() {
+            val source = sourceNodeId(node) ?: return ""
+            val inWindow = Integer.toHexString(node.windowId) + "-" + Integer.toHexString(source.toInt())
+            val virtual = (source ushr Int.SIZE_BITS).toInt()
+            return if (virtual == View.NO_ID) inWindow else inWindow + "-" + Integer.toHexString(virtual)
+        }
+
     override fun info(): NodeInfo {
         val bounds = Rect().also(node::getBoundsInScreen)
         val ids = node.actionList.map { it.id }.toSet()
@@ -464,6 +473,19 @@ private class AndroidNode(
     }
 
     private companion object {
+        /**
+         * The node's own ID in its window: its view's accessibility ID in the low half, and the
+         * ID of the part of the view it is in the high half (View.NO_ID for the view itself).
+         * Null when the framework does not say.
+         */
+        fun sourceNodeId(node: AccessibilityNodeInfo): Long? = try {
+            getSourceNodeId.invoke(node) as Long
+        } catch (e: ReflectiveOperationException) {
+            null
+        }
+
+        private val getSourceNodeId: java.lang.reflect.Method by lazy { AccessibilityNodeInfo::class.java.getMethod("getSourceNodeId") }
+
         /** Where a web view puts a node's role in words. */
         const val ROLE_DESCRIPTION = "AccessibilityNodeInfo.roleDescription"
 

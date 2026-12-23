@@ -733,7 +733,8 @@ impl AgentUses {
 
 /// The frame a task's window showed, read for an agent's picture, as the window manager gives
 /// it to the service: a PNG of the app's content in the task's pixels and the scale the window
-/// shows it at; or that no window shows the task, or why the frame could not be read.
+/// shows it at; or that no window shows the task, or why the frame could not be read. A frame
+/// not known to hold no secure layer comes as its size alone, without the picture.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FrameCapture {
     pub capture_id: u64,
@@ -742,6 +743,8 @@ pub struct FrameCapture {
     pub height: u32,
     /// Window pixels per task pixels, as a ratio.
     pub scale: (u32, u32),
+    /// Whether the frame is known to hold no secure layer.
+    pub no_secure_layer: bool,
     pub no_window: bool,
     pub error: String,
 }
@@ -756,14 +759,23 @@ impl FrameCapture {
         }
     }
 
+    /// The answer for a frame that shows a secure screen, or may: its size and scale, and no
+    /// picture.
+    pub fn secure(capture_id: u64, size: (u32, u32), scale: (u32, u32)) -> FrameCapture {
+        FrameCapture {
+            capture_id,
+            width: size.0,
+            height: size.1,
+            scale,
+            ..FrameCapture::default()
+        }
+    }
+
     /// The scale as one number: window pixels per task pixel, 1 when the ratio is no scale.
     pub fn scale_factor(&self) -> f32 {
         View::new(self.width, self.height, self.scale).scale
     }
 }
-
-/// The words a window's title carries while an AI agent uses its app.
-pub const AGENT_MARK: &str = "AI agent";
 
 /// The title a window shows while an agent uses its app: the app's own, then a mark the owner
 /// recognizes in the taskbar and the title bar alike.

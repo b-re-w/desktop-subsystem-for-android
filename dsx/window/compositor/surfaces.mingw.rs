@@ -628,6 +628,7 @@ impl WindowSurfaces {
                 }
                 let rgba = self.read_frame(texture.texture(), region)?;
                 answer.has_frame = true;
+                answer.no_secure_layer = texture.no_secure_layer();
                 answer.frame_width = region.0;
                 answer.frame_height = region.1;
                 for range in read_parts(region.0, region.1, READ_PART_BYTES) {
@@ -974,6 +975,7 @@ impl WindowSurfaces {
         if call.capture {
             let rgba = self.read_frame(texture.texture(), region)?;
             answer.has_frame = true;
+            answer.no_secure_layer = texture.no_secure_layer();
             answer.frame_width = region.0;
             answer.frame_height = region.1;
             for range in read_parts(region.0, region.1, READ_PART_BYTES) {

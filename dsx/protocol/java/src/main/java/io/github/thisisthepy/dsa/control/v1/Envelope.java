@@ -285,7 +285,6 @@ public  final class Envelope extends
     USER_AUTH_REQUEST(902),
     USER_AUTH_RESULT(903),
     FINGERPRINT_TOUCH(904),
-    TASK_SECURE(837),
     BODY_NOT_SET(0);
     private final int value;
     private BodyCase(int value) {
@@ -566,7 +565,6 @@ public  final class Envelope extends
         case 902: return USER_AUTH_REQUEST;
         case 903: return USER_AUTH_RESULT;
         case 904: return FINGERPRINT_TOUCH;
-        case 837: return TASK_SECURE;
         case 0: return BODY_NOT_SET;
         default: return null;
       }
@@ -13838,56 +13836,6 @@ public  final class Envelope extends
     }
   }
 
-  public static final int TASK_SECURE_FIELD_NUMBER = 837;
-  /**
-   * <code>.dsa.control.v1.TaskSecure task_secure = 837;</code>
-   */
-  @java.lang.Override
-  public boolean hasTaskSecure() {
-    return bodyCase_ == 837;
-  }
-  /**
-   * <code>.dsa.control.v1.TaskSecure task_secure = 837;</code>
-   */
-  @java.lang.Override
-  public io.github.thisisthepy.dsa.control.v1.TaskSecure getTaskSecure() {
-    if (bodyCase_ == 837) {
-       return (io.github.thisisthepy.dsa.control.v1.TaskSecure) body_;
-    }
-    return io.github.thisisthepy.dsa.control.v1.TaskSecure.getDefaultInstance();
-  }
-  /**
-   * <code>.dsa.control.v1.TaskSecure task_secure = 837;</code>
-   */
-  private void setTaskSecure(io.github.thisisthepy.dsa.control.v1.TaskSecure value) {
-    value.getClass();
-  body_ = value;
-    bodyCase_ = 837;
-  }
-  /**
-   * <code>.dsa.control.v1.TaskSecure task_secure = 837;</code>
-   */
-  private void mergeTaskSecure(io.github.thisisthepy.dsa.control.v1.TaskSecure value) {
-    value.getClass();
-  if (bodyCase_ == 837 &&
-        body_ != io.github.thisisthepy.dsa.control.v1.TaskSecure.getDefaultInstance()) {
-      body_ = io.github.thisisthepy.dsa.control.v1.TaskSecure.newBuilder((io.github.thisisthepy.dsa.control.v1.TaskSecure) body_)
-          .mergeFrom(value).buildPartial();
-    } else {
-      body_ = value;
-    }
-    bodyCase_ = 837;
-  }
-  /**
-   * <code>.dsa.control.v1.TaskSecure task_secure = 837;</code>
-   */
-  private void clearTaskSecure() {
-    if (bodyCase_ == 837) {
-      bodyCase_ = 0;
-      body_ = null;
-    }
-  }
-
   public static io.github.thisisthepy.dsa.control.v1.Envelope parseFrom(
       java.nio.ByteBuffer data)
       throws com.google.protobuf.InvalidProtocolBufferException {
@@ -26719,54 +26667,6 @@ public  final class Envelope extends
       return this;
     }
 
-    /**
-     * <code>.dsa.control.v1.TaskSecure task_secure = 837;</code>
-     */
-    @java.lang.Override
-    public boolean hasTaskSecure() {
-      return instance.hasTaskSecure();
-    }
-    /**
-     * <code>.dsa.control.v1.TaskSecure task_secure = 837;</code>
-     */
-    @java.lang.Override
-    public io.github.thisisthepy.dsa.control.v1.TaskSecure getTaskSecure() {
-      return instance.getTaskSecure();
-    }
-    /**
-     * <code>.dsa.control.v1.TaskSecure task_secure = 837;</code>
-     */
-    public Builder setTaskSecure(io.github.thisisthepy.dsa.control.v1.TaskSecure value) {
-      copyOnWrite();
-      instance.setTaskSecure(value);
-      return this;
-    }
-    /**
-     * <code>.dsa.control.v1.TaskSecure task_secure = 837;</code>
-     */
-    public Builder setTaskSecure(
-        io.github.thisisthepy.dsa.control.v1.TaskSecure.Builder builderForValue) {
-      copyOnWrite();
-      instance.setTaskSecure(builderForValue.build());
-      return this;
-    }
-    /**
-     * <code>.dsa.control.v1.TaskSecure task_secure = 837;</code>
-     */
-    public Builder mergeTaskSecure(io.github.thisisthepy.dsa.control.v1.TaskSecure value) {
-      copyOnWrite();
-      instance.mergeTaskSecure(value);
-      return this;
-    }
-    /**
-     * <code>.dsa.control.v1.TaskSecure task_secure = 837;</code>
-     */
-    public Builder clearTaskSecure() {
-      copyOnWrite();
-      instance.clearTaskSecure();
-      return this;
-    }
-
     // @@protoc_insertion_point(builder_scope:dsa.control.v1.Envelope)
   }
   @java.lang.Override
@@ -27045,7 +26945,6 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.SetTaskReturnSize.class,
             io.github.thisisthepy.dsa.control.v1.SetTaskTurnSize.class,
             io.github.thisisthepy.dsa.control.v1.PowerOff.class,
-            io.github.thisisthepy.dsa.control.v1.TaskSecure.class,
             io.github.thisisthepy.dsa.control.v1.HostLockRequest.class,
             io.github.thisisthepy.dsa.control.v1.HostLock.class,
             io.github.thisisthepy.dsa.control.v1.UserAuthRequest.class,
@@ -27053,7 +26952,7 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.FingerprintTouch.class,
           };
           java.lang.String info =
-              "\u0000\u010a\u0001\u0000\u0001\u0388\u010a\u0000\u0000\u0000\u0001<\u0000\u0002<" +
+              "\u0000\u0109\u0001\u0000\u0001\u0388\u0109\u0000\u0000\u0000\u0001<\u0000\u0002<" +
               "\u0000\u0003<\u0000\u0004<\u0000\u0005<\u0000\u0006<\u0000\u0007<\u0000\b<\u0000" +
               "\t<\u0000\n<\u0000\u000b<\u0000\f<\u0000\r<\u0000\u000e<\u0000\u000f<\u0000\u0010" +
               "<\u0000\u0011<\u0000\u0012<\u0000\u0013<\u0000\u0014<\u0000\u0015<\u0000\u0016<\u0000" +
@@ -27089,8 +26988,8 @@ public  final class Envelope extends
               "<\u0000\u032c<\u0000\u032d<\u0000\u032e<\u0000\u032f<\u0000\u0330<\u0000\u0331<\u0000" +
               "\u0332<\u0000\u0333<\u0000\u0334<\u0000\u0335<\u0000\u0336<\u0000\u0337<\u0000\u0338" +
               "<\u0000\u0339<\u0000\u033a<\u0000\u033b<\u0000\u033c<\u0000\u033d<\u0000\u033e<\u0000" +
-              "\u033f<\u0000\u0340<\u0000\u0341<\u0000\u0342<\u0000\u0343<\u0000\u0344<\u0000\u0345" +
-              "<\u0000\u0384<\u0000\u0385<\u0000\u0386<\u0000\u0387<\u0000\u0388<\u0000";
+              "\u033f<\u0000\u0340<\u0000\u0341<\u0000\u0342<\u0000\u0343<\u0000\u0344<\u0000\u0384" +
+              "<\u0000\u0385<\u0000\u0386<\u0000\u0387<\u0000\u0388<\u0000";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

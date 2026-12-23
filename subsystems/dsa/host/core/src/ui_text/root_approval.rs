@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use super::ApprovalRequest;
+use super::{ApprovalRequest, Purpose};
 use crate::ui_language::UiLanguage;
 use crate::ui_text::fill;
 
@@ -150,9 +150,45 @@ pub struct AskedWords {
     pub command: String,
     pub language: UiLanguage,
     pub seconds: u64,
-    /// The owner check confirms the user for an Android app's own prompt, not a root
-    /// request, so its sentence is [`OwnerWords::confirm`].
-    pub confirm: bool,
+    /// What the owner check asks for, which picks its sentence.
+    pub asks: OwnerAsk,
+}
+
+/// What the owner check asks the account's owner to confirm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OwnerAsk {
+    /// A root request.
+    #[default]
+    Root,
+    /// An Android app's own prompt that asks Android to confirm the user.
+    Confirm,
+    /// Letting AI agents use an app.
+    AllowAgents,
+    /// Letting the AI agents the owner stopped work again.
+    ResumeAgents,
+}
+
+impl OwnerAsk {
+    pub fn of(purpose: Purpose) -> OwnerAsk {
+        match purpose {
+            Purpose::ConfirmUser => OwnerAsk::Confirm,
+            Purpose::AllowAgents => OwnerAsk::AllowAgents,
+            Purpose::ResumeAgents => OwnerAsk::ResumeAgents,
+            Purpose::Run | Purpose::KeepRoot | Purpose::OwnerMode | Purpose::InstallPolicy => {
+                OwnerAsk::Root
+            }
+        }
+    }
+
+    /// The owner check's sentence in `language`, with `{who}` and `{command}` to fill.
+    pub fn sentence(self, language: UiLanguage) -> &'static str {
+        match self {
+            OwnerAsk::Root => owner_words(language).check,
+            OwnerAsk::Confirm => owner_words(language).confirm,
+            OwnerAsk::AllowAgents => agent_words(language).allow,
+            OwnerAsk::ResumeAgents => agent_words(language).resume,
+        }
+    }
 }
 
 impl AskedWords {
@@ -165,7 +201,7 @@ impl AskedWords {
             command: request.command_text_in(language),
             language,
             seconds: 0,
-            confirm: request.purpose == crate::root_approval::Purpose::ConfirmUser,
+            asks: OwnerAsk::of(request.purpose),
         }
     }
 
@@ -331,6 +367,78 @@ pub fn owner_words(language: UiLanguage) -> OwnerWords {
     }
 }
 
+/// The owner check's sentences before AI agents may use an app: `{who}` is the app by name and
+/// `{command}` its package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentWords {
+    pub allow: &'static str,
+    /// Letting the agents the owner stopped work again.
+    pub resume: &'static str,
+}
+
+/// The owner check's words about AI agents in `language`.
+pub fn agent_words(language: UiLanguage) -> AgentWords {
+    let [allow, resume] = match language {
+        UiLanguage::English => [
+            "Confirm it is you. This lets AI agents on this computer see and use {who} ({command}).",
+            "Confirm it is you. This lets the AI agents you stopped use the apps you allowed again.",
+        ],
+        UiLanguage::Korean => [
+            "본인인지 확인합니다. 이 컴퓨터의 AI 에이전트가 {who}({command})을(를) 보고 사용할 수 있게 됩니다.",
+            "본인인지 확인합니다. 중지한 AI 에이전트가 허용한 앱을 다시 사용할 수 있게 됩니다.",
+        ],
+        UiLanguage::Japanese => [
+            "本人であることを確認してください。このコンピューターの AI エージェントが {who} ({command}) を表示して操作できるようになります。",
+            "本人であることを確認してください。停止した AI エージェントが、許可したアプリを再び使用できるようになります。",
+        ],
+        UiLanguage::ChineseSimplified => [
+            "请验证是你本人。这将允许此电脑上的 AI 智能体查看和使用 {who}（{command}）。",
+            "请验证是你本人。这将允许你已停止的 AI 智能体再次使用你允许的应用。",
+        ],
+        UiLanguage::ChineseTraditional => [
+            "請驗證是您本人。這會允許此電腦上的 AI 代理程式檢視並使用 {who}（{command}）。",
+            "請驗證是您本人。這會允許您已停止的 AI 代理程式再次使用您允許的應用程式。",
+        ],
+        UiLanguage::Spanish => [
+            "Confirme que es usted. Esto permite que los agentes de IA de este equipo vean y usen {who} ({command}).",
+            "Confirme que es usted. Esto permite que los agentes de IA que detuvo vuelvan a usar las aplicaciones que permitió.",
+        ],
+        UiLanguage::French => [
+            "Confirmez qu'il s'agit bien de vous. Les agents IA de cet ordinateur pourront voir et utiliser {who} ({command}).",
+            "Confirmez qu'il s'agit bien de vous. Les agents IA que vous avez arrêtés pourront de nouveau utiliser les applications que vous avez autorisées.",
+        ],
+        UiLanguage::German => [
+            "Bestätigen Sie, dass Sie es sind. Damit dürfen KI-Agenten auf diesem Computer {who} ({command}) sehen und verwenden.",
+            "Bestätigen Sie, dass Sie es sind. Damit dürfen die angehaltenen KI-Agenten die zugelassenen Apps wieder verwenden.",
+        ],
+        UiLanguage::PortugueseBrazil => [
+            "Confirme que é você. Isso permite que os agentes de IA deste computador vejam e usem {who} ({command}).",
+            "Confirme que é você. Isso permite que os agentes de IA que você parou voltem a usar os apps que você permitiu.",
+        ],
+        UiLanguage::Russian => [
+            "Подтвердите, что это вы. ИИ-агенты на этом компьютере смогут видеть и использовать {who} ({command}).",
+            "Подтвердите, что это вы. Остановленные вами ИИ-агенты снова смогут использовать разрешённые вами приложения.",
+        ],
+        UiLanguage::Italian => [
+            "Conferma che sei tu. Gli agenti IA su questo computer potranno vedere e usare {who} ({command}).",
+            "Conferma che sei tu. Gli agenti IA che hai fermato potranno usare di nuovo le app che hai consentito.",
+        ],
+        UiLanguage::Vietnamese => [
+            "Xác minh đó là bạn. Việc này cho phép các tác nhân AI trên máy tính này xem và sử dụng {who} ({command}).",
+            "Xác minh đó là bạn. Việc này cho phép các tác nhân AI bạn đã dừng sử dụng lại những ứng dụng bạn đã cho phép.",
+        ],
+        UiLanguage::Indonesian => [
+            "Konfirmasi bahwa ini Anda. Ini mengizinkan agen AI di komputer ini melihat dan menggunakan {who} ({command}).",
+            "Konfirmasi bahwa ini Anda. Ini mengizinkan agen AI yang Anda hentikan menggunakan kembali aplikasi yang Anda izinkan.",
+        ],
+        UiLanguage::Turkish => [
+            "Siz olduğunuzu doğrulayın. Bu, bu bilgisayardaki yapay zekâ aracılarının {who} ({command}) uygulamasını görmesine ve kullanmasına izin verir.",
+            "Siz olduğunuzu doğrulayın. Bu, durdurduğunuz yapay zekâ aracılarının izin verdiğiniz uygulamaları yeniden kullanmasına izin verir.",
+        ],
+    };
+    AgentWords { allow, resume }
+}
+
 /// The owner check's sentence for `words`: who asks and what it runs, in their language, and
 /// how long it has when the service said.
 pub fn owner_check_text_for(words: &AskedWords) -> String {
@@ -338,13 +446,8 @@ pub fn owner_check_text_for(words: &AskedWords) -> String {
         "" => request_words(words.language).unnamed,
         label => label,
     };
-    let owner = owner_words(words.language);
     let mut text = fill(
-        if words.confirm {
-            owner.confirm
-        } else {
-            owner.check
-        },
+        words.asks.sentence(words.language),
         &[("who", label), ("command", &words.command)],
     );
     if let Some(limit) = time_limit_text(words.seconds, words.language) {

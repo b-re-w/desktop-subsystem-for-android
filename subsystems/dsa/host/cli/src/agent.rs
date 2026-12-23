@@ -24,6 +24,7 @@ pub const AGENT_USAGE: &str = "usage: dsa agent <command> [--json]\n\
     access | log | allow <package> | deny <package> | stop | resume\n\
   reading an app (add --task <id> for one of its windows):\n\
     tree <package> | shot <package> [-o <file.png>] [--window-size]\n\
+    apps | launch <package>\n\
     act <package> <node> <click|long-click|focus|scroll-forward|scroll-backward|expand|collapse|\n\
         select|show|set-text <text>>\n\
   input to an app, in Android pixels (add --window for window pixels):\n\
@@ -37,6 +38,9 @@ pub const AGENT_USAGE: &str = "usage: dsa agent <command> [--json]\n\
 
 /// How long a tree is waited for once the watch began.
 const TREE_WAIT: Duration = Duration::from_secs(10);
+/// How long the owner has to confirm that agents may use an app, as the service gives the same
+/// check for root requests.
+const OWNER_WAIT: Duration = dsa_host_core::root_elevation::ANSWER_TIMEOUT;
 /// How long a gesture may take, beyond its own length, before the answer is given up.
 const INPUT_SLACK: Duration = Duration::from_secs(10);
 
@@ -276,7 +280,7 @@ fn action_word(action: NodeAction) -> &'static str {
 }
 
 /// An app's tree as an agent reads it: the task, how its coordinates map, and the nodes in
-/// order, each with its stable ID, what it is, what it says, where it is in both coordinate
+/// order, each with the ID it keeps while it and its window live, what it is, what it says, where it is in both coordinate
 /// systems, and what can be done to it.
 pub fn tree_json(answer: &types::AgentTreeAnswer, tree: &Tree) -> Value {
     let scale = if answer.scale > 0.0 {
@@ -290,11 +294,14 @@ pub fn tree_json(answer: &types::AgentTreeAnswer, tree: &Tree) -> Value {
         let Some(node) = tree.node(id) else { continue };
         let b = node.bounds;
         nodes.push(json!({
-            "id": id,
+            "id": node.stable_id,
             "depth": depth,
             "class": node.class_name,
             "name": tree.name(id),
             "text": if node.states.password { String::new() } else { node.text.clone() },
+            "content_desc": node.description,
+            "hint": node.hint,
+            "state": node.state_description,
             "view_id": node.view_id,
             "bounds": [b.left, b.top, b.right, b.bottom],
             "window_bounds": [
@@ -303,6 +310,12 @@ pub fn tree_json(answer: &types::AgentTreeAnswer, tree: &Tree) -> Value {
                 (b.right as f32 * scale).round(),
                 (b.bottom as f32 * scale).round(),
             ],
+            "enabled": node.states.enabled,
+            "checkable": node.states.checkable,
+            "checked": node.states.checked,
+            "selected": node.states.selected,
+            "scrollable": node.states.scrollable,
+            "password": node.states.password,
             "editable": node.states.editable,
             "focused": tree.focused() == Some(id),
             "actions": node.actions.iter().map(|a| action_word(*a)).collect::<Vec<_>>(),
@@ -317,7 +330,6 @@ pub fn tree_json(answer: &types::AgentTreeAnswer, tree: &Tree) -> Value {
         "android_width": answer.android_width,
         "android_height": answer.android_height,
         "scale": scale,
-        "epoch": tree.epoch(),
         "nodes": nodes,
     })
 }
@@ -341,9 +353,9 @@ fn describe_tree(tree: &Value) -> String {
             .filter_map(Value::as_str)
             .collect();
         out.push_str(&format!(
-            "{}#{} {} {:?} [{},{} {},{}]{}\n",
+            "{}{} {} {:?} [{},{} {},{}]{}\n",
             "  ".repeat(depth),
-            node["id"],
+            node["id"].as_str().unwrap_or_default(),
             node["class"]
                 .as_str()
                 .unwrap_or_default()
@@ -375,7 +387,8 @@ enum Next {
     Result(types::AccessibilityActionResult),
 }
 
-/// A watch of an app's tree, held open so its node IDs stay the same.
+/// A watch of an app's tree. The IDs an agent names nodes by do not depend on it: they are the
+/// guest's own, and another watch finds the same nodes by them.
 pub struct TreeWatch {
     connection: Box<dyn dsa_transport::Connection>,
     pub answer: types::AgentTreeAnswer,
@@ -456,14 +469,12 @@ impl TreeWatch {
         }
     }
 
-    /// Does `action` on node `node_id` and waits for the app's answer.
-    pub fn act(&mut self, node_id: u32, action: NodeAction, text: &str) -> Result<(), String> {
+    /// Does `action` on the node whose ID is `node` and waits for the app's answer.
+    pub fn act(&mut self, node: &str, action: NodeAction, text: &str) -> Result<(), String> {
         let epoch = self.tree.epoch().unwrap_or_default();
-        if self.tree.node(node_id).is_none() {
-            return Err(format!(
-                "the app's tree has no node {node_id}; read the tree again for its IDs"
-            ));
-        }
+        let node_id = self.tree.by_stable_id(node).ok_or_else(|| {
+            format!("the app shows no node {node} now; read the tree again for what it shows")
+        })?;
         let request_id = self.next_request;
         self.next_request += 1;
         let request = ActionRequest {
@@ -563,12 +574,75 @@ pub fn input(
     Ok(())
 }
 
-/// What the owner allows agents, and what they did.
+/// Opens `package` for an agent, once the owner allows it.
+pub fn launch(client: &mut HostApiClient, package: &str) -> Result<(), String> {
+    client
+        .exchange(
+            request::Body::AgentLaunchApp(types::AgentLaunchApp {
+                package_name: package.to_string(),
+            }),
+            client.timeout(),
+        )
+        .map_err(err)?;
+    Ok(())
+}
+
+/// The apps the owner lets agents use, each with its open windows. Windows of other apps are
+/// left out: their titles are not the agent's to read.
+pub fn agent_apps(client: &mut HostApiClient) -> Result<Value, String> {
+    let access = access(
+        client,
+        request::Body::GetAgentAccess(types::GetAgentAccess {}),
+    )?;
+    let list = client.tasks().map_err(err)?;
+    Ok(json!({
+        "stopped": access.stopped,
+        "apps": access.allowed.iter().map(|package| json!({
+            "package": package,
+            "tasks": list.tasks.iter()
+                .filter(|task| task.package_name == *package && !task.is_overlay())
+                .map(|task| crate::task_json(&list, task))
+                .collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+fn describe_agent_apps(apps: &Value) -> String {
+    let mut out = String::new();
+    for app in apps["apps"].as_array().into_iter().flatten() {
+        out.push_str(app["package"].as_str().unwrap_or_default());
+        for task in app["tasks"].as_array().into_iter().flatten() {
+            out.push_str(&format!(
+                "\n  task {}: {} {}x{}",
+                task["task_id"],
+                task["label"].as_str().unwrap_or_default(),
+                task["width"],
+                task["height"]
+            ));
+        }
+        out.push('\n');
+    }
+    if out.is_empty() {
+        out.push_str("No app is allowed (dsa agent allow <package> allows one)");
+    }
+    out.trim_end().to_string()
+}
+
+/// What the owner allows agents, and what they did. Allowing an app or letting stopped agents
+/// go on waits for the owner to confirm it on the screen.
 pub fn access(
     client: &mut HostApiClient,
     body: request::Body,
 ) -> Result<types::AgentAccess, String> {
-    match client.exchange(body, client.timeout()).map_err(err)? {
+    let wait = match &body {
+        request::Body::SetAgentAccess(set) if set.allowed => OWNER_WAIT,
+        request::Body::StopAgents(stop) if !stop.stopped => OWNER_WAIT,
+        _ => client.timeout(),
+    };
+    match client
+        .exchange(body, wait.max(client.timeout()))
+        .map_err(err)?
+    {
         response::Body::AgentAccess(access) => Ok(access),
         _ => Err("the service did not answer with what agents may use".into()),
     }
@@ -672,6 +746,23 @@ pub fn run(
                 describe_access(&access, command.verb == "log")
             })
         }
+        "apps" => {
+            let apps = agent_apps(&mut client)?;
+            Ok(if json {
+                apps.to_string()
+            } else {
+                describe_agent_apps(&apps)
+            })
+        }
+        "launch" => {
+            let package = package(command)?;
+            launch(&mut client, &package)?;
+            Ok(if json {
+                json!({ "package": package, "launched": true }).to_string()
+            } else {
+                format!("Opened {package}")
+            })
+        }
         "tree" => {
             let watch = TreeWatch::open(client, &package(command)?, command.task_id)?;
             let tree = watch.json();
@@ -683,10 +774,9 @@ pub fn run(
         }
         "act" => {
             let package = package(command)?;
-            let node: u32 = command
+            let node = command
                 .words
                 .get(1)
-                .and_then(|word| word.parse().ok())
                 .ok_or_else(|| format!("dsa agent act needs the node's ID\n{AGENT_USAGE}"))?;
             let word = command.words.get(2).map(String::as_str).unwrap_or("click");
             let action = node_action(word)
@@ -792,9 +882,11 @@ fn mcp_tools() -> Value {
     gesture["kind"] = json!({ "type": "string", "enum": ["tap", "long-press", "move", "click", "right-click", "middle-click"] });
     gesture["hold_ms"] = json!({ "type": "integer" });
     json!([
-        { "name": "app_tree", "description": "The app's accessibility tree: each node's stable ID, what it is, its name, its bounds in Android and window pixels, and its actions. The IDs stay the same while this server runs.", "inputSchema": with(json!({}), &[]) },
+        { "name": "app_list", "description": "The apps the owner lets agents use, each with its open windows (tasks).", "inputSchema": { "type": "object", "properties": {} } },
+        { "name": "app_launch", "description": "Opens an app, or shows its window when it is open.", "inputSchema": with(json!({}), &[]) },
+        { "name": "app_tree", "description": "The app's accessibility tree: each node's ID, what it is, its name, text and content description, its bounds in Android and window pixels, and its actions. A node keeps its ID while it and its window live.", "inputSchema": with(json!({}), &[]) },
         { "name": "app_screenshot", "description": "A picture of the app's window alone (covered or minimized windows too). Black when the app shows a secure screen.", "inputSchema": with(json!({ "window_size": { "type": "boolean" } }), &[]) },
-        { "name": "app_act", "description": "Does an accessibility action on a node of the app's tree.", "inputSchema": with(json!({ "node": { "type": "integer" }, "action": { "type": "string", "enum": ["click", "long-click", "focus", "scroll-forward", "scroll-backward", "expand", "collapse", "select", "show", "set-text"] }, "text": { "type": "string" } }), &["node", "action"]) },
+        { "name": "app_act", "description": "Does an accessibility action on a node of the app's tree.", "inputSchema": with(json!({ "node": { "type": "string", "description": "The node's id from app_tree" }, "action": { "type": "string", "enum": ["click", "long-click", "focus", "scroll-forward", "scroll-backward", "expand", "collapse", "select", "show", "set-text"] }, "text": { "type": "string" } }), &["node", "action"]) },
         { "name": "app_pointer", "description": "A tap, long press, mouse move or click at a point of the app. The owner's pointer does not move.", "inputSchema": with(gesture, &["kind", "x", "y"]) },
         { "name": "app_fingers", "description": "One or more fingers along paths together: a drag, a swipe, a pinch.", "inputSchema": with(json!({ "paths": { "type": "array", "items": { "type": "array", "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 } } }, "duration_ms": { "type": "integer" }, "window": { "type": "boolean" } }), &["paths"]) },
         { "name": "app_wheel", "description": "Turns the mouse wheel over a point, in notches.", "inputSchema": with({ let mut w = xy.clone(); w["dx"] = json!({ "type": "number" }); w["dy"] = json!({ "type": "number" }); w }, &["x", "y", "dy"]) },
@@ -805,7 +897,8 @@ fn mcp_tools() -> Value {
 }
 
 /// Serves the tools on standard input and output, one JSON-RPC message per line, until input
-/// ends. Each app's tree watch stays open while the server runs, so node IDs stay the same.
+/// ends. Each app's tree watch stays open while the server runs, so a later look at the tree
+/// needs no whole read of it.
 fn mcp(
     connector: &mut dyn Connector,
     connect: &dyn Fn(&mut dyn Connector) -> Result<HostApiClient, String>,
@@ -887,6 +980,11 @@ fn mcp_call(
                 request::Body::GetAgentAccess(types::GetAgentAccess {}),
             )?))
         }
+        "app_list" => text(agent_apps(&mut connect(connector)?)?),
+        "app_launch" => {
+            launch(&mut connect(connector)?, &package)?;
+            text(json!({ "launched": true }))
+        }
         "app_tree" | "app_act" => {
             let key = (package.clone(), task_id);
             // A watch that ended (the owner stopped agents, or the app closed) is opened again.
@@ -904,7 +1002,7 @@ fn mcp_call(
             if name == "app_tree" {
                 return text(watch.json());
             }
-            let node = args["node"].as_u64().ok_or("node is missing")? as u32;
+            let node = args["node"].as_str().ok_or("node is missing")?;
             let word = args["action"].as_str().unwrap_or("click");
             let action = node_action(word).ok_or_else(|| format!("{word:?} is not an action"))?;
             let result = watch.act(node, action, args["text"].as_str().unwrap_or_default());
@@ -1016,6 +1114,77 @@ mod tests {
         assert_eq!(fingers.paths.len(), 2);
         assert_eq!(fingers.paths[0].points[0].x, 75.0);
         assert_eq!(fingers.paths[1].points[1].x, 175.0);
+    }
+
+    fn tree(epoch: u32, first: u32) -> Tree {
+        let node = |id: u32, stable: &str, description: &str, children: Vec<u32>| {
+            dsx_window::accessibility::Node {
+                id,
+                stable_id: stable.into(),
+                description: description.into(),
+                children,
+                actions: vec![NodeAction::Click],
+                ..Default::default()
+            }
+        };
+        let mut tree = Tree::new();
+        tree.apply(TreeUpdate {
+            task_id: 3,
+            epoch,
+            full: true,
+            roots: vec![first],
+            nodes: vec![
+                node(first, "1f-a", "", vec![first + 1]),
+                node(first + 1, "1f-b", "Send", Vec::new()),
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+        tree
+    }
+
+    #[test]
+    fn fr45_a_node_is_named_by_the_id_it_keeps_in_every_watch() {
+        let answer = types::AgentTreeAnswer {
+            scale: 2.0,
+            ..Default::default()
+        };
+        // Two commands, two watches: the numbers the watches use differ, the IDs do not.
+        let (one, other) = (tree(1, 1), tree(9, 40));
+        assert_eq!(one.by_stable_id("1f-b"), Some(2));
+        assert_eq!(other.by_stable_id("1f-b"), Some(41));
+        assert_eq!(other.by_stable_id("1f-c"), None);
+        assert_eq!(other.by_stable_id(""), None);
+        let (one, other) = (tree_json(&answer, &one), tree_json(&answer, &other));
+        assert_eq!(one, other);
+        assert_eq!(one["nodes"][1]["id"], "1f-b");
+        assert_eq!(one["nodes"][1]["content_desc"], "Send");
+    }
+
+    #[test]
+    fn fr45_the_mcp_tools_do_what_the_commands_do() {
+        let tools = mcp_tools();
+        let names: Vec<&str> = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        for name in [
+            "app_list",
+            "app_launch",
+            "app_tree",
+            "app_screenshot",
+            "app_act",
+            "app_pointer",
+            "app_fingers",
+            "app_keys",
+            "app_text",
+        ] {
+            assert!(names.contains(&name), "{name}");
+        }
+        // An agent cannot let itself in from here.
+        assert!(!names.iter().any(|name| name.contains("allow")));
     }
 
     #[test]

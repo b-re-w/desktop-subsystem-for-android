@@ -85,7 +85,7 @@ use dsa_host_core::tasks::AppInfo;
 use dsa_host_core::ui_language::UiLanguage;
 use dsa_transport::local::LocalListener;
 
-use dsa_host_core::root_approval::ui_text::AskedWords;
+use dsa_host_core::root_approval::ui_text::{AskedWords, OwnerAsk};
 use dsa_transport::{Closer, TransportError};
 
 /// The argument the service starts an app's window program with to ask for approval. The
@@ -125,6 +125,10 @@ pub const TIME_ARGUMENT: &str = "--root-time";
 /// Says the owner check confirms the user for an Android app's own prompt (a device credential
 /// or a biometric), not a root request, so its dialog says so.
 pub const CONFIRM_ARGUMENT: &str = "--root-confirm-user";
+/// Says the owner check is about letting AI agents use an app.
+pub const ALLOW_AGENTS_ARGUMENT: &str = "--allow-ai-agents";
+/// Says the owner check is about letting the AI agents the owner stopped work again.
+pub const RESUME_AGENTS_ARGUMENT: &str = "--resume-ai-agents";
 
 /// The argument the service starts the window program with in the user's session to learn
 /// whether a screen reader runs there. It answers with [`exit::SCREEN_READER_RUNNING`] or
@@ -315,9 +319,15 @@ fn arguments_with(mode: &str, pipe: &str, words: &AskedWords) -> String {
         words.language.tag(),
         words.seconds,
     );
-    if words.confirm {
+    let asks = match words.asks {
+        OwnerAsk::Root => None,
+        OwnerAsk::Confirm => Some(CONFIRM_ARGUMENT),
+        OwnerAsk::AllowAgents => Some(ALLOW_AGENTS_ARGUMENT),
+        OwnerAsk::ResumeAgents => Some(RESUME_AGENTS_ARGUMENT),
+    };
+    if let Some(asks) = asks {
         arguments.push(' ');
-        arguments.push_str(CONFIRM_ARGUMENT);
+        arguments.push_str(asks);
     }
     arguments
 }
@@ -386,7 +396,15 @@ pub fn helper_mode(args: &[String]) -> Option<HelperMode> {
         seconds: value(TIME_ARGUMENT)
             .and_then(|seconds| seconds.parse().ok())
             .unwrap_or(0),
-        confirm: args.iter().any(|arg| arg == CONFIRM_ARGUMENT),
+        asks: args
+            .iter()
+            .find_map(|arg| match arg.as_str() {
+                CONFIRM_ARGUMENT => Some(OwnerAsk::Confirm),
+                ALLOW_AGENTS_ARGUMENT => Some(OwnerAsk::AllowAgents),
+                RESUME_AGENTS_ARGUMENT => Some(OwnerAsk::ResumeAgents),
+                _ => None,
+            })
+            .unwrap_or_default(),
     };
     if args.iter().any(|arg| arg == OWNER_ARGUMENT) {
         return Some(match value(OWNER_ARGUMENT) {

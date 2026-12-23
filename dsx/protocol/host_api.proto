@@ -3371,6 +3371,11 @@ message AccessibilityNode {
   int32 live_region = 33;
   string pane_title = 34;
   NodeWindow window = 35;
+  // What names the node for as long as its window and it live, in every tree of the task and
+  // whoever reads it: Android's own ID of the window and of the node in it. Another epoch or
+  // watch gives the node the same one, and no other node ever gets it. Empty when the guest
+  // cannot say.
+  string stable_id = 36;
 }
 
 // A task's accessibility tree, or what changed in it, on a connection that watches it
@@ -3501,6 +3506,9 @@ message AnswerCaptureFrame {
   bool no_window = 6;
   // Why the frame could not be read, when it could not.
   string error = 7;
+  // The frame is known to hold no secure layer (a FLAG_SECURE window or a secure surface). When
+  // unset the answer has the frame's size and no `png`, and the agent gets a black picture.
+  bool no_secure_layer = 8;
 }
 
 // Service to the window manager, in a TaskEvent: an agent began using the task (`in_use`), or
@@ -3586,7 +3594,8 @@ message AgentInput {
 }
 
 // Watches an app's accessibility tree for an agent, as WatchAccessibility does, for an app the
-// owner allowed. The nodes keep their IDs while the watch lasts, however the screen changes,
+// owner allowed. A node keeps its stable_id while it and its window live, however the screen
+// changes and in every later watch,
 // so an agent can name a node by its ID. Each AccessibilityAction the agent sends is recorded.
 // The watch ends when the owner stops agents or no longer allows the app. The answer is
 // AgentTreeAnswer, then the trees as WatchAccessibility sends them.
@@ -3605,18 +3614,28 @@ message AgentTreeAnswer {
   float scale = 5;
 }
 
+// Opens an app for an agent as LaunchApp does, in its running window when it has one. Refused as
+// CaptureApp is, and recorded.
+message AgentLaunchApp {
+  string package_name = 1;
+}
+
 // Reads what the owner allows agents, and the record of what they did. Answered with
 // AgentAccess.
 message GetAgentAccess {}
 
-// Lets agents use an app (`allowed`), or no longer. Answered with AgentAccess.
+// Lets agents use an app (`allowed`), or no longer. Any program of the user can send this, an
+// agent among them, so allowing an app first asks the account's owner to confirm it is them, by
+// the check root requests use; the answer waits for that, and is NOT_ALLOWED when it does not
+// pass. Taking an app back asks nobody. Answered with AgentAccess.
 message SetAgentAccess {
   string package_name = 1;
   bool allowed = 2;
 }
 
 // Stops every agent at once (`stopped`): open watches end, gestures under way end, and nothing
-// is answered until the owner lets them go on (`stopped` clear). Answered with AgentAccess.
+// is answered until the owner lets them go on (`stopped` clear), which asks the owner as
+// SetAgentAccess does. Answered with AgentAccess.
 message StopAgents {
   bool stopped = 1;
 }
@@ -4361,6 +4380,7 @@ message Request {
     GetAgentAccess get_agent_access = 874;
     SetAgentAccess set_agent_access = 875;
     StopAgents stop_agents = 876;
+    AgentLaunchApp agent_launch_app = 877;
   }
 }
 

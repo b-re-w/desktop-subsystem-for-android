@@ -148,12 +148,6 @@ pub trait UserGuest: Send + Sync {
     fn pointer(&self, event: &PointerEvent) -> Result<(), TaskRequestError>;
     /// Passes a key pressed or released in a task's window to this guest.
     fn key(&self, event: &KeyEvent) -> Result<(), TaskRequestError>;
-    /// Whether the guest says task `task_id` shows a secure screen now, one its app keeps out
-    /// of screenshots: an AI agent's picture of it is black.
-    fn task_secure(&self, task_id: i32) -> bool {
-        let _ = task_id;
-        false
-    }
     /// Asks the window manager for the frame task `task_id`'s window shows, for an AI agent's
     /// picture (`scale_only`: only the scale the window shows it at); it answers with
     /// AnswerCaptureFrame naming `capture_id`. False when the guest has no such task.
@@ -173,6 +167,13 @@ pub trait UserGuest: Send + Sync {
     /// last one is done, so its window says so.
     fn agent_use(&self, task_id: i32, in_use: bool) {
         let _ = (task_id, in_use);
+    }
+    /// Asks this user, through the host's owner check, to let AI agents use `package`, or,
+    /// with `None`, to let the agents they stopped work again. `Ok` names who confirmed;
+    /// `Err` says why not. A guest whose host cannot check its owner lets no agent in.
+    fn confirm_agents(&self, package: Option<&str>) -> Result<String, String> {
+        let _ = package;
+        Err("this computer cannot check that its owner is at it".into())
     }
     /// Passes text composed or committed in a task's window to this guest.
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError>;
@@ -1303,6 +1304,9 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                     Some(self.serve_agent_access(&peer, body))
                 }
                 Some(request::Body::CaptureApp(capture)) => Some(self.capture_app(&peer, capture)),
+                Some(request::Body::AgentLaunchApp(launch)) => {
+                    Some(self.agent_launch_app(&peer, launch))
+                }
                 Some(request::Body::AgentInput(input)) => {
                     Some(self.agent_input(&mut *connection, &peer, input))
                 }

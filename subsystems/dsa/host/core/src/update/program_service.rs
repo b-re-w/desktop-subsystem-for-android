@@ -1329,10 +1329,6 @@ impl UserGuest for WithProgramStatus {
         self.android.key(event)
     }
 
-    fn task_secure(&self, task_id: i32) -> bool {
-        self.android.task_secure(task_id)
-    }
-
     fn capture_frame(
         &self,
         task_id: i32,
@@ -1344,6 +1340,10 @@ impl UserGuest for WithProgramStatus {
 
     fn agent_use(&self, task_id: i32, in_use: bool) {
         self.android.agent_use(task_id, in_use)
+    }
+
+    fn confirm_agents(&self, package: Option<&str>) -> Result<String, String> {
+        self.android.confirm_agents(package)
     }
 
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {

@@ -28,6 +28,8 @@ use super::window_sizing::{
     density_for_dpi, rescale, scale_between, to_task_length, to_window_rect, to_window_size, Scale,
     ScalingMode, WindowSizing, SETTLE,
 };
+use dsx_base::ui_language::UiLanguage;
+
 use crate::app_windows::{
     below_title_bar_packages, desktop_caption_packages, full_screen_place, keep_focus_packages,
     title_bar_contract_packages, top_edge_reveals, AppWindowSettings, DpiScaling,
@@ -660,6 +662,8 @@ pub struct TaskWindows<A, P> {
     key_answers: Vec<TaskRequest>,
     /// The tasks an AI agent uses now: their windows' titles say so.
     agent_uses: BTreeSet<i32>,
+    /// The language of the words this puts in a title.
+    language: fn() -> UiLanguage,
     /// The app overlay windows the guest reported. They are kept apart from the tasks: none
     /// of what the host asks of a task (a size, a density, a title bar, an end) is ever asked
     /// of an overlay, whose app alone moves, sizes and removes it. The one thing asked of an
@@ -756,6 +760,7 @@ impl<A: HostedApp, P> Default for TaskWindows<A, P> {
             notes: Vec::new(),
             key_answers: Vec::new(),
             agent_uses: BTreeSet::new(),
+            language: UiLanguage::default,
             overlays: BTreeMap::new(),
             frame_requests: FrameRequests::default(),
             drawn: None,
@@ -1452,12 +1457,18 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
                 | WindowChange::Retitle { task_id, title }
                     if self.agent_uses.contains(task_id) =>
                 {
-                    *title =
-                        crate::agent_use::marked_title(title, true, crate::agent_use::AGENT_MARK);
+                    let mark = dsx_base::ui_text::caption::agent_mark((self.language)());
+                    *title = crate::agent_use::marked_title(title, true, mark);
                 }
                 _ => {}
             }
         }
+    }
+
+    /// Has the words this puts in a title read in the language `language` gives, asked as each
+    /// title is made, so they follow a change of the desktop's. English until then.
+    pub fn speak(&mut self, language: fn() -> UiLanguage) {
+        self.language = language;
     }
 
     /// Where the platform reports each frame that reaches a window

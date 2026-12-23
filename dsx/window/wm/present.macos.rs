@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 use crate::compositor::blank_frames::{BlankChanged, BlankFrames};
 use crate::compositor::early_frames::EarlyFrames;
 use crate::compositor::frame_buffers::{sample_points, uniform_colour};
+use crate::compositor::frame_display::{holds_no_secure_layer, task_display};
 use crate::compositor::resize_queue::DrawnFrames;
 use crate::compositor::window_hosts::HostId;
 use crate::compositor::window_manager::Route;
@@ -74,6 +75,8 @@ struct TaskSurface {
     /// How the window host finds the surface: 0 for one sent as a Mach port, else the global
     /// surface's ID.
     handle: u64,
+    /// Whether every frame it holds is known to have no secure layer (`frame_display`).
+    no_secure_layer: bool,
 }
 
 /// One task window: the task that draws into it, the window host showing it, and its
@@ -238,6 +241,8 @@ impl Presenter {
         if !valid_size(width, height) {
             return none;
         }
+        let no_secure_layer = holds_no_secure_layer(display_id);
+        let display_id = task_display(display_id);
         let mut guard = self.lock();
         let State {
             windows,
@@ -252,7 +257,14 @@ impl Presenter {
             return none;
         };
         let slot = shown.slots.begin();
-        match self.surface(next_texture, shown, slot, (width, height), exact) {
+        match self.surface(
+            next_texture,
+            shown,
+            slot,
+            (width, height),
+            exact,
+            no_secure_layer,
+        ) {
             Some(target) => {
                 let given = (target.surface.as_raw(), target.texture_id);
                 shown.copying = Some(slot);
@@ -487,7 +499,8 @@ impl Presenter {
     /// The surface of `slot` for `shown`, made (and announced, once its window host has the
     /// window) when it is missing or a frame of `size` does not fit it. The renderer copies on
     /// the GPU only into a surface of `exact`ly its color buffer's size, which changes only
-    /// with the guest's display.
+    /// with the guest's display. A surface holds either frames with `no_secure_layer` or frames
+    /// not known to be so, never both.
     fn surface<'a>(
         &self,
         next_texture: &mut u64,
@@ -495,10 +508,13 @@ impl Presenter {
         slot: usize,
         size: (u32, u32),
         exact: bool,
+        no_secure_layer: bool,
     ) -> Option<&'a TaskSurface> {
         let fits = shown.surfaces[slot].as_ref().is_some_and(|have| {
             let (width, height) = have.surface.size();
-            if exact {
+            if have.no_secure_layer != no_secure_layer {
+                false
+            } else if exact {
                 (width, height) == size
             } else {
                 width >= size.0 && height >= size.1
@@ -508,7 +524,13 @@ impl Presenter {
             shown.surfaces[slot] = None;
             let texture_id = *next_texture;
             *next_texture += 1;
-            let made = self.make_surface(shown.link.as_deref(), shown.window, texture_id, size);
+            let made = self.make_surface(
+                shown.link.as_deref(),
+                shown.window,
+                texture_id,
+                size,
+                no_secure_layer,
+            );
             match made {
                 Ok(surface) => {
                     shown.surfaces[slot] = Some(surface);
@@ -537,6 +559,7 @@ impl Presenter {
         window: i32,
         texture_id: u64,
         (width, height): (u32, u32),
+        no_secure_layer: bool,
     ) -> Result<TaskSurface, String> {
         let Some(link) = link else {
             let global = self.ports.is_none();
@@ -546,6 +569,7 @@ impl Presenter {
                 surface,
                 texture_id,
                 handle,
+                no_secure_layer,
             });
         };
         let mut sent = None;
@@ -569,6 +593,7 @@ impl Presenter {
             handle,
             width,
             height,
+            no_secure_layer,
         }));
         if !announced {
             return Err("its window has closed".into());
@@ -577,6 +602,7 @@ impl Presenter {
             surface,
             texture_id,
             handle,
+            no_secure_layer,
         })
     }
 
@@ -611,6 +637,7 @@ impl Presenter {
             handle: have.handle,
             width,
             height,
+            no_secure_layer: have.no_secure_layer,
         }));
         if !announced {
             return Err("its window has closed".into());
@@ -735,6 +762,8 @@ impl FrameSink for Presenter {
         if !valid_size(width, height) {
             return;
         }
+        let no_secure_layer = holds_no_secure_layer(display_id);
+        let display_id = task_display(display_id);
         let (due, blank) = {
             let mut guard = self.lock();
             let State {
@@ -750,7 +779,14 @@ impl FrameSink for Presenter {
                 return;
             };
             let slot = shown.slots.begin();
-            let written = match self.surface(next_texture, shown, slot, (width, height), false) {
+            let written = match self.surface(
+                next_texture,
+                shown,
+                slot,
+                (width, height),
+                false,
+                no_secure_layer,
+            ) {
                 Some(target) => target.surface.write_rgba(width, height, rgba),
                 None => Err(String::new()),
             };
@@ -775,6 +811,7 @@ impl FrameSink for Presenter {
     }
 
     fn copied(&self, display_id: u32, width: u32, height: u32) {
+        let display_id = task_display(display_id);
         let (due, blank) = {
             let mut guard = self.lock();
             let State {
@@ -987,6 +1024,40 @@ mod tests {
         assert!(bodies(&sent).is_empty());
         presenter.presented(HOST, 7, 1, Instant::now());
         assert!(matches!(bodies(&sent).as_slice(), [Body::Frame(_)]));
+    }
+
+    #[test]
+    fn fr45_a_surface_never_holds_frames_of_both_kinds() {
+        use crate::compositor::frame_display::NO_SECURE_LAYER;
+        let (presenter, _) = presenter();
+        presenter.set_routes(&[route(7, Some(HOST))]);
+        let (link, sent) = HostLink::recording(HOST, 1);
+        connect(&presenter, 7, link);
+        let mut kinds = Vec::new();
+        for (sequence, display) in [1 | NO_SECURE_LAYER, 1, 1 | NO_SECURE_LAYER]
+            .into_iter()
+            .enumerate()
+        {
+            presenter.pixels(display, 16, 16, &[0u8; 16 * 16 * 4]);
+            let mut texture = None;
+            for body in bodies(&sent) {
+                match body {
+                    Body::FrameTexture(told) => texture = Some(told.no_secure_layer),
+                    Body::Frame(frame) => kinds.push((texture, frame.sequence)),
+                    _ => {}
+                }
+            }
+            presenter.presented(HOST, 7, sequence as u64 + 1, Instant::now());
+        }
+        // Each change of kind came with a surface of its own that says so.
+        assert_eq!(kinds.len(), 3);
+        assert_eq!(
+            kinds
+                .iter()
+                .map(|(texture, _)| *texture)
+                .collect::<Vec<_>>(),
+            [Some(true), Some(false), Some(true)]
+        );
     }
 
     #[test]

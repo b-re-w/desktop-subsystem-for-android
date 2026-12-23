@@ -3803,6 +3803,12 @@ pub struct AccessibilityNode {
     pub pane_title: ::prost::alloc::string::String,
     #[prost(message, optional, tag = "35")]
     pub window: ::core::option::Option<NodeWindow>,
+    /// What names the node for as long as its window and it live, in every tree of the task and
+    /// whoever reads it: Android's own ID of the window and of the node in it. Another epoch or
+    /// watch gives the node the same one, and no other node ever gets it. Empty when the guest
+    /// cannot say.
+    #[prost(string, tag = "36")]
+    pub stable_id: ::prost::alloc::string::String,
 }
 /// A task's accessibility tree, or what changed in it, on a connection that watches it
 /// (WatchAccessibility). A full tree replaces what came before and starts a new epoch; a change
@@ -3953,6 +3959,10 @@ pub struct AnswerCaptureFrame {
     /// Why the frame could not be read, when it could not.
     #[prost(string, tag = "7")]
     pub error: ::prost::alloc::string::String,
+    /// The frame is known to hold no secure layer (a FLAG_SECURE window or a secure surface). When
+    /// unset the answer has the frame's size and no `png`, and the agent gets a black picture.
+    #[prost(bool, tag = "8")]
+    pub no_secure_layer: bool,
 }
 /// Service to the window manager, in a TaskEvent: an agent began using the task (`in_use`), or
 /// the last agent that used it is done. The window says so while an agent uses it.
@@ -4060,7 +4070,8 @@ pub mod agent_input {
     }
 }
 /// Watches an app's accessibility tree for an agent, as WatchAccessibility does, for an app the
-/// owner allowed. The nodes keep their IDs while the watch lasts, however the screen changes,
+/// owner allowed. A node keeps its stable_id while it and its window live, however the screen
+/// changes and in every later watch,
 /// so an agent can name a node by its ID. Each AccessibilityAction the agent sends is recorded.
 /// The watch ends when the owner stops agents or no longer allows the app. The answer is
 /// AgentTreeAnswer, then the trees as WatchAccessibility sends them.
@@ -4086,11 +4097,21 @@ pub struct AgentTreeAnswer {
     #[prost(float, tag = "5")]
     pub scale: f32,
 }
+/// Opens an app for an agent as LaunchApp does, in its running window when it has one. Refused as
+/// CaptureApp is, and recorded.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AgentLaunchApp {
+    #[prost(string, tag = "1")]
+    pub package_name: ::prost::alloc::string::String,
+}
 /// Reads what the owner allows agents, and the record of what they did. Answered with
 /// AgentAccess.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GetAgentAccess {}
-/// Lets agents use an app (`allowed`), or no longer. Answered with AgentAccess.
+/// Lets agents use an app (`allowed`), or no longer. Any program of the user can send this, an
+/// agent among them, so allowing an app first asks the account's owner to confirm it is them, by
+/// the check root requests use; the answer waits for that, and is NOT_ALLOWED when it does not
+/// pass. Taking an app back asks nobody. Answered with AgentAccess.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetAgentAccess {
     #[prost(string, tag = "1")]
@@ -4099,7 +4120,8 @@ pub struct SetAgentAccess {
     pub allowed: bool,
 }
 /// Stops every agent at once (`stopped`): open watches end, gestures under way end, and nothing
-/// is answered until the owner lets them go on (`stopped` clear). Answered with AgentAccess.
+/// is answered until the owner lets them go on (`stopped` clear), which asks the owner as
+/// SetAgentAccess does. Answered with AgentAccess.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct StopAgents {
     #[prost(bool, tag = "1")]
@@ -4706,7 +4728,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844, 870, 871, 872, 873, 874, 875, 876"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844, 870, 871, 872, 873, 874, 875, 876, 877"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -4986,6 +5008,8 @@ pub mod request {
         SetAgentAccess(super::SetAgentAccess),
         #[prost(message, tag = "876")]
         StopAgents(super::StopAgents),
+        #[prost(message, tag = "877")]
+        AgentLaunchApp(super::AgentLaunchApp),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]

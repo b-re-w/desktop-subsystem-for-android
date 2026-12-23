@@ -155,7 +155,8 @@
 //! operating system, so there is no option to name another one.
 //!
 //! `dsa launch` starts an app in a window of its own, named by its package (such as
-//! `com.android.settings`). `dsa tasks` lists the app tasks Android shows as windows.
+//! `com.android.settings`). `dsa tasks` lists the app tasks Android shows as windows; with `--json` it prints `tasks`,
+//! each with `task_id`, `package`, `label`, `width`, `height`, `display` and `focused`.
 //!
 //! `dsa launch --wait-first-frame` (Windows) waits until the app's new window has presented
 //! its first frame and that frame has reached the screen, and prints how long each took from
@@ -5240,6 +5241,26 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
     })
 }
 
+/// One task of `list`, as `dsa tasks --json` and the agent commands print it.
+pub fn task_json(list: &TaskList, task: &dsa_host_core::tasks::Task) -> Value {
+    json!({
+        "task_id": task.task_id,
+        "package": task.package_name,
+        "label": task.label,
+        "width": task.bounds.width(),
+        "height": task.bounds.height(),
+        "display": list.frames.iter().find(|(id, _)| *id == task.task_id).map(|(_, display)| display),
+        "focused": task.focused,
+    })
+}
+
+/// The tasks of `list`, as `dsa tasks --json` prints them.
+pub fn tasks_json(list: &TaskList) -> Value {
+    json!({
+        "tasks": list.tasks.iter().map(|task| task_json(list, task)).collect::<Vec<_>>(),
+    })
+}
+
 /// One line for each task of `list`, or a line saying there are none.
 pub fn describe_tasks(list: &TaskList) -> String {
     if list.tasks.is_empty() {
@@ -7521,7 +7542,11 @@ pub fn run_with_starter(
         }
         Command::Tasks => {
             let list = client.tasks().map_err(|e| e.to_string())?;
-            return Ok(describe_tasks(&list));
+            return Ok(if invocation.json {
+                tasks_json(&list).to_string()
+            } else {
+                describe_tasks(&list)
+            });
         }
         Command::Settings => return settings(invocation, &mut client),
         Command::Files | Command::FilesOpen => return android_files(invocation, &mut client),

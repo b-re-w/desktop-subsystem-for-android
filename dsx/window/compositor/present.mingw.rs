@@ -432,6 +432,8 @@ pub struct CapturedFrame {
     pub height: u32,
     pub rgba: Vec<u8>,
     pub band: u32,
+    /// Whether it is known to hold no secure layer: only then may it go to anyone but the user.
+    pub no_secure_layer: bool,
 }
 
 /// How long a screenshot of a window whose app is drawing waits for the app's next frame.
@@ -1708,6 +1710,7 @@ impl WindowPresenter {
             height: frame.height,
             rgba: frame.rgba,
             band,
+            no_secure_layer: frame.no_secure_layer,
         }))
     }
 
@@ -2389,6 +2392,7 @@ impl WindowPresenter {
                         height: frame.height,
                         rgba: frame.rgba,
                         band,
+                        no_secure_layer: frame.no_secure_layer,
                     })
                     .ok_or_else(|| "the window manager had no frame to read".to_string())
             }));
