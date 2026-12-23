@@ -444,7 +444,7 @@ fn put_in_inode(raw: &mut [u8], attribute: Attribute<'_>) -> Result<bool, String
     let extra = usize::from(u16_at(raw, OLD_INODE_BYTES));
     let first = OLD_INODE_BYTES + extra + 4;
     // An inode that says nothing of its own fields' length has no attributes ext4 would read.
-    if extra == 0 || !extra.is_multiple_of(4) || first + 4 > raw.len() {
+    if extra == 0 || extra % 4 != 0 || first + 4 > raw.len() {
         return Ok(false);
     }
     let had = u32_at(raw, first - 4) == ATTRIBUTES_MAGIC;
