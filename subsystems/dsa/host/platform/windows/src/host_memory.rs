@@ -23,6 +23,7 @@
 
 use dsa_host_core::memory::breakdown::Shared;
 use dsa_host_core::memory::{HostProcessMemory, HostRole};
+use dsa_protocol::host_api::types::GuestProcess;
 
 use crate::host_config::{GUEST_PROGRAM, KERNEL_PROGRAM};
 
@@ -130,6 +131,10 @@ impl dsa_host_core::memory::HostMemory for WindowsHostMemory {
             }
         }
     }
+
+    /// The kernel's process numbers Android's processes as Windows does: it starts each itself,
+    /// and Windows has one numbering for all.
+    fn number_as_host(&self, _: &[HostProcessMemory], _: &mut Vec<GuestProcess>) {}
 }
 
 #[cfg(windows)]

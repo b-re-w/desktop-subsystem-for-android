@@ -254,9 +254,8 @@ fn kernel_processes(account: &Account) -> Vec<HostProcessMemory> {
         .filter_map(|(pid, folder)| {
             let program = std::fs::read_link(folder.join("exe")).ok();
             let cmdline = std::fs::read(folder.join("cmdline")).unwrap_or_default();
-            let role = guests_role(program.as_deref(), &cmdline).or_else(|| {
-                role_of(std::fs::read_to_string(folder.join("comm")).ok()?.trim())
-            })?;
+            let role = guests_role(program.as_deref(), &cmdline)
+                .or_else(|| role_of(std::fs::read_to_string(folder.join("comm")).ok()?.trim()))?;
             let rollup = std::fs::read_to_string(folder.join("smaps_rollup")).ok()?;
             beside_the_kernels(pid, role, &rollup)
         })
@@ -367,7 +366,10 @@ mod tests {
     fn nfr1_a_guest_process_is_known_by_its_program_and_not_by_its_name() {
         let role = |program: &str, line: &[u8]| guests_role(Some(Path::new(program)), line);
         let guest = Some(HostRole::GuestProcess);
-        assert_eq!(role("/usr/lib/dsa/bin/dsa-process", b"system_server\0"), guest);
+        assert_eq!(
+            role("/usr/lib/dsa/bin/dsa-process", b"system_server\0"),
+            guest
+        );
         assert_eq!(role("/usr/lib/dsa/bin/dsa-process (deleted)", b""), guest);
         let kernel = Some(HostRole::Kernel);
         assert_eq!(role("/usr/lib/dsa/bin/dsa-kernel", b"dsa-kernel\0"), kernel);
