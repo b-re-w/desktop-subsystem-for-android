@@ -699,8 +699,8 @@ impl Section {
                 return Ok(());
             }
             // The pages go first: they are nobody's, also where another view still holds the
-            // piece. A view that touched a page keeps its memory until it gives the page up
-            // itself: the kernel's own second one does that in [`crate::Window::discard`].
+            // piece. A view that touched a page keeps its memory for as long as it has the page,
+            // so the kernel hides what it shows a second time ([`crate::Window`]) before it frees it.
             self.empty_part(at, len)?;
             // A piece that is free as a whole goes, and the host has back what it set aside.
             if len == self.part_len(part) {
@@ -711,18 +711,6 @@ impl Section {
             Ok(())
         })?;
         Ok(gone)
-    }
-
-    /// Has this process's own view hold no memory for the whole pages from `at` for `len` bytes,
-    /// and keeps their pieces, which other views show too.
-    pub(crate) fn empty(&self, at: u64, len: u64) -> Result<()> {
-        let Some(ready) = &self.ready else {
-            return Ok(());
-        };
-        self.each_part(at, len, |part, at, len| match is_ready(ready, part) {
-            true => self.empty_part(at, len),
-            false => Ok(()),
-        })
     }
 
     /// Drops what is in `len` bytes from `at`, inside one committed piece.

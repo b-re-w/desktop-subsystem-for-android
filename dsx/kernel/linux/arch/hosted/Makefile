@@ -89,6 +89,13 @@ endif
 # The tables whose size follows the memory are sized for what the kernel uses, in mm/init.c.
 LDFLAGS_vmlinux += --wrap=alloc_large_system_hash
 
+# The records of the kernel's pages are there only for pages in use, in mm/records.c: it hears of
+# the memory the start hands to the allocator, of the blocks the allocator splits, and of who walks
+# memory in order.
+LDFLAGS_vmlinux += --wrap=memblock_free_all --wrap=memblock_free_pages \
+		   --wrap=reserve_bootmem_region --wrap=__set_page_guard \
+		   --wrap=pfn_to_online_page --wrap=try_to_compact_pages
+
 # Free blocks that page reporting takes off the allocator's lists, and puts back, are counted in
 # mm/report.c, so that an allocation which finds no memory waits for them.
 ifdef CONFIG_PAGE_REPORTING

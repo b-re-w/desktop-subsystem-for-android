@@ -87,6 +87,38 @@ impl Range {
         Ok(())
     }
 
+    /// Makes the `len` bytes from `at` memory of this process's own.
+    pub(crate) fn own(&self, at: u64, len: u64) -> Result<()> {
+        // SAFETY: the range is inside this window, as `Window` checked, and shows nothing.
+        let made = unsafe {
+            libc::mmap(
+                self.base.add(at as usize).cast(),
+                len as usize,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED,
+                -1,
+                0,
+            )
+        };
+        if made == libc::MAP_FAILED {
+            return Err(Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Gives back the pages of the host's that are in the range as a whole.
+    pub(crate) fn discard(&self, at: u64, len: u64) -> Result<()> {
+        let host_page = mach::host_page();
+        let start = at.next_multiple_of(host_page);
+        let end = (at + len) - (at + len) % host_page;
+        if start >= end {
+            return Ok(());
+        }
+        // SAFETY: the range is in the window's own memory, as `Window` checked, and the caller
+        // has no use for what is in it.
+        unsafe { mach::give_back(self.base.add(start as usize), end - start) }
+    }
+
     pub(crate) fn hide(&self, at: u64, len: u64) -> Result<()> {
         let host_page = mach::host_page();
         if at % host_page != 0 || len % host_page != 0 {

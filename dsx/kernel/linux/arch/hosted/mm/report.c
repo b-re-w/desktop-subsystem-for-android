@@ -23,6 +23,7 @@
 #include <linux/notifier.h>
 #include <linux/oom.h>
 #include <linux/page_reporting.h>
+#include <linux/rcupdate.h>
 #include <linux/sched.h>
 #include <linux/scatterlist.h>
 #include <linux/sizes.h>
@@ -122,15 +123,23 @@ static int give_back(struct page_reporting_dev_info *info, struct scatterlist *l
 {
 	struct scatterlist *one;
 	unsigned int at;
+	bool settle = false;
+	int error = 0;
 
 	hold_first(list, count);
 	/* Pages the host kept are offered again when more are freed. */
 	for_each_sg(list, one, count, at) {
 		if (!hosted_host->memory_free(sg_phys(one), one->length))
 			return -EIO;
-		hosted_records_give_back(sg_page(one), get_order(one->length));
+		settle |= hosted_records_settle(sg_page(one), get_order(one->length));
 	}
-	return 0;
+	/* Who found one of the pages just before it was freed may still look at its record. */
+	if (settle)
+		synchronize_rcu();
+	for_each_sg(list, one, count, at)
+		if (hosted_records_give_back(sg_page(one), get_order(one->length)) < 0)
+			error = -EBUSY;
+	return error;
 }
 
 /*
@@ -158,6 +167,9 @@ int __wrap___isolate_free_page(struct page *page, unsigned int order)
 
 	if (pages && reporting_now())
 		atomic_long_add(pages, &held);
+	else if (pages)
+		/* Compaction splits the block itself, to move pages into it. */
+		hosted_records_commit(page_to_pfn(page), 1UL << order);
 	return pages;
 }
 

@@ -756,14 +756,19 @@ struct hosted_host {
 	 */
 	unsigned long (*code_free)(unsigned long at, unsigned long len);
 	/*
-	 * The kernel has no use for what its mapping of `pages` pages from `address` holds now, and
-	 * keeps the mapping: the pages are those of its memory from byte `at`, which nothing else uses.
-	 * What is in them is lost, and the host uses their memory for something else until the kernel
-	 * touches them again: they are zeros then, or still what they were. memory_free is not enough
-	 * for pages the kernel uses at such an address, since a host may keep a page's memory for as
-	 * long as the page is at any address. Returns 0 when the host kept them.
+	 * Memory for what the kernel uses at addresses of its own alone, as the records of its pages: it
+	 * is the host process's, in no piece of the kernel's memory. kernel_own makes the `length` bytes
+	 * from `address`, between vmalloc_start and vmalloc_end and where nothing is mapped, addresses of
+	 * such memory. The kernel calls it once, before it maps anything. No memory is there yet, and the
+	 * host sets nothing aside: kernel_commit has `length` bytes from `address` be there, zeros where
+	 * they were not, and kernel_free gives `length` bytes back with what is in them. The kernel
+	 * commits them again before it uses them. A touch of what is not there works too, with what
+	 * memory_ready says of that. Where memory_ready is NULL all of it is there from kernel_own on, and
+	 * what was given back reads as zeros or as it was. Each returns 0 when the host could not.
 	 */
-	unsigned long (*kernel_free)(unsigned long address, unsigned long pages, unsigned long at);
+	unsigned long (*kernel_own)(unsigned long address, unsigned long length);
+	unsigned long (*kernel_commit)(unsigned long address, unsigned long length);
+	unsigned long (*kernel_free)(unsigned long address, unsigned long length);
 	/*
 	 * The kernel read the `length` bytes, whole pages, of a host file that file_show showed at byte
 	 * `at` of its memory, and holds none of them for that: the host has them in its cache alone

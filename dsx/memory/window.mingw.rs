@@ -7,10 +7,10 @@ use std::io::{Error, Result};
 use std::sync::Mutex;
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_INVALID_ADDRESS, HANDLE};
 use windows_sys::Win32::System::Memory::{
-    DiscardVirtualMemory, MapViewOfFile3, UnmapViewOfFile2, VirtualAlloc2, VirtualFree,
-    MEMORY_MAPPED_VIEW_ADDRESS, MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE, MEM_REPLACE_PLACEHOLDER,
-    MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_NOACCESS,
-    PAGE_READONLY, PAGE_READWRITE,
+    MapViewOfFile3, UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2, VirtualFree,
+    MEMORY_MAPPED_VIEW_ADDRESS, MEM_COMMIT, MEM_DECOMMIT, MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE,
+    MEM_REPLACE_PLACEHOLDER, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, PAGE_EXECUTE_READ,
+    PAGE_EXECUTE_READWRITE, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -21,6 +21,8 @@ pub(crate) struct Range {
     base: *mut u8,
     len: usize,
     shown: Mutex<Shown>,
+    // Where the part that is ordinary memory begins, and how long it is, once there is one.
+    own: Mutex<Option<(u64, u64)>>,
 }
 
 struct Shown {
@@ -66,6 +68,7 @@ impl Range {
                 views: vec![0; (len / PAGE).div_ceil(64) as usize],
                 of: vec![0; (len / PAGE) as usize],
             }),
+            own: Mutex::new(None),
         })
     }
 
@@ -185,25 +188,79 @@ impl Range {
         Ok(())
     }
 
-    /// Has the pages shown in the `len` bytes from `at` hold no memory for these views. The host
-    /// takes one view in a call, and refuses a range of several.
-    pub(crate) fn discard(&self, at: u64, len: u64) -> Result<()> {
-        for index in (at / PAGE) as usize..((at + len) / PAGE) as usize {
-            // Held for a page at a time: another thread may wait to show or hide one.
-            let shown = self.shown.lock().unwrap_or_else(|held| held.into_inner());
-            if shown.views[index / 64] & 1 << (index % 64) == 0 {
-                continue;
-            }
-            // SAFETY: the page is a view of this window's, and the caller has no use for what is
-            // in it.
-            let error = unsafe {
-                DiscardVirtualMemory(self.base.add(index * PAGE as usize).cast(), PAGE as usize)
+    /// Turns the placeholder of the `len` bytes from `at` into addresses of ordinary memory, none of
+    /// it committed.
+    pub(crate) fn own(&self, at: u64, len: u64) -> Result<()> {
+        let _shown = self.shown.lock().unwrap_or_else(|held| held.into_inner());
+        // SAFETY: the range is inside this window, as `Window` checked.
+        let address = unsafe { self.base.add(at as usize) };
+        // The whole window is one placeholder already, which has nothing to split.
+        if len < self.len as u64 {
+            // SAFETY: the range is part of a placeholder of this window.
+            let split = unsafe {
+                VirtualFree(
+                    address.cast(),
+                    len as usize,
+                    MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER,
+                )
             };
-            if error != 0 {
-                return Err(Error::from_raw_os_error(error as i32));
+            if split == 0 {
+                return Err(Error::last_os_error());
             }
         }
+        // SAFETY: the range is a placeholder of exactly this length, which the call replaces.
+        let made = unsafe {
+            VirtualAlloc2(
+                GetCurrentProcess(),
+                address.cast(),
+                len as usize,
+                MEM_RESERVE | MEM_REPLACE_PLACEHOLDER,
+                PAGE_READWRITE,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if made.is_null() {
+            return Err(Error::last_os_error());
+        }
+        *self.own.lock().unwrap_or_else(|held| held.into_inner()) = Some((at, len));
         Ok(())
+    }
+
+    pub(crate) fn commit(&self, at: u64, len: u64) -> Result<()> {
+        // SAFETY: the range is in the window's own memory, as `Window` checked. Pages that are
+        // committed already stay as they are.
+        let there = unsafe {
+            VirtualAlloc(
+                self.base.add(at as usize).cast(),
+                len as usize,
+                MEM_COMMIT,
+                PAGE_READWRITE,
+            )
+        };
+        match there.is_null() {
+            true => Err(Error::last_os_error()),
+            false => Ok(()),
+        }
+    }
+
+    pub(crate) fn discard(&self, at: u64, len: u64) -> Result<()> {
+        if len == 0 {
+            return Ok(());
+        }
+        // SAFETY: the range is in the window's own memory, as `Window` checked, and the caller
+        // has no use for what is in it.
+        let gone = unsafe {
+            VirtualFree(
+                self.base.add(at as usize).cast(),
+                len as usize,
+                MEM_DECOMMIT,
+            )
+        };
+        match gone {
+            0 => Err(Error::last_os_error()),
+            _ => Ok(()),
+        }
     }
 
     /// Takes the view at `address` away and leaves a placeholder of a page there.
@@ -228,6 +285,17 @@ impl Range {
 impl Drop for Range {
     fn drop(&mut self) {
         let _ = self.hide(0, self.len as u64);
+        let own = *self.own.get_mut().unwrap_or_else(|held| held.into_inner());
+        if let Some((at, len)) = own {
+            // SAFETY: the range is this value's own ordinary memory, which is a placeholder again.
+            unsafe {
+                VirtualFree(
+                    self.base.add(at as usize).cast(),
+                    len as usize,
+                    MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER,
+                );
+            }
+        }
         // SAFETY: the range is this value's own: placeholders only, joined and then released.
         unsafe {
             VirtualFree(self.base.cast(), self.len, MEM_RELEASE | COALESCE);

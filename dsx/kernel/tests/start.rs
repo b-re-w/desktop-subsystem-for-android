@@ -560,40 +560,37 @@ fn nfr1_memory_the_kernel_frees_goes_back_to_the_host() {
 }
 
 #[test]
-fn nfr1_memory_freed_where_the_kernel_maps_it_stays_mapped() {
+fn nfr1_memory_at_the_kernels_own_addresses_is_there_when_it_asks_and_goes_back() {
     let _alone = alone();
-    // Maps the page at 0x80000 of its memory where its own mappings begin, writes 8 there and
-    // 4 through its memory beside it, frees the page where it is mapped, writes 2 through its
-    // memory, and halts with the answer, 1, and what it reads at the two in the mapping: 1 + 2,
-    // and 0 or 4, since the host may leave what was there.
+    // Has 2 MiB where its own mappings begin be memory of the host's, has the page at 0x1000 in
+    // it be there, writes 8 to it, gives it back, has it be there again, writes 2 to it, and
+    // halts with the last call's answer, 1, and what it reads: 1 + 2.
     let code = [
         0x48, 0x83, 0xec, 0x08, // sub rsp, 8
         0x48, 0x89, 0xfb, // mov rbx, rdi
-        0x4c, 0x8b, 0x23, // mov r12, [rbx]: where its memory is
         0x4c, 0x8b, 0x6b, 0x10, // mov r13, [rbx + 16]: map_start
         0x4c, 0x89, 0xef, // mov rdi, r13
-        0xbe, 1, 0, 0, 0, // mov esi, 1
-        0xba, 0x00, 0x00, 0x08, 0x00, // mov edx, 0x80000
-        0xb9, 3, 0, 0, 0, // mov ecx, 3: to be read and written
-        0xff, 0x93, 184, 0, 0, 0, // call [rbx + 184]: kernel_map
-        0x41, 0xc6, 0x45, 0x00, 8, // mov byte [r13], 8
-        0x41, 0xc6, 0x84, 0x24, 0x01, 0x00, 0x08, 0x00, 4, // mov byte [r12 + 0x80001], 4
+        0xbe, 0x00, 0x00, 0x20, 0x00, // mov esi, 0x200000
+        0xff, 0x93, 0xc0, 0x04, 0x00, 0x00, // call [rbx + 1216]: kernel_own
+        0x49, 0x81, 0xc5, 0x00, 0x10, 0x00, 0x00, // add r13, 0x1000
         0x4c, 0x89, 0xef, // mov rdi, r13
-        0xbe, 1, 0, 0, 0, // mov esi, 1
-        0xba, 0x00, 0x00, 0x08, 0x00, // mov edx, 0x80000
-        0xff, 0x93, 0xc0, 0x04, 0x00, 0x00, // call [rbx + 1216]: kernel_free
-        0x41, 0xc6, 0x84, 0x24, 0x00, 0x00, 0x08, 0x00, 2, // mov byte [r12 + 0x80000], 2
+        0xbe, 0x00, 0x10, 0x00, 0x00, // mov esi, 0x1000
+        0xff, 0x93, 0xc8, 0x04, 0x00, 0x00, // call [rbx + 1224]: kernel_commit
+        0x41, 0xc6, 0x45, 0x00, 8, // mov byte [r13], 8
+        0x4c, 0x89, 0xef, // mov rdi, r13
+        0xbe, 0x00, 0x10, 0x00, 0x00, // mov esi, 0x1000
+        0xff, 0x93, 0xd0, 0x04, 0x00, 0x00, // call [rbx + 1232]: kernel_free
+        0x4c, 0x89, 0xef, // mov rdi, r13
+        0xbe, 0x00, 0x10, 0x00, 0x00, // mov esi, 0x1000
+        0xff, 0x93, 0xc8, 0x04, 0x00, 0x00, // call [rbx + 1224]: kernel_commit
+        0x41, 0xc6, 0x45, 0x00, 2, // mov byte [r13], 2
         0x41, 0x02, 0x45, 0x00, // add al, [r13]
-        0x41, 0x02, 0x45, 0x01, // add al, [r13 + 1]
         0x0f, 0xb6, 0xf8, // movzx edi, al
         0xff, 0x53, 0x30, // call [rbx + 48]: halt
         0x0f, 0x0b, // ud2
     ];
     let ended = run(&image_of(&code), &options(), &mut |_| {}).unwrap();
-    assert!(
-        matches!(ended, Ended::Halted(3 | 7)),
-        "the kernel ended with {ended:?}"
-    );
+    assert_eq!(ended, Ended::Halted(3));
 }
 
 #[test]

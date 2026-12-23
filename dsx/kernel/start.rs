@@ -1496,7 +1496,8 @@ fn ready(at: *const u8, length: u64) {
 pub(crate) fn touched(address: u64, stack: u64) -> bool {
     mapped().is_some_and(|mapped| {
         let own = mapped.memory.holds(stack);
-        !(own && cfg!(debug_assertions)) && mapped.memory.touched(address)
+        !(own && cfg!(debug_assertions))
+            && (mapped.memory.touched(address) || mapped.window.touched(address))
     })
 }
 
@@ -1857,6 +1858,20 @@ pub fn memory_views() -> Vec<dsx_memory::views::View> {
     dsx_memory::views::joined(views)
 }
 
+/// 1 when `act` was done to the `length` bytes from `address` of the kernel's own mappings.
+fn own_memory(
+    address: u64,
+    length: u64,
+    act: impl FnOnce(&dsx_memory::Window, u64, u64) -> std::io::Result<()>,
+) -> u64 {
+    let done = mapped().is_some_and(|mapped| {
+        address
+            .checked_sub(mapped.window.address() as u64)
+            .is_some_and(|at| act(&mapped.window, at, length).is_ok())
+    });
+    u64::from(done)
+}
+
 fn mapped() -> Option<&'static Mapped> {
     // SAFETY: `MAPPED` points at the value that the `run_with` the calling thread is inside
     // keeps until the kernel has halted.
@@ -2002,21 +2017,31 @@ fn kernel_unmap(address: u64, pages: u64) {
 }
 
 kernel_abi! {
-/// 1 when the host has back the memory of the kernel's `pages` pages from byte `at`, which its
-/// mapping from `address` shows and goes on showing.
-fn kernel_free(address: u64, pages: u64, at: u64) -> u64 {
-    let Some(mapped) = mapped() else {
-        return 0;
-    };
-    let freed = address
-        .checked_sub(mapped.window.address() as u64)
-        .zip(pages.checked_mul(dsx_memory::PAGE))
-        .is_some_and(|(place, len)| {
-            (mapped.window)
-                .discard(place, &mapped.memory, at, len)
-                .is_ok()
-        });
-    u64::from(freed)
+fn kernel_own(address: u64, length: u64) -> u64 {
+    own_memory(address, length, dsx_memory::Window::own)
+}
+}
+
+kernel_abi! {
+fn kernel_commit(address: u64, length: u64) -> u64 {
+    if cfg!(feature = "counts") {
+        use std::sync::atomic::AtomicU64;
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        static PAGES: AtomicU64 = AtomicU64::new(0);
+        let calls = CALLS.fetch_add(1, Ordering::Relaxed) + 1;
+        let pages = length / dsx_memory::PAGE;
+        let pages = PAGES.fetch_add(pages, Ordering::Relaxed) + pages;
+        if calls % 1024 == 0 {
+            eprintln!("host pages committed for the kernel's records: {pages} in {calls} calls");
+        }
+    }
+    own_memory(address, length, dsx_memory::Window::commit)
+}
+}
+
+kernel_abi! {
+fn kernel_free(address: u64, length: u64) -> u64 {
+    own_memory(address, length, dsx_memory::Window::discard)
 }
 }
 
