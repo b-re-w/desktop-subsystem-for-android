@@ -142,16 +142,19 @@ impl Own {
 
 #[cfg(target_os = "linux")]
 impl Own {
-    /// The shelf for the pages of a pool of `len` bytes, at `base`, where nothing of this process
-    /// is. None of its places holds a page yet.
+    /// The shelf for the pages of the pool of the file `pool`, at `base`, where nothing of this
+    /// process is. None of its places holds a page yet. The descriptor it keeps has a number
+    /// above that of the pool's file, among those the process keeps for itself.
     ///
     /// # Safety
     ///
-    /// The `len` bytes from `base` are this value's from now on: whatever was mapped there goes.
-    pub(crate) unsafe fn shelf(base: u64, len: u64) -> Result<Self> {
+    /// The bytes from `base`, as many as the pool has, are this value's from now on: whatever was
+    /// mapped there goes.
+    pub(crate) unsafe fn shelf(base: u64, pool: &crate::PoolFile) -> Result<Self> {
+        let len = pool.len();
         Ok(Self {
             // SAFETY: the caller's contract.
-            host: unsafe { host::Reserved::at(base, len as usize)? },
+            host: unsafe { host::Reserved::at(base, len as usize, pool)? },
             len,
         })
     }

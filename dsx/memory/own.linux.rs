@@ -145,9 +145,20 @@ impl Reserved {
     /// # Safety
     ///
     /// As [`crate::own::Own::shelf`].
-    pub(crate) unsafe fn at(base: u64, len: usize) -> Result<Self> {
+    pub(crate) unsafe fn at(base: u64, len: usize, pool: &crate::PoolFile) -> Result<Self> {
         // SAFETY: the name ends in a zero byte; the flags are plain values.
-        let file = unsafe { libc::memfd_create(c"shelf".as_ptr(), libc::MFD_CLOEXEC) };
+        let made = unsafe { libc::memfd_create(c"shelf".as_ptr(), libc::MFD_CLOEXEC) };
+        if made < 0 {
+            return Err(Error::last_os_error());
+        }
+        // SAFETY: the descriptor was made above and is this function's own.
+        let made = unsafe { OwnedFd::from_raw_fd(made) };
+        // The host gives the lowest free number, which in a guest process is one of the guest's:
+        // it is closed when the process goes on with another program, and a file the guest is
+        // given may take its place. The pool's file is where the process keeps its own.
+        // SAFETY: plain values; the result is a new descriptor of this process's.
+        let file =
+            unsafe { libc::fcntl(made.as_raw_fd(), libc::F_DUPFD_CLOEXEC, pool.descriptor()) };
         if file < 0 {
             return Err(Error::last_os_error());
         }

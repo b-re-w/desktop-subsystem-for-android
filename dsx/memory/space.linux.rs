@@ -366,7 +366,7 @@ impl AddressSpace {
         let (owns, runs) = (own_capacity(room.pool_len), runs_capacity(room.pool_len));
         Ok(Self {
             // SAFETY: the caller's contract; the shelf is the room after the scratch area.
-            shelf: unsafe { Own::shelf(room.scratch() + SCRATCH, pool.len())? },
+            shelf: unsafe { Own::shelf(room.scratch() + SCRATCH, &pool)? },
             pool,
             room,
             // SAFETY: each book's part of the room is its own, writable and page aligned.
