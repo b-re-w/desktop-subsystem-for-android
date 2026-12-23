@@ -28,6 +28,8 @@ pub enum FaultKind {
     Arithmetic,
     /// It touched something when its stack had no room for what the host writes there then.
     Stack,
+    /// It touched memory of its own that the host had none left for: not the kernel's failure.
+    HostMemory,
     /// Something else the host reports as a fault.
     Other,
 }
@@ -56,6 +58,7 @@ impl fmt::Display for Fault {
             FaultKind::Instruction => "ran an instruction that cannot run",
             FaultKind::Arithmetic => "made an error of arithmetic",
             FaultKind::Stack => "had no room on its stack for the host's report of a touch",
+            FaultKind::HostMemory => "touched its own memory, and the host had none left for it",
             FaultKind::Other => "faulted",
         };
         match self.made {
@@ -139,6 +142,7 @@ pub(crate) fn taken() -> Option<Fault> {
         2 => FaultKind::Instruction,
         3 => FaultKind::Arithmetic,
         5 => FaultKind::Stack,
+        6 => FaultKind::HostMemory,
         _ => FaultKind::Other,
     };
     Some(Fault {
@@ -227,6 +231,7 @@ fn note(
             FaultKind::Arithmetic => 3,
             FaultKind::Other => 4,
             FaultKind::Stack => 5,
+            FaultKind::HostMemory => 6,
         },
         Ordering::Release,
     );
@@ -246,6 +251,8 @@ mod tests {
         assert_eq!(taken().and_then(|fault| fault.address), Some(u64::MAX));
         note(0x1010, 0, FaultKind::Access, None, true);
         assert_eq!(taken().map(|fault| fault.address), Some(None));
+        note(0x1010, 0, FaultKind::HostMemory, Some(8), true);
+        assert_eq!(taken().map(|fault| fault.kind), Some(FaultKind::HostMemory));
         IMAGE_END.store(0, Ordering::Release);
     }
 }

@@ -88,6 +88,8 @@ static void hosted_irq_handle(unsigned long waiting, struct pt_regs *regs)
 		hosted_guest_interrupt();
 	if (waiting & HOSTED_IRQ_CLOCK)
 		hosted_clock_interrupt();
+	if (waiting & HOSTED_IRQ_FREEZE)
+		hosted_freeze_interrupt();
 
 	set_irq_regs(before);
 	irq_exit();

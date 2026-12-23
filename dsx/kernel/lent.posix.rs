@@ -1,6 +1,6 @@
-//! The pieces a program of the host is given, on Linux: the kernel's memory is one file, so a
-//! connection's pieces are moved into a file of their own (`dsx_memory::Pool::lend`), one after
-//! another from its start, and the kernel's process maps that file where the pieces were. The
+//! The pieces a program of the host is given, on Linux and macOS: the kernel's memory is one file
+//! or a few memory entries, so a connection's pieces are moved into a file of their own that
+//! exists only in memory (`dsx_memory::Pool::lend`), one after another from its start, and the kernel's process maps that file where the pieces were. The
 //! program is given a descriptor of that file, with only the access it takes, as the socket
 //! carries descriptors: with the head's first byte. Each piece's handle in the head is where it
 //! is in the file.
@@ -27,28 +27,13 @@ impl Lent for File {
 }
 
 /// What the kernel gives a program of the host that takes `pieces` pieces of `file`, one after
-/// another from its start, with `access`: a descriptor of its own of the file, which only reads
-/// when the program only reads.
-pub fn lend_file(file: BorrowedFd<'_>, pieces: usize, access: Access) -> io::Result<Box<dyn Lent>> {
-    let file = match access {
-        Access::Write => file.try_clone_to_owned()?,
-        Access::Read => {
-            // A descriptor of the same file that may not write: opened anew, for reading.
-            let path = format!("/proc/self/fd/{}\0", file.as_raw_fd());
-            // SAFETY: a path that ends in a zero byte, and plain flags.
-            let opened =
-                unsafe { libc::open(path.as_ptr().cast(), libc::O_RDONLY | libc::O_CLOEXEC) };
-            if opened < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: a descriptor made above that nothing else owns.
-            unsafe { OwnedFd::from_raw_fd(opened) }
-        }
-    };
+/// another from its start: `file`, a descriptor with only the access the program takes, as
+/// `dsx_memory::Pool::lend` gives it.
+pub fn lend_file(file: OwnedFd, pieces: usize) -> Box<dyn Lent> {
     let values = (0..pieces as u64)
         .map(|piece| piece * super::super::SHARED_PIECE)
         .collect();
-    Ok(Box::new(File { file, values }))
+    Box::new(File { file, values })
 }
 
 /// What a program of the host reads and writes the kernel's connection through: the Unix socket
@@ -77,6 +62,25 @@ fn wait_readable(socket: BorrowedFd<'_>) -> io::Result<()> {
     }
 }
 
+/// Has the descriptor the host puts in this process be closed in a program this process starts,
+/// from the start.
+#[cfg(target_os = "linux")]
+const RECEIVE: libc::c_int = libc::MSG_CMSG_CLOEXEC;
+/// This host has no such flag: it is said right after ([`closed_on_exec`]).
+#[cfg(not(target_os = "linux"))]
+const RECEIVE: libc::c_int = 0;
+
+/// Has `file` be closed in a program this process starts, on a host where [`RECEIVE`] does not
+/// say so.
+fn closed_on_exec(file: OwnedFd) -> OwnedFd {
+    #[cfg(not(target_os = "linux"))]
+    // SAFETY: a plain call on an open descriptor.
+    unsafe {
+        libc::fcntl(file.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
+    }
+    file
+}
+
 /// Reads the kernel's head from `stream`, and the descriptor that comes with its first byte.
 pub(super) fn read_head<S: Stream + ?Sized>(
     stream: &mut S,
@@ -99,8 +103,7 @@ pub(super) fn read_head<S: Stream + ?Sized>(
         message.msg_controllen = std::mem::size_of_val(&control) as _;
         let socket = stream.as_fd();
         // SAFETY: the message names memory of this function's, as much as it says.
-        let count =
-            unsafe { libc::recvmsg(socket.as_raw_fd(), &mut message, libc::MSG_CMSG_CLOEXEC) };
+        let count = unsafe { libc::recvmsg(socket.as_raw_fd(), &mut message, RECEIVE) };
         if count < 0 {
             let error = io::Error::last_os_error();
             match error.kind() {
@@ -138,7 +141,7 @@ pub(super) fn read_head<S: Stream + ?Sized>(
                     // SAFETY: inside the data the header says it has.
                     let fd = unsafe { data.cast::<libc::c_int>().add(index).read_unaligned() };
                     // SAFETY: a descriptor the call put into this process for this function.
-                    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+                    let fd = closed_on_exec(unsafe { OwnedFd::from_raw_fd(fd) });
                     // Only the first is the kernel's file; any other is closed.
                     if given.is_none() {
                         given = Some(fd);

@@ -180,6 +180,26 @@ config HOSTED_DATA
 	  read and written past the host's cache, and the bytes a program reads are in that
 	  program's memory alone, not in the kernel's.
 
+config HOSTED_SU_GUARD
+	bool "Show the guest's su only to the users the host allows"
+	depends on SECURITY && SECURITYFS
+	help
+	  A security module (dsa_su) for a guest whose image has a su that asks the host. The
+	  file is there only for the programs of the users the host allows: for any other, a
+	  stat, an access, an open or an exec of it says ENOENT. The guest's control daemon
+	  drives it through /sys/kernel/security/dsa_su/control. CONFIG_LSM has to name it,
+	  before selinux, so that what is hidden is missing and not refused.
+
+config HOSTED_PROCESS_STATES
+	bool "Tell the host which of the guest's processes the user uses"
+	select TRACEPOINTS
+	help
+	  For a guest whose manager of apps writes each process's oom_score_adj when its state
+	  changes, on Android's scale: up to 200 the user notices it, from 900 on it does nothing
+	  and is only kept, and between it works out of sight. The host is told once when that
+	  changes, and gives the process's host process the priority that goes with it. Leave it
+	  out for a guest that writes oom_score_adj for other reasons.
+
 config HOSTED_FENCE
 	bool "Fences a program of the guest signals itself"
 	select SYNC_FILE

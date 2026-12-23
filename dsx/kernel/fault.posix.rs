@@ -89,6 +89,12 @@ extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_v
         return;
     }
     let (kind, address) = match signal {
+        // The kernel's memory is a file of the host's memory, as long as all of it from the start:
+        // a page the host has none for is refused as one past a file's end is.
+        #[cfg(target_os = "linux")]
+        libc::SIGBUS if cut && touched().is_some_and(crate::start::own_memory_holds) => {
+            (FaultKind::HostMemory, touched())
+        }
         libc::SIGSEGV | libc::SIGBUS => (FaultKind::Access, touched()),
         libc::SIGILL => (FaultKind::Instruction, None),
         libc::SIGFPE => (FaultKind::Arithmetic, None),

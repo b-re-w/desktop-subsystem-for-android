@@ -26,6 +26,7 @@
 //! tell, it names all three ([`virtualization_off_text`]).
 
 use crate::ui_language::UiLanguage;
+use dsx_process::hypervisor::Unusable;
 
 /// Where a failed start failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -151,12 +152,31 @@ pub fn localized_host_problem(lang: UiLanguage, reason: &str) -> Option<String> 
 pub const HYPERVISOR_NOT_RUNNING: &str =
     "the hypervisor is not running on this computer, so virtualization is off";
 
+/// The account a host gives when it found that a hypervisor runs and programs may not use it:
+/// the system's feature for that is off. Read as [`virtualization_off`] too.
+pub const HYPERVISOR_NOT_FOR_PROGRAMS: &str =
+    "this computer does not let programs use its hypervisor, so virtualization is off for Android";
+
+/// The account of a computer that cannot run Android's processes, found before a start. Where a
+/// setting of the computer is why, it reads as [`virtualization_off`]; an old system, or a
+/// system that has no such setting (`has_settings` false), is the host's problem all the same,
+/// and nothing is named to turn on.
+pub fn cannot_run_programs(why: Unusable, has_settings: bool) -> String {
+    match why {
+        Unusable::NotRunning if has_settings => HYPERVISOR_NOT_RUNNING.to_owned(),
+        Unusable::NotForPrograms if has_settings => HYPERVISOR_NOT_FOR_PROGRAMS.to_owned(),
+        why => format!("Android's programs cannot run here: {why}"),
+    }
+}
+
 /// Phrases of a start failure that mean the computer runs no hypervisor, in lower case: the
-/// hypervisor service's own words for it, and [`HYPERVISOR_NOT_RUNNING`].
-const VIRTUALIZATION_OFF_PHRASES: [&str; 3] = [
+/// hypervisor service's own words for it, [`HYPERVISOR_NOT_RUNNING`], and the start of
+/// [`HYPERVISOR_NOT_FOR_PROGRAMS`].
+const VIRTUALIZATION_OFF_PHRASES: [&str; 4] = [
     "host compute system is not available",
     "hyper-v is not installed",
     HYPERVISOR_NOT_RUNNING,
+    "does not let programs use its hypervisor, so virtualization is off",
 ];
 
 /// Error codes a hypervisor service answers with when no hypervisor runs on the computer: the

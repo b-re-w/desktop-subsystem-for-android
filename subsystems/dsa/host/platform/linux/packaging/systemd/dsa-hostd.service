@@ -36,6 +36,10 @@ DeviceAllow=char-iio r
 # and attached with CAP_NET_ADMIN.
 CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_CHOWN CAP_NET_ADMIN CAP_SYS_RESOURCE CAP_SYS_NICE CAP_BPF
 NoNewPrivileges=yes
+# How far the kernel's process may raise a process of Android's again that it put behind the user's
+# other programs, as Android's own states go: without it, a process that was in the background once
+# would stay there. It is one step before other programs, while the user waits for Android.
+LimitNICE=-5
 ProtectSystem=full
 # The repository entries the package wrote, which follow the release channel the settings
 # choose. A folder this distribution does not have is skipped (the leading "-").

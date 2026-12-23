@@ -519,10 +519,8 @@ pub trait HostSensors: Send + Sync {
     /// read from the display system, and again each time the display system announces a
     /// change, never by asking on a timer. Called once, when the sensor port starts serving,
     /// before any connection. A host whose screen never turns, or that cannot tell, leaves
-    /// the cell at not turned, which is what this default does.
-    fn follow_screen(&self, screen: ScreenOrientationCell) {
-        let _ = screen;
-    }
+    /// the cell at not turned.
+    fn follow_screen(&self, screen: ScreenOrientationCell);
 }
 
 /// Why a connection ended.

@@ -5,6 +5,7 @@
 #   boot-android.ps1 -Kernel <vmlinux> -KernelProgram <dsa-kernel.exe>
 #                    -Programs <folder of dsa-hostd.exe, dsa.exe, dsa-wm.exe, dsa-gfx.exe>
 #                    -Image <image folder> -Work <empty folder> [-Package <app>]
+#                    -Addon <folder of an ARM translation package>
 #                    [-StartTimeout <seconds>]
 #
 # The service (dsa-hostd, registered as DsaHost and run as SYSTEM, as the installer registers it)
@@ -15,6 +16,10 @@
 # frame: the CLI waits on the service's events, and the timeouts are the only bound. Then it
 # reads the kernel's console log and Android's log for what the image needs of the kernel.
 #
+# It also installs an add-on (an ARM translation package) and starts Android again: the user's
+# add-on disk is then one of the kernel's disks, and Android mounts it and the image on it from
+# their partitions.
+#
 # Everything the boot wrote is in <Work>\logs, which the job keeps when the boot fails.
 param(
     [Parameter(Mandatory = $true)][string]$Kernel,
@@ -22,12 +27,14 @@ param(
     [Parameter(Mandatory = $true)][string]$Programs,
     [Parameter(Mandatory = $true)][string]$Image,
     [Parameter(Mandatory = $true)][string]$Work,
+    [Parameter(Mandatory = $true)][string]$Addon,
     [string]$Package = 'com.android.settings',
     [int]$StartTimeout = 1200
 )
 $ErrorActionPreference = 'Stop'
 
-foreach ($file in $Kernel, $KernelProgram, (Join-Path $Image 'system.vhdx'), (Join-Path $Image 'image.json')) {
+foreach ($file in $Kernel, $KernelProgram, (Join-Path $Image 'system.vhdx'), (Join-Path $Image 'image.json'),
+        (Join-Path $Addon 'arm-translation.json'), (Join-Path $Addon 'system.img')) {
     if (-not (Test-Path -LiteralPath $file)) { throw "$file is missing" }
 }
 # The service starts dsa-process.exe beside the kernel program for each of Android's processes.
@@ -66,18 +73,35 @@ function Invoke-Dsa {
 $problems = [System.Collections.Generic.List[string]]::new()
 $wmProcess = $null
 $logcatProcess = $null
+
+# Android's log as it comes, from before the boot: the service asks each boot's daemon for it
+# as soon as the daemon connects, so a boot that never completes (a service that aborts and
+# takes zygote with it) still leaves its crash records and tombstone backtraces here. It is
+# read until Android has stopped.
+function Start-Logcat([string]$Name) {
+    $script:logcatProcess = Start-Process -FilePath $dsa -ArgumentList 'logcat', '-b', 'all' -PassThru -NoNewWindow `
+        -RedirectStandardOutput (Join-Path $logs "$Name.txt") `
+        -RedirectStandardError (Join-Path $logs "$Name-errors.txt")
+}
+
+# Stops Android, and then the log it has nothing more to send to.
+function Stop-Android {
+    & $dsa stop --wait 2>&1 | Write-Host
+    if ($script:logcatProcess) {
+        if ($script:logcatProcess.HasExited) {
+            $problems.Add("dsa logcat ended before Android stopped, with $($script:logcatProcess.ExitCode): see the logcat-stream errors")
+        } else {
+            Stop-Process -Id $script:logcatProcess.Id -Force
+        }
+        $script:logcatProcess = $null
+    }
+}
 try {
     New-Service -Name DsaHost -BinaryPathName "`"$hostd`" service `"$configPath`"" -StartupType Manual | Out-Null
     # The service reports Running once its local API listens.
     Start-Service -Name DsaHost
     $wmProcess = Start-Process -FilePath $wm -PassThru
-    # Android's log as it comes, from before the boot: the service asks each boot's daemon for it
-    # as soon as the daemon connects, so a boot that never completes (a service that aborts and
-    # takes zygote with it) still leaves its crash records and tombstone backtraces here. It is
-    # read until Android has stopped.
-    $logcatProcess = Start-Process -FilePath $dsa -ArgumentList 'logcat', '-b', 'all' -PassThru -NoNewWindow `
-        -RedirectStandardOutput (Join-Path $logs 'logcat-stream.txt') `
-        -RedirectStandardError (Join-Path $logs 'logcat-stream-errors.txt')
+    Start-Logcat 'logcat-stream'
 
     $started = Get-Date
     Invoke-Dsa start --wait --timeout $StartTimeout
@@ -86,20 +110,20 @@ try {
     Invoke-Dsa launch $Package --wait-first-frame
     & $dsa logcat -d -b all > (Join-Path $logs 'logcat.txt')
     if ($LASTEXITCODE -ne 0) { $problems.Add("dsa logcat ended with $LASTEXITCODE") }
+
+    # The add-on goes on the user's add-on disk, which the next start attaches.
+    Invoke-Dsa arm-translation install $Addon
+    Stop-Android
+    Start-Logcat 'logcat-stream-addon'
+    Invoke-Dsa start --wait --timeout $StartTimeout
+    Invoke-Dsa arm-translation status
+    Invoke-Dsa launch $Package --wait-first-frame
 }
 catch {
     $problems.Add("$_")
 }
 finally {
-    & $dsa stop --wait 2>&1 | Write-Host
-    # Android has stopped, so its log has nothing more to send.
-    if ($logcatProcess) {
-        if ($logcatProcess.HasExited) {
-            $problems.Add("dsa logcat ended before Android stopped, with $($logcatProcess.ExitCode): see logcat-stream-errors.txt")
-        } else {
-            Stop-Process -Id $logcatProcess.Id -Force
-        }
-    }
+    Stop-Android
     Stop-Service -Name DsaHost -ErrorAction SilentlyContinue
     & sc.exe delete DsaHost | Out-Null
     if ($wmProcess -and -not $wmProcess.HasExited) { Stop-Process -Id $wmProcess.Id -Force }
@@ -113,11 +137,12 @@ if (-not $console) {
 } else {
     $text = Get-Content -Raw -LiteralPath $console.FullName
     $logcatPath = Join-Path $logs 'logcat.txt'
-    $logcat = (@($logcatPath, (Join-Path $logs 'logcat-stream.txt')) |
+    $logcat = (@($logcatPath, (Join-Path $logs 'logcat-stream.txt'), (Join-Path $logs 'logcat-stream-addon.txt')) |
         Where-Object { Test-Path -LiteralPath $_ } |
         ForEach-Object { Get-Content -Raw -LiteralPath $_ }) -join "`n"
     $required = [ordered]@{
         'androidboot.fstab_suffix=dsa_hosted' = 'the boot did not name the mount table without swap (fstab.dsa_hosted)'
+        'dsa_su: su guard ready' = 'the kernel started without the su guard, so every app finds su'
         'Returning avb_handle with status: Success' = 'first stage init did not open verified boot with the host''s vbmeta digest'
     }
     foreach ($line in $required.Keys) {
@@ -130,6 +155,7 @@ if (-not $console) {
         'Failed to create bow device'           = 'the kernel has no dm-bow, so /data cannot keep a checkpoint'
         'Failed to add bow target'              = 'the kernel has no dm-bow, so /data cannot keep a checkpoint'
         'failed to create temporary tombstone'  = 'a program that hung or crashed left no trace, as /data refused the file'
+        "Unable to write to file '/sys/kernel/security/dsa_su/control'" = 'the su guard was not told where su is, so every app finds it'
         'controller cpuset is not found'        = 'the cpuset controller Android mounts is missing'
         'swapon_all'                            = 'init started a swap on the kernel process'
         'zram0'                                 = 'init touched zram on the kernel process'
@@ -154,6 +180,13 @@ if (-not $console) {
     }
     Select-String -LiteralPath $console.FullName -SimpleMatch -Pattern 'avb', 'verity', 'cpuset', 'bow', '/data' |
         Select-Object -First 80 | ForEach-Object { Write-Host $_.Line }
+    # The add-on disk's own partition and the one over the add-on's image are each a mount.
+    $mounted = @(Select-String -Path (Join-Path $logs 'android-*.log*') -Pattern 'erofs:? \(device (addons\d+)\): mounted' |
+        ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object -Unique)
+    Write-Host "mounted from the add-on disk: $($mounted -join ', ')"
+    if ($mounted.Count -ne 2) {
+        $problems.Add("Android was started with an add-on, and the kernel mounted $($mounted.Count) partitions of the add-on disk, not the disk's own and the add-on's image")
+    }
     # The test kernel's walks of PermissionController.apk, read and mapped, in two programs.
     $walks = @(Select-String -LiteralPath $console.FullName -SimpleMatch -Pattern 'hosted mapped apk:')
     $walks | ForEach-Object { Write-Host $_.Line }

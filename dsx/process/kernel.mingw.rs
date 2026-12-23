@@ -4,6 +4,7 @@
 
 use super::{ask_socket, locked, Control};
 use crate::names;
+use crate::priority::Level;
 use crate::tie::Tie;
 use crate::Start;
 use dsx_memory::{Changes, Peer, Pool, PAGE, VIEW};
@@ -12,7 +13,7 @@ use dsx_syscall::{Channel, Reply, Stops};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::io::{Result, Write};
-use std::os::windows::io::{AsRawHandle, IntoRawHandle, OwnedHandle};
+use std::os::windows::io::{AsHandle, AsRawHandle, IntoRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -436,6 +437,11 @@ impl crate::guests::Process for Guest {
 
     fn stop(&self, place: u32) {
         Guest::stop(self, place)
+    }
+
+    fn give_level(&self, level: Level) -> Result<()> {
+        // The child's own handle, which stays this process's as long as the child is held.
+        crate::priority::give(locked(&self.watch.0.child).as_handle(), level)
     }
 
     fn own_read(&self, at: u64, _guest: u64, into: &mut [u8]) -> Result<()> {

@@ -49,6 +49,7 @@ fn pr6_padding_keeps_the_trailer_aligned_for_any_length() {
 
 #[test]
 fn fr32_a_boots_bootconfig_names_the_computers_memory_and_no_add_ons_when_none_are_attached() {
+    use dsa_host_core::addon_disk::AttachedAddons;
     use dsa_host_core::bootconfig::for_boot;
     use dsa_host_core::settings::MemorySettings;
     let store = MemorySettings::default();
@@ -56,7 +57,7 @@ fn fr32_a_boots_bootconfig_names_the_computers_memory_and_no_add_ons_when_none_a
         &store,
         "user",
         None,
-        &[],
+        &AttachedAddons::default(),
         &Facts(Some(16 * 1024 * 1024), None),
         Some(16 * 1024),
         &InKorean,
@@ -70,7 +71,7 @@ fn fr32_a_boots_bootconfig_names_the_computers_memory_and_no_add_ons_when_none_a
         &store,
         "user",
         None,
-        &[],
+        &AttachedAddons::default(),
         &Facts(None, None),
         None,
         &InKorean,
@@ -80,6 +81,7 @@ fn fr32_a_boots_bootconfig_names_the_computers_memory_and_no_add_ons_when_none_a
 
 #[test]
 fn fr32_a_boots_bootconfig_names_the_memory_the_computer_is_installed_with() {
+    use dsa_host_core::addon_disk::AttachedAddons;
     use dsa_host_core::bootconfig::for_boot;
     use dsa_host_core::settings::MemorySettings;
     let store = MemorySettings::default();
@@ -87,7 +89,7 @@ fn fr32_a_boots_bootconfig_names_the_memory_the_computer_is_installed_with() {
         &store,
         "user",
         None,
-        &[],
+        &AttachedAddons::default(),
         &Facts(Some(33_043_084), Some(32 * 1024 * 1024)),
         None,
         &InKorean,
@@ -112,6 +114,7 @@ impl dsa_host_core::system_settings::UserLanguages for InKorean {
 
 #[test]
 fn fr30_a_start_reads_the_users_languages_and_goes_on_when_it_cannot() {
+    use dsa_host_core::addon_disk::AttachedAddons;
     use dsa_host_core::bootconfig::for_boot;
     use dsa_host_core::settings::MemorySettings;
     use dsa_host_core::system_settings::UserLanguages;
@@ -123,7 +126,15 @@ fn fr30_a_start_reads_the_users_languages_and_goes_on_when_it_cannot() {
     }
     let boot = |languages: &dyn UserLanguages| {
         let (store, facts) = (MemorySettings::default(), Facts(None, None));
-        for_boot(&store, "user", None, &[], &facts, None, languages)
+        for_boot(
+            &store,
+            "user",
+            None,
+            &AttachedAddons::default(),
+            &facts,
+            None,
+            languages,
+        )
     };
     assert!(
         boot(&InKorean).contains("androidboot.dsa.locales = \"ko-KR-u-fw-sun-hc-h12\"\n"),
@@ -131,6 +142,47 @@ fn fr30_a_start_reads_the_users_languages_and_goes_on_when_it_cannot() {
         boot(&InKorean)
     );
     assert!(!boot(&Unreadable).contains("androidboot.dsa.locale"));
+}
+
+#[test]
+fn fr32_a_boot_that_maps_the_add_on_disk_mounts_each_image_from_its_own_partition() {
+    use dsa_host_core::addon_disk::{Addon, AttachedAddons};
+    use dsa_host_core::android_settings::AndroidSettings;
+    use dsa_host_core::arm_translation::Package;
+    use dsa_host_core::bootconfig::for_boot;
+    use dsa_host_core::settings::MemorySettings;
+    let store = MemorySettings::default();
+    let package = Package {
+        name: "Translator".into(),
+        version: "1".into(),
+        library: "libberberis_arm64.so".into(),
+        abis: vec!["arm64-v8a".into()],
+        license: String::new(),
+    };
+    store.set_arm_translation("user", Some(&package)).unwrap();
+    let text = |mapped| {
+        for_boot(
+            &store,
+            "user",
+            None,
+            &AttachedAddons {
+                addons: vec![Addon::ArmTranslation],
+                mapped,
+            },
+            &Facts(None, None),
+            None,
+            &InKorean,
+        )
+    };
+    for (mapped, place) in [(true, "dax"), (false, "disk")] {
+        let text = text(mapped);
+        assert!(
+            text.starts_with("androidboot.dsa.addon_disk = \"on\"\n"),
+            "{text}"
+        );
+        let image = format!("androidboot.dsa.arm_translation_image = \"{place}\"\n");
+        assert!(text.contains(&image), "{text}");
+    }
 }
 
 /// A host that reads its memory both ways.

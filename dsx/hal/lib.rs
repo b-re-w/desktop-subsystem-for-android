@@ -25,7 +25,7 @@
 //!   boundaries the host keeps ([`boundaries`]).
 //! - [`graphics_memory`]: the graphics memory the host shares with the guest, and the rule by
 //!   which it grows and shrinks, and [`graphics_link`] that memory where the guest's kernel is a
-//!   program of the host; [`graphics_state`]: what the user's renderer runs on;
+//!   program of the host, which the renderer takes as `lent_graphics` says; [`graphics_state`]: what the user's renderer runs on;
 //!   [`renderer_memory`]: what the renderer holds, as it counts it.
 //! - [`host_certificates`]: the root certificates a user or an administrator added to the host,
 //!   which the guest trusts beside its own.
@@ -66,6 +66,8 @@ pub mod graphics_memory;
 pub mod graphics_state;
 pub mod host_certificates;
 pub mod iio_scan;
+#[cfg(any(windows, unix))]
+pub mod lent_graphics;
 pub mod location;
 pub mod power;
 pub mod print;

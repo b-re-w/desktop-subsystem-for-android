@@ -168,6 +168,38 @@ pub(crate) unsafe fn map_at(
     Ok(())
 }
 
+/// Maps the `len` bytes of `file`, a descriptor of this process's, from byte `from` at `at`, in
+/// place of what this process had there, shared with every other mapping of the file, to be used
+/// as `access` says.
+///
+/// # Safety
+///
+/// The `len` bytes at `at` are the caller's to replace.
+pub(crate) unsafe fn file_at(
+    at: *mut u8,
+    file: u32,
+    from: u64,
+    len: u64,
+    access: i32,
+) -> Result<()> {
+    // SAFETY: the caller's contract; a value that is no descriptor of a file makes the call fail.
+    // The access bits are the same as the ones above.
+    let mapped = unsafe {
+        libc::mmap(
+            at.cast(),
+            len as usize,
+            access,
+            libc::MAP_SHARED | libc::MAP_FIXED,
+            file as libc::c_int,
+            from as libc::off_t,
+        )
+    };
+    if mapped == libc::MAP_FAILED {
+        return Err(Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Maps the `len` bytes of `entry` from byte `offset` anywhere the host chooses, as [`map_at`]
 /// does, and returns where.
 pub(crate) fn map_anywhere(entry: Port, offset: u64, len: u64, access: i32) -> Result<*mut u8> {

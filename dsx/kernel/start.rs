@@ -29,7 +29,7 @@ use crate::networks::{Network, Networks};
 use crate::pressure::{Pressure, Stall};
 use crate::shown::Shown;
 use crate::spaces::{
-    Left, NoSpaces, Registers, Spaces, Told, Waited, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
+    Left, NoSpaces, Registers, Spaces, State, Told, Waited, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
 };
 use crate::time::{processor, set_processor, Shared, Time};
 use dsx_files::folder::{About, Errno, Folders};
@@ -337,11 +337,40 @@ static POWER: AtomicBool = AtomicBool::new(false);
 /// programs and writes what is not on its disks yet, and [`run`] returns once it has. One that
 /// has not started yet is asked when it starts. Any thread may call it.
 pub fn ask_power_off() {
+    // Programs that rest would end at no signal: they go on first.
+    ask_freeze(false);
     let time = INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner());
     POWER.store(true, Ordering::Release);
     if let Some(time) = time.as_ref() {
         time.raise(0, IRQ_POWER);
     }
+}
+
+/// The interrupt that tells the kernel that the guest's programs are to rest, or to go on
+/// ([`frozen`]). Its first processor takes it.
+const IRQ_FREEZE: u64 = 8192;
+
+/// Whether the guest's programs are to rest.
+static FROZEN: AtomicBool = AtomicBool::new(false);
+
+/// Has the guest's programs rest, each where it is, until this is called again with `false`: the
+/// kernel's own freezer stops them, and keeps what the guest froze itself as it is. They use no
+/// processor meanwhile and their memory stays. Any thread may call it. A kernel that has no
+/// programs yet has none to stop.
+pub fn ask_freeze(freeze: bool) {
+    let time = INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner());
+    if FROZEN.swap(freeze, Ordering::AcqRel) == freeze {
+        return;
+    }
+    if let Some(time) = time.as_ref() {
+        time.raise(0, IRQ_FREEZE);
+    }
+}
+
+kernel_abi! {
+fn frozen() -> u64 {
+    u64::from(FROZEN.load(Ordering::Acquire))
+}
 }
 
 kernel_abi! {
@@ -551,21 +580,14 @@ fn lend(memory: &Arc<Pool>) -> Option<crate::links::lent::Lend> {
 /// the host in another process: they move into a file of their own, which the kernel's process
 /// maps where they were, and the program is given a descriptor of that file with only the access
 /// it takes. Nothing else of the kernel's memory is in that file.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn lend(memory: &Arc<Pool>) -> Option<crate::links::lent::Lend> {
-    use std::os::fd::AsFd;
+    use crate::links::lent::{lend_file, Access};
     let memory = Arc::clone(memory);
     Some(Box::new(move |pieces, access| {
-        let file = memory.lend(pieces)?;
-        crate::links::lent::lend_file(file.as_fd(), pieces.len(), access)
+        let file = memory.lend(pieces, access == Access::Write)?;
+        Ok(lend_file(file, pieces.len()))
     }))
-}
-
-/// On this host no program takes the memory of a connection: what the guest shares goes in the
-/// connection's messages.
-#[cfg(not(any(windows, target_os = "linux")))]
-fn lend(_memory: &Arc<Pool>) -> Option<crate::links::lent::Lend> {
-    None
 }
 
 /// The interrupt that tells the kernel to ask for the host's addresses again. Its first processor
@@ -1571,12 +1593,38 @@ fn ready(at: *const u8, length: u64) {
 /// and in a debug build a touch from one of its stacks that comes first is the fault it would
 /// be if the stack had no room.
 #[cfg(windows)]
-pub(crate) fn touched(address: u64, stack: u64) -> bool {
-    mapped().is_some_and(|mapped| {
-        let own = mapped.memory.holds(stack);
-        !(own && cfg!(debug_assertions))
-            && (mapped.memory.touched(address) || mapped.window.touched(address))
-    })
+pub(crate) fn touched(address: u64, stack: u64) -> io::Result<bool> {
+    match mapped() {
+        Some(mapped) if !(mapped.memory.holds(stack) && cfg!(debug_assertions)) => {
+            Ok(mapped.memory.touched(address)? || mapped.window.touched(address)?)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Whether the byte at `address` is one of the kernel's memory.
+#[cfg(target_os = "linux")]
+pub(crate) fn own_memory_holds(address: u64) -> bool {
+    mapped().is_some_and(|mapped| mapped.memory.holds(address))
+}
+
+// Whether the host refused something the kernel panics without.
+static REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the kernel that ran last panicked as the host refused it what it cannot go on
+/// without: the host's failure, not the kernel's.
+pub fn host_refused() -> bool {
+    REFUSED.load(Ordering::Acquire)
+}
+
+/// Notes a refusal of the host's own, which carries the host's number for it. What the kernel
+/// asked for wrongly carries none, and is the kernel's failure. For the calls whose failure the
+/// kernel answers with a panic alone.
+fn note_refusal(done: io::Result<()>) -> io::Result<()> {
+    if matches!(&done, Err(why) if why.raw_os_error().is_some()) {
+        REFUSED.store(true, Ordering::Release);
+    }
+    done
 }
 
 /// Whether what the host wrote on the thread's stack when its code was at `stack`, down to `here`,
@@ -1982,10 +2030,10 @@ fn kernel_map(address: u64, pages: u64, at: u64, access: u32) -> u64 {
                 execute: access & ACCESS_EXECUTE != 0,
             };
             // A touch through the window is not one the pool hears of.
-            mapped.memory.commit(at, len).is_ok()
-                && (mapped.window)
-                    .show(place, &mapped.memory, at, len, access)
-                    .is_ok()
+            note_refusal(mapped.memory.commit(at, len).and_then(|()| {
+                (mapped.window).show(place, &mapped.memory, at, len, access)
+            }))
+            .is_ok()
         });
     u64::from(shown)
 }
@@ -2035,7 +2083,7 @@ fn memory_retire(at: u64, length: u64) {
     // A piece that was lent is the pool's again, and the file it was in goes once every guest
     // process has let go of it: its descriptor's number is how they know it. Any other piece's
     // pages go back to the host, and read as zeros.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
         let Ok(gone) = mapped.memory.retire(at, length) else {
@@ -2048,9 +2096,6 @@ fn memory_retire(at: u64, length: u64) {
         }
         drop(gone);
     }
-    // No piece is lent on another host: the pages go back to it, and read as zeros.
-    #[cfg(not(any(windows, target_os = "linux")))]
-    let _ = mapped.memory.discard(at, length);
 }
 }
 
@@ -2097,7 +2142,9 @@ fn kernel_unmap(address: u64, pages: u64) {
 
 kernel_abi! {
 fn kernel_own(address: u64, length: u64) -> u64 {
-    own_memory(address, length, dsx_memory::Window::own)
+    own_memory(address, length, |window, at, len| {
+        note_refusal(window.own(at, len))
+    })
 }
 }
 
@@ -2159,6 +2206,14 @@ kernel_abi! {
 fn space_close(space: u64, shared: u64) {
     if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
         spaces.close(space, shared != 0);
+    }
+}
+}
+
+kernel_abi! {
+fn space_state(space: u64, state: u64) {
+    if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
+        spaces.state(space, State::of(state));
     }
 }
 }
@@ -3371,6 +3426,7 @@ fn run_from(
     // until
     // the kernel has halted and this returns.
     HALTED.store(0, Ordering::Release);
+    REFUSED.store(false, Ordering::Release);
     *ON_FAULT.lock().unwrap_or_else(|held| held.into_inner()) = options.on_fault;
     TABLE.store(std::ptr::from_ref(&table).cast_mut(), Ordering::Release);
     // Bytes given before the kernel started are waiting already: it hears of them at once.
@@ -3386,6 +3442,9 @@ fn run_from(
         }
         if POWER.load(Ordering::Acquire) {
             time.shared().raise(0, IRQ_POWER);
+        }
+        if FROZEN.load(Ordering::Acquire) {
+            time.shared().raise(0, IRQ_FREEZE);
         }
     }
     // The calling thread is the first processor while it is in the kernel, and runs where it
@@ -3413,6 +3472,7 @@ fn run_from(
     *INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner()) = None;
     // What was typed for this kernel, or asked of it, is not for one that starts later.
     POWER.store(false, Ordering::Release);
+    FROZEN.store(false, Ordering::Release);
     INPUT
         .lock()
         .unwrap_or_else(|held| held.into_inner())

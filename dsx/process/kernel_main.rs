@@ -4,9 +4,9 @@
 //! [--folder <name>=<path>]...
 //! [--offered <place> | --service-offered <place>] [--link <name>=<place>]...
 //! [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... [--memory <MiB>]
-//! [--power-button] [--first-files <archive>] [<the devices' names>]... [--disk-key <disk>]...
-//! <kernel image> [command line]`. The process ends with the code the kernel halted with, or
-//! with 3 when its code faulted, after saying where. Each subsystem ships this program under its
+//! [--power-button] [--orders] [--first-files <archive>] [<the devices' names>]...
+//! [--disk-key <disk>]... <kernel image> [command line]`. The process ends with the code the kernel
+//! halted with, or with another of [`code`]'s after saying why. Each subsystem ships this program under its
 //! own name ([`crate::programs::kernel`]).
 //!
 //! `--guest-program` names the program of a guest process, which the kernel starts for each of
@@ -51,6 +51,10 @@
 //! kernel is asked to power off, which ends the guest's programs and writes what is not on its
 //! disks yet.
 //!
+//! With `--orders` the input is not the console's: each line of it is an order of whoever started
+//! this program ([`crate::orders`]), to have the guest's programs rest and go on, and to have them
+//! work faster or save power.
+//!
 //! The guest's sound, microphone, video codecs, cameras and sensors are this program's own: the
 //! guest reaches them as `audio`, `video`, `camera` and `sensors`, and this program uses the
 //! host's devices for them while a connection wants them (`devices.rs`). What the host shows of
@@ -76,7 +80,9 @@
 mod host;
 
 use crate::devices::{self, Names};
+use crate::orders::{code, Order};
 use crate::programs::Kernel;
+use dsx_kernel::fault::{Fault, FaultKind};
 use dsx_kernel::links::{Keeper, Program};
 use dsx_kernel::start::EVERY_DRIVE;
 use std::ffi::OsString;
@@ -101,6 +107,8 @@ pub struct Command {
     /// The kernel's memory, in MiB.
     pub memory: usize,
     pub power_button: bool,
+    /// The input is orders ([`crate::orders`]), and not typed for the console.
+    pub orders: bool,
     /// The archive of the guest's first files.
     pub first_files: Option<OsString>,
     /// The encrypted disks, whose keys come on the input in this order.
@@ -128,6 +136,7 @@ impl Command {
             links: Vec::new(),
             memory: 64,
             power_button: false,
+            orders: false,
             first_files: None,
             disk_keys: Vec::new(),
             names: host::names(),
@@ -154,6 +163,10 @@ impl Command {
                     .map(|size| command.memory = size),
                 Some("--power-button") => {
                     command.power_button = true;
+                    Some(())
+                }
+                Some("--orders") => {
+                    command.orders = true;
                     Some(())
                 }
                 Some("--first-files") => arguments
@@ -255,7 +268,7 @@ pub fn usage(name: &str) -> String {
          [--folder <name>=<path>]... [--offered <place> | --service-offered <place>] \
          [--link <name>=<place>]... \
          [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... \
-         [--memory <MiB>] [--power-button] \
+         [--memory <MiB>] [--power-button] [--orders] \
          [--first-files <archive>] {} [--disk-key <disk>]... <kernel image> [command line]",
         host::NAME_USAGE
     )
@@ -411,10 +424,37 @@ fn memory_views(guests: &crate::guests::Guests) -> dsx_protocol::host_api::types
     MemoryViews { processes }
 }
 
+/// Gives the kernel's console what comes on the input, until the input ends.
+fn type_input() {
+    use std::io::Read;
+    let mut bytes = [0u8; 256];
+    while let Ok(read @ 1..) = std::io::stdin().lock().read(&mut bytes) {
+        dsx_kernel::start::give_input(&bytes[..read]);
+    }
+}
+
+/// Carries out the orders that come on the input, until the input ends.
+fn take_orders(guests: &crate::guests::Guests) {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match std::io::stdin().read_line(&mut line) {
+            Ok(1..) => {}
+            _ => return,
+        }
+        match Order::parse(&line) {
+            Some(Order::Rest) => dsx_kernel::start::ask_freeze(true),
+            Some(Order::GoOn) => dsx_kernel::start::ask_freeze(false),
+            Some(Order::Work(speed)) => guests.work(speed),
+            None => eprintln!("an order this program does not know: {}", line.trim_end()),
+        }
+    }
+}
+
 /// The whole life of the kernel's process that `program` names.
 pub fn run(program: &Kernel<'_>) -> ExitCode {
     use crate::guests::Guests;
-    use dsx_kernel::start::{run_image, Connect, Ended, Options};
+    use dsx_kernel::start::{host_refused, run_image, Connect, Ended, Options, StartError};
     use std::io::Write;
 
     let given: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -427,13 +467,13 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
     host::prepare();
     let Some(command) = Command::parse(given) else {
         eprintln!("{}", usage(program.name));
-        return ExitCode::from(2);
+        return ExitCode::from(code::NOT_RUN);
     };
     let guest_program = match command.guest_program(program) {
         Ok(path) => path,
         Err(why) => {
             eprintln!("this program cannot find itself: {why}");
-            return ExitCode::from(2);
+            return ExitCode::from(code::NOT_RUN);
         }
     };
     let Command {
@@ -444,6 +484,7 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         links,
         memory,
         power_button,
+        orders,
         first_files,
         disk_keys,
         names,
@@ -459,6 +500,9 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         let mut machine = vec!["--memory".to_owned(), memory.to_string()];
         if power_button {
             machine.push("--power-button".to_owned());
+        }
+        if orders {
+            machine.push("--orders".to_owned());
         }
         machine.extend(host::name_arguments(&names));
         // The program in the container reads the keys from the input, which it is given.
@@ -483,7 +527,7 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
             Ok(code) => ExitCode::from(code as u8),
             Err(why) => {
                 eprintln!("the kernel could not be run in the container: {why}");
-                ExitCode::from(2)
+                ExitCode::from(code::NOT_RUN)
             }
         };
     }
@@ -502,7 +546,7 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         (Ok(file), Ok(files)) => (file, files),
         (Err(why), _) | (_, Err(why)) => {
             eprintln!("{why}");
-            return ExitCode::from(2);
+            return ExitCode::from(code::NOT_RUN);
         }
     };
     // The keys come first on the input, before anything typed for the console.
@@ -511,7 +555,7 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         let mut key = [0u8; dsx_kernel::start::DISK_KEY];
         if let Err(why) = std::io::stdin().lock().read_exact(&mut key) {
             eprintln!("the key of the disk {disk} did not come on the input: {why}");
-            return ExitCode::from(2);
+            return ExitCode::from(code::NOT_RUN);
         }
         dsx_kernel::start::give_disk_key(disk, key);
         key.fill(0);
@@ -536,7 +580,7 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         // Its other processors may wait for ever for the one that is gone.
         on_fault: Some(|fault| {
             eprintln!("{fault}");
-            std::process::exit(3)
+            std::process::exit(fault_code(&fault).into())
         }),
     };
     // Each piece is written through at once, so what the kernel said last is not lost if it
@@ -546,26 +590,25 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         let _ = out.write_all(text);
         let _ = out.flush();
     };
-    // What is typed for this process goes to the kernel's console, as it comes. The thread
-    // waits in the read and ends with the input; the process does not wait for it.
+    let build = format!("{} {}", program.name, program.version);
+    let views_place = host::memory_views_place(&names);
+    devices.serve(&build, names);
+    // The guests live as long as the process, as does what tells of their memory.
+    let guests: &'static Guests = Box::leak(Box::new(Guests::new(guest_program)));
+    // What is typed for this process goes to the kernel's console, as it comes, or is an order.
+    // The thread waits in the read and ends with the input; the process does not wait for it.
     std::thread::Builder::new()
-        .name("kernel console input".into())
+        .name("kernel input".into())
         .spawn(move || {
-            use std::io::Read;
-            let mut bytes = [0u8; 256];
-            while let Ok(read @ 1..) = std::io::stdin().lock().read(&mut bytes) {
-                dsx_kernel::start::give_input(&bytes[..read]);
+            match orders {
+                true => take_orders(guests),
+                false => type_input(),
             }
             if power_button {
                 dsx_kernel::start::ask_power_off();
             }
         })
         .ok();
-    let build = format!("{} {}", program.name, program.version);
-    let views_place = host::memory_views_place(&names);
-    devices.serve(&build, names);
-    // The guests live as long as the process, as does what tells of their memory.
-    let guests: &'static Guests = Box::leak(Box::new(Guests::new(guest_program)));
     host::answer_memory_views(views_place, build, Box::new(move || memory_views(guests)));
     host::tell_memory_when_asked(Box::new(move || {
         let held = guests.memory();
@@ -578,14 +621,58 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         );
     }));
     match run_image(&file, options, &mut show, guests) {
-        Ok(Ended::Halted(code)) => ExitCode::from(code as u8),
+        Ok(Ended::Halted(code)) => ExitCode::from(halt_code(code as u8, host_refused())),
         Ok(Ended::Faulted(fault)) => {
             eprintln!("{fault}");
-            ExitCode::from(3)
+            ExitCode::from(fault_code(&fault))
         }
         Err(why) => {
             eprintln!("{why}");
-            ExitCode::from(2)
+            ExitCode::from(match why {
+                StartError::Image(_) => code::UNUSABLE,
+                _ => code::NOT_RUN,
+            })
         }
+    }
+}
+
+/// What the program ends with when the kernel halted with `halted`; `host_refused` says that the
+/// host refused what this kernel panics without.
+fn halt_code(halted: u8, host_refused: bool) -> u8 {
+    match halted {
+        code::PANICKED if host_refused => code::HOST_REFUSED,
+        halted => halted,
+    }
+}
+
+fn fault_code(fault: &Fault) -> u8 {
+    match fault.kind {
+        FaultKind::HostMemory => code::HOST_REFUSED,
+        _ => code::FAULTED,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fr14_nfr5_a_kernel_the_host_had_no_memory_for_does_not_end_as_its_own_failure() {
+        assert_eq!(halt_code(code::PANICKED, true), code::HOST_REFUSED);
+        assert_eq!(halt_code(code::PANICKED, false), code::PANICKED);
+        assert_eq!(halt_code(code::HALTED, true), code::HALTED);
+        let of = |kind| {
+            fault_code(&Fault {
+                kind,
+                at: 0,
+                made: false,
+                address: None,
+                stack: 0,
+                top: None,
+            })
+        };
+        assert_eq!(of(FaultKind::HostMemory), code::HOST_REFUSED);
+        assert_eq!(of(FaultKind::Access), code::FAULTED);
+        assert!(!code::KERNELS_OWN.contains(&code::HOST_REFUSED));
     }
 }

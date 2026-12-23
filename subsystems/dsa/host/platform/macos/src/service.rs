@@ -1,27 +1,25 @@
-//! The macOS agent: the local API on the user's socket, and the user's Android VM behind it.
+//! The macOS agent: the local API on the user's socket, and the user's Android behind it.
 //!
 //! One agent runs per user, as that user (see `launchd`), so it serves exactly one user:
 //! the socket lives in the user's own DSA folder with mode 0600, and a connection from any
 //! other user ID is refused all the same.
 //!
-//! The agent reaches the guest through the VM's vsock device. The control channel, the log
-//! port and the file server are served here, as the Windows service serves them. The other
-//! ports the guest connects to can only be accepted by the process that owns the VM, so the
-//! agent relays each such connection to a Unix socket, `<user folder>/vsock/<port>.sock`
-//! ([`relay_socket`]): the graphics ports to the window manager (`dsa-wm`), and the device
-//! ports (sound, video, sensors, cameras) to the user's device lender (`dsa-devices`). A
-//! connection goes only to a socket the user owns, in a folder the user owns.
+//! Android's kernel is a program of this Mac ([`dsa_host_unix::kernel_process`]). What Android asks the agent
+//! for (its control channel, its log, KeyMint's root key, adb) comes on Unix sockets that only the
+//! running kernel's process gets an answer on. The window manager (`dsa-wm`) and the device lender
+//! (`dsa-devices`) listen on sockets of their own in the user's folder, which the kernel's process
+//! reaches itself: nothing goes through the agent.
 
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::android_settings::AndroidOptionsOf;
-use dsa_host_core::boot_signs::{watch_boot_signs, BootSigns};
+use dsa_host_core::data_reset::{TemplateDataDisk, UserDataReset};
 use dsa_host_core::device_identity::{BootIdentity, FileDeviceIdentities, ImageBuild};
 use dsa_host_core::diagnostics::HostFile;
 use dsa_host_core::guest_display::{
@@ -30,10 +28,11 @@ use dsa_host_core::guest_display::{
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api::{PerUser, ServiceFacts, UserAndroid};
 use dsa_host_core::host_config::{service_settings_store, HostConfigFile};
-use dsa_host_core::image_files::ImageFiles;
+use dsa_host_core::hosted_boot::{DATA_FILE, VERSION_EXTENSION};
+use dsa_host_core::kernel_boot::{prepare_data_disk, sparse_already};
 use dsa_host_core::memory::{log_memory, HostMemory};
 use dsa_host_core::power::PowerHub;
-use dsa_host_core::root_approval::RootApproval;
+use dsa_host_core::root_approval::{ApprovalPrompt, RootApproval};
 use dsa_host_core::session::Session;
 use dsa_host_core::settings::SettingsStore;
 use dsa_host_core::update::current::current_image;
@@ -44,22 +43,13 @@ use dsa_host_core::update::service::{
 use dsa_host_core::update::store::ImageStore;
 use dsa_host_core::window_manager::{WindowManagerHost, WindowManagerKeeper};
 use dsa_host_unix::socket::UnixLocalListener;
-use dsa_host_vm::boot::{BootPlanner, MemoryInputs};
-use dsa_host_vm::vm_memory::GrowthCeiling;
 use dsa_transport::{Listener, Stop};
 
-use crate::android_vm::{BootPlan, MacVmLauncher, VmSlot};
 use crate::fetch::CurlFetch;
 use crate::host_config::{MacHostConfig, UserFolders};
-use crate::host_memory::{MacHostMemory, VmProcess};
-use crate::user_disk::{ensure_pstore_disk, MacDisks};
-use crate::vm_config::{
-    check_published, image_rules, kernel_fits, mac_address_for, Disk, GuestArch, MacVmConfig,
-};
-use crate::vsock::{Framing, VsockListener, VsockStream};
-use crate::vz::PortChannels;
+use crate::host_memory::MacHostMemory;
 
-pub use crate::host_config::{relay_socket, DEVICE_PORTS, GRAPHICS_PORTS, RELAYED_PORTS};
+pub use crate::host_config::{relay_socket, GRAPHICS_PORTS};
 
 /// The user this agent runs as, as the local API names its callers.
 pub fn local_user() -> String {
@@ -133,246 +123,6 @@ fn window_manager(config: &MacHostConfig) -> Option<ProgramWindowManager> {
     })
 }
 
-/// The check of an image's files the framework needs before anything is made from them: the
-/// published form, and a kernel it boots.
-fn check_image(files: &ImageFiles) -> Result<(), String> {
-    let dir = files.kernel.parent().unwrap_or(Path::new(""));
-    check_published(dir, files)?;
-    let mut head = vec![0u8; 0x1000];
-    let read = std::fs::File::open(&files.kernel)
-        .and_then(|mut f| std::io::Read::read(&mut f, &mut head))
-        .map_err(|e| format!("reading the kernel {}: {e}", files.kernel.display()))?;
-    if !kernel_fits(&head[..read], GuestArch::HOST) {
-        return Err(format!(
-            "{} is not a kernel Apple's Virtualization framework boots on this Mac (an \
-             uncompressed arm64 Image on Apple silicon, a bzImage on Intel)",
-            files.kernel.display()
-        ));
-    }
-    Ok(())
-}
-
-/// Builds each boot's plan.
-struct Planner {
-    config: MacHostConfig,
-    user: UserFolders,
-    name: String,
-    boot: BootPlanner<MacDisks>,
-    settings: Arc<dyn SettingsStore>,
-    identity: Arc<BootIdentity>,
-    /// Checks each boot's image before it boots, as a bootloader does (see
-    /// `dsa_host_vm::verified_boot`).
-    verifier: Arc<dsa_host_vm::verified_boot::Verifier>,
-}
-
-impl Planner {
-    fn plan(&self) -> Result<BootPlan, String> {
-        let boot = self.boot.plan()?;
-        let files = boot.files;
-        // The image's own folder, which holds its initrd.img (the host's check made sure).
-        let initrd = files
-            .initrd
-            .clone()
-            .ok_or_else(dsa_host_core::start_failure::no_initrd)?;
-        let dir = initrd.parent().map(Path::to_path_buf).unwrap_or_default();
-        let mut disks = Vec::new();
-        if let Some(system) = &files.system_disk {
-            disks.push(Disk {
-                path: system.clone(),
-                read_only: true,
-            });
-        }
-        disks.push(Disk {
-            path: self.user.disk(),
-            read_only: false,
-        });
-        if self.config.pstore {
-            ensure_pstore_disk(&self.user.pstore_disk())?;
-            disks.push(Disk {
-                path: self.user.pstore_disk(),
-                read_only: false,
-            });
-        }
-        // The add-on disk this start attaches: a change the user made while Android ran takes
-        // the place of the disk before now, and a disk without add-ons is not attached.
-        let attached = dsa_host_core::addon_disk::AddonDisk::new(
-            self.user.addon_disk(),
-            dsa_host_core::addon_disk::Format::Raw,
-        )
-        .prepare_for_boot();
-        if !attached.is_empty() {
-            disks.push(Disk {
-                path: self.user.addon_disk(),
-                read_only: true,
-            });
-        }
-        // zram's backing disk, last, made new for this boot and sized from the memory it starts
-        // with. Android starts without it when it cannot be made: zram then keeps all it holds.
-        let zram_disk = {
-            use dsa_host_vm::disk::zram_backing::{make_for_boot, Format};
-            let path = self.user.zram_disk();
-            match make_for_boot(&path, Format::Raw, boot.memory.start_mb) {
-                Ok(line) => {
-                    eprintln!("{}: {line}", self.name);
-                    disks.push(Disk {
-                        path,
-                        read_only: false,
-                    });
-                    true
-                }
-                Err(why) => {
-                    eprintln!(
-                        "{}: {why}; Android starts without it, so what stays cold in zram stays \
-                         in memory",
-                        self.name
-                    );
-                    false
-                }
-            }
-        };
-        // The host is the guest's bootloader: it checks the image it is about to boot, and an
-        // image that fails is not booted.
-        let system = files
-            .system_disk
-            .clone()
-            .unwrap_or_else(|| self.user.disk());
-        let verified = self
-            .verifier
-            .verify(&dsa_host_vm::verified_boot::BootImage {
-                image_dir: &dir,
-                kernel: &files.kernel,
-                initrd: files.initrd.as_deref(),
-                system_disk: &system,
-                mapped_copy: None,
-            })
-            .inspect_err(|why| eprintln!("{}: {why}", self.name))?;
-        eprintln!("{}: {}", self.name, verified.describe());
-        let cmdline = crate::cmdline::for_virtualization_framework(
-            &dsa_host_vm::verified_boot::strip_cmdline(&files.kernel_cmdline),
-            &self.config.kernel_cmdline,
-            self.config.pstore,
-        );
-        let cmdline = with_display_size(&cmdline, display_or_smallest(None));
-        // Every app starts at the density of a window on the main display, so the windows that
-        // open there ask for no other.
-        let cmdline = with_display_density(
-            &cmdline,
-            boot_density(crate::display_power::main_display_dpi()),
-        );
-        let start = u64::from(boot.memory.start_mb);
-        let max = boot.memory.grows_to_mb();
-        let mut listen_ports = vec![
-            self.config.control_port,
-            self.config.log_port,
-            dsa_host_core::file_share::SHARE_PORT,
-        ];
-        listen_ports.extend(RELAYED_PORTS);
-        listen_ports.extend(crate::host_services::listen_ports());
-        let vm = MacVmConfig {
-            kernel: files.kernel.clone(),
-            initrd,
-            cmdline,
-            memory_max_mb: max,
-            memory_start_mb: start,
-            processors: self.config.processors,
-            disks,
-            console_log: None,
-            network: self.config.network,
-            mac_address: Some(mac_address_for(&self.name)),
-            listen_ports,
-            // The launcher maps this boot's memory for print documents when it starts the VM.
-            print_memory: None,
-        };
-        // The user's device identity on this Mac, read again at each start.
-        let properties = self
-            .identity
-            .boot_properties(ImageBuild::from_image_dir(&dir).as_ref());
-        Ok(BootPlan {
-            vm,
-            properties: Some(properties),
-            // The memory the VM may grow to, which apps see as the device's memory.
-            bootconfig: dsa_host_vm::bootconfig::for_boot(
-                &*self.settings,
-                &self.name,
-                Some(dir.as_path()),
-                &attached,
-                &MacFacts,
-                Some(max),
-                &crate::devices::settings::languages_at_start(),
-            ) + (if zram_disk {
-                dsa_host_vm::disk::zram_backing::BOOTCONFIG_ON
-            } else {
-                ""
-            }) + &verified.bootconfig_for_data(&self.user.disk(), &|line| {
-                eprintln!("{}: {line}", self.name)
-            })
-                // The user's adb public key, so developer mode's adb connects without a prompt
-                // the guest cannot show.
-                + &dsa_host_core::adb_keys::bootconfig(&dsa_host_core::adb_keys::key_files(
-                    &user_folders().home,
-                    std::env::var_os("ANDROID_USER_HOME")
-                        .map(PathBuf::from)
-                        .as_deref(),
-                )),
-        })
-    }
-}
-
-/// Relays each of the guest's connections to `port` to the socket of the user's program that
-/// serves it: the window manager for graphics, the device lender for the devices. A socket
-/// that is missing, or that is not the user's own, takes nothing: the guest's connection is
-/// closed, which its HAL reads as a device that is not there.
-fn relay_port(mut listener: VsockListener, socket: PathBuf, stop: Stop) {
-    let owner = dsa_host_unix::socket::current_uid();
-    let mut warned = false;
-    // The wait sleeps until the guest connects; the stop ends it at once.
-    let _closing = stop.close_on_stop(listener.closer());
-    while !stop.is_stopped() {
-        let fd = match listener.accept_fd(None) {
-            Ok(fd) => fd,
-            Err(_) => return,
-        };
-        let guest = UnixStream::from(fd);
-        let host = dsa_host_unix::device_socket::owned_by(&socket, owner)
-            .and_then(|()| UnixStream::connect(&socket).map_err(|e| e.to_string()));
-        let host = match host {
-            Ok(host) => {
-                warned = false;
-                host
-            }
-            Err(why) => {
-                // Said once until it works again: a HAL that retries must not fill the log.
-                if !warned {
-                    eprintln!(
-                        "relay: the guest's connection is dropped, nothing of this user's listens on {} ({why})",
-                        socket.display()
-                    );
-                    warned = true;
-                }
-                continue;
-            }
-        };
-        pump(guest, host);
-    }
-}
-
-/// Copies bytes both ways between `a` and `b` until either side ends.
-fn pump(a: UnixStream, b: UnixStream) {
-    let pair = [(a.try_clone(), b.try_clone()), (Ok(b), Ok(a))];
-    for (from, to) in pair {
-        let (Ok(mut from), Ok(mut to)) = (from, to) else {
-            continue;
-        };
-        let _ = thread::Builder::new()
-            .name("dsa-relay".into())
-            .spawn(move || {
-                let _ = std::io::copy(&mut from, &mut to);
-                let _ = to.shutdown(std::net::Shutdown::Both);
-                let _ = from.shutdown(std::net::Shutdown::Both);
-            });
-    }
-}
-
 /// Everything the user's Android needs that outlives one call.
 struct Shared {
     config: MacHostConfig,
@@ -381,10 +131,8 @@ struct Shared {
     /// The image update store, when the configuration names one and it opened.
     updates: Option<Updates>,
     settings: Arc<dyn SettingsStore>,
-    process: VmProcess,
     /// The Mac's power and sleep, handed to the user's Android.
     power: Arc<PowerHub>,
-    stop: Stop,
 }
 
 impl Shared {
@@ -394,154 +142,18 @@ impl Shared {
     }
 }
 
-/// The user's Android: their VM and session, or their kernel as a program of this Mac when the
-/// configuration says so.
-fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, String> {
-    let config = &shared.config;
-    if let Some(process) = &config.kernel_process {
-        return create_kernel_android(shared, name, process);
-    }
-    let channels = Arc::new(PortChannels::default());
-    let boot_identity = BootIdentity::new(
-        Arc::new(FileDeviceIdentities::new(config.settings_dir(&shared.user))),
-        name,
-        Arc::new(crate::computer_identity::read),
-    );
-    let planner = Planner {
-        config: config.clone(),
-        user: shared.user.clone(),
-        name: name.to_string(),
-        boot: BootPlanner {
-            store: shared.updates.as_ref().map(|u| Arc::clone(&u.store)),
-            configured_dir: config.image_dir.clone(),
-            rules: image_rules(GuestArch::HOST),
-            check: Some(Box::new(check_image)),
-            data_disk: shared.user.disk(),
-            // An image without a disk to make the user's from is refused before a blank one
-            // could be made.
-            data_disk_size_gb: 0,
-            image_cache: Some(shared.user.image_cache()),
-            backend: MacDisks,
-            memory: MemoryInputs {
-                fixed_mb: config.memory_mb,
-                settings: Arc::clone(&shared.settings),
-                user: name.to_string(),
-                // Memory is shared with the GPU on a Mac, so with no limit the VM grows to
-                // half of it, and no more than the framework allows.
-                ceiling: GrowthCeiling::HalfHost,
-                facts: Arc::new(MacFacts),
-                hypervisor_max_mb: Some(crate::vz::max_memory_mb()),
-            },
-        },
-        settings: Arc::clone(&shared.settings),
-        identity: Arc::clone(&boot_identity),
-        verifier: {
-            // The hashes of the image's files, kept beside the user's disk, so each is made
-            // once per file.
-            let verifier = dsa_host_vm::verified_boot::Verifier::built_in(Some(
-                shared.user.disk().with_file_name("verified-boot.json"),
-            ));
-            eprintln!("{}", verifier.describe_key());
-            Arc::new(verifier)
-        },
-    };
-    let launcher = MacVmLauncher::new(
-        Box::new(move || planner.plan()),
-        Arc::clone(&channels),
-        shared.user.boot_dir(),
-        Some(shared.user.console_log()),
-    )
-    .with_process(shared.process.clone(), crate::host_memory::vm_processes)
-    .with_print_shared_memory(config.print_shared_memory_mb);
-    let boot_signs = Arc::new(Mutex::new(BootSigns::default()));
-    let launcher = launcher.with_log_signs(Arc::clone(&boot_signs));
-    let launcher = match window_manager(config) {
-        Some(window_manager) => {
-            let mut keeper = WindowManagerKeeper::new(window_manager, dsa_host_core::IDENTITY);
-            launcher.with_prerequisite(Box::new(move || keeper.check(Instant::now())))
-        }
-        None => launcher,
-    };
-    let slot: VmSlot = launcher.slot();
-    let control = VsockListener::new(channels.receiver(config.control_port), Framing::Framed);
-    let log = VsockListener::new(channels.receiver(config.log_port), Framing::Framed);
-    let share = VsockListener::new(
-        channels.receiver(dsa_host_core::file_share::SHARE_PORT),
-        Framing::Raw,
-    );
-    for port in RELAYED_PORTS {
-        let (rx, socket, stop) = (
-            VsockListener::new(channels.receiver(port), Framing::Raw),
-            relay_socket(&shared.user, port),
-            shared.stop.clone(),
-        );
-        if let Err(why) = thread::Builder::new()
-            .name(format!("dsa-relay-{port}"))
-            .spawn(move || relay_port(rx, socket, stop))
-        {
-            eprintln!("relay: port {port} cannot be relayed: {why}");
-        }
-    }
-    let session_config = config.session_config();
-    let handshake = ControlHandshake::new(&shared.build, session_config.connect_timeout);
-    let session = Session::new(
-        launcher,
-        Box::new(control) as Box<dyn Listener>,
-        handshake,
-        session_config,
-    );
-    session.serve_log_port(Box::new(log), &shared.build);
-    // The Mac's name becomes the guest's device name.
-    session.set_device_name_source(Arc::new(move || boot_identity.device_name()));
-    session.serve_file_shares(Box::new(share), Arc::new(user_folders()));
-    // App data backups in ~/DSA Backup (once the user turns backup on), the passkey check,
-    // and KeyMint's root key, sealed by the Secure Enclave first.
-    let keymint = VsockListener::new(
-        channels.receiver(dsa_host_core::keymint_root::KEYMINT_PORT),
-        Framing::Framed,
-    );
-    crate::host_services::serve(
-        &session,
-        &user_folders().home,
-        Box::new(keymint),
-        &shared.build,
-        &config.settings_dir(&shared.user),
-        name,
-    );
-    // The guest's DNS queries, answered by the Mac's resolver.
-    let dns = VsockListener::new(
-        channels.receiver(dsa_host_core::dns::DNS_PORT),
-        Framing::Framed,
-    );
-    session.serve_dns_port(
-        Box::new(dns),
-        Arc::new(dsa_host_unix::dns_resolver::SystemResolver),
-        &shared.build,
-    );
-    let dial = |port: u32| {
-        let slot = slot.clone();
-        Arc::new(move |_vm_id: &str| {
-            slot.connect(port, Duration::from_secs(5)).map(|fd| {
-                Box::new(VsockStream::from_fd(fd))
-                    as Box<dyn dsa_host_core::adb_bridge::BridgeStream>
-            })
-        })
-    };
-    session.set_adb_connect(dial(dsa_host_core::adb_bridge::GUEST_ADB_PORT));
-    // Developer mode's port is attached to the user's adb server, and advertised over mDNS on
-    // the loopback address, so adb finds it without `adb connect`.
-    session.set_adb_server(crate::adb_discovery::adb_server());
-    session.set_adb_advertise(crate::adb_discovery::advertiser());
+/// Gives the user's Android, in `session`, the Mac's administrator, whom `prompt` asks, its power,
+/// its displays and the image updates, and returns it as the local API serves it.
+fn serve_user(
+    session: Arc<Session>,
+    shared: &Shared,
+    name: &str,
+    prompt: Arc<dyn ApprovalPrompt>,
+) -> Arc<dyn UserAndroid> {
+    // Android's display grows to the monitors connected as a window opens.
+    session.set_monitor_source(Arc::new(crate::display_power::connected_monitors));
     // An app's root request that needs the administrator is asked through macOS's own
-    // administrator dialog, by the levels in the user's settings, in the language the rest of
-    // DSA on this Mac shows.
-    let prompt = Arc::new(
-        crate::root_approval::AuthorizationPrompt::new(
-            crate::root_approval::SecurityAuthorization,
-            shared.user.boot_dir().join("prompt-icons"),
-        )
-        .in_language_of(crate::ui_language::current),
-    );
+    // administrator dialog, by the levels in the user's settings.
     // While VoiceOver runs the dialog has longer to be answered, as hearing it read out takes
     // longer than reading it.
     session.set_root_approval(Arc::new(
@@ -559,16 +171,6 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
         )
         .with_screen_reader(Arc::new(crate::root_approval::voice_over_running)),
     ));
-    let session = Arc::new(session);
-    {
-        let watched = Arc::downgrade(&session);
-        if let Err(error) = thread::Builder::new()
-            .name("dsa-boot-signs".into())
-            .spawn(move || watch_boot_signs(watched, boot_signs))
-        {
-            eprintln!("guest log: cannot read Android's boot for its problems: {error}");
-        }
-    }
     // The guest's battery follows the Mac's, and its data is on disk before the Mac sleeps.
     shared.power.attach(&session);
     // The guest's display refreshes as fast as the Mac's fastest display, and at 60 Hz in Low
@@ -580,7 +182,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     {
         eprintln!("display: cannot follow the displays' refresh rate: {why}");
     }
-    Ok(match &shared.updates {
+    match &shared.updates {
         None => session as Arc<dyn UserAndroid>,
         Some(updates) => {
             let android = Arc::new(UpdatingAndroid {
@@ -597,7 +199,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
             follow_waiting_image(&android, WAITING_IMAGE_CHECK);
             android as Arc<dyn UserAndroid>
         }
-    })
+    }
 }
 
 /// Takes the calling thread to the Mac's background band (lowest CPU and I/O priority) for as
@@ -613,16 +215,36 @@ fn lower_this_thread() -> Result<(), String> {
     Ok(())
 }
 
-/// The user's Android whose kernel is a program of this Mac (`kernel_process` in the
+/// macOS's administrator dialog, in the language the rest of DSA on this Mac shows.
+fn administrator_prompt(user: &UserFolders) -> Arc<dyn ApprovalPrompt> {
+    Arc::new(
+        crate::root_approval::AuthorizationPrompt::new(
+            crate::root_approval::SecurityAuthorization,
+            user.boot_dir().join("prompt-icons"),
+        )
+        .in_language_of(crate::ui_language::current),
+    )
+}
+
+/// What this host tells the user about a late boot that no other host would.
+const BOOT_WORDS: dsa_host_core::boot_signs::BootWords<'static> =
+    dsa_host_core::boot_signs::BootWords {
+        renderer_note: "The renderer (dsa-gfx) is started by DSA's window manager (dsa-wm), which \
+                        must run in your login session; its log is in DSA's logs folder.",
+        start_over: "run `dsa stop` and move",
+    };
+
+/// The user's Android, whose kernel is a program of this Mac (`kernel_process` in the
 /// configuration), with its session and everything the agent serves it.
-fn create_kernel_android(
-    shared: &Shared,
-    name: &str,
-    process: &crate::host_config::KernelProcess,
-) -> Result<Arc<dyn UserAndroid>, String> {
+fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, String> {
     use dsa_host_core::direct_mapped_disk::{worker::DirectMappedImages, Store};
     use dsa_host_unix::kernel_link::{place, KernelLinkListener};
+    use dsa_host_unix::kernel_process::{
+        links, names, KernelBoot, KernelLauncher, KernelSetup, KernelShares, APP_AUDIO,
+        SERVICE_DEVICES,
+    };
     let (config, user) = (&shared.config, &shared.user);
+    let process = config.kernel_process()?;
     let build = &shared.build;
     // The uncompressed copy of the image's system disk the kernel boots from, made in the
     // background after the image was installed or downloaded, and checked.
@@ -646,21 +268,19 @@ fn create_kernel_android(
         id: name.to_string(),
         store: shared.updates.as_ref().map(|u| Arc::clone(&u.store)),
         configured: config.image_dir.clone(),
-        rules: {
-            // The kernel is this host's own build, never the image's, which is a VM's.
-            let mut rules = image_rules(GuestArch::HOST);
-            rules.kernel_names.clear();
-            rules.fallback_kernel = Some(process.kernel.clone());
-            rules
-        },
+        rules: config.image_rules(process),
         images,
         verifier: dsa_host_core::verified_boot::Verifier::built_in(Some(
             user.kernel_disk().with_file_name("verified-boot.json"),
         )),
         user_disks: user.kernel_disk(),
+        addon_disk: dsa_host_core::addon_disk::AddonDisk::of_user(
+            user.addon_disk(),
+            dsa_host_core::addon_disk::Format::Raw,
+        ),
         data_disk_size_gb: config.data_disk_size_gb,
         // APFS makes a file sparse as it is made.
-        make_sparse: dsa_host_core::kernel_boot::sparse_already,
+        make_sparse: sparse_already,
         volume_bytes: dsa_host_unix::paths::volume_bytes,
     };
     eprintln!("{}", next_boot.verifier.describe_key());
@@ -684,17 +304,18 @@ fn create_kernel_android(
         let memory_kb =
             dsx_memory::host_facts::HostFacts::physical_memory_kb(&MacFacts).unwrap_or(0);
         let memory_mb = dsa_host_core::kernel_launch::user_memory_mb(&*settings, &owner, memory_kb);
-        let cmdline = with_display_size(&image.cmdline, display_or_smallest(None));
+        let monitors = crate::display_power::connected_monitors();
+        let cmdline = with_display_size(&image.cmdline, display_or_smallest(monitors.as_deref()));
         let cmdline = with_display_density(
             &cmdline,
             boot_density(crate::display_power::main_display_dpi()),
         );
         let bootconfig = image.bootconfig
-            + &dsa_host_vm::bootconfig::for_boot(
+            + &dsa_host_core::bootconfig::for_boot(
                 &*settings,
                 &owner,
                 Some(dir.as_path()),
-                &[],
+                &image.addons,
                 &MacFacts,
                 Some(u64::from(memory_mb)),
                 &crate::devices::settings::languages_at_start(),
@@ -706,7 +327,7 @@ fn create_kernel_android(
                     .as_deref(),
             ))
             + dsa_host_core::adb_links::BOOTCONFIG;
-        Ok(crate::kernel_process::KernelBoot {
+        Ok(KernelBoot {
             kernel: image.kernel,
             initrd,
             cmdline,
@@ -721,27 +342,33 @@ fn create_kernel_android(
             ),
         })
     });
-    let places = crate::kernel_process::KernelPlaces {
-        agent: user.kernel_links(),
-        window_manager: {
-            fn window_manager(port: u32) -> PathBuf {
-                relay_socket(
-                    &crate::host_config::user_folders_in(&user_folders().home),
-                    port,
-                )
-            }
-            window_manager
+    let served = user.kernel_links();
+    let shares = KernelShares::new(Arc::new(user_folders()));
+    let launcher = KernelLauncher::new(
+        KernelSetup {
+            id: name.to_string(),
+            // The agent runs as the user whose Android it is.
+            account: None,
+            program: process.program.clone(),
+            console_log: user.console_log(),
+            words: BOOT_WORDS,
+            boot_dir: user.boot_dir(),
+            // The agent is the user's own program, as the kernel is: no service of the Mac's.
+            links: links(
+                &served,
+                false,
+                |_, port| relay_socket(user, port),
+                &user.relay_dir(),
+            ),
+            link_folders: vec![served.clone(), user.relay_dir()],
+            names: names(&served),
+            reads: Vec::new(),
+            sockets: Vec::new(),
+            as_user: None,
         },
-    };
-    let launcher = crate::kernel_process::KernelLauncher::new(
-        name,
-        process.program.clone(),
-        user.console_log(),
-        user.boot_dir(),
-        places.clone(),
-        user.relay_dir(),
         boot,
     )
+    .with_shares(shares.clone())
     .with_data_disk_key(Box::new(|| {
         let keys: Arc<dyn dsa_host_core::host_keys::HostKeyStore> =
             Arc::new(crate::keychain::KeychainKeys);
@@ -755,13 +382,13 @@ fn create_kernel_android(
         }
         None => launcher,
     };
-    let kernel = launcher.kernel_process();
+    let (kernel, orders) = (launcher.kernel_process(), launcher.orders());
+    let log_signs = launcher.log_signs();
     // The agent's sockets, which take the connections of the running kernel alone.
     let mut listeners = std::collections::HashMap::new();
-    for (device, form) in crate::kernel_process::AGENT_DEVICES {
-        let listener =
-            KernelLinkListener::bind(&place(&places.agent, device), form, kernel.clone())
-                .map_err(|why| format!("Android's {device} cannot be served: {why}"))?;
+    for (device, form) in SERVICE_DEVICES {
+        let listener = KernelLinkListener::bind(&place(&served, device), form, kernel.clone())
+            .map_err(|why| format!("Android's {device} cannot be served: {why}"))?;
         listeners.insert(device, Box::new(listener) as Box<dyn Listener>);
     }
     let mut take = |device: &str| {
@@ -794,6 +421,12 @@ fn create_kernel_android(
     session.set_adb_connect(Arc::new(move |_| links.take(Duration::from_secs(5))));
     session.set_adb_server(crate::adb_discovery::adb_server());
     session.set_adb_advertise(crate::adb_discovery::advertiser());
+    // The user's folders are the kernel's own, used with the user's rights while they share them:
+    // no file server is in between.
+    session.share_through_the_kernel(
+        dsa_host_core::file_share::LOCATION.to_owned(),
+        Arc::new(move |sharing| shares.follow(sharing)),
+    );
     // Its apps' connections are this Mac's own, so Android shows them the same one.
     if let Err(why) = session.follow_host_connection(name) {
         eprintln!("{name}: Android cannot show this Mac's connection: {why}");
@@ -801,33 +434,35 @@ fn create_kernel_android(
     session.names_are_the_processes();
     // The kernel's process plays each app's sound as that app, and hears from here which app
     // each output plays.
-    session.serve_app_audio_player(take(crate::kernel_process::APP_AUDIO), build);
-    let session = Arc::new(session);
-    shared.power.attach(&session);
-    let watched = Arc::downgrade(&session);
-    if let Err(why) = thread::Builder::new()
-        .name("dsa-display-power".into())
-        .spawn(move || crate::display_power::follow(watched))
+    session.serve_app_audio_player(take(APP_AUDIO), build);
+    // How fast Android works follows its power HAL's hints and the user's input: the kernel's
+    // process hears each change, and has the host treat Android's processes so.
+    let hints = session.watch_power_hints();
+    let user_name = name.to_string();
+    if let Err(error) = std::thread::Builder::new()
+        .name("dsa-guest-power".into())
+        .spawn(move || {
+            dsa_host_core::power_hints::follow(hints, &user_name, |wanted| orders.perform(wanted))
+        })
     {
-        eprintln!("display: cannot follow the displays' refresh rate: {why}");
+        eprintln!("{name}: power: cannot follow Android's power hints: {error}");
     }
-    Ok(match &shared.updates {
-        None => session as Arc<dyn UserAndroid>,
-        Some(updates) => {
-            let android = Arc::new(UpdatingAndroid {
-                session,
-                store: Arc::clone(&updates.store),
-                notices: Arc::clone(&updates.notices),
-                boot_timeout: updates.boot_timeout,
-                trial_running: Arc::clone(&updates.trial_running),
-                rollback: Default::default(),
-                image_restart: Default::default(),
-                check_now: Arc::clone(&updates.check_now),
-            });
-            follow_waiting_image(&android, WAITING_IMAGE_CHECK);
-            android as Arc<dyn UserAndroid>
-        }
-    })
+    // A Mac that does not give programs its hypervisor cannot start Android at all: the status
+    // says so before the user's first start is refused for it.
+    if let Some(why) = dsa_host_unix::kernel_process::cannot_run() {
+        session.report_host_unready(&why);
+    }
+    let session = Arc::new(session);
+    // What Android's log shows while it boots, for the reason of a boot that is late.
+    let (watched, user_name) = (Arc::downgrade(&session), name.to_string());
+    if let Err(error) = std::thread::Builder::new()
+        .name("dsa-boot-signs".into())
+        .spawn(move || dsa_host_core::boot_signs::watch_boot_signs(watched, log_signs))
+    {
+        eprintln!("{user_name}: guest log: cannot read Android's boot for its problems: {error}");
+    }
+    let prompt = administrator_prompt(user);
+    Ok(serve_user(session, shared, name, prompt))
 }
 /// The user's own folders, shared with their Android. The agent runs as the user, so the
 /// file system checks each access against the user's own rights.
@@ -836,6 +471,34 @@ fn user_folders() -> crate::devices::shared_folders::MacFolders {
         .map(PathBuf::from)
         .unwrap_or_default();
     crate::devices::shared_folders::MacFolders { home }
+}
+
+/// Puts an empty disk in place of the user's, the way a new user's is made: the kernel makes its
+/// file system at the next start.
+struct KernelDiskReset {
+    /// The folder of the user's disk.
+    folder: PathBuf,
+    size_gb: u32,
+}
+
+impl UserDataReset for KernelDiskReset {
+    fn replace_disk(&self, user: &str) -> Result<(), String> {
+        let disk = self.folder.join(DATA_FILE);
+        // What the disk's files held is beside it, and goes with it.
+        if self.folder.is_dir() {
+            dsa_host_core::hosted_boot::erase_user_disk(&self.folder)?;
+        }
+        let (folder, size_gb) = (self.folder.clone(), self.size_gb);
+        TemplateDataDisk::new(
+            Box::new(move |_: &str| Ok(disk.clone())),
+            Box::new(move |disk: &Path| {
+                let volume = dsa_host_unix::paths::volume_bytes(disk)?;
+                prepare_data_disk(&folder, size_gb, volume, sparse_already).map(|_| ())
+            }),
+        )
+        .with_beside(VERSION_EXTENSION)
+        .replace_disk(user)
+    }
 }
 
 /// Applies the user's saved choices to their Android, as the Windows service does when it
@@ -876,40 +539,30 @@ fn apply_settings(
     }
 }
 
-/// Checks the raw copy of the current image's system disk byte by byte, in the background at
-/// the lowest priority: one that changed while the agent was not running is removed, and the
-/// next boot makes it again from the image's VHDX. The same check as the Linux service's.
-fn check_raw_system_disk(
-    config: &MacHostConfig,
-    user: &UserFolders,
-    updates: Option<&Updates>,
-    build: &str,
-) {
-    let (image_dir, cache_root) = (config.image_dir.clone(), user.image_cache());
-    let store = updates.map(|u| Arc::clone(&u.store));
-    let build = build.to_string();
-    let label = build.clone();
-    let spawned = thread::Builder::new()
-        .name("dsa-check-system-disk".into())
-        .spawn(move || {
-            // SAFETY: a plain call that sets the calling thread's quality of service.
-            unsafe {
-                libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_BACKGROUND, 0);
-            }
-            let Ok(current) = current_image(store.as_deref(), image_dir.as_deref()) else {
-                return;
-            };
-            let cache = cache_root.join(current.cache_key());
-            dsa_host_vm::disk::raw_copy::verify_raw_copy_logged(
-                &cache.join("system.img"),
-                &current.dir.join("system.vhdx"),
-                &current.dir,
-                &build,
-            );
-        });
-    if let Err(why) = spawned {
-        eprintln!("{label}: the raw system disk is not checked: {why}");
+/// Removes from the user's DSA folder what only the VM of earlier releases used: its pstore and zram
+/// backing disks, and the raw copies of the images' disks. Returns a line for each thing removed,
+/// and for each that stays and why. The disk of that VM is not among them: it holds the user's
+/// data, and this version neither reads nor removes it.
+fn remove_vm_leftovers(user: &UserFolders) -> Vec<String> {
+    let mut notes = Vec::new();
+    for path in user.vm_leftovers() {
+        let removed = match path.is_dir() {
+            true => std::fs::remove_dir_all(&path),
+            false => std::fs::remove_file(&path),
+        };
+        match removed {
+            Ok(()) => notes.push(format!(
+                "removed {}, which only Android's VM used",
+                path.display()
+            )),
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
+            Err(why) => notes.push(format!(
+                "{}, which only Android's VM used, stays until the next start: {why}",
+                path.display()
+            )),
+        }
     }
+    notes
 }
 
 /// Serves the local API for the user whose home is `home` until `stop` is set, then stops
@@ -947,10 +600,11 @@ pub fn serve(
     let listener = UnixLocalListener::bind(&socket, 0o600)
         .map_err(|e| format!("opening the socket {}: {e}", socket.display()))?;
     eprintln!("{build}: serving the local API on {}", socket.display());
-    if config.kernel_process.is_none() && !crate::vz::supported() {
-        eprintln!(
-            "{build}: this Mac reports no support for virtual machines; Android cannot start"
-        );
+    if let Err(why) = config.kernel_process() {
+        eprintln!("{build}: {why}");
+    }
+    for note in remove_vm_leftovers(&user) {
+        eprintln!("{build}: {note}");
     }
     // A computer whose settings record no release channel yet starts on the one this version
     // was published on, and keeps it through upgrades.
@@ -1005,8 +659,6 @@ pub fn serve(
             eprintln!("{build}: starting the update check failed: {why}");
         }
     }
-    check_raw_system_disk(&config, &user, updates.as_ref(), build);
-    let process = VmProcess::default();
     // The Mac's battery, Low Power Mode and sleep, for every Android this agent runs.
     let power = Arc::new(PowerHub::new(dsa_host_core::IDENTITY.guest));
     if let Err(why) = crate::power::watch(Arc::clone(&power), Arc::clone(&stop)) {
@@ -1031,9 +683,7 @@ pub fn serve(
         build: build.to_string(),
         updates: updates.clone(),
         settings: Arc::clone(&settings),
-        process: process.clone(),
         power,
-        stop: stop_signal.clone(),
     });
     let me = local_user();
     let factory = Arc::clone(&shared);
@@ -1067,32 +717,11 @@ pub fn serve(
         image_updates_available: updates.is_some() && config.update.is_some(),
         guest_version: config.first_image.as_ref().map(|i| i.version.clone()),
     };
-    let reset_shared = Arc::clone(&shared);
-    let reset = dsa_host_core::data_reset::TemplateDataDisk::new(
-        {
-            let disk = user.disk();
-            Box::new(move |_: &str| Ok(disk.clone()))
-        },
-        Box::new(move |disk: &Path| {
-            if disk != reset_shared.user.disk() {
-                return Err(format!("{} is not this user's disk", disk.display()));
-            }
-            dsa_host_vm::boot::make_fresh_disk(
-                &MacDisks,
-                &image_rules(GuestArch::HOST),
-                (
-                    reset_shared.store(),
-                    reset_shared.config.image_dir.as_deref(),
-                ),
-                Some(&reset_shared.user.image_cache()),
-                disk,
-                0,
-            )
-        }),
-    )
-    .with_beside("image-version");
-    let trimmed_vm = process.clone();
-    let host_memory: Arc<dyn HostMemory> = Arc::new(MacHostMemory { vm: process });
+    let reset = KernelDiskReset {
+        folder: user.kernel_disk(),
+        size_gb: config.data_disk_size_gb,
+    };
+    let host_memory: Arc<dyn HostMemory> = Arc::new(MacHostMemory);
     let logs_user = user.clone();
     let identity_shared = Arc::clone(&shared);
     let mut service = dsa_host_core::android_api::service(androids.clone(), build)
@@ -1160,36 +789,18 @@ pub fn serve(
             eprintln!("{build}: starting the memory log failed: {error}");
         }
     }
-    // The other hosts empty an idle VM's working set; this one cannot, and the log says why
-    // once.
-    {
-        let androids = androids.clone();
-        let (worker_build, stop) = (build.to_string(), stop_signal.clone());
-        if let Err(error) = thread::Builder::new()
-            .name("dsa-idle-vm-trim".into())
-            .spawn(move || {
-                let vm = crate::vm_working_set::MacVmWorkingSet {
-                    vm: trimmed_vm,
-                    memory_kb: crate::host_memory::process_memory_kb,
-                };
-                dsa_host_vm::idle_vm_trim::run(&*androids, &vm, &worker_build, &stop)
-            })
-        {
-            eprintln!("{build}: starting the idle VM trim failed: {error}");
-        }
-    }
     // Google Play, for a user who asks: downloaded from LiteGapps and made ready in the
     // user's own folder.
     service = service.with_gapps(dsa_host_core::gapps::Source::new(
         Arc::new(CurlFetch),
         config.settings_dir(&user).with_file_name("gapps"),
     ));
-    // The user's add-ons, on the add-on disk in their folder, which their VM attaches read
-    // only. This agent serves its own user alone.
+    // The user's add-ons, on the add-on disk in their folder. This agent serves its own user
+    // alone.
     service = service.with_addon_disks({
         let addons = user.addon_disk();
         Arc::new(move |_: &str| {
-            Ok(dsa_host_core::addon_disk::AddonDisk::new(
+            Ok(dsa_host_core::addon_disk::AddonDisk::of_user(
                 &addons,
                 dsa_host_core::addon_disk::Format::Raw,
             ))
@@ -1213,13 +824,12 @@ pub fn serve(
     eprintln!("{build}: stopping Android");
     let grace = Duration::from_secs(config.stop_timeout_secs + 15);
     let not_stopped = dsa_host_core::host_api::UserGuests::stop_all(&*androids, grace);
-    dsa_host_vm::disk::left_clean::wait_until_logged(dsa_host_vm::disk::left_clean::END_WAIT);
     served
         .map_err(|error| format!("the local API could not take connections any more: {error}"))?;
     if not_stopped.is_empty() {
         Ok(())
     } else {
-        Err("Android's VM did not stop".into())
+        Err("Android did not stop".into())
     }
 }
 
@@ -1230,4 +840,147 @@ fn installer_preset_dir() -> Option<std::path::PathBuf> {
             .parent()
             .map(|contents| contents.join("Resources"))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use dsa_host_core::root_approval::{ApprovalRequest, PromptAnswer};
+    use dsa_host_core::settings::MemorySettings;
+    use dsa_host_core::test_guest::TestGuest;
+    use dsa_protocol::auth::BootSecret;
+
+    struct NoGuest;
+
+    impl TestGuest for NoGuest {
+        fn start(&mut self, _: &BootSecret) -> Result<(), String> {
+            Err("this test starts no Android".into())
+        }
+        fn stop(&mut self, _: Duration) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// An administrator who approves, and counts how often they were asked.
+    #[derive(Default)]
+    struct Administrator(Mutex<u32>);
+
+    impl ApprovalPrompt for Administrator {
+        fn ask(&self, _: &ApprovalRequest, _: Duration) -> PromptAnswer {
+            *self.0.lock().unwrap() += 1;
+            PromptAnswer::Approved
+        }
+
+        fn withdraw(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+        fn check_owner(
+            &self,
+            _: &dsa_host_core::root_approval::ApprovalRequest,
+            _: std::time::Duration,
+        ) -> dsa_host_core::root_approval::PromptAnswer {
+            dsa_host_core::root_approval::PromptAnswer::Unavailable(
+                "this test asks no owner".into(),
+            )
+        }
+
+        fn withdraw_owner_check(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+        fn owner(&self) -> Option<dsa_host_core::root_approval::Account> {
+            None
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("dsa-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn fr35_android_on_the_kernel_process_asks_the_macs_administrator_for_root() {
+        let root = scratch("root-approval");
+        let config = MacHostConfig::parse(r#"{"image_dir": "/tmp/image"}"#).unwrap();
+        let session_config = config.session_config();
+        let control = dsa_host_unix::kernel_link::KernelLinkListener::bind(
+            &root.join("c"),
+            dsa_host_unix::kernel_link::Form::Messages,
+            dsa_host_unix::kernel_link::KernelProcess::default(),
+        )
+        .unwrap();
+        let session = Arc::new(Session::new(
+            NoGuest,
+            Box::new(control) as Box<dyn Listener>,
+            ControlHandshake::new("test", session_config.connect_timeout),
+            session_config,
+        ));
+        let shared = Shared {
+            config,
+            user: UserFolders { root: root.clone() },
+            build: "test".into(),
+            updates: None,
+            settings: Arc::new(MemorySettings::default()),
+            power: Arc::new(PowerHub::new("Android")),
+        };
+        let administrator = Arc::new(Administrator::default());
+        // Without this the session answers every request that nobody can be asked.
+        assert!(session.approve_owner_mode().is_err());
+        let _android = serve_user(
+            Arc::clone(&session),
+            &shared,
+            "uid:501",
+            Arc::clone(&administrator) as Arc<dyn ApprovalPrompt>,
+        );
+        session
+            .approve_owner_mode()
+            .expect("the administrator approved");
+        assert_eq!(*administrator.0.lock().unwrap(), 1);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn fr31_a_reset_empties_the_kernels_disk() {
+        let folder = scratch("disk-reset").join("kernel-disk");
+        std::fs::create_dir_all(folder.join("contents")).unwrap();
+        let disk = folder.join(DATA_FILE);
+        std::fs::write(&disk, "the user's apps").unwrap();
+        std::fs::write(folder.join("contents").join("1"), "a file's bytes").unwrap();
+        std::fs::write(disk.with_extension(VERSION_EXTENSION), "17").unwrap();
+        let reset = KernelDiskReset {
+            folder: folder.clone(),
+            size_gb: 1,
+        };
+        reset.replace_disk("uid:501").unwrap();
+        let volume = dsa_host_unix::paths::volume_bytes(&disk).unwrap();
+        assert_eq!(
+            std::fs::metadata(&disk).unwrap().len(),
+            dsa_host_core::hosted_boot::data_disk_bytes(1, volume)
+        );
+        let mut start = [1u8; 16];
+        std::io::Read::read_exact(&mut std::fs::File::open(&disk).unwrap(), &mut start).unwrap();
+        assert_eq!(start, [0; 16]);
+        assert!(!folder.join("contents").join("1").exists());
+        assert!(!disk.with_extension(VERSION_EXTENSION).exists());
+        std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn nfr9_what_only_the_vm_used_goes_and_the_vms_disk_stays() {
+        let root = scratch("vm-leftovers");
+        let user = UserFolders { root: root.clone() };
+        for path in user.vm_leftovers() {
+            match path.extension() {
+                None => std::fs::create_dir_all(&path).unwrap(),
+                Some(_) => std::fs::write(&path, "a VM's").unwrap(),
+            }
+        }
+        std::fs::write(user.vm_disk(), "the user's data").unwrap();
+        assert_eq!(remove_vm_leftovers(&user).len(), user.vm_leftovers().len());
+        assert!(user.vm_leftovers().iter().all(|path| !path.exists()));
+        assert!(user.vm_disk().exists());
+        assert!(remove_vm_leftovers(&user).is_empty(), "a second start");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

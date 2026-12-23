@@ -863,6 +863,18 @@ struct hosted_host {
 	 * the commands of membarrier() in `barriers` (bit n is command 1 << n), as its maker is.
 	 */
 	void (*space_barriers)(unsigned long space, unsigned long barriers);
+	/*
+	 * Address space `space` is of a process that is now `state` to the user: HOSTED_STATE_FRONT, as each
+	 * begins, HOSTED_STATE_BACKGROUND or HOSTED_STATE_CACHED. The host gives its process the priority
+	 * that goes with it. The kernel calls it once for each change, also before the process has a
+	 * thread, and holds locks meanwhile: the host only sets it.
+	 */
+	void (*space_state)(unsigned long space, unsigned long state);
+	/*
+	 * Whether the guest's programs are to rest now: 1 or 0. The host sets HOSTED_IRQ_FREEZE in the first
+	 * processor's word when it changes.
+	 */
+	unsigned long (*frozen)(void);
 };
 
 #endif

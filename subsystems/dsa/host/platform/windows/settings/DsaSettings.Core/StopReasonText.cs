@@ -87,6 +87,7 @@ public static partial class StopReasonText
         // at its start, before any start of Android.
         ("hyper-v is not installed", Virtualization),
         ("the hypervisor is not running on this computer", Virtualization),
+        ("does not let programs use its hypervisor", Virtualization),
         ("out of memory", OutOfMemory),
         ("not enough memory", OutOfMemory),
         ("cannot allocate memory", OutOfMemory),

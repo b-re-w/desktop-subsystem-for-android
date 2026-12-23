@@ -83,7 +83,10 @@ const HYPER_V_NOT_INSTALLED: &str = "HcsCreateComputeSystem failed (HRESULT 0x80
 
 #[test]
 fn fr14_virtualization_off_is_read_from_the_hosts_words_and_codes() {
-    use dsa_host_core::start_failure::{virtualization_off, HYPERVISOR_NOT_RUNNING};
+    use dsa_host_core::start_failure::{
+        cannot_run_programs, virtualization_off, HYPERVISOR_NOT_RUNNING,
+    };
+    use dsx_process::hypervisor::Unusable;
     for reason in [
         HYPER_V_NOT_INSTALLED.to_string(),
         host_problem(HYPER_V_NOT_INSTALLED),
@@ -92,8 +95,17 @@ fn fr14_virtualization_off_is_read_from_the_hosts_words_and_codes() {
         "Cannot create system 'x' since Hyper-V is not installed on the host.".to_string(),
         "opening HCS: the Host Compute System is not available".to_string(),
         host_problem(HYPERVISOR_NOT_RUNNING),
+        cannot_run_programs(Unusable::NotRunning, true),
+        cannot_run_programs(Unusable::NotForPrograms, true),
     ] {
         assert!(virtualization_off(&reason), "{reason}");
+    }
+    // Nothing is named to turn on where no setting is why.
+    for reason in [
+        cannot_run_programs(Unusable::HostTooOld, true),
+        cannot_run_programs(Unusable::NotForPrograms, false),
+    ] {
+        assert!(!virtualization_off(&reason), "{reason}");
     }
     for reason in [
         "HcsStartComputeSystem failed (HRESULT 0x8007000e)",

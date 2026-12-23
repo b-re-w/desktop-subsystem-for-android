@@ -20,6 +20,7 @@
 use super::{ask_socket, Control};
 use crate::debug::{self, Ask, Words};
 use crate::layout::{Layout, NO_SEQUENCES, PAGE};
+use crate::priority::Level;
 use crate::Start;
 use dsx_kernel::links::{hear, Hearing};
 use dsx_memory::{Peer, Pool, Room, FILE_NUMBERS};
@@ -637,6 +638,15 @@ impl crate::guests::Process for Guest {
 
     fn stop(&self, place: u32) {
         Guest::stop(self, place)
+    }
+
+    fn give_level(&self, level: Level) -> Result<()> {
+        // Its number is no other process's as long as nobody waited for its end.
+        let mut child = locked(&self.child);
+        match child.try_wait()? {
+            Some(_) => Ok(()),
+            None => crate::priority::give(self.pid, level),
+        }
     }
 
     fn own_read(&self, at: u64, guest: u64, into: &mut [u8]) -> Result<()> {

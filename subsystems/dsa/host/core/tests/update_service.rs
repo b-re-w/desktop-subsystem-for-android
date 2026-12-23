@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api::{UserAndroid, UserGuest};
-use dsa_host_core::session::{GuestLauncher, Session, SessionConfig, SessionState};
+use dsa_host_core::session::{Session, SessionConfig, SessionState};
 use dsa_host_core::start_failure::{host_problem_reason, FailureSide};
+use dsa_host_core::test_guest::TestGuest;
 use dsa_host_core::ui_language::UiLanguage;
 use dsa_host_core::update::manifest::{self, FileEntry, ImageEntry, Manifest, FORMAT};
 use dsa_host_core::update::policy::InstalledImage;
@@ -244,7 +245,7 @@ struct StoreLauncher {
     boots: Arc<Mutex<Vec<String>>>,
 }
 
-impl GuestLauncher for StoreLauncher {
+impl TestGuest for StoreLauncher {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         let silent_boot = self.silent
             && self
@@ -517,7 +518,7 @@ struct VmEndsDuringBoot {
     boots: Arc<Mutex<Vec<String>>>,
 }
 
-impl GuestLauncher for VmEndsDuringBoot {
+impl TestGuest for VmEndsDuringBoot {
     fn start(&mut self, _: &BootSecret) -> Result<(), String> {
         let current = self.store.state().map_err(|e| e.to_string())?.current;
         self.boots.lock().unwrap().push(current.version);
@@ -1408,7 +1409,7 @@ struct HostThenSilentGuest {
     refused: bool,
 }
 
-impl GuestLauncher for HostThenSilentGuest {
+impl TestGuest for HostThenSilentGuest {
     fn start(&mut self, _: &BootSecret) -> Result<(), String> {
         self.refused = self.refuse_next.swap(false, Ordering::SeqCst);
         if self.refused {
@@ -1498,7 +1499,7 @@ struct ImageWithoutInitrd {
     starts: Arc<AtomicU32>,
 }
 
-impl GuestLauncher for ImageWithoutInitrd {
+impl TestGuest for ImageWithoutInitrd {
     fn start(&mut self, _: &BootSecret) -> Result<(), String> {
         self.starts.fetch_add(1, Ordering::SeqCst);
         Err(dsa_host_core::start_failure::no_initrd())
@@ -1595,7 +1596,7 @@ struct HostCopy {
     remakes: Arc<AtomicU32>,
 }
 
-impl GuestLauncher for KeyedVerifiedBoot {
+impl TestGuest for KeyedVerifiedBoot {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         use dsa_host_core::verified_boot::{BootImage, CheckedBoot, MappedCopy};
         self.starts.fetch_add(1, Ordering::SeqCst);
@@ -1983,7 +1984,7 @@ struct VirtualizationOff {
     reading: dsa_host_core::host_virtualization::HostVirtualization,
 }
 
-impl GuestLauncher for VirtualizationOff {
+impl TestGuest for VirtualizationOff {
     fn start(&mut self, _: &BootSecret) -> Result<(), String> {
         self.starts.fetch_add(1, Ordering::SeqCst);
         Err(REFUSED_WITHOUT_HYPERVISOR.into())

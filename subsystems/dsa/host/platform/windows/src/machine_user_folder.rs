@@ -84,7 +84,7 @@ pub fn migrate_disks(machine: &MachineRoot, user: &UserRoot, sid: &str) -> Vec<S
         notes.push(format!("{sid}'s disks stay in their folder: {why}"));
         return notes;
     }
-    let disk = AddonDisk::new(machine.user_addon_disk(sid), Format::Vhd);
+    let disk = AddonDisk::of_user(machine.user_addon_disk(sid), Format::Vhd);
     for (old, pending) in [(&old_addons, false), (&old_pending, true)] {
         if let Some(note) = move_addon_disk(old, &disk, pending) {
             notes.push(note);
@@ -241,7 +241,7 @@ mod tests {
         assert!(!user.old_pstore_disk().exists());
         assert!(!machine.user_pstore_disk(&sid).exists());
 
-        let new_addon = AddonDisk::new(machine.user_addon_disk(&sid), Format::Vhd);
+        let new_addon = AddonDisk::of_user(machine.user_addon_disk(&sid), Format::Vhd);
         assert_eq!(new_addon.attached(), [Addon::Gapps]);
         assert_eq!(
             new_addon.prepare_for_boot(),
