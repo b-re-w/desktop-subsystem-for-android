@@ -1192,7 +1192,7 @@ pub struct LaunchAgentStarter {
 impl ServiceStarter for LaunchAgentStarter {
     fn start_service(&self) -> Result<(), String> {
         let socket = default_socket()?;
-        if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+        if dsa_transport::socket_path::connect(&socket).is_ok() {
             return Ok(());
         }
         let uid = dsa_host_unix::socket::current_uid();
@@ -1211,7 +1211,7 @@ impl ServiceStarter for LaunchAgentStarter {
         // bounds that wait.
         let deadline = Instant::now() + self.wait;
         let reached = dsa_host_core::follower::reach_until(&mut starts, deadline, || {
-            std::os::unix::net::UnixStream::connect(&socket).ok()
+            dsa_transport::socket_path::connect(&socket).ok()
         });
         if reached.is_some() {
             return Ok(());

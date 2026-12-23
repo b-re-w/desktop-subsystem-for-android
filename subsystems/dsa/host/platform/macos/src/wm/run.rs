@@ -273,7 +273,7 @@ fn serve_requests(
 /// runs on a thread of its own.
 pub fn run(places: Places, stop: Stop) -> Result<(), String> {
     // One window manager per user: a second one leaves the first in charge.
-    if std::os::unix::net::UnixStream::connect(&places.window_manager).is_ok() {
+    if dsa_transport::socket_path::connect(&places.window_manager).is_ok() {
         log("another window manager is running for this user; this one ends");
         return Ok(());
     }
