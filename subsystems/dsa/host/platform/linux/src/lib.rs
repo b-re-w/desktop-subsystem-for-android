@@ -78,6 +78,8 @@ pub use dsa_host_vm_linux::launcher;
 pub mod memory;
 pub mod monitor_density;
 pub mod monitor_refresh;
+#[cfg(target_os = "linux")]
+pub mod monitors;
 pub use dsa_host_vm_linux::network;
 #[cfg(target_os = "linux")]
 pub mod org_policy;
