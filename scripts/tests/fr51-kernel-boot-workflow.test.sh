@@ -79,5 +79,7 @@ grep -Fq 'kernel_process: {' "$linux_script"
 grep -Fq 'systemd/dsa-hostd.service' "$linux_script"
 grep -Fq 'apparmor/dsa-container' "$linux_script"
 grep -Fq 'dsa start --wait --timeout "$start_timeout"' "$linux_script"
+grep -Fq 'dsa arm-translation install "$addon"' "$linux_script"
+grep -Fq 'scripts/translator/download-package.sh' <<<"$linux"
 if grep -Fq 'crosvm' "$linux_script"; then echo "the Linux boot uses crosvm"; exit 1; fi
 echo "kernel process boot workflow: ok"

@@ -1590,6 +1590,12 @@ jobs:
     if: ${{ !cancelled() && needs.hosted-kernel.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    permissions:
+      contents: read
+      # Finds the Translator build run that has the add-on.
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
     strategy:
       fail-fast: false
       matrix:
@@ -1662,15 +1668,18 @@ jobs:
             test "$try" -lt 3 || exit 1
           done
 
-      - name: Boot Android ${{ matrix.android }} on the kernel process and open an app's window
-        timeout-minutes: 45
+      - name: Download an add-on to install
+        run: .github/scripts/translator/download-package.sh "android${{ matrix.android }}" .scratch/kernel-boot/addon
+
+      - name: Boot Android ${{ matrix.android }} on the kernel process, open an app's window and boot with an add-on
+        timeout-minutes: 60
         run: |
           # Lavapipe is the only Vulkan driver on the runner; naming it keeps it so.
           icd="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)"
           export VK_ICD_FILENAMES="$icd" VK_DRIVER_FILES="$icd"
           bash .github/scripts/kernel-boot/boot-android.sh \
             --kernel .scratch/kernel-boot/kernel/vmlinux --programs .scratch/kernel-boot/programs \
-            --image "$KERNEL_BOOT_IMAGE" --logs .scratch/kernel-boot/logs
+            --image "$KERNEL_BOOT_IMAGE" --addon .scratch/kernel-boot/addon --logs .scratch/kernel-boot/logs
 
       # Also of a boot that passed: the picture of the desktop is among them.
       - name: Keep the kernel's console log, Android's log and the desktop's picture

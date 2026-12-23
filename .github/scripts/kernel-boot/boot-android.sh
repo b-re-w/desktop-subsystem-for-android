@@ -5,7 +5,7 @@
 #
 #   boot-android.sh --kernel <vmlinux> --programs <folder of dsa, dsa-linux-hostd, dsa-kernel,
 #                   dsa-process, dsa-compositor, dsa-gfx and dsa-devices> --image <image folder>
-#                   --logs <folder> [--package <app>] [--start-timeout <seconds>]
+#                   --addon <ARM translation package> --logs <folder> [--package <app>] [--start-timeout <seconds>]
 #
 # The programs, the unit and the AppArmor profile go where the package puts them, and the service is
 # the system's: root with the capabilities of its unit and no others. The kernel runs as this
@@ -14,17 +14,19 @@
 # connected), which the CLI hears from the service, and for Android to say it displayed an app's
 # window, which it writes in its log once the window has drawn. The timeouts are the only bound. Then
 # it reads the kernel's console log and Android's log for what the image needs of the kernel
-# (kernel-lines.tsv), and keeps a picture of the desktop beside them.
+# (kernel-lines.tsv), and keeps a picture of the desktop beside them. Android is then started once
+# more with an add-on installed, whose disk the kernel has to mount.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 packaging="$here/../../../subsystems/dsa/host/platform/linux/packaging"
-kernel="" programs="" image="" logs="" package=com.android.settings start_timeout=1200
+kernel="" programs="" image="" addon="" logs="" package=com.android.settings start_timeout=1200
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --kernel) kernel="$2" ;;
         --programs) programs="$2" ;;
         --image) image="$(cd "$2" && pwd)" ;;
+        --addon) addon="$(cd "$2" && pwd)" ;;
         --logs) mkdir -p "$2"; logs="$(cd "$2" && pwd)" ;;
         --package) package="$2" ;;
         --start-timeout) start_timeout="$2" ;;
@@ -68,29 +70,51 @@ export WAYLAND_DISPLAY=wayland-dsa
 
 dsa() { /usr/lib/dsa/bin/dsa "$@"; }
 problems=()
+with_addon=0
 sudo systemctl start dsa-hostd.service || problems+=("the service did not start")
 /usr/lib/dsa/bin/dsa-compositor > "$logs/compositor.log" 2>&1 &
 started+=($!)
 /usr/lib/dsa/bin/dsa-devices > "$logs/devices.log" 2>&1 &
 started+=($!)
-# Android's log as it comes, from before the boot, so a boot that never completes still leaves its
+# Android's log as it comes, from before each boot, so a boot that never completes still leaves its
 # crash records here.
-/usr/lib/dsa/bin/dsa logcat -b all > "$logs/logcat-stream.txt" 2> "$logs/logcat-stream-errors.txt" &
-started+=($!)
+follow_log() {
+    stream="$logs/$1.txt"
+    /usr/lib/dsa/bin/dsa logcat -b all > "$stream" 2> "$logs/$1-errors.txt" &
+    started+=($!)
+}
+
+# Read as it is written: it ends at the line, or at the time given.
+drew_a_window() {
+    grep -Fq -m1 "Displayed $package/" < <(timeout 180 tail -n +1 -f "$stream") \
+        || problems+=("$package drew no window")
+}
 
 boot() {
     local from=$SECONDS
+    follow_log logcat-stream
     dsa start --wait --timeout "$start_timeout" || { problems+=("Android did not start"); return; }
     echo "Android was Active $((SECONDS - from)) s after the start"
     dsa status || problems+=("dsa status failed")
     dsa launch "$package" || problems+=("$package did not open")
-    # Read as it is written: it ends at the line, or at the time given.
-    grep -Fq -m1 "Displayed $package/" < <(timeout 180 tail -n +1 -f "$logs/logcat-stream.txt") \
-        || problems+=("$package drew no window")
+    drew_a_window
     (cd "$logs" && weston-screenshooter) || echo "no picture of the desktop was taken"
     dsa logcat -d -b all > "$logs/logcat.txt" || problems+=("dsa logcat failed")
 }
+
+boot_with_addon() {
+    # The add-on goes on the user's add-on disk, which the next start attaches.
+    dsa arm-translation install "$addon" || { problems+=("the add-on was not installed"); return; }
+    dsa stop --wait || { problems+=("Android did not stop"); return; }
+    follow_log logcat-stream-addon
+    dsa start --wait --timeout "$start_timeout" \
+        || { problems+=("Android did not start with an add-on"); return; }
+    dsa arm-translation status || problems+=("dsa arm-translation status failed")
+    dsa launch "$package" || problems+=("$package did not open with an add-on")
+    drew_a_window
+}
 if [[ ${#problems[@]} -eq 0 ]]; then boot; fi
+if [[ ${#problems[@]} -eq 0 ]]; then boot_with_addon; with_addon=1; fi
 
 dsa stop --wait || problems+=("Android did not stop")
 kill "${started[@]:1}" 2> /dev/null || true
@@ -108,13 +132,21 @@ else
         if [[ "$kind" == required ]]; then
             grep -Fq -- "$line" "$console" || problems+=("$meaning")
         else
-            for file in "$console" "$logs/logcat.txt" "$logs/logcat-stream.txt"; do
+            for file in "$console" "$logs"/logcat{,-stream,-stream-addon}.txt; do
                 if [[ -f "$file" ]] && grep -Fq -- "$line" "$file"; then
                     problems+=("$meaning: $(basename "$file") says '$line'")
                 fi
             done
         fi
     done < "$here/kernel-lines.tsv"
+    if [[ $with_addon -eq 1 ]]; then
+        # The add-on disk's own partition and the one over the add-on's image are each a mount.
+        mounted="$(cat "$logs"/android-console*.log* \
+            | sed -nE 's/.*erofs:? \(device (addons[0-9]+)\): mounted.*/\1/p' | sort -u)"
+        echo "mounted from the add-on disk: "$mounted
+        [[ "$(grep -c . <<< "$mounted")" -eq 2 ]] \
+            || problems+=("the kernel did not mount the add-on disk's own partition and the add-on's image")
+    fi
     grep -F -e avb -e verity -e cpuset -e bow -e /data "$console" | head -80 || true
 fi
 
