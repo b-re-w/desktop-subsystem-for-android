@@ -119,8 +119,8 @@ pub fn borrow(
     let stream = UnixStream::connect(socket)
         .map_err(|e| format!("cannot reach the service at {}: {e}", socket.display()))?;
     // The device node, with the answer.
-    let mut connection =
-        FdConnection::taking(stream, 1).map_err(|e| format!("cannot use the service's socket: {e}"))?;
+    let mut connection = FdConnection::taking(stream, 1)
+        .map_err(|e| format!("cannot use the service's socket: {e}"))?;
     let hello = dsa_protocol::host_api::local_hello(Role::Client, crate::VERSION);
     dsa_protocol::host_api::client_connect(&mut connection, &hello, ANSWER_TIME)
         .map_err(|e| format!("the service did not take the connection: {e:?}"))?;
