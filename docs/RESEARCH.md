@@ -5140,7 +5140,8 @@ FLO 하나를 띄우면 FLO 자체는 162 MiB인데 DSA 전체는 1,220 MiB가 �
 |  | 커널 | bionic | 런타임 | 프레임워크 | 시스템 서비스 | 샌드박스 |
 | --- | --- | --- | --- | --- | --- | --- |
 | [Mac.apk](https://github.com/kksimp/Mac.apk) | 없음 | 흉내 | OpenJDK (ART 아님) | 흉내 | 흉내 | 없음 |
-| droidsim (Android CLI `apksim`) | 없음 | 확인 못 함 | 진짜 ART | 진짜 | 앱 안에서 흉내 | 확인 못 함 |
+| droidsim (Google Android CLI의 `android apksim`) | 없음 | 확인 못 함 | 진짜 ART | 진짜 | 앱 안에서 흉내 | 확인 못 함 |
+| [apksim](https://apksim.dev/latest/) (`aglose/apksim`, R145) | 없음 | macOS 호출로 바꿈 | JVM(HotSpot, ART 아님) | 진짜(Robolectric) | 앱 안에서 흉내 | `sandbox-exec`(보안 경계 아님) |
 | [Anside](https://github.com/Simpleyyt/Anside) | 커널 호출만 흉내 | 진짜(조금 고침) | 진짜 | 진짜 | 진짜 | 없음 |
 | Waydroid | 진짜(호스트와 공유) | 진짜 | 진짜 | 진짜 | 진짜 | 컨테이너 |
 | 지금 DSA | 진짜(VM 안) | 진짜 | 진짜 | 진짜 | 진짜 | SELinux + VM |
@@ -7190,3 +7191,531 @@ B10은 macOS(Apple silicon)에서 커널을 커널 프로세스로, Android 프�
 **남은 일.** 위의 어느 것도 Mac에서 재지 않았다. 결정 2의 고침과 그 위의 macOS 호스트 코드가 남았다. `/proc/vmallocinfo`로 16 KiB 반올림의 비용, 풀 쪽 사본의 낭비, vkms와 압축 EROFS가 실제로 닿는지를 Mac에서 Android 16과 17 이미지로 확인해 이 항목에 더한다. 4 KiB로 정렬된 앱이 backcompat 모드에서 얼마나 도는지는 Android 16과 17 이미지로 재어 이 항목에 더한다.
 
 출처: [QEMU hvf IPA granule 패치 v5](https://patchew.org/QEMU/20260424000544.9617-1-lucaaamaral@gmail.com/), [applevisor vm.rs](https://docs.rs/crate/applevisor/latest/source/src/vm.rs), [XNU vm_memory_entry.c](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/vm/vm_memory_entry.c), [XNU vm_map.c](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/vm/vm_map.c), [XNU posix_shm.c](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/posix_shm.c), [XNU imm_pinned_control_port.c](https://git.saurik.com/apple/xnu.git/blob/HEAD:/tests/imm_pinned_control_port.c), [Enable 16 KB backcompat option](https://source.android.com/docs/core/architecture/16kb-page-size/16kb-backcompat-option), [Support 16 KB page sizes](https://developer.android.com/guide/practices/page-sizes).
+
+## R145. apksim: 커널도 시스템 서비스도 없는 Android 앱 런타임 (2026-12-21)
+
+[apksim](https://apksim.dev/latest/)(`aglose/apksim`, Apache-2.0)이 앱 하나를 쉬게 두면 70 MB라는 말을 듣고 확인했다. Google Android CLI의 `android apksim`(droidsim, R82)과는 다른 프로젝트다. 근거는 사이트의 문서 다섯 쪽(처음, system-design, limitations, performance, license)이고, 직접 돌려 보지는 않았다.
+
+구조:
+
+- 커널도 VM도 없다. macOS(Apple silicon)의 JVM 프로세스 하나가 앱 하나를 돌린다. Linux는 Docker 안에서 화면 없이 돈다. Windows는 말하지 않는다.
+- DEX를 클래스가 올라올 때 JVM 바이트코드로 바꿔 HotSpot이 돌린다. ART가 아니다.
+- 프레임워크는 Robolectric의 Android 17(API 37) 그대로이고, HWUI, Skia, SQLite도 같은 프로세스에서 돈다.
+- system_server가 없다. 앱 밖의 시스템 서비스는 앱 프로세스 안의 Robolectric 흉내가 받는다. `bindService`는 서비스 객체를 그대로 돌려주므로 binder 프로세스 간 통신도 없다.
+- 앱의 arm64 `.so`는 자체 ELF 로더가 올리고, bionic 호출을 macOS 호출로 바꾼다. 구현하지 않은 함수가 많고 Vulkan, AAudio, OpenSL ES는 `dlopen`이 NULL이다.
+- `android:process`는 무시되고 `sharedUserId`도 무시된다. 다른 앱과 인텐트를 주고받지 않는다.
+- 격리는 `sandbox-exec`다. 사이트 스스로 믿을 수 없는 APK를 막는 보안 경계가 아니라고 말한다.
+- 안 되는 것: WebView(빈 화면), Flutter, 네이티브 EGL과 GLES, 실제 카메라와 마이크, Play 서비스.
+
+메모리 (M4 Pro, `scripts/bench.py`, 다섯 번의 중간값):
+
+| 경우 | 메모리 |
+| --- | --- |
+| 작은 Compose 앱, 쉴 때(힙 정리 뒤) | 약 70 MB |
+| 미리 띄워 둔 대기 JVM | 약 45 MB(앱과 합쳐 113 MB) |
+| 큰 앱(12 MB DEX, SQLite, WebRTC) | 185~245 MB |
+| Linux Docker, 쉴 때 | 약 330 MB |
+
+- "쉴 때"는 정의되어 있지 않다. 앱이 그리기를 멈추고 3초 뒤 쓰지 않는 힙을 OS에 돌려준 다음으로 읽힌다.
+- 70 MB에는 커널, 시스템 서비스, 다른 앱이 없다. Android 시스템 전체를 흉내로 뺀 숫자이므로 DSA의 앱이 없을 때 100 MiB 미만(NFR-1)과 같은 잣대가 아니다.
+
+DSA와 다른 점: DSA는 진짜 커널, ART, system_server, binder를 쓰고 실제 앱 전부를 목표로 하며, 격리는 SELinux, 격리 칸, AppContainer의 세 겹이다. apksim은 앱 UI와 로직을 빨리 시험하는 개발 도구다.
+
+결정: 구조는 가져오지 않는다. 두 가지는 B9 메모리 확인 때 DSA의 ART 설정과 비교한다. 쉬는 앱의 힙을 몇 초 뒤 OS에 돌려주는 정리, 그리고 비트맵 같은 네이티브 할당을 GC에 알려 비트맵이 많은 목록의 최고 메모리를 낮춘 일(2.6~8.5 GB에서 약 0.5 GB)이다.
+
+## R146. iOS 호스트: WebAssembly 호스트를 네이티브 앱의 WKWebView 안에서, 그리고 WebAssembly 경로의 성능과 격리 (2026-12-21)
+
+**질문.** 소유자가 2026-12-21에 iOS 호스트의 모양을 정했다(INTENT D40). 사이드로딩 JIT 판과 원격 모양(R76 2.4)은 하지 않고, WebAssembly 호스트를 App Store의 네이티브 앱 안(WKWebView)에서 돌려 Android 태스크 하나를 앱 하나처럼 보이게 한다. 이 길이 필요한 속도로 서는지, 넘을 수 없는 한계가 무엇인지, 무엇을 만들어야 하는지 묻는다. 같은 날 소유자의 요청으로 브라우저 호스트와 iOS 앱 호스트에 함께 쓰이는 WebAssembly 경로의 성능을 올릴 길(6절)과, WebAssembly를 격리 칸처럼 쓰는 대응(7절)도 찾았다.
+
+**기준과 방법.** 2026-12-21. 기기에서 실행하지 않았고 코드를 쓰지 않았다. 웹 페이지는 WebFetch로 전체를 열거나(App Review Guidelines, WebKit 블로그의 Safari 26과 27 글, WebKit 버그 300538), 검색 결과의 발췌로 읽었다(그 밖). 근거 표시는 R76과 같다: [문서] 공식 문서, 소스, 버그 트래커, [보도] 포럼과 2차 자료, [추론] 읽은 것에서 이끌어 낸 것. 대상 판은 iOS/iPadOS 26.x(Safari 26.0~26.6)와 Safari 27 베타다.
+
+**읽은 것.**
+
+- App Review Guidelines 2.5.2, 2.5.6, 4.7, 4.7.1~4.7.5: https://developer.apple.com/app-store/review/guidelines/ (2026-12-21에 연 판).
+- WebKit 블로그: Safari 26 베타 https://webkit.org/blog/16993/news-from-wwdc25-web-technology-coming-this-fall-in-safari-26-beta/ , Safari 27 베타 https://webkit.org/blog/17967/news-from-wwdc26-webkit-in-safari-27-beta/ , Safari 26.6 https://webkit.org/blog/18178/webkit-features-for-safari-26-6/ , Safari 26.2와 26.4 릴리스 노트(발췌).
+- WebKit 소스 `Source/WebKit/Scripts/process-entitlements.sh`(https://webkit.googlesource.com/WebKit/+/45249b19c12d1b35861209062b2b19bc3a714a9c/Source/WebKit/Scripts/process-entitlements.sh), 변경 r164758(https://trac.webkit.org/r164758), WebKit 버그 184485.
+- WebKit 버그 300538 Memory64(https://bugs.webkit.org/show_bug.cgi?id=300538), 229559 COOP/COEP의 `SharedArrayBuffer`(https://bugs.webkit.org/show_bug.cgi?id=229559), 215407(사용자 정의 스킴의 교차 요청), 279949(꼬리 호출).
+- 수명과 메모리: 보이지 않는 WKWebView의 일시 정지를 설명한 WebKit 버그, Apple 개발자 포럼 64150, 111247(백그라운드 JavaScript), 823061(WebContent jetsam), 795083(iOS 26 사용자 정의 스킴).
+- 성능: Jangda 외 "Not So Fast: Analyzing the Performance of WebAssembly vs. Native Code"(USENIX ATC 2019, https://arxiv.org/abs/1901.09056), CheerpX(https://labs.leaningtech.com/cheerpx , https://labs.leaningtech.com/blog/cx-10), container2wasm(https://medium.com/nttlabs/container2wasm-2dd90a18cc9a), FOSDEM 2025 "Running QEMU inside browser" 슬라이드, caniuse의 relaxed SIMD와 꼬리 호출 쪽, R76의 unkernel, v86, Twoyi Web 기록.
+
+### 1. 왜 Safari와 WKWebView는 JIT를 하는가
+
+- [문서] iOS에서 JIT는 코드 서명 권한 `dynamic-codesigning`이 있는 프로세스만 할 수 있다. WebKit의 `process-entitlements.sh`는 iOS 계열에서 WebContent 프로세스(`com.apple.WebKit.WebContent`)에 이 권한을 준다. r164758(2014)이 웹 프로세스에 처음 넣었다. 이 권한은 Apple이 서명한 시스템 프로세스에 붙고 서드파티 앱에는 주지 않는다.
+- [문서] WKWebView는 페이지를 앱 프로세스가 아니라 따로 뜬 WebContent 프로세스에서 돌린다. 그래서 앱 자신은 JIT를 못 하지만, 앱이 띄운 웹 콘텐츠의 JavaScript와 WebAssembly는 Safari와 같은 시스템 WebContent 프로세스에서 JIT로 돈다. 2.5.6은 웹을 다루는 앱에 WebKit을 쓰라고 하므로 이 길은 규칙 안이다.
+- [추론] WebAssembly의 계층(Safari 26의 제자리 해석기, BBQ, OMG)은 WebContent 안의 JavaScriptCore가 정한다. WKWebView만 다른 설정을 받는다는 기록은 찾지 못했다. 기기에서 계산 시험으로 확인한다. Lockdown 모드에서는 JIT가 꺼진다.
+
+결론: 앱 프로세스에는 JIT가 필요 없다. JIT가 필요한 커널과 게스트 코드의 실행은 모두 WebAssembly이므로 WebContent에서 JIT를 받는다.
+
+### 2. 한계
+
+| 항목 | 찾은 것 | 영향 |
+| --- | --- | --- |
+| `SharedArrayBuffer`, 스레드 | [문서] WebKit 버그 229559가 COOP/COEP에서 `SharedArrayBuffer`를 켰다(해결). [보도] `WKURLSchemeHandler`의 응답 헤더로 `crossOriginIsolated`가 참이 되는지 공식 기록을 찾지 못했다. iOS 26 초기 베타에서 사용자 정의 스킴과 스크립트가 WebContent를 끝내던 문제는 베타 5에서 고쳐졌다(포럼 795083) | 여러 vCPU와 7절의 프로세스마다 Worker의 전제다. 안 되면 앱 안의 루프백 HTTP 서버로 헤더를 준다 [추론] |
+| Memory64와 4 GiB | [문서] WebKit 버그 300538은 2026-12-21에도 `NEW`이고 담당자가 없다. 2026-02-28 댓글은 Memory64가 WebKit에 남은 유일한 5단계 기능이라고 적는다. Safari 27 베타 글에도 없다 | wasm32 메모리 하나는 4 GiB가 상한이다. 7절처럼 프로세스마다 메모리를 나누면 프로세스 하나의 상한이 된다 |
+| JSPI | [문서] Safari 27 베타(WWDC26)에서 들어왔다 | unkernel의 작업 전환 전제다. iOS 앱 호스트의 최저 판은 iOS 27이 된다 [추론] |
+| WebGPU | [문서] Safari 26에서 iOS와 iPadOS에 나왔다. WKWebView에서도 켜지는지는 블로그가 말하지 않는다 | 브라우저의 Vulkan 경로는 WebGPU 위의 실행기로 정했다(INTENT D40) |
+| 저장소 | [추론] WKWebView의 데이터는 앱 컨테이너 안의 `WKWebsiteDataStore`에 남는다. 네이티브 앱이라 `/data`를 앱의 파일로 두고 메시지로 넘기는 길도 있다 | 브라우저 탭처럼 지워질 걱정은 작다 |
+| 메모리(jetsam) | [보도] iPhone 17 Pro(12 GB)에서 WebContent가 `ActiveHard` 2048 MB에서 jetsam으로 끝났다는 보고가 하나 있다(iOS 26.3, 포럼 823061). iPad는 더 넉넉하다고 적는다. 공식 기기별 값은 없다 | 4 GiB보다 먼저 닿는 상한이다. iPhone에서는 Android 전체가 약 2 GB 안에 들어야 한다 |
+| 화면에 없을 때 | [문서] 보이지 않는 WKWebView의 프로세스는 전력 때문에 일시 정지되고, 뷰 계층에 있으며 화면에 일부라도 보여야 멈추지 않는다(WebKit 버그 설명). [보도] 앱이 백그라운드로 가면 몇 초 뒤 JavaScript가 멈춘다(포럼 64150, 111247) | 앱이 보이는 동안 Android가 켜져 있고, 앱이 뒤로 가면 멈춘다. 브라우저 탭을 닫으면 꺼지는 것과 같은 모양이고 Q18의 결정에 맞는다. 돌아올 때 게스트 시계를 호스트 시계에 맞춘다 |
+
+### 3. App Review
+
+- [문서] 2.5.2는 앱의 기능을 더하거나 바꾸는 코드를 내려받아 실행하는 것을 막는다. 4.7은 바이너리에 없는 "HTML5와 JavaScript 미니 앱과 미니 게임"과, PC 에뮬레이터 앱이 게임을 내려받는 것을 허락한다. 4.7.2는 그 소프트웨어에 네이티브 API를 Apple의 허락 없이 내놓지 못하게 하고, 4.7.4는 제공하는 소프트웨어의 목록과 universal link를, 4.7.1은 신고와 차단 수단을 요구한다.
+- [추론] DSA는 Android 시스템 이미지를 WebKit 안에서 돌리고, 사용자가 자기 APK를 넣는다. 가장 가까운 규칙은 "PC 에뮬레이터"다(UTM SE 승인, R76 2.3). 4.7.2 때문에 카메라와 위치는 WebKit의 웹 API(getUserMedia, Geolocation)로 게스트에 잇고, 앱의 네이티브 메시지 다리는 창과 수명 같은 앱 자신의 일에만 쓰는 편이 심사에 안전하다. 승인은 심사 전에 확정할 수 없다.
+
+### 4. 태스크 하나를 앱 하나처럼
+
+- [문서] iPadOS는 `UIScene`마다 창 하나를 준다(R76 2.5, iPadOS 26의 창 모드와 Stage Manager). [추론] Android 태스크마다 `UIScene` 하나를 열고 그 장면이 태스크 하나를 그린다. 장면의 제목과 `NSUserActivity`가 태스크의 이름이다. 장면마다 아이콘은 바꿀 수 없다.
+- [추론] 게스트 커널은 하나여야 하므로 커널은 WebContent 하나에 두고, 다른 장면은 그 화면을 받아 그리기만 한다. 보이지 않는 뷰는 멈추므로(2절) 커널을 가진 뷰를 늘 보이는 장면에 붙여 두는 방법(예: 맨 앞 장면으로 옮겨 붙이기)을 정해야 한다. 이것이 이 길의 가장 큰 설계 일이다.
+- [추론] 홈 화면: App Intents와 App Shortcuts로 Android 앱마다 "열기" 동작을 내놓는다. 홈 화면 아이콘을 앱이 스스로 만들지는 못하고 사용자가 단축어로 둔다. iPhone은 창이 하나라 앱 안의 태스크 전환기가 필요하다.
+
+### 5. 답
+
+- **이 길은 선다.** [추론] 앱은 JIT가 필요 없고, WebAssembly는 Safari와 같은 WebContent에서 JIT로 돈다. 사이드로딩 없이 App Store로 낼 수 있는 길이다.
+- **넘을 수 없는 한계:** wasm32의 4 GiB(WebKit에 Memory64가 없다), iPhone에서 WebContent의 약 2 GB jetsam([보도], 한 건), 앱이 화면에 없으면 Android가 멈춤, 앱 프로세스에서 JIT 불가, 장면마다 아이콘 불가, JSPI 때문에 iOS 27 이상.
+- **만들 것:** WebAssembly 호스트(FR-50) 자체, 그것을 싣는 iOS 앱(WKWebView, COOP/COEP를 주는 로컬 스킴이나 루프백 서버, 데이터 저장), 태스크마다 `UIScene`, 커널을 가진 WebContent 하나와 화면을 나눠 받는 장면들, App Intents로 앱마다 열기, iPhone의 태스크 전환기, 4.7.1과 4.7.4의 목록과 신고 수단.
+- **첫 실험(기기에서):** WKWebView에서 `crossOriginIsolated`, `WebAssembly.Suspending`, WebGPU가 있는지, wasm 계산의 속도가 Safari와 같은지, 메모리를 늘려 jetsam이 오는 값을 iPhone과 iPad에서 잰다.
+
+### 6. WebAssembly 경로의 성능을 올리는 길 (브라우저와 iOS 앱 공통)
+
+#### 6.1 게스트 기계어를 어떻게 돌리나
+
+| 방식 | 예 | 찾은 수치 |
+| --- | --- | --- |
+| 해석 | unkernel의 kwemu(aarch64 사용자 공간을 커널 안에서 해석, R76 3.1) | [보도] 시스템 콜 경로는 빠르다(fork+exit+wait 약 57~60 µs, 네이티브 약 70~73 µs). 순수 계산은 "더 느리다"고만 적고 배수는 없다 |
+| 실행 중 번역(게스트 코드를 wasm 모듈로 만들어 엔진의 JIT에 넘김) | CheerpX/WebVM(해석기와 JIT 두 단, 뜨거운 x86 코드를 새 wasm 모듈로), v86(x86을 실행 중 wasm으로), QEMU-wasm(TCG가 wasm을 만듦, container2wasm의 `--to-js`) | [문서] CheerpX와 v86의 네이티브 대비 공식 배수를 찾지 못했다. [보도] FOSDEM 2025 슬라이드는 QEMU의 wasm 백엔드가 다른 백엔드보다 느리다고 적는다. CheerpX는 32비트 x86만 돈다는 포럼 답이 있다. Blink(blinkenlights)의 wasm 수치는 찾지 못했다 |
+| 미리 번역(빌드 때나 설치 때 한 번) | Twoyi Web(런타임을 wasm으로 컴파일, R76 3.1), 이 절의 제안 | [보도] Twoyi Web은 부팅을 30초에서 1초로 줄였다고 적는다. 계산 속도 수치는 없다 |
+| 비교 기준: 처음부터 wasm으로 컴파일한 코드 | SPEC CPU | [문서] Jangda 외 2019: Chrome에서 평균 1.55배, Firefox에서 1.45배 느리다. 다시 잰 결과는 24개 중 13개가 10% 안이다 |
+
+[추론] 컴파일러가 처음부터 wasm으로 만든 코드가 약 1.5배이고, 번역 경로가 닿을 수 있는 하한이다. 해석은 그보다 훨씬 느리다(배수를 1차 자료로 확인하지 못했다). 계산이 많은 Android 코드(ART가 만든 코드, `.so`)를 해석으로 두면 앱 속도가 서지 않는다.
+
+#### 6.2 Android 코드를 미리 wasm으로
+
+- [추론] Android의 기계어는 세 곳에서 온다. 시스템 이미지(`/system`의 `.so`, 부트 이미지의 ART AOT 코드), 앱의 `.so`, ART가 설치 때(dex2oat) 또는 실행 중(JIT) 만드는 코드다.
+  1. **시스템 이미지:** 빌드 때 arm64 `.so`와 부트 이미지를 wasm 모듈로 번역해 함께 싣는다. 모든 사용자가 같은 것을 받으므로 CI에서 한 번이다.
+  2. **앱의 `.so`:** 설치 때 한 번 번역하고, 컴파일된 모듈을 캐시한다. 다음 실행부터는 번역도 컴파일도 없다.
+  3. **ART:** 가장 큰 지렛대는 dex2oat에 wasm 백엔드를 두어 dex를 바로 wasm으로 만드는 것이다. arm64 기계어를 거쳐 다시 번역하는 것보다 정보(타입, 제어 흐름)가 많이 남는다. ART의 JIT는 끄고 설치 때 AOT로 만든다.
+  4. 남는 것(자기 수정 코드, 미리 번역하지 못한 경로)은 해석기나 실행 중 번역으로 받는다.
+- [추론] 간접 분기와 함수 포인터는 모듈 사이의 `call_indirect`와 테이블로 잇는다. 게스트 주소에서 wasm 함수로 가는 표가 미리 번역의 핵심 일이다.
+
+#### 6.3 필요한 WebAssembly 기능과 엔진의 상태
+
+| 기능 | 왜 | Chrome | Firefox | Safari |
+| --- | --- | --- | --- | --- |
+| SIMD(128비트) | NEON 번역, 코덱, 그래픽 | 있음 | 있음 | 있음 |
+| relaxed SIMD | NEON의 일부(FMA 등)를 빠르게 | 있음 [보도] | 확인하지 못함 | Technology Preview에 들어감, 출시 판 확인 못함 [보도] |
+| 스레드, 공유 메모리, 원자 연산 | 여러 vCPU, `futex`, 7절의 시스템 콜 | 있음(COOP/COEP 필요) | 있음(같음) | 있음(같음, 버그 229559) |
+| Memory64 | 4 GiB 넘는 메모리 | 133 [R76] | 134 [R76] | 없음(버그 300538) |
+| 꼬리 호출 | 번역된 블록 사이를 스택 없이 이음 | 있음 [보도] | 있음 [보도] | 확인하지 못함(2024 버그 279949) |
+| JSPI | 커널의 작업 전환 | 137 [R76] | 153 [R76] | 27 베타 [문서] |
+| 예외 처리(exnref) | 시그널, `longjmp` | 있음 | 있음 | 18.4 [보도] |
+| multi-memory | 7절의 공유 메모리 | 있음 | 있음 | 있음(버그 300538 댓글) [문서] |
+| 분기 힌트 | 번역기가 아는 빈도를 엔진에 넘김 | 확인하지 못함 | 확인하지 못함 | 확인하지 못함 |
+| wasm GC | 엔진 GC. ART의 GC와 맞지 않아 쓰지 않는다 [추론] | 있음 | 있음 | 있음 |
+
+#### 6.4 GPU
+
+- [추론] WebGPU의 컴퓨트 셰이더는 그래픽(Q19) 말고도 코덱 후처리나 ML 연산을 받을 수 있다. Vulkan 경로는 INTENT D40의 결정(WebGPU 위의 실행기)을 따른다.
+
+#### 6.5 먼저 할 것
+
+1. **빌드 때와 설치 때의 미리 번역(6.2)과 컴파일된 모듈 캐시.** 해석 대비 차이가 가장 크고, 세 엔진과 iOS 앱에서 같은 방법이다.
+2. **dex2oat의 wasm 백엔드.** Android 앱 코드 대부분이 dex이므로 앱 속도의 대부분이 여기서 정해진다.
+3. **프로세스마다 Worker와 인스턴스(7절).** 여러 코어와 격리를 함께 준다. WKWebView에서 COOP/COEP가 되는지가 전제다.
+4. **NEON을 wasm SIMD로 번역.** 그다음이 relaxed SIMD다.
+5. 꼬리 호출과 분기 힌트는 엔진 지원이 확인된 뒤에 쓴다.
+
+첫 측정: 같은 C 시험(예: CoreMark)을 (가) 처음부터 wasm으로 컴파일, (나) arm64로 컴파일해 kwemu로 해석, (다) arm64를 미리 wasm으로 번역해 Chrome, Firefox, Safari, iOS의 WKWebView에서 잰다. 세 값의 배수가 위 순서를 확인한다.
+
+### 7. WebAssembly를 격리 칸처럼 쓰기
+
+소유자의 틀(2026-12-21): WebAssembly를 일종의 하이퍼바이저로 본다. D1의 구조에서 WHP와 Hypervisor.framework 격리 칸이 하는 일을 WebAssembly 인스턴스가 맡는다. 진짜 커널(wasm으로 빌드한 커널)이 커널 인스턴스(커널 프로세스 자리)이고, 게스트 프로세스마다 자기 Worker와 인스턴스와 선형 메모리를 가지며, 모든 시스템 콜이 커널 인스턴스로 간다. 아래는 모두 [추론]이며 기능의 존재는 6.3의 근거를 따른다.
+
+| 격리 칸의 일 | WHP/HVF에서 | WebAssembly에서 | 비용 |
+| --- | --- | --- | --- |
+| 메모리 격리 | 2단계 페이지 표. 칸은 붙여 준 메모리만 본다 | 인스턴스의 선형 메모리. 번역된 코드는 자기 메모리 밖을 주소로 가리킬 수 없다(경계 검사, 64비트 엔진은 가드 영역) | 거의 없다. wasm32는 가드 영역으로 검사를 없앤다. Memory64는 명시 검사가 붙는다 |
+| 시스템 콜 잡기 | `syscall`이 칸 밖으로 나간다(VM exit) | 번역기가 `svc #0`을 커널로 가는 호출로 바꾼다. 프로세스 Worker가 공유 메모리의 요청 칸에 쓰고 `Atomics.notify`, 커널 쪽은 `Atomics.wait`나 JSPI로 받는다 | 호출마다 스레드 사이 깨우기 한 번. 수 µs로 본다(측정 전). 같은 Worker 안의 직접 호출로 바꾸면 줄지만 그러면 커널 상태와 프로세스가 같은 스레드에 묶인다 |
+| 페이지 매핑(`mmap`, `mprotect`) | 커널이 칸의 페이지 표를 바꾼다 | 선형 메모리 안에는 페이지 표가 없다. `mmap`은 선형 메모리 안의 범위를 커널이 할당해 주는 것으로, `mprotect`는 번역기가 접근마다 검사하거나(느림) 무시한다 | 쓰기 금지와 실행 금지를 하드웨어로 지킬 수 없다. 프로세스 안의 보호(가드 페이지, W^X)는 번역기의 검사로만 된다 |
+| 프로세스 사이 공유 페이지(binder, memfd, ashmem 자리, 그래픽 버퍼) | 같은 호스트 페이지를 두 칸에 붙인다 | **할 수 없는 것:** 한 선형 메모리의 일부만 다른 인스턴스와 나누기. 우회: (가) 공유 `SharedArrayBuffer` 메모리 하나를 multi-memory의 둘째 메모리로 모든 프로세스에 붙이고 공유 페이지는 거기서만 할당한다. 번역기가 공유 주소 범위의 접근을 둘째 메모리로 보낸다. (나) binder는 커널이 복사한다(진짜 binder도 한 번 복사한다) | (가)는 공유 영역 안에서는 프로세스 사이 격리가 없어진다(공유 페이지를 받은 프로세스만 그 범위를 쓰도록 번역기가 검사해야 한다). 접근마다 범위 판정이 붙는다. (나)는 큰 버퍼에서 복사 비용 |
+| `fork`와 COW | 칸의 페이지 표를 복사하고 쓰기 때 페이지를 나눈다 | 선형 메모리에는 COW가 없다. 우회: 새 Worker와 인스턴스를 만들고 메모리를 통째로 복사한다. Android는 zygote에서 `fork`하므로 이것이 앱 시작 비용이 된다. 더 나은 길은 zygote의 공통 부분(부트 이미지, 프레임워크)을 읽기 전용 공유 메모리에 두고 앱 고유 부분만 복사하는 것이다 | 통째 복사는 zygote 크기(수십~수백 MB)만큼 시간과 메모리. 공유 영역을 쓰면 복사가 줄지만 위의 공유 메모리 규칙을 따른다 |
+| 시그널 | 커널이 칸의 레지스터를 바꿔 처리기로 보낸다 | 번역된 코드가 블록 경계(루프 뒤, 호출 앞)에서 대기 시그널 표시를 확인한다. 동기 시그널(SIGSEGV)은 번역기의 검사가 만든다 | 블록마다 검사 한 번. 무한 루프 안에서도 시그널이 닿게 하려면 루프 뒤 검사가 필요하다 |
+| 타이머, 선점 | 호스트 타이머가 칸을 멈춘다 | Worker를 밖에서 멈출 수 없다. 위 시그널 검사와 같은 지점에서 커널이 정한 시간 조각을 확인한다. 시계는 `performance.now()` | 선점은 협조식이다. 정밀도는 브라우저가 정한다(교차 출처 격리 때 더 정밀) |
+| 호스트 파일 `mmap` | 호스트 파일 페이지를 칸에 붙인다(캐시 하나, D11) | **할 수 없는 것:** 파일을 선형 메모리에 매핑하기. 우회: 커널이 읽어 복사한다. 시스템 이미지는 6.2대로 미리 번역한 모듈과 읽기 전용 공유 메모리로 둔다 | 캐시가 둘이 된다(브라우저의 저장소 캐시와 커널의 페이지 캐시). D11의 "캐시 하나"는 이 호스트에서 서지 않는다 |
+| 메모리 돌려주기 | 페이지를 칸에서 떼고 호스트에 돌려준다 | **할 수 없는 것:** 선형 메모리 줄이기. 우회: 프로세스가 끝나면 인스턴스를 버려 그 메모리를 통째로 돌려준다. 오래 사는 프로세스의 빈 페이지는 돌려줄 수 없다(`memory.discard` 제안은 표준이 아니다) | 쉬는 메모리 목표(D8)는 프로세스를 끝내는 것으로만 맞춘다. Android의 lmkd가 이 역할을 한다 |
+| 커널과 호스트 사이(AppContainer 자리) | 낮은 권한 토큰 | 브라우저 샌드박스와 WebContent 프로세스 샌드박스 | 오히려 강하다 |
+
+정리: 메모리 격리, 시스템 콜 전달, 시그널, 타이머는 번역기가 맡으면 선다. 넘을 수 없는 것은 선형 메모리의 일부 공유, 파일 매핑, 메모리 줄이기 세 가지이고, 공유 메모리 하나(multi-memory)와 복사와 인스턴스 버리기로 우회한다. 그 값은 `fork` 비용(zygote 복사), 공유 영역 안의 격리 약화, 캐시 두 벌이다. 그래서 6.2의 미리 번역은 시스템 이미지를 읽기 전용 공유 메모리에 두는 설계와 함께 해야 `fork`와 메모리가 선다.
+
+### 8. WebGPU에 대응하지 않는 Vulkan 기능과 그 처리 (브라우저 호스트)
+
+게스트는 Vulkan을 낸다(D4). 브라우저 호스트에는 Vulkan이 없으므로, 호스트 쪽에 WebGPU 위의 Vulkan 실행기가 필요하다. iOS 앱 호스트는 9절의 네이티브 경로로 이 문제를 피한다.
+
+**읽은 것.** Android Vulkan Profiles(옛 Android Baseline Profile) 안내 https://developer.android.com/ndk/guides/graphics/android-baseline-profile (2026-12-21에 연 판. AVP 2021, 2022, 2025와 2025년 10월 기준 기기 비율 95.5%, 86.5%, 80.1%), 프로필 원문 `VP_ANDROID_vulkan_profile_2025.json`(KhronosGroup/Vulkan-Profiles, 열지 않았다), WebGPU 명세 https://www.w3.org/TR/webgpu/ (앞 100,000자를 열었다: `GPUFeatureName` 25개, 즉시 데이터 `maxImmediateSize` 기본 64바이트, `maxBindGroups` 기본 4, 단계당 샘플 텍스처 16, 질의는 가림과 타임스탬프뿐), wgpu의 `FeaturesWGPU` 문서(push constant와 바인딩 배열은 네이티브 전용), Unity의 WebGPU 한계 문서(비동기 컴퓨트 없음, wave intrinsics와 Int64 없음). gpuweb 이슈, WGSL 명세 전문, Android 15/16 최소 프로필 원문은 열지 못했다.
+
+| Vulkan 기능 (출처) | WebGPU에 | 처리 | 비용 |
+| --- | --- | --- | --- |
+| SPIR-V 셰이더 | WGSL만 받는다 [문서] | 호스트가 SPIR-V를 WGSL로 바꾼다(naga나 Tint). 파이프라인을 만들 때 한 번, 캐시 | 변환 시간. 아래 셰이더 기능이 막히면 그 파이프라인은 만들 수 없다 [추론] |
+| 셰이더의 포인터 인자, 64비트 정수와 실수, int8 | 없음 [추론, WGSL] | int64는 두 개의 u32로 낮춘다. f64는 낮추지 않는다. 게스트 장치에서 `shaderInt64`, `shaderFloat64`를 끈다 | int64 연산 몇 배. f64 쓰는 앱은 실패하지만 Android 프로필은 f64를 요구하지 않는다 [추론] |
+| int16, float16 (AVP 2022 `shaderInt16`) | `shader-f16` 선택 기능, int16 없음 [문서] | f16은 기능이 있으면 그대로, int16은 32비트로 넓힌다 | 레지스터와 대역폭 손해, 동작은 같다 [추론] |
+| subgroup 연산 | `subgroups` 선택 기능 [문서] | 있으면 대응, 없으면 게스트에 subgroup 속성을 최소로 알린다 | 없음 |
+| specialization constants | WGSL의 `override` [추론] | 대응한다 | 없음 |
+| push constants | 즉시 데이터 64바이트(`maxImmediateSize`) [문서] | 64바이트 안은 그대로, 넘으면 작은 uniform 버퍼로 바꾼다. Vulkan의 최소는 128바이트라 게스트에 128을 알리고 64를 넘는 부분을 버퍼로 | 그리기마다 버퍼 쓰기 한 번 [추론] |
+| 기하 셰이더, 테셀레이션 | 없음 [문서, 명세는 정점, 조각, 컴퓨트만] | 게스트 장치에서 `geometryShader`, `tessellationShader`를 끈다. Android 프로필은 둘을 요구하지 않는다 [추론]. 컴퓨트로 흉내는 가능하나 하지 않는다 | 쓰는 앱(주로 PC 이식 게임)은 다른 경로로 가거나 실패 |
+| descriptor indexing, bindless, update-after-bind | 없음. 바인드 그룹 4개, 단계당 텍스처 16 [문서] | 게스트에 `descriptorIndexing`를 알리지 않고 Vulkan 최소 한도(셋 4, 텍스처 16 근처)를 알린다. 셋은 바인드 그룹으로, 갱신은 그룹 다시 만들기로 | 그룹을 자주 다시 만들면 CPU 비용. 큰 bindless 엔진은 실패 [추론] |
+| 여러 큐, 타임라인 세마포어, 펜스 | 큐 하나, `onSubmittedWorkDone` [문서] | 게스트에는 그래픽 큐 하나만 알린다. 세마포어와 펜스는 큐 하나의 순서와 완료 알림으로 흉내 | 비동기 컴퓨트 겹치기를 잃는다 |
+| host-visible, coherent, 계속 매핑된 메모리 | `mapAsync`로만, 매핑 중에는 GPU가 못 씀 [문서] | 게스트 쪽 메모리는 호스트 복사본(그림자)을 두고, 제출 때 바뀐 범위를 `writeBuffer`로 올린다. 읽기는 제출 뒤 `mapAsync`로 내려 받는다 | 제출마다 복사. gfxstream도 원격에서 같은 일을 한다 [추론] |
+| 외부 메모리(AHardwareBuffer, AVP 2022) | 없음 [추론] | 호스트 실행기 안의 버퍼로 바꿔 같은 프로세스 안에서만 나눈다. 카메라와 동영상 버퍼는 복사 | 큰 프레임마다 복사 |
+| 렌더 패스, 서브패스, 입력 첨부 | 렌더 패스는 있고 서브패스는 없다 [추론] | 서브패스마다 패스 하나로 나누고 입력 첨부는 텍스처 읽기로 | 타일 GPU의 메모리 대역폭 이득을 잃는다 |
+| dynamic rendering, 동적 상태 | 파이프라인에 고정 [추론] | 상태 조합마다 파이프라인을 만들어 캐시 | 처음 그릴 때 끊김, 메모리 |
+| ASTC, ETC2 (AVP 2021) | 선택 기능 [문서] | 있으면 그대로, 없으면(데스크톱 GPU) 업로드 때 CPU나 컴퓨트로 풀어 RGBA로 | 메모리 4~8배, 업로드 시간 [추론] |
+| 깊이 형식, sRGB, 많은 색 형식(AVP 2025) | 대부분 있음, 나머지는 `texture-formats-tier1/2` [문서] | 없는 형식은 게스트에 지원하지 않는다고 알린다 | 없음 |
+| MSAA | 1과 4 [추론] | 게스트에 1, 4만 알린다. `sampleRateShading`(AVP 2021)은 WGSL `@interpolate(sample)`로 [추론] | 없음 |
+| 이방성 필터, 큐브 배열 | 있음 [추론] | 대응 | 없음 |
+| 테두리 색 샘플러 | 없음 [추론] | 셰이더에서 좌표를 검사해 색을 넣는다 | 샘플마다 비교 |
+| 가림 질의, 타임스탬프 | 있음, 타임스탬프는 선택 [문서] | 대응 | 없음 |
+| 파이프라인 통계 질의 | 없음 [문서] | 알리지 않는다 | 없음 |
+| 간접 그리기, multi-draw indirect, draw count | 간접 하나씩, `indirect-first-instance` 선택 [문서] | 여러 그리기는 루프로 나누고, draw count는 최대 수만큼 그리고 컴퓨트로 남는 것을 0으로 | CPU 호출 수 |
+| robustness | WebGPU가 항상 경계 검사 [추론] | 게스트에 `robustBufferAccess`를 알린다 | 이미 포함 |
+| YCbCr 변환(카메라, 동영상) | 없음 [추론] | 셰이더에서 YUV를 RGB로 | 샘플마다 몇 연산 |
+| protected memory | 없음 | 알리지 않는다. DRM 동영상의 보호 경로는 이 호스트에서 서지 않는다 | 보호 콘텐츠 재생 불가 |
+| pipeline cache | 엔진 내부 캐시만 [추론] | 게스트의 캐시 데이터는 받아 두되 쓰지 않는다. 호스트가 WGSL과 파이프라인 설명을 저장소에 캐시 | 첫 실행이 느리다 |
+
+**어떤 앱이 될까 [추론].** Android UI(HWUI와 Skia의 Vulkan 백엔드)와 ANGLE을 거친 GLES 앱은 위의 Android 프로필 기능만 쓰고, 막히는 것은 서브패스와 외부 메모리의 비용뿐이라 동작할 것으로 본다. 흔한 게임 엔진(Unity, Unreal 모바일)은 Android 프로필에 맞추고 기하 셰이더와 bindless 없이도 도는 경로가 있으므로 대부분 동작할 것으로 본다. 안 되는 것: 기하 셰이더나 테셀레이션을 필수로 쓰는 앱, 큰 bindless 엔진, f64 셰이더, 보호 동영상(DRM L1). 비율은 측정 없이는 말할 수 없다. 권고: 브라우저 호스트는 위 표대로 "Android Vulkan Profile 2022 수준까지 대응, 그 밖은 알리지 않기"로 하고, 실행기는 core의 OS 중립 코드로 둔다(INTENT D40, 2026-12-21 소유자 결정).
+
+### 9. iOS: 그래픽은 WebAssembly를 거치지 않는다
+
+iOS 앱은 네이티브이므로 호스트 렌더러를 앱 프로세스에서 네이티브로 돌릴 수 있다. 게스트(WebContent의 wasm)는 Vulkan 스트림을 내보내기만 하고, 앱이 gfxstream 렌더러와 MoltenVK(Vulkan을 Metal 위에서)로 각 태스크의 `UIScene`의 `CAMetalLayer`에 직접 그린다. WebGPU의 빈칸(8절)이 없다.
+
+- **JIT가 필요 없다.** [문서] MoltenVK 사용 안내는 비공개 API를 쓰지 않아 App Store를 포함한 모든 배포 경로와 맞는다고 적는다(https://skia.googlesource.com/external/github.com/KhronosGroup/MoltenVK/+/HEAD/Docs/MoltenVK_Runtime_UserGuide.md). SPIR-V는 실행 중 MSL로 바꾸고, MSL은 Metal의 공개 API가 시스템 컴파일러 서비스로 컴파일한다 [추론]. 셰이더는 앱 프로세스가 만드는 기계어가 아니라 GPU 코드이므로 JIT 권한과 무관하다 [추론]. App Review가 이것을 2.5.2로 보는지는 찾지 못했다. MoltenVK를 쓰는 게임과 에뮬레이터가 App Store에 있다는 것이 간접 근거다 [보도 수준, 개별 확인 안 함].
+- **어려운 곳은 다리다.** Vulkan 스트림과 버퍼가 WebContent 프로세스(앱 밖)에서 앱으로 가야 한다.
+
+| 길 | 찾은 것 | 판단 |
+| --- | --- | --- |
+| `WKScriptMessageHandler`, `WithReply` | [보도] 2015년 측정에서 왕복 약 3~7 ms(iPhone 5~시뮬레이터, blog.persistent.info). [보도] Apple 포럼 830260: ArrayBuffer를 Swift로 바로 넘기는 API가 없고 base64가 흔한 우회이며, Apple의 답은 "지금은 없다" | 큰 데이터에 맞지 않는다. 수명과 창 같은 작은 제어 메시지에만 |
+| `WKURLSchemeHandler` | [문서] 응답 본문은 조금씩 보낼 수 있다. [보도] 2020 WebKit 버그 205685: 사용자 정의 스킴으로 blob 본문을 올리면 UI 프로세스가 죽었다(고쳐졌는지 확인 못함). `fetch`의 `ReadableStream` 업로드 지원은 확인 못함 | 앱에서 게스트 쪽(내려가는 방향)은 된다. 올라가는 방향은 확인이 필요 |
+| 루프백 WebSocket(앱의 Network.framework 리스너) | [추론] 앱이 포그라운드일 때 `127.0.0.1` 리스너는 공개 API로 된다. WebSocket은 이진 프레임을 양방향으로 흘린다. 커널 소켓 복사 두 번 | **권고.** 대역폭은 수 GB/s 단위로 본다(측정 전). gfxstream이 원래 소켓 위의 스트림이라 모양이 맞는다 |
+| WebTransport | [보도] Safari 26.4에 들어왔다(9to5Mac). 로컬 서버에 인증서가 필요하다 [추론] | 루프백에서는 WebSocket보다 나을 것이 없다 |
+| 앱과 WebContent 사이 공유 메모리(IOSurface, XPC) | [추론] WKWebView에는 앱이 WebContent와 메모리를 나누는 공개 API가 없다. WebContent는 시스템이 띄우는 XPC 서비스라 앱이 끼어들 수 없다. 찾은 Apple 문서와 포럼에서 그런 API를 보지 못했다 | 없다고 본다. 복사가 남는다 |
+| 화면을 되돌려 받기 | 필요 없다 | 앱이 자기 창에 직접 그린다. WebContent 쪽에는 화면이 없다 |
+
+- **비용.** [추론] 게스트의 Vulkan 명령 스트림은 보통 프레임당 수백 KB이고, 큰 것은 텍스처와 버퍼 업로드다. 그것들은 소켓으로 한 번 복사된다. 앱이 내려받는 그림자 메모리(8절)는 필요 없고, gfxstream의 원래 원격 규칙을 그대로 쓴다.
+- **브라우저 호스트도 같은 것을?** [추론] 작은 네이티브 도우미(Windows와 macOS와 Linux의 로컬 프로그램)가 루프백 WebSocket으로 같은 렌더러를 돌리면 된다. 하지만 그 도우미를 설치할 수 있는 사용자라면 DSA 네이티브 호스트를 설치하는 편이 낫고, 도우미의 창은 브라우저 밖의 창이 된다. 그래서 브라우저 호스트는 8절(WebGPU)이 기본이고, 도우미는 하지 않는 것을 권한다.
+- **권고:** iOS는 루프백 WebSocket과 앱 안의 gfxstream 렌더러와 MoltenVK. 제어 메시지는 `WKScriptMessageHandlerWithReply`. 이 경로에서는 WebGPU 위의 Vulkan(INTENT D40)이 iOS에 걸리지 않는다.
+
+### 10. wasm을 하이퍼바이저답지 않게: 격리 칸 자리만 wasm에 (소유자의 틀, 2026-12-21)
+
+소유자의 말: "하이퍼바이저처럼 쓴다는 게 VM을 얹어 놓자는 게 아니다. 우리가 하이퍼바이저를 하이퍼바이저답지 않게 쓰는 것처럼 iOS에서는 wasm을 그렇게 쓰면 안 되냐." D1에서 WHP와 Hypervisor.framework는 게스트 프로세스의 코드를 고치지 않고 돌리고 시스템 콜을 잡는 프로세스마다의 칸일 뿐이고, 커널, 메모리, 파일, 장치, 렌더러는 호스트의 보통 코드다. iOS에서 wasm에 같은 자리만 준다: 게스트 프로세스의 코드(wasm으로 번역해 WebContent의 JIT가 돌린다)와 그 시스템 콜을 커널 호출로 바꾸는 일. 커널 프로세스, 파일, 장치, 렌더러는 앱 안의 네이티브 코드(미리 컴파일, JIT 불필요)로 둔다. 시스템 전체를 wasm 안에서 흉내 내지 않는다. 7절의 대응표는 이 자리에서도 그대로 쓰이고, 바뀌는 것은 커널이 어디 있느냐다.
+
+**쟁점.** 칸은 WebContent 프로세스에, 커널과 렌더러는 앱 프로세스에 있다. 복사는 메모리를 두 배로 만들고(쉴 때 100 MiB 미만이 목표, NFR-1), 소유자는 복사를 받아들이지 않는다. 복사 없는 길을 찾았다.
+
+| 물음 | 찾은 것 | 답 |
+| --- | --- | --- |
+| 앱 프로세스 안에서 wasm이나 JS를 JIT할 수 있나 | [보도] JavaScriptCore 프레임워크(`JSContext`)는 앱 프로세스에서 JIT 없이 돈다. Lucid 기술 블로그(2019), dev.to(2020), Apple 포럼 746159의 답이 모두 WKWebView로 옮기라고 한다. 측정은 JIT 없을 때 약 7.5배 느림(한 측정), Lockdown 모드 약 3분의 1. 앱에 주는 JIT 권한은 없다(1절) | **안 된다.** 앱 프로세스에서 게스트 코드를 빠르게 돌릴 길은 없다. 칸은 WebContent에 있어야 한다 |
+| 앱과 WebContent가 메모리를 나눌 수 있나 | [문서] `WKJSScriptingBuffer`(WebKit 버그 307759 "Promote _WKJSBuffer to API", 2026-02 해결)가 Swift가 정의한 버퍼를 WebView의 JS에 보이게 한다. [보도] Apple 포럼 830260의 엔지니어는 JS에서 Swift로 ArrayBuffer를 넘기는 길은 "지금은 없다"고 답했다. 이 버퍼가 복사 없는 공유 메모리인지, 쓰기가 앱에 바로 보이는지, `SharedArrayBuffer`로 wasm 메모리에 붙일 수 있는지는 문서를 찾지 못했다. IOSurface나 XPC로 WebContent와 메모리를 나누는 공개 API는 찾지 못했다 [추론, 없다고 본다] | **열린 물음.** `WKJSScriptingBuffer`가 공유 매핑이면 길이 생긴다. 첫 실험 대상이다 |
+| 커널을 WebContent 안에 둘 수 있나 | [추론] 커널을 wasm으로 빌드해 같은 WebContent에서 돌리면(커널 인스턴스와 프로세스 인스턴스가 같은 `SharedArrayBuffer`와 Atomics로 이어짐, 7절) 시스템 콜, 페이지, binder, `fork`가 모두 한 프로세스 안에 머문다. 이때 커널 코드는 JIT를 받는다 | **된다.** 대신 커널은 앱의 네이티브 코드가 아니라 wasm이다. 소유자가 말한 "커널은 네이티브"와 어긋나지만, 프로세스 경계에서 복사를 없애는 유일한 확인된 길이다 |
+| 그러면 무엇이 경계를 넘나 | [추론] 장치(소리, 카메라, 위치는 4.7.2 때문에 웹 API로 WebContent 안에서 처리 가능, 3절)와 GPU뿐이다. GPU는 9절처럼 네이티브 렌더러가 GPU 메모리(텍스처, 버퍼)를 갖고, 경계를 넘는 것은 명령 스트림과 업로드뿐이다. 업로드된 데이터는 GPU 메모리로 가고 WebContent 쪽 원본은 게스트가 놓으면 사라지므로 상시 두 벌이 아니다 | 경계를 넘는 것은 작은 명령 스트림과 한 번 지나가는 업로드다. 상주 메모리는 두 배가 되지 않는다 |
+| 파일 | [추론] `/data`와 시스템 이미지를 WebContent 쪽 커널이 읽어야 한다. 앱의 파일을 `WKURLSchemeHandler`로 내려 주면 복사다. 시스템 이미지는 미리 번역한 wasm 모듈로 WebKit 캐시에, `/data`는 WebKit 저장소(OPFS)에 두면 경계를 넘지 않는다 | 파일은 WebContent 쪽 저장소에 둔다. D11의 "캐시 하나"는 이 호스트에서는 WebKit 저장소 하나다 |
+
+**주의.** [보도] WebKit 버그 324968(2026-09-23, 한 건, 확인 안 됨)은 iOS 27에서 일반 http로 낸 페이지가 JIT 없이 돈다고 적는다(스칼라 루프 4~5배, 계산 많은 코드 20~60배 느림). 칸의 페이지는 https나 보안 컨텍스트로 인정되는 사용자 정의 스킴으로 내야 한다. 루프백 `http://127.0.0.1`은 피한다(9절의 WebSocket은 `wss`나 사용자 정의 스킴으로 다시 확인해야 한다).
+
+**답.**
+- 된다: wasm은 격리 칸 자리만 맡고(게스트 코드 실행과 시스템 콜 잡기), WebContent의 JIT를 받는다.
+- 안 된다: 앱 프로세스 안의 JIT, 앱과 WebContent 사이의 확인된 공유 메모리.
+- 복사 없는 설계는 둘 중 하나다. (가) `WKJSScriptingBuffer`가 공유 매핑으로 확인되면 커널을 앱의 네이티브 코드로 두고 시스템 콜과 페이지를 그 버퍼로 주고받는다. (나) 아니면 커널을 wasm으로 같은 WebContent에 두고, 경계는 GPU 명령 스트림과 업로드만 넘는다(렌더러는 네이티브, GPU 메모리는 렌더러의 것).
+- 권고: 첫 실험은 `WKJSScriptingBuffer`가 공유 매핑인지(앱이 쓴 값이 JS에 복사 없이 보이는지, 반대 방향은 되는지)다. 결과가 나오기 전까지 설계는 (나)를 기준으로 하고, core의 커널 코드를 네이티브와 wasm 둘 다로 빌드할 수 있게 둔다(D40의 "순서와 무관한 core 설계").
+
+**확인하지 못한 것.** WKWebView의 WebAssembly 계층이 Safari와 같다는 1차 자료, `WKJSScriptingBuffer`의 메모리 의미와 판, 사용자 정의 스킴 응답의 COOP/COEP가 격리를 주는지, WKWebView의 WebGPU, 기기별 jetsam 값, CheerpX·v86·QEMU-wasm·Blink(blinkenlights)의 네이티브 대비 배수, Safari의 relaxed SIMD와 꼬리 호출 출시 판, 세 엔진의 분기 힌트, 7절의 시스템 콜 왕복과 `fork` 비용(측정 전).
+
+### 11. 브라우저에서 WebGPU와 WebGL 말고 GPU로 가는 길이 있는가 (2026-12-21)
+
+**질문.** 소유자는 8절의 빈칸(WebGPU에 없는 Vulkan 기능)을 피할 다른 출구가 있는지 확인만 하라고 했고, 기대하지 않는다고 했다. Chrome, Edge, Firefox, Safari의 웹 페이지가 WebGPU와 WebGL 밖에서 GPU에 닿는 길을 찾았다. 기기에서 실행하지 않았다.
+
+**읽은 것.** WebGPU 명세 https://www.w3.org/TR/webgpu/ (앞 100,000자: `GPUFeatureName` 25개), WebNN 명세 https://www.w3.org/TR/webnn/ (앞 100,000자), Chrome의 Isolated Web Apps 소개 https://developer.chrome.com/docs/iwa/introduction , MDN의 네이티브 메시징 https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Native_messaging . WebCodecs와 WebXR의 명세는 열지 않았다.
+
+| 길 | 판단 | 근거 |
+| --- | --- | --- |
+| WebGPU의 선택 기능 | 같은 API 안의 확장이다. 새 출구가 아니다. 명세의 25개 가운데 `shader-f16`, `subgroups`, `subgroup-size-control`, `clip-distances`, `dual-source-blending`, `primitive-index`, 압축 텍스처 계열(`texture-compression-bc`, `etc2`, `astc`), `texture-formats-tier1/2`, `float32-filterable` 등이 8절의 빈칸 일부(f16, subgroup, ASTC와 ETC2, 형식)를 메운다. 기하 셰이더, 테셀레이션, 바인딩 배열(descriptor indexing), 여러 큐, 서브패스, f64에 해당하는 항목은 없다 | [문서] 명세 |
+| gpuweb의 제안(새 기능과 한도) | 명세에 아직 없는 것은 쓸 수 없다. 8절의 빈칸 가운데 무엇이 제안에 올랐는지는 이슈를 열지 못해 모른다 | [문서] 명세의 목록, 이슈는 확인하지 못함 |
+| WebNN | 신경망 그래프의 연산자만 돌리고, 명세가 사용자 정의 셰이더를 지원하지 않는다고 한다. CPU, GPU, NPU 가운데 장치는 브라우저가 고른다. 그래픽 경로가 되지 못한다 | [문서] |
+| WebCodecs | 영상과 소리의 인코딩과 디코딩을 하드웨어 코덱으로 맡기는 길이다. 그리기와 계산을 받지 못한다. 동영상 코덱은 D5의 별개 경로에서 쓸 수 있다 | [추론] 명세를 열지 않음 |
+| WebXR | 헤드셋에 그리는 길이고 그리기 자체는 WebGL이나 WebGPU로 한다 | [추론] 명세를 열지 않음 |
+| Chrome의 Isolated Web Apps | 서명한 묶음, 엄격한 CSP, Direct Sockets와 Controlled Frame 같은 높은 신뢰의 API가 더해지지만 GPU에 관한 항목은 소개에 없다. 지금은 관리되는 ChromeOS에만 설치된다고 적혀 있다 | [문서] 소개 문서 |
+| 확장의 네이티브 메시징 | 확장이 사용자가 따로 설치한 네이티브 프로그램을 stdio로 불러, 그 프로그램이 GPU를 쓴다. 웹 페이지의 길이 아니라 네이티브 호스트를 까는 길이다. Firefox와 Chrome에서 되고, Safari는 앱 번들 안의 확장 방식이라 다르다 | [문서] MDN, Safari는 [추론] |
+| 로컬 도우미(루프백 WebSocket) | 위와 같다. 설치할 수 있는 사용자는 DSA의 네이티브 호스트를 설치하는 편이 낫다(9절의 판단) | [추론] |
+
+**결론.** [추론] 웹 페이지가 GPU에 닿는 길은 WebGPU와 WebGL뿐이다. 다른 이름의 길(WebNN, WebCodecs, WebXR)은 특정한 일에 한정되고 일반 그리기를 받지 못한다. Isolated Web Apps는 GPU 길을 더하지 않는다. 브라우저를 벗어나는 길은 네이티브 프로그램을 따로 설치하는 것뿐이고, 그것은 브라우저 호스트가 아니다. 그래서 브라우저 호스트는 8절대로 WebGPU 위에서 가고, 빈칸은 호환 처리로 메운다(INTENT D40). 시간이 지나 WebGPU에 기능이 더해지면 8절의 표에서 호환 처리가 줄 뿐 구조는 바뀌지 않는다. 명세의 나머지 30만 자와 gpuweb 이슈는 읽지 않았다.
+
+### 결정
+
+소유자 결정(2026-12-21)은 INTENT D40에 적는다. 이 절은 그 결정이 서는지 확인한 것이다. 6.6의 순서와 7절의 대응은 제안이며, 첫 측정은 WebAssembly 호스트가 브라우저에서 선 뒤에 한다.
+
+## R147. 화면에 없을 때의 iOS 앱 호스트, 그리고 Android 호스트에서 게스트 프로세스마다 호스트 프로세스 (2026-12-21)
+
+**질문.** 소유자가 2026-12-21에 두 가지를 물었다. (1) iOS 앱 호스트(INTENT D40, R146)에서 앱이 화면에 없을 때 WebAssembly 쪽을 백그라운드 서비스처럼 계속 돌릴 수 있는가. (2) Android 호스트에서 게스트 프로세스마다 호스트 프로세스를 둘 수 있는가. Android 앱은 프로세스를 미리 선언해야 한다고 알고 있다.
+
+**기준과 방법.** 2026-12-21. 기기에서 실행하지 않았고 코드를 쓰지 않았다. WebFetch로 연 1차 자료는 WebKit `Source/WebKit/UIProcess/ProcessThrottler.cpp`(main), AOSP `system/sepolicy` `private/untrusted_app_all.te`(main)다. Apple의 `BGContinuedProcessingTask` 문서 페이지는 본문이 열리지 않았다(JavaScript로 그리는 페이지). 그 밖은 알려진 문서의 내용을 적고, 이번에 다시 열지 못한 것은 [보도]나 [추론]으로 낮춰 적는다. 표시: [소스] 코드나 정책 파일, [문서] 공식 문서, [보도] 포럼과 2차 자료와 이번에 다시 열지 못한 문서, [추론] 이 문서의 판단.
+
+### 1부. 화면에 없을 때의 iOS 앱 호스트
+
+#### 1.1 WebContent 프로세스는 언제 멈추는가
+
+- [소스] WebKit의 `ProcessThrottler`는 웹 프로세스마다 활동(activity)을 센다. 전경 활동이 있으면 `Foreground` 단언(assertion), 배경 활동만 있으면 `Background`(설정에 따라 `BackgroundIdleJetsam`), 아무 활동도 없으면 `Suspended`로 가고 그때 단언은 `NearSuspended`다. 활동이 다 끝나면 `PrepareToSuspend`를 보내고 `processSuspensionTimeout`(20초) 안에 준비가 끝나거나 시간이 다 되면 멈춘다.
+- [추론] 즉 WebContent가 백그라운드에서 도는지는 UI 프로세스(우리 앱)가 그 웹 프로세스에 배경 활동을 걸어 주는지와, 앱 자신이 iOS에서 실행 시간을 받는지, 이 둘에 달렸다. 앱이 멈추면 WebKit은 웹 프로세스를 따라 멈춘다. 앱이 살아 있어도 WebKit이 배경 활동을 걸 이유(재생 중인 미디어 등)가 없으면 웹 프로세스는 멈춘다.
+- [보도] WebKit은 웹 페이지가 소리를 재생하는 동안 그 프로세스에 미디어 재생용 배경 활동을 건다고 알려져 있다. 그래서 앱이 `audio` 백그라운드 모드를 가지고 웹 뷰 안에서 소리가 실제로 나는 동안에는 WebContent가 돈다는 보고가 있다. 앱이 네이티브 `AVAudioSession`으로 소리를 내는 경우, 앱 프로세스는 살지만 WebContent에 배경 활동이 걸린다는 기록은 찾지 못했다. 이 둘은 기기에서 확인해야 한다(1.6의 첫 실험).
+- [문서] App Review 2.5.4는 백그라운드 모드를 그 목적(오디오 재생, VoIP, 위치 등)에만 쓰라고 한다. 소리를 내지 않으면서 무음을 재생해 앱을 깨워 두는 것은 이 규칙에 어긋나 거절 사유다.
+
+결론: [추론] "소리가 실제로 나는 동안"만 Android가 계속 돈다. 음악 앱이 재생하는 동안 Android 전체가 돌 수는 있지만, 항상 켜 두는 수단은 아니다. 무음 재생은 쓰지 않는다.
+
+#### 1.2 다른 백그라운드 수단
+
+| 수단 | 주는 것 | WebContent가 도는가 |
+| --- | --- | --- |
+| `BGAppRefreshTask` | [문서] 시스템이 정한 때에 짧게(약 30초) 깨움 | [추론] 앱이 배경 활동을 걸면 그 동안만. 깨우는 때를 앱이 정하지 못한다 |
+| `BGProcessingTask` | [문서] 충전 중, 기기가 쉴 때 몇 분. 시스템이 정한다 | [추론] 같음. 동기화 한 번에는 쓸 수 있으나 상시 실행은 아니다 |
+| `BGContinuedProcessingTask`(iOS 26) | [보도] 사용자가 시작한 일(내보내기 등)을 진행 표시와 함께 백그라운드에서 이어 감. 사용자가 시스템 UI에서 취소할 수 있다 | [추론] "Android를 켜 두기"는 끝나는 일이 아니라 진행률이 없으므로 이 API의 목적에 맞지 않는다. 앱 설치나 백업 같은 개별 일에는 맞는다 |
+| 위치(`location`) | [문서] 위치 갱신을 받는 동안 실행 | [추론] 게스트 앱이 위치를 실제로 쓸 때만 정당하다. 상시 수단으로 쓰면 2.5.4 위반 |
+| VoIP와 PushKit | [문서] VoIP 푸시가 오면 앱을 깨우고 CallKit으로 통화를 바로 알려야 한다(iOS 13부터 강제) | [추론] 게스트의 통화 앱(전화, 메신저 통화)이 전화를 받을 때만 쓸 수 있다. 일반 깨우기로는 못 쓴다 |
+| 무음 푸시(`content-available`) | [문서] 앱을 짧게(약 30초) 깨움. 시스템이 횟수를 조절하고 보장하지 않는다 | [추론] 그 30초 안에 WebContent에 배경 활동을 걸면 게스트가 메시지를 받아 처리할 수 있다. 다만 커널이 멈춰 있다가 깨어나는 것이라 1.4의 재개가 전제다 |
+
+#### 1.3 Android 앱의 알림을 iOS에 넘기기
+
+- [추론] iOS에서 상시 실행이 없으므로, 게스트 앱이 스스로 서버에 붙어 알림을 기다리는 모양은 화면에 없을 때 동작하지 않는다. 알림은 서버 쪽에서 APNs로 와야 한다.
+- [문서] 이 프로젝트는 Google Play 서비스를 싣지 않는다(INTENT §2). 그래서 게스트 앱의 FCM은 기본으로 없다. 게스트의 푸시 길은 두 가지다.
+  1. **UnifiedPush.** [보도] UnifiedPush는 앱이 "배포자(distributor)"에게 엔드포인트 URL을 받아 자기 서버에 알리고, 서버가 그 URL로 메시지를 보내는 열린 규약이다. 배포자를 DSA가 맡으면(게스트의 배포자 앱이 호스트에 엔드포인트를 묻는다) 엔드포인트는 DSA의 중계 서버를 가리키고, 중계는 APNs로 iOS 앱에 보낸다. iOS가 알림을 보이고, 사용자가 누르면 앱이 열리며 Android가 재개되어 메시지를 게스트 앱에 넘긴다.
+  2. **사용자가 microG 등을 직접 넣은 경우.** FCM 메시지는 Google 서버에서 기기로 온다. 기기의 연결이 끊기면 받지 못하므로, iOS에서는 그 연결을 대신 쥔 중계가 필요하다. 이것은 사용자의 Google 계정 자격을 중계에 두는 일이라 프로젝트가 기본으로 하지 않는다 [추론].
+- [추론] 알림을 iOS가 표시하려면 APNs 메시지 자체에 제목과 본문이 있거나, Notification Service Extension이 받은 뒤 고쳐 써야 한다. 확장은 WebContent를 띄울 수 없고 메모리가 작아서(수십 MB로 알려짐 [보도]) Android를 돌리지 못한다. 그래서 중계가 보내는 것은 "이 앱에 메시지가 왔다"와, UnifiedPush 메시지가 암호화되어 있으면(Web Push 암호화) 확장이 열 수 있는 일반 문구다. 실제 내용은 앱을 열어 Android가 처리한 뒤 게스트의 알림으로 다시 보인다.
+- [추론] 중계 서버는 프로젝트가 운영하거나 사용자가 스스로 띄운다. APNs 키는 앱 개발자(배포자)의 것이므로, 다른 사람이 띄운 중계는 같은 앱으로 보낼 수 없다. 이것은 운영 결정이라 PROJECT에 묻는다.
+
+#### 1.4 멈춤과 재개, 그리고 iOS가 죽였을 때
+
+- [추론] 앱이 뒤로 가면 WebContent는 메모리를 쥔 채 멈춘다(1.1). 다시 앞으로 오면 그대로 이어서 돈다. 게스트 커널은 멈춘 동안 시간이 흐른 것을 시계(`performance.now()`, 벽시계)로 알아 타이머를 한꺼번에 처리한다. 이것은 Android 입장에서 기기가 깊은 잠에서 깬 것과 같다.
+- [보도] iOS는 메모리가 부족하면 멈춘 프로세스부터 jetsam으로 끝낸다. 웹 프로세스가 끝나면 WKWebView는 `webViewWebContentProcessDidTerminate`를 부른다. 이때 Android는 전원이 꺼진 것과 같다.
+- 스냅숏은 쓰지 않는다(INTENT D7, 소유자 결정). 그래서 다음 실행이 빠르려면 다시 부팅할 때 다시 하지 않아도 되는 것을 파일로 남긴다.
+  - `/data`는 원래 영속이다. 앱의 데이터, 설치된 앱, 설정이 남는다.
+  - 미리 번역한 wasm 모듈과 엔진이 컴파일한 결과(R146 6.2, 6.5)를 캐시로 남긴다. 부팅 시간의 큰 몫이 컴파일이므로 이것이 가장 큰 차이다 [추론].
+  - ART의 부트 이미지와 앱의 AOT 결과(dex2oat 산출물)는 `/data/dalvik-cache`나 시스템 이미지에 있어 이미 남는다.
+  - 열려 있던 태스크의 목록(어느 Android 앱의 어느 화면이었는지)을 호스트가 적어 두고, 재시작 뒤 그 앱을 다시 연다. 앱의 화면 상태는 Android의 `onSaveInstanceState`와 최근 작업 저장(`/data/system_ce/0/recent_tasks`)이 이미 맡는다.
+- [추론] 깨끗하게 끝내는 순간이 없다는 점이 핵심이다. jetsam은 알림 없이 온다. 그래서 파일 시스템이 언제 끊겨도 깨지지 않아야 한다(ext4 저널, 쓰기 순서). 앱이 뒤로 갈 때(`sceneDidEnterBackground`) 커널에 `sync`를 한 번 시키는 것은 이벤트에 붙은 한 번의 비용이라 넣는다.
+
+#### 1.5 1부의 답과 권장
+
+- **WebAssembly 쪽만 백그라운드 서비스로 두는 길은 없다.** [추론] WebContent의 실행은 앱의 실행 시간과 WebKit의 배경 활동에 묶여 있고, 앱이 상시 실행을 받는 정당한 수단이 iOS에 없다. 소리, 위치, 통화처럼 실제로 쓰는 동안만 돈다.
+- **권장.** (가) 화면에 없을 때 Android는 멈춘다고 정한다(D40의 "앱의 수명이 호스트의 수명"과 같은 말). (나) 게스트 앱이 소리를 재생하는 동안은 `audio` 모드로 계속 돈다. 소리는 웹 뷰 안에서(Web Audio) 내어 WebKit이 배경 활동을 걸게 한다. (다) 알림은 UnifiedPush 배포자와 APNs 중계로 받는다. 누르면 앱이 열리고 Android가 재개되어 메시지를 처리한다. 무음 푸시로 짧게 깨워 처리하는 것은 덤이다. (라) jetsam 뒤의 빠른 재시작은 `/data`, 컴파일된 모듈 캐시, 열린 태스크 목록으로 한다.
+- **결정이 필요한 것.** APNs 중계를 누가 운영하는가(프로젝트, 사용자). PROJECT에 질문으로 남긴다.
+
+#### 1.6 첫 실험(기기에서)
+
+1. WKWebView 안에서 Web Audio로 소리를 내는 동안 앱을 뒤로 보내고 wasm 계산이 이어지는지 잰다. 네이티브 `AVAudioSession`만 쓸 때도 같이 잰다.
+2. 무음 푸시로 깨운 30초 동안 WebContent가 다시 도는지 잰다.
+3. 멈춘 WebContent가 몇 시간 뒤에도 남는지, 다른 큰 앱을 열면 언제 끝나는지 iPhone과 iPad에서 잰다.
+
+### 2부. Android 호스트에서 게스트 프로세스마다 호스트 프로세스
+
+#### 2.1 Linux 호스트가 지금 하는 것
+
+[소스] `dsx/process/contain.linux.rs`, `guest.linux.rs`, `dsx/syscall/trap.linux.rs`, `pass.linux.rs`(upstream/develop, 2026-12-21).
+
+- 커널 프로세스와 그것이 띄우는 모든 게스트 프로세스를 한 컨테이너에 넣는다. 컨테이너는 사용자 네임스페이스(권한 없이 사용자 자신), 마운트 네임스페이스(빈 루트에 필요한 것만), PID 네임스페이스, 네트워크 네임스페이스(추상 Unix 소켓을 호스트와 떼기)를 만들고, Landlock과 seccomp 허용 목록을 건다. 호스트 네트워크는 컨테이너의 첫 프로세스가 호스트 네트워크 네임스페이스에서 소켓을 만들어 건네는 방식이다.
+- 게스트 프로세스는 호스트 프로세스 하나다. 정적으로 링크한 위치 무관 프로그램이 자기를 `[host]` 영역으로 옮기고, 그 밖의 주소를 모두 게스트에 내준다. 게스트 코드는 이 프로세스에서 게스트 주소 그대로 돈다.
+- 모든 스레드에 seccomp 필터가 있다. 통과 목록에 있는 호출은 호스트 커널이 바로 하고, 나머지는 SIGSYS(`SECCOMP_RET_TRAP`)를 내어 스레드 자신의 시그널 처리기가 게스트 커널에 채널로 보낸다. `PR_SET_NO_NEW_PRIVS`를 먼저 켠다. 게스트가 자기 seccomp를 더하거나 디버거가 붙으면 좁히는 필터를 하나 더 건다.
+
+#### 2.2 일반 앱(Play 설치, 루트 없음)이 Android 15/16/17에서 할 수 있는 것
+
+| 항목 | 찾은 것 | 이 구조에 주는 뜻 |
+| --- | --- | --- |
+| `android:process`, `isolatedProcess` | [문서] 앱의 구성 요소(서비스, 액티비티)를 매니페스트에 적은 이름의 프로세스에서 띄운다. 프로세스는 Zygote에서 나온 Java 프로세스다. `isolatedProcess`는 따로 된 uid와 좁은 SELinux 도메인(`isolated_app`)을 준다. 선언은 정적이지만 이름 수의 상한은 문서에 없다 | 소유자가 아는 대로 미리 선언해야 한다. 다만 아래의 `fork`로 선언 없이 자식을 만들 수 있으므로 이것이 유일한 길은 아니다 |
+| `fork`와 `exec` | [소스] `untrusted_app_all.te`는 앱 데이터 파일(`app_data_file`)에 `execute`(실행 가능 매핑)는 주지만 `execute_no_trans`(그 파일을 `execve`)는 주지 않는다. [문서] targetSdk 29부터 앱 홈 디렉터리의 파일을 `exec`하지 못한다(W^X). [보도] APK의 `nativeLibraryDir`(설치 때 풀린 `.so`)은 `exec`할 수 있어, Termux 등은 실행 파일을 `lib*.so` 이름으로 APK에 넣는다 | 게스트 프로세스의 호스트 프로그램(2.1의 정적 프로그램)을 APK의 `lib/` 안에 `libdsaguest.so`로 실어 `exec`하면 된다. `fork` 자체는 막혀 있지 않다 |
+| 팬텀 프로세스 킬러 | [보도] Android 12부터 시스템은 앱이 `fork`한 프로세스(팬텀)를 세어 모든 앱 합계 32개를 넘으면 죽이고, CPU를 많이 쓰는 것도 죽인다. Android 12L/13에서는 `device_config`의 `max_phantom_processes`로, Android 14부터는 개발자 옵션 "자식 프로세스 제한 사용 중지"와 `settings put global settings_enable_monitor_phantom_procs false`로 끌 수 있다. 둘 다 adb나 개발자 옵션이 필요하다 | **결정적 제약.** Android의 게스트 프로세스는 부팅 직후에도 수십 개(init, 데몬, system_server, 앱들)다. 일반 사용자 기기에서는 32개를 넘으면 시스템이 죽인다 |
+| cgroup | [추론] 앱은 자기 cgroup을 만들거나 옮기지 못한다(시스템이 uid와 pid로 관리) | 게스트 프로세스의 CPU와 메모리 몫은 게스트 커널의 스케줄러가 판단하고, 호스트 쪽 cgroup은 쓰지 않는다 |
+| seccomp | [보도] `PR_SET_NO_NEW_PRIVS`와 `seccomp(SECCOMP_SET_MODE_FILTER)`는 앱이 자기 프로세스에 더할 수 있다(Zygote의 앱 필터 위에 쌓인다). `SECCOMP_RET_TRAP`과 SIGSYS 처리기는 앱에서 쓰인다(예: 일부 샌드박스 라이브러리). `SECCOMP_RET_USER_NOTIF`(`SECCOMP_FILTER_FLAG_NEW_LISTENER`)를 앱 도메인에서 쓴 기록은 찾지 못했다 | 2.1의 트랩(SIGSYS)은 그대로 선다 [추론]. 다만 Zygote의 앱 필터가 막는 호출은 호스트로 통과시킬 수 없고 늘 게스트 커널로 가야 한다(통과 목록을 Android 호스트에서 다시 잰다) |
+| 사용자 네임스페이스 | [소스] `untrusted_app_all.te`에 `cap_userns`나 `user_namespace` 허용이 없다. [추론] SELinux가 앱의 `unshare(CLONE_NEWUSER)`를 막는다 | 마운트, PID, 네트워크 네임스페이스도 만들 수 없다. 2.1의 컨테이너는 Android 앱 안에서 서지 않는다 |
+| Landlock | [보도] Android 커널 설정에 따라 다르고, 앱이 쓸 수 있는지 확인하지 못했다 | 기대하지 않는다 |
+| `ptrace` | [소스] `allow untrusted_app_all self:process ptrace;`. 같은 도메인의 자기 프로세스에 붙을 수 있다 | 트랩의 대안이 되지만 느리다. 필요 없다 |
+| `memfd_create` | [보도] 앱에서 쓸 수 있다(ashmem 대신 권장). 이번에 정책에서 확인하지 못했다 | 게스트 프로세스 사이와 커널과의 공유 페이지에 쓴다(D2의 memfd) |
+| binderfs | [추론] 앱이 마운트할 수 없다. 게스트 binder는 게스트 커널이 맡으므로(D5, D1) 필요도 없다 | 영향 없음 |
+| AVF/pKVM | [소스] R76: `MANAGE_VIRTUAL_MACHINE`은 `signature|preinstalled|development`, `USE_CUSTOM_VIRTUAL_MACHINE`은 `signature|development` | 일반 앱은 쓸 수 없다. 새 구조에는 VM도 없다(D1) |
+
+#### 2.3 Termux와 비슷한 앱
+
+- [보도] Termux는 셸과 그 자식들을 `fork`와 `exec`로 띄운다. 실행 파일을 targetSdk 28로 묶어 앱 데이터에서 `exec`하던 것을 Play 판에서는 못 하게 되어, `nativeLibraryDir` 방식으로 옮기는 작업이 있었다. Android 12 이후 팬텀 프로세스 킬러 때문에 "process completed (signal 9)"로 끝나는 보고가 많고, Termux 문서는 adb로 위 설정을 끄라고 안내한다.
+- [보도] UserLAnd, AnLinux 등은 PRoot(`ptrace`로 시스템 콜을 바꾸는 사용자 공간 도구)로 Linux 배포판을 띄운다. 프로세스마다 호스트 프로세스이므로 같은 32개 제한을 받는다.
+- [추론] 즉 "게스트 프로세스마다 호스트 프로세스"는 Android에서 기술적으로는 되지만, 시스템이 프로세스 수를 세어 죽이는 정책 때문에 일반 사용자 기기에서 기본 동작으로 둘 수 없다.
+
+#### 2.4 Linux 호스트의 격리 중 Android 앱 안에서 서는 것과 서지 않는 것
+
+| Linux 호스트의 것 | Android 앱 안에서 | 대신할 것 |
+| --- | --- | --- |
+| 프로세스마다 호스트 프로세스 | 기술적으로 됨, 32개 정책에 걸림 | 아래 2.5 |
+| 정적 프로그램이 `[host]`로 옮기고 게스트 주소를 내줌 | 됨 [추론]. `nativeLibraryDir`에서 `exec`한 정적 프로그램은 같은 일을 한다. 단 Android의 `mmap_min_addr`, 앱 SELinux의 `execmem`(실행 가능 익명 메모리) 허용 여부를 확인해야 한다 | 게스트 코드를 실행 가능하게 매핑하는 것이 앱 도메인에서 허용되는지 첫 실험 |
+| seccomp 필터와 SIGSYS 트랩 | 됨 [보도] | Zygote 필터와 겹치는 호출은 통과 목록에서 뺀다 |
+| 사용자, 마운트, PID, 네트워크 네임스페이스 | 안 됨(SELinux) | 격리의 바깥 층은 Android의 앱 샌드박스(앱 uid, `untrusted_app` 도메인)가 맡는다. 이것이 Windows의 AppContainer 자리다. 파일은 앱의 데이터 디렉터리만 보이고, 네트워크는 앱의 `INTERNET` 권한대로다 |
+| Landlock | 확인 못 함 | 필요 없다. 앱 샌드박스가 같은 일을 한다 |
+| 호스트 네트워크 소켓을 첫 프로세스가 만들어 건넴 | 필요 없다 | 앱 프로세스가 곧 호스트 네트워크에 있다 |
+| 게스트 프로세스와 커널 사이의 격리 | seccomp 트랩이 게스트 코드의 호출을 모두 잡으므로 유지된다 | 같은 프로세스 모델이면(2.5의 나) 게스트 프로세스끼리는 주소 공간을 공유하므로 이 격리가 약해진다 |
+
+#### 2.5 모델: 프로세스마다인가, 하나로 합치는가
+
+- **(가) 프로세스마다 호스트 프로세스.** Linux 호스트와 같은 모양이고 격리가 가장 강하다. 팬텀 프로세스 킬러 때문에, 사용자가 adb나 개발자 옵션으로 제한을 끈 기기에서만 안정적이다 [추론].
+- **(나) 모든 게스트 프로세스를 호스트 프로세스 하나(또는 몇 개)에.** iOS(R146 7절)와 같은 쪽이다. 게스트 프로세스마다 주소 공간이 따로 필요하므로, 한 호스트 프로세스에서는 게스트 주소를 겹쳐 둘 수 없다. 프로세스마다 다른 주소 범위에 두면 게스트의 고정 주소(`MAP_FIXED`, 실행 파일의 고정 위치)와 맞지 않는다. 이것은 R146의 wasm 경로처럼 번역기나 해석기가 주소를 바꾸는 모양이 되어 네이티브 실행의 이점을 잃는다 [추론].
+- **(다) 선언한 프로세스 풀.** 매니페스트에 `android:process`로 서비스 N개를 선언해 두고, 게스트 프로세스마다 그 하나를 쓴다. 이 프로세스들은 시스템이 아는 앱 프로세스라 팬텀으로 세지 않는다 [보도: 팬텀은 앱이 직접 `fork`한 것만 센다]. 그러나 N은 매니페스트에 고정되고, 프로세스는 Zygote에서 ART와 함께 뜨므로 2.1의 "게스트 주소를 모두 내준다"를 할 수 없다(ART가 이미 주소를 쥐고 있다). 각 서비스 프로세스가 2.2의 정적 프로그램을 하나씩 `fork`하면 다시 팬텀이 된다. 다만 팬텀 수는 앱 프로세스마다 세는 것이 아니라 합계 32이므로 풀로 우회되지 않는다 [추론].
+
+**권장.** [추론]
+1. 기본은 (가)를 쓰되, 게스트 프로세스 수를 32개 아래에 묶는 것을 목표로 하지 않는다. Android는 부팅만으로도 그 수를 넘는다.
+2. 그래서 Android 호스트는 두 모드를 갖는다. 팬텀 제한이 꺼진 기기(호스트 앱이 `settings_enable_monitor_phantom_procs`를 읽어 확인한다)에서는 (가). 꺼지지 않은 기기에서는 (나), 즉 iOS와 같은 한 프로세스 모양으로 내려간다. (나)의 실행기는 R146의 WebAssembly 경로를 그대로 쓰는 것이 가장 싸다(Android 호스트 앱이 WebView나 내장 wasm 엔진으로 같은 wasm 커널과 게스트를 돌린다). 그러면 core의 모양은 호스트마다 갈리지 않는다(D13, D40의 "순서가 설계를 바꾸지 않는다").
+3. 첫 실험에서 Android 15/16/17 기기에 `nativeLibraryDir`의 정적 프로그램을 `exec`하고, 게스트 주소를 실행 가능하게 매핑하고, seccomp `RET_TRAP` 필터를 걸어 SIGSYS를 받는 것까지 잰다. 팬텀 제한을 켠 채 33개를 띄워 죽는 것도 확인한다.
+4. 사용자에게 adb 설정을 요구하는 것을 기본 경로로 두는 것은 "앱이 기다리지 않고 열린다"와 쉬운 설치(INTENT의 목표)에 어긋난다. (가)를 기본으로 할지는 소유자가 정한다. PROJECT에 질문으로 남긴다.
+
+### 남은 질문(소유자)
+
+- iOS: APNs 중계를 프로젝트가 운영하는가.
+- Android: 팬텀 제한이 켜진 기기에서 (나)로 내려가는 것을 받아들이는가, 아니면 (가)만 지원하고 설치 안내에서 제한을 끄게 하는가.
+
+## R148. iOS 호스트에서 중계 서버 없이 알림을 받는 길 (2026-12-21)
+
+**질문.** R147 1부는 게스트의 UnifiedPush 배포자가 DSA의 중계 서버를 가리키고 그 서버가 APNs로 보내는 길을 권했다. 소유자는 2026-12-21에 이를 물렸다: 중계 서버는 사용자마다(또는 프로젝트가 사용자마다) 운영해야 하므로 받아들이지 않는다. 앱이 화면에 없을 때(Android는 WKWebView의 WebContent 안에서 돌고, 앱이 화면을 떠난 몇 초 뒤 멈춘다) 사용자별, 프로젝트 운영 중계 없이 Android 앱의 알림이 사용자에게 닿는 다른 길을 찾는다.
+
+**기준과 방법.** 2026-12-21. 기기에서 실행하지 않았고 코드를 쓰지 않았다. WebFetch로 연 자료는 아래와 같다. 근거의 종류를 표시한다: [문서] 공식 문서나 프로젝트 문서의 본문을 직접 읽음, [보도] 포럼, 블로그, 보도, 또는 열린 페이지가 제목뿐이라 도구가 일반 지식으로 채운 것(원문 확인이 남음), [추론] 위에서 이끈 것.
+
+- 열려서 본문을 읽은 것: WebKit 블로그 "Web Push for Web Apps on iOS and iPadOS", Apple 개발자 포럼 스레드 760767, ntfy 문서(`config`, `privacy`, `terms`, `faq`), UnifiedPush의 `users/distributors`, `users/faq`, `developers/spec/definitions`, Firebase의 iOS 클라이언트 문서, Sygnal의 GitHub 저장소.
+- 본문이 열리지 않은 것(제목만 받아 도구가 일반 지식으로 채움): Apple의 `wkwebview`, `scheduling-a-notification-locally-from-your-app`, `setting-up-a-remote-notification-server`, ActivityKit 푸시, Notification Service Extension, `BGAppRefreshTask`, AlarmKit, `sending-web-push-notifications-in-web-apps-and-browsers` 문서. 이들의 수치(대기 중 로컬 알림 64개, 약 30초, 확장의 메모리 한도 등)는 [보도]로 둔다. 기기 실험(6절)에서 확인한다.
+- 열리지 않았거나 답이 없던 것: microG의 Cloud Messaging 설명(위키 첫 페이지에 없음), autopush-rs의 APNs 다리 여부(README에 없음), UnifiedPush 사양의 Web Push 암호화와 VAPID 쓰임(정의 페이지에 없음).
+
+### 1. 왜 서버가 필요한가: APNs의 구조
+
+- [문서] APNs로 보내는 쪽(provider)은 앱 개발자 팀의 인증 키(.p8)와 팀 ID로 서명하고, 대상은 앱의 번들 ID(topic)다. Sygnal의 설정(`keyfile`, `key_id`, `team_id`, `topic`)이 이 구조를 그대로 보여 준다.
+- [보도] 다른 팀의 번들 ID로는 보낼 수 없고, 기기 토큰은 그 기기의 그 앱에만 발급된다.
+- [추론] 그러므로 "DSA의 iOS 앱"에 APNs로 닿게 하는 모든 길에는 DSA 팀의 키를 쥔 서버가 어딘가에 있다. 그 서버가 Apple의 것이냐, Google의 것이냐, 프로젝트의 것이냐가 갈림이다. 사용자마다 또는 프로젝트가 사용자마다 운영하는 서버만 소유자가 거부했다. 그래서 키를 Apple이나 이미 있는 공용 서비스가 쥐는 길을 먼저 본다. Element(Sygnal), Signal, Home Assistant 같은 iOS 앱도 모두 자기 팀의 키를 쥔 서버를 운영한다 [추론].
+
+### 2. 길별 조사
+
+#### 2.1 Web Push: Apple이 키를 쥐고 있는 유일한 길
+
+- [문서] WebKit 블로그: iOS와 iPadOS 16.4부터 "홈 화면에 추가한 웹 앱"이 Web Push를 쓸 수 있다. 허가 요청은 사용자의 직접 동작(버튼 누름)에 이어서만 가능하다. "Web Push는 모든 Apple 기기의 네이티브 푸시와 같은 APNs를 쓴다." Apple 개발자 프로그램 가입이 필요 없다. 서버는 `*.push.apple.com`을 허용해야 한다.
+- [문서] Apple 개발자 포럼 스레드 760767: DTS 엔지니어의 채택된 답은 "Web Push 알림은 WKWebView가 있는 앱에서는 동작하지 않는다. 그 앱은 네이티브 푸시는 쓸 수 있다." Service Worker 자체는 WKWebView에서 동작한다고 한다. 이유는 답하지 않았다.
+- [추론] 그러므로 D40의 네이티브 앱 안의 WKWebView(Android가 도는 곳)는 Web Push를 받을 수 없다. 사용자가 쓰는 앱이 네이티브 앱이라는 점은 바뀌지 않는다.
+- [보도] Web Push의 엔드포인트는 Apple의 푸시 서비스(`web.push.apple.com`)에 있고, 서버는 VAPID 키로 서명한다. 즉 보내는 쪽 서버가 엔드포인트와 구독 키만 알면 보낼 수 있고, DSA 팀의 키가 필요 없다. 페이로드는 RFC 8291로 구독자의 키로 암호화되므로 Apple은 내용을 읽지 못한다 [추론]. `userVisibleOnly: true`라서 푸시마다 보이는 알림을 내야 한다 [보도].
+- [추론] 따라서 **호스트의 옆에 "홈 화면 웹 앱"(PWA) 하나를 두는** 변형이 중계 서버 없이 되는 유일한 Apple 쪽 길이다.
+  1. 정적 파일만 있는 PWA(Service Worker 포함)를 정적 호스팅(예: 저장소의 Pages)에 둔다. 상태도 계정도 없으므로 "운영하는 중계"가 아니다. 호스팅이 끊겨도 이미 설치된 PWA는 캐시로 돈다 [추론].
+  2. 사용자가 PWA를 홈 화면에 추가하고 버튼을 눌러 구독한다. Apple이 엔드포인트와 키를 준다.
+  3. 구독 정보(엔드포인트, `p256dh`, `auth`)를 네이티브 DSA 앱으로 넘긴다. 같은 기기의 다른 앱이라 저장소를 공유하지 않으므로 URL 스킴(`dsa://`)이나 클립보드로 넘기는 한 번의 사용자 동작이 필요하다 [추론].
+  4. 게스트의 UnifiedPush 배포자(우리가 게스트에 두는 얇은 앱)가 앱에 그 엔드포인트를 돌려준다. 앱 서버가 Web Push 규약(RFC 8030, 8291, 8292)으로 보내는 경우 그대로 Apple에 간다. [문서] UnifiedPush의 정의에서 엔드포인트는 "Web Push(RFC 8030)에서 정의한 Push Resource의 URL"이다. 암호화와 VAPID를 UnifiedPush가 쓰는지는 열린 페이지에서 확인하지 못했다. 앱 서버가 UnifiedPush 전용 평문 POST만 지원하면 Apple 엔드포인트는 받지 않는다 [추론].
+  5. PWA의 Service Worker가 푸시를 받으면 복호화된 페이로드로 알림을 띄운다. 알림 문구는 페이로드 안에 있어야 한다(Matrix처럼 앱 서버가 본문을 직접 싣는 경우). 이벤트 ID만 오는 형식이면 Service Worker가 앱 서버에서 내용을 가져와야 하는데, 자격 증명이 게스트 안에 있으므로 못 한다 [추론].
+- 한계 [추론]: (가) 알림이 PWA의 이름과 아이콘으로 뜨고 Android 앱의 것으로 뜨지 않는다. 앱별 구분은 알림 제목에 넣는다. (나) 알림을 누르면 PWA가 열리고, DSA 네이티브 앱으로 가려면 한 번 더 누르는 동작이 필요할 수 있다(범용 링크로 넘기는 동작은 확인하지 못했다). (다) 홈 화면에 추가하는 설치 단계가 하나 더 든다. (라) 앱 서버가 Web Push 형식으로 보내야 한다. (마) Apple이 푸시 서비스에서 약속하는 전달 보장은 없다 [보도].
+
+#### 2.2 이미 있는 공용 중계가 앱의 키 없이 쓰이는가
+
+| 서비스 | 확인한 것 | 우리 앱에 쓸 수 있는가 |
+| --- | --- | --- |
+| ntfy.sh의 iOS 앱과 상위 서버 | [문서] iOS 앱이 있고, 자체 서버는 `upstream-base-url`(기본 `ntfy.sh`)로 "poll request"(메시지 ID와 주제 URL의 SHA256 해시, 본문은 "New message")를 상위 서버에 보내고, 상위 서버가 Firebase를 거쳐 APNs로 ntfy 앱을 깨운다. 앱이 깨어나 자체 서버에서 실제 메시지를 가져온다. "자기 iOS 앱을 빌드하면 자기 APNs/Firebase 연결을 가진 다른 상위 서버를 가리킬 수 있다." | 아니다. 상위 서버가 쥔 키는 ntfy 앱의 번들 ID용이다. DSA 앱의 번들 ID로는 못 보낸다 [추론]. 우리 앱에 쓰려면 우리 키를 쥔 상위 서버(= 프로젝트 운영 중계)가 필요하다 |
+| ntfy 앱을 사용자가 따로 설치하고 쓰는 길 | [문서] ntfy iOS 앱은 자기 서버의 주제를 구독할 수 있다. ntfy.sh는 공용이다 | 가능하나 알림이 ntfy 앱의 것이다. 게스트의 UnifiedPush 배포자가 `ntfy.sh/<임의 주제>`를 엔드포인트로 주고 사용자가 ntfy 앱에서 그 주제를 구독하는 모양이다. 앱 서버가 보낸 UnifiedPush 본문이 ntfy 앱에서 읽을 수 있게 표시되는지는 확인하지 못했다(Android의 ntfy는 UnifiedPush 배포자로 복원하지만 iOS 앱은 그 역할이 없다 [추론]) |
+| ntfy.sh의 약관과 개인정보 | [문서] 최선 노력이며 "어떤 가동 시간, 전달 시간, 전달 자체도 보장하지 않는다". 속도 제한을 우회하거나 "부당하거나 불균형하게 큰 부하"를 주면 안 된다. 서버 로그에 IP, 시각, 주제, 사용자 에이전트가 최대 60일 남는다. 메시지는 기본 12시간 캐시된다. iOS 앱은 Firebase와 Apple의 푸시 서비스를 거치고, 건별 전달에서는 제목과 본문이 Google의 FCM과 Apple을 지난다. 서버가 읽기 권한을 확인한 뒤 보낸다 | 모든 DSA 사용자의 알림을 ntfy.sh에 기본으로 몰면 "불균형한 부하"에 해당할 수 있다 [추론]. ntfy 운영자와 합의 없이 기본값으로 삼을 수 없다 |
+| Mozilla autopush | [문서] README는 웹소켓 연결과 Megaphone 방송만 말한다. APNs 다리는 README에 없다. 저장소에 `apns_cert` 폴더가 있다 | 다리가 있더라도 쓰는 쪽(앱)의 인증서가 들어가는 구조라 [추론] 우리 앱에는 우리 인증서가 필요하다. 공용 인스턴스(`push.services.mozilla.com`)는 Firefox용이다 |
+| UnifiedPush 공용 서버 | [문서] 배포자 목록은 Android와 Linux뿐이고 기본 푸시 서버는 Sunup, ntfy, gCompat-UP, KUnifiedPush다. UnifiedPush FAQ는 "iOS는 백그라운드 서비스를 지원하지 않으므로 지금은 iOS에서 동작하지 않는다"고 쓴다 | iOS 쪽 공용 배포가 없다 |
+| Matrix Sygnal | [문서] 앱마다 자기 인증서나 `.p8` 키, `key_id`, `team_id`, `topic`을 설정에 둔다. 저장소는 보관됨(element-hq/sygnal로 이어짐) | 남의 키로 대신 보내는 구조가 아니다. Element가 자기 앱용으로 운영하는 것이다 |
+
+[추론] 정리하면 "공용 중계가 우리 앱 번들 ID로 APNs를 대신 보내 주는" 서비스는 찾지 못했다. 그런 서비스가 있다면 그 운영자가 우리 키를 쥐게 되므로 이는 신뢰 문제를 남긴다.
+
+#### 2.3 Google Play 서비스 없이 Android 앱이 푸시를 받는 방식
+
+- [문서] UnifiedPush FAQ: LineageOS와 GrapheneOS 같은 구글 없는 Android는 대개 푸시 서비스가 없어서 사용자가 배포자 앱(ntfy, NextPush 등)을 설치한다. 앱은 배포자에게서 엔드포인트를 받는다.
+- [보도] microG는 GmsCore 안에서 FCM(GCM) 수신을 대신한다. 이것은 기기가 Google의 푸시 서버에 연결을 계속 열어 두는 구조이므로, 기기가 멈추면 받지 못한다. 열린 페이지(microG 위키 첫 페이지)에서는 이 설명을 확인하지 못했다.
+- [추론] 세 가지(FCM, UnifiedPush, 폴링) 모두 "게스트 안에서 연결이 살아 있음"을 전제로 한다. iOS 호스트에서 게스트는 화면에 없으면 멈추므로(R147 1.1) 이 연결 자체가 끊긴다. 연결을 쥐는 일은 Apple의 APNs 연결(기기 전체에 하나)이 대신해야 한다. 이것이 2.1, 2.2의 길이 필요한 이유다.
+
+#### 2.4 FCM을 iOS 앱이 직접 쓰는 길
+
+- [문서] Firebase iOS 클라이언트 문서: Firebase 프로젝트에 iOS 앱을 추가하고 **APNs 인증 키를 Firebase에 올려야** 한다. 앱이 `registerForRemoteNotifications`를 부르고 FCM이 식별자(FID)를 준다. 토큰은 앱 인스턴스마다 다르다.
+- [추론] 게스트 앱의 FCM 토큰은 그 앱 개발자의 Firebase 프로젝트(발신자 ID, API 키)에서 발급된 것이다. 그 토큰으로 보내는 앱 서버는 그 프로젝트의 서버 키로 보낸다. iOS 앱이 같은 토큰을 얻으려면 그 앱 개발자의 Firebase 프로젝트에 우리 iOS 앱이 등록되어 있고 APNs 키가 올라가 있어야 하는데, 그것은 남의 프로젝트라 불가능하다. 반대로 DSA가 자기 Firebase 프로젝트를 만들어 iOS 앱을 등록하면 DSA의 FCM 토큰이 생기지만, 게스트 앱 서버는 그 토큰을 모르고 보낼 이유도 없다. 앱 서버가 DSA의 토큰으로 보내게 하려면 또 중계(토큰 변환)가 필요하다.
+- [추론] "Google Play 서비스나 스토어를 프로젝트가 싣지 않는다"(AGENTS의 하드 제약, INTENT §2)는 Android 이미지에 대한 규칙이다. iOS 앱이 Firebase SDK를 쓰는 것은 Play 서비스를 싣는 것이 아니다. 다만 결론은 위와 같아서 이 길은 쓸모가 없고, 규칙 위반 여부는 쟁점이 되지 않는다. 사용자가 게스트에 microG를 직접 넣는 경우의 FCM도 같은 이유로 iOS로 이어지지 않는다.
+
+#### 2.5 로컬 알림: Android의 알람을 iOS의 예약 알림으로
+
+- [보도] `UNNotificationRequest`는 시간 트리거(`UNTimeIntervalNotificationTrigger`, `UNCalendarNotificationTrigger`)와 위치 트리거를 가지고, 앱이 실행 중이지 않아도 전달된다. 앱당 대기 중인 요청은 64개까지다.
+- [보도] iOS 26의 AlarmKit은 무음과 집중 모드를 뚫는 알람을 예약한다. 앱은 사용 설명 문자열(`NSAlarmKitUsageDescription`)과 사용자 허가가 필요하다.
+- [추론] 이것이 풀 수 있는 범위는 **알림 내용이 예약 시점에 정해지는 것**이다.
+  - 맞는 것: 시계 앱의 알람과 타이머, 캘린더 일정과 미리 알림(우리가 이미지에 싣는 앱들이므로 예약 시점에 제목과 시각을 호스트에 넘기게 만들 수 있다), 반복 알람. `AlarmManager.setAlarmClock`(사용자에게 보이는 알람)은 예약 시점에 시각이 있고, 앱이 라벨을 붙인다.
+  - 안 맞는 것: 일반 앱이 `AlarmManager.set*`로 `PendingIntent`를 예약하는 경우. 알림은 알람이 울릴 때 앱 코드가 만들므로, 예약 시점에는 내용을 모른다. iOS에는 "그 시각에 앱 코드를 실행"하는 수단이 없다. 예약 알림은 "알림이 있다"는 사실과 일반 문구를 보일 수 있을 뿐이고, 앱을 깨우는 것은 사용자가 누를 때다.
+- [추론] 구현은 호스트가 게스트의 알람 예약을 이벤트로 받는 것이다. 게스트의 `AlarmManagerService`가 알람을 바꿀 때마다 호스트에 알려, 호스트가 `UNNotificationRequest`를 갱신한다(폴링이 아니다). 앱이 뒤로 갈 때 한 번 일괄로 동기하는 방법도 있으나, 앱이 멈춘 뒤 바뀌는 알람은 없으므로(게스트도 멈춘다) 앞의 이벤트 방식과 결과가 같다. 64개를 넘으면 가장 가까운 것부터 채우고, 앱이 앞으로 올 때 다시 채운다.
+
+#### 2.6 BGAppRefreshTask: 폴링 앱
+
+- [보도] `BGAppRefreshTask`는 시스템이 사용 패턴에 따라 정한 때에 약 30초 동안 앱을 깨운다. `earliestBeginDate`는 하한일 뿐이고, 시스템이 더 늦추거나 하지 않을 수 있다.
+- [추론] 프로젝트가 폴링을 설계의 지름길로 쓰지 않는다는 규칙(AGENTS 8)에 비추어 구분한다.
+  - 우리가 일정 간격 타이머로 서버를 두드리는 것은 폴링이고 쓰지 않는다.
+  - OS가 깨우는 일을 **이벤트로 받아** 그때 게스트의 동기 이벤트(`ConnectivityManager` 갱신, `JobScheduler`의 대기 작업, `SyncAdapter`)를 한 번 일으키는 것은 OS의 이벤트다. 깨우는 시점과 횟수는 Apple이 정하고 우리는 간격을 정하지 않는다. 폴링하던 게스트 앱의 코드가 그 한 번에 서버를 확인한다.
+  - 그러나 깨우는 간격은 보통 몇십 분에서 몇 시간이고 보장이 없으며, 사용자가 자주 쓰지 않는 앱은 더 드물어진다. 지연이 큰 동기(메일 가져오기, 피드 갱신)에만 쓰고 알림 전달 수단으로 광고하지 않는다.
+  - 깨어난 30초 안에 WebContent가 실제로 돌고 게스트가 재개되는지는 기기에서 확인해야 한다(R147 1.6의 2번 실험과 같다).
+
+#### 2.7 Live Activities와 Notification Service Extension
+
+- [보도] Live Activities는 앱이 시작해 최대 8시간(마친 뒤 잠금 화면에 최대 4시간 더) 보이고, 갱신과 시작이 푸시(push-to-start 토큰, 활동별 토큰)로 오면 **APNs 서버가 필요**하다. 앱 안에서 시작하고 로컬에서 갱신하는 것은 서버 없이 되나, 앱이 멈추면 갱신하지 못한다 [추론]. 따라서 새 알림 전달 수단은 아니다. 타이머, 스톱워치, 진행 중인 길 안내처럼 시각만 흐르는 것(`Text(timerInterval:)`로 시스템이 그린다 [보도])을 앱이 멈춘 뒤에도 보이는 용도로만 쓴다.
+- [보도] Notification Service Extension은 `mutable-content` 알림이 올 때 확장 프로세스(별도, 약 30초, 메모리 약 수십 MB)가 알림을 고쳐 쓴다. WebContent를 띄워 Android를 돌릴 수 없다. 확장이 해 줄 수 있는 것은 페이로드의 복호화(앱 그룹의 공유 키 사용)와 문구 가공이다. 즉 **알림을 보내는 쪽(푸시를 운반하는 서버)이 이미 있을 때** 문구를 읽히게 하는 도구이지, 푸시를 오게 하는 길이 아니다. 2.1의 PWA 쪽에서는 Service Worker가 같은 일을 한다.
+
+### 3. 알림 종류별 조합
+
+| 알림의 종류 | 서버 없이 닿는가 | 조합 |
+| --- | --- | --- |
+| 시계 알람, 타이머, 캘린더 일정, 미리 알림, 반복 알람(우리가 싣는 앱) | 닿는다 | 호스트가 게스트의 알람 변경을 이벤트로 받아 `UNNotificationRequest`(또는 iOS 26의 AlarmKit)로 예약(2.5). 64개 한도 안에서 가까운 것부터 |
+| 일반 앱의 `AlarmManager` 예약 후 앱 코드가 만드는 알림 | 내용 없이만 닿는다 | 예약 알림으로 "앱이 할 일이 있다"만 알리고, 누르면 앱이 열려 그때 게스트가 처리한다. 앱이 열리는 순간까지 내용은 만들어지지 않는다 |
+| 앱 서버가 Web Push 규약으로 보내는 메시지(UnifiedPush 사용 앱 중 Web Push를 지원하는 서버: 예를 들어 Matrix 계열, Fediverse 계열 [추론]) | 닿는다. 단 사용자가 PWA를 홈 화면에 추가해야 한다 | 2.1의 PWA + 게스트 UnifiedPush 배포자 |
+| UnifiedPush를 쓰나 Web Push 규약이 아닌 평문 POST만 하는 앱 서버 | 닿지 않는다 | Apple 엔드포인트가 받지 않는다. ntfy 공용 서버를 엔드포인트로 두고 사용자가 ntfy 앱을 따로 쓰는 길(2.2)은 있으나 알림이 ntfy의 것이다 |
+| FCM으로만 보내는 앱(대다수의 상용 앱) | 닿지 않는다 | 2.4. 토큰과 키가 앱 개발자의 Firebase에 묶여 있어 사용자 쪽에서 받을 길이 없다 |
+| 폴링하는 앱(메일, 피드) | 지연이 큰 채로 닿는다 | `BGAppRefreshTask`가 깨우는 때(OS의 이벤트)에 한 번(2.6). 시간 보장 없음 |
+| 통화(VoIP) | 이 조사에서는 다루지 않음 | R147 1.2의 PushKit은 서버가 PushKit 푸시를 보내야 한다. 서버 없이는 닿지 않는다 [추론] |
+| 소리나 위치를 쓰는 동안의 알림 | 앱이 돌고 있으므로 닿는다 | R147 1.5의 `audio` 등. 알림 전달 수단이 아니라 게스트를 계속 돌리는 일이다 |
+
+### 4. 불가능한 것
+
+- [추론] **앱 서버가 FCM으로만 보내는 앱의 알림은, 앱이 화면에 없고 DSA가 APNs 키를 쥔 서버를 운영하지 않는 한 닿지 않는다.** FCM 토큰은 앱 개발자의 프로젝트에 묶여 있어 iOS 앱이 대신 받을 수 없다(2.4).
+- [추론] **Web Push 규약이 아닌 UnifiedPush 앱 서버**와 **서버가 이벤트 ID만 보내는 형식**은 PWA 길에서 내용을 보이지 못한다.
+- [추론] **알람이 울린 때에 앱 코드가 만드는 알림**(일반 앱의 `AlarmManager`)은 iOS에 앱 코드를 그 시각에 실행하는 수단이 없으므로 내용을 보이지 못한다.
+- [추론] **Android 앱의 이름과 아이콘으로 뜨는 알림**은 PWA 길에서는 불가능하다. 네이티브 푸시(APNs)에서만 가능하다.
+- [추론] 어떤 길도 "앱이 화면에 없는 동안 게스트에서 실행되는 코드"를 주지 못한다. 알림이 닿는 것과 앱이 그것을 처리하는 것은 별개이고, 후자는 사용자가 앱을 앞으로 가져온 때부터다(R147 1.1).
+
+### 5. 권장
+
+1. R147 1.3의 "DSA의 중계 서버가 APNs로 보낸다"는 기본 경로에서 뺀다. 서버를 운영하지 않는 것을 기본으로 한다.
+2. 기본 조합: (가) 알람과 캘린더 류는 호스트의 로컬 알림 예약(AlarmKit 포함), (나) 서버가 보내는 알림은 PWA 기반 Web Push 길과 게스트의 UnifiedPush 배포자, (다) 폴링 앱은 `BGAppRefreshTask`가 주는 OS의 깨움에서 한 번, (라) 사용자가 쓰는 동안은 `audio` 등이 아니라 앱이 앞에 있다.
+3. 설치 단계가 하나 늘어나는 것(PWA를 홈 화면에 추가)은 "앱이 기다리지 않고 열린다"와 쉬운 설치에 비용이다. 이 길을 필요로 하는 사용자만 고르게 해서 선택으로 둔다. 기본 경험(알람, 앱이 앞에 있을 때)은 그것 없이 완결된다.
+4. FCM만 쓰는 앱의 알림이 닿지 않는 것은 한계로 사용자에게 말한다. 이것은 소유자가 정한 "프로젝트가 서버를 운영하지 않는다"의 직접 결과이고, 그 결정 아래에서는 Android 호스트와 같은 수준을 줄 수 없다. 이 차이를 숨기지 않는다.
+5. 소유자가 서버 없는 원칙을 풀어 주면(프로젝트가 키를 쥔 중계), 3절의 "닿지 않는다"가 모두 닿게 된다. 그것은 R147 1.3의 원래 안이며, 소유자가 이미 거부했으므로 이 문서는 되살리지 않는다.
+
+### 6. 첫 실험(기기에서)
+
+1. iPhone에서 홈 화면에 추가한 PWA에 Web Push 구독을 만들어, 앱 서버 역할의 스크립트로 암호화된 페이로드를 보내 알림이 뜨는지와, 앱을 닫은 상태와 잠금 상태의 지연을 잰다.
+2. 같은 구독을 UnifiedPush 앱 서버(Matrix의 Synapse, Mastodon)가 쓰는지 본다. 이 서버들이 Web Push 규약으로 엔드포인트에 보내는지, 평문으로 보내는지 확인한다.
+3. PWA 알림을 누를 때 네이티브 DSA 앱으로 범용 링크가 넘어가는지 확인한다.
+4. 시계 앱의 알람을 `UNNotificationRequest`와 AlarmKit으로 예약해, 앱을 강제 종료한 상태와 집중 모드에서 울리는지 잰다. 64개 한도에서 가장 가까운 것이 남는지 본다.
+5. `BGAppRefreshTask`가 실제로 깨우는 간격과, 깨어난 시간 안에 WebContent가 도는지를 며칠 동안 잰다(R147 1.6의 2번과 함께).
+6. Apple의 제목만 열린 문서들(2절 서두의 목록)의 수치를 원문으로 확인한다.
+
+### 남은 질문(소유자)
+
+- PWA 기반 Web Push 길을 선택 기능으로 넣는가. 설치 단계가 늘고 알림이 PWA의 이름으로 뜨는 한계가 있다.
+- FCM만 쓰는 앱의 알림이 iOS에서 닿지 않는 것을 받아들이는가(서버 없는 원칙의 결과).
+- ntfy 공용 서버를 기본 엔드포인트로 삼으려면 운영자와의 합의가 필요하다. 그 합의를 시도하는가, 아니면 PWA 길만 두는가.
+
+## R149. LineageOS를 게스트 이미지의 기반으로 쓰는가 (2026-12-22)
+
+Discord 사용자가 LineageOS 기반을 제안해서, Waydroid와 분리해 LineageOS 자체를 다시 판단했다. D18의 검토 대안은 "LineageOS(Waydroid 이미지)"를 한데 다뤘다. 방법은 LineageOS와 Waydroid 저장소의 소스와 커밋을 `gh api`로 읽고, LineageOS 블로그의 변경 기록을 대조한 것이다.
+
+### 1. 확인한 것
+
+| 항목 | 결과 | 출처 |
+|---|---|---|
+| 이미지를 만드는 방식 | DSA는 Google CI가 공개한 빌드 재료(`target_files`, `otatools`)를 빌드 번호와 SHA-256으로 고정해 받고, 고친 뒤 다시 서명한다. 소스에서 다시 빌드하는 것은 일부 프레임워크 모듈뿐이다. | D18, `subsystems/dsa/guest/image/inputs.json` |
+| LineageOS의 공개 빌드 재료 | 가상 기기용 `target_files`를 공개하지 않는다. 바꾸면 OS 전체를 소스에서 빌드해야 하고, D18이 예비 경로로만 남긴 방식이 된다. | LineageOS 저장소, 위키 |
+| 버전 지연 | Android 14~17 모두 AOSP 공개 뒤 약 넉 달 만에 나왔다(Android 17은 24.0, 2026-10-11). | LineageOS 블로그 Changelog 28~32 |
+| 가상 기기 대상 | `virtio_x86_64`, `virtio_arm64`가 있으나 LineageOS 스스로 공식 지원이 아니라고 하고 공식 빌드가 없다. QEMU/libvirt용이다. | Changelog 29, 32, `android_device_virt_*` |
+| 그래픽 | `drm_hwcomposer`, minigbm, Mesa(virgl, Intel)를 쓴다. 모두 AOSP와 freedesktop의 부품이고, 호스트 커널이 GPU를 직접 다루는 Linux DRM 호스트를 전제한다. DSA의 gfxstream 원격 렌더링과 맞지 않는다. | `virtio-common` `device-common.mk`, `BoardConfigCommon.mk` |
+| 더해 주는 기능 | 런처(Trebuchet), SystemUI 옵션, LiveDisplay, 프로필, 제스처 등. D6로 런처와 SystemUI를 빼는 DSA에는 쓸 곳이 없다. 데스크톱 창, 비율, PC 기기 표시 기능은 없다. | `lineage-sdk` `LineageSettings.java` (lineage-24.0) |
+| 제안된 기능 | 비율 고정 창(FR-57), PC 기기 선언(FR-17의 `pc`)은 DSA가 직접 구현했다. LineageOS에 재사용할 형태로 있는 것은 없다. | |
+| 옮겨야 할 패치 | 버전마다 `frameworks/base` 31개, `frameworks/native` 9~10개, `hardware/interfaces`, keymint. | `subsystems/dsa/guest/framework/patches` |
+| 이미 쓰는 곳 | 기본 앱(시계, 갤러리, 카메라, 음악, 녹음기 등)은 LineageOS 앱을 패치해 싣는다. | `apps/` |
+
+### 2. Waydroid는 따로
+
+Waydroid는 호스트와 Linux 커널을 함께 쓰는 LXC 컨테이너이고 Android 자신의 화면을 보여 주므로, 런처와 SystemUI가 갖춰진 완성 ROM이 필요해 LineageOS 이미지를 쓴다. DSA는 자기 커널을 쓰고 호스트가 셸이며 태스크마다 창을 띄우므로 이 이유가 해당하지 않는다(D21).
+
+### 3. 결정
+
+AOSP를 기반으로 유지한다. LineageOS로 바꾸면 소스 빌드, 넉 달의 지연, 패치 이전 비용이 생기고, 얻는 기능은 DSA가 걷어내는 셸 쪽이다. LineageOS는 지금처럼 기본 앱의 출처로 쓴다.

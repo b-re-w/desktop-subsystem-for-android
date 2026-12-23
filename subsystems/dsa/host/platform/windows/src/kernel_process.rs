@@ -34,11 +34,12 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::windows::io::FromRawHandle;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
 use dsa_host_core::host_keys::Secret;
+use dsa_host_core::kernel_launch::{KernelEnd, KernelLink, KernelStart};
 use dsa_host_core::session::{GuestExit, GuestLauncher};
 use dsa_host_core::start_failure::FailureSide;
 use dsa_host_core::vsock_ports::device;
@@ -82,20 +83,12 @@ const LINK_MEMORY: [(&str, &str); 2] =
 /// user sets there.
 pub const APP_AUDIO: &str = "app-audio";
 
+pub use dsa_host_core::kernel_launch::KernelFolder;
+
 /// The service's channel to the kernel's process that asks, when the user's memory is counted,
 /// where the kernel's process and the guest's processes show memory they share, so that each
 /// such page is counted once.
 pub const MEMORY_VIEWS: &str = "memory-views";
-
-/// A folder of the host the kernel reads Android's disks from, by the name its command line
-/// gives the files in it (`hosted_disk=system=image/<file>`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KernelFolder {
-    pub name: &'static str,
-    pub path: PathBuf,
-    /// Whether the kernel may write there: the user's disk is, the system disk is not.
-    pub writable: bool,
-}
 
 /// The guest one start boots: its kernel and command line, and the memory and processors it
 /// sees.
@@ -127,6 +120,8 @@ pub struct KernelBoot {
     pub guest: KernelGuest,
     pub folders: Vec<KernelFolder>,
     pub bootconfig: String,
+    /// Android's ramdisk property file (the user's device identity), when the start sets any.
+    pub properties: Option<String>,
 }
 
 /// Where each start's [`KernelBoot`] comes from.
@@ -246,7 +241,7 @@ struct Running {
     /// What the kernel reads: its end is the machine's power button.
     power_button: Option<File>,
     kernel: Arc<Contained>,
-    watch: Arc<Watch>,
+    watch: Arc<KernelEnd>,
     console: Arc<Mutex<ConsoleLog>>,
     /// What makes the user's sign-in for a proxy that asks for it, as long as the kernel runs.
     _signing: Signing,
@@ -255,20 +250,6 @@ struct Running {
     _reachable: Reachable,
     /// What lets the container into the folders it needs, taken back when this goes.
     _admitted: Admitted,
-}
-
-/// What the thread that reads the console tells when the kernel has ended.
-#[derive(Default)]
-struct Watch {
-    end: Mutex<End>,
-    ended: Condvar,
-}
-
-#[derive(Default)]
-struct End {
-    /// The code the kernel's process ended with, or why that is not known.
-    code: Option<Result<u32, String>>,
-    tell: Option<GuestExit>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -357,38 +338,22 @@ fn new_id() -> Result<Guid, String> {
     ))
 }
 
-/// What names each folder the kernel is given, as `--folder` takes it: the folders of
-/// Android's disks, and the user's folders, which the kernel reaches only while the container
-/// is let into them.
-fn folder_arguments(folders: &[KernelFolder], shared: &[(String, PathBuf)]) -> Vec<String> {
-    let disks = folders.iter().map(|folder| (folder.name, &folder.path));
-    let users = shared.iter().map(|(name, path)| (name.as_str(), path));
-    disks
-        .chain(users)
-        .map(|(name, path)| format!("{name}={}", path.display()))
-        .collect()
-}
-
-/// The programs of the host the guest connects to, each with the pipe it listens on, and those
-/// that take the memory their connections make.
-fn link_arguments(id: Guid, by_service: bool) -> Vec<(&'static str, String)> {
-    let links = (SERVICE_DEVICES.map(|device| (device, by_service)))
+/// The programs of the host the guest connects to, each with the pipe it listens on and what it
+/// may do with the memory its connections make.
+fn links(id: Guid, by_service: bool) -> Vec<KernelLink> {
+    (SERVICE_DEVICES.map(|device| (device, by_service)))
         .into_iter()
-        .chain(USER_DEVICES.map(|device| (device, false)));
-    let mut arguments = Vec::new();
-    for (device, by_service) in links {
-        let pipe = crate::pipe::pipe_path(&pipe_name(id, device));
-        let link = if by_service {
-            "--service-link"
-        } else {
-            "--link"
-        };
-        arguments.push((link, format!("{device}={pipe}")));
-    }
-    for (device, access) in LINK_MEMORY {
-        arguments.push(("--link-memory", format!("{device}={access}")));
-    }
-    arguments
+        .chain(USER_DEVICES.map(|device| (device, false)))
+        .map(|(device, by_service)| KernelLink {
+            device,
+            place: crate::pipe::pipe_path(&pipe_name(id, device)),
+            by_service,
+            memory: LINK_MEMORY
+                .iter()
+                .find(|(takes, _)| *takes == device)
+                .map(|(_, access)| *access),
+        })
+        .collect()
 }
 
 /// The kernel program's arguments for one start.
@@ -398,61 +363,50 @@ fn arguments(
     vm: &KernelGuest,
     id: Guid,
     first_files: &Path,
-    folders: &[String],
+    folders: &[KernelFolder],
+    shared: &[(String, PathBuf)],
     by_service: bool,
     apps: Option<&Path>,
     data_disk: bool,
 ) -> Vec<String> {
-    let mut arguments = vec![
-        // Each of Android's processes is DSA's own program, not the core's.
-        "--guest-program".to_owned(),
-        guest_program.display().to_string(),
-        "--power-button".to_owned(),
-        "--memory".to_owned(),
-        vm.memory_mb.to_string(),
-    ];
-    let mut option = |name: &str, value: String| arguments.extend([name.to_owned(), value]);
-    option("--first-files", first_files.display().to_string());
     // The devices the kernel's process uses itself, under the names the user knows.
     let identity = dsa_host_core::IDENTITY;
-    option("--guest-name", identity.guest.to_owned());
-    option(
-        "--sound-name",
-        dsa_host_core::app_audio::SHARED_LABEL.to_owned(),
-    );
-    option("--sound-identity", identity.desktop_id.to_owned());
-    // Each app's sound plays as that app, with the icon of its own window program.
-    option(
-        "--app-audio",
-        crate::pipe::pipe_path(&pipe_name(id, APP_AUDIO)),
-    );
-    // Where the memory the guest's processes share is shown, asked when memory is counted.
-    option(
-        "--memory-views",
-        crate::pipe::pipe_path(&pipe_name(id, MEMORY_VIEWS)),
-    );
+    let mut names = vec![
+        ("--guest-name", identity.guest.to_owned()),
+        (
+            "--sound-name",
+            dsa_host_core::app_audio::SHARED_LABEL.to_owned(),
+        ),
+        ("--sound-identity", identity.desktop_id.to_owned()),
+        // Each app's sound plays as that app, with the icon of its own window program.
+        (
+            "--app-audio",
+            crate::pipe::pipe_path(&pipe_name(id, APP_AUDIO)),
+        ),
+        // Where the memory the guest's processes share is shown, asked when memory is counted.
+        (
+            "--memory-views",
+            crate::pipe::pipe_path(&pipe_name(id, MEMORY_VIEWS)),
+        ),
+    ];
     if let Some(apps) = apps {
-        option("--app-programs", apps.display().to_string());
+        names.push(("--app-programs", apps.display().to_string()));
     }
-    option("--icon-group", dsa_exe_resources::ICON_GROUP_ID.to_string());
-    for folder in folders {
-        option("--folder", folder.clone());
-    }
-    if data_disk {
-        option("--disk-key", dsa_host_core::data_disk::DATA_DISK.to_owned());
-    }
-    for (name, value) in link_arguments(id, by_service) {
-        option(name, value);
-    }
-    arguments.push(vm.kernel.display().to_string());
-    // The boot's secret is in the bootconfig at the end of the first files.
-    arguments.push(format!(
-        "maxcpus={} {} {}",
-        vm.processors,
-        dsa_host_core::bootconfig::CMDLINE_FLAG,
-        vm.kernel_cmdline.trim()
-    ));
-    arguments
+    names.push(("--icon-group", dsa_exe_resources::ICON_GROUP_ID.to_string()));
+    dsa_host_core::kernel_launch::arguments(&KernelStart {
+        // Each of Android's processes is DSA's own program, not the core's.
+        guest_program: Some(guest_program),
+        memory_mb: vm.memory_mb,
+        processors: vm.processors,
+        kernel: &vm.kernel,
+        cmdline: &vm.kernel_cmdline,
+        first_files,
+        folders,
+        shared,
+        links: &links(id, by_service),
+        names: &names,
+        data_disk,
+    })
 }
 
 impl KernelLauncher {
@@ -524,6 +478,7 @@ impl KernelLauncher {
             guest: vm,
             folders,
             bootconfig: checked,
+            properties,
         } = (self.config)()?;
         let id = new_id()?;
         let initrd = vm
@@ -562,7 +517,7 @@ impl KernelLauncher {
         let more = checked + &(self.bootconfig)(&vm);
         boot.files = Some(write_boot_initrd(
             &initrd,
-            None,
+            properties.as_deref(),
             secret,
             &more,
             &first_files,
@@ -592,7 +547,8 @@ impl KernelLauncher {
             &vm,
             id,
             &first_files,
-            &folder_arguments(&folders, &shared),
+            &folders,
+            &shared,
             by_service,
             apps.as_deref(),
             data_disk_key.is_some(),
@@ -664,7 +620,7 @@ impl KernelLauncher {
         // The kernel's end is the only one left to write with, so reading ends when it does.
         drop((input, output));
         let kernel = Arc::new(kernel);
-        let watch = Arc::new(Watch::default());
+        let watch = Arc::new(KernelEnd::default());
         let reader = {
             let (kernel, watch, console) = (
                 Arc::clone(&kernel),
@@ -681,15 +637,7 @@ impl KernelLauncher {
                 }
                 let code = kernel.wait().map_err(|why| why.to_string());
                 drop(boot);
-                let tell = {
-                    let mut end = lock(&watch.end);
-                    end.code = Some(code);
-                    end.tell.take()
-                };
-                watch.ended.notify_all();
-                if let Some(tell) = tell {
-                    tell.ended();
-                }
+                watch.ended(code);
             }
         };
         thread::Builder::new()
@@ -735,18 +683,7 @@ impl GuestLauncher for KernelLauncher {
             .kernel
             .end()
             .map_err(|why| format!("Android's kernel could not be ended: {why}"))?;
-        let (end, _) = running
-            .watch
-            .ended
-            .wait_timeout_while(
-                lock(&running.watch.end),
-                timeout.max(CONSOLE_DRAIN),
-                |end| end.code.is_none(),
-            )
-            .unwrap_or_else(|e| e.into_inner());
-        let ended = end.code.is_some();
-        drop(end);
-        if !ended {
+        if !running.watch.wait(timeout.max(CONSOLE_DRAIN)) {
             return Err("Android's kernel has not ended yet".into());
         }
         self.report = Some(lock(&running.console).failure_report());
@@ -793,29 +730,14 @@ impl GuestLauncher for KernelLauncher {
     }
 
     fn exited(&mut self) -> Option<String> {
-        let running = self.running.as_ref()?;
-        let end = lock(&running.watch.end);
-        Some(match end.code.as_ref()? {
-            Ok(code) => format!("Android's kernel ended by itself (code {code})"),
-            Err(why) => format!("Android's kernel ended by itself ({why})"),
-        })
+        self.running.as_ref()?.watch.exited()
     }
 
     fn notify_exit(&mut self, exit: GuestExit) -> bool {
         let Some(running) = &self.running else {
             return false;
         };
-        let mut end = lock(&running.watch.end);
-        if end.code.is_some() {
-            drop(end);
-            exit.ended();
-        } else {
-            let id = self.id.clone();
-            end.tell = Some(GuestExit::new(move || {
-                eprintln!("{id}: Android's kernel has ended");
-                exit.ended();
-            }));
-        }
+        running.watch.tell(&self.id, exit);
         true
     }
 
@@ -847,45 +769,23 @@ mod tests {
     #[test]
     fn pr7_the_renderer_and_the_window_manager_take_their_links_memory() {
         let id = new_id().unwrap();
-        let arguments = link_arguments(id, true);
-        let pairs: Vec<(&str, &str)> = arguments
-            .iter()
-            .map(|(name, value)| (*name, value.as_str()))
-            .collect();
-        for device in [device::GRAPHICS_MEMORY, device::PRINT] {
+        let links = links(id, true);
+        for (device, access) in [(device::GRAPHICS_MEMORY, "write"), (device::PRINT, "read")] {
             let pipe = crate::pipe::pipe_path(&pipe_name(id, device));
+            let link = links.iter().find(|link| link.device == device).unwrap();
+            assert_eq!(link.place, pipe);
             assert!(
-                pairs.contains(&("--link", format!("{device}={pipe}").as_str())),
+                !link.by_service,
                 "{device} is served by the user's programs"
             );
+            assert_eq!(link.memory, Some(access));
         }
-        assert!(pairs.contains(&("--link-memory", "graphics-memory=write")));
-        assert!(pairs.contains(&("--link-memory", "print=read")));
-        let lent = pairs.iter().filter(|(name, _)| *name == "--link-memory");
+        let lent = links.iter().filter(|link| link.memory.is_some());
         assert_eq!(lent.count(), 2, "no other program takes memory");
     }
 
     #[test]
     fn pr1_every_start_has_an_id_of_its_own() {
         assert_ne!(new_id().unwrap(), new_id().unwrap());
-    }
-
-    /// The user's folders are the kernel's own, by the names the guest mounts them by: no file
-    /// server and no connection carries them.
-    #[test]
-    fn fr29_the_kernel_is_given_the_users_folders_by_the_names_the_guest_mounts() {
-        let disks = [KernelFolder {
-            name: dsa_host_core::hosted_boot::USER_FOLDER,
-            path: PathBuf::from(r"C:\disks"),
-            writable: true,
-        }];
-        let shared = [(
-            dsa_host_core::hosted_boot::shared_folder("Pictures"),
-            PathBuf::from(r"C:\Users\a\Pictures"),
-        )];
-        assert_eq!(
-            folder_arguments(&disks, &shared),
-            [r"user=C:\disks", r"share-Pictures=C:\Users\a\Pictures"]
-        );
     }
 }

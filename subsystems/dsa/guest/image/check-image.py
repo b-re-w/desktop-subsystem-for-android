@@ -121,6 +121,18 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     if 'name="android.software.aiseal"' not in features:
         problems.append("the AiSeal feature is still declared, so its service looks for a protected VM "
                         "the guest does not have once a second and keeps the idle guest awake")
+    # The PC feature is read from the pc vendor SKU only, which the boot names when the user's
+    # device identity says PC; anywhere else it would be declared whatever the user chose.
+    pc_xml = "VENDOR/etc/permissions/sku_pc/dsa-pc-feature.xml"
+    if pc_xml not in names or 'name="android.hardware.type.pc"' not in z.read(pc_xml).decode():
+        problems.append("the image has no PC feature for the pc vendor SKU, so declaring the "
+                        "device a PC changes nothing")
+    for name in names:
+        if (name.endswith(".xml") and "/etc/permissions/" in name and name != pc_xml
+                and 'name="android.hardware.type.pc"' in z.read(name).decode(errors="replace")):
+            problems.append(f"{name} declares the PC feature whatever the device identity says")
+        if name.endswith("build.prop") and "ro.boot.product.vendor.sku=" in z.read(name).decode(errors="replace"):
+            problems.append(f"{name} sets the vendor SKU, so the device identity cannot choose the PC feature")
     props = z.read("SYSTEM/build.prop").decode()
     if "ro.debuggable=1" in props or "ro.build.type=userdebug" in props:
         problems.append("the system is still a debuggable build")

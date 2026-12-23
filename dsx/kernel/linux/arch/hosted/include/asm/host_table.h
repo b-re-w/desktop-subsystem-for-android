@@ -748,6 +748,12 @@ struct hosted_host {
 	 * them still. The kernel calls it before the pages go back to its allocator.
 	 */
 	void (*memory_retire)(unsigned long at, unsigned long length);
+	/*
+	 * Has the kernel's code in the `len` bytes of its memory from byte `at` be written as the rest of
+	 * its memory is: code it frees once it has started, which runs no more. On a host that never lets
+	 * memory be written and run at once, whole pages of the host's. 1, or 0 when the host could not.
+	 */
+	unsigned long (*code_free)(unsigned long at, unsigned long len);
 };
 
 #endif

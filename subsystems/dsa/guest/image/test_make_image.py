@@ -4,6 +4,7 @@ import base64
 import gzip
 import hashlib
 import importlib.util
+import inspect
 import io
 import json
 import re
@@ -1626,6 +1627,29 @@ class ImageLayoutTests(unittest.TestCase):
                 self.assertIn(f'<unavailable-feature name="{feature}" />', xml)
             self.assertIn("vendor/etc/permissions/dsa-unavailable-features.xml 0 0 644 capabilities=0x0", fs_config)
 
+    def test_fr17_the_pc_feature_is_in_the_pc_vendor_sku_only(self):
+        # SystemConfig reads vendor/etc/permissions/sku_pc only when the boot sets
+        # ro.boot.product.vendor.sku=pc, so the feature follows the user's device identity
+        # without a file written at boot. The XML holds no native code, so one file serves
+        # x86_64 and arm64 on every Android release.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "target-files.zip"
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("META/vendor_filesystem_config.txt", "vendor/etc/permissions 0 2000 755 capabilities=0x0\n")
+            modified = root / "modified.zip"
+            make_image.modify(source, modified)
+            with zipfile.ZipFile(modified) as archive:
+                names = archive.namelist()
+                xml = archive.read("VENDOR/etc/permissions/sku_pc/dsa-pc-feature.xml").decode()
+                fs_config = archive.read("META/vendor_filesystem_config.txt").decode()
+                withdrawn = archive.read("VENDOR/etc/permissions/dsa-unavailable-features.xml").decode()
+            self.assertIn('<feature name="android.hardware.type.pc" />', xml)
+            self.assertIn("VENDOR/etc/permissions/sku_pc/", names)
+            self.assertNotIn("android.hardware.type.pc", withdrawn)
+            self.assertIn("vendor/etc/permissions/sku_pc 0 2000 755 capabilities=0x0", fs_config)
+            self.assertIn("vendor/etc/permissions/sku_pc/dsa-pc-feature.xml 0 0 644 capabilities=0x0", fs_config)
+
     def test_fr4_nfc_and_telephony_are_not_advertised_without_the_hardware(self):
         # Declared, the NFC service and the phone process start, fail to reach their HALs and
         # time out every few seconds; each ANR dumps the stacks of many processes and takes
@@ -1875,13 +1899,16 @@ class ImageLayoutTests(unittest.TestCase):
                 if line.startswith("debug.angle.feature_overrides_"):
                     self.assertNotIn(" ", line)
 
-    def test_fr4_angle_offers_no_native_fence_sync_the_guest_driver_cannot_back(self):
-        # Issue #387: the guest Vulkan driver has no sync device, so a sync fd it exports is -1,
-        # and SurfaceFlinger logged "failed to dup EGL native fence sync: 0x3000" for every
-        # frame it composed. ANGLE does not offer EGL_ANDROID_native_fence_sync on it.
+    def test_fr22_pr3_angle_offers_the_native_fence_sync_chrome_uses_for_its_tab_strip(self):
+        # Chrome's own ANGLE calls eglCreateSyncKHR for a native fence whether or not the system's
+        # offers it. With the feature off each call failed ("Failed to create android native fence
+        # sync object") and Chrome presented the buffer of its tab strip with no fence for the
+        # GPU's work, while the tab strip in the title bar was black. The guest driver makes the
+        # sync files at /dev/dsa_sync, so nothing turns the feature off.
         for vendor in (False, True):
             props = make_image.edit_props("ro.debuggable=1\n", vendor=vendor)
-            self.assertIn("supportsAndroidNativeFenceSync", disabled_angle_features(props))
+            self.assertNotIn("supportsAndroidNativeFenceSync", props)
+            self.assertEqual(disabled_angle_features(props), ["preferDeviceLocalMemoryHostVisible"])
             self.assertEqual(props.count("debug.angle.feature_overrides_disabled="), 1)
 
     def test_fr32_pr3_android_reports_opengles_3_2_to_app_stores(self):
@@ -6898,15 +6925,16 @@ class ListBottomRoomTests(unittest.TestCase):
         self.assertNotIn(app, make_image.default_apps())
         self.assertEqual(app["replaces"], [])
         name = "SYSTEM/apex/com.android.bt.apex"
-        payloads = {app["image"]: (app, b"patched")}
-        self.assertEqual(make_image.apex_app_for(name, payloads), (app, b"patched"))
+        patched = self.app_with({}, dex=b"patched")
+        payloads = {app["image"]: (app, patched)}
+        self.assertEqual(make_image.apex_app_for(name, payloads), (app, patched))
         self.assertIsNone(make_image.apex_app_for("SYSTEM/apex/com.android.permission.apex", payloads))
         calls = []
         with tempfile.TemporaryDirectory() as tmp, patch.object(make_image, "run", self.fake_apex_tools(calls)):
-            edited = make_image.edit_apex_app(self.bluetooth_apex(b"published"), name, app,
-                                              Path(tmp) / "otatools", Path(tmp), b"patched")
+            edited = make_image.edit_apex_app(self.bluetooth_apex(self.app_with({})), name, app,
+                                              Path(tmp) / "otatools", Path(tmp), patched)
         with zipfile.ZipFile(io.BytesIO(edited)) as outer,                 zipfile.ZipFile(io.BytesIO(outer.read("apex_payload.img"))) as payload:
-            self.assertEqual(payload.read("app/Bluetooth/Bluetooth.apk"), b"patched")
+            self.assertEqual(payload.read("app/Bluetooth/Bluetooth.apk"), patched)
             # The stack's native half is the published build's own.
             self.assertEqual(payload.read("lib64/libbluetooth_jni.so"), b"stack")
         self.assertTrue(any(Path(c[0]).name == "apexer" for c in calls))
@@ -6915,6 +6943,93 @@ class ListBottomRoomTests(unittest.TestCase):
         with patch.object(make_image, "run") as run:
             self.assertEqual(make_image.edit_apex_app(published, name, app, None, Path("."), b"patched"), published)
         run.assert_not_called()
+
+    @staticmethod
+    def library(arch):
+        """The start of a native library for a guest architecture."""
+        return (b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x03\x00"
+                + make_image.ARCHES[arch]["elf_machine"].to_bytes(2, "little") + b"library of " + arch.encode())
+
+    @staticmethod
+    def app_with(libraries, dex=b"published"):
+        """An APK with `dex` and the native libraries {path: bytes}."""
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as apk:
+            apk.writestr("classes.dex", dex)
+            for path, data in libraries.items():
+                apk.writestr(path, data)
+        return out.getvalue()
+
+    def test_fr27_an_arm64_image_gets_the_patched_bluetooth_app_with_arm64_libraries(self):
+        app, = make_image.module_apps()
+        name, library = "SYSTEM/apex/com.android.bt.apex", "libdatastore_shared_counter.so"
+        # The Framework build makes the app once, in the x86_64 tree.
+        built = self.app_with({f"lib/x86_64/{library}": self.library("x86_64")}, dex=b"patched")
+        for arch, facts in make_image.ARCHES.items():
+            published = self.app_with({f"lib/{facts['abi']}/{library}": self.library(arch)})
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(make_image, "run", self.fake_apex_tools([])):
+                tmp = Path(tmp)
+                edited = make_image.edit_apex_app(self.bluetooth_apex(published), name, app,
+                                                  tmp / "otatools", tmp, built)
+                signed = tmp / "signed.zip"
+                with zipfile.ZipFile(signed, "w") as z:
+                    z.writestr(name, edited)
+                self.assertEqual(make_image.processor_problems(signed, arch, tmp / "otatools", tmp, {}), [])
+                _, payload = make_image.apex_payload(edited, name, tmp / "otatools", tmp / "look", {})
+                with zipfile.ZipFile(payload / "app/Bluetooth/Bluetooth.apk") as apk:
+                    self.assertEqual(sorted(apk.namelist()), ["classes.dex", f"lib/{facts['abi']}/{library}"])
+                    self.assertEqual(apk.read("classes.dex"), b"patched")
+                    self.assertEqual(apk.read(f"lib/{facts['abi']}/{library}"), self.library(arch))
+
+    def test_fr27_an_app_library_the_published_app_lacks_stops_the_image(self):
+        built = self.app_with({"lib/x86_64/libnew.so": self.library("x86_64")})
+        for published in (self.app_with({}), self.app_with({"lib/arm64-v8a/libother.so": self.library("arm64")})):
+            with self.assertRaisesRegex(ValueError, "libnew.so"):
+                make_image.with_published_native_libraries(built, published, "Bluetooth.apk")
+
+    def test_fr27_an_image_with_anything_for_another_processor_is_refused(self):
+        wrong = {"x86_64": "arm64", "arm64": "x86_64"}
+        for arch, other in wrong.items():
+            abi, other_abi = make_image.ARCHES[arch]["abi"], make_image.ARCHES[other]["abi"]
+            ours, theirs = self.library(arch), self.library(other)
+            cases = {
+                # The app of 1.1.1's arm64 image: libraries for the other processor alone.
+                "SYSTEM/apex/com.android.bt.apex": self.bluetooth_apex(
+                    self.app_with({f"lib/{other_abi}/libcounter.so": theirs})),
+                "PRODUCT/app/Camera/Camera.apk": self.app_with({f"lib/{other_abi}/libcounter.so": theirs}),
+                # In the right folder, but built for the other processor.
+                "SYSTEM/app/Mislabelled/Mislabelled.apk": self.app_with({f"lib/{abi}/libcounter.so": theirs}),
+                "VENDOR/bin/hw/dsa-power": theirs,
+                "SYSTEM/lib64/libnative.so": theirs,
+                # 32-bit ARM: no guest runs it.
+                "VENDOR/lib/libold.so": b"\x7fELF\x01\x01\x01" + bytes(9) + b"\x03\x00\x28\x00",
+            }
+            fine = {
+                "PRODUCT/app/Both/Both.apk": self.app_with({f"lib/{abi}/a.so": ours, f"lib/{other_abi}/a.so": theirs}),
+                "PRODUCT/app/Dex/Dex.apk": self.app_with({}),
+                "SYSTEM/bin/init": ours,
+                "SYSTEM/etc/bpf/netd.o": ours[:18] + (247).to_bytes(2, "little"),
+                "SYSTEM/etc/hosts": b"127.0.0.1 localhost",
+            }
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(make_image, "run", self.fake_apex_tools([])):
+                tmp = Path(tmp)
+                signed = tmp / "signed.zip"
+                with zipfile.ZipFile(signed, "w") as z:
+                    for path, data in {**cases, **fine}.items():
+                        z.writestr(path, data)
+                problems = make_image.processor_problems(signed, arch, tmp / "otatools", tmp, {})
+                self.assertEqual(len(problems), len(cases), problems)
+                for path in cases:
+                    self.assertTrue(any(p.startswith(path) for p in problems), f"{path}: {problems}")
+
+    def test_fr27_every_image_is_checked_for_its_processor_before_it_is_made(self):
+        # The check runs in make-image.py itself, so a Development build, the Image test and a
+        # release all stop on it, for each architecture.
+        main = inspect.getsource(make_image.main)
+        self.assertIn("processor_problems(signed, args.arch,", main)
+        self.assertLess(main.index("processor_problems("), main.index("add_img_to_target_files"))
 
     def test_fr34_without_otatools_the_permission_apex_is_left_as_it_is(self):
         capex = self.permission_capex(b"controller")
@@ -12122,7 +12237,8 @@ class AppGraphicsMemoryAccessTests(unittest.TestCase):
     FILE_CONTEXTS = make_image.update_vendor_file_contexts("")
     PROPERTY_CONTEXTS = make_image.update_vendor_property_contexts("")
     DRIVER = (b"\0host-visible memory\0" + make_image.VULKAN_DRIVER_PAGEMAP_TEXT + b"\0" +
-              make_image.VULKAN_DRIVER_GRAPHICS_DEVICE_TEXT + b", errno 19)\0")
+              make_image.VULKAN_DRIVER_GRAPHICS_DEVICE_TEXT + b", errno 19)\0" +
+              make_image.VULKAN_DRIVER_SYNC_DEVICE_TEXT + b" (%s): a fence cannot be exported\0")
 
     def problems(self, policy=None, file_contexts=None, property_contexts=None, driver=DRIVER):
         return make_image.graphics_memory_access_problems(
@@ -12169,6 +12285,15 @@ class AppGraphicsMemoryAccessTests(unittest.TestCase):
         problems = self.problems(file_contexts=self.FILE_CONTEXTS.replace(make_image.SYNC_DEVICE_CONTEXT, ""))
         self.assertEqual(len(problems), 1)
         self.assertIn("/dev/dsa_sync", problems[0])
+
+    def test_fr22_pr3_an_image_whose_driver_exports_no_sync_file_is_refused(self):
+        # ANGLE offers native fences on every image, so the driver must be able to make them.
+        problems = self.problems(driver=self.DRIVER.replace(make_image.VULKAN_DRIVER_SYNC_DEVICE_TEXT, b""))
+        self.assertEqual(len(problems), 1)
+        self.assertIn("/dev/dsa_sync", problems[0])
+        patch, = (self.HERE.parents[3] / "patches/mesa/guest").glob("0022-export-a-fence-*.patch")
+        self.assertIn('"' + make_image.VULKAN_DRIVER_SYNC_DEVICE_TEXT.decode() + " (%s)",
+                      patch.read_text(encoding="utf-8"))
 
 
 class SyncDeviceImageTests(unittest.TestCase):

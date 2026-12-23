@@ -8,6 +8,7 @@
 
 #[cfg_attr(windows, path = "proxy.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "proxy.linux.rs")]
+#[cfg_attr(target_os = "macos", path = "proxy.macos.rs")]
 mod host;
 
 use crate::names::open;

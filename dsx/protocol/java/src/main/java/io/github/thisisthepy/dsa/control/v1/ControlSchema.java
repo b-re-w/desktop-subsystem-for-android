@@ -7,5 +7,5 @@ public final class ControlSchema {
     private ControlSchema() {}
 
     /** SHA-256 of the normalised definition, in lower-case hexadecimal. */
-    public static final String SCHEMA_HASH_HEX = "8e0ac99c5db7275174dfa599e0d1b31e37ae3a3cbac709ff32c9ec0eef15b52a";
+    public static final String SCHEMA_HASH_HEX = "b557a4086fae6972306242cc38a94b8d8d955fc61b9bd5facdcd7da5464d9470";
 }

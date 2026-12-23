@@ -254,6 +254,7 @@ pub mod clipboard;
 pub mod compositor;
 pub mod computer_identity;
 pub mod console_log;
+pub mod console_record;
 pub mod data_disk;
 pub mod data_migration;
 pub mod data_reset;
@@ -290,11 +291,13 @@ pub mod hosted_boot;
 pub mod image_files;
 pub mod input_relay;
 pub mod install_policy;
+pub mod kernel_boot;
+pub mod kernel_launch;
 pub mod key_map;
 pub mod key_map_follow;
-// How the key map's HUD looks and how a host paints it on the CPU are the shared core's as they
-// are.
-pub use dsx_window::{key_map_hud, key_map_overlay};
+// How the key map's HUD, icons and designs look, and how a host paints it on the CPU, are the
+// shared core's as they are.
+pub use dsx_window::{key_map_hud, key_map_icons, key_map_overlay, key_map_theme};
 pub mod key_map_windows;
 pub mod key_transfer;
 pub mod keymint_root;

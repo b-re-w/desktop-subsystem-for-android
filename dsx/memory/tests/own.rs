@@ -96,6 +96,7 @@ fn own(guest: u64, pages: u64, at: u64, access: Access) -> Change {
         guest,
         pages,
         at: at * PAGE,
+        own: at * PAGE,
         access,
     }
 }
@@ -143,6 +144,7 @@ fn fr44_a_page_brought_into_the_pool_keeps_its_bytes_where_the_code_has_it() {
             guest: AT + PAGE,
             pages: 3,
             at: 6 * PAGE,
+            own: 6 * PAGE,
         },
     ];
     space.apply(&code, changes).unwrap();
@@ -176,6 +178,7 @@ fn fr44_a_dropped_page_is_the_hosts_again_and_comes_back_as_zeros() {
             Change::Drop {
                 pages: 1,
                 at: 5 * PAGE,
+                own: 5 * PAGE,
             },
         ]
         .as_slice(),
@@ -205,6 +208,7 @@ fn fr44_a_process_that_has_no_pages_of_its_own_brings_none() {
         guest: AT,
         pages: 1,
         at: 5 * PAGE,
+        own: 5 * PAGE,
     };
     assert!(space.apply(&code, [bring]).is_err());
     let mut there = [0];
@@ -219,6 +223,7 @@ fn fr48_a_page_is_there_again_only_once_no_thread_knows_the_one_before() {
     let drop = |pages| Change::Drop {
         pages,
         at: 5 * PAGE,
+        own: 5 * PAGE,
     };
     space
         .apply(&code, [own(AT, 8, 5, Access::READ_WRITE)])
@@ -258,6 +263,7 @@ fn fr44_a_page_the_kernel_is_done_with_goes_home_with_its_bytes() {
         guest: AT + PAGE,
         pages: 1,
         at: 6 * PAGE,
+        own: 6 * PAGE,
     };
     space.apply(&code, [home]).unwrap();
     assert!(code.is_pool(&pool, AT), "its neighbour stays in the pool");
@@ -277,6 +283,7 @@ fn fr44_a_page_the_kernel_is_done_with_goes_home_with_its_bytes() {
         guest: AT + PAGE,
         pages: 1,
         at: 6 * PAGE,
+        own: 6 * PAGE,
     };
     space.apply(&code, [bring]).unwrap();
     pool.read(6 * PAGE + 3, &mut there).unwrap();

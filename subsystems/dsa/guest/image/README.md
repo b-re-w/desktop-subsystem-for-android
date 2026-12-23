@@ -18,6 +18,7 @@ default is x86_64. The arm64 guest runs no 32-bit ARM code, because the target h
 | `dsa-power-off.rc` | Has the kernel shut Android down, /data unmounted, when the host asks it to power the VM off |
 | `dsa-console.rc` | Quiets the serial console once boot completes, so it carries only the kernel's early boot and a panic |
 | `unavailable-features.xml` | Hardware features the VM lacks, withdrawn from the system |
+| `pc-feature.xml` | The PC feature, read only when the boot names the `pc` vendor SKU (the device identity says PC) |
 | `dsa-channeld.rc` | The service that runs the control channel daemon, and the trigger that drops the guest's caches when it asks |
 | `dsa-keymint-key.rc` | Makes the tmpfs folder for KeyMint's root key and starts the daemon's mode that fetches it from the host, on init |
 | `dsa-cacerts.rc` | Binds tmpfs copies of Android's system certificate folders over the originals before the zygote starts, so the daemon can add the root certificates the host added beside Android's |
@@ -503,6 +504,16 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   DXCore, and the GPU vendors' user-mode drivers. That leaves Mesa without the Direct3D 12
   runtime it needs, so the path does not render yet; `image.json` says `"dxg"` for such an
   image.
+
+## One processor per image
+
+An image is put together from several builds: the published one, the Framework build, the
+default apps and DSA's guest programs. Before it makes the disks, `make-image.py` looks at every
+app, program and library of every partition and inside every APEX, and stops when one is for
+another processor than the image's. An app may carry libraries for other processors beside the
+image's own, but not in place of them. The reason: nothing boots the arm64 image in CI, and
+1.1.1's arm64 image of Android 17 shipped an x86_64 Bluetooth app that kept Android from
+starting.
 
 ## Tracing a click
 
