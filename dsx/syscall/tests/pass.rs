@@ -70,7 +70,7 @@ fn fr49_the_first_list_reads_and_passes_no_call_that_skips_a_check() {
     let refused = List::parse("openat 257 56 host\n").unwrap_err();
     assert!(refused.contains("never passes"), "{refused}");
     for never in [
-        "mmap", "mprotect", "close", "dup2", "lseek", "kill", "getpid",
+        "mmap", "mprotect", "close", "dup2", "lseek", "kill", "getpid", "rseq",
     ] {
         let line = format!("{never} 900 900 host\n");
         assert!(List::parse(&line).is_err(), "{never} was accepted");

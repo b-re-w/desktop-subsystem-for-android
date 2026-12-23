@@ -18,11 +18,12 @@
 //! ([`dsx_kernel::links::hear`]).
 
 use super::{ask_socket, Control};
-use crate::layout::{Layout, PAGE};
+use crate::debug::{self, Ask, Words};
+use crate::layout::{Layout, NO_SEQUENCES, PAGE};
 use crate::Start;
 use dsx_kernel::links::{hear, Hearing};
 use dsx_memory::{Peer, Pool, Room, FILE_NUMBERS};
-use dsx_syscall::channel::{Names, Socket, OWN_DESCRIPTOR};
+use dsx_syscall::channel::{Frame, Names, Socket, OWN_DESCRIPTOR};
 use dsx_syscall::pass::{Descriptors, DESCRIPTORS_LEN};
 use dsx_syscall::{Call, Channel, Reply, Request};
 use std::fs::File;
@@ -275,6 +276,8 @@ impl Guest {
         ];
         let mut command = Command::new(program);
         command.stdin(Stdio::piped());
+        let (name, value) = NO_SEQUENCES;
+        command.env(name, value);
         // SAFETY: only calls the host's C library allows between fork and exec.
         unsafe {
             command.pre_exec(move || {
@@ -283,6 +286,7 @@ impl Guest {
                 if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
                     return Err(Error::last_os_error());
                 }
+                crate::registers::before_program()?;
                 // Out of the way of the numbers they go to first, then where they go, without
                 // the flag that closes them in the program.
                 let mut high = [0; 8];
@@ -340,7 +344,7 @@ impl Guest {
         })?;
         let (ended, watched) = (child.clone(), channels.clone());
         let let_go = Arc::new(AtomicBool::new(false));
-        let ours = let_go.clone();
+        let expected = let_go.clone();
         let end = hear(process, move |_| {
             // Whatever the process held is gone: nobody waits for its threads any more.
             for channel in locked(&watched).iter() {
@@ -351,7 +355,7 @@ impl Guest {
             let status = locked(&ended).try_wait();
             // A process the kernel did not end itself failed: the guest's kernel sees only that
             // its threads are gone, so how it ended is said here.
-            if !ours.load(Ordering::Acquire) {
+            if !expected.load(Ordering::Acquire) {
                 match status {
                     Ok(Some(status)) => match status.signal() {
                         Some(signal) => eprintln!(
@@ -626,6 +630,22 @@ impl crate::guests::Process for Guest {
 
     fn thread(&self) -> Result<Arc<Channel>> {
         Guest::thread(self)
+    }
+
+    fn set_debug(&self, place: u32, words: &Words) -> Option<bool> {
+        let set = debug::ask(place, &Ask::Set(*words));
+        if let Err(why) = &set {
+            eprintln!("the host did not take a debugger's breakpoints: {why}");
+        }
+        Some(set.is_ok())
+    }
+
+    fn stands_at(&self, words: &Words, frame: &Frame) -> Option<Request> {
+        debug::stands_at(words, frame)
+    }
+
+    fn met(&self, place: u32, words: &Words, request: Request) -> Request {
+        debug::met(request, words, || debug::ask(place, &Ask::Status).ok())
     }
 
     fn settle(&self) -> bool {

@@ -200,7 +200,7 @@ jobs:
       - name: Install the tools that read the kernel
         run: |
           bash "$GITHUB_WORKSPACE/.github/scripts/ci/apt-update.sh" -q
-          sudo apt-get install -y -q llvm
+          sudo apt-get install -y -q llvm dmsetup
 
       - name: Download the kernel
         uses: actions/download-artifact@v4
@@ -221,6 +221,16 @@ jobs:
       - name: Test the kernel and the packages around it
         working-directory: dsx
         run: cargo test -q --no-fail-fast -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-files -p dsx-syscall -p dsx-hal -p dsx-proxy
+
+      # The installed service starts a container for another user with few of root's privileges.
+      # What it does for the guest from outside has to work with those.
+      - name: Set a guest thread's breakpoints as the service does
+        working-directory: dsx
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ github.workspace }}/.github/scripts/kernel/as-service.sh
+        run: >-
+          cargo test -q -p dsx-process --lib -- --nocapture
+          fr49_a_guest_thread_is_given_breakpoints_from_inside_the_container
 
       # The host process places the kernel in its own memory and calls it.
       - name: Enter the kernel in a host process
@@ -296,16 +306,54 @@ jobs:
       # the program's code runs there, and its calls reach the kernel. The host process is
       # static and position-independent, so it is linked with the C library inside it; the
       # test runs in another profile, whose build of the package's programs leaves these be.
-      - name: Run a program in a guest process
+      - name: Build the programs of guest processes
+        id: programs
         working-directory: dsx
         run: |
           cargo build -q --release -p dsx-process --bin dsx-process-kernel
           cargo rustc -q --release -p dsx-process --bin dsx-process-host -- -C target-feature=+crt-static
           readelf -lh target/release/dsx-process-host | grep -E 'Type:|INTERP' || true
+
+      - name: Run a program in a guest process
+        working-directory: dsx
+        run: |
           DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \
             DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
             cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
             fr49_a_guest_program_runs_in_its_own_host_process_on_linux
+          # The memory of a device, which only the host's kernel maps, for a process and its child.
+          DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \
+            DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
+            CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$GITHUB_WORKSPACE/.github/scripts/kernel/with-node.sh" \
+            cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
+            fr49_a_devices_memory_outlives_a_fork_and_goes_with_its_map
+
+      # The kernel's own first program, tests/init.S, in guest processes of this host: processes,
+      # threads, signals, memory, files, disks and the network, with the lines the Windows job
+      # asks for. A step that fails does not keep the next from saying what it finds.
+      - name: Ask the kernel to power off
+        id: off
+        if: ${{ !cancelled() && steps.programs.outcome == 'success' }}
+        working-directory: dsx
+        run: |
+          cargo build -q -p dsx-process --example echo
+          bash ../.github/scripts/kernel/linux-guest.sh off "$DSX_KERNEL_OUT"
+
+      - name: Run the kernel's first program in a guest process
+        id: first
+        if: ${{ !cancelled() && steps.programs.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh first "$DSX_KERNEL_OUT"
+
+      - name: End the kernel at once after a sync, and start it again
+        if: ${{ !cancelled() && steps.first.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh ended "$DSX_KERNEL_OUT"
+
+      - name: Run the kernel's first program in the host's container
+        if: ${{ !cancelled() && steps.first.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh inside "$DSX_KERNEL_OUT"
 
       # The programs and test executables that the build linked are made again by the next run
       # in seconds and are the large part of the folder; the compiled dependencies stay.
@@ -565,7 +613,7 @@ jobs:
     name: Start the core's kernel in a host process (linux, arm64)
     needs: build-arm64
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out-arm64
     steps:
@@ -587,7 +635,7 @@ jobs:
       - name: Install the tools that read the kernel
         run: |
           bash "$GITHUB_WORKSPACE/.github/scripts/ci/apt-update.sh" -q
-          sudo apt-get install -y -q llvm
+          sudo apt-get install -y -q llvm dmsetup
 
       # The runner image has no Rust for ARM64 Linux of its own.
       - name: Install Rust
@@ -611,13 +659,73 @@ jobs:
 
       - name: Test the kernel and the packages around it
         working-directory: dsx
-        run: cargo test -q --no-fail-fast -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-files -p dsx-syscall -p dsx-hal
+        run: cargo test -q --no-fail-fast -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-files -p dsx-syscall -p dsx-hal -p dsx-proxy
+
+      # The installed service starts a container for another user with few of root's privileges.
+      # What it does for the guest from outside has to work with those.
+      - name: Set a guest thread's breakpoints as the service does
+        working-directory: dsx
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: ${{ github.workspace }}/.github/scripts/kernel/as-service.sh
+        run: >-
+          cargo test -q -p dsx-process --lib -- --nocapture
+          fr49_a_guest_thread_is_given_breakpoints_from_inside_the_container
 
       - name: Enter the kernel in a host process
         working-directory: dsx
         run: |
           cargo build -q -p dsx-kernel --example enter
           bash ../.github/scripts/kernel/enter.sh "timeout 120" target/debug/examples/enter "$DSX_KERNEL_OUT/vmlinux"
+
+      # As on x86_64, from the same scripts: a program of the test's own, then the first program.
+      - name: Build the programs of guest processes
+        id: programs
+        working-directory: dsx
+        run: |
+          cargo build -q --release -p dsx-process --bin dsx-process-kernel
+          cargo rustc -q --release -p dsx-process --bin dsx-process-host -- -C target-feature=+crt-static
+          readelf -lh target/release/dsx-process-host | grep -E 'Type:|INTERP' || true
+
+      - name: Run a program in a guest process
+        working-directory: dsx
+        run: |
+          DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \
+            DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
+            cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
+            fr49_a_guest_program_runs_in_its_own_host_process_on_linux
+          # The memory of a device, which only the host's kernel maps, for a process and its child.
+          DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \
+            DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
+            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER="$GITHUB_WORKSPACE/.github/scripts/kernel/with-node.sh" \
+            cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
+            fr49_a_devices_memory_outlives_a_fork_and_goes_with_its_map
+
+      # The kernel's own first program, tests/init_arm64.S, in guest processes of this host: processes,
+      # threads, signals, memory, files, disks and the network, with the lines the Windows job
+      # asks for. A step that fails does not keep the next from saying what it finds.
+      - name: Ask the kernel to power off
+        id: off
+        if: ${{ !cancelled() && steps.programs.outcome == 'success' }}
+        working-directory: dsx
+        run: |
+          cargo build -q -p dsx-process --example echo
+          bash ../.github/scripts/kernel/linux-guest.sh off "$DSX_KERNEL_OUT"
+
+      - name: Run the kernel's first program in a guest process
+        id: first
+        if: ${{ !cancelled() && steps.programs.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh first "$DSX_KERNEL_OUT"
+
+      - name: End the kernel at once after a sync, and start it again
+        if: ${{ !cancelled() && steps.first.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh ended "$DSX_KERNEL_OUT"
+
+      - name: Run the kernel's first program in the host's container
+        if: ${{ !cancelled() && steps.first.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh inside "$DSX_KERNEL_OUT"
 
       - name: Drop what the cache does not need
         if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
@@ -724,151 +832,7 @@ jobs:
           printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$RUNNER_TEMP/shared" target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/shared" --memory 96 --first-files ../.scratch/kernel-core/out-arm64/first.cpio ../.scratch/kernel-core/out-arm64/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img" > "$RUNNER_TEMP/guest.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/guest.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
-          if ! grep -q "Attempted to kill init! exitcode=0x00000700" "$RUNNER_TEMP/guest.txt"; then
-            echo "the kernel's first program did not run to its end in a guest process" >&2
-            exit 1
-          fi
-          # What the program wrote to its output came out of the host process.
-          if ! grep -q "init: a guest program runs" "$RUNNER_TEMP/guest.txt"; then
-            echo "the line the kernel's first program wrote was not shown" >&2
-            exit 1
-          fi
-          if ! grep -q "init: the pages of a lost file are told as lost" "$RUNNER_TEMP/guest.txt"; then
-            echo "the program was not told that the file it had mapped was lost" >&2
-            exit 1
-          fi
-          if ! grep -q "init: a process with a program from a disk run in it took" "$RUNNER_TEMP/guest.txt"; then
-            echo "the program did not use the disk it was given" >&2
-            exit 1
-          fi
-          if ! grep -q "init: the host's first files are here" "$RUNNER_TEMP/guest.txt"; then
-            echo "the program did not find the first files the host gave" >&2
-            exit 1
-          fi
-          if ! grep -q "init: a word to a program of the host and back took" "$RUNNER_TEMP/guest.txt"; then
-            echo "the program did not reach the program of the host it was to have" >&2
-            exit 1
-          fi
-          if ! grep -q "init: a program of the host that started again was waited for and reached" "$RUNNER_TEMP/guest.txt"; then
-            echo "the program was not told when the program of the host listened again" >&2
-            exit 1
-          fi
-          if ! grep -q "init: a word over the network and back took" "$RUNNER_TEMP/guest.txt"; then
-            echo "the program did not reach the network" >&2
-            exit 1
-          fi
-          if ! grep -q "init: a datagram over the network and back took" "$RUNNER_TEMP/guest.txt"; then
-            echo "the program's datagrams did not reach the network" >&2
-            exit 1
-          fi
-          if ! grep -q "init: the guest knows the host's addresses" "$RUNNER_TEMP/guest.txt"; then
-            echo "the program was not told the host's addresses" >&2
-            exit 1
-          fi
-          if ! grep -q "init: the host's networks are links of the guest's, and folders in /sys/class/net" "$RUNNER_TEMP/guest.txt"; then
-            echo "the host's networks were not among the guest's links, its IPv4 addresses, or /sys/class/net" >&2
-            exit 1
-          fi
-          if ! grep -q "init: what was sent to a group came to its member" "$RUNNER_TEMP/guest.txt"; then
-            echo "the program did not get what was sent to the group it joined" >&2
-            exit 1
-          fi
-          if ! grep -q "init: a connection ended when another program ended it" "$RUNNER_TEMP/guest.txt"; then
-            echo "a connection that left the guest could not be ended by another program" >&2
-            exit 1
-          fi
-          if ! grep -q "init: datagrams through the host ended when another program ended them" "$RUNNER_TEMP/guest.txt"; then
-            echo "a socket for datagrams that left the guest could not be ended by another program" >&2
-            exit 1
-          fi
-          if ! grep -q "init: the host answered an echo request of ICMP" "$RUNNER_TEMP/guest.txt"; then
-            echo "an echo request of ICMP that a guest's program sent was not answered through the host" >&2
-            exit 1
-          fi
-          if ! grep -q "init: the guest's own routes come before the host" "$RUNNER_TEMP/guest.txt"; then
-            echo "a program's network did not go by the guest's own routes" >&2
-            exit 1
-          fi
-          if ! grep -q "init: a rule of the guest's own forbids a way, and its last rule leaves the host's" "$RUNNER_TEMP/guest.txt"; then
-            echo "the guest's rules did not tell a forbidden way from one that is the host's" >&2
-            exit 1
-          fi
-          if ! grep -q "init: a VPN app's device carried the app's packets, and its protected socket went to the host" "$RUNNER_TEMP/guest.txt"; then
-            echo "an app's packets did not go through a VPN app's device, or a protected socket did not go to the host" >&2
-            exit 1
-          fi
-          if ! grep -q "init: the host's resolver answered a name" "$RUNNER_TEMP/guest.txt"; then
-            echo "the host did not answer a name that a guest's program asked for" >&2
-            exit 1
-          fi
-          if ! grep -q "init: what goes through the host is counted, and kept back" "$RUNNER_TEMP/guest.txt"; then
-            echo "the guest's rules for packets do not hold for what goes through the host" >&2
-            exit 1
-          fi
-          if ! grep -q "init: the host's proxy answered for the way" "$RUNNER_TEMP/guest.txt"; then
-            echo "the host's proxy did not answer a guest's program" >&2
-            exit 1
-          fi
-          if ! grep -q "init: somebody elsewhere connected to the guest" "$RUNNER_TEMP/guest.txt"; then
-            echo "nobody could connect to where the guest's program listens" >&2
-            exit 1
-          fi
-          if ! grep -q "Free page reporting enabled" "$RUNNER_TEMP/guest.txt"; then
-            echo "the kernel does not tell the host of the memory it frees" >&2
-            exit 1
-          fi
-          # The kernel's code and read-only data are the host's cache of its file: the host says
-          # how much of the image is that, and how much of it is this process's own memory.
-          if ! grep -a "hosted: the kernel's image is" "$RUNNER_TEMP/guest.txt"; then
-            echo "the host did not say how the pages of the kernel's image are held" >&2
-            exit 1
-          fi
-          # What an app's memory took with large folios and without, and where it was.
-          if ! grep -a "init: an app's 32 MiB" "$RUNNER_TEMP/guest.txt"; then
-            echo "the first program did not say what an app's memory took" >&2
-            exit 1
-          fi
-          # The file it made in the host's folder is the host's: a word and a half.
-          if [ "$(cat "$RUNNER_TEMP/shared/inner/moved.txt")" != "$(printf 'from the host\nfrom th')" ]; then
-            echo "the file the program made is not in the host's folder as it wrote it" >&2
-            exit 1
-          fi
-          # What it wrote to its other disk is in that disk's file.
-          if ! grep -qa "init: a word for the disk" "$RUNNER_TEMP/shared/spare.img"; then
-            echo "what the program wrote to a disk is not in the host's file" >&2
-            exit 1
-          fi
-          # So are its large writes, each word where it belongs.
-          if ! grep -q "init: large writes to a disk are where they belong in the host's file" "$RUNNER_TEMP/guest.txt"; then
-            echo "the program's large writes to a disk are not where they belong" >&2
-            exit 1
-          fi
-          bash ../.github/scripts/kernel/disk-words.sh "$RUNNER_TEMP/shared/spare.img" 131072 4194304
-          # And one it wrote as memory.
-          if [ "$(cat "$RUNNER_TEMP/shared/mapped.txt")" != "From the host" ]; then
-            echo "the file the program mapped is not in the host's folder as it wrote it" >&2
-            exit 1
-          fi
-          # The guest's data: what it wrote, synced, read back and removed.
-          for line in "init: a file of /data was written and synced" "init: /data read 8 MiB and the kernel kept none of it" "init: a mapped file of /data was read from the host many pages at a time" "init: /data's host files hold only cipher text" "init: a file of /data that was removed left its host file for the next"; do
-            if ! grep -q "$line" "$RUNNER_TEMP/guest.txt"; then
-              echo "the guest's data did not do what it should: $line" >&2
-              exit 1
-            fi
-          done
-          # Neither the host's files of the data nor its ext4 hold what the program wrote.
-          if grep -rqa DSXPLAIN "$RUNNER_TEMP/shared/contents" "$RUNNER_TEMP/shared/data.img"; then
-            echo "the guest's data is on the host's disk as plain text" >&2
-            exit 1
-          fi
-          # Nor does the ext4's disk hold a name of it in plain text: the folder that is not
-          # encrypted, nor the one every ext4 has.
-          for name in the-thirty-ninth-checks-folder lost+found; do
-            if grep -qaF "$name" "$RUNNER_TEMP/shared/data.img"; then
-              echo "the disk of the guest's data holds the name $name in plain text" >&2
-              exit 1
-            fi
-          done
+          bash ../.github/scripts/kernel/first-program.sh first "$RUNNER_TEMP/guest.txt" "$RUNNER_TEMP/shared"
 
       - name: Drop what the cache does not need
         if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
@@ -1265,151 +1229,7 @@ jobs:
           printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$RUNNER_TEMP/shared" target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/shared" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img" > "$RUNNER_TEMP/guest.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/guest.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
-          if ! grep -q "Attempted to kill init! exitcode=0x00000700" "$RUNNER_TEMP/guest.txt"; then
-            echo "the kernel's first program did not run to its end in a guest process" >&2
-            exit 1
-          fi
-          # What the program wrote to its output came out of the host process.
-          if ! grep -q "init: a guest program runs" "$RUNNER_TEMP/guest.txt"; then
-            echo "the line the kernel's first program wrote was not shown" >&2
-            exit 1
-          fi
-          if ! grep -q "init: the pages of a lost file are told as lost" "$RUNNER_TEMP/guest.txt"; then
-            echo "the program was not told that the file it had mapped was lost" >&2
-            exit 1
-          fi
-          if ! grep -q "init: a process with a program from a disk run in it took" "$RUNNER_TEMP/guest.txt"; then
-            echo "the program did not use the disk it was given" >&2
-            exit 1
-          fi
-          if ! grep -q "init: the host's first files are here" "$RUNNER_TEMP/guest.txt"; then
-            echo "the program did not find the first files the host gave" >&2
-            exit 1
-          fi
-          if ! grep -q "init: a word to a program of the host and back took" "$RUNNER_TEMP/guest.txt"; then
-            echo "the program did not reach the program of the host it was to have" >&2
-            exit 1
-          fi
-          if ! grep -q "init: a program of the host that started again was waited for and reached" "$RUNNER_TEMP/guest.txt"; then
-            echo "the program was not told when the program of the host listened again" >&2
-            exit 1
-          fi
-          if ! grep -q "init: a word over the network and back took" "$RUNNER_TEMP/guest.txt"; then
-            echo "the program did not reach the network" >&2
-            exit 1
-          fi
-          if ! grep -q "init: a datagram over the network and back took" "$RUNNER_TEMP/guest.txt"; then
-            echo "the program's datagrams did not reach the network" >&2
-            exit 1
-          fi
-          if ! grep -q "init: the guest knows the host's addresses" "$RUNNER_TEMP/guest.txt"; then
-            echo "the program was not told the host's addresses" >&2
-            exit 1
-          fi
-          if ! grep -q "init: the host's networks are links of the guest's, and folders in /sys/class/net" "$RUNNER_TEMP/guest.txt"; then
-            echo "the host's networks were not among the guest's links, its IPv4 addresses, or /sys/class/net" >&2
-            exit 1
-          fi
-          if ! grep -q "init: what was sent to a group came to its member" "$RUNNER_TEMP/guest.txt"; then
-            echo "the program did not get what was sent to the group it joined" >&2
-            exit 1
-          fi
-          if ! grep -q "init: a connection ended when another program ended it" "$RUNNER_TEMP/guest.txt"; then
-            echo "a connection that left the guest could not be ended by another program" >&2
-            exit 1
-          fi
-          if ! grep -q "init: datagrams through the host ended when another program ended them" "$RUNNER_TEMP/guest.txt"; then
-            echo "a socket for datagrams that left the guest could not be ended by another program" >&2
-            exit 1
-          fi
-          if ! grep -q "init: the host answered an echo request of ICMP" "$RUNNER_TEMP/guest.txt"; then
-            echo "an echo request of ICMP that a guest's program sent was not answered through the host" >&2
-            exit 1
-          fi
-          if ! grep -q "init: the guest's own routes come before the host" "$RUNNER_TEMP/guest.txt"; then
-            echo "a program's network did not go by the guest's own routes" >&2
-            exit 1
-          fi
-          if ! grep -q "init: a rule of the guest's own forbids a way, and its last rule leaves the host's" "$RUNNER_TEMP/guest.txt"; then
-            echo "the guest's rules did not tell a forbidden way from one that is the host's" >&2
-            exit 1
-          fi
-          if ! grep -q "init: a VPN app's device carried the app's packets, and its protected socket went to the host" "$RUNNER_TEMP/guest.txt"; then
-            echo "an app's packets did not go through a VPN app's device, or a protected socket did not go to the host" >&2
-            exit 1
-          fi
-          if ! grep -q "init: the host's resolver answered a name" "$RUNNER_TEMP/guest.txt"; then
-            echo "the host did not answer a name that a guest's program asked for" >&2
-            exit 1
-          fi
-          if ! grep -q "init: what goes through the host is counted, and kept back" "$RUNNER_TEMP/guest.txt"; then
-            echo "the guest's rules for packets do not hold for what goes through the host" >&2
-            exit 1
-          fi
-          if ! grep -q "init: the host's proxy answered for the way" "$RUNNER_TEMP/guest.txt"; then
-            echo "the host's proxy did not answer a guest's program" >&2
-            exit 1
-          fi
-          if ! grep -q "init: somebody elsewhere connected to the guest" "$RUNNER_TEMP/guest.txt"; then
-            echo "nobody could connect to where the guest's program listens" >&2
-            exit 1
-          fi
-          if ! grep -q "Free page reporting enabled" "$RUNNER_TEMP/guest.txt"; then
-            echo "the kernel does not tell the host of the memory it frees" >&2
-            exit 1
-          fi
-          # The kernel's code and read-only data are the host's cache of its file: the host says
-          # how much of the image is that, and how much of it is this process's own memory.
-          if ! grep -a "hosted: the kernel's image is" "$RUNNER_TEMP/guest.txt"; then
-            echo "the host did not say how the pages of the kernel's image are held" >&2
-            exit 1
-          fi
-          # What an app's memory took with large folios and without, and where it was.
-          if ! grep -a "init: an app's 32 MiB" "$RUNNER_TEMP/guest.txt"; then
-            echo "the first program did not say what an app's memory took" >&2
-            exit 1
-          fi
-          # The file it made in the host's folder is the host's: a word and a half.
-          if [ "$(cat "$RUNNER_TEMP/shared/inner/moved.txt")" != "$(printf 'from the host\nfrom th')" ]; then
-            echo "the file the program made is not in the host's folder as it wrote it" >&2
-            exit 1
-          fi
-          # What it wrote to its other disk is in that disk's file.
-          if ! grep -qa "init: a word for the disk" "$RUNNER_TEMP/shared/spare.img"; then
-            echo "what the program wrote to a disk is not in the host's file" >&2
-            exit 1
-          fi
-          # So are its large writes, each word where it belongs.
-          if ! grep -q "init: large writes to a disk are where they belong in the host's file" "$RUNNER_TEMP/guest.txt"; then
-            echo "the program's large writes to a disk are not where they belong" >&2
-            exit 1
-          fi
-          bash ../.github/scripts/kernel/disk-words.sh "$RUNNER_TEMP/shared/spare.img" 131072 4194304
-          # And one it wrote as memory.
-          if [ "$(cat "$RUNNER_TEMP/shared/mapped.txt")" != "From the host" ]; then
-            echo "the file the program mapped is not in the host's folder as it wrote it" >&2
-            exit 1
-          fi
-          # The guest's data: what it wrote, synced, read back and removed.
-          for line in "init: a file of /data was written and synced" "init: /data read 8 MiB and the kernel kept none of it" "init: a mapped file of /data was read from the host many pages at a time" "init: /data's host files hold only cipher text" "init: a file of /data that was removed left its host file for the next"; do
-            if ! grep -q "$line" "$RUNNER_TEMP/guest.txt"; then
-              echo "the guest's data did not do what it should: $line" >&2
-              exit 1
-            fi
-          done
-          # Neither the host's files of the data nor its ext4 hold what the program wrote.
-          if grep -rqa DSXPLAIN "$RUNNER_TEMP/shared/contents" "$RUNNER_TEMP/shared/data.img"; then
-            echo "the guest's data is on the host's disk as plain text" >&2
-            exit 1
-          fi
-          # Nor does the ext4's disk hold a name of it in plain text: the folder that is not
-          # encrypted, nor the one every ext4 has.
-          for name in the-thirty-ninth-checks-folder lost+found; do
-            if grep -qaF "$name" "$RUNNER_TEMP/shared/data.img"; then
-              echo "the disk of the guest's data holds the name $name in plain text" >&2
-              exit 1
-            fi
-          done
+          bash ../.github/scripts/kernel/first-program.sh first "$RUNNER_TEMP/guest.txt" "$RUNNER_TEMP/shared"
 
       # The host ends the kernel's process at once, as a crash or a power cut of the host's
       # own would, right after the guest said its fsync returned. The kernel started next
@@ -1444,12 +1264,7 @@ jobs:
           run > "$RUNNER_TEMP/again.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/again.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
-          for line in "init: what /data synced was there after the kernel ended" "Attempted to kill init! exitcode=0x00000700"; do
-            if ! grep -q "$line" "$RUNNER_TEMP/again.txt"; then
-              echo "what the guest synced before the host ended its kernel is not as it was: $line" >&2
-              exit 1
-            fi
-          done
+          bash ../.github/scripts/kernel/first-program.sh again "$RUNNER_TEMP/again.txt"
 
       # The same, with the kernel's process and the guest processes in the host's container,
       # which refuses them the user's files. What goes in and comes out is as before.
@@ -1469,12 +1284,7 @@ jobs:
           printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --inside dsx.test.kernel --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/shared" --memory 8192 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img" > "$RUNNER_TEMP/inside.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/inside.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
-          for line in "Attempted to kill init! exitcode=0x00000700" "init: a guest program runs" "init: a word to a program of the host and back took" "init: a program of the host that started again was waited for and reached" "init: another computer answered" "init: another computer answered a datagram" "init: the host's resolver answered a name" "init: what goes through the host is counted, and kept back" "init: the host's proxy answered for the way" "init: a rule of the guest's own forbids a way, and its last rule leaves the host's" "init: what /data synced was there after the kernel ended"; do
-            if ! grep -q "$line" "$RUNNER_TEMP/inside.txt"; then
-              echo "the kernel's first program did not run to its end in the container" >&2
-              exit 1
-            fi
-          done
+          bash ../.github/scripts/kernel/first-program.sh inside "$RUNNER_TEMP/inside.txt"
 
       # The programs and test executables that the build linked are made again by the next run
       # in seconds and are the large part of the folder; the compiled dependencies stay.

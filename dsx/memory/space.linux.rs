@@ -729,8 +729,8 @@ impl AddressSpace {
     /// there, parked.
     fn take(&mut self, guest: u64, pages: u64) -> Result<()> {
         // What the process mapped there at the kernel's word and keeps no account of (a device's
-        // memory, `Spaces::map_file`) goes with the range: every part that no run holds and that
-        // holds no parked page of the process's own.
+        // memory, `Spaces::map_file`, which the kernel names once it is to go) goes too: every
+        // part that no run holds and that holds no parked page of the process's own.
         let end = guest + pages * PAGE;
         let mut next = guest;
         loop {

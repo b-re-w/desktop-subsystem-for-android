@@ -4,26 +4,25 @@
 //! Each test runs in a child process of its own, since a seccomp filter cannot be taken off
 //! again. The child's own code sits where a host process's does, and the guest's code is put
 //! low, where a guest's is.
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#![cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 
-use dsx_syscall::channel::{Call, Channel, Frame, Reply, Request, FRAME, NARROWED};
+use dsx_syscall::channel::{Call, Channel, Reply, Request, NARROWED};
 use dsx_syscall::pass::{self, Descriptors, List, Narrowed, Processor, DESCRIPTORS_LEN, READ};
 use dsx_syscall::trap::{self, Memory, Setup};
-use dsx_syscall::x86_64::{FRAME_FS_BASE, FRAME_RFLAGS, FRAME_RIP};
 
 /// The host process's own pages in these tests: the test program and its libraries are there,
 /// and the guest's code below. In a guest process the guest's kernel sets far fewer aside.
-const HOST: std::ops::Range<u64> = 0x4000_0000_0000..0x8000_0000_0000;
+const HOST: std::ops::Range<u64> = 0x4000_0000_0000..1 << 48;
 /// Where the guest's kernel set aside the host's pages for the guest thread's handler.
 const THREAD_HOST_AT: u64 = 0x3900_0000;
 const CODE_AT: u64 = 0x1000_0000;
 const STACK_AT: u64 = 0x2000_0000;
 const STACK_LEN: usize = 64 << 10;
 
-const READ_CALL: u64 = 0;
-const GETPID: u64 = 39;
-const EXIT: u64 = 60;
-const CLOCK_GETTIME: u64 = 228;
+use processor::{exchange_code, one_call, CLOCK_GETTIME, EXIT, GETPID, READ_CALL};
 
 /// A test's guest process keeps no memory of its own for the kernel: nothing to follow.
 struct NoMemory;
@@ -103,9 +102,17 @@ fn in_child(child: impl FnOnce()) -> i32 {
     }
 }
 
+/// Lets the page at `at`, whose code is written, be run too. The host's kernel makes the
+/// processor see what was written as it does.
+fn run_from(at: *mut u8) {
+    let protection = libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC;
+    // SAFETY: a page of the test's own.
+    assert_eq!(unsafe { libc::mprotect(at.cast(), 4096, protection) }, 0);
+}
+
 /// Maps `len` bytes at exactly `at`, for the guest's code or its stack.
-fn map_at(at: u64, len: usize, execute: bool) -> *mut u8 {
-    let protection = libc::PROT_READ | libc::PROT_WRITE | if execute { libc::PROT_EXEC } else { 0 };
+fn map_at(at: u64, len: usize) -> *mut u8 {
+    let protection = libc::PROT_READ | libc::PROT_WRITE;
     // SAFETY: a new private mapping where nothing is.
     let mapped = unsafe {
         libc::mmap(
@@ -121,15 +128,6 @@ fn map_at(at: u64, len: usize, execute: bool) -> *mut u8 {
     mapped.cast()
 }
 
-/// x86-64 code that makes one call with three arguments, as a C function with the call's
-/// arguments: `mov r10, rcx; mov eax, number; syscall; ret`.
-fn one_call(number: u32) -> Vec<u8> {
-    let mut code = vec![0x49, 0x89, 0xca, 0xb8];
-    code.extend_from_slice(&number.to_le_bytes());
-    code.extend_from_slice(&[0x0f, 0x05, 0xc3]);
-    code
-}
-
 #[test]
 fn fr49_a_passed_call_runs_on_the_host_and_any_other_raises_sigsys() {
     let shared = Shared::new();
@@ -141,7 +139,7 @@ fn fr49_a_passed_call_runs_on_the_host_and_any_other_raises_sigsys() {
                 let number = info.cast::<u8>().add(24).cast::<i32>().read();
                 TRAPPED.store(number as u64 + 1, std::sync::atomic::Ordering::SeqCst);
                 let context = &mut *context.cast::<libc::ucontext_t>();
-                context.uc_mcontext.gregs[libc::REG_RAX as usize] = 0x7eed;
+                processor::set_result(context, 0x7eed);
             }
         }
         // SAFETY: a zeroed sigaction with a handler and SA_SIGINFO is whole.
@@ -151,7 +149,7 @@ fn fr49_a_passed_call_runs_on_the_host_and_any_other_raises_sigsys() {
             action.sa_flags = libc::SA_SIGINFO;
             libc::sigaction(libc::SIGSYS, &action, std::ptr::null_mut());
         }
-        let code = map_at(CODE_AT, 4096, true);
+        let code = map_at(CODE_AT, 4096);
         let calls = [CLOCK_GETTIME, GETPID];
         for (index, number) in calls.iter().enumerate() {
             let bytes = one_call(*number as u32);
@@ -160,7 +158,8 @@ fn fr49_a_passed_call_runs_on_the_host_and_any_other_raises_sigsys() {
                 std::ptr::copy_nonoverlapping(bytes.as_ptr(), code.add(index * 64), bytes.len())
             };
         }
-        let program = pass::filter(&List::first(), Processor::X86_64, &HOST).unwrap();
+        run_from(code);
+        let program = pass::filter(&List::first(), Processor::this().unwrap(), &HOST).unwrap();
         pass::install(&program, false).unwrap();
         type Guest = extern "C" fn(u64, u64, u64, u64) -> u64;
         // SAFETY: the page holds the code written above.
@@ -194,32 +193,6 @@ fn fr49_a_passed_call_runs_on_the_host_and_any_other_raises_sigsys() {
     assert_eq!(shared.get(5), 0x7eed);
     assert_eq!(shared.get(6), GETPID + 1);
     assert_ne!(shared.get(7), 0x7eed);
-}
-
-/// The guest's code of the whole exchange: a read of a passed descriptor, getpid, the same read
-/// once more, then exit. Each result goes in a word from `rbx` on.
-fn exchange_code(buffer: u64) -> Vec<u8> {
-    let mut code = Vec::new();
-    let read = |code: &mut Vec<u8>| {
-        code.extend_from_slice(&[0xbf, 5, 0, 0, 0]); // mov edi, 5
-        code.extend_from_slice(&[0x48, 0xbe]); // mov rsi, buffer
-        code.extend_from_slice(&buffer.to_le_bytes());
-        code.extend_from_slice(&[0xba, 1, 0, 0, 0]); // mov edx, 1
-        code.extend_from_slice(&[0xb8, 0, 0, 0, 0]); // mov eax, 0 (read)
-        code.extend_from_slice(&[0x0f, 0x05]); // syscall
-    };
-    read(&mut code);
-    code.extend_from_slice(&[0x48, 0x89, 0x03]); // mov [rbx], rax
-    code.extend_from_slice(&[0xb8, GETPID as u8, 0, 0, 0]);
-    code.extend_from_slice(&[0x0f, 0x05]);
-    code.extend_from_slice(&[0x48, 0x89, 0x43, 0x08]); // mov [rbx+8], rax
-    read(&mut code);
-    code.extend_from_slice(&[0x48, 0x89, 0x43, 0x10]); // mov [rbx+16], rax
-    code.extend_from_slice(&[0xb8, EXIT as u8, 0, 0, 0]);
-    code.extend_from_slice(&[0x31, 0xff]); // xor edi, edi
-    code.extend_from_slice(&[0x0f, 0x05]);
-    code.extend_from_slice(&[0x0f, 0x0b]); // ud2: never reached
-    code
 }
 
 /// Sends `descriptor` over `socket` with SCM_RIGHTS, as the kernel's process gives a guest
@@ -270,18 +243,19 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
             );
         }
         // The table the kernel's process writes: descriptor 5 is passed for reading.
-        let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096), false);
+        let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096));
         // SAFETY: the mapping is the table's, aligned and long enough.
         let descriptors = unsafe { Descriptors::at(table) };
         descriptors.set(5, READ);
 
-        let code = map_at(CODE_AT, 4096, true);
+        let code = map_at(CODE_AT, 4096);
         let buffer = CODE_AT + 2048;
         let bytes = exchange_code(buffer);
         // SAFETY: the page is the child's own and large enough.
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), code, bytes.len()) };
-        map_at(STACK_AT, STACK_LEN, false);
-        let results = map_at(0x3800_0000, 4096, false).cast::<u64>();
+        run_from(code);
+        map_at(STACK_AT, STACK_LEN);
+        let results = map_at(0x3800_0000, 4096).cast::<u64>();
 
         let channel = Channel::create(Channel::SPIN).unwrap();
         // SAFETY: a new descriptor of the channel's file, which the kernel's end owns. The
@@ -297,6 +271,7 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
             host: HOST,
             descriptors: table,
             socket: sockets[0],
+            report: 2,
             memory: &NO_MEMORY,
         })
         .unwrap();
@@ -310,14 +285,11 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
             loop {
                 match kernel.next() {
                     Some(Request::Start { .. }) => {
-                        let mut frame: Frame = [0; FRAME];
-                        // rbx: where the results go.
-                        frame[3] = results_at;
-                        frame[4] = STACK_AT + STACK_LEN as u64;
-                        frame[FRAME_RIP] = CODE_AT;
-                        frame[FRAME_RFLAGS] = 0x202;
-                        frame[FRAME_FS_BASE] = 0;
-                        kernel.reply(Reply::SetFrame(frame));
+                        kernel.reply(Reply::SetFrame(processor::frame(
+                            CODE_AT,
+                            STACK_AT + STACK_LEN as u64,
+                            results_at,
+                        )));
                     }
                     Some(Request::Syscall(Call { number, .. })) => {
                         seen.push(number);
@@ -398,4 +370,259 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
     assert_eq!(shared.get(13), 0, "the descriptor was not taken");
     assert_eq!(shared.get(14), 0, "the filter was not added");
     assert_eq!(shared.get(15), 1, "the descriptor is not at 9");
+}
+
+#[test]
+fn fr49_a_kick_before_a_thread_has_its_code_takes_it_to_the_kernel() {
+    let shared = Shared::new();
+    let status = in_child(|| {
+        // Where the thread is to run, and nothing is: its page comes with its first instruction.
+        const NOWHERE: u64 = CODE_AT + 0x1_0000;
+        let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096));
+        let channel = Channel::create(Channel::SPIN).unwrap();
+        // SAFETY: a new descriptor of the channel's file, which the kernel's end owns.
+        let kernel = unsafe {
+            let file = libc::fcntl(channel.handles()[0] as i32, libc::F_DUPFD_CLOEXEC, 100);
+            assert!(file >= 100);
+            Channel::open([file as usize, usize::MAX, usize::MAX], Channel::SPIN).unwrap()
+        };
+        trap::prepare(Setup {
+            list: List::first(),
+            host: HOST,
+            descriptors: table,
+            socket: -1,
+            report: 2,
+            memory: &NO_MEMORY,
+        })
+        .unwrap();
+        let kernel = std::thread::spawn(move || {
+            let Some(Request::Start { place }) = kernel.next() else {
+                panic!("the thread did not start");
+            };
+            // The thread is in its handler, which holds the signal off until it goes to its code.
+            // SAFETY: plain values; the thread is this process's.
+            let sent = unsafe {
+                libc::syscall(
+                    libc::SYS_tgkill,
+                    libc::getpid(),
+                    place as libc::pid_t,
+                    trap::kick_signal(),
+                )
+            };
+            assert_eq!(sent, 0);
+            let frame = processor::frame(NOWHERE, STACK_AT, 0);
+            kernel.reply(Reply::SetFrame(frame));
+            let said = kernel.next();
+            kernel.reply(Reply::End);
+            said
+        });
+        let after = trap::enter(channel, THREAD_HOST_AT);
+        let said = kernel.join().unwrap();
+        shared.set(0, (said == Some(Request::Stopped)) as u64);
+        shared.set(1, (after == trap::After::End) as u64);
+    });
+    assert_eq!(status, 0, "the process did not live through the kick");
+    assert_eq!(shared.get(0), 1, "the kernel did not hear that it stopped");
+    assert_eq!(shared.get(1), 1, "the thread did not end where it entered");
+}
+
+/// Memory whose changes cannot be applied without a fault, as with a mistake of the host's code.
+struct Faults;
+
+/// Where [`Faults`] reads, and nothing is.
+const NOTHING_AT: u64 = 0x1238;
+
+impl Memory for Faults {
+    fn apply(&self) -> bool {
+        // SAFETY: none: the read faults, which is what the test is about.
+        unsafe { (NOTHING_AT as *const u8).read_volatile() == 0 }
+    }
+    fn renew(&self, _changes_at: u64, _changes_pages: u64) -> bool {
+        false
+    }
+    fn word(&self, _address: u64, _op: u32, _operand: u32, _expected: u32) -> Option<u32> {
+        None
+    }
+    fn read_kernel(&self, _at: u64, _bytes: &mut [u8]) -> bool {
+        false
+    }
+    fn write_kernel(&self, _at: u64, _bytes: &[u8]) -> bool {
+        false
+    }
+}
+
+static FAULTS: Faults = Faults;
+
+#[test]
+fn nfr5_a_fault_in_the_handler_says_where_it_was() {
+    let mut pipe = [0i32; 2];
+    // SAFETY: `pipe` is two descriptors of this frame's.
+    assert_eq!(unsafe { libc::pipe(pipe.as_mut_ptr()) }, 0);
+    let [read, write] = pipe;
+    let status = in_child(|| {
+        let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096));
+        let channel = Channel::create(Channel::SPIN).unwrap();
+        // SAFETY: a new descriptor of the channel's file, which the kernel's end owns.
+        let kernel = unsafe {
+            let file = libc::fcntl(channel.handles()[0] as i32, libc::F_DUPFD_CLOEXEC, 100);
+            assert!(file >= 100);
+            Channel::open([file as usize, usize::MAX, usize::MAX], Channel::SPIN).unwrap()
+        };
+        trap::prepare(Setup {
+            list: List::first(),
+            host: HOST,
+            descriptors: table,
+            socket: -1,
+            report: write,
+            memory: &FAULTS,
+        })
+        .unwrap();
+        std::thread::spawn(move || {
+            kernel.next();
+            kernel.reply(Reply::Resume);
+            kernel.next()
+        });
+        trap::enter(channel, THREAD_HOST_AT);
+    });
+    let mut said = [0u8; 512];
+    // SAFETY: the descriptors are this test's, and `said` takes as many bytes as asked for.
+    let got = unsafe {
+        libc::close(write);
+        let got = libc::read(read, said.as_mut_ptr().cast(), said.len());
+        libc::close(read);
+        got
+    };
+    let said = String::from_utf8_lossy(&said[..usize::try_from(got).unwrap()]);
+    assert_eq!(status, 125, "{said}");
+    assert!(said.contains("signal 11"), "{said}");
+    assert!(
+        said.contains(&format!("for address {NOTHING_AT:#x}")),
+        "{said}"
+    );
+}
+
+/// What the tests know of the processor: its calls' numbers, its code and its registers.
+#[cfg(target_arch = "x86_64")]
+mod processor {
+    use dsx_syscall::channel::{Frame, FRAME};
+    use dsx_syscall::x86_64::{FRAME_FS_BASE, FRAME_RFLAGS, FRAME_RIP};
+
+    pub const READ_CALL: u64 = 0;
+    pub const GETPID: u64 = 39;
+    pub const EXIT: u64 = 60;
+    pub const CLOCK_GETTIME: u64 = 228;
+
+    /// The registers a thread starts with: its code, its stack and where its results go.
+    pub fn frame(code: u64, stack: u64, results: u64) -> Frame {
+        let mut frame: Frame = [0; FRAME];
+        // rbx, and rsp behind it.
+        frame[3] = results;
+        frame[4] = stack;
+        frame[FRAME_RIP] = code;
+        frame[FRAME_RFLAGS] = 0x202;
+        frame[FRAME_FS_BASE] = 0;
+        frame
+    }
+
+    pub fn set_result(context: &mut libc::ucontext_t, result: u64) {
+        context.uc_mcontext.gregs[libc::REG_RAX as usize] = result as i64;
+    }
+
+    /// x86-64 code that makes one call with three arguments, as a C function with the call's
+    /// arguments: `mov r10, rcx; mov eax, number; syscall; ret`.
+    pub fn one_call(number: u32) -> Vec<u8> {
+        let mut code = vec![0x49, 0x89, 0xca, 0xb8];
+        code.extend_from_slice(&number.to_le_bytes());
+        code.extend_from_slice(&[0x0f, 0x05, 0xc3]);
+        code
+    }
+
+    /// The guest's code of the whole exchange: a read of a passed descriptor, getpid, the same read
+    /// once more, then exit. Each result goes in a word from the frame's `results` on.
+    pub fn exchange_code(buffer: u64) -> Vec<u8> {
+        let mut code = Vec::new();
+        let read = |code: &mut Vec<u8>| {
+            code.extend_from_slice(&[0xbf, 5, 0, 0, 0]); // mov edi, 5
+            code.extend_from_slice(&[0x48, 0xbe]); // mov rsi, buffer
+            code.extend_from_slice(&buffer.to_le_bytes());
+            code.extend_from_slice(&[0xba, 1, 0, 0, 0]); // mov edx, 1
+            code.extend_from_slice(&[0xb8, 0, 0, 0, 0]); // mov eax, 0 (read)
+            code.extend_from_slice(&[0x0f, 0x05]); // syscall
+        };
+        read(&mut code);
+        code.extend_from_slice(&[0x48, 0x89, 0x03]); // mov [rbx], rax
+        code.extend_from_slice(&[0xb8, GETPID as u8, 0, 0, 0]);
+        code.extend_from_slice(&[0x0f, 0x05]);
+        code.extend_from_slice(&[0x48, 0x89, 0x43, 0x08]); // mov [rbx+8], rax
+        read(&mut code);
+        code.extend_from_slice(&[0x48, 0x89, 0x43, 0x10]); // mov [rbx+16], rax
+        code.extend_from_slice(&[0xb8, EXIT as u8, 0, 0, 0]);
+        code.extend_from_slice(&[0x31, 0xff]); // xor edi, edi
+        code.extend_from_slice(&[0x0f, 0x05]);
+        code.extend_from_slice(&[0x0f, 0x0b]); // ud2: never reached
+        code
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+mod processor {
+    use dsx_syscall::aarch64::{FRAME_PC, FRAME_SP};
+    use dsx_syscall::channel::{Frame, FRAME};
+
+    pub const READ_CALL: u64 = 63;
+    pub const GETPID: u64 = 172;
+    pub const EXIT: u64 = 93;
+    pub const CLOCK_GETTIME: u64 = 113;
+
+    /// The registers a thread starts with: its code, its stack and where its results go, x19.
+    pub fn frame(code: u64, stack: u64, results: u64) -> Frame {
+        let mut frame: Frame = [0; FRAME];
+        frame[19] = results;
+        frame[FRAME_SP] = stack;
+        frame[FRAME_PC] = code;
+        frame
+    }
+
+    pub fn set_result(context: &mut libc::ucontext_t, result: u64) {
+        context.uc_mcontext.regs[0] = result;
+    }
+
+    /// ARM64 code that makes one call with its first arguments, as a C function with them.
+    pub fn one_call(number: u32) -> Vec<u8> {
+        bytes(&[put(8, number), SVC, 0xd65f_03c0])
+    }
+
+    /// The guest's code of the whole exchange: a read of a passed descriptor, getpid, the same read
+    /// once more, then exit. Each result goes in a word from the frame's `results` on.
+    pub fn exchange_code(buffer: u64) -> Vec<u8> {
+        let read = [
+            put(0, 5),
+            put(1, buffer as u32 & 0xffff),
+            // movk x1, #<high half>, lsl #16
+            0xf2a0_0001 | (buffer as u32 >> 16) << 5,
+            put(2, 1),
+            put(8, READ_CALL as u32),
+            SVC,
+        ];
+        // str x0, [x19, #<word> * 8]
+        let keep = |word: u32| 0xf900_0000 | word << 10 | 19 << 5;
+        let mut code = read.to_vec();
+        code.extend([keep(0), put(8, GETPID as u32), SVC, keep(1)]);
+        code.extend(read);
+        // The last is udf: never reached.
+        code.extend([keep(2), put(0, 0), put(8, EXIT as u32), SVC, 0]);
+        bytes(&code)
+    }
+
+    /// `movz x<register>, #<value>`
+    fn put(register: u32, value: u32) -> u32 {
+        assert!(value < 1 << 16);
+        0xd280_0000 | value << 5 | register
+    }
+
+    const SVC: u32 = 0xd400_0001;
+
+    fn bytes(code: &[u32]) -> Vec<u8> {
+        code.iter().flat_map(|it| it.to_le_bytes()).collect()
+    }
 }

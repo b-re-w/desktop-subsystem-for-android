@@ -22,6 +22,7 @@
 #include <asm/host.h>
 #include <asm/host_pages.h>
 #include <asm/hw_breakpoint.h>
+#include <asm/mmu_context.h>
 #include <asm/pass.h>
 #include <asm/processor.h>
 #include <asm/syscall.h>
@@ -297,6 +298,7 @@ void hosted_guest(void)
 				pr_err("hosted: the host cannot run a thread of this process\n");
 				do_group_exit(SIGKILL);
 			}
+			hosted_devices_inherit();
 		}
 		/*
 		 * A thread that was let go and asked waits for its request to be taken, which the
@@ -311,6 +313,7 @@ void hosted_guest(void)
 		if (test_thread_flag(TIF_SINGLESTEP))
 			hosted_step_prepare(regs);
 		hosted_keys_prepare(current);
+		hosted_tagged_prepare(current);
 		local_irq_disable();
 		/* The breakpoints of the processor, when the host thread has others. */
 		if (hosted_debug_owed(current)) {

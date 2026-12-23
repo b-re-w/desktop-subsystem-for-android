@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# What a run of the kernel's first program (dsx/kernel/linux/tests/init.S and init_arm64.S) has to
+# have said in its output, whatever the host and the processor. The jobs of each host run this one
+# list, so that no host is asked for less than another.
+#
+#   first-program.sh first <output> <shared folder>: a whole run, and what it left in the folder
+#   first-program.sh again <output>: the run after one that the host ended at once
+#   first-program.sh inside <output>: a run in the host's container, on the folder of the first
+set -eu
+run=$1
+said=$2
+
+case $run in
+first)
+  shared=$3
+  if ! grep -q "Attempted to kill init! exitcode=0x00000700" "$said"; then
+    echo "the kernel's first program did not run to its end in a guest process" >&2
+    exit 1
+  fi
+  # What the program wrote to its output came out of the host process.
+  if ! grep -q "init: a guest program runs" "$said"; then
+    echo "the line the kernel's first program wrote was not shown" >&2
+    exit 1
+  fi
+  if ! grep -q "init: the pages of a lost file are told as lost" "$said"; then
+    echo "the program was not told that the file it had mapped was lost" >&2
+    exit 1
+  fi
+  if ! grep -q "init: a process with a program from a disk run in it took" "$said"; then
+    echo "the program did not use the disk it was given" >&2
+    exit 1
+  fi
+  if ! grep -q "init: the host's first files are here" "$said"; then
+    echo "the program did not find the first files the host gave" >&2
+    exit 1
+  fi
+  if ! grep -q "init: a word to a program of the host and back took" "$said"; then
+    echo "the program did not reach the program of the host it was to have" >&2
+    exit 1
+  fi
+  if ! grep -q "init: a program of the host that started again was waited for and reached" "$said"; then
+    echo "the program was not told when the program of the host listened again" >&2
+    exit 1
+  fi
+  if ! grep -q "init: a word over the network and back took" "$said"; then
+    echo "the program did not reach the network" >&2
+    exit 1
+  fi
+  if ! grep -q "init: a datagram over the network and back took" "$said"; then
+    echo "the program's datagrams did not reach the network" >&2
+    exit 1
+  fi
+  if ! grep -q "init: the guest knows the host's addresses" "$said"; then
+    echo "the program was not told the host's addresses" >&2
+    exit 1
+  fi
+  if ! grep -q "init: the host's networks are links of the guest's, and folders in /sys/class/net" "$said"; then
+    echo "the host's networks were not among the guest's links, its IPv4 addresses, or /sys/class/net" >&2
+    exit 1
+  fi
+  if ! grep -q "init: what was sent to a group came to its member" "$said"; then
+    echo "the program did not get what was sent to the group it joined" >&2
+    exit 1
+  fi
+  if ! grep -q "init: a connection ended when another program ended it" "$said"; then
+    echo "a connection that left the guest could not be ended by another program" >&2
+    exit 1
+  fi
+  if ! grep -q "init: datagrams through the host ended when another program ended them" "$said"; then
+    echo "a socket for datagrams that left the guest could not be ended by another program" >&2
+    exit 1
+  fi
+  if ! grep -q "init: the host answered an echo request of ICMP" "$said"; then
+    echo "an echo request of ICMP that a guest's program sent was not answered through the host" >&2
+    exit 1
+  fi
+  if ! grep -q "init: the guest's own routes come before the host" "$said"; then
+    echo "a program's network did not go by the guest's own routes" >&2
+    exit 1
+  fi
+  if ! grep -q "init: a rule of the guest's own forbids a way, and its last rule leaves the host's" "$said"; then
+    echo "the guest's rules did not tell a forbidden way from one that is the host's" >&2
+    exit 1
+  fi
+  if ! grep -q "init: a VPN app's device carried the app's packets, and its protected socket went to the host" "$said"; then
+    echo "an app's packets did not go through a VPN app's device, or a protected socket did not go to the host" >&2
+    exit 1
+  fi
+  if ! grep -q "init: the host's resolver answered a name" "$said"; then
+    echo "the host did not answer a name that a guest's program asked for" >&2
+    exit 1
+  fi
+  if ! grep -q "init: what goes through the host is counted, and kept back" "$said"; then
+    echo "the guest's rules for packets do not hold for what goes through the host" >&2
+    exit 1
+  fi
+  if ! grep -q "init: the host's proxy answered for the way" "$said"; then
+    echo "the host's proxy did not answer a guest's program" >&2
+    exit 1
+  fi
+  if ! grep -q "init: somebody elsewhere connected to the guest" "$said"; then
+    echo "nobody could connect to where the guest's program listens" >&2
+    exit 1
+  fi
+  if ! grep -q "Free page reporting enabled" "$said"; then
+    echo "the kernel does not tell the host of the memory it frees" >&2
+    exit 1
+  fi
+  # The kernel's code and read-only data are the host's cache of its file: the host says
+  # how much of the image is that, and how much of it is this process's own memory.
+  if ! grep -a "hosted: the kernel's image is" "$said"; then
+    echo "the host did not say how the pages of the kernel's image are held" >&2
+    exit 1
+  fi
+  # What an app's memory took with large folios and without, and where it was.
+  if ! grep -a "init: an app's 32 MiB" "$said"; then
+    echo "the first program did not say what an app's memory took" >&2
+    exit 1
+  fi
+  # The file it made in the host's folder is the host's: a word and a half.
+  if [ "$(cat "$shared/inner/moved.txt")" != "$(printf 'from the host\nfrom th')" ]; then
+    echo "the file the program made is not in the host's folder as it wrote it" >&2
+    exit 1
+  fi
+  # What it wrote to its other disk is in that disk's file.
+  if ! grep -qa "init: a word for the disk" "$shared/spare.img"; then
+    echo "what the program wrote to a disk is not in the host's file" >&2
+    exit 1
+  fi
+  # So are its large writes, each word where it belongs.
+  if ! grep -q "init: large writes to a disk are where they belong in the host's file" "$said"; then
+    echo "the program's large writes to a disk are not where they belong" >&2
+    exit 1
+  fi
+  bash "$(dirname "$0")/disk-words.sh" "$shared/spare.img" 131072 4194304
+  # And one it wrote as memory.
+  if [ "$(cat "$shared/mapped.txt")" != "From the host" ]; then
+    echo "the file the program mapped is not in the host's folder as it wrote it" >&2
+    exit 1
+  fi
+  # The guest's data: what it wrote, synced, read back and removed.
+  for line in "init: a file of /data was written and synced" "init: /data read 8 MiB and the kernel kept none of it" "init: a mapped file of /data was read from the host many pages at a time" "init: /data's host files hold only cipher text" "init: a file of /data that was removed left its host file for the next"; do
+    if ! grep -q "$line" "$said"; then
+      echo "the guest's data did not do what it should: $line" >&2
+      exit 1
+    fi
+  done
+  # Neither the host's files of the data nor its ext4 hold what the program wrote.
+  if grep -rqa DSXPLAIN "$shared/contents" "$shared/data.img"; then
+    echo "the guest's data is on the host's disk as plain text" >&2
+    exit 1
+  fi
+  # Nor does the ext4's disk hold a name of it in plain text: the folder that is not
+  # encrypted, nor the one every ext4 has.
+  for name in the-thirty-ninth-checks-folder lost+found; do
+    if grep -qaF "$name" "$shared/data.img"; then
+      echo "the disk of the guest's data holds the name $name in plain text" >&2
+      exit 1
+    fi
+  done
+  ;;
+again)
+  for line in "init: what /data synced was there after the kernel ended" "Attempted to kill init! exitcode=0x00000700"; do
+    if ! grep -q "$line" "$said"; then
+      echo "what the guest synced before the host ended its kernel is not as it was: $line" >&2
+      exit 1
+    fi
+  done
+  ;;
+inside)
+  for line in "Attempted to kill init! exitcode=0x00000700" "init: a guest program runs" "init: a word to a program of the host and back took" "init: a program of the host that started again was waited for and reached" "init: another computer answered" "init: another computer answered a datagram" "init: the host's resolver answered a name" "init: what goes through the host is counted, and kept back" "init: the host's proxy answered for the way" "init: a rule of the guest's own forbids a way, and its last rule leaves the host's" "init: what /data synced was there after the kernel ended"; do
+    if ! grep -q "$line" "$said"; then
+      echo "the kernel's first program did not run to its end in the container" >&2
+      exit 1
+    fi
+  done
+  ;;
+*)
+  echo "usage: first-program.sh first|again|inside <output> [shared folder]" >&2
+  exit 2
+  ;;
+esac

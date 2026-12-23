@@ -148,6 +148,40 @@ impl Processor {
     }
 }
 
+/// The first argument of a call that raises SIGSYS on an ARM64 host, where the host's kernel may
+/// have written over it: `pass.linux.rs` says when. The answer of a filter carries 16 bits to
+/// the signal's handler.
+pub mod first_argument {
+    /// The low halves the host's kernel takes for its own results (ERESTARTNOHAND and
+    /// ERESTART_RESTARTBLOCK, negated), in the order of the answer's lowest bit.
+    pub const TAKEN: [u32; 2] = [-514i32 as u32, -516i32 as u32];
+    /// The bits of the argument's upper half that the answer has room for.
+    pub const HIGH: u32 = 0x3fff;
+
+    /// The argument, from the answer's bits and what x0 holds in the handler. An address may have
+    /// two more bits than the answer has room for: `readable` says whether the process has
+    /// memory at an address, and the one that it has is the argument. What is no address of the
+    /// process is a number, whose upper half is its low half's sign or nothing.
+    pub fn of(answer: u16, x0: u64, readable: impl Fn(u64) -> bool) -> u64 {
+        let Some(code) = u64::from(answer).checked_sub(1) else {
+            return x0;
+        };
+        let low = u64::from(TAKEN[(code & 1) as usize]);
+        let high = code >> 1;
+        for top in (0..4u64).rev() {
+            let address = (top << 14 | high) << 32 | low;
+            if readable(address) {
+                return address;
+            }
+        }
+        if high == u64::from(HIGH) {
+            low | 0xffff_ffff << 32
+        } else {
+            high << 32 | low
+        }
+    }
+}
+
 /// The rights a passed descriptor may have, as bits. Each names the calls it lets through.
 pub const READ: u8 = 1;
 pub const WRITE: u8 = 2;
@@ -161,7 +195,8 @@ pub const IOCTL: u8 = 32;
 /// The calls no list may pass, by name. Each either skips a check of the guest's kernel (SELinux
 /// when a file, a socket or a process is reached, the guest's own seccomp filters, a debugger) or
 /// changes a fact the guest's kernel owns: the descriptor table, the position in a file, the memory
-/// map, the ids of processes and threads, signals, credentials.
+/// map, the ids of processes and threads, signals, credentials. Or it has the host's kernel write
+/// to the process's memory later, when the guest's kernel may have changed it (`rseq`).
 pub const NEVER: &[&str] = &[
     "open",
     "openat",
@@ -196,6 +231,7 @@ pub const NEVER: &[&str] = &[
     "getppid",
     "gettid",
     "set_tid_address",
+    "rseq",
     "set_robust_list",
     "get_robust_list",
     "setuid",

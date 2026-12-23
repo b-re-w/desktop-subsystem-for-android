@@ -307,6 +307,7 @@ fn inside(
                 .try_for_each(|folder| container.admit_writing(folder))
         })
         .and_then(|()| host::let_connect(&container, links, app_audio))
+        .and_then(|()| container.guests_run(guest_program))
         .and_then(|()| {
             host::while_inside(&container, || container.start(&own, &arguments)?.wait())
         });

@@ -64,6 +64,14 @@ impl Container {
         self.0.admit(folder, host::Right::Write)
     }
 
+    /// Says that the guest processes of the kernel started inside run `program`. A thread of a
+    /// process that runs it, and no other, can be given a debugger's breakpoints from then on:
+    /// Linux gives them only from outside the container, and this program does it. On the other
+    /// hosts the kernel's process gives them itself, and nothing is asked of the container.
+    pub fn guests_run(&self, program: &Path) -> Result<()> {
+        self.0.guests_run(program)
+    }
+
     /// Lets programs inside connect to the Unix sockets of the host's programs at `place` or below
     /// it, and to no others but the host's resolver's. To be let into a folder is not to be let
     /// connect there.

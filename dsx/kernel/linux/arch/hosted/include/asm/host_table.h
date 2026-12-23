@@ -754,6 +754,23 @@ struct hosted_host {
 	 * memory be written and run at once, whole pages of the host's. 1, or 0 when the host could not.
 	 */
 	unsigned long (*code_free)(unsigned long at, unsigned long len);
+	/*
+	 * Whether the host takes the values of guest_debug at all. A host may let no program set
+	 * another's: its threads have no breakpoints then. The first call may wait for the host.
+	 */
+	unsigned long (*breakpoints)(void);
+	/*
+	 * Whether the calls of guest thread `thread` that the host's kernel carries out itself may be
+	 * passed tagged addresses from its next run on, for a kernel of ARM64: 1 for `on`. 1, or 0 with
+	 * the thread as it was when the thread is gone or that kernel lets no program ask for it.
+	 */
+	unsigned long (*pass_tagged)(unsigned long thread, unsigned long on);
+	/*
+	 * The process of address space `space` has nothing of a device's memory (device_map) at `address`
+	 * for `length` bytes any more. No thread of it reaches that memory once space_settle returned.
+	 * Until then the memory stays there whatever space_unmap names.
+	 */
+	void (*device_unmap)(unsigned long space, unsigned long address, unsigned long length);
 };
 
 #endif

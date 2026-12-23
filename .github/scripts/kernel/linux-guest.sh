@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# Runs the kernel's first program (dsx/kernel/linux/tests/init.S, or init_arm64.S) with its guest
+# processes on a Linux host, as the jobs of the Windows hosts run it, and asks for the same lines
+# (first-program.sh).
+#
+#   linux-guest.sh off <kernel out>: the kernel powers off when it is asked to
+#   linux-guest.sh first <kernel out>: a whole run
+#   linux-guest.sh ended <kernel out>: the host ends the kernel at once after a sync, and starts it
+#     again
+#   linux-guest.sh inside <kernel out>: a run in the host's container, after `first`
+#
+# Run from dsx/, with the package's programs in target/release: the host process of a guest process
+# is static there. DATA_KEY is the key of the data's disk, and RUNNER_TEMP where the runs' folders
+# and outputs go.
+set -euo pipefail
+run=$1
+out=$2
+here=$(cd "$(dirname "$0")" && pwd)
+kernel=target/release/dsx-process-kernel
+echo_program=target/debug/examples/echo
+disks="hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img"
+# A folder of its own, so that it is not among what the guest finds in the one it mounts.
+link=$RUNNER_TEMP/link
+mkdir -p "$link"
+
+# `timeout`, but what is still running after two minutes says where its threads are first.
+timed() {
+  "$@" <&0 &
+  local child=$! left=1200
+  while kill -0 "$child" 2> /dev/null && [ "$left" -gt 0 ]; do
+    sleep 0.1
+    left=$((left - 1))
+  done
+  if [ "$left" -gt 0 ]; then
+    wait "$child"
+    return
+  fi
+  echo "still running after two minutes"
+  for process in $(pgrep dsx-process || true); do
+    echo "== process $process: $(tr '\0' ' ' < "/proc/$process/cmdline")"
+    for thread in "/proc/$process/task"/*; do
+      echo "$(basename "$thread") $(sudo cat "$thread/comm" "$thread/wchan" "$thread/syscall" 2> /dev/null | tr '\n' ' ')"
+    done
+  done
+  pkill -KILL -x "$(basename "$kernel" | cut -c1-15)" || true
+  kill "$child" 2> /dev/null || true
+  wait "$child" 2> /dev/null || true
+  return 124
+}
+
+# Why the run failed, as the host's own kernel has it: a process that ended by a signal, or a call
+# that its filter refused.
+say_why() {
+  local ended=$?
+  [ "$ended" -eq 0 ] || sudo dmesg | tail -n 30 || true
+}
+trap say_why EXIT
+
+shown() {
+  cat "$1"
+  echo "the host process ended with $2 (124: it was still running after two minutes)"
+}
+
+# A folder of the host with a file and a folder, which the program mounts, the disk it mounts,
+# which the kernel finds in that folder, one it writes, which is empty, and the ext4 of the guest's
+# data, whose files hold their bytes in the folder "contents".
+folder() {
+  rm -rf "$1"
+  mkdir -p "$1/inner" "$1/contents"
+  printf 'from the host\n' > "$1/word.txt"
+  cp "$out/disk.erofs" "$out/data.img" "$1/"
+  head -c 4194304 /dev/zero > "$1/spare.img"
+}
+
+# The program reads a line from its console, after the key of the data's disk.
+typed() {
+  printf '%sdsx\n' "$DATA_KEY"
+}
+
+# with_programs <folder>: the run with the programs of the host it reaches, one that loses a file
+# and one that sends back what it is sent, also on the network.
+with_programs() {
+  export PEER_ADDRESS="$1/peer.addr"
+  typed | timed "$here/lose.sh" "$1" "$echo_program" "$link/echo" "$kernel" --disk-key data \
+    --link "echo=$link/echo" --folder "shared=$1" --memory 96 --first-files "$out/first.cpio" \
+    "$out/vmlinux" "$disks"
+}
+
+case $run in
+off)
+  said=$RUNNER_TEMP/off.txt
+  status=0
+  timed "$kernel" --power-button "$out/vmlinux" "rdinit=/none rootwait root=/dev/none" < /dev/null > "$said" 2>&1 || status=$?
+  tail -n 12 "$said"
+  if [ "$status" != 0 ] || ! grep -q "reboot: Power down" "$said"; then
+    echo "the kernel did not power off when it was asked to (it ended with $status)" >&2
+    exit 1
+  fi
+  ;;
+first)
+  said=$RUNNER_TEMP/guest.txt shared=$RUNNER_TEMP/shared status=0
+  folder "$shared"
+  with_programs "$shared" > "$said" 2>&1 || status=$?
+  shown "$said" "$status"
+  bash "$here/first-program.sh" first "$said" "$shared"
+  ;;
+ended)
+  said=$RUNNER_TEMP/ended.txt shared=$RUNNER_TEMP/ended
+  synced="init: a file of /data was written and synced"
+  folder "$shared"
+  # What the kernel prints is read as it comes. At the line, its process is killed: nothing of it
+  # runs after.
+  with_programs "$shared" 2>&1 | tee "$said" | {
+    grep -q -m 1 -F "$synced" && pkill -KILL -x "$(basename "$kernel" | cut -c1-15)"
+    cat > /dev/null
+  } || true
+  cat "$said"
+  if ! grep -q -F "$synced" "$said"; then
+    echo "the guest did not get to syncing its file before it was ended" >&2
+    exit 1
+  fi
+  if grep -q "Attempted to kill init" "$said"; then
+    echo "the kernel ended by itself before the host ended it" >&2
+    exit 1
+  fi
+  said=$RUNNER_TEMP/again.txt status=0
+  with_programs "$shared" > "$said" 2>&1 || status=$?
+  shown "$said" "$status"
+  bash "$here/first-program.sh" again "$said"
+  ;;
+inside)
+  said=$RUNNER_TEMP/inside.txt shared=$RUNNER_TEMP/shared status=0
+  # The container keeps its programs from the host's own addresses, so the one to reach is
+  # elsewhere.
+  rm -f "$shared/peer.addr"
+  python3 -I -c 'import socket, struct, sys; open(sys.argv[1], "wb").write(struct.pack("<H", 2) + struct.pack(">H", 443) + socket.inet_aton(socket.gethostbyname("github.com")) + bytes(8) + struct.pack("<H", 2) + struct.pack(">H", 123) + socket.inet_aton(socket.gethostbyname("time.cloudflare.com")) + bytes(8))' "$shared/far.addr"
+  # The memory is as much as a whole system is given, so what grows with it is seen too.
+  typed | timed "$echo_program" "$link/echo" "$kernel" --inside dsx.test.kernel --disk-key data \
+    --link "echo=$link/echo" --folder "shared=$shared" --folder "link=$link" --memory 8192 \
+    --first-files "$out/first.cpio" "$out/vmlinux" "$disks" > "$said" 2>&1 || status=$?
+  shown "$said" "$status"
+  bash "$here/first-program.sh" inside "$said"
+  ;;
+*)
+  echo "usage: linux-guest.sh off|first|ended|inside <kernel out>" >&2
+  exit 2
+  ;;
+esac

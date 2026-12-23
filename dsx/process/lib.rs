@@ -8,6 +8,7 @@
 //!
 //! - [`awake`]: the time the computer was awake, which a guest's time follows.
 //! - [`contain`]: the host's container that the kernel's process and the guest processes run in.
+//! - `debug`: a guest thread's breakpoints and watchpoints, on Linux.
 //! - [`devices`]: the guest's sound, video codecs, cameras and sensors, which the kernel's
 //!   process serves through the host's own interfaces.
 //! - [`follower`]: what the host programs that follow a guest share: the wait for the service
@@ -19,12 +20,13 @@
 //!   answers the kernel's calls with host processes, over what each host does to start and
 //!   reach one.
 //! - [`kernel`]: how the kernel's process starts such a process and reaches it.
+//! - `keys`: pointer authentication as Linux gives it to a program on ARM64.
 //! - [`layout`]: where everything of a guest process's host process is among the host's own
 //!   pages of the process, on a host whose guest processes run with no compartment.
 //! - [`programs`]: the kernel's program and the program of a guest process, as a subsystem
 //!   ships them under its own names.
 //! - `registers`: a guest thread's registers on the processor this is built for, as the kernel
-//!   keeps them and as its compartment does.
+//!   keeps them and as its compartment, or its own host process, does.
 //! - [`session`]: a guest's session as the host sees it: its states and the rules that move it
 //!   from one to the next.
 //! - [`sign`]: the user's sign-in for a proxy that asks for it, made beside the container.
@@ -34,6 +36,12 @@
 pub mod awake;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod contain;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[path = "debug.linux.rs"]
+pub(crate) mod debug;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     target_os = "linux",
@@ -49,7 +57,10 @@ pub mod follower;
 pub mod guest;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64"),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 pub mod guests;
@@ -57,29 +68,44 @@ pub mod guests;
 pub mod kernel;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64"),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod kernel_main;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[path = "keys.linuxArm64.rs"]
+pub mod keys;
 pub mod layout;
 pub mod memory_views;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64"),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod names;
 pub mod programs;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64"),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod proxy;
 #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 #[path = "registers_x86_64.rs"]
 mod registers;
-#[cfg(all(any(windows, target_os = "macos"), target_arch = "aarch64"))]
+#[cfg(all(
+    any(windows, target_os = "linux", target_os = "macos"),
+    target_arch = "aarch64"
+))]
 #[path = "registers_aarch64.rs"]
 mod registers;
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]

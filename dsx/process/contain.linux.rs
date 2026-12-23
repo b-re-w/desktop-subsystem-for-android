@@ -160,6 +160,8 @@ pub(crate) struct Container {
     name: String,
     user: User,
     folders: Mutex<Vec<(PathBuf, Right)>>,
+    /// The program of its guest processes, once it is told of.
+    guests_run: Mutex<Option<PathBuf>>,
 }
 
 impl Container {
@@ -168,6 +170,7 @@ impl Container {
             name: name.to_string(),
             user: User::this(),
             folders: Mutex::new(Vec::new()),
+            guests_run: Mutex::new(None),
         })
     }
 
@@ -181,6 +184,7 @@ impl Container {
             name: name.to_string(),
             user,
             folders: Mutex::new(Vec::new()),
+            guests_run: Mutex::new(None),
         })
     }
 
@@ -202,6 +206,13 @@ impl Container {
         if right != Right::None {
             folders.push((folder, right));
         }
+        Ok(())
+    }
+
+    pub(crate) fn guests_run(&self, program: &Path) -> Result<()> {
+        // As the host's kernel names it, which follows every link.
+        let program = std::fs::canonicalize(program)?;
+        *(self.guests_run.lock()).unwrap_or_else(|held| held.into_inner()) = Some(program);
         Ok(())
     }
 
@@ -267,6 +278,9 @@ impl Container {
             guard,
             proxy,
             session,
+            (self.guests_run.lock())
+                .unwrap_or_else(|held| held.into_inner())
+                .clone(),
         ));
         Ok(contained)
     }

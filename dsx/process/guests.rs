@@ -22,13 +22,16 @@
 //! `kernel.mingw.rs`; on Linux, `guests.linux.rs`, with the process of `kernel.linux.rs`.
 //!
 //! This file names no host's interface. It is built where the host processes run guest threads'
-//! code: Windows' in a compartment, on x86_64 and ARM64, and Linux's in the process itself, on
-//! x86_64. What differs between processors is in `registers`.
+//! code, on x86_64 and ARM64: Windows' in a compartment, and Linux's in the process itself. What
+//! differs between processors is in `registers`.
 
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "guests.mingw.rs"]
 mod host;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 #[path = "guests.linux.rs"]
 mod host;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -69,6 +72,11 @@ pub trait Host: Send + Sync + 'static {
     /// (Linux), says `false`: the kernel's process writes such a page into its own memory and has
     /// the process move it into its own ([`Change::Home`]), then lets its copy go.
     const OWN_UNPLACED: bool = true;
+
+    /// As [`Spaces::breakpoints`].
+    fn breakpoints(&self) -> Option<(u8, u8)> {
+        None
+    }
 
     /// Whether a process keeps its own pages side by side in its own memory, each where the
     /// kernel's process chose ([`dsx_memory::slots::Places`]), rather than at the place their
@@ -111,6 +119,12 @@ pub trait Host: Send + Sync + 'static {
     /// whose bytes are in a process.
     fn shut(_pool: &Pool, _at: u64, _len: u64, _shut: bool) -> std::io::Result<()> {
         Ok(())
+    }
+
+    /// The lowest address the host lets a program map. The guest's kernel gives a process none
+    /// below it.
+    fn lowest(&self) -> u64 {
+        0
     }
 
     /// As [`Spaces::passes`].
@@ -330,6 +344,25 @@ pub trait Process: Send + Sync + 'static {
     ) {
     }
 
+    /// Gives the thread at `place` the debug registers `words` from the kernel's process itself,
+    /// and says whether it has them. `None` on a host where the thread takes them
+    /// ([`Reply::SetDebug`], [`Reply::SetDebugPairs`]).
+    fn set_debug(&self, _place: u32, _words: &[u64; DEBUG_WORDS]) -> Option<bool> {
+        None
+    }
+
+    /// The breakpoint a thread with the registers `frame` and the debug registers `words` stands
+    /// at, where the process would run that instruction without meeting it.
+    fn stands_at(&self, _words: &[u64; DEBUG_WORDS], _frame: &Frame) -> Option<Request> {
+        None
+    }
+
+    /// What the kernel hears of `request`, which the thread at `place` made while it had the debug
+    /// registers `words`: a breakpoint it met, with what the thread itself could not say of it.
+    fn met(&self, _place: u32, _words: &[u64; DEBUG_WORDS], request: Request) -> Request {
+        request
+    }
+
     /// As [`Spaces::clear_tid`], for the thread on `thread`.
     fn clear_tid(&self, _thread: &Channel, _address: u64) {}
 
@@ -427,6 +460,13 @@ struct Space<H: Host> {
     copied: BTreeSet<u64>,
     /// Where the host's own pages of the process are ([`Spaces::place_host`]).
     host_at: Option<u64>,
+    /// The host's own pages of the process and of each of its threads, by where each run begins
+    /// and ends. The kernel's tables have nothing there, and what it takes away from the ranges
+    /// around them stays away from them ([`Space::unmap`]).
+    kept: BTreeMap<u64, u64>,
+    /// Where the process has files mapped that the kernel's tables know nothing of
+    /// ([`Spaces::map_file`]), as `kept` has the host's own pages. None overlaps another.
+    devices: BTreeMap<u64, u64>,
     /// Where every process keeps its own pages, on a host whose processes keep them side by side
     /// ([`Host::OWN_SLOTS`]).
     places: Option<Arc<Mutex<Places>>>,
@@ -441,6 +481,19 @@ struct Thread<P> {
     /// Where the host's own pages of the thread are ([`Spaces::place_thread_host`]).
     host_at: Option<u64>,
     owed: Owed,
+    /// The debug registers the thread has, when any is on.
+    debug: Option<Box<[u64; DEBUG_WORDS]>>,
+}
+
+impl<P: Process> Thread<P> {
+    /// What the thread left its code for. Of a breakpoint it met, all the host knows.
+    fn next(&self) -> Option<Request> {
+        let request = self.channel.next()?;
+        Some(match (&self.debug, self.place) {
+            (Some(words), Some(place)) => self.guest.met(place, words, request),
+            _ => request,
+        })
+    }
 }
 
 /// A thread, with the space it is of.
@@ -1353,8 +1406,55 @@ impl<H: Host> Space<H> {
             guest: None,
             files: BTreeMap::new(),
             host_at: None,
+            kept: BTreeMap::new(),
+            devices: BTreeMap::new(),
             places,
         }
+    }
+
+    /// The runs of `runs` that hold an address from `from` to `to`, each by where it begins and
+    /// ends.
+    fn within(runs: &BTreeMap<u64, u64>, from: u64, to: u64) -> Vec<(u64, u64)> {
+        (runs.range(..to).rev())
+            .map(|(&at, &until)| (at, until))
+            .take_while(|&(_, until)| until > from)
+            .collect()
+    }
+
+    /// Forgets that a device's memory is mapped from `from` to `to`.
+    fn forget_devices(&mut self, from: u64, to: u64) {
+        for (at, until) in Self::within(&self.devices, from, to) {
+            self.devices.remove(&at);
+            if at < from {
+                self.devices.insert(at, from);
+            }
+            if until > to {
+                self.devices.insert(to, until);
+            }
+        }
+    }
+
+    /// Queues that nothing is at `guest` for `pages` pages any more, but for the host's own
+    /// pages and the devices' memory there, which the kernel's tables have nothing of.
+    fn unmap(&mut self, guest: u64, pages: u64) {
+        let end = guest + pages * PAGE;
+        let mut kept = Self::within(&self.kept, guest, end);
+        kept.extend(Self::within(&self.devices, guest, end));
+        kept.sort_unstable();
+        let mut from = guest;
+        for (at, until) in kept.into_iter().chain([(end, end)]) {
+            if from < at {
+                let pages = (at - from) / PAGE;
+                self.change(Change::Unmap { guest: from, pages });
+            }
+            from = until;
+        }
+    }
+
+    /// Whether the process has not applied yet every change the kernel made.
+    fn behind(&self) -> bool {
+        let queued = |queue: &Changes| queue.applied() != queue.written();
+        !self.late.is_empty() || self.queue.as_ref().is_some_and(queued)
     }
 
     /// Queues a change behind every change before it.
@@ -1585,7 +1685,8 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn addresses(&self) -> (u64, u64) {
-        registers::ADDRESSES
+        let (from, to) = registers::addresses();
+        (from.max(self.host.lowest()), to)
     }
 
     fn open(&self, queue_at: u64, queue_pages: u64) -> Option<u64> {
@@ -1770,13 +1871,23 @@ impl<H: Host> Spaces for Guests<H> {
         }
         let (_, known) = self.thread(thread)?;
         let known = locked(&known);
+        // Where the host's code in the process touches the word itself, a watchpoint of the
+        // guest's is not for that touch.
+        let debugged = known.debug.as_ref().zip(known.place);
+        if let Some((_, place)) = debugged {
+            known.guest.set_debug(place, &[0; DEBUG_WORDS]);
+        }
         known.channel.reply(Reply::Word {
             address,
             op,
             operand,
             expected,
         });
-        match known.channel.next()? {
+        let held = known.channel.next();
+        if let Some((words, place)) = debugged {
+            known.guest.set_debug(place, words);
+        }
+        match held? {
             Request::Word(held) => held,
             _ => None,
         }
@@ -1952,7 +2063,7 @@ impl<H: Host> Spaces for Guests<H> {
 
     fn unmap(&self, space: u64, guest: u64, pages: u64) {
         if let Some(space) = self.space(space) {
-            locked(&space).change(Change::Unmap { guest, pages });
+            locked(&space).unmap(guest, pages);
         }
     }
 
@@ -2054,6 +2165,10 @@ impl<H: Host> Spaces for Guests<H> {
         // The process has the new queue's piece through the old queue, before it reads the new
         // one.
         old.wants(changes_at - changes_at % VIEW);
+        // The old program's devices are not the new one's.
+        for (at, until) in std::mem::take(&mut old.devices) {
+            old.unmap(at, (until - at) / PAGE);
+        }
         if !old.catch_up(&known.channel) {
             return;
         }
@@ -2072,6 +2187,8 @@ impl<H: Host> Spaces for Guests<H> {
         old.queue = None;
         next.queue = Some(Changes::new(memory.clone(), changes_at, changes_pages));
         next.guest = old.guest.take();
+        // The host's code runs there, and does not move.
+        next.kept = std::mem::take(&mut old.kept);
         if let Some(guest) = &next.guest {
             guest.renewed();
         }
@@ -2183,6 +2300,7 @@ impl<H: Host> Spaces for Guests<H> {
             place,
             host_at: None,
             owed: Owed::Nothing,
+            debug: None,
         };
         held.threads
             .insert(thread, (space, Arc::new(Mutex::new(made))));
@@ -2193,10 +2311,14 @@ impl<H: Host> Spaces for Guests<H> {
         // The kernel's task closes its thread itself, so it does not wait for it meanwhile.
         locked(&self.aways.held).threads.remove(&thread);
         let gone = self.held().threads.remove(&thread);
-        if let Some((_, thread)) = gone {
+        if let Some((space, thread)) = gone {
             let thread = locked(&thread);
             thread.channel.reply(Reply::End);
             thread.guest.thread_ended(&thread.channel, thread.host_at);
+            // The host's thread is gone from its pages: the addresses are the kernel's again.
+            if let (Some(at), Some(space)) = (thread.host_at, self.space(space)) {
+                locked(&space).kept.remove(&at);
+            }
         }
     }
 
@@ -2228,7 +2350,7 @@ impl<H: Host> Spaces for Guests<H> {
         // answered before.
         let away = locked(&self.aways.held).threads.remove(&thread);
         if away.is_some() {
-            let request = known.channel.next();
+            let request = known.next();
             return left(request, registers, &mut known.owed);
         }
         // Before it looks for changes, for `settle`. From here an interrupt takes the
@@ -2246,6 +2368,15 @@ impl<H: Host> Spaces for Guests<H> {
         if waiting.load(Ordering::Acquire) != 0 {
             self.running().remove(&processor);
             return Left::Interrupt;
+        }
+        // Nor does a thread go on that stands at a breakpoint where its process would run past it.
+        let met = match (&known.debug, &known.owed) {
+            (Some(words), Owed::Frame(frame)) => known.guest.stands_at(words, frame),
+            _ => None,
+        };
+        if met.is_some() {
+            self.running().remove(&processor);
+            return left(met, registers, &mut known.owed);
         }
         let owed = std::mem::replace(&mut known.owed, Owed::Nothing);
         let reply = match owed {
@@ -2270,7 +2401,7 @@ impl<H: Host> Spaces for Guests<H> {
             return Left::Away;
         }
         known.channel.reply(reply);
-        let request = known.channel.next();
+        let request = known.next();
         self.running().remove(&processor);
         left(request, registers, &mut known.owed)
     }
@@ -2381,9 +2512,16 @@ impl<H: Host> Spaces for Guests<H> {
         let Some((_, known)) = self.thread(thread) else {
             return false;
         };
-        let known = locked(&known);
-        known.channel.reply(registers::debug_reply(words));
-        known.channel.next() == Some(Request::DebugSet { taken: true })
+        let mut known = locked(&known);
+        let set = known.place.and_then(|it| known.guest.set_debug(it, &words));
+        let taken = set.unwrap_or_else(|| {
+            known.channel.reply(registers::debug_reply(words));
+            known.channel.next() == Some(Request::DebugSet { taken: true })
+        });
+        if taken {
+            known.debug = registers::debug_any(&words).then(|| Box::new(words));
+        }
+        taken
     }
 
     fn set_keys(&self, thread: u64, keys: [u64; KEY_WORDS], enabled: u64) -> bool {
@@ -2400,6 +2538,22 @@ impl<H: Host> Spaces for Guests<H> {
 
     fn vector_length(&self) -> u64 {
         registers::vector_length()
+    }
+
+    fn breakpoints(&self) -> Option<(u8, u8)> {
+        self.host.breakpoints()
+    }
+
+    fn pass_tagged(&self, thread: u64, on: bool) -> bool {
+        let Some(call) = registers::tagged_call(on) else {
+            return false;
+        };
+        let Some((_, known)) = self.thread(thread) else {
+            return false;
+        };
+        let known = locked(&known);
+        known.channel.reply(Reply::Host(call));
+        known.channel.next() == Some(Request::Done(0))
     }
 
     fn passes(&self) -> bool {
@@ -2423,11 +2577,44 @@ impl<H: Host> Spaces for Guests<H> {
         offset: u64,
         access: u64,
     ) -> i64 {
-        let Some((_, known)) = self.thread(thread) else {
+        let Some((number, known)) = self.thread(thread) else {
+            return GONE;
+        };
+        let Some(space) = self.space(number) else {
             return GONE;
         };
         let known = locked(&known);
-        (known.guest).map_file(&known.channel, address, length, file, offset, access)
+        let before = {
+            let mut space = locked(&space);
+            let before = space.devices.clone();
+            // From here on, what the kernel takes away leaves the range.
+            space.forget_devices(address, address + length);
+            space.devices.insert(address, address + length);
+            if !space.catch_up(&known.channel) {
+                space.devices = before;
+                return GONE;
+            }
+            before
+        };
+        // What it took away there before goes before the file comes.
+        known.channel.reply(Reply::Apply);
+        let mapped = if known.channel.next() == Some(Request::Applied) {
+            (known.guest).map_file(&known.channel, address, length, file, offset, access)
+        } else {
+            GONE
+        };
+        if mapped < 0 {
+            locked(&space).devices = before;
+        }
+        mapped
+    }
+
+    fn unmap_file(&self, space: u64, address: u64, length: u64) {
+        if let Some(space) = self.space(space) {
+            let mut space = locked(&space);
+            space.forget_devices(address, address + length);
+            space.unmap(address, length / PAGE);
+        }
     }
 
     fn give_file(&self, thread: u64, file: &std::fs::File) -> i64 {
@@ -2552,10 +2739,12 @@ impl<H: Host> Spaces for Guests<H> {
         let Some(space) = self.space(space) else {
             return;
         };
+        let end = address + self.host_pages() * PAGE;
         let guest = {
             let mut space = locked(&space);
             // A space with no process yet starts it knowing this ([`Host::start`]).
             space.host_at = Some(address);
+            space.kept.insert(address, end);
             space.guest.clone()
         };
         if let Some(guest) = guest {
@@ -2564,7 +2753,7 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn place_thread_host(&self, thread: u64, address: u64) {
-        let Some((_, known)) = self.thread(thread) else {
+        let Some((number, known)) = self.thread(thread) else {
             return;
         };
         let mut known = locked(&known);
@@ -2574,6 +2763,16 @@ impl<H: Host> Spaces for Guests<H> {
             return;
         }
         known.host_at = Some(address);
+        let end = address + self.host.host_thread_pages() * PAGE;
+        let behind = self.space(number).is_some_and(|space| {
+            let mut space = locked(&space);
+            space.kept.insert(address, end);
+            space.behind()
+        });
+        // What the kernel took away there before goes before the thread's pages come.
+        if behind {
+            self.applied(number);
+        }
         known.guest.place_thread_host(&known.channel, address);
         if known.place.is_none() {
             if let Some(Request::Start { place }) = known.channel.next() {
@@ -2901,6 +3100,51 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn fr49_what_is_taken_away_leaves_the_hosts_own_pages() {
+        let mut space = space(false);
+        space.kept.insert(4 * PAGE, 6 * PAGE);
+        space.kept.insert(6 * PAGE, 7 * PAGE);
+        space.kept.insert(9 * PAGE, 12 * PAGE);
+        let mut left = |guest: u64, pages: u64| -> Vec<(u64, u64)> {
+            space.unmap(guest * PAGE, pages);
+            (space.late.drain(..))
+                .map(|change| match change {
+                    Change::Unmap { guest, pages } => (guest / PAGE, pages),
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        };
+        assert_eq!(left(0, 20), [(0, 4), (7, 2), (12, 8)], "all of them");
+        assert_eq!(left(5, 5), [(7, 2)], "from inside one to inside another");
+        assert_eq!(left(4, 3), [], "only the host's");
+        assert_eq!(left(7, 2), [(7, 2)], "between them");
+        assert_eq!(left(0, 1), [(0, 1)], "before them");
+    }
+
+    #[test]
+    fn fr49_a_devices_memory_stays_until_the_kernel_says_that_it_goes() {
+        let mut space = space(false);
+        space.kept.insert(20 * PAGE, 22 * PAGE);
+        space.devices.insert(4 * PAGE, 10 * PAGE);
+        let left = |space: &mut Space<NoHost>| -> Vec<(u64, u64)> {
+            space.unmap(0, 24);
+            (space.late.drain(..))
+                .map(|change| match change {
+                    Change::Unmap { guest, pages } => (guest / PAGE, pages),
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        };
+        // As a fork says anew what the process has.
+        assert_eq!(left(&mut space), [(0, 4), (10, 10), (22, 2)]);
+        // The middle of it goes.
+        space.forget_devices(6 * PAGE, 8 * PAGE);
+        assert_eq!(left(&mut space), [(0, 4), (6, 2), (10, 10), (22, 2)]);
+        space.forget_devices(0, 24 * PAGE);
+        assert_eq!(left(&mut space), [(0, 20), (22, 2)], "the host's stay");
     }
 
     #[test]
