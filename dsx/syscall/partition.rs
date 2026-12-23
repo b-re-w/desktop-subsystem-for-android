@@ -402,6 +402,8 @@ impl<H: Hypervisor> Compartment<H> {
             return Ok(false);
         };
         let Some(partition) = held.as_ref() else {
+            // What was attached or detached meanwhile had the tables unfolded.
+            ways.tables.fold();
             return Ok(false);
         };
         // A bound processor goes only with the host thread that made it.

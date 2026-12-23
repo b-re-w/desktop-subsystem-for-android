@@ -286,7 +286,9 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
         .name("stops".into())
         .stack_size(HOST_STACK)
         .spawn(move || loop {
-            for place in stops.next() {
+            // The kernel's process asks for stops alone here.
+            let (places, _) = stops.next();
+            for place in places {
                 if let Err(error) = asked.compartment.stop(place) {
                     // The kernel waits to hear from a thread that this process cannot stop.
                     eprintln!("the guest process cannot run: {error}");
