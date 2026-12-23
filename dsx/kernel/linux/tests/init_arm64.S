@@ -187,7 +187,7 @@
  *
  * Given the word "full" by the kernel's command line, it is on a host's volume that is full, and
  * ends with the thirty-ninth check, with status 8: it makes folders until it is told that there is
- * no room, takes each away again, and has all of it written to the disk.
+ * no room, takes each away again, has all of it written to the disk, and unmounts it.
  *
  * Then it checks that the kernel's own code takes interrupts: 40. two threads on two processors
  * each have the kernel make the other pass a barrier, again and again, at the same time, so that
@@ -695,7 +695,7 @@
 #define META_DISK	0x10302		/* 259:2 */
 #define DATA_EEXIST	17
 #define DATA_ENOSPC	28
-/* More folders than what is set aside on the host's volume holds. */
+/* More folders than the ext4 makes where its disk has room already. */
 #define FULL_MOST	8192
 #define ADD_KEY		0xc0506617	/* FS_IOC_ADD_ENCRYPTION_KEY */
 #define SET_POLICY	0x800c6613	/* FS_IOC_SET_ENCRYPTION_POLICY */
@@ -6794,6 +6794,9 @@ data_full:
 	mov	x0, #1
 	DATA_STEP
 	call_kernel write
+	mov	x0, x22			/* close */
+	DATA_STEP
+	call_kernel close
 	mov	w22, #0
 1:	bl	full_name
 	mov	x0, #AT_FDCWD
@@ -6808,7 +6811,7 @@ data_full:
 	b.lo	1b
 	DATA_STEP
 	b	data_failed
-	/* The first ones had the room that was set aside. */
+	/* The first one that found no room went beside the disk. */
 2:	DATA_STEP
 	cbz	w22, data_failed
 	/* Each can be taken away on the full volume. */
@@ -6828,6 +6831,24 @@ data_full:
 	mov	x0, #1
 	addr	x1, full_line
 	ldr	x2, =(full_line_end - full_line)
+	call_kernel write
+	/* It ends as a system that powers off does, which waits for nothing on the full volume. */
+	ldr_at	x0, data_fd		/* close */
+	DATA_STEP
+	call_kernel close
+	addr	x0, data_root		/* umount2 */
+	mov	x1, #0
+	DATA_STEP
+	call_kernel umount2
+	cbnz	x0, data_failed
+	addr	x0, meta_root		/* umount2 */
+	mov	x1, #0
+	DATA_STEP
+	call_kernel umount2
+	cbnz	x0, data_failed
+	mov	x0, #1
+	addr	x1, full_end_line
+	ldr	x2, =(full_end_line_end - full_end_line)
 	call_kernel write
 	mov	w19, #8
 	b	failed
@@ -9982,6 +10003,9 @@ survived_line_end:
 full_line:
 	.ascii	"init: folders made on a full volume were removed and written\n"
 full_line_end:
+full_end_line:
+	.ascii	"init: /data was unmounted on a full volume\n"
+full_end_line_end:
 	.data
 /* A folder the full volume has room for, by its number in letters. */
 full_path:

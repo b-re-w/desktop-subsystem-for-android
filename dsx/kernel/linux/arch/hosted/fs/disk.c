@@ -183,23 +183,27 @@ static int disk_crypt(struct disk *disk, char *bytes, unsigned long at, unsigned
 static int disk_move(struct disk *disk, char *bytes, unsigned long at, unsigned long length,
 		     bool write)
 {
-	unsigned long done = 0;
+	unsigned long done = 0, some;
 	long moved;
 
 	do {
+		unsigned long open = disk->open;
+		u64 from = at + done;
+
+		some = length - done;
+		if (disk->room)
+			some = room_find(disk->room, from, some, &open, &from);
 		if (write)
-			moved = hosted_host->file_write(disk->open, at + done, bytes + done,
-							length - done);
+			moved = hosted_host->file_write(open, from, bytes + done, some);
 		else
-			moved = hosted_host->file_read(disk->open, at + done, bytes + done,
-						       length - done);
+			moved = hosted_host->file_read(open, from, bytes + done, some);
 		/* The host's volume was full after some of it: the next call says so. */
 		if (moved > 0)
 			done += round_down(moved, PAGE_SIZE);
-	} while (write && moved >= (long)PAGE_SIZE && done < length);
+	} while (done < length && (moved == (long)some || (write && moved >= (long)PAGE_SIZE)));
 	if (done == length)
 		return 0;
-	/* The user's disk waits until there is room (room.c), and another's user hears of it. */
+	/* A user's disk has a way out (room.c), and another's user hears of it. */
 	if (write && (moved >= 0 || moved == -ENOSPC || moved == -EDQUOT))
 		return -ENOSPC;
 	/* The bio fails as a whole: no part of it is taken as read or written. */
@@ -340,43 +344,66 @@ static struct crypto_aes_ctx * __init disk_cipher(const char *name)
 /* Does what `bio` asks of the disk's file. Returns an error or 0. */
 static int disk_change(struct disk *disk, struct bio *bio)
 {
+	u64 at = bio->bi_iter.bi_sector << SECTOR_SHIFT;
+	int error;
+
 	if (bio_op(bio) == REQ_OP_WRITE)
 		return disk_transfer(disk, bio, true);
 	if (!bio->bi_iter.bi_size)
 		return 0;
-	return hosted_host->file_clear(disk->open, bio->bi_iter.bi_sector << SECTOR_SHIFT,
-				       bio->bi_iter.bi_size);
+	error = hosted_host->file_clear(disk->open, at, bio->bi_iter.bi_size);
+	if (!error && disk->room)
+		error = room_clear(disk->room, at, bio->bi_iter.bi_size);
+	return error;
 }
 
 /*
- * Does what `bio` asks of a disk whose room is looked after. The file systems of such a disk were
- * told that what they write is kept, so a write that finds the host's volume full is not failed: it
- * takes of the room set aside, and waits when that is gone.
+ * Does what `bio` asks of a disk whose room is looked after. A write that finds the host's volume
+ * full has its pieces moved beside the disk, and is made once more.
  */
 static int disk_change_kept(struct disk *disk, struct bio *bio)
 {
 	u64 at = bio->bi_iter.bi_sector << SECTOR_SHIFT, length = bio->bi_iter.bi_size;
-	unsigned int freed;
 	int error;
 
-	if (bio_op(bio) == REQ_OP_DISCARD) {
-		error = disk_change(disk, bio);
+	room_use_begin(disk->room);
+	error = disk_change(disk, bio);
+	room_use_end(disk->room);
+	if (bio_op(bio) != REQ_OP_WRITE) {
 		room_gone(disk->room, at, length);
-		room_again(disk->room);
 		return error;
 	}
-	for (;;) {
-		freed = room_freed(disk->room);
-		room_write_begin(disk->room);
-		error = disk_change(disk, bio);
-		room_write_end(disk->room);
-		if (error != -ENOSPC)
-			break;
-		room_wait(disk->room, freed);
-	}
-	if (bio_op(bio) == REQ_OP_WRITE_ZEROES)
-		room_gone(disk->room, at, length);
+	if (error != -ENOSPC)
+		return error;
+	error = room_have(disk->room, at, length, get_capacity(bio->bi_bdev->bd_disk) << SECTOR_SHIFT,
+			  true);
+	if (error)
+		return error;
+	room_use_begin(disk->room);
+	error = disk_change(disk, bio);
+	room_use_end(disk->room);
 	return error;
+}
+
+/* Reads what `bio` asks for. */
+static int disk_read(struct disk *disk, struct bio *bio)
+{
+	int error;
+
+	if (disk->room)
+		room_use_begin(disk->room);
+	error = disk_transfer(disk, bio, false);
+	if (disk->room)
+		room_use_end(disk->room);
+	return error;
+}
+
+/* What was written to the disk is on the host's when it returns. */
+static int disk_sync(struct disk *disk)
+{
+	int error = hosted_host->file_sync(disk->open);
+
+	return error || !disk->room ? error : room_sync(disk->room);
 }
 
 static void disk_submit(struct bio *bio)
@@ -386,18 +413,18 @@ static void disk_submit(struct bio *bio)
 
 	switch (bio_op(bio)) {
 	case REQ_OP_READ:
-		error = disk_transfer(disk, bio, false);
+		error = disk_read(disk, bio);
 		break;
 	case REQ_OP_WRITE:
 	case REQ_OP_DISCARD:
 	case REQ_OP_WRITE_ZEROES:
 		/* What was written before this is to be on the disk first, when it says so. */
 		if (bio->bi_opf & REQ_PREFLUSH)
-			error = hosted_host->file_sync(disk->open);
+			error = disk_sync(disk);
 		if (!error)
 			error = disk->room ? disk_change_kept(disk, bio) : disk_change(disk, bio);
 		if (!error && (bio->bi_opf & REQ_FUA))
-			error = hosted_host->file_sync(disk->open);
+			error = disk_sync(disk);
 		break;
 	default:
 		error = -EOPNOTSUPP;

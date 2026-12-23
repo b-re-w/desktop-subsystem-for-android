@@ -817,15 +817,6 @@ static int data_adds(struct super_block *sb)
 	return room ? room_to_add(room) : 0;
 }
 
-/* The host's volume may have room again, which a write to the ext4's disk may wait for. */
-static void data_freed(struct data_fs *fs)
-{
-	struct room *room = hosted_disk_room(fs->lower_sb->s_bdev);
-
-	if (room)
-		room_again(room);
-}
-
 /*
  * ext4 keeps room in the lower file as `mode` says. The host's disk has the room it says it has
  * (data_statfs()), so when the ext4 has none it grows to the host's disk first, and is asked again.
@@ -1568,7 +1559,6 @@ static int data_zero_range(struct inode *inode, loff_t pos, loff_t length)
 		err = hosted_host->file_clear(host, inner, outer - inner);
 		if (err)
 			return err;
-		data_freed(FS(inode->i_sb));
 	}
 	page = alloc_page(GFP_KERNEL);
 	if (!page)
@@ -2735,7 +2725,6 @@ static void data_empty(struct data_fs *fs, unsigned long ino)
 	if (about.size)
 		hosted_host->file_resize(open, 0);
 	hosted_host->file_close(open);
-	data_freed(fs);
 }
 
 /* Cuts the host's file of `inode` at the page of its end. */
@@ -2757,7 +2746,6 @@ static void data_trim(struct inode *inode)
 	mutex_unlock(&di->host_lock);
 	inode_unlock(inode);
 	data_host_idle(inode);
-	data_freed(FS(inode->i_sb));
 }
 
 static void data_release_work(struct work_struct *work)
@@ -2824,8 +2812,6 @@ static int data_statfs(struct dentry *dentry, struct kstatfs *buf)
 	answer = hosted_host->folder_space(fs->folder, "/", 1, &total, &free);
 	if (answer)
 		return answer;
-	if (free)
-		data_freed(fs);
 	/* ext4 keeps some of its room for those it says; so much is kept of the host's too. */
 	kept = buf->f_bfree - buf->f_bavail;
 	buf->f_blocks = total / buf->f_bsize;

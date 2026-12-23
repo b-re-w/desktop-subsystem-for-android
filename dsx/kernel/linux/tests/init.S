@@ -180,7 +180,7 @@
  *
  * Given the word "full" by the kernel's command line, it is on a host's volume that is full, and
  * ends with the thirty-ninth check, with status 8: it makes folders until it is told that there is
- * no room, takes each away again, and has all of it written to the disk.
+ * no room, takes each away again, has all of it written to the disk, and unmounts it.
  *
  * Then it checks that the kernel's own code takes interrupts: 40. two threads on two processors
  * each have the kernel make the other pass a barrier, again and again, at the same time, so that
@@ -583,7 +583,7 @@
 #define META_DISK	0x10302		/* 259:2 */
 #define DATA_EEXIST	17
 #define DATA_ENOSPC	28
-/* More folders than what is set aside on the host's volume holds. */
+/* More folders than the ext4 makes where its disk has room already. */
 #define FULL_MOST	8192
 #define ADD_KEY		0xc0506617	/* FS_IOC_ADD_ENCRYPTION_KEY */
 #define SET_POLICY	0x800c6613	/* FS_IOC_SET_ENCRYPTION_POLICY */
@@ -3610,6 +3610,10 @@ data_full:
 	movl	$1, %edi
 	DATA_STEP
 	syscall
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
 	xorl	%r12d, %r12d
 1:	call	full_name
 	movl	$83, %eax		/* mkdir */
@@ -3625,7 +3629,7 @@ data_full:
 	jb	1b
 	DATA_STEP
 	jmp	data_failed
-	/* The first ones had the room that was set aside. */
+	/* The first one that found no room went beside the disk. */
 2:	DATA_STEP
 	testl	%r12d, %r12d
 	jz	data_failed
@@ -3650,6 +3654,30 @@ data_full:
 	movl	$1, %edi
 	leaq	full_line(%rip), %rsi
 	movl	$(full_line_end - full_line), %edx
+	syscall
+	/* It ends as a system that powers off does, which waits for nothing on the full volume. */
+	movl	$3, %eax		/* close */
+	movq	data_fd(%rip), %rdi
+	DATA_STEP
+	syscall
+	movl	$166, %eax		/* umount2 */
+	leaq	data_root(%rip), %rdi
+	xorl	%esi, %esi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$166, %eax		/* umount2 */
+	leaq	meta_root(%rip), %rdi
+	xorl	%esi, %esi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	full_end_line(%rip), %rsi
+	movl	$(full_end_line_end - full_end_line), %edx
 	syscall
 	movl	$8, %ebx
 	jmp	failed
@@ -9706,6 +9734,9 @@ survived_line_end:
 full_line:
 	.ascii	"init: folders made on a full volume were removed and written\n"
 full_line_end:
+full_end_line:
+	.ascii	"init: /data was unmounted on a full volume\n"
+full_end_line_end:
 	.data
 /* A folder the full volume has room for, by its number in letters. */
 full_path:

@@ -1485,7 +1485,8 @@ jobs:
       # The guest's data on a volume of the host that is full. The first kernel is ended at once
       # with its ext4's journal not written out yet, and then other files take the rest of the
       # volume. The next one finds the journal, is told that there is no room for more, and can take
-      # things away, and its ext4 has no error. When there is room again all is as before.
+      # things away, reads what is there and unmounts it all, as a system that powers off does,
+      # with no wait for room. Its ext4 has no error. When there is room again all is as before.
       - name: Keep the guest's data whole on a host's volume that is full
         working-directory: dsx
         env:
@@ -1514,7 +1515,7 @@ jobs:
           run 2>&1 | tee "$RUNNER_TEMP/full-1.txt" | { grep -q -m 1 -F "$synced" && taskkill //F //IM dsx-process-kernel.exe; cat > /dev/null; } || true
           cat "$RUNNER_TEMP/full-1.txt"
           grep -q -F "$synced" "$RUNNER_TEMP/full-1.txt"
-          if [ "$(stat -c %s V:/full/data.img.spare)" -ne 4194304 ]; then
+          if [ "$(stat -c %s V:/full/data.img.spare)" -ne 16842752 ]; then
             echo "the kernel set no room aside on the host's volume" >&2
             exit 1
           fi
@@ -1529,7 +1530,7 @@ jobs:
           run " full" > "$RUNNER_TEMP/full-2.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/full-2.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
-          for line in "init: what /data synced was there after the kernel ended" "init: folders made on a full volume were removed and written" "Attempted to kill init! exitcode=0x00000800"; do
+          for line in "init: what /data synced was there after the kernel ended" "the host's volume is full: what is under way is kept beside it" "init: folders made on a full volume were removed and written" "init: /data was unmounted on a full volume" "Attempted to kill init! exitcode=0x00000800"; do
             if ! grep -q "$line" "$RUNNER_TEMP/full-2.txt"; then
               echo "the guest's data is not as it should be on a full volume: $line" >&2
               exit 1

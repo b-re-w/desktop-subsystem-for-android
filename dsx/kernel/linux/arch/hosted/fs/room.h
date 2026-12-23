@@ -27,20 +27,28 @@ static inline struct room *hosted_disk_room(struct block_device *bdev)
 }
 #endif
 
-/* A write to the disk's file is made between these: nothing else fills the file's holes then. */
-void room_write_begin(struct room *room);
-void room_write_end(struct room *room);
-/* The `length` bytes from byte `at` of the disk have no room on the host any more. */
-void room_gone(struct room *room, u64 at, u64 length);
+/* The disk is read and written between these: no piece of it moves then. */
+void room_use_begin(struct room *room);
+void room_use_end(struct room *room);
+/*
+ * Where the `length` bytes from byte `at` of the disk are: in which open file, and from which byte.
+ * Returns how many of them follow each other there.
+ */
+unsigned long room_find(struct room *room, u64 at, unsigned long length, unsigned long *open,
+			u64 *from);
+/* What the host's file has as zeros now is zeros in the pieces beside it too. */
+int room_clear(struct room *room, u64 at, u64 length);
+/* What was written to pieces beside the disk is on the host's disk when it returns. */
+int room_sync(struct room *room);
 
 /*
- * A write that found the volume full waits with room_wait() until it may find room, and is then made
- * again. `freed` is what room_freed() gave before the write was tried.
+ * Has the `length` bytes from byte `at` of a disk of `end` bytes have room, there or beside it, also
+ * those that are known to have it when asked to look `again`. Not between room_use_begin() and
+ * room_use_end().
  */
-unsigned int room_freed(struct room *room);
-void room_wait(struct room *room, unsigned int freed);
-/* The volume may have room again. */
-void room_again(struct room *room);
+int room_have(struct room *room, u64 at, u64 length, u64 end, bool again);
+/* The `length` bytes from byte `at` of the disk have no room on the host any more. */
+void room_gone(struct room *room, u64 at, u64 length);
 
 /*
  * Whether something may be added to a file system on the disk: 0, or -ENOSPC while the volume has no
