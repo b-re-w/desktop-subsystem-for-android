@@ -256,14 +256,17 @@
  * mounted through a loop device and uses the host's own pages, as /proc/mounts says. Two of its
  * files hold the numbers of the disk's long file, so the disk keeps the pages of all three once,
  * and each is found right while both are mapped. Touching a page of a file that is only read
- * brings the pages around it, so a file takes a quarter as many faults as pages at most. The same
- * ext4 in a file with holes, which are no pages of the host's, is mounted without them and read as
- * right. So is an EROFS there, with them.
+ * brings the pages around it, so a file takes a quarter as many faults as pages at most.
+ * A third file has a page of zeros, which the disk leaves out: it reads as zeros, mapped and by a
+ * read, a program that writes to its own copy of it changes nobody else's, and the file cannot be
+ * opened to be written. The same ext4 in a file with holes from the start does all of it too, and
+ * so does an EROFS there.
  * Copies of the ext4 and the EROFS in files of /data are mounted with the host's pages too, and a
  * copy in a folder of /data that is encrypted without them. One behind dm-verity, as an updated
- * APEX is, has them as well, and is read right. When a page of it was changed, that page alone is
- * an error to a read and SIGBUS to a program that maps it. Without the disk it passes over the
- * check, and without /data over its part.
+ * APEX is, has them as well, in a file of /data and in one of the disk that has holes, and is read
+ * right. When a page of it was changed, or is a hole and was none, that page alone is an error to
+ * a read and SIGBUS to a program that maps it. Without the disk it passes over the check, and
+ * without /data over its part.
  *
  * Then it checks what the kernel's memory manager starts with: 57. the lists of free pages that
  * each processor keeps have their least size, and no thread looks for memory to compact by itself.
@@ -356,6 +359,7 @@
 .equ	SYS_write, 64
 .equ	SYS_readv, 65
 .equ	SYS_writev, 66
+.equ	SYS_statfs, 43
 .equ	SYS_pread64, 67
 .equ	SYS_pwrite64, 68
 .equ	SYS_sendfile, 71
@@ -671,6 +675,7 @@
 #define ENOENT		2
 #define EPIPE		32
 #define EROFS		30
+#define EACCES		13
 #define O_CREAT		0x40
 #define O_TRUNC		0x200
 #define O_APPEND	0x400
@@ -6640,6 +6645,14 @@ checks_38:
 	mov	x9, #(2 << 20)
 	cmp	x24, x9
 	b.gt	data_failed
+	/* All the memory there is, is what the kernel was given, not what the host has. */
+	addr	x9, usage
+	ldr	x0, [x9, #32]		/* totalram */
+	ldr	w10, [x9, #104]		/* mem_unit */
+	mul	x0, x0, x10
+	mov	x9, #(8 << 30)		/* the most a kernel is given that runs this program */
+	cmp	x0, x9
+	b.hi	data_failed
 	mov	x25, #TEXT_SIZE
 	addr	x1, plain
 	mov	x2, #8
@@ -6652,6 +6665,22 @@ checks_38:
 	ldr	x2, =(kept_none_line_end - kept_none_line)
 	DATA_STEP
 	call_kernel write
+	/* /data is as large as the host's disk, not as the ext4 of 128 MiB, and has its room. */
+	addr	x0, data_root
+	addr	x1, text
+	DATA_STEP
+	call_kernel statfs
+	cbnz	x0, data_failed
+	addr	x9, text
+	ldp	x10, x0, [x9, #8]	/* f_bsize, f_blocks */
+	mul	x10, x10, x0
+	mov	x11, #(1 << 30)
+	cmp	x10, x11
+	b.lo	data_failed
+	ldr	x10, [x9, #24]		/* f_bfree */
+	cbz	x10, data_failed
+	cmp	x10, x0
+	b.hi	data_failed
 	/* A page of it mapped: what is written there is in the file. */
 	mov	x1, #PAGE
 	mov	x3, #MAP_SHARED
@@ -8425,7 +8454,6 @@ render_done:
 	bl	inner_right
 	addr	x1, holes_path
 	mov	x24, #1
-	mov	x26, #1
 	bl	inner_right
 	addr	x9, image_type
 	str_at	x9, inner_type_at
@@ -8906,7 +8934,7 @@ remove_copy:
 	mov	x0, #AT_FDCWD
 	mov	x2, #0
 	call_kernel unlinkat
-	mov	w19, #141
+	mov	w19, #161
 	cbnz	x0, check_failed
 	ret
 
@@ -8915,7 +8943,7 @@ copy_file:
 	stp	x29, x30, [sp, #-32]!
 	stp	x0, x1, [sp, #16]
 	bl	open_new
-	mov	w19, #140
+	mov	w19, #160
 	b.mi	check_failed
 	mov	x0, #AT_FDCWD
 	ldr	x1, [sp, #24]
@@ -9054,14 +9082,11 @@ inner_checked:
 	mov	x9, x22
 	mov	x0, x23
 	bl	numbers_right
-	/* The other file's pages come from the kernel's cache, when the disk gave them. */
-	cbnz	x24, 8f
 	bl	faults
 	sub	x22, x22, x9
 	mov	w19, #138
 	cmp	x22, #MOST_NUMBERS_FAULTS
 	b.hi	check_failed
-8:
 	addr	x1, inner_again
 	bl	map_numbers
 	mov	x25, x0
@@ -9077,6 +9102,7 @@ inner_checked:
 	mov	x0, x25
 	mov	x1, #NUMBERS
 	call_kernel munmap
+	bl	gap_right
 	ldp	x29, x30, [sp], #16
 inner_unmount:
 	addr	x0, inner_dir
@@ -9093,28 +9119,63 @@ verity_right:
 	addr	x0, data_checked_path
 	bl	copy_file
 	addr	x1, data_checked_path
-	mov	x24, #6
-	bl	loop_on
 	addr	x0, checked_table
-	bl	verity_on
-	addr	x0, verity_disk
-	bl	inner_mount
-	mov	x26, #2
-	bl	inner_checked
-	bl	verity_off
+	mov	x24, #6
+	bl	verity_whole
 	addr	x1, data_checked_path
 	bl	remove_copy
-
+	addr	x1, checked_path
+	addr	x0, image_table
+	mov	x24, #8
+	bl	verity_whole
 	addr	x1, changed_path
 	addr	x0, data_changed_path
 	bl	copy_file
 	addr	x1, data_changed_path
-	mov	x24, #7
-	bl	loop_on
 	addr	x0, changed_table
+	mov	x24, #7
+	bl	verity_broken
+	addr	x1, data_changed_path
+	bl	remove_copy
+	addr	x1, emptied_path
+	addr	x0, emptied_table
+	mov	x24, #9
+	bl	verity_broken
+	mov	x0, #1
+	addr	x1, checked_line
+	ldr	x2, =(checked_line_end - checked_line)
+	call_kernel write
+	ldp	x29, x30, [sp], #16
+	ret
+
+/*
+ * Mounts the ext4 in the file named at x1 through dm-verity, on loop device x24 and with the
+ * table named at x0.
+ */
+verity_mount:
+	stp	x29, x30, [sp, #-32]!
+	str	x0, [sp, #16]
+	bl	loop_on
+	ldr	x0, [sp, #16]
 	bl	verity_on
 	addr	x0, verity_disk
 	bl	inner_mount
+	ldp	x29, x30, [sp], #32
+	ret
+
+/* Has verity_mount mount one whose pages are all as they were, and checks its files. */
+verity_whole:
+	stp	x29, x30, [sp, #-16]!
+	bl	verity_mount
+	mov	x26, #2
+	bl	inner_checked
+	ldp	x29, x30, [sp], #16
+	b	verity_off
+
+/* The same for one with a page that is not as it was: that page alone is refused. */
+verity_broken:
+	stp	x29, x30, [sp, #-16]!
+	bl	verity_mount
 	mov	x26, #2
 	bl	hosts_pages
 	/* The file whose pages are as they were is there. */
@@ -9164,15 +9225,8 @@ verity_right:
 	mov	x1, #NUMBERS
 	call_kernel munmap
 	bl	inner_unmount
-	bl	verity_off
-	addr	x1, data_changed_path
-	bl	remove_copy
-	mov	x0, #1
-	addr	x1, checked_line
-	ldr	x2, =(checked_line_end - checked_line)
-	call_kernel write
 	ldp	x29, x30, [sp], #16
-	ret
+	b	verity_off
 changed_reader:
 	mov	w19, #20
 	ldr	x9, =CHANGED
@@ -9280,6 +9334,102 @@ ask_mapper:
 	mov	x0, x10
 	call_kernel close
 	mov	x0, x11
+	ret
+
+/* Ends the program when the file whose second page is zeros is not as it was made. */
+gap_right:
+	stp	x29, x30, [sp, #-16]!
+	addr	x0, inner_disk		/* to be written from now on: nobody can */
+	addr	x1, inner_dir
+	addr	x2, inner_type
+	mov	x3, #MS_REMOUNT
+	mov	x4, #0
+	call_kernel mount
+	mov	w19, #146
+	cmn	x0, #EACCES
+	b.ne	check_failed
+	mov	x0, #AT_FDCWD		/* to write: nobody can */
+	addr	x1, inner_gap
+	mov	x2, #O_RDWR
+	mov	x3, #0
+	call_kernel openat
+	mov	w19, #139
+	cmn	x0, #EROFS
+	b.ne	check_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, inner_gap
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	mov	w19, #140
+	tbnz	x0, #63, check_failed
+	mov	x22, x0
+	/* What was there before the read is no zeros. */
+	addr	x1, text
+	mov	x2, #(3 * PAGE)
+	mov	x3, #-1
+1:	str	x3, [x1], #8
+	subs	x2, x2, #8
+	b.ne	1b
+	mov	x0, x22
+	addr	x1, text
+	mov	x2, #(3 * PAGE)
+	mov	x3, #0
+	call_kernel pread64
+	mov	w19, #141
+	cmp	x0, #(3 * PAGE)
+	b.ne	check_failed
+	addr	x0, text
+	bl	gap_pages
+	mov	x1, #(3 * PAGE)
+	mov	x3, #MAP_PRIVATE
+	bl	map_file
+	mov	w19, #142
+	b.mi	check_failed
+	mov	x23, x0
+	mov	w19, #143
+	bl	gap_pages
+	mov	x1, #1
+	str	x1, [x23, #PAGE]
+	/* Who maps it after that has the file's zeros. */
+	mov	x1, #(3 * PAGE)
+	mov	x3, #MAP_PRIVATE
+	bl	map_file
+	mov	w19, #144
+	b.mi	check_failed
+	mov	x25, x0
+	mov	w19, #145
+	bl	gap_pages
+	ldr	x1, [x23, #PAGE]
+	cmp	x1, #1
+	b.ne	check_failed
+	mov	x0, x23
+	mov	x1, #(3 * PAGE)
+	call_kernel munmap
+	mov	x0, x25
+	mov	x1, #(3 * PAGE)
+	call_kernel munmap
+	mov	x0, x22
+	call_kernel close
+	ldp	x29, x30, [sp], #16
+	ret
+
+/* Ends the program with w19 when the three pages at x0 are not lines, zeros and lines. */
+gap_pages:
+	addr	x1, gap_lines
+	ldp	x2, x3, [x1]
+	ldr	x4, [x0]
+	cmp	x4, x2
+	b.ne	check_failed
+	ldr	x4, [x0, #(2 * PAGE)]
+	cmp	x4, x3
+	b.ne	check_failed
+	add	x0, x0, #PAGE
+	mov	x2, #(PAGE / 8)
+1:	ldr	x4, [x0], #8
+	cbnz	x4, check_failed
+	subs	x2, x2, #1
+	b.ne	1b
 	ret
 
 /* Maps the numbers in the file named at x1, to x0. */
@@ -10520,6 +10670,12 @@ changed_path:
 	.asciz	"/image/changed.img"
 changed_table:
 	.asciz	"/image/changed.table"
+image_table:
+	.asciz	"/image/image.table"
+emptied_path:
+	.asciz	"/image/lost.img"
+emptied_table:
+	.asciz	"/image/lost.table"
 data_changed_path:
 	.asciz	"/data/changed.img"
 mapper_path:
@@ -10536,6 +10692,11 @@ inner_numbers:
 	.asciz	"/inner/numbers.txt"
 inner_again:
 	.asciz	"/inner/again.txt"
+inner_gap:
+	.asciz	"/inner/gap.txt"
+	.balign	8
+gap_lines:
+	.ascii	"0000000\n0001024\n"
 	.data
 /* The fifty-ninth check: where it listens, the options of its sockets, and its file system. */
 	.balign	8

@@ -202,6 +202,12 @@ pub trait UserGuest: Send + Sync {
     fn dns_answered_by_host(&self) -> Option<bool> {
         None
     }
+    /// How this guest reaches the network, for one that is on the host's own and follows it.
+    /// `None` for a guest on a network that the platform's network service made, which
+    /// [`ApiService::with_network`] tells of.
+    fn network(&self) -> Option<NetworkStatus> {
+        None
+    }
     /// Shows the user's host folders named in `folders` in this guest's shared storage
     /// while `on`, as the user's file sharing setting says.
     fn share_folders(&self, on: bool, folders: Vec<String>) {
@@ -1929,6 +1935,8 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         // What the guest reports with its own settings may change though nobody saves them.
         let mut guest_told = self.guest.watched_settings(self, &peer.user);
         let mut versions_told = self.guest.versions_now(self, peer);
+        // The network comes with the settings, and changes with the host's.
+        let mut network_told = android.network();
         carry_stream::<U::Subsystem>(
             connection,
             peer,
@@ -1944,12 +1952,14 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 }
                 let saved = saves.count();
                 let guest = self.guest.watched_settings(self, &peer.user);
-                if saved != saves_told || guest != guest_told {
+                let network = android.network();
+                if saved != saves_told || guest != guest_told || network != network_told {
                     if !out.send(Body::SettingsChanged(types::SettingsChanged {})) {
                         return false;
                     }
                     saves_told = saved;
                     guest_told = guest;
+                    network_told = network;
                 }
                 let versions = self.guest.versions_now(self, peer);
                 if versions != versions_told {
@@ -3805,8 +3815,11 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
     /// The caller's network as the platform reports it, or "off" when it cannot say (no
     /// the guest is running, so there is no network yet), with who answers its DNS queries.
     fn network_now(&self, user: &str, settings: &Settings) -> Option<types::NetworkStatus> {
-        let source = self.network.as_ref()?;
-        let mut status = source(user, settings).unwrap_or_else(NetworkStatus::off);
+        let own = self.guests.guest(user).ok().and_then(|it| it.network());
+        let mut status = match own {
+            Some(status) => status,
+            None => self.network.as_ref()?(user, settings).unwrap_or_else(NetworkStatus::off),
+        };
         if status.mode != NetworkStatus::OFF && status.dns_resolver.is_empty() {
             let answered = self
                 .guests
@@ -3851,7 +3864,6 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             resize_trace: wanted.resize_trace,
             file_sharing: wanted.file_sharing,
             shared_folders: wanted.shared_folders,
-            advanced_networking: wanted.advanced_networking,
             touch_gestures_off: wanted.touch_gestures_off,
             image_auto_restart: wanted.image_auto_restart,
             start_at_sign_in: wanted.start_at_sign_in,
@@ -3986,13 +3998,6 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                             "file sharing {} ({})",
                             on_off(settings.file_sharing),
                             settings.shared_folders.join(", ")
-                        ),
-                    ),
-                    (
-                        "advanced_networking",
-                        format!(
-                            "advanced networking {}",
-                            on_off(settings.advanced_networking)
                         ),
                     ),
                     (

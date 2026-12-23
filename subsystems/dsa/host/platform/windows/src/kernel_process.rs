@@ -57,7 +57,7 @@ use dsx_process::hypervisor::Unusable;
 use dsx_process::sign::Signing;
 use windows_sys::Win32::System::Pipes::CreatePipe;
 
-use crate::console_log::{boot_header, ConsoleLog, BOOT_WORDS};
+use crate::console_log::{boot_header, ConsoleFile, ConsoleLog, BOOT_WORDS};
 use crate::guest_address::{passing_listener, pipe_name, GuestAddress, KERNEL_CONTAINER};
 use crate::guest_listener::GuestSlot;
 use crate::guid::Guid;
@@ -93,15 +93,18 @@ const LINK_MEMORY: [(&str, &str); 2] =
 /// user sets there.
 pub const APP_AUDIO: &str = "app-audio";
 
+/// The service's channel to the kernel's process that says where Android's apps listen for
+/// connections, each time that changes.
+pub const LISTENING_PORTS: &str = "listening-ports";
+
 /// Where the kernel's process asks the service for the files of the user's shared folders.
 const SHARES: &str = "shares";
 
 pub use dsa_host_core::kernel_launch::KernelFolder;
 
-/// The service's channel to the kernel's process that asks, when the user's memory is counted,
-/// where the kernel's process and the guest's processes show memory they share, so that each
-/// such page is counted once.
-pub const MEMORY_VIEWS: &str = "memory-views";
+/// The service's channel to the kernel's process that asks what Android's memory is, when the
+/// user's memory is counted.
+pub const KERNEL_MEMORY: &str = "kernel-memory";
 
 /// The guest one start boots: its kernel and command line, and the memory and processors it
 /// sees.
@@ -168,7 +171,7 @@ pub struct KernelLauncher {
     program: PathBuf,
     /// `dsa-process.exe`, the program of each of Android's processes.
     guest_program: PathBuf,
-    console_log: PathBuf,
+    console: ConsoleFile,
     boot_dir: PathBuf,
     slot: GuestSlot,
     /// What the kernel that runs is told.
@@ -341,10 +344,14 @@ fn arguments(
             "--app-audio",
             crate::pipe::pipe_path(&pipe_name(id, APP_AUDIO)),
         ),
-        // Where the memory the guest's processes share is shown, asked when memory is counted.
         (
-            "--memory-views",
-            crate::pipe::pipe_path(&pipe_name(id, MEMORY_VIEWS)),
+            "--listening-ports",
+            crate::pipe::pipe_path(&pipe_name(id, LISTENING_PORTS)),
+        ),
+        // What Android's memory is, asked when memory is counted.
+        (
+            "--kernel-memory",
+            crate::pipe::pipe_path(&pipe_name(id, KERNEL_MEMORY)),
         ),
     ];
     dsa_host_core::kernel_launch::arguments(&KernelStart {
@@ -374,7 +381,7 @@ impl KernelLauncher {
         id: &str,
         user: &str,
         process: &KernelProcess,
-        console_log: PathBuf,
+        console: ConsoleFile,
         boot_dir: PathBuf,
         config: KernelConfigSource,
         bootconfig: BootconfigSource,
@@ -389,7 +396,7 @@ impl KernelLauncher {
             shares: None,
             program: process.program.clone(),
             guest_program: process.guest_program(),
-            console_log,
+            console,
             boot_dir,
             slot: GuestSlot::default(),
             orders: KernelOrders::default(),
@@ -553,7 +560,7 @@ impl KernelLauncher {
             vm.image_version.as_deref(),
             arguments.last().map_or("", String::as_str),
         );
-        let console = ConsoleLog::begin_boot(&self.console_log, &header);
+        let console = ConsoleLog::begin_boot(&self.console, &header);
         // Where the user's apps and their data are.
         let data = (folders.iter())
             .find(|folder| folder.writable)
@@ -576,6 +583,30 @@ impl KernelLauncher {
             Some(shares) => Some(self.offer(shares, id, session)?),
             None => None,
         };
+        // The thread that reads what the kernel prints is there before the program runs, so
+        // there is nothing after it that can fail and leave it running with nobody to end it.
+        let run = self.record.started(console, data);
+        let (follow, followed) = std::sync::mpsc::channel::<(Arc<Contained>, BootFolder)>();
+        let reader = move || {
+            // None comes when the program could not be started.
+            let Ok((kernel, boot)) = followed.recv() else {
+                return;
+            };
+            let mut boot = Some(boot);
+            let mut bytes = vec![0; 16 * 1024];
+            while let Ok(read @ 1..) = printed.read(&mut bytes) {
+                // It prints once it has read its first files, and needs them no more.
+                boot = None;
+                run.printed(&bytes[..read]);
+            }
+            let code = kernel.wait().map_err(|why| why.to_string());
+            drop(boot);
+            run.ended(code);
+        };
+        thread::Builder::new()
+            .name("dsa-kernel".into())
+            .spawn(reader)
+            .map_err(|why| format!("nothing could read the kernel's console: {why}"))?;
         let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
         let kernel = admitted
             .container
@@ -586,26 +617,8 @@ impl KernelLauncher {
         drop((input, output));
         self.orders.begin(orders);
         let kernel = Arc::new(kernel);
-        let run = self.record.started(console, data);
-        let reader = {
-            let kernel = Arc::clone(&kernel);
-            let mut boot = Some(boot);
-            move || {
-                let mut bytes = vec![0; 16 * 1024];
-                while let Ok(read @ 1..) = printed.read(&mut bytes) {
-                    // It prints once it has read its first files, and needs them no more.
-                    boot = None;
-                    run.printed(&bytes[..read]);
-                }
-                let code = kernel.wait().map_err(|why| why.to_string());
-                drop(boot);
-                run.ended(code);
-            }
-        };
-        thread::Builder::new()
-            .name("dsa-kernel".into())
-            .spawn(reader)
-            .map_err(|why| format!("nothing could read the kernel's console: {why}"))?;
+        // The thread waits for this alone, so it is there to take it.
+        let _ = follow.send((Arc::clone(&kernel), boot));
         Ok(Running {
             kernel,
             user_folder: user_folder(&folders),
@@ -633,6 +646,8 @@ impl GuestLauncher for KernelLauncher {
             }
             Err(why) => {
                 self.slot.set(None);
+                // No kernel ran, so there is nothing to say of one.
+                self.record.starting();
                 Err(why)
             }
         }

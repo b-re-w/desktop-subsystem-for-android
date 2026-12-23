@@ -385,13 +385,17 @@ fn fr2_each_users_console_is_kept_in_the_service_log_folder() {
         .user_guest_with("S-1-5-21-1-2-3-1001", &profiles)
         .unwrap();
     assert_eq!(
-        alice.console_log,
+        alice.console.path,
         PathBuf::from(r"C:\ProgramData\DSA\logs\android-S-1-5-21-1-2-3-1001.log")
     );
     let bob = config
         .user_guest_with("S-1-5-21-1-2-3-1002", &profiles)
         .unwrap();
-    assert_ne!(alice.console_log, bob.console_log);
+    assert_eq!(
+        alice.console.user_folder, None,
+        "only the service's own folders"
+    );
+    assert_ne!(alice.console.path, bob.console.path);
 }
 
 #[test]
@@ -401,8 +405,13 @@ fn fr2_without_a_service_log_the_console_is_kept_beside_the_users_disk() {
         .user_guest_with("S-1-5-21-1-2-3-1001", &profiles)
         .unwrap();
     assert_eq!(
-        alice.console_log,
+        alice.console.path,
         PathBuf::from(r"C:\Users\alice\AppData\Local\DSA\android-S-1-5-21-1-2-3-1001.log")
+    );
+    // The user can put a link anywhere below their own folder, and the service writes as SYSTEM.
+    assert_eq!(
+        alice.console.user_folder,
+        Some(PathBuf::from(r"C:\Users\alice\AppData\Local\DSA"))
     );
 }
 

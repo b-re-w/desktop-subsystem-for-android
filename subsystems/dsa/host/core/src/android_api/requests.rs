@@ -999,14 +999,9 @@ impl AndroidApi {
     /// What the memory of `user`'s Android is now, with the guest's last report as it is: what
     /// a client that follows the watch of the memory reads.
     pub fn last_memory_of(&self, user: &str, android: &dyn UserAndroid) -> MemorySnapshot {
-        let vm_id = android.vm_id();
-        MemorySnapshot {
-            guest: android.guest_memory(),
-            host: self
-                .host_memory
-                .as_ref()
-                .map(|host| host.processes(user, vm_id.as_deref()))
-                .unwrap_or_default(),
+        match &self.host_memory {
+            Some(host) => MemorySnapshot::of(user, android, &**host),
+            None => MemorySnapshot::new(android.guest_memory(), Default::default(), &[]),
         }
     }
 
@@ -1187,25 +1182,6 @@ impl AndroidApi {
         body: Option<request::Body>,
     ) -> Option<(Box<dyn Connection>, Response)> {
         let body = match body {
-            // A window process that maps memory the kernel lent it says where, when asked: the
-            // connection is kept for that.
-            Some(request::Body::ServeMemoryViews(_)) => match &self.host_memory {
-                None => error(
-                    ErrorCode::Unavailable,
-                    "this service does not measure the host's processes".to_owned(),
-                ),
-                Some(host) => {
-                    let mut connection = connection;
-                    let done = Response {
-                        id,
-                        body: Some(response::Body::Done(types::Done {})),
-                    };
-                    if send(&mut *connection, Body::Response(done)).is_ok() {
-                        host.take_views_answerer(&peer.user, connection);
-                    }
-                    return None;
-                }
-            },
             Some(request::Body::WatchLog(watch)) => {
                 let android = service.guests().guest(&peer.user);
                 crate::guest_log_api::serve_watch_log(connection, peer, android, id, &watch);

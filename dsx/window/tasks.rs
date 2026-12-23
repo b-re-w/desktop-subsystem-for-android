@@ -1203,6 +1203,11 @@ impl<A: TableApp> TaskTable<A> {
         self.installed.clone()
     }
 
+    /// The same apps, where the table has them.
+    pub fn installed_apps(&self) -> Option<&[A]> {
+        self.installed.as_deref()
+    }
+
     /// Whether the table has heard of `task_id`, from the agent or from the hwcomposer.
     pub fn knows(&self, task_id: i32) -> bool {
         self.tasks.contains_key(&task_id) || self.frames.contains_key(&task_id)

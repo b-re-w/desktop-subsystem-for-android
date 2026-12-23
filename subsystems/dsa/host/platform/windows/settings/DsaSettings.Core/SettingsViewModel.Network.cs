@@ -2,11 +2,36 @@ using System.Globalization;
 
 namespace Dsa.Settings.Core;
 
-/// <summary>The Network page: the root certificates added to this computer that Android
+/// <summary>The Network page: what connects this computer, its DNS servers and the ports
+/// Android's apps listen on, and the root certificates added to this computer that Android
 /// trusts. Android's apps reach the network as this computer's own programs, so there is no
 /// network of Android's own to show or choose.</summary>
 public sealed partial class SettingsViewModel
 {
+    /// <summary>What connects this computer, in words, or why there is nothing to say.</summary>
+    public string NetworkConnectionText => _settings?.Network switch
+    {
+        { Off: true } => _text.Get("Network_ModeOff"),
+        { Connection: NetworkConnection.None } => _text.Get("Network_ConnectionNone"),
+        { Connection: NetworkConnection.Wired } => _text.Get("Network_ConnectionWired"),
+        { Connection: NetworkConnection.Wifi } => _text.Get("Network_ConnectionWifi"),
+        { Connection: NetworkConnection.Cellular } => _text.Get("Network_ConnectionCellular"),
+        _ => Loaded ? _text.Get("Network_ModeUnknown") : "",
+    };
+
+    /// <summary>Whether the service told a network, so the DNS servers and ports are shown.</summary>
+    public bool HasNetworkDetails => _settings?.Network is { Off: false, Connection: not NetworkConnection.Unknown };
+
+    /// <summary>The DNS servers this computer asks, which answer Android's apps too.</summary>
+    public string NetworkDnsText => ListOrNone(_settings?.Network?.DnsServers);
+
+    /// <summary>The ports Android's apps listen on.</summary>
+    public string NetworkPortsText => ListOrNone(
+        _settings?.Network?.ListeningPorts.Select(port => port.ToString(CultureInfo.InvariantCulture)).ToList());
+
+    private string ListOrNone(IReadOnlyList<string>? items) =>
+        items is { Count: > 0 } ? string.Join(", ", items) : _text.Get("Network_None");
+
     /// <summary>Whether Android trusts the root certificates a user or an administrator added to
     /// this computer, such as a company's or a security program's. On by default, and on for a
     /// service that does not report it.</summary>

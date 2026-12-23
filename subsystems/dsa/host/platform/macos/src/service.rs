@@ -241,7 +241,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     use dsa_host_unix::kernel_link::{place, KernelLinkListener};
     use dsa_host_unix::kernel_process::{
         links, names, KernelBoot, KernelLauncher, KernelSetup, KernelShares, APP_AUDIO,
-        SERVICE_DEVICES,
+        KERNEL_MEMORY, LISTENING_PORTS, SERVICE_DEVICES,
     };
     let (config, user) = (&shared.config, &shared.user);
     let process = config.kernel_process()?;
@@ -299,10 +299,11 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
             .ok_or_else(dsa_host_core::start_failure::no_initrd)?;
         let dir = initrd.parent().map(Path::to_path_buf).unwrap_or_default();
         // The guest sees this Mac's memory and processors as its own: the kernel takes pages
-        // from the Mac only as Android uses them, so all of it is offered.
+        // from the Mac only as Android uses them, so all of it is offered unless the user set a
+        // limit.
         let memory_kb =
             dsx_memory::host_facts::HostFacts::physical_memory_kb(&MacFacts).unwrap_or(0);
-        let memory_mb = u32::try_from(memory_kb / 1024).unwrap_or(u32::MAX);
+        let memory_mb = dsa_host_core::kernel_launch::user_memory_mb(&*settings, &owner, memory_kb);
         let monitors = crate::display_power::connected_monitors();
         let cmdline = with_display_size(&image.cmdline, display_or_smallest(monitors.as_deref()));
         let cmdline = with_display_density(
@@ -317,6 +318,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
                 &image.addons,
                 &MacFacts,
                 Some(u64::from(memory_mb)),
+                &crate::devices::settings::languages_at_start(),
             )
             + &dsa_host_core::adb_keys::bootconfig(&dsa_host_core::adb_keys::key_files(
                 &user_folders().home,
@@ -434,6 +436,10 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     // The kernel's process plays each app's sound as that app, and hears from here which app
     // each output plays.
     session.serve_app_audio_player(take(APP_AUDIO), build);
+    // The network page shows where Android's apps listen, which the kernel's process says.
+    session.serve_listening_ports(take(LISTENING_PORTS), build);
+    // It says too, when the user's memory is counted, what Android's memory is.
+    session.serve_kernel_memory(take(KERNEL_MEMORY), build, name);
     // How fast Android works follows its power HAL's hints and the user's input: the kernel's
     // process hears each change, and has the host treat Android's processes so.
     let hints = session.watch_power_hints();

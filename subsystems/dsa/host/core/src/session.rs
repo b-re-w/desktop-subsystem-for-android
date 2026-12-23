@@ -195,6 +195,7 @@ use dsx_hal::connection::Connection as HostConnection;
 
 mod dns_port;
 mod host_services;
+mod network_now;
 mod power_off;
 pub use host_services::{KeyMintKeyState, RestoreOutcome};
 
@@ -997,6 +998,8 @@ struct Shared {
     subscribers: Mutex<Vec<Sender<SessionEvent>>>,
     /// Rung at every change of state ([`Session::ring_on_change`]).
     state_bells: crate::queue::Bells,
+    /// The host's network as the guest is on it ([`Session::network`]).
+    network_now: Mutex<network_now::NetworkNow>,
     /// Rung at each change the memory report shows besides the state: a new report of the
     /// guest's memory, the VM's memory set anew, a task opening or ending
     /// ([`Session::ring_on_memory_change`]).
@@ -1710,6 +1713,33 @@ impl Shared {
         Some(sender.send(frame).map_err(SessionError::Transport))
     }
 
+    /// Sends the running guest's daemon what the log's readers need of it now, with the newest
+    /// `tail` records first. `None` when no daemon is connected, or the guest is frozen. What is
+    /// needed is read while nothing else can be sent, so the last word the daemon gets is what
+    /// holds however many readers come and go at once.
+    fn send_log_stream(&self, tail: u32) -> Option<Result<(), SessionError>> {
+        let mut sender = self.sender.lock().unwrap_or_else(|e| e.into_inner());
+        let sender = sender.as_mut()?;
+        let state = self.status.lock().unwrap_or_else(|e| e.into_inner()).0;
+        if !matches!(
+            state,
+            SessionState::Starting
+                | SessionState::Stalled
+                | SessionState::Active
+                | SessionState::Dozing
+        ) {
+            return None;
+        }
+        let mut stream = self.logs.lock().unwrap_or_else(|e| e.into_inner()).stream();
+        if stream.on {
+            stream.tail = tail;
+        }
+        let frame = dsa_protocol::encode(&control::Envelope {
+            body: Some(Body::LogStream(stream)),
+        });
+        Some(sender.send(&frame).map_err(SessionError::Transport))
+    }
+
     /// Hands the agent's word on an install to whoever sends that APK. Word on an install
     /// that is not under way is dropped and logged.
     /// Hands the control daemon's word on ARM translation to whoever waits for it.
@@ -2073,6 +2103,7 @@ impl Session {
             changed: Condvar::new(),
             subscribers: Mutex::new(Vec::new()),
             state_bells: crate::queue::Bells::default(),
+            network_now: Mutex::default(),
             memory_bells: crate::queue::Bells::default(),
             tasks: Mutex::new(TaskHub::default()),
             installed_keeper: Mutex::new(None),
@@ -3257,6 +3288,17 @@ impl Session {
         let current = hub.table.snapshot();
         hub.watchers.push(tx);
         TaskWatch { current, events }
+    }
+
+    /// The packages and names of the installed apps, without their icons.
+    pub fn app_names(&self) -> Vec<crate::memory::breakdown::AppName> {
+        let hub = self.shared.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        (hub.table.installed_apps().unwrap_or_default().iter())
+            .map(|app| crate::memory::breakdown::AppName {
+                package: app.package_name.clone(),
+                label: app.label.clone(),
+            })
+            .collect()
     }
 
     /// Shows the installed apps the host kept from before (read through `kept`) until the
@@ -5247,17 +5289,16 @@ impl Session {
     /// it to stop, so a guest whose log nobody reads pays nothing for it. The watch lasts
     /// across restarts of the guest: each boot is asked again.
     pub fn watch_log(&self, filter: LogFilter) -> LogWatch {
-        let (id, history, entries, stream) = {
+        let (id, history, entries, first) = {
             let mut hub = self.shared.logs.lock().unwrap_or_else(|e| e.into_inner());
             let first = hub.reader_count() == 0;
             let (id, history, entries) = hub.subscribe(filter);
-            (id, history, entries, (hub.stream(), first))
+            (id, history, entries, first)
         };
-        let (stream, first) = stream;
         if first {
             eprintln!("guest log: a reader is attached; asking Android for its log");
         }
-        send_quietly(&self.shared, &self.commands, Body::LogStream(stream));
+        ask_for_log(&self.shared, &self.commands);
         let shared = Arc::clone(&self.shared);
         let commands = self.commands.clone();
         LogWatch::new(history, entries, move || {
@@ -5274,11 +5315,11 @@ impl Session {
         filter: LogFilter,
         each: impl FnMut(&LogEntry) + Send + 'static,
     ) -> LogTap {
-        let (id, stream) = {
+        let id = {
             let mut hub = self.shared.logs.lock().unwrap_or_else(|e| e.into_inner());
-            (hub.tap(filter, each), hub.stream())
+            hub.tap(filter, each)
         };
-        send_quietly(&self.shared, &self.commands, Body::LogStream(stream));
+        ask_for_log(&self.shared, &self.commands);
         let shared = Arc::downgrade(&self.shared);
         let commands = self.commands.clone();
         LogTap::new(move || {
@@ -5380,44 +5421,43 @@ impl Session {
 }
 
 impl Session {
-    /// Takes the kernel's process's connection on `listener`, over which it says where it and
-    /// the guest's processes show memory they share, and hands it to `take` once it passed the
-    /// handshake: whoever counts the host's memory asks over it then. The kernel connects
+    /// Takes the kernel's process's connection on `listener`, over which it says what the
+    /// guest's memory is, and keeps it once it passed the handshake: whoever counts the memory
+    /// of `user`'s Android asks over it then ([`crate::memory::KERNELS`]). The kernel connects
     /// again when it starts again.
-    pub fn serve_memory_views(
-        &self,
-        mut listener: Box<dyn Listener>,
-        build: &str,
-        take: Arc<dyn Fn(Box<dyn Connection>) + Send + Sync>,
-    ) {
+    pub fn serve_kernel_memory(&self, mut listener: Box<dyn Listener>, build: &str, user: &str) {
         let stop = self.shared.log_port_stop.clone();
+        let user = user.to_owned();
         let build = build.to_owned();
         let spawned = thread::Builder::new()
-            .name("dsa-memory-views".into())
+            .name("dsa-kernel-memory".into())
             .spawn(move || {
                 let ended = crate::accept_wait::accept_until_stopped(
                     &mut *listener,
                     &stop,
-                    |error| eprintln!("memory views: the kernel cannot connect: {error}"),
-                    |mut connection, hold| match dsa_protocol::memory_views::accept(
+                    |error| eprintln!("kernel memory: the kernel cannot connect: {error}"),
+                    |mut connection, hold| match dsa_protocol::kernel_memory::accept(
                         &mut *connection,
                         &build,
                     ) {
-                        Ok(()) => take(Box::new(HeldConnection {
-                            connection,
-                            _hold: hold,
-                        })),
+                        Ok(()) => {
+                            let connection = Box::new(HeldConnection {
+                                connection,
+                                _hold: hold,
+                            });
+                            crate::memory::KERNELS.set(&user, connection);
+                        }
                         Err(why) => {
-                            eprintln!("memory views: the kernel's connection was refused: {why}")
+                            eprintln!("kernel memory: the kernel's connection was refused: {why}")
                         }
                     },
                 );
                 if let Err(error) = ended {
-                    eprintln!("memory views: the kernel can connect no more: {error}");
+                    eprintln!("kernel memory: the kernel can connect no more: {error}");
                 }
             });
         if let Err(error) = spawned {
-            eprintln!("memory views: the kernel's channel cannot be served: {error}");
+            eprintln!("kernel memory: the kernel's channel cannot be served: {error}");
         }
     }
 
@@ -5622,15 +5662,35 @@ fn serve_log_port_connection(
 
 /// Takes the reader `id` off the guest's log, and tells the guest what it still has to send.
 fn end_log_reader(shared: &Shared, commands: &Sender<Command>, id: u64) {
-    let stream = {
+    let read = {
         let mut hub = shared.logs.lock().unwrap_or_else(|e| e.into_inner());
         hub.unsubscribe(id);
-        hub.stream()
+        hub.stream().on
     };
-    if !stream.on {
+    if !read {
         eprintln!("guest log: no reader is attached; Android stops sending its log");
     }
-    send_quietly(shared, commands, Body::LogStream(stream));
+    ask_for_log(shared, commands);
+}
+
+/// Tells the guest what its log's readers need of it now. Its daemon reads the log from the
+/// moment it connects, which is long before Android has booted, so it is told then too. One that
+/// connects later is told as it does.
+fn ask_for_log(shared: &Shared, commands: &Sender<Command>) {
+    match shared.send_log_stream(0) {
+        Some(Ok(())) => {}
+        Some(Err(error)) => {
+            eprintln!("control channel: a message to the guest did not go out: {error}")
+        }
+        None => {
+            let stream = shared
+                .logs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .stream();
+            send_quietly(shared, commands, Body::LogStream(stream));
+        }
+    }
 }
 
 /// Hands one message from the log port to whoever waits for it.
@@ -5645,12 +5705,12 @@ fn deliver_log(shared: &Shared, commands: &Sender<Command>, message: LogPortMess
             if !error.is_empty() {
                 eprintln!("guest log: Android cannot send its log: {error}");
             }
-            let stream = {
+            let changed = {
                 let mut hub = shared.logs.lock().unwrap_or_else(|e| e.into_inner());
-                hub.publish(entries).then(|| hub.stream())
+                hub.publish(entries)
             };
-            if let Some(stream) = stream {
-                send_quietly(shared, commands, Body::LogStream(stream));
+            if changed {
+                ask_for_log(shared, commands);
             }
         }
         LogPortMessage::Records {
@@ -7697,7 +7757,15 @@ impl Worker {
         if self.connection.as_ref() == Some(&connection) {
             return;
         }
+        self.shared.connection_is(connection.as_ref());
+        // What only the host's side shows is no news to the guest.
+        let told = (self.connection.as_ref())
+            .map(|before| dsx_hal::connection::to_control(before.as_ref()));
+        let same = told == Some(dsx_hal::connection::to_control(connection.as_ref()));
         self.connection = Some(connection);
+        if same {
+            return;
+        }
         match self.state() {
             SessionState::Starting
             | SessionState::Stalled
@@ -8705,15 +8773,17 @@ impl Worker {
         self.shared.set_vm_id(self.launcher.vm_id());
         // A new boot's daemon reads no log until it is asked; with readers waiting, it starts
         // with the newest records the boot has logged.
-        let mut stream = self
+        let read = self
             .shared
             .logs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .stream();
-        if stream.on {
-            stream.tail = STREAM_TAIL;
-            self.send_body(Body::LogStream(stream));
+            .stream()
+            .on;
+        if read {
+            if let Some(Err(error)) = self.shared.send_log_stream(STREAM_TAIL) {
+                eprintln!("control channel: a message to the guest did not go out: {error}");
+            }
         }
         // The agent takes the screen to be on when it connects. The session stays Starting
         // until the guest says it is ready.

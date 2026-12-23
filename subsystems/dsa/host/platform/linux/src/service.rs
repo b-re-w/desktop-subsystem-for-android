@@ -368,6 +368,7 @@ pub fn create_user_android(
         let apps_memory = Arc::clone(&apps_memory_mb);
         let home = account.home.clone();
         let data_space = config.test_data_space;
+        let in_session = crate::devices::settings::languages_of(account.clone());
         Box::new(move |image: &ImageFiles| {
             let dir = image.initrd.as_deref().and_then(Path::parent);
             let attached = addons.attached().into();
@@ -381,6 +382,7 @@ pub fn create_user_android(
                 &attached,
                 &ProcFacts,
                 *apps_memory.lock().unwrap_or_else(|e| e.into_inner()),
+                &in_session,
             ) + &dsa_host_core::adb_keys::bootconfig(&dsa_host_core::adb_keys::key_files(
                 &home, None,
             )) + &data_space
@@ -410,16 +412,8 @@ pub fn create_user_android(
     })
     .with_direct_mapped(direct_mapped.cloned());
     if config.network {
-        let (store, user) = (Arc::clone(&store), user.to_string());
-        launcher = launcher.with_networking(
-            Box::new(move || {
-                store
-                    .get(&user)
-                    .map(|settings| settings.advanced_networking)
-                    .unwrap_or(false)
-            }),
-            network_status,
-        );
+        // Never a device of its own on the computer's network.
+        launcher = launcher.with_networking(Box::new(|| false), network_status);
     }
     if let Some(command) = config.window_manager.clone().filter(|c| !c.is_empty()) {
         let mut keeper = WindowManagerKeeper::new(

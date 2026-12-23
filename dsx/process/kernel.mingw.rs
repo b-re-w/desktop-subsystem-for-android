@@ -384,18 +384,6 @@ impl Guest {
         Ok(ours)
     }
 
-    /// Has the process write where it shows the kernel's memory and host files
-    /// (`dsx_memory::views`), and returns the kernel's end of the pipe it writes them to. The
-    /// process closes its end once written.
-    pub fn views(&self) -> Result<OwnedHandle> {
-        let (ours, theirs) = names::pair()?;
-        let pipe = self.peer.give(names::value(&theirs))?;
-        if !self.control.ask(Reply::Views(pipe)) {
-            return Err(std::io::ErrorKind::BrokenPipe.into());
-        }
-        Ok(ours)
-    }
-
     /// A handle of this process's own to what the process has as `handle`.
     pub fn fetch(&self, handle: usize) -> Result<usize> {
         self.peer.fetch(handle)
@@ -430,7 +418,6 @@ impl crate::guests::Process for Guest {
         self.control.settle_noting(long, note)
     }
 
-    #[cfg(feature = "settle-dump")]
     fn host_id(&self) -> u32 {
         self.pid
     }
@@ -489,6 +476,11 @@ impl crate::guests::Process for Guest {
         Guest::piece_gone(self, piece, made)
     }
 
+    fn let_go(&self) -> bool {
+        self.stops.apply();
+        true
+    }
+
     fn given(&self) -> Vec<u64> {
         Guest::given(self)
     }
@@ -503,12 +495,6 @@ impl crate::guests::Process for Guest {
 
     fn proxy(&self) -> Result<usize> {
         Ok(Guest::proxy(self)?.into_raw_handle() as usize)
-    }
-
-    fn views(&self) -> (u32, Result<Vec<dsx_memory::views::View>>) {
-        let views = Guest::views(self)
-            .and_then(|pipe| dsx_memory::views::decode(&mut std::fs::File::from(pipe)));
-        (self.pid, views)
     }
 
     fn fetch(&self, handle: usize) -> Result<usize> {

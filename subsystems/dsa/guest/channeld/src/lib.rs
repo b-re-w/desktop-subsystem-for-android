@@ -81,6 +81,8 @@ pub mod su_packet;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod su_process;
 pub mod su_relay;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub mod su_watch;
 pub mod su_wire;
 pub mod to_host;
 

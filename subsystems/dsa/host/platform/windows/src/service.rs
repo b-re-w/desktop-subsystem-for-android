@@ -173,7 +173,7 @@ pub fn host_logs_of(config: &HostConfig, sid: &str) -> Vec<HostFile> {
         crate::safe_fs::as_user(sid, check).unwrap_or_else(|_| check())
     };
     if let Ok(user) = config.user_guest(sid) {
-        for (name, path) in dsa_host_core::console_log::diagnostic_files(&user.console_log) {
+        for (name, path) in dsa_host_core::console_log::diagnostic_files(&user.console.path) {
             if plain_in_user_root(&path) {
                 files.push(HostFile {
                     name: name.into(),
@@ -321,7 +321,7 @@ pub fn create_user_android(
     // Set each time a start's command line is made, which says whether the guest traces input.
     let trace_on = Arc::new(AtomicBool::new(false));
     let traced = Arc::clone(&trace_on);
-    let next_boot = HostedBoot(dsa_host_core::kernel_boot::HostedBoot {
+    let boot = dsa_host_core::kernel_boot::HostedBoot {
         id: user.name.clone(),
         store: host.updates.map(|updates| Arc::clone(&updates.store)),
         configured: config.configured_image_dir(),
@@ -340,9 +340,14 @@ pub fn create_user_android(
         data_disk_size_gb: user.data_disk_size_gb,
         make_sparse: crate::sparse_file::make_sparse,
         volume_bytes: crate::sparse_file::volume_bytes,
-    });
-    eprintln!("{}", next_boot.0.verifier.describe_key());
+    };
+    eprintln!("{}", boot.verifier.describe_key());
     let (store, key_owner) = (settings_store(config), sid.to_string());
+    let next_boot = HostedBoot {
+        boot,
+        settings: Arc::clone(&store),
+        user: key_owner.clone(),
+    };
     let keys_owner = sid.to_string();
     let data_disk_key = Box::new(move || user_data_disk_key(&keys_owner));
     // What this PC says it is, with what the user chose, read at each start: Android reads it
@@ -358,7 +363,7 @@ pub fn create_user_android(
         &user.name,
         sid,
         process,
-        user.console_log,
+        user.console,
         config.machine_root().tmp(),
         Box::new(move || {
             let mut boot = next_boot.boot()?;
@@ -379,6 +384,7 @@ pub fn create_user_android(
                 &guest.addons,
                 &crate::power::ComputerFacts,
                 Some(u64::from(guest.memory_mb)),
+                &crate::compositor::system_settings::SignedInUser(key_owner.clone()),
             ) + &dsa_host_core::adb_keys::bootconfig(&crate::profile::adb_key_files(&key_owner))
                 + dsa_host_core::adb_links::BOOTCONFIG
         }),
@@ -422,16 +428,22 @@ fn user_data_disk_key(sid: &str) -> Result<dsa_host_core::host_keys::Secret, Str
     Ok(dsa_host_core::data_disk::data_disk_key(&root))
 }
 
-/// What each start of a user's Android boots ([`dsa_host_core::kernel_boot`]), with the whole of
-/// this computer's memory and processors, which the kernel takes from Windows only as Android
+/// What each start of a user's Android boots ([`dsa_host_core::kernel_boot`]), with this
+/// computer's processors and its memory, which the kernel takes from Windows only as Android
 /// uses them.
-struct HostedBoot(dsa_host_core::kernel_boot::HostedBoot);
+struct HostedBoot {
+    boot: dsa_host_core::kernel_boot::HostedBoot,
+    /// Where the user's limit of the memory is, and who the user is there.
+    settings: Arc<dyn SettingsStore>,
+    user: String,
+}
 
 impl HostedBoot {
     fn boot(&self) -> Result<crate::kernel_process::KernelBoot, String> {
-        let image = self.0.boot()?;
+        let image = self.boot.boot()?;
         // The guest sees this computer's memory and processors as its own. The kernel's memory
-        // is an address range it gives pages to only as they are used, so all of it is offered.
+        // is an address range it gives pages to only as they are used, so all of it is offered
+        // unless the user set a limit.
         let memory_kb =
             dsx_memory::host_facts::HostFacts::physical_memory_kb(&crate::power::ComputerFacts)
                 .ok_or("Windows does not say how much memory this computer has")?;
@@ -439,7 +451,11 @@ impl HostedBoot {
             kernel: image.kernel,
             initrd: image.initrd,
             kernel_cmdline: image.cmdline,
-            memory_mb: u32::try_from(memory_kb / 1024).unwrap_or(u32::MAX),
+            memory_mb: dsa_host_core::kernel_launch::user_memory_mb(
+                &*self.settings,
+                &self.user,
+                memory_kb,
+            ),
             // Every processor of every group, as the kernel's process starts them.
             processors: u32::try_from(dsx_kernel::processors::count()).unwrap_or(u32::MAX),
             image_version: Some(image.version),
@@ -557,18 +573,18 @@ fn serve_android(
             .flatten()
         }),
     );
-    // The kernel's process says, when the user's memory is counted, where it and the guest's
-    // processes show memory they share, so each such page is counted once.
-    let views = served_as(
-        crate::kernel_process::MEMORY_VIEWS,
+    // The network page shows where Android's apps listen, which the kernel's process says.
+    let ports = served_as(
+        crate::kernel_process::LISTENING_PORTS,
         guest_address::Form::Messages,
     );
-    let user = sid.to_owned();
-    session.serve_memory_views(
-        Box::new(views),
-        build,
-        Arc::new(move |connection| crate::host_memory::ANSWERERS.add(&user, connection)),
+    session.serve_listening_ports(Box::new(ports), build);
+    // The kernel's process says, when the user's memory is counted, what Android's memory is.
+    let memory = served_as(
+        crate::kernel_process::KERNEL_MEMORY,
+        guest_address::Form::Messages,
     );
+    session.serve_kernel_memory(Box::new(memory), build, sid);
     // Developer mode's port is attached to the user's own adb server, and advertised over
     // mDNS on the loopback address, so adb finds it without `adb connect`.
     session.set_adb_server(crate::adb_discovery::adb_server_of(sid));

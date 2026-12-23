@@ -585,6 +585,20 @@ impl Pool {
         self.host.committed()
     }
 
+    /// How many bytes of the host's memory the pool takes, each once however many processes show
+    /// them: what is committed on Windows, and what the pool's file has on Linux. Only the process
+    /// that made the pool knows. `None` on macOS, which says of each process which part of which
+    /// memory it shows, so whoever counts there needs nobody to say it.
+    pub fn taken(&self) -> Option<u64> {
+        self.host.taken()
+    }
+
+    /// How many pieces of the pool this process shows.
+    #[cfg(windows)]
+    pub fn shown_pieces(&self) -> usize {
+        self.host.shown_pieces()
+    }
+
     /// Where each piece of [`crate::VIEW`] bytes is that is committed now, in order. The process
     /// that made the pool knows.
     ///
@@ -592,57 +606,6 @@ impl Pool {
     /// pieces, and has none.
     pub fn pieces(&self) -> Vec<u64> {
         self.host.committed_pieces()
-    }
-
-    /// Where this process shows the pool's pages and pages of files in the pool's addresses, as
-    /// a count of the host's memory asks ([`crate::views`]): the pieces of the pool it has, the
-    /// pieces of the kernel's image file ([`Pool::show_code`]) and of files in its room
-    /// ([`Pool::show_file`]).
-    pub fn views(&self) -> Vec<crate::views::View> {
-        use crate::views::{Key, View};
-        let base = self.host.base() as u64;
-        let code = self.code.lock().unwrap_or_else(|held| held.into_inner());
-        let mut views: Vec<View> = (self.host.shown_parts().into_iter())
-            .flat_map(|(at, len)| {
-                // A piece of the image file in a range the host shows whole (Linux) is the file's.
-                let mut runs = Vec::new();
-                let mut from = at;
-                for (&shown, _) in code.range(at..at + len) {
-                    if shown > from {
-                        runs.push((from, shown - from));
-                    }
-                    from = shown + crate::VIEW;
-                }
-                if from < at + len {
-                    runs.push((from, at + len - from));
-                }
-                runs
-            })
-            .map(|(at, len)| View {
-                address: base + at,
-                length: len,
-                key: Key::Kernel(at),
-            })
-            .collect();
-        views.extend(code.iter().map(|(&at, &(_, from))| View {
-            address: base + at,
-            length: crate::VIEW.min(self.len - at),
-            key: Key::File(from),
-        }));
-        drop(code);
-        views.extend(self.files().iter().map(|(&piece, &(_, from))| View {
-            address: base + self.len + piece,
-            length: crate::VIEW,
-            key: Key::File(from),
-        }));
-        views
-    }
-
-    /// Each piece of the pool this process has, by the number the piece got when it was made:
-    /// where it begins.
-    #[cfg(windows)]
-    pub(crate) fn made_places(&self) -> std::collections::HashMap<u64, u64> {
-        self.host.made_places()
     }
 
     /// Where this process keeps which parts of the pool are committed, a bit for each 64 KiB

@@ -22,8 +22,8 @@ struct checked *checked_open(struct block_device *bdev, struct block_device **be
 			     const char **why);
 
 /*
- * Checks the `count` pages from page `page` of the disk, which are at `address`, unless they were
- * before. Returns how many of them from the first on are right, or an error when the first is not:
+ * Checks the `count` pages from page `page` of the disk, which are at `address`, or are zeros that
+ * nothing holds with that NULL, unless they were before. Returns how many of them from the first on are right, or an error when the first is not:
  * the disk has been told of it then, as of any read that finds one.
  */
 long checked_pages(struct checked *checked, pgoff_t page, void *address, long count);

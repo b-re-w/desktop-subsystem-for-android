@@ -233,7 +233,9 @@ impl Adders {
     /// The kernel takes the page for a process, as zeros. What is in it is from before.
     fn hand_out(&self, space: u64) {
         self.pool.write(PAGE_AT, &[0xEE; 64]).unwrap();
-        self.guests.owners().unwrap().set(PAGE_AT, Owner::New);
+        let owners = self.guests.owners().unwrap();
+        assert!(owners.ready(PAGE_AT));
+        owners.set(PAGE_AT, Owner::New);
         self.guests
             .map(space, DATA_AT, 1, PAGE_AT, Access::READ_WRITE);
     }
@@ -287,7 +289,7 @@ fn fr44_a_guest_process_has_the_priority_of_its_state() {
     let Some(guest) = Adders::new() else { return };
     let (space, thread) = guest.process(0);
     guest.hand_out(space);
-    let pid = guest.guests.views()[0].0;
+    let pid = guest.guests.host_ids()[&space];
     // The class, whether it is in the efficiency mode, and the priority of its memory.
     let has = || unsafe {
         let process = OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid);
@@ -335,6 +337,26 @@ fn fr44_a_guest_process_has_the_priority_of_its_state() {
         (NORMAL_PRIORITY_CLASS, false, MEMORY_PRIORITY_NORMAL)
     );
     guest.guests.close(space, false);
+}
+
+/// Windows hands a low class down to a child, so the kernel's process may have been started behind
+/// every other program, and so may each process it starts. They have what the guest says all the
+/// same.
+#[test]
+fn fr44_a_guest_process_has_its_own_priority_whatever_started_the_kernel() {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::IDLE_PRIORITY_CLASS;
+    let run = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "fr44_a_guest_process_has_the_priority_of_its_state",
+            "--exact",
+        ])
+        .creation_flags(IDLE_PRIORITY_CLASS)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&run.stdout);
+    assert!(run.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "{said}");
 }
 
 /// Making a process takes the host thousands of times as long as a call of another process does.
@@ -405,7 +427,9 @@ fn nfr1_a_process_has_pages_of_memory_the_kernel_never_touched() {
     // One the process writes in its own memory, which comes to the kernel's, and one that is
     // the kernel's from the start.
     for (at, owner) in [(20 * PAGE, Owner::New), (40 * PAGE, Owner::Kernel)] {
-        guest.guests.owners().unwrap().set(at, owner);
+        let owners = guest.guests.owners().unwrap();
+        assert!(owners.ready(at));
+        owners.set(at, owner);
         guest.guests.map(space, DATA_AT, 1, at, Access::READ_WRITE);
         assert_eq!(guest.add(thread), Left::Syscall);
         guest.guests.bring(at, None);
@@ -662,7 +686,9 @@ fn nfr1_a_piece_of_one_process_alone_counts_as_its_own() {
     let (made, other) = guest.process(1);
     // A page of the other process's own, in the same piece.
     let page = PAGE_AT + PAGE;
-    guest.guests.owners().unwrap().set(page, Owner::New);
+    let owners = guest.guests.owners().unwrap();
+    assert!(owners.ready(page));
+    owners.set(page, Owner::New);
     guest.guests.map(made, DATA_AT, 1, page, Access::READ_WRITE);
     assert_eq!(guest.add(other), Left::Syscall);
     assert_eq!(
@@ -683,4 +709,107 @@ fn nfr1_a_piece_of_one_process_alone_counts_as_its_own() {
             own: 0
         }
     );
+}
+
+/// Asks `look` again until it says yes, and says whether it did in time. What it looks at is another
+/// process's, which nothing tells this test of.
+fn comes_to_be(look: impl Fn() -> bool) -> bool {
+    let until = Instant::now() + SOON;
+    while !look() {
+        if Instant::now() > until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    true
+}
+
+/// Whether process `pid` shows memory whose bytes 64 on are `mark`, as the host says which memory
+/// of others it has.
+fn shows_mark(pid: u32, mark: u64) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use windows_sys::Win32::System::Memory::{
+        VirtualQueryEx, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_MAPPED,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ,
+    };
+    // SAFETY: each call gets memory of this function's to write to, and a process that is asked
+    // for what it has and changed in nothing.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid);
+        assert!(!process.is_null(), "{}", std::io::Error::last_os_error());
+        let (mut at, mut found) = (0usize, false);
+        let mut region: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+        while !found
+            && VirtualQueryEx(process, at as _, &mut region, size_of_val(&region))
+                == size_of_val(&region)
+        {
+            if region.State == MEM_COMMIT && region.Type == MEM_MAPPED {
+                // A view may be of several pieces side by side.
+                for piece in (0..region.RegionSize).step_by(VIEW as usize) {
+                    let from = region.BaseAddress as usize + piece + 64;
+                    let mut word = 0u64;
+                    let read = (&raw mut word).cast();
+                    if ReadProcessMemory(process, from as _, read, 8, std::ptr::null_mut()) != 0 {
+                        found |= word == mark;
+                    }
+                }
+            }
+            at = region.BaseAddress as usize + region.RegionSize;
+        }
+        CloseHandle(process);
+        found
+    }
+}
+
+/// The host has a piece of the kernel's memory back only once no process shows it any more. One
+/// whose threads all wait in the kernel lets go of it all the same, and runs on as before.
+#[test]
+fn nfr1_a_process_that_waits_lets_go_of_a_piece_the_kernel_freed() {
+    let Some(guest) = Adders::new() else { return };
+    let (space, thread) = guest.process(0);
+    let piece = 2 * VIEW;
+    guest.pool.commit(piece, PAGE).unwrap();
+    let mark = 0x7E57_ED00_0000_0000 | u64::from(std::process::id());
+    guest.pool.write(piece + 64, &mark.to_le_bytes()).unwrap();
+    guest
+        .guests
+        .map(space, DATA_AT, 1, piece, Access::READ_WRITE);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    let shows = || shows_mark(guest.guests.host_ids()[&space], mark);
+    assert!(shows());
+    guest.guests.unmap(space, DATA_AT, 1);
+    let gone = guest.pool.give_back(piece, VIEW).unwrap();
+    assert_eq!(gone.len(), 1);
+    assert!(shows(), "nothing told the process yet");
+    guest.guests.pieces_gone(&gone);
+    assert!(comes_to_be(|| !shows()), "the process keeps the piece");
+
+    guest.hand_out(space);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    assert_eq!(guest.own_word(PAGE_AT), Some(1));
+    guest.guests.close(space, false);
+}
+
+/// A page of a process's own that the kernel frees while its threads all wait goes back too, as the
+/// kernel gives the host its free memory.
+#[test]
+fn nfr1_a_process_that_waits_gives_back_its_own_page_that_was_freed() {
+    let Some(guest) = Adders::new() else { return };
+    let (space, thread) = guest.process(0);
+    guest.hand_out(space);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    guest.guests.unmap(space, DATA_AT, 1);
+    guest.guests.drop_pages(PAGE_AT, 1);
+    guest.hand_out(space);
+    // Its place is reached again only once the process has applied that the page went.
+    assert_eq!(guest.own_word(PAGE_AT), None);
+    guest.guests.pieces_gone(&[]);
+    assert!(
+        comes_to_be(|| guest.own_word(PAGE_AT) == Some(0)),
+        "the process keeps the page"
+    );
+    guest.guests.close(space, false);
 }

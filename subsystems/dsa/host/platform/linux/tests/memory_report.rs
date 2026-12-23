@@ -49,33 +49,28 @@ fn snapshot(vm_mib: u64, guest_used_mib: u64) -> MemorySnapshot {
         }),
         host: vec![
             HostProcessMemory {
-                role: HostRole::Vm,
+                role: HostRole::Kernel,
                 pid: 10,
                 working_set_kb: mib(vm_mib),
                 private_kb: mib(vm_mib + 100),
-                mapped_kb: 0,
                 private_working_set_kb: None,
-                section_kb: 0,
             },
             HostProcessMemory {
                 role: HostRole::WindowManager,
                 pid: 11,
                 working_set_kb: mib(30),
                 private_kb: mib(20),
-                mapped_kb: 0,
                 private_working_set_kb: None,
-                section_kb: 0,
             },
             HostProcessMemory {
                 role: HostRole::AppWindow,
                 pid: 12,
                 working_set_kb: mib(40),
                 private_kb: mib(25),
-                mapped_kb: 0,
                 private_working_set_kb: None,
-                section_kb: 0,
             },
         ],
+        ..MemorySnapshot::default()
     }
 }
 
@@ -100,7 +95,7 @@ fn nfr1_a_reading_adds_the_service_to_the_hosts_processes_and_counts_zram_at_its
 #[test]
 fn nfr1_nothing_is_measured_without_a_vm_or_a_guest_report() {
     let mut no_vm = snapshot(600, 800);
-    no_vm.host.retain(|p| p.role != HostRole::Vm);
+    no_vm.host.retain(|p| p.role != HostRole::Kernel);
     assert_eq!(reading(&no_vm, SERVICE), None);
     let mut no_guest = snapshot(600, 800);
     no_guest.guest = None;

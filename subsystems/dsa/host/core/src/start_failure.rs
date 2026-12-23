@@ -394,6 +394,8 @@ struct FoundWords {
     launch_off: &'static str,
     /// After one cause: restart the computer.
     restart: &'static str,
+    /// Nothing is off, and what was turned on waits for a restart: restart the computer.
+    restart_only: &'static str,
     /// Before several numbered causes: fix them, then restart the computer.
     fix_these: &'static str,
 }
@@ -407,6 +409,7 @@ fn found_words(lang: UiLanguage) -> FoundWords {
             feature: "The Windows feature \"Windows Hypervisor Platform\" is off: turn it on (Turn Windows features on or off).",
             launch_off: "The boot configuration keeps the hypervisor from starting (`hypervisorlaunchtype Off`): run `bcdedit /set hypervisorlaunchtype auto` as an administrator.",
             restart: "Then restart the computer.",
+            restart_only: "What Android needs is turned on already, and Windows uses it only after a restart: restart the computer.",
             fix_these: "Fix these, then restart the computer:",
         },
         UiLanguage::Korean => FoundWords {
@@ -415,6 +418,7 @@ fn found_words(lang: UiLanguage) -> FoundWords {
             feature: "Windows 기능 \"Windows 하이퍼바이저 플랫폼\"이 꺼져 있습니다. Windows 기능 켜기/끄기에서 켜십시오.",
             launch_off: "부팅 구성이 하이퍼바이저가 시작되지 않게 막고 있습니다(`hypervisorlaunchtype Off`). 관리자 권한으로 `bcdedit /set hypervisorlaunchtype auto`를 실행하십시오.",
             restart: "그런 다음 컴퓨터를 다시 시작하십시오.",
+            restart_only: "Android에 필요한 설정은 이미 켜져 있으며 Windows는 다시 시작한 뒤에 이를 사용합니다. 컴퓨터를 다시 시작하십시오.",
             fix_these: "다음을 고친 뒤 컴퓨터를 다시 시작하십시오.",
         },
         UiLanguage::Japanese => FoundWords {
@@ -423,6 +427,7 @@ fn found_words(lang: UiLanguage) -> FoundWords {
             feature: "Windows の機能「Windows ハイパーバイザー プラットフォーム」がオフになっています。[Windows の機能の有効化または無効化] でオンにしてください。",
             launch_off: "ブート構成でハイパーバイザーが起動しないようになっています (`hypervisorlaunchtype Off`)。管理者として `bcdedit /set hypervisorlaunchtype auto` を実行してください。",
             restart: "その後、コンピューターを再起動してください。",
+            restart_only: "Android に必要な設定はすでにオンになっており、Windows は再起動後にそれを使います。コンピューターを再起動してください。",
             fix_these: "次の点を直してから、コンピューターを再起動してください。",
         },
         UiLanguage::ChineseSimplified => FoundWords {
@@ -431,6 +436,7 @@ fn found_words(lang: UiLanguage) -> FoundWords {
             feature: "Windows 功能“Windows 虚拟机监控程序平台”已关闭：请开启它（启用或关闭 Windows 功能）。",
             launch_off: "启动配置阻止了虚拟机监控程序启动（`hypervisorlaunchtype Off`）：请以管理员身份运行 `bcdedit /set hypervisorlaunchtype auto`。",
             restart: "然后重新启动电脑。",
+            restart_only: "Android 所需的设置已经开启，Windows 要在重新启动后才会使用。请重新启动电脑。",
             fix_these: "请修复以下各项，然后重新启动电脑：",
         },
         UiLanguage::ChineseTraditional => FoundWords {
@@ -439,6 +445,7 @@ fn found_words(lang: UiLanguage) -> FoundWords {
             feature: "Windows 功能「Windows Hypervisor 平台」已關閉：請開啟它（開啟或關閉 Windows 功能）。",
             launch_off: "開機設定阻止了 Hypervisor 啟動（`hypervisorlaunchtype Off`）：請以系統管理員身分執行 `bcdedit /set hypervisorlaunchtype auto`。",
             restart: "然後重新啟動電腦。",
+            restart_only: "Android 所需的設定已經開啟，Windows 要在重新啟動後才會使用。請重新啟動電腦。",
             fix_these: "請修正以下各項，然後重新啟動電腦：",
         },
         UiLanguage::Spanish => FoundWords {
@@ -447,6 +454,7 @@ fn found_words(lang: UiLanguage) -> FoundWords {
             feature: "La característica de Windows \"Plataforma del hipervisor de Windows\" está desactivada: actívala (Activar o desactivar las características de Windows).",
             launch_off: "La configuración de arranque impide que se inicie el hipervisor (`hypervisorlaunchtype Off`): ejecuta `bcdedit /set hypervisorlaunchtype auto` como administrador.",
             restart: "Después, reinicia el equipo.",
+            restart_only: "Lo que Android necesita ya está activado, y Windows lo usa solo después de reiniciar: reinicia el equipo.",
             fix_these: "Corrige estos puntos y reinicia el equipo:",
         },
         UiLanguage::French => FoundWords {
@@ -455,6 +463,7 @@ fn found_words(lang: UiLanguage) -> FoundWords {
             feature: "La fonctionnalité Windows « Plateforme de l'hyperviseur Windows » est désactivée : activez-la (Activer ou désactiver des fonctionnalités Windows).",
             launch_off: "La configuration de démarrage empêche l'hyperviseur de démarrer (`hypervisorlaunchtype Off`) : exécutez `bcdedit /set hypervisorlaunchtype auto` en tant qu'administrateur.",
             restart: "Redémarrez ensuite l'ordinateur.",
+            restart_only: "Ce dont Android a besoin est déjà activé, et Windows ne l'utilise qu'après un redémarrage : redémarrez l'ordinateur.",
             fix_these: "Corrigez ces points, puis redémarrez l'ordinateur :",
         },
         UiLanguage::German => FoundWords {
@@ -463,6 +472,7 @@ fn found_words(lang: UiLanguage) -> FoundWords {
             feature: "Das Windows-Feature „Windows-Hypervisorplattform“ ist ausgeschaltet: Schalten Sie es ein (Windows-Features aktivieren oder deaktivieren).",
             launch_off: "Die Startkonfiguration verhindert, dass der Hypervisor startet (`hypervisorlaunchtype Off`): Führen Sie `bcdedit /set hypervisorlaunchtype auto` als Administrator aus.",
             restart: "Starten Sie den Computer danach neu.",
+            restart_only: "Was Android braucht, ist bereits eingeschaltet, und Windows verwendet es erst nach einem Neustart: Starten Sie den Computer neu.",
             fix_these: "Beheben Sie diese Punkte und starten Sie den Computer dann neu:",
         },
         UiLanguage::PortugueseBrazil => FoundWords {
@@ -471,6 +481,7 @@ fn found_words(lang: UiLanguage) -> FoundWords {
             feature: "O recurso do Windows \"Plataforma do Hipervisor do Windows\" está desativado: ative-o (Ativar ou desativar recursos do Windows).",
             launch_off: "A configuração de inicialização impede que o hipervisor inicie (`hypervisorlaunchtype Off`): execute `bcdedit /set hypervisorlaunchtype auto` como administrador.",
             restart: "Depois, reinicie o computador.",
+            restart_only: "O que o Android precisa já está ativado, e o Windows só o usa depois de reiniciar: reinicie o computador.",
             fix_these: "Corrija estes itens e reinicie o computador:",
         },
         UiLanguage::Russian => FoundWords {
@@ -479,6 +490,7 @@ fn found_words(lang: UiLanguage) -> FoundWords {
             feature: "Компонент Windows «Платформа низкоуровневой оболочки Windows» выключен: включите его (Включение или отключение компонентов Windows).",
             launch_off: "Конфигурация загрузки не даёт запуститься гипервизору (`hypervisorlaunchtype Off`): выполните `bcdedit /set hypervisorlaunchtype auto` от имени администратора.",
             restart: "Затем перезагрузите компьютер.",
+            restart_only: "Всё, что нужно Android, уже включено, но Windows начнёт использовать это только после перезагрузки: перезагрузите компьютер.",
             fix_these: "Исправьте эти пункты и перезагрузите компьютер:",
         },
         UiLanguage::Italian => FoundWords {
@@ -487,6 +499,7 @@ fn found_words(lang: UiLanguage) -> FoundWords {
             feature: "La funzionalità di Windows \"Piattaforma hypervisor Windows\" è disattivata: attivala (Attiva o disattiva funzionalità Windows).",
             launch_off: "La configurazione di avvio impedisce l'avvio dell'hypervisor (`hypervisorlaunchtype Off`): esegui `bcdedit /set hypervisorlaunchtype auto` come amministratore.",
             restart: "Poi riavvia il computer.",
+            restart_only: "Ciò che serve ad Android è già attivo, e Windows lo usa solo dopo un riavvio: riavvia il computer.",
             fix_these: "Correggi questi punti, poi riavvia il computer:",
         },
         UiLanguage::Vietnamese => FoundWords {
@@ -495,6 +508,7 @@ fn found_words(lang: UiLanguage) -> FoundWords {
             feature: "Tính năng Windows \"Nền tảng Trình ảo hóa Windows\" đang tắt: hãy bật nó (Bật hoặc tắt tính năng Windows).",
             launch_off: "Cấu hình khởi động đang ngăn hypervisor khởi chạy (`hypervisorlaunchtype Off`): hãy chạy `bcdedit /set hypervisorlaunchtype auto` với quyền quản trị.",
             restart: "Sau đó khởi động lại máy tính.",
+            restart_only: "Những gì Android cần đã được bật, và Windows chỉ dùng chúng sau khi khởi động lại: hãy khởi động lại máy tính.",
             fix_these: "Hãy sửa các điểm sau rồi khởi động lại máy tính:",
         },
         UiLanguage::Indonesian => FoundWords {
@@ -503,6 +517,7 @@ fn found_words(lang: UiLanguage) -> FoundWords {
             feature: "Fitur Windows \"Platform Hypervisor Windows\" mati: aktifkan (Aktifkan atau nonaktifkan fitur Windows).",
             launch_off: "Konfigurasi boot mencegah hypervisor berjalan (`hypervisorlaunchtype Off`): jalankan `bcdedit /set hypervisorlaunchtype auto` sebagai administrator.",
             restart: "Lalu mulai ulang komputer.",
+            restart_only: "Yang dibutuhkan Android sudah aktif, dan Windows baru memakainya setelah mulai ulang: mulai ulang komputer.",
             fix_these: "Perbaiki hal-hal ini, lalu mulai ulang komputer:",
         },
         UiLanguage::Turkish => FoundWords {
@@ -511,6 +526,7 @@ fn found_words(lang: UiLanguage) -> FoundWords {
             feature: "\"Windows Hiper Yönetici Platformu\" Windows özelliği kapalı: açın (Windows özelliklerini aç veya kapat).",
             launch_off: "Önyükleme yapılandırması hipervizörün başlamasını engelliyor (`hypervisorlaunchtype Off`): `bcdedit /set hypervisorlaunchtype auto` komutunu yönetici olarak çalıştırın.",
             restart: "Ardından bilgisayarı yeniden başlatın.",
+            restart_only: "Android'in gerektirdikleri zaten açık ve Windows bunları ancak yeniden başlatmadan sonra kullanır: bilgisayarı yeniden başlatın.",
             fix_these: "Şu noktaları düzeltin, ardından bilgisayarı yeniden başlatın:",
         },
     }
@@ -536,6 +552,7 @@ pub fn virtualization_cause_text(
         VirtualizationCause::FirmwareOff => words.firmware,
         VirtualizationCause::PlatformFeatureOff => words.feature,
         VirtualizationCause::HypervisorLaunchOff => words.launch_off,
+        VirtualizationCause::RestartPending => words.restart_only,
     }
 }
 
@@ -566,6 +583,9 @@ fn virtualization_steps(lang: UiLanguage, reason: &str) -> String {
     let words = found_words(lang);
     let gap = sentence_gap(lang);
     match causes.as_slice() {
+        [VirtualizationCause::RestartPending] => {
+            format!("{}{gap}{}", words.kept, words.restart_only)
+        }
         [only] => format!(
             "{}{gap}{}{gap}{}",
             words.kept,

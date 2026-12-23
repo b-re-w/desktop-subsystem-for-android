@@ -179,7 +179,9 @@ long checked_pages(struct checked *checked, pgoff_t page, void *address, long co
 		if (test_bit(page + done, checked->good))
 			continue;
 		/* What the host cannot read of its file is no reason for the kernel to end. */
-		if (hosted_try_copy(bytes, address + done * PAGE_SIZE, PAGE_SIZE)) {
+		if (!address) {
+			clear_page(bytes);
+		} else if (hosted_try_copy(bytes, address + done * PAGE_SIZE, PAGE_SIZE)) {
 			answer = -EIO;
 			break;
 		}
@@ -191,7 +193,7 @@ long checked_pages(struct checked *checked, pgoff_t page, void *address, long co
 		set_bit(page + done, checked->good);
 	}
 	/* The kernel read them only for this. */
-	if (done)
+	if (done && address)
 		hosted_host->file_rest(__pa(address), done * PAGE_SIZE);
 	if (!bytes)
 		answer = -ENOMEM;

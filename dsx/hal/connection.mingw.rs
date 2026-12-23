@@ -31,6 +31,7 @@ pub(super) struct Watch {
     /// `None` on a computer without Wi-Fi.
     _signal: Option<Signal>,
     proxied: dsx_proxy::host::Proxied,
+    dns: crate::dns_servers::DnsServers,
 }
 
 impl Watch {
@@ -54,7 +55,11 @@ impl Watch {
                 move || wake.wake()
             }),
             _signal: Signal::new(wake.clone()),
-            proxied: dsx_proxy::host::Proxied::new(user, move || wake.wake()),
+            proxied: dsx_proxy::host::Proxied::new(user, {
+                let wake = wake.clone();
+                move || wake.wake()
+            }),
+            dns: crate::dns_servers::DnsServers::new(move || wake.wake()),
         }
     }
 
@@ -87,6 +92,7 @@ impl Watch {
         }
         let addresses: Vec<_> = found.addresses.iter().map(|it| it.address).collect();
         found.proxied = self.proxied.now(&addresses);
+        found.dns = self.dns.now();
         Some(found)
     }
 }
@@ -223,6 +229,7 @@ fn describe(profile: &ConnectionProfile) -> Option<Connection> {
         addresses: Vec::new(),
         mtu: None,
         proxied: false,
+        dns: Vec::new(),
     })
 }
 

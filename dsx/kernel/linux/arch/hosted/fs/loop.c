@@ -22,8 +22,14 @@
  * for an APEX that was not in its image: each page is checked as it is used first (checked.c).
  * What the file system keeps to know its files is still read through the devices.
  *
- * The outer file has to have every page: a hole in it is no page of the host's. A file system
- * whose pages are not the host's is mounted as ever, and the kernel's log says so, with why.
+ * A hole in a file of an EROFS is no page of the host's: mkfs.erofs leaves out each page of zeros
+ * when it keeps equal pages once, and an ext4 always has some. A page of an inner file that is
+ * such a hole is a hole of that file (hosted_loop_holes()), which the kernel reads as zeros and
+ * maps its one page of zeros for. A file system that gets its pages this way is only read, so
+ * nothing is ever written to that page or to the host's.
+ *
+ * A file system whose pages are not the host's is mounted as ever, and the kernel's log says so,
+ * with why: what is read of its files is then in memory twice.
  */
 
 #define pr_fmt(fmt) "hosted_loop: " fmt
@@ -55,6 +61,7 @@
 
 #include "checked.h"
 #include "data.h"
+#include "loop.h"
 #include "loop-offsets.h"
 #include "pieces.h"
 #include "places.h"
@@ -100,7 +107,7 @@ int __wrap_get_tree_bdev_flags(struct fs_context *fc, fill_super_t fill_super,
 int __real_get_tree_nodev(struct fs_context *fc, fill_super_t fill_super);
 int __wrap_get_tree_nodev(struct fs_context *fc, fill_super_t fill_super);
 
-/* Which page of the outer disk page `page` of the file is, or 0, which is never a file's. */
+/* Which page of the outer disk page `page` of the file is, or 0 for a hole: no file has page 0. */
 static pgoff_t outer_page(struct shown *shown, pgoff_t page)
 {
 	sector_t block = shown->first + page;
@@ -151,6 +158,63 @@ static long shown_direct_access(struct dax_device *dax, pgoff_t page, long count
 	if (there > 0 && address)
 		*address = at;
 	return there;
+}
+
+/*
+ * What the inner file system says of a part of a file that begins at iter->pos, made shorter so
+ * that all of it is pages of the host's, or all of it holes of the outer file: holes of this file
+ * too then. The callers go on where it ends.
+ *
+ * Behind dm-verity a hole is zeros only when the disk's hashes say that zeros belong there. One
+ * that is not stays as it was said, and who asks for its page gets an error, as of any wrong page.
+ */
+void hosted_loop_holes(struct iomap_iter *iter)
+{
+	struct super_block *sb = iter->inode->i_sb;
+	struct iomap *map = &iter->iomap;
+	struct shown *shown = NULL, *one;
+	loff_t start = round_down(iter->pos, PAGE_SIZE), at, end;
+	pgoff_t first, page;
+	bool hole;
+	long right;
+
+	if ((sb->s_magic != EXT4_SUPER_MAGIC && sb->s_magic != EROFS_SUPER_MAGIC_V1) ||
+	    map->type != IOMAP_MAPPED)
+		return;
+	/* A file system on a disk that is a file of the host has its pages from that disk. */
+	if (sb->s_bdev && blk_queue_dax(sb->s_bdev->bd_disk->queue))
+		return;
+	/* It stays while the file system is mounted, as it is during the call. */
+	spin_lock(&shown_lock);
+	list_for_each_entry(one, &all_shown, list)
+		if (one->dax == map->dax_dev)
+			shown = one;
+	spin_unlock(&shown_lock);
+	/* The host itself shows zeros for a hole in a file of its own. */
+	if (!shown || shown->in_data)
+		return;
+	first = (map->addr + (start - map->offset)) >> PAGE_SHIFT;
+	page = first;
+	hole = !outer_page(shown, page);
+	end = min_t(loff_t, map->offset + map->length, iter->pos + iter->len);
+	for (at = start + PAGE_SIZE; at < end; at += PAGE_SIZE)
+		if (!outer_page(shown, ++page) != hole)
+			break;
+	if (hole && shown->checked) {
+		right = checked_pages(shown->checked, first, NULL, (at - start) >> PAGE_SHIFT);
+		if (right > 0)
+			at = start + ((loff_t)right << PAGE_SHIFT);
+		else
+			hole = false;
+	}
+	if (at < map->offset + map->length)
+		map->length = at - map->offset;
+	if (!hole)
+		return;
+	map->type = IOMAP_HOLE;
+	map->addr = IOMAP_NULL_ADDR;
+	map->length -= start - map->offset;
+	map->offset = start;
 }
 
 static int shown_zero_page_range(struct dax_device *dax, pgoff_t page, size_t count)
@@ -215,7 +279,7 @@ static struct file *loop_file(struct block_device *bdev, loff_t *offset)
 	mutex_unlock(loop + LOOP_MUTEX);
 	if (!file)
 		return NULL;
-	/* Looking for holes moves a file's position, which that one shares with who opened it. */
+	/* Who opened that one may have asked for reads past the cache, of whole blocks alone. */
 	own = dentry_open(&file->f_path, O_RDONLY | O_LARGEFILE, file->f_cred);
 	fput(file);
 	return IS_ERR(own) ? NULL : own;
@@ -267,6 +331,13 @@ static bool can_show(struct file *file, loff_t offset, bool erofs, const char **
 	return can;
 }
 
+/* Says that what is read of the file system in `file` is in memory twice, and why. */
+static void say_twice(struct file *file, const char *why)
+{
+	pr_warn("%pD4, on %s, is in memory twice: %s\n", file,
+		file_inode(file)->i_sb->s_type->name, why);
+}
+
 /* Has the pages of the outer file be there for `shown`, from the kind of file it is. */
 static bool shown_find(struct shown *shown, const char **why)
 {
@@ -276,10 +347,6 @@ static bool shown_find(struct shown *shown, const char **why)
 	long open;
 
 	if (file_is_outer(file)) {
-		if (vfs_llseek(file, (loff_t)shown->first << PAGE_SHIFT, SEEK_HOLE) < end) {
-			*why = "the file it is in has holes";
-			return false;
-		}
 		*why = "the disk of the file it is in does not have the host's pages";
 		shown->outer = __real_fs_dax_get_by_bdev(file_inode(file)->i_sb->s_bdev, &start,
 							 NULL, NULL);
@@ -308,7 +375,7 @@ static bool shown_find(struct shown *shown, const char **why)
 
 /*
  * Has the pages of `bdev`, or of `file` with `bdev` NULL, shown to who mounts it, if they are the
- * host's. NULL when they are not, with why in `why`.
+ * host's. NULL when they are not, with why in `why`, which is NULL when the log says it already.
  */
 static struct shown *shown_make(struct block_device *bdev, struct file *file, bool erofs,
 				const char **why)
@@ -364,6 +431,8 @@ static struct shown *shown_make(struct block_device *bdev, struct file *file, bo
 	spin_unlock(&shown_lock);
 	return shown;
 free:
+	say_twice(shown->file, *why);
+	*why = NULL;
 	shown_free(shown);
 	return NULL;
 }
@@ -375,6 +444,8 @@ static fill_super_t erofs_fill;
 /* Says of a mount that the kernel keeps pages of its files in memory of its own, and why. */
 static void say_kept(struct fs_context *fc, const char *what, const char *why)
 {
+	if (!why)
+		return;
 	pr_info("the kernel keeps a copy of what is read of %s in the %s of %s: %s\n", what,
 		fc->fs_type->name, fc->source ?: "no name", why);
 }

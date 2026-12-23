@@ -64,9 +64,6 @@ impl Drop for CommittedOnTouch {
 pub struct Gathered {
     host: host::View,
     len: usize,
-    // Which places of the kernel's memory the view shows, for a count of the host's memory
-    // ([`crate::views`]): nothing else in the process keeps them.
-    _shows: Option<crate::views::Registration>,
 }
 
 impl Gathered {
@@ -85,48 +82,26 @@ impl Gathered {
                 ));
             }
         }
-        let host = host::View::new(pool, pieces)?;
-        let shows = crate::views::register(
-            host.base() as u64,
-            pieces
-                .iter()
-                .map(|&at| crate::views::Key::Kernel(at))
-                .collect(),
-        );
         Ok(Self {
-            host,
+            host: host::View::new(pool, pieces)?,
             len: pieces.len() * VIEW as usize,
-            _shows: Some(shows),
         })
     }
 
     /// Shows `sections`, each a section of the host's of [`VIEW`] bytes that this process has a
     /// handle of, one after the other from the view's start: for reading alone, or for writing
-    /// too. `places` says where in the kernel's memory each is, in the same order. The handles
-    /// stay the caller's, who may close them once this returns: the view keeps the memory for
-    /// as long as it lives.
+    /// too. The handles stay the caller's, who may close them once this returns: the view keeps
+    /// the memory for as long as it lives.
     #[cfg(windows)]
-    pub fn of_sections(sections: &[usize], places: &[u64], write: bool) -> Result<Self> {
+    pub fn of_sections(sections: &[usize], write: bool) -> Result<Self> {
         use windows_sys::Win32::System::Memory::{PAGE_READONLY, PAGE_READWRITE};
-        if sections.is_empty() || places.len() != sections.len() {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                "no pieces to show, or not a place for each",
-            ));
+        if sections.is_empty() {
+            return Err(Error::new(ErrorKind::InvalidInput, "no pieces to show"));
         }
         let protect = if write { PAGE_READWRITE } else { PAGE_READONLY };
-        let host = host::View::sections(sections, protect)?;
-        let shows = crate::views::register(
-            host.base() as u64,
-            places
-                .iter()
-                .map(|&at| crate::views::Key::Kernel(at))
-                .collect(),
-        );
         Ok(Self {
-            host,
+            host: host::View::sections(sections, protect)?,
             len: sections.len() * VIEW as usize,
-            _shows: Some(shows),
         })
     }
 
@@ -142,7 +117,6 @@ impl Gathered {
         Ok(Self {
             host: posix::of_file(file, len, write)?,
             len,
-            _shows: None,
         })
     }
 

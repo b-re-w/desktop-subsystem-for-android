@@ -5,14 +5,18 @@
 #
 # An EROFS image as a guest's system has it for the host's pages to be its files': not
 # compressed, with the end of each file in a block of its own, and with equal pages kept once
-# (chunks of a page). Two of its files hold an ext4 a page into them, as Android's APEXes do:
-# payload.img has every page, and holes.img is the same file with its zeros left out. A third,
-# payload.erofs, holds an EROFS with the same files in the same way. It needs
-# mkfs.erofs (erofs-utils), mkfs.ext4 and debugfs (e2fsprogs), cpio and uv.
+# (chunks of a page). Two of its files hold an ext4 a page into them, as Android's APEXes do.
+# holes.img has its pages of zeros left out, so the EROFS has holes there whatever mkfs.erofs made
+# it; payload.img is the same file with them written. mkfs.erofs leaves those out as well from
+# version 1.8 on, which Android 16 and 17 have (1.8.3), and keeps them before. The ext4 has a file
+# whose second page is zeros in a block of its own. A third file, payload.erofs, holds an EROFS with the
+# same files in the same way. It needs mkfs.erofs (erofs-utils), mkfs.ext4 and debugfs
+# (e2fsprogs), cpio and uv.
 #
 # checked.img is payload.img with the tree of hashes dm-verity checks it with behind it, and
-# checked.table what dm-verity is told of it when it is on the loop device 6. changed.img is the
-# same but for one byte in the page 40 of its file again.txt, for the loop device 7.
+# without its pages of zeros again. checked.table is what dm-verity is told of it on the loop
+# device 6, image.table on 8. changed.img is the same but for one byte in the page 40 of its file
+# again.txt, for the loop device 7, and lost.img has a hole in place of that page, for 9.
 #
 # The data's disk is an empty ext4 with what Android's /data has: encryption, fs-verity, names
 # without large and small letters told apart, and quotas of owners and projects. Its file takes
@@ -28,22 +32,35 @@ seq -f '%07g' 0 40959 > "$files/numbers.txt"
 mkdir "$files/inner"
 cp "$files/numbers.txt" "$files/inner/numbers.txt"
 cp "$files/numbers.txt" "$files/inner/again.txt"
+head -c 12288 "$files/numbers.txt" > "$files/inner/gap.txt"
 truncate -s 4M "$files/ext4.img"
 mkfs.ext4 -q -F -b 4096 -m 0 -O ^has_journal,^orphan_file -d "$files/inner" "$files/ext4.img"
+# mkfs.ext4 would leave out a page of zeros itself, and the file would have no block there.
+block="$(debugfs -R 'bmap /gap.txt 1' "$files/ext4.img" 2>/dev/null)"
+[ "$block" -gt 0 ]
+dd if=/dev/zero of="$files/ext4.img" bs=4096 seek="$block" count=1 conv=notrunc status=none
 { head -c 4096 /dev/zero; cat "$files/ext4.img"; } > "$files/payload.img"
 cp --sparse=always "$files/payload.img" "$files/holes.img"
 uv run "$(dirname "$0")/verity-tree.py" "$files/ext4.img" 7:6 "$files/tree" > "$files/checked.table"
 sed 's/7:6/7:7/g' "$files/checked.table" > "$files/changed.table"
-cat "$files/payload.img" "$files/tree" > "$files/checked.img"
-cp "$files/checked.img" "$files/changed.img"
+sed 's/7:6/7:8/g' "$files/checked.table" > "$files/image.table"
+sed 's/7:6/7:9/g' "$files/checked.table" > "$files/lost.table"
+cat "$files/payload.img" "$files/tree" > "$files/whole"
+cp --sparse=always "$files/whole" "$files/checked.img"
 block="$(debugfs -R 'bmap /again.txt 40' "$files/ext4.img" 2>/dev/null)"
 [ "$block" -gt 0 ]
+cp "$files/whole" "$files/changed.img"
 printf 'x' | dd of="$files/changed.img" bs=1 seek="$(((block + 1) * 4096 + 100))" conv=notrunc status=none
+dd if=/dev/zero of="$files/whole" bs=4096 seek="$((block + 1))" count=1 conv=notrunc status=none
+cp --sparse=always "$files/whole" "$files/lost.img"
+rm "$files/whole"
 rm "$files/tree"
+dd if=/dev/zero of="$files/inner/gap.txt" bs=4096 seek=1 count=1 conv=notrunc status=none
 mkfs.erofs -b4096 -Enoinline_data --chunksize=4096 -T0 --all-root "$files/inner.img" "$files/inner"
 { head -c 4096 /dev/zero; cat "$files/inner.img"; } > "$files/payload.erofs"
 rm -r "$files/inner" "$files/inner.img" "$files/ext4.img"
 rm -f "$2"
+echo "the disk is made by: $(mkfs.erofs -V 2>&1 | head -1)"
 mkfs.erofs -b4096 -Enoinline_data --chunksize=4096 -T0 --all-root "$2" "$files"
 
 rm "$files"/*

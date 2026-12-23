@@ -1348,6 +1348,10 @@ impl UserGuest for WithProgramStatus {
         self.android.fixed_graphics_memory()
     }
 
+    fn network(&self) -> Option<crate::host_api::NetworkStatus> {
+        self.android.network()
+    }
+
     fn dns_answered_by_host(&self) -> Option<bool> {
         self.android.dns_answered_by_host()
     }
@@ -1632,6 +1636,10 @@ impl UserAndroid for WithProgramStatus {
 
     fn guest_memory(&self) -> Option<GuestMemoryReport> {
         self.android.guest_memory()
+    }
+
+    fn app_names(&self) -> Vec<crate::memory::breakdown::AppName> {
+        self.android.app_names()
     }
 
     fn request_guest_memory(&self) -> Result<(), TaskRequestError> {

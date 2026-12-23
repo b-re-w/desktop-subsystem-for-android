@@ -44,11 +44,16 @@ public static partial class StopReasonText
     /// lets it start.</summary>
     public const string VirtualizationLaunchOff = "LastReason_VirtualizationLaunchOff";
 
+    /// <summary>Every setting is on, and Windows uses one of them only after a restart: the user
+    /// is told to restart the computer and nothing else.</summary>
+    public const string VirtualizationRestart = "LastReason_VirtualizationRestart";
+
     /// <summary>The sentences that name only the causes of virtualization being off the
     /// service found.</summary>
     public static readonly IReadOnlyList<string> VirtualizationKeys = new[]
     {
         VirtualizationOne, VirtualizationTwo, VirtualizationFirmware, VirtualizationFeature, VirtualizationLaunchOff,
+        VirtualizationRestart,
     };
 
     /// <summary>What the bar says when virtualization is off: only the causes the service found
@@ -56,6 +61,10 @@ public static partial class StopReasonText
     /// the three causes when it names all three, none, or one this app does not know.</summary>
     public static string VirtualizationText(ITextSource text, IReadOnlyList<string>? causes)
     {
+        if (causes is { Count: 1 } && causes[0] == "restart_pending")
+        {
+            return text.Get(VirtualizationRestart);
+        }
         var keys = (causes ?? Array.Empty<string>()).Select(CauseKey).ToList();
         if (keys.Count is 0 or >= 3 || keys.Any(key => key is null))
         {

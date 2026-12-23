@@ -248,14 +248,17 @@
  * mounted through a loop device and uses the host's own pages, as /proc/mounts says. Two of its
  * files hold the numbers of the disk's long file, so the disk keeps the pages of all three once,
  * and each is found right while both are mapped. Touching a page of a file that is only read
- * brings the pages around it, so a file takes a quarter as many faults as pages at most. The same
- * ext4 in a file with holes, which are no pages of the host's, is mounted without them and read as
- * right. So is an EROFS there, with them.
+ * brings the pages around it, so a file takes a quarter as many faults as pages at most.
+ * A third file has a page of zeros, which the disk leaves out: it reads as zeros, mapped and by a
+ * read, a program that writes to its own copy of it changes nobody else's, and the file cannot be
+ * opened to be written. The same ext4 in a file with holes from the start does all of it too, and
+ * so does an EROFS there.
  * Copies of the ext4 and the EROFS in files of /data are mounted with the host's pages too, and a
  * copy in a folder of /data that is encrypted without them. One behind dm-verity, as an updated
- * APEX is, has them as well, and is read right. When a page of it was changed, that page alone is
- * an error to a read and SIGBUS to a program that maps it. Without the disk it passes over the
- * check, and without /data over its part.
+ * APEX is, has them as well, in a file of /data and in one of the disk that has holes, and is read
+ * right. When a page of it was changed, or is a hole and was none, that page alone is an error to
+ * a read and SIGBUS to a program that maps it. Without the disk it passes over the check, and
+ * without /data over its part.
  *
  * Then it checks what the kernel's memory manager starts with: 57. the lists of free pages that
  * each processor keeps have their least size, and no thread looks for memory to compact by itself.
@@ -578,6 +581,7 @@
 #define DRM_IOCTL_VERSION	0xc0406400
 #define EPIPE		32
 #define EROFS		30
+#define EACCES		13
 #define O_CREAT		0x40
 #define O_TRUNC		0x200
 #define O_APPEND	0x400
@@ -633,6 +637,8 @@
 /* Where in this file the thirty-ninth check is, for what it says when it fails there. */
 #define DATA_STEP	movl	$__LINE__, data_step(%rip)
 #define DATA_KEPT_AT	5000
+/* The most memory a kernel is given that runs this program. */
+#define MOST_GIVEN	(8 << 30)
 #define NUMBERS		(80 * PAGE)
 /* The faults that touching each page of them may take: the pages around one come with it. */
 #define MOST_NUMBERS_FAULTS	(NUMBERS / PAGE / 4)
@@ -3432,6 +3438,12 @@ probed_fault_after:
 	subq	%rax, %r14
 	cmpq	$(2 << 20), %r14
 	jg	data_failed
+	/* All the memory there is, is what the kernel was given, not what the host has. */
+	movl	usage + 104(%rip), %eax		/* mem_unit */
+	imulq	usage + 32(%rip), %rax		/* totalram */
+	movabsq	$MOST_GIVEN, %rcx
+	cmpq	%rcx, %rax
+	ja	data_failed
 	movl	$TEXT_SIZE, %r15d
 	leaq	plain(%rip), %rsi
 	movl	$8, %edx
@@ -3444,6 +3456,23 @@ probed_fault_after:
 	movl	$(kept_none_line_end - kept_none_line), %edx
 	DATA_STEP
 	syscall
+	/* /data is as large as the host's disk, not as the ext4 of 128 MiB, and has its room. */
+	movl	$137, %eax		/* statfs */
+	leaq	data_root(%rip), %rdi
+	leaq	text(%rip), %rsi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movq	text + 8(%rip), %rax	/* f_bsize */
+	imulq	text + 16(%rip), %rax	/* f_blocks */
+	cmpq	$(1 << 30), %rax
+	jb	data_failed
+	movq	text + 24(%rip), %rax	/* f_bfree */
+	testq	%rax, %rax
+	jz	data_failed
+	cmpq	text + 16(%rip), %rax
+	ja	data_failed
 	/* A page of it mapped: what is written there is in the file. */
 	movl	$PAGE, %esi
 	movl	$MAP_SHARED, %r10d
@@ -4718,7 +4747,6 @@ render_done:
 	call	inner_right
 	leaq	holes_path(%rip), %rdi
 	movl	$1, %r14d
-	movl	$1, %ebp
 	call	inner_right
 	leaq	image_type(%rip), %rax
 	movq	%rax, inner_type_at(%rip)
@@ -5243,7 +5271,7 @@ copy_right:
 remove_copy:
 	movl	$87, %eax		/* unlink */
 	syscall
-	movl	$141, %ebx
+	movl	$161, %ebx
 	testq	%rax, %rax
 	jnz	check_failed
 	ret
@@ -5253,7 +5281,7 @@ copy_file:
 	pushq	%rsi
 	call	open_new
 	popq	%rdi
-	movl	$140, %ebx
+	movl	$160, %ebx
 	js	check_failed
 	movl	$2, %eax		/* open, to read */
 	xorl	%esi, %esi
@@ -5398,15 +5426,11 @@ inner_checked:
 	movq	%r12, %r9
 	movq	%r13, %rax
 	call	numbers_right
-	/* The other file's pages come from the kernel's cache, when the disk gave them. */
-	testl	%r14d, %r14d
-	jnz	8f
 	call	faults
 	subq	%r9, %r12
 	movl	$138, %ebx
 	cmpq	$MOST_NUMBERS_FAULTS, %r12
 	ja	check_failed
-8:
 	leaq	inner_again(%rip), %rdi
 	call	map_numbers
 	movq	%rax, %r15
@@ -5424,6 +5448,7 @@ inner_checked:
 	movq	%r15, %rdi
 	movl	$NUMBERS, %esi
 	syscall
+	call	gap_right
 inner_unmount:
 	movl	$166, %eax		/* umount2 */
 	leaq	inner_dir(%rip), %rdi
@@ -5434,34 +5459,155 @@ inner_unmount:
 	jnz	check_failed
 	ret
 
+/* Ends the program when the file whose second page is zeros is not as it was made. */
+gap_right:
+	movl	$165, %eax		/* mount, to be written from now on: nobody can */
+	leaq	inner_disk(%rip), %rdi
+	leaq	inner_dir(%rip), %rsi
+	leaq	inner_type(%rip), %rdx
+	movl	$MS_REMOUNT, %r10d
+	xorl	%r8d, %r8d
+	syscall
+	movl	$146, %ebx
+	cmpq	$-EACCES, %rax
+	jne	check_failed
+	movl	$2, %eax		/* open, to write: nobody can */
+	leaq	inner_gap(%rip), %rdi
+	movl	$O_RDWR, %esi
+	syscall
+	movl	$139, %ebx
+	cmpq	$-EROFS, %rax
+	jne	check_failed
+	movl	$2, %eax		/* open, to read */
+	leaq	inner_gap(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	movl	$140, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r12
+	/* What was there before the read is no zeros. */
+	leaq	text(%rip), %rdi
+	movl	$(3 * PAGE), %ecx
+	movb	$'x', %al
+	rep stosb
+	movl	$17, %eax		/* pread64 */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$(3 * PAGE), %edx
+	xorl	%r10d, %r10d
+	syscall
+	movl	$141, %ebx
+	cmpq	$(3 * PAGE), %rax
+	jne	check_failed
+	leaq	text(%rip), %rax
+	call	gap_pages
+	movl	$(3 * PAGE), %esi
+	movl	$MAP_PRIVATE, %r10d
+	call	map_file
+	movl	$142, %ebx
+	js	check_failed
+	movq	%rax, %r13
+	movl	$143, %ebx
+	call	gap_pages
+	movq	$1, PAGE(%r13)
+	/* Who maps it after that has the file's zeros. */
+	movl	$(3 * PAGE), %esi
+	movl	$MAP_PRIVATE, %r10d
+	call	map_file
+	movl	$144, %ebx
+	js	check_failed
+	movq	%rax, %r15
+	movl	$145, %ebx
+	call	gap_pages
+	cmpq	$1, PAGE(%r13)
+	jne	check_failed
+	movl	$11, %eax		/* munmap */
+	movq	%r13, %rdi
+	movl	$(3 * PAGE), %esi
+	syscall
+	movl	$11, %eax		/* munmap */
+	movq	%r15, %rdi
+	movl	$(3 * PAGE), %esi
+	syscall
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	ret
+
+/* Ends the program with ebx when the three pages at rax are not lines, zeros and lines. */
+gap_pages:
+	movq	%rax, %rdx
+	movq	gap_lines(%rip), %rcx
+	cmpq	%rcx, (%rdx)
+	jne	check_failed
+	movq	gap_lines + 8(%rip), %rcx
+	cmpq	%rcx, 2 * PAGE(%rdx)
+	jne	check_failed
+	leaq	PAGE(%rdx), %rdi
+	movl	$(PAGE / 8), %ecx
+	xorl	%eax, %eax
+	repe scasq
+	jne	check_failed
+	ret
+
 /* Checks a file system behind dm-verity in a file of /data, and one with a page changed. */
 verity_right:
 	leaq	checked_path(%rip), %rsi
 	leaq	data_checked_path(%rip), %rdi
 	call	copy_file
 	leaq	data_checked_path(%rip), %rdi
+	leaq	checked_table(%rip), %rsi
 	movl	$6, %r14d
-	call	loop_on
-	leaq	checked_table(%rip), %rdi
-	call	verity_on
-	leaq	verity_disk(%rip), %rdi
-	call	inner_mount
-	movl	$2, %ebp
-	call	inner_checked
-	call	verity_off
+	call	verity_whole
 	leaq	data_checked_path(%rip), %rdi
 	call	remove_copy
-
+	leaq	checked_path(%rip), %rdi
+	leaq	image_table(%rip), %rsi
+	movl	$8, %r14d
+	call	verity_whole
 	leaq	changed_path(%rip), %rsi
 	leaq	data_changed_path(%rip), %rdi
 	call	copy_file
 	leaq	data_changed_path(%rip), %rdi
+	leaq	changed_table(%rip), %rsi
 	movl	$7, %r14d
+	call	verity_broken
+	leaq	data_changed_path(%rip), %rdi
+	call	remove_copy
+	leaq	emptied_path(%rip), %rdi
+	leaq	emptied_table(%rip), %rsi
+	movl	$9, %r14d
+	call	verity_broken
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	checked_line(%rip), %rsi
+	movl	$(checked_line_end - checked_line), %edx
+	syscall
+	ret
+
+/*
+ * Mounts the ext4 in the file named at rdi through dm-verity, on loop device r14 and with the
+ * table named at rsi.
+ */
+verity_mount:
+	pushq	%rsi
 	call	loop_on
-	leaq	changed_table(%rip), %rdi
+	popq	%rdi
 	call	verity_on
 	leaq	verity_disk(%rip), %rdi
-	call	inner_mount
+	jmp	inner_mount
+
+/* Has verity_mount mount one whose pages are all as they were, and checks its files. */
+verity_whole:
+	call	verity_mount
+	movl	$2, %ebp
+	call	inner_checked
+	jmp	verity_off
+
+/* The same for one with a page that is not as it was: that page alone is refused. */
+verity_broken:
+	call	verity_mount
 	movl	$2, %ebp
 	call	hosts_pages
 	/* The file whose pages are as they were is there. */
@@ -5517,15 +5663,7 @@ verity_right:
 	movl	$NUMBERS, %esi
 	syscall
 	call	inner_unmount
-	call	verity_off
-	leaq	data_changed_path(%rip), %rdi
-	call	remove_copy
-	movl	$1, %eax		/* write */
-	movl	$1, %edi
-	leaq	checked_line(%rip), %rsi
-	movl	$(checked_line_end - checked_line), %edx
-	syscall
-	ret
+	jmp	verity_off
 changed_reader:
 	movl	$20, %ebx
 	movb	CHANGED(%r13), %al
@@ -10296,6 +10434,12 @@ changed_path:
 	.asciz	"/image/changed.img"
 changed_table:
 	.asciz	"/image/changed.table"
+image_table:
+	.asciz	"/image/image.table"
+emptied_path:
+	.asciz	"/image/lost.img"
+emptied_table:
+	.asciz	"/image/lost.table"
 data_changed_path:
 	.asciz	"/data/changed.img"
 mapper_path:
@@ -10312,6 +10456,10 @@ inner_numbers:
 	.asciz	"/inner/numbers.txt"
 inner_again:
 	.asciz	"/inner/again.txt"
+inner_gap:
+	.asciz	"/inner/gap.txt"
+gap_lines:
+	.ascii	"0000000\n0001024\n"
 	.data
 /* The fifty-ninth check: where it listens, the options of its sockets, and its file system. */
 	.balign	8

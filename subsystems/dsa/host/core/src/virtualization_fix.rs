@@ -33,9 +33,12 @@ use crate::host_virtualization::{
 use crate::ui_language::UiLanguage;
 
 /// Whether software can change `cause`: the feature and the boot configuration, not the
-/// firmware.
+/// firmware, and nothing is left to change when only a restart is awaited.
 pub fn is_fixable(cause: VirtualizationCause) -> bool {
-    !matches!(cause, VirtualizationCause::FirmwareOff)
+    !matches!(
+        cause,
+        VirtualizationCause::FirmwareOff | VirtualizationCause::RestartPending
+    )
 }
 
 /// The causes [Fix and restart] may change for `reading`: those it read as off that software can
@@ -95,7 +98,9 @@ pub fn decide(
                     Reading::Known(_) => Decision::AlreadyOn,
                     Reading::Unknown => Decision::NotRead,
                 },
-                VirtualizationCause::FirmwareOff => Decision::NotRead,
+                VirtualizationCause::FirmwareOff | VirtualizationCause::RestartPending => {
+                    Decision::NotRead
+                }
             };
             (cause, decision)
         })
@@ -628,7 +633,7 @@ pub fn button_text(lang: UiLanguage) -> &'static str {
 pub fn change_text(lang: UiLanguage, cause: VirtualizationCause) -> Option<&'static str> {
     let words = fix_words(lang);
     match cause {
-        VirtualizationCause::FirmwareOff => None,
+        VirtualizationCause::FirmwareOff | VirtualizationCause::RestartPending => None,
         VirtualizationCause::PlatformFeatureOff => Some(words.feature_change),
         VirtualizationCause::HypervisorLaunchOff => Some(words.launch_change),
     }

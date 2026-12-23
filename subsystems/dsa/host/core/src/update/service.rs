@@ -1285,6 +1285,10 @@ impl UserGuest for UpdatingAndroid {
         UserGuest::fixed_graphics_memory(&*self.session)
     }
 
+    fn network(&self) -> Option<crate::host_api::NetworkStatus> {
+        UserGuest::network(&*self.session)
+    }
+
     fn dns_answered_by_host(&self) -> Option<bool> {
         UserGuest::dns_answered_by_host(&*self.session)
     }
@@ -1739,6 +1743,10 @@ impl UserAndroid for UpdatingAndroid {
 
     fn guest_memory(&self) -> Option<GuestMemoryReport> {
         UserAndroid::guest_memory(&*self.session)
+    }
+
+    fn app_names(&self) -> Vec<crate::memory::breakdown::AppName> {
+        UserAndroid::app_names(&*self.session)
     }
 
     fn request_guest_memory(&self) -> Result<(), TaskRequestError> {

@@ -8,7 +8,8 @@
 //! package name: `--app-audio` is the Unix socket of the host's service that says which app each
 //! output plays and takes the volumes the user sets, and `--app-programs` the icon theme folder
 //! the apps' icons are in. `--sensor-buffers` is the Unix socket of the host's service that lends
-//! the sensors' IIO buffers.
+//! the sensors' IIO buffers. `--listening-ports` is the Unix socket of the host's service that is
+//! told where the guest's programs listen for connections.
 //!
 //! Whoever measures the guest's memory sends this process `SIGUSR1`.
 
@@ -26,6 +27,8 @@ pub const NAME_OPTIONS: &[&str] = &[
     "--sound-identity",
     "--app-prefix",
     "--app-audio",
+    "--listening-ports",
+    "--kernel-memory",
     "--app-programs",
     "--sensor-buffers",
 ];
@@ -34,6 +37,7 @@ pub const NAME_OPTIONS: &[&str] = &[
 pub const NAME_USAGE: &str = "[--guest-name <name>] [--product-name <name>] \
                               [--sound-name <name>] [--sound-identity <id>] \
                               [--app-prefix <id>] [--app-audio <socket>] \
+                              [--listening-ports <socket>] [--kernel-memory <socket>] \
                               [--app-programs <folder>] [--sensor-buffers <socket>]";
 
 /// The signal that asks for the guest's memory.
@@ -54,6 +58,11 @@ pub fn prepare() {
         libc::sigaddset(&mut set, ASKED);
         libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
     }
+}
+
+/// A connection to the host's service at `place`, in the protocol's frames.
+pub fn connect_service(place: &str) -> std::io::Result<Box<dyn dsx_transport::Connection>> {
+    crate::devices::connect_service(place)
 }
 
 /// The names before any option.
@@ -81,6 +90,8 @@ pub fn name_option(names: &mut Names, option: &str, value: OsString) -> Option<(
         "--sound-name" => names.sound = value,
         "--sound-identity" => names.sound_identity = value,
         "--app-prefix" => names.app_prefix = value,
+        "--listening-ports" => names.listening_ports = Some(value),
+        "--kernel-memory" => names.kernel_memory = Some(value),
         _ => names.app_audio = Some(value),
     }
     Some(())
@@ -100,6 +111,12 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
     }
     if let Some(place) = &names.app_audio {
         given.extend(["--app-audio".to_owned(), place.clone()]);
+    }
+    if let Some(place) = &names.listening_ports {
+        given.extend(["--listening-ports".to_owned(), place.clone()]);
+    }
+    if let Some(place) = &names.kernel_memory {
+        given.extend(["--kernel-memory".to_owned(), place.clone()]);
     }
     for (option, path) in [
         ("--app-programs", &names.app_programs),
@@ -124,20 +141,6 @@ pub fn while_inside(
     run: impl FnOnce() -> std::io::Result<u32>,
 ) -> std::io::Result<u32> {
     run()
-}
-
-/// Linux counts each page that processes share once itself (a process's proportional set
-/// size), so no one asks where shared memory is shown, and there is no place to answer.
-pub fn memory_views_place(_names: &Names) -> Option<String> {
-    None
-}
-
-/// As on Windows: nothing to answer, as [`memory_views_place`] says.
-pub fn answer_memory_views(
-    _place: Option<String>,
-    _build: String,
-    _views: Box<dyn Fn() -> dsx_protocol::host_api::types::MemoryViews + Send>,
-) {
 }
 
 /// Lets the container's programs connect to the host's programs at `places`.

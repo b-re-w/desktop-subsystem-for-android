@@ -28,7 +28,6 @@
 //!                              "stop_without_asking": false,
 //!                              "file_sharing": true,
 //!                              "shared_folders": ["Documents", "Pictures"],
-//!                              "advanced_networking": false,
 //!                              "touch_gestures_off": true,
 //!                              "image_auto_restart": true,
 //!                              "start_at_sign_in": true,
@@ -90,10 +89,6 @@ pub struct Settings {
     /// Whether stopping an app that runs in the background skips the question that confirms
     /// it. Off by default, so the first stop asks.
     pub stop_without_asking: bool,
-    /// Whether the user's guest joins the host's LAN as a device of its own, rather than
-    /// sitting behind the NAT network the service makes for it. Off by default; it applies
-    /// from the next start of the guest.
-    pub advanced_networking: bool,
     /// Whether the service updates the program itself.
     pub program_updates: bool,
     /// Whether the program is updated to pre-releases as well as stable releases (the
@@ -147,7 +142,6 @@ impl Default for Settings {
             memory_limit_mb: 0,
             clipboard: true,
             stop_without_asking: false,
-            advanced_networking: false,
             program_updates: true,
             prerelease_updates: false,
             image_updates: true,
@@ -372,7 +366,6 @@ pub struct UserSettings {
     pub stop_without_asking: bool,
     pub file_sharing: bool,
     pub shared_folders: Vec<String>,
-    pub advanced_networking: bool,
     pub touch_gestures_off: bool,
     pub image_auto_restart: bool,
     pub start_at_sign_in: bool,
@@ -394,7 +387,6 @@ impl Default for UserSettings {
             stop_without_asking: false,
             file_sharing: true,
             shared_folders: file_share::all_folders(),
-            advanced_networking: false,
             touch_gestures_off: true,
             image_auto_restart: true,
             start_at_sign_in: true,
@@ -421,7 +413,6 @@ impl UserSettings {
             stop_without_asking: settings.stop_without_asking,
             file_sharing: settings.file_sharing,
             shared_folders,
-            advanced_networking: settings.advanced_networking,
             touch_gestures_off: settings.touch_gestures_off,
             image_auto_restart: settings.image_auto_restart,
             start_at_sign_in: settings.start_at_sign_in,
@@ -615,7 +606,6 @@ impl SharedFields for UserSettings {
         "stop_without_asking",
         "file_sharing",
         "shared_folders",
-        "advanced_networking",
         "touch_gestures_off",
         "image_auto_restart",
         "start_at_sign_in",
@@ -637,7 +627,6 @@ impl SharedFields for UserSettings {
             "stop_without_asking" => out.serialize_field(key, &self.stop_without_asking),
             "file_sharing" => out.serialize_field(key, &self.file_sharing),
             "shared_folders" => out.serialize_field(key, &self.shared_folders),
-            "advanced_networking" => out.serialize_field(key, &self.advanced_networking),
             "touch_gestures_off" => out.serialize_field(key, &self.touch_gestures_off),
             "image_auto_restart" => out.serialize_field(key, &self.image_auto_restart),
             "start_at_sign_in" => out.serialize_field(key, &self.start_at_sign_in),
@@ -661,7 +650,6 @@ impl SharedFields for UserSettings {
             "stop_without_asking" => self.stop_without_asking = Deserialize::deserialize(value)?,
             "file_sharing" => self.file_sharing = Deserialize::deserialize(value)?,
             "shared_folders" => self.shared_folders = Deserialize::deserialize(value)?,
-            "advanced_networking" => self.advanced_networking = Deserialize::deserialize(value)?,
             "touch_gestures_off" => self.touch_gestures_off = Deserialize::deserialize(value)?,
             "image_auto_restart" => self.image_auto_restart = Deserialize::deserialize(value)?,
             "start_at_sign_in" => self.start_at_sign_in = Deserialize::deserialize(value)?,
@@ -1224,7 +1212,6 @@ fn combine(mine: UserSettings, machine: MachineSettings) -> Settings {
         memory_limit_mb: mine.memory_limit_mb,
         clipboard: mine.clipboard,
         stop_without_asking: mine.stop_without_asking,
-        advanced_networking: mine.advanced_networking,
         program_updates: machine.program_updates,
         prerelease_updates: machine.prerelease_updates,
         image_updates: machine.image_updates,
@@ -1656,7 +1643,6 @@ mod tests {
                     memory_limit_mb: 0,
                     clipboard: false,
                     stop_without_asking: false,
-                    advanced_networking: false,
                     program_updates: false,
                     prerelease_updates: true,
                     image_updates: true,
@@ -1842,30 +1828,26 @@ mod tests {
     }
 
     #[test]
-    fn fr28_advanced_networking_is_off_by_default_and_kept_per_user() {
+    fn fr28_a_file_that_still_chooses_a_network_is_read_without_it() {
         let dir = scratch("network");
-        let store = FileSettings::new(&dir, &GuestLayout::NONE);
-        assert!(!store.get("uid:1000").unwrap().advanced_networking);
-        // A file saved before the setting existed stays on NAT.
         std::fs::create_dir_all(dir.join("users")).unwrap();
-        std::fs::write(
-            dir.join("users").join("uid_1001.json"),
-            r#"{"render_gpu": "display"}"#,
-        )
-        .unwrap();
-        assert!(!store.get("uid:1001").unwrap().advanced_networking);
-        store
-            .set(
-                "uid:1000",
-                &Settings {
-                    advanced_networking: true,
-                    ..Settings::default()
-                },
-            )
-            .unwrap();
-        let again = FileSettings::new(&dir, &GuestLayout::NONE);
-        assert!(again.get("uid:1000").unwrap().advanced_networking);
-        assert!(!again.get("uid:1001").unwrap().advanced_networking);
+        let file = dir.join("users").join("uid_1000.json");
+        // From before the guest used the computer's own network, whatever was kept there.
+        for kept in ["true", "false", "\"lan\""] {
+            let text = format!(r#"{{"freeze": true, "advanced_networking": {kept}}}"#);
+            std::fs::write(&file, text).unwrap();
+            let store = FileSettings::new(&dir, &GuestLayout::NONE);
+            let read = store.get("uid:1000").unwrap();
+            let expected = Settings {
+                freeze: true,
+                ..Settings::default()
+            };
+            assert_eq!(read, expected, "the rest of the file holds");
+            // The next change writes the file without it.
+            store.set("uid:1000", &read).unwrap();
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert!(!text.contains("advanced_networking"), "{text}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2437,7 +2419,6 @@ mod tests {
   "shared_folders": [
     "Pictures"
   ],
-  "advanced_networking": false,
   "touch_gestures_off": true,
   "image_auto_restart": true,
   "start_at_sign_in": true,
