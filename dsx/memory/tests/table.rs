@@ -25,6 +25,56 @@ fn held(at: *mut u8) -> bool {
     page & 1 != 0
 }
 
+/// Which parts of the table at `base` are there, and what else the host says of it.
+fn about(base: *mut u8, there: &[usize]) -> String {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for &number in there {
+        match runs.last_mut() {
+            Some((from, count)) if *from + *count == number => *count += 1,
+            _ => runs.push((number, 1)),
+        }
+    }
+    format!(
+        "parts of {} bytes that are there (from, how many): {runs:?}{}",
+        Table::part(),
+        mapping(base as usize)
+    )
+}
+
+/// What Linux says of the mapping that `at` is in, and of huge pages. It counts the memory by
+/// itself, not by asking for each page.
+#[cfg(target_os = "linux")]
+fn mapping(at: usize) -> String {
+    let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+    let maps = read("/proc/self/smaps");
+    let mut told = String::new();
+    let mut ours = false;
+    for line in maps.lines() {
+        let range = line
+            .split(' ')
+            .next()
+            .and_then(|range| range.split_once('-'));
+        if let Some((Ok(from), Ok(to))) =
+            range.map(|(a, b)| (usize::from_str_radix(a, 16), usize::from_str_radix(b, 16)))
+        {
+            ours = (from..to).contains(&at);
+        }
+        if ours {
+            told += &format!("\n{line}");
+        }
+    }
+    for file in ["enabled", "defrag", "khugepaged/defrag"] {
+        let path = format!("/sys/kernel/mm/transparent_hugepage/{file}");
+        told += &format!("\n{path}: {}", read(&path).trim());
+    }
+    told + "\n" + read("/proc/version").trim()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn mapping(_at: usize) -> String {
+    String::new()
+}
+
 #[test]
 fn nfr1_a_table_takes_the_hosts_memory_only_where_it_is_in_use() {
     let part = Table::part();
@@ -40,7 +90,8 @@ fn nfr1_a_table_takes_the_hosts_memory_only_where_it_is_in_use() {
         at(3).write_volatile(7);
     }
     assert!(held(at(3)));
-    assert_eq!((0..parts).filter(|&number| held(at(number))).count(), 1);
+    let there: Vec<usize> = (0..parts).filter(|&number| held(at(number))).collect();
+    assert_eq!(there.len(), 1, "{}", about(at(0), &there));
     // One that is there keeps what is in it.
     table.have(2 * part, 2 * part).unwrap();
     // SAFETY: as above.
