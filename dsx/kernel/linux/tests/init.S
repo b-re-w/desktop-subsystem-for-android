@@ -240,7 +240,7 @@
  * kernel lets it, and works from there. In a time namespace that began a thousand seconds later,
  * the vDSO and the system call both say so. The program says what each way to read the time took.
  *
- * Then it checks what a C library asks of each thread as it starts: 58. rseq, with which a thread
+ * Then it checks what a C library asks of each thread as it starts: 60. rseq, with which a thread
  * gives the kernel an area to keep its processor's number in, is a call this kernel does not have,
  * on any host, and nothing is written to the area. The number is what getcpu says instead. A host's
  * kernel that took the area would write there whenever the thread runs again, and end the process
@@ -260,7 +260,7 @@
  * reuse the first checks' statuses, a line says the check's number first. The line goes to the
  * console the kernel opened for the program, which the host process shows.
  */
-/* The fifty-eighth check: a thread's area for rseq, as glibc registers it, and where its fields are. */
+/* The sixtieth check: a thread's area for rseq, as glibc registers it, and where its fields are. */
 #define RSEQ_SIZE	32
 #define RSEQ_CPU	4
 #define RSEQ_SIGNATURE	0x53053053
@@ -4574,8 +4574,8 @@ render_done:
 	movl	$(time_agrees_end - time_agrees), %edx
 	syscall
 
-	movl	$58, check_now(%rip)
-	/* 58. The area as glibc fills it before it asks: a processor's number that is none. */
+	movl	$60, check_now(%rip)
+	/* 60. The area as glibc fills it before it asks: a processor's number that is none. */
 	movl	$334, %eax		/* rseq */
 	leaq	rseq_area(%rip), %rdi
 	movl	$RSEQ_SIZE, %esi
@@ -10213,7 +10213,7 @@ own_arguments:
  */
 scan:
 	.quad	96, SCAN_AND_PROTECT, 0, 0, 0, 0, 4, 0, 0, IS_WRITTEN, 0, IS_WRITTEN
-/* The fifty-eighth check: the area as a C library hands it over (no processor yet), and getcpu's. */
+/* The sixtieth check: the area as a C library hands it over (no processor yet), and getcpu's. */
 	.balign	32
 rseq_area:
 	.long	0, -1, 0, 0, 0, 0, 0, 0
