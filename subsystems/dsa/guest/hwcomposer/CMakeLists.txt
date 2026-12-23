@@ -88,6 +88,7 @@ add_executable(dsa-hwcomposer
     src/host_renderer.cpp
     src/host_stream.cpp
     src/refresh_rates.cpp
+    src/renderer_watch.cpp
     src/resize_trace.cpp
     src/task_composer.cpp
     src/task_layout.cpp
