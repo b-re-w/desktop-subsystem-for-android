@@ -4,6 +4,7 @@
 #   made       a first installation made them, and with them Windows does not ask when the
 #              program listens. The user then changes one and removes another.
 #   kept       a repair or an upgrade left them as the user has them.
+#   cancelled  an uninstall that fails at its end, and is rolled back, left them so too.
 #   removed    uninstalling left none, and left another program's rule of the same name.
 #
 #   .github/scripts/installer/firewall-rules.ps1 made $env:PROGRAM_DIR <the program that listens>
@@ -14,7 +15,7 @@
 #
 # It turns this computer's firewall on while it checks, so it is for a computer made for tests.
 param(
-    [Parameter(Mandatory)] [ValidateSet('made', 'kept', 'removed')] [string] $Point,
+    [Parameter(Mandatory)] [ValidateSet('made', 'kept', 'cancelled', 'removed')] [string] $Point,
     [Parameter(Mandatory)] [string] $ProgramFolder,
     [string] $Listener
 )
@@ -152,6 +153,48 @@ function Assert-NotAsked {
     }
 }
 
+# Uninstalls, and fails as the last step: the rollback is the same as when the user cancels. The
+# step that fails is added to Windows Installer's own copy of the package, and runs only with
+# DSATESTFAIL set, so the uninstall after this one is the package's own.
+function Invoke-FailingUninstall {
+    $entry = @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' |
+        Where-Object { $_.DisplayName -eq 'Desktop Subsystem for Android (test package)' -and $_.PSChildName -like '{*}' -and $_.WindowsInstaller -eq 1 })
+    if ($entry.Count -ne 1) { throw "$($entry.Count) packages of DSA are installed" }
+    $product = $entry[0].PSChildName
+    function Invoke-Com($Object, [string] $Member, [string] $Kind, [object[]] $Values) {
+        $Object.GetType().InvokeMember($Member, $Kind, $null, $Object, $Values)
+    }
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    $package = Invoke-Com $installer 'ProductInfo' 'GetProperty' @($product, 'LocalPackage')
+    $database = Invoke-Com $installer 'OpenDatabase' 'InvokeMethod' @($package, 1)
+    $view = Invoke-Com $database 'OpenView' 'InvokeMethod' @("SELECT ``Sequence`` FROM ``InstallExecuteSequence`` WHERE ``Action`` = 'InstallFinalize'")
+    Invoke-Com $view 'Execute' 'InvokeMethod' $null | Out-Null
+    $last = [int] (Invoke-Com (Invoke-Com $view 'Fetch' 'InvokeMethod' $null) 'StringData' 'GetProperty' @(1)) - 1
+    Invoke-Com $view 'Close' 'InvokeMethod' $null | Out-Null
+    # 3106: a command line (34), run in the script (1024) as the system (2048), whose failure counts.
+    foreach ($query in @(
+        "INSERT INTO ``CustomAction`` (``Action``, ``Type``, ``Source``, ``Target``) VALUES ('DsaTestFail', 3106, 'TARGETDIR', '[SystemFolder]cmd.exe /c exit 1')"
+        "INSERT INTO ``InstallExecuteSequence`` (``Action``, ``Condition``, ``Sequence``) VALUES ('DsaTestFail', 'DSATESTFAIL', $last)"
+    )) {
+        $view = Invoke-Com $database 'OpenView' 'InvokeMethod' @($query)
+        Invoke-Com $view 'Execute' 'InvokeMethod' $null | Out-Null
+        Invoke-Com $view 'Close' 'InvokeMethod' $null | Out-Null
+    }
+    Invoke-Com $database 'Commit' 'InvokeMethod' $null | Out-Null
+    # The package's file stays open until the last of these objects is gone.
+    foreach ($object in $view, $database, $installer) { [Runtime.InteropServices.Marshal]::FinalReleaseComObject($object) | Out-Null }
+    [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+
+    $log = Join-Path $env:RUNNER_TEMP 'failing-uninstall.log'
+    $run = Start-Process msiexec -Wait -PassThru -ArgumentList '/x', $product, '/qn', '/l*v', "`"$log`"", 'DSATESTFAIL=1'
+    if ($run.ExitCode -ne 1603 -or -not (Select-String -Quiet -Path $log -Pattern 'DsaTestFail.*returned actual error code 1')) {
+        Get-Content $log -Tail 80 | Out-Host
+        throw "the uninstall did not fail where it was meant to ($($run.ExitCode))"
+    }
+    if (-not (Test-Path $program)) { throw 'the uninstall that failed did not put the program back' }
+}
+
+if ($Point -eq 'cancelled') { Invoke-FailingUninstall }
 $rules = @(Get-Rules $program)
 Show-Rules $rules
 switch ($Point) {
@@ -181,10 +224,12 @@ switch ($Point) {
         $firewall.Rules.Remove($domain)
         New-NetFirewallRule -DisplayName $private -Program $another -Direction Inbound -Action Block | Out-Null
     }
-    'kept' {
+    { $_ -in 'kept', 'cancelled' } {
         if ($rules.Count -ne 2) { throw "the user left 2 rules, and now there are $($rules.Count)" }
         Assert-Rule $rules $private $onPrivate $allow
         Assert-Rule $rules 'My public networks' $onPublic $allow
+        # Without the record the next update would take the rules for the user's own answer.
+        if (-not (Get-ItemProperty $record).FirewallRules) { throw "the record of the rules is gone from $record" }
     }
     'removed' {
         if ($rules) { throw "uninstalling left $($rules.Count) rules" }

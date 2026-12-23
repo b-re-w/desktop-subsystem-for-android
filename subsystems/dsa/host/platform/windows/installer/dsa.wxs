@@ -764,8 +764,11 @@
              extension would put back a rule the user removed, and would find the rules by their
              names, which the user may change. Where the firewall's service does not answer, the
              installation goes on: nothing is recorded, and the next update tries again. If an
-             installation that made the rules rolls back, UndoFirewallRules takes them back; a
-             real uninstall removes every rule of the program. -->
+             installation that made the rules rolls back, UndoFirewallRules takes them back.
+             A real uninstall removes every rule of the program, as a commit action: only once it
+             can no longer be cancelled or fail, so one that is leaves the rules as the user has
+             them. With rollback disabled no commit action runs, and RemoveFirewallRulesNow does
+             it as a deferred action instead. -->
         <CustomAction Id="SetFirewallRules"
                       BinaryRef="StopProgramsHost"
                       ExeCommand="set-firewall-rules &quot;[INSTALLFOLDER]&quot;"
@@ -779,6 +782,12 @@
                       Impersonate="no"
                       Return="ignore" />
         <CustomAction Id="RemoveFirewallRules"
+                      BinaryRef="StopProgramsHost"
+                      ExeCommand="remove-firewall-rules &quot;[INSTALLFOLDER]&quot;"
+                      Execute="commit"
+                      Impersonate="no"
+                      Return="ignore" />
+        <CustomAction Id="RemoveFirewallRulesNow"
                       BinaryRef="StopProgramsHost"
                       ExeCommand="remove-firewall-rules &quot;[INSTALLFOLDER]&quot;"
                       Execute="deferred"
@@ -1003,11 +1012,12 @@
                  again, and before the new one starts. Not while a newer version removes this
                  one: it does this itself. -->
             <Custom Action="RemoveHvSocketRegistrations" After="StopPrograms" Condition="NOT UPGRADINGPRODUCTCODE" />
-            <!-- The firewall's rules: made before the service starts Android, and removed before
-                 the registry key that records them, so that no empty key stays. -->
+            <!-- The firewall's rules: made before the service starts Android, and removed once
+                 an uninstall has succeeded. -->
             <Custom Action="UndoFirewallRules" After="InstallFiles" Condition="NOT UPGRADINGPRODUCTCODE AND NOT FIREWALLRULESMADE AND $ProcessExe=3" />
             <Custom Action="SetFirewallRules" After="UndoFirewallRules" Condition="NOT UPGRADINGPRODUCTCODE AND $ProcessExe=3" />
-            <Custom Action="RemoveFirewallRules" Before="RemoveRegistryValues" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?ProcessExe=3 AND $ProcessExe=2" />
+            <Custom Action="RemoveFirewallRules" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?ProcessExe=3 AND $ProcessExe=2 AND NOT RollbackDisabled" />
+            <Custom Action="RemoveFirewallRulesNow" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?ProcessExe=3 AND $ProcessExe=2 AND RollbackDisabled" />
             <!-- Only when the user or the command line said yes, and dsa is being installed.
                  Then a restart is recommended, never made: REBOOT is ReallySuppress, so the
                  installation ends with 3010 and setup.exe asks. -->

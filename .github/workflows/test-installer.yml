@@ -1866,6 +1866,9 @@ jobs:
             Assert-NativeImage "$env:PROGRAM_DIR\settings\$app.exe"
           }
 
+      - name: fr28_the_installer_sets_the_firewall_for_android_apps (uninstall that fails)
+        run: .github/scripts/installer/firewall-rules.ps1 cancelled $env:PROGRAM_DIR
+
       - name: Uninstall
         run: |
           $userRoot = "$env:LOCALAPPDATA\DSA"
