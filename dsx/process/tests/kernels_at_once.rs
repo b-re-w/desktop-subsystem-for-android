@@ -3,7 +3,9 @@
 #![cfg(windows)]
 
 use dsx_process::contain::Container;
+use dsx_process::sign::Signing;
 use std::io::Result;
+use std::path::Path;
 use std::sync::Barrier;
 
 /// Set for the runs of the test's program that are inside the container.
@@ -18,7 +20,7 @@ fn fr52_a_container_opened_by_many_at_once_is_there_for_each() {
     }
     let program = std::env::current_exe().unwrap();
     let programs = program.parent().unwrap();
-    // The only test of this program, so nothing else reads the environment meanwhile.
+    // The other test of this program neither reads nor changes the environment.
     std::env::set_var(INSIDE, "1");
     for turn in 0..10 {
         let name = format!("dsx.test.once.{}.{turn}", std::process::id());
@@ -39,4 +41,37 @@ fn fr52_a_container_opened_by_many_at_once_is_there_for_each() {
             assert_eq!(run.unwrap(), 0);
         }
     }
+}
+
+/// Whether a program finds somebody at the pipe where the user's sign-in is asked for.
+fn answered(container: &str) -> Result<()> {
+    let place = format!(
+        r"\\.\pipe\dsx-sign-{}",
+        Container::identity(container).unwrap()
+    );
+    let place = Path::new(&place);
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).open(place).map(|_| ())
+}
+
+/// The sign-in for proxies is offered for each kernel, also where two run in one container, and
+/// goes on for one when the other ends.
+#[test]
+fn fr28_the_sign_in_is_offered_for_two_kernels_at_once() {
+    let names = ["one", "two"].map(|which| format!("dsx.test.sign.{which}"));
+    let [one, two] = names.each_ref().map(|name| Container::open(name).unwrap());
+    let first = Signing::start(&one).unwrap();
+    let beside = Signing::start(&one).unwrap();
+    let other = Signing::start(&two).unwrap();
+    drop(first);
+    let left = names.each_ref().map(|name| answered(name));
+    drop((beside, other));
+    let gone = answered(&names[0]);
+    for name in &names {
+        Container::remove(name).unwrap();
+    }
+    for found in left {
+        found.unwrap();
+    }
+    assert!(gone.is_err(), "the pipe stayed when nobody kept it");
 }
