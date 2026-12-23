@@ -156,6 +156,7 @@ struct data_inode {
 	 * not let open a service's files to write.
 	 */
 	const struct cred *writer;
+	bool appends;		/* that writer opened the file to append */
 };
 
 /* A host file to empty (`inode` NULL), or to cut after the end of `inode`. */
@@ -423,7 +424,7 @@ static int data_clear_tail(struct inode *inode, unsigned long host, loff_t size)
  * length the way fallocate() gives it, and a shorter one has its last block let go of first and
  * taken back after.
  */
-static int data_lower_size(struct inode *inode, loff_t size, const struct cred *cred)
+static int data_lower_size(struct inode *inode, loff_t size, const struct cred *cred, bool appends)
 {
 	struct data_fs *fs = FS(inode->i_sb);
 	struct inode *lower_inode = DI(inode)->lower;
@@ -446,7 +447,7 @@ static int data_lower_size(struct inode *inode, loff_t size, const struct cred *
 		struct path path = { .mnt = fs->lower_mnt, .dentry = lower };
 
 		file = dentry_open(&path, O_WRONLY | O_LARGEFILE |
-					  (IS_APPEND(lower_inode) ? O_APPEND : 0),
+					  (appends || IS_APPEND(lower_inode) ? O_APPEND : 0),
 				   cred);
 	}
 	err = PTR_ERR_OR_ZERO(file);
@@ -494,7 +495,7 @@ static int data_commit(struct inode *inode)
 	}
 	size = i_size_read(inode);
 	if (!err && di->durable < size) {
-		err = data_lower_size(inode, size, di->writer ?: current_cred());
+		err = data_lower_size(inode, size, di->writer ?: current_cred(), di->appends);
 		if (!err)
 			di->durable = size;
 	}
@@ -1348,6 +1349,7 @@ static int data_open(struct inode *inode, struct file *file)
 		mutex_lock(&DI(inode)->host_lock);
 		was = DI(inode)->writer;
 		DI(inode)->writer = get_cred(current_cred());
+		DI(inode)->appends = file->f_flags & O_APPEND;
 		mutex_unlock(&DI(inode)->host_lock);
 		if (was)
 			put_cred(was);
@@ -1728,6 +1730,11 @@ static int data_tmpfile(struct mnt_idmap *idmap, struct inode *dir, struct file 
 	struct data_fs *fs = FS(dir->i_sb);
 	struct dentry *dentry = file->f_path.dentry;
 	struct path parent = { .mnt = fs->lower_mnt, .dentry = data_lower(dentry->d_parent) };
+	/*
+	 * Only what the program itself asked for: the policy may let it append to such a file and
+	 * neither read nor write anywhere in it, as Android's tombstoned.
+	 */
+	int flags = (file->f_flags & (O_ACCMODE | O_APPEND)) | O_LARGEFILE;
 	struct file *lower;
 	struct inode *inode;
 	int err;
@@ -1735,7 +1742,7 @@ static int data_tmpfile(struct mnt_idmap *idmap, struct inode *dir, struct file 
 	err = mnt_want_write(fs->lower_mnt);
 	if (err)
 		return err;
-	lower = kernel_tmpfile_open(&nop_mnt_idmap, &parent, mode, O_RDWR, current_cred());
+	lower = kernel_tmpfile_open(&nop_mnt_idmap, &parent, mode, flags, current_cred());
 	err = PTR_ERR_OR_ZERO(lower);
 	if (err)
 		goto drop;
@@ -1953,7 +1960,7 @@ static int data_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct i
 		if (!err && host && new > old)
 			err = data_clear_tail(inode, host, old);
 		if (!err)
-			err = data_lower_size(inode, new, current_cred());
+			err = data_lower_size(inode, new, current_cred(), false);
 		if (!err) {
 			di->durable = new;
 			if (new < old)
@@ -2481,6 +2488,7 @@ static struct inode *data_alloc_inode(struct super_block *sb)
 	di->durable = 0;
 	atomic_set(&di->opens, 0);
 	di->writer = NULL;
+	di->appends = false;
 	return &di->vfs;
 }
 
