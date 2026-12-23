@@ -80,6 +80,9 @@ typed() {
 # with_programs <folder>: the run with the programs of the host it reaches, one that loses a file
 # and one that sends back what it is sent, also on the network.
 with_programs() {
+  # The program pings, and a host lets a program without privileges do that only when its group is
+  # in this range, which the runner leaves empty.
+  sudo sysctl -q -w net.ipv4.ping_group_range="0 2147483647"
   export PEER_ADDRESS="$1/peer.addr"
   typed | timed "$here/lose.sh" "$1" "$echo_program" "$link/echo" "$kernel" --disk-key data \
     --link "echo=$link/echo" --folder "shared=$1" --memory 96 --first-files "$out/first.cpio" \
