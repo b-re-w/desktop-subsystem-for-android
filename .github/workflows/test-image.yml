@@ -1657,14 +1657,15 @@ jobs:
           mkdir -p "$out"
           cp target/release/{dsa,dsa-linux-hostd,dsa-compositor,dsa-gfx,dsa-devices,dsa-kernel,dsa-process} "$out/"
 
-      - name: Install a headless Wayland compositor and a software Vulkan driver
+      - name: Install a headless Wayland compositor, a keyring and a software Vulkan driver
         timeout-minutes: 20
         run: |
           echo 'man-db man-db/auto-update boolean false' | sudo debconf-set-selections
           bash "$GITHUB_WORKSPACE/.github/scripts/ci/apt-update.sh"
           for try in 1 2 3; do
             timeout 300 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-              weston libxkbcommon0 mesa-vulkan-drivers libvulkan1 dbus-user-session && break
+              weston libxkbcommon0 mesa-vulkan-drivers libvulkan1 dbus-user-session gnome-keyring \
+              libglib2.0-bin && break
             test "$try" -lt 3 || exit 1
           done
 

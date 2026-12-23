@@ -56,11 +56,17 @@ sudo install -m 0644 "$packaging/systemd/dsa-hostd.service" /etc/systemd/system/
 sudo systemctl daemon-reload
 
 # The user's session: their service manager with its bus and /run/user/<uid>, as a sign-in makes
-# them, and a compositor.
+# them, their keyring, and a compositor.
 sudo loginctl enable-linger "$USER"
 sudo systemctl start "user@$(id -u).service"
 XDG_RUNTIME_DIR="/run/user/$(id -u)"
 export XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+# DSA keeps the key of the disk Android's data is on in the user's keyring, which a sign-in with a
+# password opens on a desktop. The password is of this session's own, new keyring only.
+printf 'a test keyring\n' | gnome-keyring-daemon --unlock --components=secrets
+[[ "$(gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets \
+    --method org.freedesktop.Secret.Service.ReadAlias default)" == *collection* ]] \
+    || { echo "::error::the session has no keyring to keep keys in"; exit 1; }
 # The debug protocol lets the screenshot below be taken.
 weston --debug --backend=headless --socket=wayland-dsa --idle-time=0 --width=1920 --height=1080 \
     > "$logs/weston.log" 2>&1 &
