@@ -84,7 +84,8 @@ dsa() { /usr/lib/dsa/bin/dsa "$@"; }
 problems=()
 with_addon=0
 sudo systemctl start dsa-hostd.service || problems+=("the service did not start")
-/usr/lib/dsa/bin/dsa-compositor > "$logs/compositor.log" 2>&1 &
+# It writes down what it and the desktop tell each other, for picture_of_the_window.
+WAYLAND_DEBUG=client /usr/lib/dsa/bin/dsa-compositor > "$logs/compositor.log" 2>&1 &
 started+=($!)
 /usr/lib/dsa/bin/dsa-devices > "$logs/devices.log" 2>&1 &
 started+=($!)
@@ -102,12 +103,25 @@ drew_a_window() {
         || problems+=("$package drew no window")
 }
 
-# Android says when the app drew, and the window shows it a few frames later. Nothing but the desktop
-# itself tells when its page is on it, so the desktop is asked for picture after picture, each of
-# which it gives with its next frame, until one shows the page or the time is up. The last is kept.
+# Follows what the desktop tells the window manager of its frames from here on: it says of each frame
+# of a window when that reached the screen (wp_presentation_feedback.presented).
+follow_shown_frames() {
+    # Counted before the reader starts, which may be after the first frame.
+    local said_before
+    said_before="$(wc -l < "$logs/compositor.log")"
+    exec {shown}< <(tail --pid=$$ -n +"$((said_before + 1))" -f "$logs/compositor.log" \
+        | grep --line-buffered -E 'wp_presentation_feedback@[0-9]+\.presented')
+}
+
+# Waits until a frame of the window reached the screen and takes a picture then, and again only when
+# the desktop says it showed another: the first ones can be of the app's starting picture, which
+# goes when its page comes, and that page's frame is told as well. A window that shows nothing new
+# for a minute without a page in it has none.
 picture_of_the_window() {
-    local until=$((SECONDS + 60)) said=""
-    while true; do
+    local said="no frame of the window reached the screen"
+    while read -r -t 60 -u "$shown"; do
+        # Frames that were shown meanwhile are in the same picture.
+        while read -r -t 0 -u "$shown"; do read -r -u "$shown"; done
         rm -f "$logs"/wayland-screenshot-*.png
         XDG_PICTURES_DIR="$logs" timeout 30 weston-screenshooter 2>> "$logs/weston-screenshooter.log" \
             && mv "$logs"/wayland-screenshot-*.png "$logs/$1.png" \
@@ -116,8 +130,8 @@ picture_of_the_window() {
             echo "$1.png shows $said"
             return
         fi
-        [[ $SECONDS -lt $until ]] || { problems+=("$1.png: ${said:-it could not be read}"); return; }
     done
+    problems+=("$1.png: $said")
 }
 
 boot() {
@@ -126,6 +140,7 @@ boot() {
     dsa start --wait --timeout "$start_timeout" || { problems+=("Android did not start"); return; }
     echo "Android was Active $((SECONDS - from)) s after the start"
     dsa status || problems+=("dsa status failed")
+    follow_shown_frames
     dsa launch "$package" || problems+=("$package did not open")
     drew_a_window
     picture_of_the_window window
@@ -140,6 +155,7 @@ boot_with_addon() {
     dsa start --wait --timeout "$start_timeout" \
         || { problems+=("Android did not start with an add-on"); return; }
     dsa arm-translation status || problems+=("dsa arm-translation status failed")
+    follow_shown_frames
     dsa launch "$package" || problems+=("$package did not open with an add-on")
     drew_a_window
     picture_of_the_window window-with-addon

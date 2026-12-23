@@ -88,5 +88,9 @@ for picture in window window-with-addon; do
   grep -Eq "^    picture_of_the_window $picture\$" "$linux_script"
 done
 grep -Fq 'setup-uv' <<<"$linux"
+# A picture is taken when the desktop says a frame of the window was shown, not again and again.
+grep -Fq 'WAYLAND_DEBUG=client /usr/lib/dsa/bin/dsa-compositor' "$linux_script"
+grep -Fq 'wp_presentation_feedback@[0-9]+\.presented' "$linux_script"
+if grep -Eiq '^[^#]*(sleep [1-9]|SECONDS \+)' "$linux_script"; then echo "the Linux boot script looks again and again"; exit 1; fi
 if grep -Fq 'crosvm' "$linux_script"; then echo "the Linux boot uses crosvm"; exit 1; fi
 echo "kernel process boot workflow: ok"
