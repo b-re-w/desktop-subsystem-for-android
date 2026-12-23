@@ -24,10 +24,25 @@ pub(super) fn reserve(len: usize) -> Result<*mut u8> {
         return Err(Error::last_os_error());
     }
     // One entry written would otherwise take a huge page, which is a large part of the table.
-    // A kernel with no huge pages refuses the advice and does as it asks.
     // SAFETY: the range was made above.
-    unsafe { libc::madvise(base, len, libc::MADV_NOHUGEPAGE) };
+    if unsafe { libc::madvise(base, len, libc::MADV_NOHUGEPAGE) } != 0 {
+        no_small_pages(&Error::last_os_error());
+    }
     Ok(base.cast())
+}
+
+/// Says once that the host may take more memory than a table uses. A kernel with no huge pages
+/// refuses the advice too, and does as it asks: that costs nothing, and nothing is said.
+fn no_small_pages(why: &Error) {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    if std::path::Path::new("/sys/kernel/mm/transparent_hugepage").exists() {
+        SAID.call_once(|| {
+            eprintln!(
+                "the host does not keep a table of the kernel's process in small pages ({why}): \
+                 one entry in use may take a whole huge page of memory"
+            );
+        });
+    }
 }
 
 /// # Safety

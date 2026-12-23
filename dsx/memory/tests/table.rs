@@ -63,7 +63,7 @@ fn mapping(at: usize) -> String {
             told += &format!("\n{line}");
         }
     }
-    for file in ["enabled", "defrag", "khugepaged/defrag"] {
+    for file in ["enabled", "shmem_enabled", "defrag", "khugepaged/defrag"] {
         let path = format!("/sys/kernel/mm/transparent_hugepage/{file}");
         told += &format!("\n{path}: {}", read(&path).trim());
     }
