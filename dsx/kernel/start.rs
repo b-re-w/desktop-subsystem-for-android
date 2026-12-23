@@ -2807,9 +2807,14 @@ fn run_from(
 
     // The kernel's physical memory is a pool: what the kernel hands a process as a page is a
     // page of it, which that process's own view of the pool holds as well.
+    // It begins where the kernel can use it: at a multiple of the kernel's largest block.
     let memory = Arc::new(
-        Pool::with_room(options.memory as u64, options.file_room as u64)
-            .map_err(StartError::Memory)?,
+        Pool::for_kernel(
+            options.memory as u64,
+            options.file_room as u64,
+            image.block(),
+        )
+        .map_err(StartError::Memory)?,
     );
     // The image's code and read-only data are pieces of its file; the rest is committed now,
     // and the rest of the memory when it is first touched.

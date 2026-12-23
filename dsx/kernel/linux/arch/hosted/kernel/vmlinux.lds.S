@@ -43,6 +43,7 @@ PHDRS {
 	data PT_LOAD FLAGS(7);		/* read, write, and run what is freed after the start */
 #endif
 	dynamic PT_DYNAMIC FLAGS(6);
+	note PT_NOTE FLAGS(4);		/* what the host has to know before it places the image */
 }
 
 jiffies = jiffies_64;
@@ -71,6 +72,9 @@ SECTIONS
 	} :rodata
 	RO_DATA(PAGE_SIZE)
 	EXCEPTION_TABLE(16)
+	.hosted.note : {
+		KEEP(*(.hosted.note))
+	} :rodata :note
 
 	. = ALIGN(HOSTED_PIECE);
 #ifdef CONFIG_HOSTED_GRANULE_16K
