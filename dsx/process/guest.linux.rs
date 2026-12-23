@@ -1141,15 +1141,22 @@ extern "C" fn enter_thread(entered: *mut libc::c_void) -> *mut libc::c_void {
 mod tests {
     use super::*;
 
-    /// Runs a plan in a process of its own and returns the status it ends with.
-    fn ends_with(ops: &[Op]) -> i32 {
+    /// Runs a plan in a process of its own and returns the status it ends with, and what it
+    /// reported.
+    fn ends_with(ops: &[Op]) -> (i32, String) {
         let mut stack = vec![0u64; 512];
+        let mut lines = messages(ops, 0, (0, 0));
+        let lines_at = lines.as_ptr() as u64;
+        lines.copy_from_slice(&messages(ops, lines_at, (0, 0)));
+        let (mut told, report) = std::io::pipe().unwrap();
         let plan = Plan {
             ops: bytes_of(ops).as_ptr() as u64,
             count: ops.len() as u64,
             rsp: (&raw mut stack[508]) as u64 & !15,
             jump: ended as *const () as u64,
             next: 7,
+            messages: lines_at,
+            report: std::os::fd::AsRawFd::as_raw_fd(&report) as u64,
         };
         // SAFETY: the child only runs the plan, which ends it.
         unsafe {
@@ -1162,7 +1169,10 @@ mod tests {
             let mut status = 0;
             assert_eq!(libc::waitpid(child, &mut status, 0), child);
             assert!(libc::WIFEXITED(status), "the plan ended by {status:#x}");
-            libc::WEXITSTATUS(status)
+            drop(report);
+            let mut said = String::new();
+            std::io::Read::read_to_string(&mut told, &mut said).unwrap();
+            (libc::WEXITSTATUS(status), said)
         }
     }
 
@@ -1196,12 +1206,23 @@ mod tests {
         let copy = step(COPY, [at, from.as_ptr() as u64, 5, 0, 0, 0]);
         let zero = step(ZERO, [at + 1, 2, 0, 0, 0, 0]);
         let fine = call(libc::SYS_getpid, [0; 6]);
-        assert_eq!(ends_with(&[copy, fine, zero]), 7, "goes on with its value");
+        let went_on = (7, String::new());
+        assert_eq!(
+            ends_with(&[copy, fine, zero]),
+            went_on,
+            "goes on with its value"
+        );
         // SAFETY: the memory was made above.
         let wrote = unsafe { std::slice::from_raw_parts(at as *const u8, 5) };
         assert_eq!(wrote, b"m\0\0ed");
         let refused = call(libc::SYS_close, [u64::from(u32::MAX), 0, 0, 0, 0, 0]);
-        assert_eq!(ends_with(&[refused, copy]), 125);
+        let (status, said) = ends_with(&[refused, copy]);
+        assert_eq!(status, 125);
+        let error = format!("error {:#05x}\n", libc::EBADF);
+        assert!(
+            said.contains("step 0, ") && said.ends_with(&error),
+            "{said:?}"
+        );
     }
 
     #[test]

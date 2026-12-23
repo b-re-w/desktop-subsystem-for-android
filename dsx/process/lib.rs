@@ -88,8 +88,10 @@ pub mod hypervisor;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod kernel;
 #[cfg(any(
-    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64"),
+    all(
+        any(windows, target_os = "linux"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod kernel_main;

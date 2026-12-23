@@ -3110,7 +3110,7 @@ mod tests {
             _pool: &Arc<Pool>,
             _queue_at: u64,
             _queue_pages: u64,
-            _host_at: Option<u64>,
+            _begins: Begins,
         ) -> std::io::Result<NoProcess> {
             let free = PROBED.get().unwrap().moving.try_lock().is_ok();
             *locked(&self.0) = Some(free);
@@ -3137,7 +3137,7 @@ mod tests {
             _pool: &Arc<Pool>,
             _queue_at: u64,
             _queue_pages: u64,
-            _host_at: Option<u64>,
+            _begins: Begins,
         ) -> std::io::Result<Holder> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
