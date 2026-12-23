@@ -34,7 +34,8 @@ def patch(android, number="0034"):
 
 
 def lines(text, marker, path=None):
-    """The lines of `path` (or every file) that start with `marker` ("+" added, "-" removed)."""
+    """The lines of `path` (or every file) that start with `marker` ("+" added, "-" removed). What
+    git writes before the first file, its "---" line too, is no line of the change."""
     found = []
     current = None
     for line in text.splitlines():
@@ -42,7 +43,7 @@ def lines(text, marker, path=None):
             current = line[len("+++ b/"):]
         elif line.startswith("--- a/"):
             continue
-        elif line.startswith(marker) and path in (None, current):
+        elif current is not None and line.startswith(marker) and path in (None, current):
             found.append(line[1:])
     return found
 
