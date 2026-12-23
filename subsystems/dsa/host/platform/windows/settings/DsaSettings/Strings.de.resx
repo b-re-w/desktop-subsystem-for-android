@@ -1935,6 +1935,39 @@ Handhabt eine App das nicht selbst, baut Android ihren Bildschirm neu auf und be
   <data name="NetworkTitle.Text" xml:space="preserve">
     <value>Netzwerk</value>
   </data>
+  <data name="NetworkStatusHeader.Text" xml:space="preserve">
+    <value>Status</value>
+  </data>
+  <data name="NetworkConnectionCard.Header" xml:space="preserve">
+    <value>Verbindung</value>
+  </data>
+  <data name="Network_ConnectionWired" xml:space="preserve">
+    <value>Ethernet</value>
+  </data>
+  <data name="Network_ConnectionWifi" xml:space="preserve">
+    <value>WLAN</value>
+  </data>
+  <data name="Network_ConnectionCellular" xml:space="preserve">
+    <value>Mobile Daten</value>
+  </data>
+  <data name="Network_ConnectionNone" xml:space="preserve">
+    <value>Nicht verbunden</value>
+  </data>
+  <data name="Network_ModeOff" xml:space="preserve">
+    <value>Android wird nicht ausgeführt und hat daher noch kein Netzwerk.</value>
+  </data>
+  <data name="Network_ModeUnknown" xml:space="preserve">
+    <value>Der DSA-Dienst meldet das Netzwerk nicht. Aktualisieren Sie DSA, um es zu sehen.</value>
+  </data>
+  <data name="NetworkDnsCard.Header" xml:space="preserve">
+    <value>DNS</value>
+  </data>
+  <data name="NetworkPortsCard.Header" xml:space="preserve">
+    <value>Ports, an denen Apps lauschen</value>
+  </data>
+  <data name="Network_None" xml:space="preserve">
+    <value>Keine</value>
+  </data>
   <data name="NetworkCertificatesHeader.Text" xml:space="preserve">
     <value>Vertrauenswürdige Zertifikate</value>
   </data>

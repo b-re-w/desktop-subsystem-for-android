@@ -1935,6 +1935,39 @@ Android를 다음에 시작할 때부터 적용됩니다.</value>
   <data name="NetworkTitle.Text" xml:space="preserve">
     <value>네트워크</value>
   </data>
+  <data name="NetworkStatusHeader.Text" xml:space="preserve">
+    <value>상태</value>
+  </data>
+  <data name="NetworkConnectionCard.Header" xml:space="preserve">
+    <value>연결</value>
+  </data>
+  <data name="Network_ConnectionWired" xml:space="preserve">
+    <value>이더넷</value>
+  </data>
+  <data name="Network_ConnectionWifi" xml:space="preserve">
+    <value>Wi-Fi</value>
+  </data>
+  <data name="Network_ConnectionCellular" xml:space="preserve">
+    <value>모바일 데이터</value>
+  </data>
+  <data name="Network_ConnectionNone" xml:space="preserve">
+    <value>연결 안 됨</value>
+  </data>
+  <data name="Network_ModeOff" xml:space="preserve">
+    <value>Android가 실행 중이 아니어서 아직 네트워크가 없습니다.</value>
+  </data>
+  <data name="Network_ModeUnknown" xml:space="preserve">
+    <value>DSA 서비스가 네트워크를 알려 주지 않습니다. DSA를 업데이트하면 볼 수 있습니다.</value>
+  </data>
+  <data name="NetworkDnsCard.Header" xml:space="preserve">
+    <value>DNS</value>
+  </data>
+  <data name="NetworkPortsCard.Header" xml:space="preserve">
+    <value>앱이 듣고 있는 포트</value>
+  </data>
+  <data name="Network_None" xml:space="preserve">
+    <value>없음</value>
+  </data>
   <data name="NetworkCertificatesHeader.Text" xml:space="preserve">
     <value>신뢰할 수 있는 인증서</value>
   </data>

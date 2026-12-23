@@ -1935,6 +1935,39 @@ Pour une application qui n'indique pas gérer ce changement, Android recrée son
   <data name="NetworkTitle.Text" xml:space="preserve">
     <value>Réseau</value>
   </data>
+  <data name="NetworkStatusHeader.Text" xml:space="preserve">
+    <value>État</value>
+  </data>
+  <data name="NetworkConnectionCard.Header" xml:space="preserve">
+    <value>Connexion</value>
+  </data>
+  <data name="Network_ConnectionWired" xml:space="preserve">
+    <value>Ethernet</value>
+  </data>
+  <data name="Network_ConnectionWifi" xml:space="preserve">
+    <value>Wi-Fi</value>
+  </data>
+  <data name="Network_ConnectionCellular" xml:space="preserve">
+    <value>Données mobiles</value>
+  </data>
+  <data name="Network_ConnectionNone" xml:space="preserve">
+    <value>Non connecté</value>
+  </data>
+  <data name="Network_ModeOff" xml:space="preserve">
+    <value>Android n'est pas en cours d'exécution et n'a donc pas encore de réseau.</value>
+  </data>
+  <data name="Network_ModeUnknown" xml:space="preserve">
+    <value>Le service DSA n'indique pas le réseau. Mettez à jour DSA pour le voir.</value>
+  </data>
+  <data name="NetworkDnsCard.Header" xml:space="preserve">
+    <value>DNS</value>
+  </data>
+  <data name="NetworkPortsCard.Header" xml:space="preserve">
+    <value>Ports écoutés par les applications</value>
+  </data>
+  <data name="Network_None" xml:space="preserve">
+    <value>Aucun</value>
+  </data>
   <data name="NetworkCertificatesHeader.Text" xml:space="preserve">
     <value>Certificats approuvés</value>
   </data>

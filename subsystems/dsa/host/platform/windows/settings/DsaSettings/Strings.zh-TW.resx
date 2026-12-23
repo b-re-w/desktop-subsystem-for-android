@@ -1935,6 +1935,39 @@ DSA 不會隨附或轉發此轉譯器。</value>
   <data name="NetworkTitle.Text" xml:space="preserve">
     <value>網路</value>
   </data>
+  <data name="NetworkStatusHeader.Text" xml:space="preserve">
+    <value>狀態</value>
+  </data>
+  <data name="NetworkConnectionCard.Header" xml:space="preserve">
+    <value>連線</value>
+  </data>
+  <data name="Network_ConnectionWired" xml:space="preserve">
+    <value>乙太網路</value>
+  </data>
+  <data name="Network_ConnectionWifi" xml:space="preserve">
+    <value>Wi-Fi</value>
+  </data>
+  <data name="Network_ConnectionCellular" xml:space="preserve">
+    <value>行動數據</value>
+  </data>
+  <data name="Network_ConnectionNone" xml:space="preserve">
+    <value>未連線</value>
+  </data>
+  <data name="Network_ModeOff" xml:space="preserve">
+    <value>Android 未在執行，因此尚無網路。</value>
+  </data>
+  <data name="Network_ModeUnknown" xml:space="preserve">
+    <value>DSA 服務未回報網路。請更新 DSA 以查看。</value>
+  </data>
+  <data name="NetworkDnsCard.Header" xml:space="preserve">
+    <value>DNS</value>
+  </data>
+  <data name="NetworkPortsCard.Header" xml:space="preserve">
+    <value>應用程式正在接聽的連接埠</value>
+  </data>
+  <data name="Network_None" xml:space="preserve">
+    <value>無</value>
+  </data>
   <data name="NetworkCertificatesHeader.Text" xml:space="preserve">
     <value>受信任的憑證</value>
   </data>

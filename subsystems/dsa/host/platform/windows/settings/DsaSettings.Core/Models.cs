@@ -126,7 +126,8 @@ public sealed record SettingsInfo(
     IReadOnlyList<string>? Managed = null,
     bool AlternativeStoresAllowed = true,
     bool GooglePlayAllowed = true,
-    bool StartAtSignIn = true)
+    bool StartAtSignIn = true,
+    NetworkInfo? Network = null)
 {
     /// <summary>The allowlist's entries, each "&lt;sha256&gt;" or "&lt;sha256&gt; &lt;package&gt;";
     /// none from a service that does not report it.</summary>
@@ -374,3 +375,20 @@ public sealed record MediaInfo(string Package, string Label, string Title, strin
 
 /// <summary>The apps that run in the background, and the media sessions.</summary>
 public sealed record BackgroundList(IReadOnlyList<BackgroundApp> Apps, IReadOnlyList<MediaInfo> Media);
+
+/// <summary>What connects this PC to the network, which is the network Android's apps use.</summary>
+public enum NetworkConnection
+{
+    /// <summary>The service did not say.</summary>
+    Unknown,
+    /// <summary>Nothing connects this PC now.</summary>
+    None,
+    Wired,
+    Wifi,
+    Cellular,
+}
+
+/// <summary>The network Android's apps are on as the service reports it: what connects this PC,
+/// the DNS servers it asks, and the ports the apps listen on. Off while Android does not run.</summary>
+public sealed record NetworkInfo(bool Off, NetworkConnection Connection, IReadOnlyList<string> DnsServers,
+    IReadOnlyList<int> ListeningPorts);

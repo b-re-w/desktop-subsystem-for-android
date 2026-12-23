@@ -1935,6 +1935,39 @@ Si una aplicación no indica que lo gestiona, Android recrea su pantalla sin per
   <data name="NetworkTitle.Text" xml:space="preserve">
     <value>Red</value>
   </data>
+  <data name="NetworkStatusHeader.Text" xml:space="preserve">
+    <value>Estado</value>
+  </data>
+  <data name="NetworkConnectionCard.Header" xml:space="preserve">
+    <value>Conexión</value>
+  </data>
+  <data name="Network_ConnectionWired" xml:space="preserve">
+    <value>Ethernet</value>
+  </data>
+  <data name="Network_ConnectionWifi" xml:space="preserve">
+    <value>Wi-Fi</value>
+  </data>
+  <data name="Network_ConnectionCellular" xml:space="preserve">
+    <value>Datos móviles</value>
+  </data>
+  <data name="Network_ConnectionNone" xml:space="preserve">
+    <value>Sin conexión</value>
+  </data>
+  <data name="Network_ModeOff" xml:space="preserve">
+    <value>Android no se está ejecutando, así que aún no tiene red.</value>
+  </data>
+  <data name="Network_ModeUnknown" xml:space="preserve">
+    <value>El servicio de DSA no informa de la red. Actualice DSA para verla.</value>
+  </data>
+  <data name="NetworkDnsCard.Header" xml:space="preserve">
+    <value>DNS</value>
+  </data>
+  <data name="NetworkPortsCard.Header" xml:space="preserve">
+    <value>Puertos en los que escuchan las aplicaciones</value>
+  </data>
+  <data name="Network_None" xml:space="preserve">
+    <value>Ninguno</value>
+  </data>
   <data name="NetworkCertificatesHeader.Text" xml:space="preserve">
     <value>Certificados de confianza</value>
   </data>

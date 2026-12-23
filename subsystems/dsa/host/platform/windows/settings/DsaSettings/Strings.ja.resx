@@ -1935,6 +1935,39 @@ Android の次回起動時から適用されます。</value>
   <data name="NetworkTitle.Text" xml:space="preserve">
     <value>ネットワーク</value>
   </data>
+  <data name="NetworkStatusHeader.Text" xml:space="preserve">
+    <value>状態</value>
+  </data>
+  <data name="NetworkConnectionCard.Header" xml:space="preserve">
+    <value>接続</value>
+  </data>
+  <data name="Network_ConnectionWired" xml:space="preserve">
+    <value>イーサネット</value>
+  </data>
+  <data name="Network_ConnectionWifi" xml:space="preserve">
+    <value>Wi-Fi</value>
+  </data>
+  <data name="Network_ConnectionCellular" xml:space="preserve">
+    <value>モバイル データ</value>
+  </data>
+  <data name="Network_ConnectionNone" xml:space="preserve">
+    <value>接続されていません</value>
+  </data>
+  <data name="Network_ModeOff" xml:space="preserve">
+    <value>Android が実行されていないため、まだネットワークはありません。</value>
+  </data>
+  <data name="Network_ModeUnknown" xml:space="preserve">
+    <value>DSA サービスはネットワークを報告していません。表示するには DSA を更新してください。</value>
+  </data>
+  <data name="NetworkDnsCard.Header" xml:space="preserve">
+    <value>DNS</value>
+  </data>
+  <data name="NetworkPortsCard.Header" xml:space="preserve">
+    <value>アプリが待ち受けているポート</value>
+  </data>
+  <data name="Network_None" xml:space="preserve">
+    <value>なし</value>
+  </data>
   <data name="NetworkCertificatesHeader.Text" xml:space="preserve">
     <value>信頼された証明書</value>
   </data>

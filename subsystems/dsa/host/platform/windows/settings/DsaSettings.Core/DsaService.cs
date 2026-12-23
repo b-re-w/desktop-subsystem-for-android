@@ -195,7 +195,27 @@ public sealed partial class DsaService
         Strings(json, "managed"),
         Bool(json, "alternative_stores_allowed", missing: true),
         Bool(json, "google_play_allowed", missing: true),
-        Bool(json, "start_at_sign_in", missing: true));
+        Bool(json, "start_at_sign_in", missing: true),
+        json.TryGetProperty("network", out var network) && network.ValueKind == JsonValueKind.Object
+            ? ReadNetwork(network)
+            : null);
+
+    /// <summary>The network as the settings print it. A connection this app does not know, as a
+    /// newer service may name, is unknown.</summary>
+    private static NetworkInfo ReadNetwork(JsonElement json) => new(
+        OptionalString(json, "mode") == "off",
+        OptionalString(json, "connection") switch
+        {
+            "none" => NetworkConnection.None,
+            "ethernet" => NetworkConnection.Wired,
+            "wifi" => NetworkConnection.Wifi,
+            "cellular" => NetworkConnection.Cellular,
+            _ => NetworkConnection.Unknown,
+        },
+        Strings(json, "dns_servers"),
+        json.TryGetProperty("listening_ports", out var ports) && ports.ValueKind == JsonValueKind.Array
+            ? ports.EnumerateArray().Where(port => port.ValueKind == JsonValueKind.Number).Select(port => port.GetInt32()).ToList()
+            : Array.Empty<int>());
 
     /// <summary>The graphics state a name stands for. An empty or unknown name, as an older
     /// service gives, is unknown.</summary>

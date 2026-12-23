@@ -1935,6 +1935,39 @@ Para um app que não diz tratar isso, o Android recria a tela e mantém o estado
   <data name="NetworkTitle.Text" xml:space="preserve">
     <value>Rede</value>
   </data>
+  <data name="NetworkStatusHeader.Text" xml:space="preserve">
+    <value>Status</value>
+  </data>
+  <data name="NetworkConnectionCard.Header" xml:space="preserve">
+    <value>Conexão</value>
+  </data>
+  <data name="Network_ConnectionWired" xml:space="preserve">
+    <value>Ethernet</value>
+  </data>
+  <data name="Network_ConnectionWifi" xml:space="preserve">
+    <value>Wi-Fi</value>
+  </data>
+  <data name="Network_ConnectionCellular" xml:space="preserve">
+    <value>Dados móveis</value>
+  </data>
+  <data name="Network_ConnectionNone" xml:space="preserve">
+    <value>Não conectado</value>
+  </data>
+  <data name="Network_ModeOff" xml:space="preserve">
+    <value>O Android não está em execução, então ainda não tem rede.</value>
+  </data>
+  <data name="Network_ModeUnknown" xml:space="preserve">
+    <value>O serviço do DSA não informa a rede. Atualize o DSA para vê-la.</value>
+  </data>
+  <data name="NetworkDnsCard.Header" xml:space="preserve">
+    <value>DNS</value>
+  </data>
+  <data name="NetworkPortsCard.Header" xml:space="preserve">
+    <value>Portas em que os aplicativos estão escutando</value>
+  </data>
+  <data name="Network_None" xml:space="preserve">
+    <value>Nenhum</value>
+  </data>
   <data name="NetworkCertificatesHeader.Text" xml:space="preserve">
     <value>Certificados confiáveis</value>
   </data>

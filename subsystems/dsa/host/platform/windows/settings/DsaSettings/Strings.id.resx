@@ -1935,6 +1935,39 @@ Untuk aplikasi yang tidak menyatakan menangani ini, Android membuat ulang layarn
   <data name="NetworkTitle.Text" xml:space="preserve">
     <value>Jaringan</value>
   </data>
+  <data name="NetworkStatusHeader.Text" xml:space="preserve">
+    <value>Status</value>
+  </data>
+  <data name="NetworkConnectionCard.Header" xml:space="preserve">
+    <value>Koneksi</value>
+  </data>
+  <data name="Network_ConnectionWired" xml:space="preserve">
+    <value>Ethernet</value>
+  </data>
+  <data name="Network_ConnectionWifi" xml:space="preserve">
+    <value>Wi-Fi</value>
+  </data>
+  <data name="Network_ConnectionCellular" xml:space="preserve">
+    <value>Data seluler</value>
+  </data>
+  <data name="Network_ConnectionNone" xml:space="preserve">
+    <value>Tidak terhubung</value>
+  </data>
+  <data name="Network_ModeOff" xml:space="preserve">
+    <value>Android tidak berjalan, jadi belum memiliki jaringan.</value>
+  </data>
+  <data name="Network_ModeUnknown" xml:space="preserve">
+    <value>Layanan DSA tidak melaporkan jaringan. Perbarui DSA untuk melihatnya.</value>
+  </data>
+  <data name="NetworkDnsCard.Header" xml:space="preserve">
+    <value>DNS</value>
+  </data>
+  <data name="NetworkPortsCard.Header" xml:space="preserve">
+    <value>Port yang didengarkan aplikasi</value>
+  </data>
+  <data name="Network_None" xml:space="preserve">
+    <value>Tidak ada</value>
+  </data>
   <data name="NetworkCertificatesHeader.Text" xml:space="preserve">
     <value>Sertifikat tepercaya</value>
   </data>

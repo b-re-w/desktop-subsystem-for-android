@@ -1935,6 +1935,39 @@ For an app that does not say it handles this, Android recreates its screen and k
   <data name="NetworkTitle.Text" xml:space="preserve">
     <value>Network</value>
   </data>
+  <data name="NetworkStatusHeader.Text" xml:space="preserve">
+    <value>Status</value>
+  </data>
+  <data name="NetworkConnectionCard.Header" xml:space="preserve">
+    <value>Connection</value>
+  </data>
+  <data name="Network_ConnectionWired" xml:space="preserve">
+    <value>Ethernet</value>
+  </data>
+  <data name="Network_ConnectionWifi" xml:space="preserve">
+    <value>Wi-Fi</value>
+  </data>
+  <data name="Network_ConnectionCellular" xml:space="preserve">
+    <value>Mobile data</value>
+  </data>
+  <data name="Network_ConnectionNone" xml:space="preserve">
+    <value>Not connected</value>
+  </data>
+  <data name="Network_ModeOff" xml:space="preserve">
+    <value>Android is not running, so it has no network yet.</value>
+  </data>
+  <data name="Network_ModeUnknown" xml:space="preserve">
+    <value>The DSA service does not report the network. Update DSA to see it.</value>
+  </data>
+  <data name="NetworkDnsCard.Header" xml:space="preserve">
+    <value>DNS</value>
+  </data>
+  <data name="NetworkPortsCard.Header" xml:space="preserve">
+    <value>Ports apps are listening on</value>
+  </data>
+  <data name="Network_None" xml:space="preserve">
+    <value>None</value>
+  </data>
   <data name="NetworkCertificatesHeader.Text" xml:space="preserve">
     <value>Trusted certificates</value>
   </data>
