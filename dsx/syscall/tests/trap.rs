@@ -297,6 +297,7 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
             host: HOST,
             descriptors: table,
             socket: sockets[0],
+            report: 2,
             memory: &NO_MEMORY,
         })
         .unwrap();
@@ -451,6 +452,7 @@ fn fr49_a_futex_call_the_guest_kernel_took_waits_in_the_hosts_queue_and_a_stop_e
             host: HOST,
             descriptors: table,
             socket: -1,
+            report: 2,
             memory: &NO_MEMORY,
         })
         .unwrap();
