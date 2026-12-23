@@ -1085,8 +1085,11 @@ fn fr56_a_journal_in_pieces_keeps_its_first_blocks_and_every_checksum() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The example files: what the carry of the test's VM disk must leave in the contents folder,
-/// checked in so that 2.0's reading of `/data` is tested against the same bytes.
+/// The example (`tests/data/v2-carry`), made by a program of its own, `make.py` there: the ext4
+/// of a VM user's `/data`, and the host files and the disk its carry must leave under the key of
+/// [`secret`]. 2.0 has the same host files and disk in its own tests, where its kernel mounts them.
+const EXAMPLE_VM: &[u8] = include_bytes!("../../tests/data/v2-carry/vm.pages");
+const EXAMPLE_DISK: &[u8] = include_bytes!("../../tests/data/v2-carry/data.pages");
 const EXAMPLE_CONTENTS: [(u64, &[u8]); 3] = [
     (
         0xc,
@@ -1101,39 +1104,39 @@ const EXAMPLE_CONTENTS: [(u64, &[u8]); 3] = [
         include_bytes!("../../tests/data/v2-carry/contents/0/12"),
     ),
 ];
+/// The file system `make.py` says the example is.
+const EXAMPLE_FILE_SYSTEM: u64 = 0x4ccf_e824_4332_5efa;
 
-#[test]
-fn fr56_a_carry_says_which_file_system_the_data_is_on() {
-    // statfs(2) of an ext4 of the UUID 00112233-4455-6677-8899-aabbccddeeff.
-    let uuid = hex("00112233445566778899aabbccddeeff");
-    let id = 0x8888_8888_8888_8888;
-    assert_eq!(file_system_id(uuid[..].try_into().unwrap()), id);
-    let dir = folder("file-system");
-    let (mut disk, parts) = vm_disk(&PARTS);
-    let len = PARTS.iter().find(|p| p.0 == "userdata").unwrap().1 as usize;
-    let mut ext4 = ext4(len);
-    ext4[1024 + 0x68..1024 + 0x78].copy_from_slice(&uuid);
-    ext4[1024 + 0x68] ^= 1;
-    fill_with(&mut disk, &parts, &ext4);
-    let vm = place(&dir, &vhdx_like_qemu_img(&disk, MIB as usize), None);
-    let Carry::Carried(done) = carry(&vm, &dir.join(KERNEL_DISK_FOLDER), 0, None).unwrap() else {
-        panic!("the disk was not carried");
-    };
-    assert_eq!(done.file_system, id ^ 1);
-    fs::remove_dir_all(&dir).unwrap();
+/// The pages of an example file: the number of each (4 bytes, little endian) and its bytes.
+fn example_pages(file: &[u8]) -> Vec<(u32, &[u8])> {
+    file.chunks(4 + PAGE as usize)
+        .map(|record| {
+            let (number, page) = record.split_at(4);
+            (u32::from_le_bytes(number.try_into().unwrap()), page)
+        })
+        .collect()
 }
 
 #[test]
-fn fr56_the_example_data_carries_to_the_example_files() {
+fn fr56_the_example_data_carries_to_the_example_disk_and_files() {
     let dir = folder("example");
-    let (mut disk, parts) = vm_disk(&PARTS);
-    fill(&mut disk, &parts);
+    let (mut disk, parts) = vm_disk(&[
+        ("misc", 64 * KIB),
+        ("metadata", 256 * KIB),
+        ("userdata", 8 * MIB),
+    ]);
+    let mut ext4 = vec![0u8; 8 * MIB as usize];
+    for (number, page) in example_pages(EXAMPLE_VM) {
+        let at = number as usize * PAGE as usize;
+        ext4[at..at + PAGE as usize].copy_from_slice(page);
+    }
+    fill_with(&mut disk, &parts, &ext4);
     let vm = place(&dir, &vhdx_like_qemu_img(&disk, MIB as usize), None);
     let kernel = dir.join(KERNEL_DISK_FOLDER);
-    assert!(matches!(
-        carry(&vm, &kernel, 0, None).unwrap(),
-        Carry::Carried(_)
-    ));
+    let Carry::Carried(done) = carry(&vm, &kernel, 0, None).unwrap() else {
+        panic!("the example was not carried");
+    };
+    assert_eq!(done.file_system, EXAMPLE_FILE_SYSTEM);
     let contents = kernel.join(CONTENTS_FOLDER);
     for (number, expected) in EXAMPLE_CONTENTS {
         let path = content_file(&contents, number);
@@ -1143,40 +1146,17 @@ fn fr56_the_example_data_carries_to_the_example_files() {
             path.display()
         );
     }
-    check_files(&kernel, &[12, 13, 18]);
-    fs::remove_dir_all(&dir).unwrap();
-}
-
-/// The example of the disk itself: the number (4 bytes, little endian) and the 4096 encrypted
-/// bytes of each page that is not a hole, under the key of [`secret`]. It was made by a program
-/// of its own, not by the code tested here, and 2.0 is tested against the same file.
-const EXAMPLE_PAGES: &[u8] = include_bytes!("../../tests/data/v2-carry/data.pages");
-
-#[test]
-fn fr56_the_example_data_carries_to_the_example_disk() {
-    let dir = folder("example-disk");
-    let (mut disk, parts) = vm_disk(&PARTS);
-    fill(&mut disk, &parts);
-    let vm = place(&dir, &vhdx_like_qemu_img(&disk, MIB as usize), None);
-    let kernel = dir.join(KERNEL_DISK_FOLDER);
-    assert!(matches!(
-        carry(&vm, &kernel, 0, None).unwrap(),
-        Carry::Carried(_)
-    ));
+    let made = fs::read_dir(contents.join("0")).unwrap().count();
+    assert_eq!(made, EXAMPLE_CONTENTS.len());
     let data = fs::read(kernel.join(DATA_FILE)).unwrap();
+    assert_eq!(data.len() as u64, MISC_BYTES + METADATA_BYTES + 8 * MIB);
     let held: Vec<(u32, &[u8])> = data
         .chunks(PAGE as usize)
         .enumerate()
         .filter(|(_, page)| page.iter().any(|&b| b != 0))
         .map(|(number, page)| (number as u32, page))
         .collect();
-    let expected: Vec<(u32, &[u8])> = EXAMPLE_PAGES
-        .chunks(4 + PAGE as usize)
-        .map(|record| {
-            let (number, page) = record.split_at(4);
-            (u32::from_le_bytes(number.try_into().unwrap()), page)
-        })
-        .collect();
+    let expected = example_pages(EXAMPLE_DISK);
     assert_eq!(
         held.iter().map(|page| page.0).collect::<Vec<_>>(),
         expected.iter().map(|page| page.0).collect::<Vec<_>>()
