@@ -1,7 +1,7 @@
 //! The kernel's process: enters the kernel in a file and runs the guest's processes.
 //!
 //! `<kernel program> [--inside <container>] [--guest-program <path>] [--folder <name>=<path>]...
-//! [--link <name>=<place>]... [--service-link <name>=<place>]...
+//! [--offered <place>] [--link <name>=<place>]... [--service-link <name>=<place>]...
 //! [--link-memory <name>=<read|write>]... [--memory <MiB>] [--power-button]
 //! [--first-files <archive>] [<the devices' names>]... [--disk-key <disk>]...
 //! <kernel image> [command line]`. The process ends with the code the kernel halted with, or
@@ -13,7 +13,13 @@
 //! ([`crate::programs::Kernel::guest_program`]).
 //!
 //! `--folder` gives the kernel a folder of the host, which it mounts by that name
-//! (`mount -t hosted <name> <where>`).
+//! (`mount -t hosted <name> <where>`). The path `*` is every drive the host has at the moment it
+//! is asked, each a folder there, for a kernel outside a container.
+//!
+//! `--offered` is where a program of the user's answers that offers more folders, which come and
+//! go while the kernel runs (`dsx_files::folder::Offered`): that program opens their files, so a
+//! container is let into none of them, and one that is taken away is closed at once. The guest
+//! mounts them by their names as the others.
 //!
 //! `--link` gives the guest a program of the host to connect to by that name: the one that
 //! answers at that place (a named pipe on Windows, a Unix socket on Linux). The place has to
@@ -68,6 +74,7 @@ mod host;
 use crate::devices::{self, Names};
 use crate::programs::Kernel;
 use dsx_kernel::links::{Keeper, Program};
+use dsx_kernel::start::EVERY_DRIVE;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -80,6 +87,8 @@ pub struct Command {
     pub guest_program: Option<PathBuf>,
     /// The host's folders the kernel mounts, by name.
     pub folders: Vec<(String, PathBuf)>,
+    /// Where the host's program that offers more folders answers.
+    pub offered: Option<String>,
     /// The host's programs the guest connects to.
     pub links: Vec<Program>,
     /// The kernel's memory, in MiB.
@@ -107,6 +116,7 @@ impl Command {
             inside: None,
             guest_program: None,
             folders: Vec::new(),
+            offered: None,
             links: Vec::new(),
             memory: 64,
             power_button: false,
@@ -137,6 +147,10 @@ impl Command {
                 Some("--first-files") => arguments
                     .next()
                     .map(|file| command.first_files = Some(file)),
+                Some("--offered") => arguments
+                    .next()
+                    .and_then(|place| place.into_string().ok())
+                    .map(|place| command.offered = Some(place)),
                 Some("--disk-key") => arguments
                     .next()
                     .and_then(|name| name.into_string().ok())
@@ -175,7 +189,11 @@ impl Command {
                     .as_deref()
                     .and_then(|folder| folder.to_str()?.split_once('='))
                     .and_then(|(name, path)| {
-                        let path = std::path::absolute(path).ok()?;
+                        let path = if path == EVERY_DRIVE {
+                            PathBuf::from(path)
+                        } else {
+                            std::path::absolute(path).ok()?
+                        };
                         command.folders.push((name.to_owned(), path));
                         Some(())
                     }),
@@ -212,7 +230,7 @@ impl Command {
 pub fn usage(name: &str) -> String {
     format!(
         "usage: {name} [--inside <container>] [--guest-program <path>] \
-         [--folder <name>=<path>]... [--link <name>=<place>]... \
+         [--folder <name>=<path>]... [--offered <place>] [--link <name>=<place>]... \
          [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... \
          [--memory <MiB>] [--power-button] \
          [--first-files <archive>] {} [--disk-key <disk>]... <kernel image> [command line]",
@@ -220,8 +238,8 @@ pub fn usage(name: &str) -> String {
     )
 }
 
-/// Files of the host the kernel's process reads besides its own.
-struct Reads<'a> {
+/// What of the host the kernel's process reaches besides its own files.
+struct Reaches<'a> {
     /// The program of a guest process.
     guest_program: &'a Path,
     /// The archive of the guest's first files.
@@ -230,6 +248,8 @@ struct Reads<'a> {
     devices: Option<&'a Path>,
     /// Where the host's program that says which app each output plays answers.
     app_audio: Option<&'a str>,
+    /// Where the host's program that offers folders answers.
+    offered: Option<&'a str>,
 }
 
 fn inside(
@@ -237,16 +257,17 @@ fn inside(
     machine: &[String],
     shared: &[(String, PathBuf)],
     links: &[Program],
-    reads: Reads<'_>,
+    reaches: Reaches<'_>,
     image: &Path,
     rest: &[String],
 ) -> std::io::Result<u32> {
-    let Reads {
+    let Reaches {
         guest_program,
         first_files,
         devices,
         app_audio,
-    } = reads;
+        offered,
+    } = reaches;
     use crate::contain::Container;
 
     let own = std::env::current_exe()?;
@@ -268,7 +289,18 @@ fn inside(
     read.dedup();
     let programs = read.into_iter();
     let shared_paths = shared.iter().map(|(_, path)| path.as_path());
+    // No host lets a container into every drive: they are offered.
+    if (shared_paths.clone()).any(|path| path.as_os_str() == EVERY_DRIVE) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "a container has the drives only from the program that offers them",
+        ));
+    }
     let folders: Vec<_> = programs.clone().chain(shared_paths.clone()).collect();
+    let places: Vec<&str> = (links.iter().map(|link| link.place.as_str()))
+        .chain(offered)
+        .chain(app_audio)
+        .collect();
     let container = Container::open(name)?;
     // The run inside starts the same guest program, wherever it is.
     let mut arguments = vec![
@@ -290,6 +322,9 @@ fn inside(
             arguments.push(format!("{}={}", program.name, access.name()));
         }
     }
+    if let Some(place) = offered {
+        arguments.extend(["--offered".to_owned(), place.to_owned()]);
+    }
     if let Some(files) = &first_files {
         arguments.push("--first-files".to_owned());
         arguments.push(files.to_string_lossy().into_owned());
@@ -306,7 +341,7 @@ fn inside(
                 .clone()
                 .try_for_each(|folder| container.admit_writing(folder))
         })
-        .and_then(|()| host::let_connect(&container, links, app_audio))
+        .and_then(|()| host::let_connect(&container, &places))
         .and_then(|()| {
             host::while_inside(&container, || container.start(&own, &arguments)?.wait())
         });
@@ -344,7 +379,7 @@ fn memory_views(guests: &crate::guests::Guests) -> dsx_protocol::host_api::types
 /// The whole life of the kernel's process that `program` names.
 pub fn run(program: &Kernel<'_>) -> ExitCode {
     use crate::guests::Guests;
-    use dsx_kernel::start::{run_image, Ended, Options};
+    use dsx_kernel::start::{run_image, Connect, Ended, Options};
     use std::io::Write;
 
     let given: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -369,6 +404,7 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
     let Command {
         inside: container,
         folders,
+        offered,
         links,
         memory,
         power_button,
@@ -398,11 +434,12 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
             &machine,
             &folders,
             &links,
-            Reads {
+            Reaches {
                 guest_program: &guest_program,
                 first_files: first_files.as_deref().map(Path::new),
                 devices: host::read_by_devices(&names),
                 app_audio: names.app_audio.as_deref(),
+                offered: offered.as_deref(),
             },
             path.as_ref(),
             &rest,
@@ -453,6 +490,8 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         // As many processors as the host has, in all its groups, each a thread of this process.
         processors: dsx_kernel::processors::count(),
         folders,
+        offered: offered
+            .map(|place| Connect::new(move || crate::link_listener::connect_passing(&place))),
         links,
         served: devices.served(),
         own_addresses: host::own_addresses(),

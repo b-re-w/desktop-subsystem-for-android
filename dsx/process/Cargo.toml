@@ -32,6 +32,8 @@ path = "bin/kernel.rs"
 settle-dump = []
 
 [dependencies]
+# The folders whose files a program beside the container opens.
+dsx-files.workspace = true
 dsx-kernel.workspace = true
 dsx-memory.workspace = true
 dsx-names.workspace = true

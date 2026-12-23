@@ -707,8 +707,9 @@ static int host_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct i
 static int folder_statfs(struct dentry *dentry, struct kstatfs *space)
 {
 	unsigned long total, free;
-	long answer = hosted_host->folder_space(folder_of(dentry->d_sb)->number, &total, &free);
+	long answer;
 
+	ASK(answer, dentry, folder_space(folder, path, length, &total, &free));
 	if (answer)
 		return answer;
 	space->f_type = FOLDER_MAGIC;

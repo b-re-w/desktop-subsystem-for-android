@@ -15,7 +15,6 @@
 
 use crate::contain::Container;
 use crate::devices::{self, Names};
-use dsx_kernel::links::Program;
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -157,12 +156,8 @@ pub fn while_inside(
     run()
 }
 
-/// The container needs no word of the host's programs its own connect to.
-pub fn let_connect(
-    _container: &Container,
-    _links: &[Program],
-    _app_audio: Option<&str>,
-) -> std::io::Result<()> {
+/// Each pipe names the container it lets in itself.
+pub fn let_connect(_container: &Container, _places: &[&str]) -> std::io::Result<()> {
     Ok(())
 }
 

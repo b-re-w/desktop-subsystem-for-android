@@ -18,6 +18,8 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use dsx_base::number::number;
+
 /// The largest message either side sends: 512 KiB, the most the kernel asks for over a
 /// stream.
 pub const MAX_MESSAGE: u32 = 512 * 1024;
@@ -800,16 +802,11 @@ fn mode_of(metadata: &Metadata) -> u32 {
 
 /// A file's identity for the guest: a hash of where it is on the host, and its last change.
 fn qid_of(path: &Path, metadata: &Metadata) -> Qid {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in path.to_string_lossy().to_lowercase().bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
     let (seconds, _) = seconds_of(metadata.modified().ok());
     Qid {
         kind: if metadata.is_dir() { QID_DIR } else { QID_FILE },
         version: seconds as u32,
-        path: hash,
+        path: number(path.to_string_lossy().to_lowercase().as_bytes()),
     }
 }
 

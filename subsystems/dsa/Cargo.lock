@@ -841,6 +841,7 @@ version = "0.1.0"
 dependencies = [
  "dsx-base",
  "dsx-hal",
+ "dsx-files",
  "dsx-kernel",
  "dsx-memory",
  "dsx-names",

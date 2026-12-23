@@ -40,6 +40,7 @@ fn main() -> ExitCode {
         // As many processors as the host has, in all its groups, each a thread of this process.
         processors: dsx_kernel::processors::count(),
         folders: Vec::new(),
+        offered: None,
         first_files: Vec::new(),
         links: Vec::new(),
         served: Vec::new(),

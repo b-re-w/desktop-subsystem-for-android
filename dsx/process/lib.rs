@@ -23,6 +23,7 @@
 //!   pages of the process, on a host whose guest processes run with no compartment.
 //! - [`programs`]: the kernel's program and the program of a guest process, as a subsystem
 //!   ships them under its own names.
+//! - [`link_listener`]: the place where a program of the host answers the guest.
 //! - `registers`: a guest thread's registers on the processor this is built for, as the kernel
 //!   keeps them and as its compartment does.
 //! - [`session`]: a guest's session as the host sees it: its states and the rules that move it
@@ -62,6 +63,12 @@ pub mod kernel;
 ))]
 mod kernel_main;
 pub mod layout;
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    target_os = "linux",
+    target_os = "macos"
+))]
+pub mod link_listener;
 pub mod memory_views;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
