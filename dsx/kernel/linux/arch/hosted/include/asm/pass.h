@@ -18,6 +18,13 @@ void hosted_pass_before(struct pt_regs *regs, unsigned long number);
 void hosted_pass_after(struct pt_regs *regs, unsigned long number);
 /* A task is made by `current`, with clone's `flags`. */
 void hosted_pass_clone(struct task_struct *task, unsigned long flags);
+/*
+ * The thread's call `number` with `arguments`, where the host's kernel holds what it is about: a
+ * futex, whose waiters are in the host's queues, and a time the host's own function asked for.
+ * True when it was carried out so, with what it returns in `result` (kernel/pass_here.c).
+ */
+bool hosted_pass_here(struct pt_regs *regs, unsigned long number,
+		      const unsigned long *arguments, long *result);
 /* The address space ends: what it was given goes with it. */
 void hosted_pass_end(struct mm_struct *mm);
 
@@ -47,5 +54,7 @@ long hosted_device_carry(unsigned long object, unsigned long number, unsigned lo
  * that holding no processor (kernel/guest.c).
  */
 void hosted_guest_away(void);
+/* As hosted_guest_away, but the thread is taken back only for a signal, as a call that sleeps is. */
+void hosted_guest_away_interruptible(void);
 
 #endif

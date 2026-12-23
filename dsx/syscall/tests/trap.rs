@@ -38,6 +38,13 @@ impl Memory for NoMemory {
     fn word(&self, _address: u64, _op: u32, _operand: u32, _expected: u32) -> Option<u32> {
         None
     }
+    fn code(&self, address: u64) -> Option<[u8; 2]> {
+        // The guest has one page of code, and nothing where it has not been yet.
+        (CODE_AT..CODE_AT + 4095)
+            .contains(&address)
+            // SAFETY: the test mapped the page before the thread ran.
+            .then(|| unsafe { (address as *const [u8; 2]).read_unaligned() })
+    }
     fn read_kernel(&self, _at: u64, _bytes: &mut [u8]) -> bool {
         false
     }
@@ -297,6 +304,7 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
             host: HOST,
             descriptors: table,
             socket: sockets[0],
+            report: 2,
             memory: &NO_MEMORY,
         })
         .unwrap();
@@ -339,6 +347,7 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
                                 kernel.reply(Reply::Narrow {
                                     calls,
                                     all: false,
+                                    monotonic: false,
                                     all_threads: false,
                                 });
                                 let Some(Request::Done(narrow)) = kernel.next() else {
@@ -398,4 +407,268 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
     assert_eq!(shared.get(13), 0, "the descriptor was not taken");
     assert_eq!(shared.get(14), 0, "the filter was not added");
     assert_eq!(shared.get(15), 1, "the descriptor is not at 9");
+}
+
+/// The time on the host's monotonic clock `later` nanoseconds from now, in seconds and
+/// nanoseconds.
+fn monotonic(later: u64) -> [u64; 2] {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the call fills the structure.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+    let nanoseconds = now.tv_nsec as u64 + later;
+    [
+        now.tv_sec as u64 + nanoseconds / 1_000_000_000,
+        nanoseconds % 1_000_000_000,
+    ]
+}
+
+#[test]
+fn fr49_a_futex_call_the_guest_kernel_took_waits_in_the_hosts_queue_and_a_stop_ends_it() {
+    const FUTEX: u64 = 202;
+    const WAIT_BITSET: u64 = 9;
+    const LATER: u64 = 3_600_000_000_000;
+    const ROUNDS: usize = 200;
+    let failed = |error: i32| (-i64::from(error)) as u64;
+    let shared = Shared::new();
+    let status = in_child(|| {
+        let code = map_at(CODE_AT, 4096, true);
+        // mov eax, getpid; syscall; mov eax, exit; syscall; ud2
+        let bytes = [
+            &[0xb8, GETPID as u8, 0, 0, 0, 0x0f, 0x05][..],
+            &[0xb8, EXIT as u8, 0, 0, 0, 0x0f, 0x05, 0x0f, 0x0b][..],
+        ]
+        .concat();
+        // SAFETY: the page is the child's own and large enough.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), code, bytes.len()) };
+        map_at(STACK_AT, STACK_LEN, false);
+        // The word nobody ever changes from 0.
+        let word = map_at(0x3800_0000, 4096, false) as u64;
+        let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096), false);
+        let channel = Channel::create(Channel::SPIN).unwrap();
+        // SAFETY: a new descriptor of the channel's file, which the kernel's end owns.
+        let kernel = unsafe {
+            let file = libc::fcntl(channel.handles()[0] as i32, libc::F_DUPFD_CLOEXEC, 100);
+            assert!(file >= 100);
+            Channel::open([file as usize, usize::MAX, usize::MAX], Channel::SPIN).unwrap()
+        };
+        trap::prepare(Setup {
+            list: List::first(),
+            host: HOST,
+            descriptors: table,
+            socket: -1,
+            report: 2,
+            memory: &NO_MEMORY,
+        })
+        .unwrap();
+        let shared = shared.0 as u64;
+        let kernel = std::thread::spawn(move || {
+            let shared = Shared(shared as *mut u64);
+            let Some(Request::Start { place }) = kernel.next() else {
+                panic!("the thread did not start");
+            };
+            let mut frame: Frame = [0; FRAME];
+            frame[4] = STACK_AT + STACK_LEN as u64;
+            frame[FRAME_RIP] = CODE_AT;
+            frame[FRAME_RFLAGS] = 0x202;
+            kernel.reply(Reply::SetFrame(frame));
+            let Some(Request::Syscall(Call { number: GETPID, .. })) = kernel.next() else {
+                panic!("the thread made no call");
+            };
+            let wait = |value: u64, until: [u64; 2]| Reply::Wait {
+                call: Call {
+                    number: FUTEX,
+                    arguments: [word, WAIT_BITSET, value, 0, 0, u64::from(u32::MAX)],
+                    next: 0,
+                },
+                place: 3,
+                until,
+            };
+            let done = || match kernel.next() {
+                Some(Request::Done(result)) => result,
+                other => panic!("the thread said {other:?} of its wait"),
+            };
+            // The word holds something else, and the time comes.
+            kernel.reply(wait(1, monotonic(LATER)));
+            shared.set(0, done());
+            kernel.reply(wait(0, monotonic(1_000_000)));
+            shared.set(1, done());
+            // A stop finds the thread before its wait, in it, or on the way back: it ends every
+            // one, at whichever moment it comes.
+            for round in 0..ROUNDS {
+                kernel.reply(wait(0, monotonic(LATER)));
+                for _ in 0..round * 50 {
+                    std::hint::spin_loop();
+                }
+                // SAFETY: plain values: the guest thread, which the channel keeps.
+                unsafe {
+                    libc::syscall(libc::SYS_tgkill, libc::getpid(), place, trap::kick_signal())
+                };
+                shared.set(2, shared.get(2) + u64::from(done() == failed(libc::EINTR)));
+            }
+            // A wake of another thread's, made as a passed call is, finds it.
+            kernel.reply(wait(0, monotonic(LATER)));
+            // SAFETY: a wake changes no memory.
+            while unsafe { libc::syscall(libc::SYS_futex, word, libc::FUTEX_WAKE, 1) } != 1 {
+                std::thread::yield_now();
+            }
+            shared.set(3, done());
+            kernel.reply(Reply::Return(1));
+            loop {
+                match kernel.next() {
+                    Some(Request::Syscall(Call { number: EXIT, .. })) => break,
+                    // A stop that came as a wait was over anyway.
+                    Some(Request::Stopped) => kernel.reply(Reply::Resume),
+                    other => panic!("the thread said {other:?} at its end"),
+                }
+            }
+            kernel.reply(Reply::End);
+            shared.set(4, 1);
+        });
+        let after = trap::enter(channel, THREAD_HOST_AT);
+        kernel.join().unwrap();
+        assert_eq!(after, trap::After::End);
+    });
+    assert_eq!(status, 0, "the child did not run to its end");
+    assert_eq!(shared.get(0), failed(libc::EAGAIN));
+    assert_eq!(shared.get(1), failed(libc::ETIMEDOUT));
+    assert_eq!(shared.get(2), ROUNDS as u64, "waits that a stop ended");
+    assert_eq!(shared.get(3), 0, "the wake did not find the thread");
+    assert_eq!(shared.get(4), 1);
+}
+
+#[test]
+fn fr49_a_kick_before_a_thread_has_its_code_takes_it_to_the_kernel() {
+    let shared = Shared::new();
+    let status = in_child(|| {
+        // Where the thread is to run, and nothing is: its page comes with its first instruction.
+        const NOWHERE: u64 = CODE_AT + 0x1_0000;
+        let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096), false);
+        let channel = Channel::create(Channel::SPIN).unwrap();
+        // SAFETY: a new descriptor of the channel's file, which the kernel's end owns.
+        let kernel = unsafe {
+            let file = libc::fcntl(channel.handles()[0] as i32, libc::F_DUPFD_CLOEXEC, 100);
+            assert!(file >= 100);
+            Channel::open([file as usize, usize::MAX, usize::MAX], Channel::SPIN).unwrap()
+        };
+        trap::prepare(Setup {
+            list: List::first(),
+            host: HOST,
+            descriptors: table,
+            socket: -1,
+            report: 2,
+            memory: &NO_MEMORY,
+        })
+        .unwrap();
+        let kernel = std::thread::spawn(move || {
+            let Some(Request::Start { place }) = kernel.next() else {
+                panic!("the thread did not start");
+            };
+            // The thread is in its handler, which holds the signal off until it goes to its code.
+            // SAFETY: plain values; the thread is this process's.
+            let sent = unsafe {
+                libc::syscall(
+                    libc::SYS_tgkill,
+                    libc::getpid(),
+                    place as libc::pid_t,
+                    trap::kick_signal(),
+                )
+            };
+            assert_eq!(sent, 0);
+            let mut frame: Frame = [0; FRAME];
+            frame[FRAME_RIP] = NOWHERE;
+            frame[FRAME_RFLAGS] = 0x202;
+            kernel.reply(Reply::SetFrame(frame));
+            let said = kernel.next();
+            kernel.reply(Reply::End);
+            said
+        });
+        let after = trap::enter(channel, THREAD_HOST_AT);
+        let said = kernel.join().unwrap();
+        shared.set(0, (said == Some(Request::Stopped)) as u64);
+        shared.set(1, (after == trap::After::End) as u64);
+    });
+    assert_eq!(status, 0, "the process did not live through the kick");
+    assert_eq!(shared.get(0), 1, "the kernel did not hear that it stopped");
+    assert_eq!(shared.get(1), 1, "the thread did not end where it entered");
+}
+
+/// Memory whose changes cannot be applied without a fault, as with a mistake of the host's code.
+struct Faults;
+
+/// Where [`Faults`] reads, and nothing is.
+const NOTHING_AT: u64 = 0x1238;
+
+impl Memory for Faults {
+    fn apply(&self) -> bool {
+        // SAFETY: none: the read faults, which is what the test is about.
+        unsafe { (NOTHING_AT as *const u8).read_volatile() == 0 }
+    }
+    fn renew(&self, _changes_at: u64, _changes_pages: u64) -> bool {
+        false
+    }
+    fn word(&self, _address: u64, _op: u32, _operand: u32, _expected: u32) -> Option<u32> {
+        None
+    }
+    fn code(&self, _address: u64) -> Option<[u8; 2]> {
+        None
+    }
+    fn read_kernel(&self, _at: u64, _bytes: &mut [u8]) -> bool {
+        false
+    }
+    fn write_kernel(&self, _at: u64, _bytes: &[u8]) -> bool {
+        false
+    }
+}
+
+static FAULTS: Faults = Faults;
+
+#[test]
+fn nfr5_a_fault_in_the_handler_says_where_it_was() {
+    let mut pipe = [0i32; 2];
+    // SAFETY: `pipe` is two descriptors of this frame's.
+    assert_eq!(unsafe { libc::pipe(pipe.as_mut_ptr()) }, 0);
+    let [read, write] = pipe;
+    let status = in_child(|| {
+        let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096), false);
+        let channel = Channel::create(Channel::SPIN).unwrap();
+        // SAFETY: a new descriptor of the channel's file, which the kernel's end owns.
+        let kernel = unsafe {
+            let file = libc::fcntl(channel.handles()[0] as i32, libc::F_DUPFD_CLOEXEC, 100);
+            assert!(file >= 100);
+            Channel::open([file as usize, usize::MAX, usize::MAX], Channel::SPIN).unwrap()
+        };
+        trap::prepare(Setup {
+            list: List::first(),
+            host: HOST,
+            descriptors: table,
+            socket: -1,
+            report: write,
+            memory: &FAULTS,
+        })
+        .unwrap();
+        std::thread::spawn(move || {
+            kernel.next();
+            kernel.reply(Reply::Resume);
+            kernel.next()
+        });
+        trap::enter(channel, THREAD_HOST_AT);
+    });
+    let mut said = [0u8; 512];
+    // SAFETY: the descriptors are this test's, and `said` takes as many bytes as asked for.
+    let got = unsafe {
+        libc::close(write);
+        let got = libc::read(read, said.as_mut_ptr().cast(), said.len());
+        libc::close(read);
+        got
+    };
+    let said = String::from_utf8_lossy(&said[..usize::try_from(got).unwrap()]);
+    assert_eq!(status, 125, "{said}");
+    assert!(said.contains("signal 11"), "{said}");
+    assert!(
+        said.contains(&format!("for address {NOTHING_AT:#x}")),
+        "{said}"
+    );
 }

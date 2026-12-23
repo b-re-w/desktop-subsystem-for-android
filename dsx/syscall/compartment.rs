@@ -20,6 +20,8 @@ use std::sync::{MutexGuard, OnceLock};
 #[cfg(windows)]
 #[path = "compartment.mingw.rs"]
 mod host;
+#[cfg(windows)]
+pub(crate) use host::Partition;
 
 /// The host's part of a compartment, and of a thread: what its hypervisor holds.
 type HostCompartment = crate::partition::Compartment<host::Partition>;

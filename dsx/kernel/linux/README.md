@@ -52,6 +52,27 @@ programs are built for x86-64 Linux. The system call table and the headers under
 already. The other user API headers still come from the kernel's generic set, and several of
 those differ from x86-64's; each is to be replaced before any program runs.
 
+A program reads the time without a system call, through the vDSO every Linux puts into it (`vdso/`).
+It is the kernel's own generic one (`lib/vdso`), linked by itself, under the names the processor's
+Linux gives its functions. It reads one page that the kernel's timekeeping writes and every process
+maps to read only, and one of three things beside it:
+
+- the processor's counter, where the host vouches for it (`counter_frequency` in
+  `asm/host_table.h`). On Windows on x86-64 a compartment's counter is behind the host's by as
+  much as the processor says beside it (`TSC_AUX`), to within `counter_slack`, so the vDSO adds the
+  one and waits for the other before it gives the time, and nobody who reads after it sees an
+  earlier one. The kernel leaves the counter while the computer sleeps.
+- the host's own function, where the host's kernel runs the guest's code itself (`host_clock`,
+  Linux): the guest process moves the host's vDSO to the end of the host's pages (`mm/host.c`).
+  A host whose kernel seals its vDSO in place (`CONFIG_MSEAL_SYSTEM_MAPPINGS`) runs no guest process.
+- nothing, where neither holds (Windows on ARM64): the vDSO then makes the system call, save for
+  the clocks that need no counter.
+
+A time namespace has a page of its own before that one, as on any Linux. Its futexes are everyone's:
+where the host's kernel holds the queues, a wait until a time of the namespace comes to this kernel
+only to have that time made the host's (`kernel/pass_here.c`). On ARM64 a signal's
+handler that names no way back returns through the vDSO.
+
 It shows folders of the host as file systems (`fs/folder.c`): `mount -t hosted <name> <where>`
 mounts the folder the host process calls `<name>`. Each look at a file, each read and each
 list of names is a call to the host, which answers with its own file calls, so the host's cache

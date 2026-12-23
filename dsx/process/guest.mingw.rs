@@ -546,6 +546,7 @@ fn thread(
             // host's kernel carries out calls and holds descriptors of the guest's.
             Reply::Pass(_)
             | Reply::Host(_)
+            | Reply::Wait { .. }
             | Reply::TakeDescriptor { .. }
             | Reply::Narrow { .. } => {
                 return Err("the kernel asked a compartment's thread to pass a call".into())

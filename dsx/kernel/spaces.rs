@@ -13,6 +13,22 @@ use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
+/// The processor's own counter, which the kernel and the programs of a guest process both read.
+#[derive(Debug, Clone, Copy)]
+pub struct Counter {
+    /// How often it counts in a second.
+    pub frequency: u64,
+    /// How many counts a guest process's may be behind the kernel's.
+    pub slack: u64,
+    /// What a processor whose counter may be used says beside it: never 0, and nearly always
+    /// another number after a sleep of the computer.
+    pub epoch: fn() -> u32,
+    /// How long the computer slept since it started: another number after each sleep.
+    pub slept: fn() -> u64,
+    /// What the kernel's says now.
+    pub now: fn() -> u64,
+}
+
 /// What the kernel's host does for the address spaces of the guest's processes. The kernel
 /// calls it from its own thread, with a space named by the number [`Spaces::open`] gave.
 pub trait Spaces: Sync {
@@ -330,6 +346,21 @@ pub trait Spaces: Sync {
         NOT_SUPPORTED
     }
 
+    /// As [`Spaces::call_away`], for a call on a futex that the kernel took from the thread, in the
+    /// host's own queues, which hold every waiter. Its argument `place` is to point at the time
+    /// `until`, in seconds and nanoseconds, kept where the host has room for it; with `place` 6
+    /// the call has none. [`Spaces::take`] ends the wait, and the call has then failed with EINTR.
+    fn futex_away(
+        &self,
+        _thread: u64,
+        _number: u64,
+        _arguments: [u64; 6],
+        _place: u64,
+        _until: [u64; 2],
+    ) -> i64 {
+        NOT_SUPPORTED
+    }
+
     /// What the call that [`Spaces::call_away`] had guest thread `thread` make returned, as a
     /// raw system call returns it. Called once the thread asked.
     fn called(&self, _thread: u64) -> i64 {
@@ -371,11 +402,14 @@ pub trait Spaces: Sync {
 
     /// Guest thread `thread`, and with `all_threads` every thread of its process, sends the
     /// calls `narrowed` names, and with `all` every call, to the kernel from before it runs on.
+    /// With `monotonic` the thread, and never its process with it, also sends those that name a
+    /// time on the monotonic clock.
     fn pass_narrow(
         &self,
         _thread: u64,
         _narrowed: &[u64; NARROWED_WORDS],
         _all: bool,
+        _monotonic: bool,
         _all_threads: bool,
     ) {
     }
@@ -396,6 +430,20 @@ pub trait Spaces: Sync {
     /// As [`Spaces::host_pages`], for each thread of a guest process
     /// ([`Spaces::place_thread_host`]).
     fn host_thread_pages(&self) -> u64 {
+        0
+    }
+
+    /// The processor's counter as a guest process reads it, where the kernel's process can read
+    /// the same one: the guest's programs then read the time without the kernel. `None` where
+    /// they cannot.
+    fn counter(&self) -> Option<Counter> {
+        None
+    }
+
+    /// How many bytes before the end of [`Spaces::host_pages`] a guest process has the host's own
+    /// function for the time (`clock_gettime`), on a host whose kernel answers that call of a
+    /// guest thread itself ([`Spaces::passes`]). 0 where it has none.
+    fn host_clock(&self) -> u64 {
         0
     }
 

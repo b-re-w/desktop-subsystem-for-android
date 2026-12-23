@@ -17,6 +17,8 @@ extern unsigned long hosted_memory_base;
 #define PAGE_OFFSET		hosted_memory_base
 
 #define __pa(address)		((unsigned long)(address) - PAGE_OFFSET)
+/* The kernel's own data is in its memory too (kernel/vmlinux.lds.S). */
+#define __pa_symbol(symbol)	__pa(symbol)
 #define __va(physical)		((void *)((unsigned long)(physical) + PAGE_OFFSET))
 
 #define clear_page(page)	memset((page), 0, PAGE_SIZE)
