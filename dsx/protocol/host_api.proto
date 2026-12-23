@@ -3479,9 +3479,12 @@ message AppCapture {
 
 // Service to the window manager, in a TaskEvent: read the frame the window of `task_id` shows
 // from the task's buffer, and answer with AnswerCaptureFrame naming `capture_id`.
+// With `scale_only`, no frame is read: the answer gives only the scale the window shows the
+// task at, so an agent's input in window pixels maps to the task's without a picture.
 message CaptureFrame {
   int32 task_id = 1;
   uint64 capture_id = 2;
+  bool scale_only = 3;
 }
 
 // The window manager's answer to CaptureFrame: the app's content (without the band of a title
