@@ -73,6 +73,12 @@ pub(crate) mod debug;
 pub mod devices;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod ended;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[path = "errands.linux.rs"]
+pub mod errands;
 pub mod follower;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),

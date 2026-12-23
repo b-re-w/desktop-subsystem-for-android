@@ -1,0 +1,135 @@
+//! The instructions of a thread that makes the calls it is told to ([`super`]), on an ARM64
+//! processor. Those of x86-64 (`errands.linuxX64.rs`) say how; only the registers differ.
+
+// The page is in x19, the turn it saw last in w20, the pipe in x21. While it carries orders out,
+// x22 counts those left and x23 is at the next. The stack pointer is 0 all along: a thread that
+// comes back from a call with another one is new, and goes on at 7.
+std::arch::global_asm!(
+    ".pushsection .text.dsx_errands,\"ax\",@progbits",
+    ".globl dsx_errands",
+    ".hidden dsx_errands",
+    ".type dsx_errands, @function",
+    ".balign 4",
+    // void dsx_errands(page, turn, pipe)
+    "dsx_errands:",
+    "mov x19, x0",
+    "mov w20, w1",
+    "mov x21, x2",
+    "mov x9, #0",
+    "mov sp, x9",
+    "2:",
+    // Before the orders it stands for are read.
+    "ldar w9, [x19]",
+    "cmp w9, w20",
+    "b.ne 3f",
+    // futex(page, FUTEX_WAIT, turn, NULL)
+    "mov x8, #98",
+    "mov x0, x19",
+    "mov x1, #0",
+    "mov w2, w20",
+    "mov x3, #0",
+    "svc #0",
+    "b 2b",
+    "3:",
+    "mov w20, w9",
+    "ldr x22, [x19, #8]",
+    "add x23, x19, #64",
+    "4:",
+    "ldr x8, [x23]",
+    "ldp x0, x1, [x23, #8]",
+    "ldp x2, x3, [x23, #24]",
+    "ldp x4, x5, [x23, #40]",
+    "svc #0",
+    "mov x9, sp",
+    "cbnz x9, 7f",
+    "add x23, x23, #64",
+    "cmn x0, #4095",
+    "b.hs 5f",
+    "subs x22, x22, #1",
+    "b.ne 4b",
+    // The result as two lengths of 12 bits: an error, a small value, or 0 for a large one.
+    "5:",
+    "add x22, x0, #4096",
+    "lsr x9, x22, #24",
+    "cbz x9, 6f",
+    "mov x22, #0",
+    "6:",
+    "mov x8, #64",
+    "mov x0, x21",
+    "mov x1, x19",
+    "and x2, x22, #0xfff",
+    "add x2, x2, #1",
+    "svc #0",
+    "mov x8, #64",
+    "mov x0, x21",
+    "mov x1, x19",
+    "lsr x2, x22, #12",
+    "add x2, x2, #1",
+    "svc #0",
+    "b 2b",
+    // A new thread. It takes its filters one by one, and touches its stack only after.
+    "7:",
+    "add x24, x19, #4096",
+    "ldr x22, [x24]",
+    "add x23, x24, #16",
+    "8:",
+    "cbz x22, 9f",
+    // seccomp(SECCOMP_SET_MODE_FILTER, 0, program)
+    "mov x8, #277",
+    "mov x0, #1",
+    "mov x1, #0",
+    "mov x2, x23",
+    "svc #0",
+    "cbnz x0, 10f",
+    "add x23, x23, #16",
+    "sub x22, x22, #1",
+    "b 8b",
+    "9:",
+    "ldr x9, [x24, #8]",
+    "mov x0, sp",
+    "mov x29, #0",
+    "mov x30, #0",
+    "br x9",
+    // Without its filters it runs nothing: exit_group(125)
+    "10:",
+    "mov x8, #94",
+    "mov x0, #125",
+    "svc #0",
+    "udf #0",
+    ".size dsx_errands, . - dsx_errands",
+    ".popsection",
+);
+
+/// As the one of x86-64 (`errands.linuxX64.rs`).
+///
+/// # Safety
+///
+/// As there.
+pub(super) unsafe fn begin(flags: u64, page: u64, turn: u32, pipe: i32) -> i64 {
+    let made: i64;
+    // SAFETY: the caller's contract. The new thread has the caller's stack pointer until its
+    // first instructions put 0 there, and none of them uses it.
+    unsafe {
+        std::arch::asm!(
+            "svc #0",
+            "cbnz x0, 2f",
+            "mov x0, x9",
+            "mov x1, x10",
+            "mov x2, x11",
+            "b {errands}",
+            "2:",
+            errands = sym super::dsx_errands,
+            in("x8") libc::SYS_clone,
+            inlateout("x0") flags => made,
+            inlateout("x1") 0u64 => _,
+            inlateout("x2") 0u64 => _,
+            in("x3") 0u64,
+            in("x4") 0u64,
+            in("x9") page,
+            in("x10") u64::from(turn),
+            in("x11") pipe as u64,
+            options(nostack),
+        );
+    }
+    made
+}

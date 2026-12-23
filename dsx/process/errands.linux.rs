@@ -1,0 +1,375 @@
+//! Threads of a guest process that make calls to the host's kernel for the kernel's process, and
+//! nothing else.
+//!
+//! The guest's code runs in the same addresses as these threads, and may write whatever the
+//! process may write. So such a thread uses no memory it could write: it has no stack, holds off
+//! every signal, and keeps what it needs in registers, which no other thread reaches. The kernel's
+//! process writes what it is to do into a page that the guest process has mapped for reading alone,
+//! and the thread answers from its registers.
+//!
+//! - **An order** is a call's number and its six arguments. The kernel's process writes one or
+//!   several into the page, then counts the page's first word, the turn, up by one and wakes the
+//!   thread, which waits on that word. The thread carries them out in turn, up to the first that
+//!   fails.
+//! - **The answer** is what the last call it made returned. The thread says it with the lengths of
+//!   two writes to a pipe that keeps each write apart (`O_DIRECT`); the bytes themselves are the
+//!   page's, and mean nothing. So a result is in no memory between the call and the pipe. A value
+//!   of [`LARGE`] and more, which an address is, is only said to be one. The pipe ends with the
+//!   process, which the kernel's process hears at once instead of an answer.
+//! - **A new thread** of the guest is made by an order too (`clone` with a stack of its own). It
+//!   begins in the same instructions, and takes the filters that are written behind the page
+//!   ([`Errands::filters`]) before it touches its stack, so it runs nothing that the guest's code
+//!   could have written before it has them.
+//!
+//! What this rests on is that only these threads may map, unmap or protect memory, or end up with
+//! more of a descriptor table than they were given: the filter of the guest's threads
+//! ([`dsx_syscall::pass`]) says which calls those may make.
+
+#[cfg(target_arch = "aarch64")]
+#[path = "errands.linuxArm64.rs"]
+mod steps;
+#[cfg(target_arch = "x86_64")]
+#[path = "errands.linuxX64.rs"]
+mod steps;
+
+use dsx_syscall::pass::Instruction;
+use std::io::{Error, ErrorKind, Result};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard};
+
+const PAGE: usize = 4096;
+
+/// The pages a thread reads: the orders, then the new threads' filters.
+pub const PAGES_LEN: usize = 4 * PAGE;
+
+/// Where the parts of the pages are: the turn, how many orders there are, and the orders, each in
+/// 64 bytes.
+const TURN: usize = 0;
+const COUNT: usize = 8;
+const ORDERS: usize = 64;
+const ORDER: usize = 64;
+/// How many orders the page holds.
+pub const ORDERS_MOST: usize = (PAGE - ORDERS) / ORDER;
+
+/// Where what a new thread needs is: how many filters, where it goes on, for each filter what
+/// seccomp() is told of it (`struct sock_fprog`), and the filters themselves.
+const FILTERS: usize = PAGE;
+const ENTRY: usize = PAGE + 8;
+const PROGRAMS: usize = PAGE + 16;
+/// The most filters a new thread takes.
+pub const FILTERS_MOST: usize = 4;
+const INSTRUCTIONS: usize = PROGRAMS + FILTERS_MOST * PROGRAM;
+const PROGRAM: usize = 16;
+
+/// The first result that is only said to be large: two lengths of 12 bits, less the errors.
+pub const LARGE: u64 = (1 << 24) - PAGE as u64;
+
+/// What a new thread's code is called with: the top of its stack.
+pub type Begins = unsafe extern "C" fn(stack: u64) -> !;
+
+extern "C" {
+    /// The instructions of such a thread, each processor's in its own file.
+    fn dsx_errands(page: u64, turn: u32, pipe: u64) -> !;
+}
+
+fn checked(value: libc::c_long) -> Result<libc::c_long> {
+    if value < 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok(value)
+}
+
+fn owned(made: libc::c_long) -> Result<OwnedFd> {
+    let made = checked(made)?;
+    // SAFETY: made by the call whose result this is, and the caller's own.
+    Ok(unsafe { OwnedFd::from_raw_fd(made as RawFd) })
+}
+
+/// What a guest process is given for one such thread.
+pub struct Theirs {
+    /// The file of the pages.
+    pub pages: OwnedFd,
+    /// The end of the pipe the thread writes.
+    pub answers: OwnedFd,
+}
+
+/// One such thread, from the side of the kernel's process.
+pub struct Errands {
+    view: *mut u8,
+    _file: OwnedFd,
+    answers: OwnedFd,
+    /// Orders written and not told yet.
+    waiting: Mutex<usize>,
+}
+
+// SAFETY: the view stays mapped for as long as the value lives, and is only written under the
+// lock.
+unsafe impl Send for Errands {}
+// SAFETY: as above.
+unsafe impl Sync for Errands {}
+
+impl Errands {
+    /// A thread's pages and its pipe, and what the process is given of them. The process starts the
+    /// thread ([`begin`]) or becomes it ([`become_one`]).
+    pub fn new() -> Result<(Self, Theirs)> {
+        // SAFETY: the name ends in a zero byte; the flags are plain values.
+        let file = owned(
+            unsafe { libc::memfd_create(c"errands".as_ptr(), libc::MFD_CLOEXEC) } as libc::c_long,
+        )?;
+        // SAFETY: the descriptor is open.
+        checked(
+            unsafe { libc::ftruncate(file.as_raw_fd(), PAGES_LEN as libc::off_t) } as libc::c_long,
+        )?;
+        let mut ends = [0; 2];
+        // SAFETY: `ends` has room for the two descriptors.
+        checked(
+            unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_DIRECT) }
+                as libc::c_long,
+        )?;
+        // SAFETY: made just now, and this function's own.
+        let (answers, theirs) =
+            unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+        // SAFETY: a new shared mapping of the file, wherever the host chooses.
+        let view = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                PAGES_LEN,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        if view == libc::MAP_FAILED {
+            return Err(Error::last_os_error());
+        }
+        let theirs = Theirs {
+            pages: file.try_clone()?,
+            answers: theirs,
+        };
+        let errands = Self {
+            view: view.cast(),
+            _file: file,
+            answers,
+            waiting: Mutex::new(0),
+        };
+        Ok((errands, theirs))
+    }
+
+    fn waiting(&self) -> MutexGuard<'_, usize> {
+        self.waiting.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    fn put(&self, at: usize, value: u64) {
+        assert!(at % 8 == 0 && at + 8 <= PAGES_LEN);
+        // SAFETY: inside the view, aligned; the other side reads it only once it is told.
+        unsafe { self.view.add(at).cast::<u64>().write_volatile(value) };
+    }
+
+    fn order(&self, waiting: &mut usize, number: libc::c_long, arguments: [u64; 6]) {
+        let at = ORDERS + *waiting * ORDER;
+        self.put(at, number as u64);
+        for (index, argument) in arguments.into_iter().enumerate() {
+            self.put(at + 8 + index * 8, argument);
+        }
+        *waiting += 1;
+    }
+
+    /// Has the thread carry out the orders that wait and returns what the last it made returned.
+    fn tell(&self, waiting: &mut usize) -> Result<u64> {
+        let count = std::mem::take(waiting);
+        if count == 0 {
+            return Ok(0);
+        }
+        self.put(COUNT, count as u64);
+        // SAFETY: the word is the view's, and only this side writes it.
+        let turn = unsafe { &*self.view.add(TURN).cast::<AtomicU32>() };
+        turn.fetch_add(1, Ordering::Release);
+        // The shared kind: two processes map the word.
+        // SAFETY: the word is mapped for as long as `self` lives; the call only wakes.
+        unsafe {
+            libc::syscall(
+                libc::SYS_futex,
+                turn.as_ptr(),
+                libc::FUTEX_WAKE,
+                1,
+                std::ptr::null::<libc::timespec>(),
+            )
+        };
+        let (low, high) = (self.length()?, self.length()?);
+        match low | high << 12 {
+            0 => Ok(LARGE),
+            error @ 1..=4095 => Err(Error::from_raw_os_error(4096 - error as i32)),
+            value => Ok(value - 4096),
+        }
+    }
+
+    /// One length the thread said, less the byte that every write has.
+    fn length(&self) -> Result<u64> {
+        let mut bytes = [std::mem::MaybeUninit::<u8>::uninit(); PAGE];
+        loop {
+            // SAFETY: room for as many bytes as said, which nothing reads.
+            let read = unsafe {
+                libc::read(
+                    self.answers.as_raw_fd(),
+                    bytes.as_mut_ptr().cast(),
+                    bytes.len(),
+                )
+            };
+            match read {
+                1.. => return Ok(read as u64 - 1),
+                0 => return Err(ErrorKind::BrokenPipe.into()),
+                _ => {
+                    let error = Error::last_os_error();
+                    if error.kind() != ErrorKind::Interrupted {
+                        return Err(error);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Has the thread make this call, after those that wait, and returns what it returned:
+    /// [`LARGE`] for that and more. When one that waited failed, this one is not made, and the
+    /// error is that one's.
+    pub fn call(&self, number: libc::c_long, arguments: [u64; 6]) -> Result<u64> {
+        let mut waiting = self.waiting();
+        self.order(&mut waiting, number, arguments);
+        self.tell(&mut waiting)
+    }
+
+    /// Has the thread make this call before the next one that is asked for with
+    /// [`Errands::call`], or by [`Errands::done`]. An error here is one of those that waited, for
+    /// which there was no room any more.
+    pub fn later(&self, number: libc::c_long, arguments: [u64; 6]) -> Result<()> {
+        let mut waiting = self.waiting();
+        self.order(&mut waiting, number, arguments);
+        if *waiting == ORDERS_MOST {
+            self.tell(&mut waiting)?;
+        }
+        Ok(())
+    }
+
+    /// Has the thread make every call that waits.
+    pub fn done(&self) -> Result<()> {
+        self.tell(&mut self.waiting()).map(|_| ())
+    }
+
+    /// Has every thread that an order makes from now on take `programs`, one after the other,
+    /// before it does anything else. None may be on its way to its filters meanwhile. `pages_at`
+    /// is where the process has the pages.
+    pub fn filters(&self, programs: &[&[Instruction]], pages_at: u64) -> Result<()> {
+        let _still = self.waiting();
+        let whole: usize = programs.iter().map(|program| size_of_val(*program)).sum();
+        if programs.len() > FILTERS_MOST || INSTRUCTIONS + whole > PAGES_LEN {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let mut at = INSTRUCTIONS;
+        for (index, program) in programs.iter().enumerate() {
+            let len = u16::try_from(program.len()).map_err(|_| ErrorKind::InvalidInput)?;
+            self.put(PROGRAMS + index * PROGRAM, u64::from(len));
+            self.put(PROGRAMS + index * PROGRAM + 8, pages_at + at as u64);
+            // SAFETY: the room was checked above, and an instruction is plain values.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    program.as_ptr().cast::<u8>(),
+                    self.view.add(at),
+                    size_of_val(*program),
+                );
+            }
+            at += size_of_val(*program);
+        }
+        self.put(FILTERS, programs.len() as u64);
+        Ok(())
+    }
+}
+
+impl Drop for Errands {
+    fn drop(&mut self) {
+        // SAFETY: the view is this value's own mapping.
+        unsafe { libc::munmap(self.view.cast(), PAGES_LEN) };
+    }
+}
+
+/// Maps the pages of `pages` at `place` of this process for reading alone, with `begins` as where
+/// the threads go on that an order makes. In the guest process, before any of the guest's code
+/// runs; the descriptor is closed then too.
+///
+/// # Safety
+///
+/// The [`PAGES_LEN`] bytes from `place` are the caller's to replace.
+pub unsafe fn map(pages: &OwnedFd, place: u64, begins: Begins) -> Result<()> {
+    let entry = (begins as usize as u64).to_ne_bytes();
+    // SAFETY: the bytes live for the call.
+    let wrote = checked(unsafe {
+        libc::pwrite(
+            pages.as_raw_fd(),
+            entry.as_ptr().cast(),
+            entry.len(),
+            ENTRY as libc::off_t,
+        )
+    } as libc::c_long)?;
+    if wrote != entry.len() as libc::c_long {
+        return Err(ErrorKind::WriteZero.into());
+    }
+    // SAFETY: the caller's contract.
+    let view = unsafe {
+        libc::mmap(
+            place as *mut libc::c_void,
+            PAGES_LEN,
+            libc::PROT_READ,
+            libc::MAP_SHARED | libc::MAP_FIXED,
+            pages.as_raw_fd(),
+            0,
+        )
+    };
+    if view == libc::MAP_FAILED {
+        return Err(Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Holds off every signal of the calling thread, and of the threads it makes from then on. The mask
+/// it had.
+pub fn hold_signals() -> libc::sigset_t {
+    // SAFETY: both sets are this function's own, and any bytes are a set.
+    unsafe {
+        let (mut all, mut had) = (std::mem::zeroed(), std::mem::zeroed());
+        libc::sigfillset(&mut all);
+        libc::pthread_sigmask(libc::SIG_SETMASK, &all, &mut had);
+        had
+    }
+}
+
+/// Starts a thread of this process that carries out the orders in the pages at `page` and answers
+/// over `answers`, and has a descriptor table of its own, which begins as a copy of the caller's.
+/// Its id.
+///
+/// # Safety
+///
+/// Every signal is held off ([`hold_signals`]). The pages are mapped there ([`map`]) and the
+/// descriptor is open in its table for as long as the thread runs.
+pub unsafe fn begin(page: u64, answers: RawFd) -> Result<libc::pid_t> {
+    let flags = libc::CLONE_VM
+        | libc::CLONE_FS
+        | libc::CLONE_SIGHAND
+        | libc::CLONE_THREAD
+        | libc::CLONE_SYSVSEM;
+    // SAFETY: the caller's contract. The first order is turn 1.
+    let made = unsafe { steps::begin(flags as u64, page, 0, answers) };
+    if made < 0 {
+        return Err(Error::from_raw_os_error(-made as i32));
+    }
+    Ok(made as libc::pid_t)
+}
+
+/// The calling thread carries out the orders in the pages at `page` from now on.
+///
+/// # Safety
+///
+/// As [`begin`], and nothing waits for the thread to come back.
+pub unsafe fn become_one(page: u64, answers: RawFd) -> ! {
+    // SAFETY: the caller's contract.
+    unsafe { dsx_errands(page, 0, answers as u64) }
+}
