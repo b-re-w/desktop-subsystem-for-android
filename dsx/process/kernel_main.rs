@@ -5,7 +5,7 @@
 //! [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... [--memory <MiB>]
 //! [--power-button] [--orders] [--first-files <archive>] [<the devices' names>]...
 //! [--disk-key <disk>]... <kernel image> [command line]`. The process ends with the code the kernel
-//! halted with, or with 3 when its code faulted, after saying where. Each subsystem ships this program under its
+//! halted with, or with another of [`code`]'s after saying why. Each subsystem ships this program under its
 //! own name ([`crate::programs::kernel`]).
 //!
 //! `--guest-program` names the program of a guest process, which the kernel starts for each of
@@ -77,7 +77,7 @@
 mod host;
 
 use crate::devices::{self, Names};
-use crate::orders::Order;
+use crate::orders::{code, Order};
 use crate::programs::Kernel;
 use dsx_kernel::links::{Keeper, Program};
 use dsx_kernel::start::EVERY_DRIVE;
@@ -430,7 +430,7 @@ fn take_orders(guests: &crate::guests::Guests) {
 /// The whole life of the kernel's process that `program` names.
 pub fn run(program: &Kernel<'_>) -> ExitCode {
     use crate::guests::Guests;
-    use dsx_kernel::start::{run_image, Connect, Ended, Options};
+    use dsx_kernel::start::{run_image, Connect, Ended, Options, StartError};
     use std::io::Write;
 
     let given: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -443,13 +443,13 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
     host::prepare();
     let Some(command) = Command::parse(given) else {
         eprintln!("{}", usage(program.name));
-        return ExitCode::from(2);
+        return ExitCode::from(code::NOT_RUN);
     };
     let guest_program = match command.guest_program(program) {
         Ok(path) => path,
         Err(why) => {
             eprintln!("this program cannot find itself: {why}");
-            return ExitCode::from(2);
+            return ExitCode::from(code::NOT_RUN);
         }
     };
     let Command {
@@ -502,7 +502,7 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
             Ok(code) => ExitCode::from(code as u8),
             Err(why) => {
                 eprintln!("the kernel could not be run in the container: {why}");
-                ExitCode::from(2)
+                ExitCode::from(code::NOT_RUN)
             }
         };
     }
@@ -521,7 +521,7 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         (Ok(file), Ok(files)) => (file, files),
         (Err(why), _) | (_, Err(why)) => {
             eprintln!("{why}");
-            return ExitCode::from(2);
+            return ExitCode::from(code::NOT_RUN);
         }
     };
     // The keys come first on the input, before anything typed for the console.
@@ -530,7 +530,7 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         let mut key = [0u8; dsx_kernel::start::DISK_KEY];
         if let Err(why) = std::io::stdin().lock().read_exact(&mut key) {
             eprintln!("the key of the disk {disk} did not come on the input: {why}");
-            return ExitCode::from(2);
+            return ExitCode::from(code::NOT_RUN);
         }
         dsx_kernel::start::give_disk_key(disk, key);
         key.fill(0);
@@ -555,7 +555,7 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         // Its other processors may wait for ever for the one that is gone.
         on_fault: Some(|fault| {
             eprintln!("{fault}");
-            std::process::exit(3)
+            std::process::exit(code::FAULTED.into())
         }),
     };
     // Each piece is written through at once, so what the kernel said last is not lost if it
@@ -599,11 +599,14 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         Ok(Ended::Halted(code)) => ExitCode::from(code as u8),
         Ok(Ended::Faulted(fault)) => {
             eprintln!("{fault}");
-            ExitCode::from(3)
+            ExitCode::from(code::FAULTED)
         }
         Err(why) => {
             eprintln!("{why}");
-            ExitCode::from(2)
+            ExitCode::from(match why {
+                StartError::Image(_) => code::UNUSABLE,
+                _ => code::NOT_RUN,
+            })
         }
     }
 }

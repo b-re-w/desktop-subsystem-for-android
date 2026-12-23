@@ -9,6 +9,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use dsx_process::orders::code;
+
 use crate::boot_signs::{explain_unfinished_boot, explain_unreachable_agent, BootSigns, BootWords};
 use crate::console_record::ConsoleLog;
 use crate::guest_crash::ConsoleWatch;
@@ -140,12 +142,29 @@ impl KernelRecord {
             .or_else(|| self.running()?.console().crash.report())
     }
 
-    /// The side the boot failed on: the image's once its kernel's program was started.
+    /// The side the boot failed on.
+    ///
+    /// The host's, when the kernel's program was never started, when it could not run the kernel
+    /// on this computer, when something of the host ended it (it was killed, or its own code
+    /// failed), and when the kernel printed nothing: the same image starts once the host works.
+    /// Otherwise the kernel ran, and ended itself or never got ready: the image may be to blame.
     pub fn failure_side(&self) -> FailureSide {
-        match self.running() {
-            Some(_) => FailureSide::Guest,
-            None => FailureSide::Host,
+        let Some(run) = self.running() else {
+            return FailureSide::Host;
+        };
+        let ended = run.end.code();
+        if matches!(ended, Some(Ok(ended)) if ended == u32::from(code::UNUSABLE)) {
+            return FailureSide::Guest;
         }
+        let host_ended_it = match ended {
+            None => false,
+            Some(Ok(ended)) => !code::KERNELS_OWN.map(u32::from).contains(&ended),
+            Some(Err(_)) => true,
+        };
+        FailureSide::from_ended_vm(
+            host_ended_it,
+            Some(run.console().log.signs().kernel_entered),
+        )
     }
 
     /// What the console and Android's log have shown of the boot that runs.
@@ -210,6 +229,50 @@ mod tests {
     }
 
     #[test]
+    fn fr14_nfr5_a_kernel_the_host_ended_is_the_hosts_failure_not_the_images() {
+        // Killed (Task Manager ends a program with 1), ended by a signal, failed in the host's own
+        // code, or its end cannot be read.
+        for ended in [
+            Ok(1),
+            Ok(137),
+            Ok(0xC000_0005),
+            Ok(code::NOT_RUN.into()),
+            Err("no such process".to_owned()),
+        ] {
+            let (record, run, _folder) = started();
+            run.printed(ENTERED);
+            assert_eq!(record.failure_side(), FailureSide::Guest);
+            run.ended(ended.clone());
+            assert_eq!(record.failure_side(), FailureSide::Host, "{ended:?}");
+        }
+        // The kernel halted, panicked, or its code faulted.
+        for ended in code::KERNELS_OWN {
+            let (record, run, _folder) = started();
+            run.printed(ENTERED);
+            run.ended(Ok(ended.into()));
+            assert_eq!(record.failure_side(), FailureSide::Guest, "{ended}");
+        }
+    }
+
+    #[test]
+    fn fr14_a_kernel_that_never_said_a_word_is_the_hosts_failure() {
+        let mut record = KernelRecord::new(WORDS);
+        record.starting();
+        assert_eq!(record.failure_side(), FailureSide::Host, "never started");
+        let (record, run, _folder) = started();
+        assert_eq!(record.failure_side(), FailureSide::Host);
+        // The program that runs it may have said something of the host's.
+        run.printed(b"the camera cannot be opened\n");
+        assert_eq!(record.failure_side(), FailureSide::Host);
+        run.printed(ENTERED);
+        assert_eq!(record.failure_side(), FailureSide::Guest);
+        // A kernel no host can run is the image's, though it says nothing.
+        let (record, run, _folder) = started();
+        run.ended(Ok(code::UNUSABLE.into()));
+        assert_eq!(record.failure_side(), FailureSide::Guest);
+    }
+
+    #[test]
     fn fr2_a_late_boot_is_explained_from_the_console_and_androids_log() {
         let (mut record, run, _folder) = started();
         run.printed(ENTERED);
@@ -233,7 +296,7 @@ mod tests {
     fn nfr5_a_crashed_kernels_console_is_kept_past_its_end() {
         let (mut record, run, _folder) = started();
         run.printed(b"[    1.0] Kernel panic - not syncing: Attempted to kill init!\n");
-        run.ended(Ok(2));
+        run.ended(Ok(code::PANICKED.into()));
         record.stopped();
         assert!(record.crash_console().unwrap().contains("Kernel panic"));
         assert!(record.diagnostics().unwrap().contains("Kernel panic"));

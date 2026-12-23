@@ -228,6 +228,11 @@ impl KernelEnd {
         end.code.is_some()
     }
 
+    /// The code the kernel's process ended with, or why that is not known, once it has.
+    pub fn code(&self) -> Option<Result<u32, String>> {
+        self.lock().code.clone()
+    }
+
     /// How the kernel ended by itself, once it has.
     pub fn exited(&self) -> Option<String> {
         Some(match self.lock().code.as_ref()? {

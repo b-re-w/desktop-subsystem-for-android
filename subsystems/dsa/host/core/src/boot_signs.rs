@@ -19,7 +19,13 @@ pub struct BootSigns {
     pub denied_domain: Option<String>,
     /// Lines where the hwcomposer could not reach the host's renderer.
     pub renderer_unreachable: u64,
+    /// Whether the kernel itself has run, where it is a program of the host: its first words
+    /// (`arch/hosted/kernel/setup.c`) are not those of the program that runs it.
+    pub kernel_entered: bool,
 }
+
+/// The first words of a kernel that is a program of the host.
+const KERNEL_ENTERED: &str = "hosted: the kernel is in the host process";
 
 impl BootSigns {
     /// Whether the agent was refused the channel for running as `priv_app`, which is what the
@@ -33,6 +39,7 @@ impl BootSigns {
     pub fn merge(&mut self, other: &BootSigns) {
         self.channel_denials += other.channel_denials;
         self.renderer_unreachable += other.renderer_unreachable;
+        self.kernel_entered |= other.kernel_entered;
         if other.denied_domain.is_some() {
             self.denied_domain = other.denied_domain.clone();
         }
@@ -57,6 +64,8 @@ impl BootSigns {
             }
         } else if line.contains("cannot reach the host renderer") {
             self.renderer_unreachable += 1;
+        } else if line.contains(KERNEL_ENTERED) {
+            self.kernel_entered = true;
         }
     }
 }
