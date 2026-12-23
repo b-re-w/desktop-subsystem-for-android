@@ -185,6 +185,9 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   click's ripple started 100 ms late. A touch that becomes a scroll now shows the row pressed
   until it moves past the touch slop. `make-image.py` builds the overlay with aapt2 from the
   Android SDK (`--aapt2`, or found under `ANDROID_HOME`) against the image's own framework.
+  The overlay also turns off the fade of the screen as it goes off
+  (`config_displayColorFadeDisabled`): Android keeps a picture of the whole guest display for it,
+  65 MiB at 4097 by 4097 pixels, and no host shows that display.
 - A second static overlay (`/vendor/overlay/DsaSettingsOverlay.apk`) replaces Settings'
   toolbar back icon (`settingslib_expressive_icon_back`). SettingsLib draws its 40 dp circle
   16 dp into the 56 dp button, so the circle's centre is 8 dp right of the button's. The

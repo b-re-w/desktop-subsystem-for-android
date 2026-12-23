@@ -6339,9 +6339,17 @@ ADAPTIVE_BRIGHTNESS = "config_automatic_brightness_available"
 # upside down. Without auto-rotation the window manager neither listens to the accelerometer
 # for the display nor offers the switch in Settings, whatever the user's setting says.
 AUTO_ROTATION = "config_supportAutoRotation"
+# The screen goes off without the fade. For it Android takes a picture of the whole display and
+# keeps it in graphics memory: 65 MiB on a guest display of 4097 by 4097 pixels, which it held while
+# the guest was at rest, after several seconds of taking it. No host shows the guest's display as
+# a whole, only its tasks in their windows, so nobody ever saw the fade. The display power
+# controller of Android 16 and 17 is all that reads this: it makes no fade then, and turns the
+# screen off at once. Android 16's also sets a new brightness without steps, which no host shows.
+NO_SCREEN_OFF_FADE = "config_displayColorFadeDisabled"
 FRAMEWORK_OVERLAY_BOOLEANS = {
     ADAPTIVE_BRIGHTNESS: False,
     AUTO_ROTATION: False,
+    NO_SCREEN_OFF_FADE: True,
     "config_appCompatUserAppAspectRatioSettingsIsEnabled": True,
     "config_checkWallpaperAtBoot": False,
     "config_enableNetworkLocationOverlay": False,
