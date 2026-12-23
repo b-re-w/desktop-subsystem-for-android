@@ -33,7 +33,7 @@
 
 pub mod backup_folder;
 #[cfg(unix)]
-pub mod fd_frames;
+pub use dsa_transport::fd_frames;
 #[cfg(unix)]
 pub mod graphics_memory_link;
 #[cfg(unix)]
