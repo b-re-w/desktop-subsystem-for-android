@@ -442,6 +442,12 @@ pub fn ask_freeze(freeze: bool) {
 }
 
 kernel_abi! {
+fn processor_group(processor: u32) -> u32 {
+    crate::processors::group_of(&crate::processors::groups(), processor as usize)
+}
+}
+
+kernel_abi! {
 fn frozen() -> u64 {
     u64::from(FROZEN.load(Ordering::Acquire))
 }

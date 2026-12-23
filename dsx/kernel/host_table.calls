@@ -748,3 +748,6 @@ call page_owners_free(at: u64, length: u64)
 /// why it closed.
 call memory_room(length: u64) -> u64
 call memory_ended(pid: u64, adj: i64, name: text, length: u64)
+/// The number of the host's group of processors that the kernel's processor `processor` runs in, below
+/// 65536: 0 for each where the host puts its processors in no groups.
+call processor_group(processor: u32) -> u32

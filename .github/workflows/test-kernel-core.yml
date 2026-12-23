@@ -1416,6 +1416,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # The processors of one group of the host share a cache, which worker threads are kept by.
+          if ! grep -a "hosted_groups: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the processors do not share caches as the host groups them" >&2
+            grep -a "hosted_groups" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # A page table that became empty goes back while its process runs.
           if ! grep -a "hosted_table: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "an empty page table stayed, or its memory did not go back" >&2

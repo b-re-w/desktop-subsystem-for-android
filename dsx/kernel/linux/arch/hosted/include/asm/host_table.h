@@ -917,6 +917,11 @@ struct hosted_host {
 	 */
 	unsigned long (*memory_room)(unsigned long length);
 	void (*memory_ended)(unsigned long pid, long adj, const char *name, unsigned long length);
+	/*
+	 * The number of the host's group of processors that the kernel's processor `processor` runs in, below
+	 * 65536: 0 for each where the host puts its processors in no groups.
+	 */
+	unsigned int (*processor_group)(unsigned int processor);
 };
 
 #endif
