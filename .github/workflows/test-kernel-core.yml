@@ -278,6 +278,7 @@ jobs:
             echo "the kernel did not start with the two processors it was told to have" >&2
             exit 1
           fi
+          bash ../.github/scripts/kernel/astray.sh "timeout 120" target/debug/examples/enter "$DSX_KERNEL_OUT/vmlinux"
 
       # The same kernel with nothing said starts its own /init. The example runs no guest
       # process, so what is required is that the kernel gets to starting it; the rest is shown,
@@ -802,7 +803,7 @@ jobs:
           # And the disk it mounts, which the kernel finds in that folder.
           cp ../.scratch/kernel-core/out-arm64/disk.erofs "$RUNNER_TEMP/shared/"
           # And one it writes, which is empty.
-          head -c 16384 /dev/zero > "$RUNNER_TEMP/shared/spare.img"
+          head -c 4194304 /dev/zero > "$RUNNER_TEMP/shared/spare.img"
           # And the ext4 of the guest's data, whose files hold their bytes in the folder
           # "contents". The run in the container below finds what this one synced there.
           cp ../.scratch/kernel-core/out-arm64/data.img "$RUNNER_TEMP/shared/"
@@ -1123,6 +1124,7 @@ jobs:
             echo "the kernel did not start with the two processors it was told to have" >&2
             exit 1
           fi
+          bash ../.github/scripts/kernel/astray.sh "../.github/scripts/kernel/timed.sh 120" target/debug/examples/enter.exe ../.scratch/kernel-core/out/vmlinux
 
       # The host's service runs as SYSTEM, and starts the kernel as the user whose guest it is.
       - name: Start a program in the container as another user
@@ -1194,7 +1196,7 @@ jobs:
           # And the disk it mounts, which the kernel finds in that folder.
           cp ../.scratch/kernel-core/out/disk.erofs "$RUNNER_TEMP/shared/"
           # And one it writes, which is empty.
-          head -c 16384 /dev/zero > "$RUNNER_TEMP/shared/spare.img"
+          head -c 4194304 /dev/zero > "$RUNNER_TEMP/shared/spare.img"
           # And the ext4 of the guest's data, whose files hold their bytes in the folder
           # "contents". The run in the container below finds what this one synced there.
           cp ../.scratch/kernel-core/out/data.img "$RUNNER_TEMP/shared/"

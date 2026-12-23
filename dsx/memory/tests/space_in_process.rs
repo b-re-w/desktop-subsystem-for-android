@@ -409,6 +409,41 @@ fn fr49_a_dropped_page_goes_and_comes_back_as_zeros() {
     assert_eq!(read(g.at + PAGE), page(0));
 }
 
+/// The kernel made a copy for the process and did not map it after all, as the first page of its
+/// own the process ever had. It goes with the drop, and with the program, and the next page
+/// there is zeros.
+#[test]
+fn fr49_a_page_of_its_own_that_was_never_mapped_goes_too() {
+    for next_program in [false, true] {
+        let mut g = guest();
+        let room = g.space.room();
+        g.pool.write(9 * PAGE, &page(5)).unwrap();
+        g.space
+            .apply([Change::Home {
+                guest: 0,
+                pages: 1,
+                at: 9 * PAGE,
+                own: 9 * PAGE,
+            }])
+            .unwrap();
+        assert_eq!(read(room.shelf(9 * PAGE)), page(5));
+        if next_program {
+            g.space.clear().unwrap();
+        } else {
+            g.space
+                .apply([Change::Drop {
+                    pages: 1,
+                    at: 9 * PAGE,
+                    own: 9 * PAGE,
+                }])
+                .unwrap();
+        }
+        assert!(peek(room.shelf(9 * PAGE)).is_err());
+        g.space.apply([own(g.at, 1, 9 * PAGE)]).unwrap();
+        assert_eq!(read(g.at), page(0));
+    }
+}
+
 #[test]
 fn fr49_a_page_of_its_own_mapped_at_two_addresses_is_one_page() {
     let mut g = guest();

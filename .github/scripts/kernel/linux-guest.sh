@@ -69,7 +69,7 @@ folder() {
   mkdir -p "$1/inner" "$1/contents"
   printf 'from the host\n' > "$1/word.txt"
   cp "$out/disk.erofs" "$out/data.img" "$1/"
-  head -c 16384 /dev/zero > "$1/spare.img"
+  head -c 4194304 /dev/zero > "$1/spare.img"
 }
 
 # The program reads a line from its console, after the key of the data's disk.

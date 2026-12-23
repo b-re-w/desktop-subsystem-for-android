@@ -127,6 +127,12 @@ first)
     echo "what the program wrote to a disk is not in the host's file" >&2
     exit 1
   fi
+  # So are its large writes, each word where it belongs.
+  if ! grep -q "init: large writes to a disk are where they belong in the host's file" "$said"; then
+    echo "the program's large writes to a disk are not where they belong" >&2
+    exit 1
+  fi
+  bash "$(dirname "$0")/disk-words.sh" "$shared/spare.img" 131072 4194304
   # And one it wrote as memory.
   if [ "$(cat "$shared/mapped.txt")" != "From the host" ]; then
     echo "the file the program mapped is not in the host's folder as it wrote it" >&2
