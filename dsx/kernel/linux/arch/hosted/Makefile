@@ -21,13 +21,13 @@ ifdef CONFIG_HOSTED_WASM
 # WebAssembly keeps the addresses of its calls and its local values out of memory, so nothing
 # above applies. Memory is shared with the Workers of other processors and of the host, which
 # needs its atomic operations, and copies are its own instruction for them. What the compiler has
-# no WebAssembly for, asm/compiler_wasm.h gives before any header asks.
+# no WebAssembly for, asm/compiler_wasm.h gives before any header asks. That it is the WebAssembly of
+# 64 bits is in the compiler's target, and the linker is told.
 #
 # The module is linked by dsx/kernel/linux/wasm/link.py, which passes on LDFLAGS_vmlinux's --wrap
 # options below and nothing else of them.
-KBUILD_CFLAGS += -mwasm64 -matomics -mbulk-memory -mmutable-globals -msign-ext
+KBUILD_CFLAGS += -matomics -mbulk-memory -mmutable-globals -msign-ext
 KBUILD_CFLAGS += -include $(srctree)/arch/hosted/include/asm/compiler_wasm.h
-KBUILD_AFLAGS += -mwasm64
 KBUILD_LDFLAGS += -mwasm64
 LDFLAGS_vmlinux :=
 else

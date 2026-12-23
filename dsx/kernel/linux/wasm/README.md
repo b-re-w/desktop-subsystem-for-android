@@ -12,13 +12,14 @@ or later, Binaryen and python3, and makes `vmlinux.wasm`.
   a stack trace, vmalloc without mappings, and the host's table made of the module's imports.
 - `wasm.config` turns off what WebAssembly has no way to do, each with its reason.
 - `link.py` does what a linker script does for other hosts. LLVM's linker for WebAssembly reads none.
-- The patches change two files of the kernel where the architecture cannot reach. Both change
+- The patches change three files of the kernel where the architecture cannot reach. They change
   nothing for other hosts.
 
 | Patch | What it changes |
 |---|---|
 | `0001` | `mm/Makefile`: `mm/vmalloc.c` is left out, and `arch/hosted/mm/vmalloc_wasm.c` has its calls. |
 | `0002` | `usr/initramfs_data.S`: the first files are put into the kernel in the words of WebAssembly's assembler. |
+| `0003` | `scripts/mod/Makefile`: the kernel's programs for modules are built although the compiler's objects are not ELF. |
 
 They apply to the revision in `../revision`.
 
