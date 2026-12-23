@@ -501,10 +501,20 @@ impl Channel {
             Request::Word(None) => self.put(NO_WORD, &[]),
             Request::Done(result) => self.put(DONE, &[*result]),
         }
+        // The mark of the reply this thread had last, which nobody changes until it asks. It is
+        // taken before the request can be seen: once it is, the kernel's side may answer and let
+        // the thread go again before this returns, and that mark is for the next request.
+        let away = slot.kernel_asleep.load(Ordering::SeqCst) == AWAY;
+        if away {
+            slot.kernel_asleep.store(0, Ordering::SeqCst);
+        }
         slot.state
             .compare_exchange(IDLE, CALLED, Ordering::SeqCst, Ordering::SeqCst)
             .ok()?;
-        self.wake(Side::Kernel);
+        match away {
+            true => self.shared.ring(),
+            false => self.wake(Side::Kernel),
+        }
         if self.wait(Side::Caller, late, |state| {
             state == ANSWERED || state == CLOSED
         }) == CLOSED
@@ -829,13 +839,12 @@ impl Channel {
         }
     }
 
-    /// Wakes `side` if it sleeps, or rings the process's bell when the kernel let the thread go
-    /// ([`AWAY`]). It costs a call into the host only then.
+    /// Wakes `side` if it sleeps. It costs a call into the host only then. Any other word there
+    /// stays ([`AWAY`]): `side` may have gone on already and said something new.
     fn wake(&self, side: Side) {
-        match self.asleep(side).swap(0, Ordering::SeqCst) {
-            1 => self.shared.wake(side),
-            AWAY => self.shared.ring(),
-            _ => {}
+        let slept = (self.asleep(side)).compare_exchange(1, 0, Ordering::SeqCst, Ordering::SeqCst);
+        if slept.is_ok() {
+            self.shared.wake(side);
         }
     }
 
