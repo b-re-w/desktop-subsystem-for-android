@@ -7287,6 +7287,10 @@ ROOT_ELEVATION_RULES = {
         "the elevation helper's socket is not mlstrustedobject, so an app cannot write it",
     "(allow dsa_channeld dsa_su (unix_stream_socket (connectto)))":
         "dsa-channeld cannot reach the elevation helper, so no su call reaches the host",
+    "(allow dsa_su dsa_su_relay_socket (sock_file (write)))":
+        "the elevation helper cannot say that it listens, so dsa-channeld never connects to it",
+    "(allow dsa_channeld socket_device (dir (search read open getattr watch)))":
+        "dsa-channeld cannot hear that the elevation helper listens, so it never connects to it",
     "(allow dsa_channeld dsa_root_elevation_prop (property_service (set)))":
         "dsa-channeld cannot start the elevation helper",
     '(genfscon securityfs "/dsa_su" (u object_r dsa_su_control_file ((s0) (s0))))':

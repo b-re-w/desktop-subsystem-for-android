@@ -10904,7 +10904,12 @@ class RootElevationImageTests(unittest.TestCase):
         rules = self._rules(self.POLICY)
         relay = {source for kind, source, target, cls, perms in rules
                  if kind == "allow" and target == "dsa_su_relay_socket"}
-        self.assertEqual(relay, {"dsa_channeld"})
+        # The helper touches its own socket's file, to say that it listens.
+        self.assertEqual(relay, {"dsa_channeld", "dsa_su"})
+        connects = {source for kind, source, target, cls, perms in rules
+                    if kind == "allow" and target == "dsa_su" and cls == "unix_stream_socket"
+                    and "connectto" in perms and source not in {"untrusted_app_all", "shell"}}
+        self.assertEqual(connects, {"dsa_channeld"})
         setters = {source for kind, source, target, cls, perms in rules
                    if kind == "allow" and target == "dsa_root_elevation_prop" and cls == "property_service"}
         self.assertEqual(setters, {"dsa_channeld"})
