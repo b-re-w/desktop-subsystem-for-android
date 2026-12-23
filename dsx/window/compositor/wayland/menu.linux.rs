@@ -749,6 +749,55 @@ impl State {
         }
     }
 
+    /// Reads the frame `task_id`'s window shows for an AI agent's picture of the app
+    /// (`capture_id`) and reports it: the app's content without the title bar's band, as a PNG
+    /// in the task's pixels, with the scale the window shows it at. The window is neither
+    /// activated nor raised for it.
+    pub(crate) fn agent_capture(&mut self, task_id: i32, capture_id: u64) {
+        use crate::agent_use::FrameCapture;
+        let Some(window) = self.windows.get(&task_id) else {
+            self.report(FromHost::FrameCaptured {
+                task_id,
+                capture: FrameCapture::no_window(capture_id),
+            });
+            return;
+        };
+        let band = window.model.caption_rows_in_frame();
+        let scale = window.model.frame_scale;
+        let last_gpu = window.last_gpu;
+        let frame = match last_gpu {
+            Some((display_id, frame)) => self
+                .read_gpu_frame(display_id, frame, band)
+                .map(|frame| (frame, 0)),
+            None => self
+                .windows
+                .get(&task_id)
+                .and_then(|window| window.last.clone())
+                .map(|frame| (frame, band))
+                .ok_or_else(|| "the app has not drawn its window yet".to_string()),
+        };
+        let image = frame.and_then(|(frame, band)| {
+            screenshot::app_content(&frame.pixels, frame.width, frame.height, band)
+                .ok_or_else(|| "the window shows nothing under its title bar".to_string())
+        });
+        let capture = match image {
+            Ok(image) => FrameCapture {
+                capture_id,
+                png: png::encode(&image, false),
+                width: image.width,
+                height: image.height,
+                scale,
+                ..FrameCapture::default()
+            },
+            Err(error) => FrameCapture {
+                capture_id,
+                error,
+                ..FrameCapture::default()
+            },
+        };
+        self.report(FromHost::FrameCaptured { task_id, capture });
+    }
+
     /// The screenshot becomes the desktop's clipboard, as `image/png`.
     fn set_clipboard_shot(&mut self, shot: Arc<Shot>, serial: u32) {
         let (Some(manager), Some(device)) = (&self.data_manager, &self.data_device) else {

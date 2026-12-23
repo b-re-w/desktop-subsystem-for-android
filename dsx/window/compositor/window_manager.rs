@@ -845,6 +845,10 @@ impl<P: Platform> Manager<P> {
             FromHost::KeysAnswered {
                 press_id, outcome, ..
             } => self.request(vec![TaskRequest::AnswerKeys { press_id, outcome }]),
+            // The frame a window showed for an agent's picture: the service answers the agent.
+            FromHost::FrameCaptured { capture, .. } => {
+                self.request(vec![TaskRequest::AnswerCapture(capture)])
+            }
             FromHost::MediaButton { task_id, button } => {
                 let window = self.resets.window_of(task_id);
                 let Some((package, command)) = self.hosts.media_pressed(window, button) else {
@@ -1294,6 +1298,7 @@ impl<P: Platform> Manager<P> {
                         | ToHost::ImeEditor { .. }
                         | ToHost::PointerCapture { .. }
                         | ToHost::Keys { .. }
+                        | ToHost::Capture { .. }
                         | ToHost::Pad { .. }
                         | ToHost::CaptionTone { .. }
                         | ToHost::CaptionMode { .. }

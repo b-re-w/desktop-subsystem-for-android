@@ -57,6 +57,7 @@
 //! subsystem and moves here a piece at a time.
 
 pub mod accessibility;
+pub mod agent_use;
 #[cfg(windows)]
 #[path = "app_window.mingw.rs"]
 pub mod app_window;

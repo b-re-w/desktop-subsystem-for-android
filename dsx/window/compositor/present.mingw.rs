@@ -1115,6 +1115,11 @@ impl WindowPresenter {
         self.claim_released.notify_all();
     }
 
+    /// How large the window shows each of the task's pixels (window pixels per task pixels).
+    pub fn scale(&self) -> Scale {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).scale
+    }
+
     pub fn set_scale(&self, scale: Scale) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.closed || state.scale == scale {

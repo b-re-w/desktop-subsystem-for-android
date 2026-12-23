@@ -3400,6 +3400,30 @@ impl Ui {
                             });
                         }
                     }
+                    // An AI agent's picture of the app: the frame the window shows, read on a
+                    // thread of its own; the window is neither activated nor shown for it.
+                    ToHost::Capture {
+                        task_id,
+                        capture_id,
+                    } => {
+                        let presenter = self
+                            .open
+                            .get(&task_id)
+                            .and_then(|hwnd| window_data(*hwnd))
+                            .and_then(|data| data.presenter.borrow().clone());
+                        match presenter {
+                            Some(presenter) => super::screenshot::agent_capture(
+                                presenter,
+                                task_id,
+                                capture_id,
+                                Arc::clone(&self.setup.report),
+                            ),
+                            None => (self.setup.report)(FromHost::FrameCaptured {
+                                task_id,
+                                capture: crate::agent_use::FrameCapture::no_window(capture_id),
+                            }),
+                        }
+                    }
                     // The window host's `WindowTasks` takes it, before it reaches this thread;
                     // the window itself shows the same.
                     ToHost::ShownTask { .. } => {}

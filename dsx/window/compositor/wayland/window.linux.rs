@@ -464,6 +464,10 @@ impl State {
             }
             // The subsystem's key command: the window's key map takes the keys as the keyboard's;
             // the window is not activated for them.
+            WindowChange::Capture {
+                task_id,
+                capture_id,
+            } => self.agent_capture(*task_id, *capture_id),
             WindowChange::Keys {
                 task_id,
                 key_codes,

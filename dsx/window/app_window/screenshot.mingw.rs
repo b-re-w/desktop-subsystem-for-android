@@ -97,6 +97,71 @@ pub fn take(
     }
 }
 
+/// Reads the frame the window shows for an AI agent's picture of the app (`capture_id`) and
+/// reports it ([`FromHost::FrameCaptured`]): the app's content without the title bar's band, as
+/// a PNG in the task's pixels, with the scale the window shows it at. The window is neither
+/// activated nor shown for it, so a covered or minimized window gives its app's frame all the
+/// same. It runs on a thread of its own, as the Screenshot does.
+pub fn agent_capture(
+    presenter: Arc<WindowPresenter>,
+    task_id: i32,
+    capture_id: u64,
+    report: super::window::Report,
+) {
+    use crate::agent_use::FrameCapture;
+    use crate::compositor::window_hosts::FromHost;
+    let answer =
+        move |capture: FrameCapture| (report)(FromHost::FrameCaptured { task_id, capture });
+    let fallback = answer.clone();
+    let spawned = std::thread::Builder::new()
+        .name(presenter.looks().names.thread("app-window-agent-capture"))
+        .spawn(move || {
+            let scale = presenter.scale();
+            let capture = match presenter.capture() {
+                Ok(Some(frame)) => match app_content(&frame) {
+                    Some(shot) => match crate::compositor::png::with_com(|| encode_png(&shot)) {
+                        Ok(png) => FrameCapture {
+                            capture_id,
+                            png,
+                            width: shot.width,
+                            height: shot.height,
+                            scale,
+                            ..FrameCapture::default()
+                        },
+                        Err(why) => FrameCapture {
+                            capture_id,
+                            error: why,
+                            ..FrameCapture::default()
+                        },
+                    },
+                    None => FrameCapture {
+                        capture_id,
+                        error: "the window shows nothing under its title bar".into(),
+                        ..FrameCapture::default()
+                    },
+                },
+                Ok(None) => FrameCapture {
+                    capture_id,
+                    error: "the app has not drawn its window yet".into(),
+                    ..FrameCapture::default()
+                },
+                Err(why) => FrameCapture {
+                    capture_id,
+                    error: why,
+                    ..FrameCapture::default()
+                },
+            };
+            answer(capture);
+        });
+    if let Err(e) = spawned {
+        fallback(FrameCapture {
+            capture_id,
+            error: format!("could not start reading the frame: {e}"),
+            ..FrameCapture::default()
+        });
+    }
+}
+
 fn shoot(presenter: &WindowPresenter, hwnd: isize, prefix: &str) -> Result<(), String> {
     let frame = presenter
         .capture()?

@@ -137,6 +137,12 @@ pub enum ToHost {
         /// The press the window answers ([`FromHost::KeysAnswered`]) when the keys go down.
         press_id: u64,
     },
+    /// Read the frame the window shows, for an AI agent's picture of the app, and answer
+    /// ([`FromHost::FrameCaptured`]) naming `capture_id`. The window is not activated.
+    Capture {
+        task_id: i32,
+        capture_id: u64,
+    },
     /// A game controller's buttons and sticks changed while the window has the keyboard focus
     /// (`connected` false: it went away), sent on each change: the window's key map works
     /// the controls bound to them. The controller reaches the guest as well, as before.
@@ -308,6 +314,7 @@ impl ToHost {
             | ToHost::ImeEditor { task_id, .. }
             | ToHost::PointerCapture { task_id, .. }
             | ToHost::Keys { task_id, .. }
+            | ToHost::Capture { task_id, .. }
             | ToHost::Pad { task_id, .. }
             | ToHost::CaptionTone { task_id, .. }
             | ToHost::Mode { task_id, .. }
@@ -428,6 +435,11 @@ pub enum FromHost {
         press_id: u64,
         outcome: crate::keys::KeysOutcome,
     },
+    /// The frame the window showed, for the AI agent's picture of [`ToHost::Capture`].
+    FrameCaptured {
+        task_id: i32,
+        capture: crate::agent_use::FrameCapture,
+    },
 }
 
 impl FromHost {
@@ -445,7 +457,8 @@ impl FromHost {
             | FromHost::Caption { task_id, .. }
             | FromHost::MenuChosen { task_id, .. }
             | FromHost::Presented { task_id, .. }
-            | FromHost::KeysAnswered { task_id, .. } => *task_id,
+            | FromHost::KeysAnswered { task_id, .. }
+            | FromHost::FrameCaptured { task_id, .. } => *task_id,
         }
     }
 }
@@ -575,6 +588,8 @@ pub struct WindowHosts<A> {
     /// The command line's key presses given to a window host and not answered yet, with their
     /// task.
     presses: BTreeMap<u64, i32>,
+    /// The agents' pictures asked of a window host and not answered yet, with their task.
+    captures: BTreeMap<u64, i32>,
     /// The answers to presses no window host can give, until the window manager takes them
     /// ([`WindowHosts::take_key_answers`]).
     key_answers: Vec<TaskRequest>,
@@ -598,6 +613,7 @@ impl<A> Default for WindowHosts<A> {
             packages: BTreeMap::new(),
             media: BTreeMap::new(),
             presses: BTreeMap::new(),
+            captures: BTreeMap::new(),
             key_answers: Vec::new(),
             windowless: BTreeMap::new(),
             names_wait: true,
@@ -920,6 +936,24 @@ impl<A: HostedApp> WindowHosts<A> {
                             outcome: KeysOutcome::NoWindow,
                         });
                     }
+                }
+                actions
+            }
+            WindowChange::Capture {
+                task_id,
+                capture_id,
+            } => {
+                let actions = self.forward(ToHost::Capture {
+                    task_id: *task_id,
+                    capture_id: *capture_id,
+                });
+                if self.packages.contains_key(task_id) {
+                    self.captures.insert(*capture_id, *task_id);
+                } else {
+                    // No window host shows the task: the picture is answered so at once.
+                    self.key_answers.push(TaskRequest::AnswerCapture(
+                        crate::agent_use::FrameCapture::no_window(*capture_id),
+                    ));
                 }
                 actions
             }
@@ -1364,6 +1398,9 @@ impl<A: HostedApp> WindowHosts<A> {
         if let FromHost::KeysAnswered { press_id, .. } = &report {
             self.presses.remove(press_id);
         }
+        if let FromHost::FrameCaptured { capture, .. } = &report {
+            self.captures.remove(&capture.capture_id);
+        }
         Some(report)
     }
 
@@ -1382,6 +1419,19 @@ impl<A: HostedApp> WindowHosts<A> {
                 press_id,
                 outcome: KeysOutcome::NoWindow,
             });
+        }
+        // A picture whose window host went is answered as one no window shows.
+        let gone: Vec<u64> = self
+            .captures
+            .iter()
+            .filter(|(_, task_id)| !self.packages.contains_key(task_id))
+            .map(|(capture_id, _)| *capture_id)
+            .collect();
+        for capture_id in gone {
+            self.captures.remove(&capture_id);
+            self.key_answers.push(TaskRequest::AnswerCapture(
+                crate::agent_use::FrameCapture::no_window(capture_id),
+            ));
         }
         std::mem::take(&mut self.key_answers)
     }
@@ -1478,6 +1528,13 @@ pub fn window_change(message: &ToHost, package: &str) -> Option<WindowChange> {
             key_codes,
             down,
             press_id,
+        },
+        ToHost::Capture {
+            task_id,
+            capture_id,
+        } => WindowChange::Capture {
+            task_id,
+            capture_id,
         },
         ToHost::CaptionTone { task_id, tone } => WindowChange::CaptionTone { task_id, tone },
         ToHost::Mode {
@@ -1710,6 +1767,13 @@ pub fn to_wire(message: &ToHost) -> Body {
             down,
             press_id,
         }),
+        ToHost::Capture {
+            task_id,
+            capture_id,
+        } => Body::CaptureWindowFrame(dsx_protocol::window_host::types::CaptureWindowFrame {
+            task_id,
+            capture_id,
+        }),
         ToHost::Pad {
             task_id,
             pad_id,
@@ -1911,6 +1975,10 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
             down: keys.down,
             press_id: keys.press_id,
         },
+        Body::CaptureWindowFrame(capture) => ToHost::Capture {
+            task_id: capture.task_id,
+            capture_id: capture.capture_id,
+        },
         Body::PadInput(pad) => ToHost::Pad {
             task_id: pad.task_id,
             pad_id: pad.pad_id,
@@ -2053,6 +2121,19 @@ pub fn report_to_wire(report: &FromHost) -> Body {
                 key_events: pressed.key_events,
             })
         }
+        FromHost::FrameCaptured {
+            task_id,
+            ref capture,
+        } => Body::WindowFrameCaptured(dsx_protocol::window_host::types::WindowFrameCaptured {
+            task_id,
+            capture_id: capture.capture_id,
+            png: capture.png.clone(),
+            width: capture.width,
+            height: capture.height,
+            scale_num: capture.scale.0,
+            scale_den: capture.scale.1,
+            error: capture.error.clone(),
+        }),
     }
 }
 
@@ -2130,6 +2211,19 @@ pub fn report_from_wire(body: &Body) -> Option<FromHost> {
                 },
             }
         }
+        Body::WindowFrameCaptured(ref captured) => FromHost::FrameCaptured {
+            task_id: captured.task_id,
+            capture: crate::agent_use::FrameCapture {
+                capture_id: captured.capture_id,
+                png: captured.png.clone(),
+                width: captured.width,
+                height: captured.height,
+                scale: (captured.scale_num, captured.scale_den),
+                // A window host answers only for a window it shows.
+                no_window: captured.png.is_empty() && captured.error.is_empty(),
+                error: captured.error.clone(),
+            },
+        },
         Body::WindowKeysAnswered(ref answered) => {
             use dsx_protocol::window_host::types::KeysOutcome as WireOutcome;
             FromHost::KeysAnswered {

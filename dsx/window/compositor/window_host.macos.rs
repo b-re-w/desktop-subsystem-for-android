@@ -779,6 +779,21 @@ fn handle(message: ToHost) {
                 );
             }
         }
+        // An AI agent's picture of the app: the frame the window shows, read here while its
+        // surface holds it and encoded on a thread of its own. The window is not made the key
+        // window or brought forward for it.
+        ToHost::Capture {
+            task_id,
+            capture_id,
+        } => {
+            let (frame, reports) = STATE.with(|state| {
+                let state = state.borrow();
+                (agent_frame(&state, task_id), state.reports.clone())
+            });
+            if let Some(reports) = reports {
+                answer_capture(reports, task_id, capture_id, frame);
+            }
+        }
         // The window host's `WindowTasks` took it before it reached this thread, so the
         // window's input goes to the task it shows; the window itself shows the same.
         ToHost::ShownTask { .. } => {}
@@ -901,6 +916,84 @@ fn screenshot(state: &State, task_id: i32) -> Result<(), String> {
         .ok_or("the window shows nothing under its title bar")?;
     screenshot::take(shot);
     Ok(())
+}
+
+/// The frame task `task_id`'s window shows, for an AI agent's picture: its app's content
+/// without the band of an app's own title bar, and the scale the window shows it at. `None`
+/// when no window shows the task.
+fn agent_frame(
+    state: &State,
+    task_id: i32,
+) -> Option<Result<(crate::screenshot::Shot, (u32, u32)), String>> {
+    let window = state.windows.get(&task_id)?;
+    let read = || -> Result<(crate::screenshot::Shot, (u32, u32)), String> {
+        let (texture_id, content) = window
+            .shown_frame()
+            .ok_or_else(|| "the app has not drawn its window yet".to_string())?;
+        let (_, surface) = state
+            .textures
+            .get(&texture_id)
+            .ok_or_else(|| "the window's frame is gone".to_string())?;
+        let band = window.band_rows_in_frame();
+        let shot = surface
+            .read(|pixels, stride| screenshot::app_content(pixels, stride, content, band))?
+            .ok_or_else(|| "the window shows nothing under its title bar".to_string())?;
+        Ok((shot, window.frame_scale()))
+    };
+    Some(read())
+}
+
+/// Answers an AI agent's picture `capture_id` with `frame`, encoded as a PNG on a thread of
+/// its own so the windows keep answering.
+fn answer_capture(
+    reports: Reports,
+    task_id: i32,
+    capture_id: u64,
+    frame: Option<Result<(crate::screenshot::Shot, (u32, u32)), String>>,
+) {
+    use crate::agent_use::FrameCapture;
+    let send =
+        move |capture: FrameCapture| report(&reports, FromHost::FrameCaptured { task_id, capture });
+    let (shot, scale) = match frame {
+        None => return send(FrameCapture::no_window(capture_id)),
+        Some(Err(why)) => {
+            return send(FrameCapture {
+                capture_id,
+                error: why,
+                ..FrameCapture::default()
+            })
+        }
+        Some(Ok(frame)) => frame,
+    };
+    let encode = move || {
+        let png = dsx_base::png::encode(
+            &dsx_base::png::Rgba {
+                width: shot.width,
+                height: shot.height,
+                pixels: shot.rgba,
+            },
+            false,
+        );
+        FrameCapture {
+            capture_id,
+            png,
+            width: shot.width,
+            height: shot.height,
+            scale,
+            ..FrameCapture::default()
+        }
+    };
+    let send_from_thread = send.clone();
+    if let Err(e) = std::thread::Builder::new()
+        .name("app-window-agent-capture".into())
+        .spawn(move || send_from_thread(encode()))
+    {
+        send(FrameCapture {
+            capture_id,
+            error: format!("could not start encoding the frame: {e}"),
+            ..FrameCapture::default()
+        });
+    }
 }
 
 /// How many surfaces a task's frames use at once; older ones are let go.

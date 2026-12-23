@@ -369,6 +369,10 @@ pub enum TaskRequest {
         press_id: u64,
         outcome: crate::keys::KeysOutcome,
     },
+    /// The window manager's answer to a request for the frame a task's window shows, for an AI
+    /// agent's picture. It goes to the service, which passes it to the picture that waits for
+    /// it; the guest never sees it.
+    AnswerCapture(crate::agent_use::FrameCapture),
 }
 
 impl TaskRequest {
@@ -525,6 +529,9 @@ impl TaskRequest {
             }
             TaskRequest::AnswerKeys { press_id, outcome } => {
                 format!("answer key press {press_id}: {outcome:?}")
+            }
+            TaskRequest::AnswerCapture(capture) => {
+                format!("answer the agent's picture {}", capture.capture_id)
             }
         }
     }
@@ -690,6 +697,18 @@ pub enum TaskEvent<A, P> {
     /// the cursor it is passed on as it comes and is not part of the tasks a late watcher
     /// starts from.
     Launched { package_name: String },
+    /// Read the frame the window of the task shows, for an AI agent's picture of the app, and
+    /// answer naming `capture_id`. Passed on as it comes, for a task the guest has, and not part
+    /// of the tasks a late watcher starts from. With `scale_only` no frame is read: the answer
+    /// gives only the scale the window shows the task at.
+    CaptureFrame {
+        task_id: i32,
+        capture_id: u64,
+        scale_only: bool,
+    },
+    /// An AI agent began using the task (`in_use`), or the last one is done: the window says so
+    /// while one does. A task in use is part of the tasks a late watcher starts from.
+    AgentUse { task_id: i32, in_use: bool },
 }
 
 impl<A, P> TaskEvent<A, P> {
@@ -701,7 +720,9 @@ impl<A, P> TaskEvent<A, P> {
             | TaskEvent::Frames { task_id, .. }
             | TaskEvent::ImeCursor { task_id, .. }
             | TaskEvent::ImeEditor { task_id, .. }
-            | TaskEvent::PointerCapture { task_id, .. } => Some(*task_id),
+            | TaskEvent::PointerCapture { task_id, .. }
+            | TaskEvent::CaptureFrame { task_id, .. }
+            | TaskEvent::AgentUse { task_id, .. } => Some(*task_id),
             TaskEvent::WindowKeys(keys) => Some(keys.task_id),
             TaskEvent::App(_)
             | TaskEvent::Installed(_)
@@ -965,6 +986,8 @@ pub struct TaskTable<A> {
     editors: BTreeMap<i32, crate::ime::ImeEditor>,
     /// The tasks a view of whose app holds pointer capture.
     captures: BTreeSet<i32>,
+    /// The tasks an AI agent uses now.
+    agent_uses: BTreeSet<i32>,
     /// The apps installed in the guest that a launcher lists, once the guest has said which.
     /// They stay while the guest is stopped, because its apps stay installed.
     installed: Option<Vec<A>>,
@@ -1001,6 +1024,7 @@ impl<A: TableApp> TaskTable<A> {
                 self.cursors.remove(task_id);
                 self.editors.remove(task_id);
                 self.captures.remove(task_id);
+                self.agent_uses.remove(task_id);
                 if let Some(task) = &removed {
                     let package = &task.package_name;
                     if !self.tasks.values().any(|t| &t.package_name == package) {
@@ -1056,6 +1080,18 @@ impl<A: TableApp> TaskTable<A> {
                 }
                 self.editors.insert(*task_id, editor.clone());
                 true
+            }
+            // Passed on as it comes, for a task the guest has; nothing of it is kept.
+            TaskEvent::CaptureFrame { task_id, .. } => self.tasks.contains_key(task_id),
+            TaskEvent::AgentUse { task_id, in_use } => {
+                if !self.knows(*task_id) {
+                    return false;
+                }
+                if *in_use {
+                    self.agent_uses.insert(*task_id)
+                } else {
+                    self.agent_uses.remove(task_id)
+                }
             }
             TaskEvent::PointerCapture { task_id, captured } => {
                 // Only for a task there is a window of; a task holds it or not.
@@ -1268,7 +1304,15 @@ impl<A: TableApp> TaskTable<A> {
                 task_id: *task_id,
                 captured: true,
             });
-        apps.chain(tasks).chain(frames).chain(captures).collect()
+        let agent_uses = self.agent_uses.iter().map(|task_id| TaskEvent::AgentUse {
+            task_id: *task_id,
+            in_use: true,
+        });
+        apps.chain(tasks)
+            .chain(frames)
+            .chain(captures)
+            .chain(agent_uses)
+            .collect()
     }
 
     /// Forgets every task, and returns the removals that say so. The installed apps stay:
@@ -1288,6 +1332,7 @@ impl<A: TableApp> TaskTable<A> {
         self.apps.clear();
         self.cursors.clear();
         self.captures.clear();
+        self.agent_uses.clear();
         ids.into_iter()
             .map(|task_id| TaskEvent::Removed { task_id })
             .collect()
