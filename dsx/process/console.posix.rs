@@ -1,4 +1,4 @@
-//! Th terminal on Linux and macOS: its size, raw input, and its keys and size changes as
+//! The terminal on Linux and macOS: its size, raw input, and its keys and size changes as
 //! they come. A change of the window's size is the kernel's `SIGWINCH`, which a handler turns
 //! into a byte on a pipe that a thread waits on: nothing looks at the size on a timer.
 
@@ -6,7 +6,7 @@ use std::io::Read;
 use std::os::fd::FromRawFd;
 use std::sync::atomic::{AtomicI32, Ordering};
 
-use dsa_host_core::host_api::ShellInput;
+use super::{carry_bytes, TerminalInput};
 
 /// The terminal's size in character cells: rows, then columns.
 pub fn size() -> Option<(u16, u16)> {
@@ -68,7 +68,7 @@ extern "C" fn on_resize(_: libc::c_int) {
 
 /// Carries standard input's bytes to the shell on a thread of its own and ends its input when
 /// standard input ends; with a terminal (`pty`), also each change of the window's size.
-pub fn carry_input(input: ShellInput, pty: bool) {
+pub fn carry_input(input: impl TerminalInput, pty: bool) {
     let input = std::sync::Arc::new(std::sync::Mutex::new(input));
     if pty {
         if let Some(mut sizes) = resize_events() {
@@ -86,21 +86,11 @@ pub fn carry_input(input: ShellInput, pty: bool) {
         }
     }
     std::thread::spawn(move || {
-        let mut stdin = std::io::stdin().lock();
-        let mut buf = [0u8; 8192];
-        loop {
-            match stdin.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if lock(&input).write(&buf[..n]).is_err() {
-                        return;
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => break,
-            }
+        if carry_bytes(&mut std::io::stdin().lock(), |bytes| {
+            lock(&input).write(bytes)
+        }) {
+            let _ = lock(&input).end();
         }
-        let _ = lock(&input).end();
     });
 }
 
@@ -115,7 +105,7 @@ fn resize_events() -> Option<std::fs::File> {
     // SAFETY: a handler that only writes to the pipe, which is async-signal-safe.
     unsafe {
         let mut action: libc::sigaction = std::mem::zeroed();
-        action.sa_sigaction = on_resize as usize;
+        action.sa_sigaction = on_resize as *const () as usize;
         action.sa_flags = libc::SA_RESTART;
         libc::sigaction(libc::SIGWINCH, &action, std::ptr::null_mut());
     }
@@ -123,6 +113,6 @@ fn resize_events() -> Option<std::fs::File> {
     Some(unsafe { std::fs::File::from_raw_fd(fds[0]) })
 }
 
-fn lock(input: &std::sync::Mutex<ShellInput>) -> std::sync::MutexGuard<'_, ShellInput> {
+fn lock<T>(input: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     input.lock().unwrap_or_else(|e| e.into_inner())
 }

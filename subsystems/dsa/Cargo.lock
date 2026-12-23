@@ -495,10 +495,10 @@ dependencies = [
  "dsa-host-windows",
  "dsx-base",
  "dsx-files",
+ "dsx-process",
  "dsx-transport",
  "libc",
  "serde_json",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

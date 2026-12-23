@@ -7,6 +7,8 @@
 //! the guest process's own.
 //!
 //! - [`awake`]: the time the computer was awake, which a guest's time follows.
+//! - `console`: the terminal a command line runs in: its size, raw input, and its keys and
+//!   size changes carried to a shell in the guest.
 //! - [`contain`]: the host's container that the kernel's process and the guest processes run in.
 //! - [`devices`]: the guest's sound, video codecs, cameras and sensors, which the kernel's
 //!   process serves through the host's own interfaces.
@@ -30,6 +32,8 @@
 //! - [`tie`]: a guest process's life, tied to the kernel's process.
 
 pub mod awake;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod console;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod contain;
 #[cfg(any(
@@ -84,8 +88,8 @@ pub mod sign;
 ))]
 mod socket;
 mod start;
+pub mod terminal;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod tie;
-pub mod terminal;
 
 pub use start::Start;

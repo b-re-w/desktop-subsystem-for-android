@@ -1,13 +1,10 @@
 //! The console on Windows: its size, raw input, and its keys and size changes as they come.
 //!
 //! Raw input turns off line editing, echo and Ctrl+C handling, and turns on virtual terminal
-//! input, so every key (Ctrl+C as byte 3, the arrows as escape sequences) goes to Android's
+//! input, so every key (Ctrl+C as byte 3, the arrows as escape sequences) goes to the guest's
 //! terminal as it is. The console's input records carry both the keys and each change of the
 //! window's size, so one blocking read takes both: nothing looks at the size on a timer.
 
-use std::io::Read;
-
-use dsa_host_core::host_api::ShellInput;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::Console::{
     GetConsoleMode, GetConsoleScreenBufferInfo, GetStdHandle, ReadConsoleInputW, SetConsoleMode,
@@ -15,6 +12,8 @@ use windows_sys::Win32::System::Console::{
     ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING, ENABLE_WINDOW_INPUT,
     INPUT_RECORD, KEY_EVENT, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, WINDOW_BUFFER_SIZE_EVENT,
 };
+
+use super::{carry_bytes, TerminalInput};
 
 fn handle(which: u32) -> HANDLE {
     // SAFETY: GetStdHandle takes a constant and returns a handle or null.
@@ -86,24 +85,12 @@ impl Drop for Raw {
 
 /// Carries the console's keys and size changes (`pty`), or standard input's bytes, to the
 /// shell on a thread of its own, and ends the shell's input when standard input ends.
-pub fn carry_input(mut input: ShellInput, pty: bool) {
+pub fn carry_input(mut input: impl TerminalInput, pty: bool) {
     std::thread::spawn(move || {
         if !pty {
-            let mut stdin = std::io::stdin().lock();
-            let mut buf = [0u8; 8192];
-            loop {
-                match stdin.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        if input.write(&buf[..n]).is_err() {
-                            return;
-                        }
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(_) => break,
-                }
+            if carry_bytes(&mut std::io::stdin().lock(), |bytes| input.write(bytes)) {
+                let _ = input.end();
             }
-            let _ = input.end();
             return;
         }
         let console = handle(STD_INPUT_HANDLE);

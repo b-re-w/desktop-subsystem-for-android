@@ -1972,6 +1972,21 @@ impl ShellInput {
     }
 }
 
+/// The host's terminal sends its keys and size to the shell through this.
+impl dsx_process::console::TerminalInput for ShellInput {
+    fn write(&mut self, data: &[u8]) -> Result<(), String> {
+        ShellInput::write(self, data).map_err(|e| e.to_string())
+    }
+
+    fn resize(&mut self, rows: u16, cols: u16) -> Result<(), String> {
+        ShellInput::resize(self, rows, cols).map_err(|e| e.to_string())
+    }
+
+    fn end(&mut self) -> Result<(), String> {
+        ShellInput::end(self).map_err(|e| e.to_string())
+    }
+}
+
 impl ShellStream {
     /// A handle that sends input from another thread. An error when the transport cannot
     /// send while it receives.

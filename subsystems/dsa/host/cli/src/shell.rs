@@ -16,13 +16,7 @@ use std::time::Duration;
 
 use dsa_host_core::host_api::ShellReply;
 use dsa_host_core::terminal::{self, PathPlaces, ShellSpec};
-
-#[cfg(windows)]
-#[path = "console.mingw.rs"]
-mod console;
-#[cfg(unix)]
-#[path = "console.posix.rs"]
-mod console;
+use dsx_process::console;
 
 /// The exit code for a shell that never ran: the service or Android could not be reached.
 const NOT_RUN: i32 = terminal::NOT_STARTED;
