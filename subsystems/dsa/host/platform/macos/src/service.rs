@@ -32,6 +32,7 @@ use dsa_host_core::hosted_boot::{DATA_FILE, VERSION_EXTENSION};
 use dsa_host_core::kernel_boot::{prepare_data_disk, sparse_already};
 use dsa_host_core::memory::{log_memory, HostMemory};
 use dsa_host_core::power::PowerHub;
+use dsa_host_core::root_approval::{ApprovalPrompt, RootApproval};
 use dsa_host_core::session::Session;
 use dsa_host_core::settings::SettingsStore;
 use dsa_host_core::update::current::current_image;
@@ -141,9 +142,33 @@ impl Shared {
     }
 }
 
-/// Gives the user's Android, in `session`, its power, its displays
-/// and the image updates, and returns it as the local API serves it.
-fn serve_user(session: Arc<Session>, shared: &Shared, name: &str) -> Arc<dyn UserAndroid> {
+/// Gives the user's Android, in `session`, the Mac's administrator, whom `prompt` asks, its power,
+/// its displays and the image updates, and returns it as the local API serves it.
+fn serve_user(
+    session: Arc<Session>,
+    shared: &Shared,
+    name: &str,
+    prompt: Arc<dyn ApprovalPrompt>,
+) -> Arc<dyn UserAndroid> {
+    // An app's root request that needs the administrator is asked through macOS's own
+    // administrator dialog, by the levels in the user's settings.
+    // While VoiceOver runs the dialog has longer to be answered, as hearing it read out takes
+    // longer than reading it.
+    session.set_root_approval(Arc::new(
+        RootApproval::new(
+            name,
+            Arc::clone(&shared.settings),
+            prompt,
+            dsa_host_core::root_approval::service_log(),
+        )
+        // The owner check is a signature of the agent's challenge by the account's Secure
+        // Enclave key, checked against the public key kept in the settings.
+        .with_owner_keys(
+            Arc::new(crate::root_approval::MacOwnerKeys),
+            Arc::clone(&shared.settings),
+        )
+        .with_screen_reader(Arc::new(crate::root_approval::voice_over_running)),
+    ));
     // The guest's battery follows the Mac's, and its data is on disk before the Mac sleeps.
     shared.power.attach(&session);
     // The guest's display refreshes as fast as the Mac's fastest display, and at 60 Hz in Low
@@ -186,6 +211,17 @@ fn lower_this_thread() -> Result<(), String> {
         return Err(std::io::Error::last_os_error().to_string());
     }
     Ok(())
+}
+
+/// macOS's administrator dialog, in the language the rest of DSA on this Mac shows.
+fn administrator_prompt(user: &UserFolders) -> Arc<dyn ApprovalPrompt> {
+    Arc::new(
+        crate::root_approval::AuthorizationPrompt::new(
+            crate::root_approval::SecurityAuthorization,
+            user.boot_dir().join("prompt-icons"),
+        )
+        .in_language_of(crate::ui_language::current),
+    )
 }
 
 /// The user's Android, whose kernel is a program of this Mac (`kernel_process` in the
@@ -380,7 +416,8 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     // The kernel's process plays each app's sound as that app, and hears from here which app
     // each output plays.
     session.serve_app_audio_player(take(APP_AUDIO), build);
-    Ok(serve_user(Arc::new(session), shared, name))
+    let prompt = administrator_prompt(user);
+    Ok(serve_user(Arc::new(session), shared, name, prompt))
 }
 /// The user's own folders, shared with their Android. The agent runs as the user, so the
 /// file system checks each access against the user's own rights.
@@ -763,12 +800,79 @@ fn installer_preset_dir() -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dsa_host_core::root_approval::{ApprovalRequest, PromptAnswer};
+    use dsa_host_core::session::GuestLauncher;
+    use dsa_host_core::settings::MemorySettings;
+    use dsa_protocol::auth::BootSecret;
+
+    struct NoGuest;
+
+    impl GuestLauncher for NoGuest {
+        fn start(&mut self, _: &BootSecret) -> Result<(), String> {
+            Err("this test starts no Android".into())
+        }
+        fn stop(&mut self, _: Duration) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// An administrator who approves, and counts how often they were asked.
+    #[derive(Default)]
+    struct Administrator(Mutex<u32>);
+
+    impl ApprovalPrompt for Administrator {
+        fn ask(&self, _: &ApprovalRequest, _: Duration) -> PromptAnswer {
+            *self.0.lock().unwrap() += 1;
+            PromptAnswer::Approved
+        }
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("dsa-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    #[test]
+    fn fr35_android_on_the_kernel_process_asks_the_macs_administrator_for_root() {
+        let root = scratch("root-approval");
+        let config = MacHostConfig::parse(r#"{"image_dir": "/tmp/image"}"#).unwrap();
+        let session_config = config.session_config();
+        let control = dsa_host_unix::kernel_link::KernelLinkListener::bind(
+            &root.join("c"),
+            dsa_host_unix::kernel_link::Form::Messages,
+            dsa_host_unix::kernel_link::KernelProcess::default(),
+        )
+        .unwrap();
+        let session = Arc::new(Session::new(
+            NoGuest,
+            Box::new(control) as Box<dyn Listener>,
+            ControlHandshake::new("test", session_config.connect_timeout),
+            session_config,
+        ));
+        let shared = Shared {
+            config,
+            user: UserFolders { root: root.clone() },
+            build: "test".into(),
+            updates: None,
+            settings: Arc::new(MemorySettings::default()),
+            power: Arc::new(PowerHub::new("Android")),
+        };
+        let administrator = Arc::new(Administrator::default());
+        // Without this the session answers every request that nobody can be asked.
+        assert!(session.approve_owner_mode().is_err());
+        let _android = serve_user(
+            Arc::clone(&session),
+            &shared,
+            "uid:501",
+            Arc::clone(&administrator) as Arc<dyn ApprovalPrompt>,
+        );
+        session
+            .approve_owner_mode()
+            .expect("the administrator approved");
+        assert_eq!(*administrator.0.lock().unwrap(), 1);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
