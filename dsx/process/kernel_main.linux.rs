@@ -58,7 +58,8 @@ fn refused(page: i64, keys_off: bool) -> Option<String> {
     if page != GUEST_PAGE {
         return Some(format!(
             "this computer's kernel uses memory pages of {} KiB, and the guest's programs need \
-             pages of 4 KiB: start the computer with a kernel built for 4 KiB pages",
+             pages of 4 KiB: start the computer with a kernel built for 4 KiB pages (on a \
+             Raspberry Pi 5, the line kernel=kernel8.img in config.txt does)",
             page / 1024
         ));
     }
@@ -229,7 +230,10 @@ mod tests {
         assert_eq!(refused(4096, true), None);
         for (page, shown) in [(16 << 10, "of 16 KiB"), (64 << 10, "of 64 KiB")] {
             let why = refused(page, true).expect("the guest's pages cannot be told apart there");
-            assert!(why.contains(shown) && why.contains("4 KiB"), "{why}");
+            assert!(
+                why.contains(shown) && why.contains("kernel=kernel8.img"),
+                "{why}"
+            );
         }
         let why = refused(4096, false).expect("a fork could not go on there");
         assert!(why.contains("5.13"), "{why}");
