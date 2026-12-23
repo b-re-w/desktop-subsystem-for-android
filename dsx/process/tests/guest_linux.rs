@@ -929,3 +929,142 @@ fn fr49_a_passed_call_finds_the_programs_memory_and_a_wake_its_thread_wherever_t
         "a step of the program did not find what it should: its status says which"
     );
 }
+
+/// A program that asks the server at port 53 of its own address for `localhost`, in a datagram,
+/// again and again: until it was answered once, or with `until_nobody` until it hears that there
+/// is nobody to answer. An answer that does not come within ten seconds is a failure. With
+/// `until_nobody` it has a connection to the same server too, so that who answers runs all along.
+/// It ends with [`STATUS`], or with the number of the step that went wrong.
+fn names_program(until_nobody: bool) -> Vec<u8> {
+    use dsx_names::wire::{self, Name, TYPE_A};
+    const PAGE: u64 = 4096;
+    const AT: u64 = 0x1000_0000;
+    let failed = |error: i32| -i64::from(error) as u64;
+    let mut data = Vec::new();
+    let mut place = |bytes: &[u8]| {
+        let at = BASE + HEADERS + data.len() as u64;
+        data.extend(bytes);
+        data.resize(data.len().next_multiple_of(8), 0);
+        at
+    };
+    let name = Name::from_dotted("localhost").unwrap();
+    let query = wire::encode(&wire::query(1, &name, TYPE_A));
+    let asked = place(&query);
+    // struct sockaddr_in: 127.0.0.1, port 53.
+    let server = place(&[2, 0, 0, 53, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+    // struct ifreq: the loopback device, up.
+    let mut device = [0; 40];
+    device[..2].copy_from_slice(b"lo");
+    device[16] = libc::IFF_UP as u8;
+    let device = place(&device);
+    let ten_seconds = place(&[10u64.to_le_bytes(), 0u64.to_le_bytes()].concat());
+
+    let (inet, datagrams, stream) = (
+        libc::AF_INET as u64,
+        libc::SOCK_DGRAM as u64,
+        libc::SOCK_STREAM as u64,
+    );
+    let (socket, connect) = (libc::SYS_socket as u64, libc::SYS_connect as u64);
+    let mut steps = Steps::default();
+    // To read and write, private, anonymous and at that address, for the answer.
+    steps.call(number::MMAP, &[AT, PAGE, 3, 0x32, u64::MAX, 0]);
+    steps.expect(AT, 20);
+    // The first descriptors after the three the program has.
+    steps.call(socket, &[inet, datagrams, 0]);
+    steps.expect(3, 21);
+    steps.call(libc::SYS_ioctl as u64, &[3, libc::SIOCSIFFLAGS, device]);
+    steps.expect(0, 22);
+    steps.call(connect, &[3, server, 16]);
+    steps.expect(0, 23);
+    steps.call(
+        libc::SYS_setsockopt as u64,
+        &[
+            3,
+            libc::SOL_SOCKET as u64,
+            libc::SO_RCVTIMEO as u64,
+            ten_seconds,
+            16,
+        ],
+    );
+    steps.expect(0, 24);
+    let mut end = Steps::default();
+    end.call(number::EXIT_GROUP, &[STATUS.into()]);
+    let mut late = Steps::default();
+    late.call(number::EXIT_GROUP, &[25]);
+    let length = query.len() as u64;
+    let mut once = Steps::default();
+    // The error of the question before may be heard as the next is sent.
+    once.call(libc::SYS_sendto as u64, &[3, asked, length, 0, 0, 0]);
+    once.branch(failed(libc::ECONNREFUSED), true, &end);
+    once.expect(length, 26);
+    once.call(libc::SYS_recvfrom as u64, &[3, AT, PAGE, 0, 0, 0]);
+    once.branch(failed(libc::EAGAIN), true, &late);
+    if until_nobody {
+        steps.call(socket, &[inet, stream, 0]);
+        steps.expect(4, 27);
+        steps.call(connect, &[4, server, 16]);
+        steps.expect(0, 28);
+        steps.until(failed(libc::ECONNREFUSED), &once);
+    } else {
+        steps.0.extend(once.0);
+        // An answer (QR, RD and RA) without an error.
+        steps.read(AT + 2);
+        steps.expect(0x81, 29);
+        steps.read(AT + 3);
+        steps.expect(0x80, 30);
+    }
+    steps.0.extend(end.0);
+
+    let entry = data.len() as u64;
+    data.extend(steps.0);
+    elf(&data, entry)
+}
+
+fn ended_well(said: &str) -> bool {
+    said.contains(&format!(
+        "Attempted to kill init! exitcode=0x{:08x}",
+        u32::from(STATUS) << 8
+    ))
+}
+
+#[test]
+#[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
+fn fr28_a_guest_program_on_linux_has_names_answered() {
+    let said = run("guest-names", &names_program(false));
+    assert!(ended_well(&said), "its status says which step went wrong");
+}
+
+/// Who answers names is killed whenever it is seen, until the guest's program has a question
+/// that it had not answered. The program hears an error then, and does not wait.
+#[test]
+#[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
+fn fr28_a_guest_program_hears_at_once_that_who_answers_names_died() {
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let over = done.clone();
+    let killer = std::thread::spawn(move || {
+        let mut killed = 0;
+        while !over.load(std::sync::atomic::Ordering::Relaxed) {
+            for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+                let name = entry.file_name();
+                let Some(pid) = name.to_str().and_then(|it| it.parse().ok()) else {
+                    continue;
+                };
+                let line = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+                if line.ends_with(b"/dsx-process-host\0--answers\0") {
+                    // SAFETY: plain values.
+                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                    killed += 1;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        killed
+    });
+    let said = run("guest-names-gone", &names_program(true));
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    println!("killed {} times", killer.join().unwrap());
+    assert!(
+        ended_well(&said),
+        "its status says which step went wrong: 25 is a question that nobody answered or refused"
+    );
+}

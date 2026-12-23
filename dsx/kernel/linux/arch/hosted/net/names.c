@@ -4,8 +4,9 @@
  *
  * A program asks a server for a name, at port 53 of an address that the host gave it or that it
  * knows itself. The host answers instead, with its own resolver: so the names in its hosts file,
- * its filters and the networks it is on hold for the guest's programs too. It is the program's
- * own host process that asks, as the host tells programs apart by that.
+ * its filters and the networks it is on hold for the guest's programs too. The program's
+ * own host process asks, or another run of what that one runs, as the host tells programs apart
+ * by that.
  *
  * Two things are not the host's to answer. A question that the guest has a way of its own for
  * goes there, as to the server of a program's VPN (hosted_leaves()). And when a program of the
@@ -186,8 +187,8 @@ long hosted_proxy_open(struct sock *sk)
 	unsigned long thread = thread_for(sk);
 	long link = hosted_host->proxy_open(thread);
 
-	/* It may have ended meanwhile. */
-	if (link < 0 && thread != current->thread.guest)
+	/* It may have ended meanwhile. One that asks too much is answered for itself. */
+	if (link == -EACCES && thread != current->thread.guest)
 		link = hosted_host->proxy_open(current->thread.guest);
 	return link;
 }
@@ -197,10 +198,22 @@ long hosted_names_open(struct sock *sk, bool datagrams)
 	unsigned long thread = thread_for(sk);
 	long link = hosted_host->names_open(thread, datagrams);
 
-	/* It may have ended meanwhile. */
-	if (link < 0 && thread != current->thread.guest)
+	/* It may have ended meanwhile. One that asks too much is answered for itself. */
+	if (link == -EACCES && thread != current->thread.guest)
 		link = hosted_host->names_open(current->thread.guest, datagrams);
 	return link;
+}
+
+/*
+ * Who was to answer is gone. The program hears it at once, as of a server that is not there: a
+ * socket connected to it, which is the one that UDP tells.
+ */
+static void nobody_answers(struct sock *sk)
+{
+	if (sock_flag(sk, SOCK_DEAD) || READ_ONCE(sk->sk_state) != TCP_ESTABLISHED)
+		return;
+	WRITE_ONCE(sk->sk_err, ECONNREFUSED);
+	sk_error_report(sk);
 }
 
 /* Takes what came of the answer. Whether nothing more is to come. */
@@ -220,15 +233,22 @@ static bool take_answer(struct question *it)
 		}
 		from = hosted_host->link_waiting(it->link, &came);
 		/* Asked together: what comes before the end is not missed. */
-		if (!came)
-			return (hosted_host->link_state(it->link) &
-				(HOSTED_LINK_BYTES | HOSTED_LINK_ENDED)) == HOSTED_LINK_ENDED;
+		if (!came) {
+			if ((hosted_host->link_state(it->link) &
+			     (HOSTED_LINK_BYTES | HOSTED_LINK_ENDED)) != HOSTED_LINK_ENDED)
+				return false;
+			nobody_answers(it->sk);
+			return true;
+		}
 		came = min_t(size_t, came, whole - it->got);
 		memcpy(it->got < head ? it->length + it->got : it->answer + it->got - head, from,
 		       came);
 		hosted_host->link_taken(it->link, came);
 		it->got += came;
 		if (!it->answer && it->got == head) {
+			/* The host leaves it without an answer. */
+			if (!get_unaligned_be16(it->length))
+				return true;
 			it->answer = kmalloc(get_unaligned_be16(it->length),
 					     GFP_ATOMIC | __GFP_NOWARN);
 			/* As a datagram is lost that there is no room for. */
