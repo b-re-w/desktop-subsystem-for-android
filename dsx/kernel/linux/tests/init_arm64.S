@@ -623,6 +623,7 @@
 #define TIME_LAST	8
 #define TIME_BEFORE	16
 #define TIME_WORD	24		/* a futex, which stays 0 */
+#define TIME_ALONE	32		/* another, which nobody wakes */
 #define MAP_SHARED	0x1
 #define MAP_PRIVATE	0x2
 /* The nineteenth check's long file, how much of it the host shows at once, and its rounds. */
@@ -8255,8 +8256,11 @@ render_done:
 	bl	await
 	mov	w19, #116
 	cmp	w0, #0x700
-	b.ne	check_failed
-	mov	x0, #1
+	b.eq	1f
+	/* Which step it was: 116 and what the process ended with, or 116 when a signal ended it. */
+	add	w19, w19, w0, lsr #8
+	b	check_failed
+1:	mov	x0, #1
 	addr	x1, time_agrees
 	mov	x2, #(time_agrees_end - time_agrees)
 	call_kernel write
@@ -8817,6 +8821,7 @@ time_namespace:
 	ldr	x9, =10000000
 	add	x25, x0, x9
 	mov	x0, x25
+	add	x1, x23, #TIME_ALONE
 	bl	time_waits
 	cmn	x0, #110		/* ETIMEDOUT */
 	b.ne	time_child_ends
@@ -8827,6 +8832,7 @@ time_namespace:
 	bl	time_inside
 	ldr	x9, =60000000000
 	add	x0, x0, x9
+	add	x1, x23, #TIME_WORD
 	bl	time_waits
 	cbnz	x0, time_child_ends
 	mov	w24, #7
@@ -8854,15 +8860,15 @@ time_namespace:
 	b	time_child_ends
 
 /*
- * Waits on the futex at TIME_WORD of the page at x23 until x0 nanoseconds of the process's own
- * monotonic clock, and leaves what the call returned in x0.
+ * Waits on the futex at x1 until x0 nanoseconds of the process's own monotonic clock, and leaves
+ * what the call returned in x0.
  */
 time_waits:
 	ldr	x10, =1000000000
 	udiv	x9, x0, x10
 	msub	x10, x9, x10, x0
 	stp	x9, x10, [sp, #-16]!
-	add	x0, x23, #TIME_WORD
+	mov	x0, x1
 	mov	x1, #FUTEX_WAIT_BITSET
 	mov	x2, #0
 	mov	x3, sp
