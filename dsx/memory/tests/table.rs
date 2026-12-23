@@ -16,7 +16,22 @@ fn held(at: *mut u8) -> bool {
     page.State == MEM_COMMIT
 }
 
-#[cfg(not(windows))]
+/// The page tables of this process say it, a word for each page: one is in memory (bit 63) or was
+/// put away (bit 62). A page of zeros that only a read brought counts as well. mincore() is not
+/// asked: on kernels 7.0 it answered yes for 2048 pages of a table of which one was touched, and of
+/// which /proc/self/smaps counted 4 KiB in memory.
+#[cfg(target_os = "linux")]
+fn held(at: *mut u8) -> bool {
+    use std::os::unix::fs::FileExt;
+    static TABLES: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+    let tables = TABLES.get_or_init(|| std::fs::File::open("/proc/self/pagemap").unwrap());
+    let mut entry = [0; 8];
+    let place = (at as usize / Table::part() * entry.len()) as u64;
+    tables.read_exact_at(&mut entry, place).unwrap();
+    u64::from_ne_bytes(entry) & (0b11 << 62) != 0
+}
+
+#[cfg(target_os = "macos")]
 fn held(at: *mut u8) -> bool {
     let mut page = 0;
     // SAFETY: one page of a mapping of this process, and one byte for the answer.
@@ -91,7 +106,7 @@ fn nfr1_a_table_takes_the_hosts_memory_only_where_it_is_in_use() {
     }
     assert!(held(at(3)));
     let there: Vec<usize> = (0..parts).filter(|&number| held(at(number))).collect();
-    assert_eq!(there.len(), 1, "{}", about(at(0), &there));
+    assert_eq!(there, [3], "{}", about(at(0), &there));
     // One that is there keeps what is in it.
     table.have(2 * part, 2 * part).unwrap();
     // SAFETY: as above.
