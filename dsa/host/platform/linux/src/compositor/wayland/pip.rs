@@ -23,7 +23,7 @@ use std::collections::HashSet;
 
 use super::State;
 use dsa_host_core::compositor::overlay_windows::{
-    first_place, kept_on, owner_takes_input, shown_size,
+    first_place, kept_on, owner_takes_input, shown_size, stays_on_top,
 };
 use dsa_host_core::compositor::window_hosts::FromHost;
 
@@ -83,6 +83,31 @@ impl Pip {
     }
 }
 
+/// What an overlay's window is shown in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OverlaySurface {
+    /// A layer surface on the overlay layer, above every window.
+    Layer,
+    /// An X11 window, kept above the others (`above`) or among them.
+    X11 { above: bool },
+    /// The window's own toplevel, among the others.
+    Toplevel,
+}
+
+/// What an overlay's window is shown in on a desktop with a layer shell or an X server: a
+/// surface above the others for an app's overlay, and for a dialog of the system
+/// ([`stays_on_top`]) one the other windows may cover, which no layer surface is.
+fn overlay_surface(system_dialog: bool, layer_shell: bool, x11: bool) -> OverlaySurface {
+    let above = stays_on_top(system_dialog, false);
+    if layer_shell && above {
+        OverlaySurface::Layer
+    } else if x11 {
+        OverlaySurface::X11 { above }
+    } else {
+        OverlaySurface::Toplevel
+    }
+}
+
 impl State {
     /// The task's window goes into picture-in-picture at `size` pixels. Returns whether it
     /// left its toplevel for a surface that stays above the others.
@@ -117,7 +142,7 @@ impl State {
             }
         } else if let Some(x11) = &mut self.x11 {
             let title = window.model.title.clone();
-            if !x11.open(task_id, size, &title) {
+            if !x11.open(task_id, size, &title, true) {
                 return false;
             }
             Pip::X11
@@ -138,7 +163,11 @@ impl State {
     /// window kept above, where the desktop puts it; without either it stays a toplevel.
     /// Moving it by a handle and remembering its place are not here yet; on a desktop with a
     /// layer shell it follows its app's moves.
-    pub(crate) fn enter_overlay(&mut self, task_id: i32) -> bool {
+    ///
+    /// The window of a dialog of the system (`system_dialog`) is one the others may cover
+    /// ([`overlay_surface`]): its toplevel, which the desktop places, or an X11 window that is
+    /// not kept above.
+    pub(crate) fn enter_overlay(&mut self, task_id: i32, system_dialog: bool) -> bool {
         if self.windows.get(&task_id).is_some_and(|w| w.pip.is_some()) {
             return true;
         }
@@ -155,7 +184,16 @@ impl State {
         };
         let size = window.model.shown;
         let (width, height) = window.model.to_logical(size);
-        let pip = if let Some(shell) = &self.layer_shell {
+        let shown_in = overlay_surface(
+            system_dialog,
+            self.layer_shell.is_some(),
+            self.x11.is_some(),
+        );
+        let layer_shell = self
+            .layer_shell
+            .as_ref()
+            .filter(|_| shown_in == OverlaySurface::Layer);
+        let pip = if let Some(shell) = layer_shell {
             let surface = self.compositor.create_surface(&self.qh, task_id);
             let layer = shell.get_layer_surface(
                 &surface,
@@ -176,9 +214,9 @@ impl State {
                 viewport: None,
                 configured: false,
             }
-        } else if let Some(x11) = &mut self.x11 {
+        } else if let (Some(x11), OverlaySurface::X11 { above }) = (&mut self.x11, shown_in) {
             let title = window.model.title.clone();
-            if !x11.open(task_id, size, &title) {
+            if !x11.open(task_id, size, &title, above) {
                 return false;
             }
             Pip::X11
@@ -325,6 +363,29 @@ wayland_client::delegate_noop!(State: ignore ZwlrLayerShellV1);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr41_other_windows_may_cover_a_system_dialog_and_not_an_apps_overlay() {
+        // A desktop with a layer shell (KDE Plasma, the wlroots ones), which needs no X server.
+        assert_eq!(overlay_surface(false, true, false), OverlaySurface::Layer);
+        assert_eq!(overlay_surface(true, true, false), OverlaySurface::Toplevel);
+        // One without (GNOME), through XWayland.
+        assert_eq!(
+            overlay_surface(false, false, true),
+            OverlaySurface::X11 { above: true }
+        );
+        assert_eq!(
+            overlay_surface(true, false, true),
+            OverlaySurface::X11 { above: false }
+        );
+        // Neither: the toplevel, as before.
+        for system_dialog in [false, true] {
+            assert_eq!(
+                overlay_surface(system_dialog, false, false),
+                OverlaySurface::Toplevel
+            );
+        }
+    }
 
     #[test]
     fn fr41_a_system_dialog_does_not_block_input_to_other_tasks() {

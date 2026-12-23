@@ -38,6 +38,10 @@
 //!   again when the dialog goes ([`owner_takes_input`]), so the dialog blocks the input of its
 //!   own app's window and of no other.
 //!
+//! - **Any dialog of the system**, about a task or about none, is an ordinary window in the
+//!   desktop's order ([`stays_on_top`]): it appears in front without taking the focus, a click
+//!   brings it forward, and nothing else does, so other windows may cover it.
+//!
 //! Such a window is an ordinary window of the user's desktop: Windows shows none of them on
 //! the lock screen or the secure desktop, and it takes no input outside its own rectangle.
 
@@ -48,7 +52,8 @@ use std::sync::Arc;
 
 use dsa_host_core::compositor::overlay_windows::{
     click_activates, first_place, kept_on, owned_dialog_place, owner_takes_input, remember,
-    remembered, shown_size, Area, InputRemap, OverlayDrag, OverlayPlane, PUSH_SLOP_DIP,
+    remembered, shown_size, stays_on_top, Area, InputRemap, OverlayDrag, OverlayPlane,
+    PUSH_SLOP_DIP,
 };
 use dsa_host_core::compositor::window_hosts::{FromHost, ToHost};
 use dsa_host_core::compositor::window_sizing::{dip_to_px, to_window_size, Scale};
@@ -68,8 +73,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetMessageExtraInfo,
     GetWindowLongPtrW, GetWindowRect, LoadCursorW, RegisterClassExW, SetLayeredWindowAttributes,
     SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, CREATESTRUCTW, GWLP_HWNDPARENT,
-    GWLP_USERDATA, GWL_EXSTYLE, HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA,
-    MA_ACTIVATE, MA_NOACTIVATE, POINTER_INPUT_TYPE, PT_PEN, PT_TOUCH, SWP_FRAMECHANGED,
+    GWLP_USERDATA, GWL_EXSTYLE, HTCLIENT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW,
+    LWA_ALPHA, MA_ACTIVATE, MA_NOACTIVATE, POINTER_INPUT_TYPE, PT_PEN, PT_TOUCH, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WM_CAPTURECHANGED,
     WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
     WM_MOUSEMOVE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_POINTERCAPTURECHANGED,
@@ -126,6 +131,11 @@ struct OverlayData {
     /// For a dialog of the system about one of the app's tasks: that task, and the window of
     /// it that owns this one. `None` for any other overlay.
     owner: Cell<Option<(i32, isize)>>,
+    /// Whether the overlay is a dialog of the system, about a task or about none.
+    system_dialog: Cell<bool>,
+    /// Whether the window is held above every other one ([`stays_on_top`]). It is made so, and
+    /// one that does not stay so leaves the topmost band once it is shown.
+    on_top: Cell<bool>,
 }
 
 /// A press on an overlay's window: the mouse's left button (`pointer_id` `None`) or one touch
@@ -212,13 +222,12 @@ unsafe fn client_origin(hwnd: HWND) -> (i32, i32) {
     (point.x, point.y)
 }
 
-/// The styles of an overlay's window: never in the taskbar, always on top (unless a task's
-/// window owns it, `owned`: then above that window only), drawn only by its visual; not
-/// activated by a click unless the overlay may take the focus; and let through by the pointer
-/// when the overlay takes no input.
-fn ex_style(focusable: bool, touchable: bool, owned: bool) -> u32 {
+/// The styles of an overlay's window: never in the taskbar, always on top when it stays so
+/// (`on_top`, [`stays_on_top`]), drawn only by its visual; not activated by a click unless the
+/// overlay may take the focus; and let through by the pointer when the overlay takes no input.
+fn ex_style(focusable: bool, touchable: bool, on_top: bool) -> u32 {
     let mut style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW;
-    if !owned {
+    if on_top {
         style |= WS_EX_TOPMOST;
     }
     if !click_activates(focusable) {
@@ -228,6 +237,17 @@ fn ex_style(focusable: bool, touchable: bool, owned: bool) -> u32 {
         style |= WS_EX_LAYERED | WS_EX_TRANSPARENT;
     }
     style
+}
+
+/// What [`place`] puts an overlay's window after, and the flags it does so with: above every
+/// other window when it stays there (`on_top`, [`stays_on_top`]), else where it is in the
+/// desktop's order already.
+fn place_order(on_top: bool) -> (HWND, u32) {
+    if on_top {
+        (HWND_TOPMOST, SWP_NOACTIVATE)
+    } else {
+        (std::ptr::null_mut(), SWP_NOACTIVATE | SWP_NOZORDER)
+    }
 }
 
 /// Carries out what the window manager says about an overlay's window. `tasks` are the app's
@@ -282,6 +302,7 @@ pub(super) unsafe fn command(setup: &UiSetup, tasks: &HashMap<i32, HWND>, comman
             focusable,
             touchable,
             owner_task_id,
+            system_dialog,
         } => {
             if let Some((hwnd, data)) = window(task_id).and_then(|h| Some((h, data_of(h)?))) {
                 let first = data.guest.replace(Some((left, top))).is_none();
@@ -299,8 +320,11 @@ pub(super) unsafe fn command(setup: &UiSetup, tasks: &HashMap<i32, HWND>, comman
                 if owner_changed {
                     SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, owner.map_or(0, |(_, owner)| owner));
                 }
+                data.system_dialog.set(system_dialog);
+                let on_top = stays_on_top(system_dialog, owner.is_some());
+                let order_changed = data.on_top.replace(on_top) != on_top;
                 if first || owner_changed || flags != (focusable, touchable) {
-                    restyle(hwnd, focusable, touchable, owner.is_some());
+                    restyle(hwnd, focusable, touchable, on_top);
                 }
                 if owner_changed {
                     refresh_owners(tasks);
@@ -309,6 +333,9 @@ pub(super) unsafe fn command(setup: &UiSetup, tasks: &HashMap<i32, HWND>, comman
                 if first {
                     // Never active when it appears: only the user's click may activate it.
                     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                }
+                if order_changed && !on_top {
+                    leave_topmost(hwnd);
                 }
             }
         }
@@ -420,6 +447,8 @@ unsafe fn open(setup: &UiSetup, beside: Option<HWND>, task_id: i32, title: &str,
         touchable: Cell::new(true),
         press: Cell::new(None),
         owner: Cell::new(None),
+        system_dialog: Cell::new(false),
+        on_top: Cell::new(true),
     }));
     // On the monitor it will first be placed on, so the DPI it reports is that monitor's: where
     // the app's plane was left on the desktop, or else the monitor of the app's window.
@@ -428,7 +457,7 @@ unsafe fn open(setup: &UiSetup, beside: Option<HWND>, task_id: i32, title: &str,
         None => first_work_area(beside).map_or((0, 0), |work| (work.left, work.top)),
     };
     let hwnd = CreateWindowExW(
-        ex_style(false, true, false),
+        ex_style(false, true, true),
         wide(OVERLAY_CLASS).as_ptr(),
         wide(title).as_ptr(),
         WS_POPUP,
@@ -501,9 +530,15 @@ unsafe fn open(setup: &UiSetup, beside: Option<HWND>, task_id: i32, title: &str,
 }
 
 /// Gives the window the styles of an overlay that may or may not take the focus and input,
-/// and that a task's window owns or not.
-unsafe fn restyle(hwnd: HWND, focusable: bool, touchable: bool, owned: bool) {
-    let style = ex_style(focusable, touchable, owned);
+/// and that stays above every other window or not (`on_top`). One that does not keeps its
+/// place in the desktop's order: [`leave_topmost`] takes it out of the topmost band, once.
+unsafe fn restyle(hwnd: HWND, focusable: bool, touchable: bool, on_top: bool) {
+    let mut style = ex_style(focusable, touchable, on_top);
+    if !on_top {
+        // Only SetWindowPos moves a window out of the topmost band. The style says the band the
+        // window is in until then, so that call finds it there.
+        style |= GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST;
+    }
     SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style as isize);
     if style & WS_EX_LAYERED != 0 {
         // A layered window shows nothing until it is given its opacity.
@@ -518,29 +553,36 @@ unsafe fn restyle(hwnd: HWND, focusable: bool, touchable: bool, owned: bool) {
         0,
         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
     );
-    if !owned {
-        // Taking WS_EX_TOPMOST away leaves a window in the topmost band; this one goes back
-        // there, and a window that lost its owner too.
-        SetWindowPos(
-            hwnd,
-            HWND_TOPMOST,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        );
-    } else {
-        // Out of the topmost band, just above the window that owns it.
-        SetWindowPos(
-            hwnd,
-            HWND_NOTOPMOST,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        );
+    if on_top {
+        reorder(hwnd, HWND_TOPMOST);
+    }
+}
+
+/// Puts the window after `after` in the desktop's order, without moving or activating it.
+unsafe fn reorder(hwnd: HWND, after: HWND) {
+    SetWindowPos(
+        hwnd,
+        after,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+    );
+}
+
+/// Takes the window out of the topmost band. That leaves it in front of every ordinary window,
+/// which a window of a program in the background could not reach by asking for the top, and
+/// from there on it is one of them.
+unsafe fn leave_topmost(hwnd: HWND) {
+    reorder(hwnd, HWND_NOTOPMOST);
+}
+
+/// The user pressed the window. Activating a window brings it forward; the window of a dialog
+/// of the system that may not take the focus is brought forward without it.
+unsafe fn pressed(hwnd: HWND, data: &OverlayData) {
+    if data.system_dialog.get() && !click_activates(data.focusable.get()) {
+        reorder(hwnd, HWND_TOP);
     }
 }
 
@@ -616,14 +658,15 @@ unsafe fn place(hwnd: HWND) {
             host
         }
     };
+    let (after, flags) = place_order(data.on_top.get());
     SetWindowPos(
         hwnd,
-        HWND_TOPMOST,
+        after,
         host.0,
         host.1,
         size.0 as i32,
         size.1 as i32,
-        SWP_NOACTIVATE,
+        flags,
     );
     remap_input(hwnd, data);
 }
@@ -816,12 +859,15 @@ unsafe extern "system" fn overlay_proc(
     match message {
         // Only an overlay that may take the focus is activated, and only by a click.
         WM_MOUSEACTIVATE => {
+            pressed(hwnd, data);
             return if click_activates(data.focusable.get()) {
                 MA_ACTIVATE as LRESULT
             } else {
                 MA_NOACTIVATE as LRESULT
             };
         }
+        // A touch or the pen, which the window hears without a mouse's activation.
+        WM_POINTERDOWN => pressed(hwnd, data),
         // All of it is the app's: no border to resize by, no caption to drag by.
         WM_NCHITTEST => return HTCLIENT as LRESULT,
         // No close button, and Alt+F4 closes nothing: the app removes its overlay.
@@ -914,7 +960,7 @@ mod tests {
     #[test]
     fn fr41_an_overlay_window_is_borderless_on_top_and_out_of_the_taskbar() {
         for (focusable, touchable) in [(false, true), (true, true), (false, false)] {
-            let style = ex_style(focusable, touchable, false);
+            let style = ex_style(focusable, touchable, true);
             assert_ne!(style & WS_EX_TOPMOST, 0);
             assert_ne!(style & WS_EX_TOOLWINDOW, 0);
             assert_ne!(style & WS_EX_NOREDIRECTIONBITMAP, 0);
@@ -925,7 +971,7 @@ mod tests {
     fn fr41_a_system_anr_dialog_opens_a_host_window_over_its_apps_window() {
         // Owned by its task's window: above that window, not above every window, and still
         // out of the taskbar; a click does not activate a dialog that takes no focus.
-        let style = ex_style(false, true, true);
+        let style = ex_style(false, true, stays_on_top(true, true));
         assert_eq!(style & WS_EX_TOPMOST, 0);
         assert_ne!(style & WS_EX_TOOLWINDOW, 0);
         assert_ne!(style & WS_EX_NOACTIVATE, 0);
@@ -933,16 +979,43 @@ mod tests {
     }
 
     #[test]
+    fn fr41_other_windows_may_cover_a_system_dialog() {
+        // With a task's window that owns it and without, whatever it takes: no topmost style,
+        // still out of the taskbar, and a move, a resize or a scale leaves it where it is in
+        // the desktop's order.
+        for owned in [true, false] {
+            let on_top = stays_on_top(true, owned);
+            for (focusable, touchable) in [(false, true), (true, true), (false, false)] {
+                let style = ex_style(focusable, touchable, on_top);
+                assert_eq!(style & WS_EX_TOPMOST, 0);
+                assert_ne!(style & WS_EX_TOOLWINDOW, 0);
+            }
+            let (after, flags) = place_order(on_top);
+            assert_ne!(after, HWND_TOPMOST);
+            assert_ne!(flags & SWP_NOZORDER, 0);
+            assert_ne!(flags & SWP_NOACTIVATE, 0);
+        }
+    }
+
+    #[test]
+    fn fr41_an_apps_overlay_is_placed_above_every_window() {
+        let (after, flags) = place_order(stays_on_top(false, false));
+        assert_eq!(after, HWND_TOPMOST);
+        assert_eq!(flags & SWP_NOZORDER, 0);
+        assert_ne!(flags & SWP_NOACTIVATE, 0);
+    }
+
+    #[test]
     fn fr41_a_click_activates_only_an_overlay_that_may_take_the_focus() {
-        assert_ne!(ex_style(false, true, false) & WS_EX_NOACTIVATE, 0);
-        assert_eq!(ex_style(true, true, false) & WS_EX_NOACTIVATE, 0);
+        assert_ne!(ex_style(false, true, true) & WS_EX_NOACTIVATE, 0);
+        assert_eq!(ex_style(true, true, true) & WS_EX_NOACTIVATE, 0);
     }
 
     #[test]
     fn fr41_the_pointer_passes_through_an_overlay_that_takes_no_input() {
         let through = WS_EX_LAYERED | WS_EX_TRANSPARENT;
-        assert_eq!(ex_style(false, false, false) & through, through);
-        assert_eq!(ex_style(false, true, false) & through, 0);
+        assert_eq!(ex_style(false, false, true) & through, through);
+        assert_eq!(ex_style(false, true, true) & through, 0);
     }
 
     #[test]

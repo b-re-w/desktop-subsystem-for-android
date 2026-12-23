@@ -168,6 +168,8 @@ pub enum WindowChange {
     /// app moves the overlay. The window host places the window from it
     /// ([`super::overlay_windows`]). `owner_task_id` is the task whose window owns the overlay's
     /// window, for a dialog of the system about that task; 0 for any other overlay.
+    /// `system_dialog` says the overlay is a dialog of the system, about a task or none, whose
+    /// window others may cover ([`super::overlay_windows::stays_on_top`]).
     Overlay {
         task_id: i32,
         left: i32,
@@ -176,6 +178,7 @@ pub enum WindowChange {
         focusable: bool,
         touchable: bool,
         owner_task_id: i32,
+        system_dialog: bool,
     },
 }
 
@@ -282,6 +285,7 @@ impl Overlay {
             focusable: overlay.focusable,
             touchable: overlay.touchable,
             owner_task_id: overlay.owner_task_id,
+            system_dialog: overlay.system_dialog,
         }
     }
 
@@ -5382,6 +5386,7 @@ mod tests {
             focusable,
             touchable,
             owner_task_id: 0,
+            system_dialog: false,
         }
     }
 
@@ -5417,6 +5422,26 @@ mod tests {
         // Its frames reach its window like a task's.
         windows.apply(&frames(LYRICS, 4));
         assert_eq!(windows.task_for_display(4), Some(LYRICS));
+    }
+
+    #[test]
+    fn fr41_the_window_of_a_system_dialog_is_told_that_it_is_one() {
+        // The system's own ANR is about no task; only this tells it from an app's overlay.
+        let mut dialog = lyrics(158, 82, 508, 138);
+        dialog.package_name = "android".into();
+        if let Some(overlay) = &mut dialog.overlay {
+            overlay.system_dialog = true;
+        }
+        let changes = TaskWindows::new().apply(&TaskEvent::Updated(dialog));
+        assert!(changes.iter().any(|change| matches!(
+            change,
+            WindowChange::Overlay {
+                task_id: LYRICS,
+                owner_task_id: 0,
+                system_dialog: true,
+                ..
+            }
+        )));
     }
 
     #[test]
