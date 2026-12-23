@@ -190,7 +190,7 @@ impl Partition {
             held.Anonymous.Attributes = attributes;
             WHV_REGISTER_VALUE { Segment: held }
         };
-        let word = |Reg64| WHV_REGISTER_VALUE { Reg64 };
+        let word = |value| WHV_REGISTER_VALUE { Reg64: value };
         let names = [
             // As a processor starts: no paging, no protection.
             (WHvX64RegisterCr0, word(0x10)),
