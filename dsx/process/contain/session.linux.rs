@@ -212,7 +212,9 @@ impl Session {
             // SAFETY: made just now, and this function's own.
             Ok(unsafe { OwnedFd::from_raw_fd(fd) })
         };
-        let mounts = File::open("/proc/self/mountinfo")?;
+        // The mounts of this thread, where the folder is looked for. `/proc/self` has those of the
+        // program's first thread, which may be in another mount namespace.
+        let mounts = File::open("/proc/thread-self/mountinfo")?;
         // SAFETY: plain flags; the result is checked.
         let all = own(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) })?;
         // SAFETY: as above.
