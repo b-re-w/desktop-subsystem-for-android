@@ -74,13 +74,22 @@ fn nfr1_a_pool_commits_only_what_is_used() {
     assert_eq!(pool.committed(), PART);
 
     let place = |at: u64| pool.address(at) as u64;
-    assert!(pool.touched(place(8 * PART + 9)));
-    assert!(pool.touched(place(8 * PART + 9)), "it is there already");
-    assert!(pool.touched(place(pool.len() - 1)));
-    assert!(!pool.touched(place(0) - 1), "not the pool's");
-    assert!(!pool.touched(place(0) + pool.len()), "not the pool's");
+    assert!(pool.touched(place(8 * PART + 9)).unwrap());
+    assert!(
+        pool.touched(place(8 * PART + 9)).unwrap(),
+        "it is there already"
+    );
+    assert!(pool.touched(place(pool.len() - 1)).unwrap());
+    assert!(!pool.touched(place(0) - 1).unwrap(), "not the pool's");
+    assert!(
+        !pool.touched(place(0) + pool.len()).unwrap(),
+        "not the pool's"
+    );
     pool.shut(8 * PART, PAGE, true).unwrap();
-    assert!(!pool.touched(place(8 * PART)), "refused, but there");
+    assert!(
+        !pool.touched(place(8 * PART)).unwrap(),
+        "refused, but there"
+    );
     pool.shut(8 * PART, PAGE, false).unwrap();
     assert_eq!(pool.committed(), 3 * PART);
 

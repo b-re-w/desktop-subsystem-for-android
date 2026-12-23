@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use dsa_host_core::android_api::conformance::Waited;
 use dsa_host_core::clock_trace::{ClockTrace, HostClock};
 use dsa_host_core::handshake::ControlHandshake;
-use dsa_host_core::session::{GuestLauncher, Session, SessionConfig, SessionState};
+use dsa_host_core::session::{Session, SessionConfig, SessionState};
+use dsa_host_core::test_guest::TestGuest;
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{self, envelope::Body, Envelope, Role};
 use dsa_protocol::handshake::{guest_connect, local_hello};
@@ -20,7 +21,7 @@ const WAIT: Duration = Duration::from_secs(10);
 #[derive(Clone, Default)]
 struct Guest(Arc<Waited<Option<BootSecret>>>);
 
-impl GuestLauncher for Guest {
+impl TestGuest for Guest {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         self.0.set(Some(secret.clone()));
         Ok(())
@@ -29,8 +30,6 @@ impl GuestLauncher for Guest {
         self.0.set(None);
         Ok(())
     }
-
-    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
 }
 
 /// A host clock that moves on 2 ms each time it is read, from 1000 ms.

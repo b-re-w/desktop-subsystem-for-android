@@ -22,6 +22,7 @@
 #include <asm/host.h>
 #include <asm/host_pages.h>
 #include <asm/hw_breakpoint.h>
+#include <asm/own.h>
 #include <asm/pass.h>
 #include <asm/processor.h>
 #include <asm/syscall.h>
@@ -372,6 +373,9 @@ run:
 		thread->broken_off = left.reason == HOSTED_LEFT_INTERRUPT;
 		local_irq_enable();
 		thread->broken_off = false;
+		/* The program ran, if only to be broken off: pages it lent may be back now. */
+		if (unlikely(READ_ONCE(thread->home_left)))
+			hosted_look_home();
 
 		/* No system call: what reads the registers finds that in the call's number. */
 		if (left.reason != HOSTED_LEFT_SYSCALL)

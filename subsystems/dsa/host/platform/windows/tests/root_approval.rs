@@ -665,6 +665,14 @@ impl dsa_host_core::root_approval::ApprovalPrompt for OnePlatform {
         self.shown.lock().unwrap().push("owner");
         PromptAnswer::Approved
     }
+
+    fn withdraw(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+    fn withdraw_owner_check(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+    fn owner(&self) -> Option<dsa_host_core::root_approval::Account> {
+        None
+    }
 }
 
 /// What the core asks after the approval `answer`, for one su call of an app at the ask level.

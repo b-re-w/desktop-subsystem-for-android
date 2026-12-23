@@ -4,6 +4,8 @@
  * with the kernel's page tables.
  */
 
+#include <linux/dax.h>
+#include <linux/fs.h>
 #include <linux/mm.h>
 #include <linux/atomic.h>
 #include <linux/errno.h>
@@ -12,6 +14,7 @@
 #include <linux/gfp.h>
 #include <linux/minmax.h>
 #include <linux/mm_types.h>
+#include <linux/pagemap.h>
 #include <linux/pgtable.h>
 #include <linux/sched.h>
 #include <linux/spinlock.h>
@@ -20,6 +23,7 @@
 #include <linux/overflow.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
+#include <linux/vmstat.h>
 #include <linux/xarray.h>
 
 #include <asm/host.h>
@@ -39,6 +43,7 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	spin_lock_init(&mm->context.lock);
 	mm->context.forked = false;
 	INIT_LIST_HEAD(&mm->context.pieces);
+	mm->context.held = NULL;
 	mm->context.passes = NULL;
 	mm->context.host_at = 0;
 	mm->context.vdso = 0;
@@ -63,6 +68,7 @@ void destroy_context(struct mm_struct *mm)
 {
 	if (!mm->context.space)
 		return;
+	hosted_held_end(mm);
 	hosted_own_pieces_end(mm);
 	hosted_pass_end(mm);
 	/* The host lets go of the pages before the kernel has them back. */
@@ -461,6 +467,56 @@ void hosted_space_around(struct vm_area_struct *vma, unsigned long address)
 }
 
 /*
+ * The memory manager maps the pages around the one a program touches when a file's pages are in the
+ * kernel's cache, and not when they are pages of a device (DAX): there each would be a fault of its
+ * own, in every program that maps the file. A page of a file that is only read is the host's own,
+ * and it is there whether or not a program maps it, so mapping the ones around it takes no memory.
+ * The file system is asked for each that is not mapped yet, as a fault of that page would ask it,
+ * without the program's thread leaving for the kernel and coming back.
+ */
+bool hosted_space_shown(struct vm_area_struct *vma, unsigned long address)
+{
+	unsigned long start = max(ALIGN_DOWN(address, AROUND), vma->vm_start);
+	unsigned long end = min(ALIGN_DOWN(address, AROUND) + AROUND, vma->vm_end);
+	struct mm_struct *mm = vma->vm_mm;
+	unsigned long at;
+	pmd_t *pmd;
+
+	if (!vma_is_dax(vma) || !sb_rdonly(file_inode(vma->vm_file)->i_sb))
+		return false;
+	/* The bytes are in one table: they are aligned, and a table holds a multiple of them. */
+	pmd = table_of(mm, address);
+	if (!pmd)
+		return false;
+	for (at = start; at < end; at += PAGE_SIZE) {
+		struct vm_fault fault = {
+			.vma		= vma,
+			.gfp_mask	= mapping_gfp_mask(vma->vm_file->f_mapping),
+			.pgoff		= linear_page_index(vma, at),
+			.address	= at,
+			.real_address	= at,
+			.pmd		= pmd,
+		};
+		pte_t *pte = pte_offset_map(pmd, at);
+		vm_fault_t answer;
+		bool mapped;
+
+		if (!pte)
+			break;
+		mapped = !pte_none(ptep_get(pte));
+		pte_unmap(pte);
+		if (mapped)
+			continue;
+		answer = vma->vm_ops->fault(&fault);
+		/* The file ends before it, or cannot give it: its own fault says so, if one comes. */
+		if ((answer & VM_FAULT_ERROR) || !(answer & VM_FAULT_NOPAGE))
+			break;
+	}
+	hosted_space_sync(mm, start, end);
+	return true;
+}
+
+/*
  * A driver that gives a program memory (graphics memory, a buffer of the DMA heap, a ring) puts
  * all its pages in the tables as it is mapped, and tells nobody: a real processor would find them
  * there. The host learns of them at the first fault, all that one table holds, so a buffer costs
@@ -574,8 +630,10 @@ void flush_tlb_all(void)
 	hosted_not_yet("flush_tlb_all");
 }
 
+/* All of a process's memory is gone through and told of again: /proc/vmstat counts how often. */
 void flush_tlb_mm(struct mm_struct *mm)
 {
+	count_vm_tlb_event(NR_TLB_LOCAL_FLUSH_ALL);
 	take_away(mm, 0, TASK_SIZE);
 }
 

@@ -24,11 +24,11 @@ use dsa_host_core::power::{PowerHub, PowerState};
 use dsa_host_core::power_hints::{mode, PowerHint};
 use dsa_host_core::print::{Duplex, PrintEvent, PrintLayout, PrintOutcome, PrintRequest};
 use dsa_host_core::session::{
-    BackgroundRequest, BootProblem, GuestExit, GuestIdleEvent, GuestLauncher, GuestPower,
-    GuestStall, MemoryResizer, Session, SessionConfig, SessionError, SessionEvent, SessionState,
-    StopReason,
+    BackgroundRequest, BootProblem, GuestExit, GuestIdleEvent, GuestPower, GuestStall,
+    MemoryResizer, Session, SessionConfig, SessionError, SessionEvent, SessionState, StopReason,
 };
 use dsa_host_core::tasks::{Bounds, StatusBarAppearance, Task, TaskEvent, TaskRequest};
+use dsa_host_core::test_guest::TestGuest;
 use dsa_host_core::widgets::{self, Placement, Widget, WidgetEvent, WidgetSize, WidgetSizeOf as _};
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{envelope::Body, Envelope, RejectReason, Role};
@@ -108,7 +108,7 @@ struct Guest {
     asked_to_power_off: usize,
     /// What the session asked to be told of the guest's end.
     exit: Option<GuestExit>,
-    /// The launcher's [`GuestLauncher::exited`] when the session had it end the guest, per
+    /// The launcher's [`TestGuest::exited`] when the session had it end the guest, per
     /// stop: `None` is a guest it ended by force.
     ended: Vec<Option<String>>,
 }
@@ -187,7 +187,7 @@ impl FakeLauncher {
     }
 }
 
-impl GuestLauncher for FakeLauncher {
+impl TestGuest for FakeLauncher {
     fn can_power_off(&self) -> bool {
         self.0.lock().unwrap().can_power_off
     }
@@ -8747,6 +8747,22 @@ impl dsa_host_core::root_approval::ApprovalPrompt for ApprovingPrompt {
     ) -> dsa_host_core::root_approval::PromptAnswer {
         dsa_host_core::root_approval::PromptAnswer::Approved
     }
+
+    fn withdraw(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+    fn check_owner(
+        &self,
+        _: &dsa_host_core::root_approval::ApprovalRequest,
+        _: std::time::Duration,
+    ) -> dsa_host_core::root_approval::PromptAnswer {
+        dsa_host_core::root_approval::PromptAnswer::Unavailable("this test asks no owner".into())
+    }
+
+    fn withdraw_owner_check(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+    fn owner(&self) -> Option<dsa_host_core::root_approval::Account> {
+        None
+    }
 }
 
 fn su_request(request_id: u64, package: &str) -> Body {
@@ -8817,6 +8833,24 @@ fn fr35_an_app_the_list_does_not_name_yet_is_shown_by_its_name_and_icon() {
         fn ask(&self, request: &ApprovalRequest, _timeout: Duration) -> PromptAnswer {
             self.seen.lock().unwrap().push(request.clone());
             PromptAnswer::Denied
+        }
+
+        fn withdraw(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+        fn check_owner(
+            &self,
+            _: &dsa_host_core::root_approval::ApprovalRequest,
+            _: std::time::Duration,
+        ) -> dsa_host_core::root_approval::PromptAnswer {
+            dsa_host_core::root_approval::PromptAnswer::Unavailable(
+                "this test asks no owner".into(),
+            )
+        }
+
+        fn withdraw_owner_check(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+        fn owner(&self) -> Option<dsa_host_core::root_approval::Account> {
+            None
         }
     }
 
@@ -8914,6 +8948,14 @@ fn fr36_an_app_the_list_does_not_name_yet_is_shown_by_its_name_in_the_owner_chec
             self.seen.lock().unwrap().push(request.clone());
             PromptAnswer::Approved
         }
+
+        fn withdraw(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+        fn withdraw_owner_check(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+        fn owner(&self) -> Option<dsa_host_core::root_approval::Account> {
+            None
+        }
     }
 
     let (session, mut agent, _launcher) = active_session();
@@ -9003,6 +9045,22 @@ impl dsa_host_core::root_approval::ApprovalPrompt for ScriptedPrompt {
             .push(request.package().to_string());
         self.answers.lock().unwrap().remove(0)
     }
+
+    fn withdraw(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+    fn check_owner(
+        &self,
+        _: &dsa_host_core::root_approval::ApprovalRequest,
+        _: std::time::Duration,
+    ) -> dsa_host_core::root_approval::PromptAnswer {
+        dsa_host_core::root_approval::PromptAnswer::Unavailable("this test asks no owner".into())
+    }
+
+    fn withdraw_owner_check(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+    fn owner(&self) -> Option<dsa_host_core::root_approval::Account> {
+        None
+    }
 }
 
 #[test]
@@ -9067,6 +9125,24 @@ fn fr35_the_root_prompt_speaks_the_users_language() {
         fn ask(&self, request: &ApprovalRequest, _timeout: Duration) -> PromptAnswer {
             self.seen.lock().unwrap().push(request.clone());
             PromptAnswer::Approved
+        }
+
+        fn withdraw(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+        fn check_owner(
+            &self,
+            _: &dsa_host_core::root_approval::ApprovalRequest,
+            _: std::time::Duration,
+        ) -> dsa_host_core::root_approval::PromptAnswer {
+            dsa_host_core::root_approval::PromptAnswer::Unavailable(
+                "this test asks no owner".into(),
+            )
+        }
+
+        fn withdraw_owner_check(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+        fn owner(&self) -> Option<dsa_host_core::root_approval::Account> {
+            None
         }
     }
 
@@ -9150,6 +9226,24 @@ fn fr35_apps_sharing_a_user_id_are_approved_as_one_group() {
         fn ask(&self, request: &ApprovalRequest, _timeout: Duration) -> PromptAnswer {
             self.seen.lock().unwrap().push(request.clone());
             PromptAnswer::Approved
+        }
+
+        fn withdraw(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+        fn check_owner(
+            &self,
+            _: &dsa_host_core::root_approval::ApprovalRequest,
+            _: std::time::Duration,
+        ) -> dsa_host_core::root_approval::PromptAnswer {
+            dsa_host_core::root_approval::PromptAnswer::Unavailable(
+                "this test asks no owner".into(),
+            )
+        }
+
+        fn withdraw_owner_check(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+        fn owner(&self) -> Option<dsa_host_core::root_approval::Account> {
+            None
         }
     }
 

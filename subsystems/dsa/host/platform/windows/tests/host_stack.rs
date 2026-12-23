@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dsa_host_core::handshake::ControlHandshake;
-use dsa_host_core::session::{GuestLauncher, Session, SessionConfig, SessionState};
+use dsa_host_core::session::{Session, SessionConfig, SessionState};
+use dsa_host_core::test_guest::TestGuest;
 use dsa_host_windows::guest_address::GuestAddress;
 use dsa_host_windows::guest_listener::{GuestBoundListener, GuestSlot};
 use dsa_host_windows::guid::Guid;
@@ -31,7 +32,7 @@ struct FakeVm {
     secret: Arc<Mutex<Option<BootSecret>>>,
 }
 
-impl GuestLauncher for FakeVm {
+impl TestGuest for FakeVm {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         *self.secret.lock().unwrap() = Some(secret.clone());
         self.starts += 1;
@@ -42,8 +43,6 @@ impl GuestLauncher for FakeVm {
         self.slot.set(None);
         Ok(())
     }
-
-    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
 }
 
 /// Where "the guest" reaches the host: the connector of each binding, and the secret the

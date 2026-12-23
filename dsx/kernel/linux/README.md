@@ -128,6 +128,12 @@ owner and mode, and its label, say who may. The program opens it and asks for a 
 `ioctl` in `asm/hosted_link.h`, and has the file of a connected stream socket. Its bytes are copied
 once between the program and the host process, and no packet is made of them.
 
+With `CONFIG_HOSTED_FENCE` the guest has the device `/dev/dsa_sync` (`kernel/fence.c`), for the
+driver of a GPU whose work a program of the host does. The driver gives out a fence as a sync file
+as soon as the work is sent, and signals it with the `ioctl`s in `asm/hosted_fence.h` when the host
+says the work is done. A fence whose program is killed is signalled with an error, so nobody waits
+for it.
+
 The guest's first files can come from the host too (`first_files` in `asm/host.h`): an archive at the
 end of the kernel's memory, which the kernel unpacks beside the files it carries inside itself, as
 it does with a boot loader's. `dsx-process-kernel --first-files` gives one.

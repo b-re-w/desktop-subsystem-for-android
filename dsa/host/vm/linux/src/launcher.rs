@@ -1153,4 +1153,35 @@ impl GuestLauncher for LinuxVmLauncher {
             )
         );
     }
+    /// This virtual machine has no window for graphics memory, fixed or not, and none was asked
+    /// for: host-visible memory is copied through the graphics stream.
+    fn graphics_memory(
+        &self,
+    ) -> Option<Arc<dyn dsa_host_core::graphics_memory::GraphicsMemoryHost>> {
+        None
+    }
+
+    fn graphics_memory_unavailable(&self) -> Option<String> {
+        None
+    }
+
+    fn fixed_graphics_memory(&self) -> Option<dsa_host_core::graphics_memory::DataWindow> {
+        None
+    }
+
+    /// Its kernel lends no memory on a link: the documents come in the region above.
+    fn prints_through_links(&self) -> bool {
+        false
+    }
+
+    /// The memory is set with one short request, on the session's own thread.
+    fn memory_resizer(&mut self) -> Option<Box<dyn dsa_host_core::session::MemoryResizer>> {
+        None
+    }
+
+    /// The console goes to the log as crosvm writes it, and the session reads a crash from its
+    /// end ([`Self::diagnostics`]).
+    fn crash_console(&mut self) -> Option<String> {
+        None
+    }
 }

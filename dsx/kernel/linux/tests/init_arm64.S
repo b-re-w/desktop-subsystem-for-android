@@ -255,14 +255,28 @@
  * Then it checks a file system in a file of the disk: 56. an ext4 there, a page into its file, is
  * mounted through a loop device and uses the host's own pages, as /proc/mounts says. Two of its
  * files hold the numbers of the disk's long file, so the disk keeps the pages of all three once,
- * and each is found right while both are mapped. The same ext4 in a file with holes, which are no
- * pages of the host's, is mounted without them and read as right. So is an EROFS there, with them.
+ * and each is found right while both are mapped. Touching a page of a file that is only read
+ * brings the pages around it, so a file takes a quarter as many faults as pages at most. The same
+ * ext4 in a file with holes, which are no pages of the host's, is mounted without them and read as
+ * right. So is an EROFS there, with them.
  * Copies of the ext4 and the EROFS in files of /data are mounted with the host's pages too, and a
  * copy in a folder of /data that is encrypted without them. Without the disk it passes over the
  * check, and without /data over its part.
  *
  * Then it checks what the kernel's memory manager starts with: 57. the lists of free pages that
  * each processor keeps have their least size, and no thread looks for memory to compact by itself.
+ *
+ * Then it checks the fences a program signals itself, as the driver of a GPU of the host's does:
+ * 58. a fence is not signalled when it is made. Another process signals the second of three, and
+ * the first is signalled before it, and the third is not. A number that was not given is refused.
+ * When the last process that has the timeline is killed, who waits for the third wakes up and is
+ * told an error, and so it is for a timeline that is closed. A kernel without them has no such
+ * device, and the check passes over it.
+ *
+ * Then it checks pages of the program that the kernel holds for a while: 59. pages sent over a
+ * connection without a copy (MSG_ZEROCOPY) to an end that reads nothing stay held after the call,
+ * and the call returns to the program all the same. So does the read of a request of a FUSE file
+ * system into two parts of one page, which holds the page twice. The bytes are right after both.
  *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
@@ -271,6 +285,24 @@
  * reuse the first checks' statuses, a line says the check's number first. The line goes to the
  * console the kernel opened for the program, which the host process shows.
  */
+/* The fifty-ninth check: what it sends at once, and what linux/socket.h and FUSE have. */
+#define HELD_SIZE	(16 * PAGE)
+#define SO_RCVBUF	8
+#define SO_ZEROCOPY	60
+#define SEND_HELD	0x4000040	/* MSG_ZEROCOPY, MSG_DONTWAIT */
+#define FUSE_DEVICE	0x0ae5		/* 10:229 */
+#define FUSE_FD		99
+#define FUSE_HEADER	40		/* struct fuse_in_header */
+#define FUSE_LEAST	8192		/* FUSE_MIN_READ_BUFFER */
+#define UMOUNT_NOW	3		/* MNT_FORCE, MNT_DETACH */
+
+/* The requests of asm/hosted_fence.h, and SYNC_IOC_FILE_INFO with where two of its fields are. */
+#define FENCE_CREATE	0xc0104460
+#define FENCE_SIGNAL	0x40104461
+#define FENCE_INFO	0xc0383e04
+#define FENCE_INFO_SIZE	56
+#define FENCE_STATUS	32
+#define FENCE_COUNT	40
 #define SIGUSR1		10
 #define SIGSEGV		11
 #define SIGALRM		14
@@ -699,6 +731,8 @@
 #define DATA_STEP	mov w16, #__LINE__; adrp x17, data_step; add x17, x17, :lo12:data_step; str w16, [x17]
 #define DATA_KEPT_AT	5000
 #define NUMBERS		(80 * PAGE)
+/* The faults that touching each page of them may take: the pages around one come with it. */
+#define MOST_NUMBERS_FAULTS	(NUMBERS / PAGE / 4)
 #define IN_NUMBERS	217096
 /*
  * The thirty-sixth check: what is asked of a userfaultfd, what it is asked for, and what
@@ -3539,6 +3573,7 @@ checks_31:
 	addr	x9, probed_fault_after
 	str_at	x9, fault_goes_on
 	str_at	wzr, seen
+	str_at	xzr, fault_told
 	ldr	x22, =VALUE
 	fmov	d0, x22
 	fmov	d8, x22
@@ -3546,16 +3581,21 @@ checks_31:
 probed_fault:
 	str	x22, [x9]
 probed_fault_after:
+	addr	x9, fault_told
+	fmov	x10, d0
+	fmov	x11, d8
+	stp	x10, x11, [x9, #40]
+	str	x22, [x9, #56]
 	mov	w19, #167
 	ldr_at	w9, seen
 	cmp	w9, #SIGSEGV
-	b.ne	failed
+	b.ne	probed_fault_failed
 	bl	whole
-	b.ne	failed
+	b.ne	probed_fault_failed
 	addr	x9, probed_fault
 	ldr_at	x10, fault_was_at
 	cmp	x9, x10
-	b.ne	failed
+	b.ne	probed_fault_failed
 
 	mov	w19, #168
 	mov	x22, #0
@@ -8423,6 +8463,354 @@ render_done:
 	mov	x24, #(compacting_is_end - compacting_is)
 	mov	w19, #126
 	bl	setting_is
+
+	mov	w9, #58
+	str_at	w9, check_now
+	/* 58. The device's number is in /proc/misc, as in the thirty-fifth check. */
+	addr	x0, misc_path
+	bl	read_whole
+	mov	w19, #120
+	b.lt	check_failed
+	addr	x9, text
+	add	x25, x25, x9		/* where what was read ends */
+	mov	w13, #10
+1:	mov	w10, #0
+2:	cmp	x9, x25
+	b.hs	fences_done		/* this kernel has none */
+	ldrb	w11, [x9], #1
+	cmp	w11, #'\n'
+	b.eq	1b
+	sub	w11, w11, #'0'
+	cmp	w11, #9
+	b.hi	3f
+	madd	w10, w10, w13, w11
+	b	2b
+3:	ldr	w11, [x9]
+	ldr	w12, =0x5f617364	/* "dsa_" */
+	cmp	w11, w12
+	b.ne	2b
+	ldr	w11, [x9, #4]
+	ldr	w12, =0x636e7973	/* "sync" */
+	cmp	w11, w12
+	b.ne	2b
+	and	w11, w10, #0xff		/* the minor number, in two parts */
+	and	w10, w10, #~0xff
+	lsl	w10, w10, #12
+	add	w10, w10, w11
+	add	w3, w10, #(10 << 8)
+	mov	x0, #AT_FDCWD
+	addr	x1, fence_path
+	mov	x2, #(0020000 | 0600)
+	call_kernel mknodat
+	cbnz	x0, check_failed
+	bl	fence_timeline
+	b.lt	check_failed
+	/* Three fences, the first of which nothing has signalled. */
+	mov	w19, #121
+	bl	fence_made
+	cbnz	x0, check_failed
+	addr	x9, fence_asked
+	ldr	x10, [x9]
+	cmp	x10, #1
+	b.ne	check_failed
+	ldr	w23, [x9, #8]
+	bl	fence_made
+	cbnz	x0, check_failed
+	addr	x9, fence_asked
+	ldr	x10, [x9]
+	cmp	x10, #2
+	b.ne	check_failed
+	ldr	w21, [x9, #8]
+	bl	fence_made
+	cbnz	x0, check_failed
+	addr	x9, fence_asked
+	ldr	x10, [x9]
+	cmp	x10, #3
+	b.ne	check_failed
+	ldr	w26, [x9, #8]
+	mov	w19, #122
+	mov	w0, w23
+	addr	x2, e_no_time
+	bl	fence_waited
+	cmp	x0, #0
+	b.ne	check_failed
+	/* Another process signals up to the second while this one waits: the first comes before it. */
+	bl	time_fork
+	mov	w19, #123
+	tbnz	x0, #63, check_failed
+	cbnz	x0, 1f
+	mov	x1, #2
+	bl	fence_signalled
+	cbnz	x0, failed
+	mov	w19, #7
+	b	failed
+1:	mov	x24, x0
+	mov	w19, #124
+	mov	w0, w21
+	addr	x2, e_ten_seconds
+	bl	fence_waited
+	cmp	x0, #1
+	b.ne	check_failed
+	mov	w19, #125
+	mov	w0, w23
+	addr	x2, e_no_time
+	bl	fence_waited
+	cmp	x0, #1
+	b.ne	check_failed
+	mov	w19, #126
+	mov	w0, w23
+	bl	fence_status
+	cmp	w0, #1
+	b.ne	check_failed
+	mov	w19, #127
+	str_at	wzr, child_status
+	bl	await
+	cmp	w0, #0x700
+	b.ne	check_failed
+	mov	w19, #128
+	mov	w0, w26
+	addr	x2, e_no_time
+	bl	fence_waited
+	cmp	x0, #0
+	b.ne	check_failed
+	mov	w19, #129
+	mov	x1, #4			/* no fence has this number */
+	bl	fence_signalled
+	cmn	x0, #22			/* EINVAL */
+	b.ne	check_failed
+	/* A process that sleeps is the last to have the timeline, and is killed. */
+	bl	time_fork
+	mov	w19, #130
+	tbnz	x0, #63, check_failed
+	cbnz	x0, 2f
+1:	mov	x0, #0
+	mov	x1, #0
+	mov	x2, #0
+	mov	x3, #0
+	mov	x4, #8
+	call_kernel ppoll
+	b	1b
+2:	mov	x24, x0
+	mov	w0, w22
+	call_kernel close
+	mov	w19, #131
+	mov	w0, w26
+	addr	x2, e_no_time
+	bl	fence_waited
+	cmp	x0, #0
+	b.ne	check_failed
+	mov	w19, #132
+	mov	x0, x24
+	mov	x1, #9
+	call_kernel kill
+	cbnz	x0, check_failed
+	mov	w19, #133
+	mov	w0, w26
+	addr	x2, e_ten_seconds
+	bl	fence_waited
+	cmp	x0, #1
+	b.ne	check_failed
+	mov	w19, #134
+	mov	w0, w26
+	bl	fence_status
+	cmn	w0, #ENOENT
+	b.ne	check_failed
+	mov	w19, #135
+	str_at	wzr, child_status
+	bl	await
+	cmp	w0, #9
+	b.ne	check_failed
+	mov	w0, w23
+	call_kernel close
+	mov	w0, w21
+	call_kernel close
+	mov	w0, w26
+	call_kernel close
+	/* A timeline that is closed. */
+	mov	w19, #136
+	bl	fence_timeline
+	b.lt	check_failed
+	bl	fence_made
+	cbnz	x0, check_failed
+	addr	x9, fence_asked
+	ldr	x10, [x9]
+	cmp	x10, #1
+	b.ne	check_failed
+	ldr	w23, [x9, #8]
+	mov	w0, w22
+	call_kernel close
+	mov	w19, #137
+	mov	w0, w23
+	addr	x2, e_no_time
+	bl	fence_waited
+	cmp	x0, #1
+	b.ne	check_failed
+	mov	w19, #138
+	mov	w0, w23
+	bl	fence_status
+	cmn	w0, #ENOENT
+	b.ne	check_failed
+	mov	w0, w23
+	call_kernel close
+	mov	x0, #1
+	addr	x1, fences_line
+	mov	x2, #(fences_line_end - fences_line)
+	call_kernel write
+fences_done:
+
+	/* 59. A page's number is in it, to tell afterwards that it is the page it was. */
+	mov	w9, #59
+	str_at	w9, check_now
+	mov	x0, #0
+	mov	x1, #HELD_SIZE
+	mov	x2, #READ_WRITE
+	mov	x3, #MAP_OWN
+	mov	x4, #-1
+	mov	x5, #0
+	call_kernel mmap
+	mov	w19, #120
+	cmn	x0, #4095
+	b.hs	check_failed
+	mov	x23, x0
+	mov	x9, #0
+1:	str	x9, [x23, x9]
+	add	x9, x9, #PAGE
+	cmp	x9, #HELD_SIZE
+	b.lo	1b
+	/* x22 listens and never takes who comes, with room for less than a page or two. */
+	mov	x0, #AF_INET
+	mov	x1, #SOCK_STREAM
+	mov	x2, #0
+	call_kernel socket
+	mov	w19, #121
+	tbnz	x0, #63, check_failed
+	mov	x22, x0
+	mov	x1, #SOL_SOCKET
+	mov	x2, #SO_RCVBUF
+	addr	x3, held_small
+	mov	x4, #4
+	call_kernel setsockopt
+	cbnz	x0, check_failed
+	mov	x0, x22
+	addr	x1, held_address
+	mov	x2, #16
+	call_kernel bind
+	cbnz	x0, check_failed
+	mov	x0, x22
+	mov	x1, #1
+	call_kernel listen
+	cbnz	x0, check_failed
+	mov	x0, x22
+	addr	x1, held_address
+	addr	x2, held_length
+	call_kernel getsockname
+	cbnz	x0, check_failed
+	/* x24 sends. */
+	mov	x0, #AF_INET
+	mov	x1, #SOCK_STREAM
+	mov	x2, #0
+	call_kernel socket
+	mov	w19, #122
+	tbnz	x0, #63, check_failed
+	mov	x24, x0
+	mov	x1, #SOL_SOCKET
+	mov	x2, #SO_ZEROCOPY
+	addr	x3, held_one
+	mov	x4, #4
+	call_kernel setsockopt
+	cbnz	x0, check_failed
+	mov	x0, x24
+	addr	x1, held_address
+	mov	x2, #16
+	call_kernel connect
+	cbnz	x0, check_failed
+	/* More than the other end has room for: the rest waits in the program's own pages. */
+	mov	x0, x24
+	mov	x1, x23
+	mov	x2, #HELD_SIZE
+	ldr	x3, =SEND_HELD
+	mov	x4, #0
+	mov	x5, #0
+	call_kernel sendto
+	mov	w19, #123
+	cmp	x0, #(4 * PAGE)
+	b.lt	check_failed
+	mov	x0, x24
+	call_kernel close
+	mov	x0, x22
+	call_kernel close
+	mov	w19, #124
+	mov	x9, #0
+1:	ldr	x10, [x23, x9]
+	cmp	x10, x9
+	b.ne	check_failed
+	add	x9, x9, #PAGE
+	cmp	x9, #HELD_SIZE
+	b.lo	1b
+
+	/* The kernel asks a new FUSE file system what it can do: the request is read in two parts. */
+	mov	x0, #AT_FDCWD
+	addr	x1, fuse_node
+	mov	x2, #0020600			/* a character device */
+	mov	x3, #FUSE_DEVICE
+	call_kernel mknodat
+	mov	w19, #125
+	cbnz	x0, check_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, fuse_dir
+	mov	x2, #0700
+	call_kernel mkdirat
+	cbnz	x0, check_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, fuse_node
+	mov	x2, #O_RDWR
+	mov	x3, #0
+	call_kernel openat
+	mov	w19, #126
+	tbnz	x0, #63, check_failed
+	mov	x22, x0
+	mov	x1, #FUSE_FD
+	mov	x2, #0
+	call_kernel dup3
+	cmp	x0, #FUSE_FD
+	b.ne	check_failed
+	mov	x0, x22
+	call_kernel close
+	addr	x0, fuse_type
+	addr	x1, fuse_dir
+	addr	x2, fuse_type
+	mov	x3, #0
+	addr	x4, fuse_options
+	call_kernel mount
+	mov	w19, #127
+	cbnz	x0, check_failed
+	addr	x1, held_parts
+	mov	x9, #FUSE_HEADER
+	stp	x23, x9, [x1]
+	add	x9, x23, #FUSE_HEADER
+	mov	x10, #FUSE_LEAST
+	stp	x9, x10, [x1, #16]
+	mov	x0, #FUSE_FD
+	mov	x2, #2
+	call_kernel readv
+	mov	w19, #128
+	cmp	x0, #FUSE_HEADER
+	b.le	check_failed
+	/* The request begins with its length. */
+	ldr	w9, [x23]
+	cmp	x0, x9
+	b.ne	check_failed
+	addr	x0, fuse_dir
+	mov	x1, #UMOUNT_NOW
+	call_kernel umount2
+	mov	w19, #129
+	cbnz	x0, check_failed
+	mov	x0, #FUSE_FD
+	call_kernel close
+	mov	x0, x23
+	mov	x1, #HELD_SIZE
+	call_kernel munmap
+
 	mov	x0, #1
 	addr	x1, line
 	ldr	x2, =(line_end - line)
@@ -8612,7 +9000,18 @@ inner_right:
 	addr	x1, inner_numbers
 	bl	map_numbers
 	mov	x23, x0
+	bl	faults
+	mov	x9, x22
+	mov	x0, x23
 	bl	numbers_right
+	/* The other file's pages come from the kernel's cache, when the disk gave them. */
+	cbnz	x24, 8f
+	bl	faults
+	sub	x22, x22, x9
+	mov	w19, #138
+	cmp	x22, #MOST_NUMBERS_FAULTS
+	b.hi	check_failed
+8:
 	addr	x1, inner_again
 	bl	map_numbers
 	mov	x25, x0
@@ -8888,11 +9287,26 @@ handler:
  * and the frame says what happened: si_addr and the frame's fault_address are NOWHERE, and its
  * record of the syndrome says a data abort of user code, a write, to a page that is not there.
  * Whatever it finds, it sends the code on past the write, so that a wrong frame is a failed
- * check and not a loop.
+ * check and not a loop. A fault anywhere else is nobody's check: it says where that was, and what
+ * was touched, and ends the program.
  */
 fault_handler:
 	ldr	x9, [x2, #UC_PC]
 	str_at	x9, fault_was_at
+	addr	x10, fault_at
+	cmp	x9, x10
+	b.eq	1f
+	addr	x10, probed_fault
+	cmp	x9, x10
+	b.ne	fault_elsewhere
+1:	addr	x11, fault_told
+	mov	w9, w0
+	mov	x10, sp
+	stp	x9, x10, [x11]
+	ldr	x9, [x1, #16]		/* si_addr */
+	ldr	x10, [x2, #UC_FAULT_ADDRESS]
+	stp	x9, x10, [x11, #16]
+	str	xzr, [x11, #32]
 	ldr_at	x9, fault_goes_on
 	str	x9, [x2, #UC_PC]
 	mov	x9, sp
@@ -8923,6 +9337,7 @@ fault_handler:
 	add	x9, x9, w13, uxtw
 	b	2b
 3:	ldr	x10, [x9, #8]		/* esr */
+	str_at	x10, fault_told+32
 	ubfx	x13, x10, #26, #6	/* the exception class */
 	cmp	x13, #ESR_DATA_ABORT
 	b.ne	1f
@@ -8934,6 +9349,57 @@ fault_handler:
 	str_at	w0, seen
 1:	spoil
 	ret
+
+fault_elsewhere:
+	ldr	x19, [x1, #16]		/* si_addr */
+	ldr	x20, [x2, #(UC_PC - 16)]	/* x30, before the stack pointer and the place */
+	addr	x7, failure_room
+	addr	x1, fault_line
+	ldr	x2, =(fault_line_end - fault_line)
+	bl	copy
+	ldr_at	x0, fault_was_at
+	bl	put_hex
+	addr	x1, fault_touched
+	ldr	x2, =(fault_touched_end - fault_touched)
+	bl	copy
+	mov	x0, x19
+	bl	put_hex
+	addr	x1, fault_called
+	ldr	x2, =(fault_called_end - fault_called)
+	bl	copy
+	mov	x0, x20
+	bl	put_hex
+	mov	w9, #'\n'
+	strb	w9, [x7], #1
+	mov	x0, #1
+	addr	x1, failure_room
+	sub	x2, x7, x1
+	call_kernel write
+	mov	w19, #53
+	b	failed
+
+/* The fault of the probed write was not told right: says all that was, and fails with w19. */
+probed_fault_failed:
+	addr	x7, failure_room
+	addr	x1, probed_told
+	ldr	x2, =(probed_told_end - probed_told)
+	bl	copy
+	addr	x20, fault_told
+	mov	x21, #0
+1:	mov	w9, #' '
+	strb	w9, [x7], #1
+	ldr	x0, [x20, x21, lsl #3]
+	bl	put_hex
+	add	x21, x21, #1
+	cmp	x21, #8
+	b.lo	1b
+	mov	w9, #'\n'
+	strb	w9, [x7], #1
+	mov	x0, #1
+	addr	x1, failure_room
+	sub	x2, x7, x1
+	call_kernel write
+	b	failed
 
 /*
  * The handler of the timer in the fifth case: it notes the signal as the first handler does,
@@ -8970,6 +9436,61 @@ forked:
 	b	await
 1:	ret
 2:	br	x19
+
+/* Opens a timeline of fences as x22. Negative, with the flags of that, when it could not. */
+fence_timeline:
+	mov	x0, #AT_FDCWD
+	addr	x1, fence_path
+	mov	x2, #O_RDWR
+	mov	x3, #0
+	call_kernel openat
+	mov	x22, x0
+	cmp	x0, #0
+	ret
+
+/* Makes the next fence of the timeline x22: what the kernel says of it is at fence_asked. */
+fence_made:
+	addr	x2, fence_asked
+	stp	xzr, xzr, [x2]
+	mov	x0, x22
+	ldr	w1, =FENCE_CREATE
+	call_kernel ioctl
+	ret
+
+/* Signals the fences of the timeline x22 up to number x1, without an error. */
+fence_signalled:
+	addr	x2, fence_asked
+	stp	x1, xzr, [x2]
+	mov	x0, x22
+	ldr	w1, =FENCE_SIGNAL
+	call_kernel ioctl
+	ret
+
+/* Waits for the sync file w0, for the time at x2: 1 when it was signalled, 0 when not. */
+fence_waited:
+	addr	x9, link_wait
+	mov	w10, #1			/* POLLIN, and nothing came yet */
+	stp	w0, w10, [x9]
+	mov	x0, x9
+	mov	x1, #1
+	mov	x3, #0
+	mov	x4, #8
+	call_kernel ppoll
+	tbnz	x0, #63, 1f
+	addr	x9, link_wait
+	ldrh	w0, [x9, #6]		/* what came: POLLIN alone is 1 */
+1:	ret
+
+/* What the sync file w0 tells, to w0: 1 when it was signalled, or its error. */
+fence_status:
+	addr	x2, fence_info
+	str	wzr, [x2, #FENCE_STATUS]
+	str	wzr, [x2, #FENCE_COUNT]
+	ldr	w1, =FENCE_INFO
+	call_kernel ioctl
+	addr	x2, fence_info
+	ldr	w0, [x2, #FENCE_STATUS]
+	ret
 
 /* Makes a process; what clone returns is in x0. */
 time_fork:
@@ -9533,6 +10054,7 @@ counted:
  * The thirty-first check's program, in BPF's instructions: what to do, the registers (the source
  * in the high half), an offset and a number. Then what the kernel is asked to load, and to tell.
  */
+	.data
 	.balign	8
 packet_program:
 	.byte	0x61, 0x12; .short 76; .long 0		/* r2 = where the packet begins */
@@ -9745,14 +10267,39 @@ inner_numbers:
 	.asciz	"/inner/numbers.txt"
 inner_again:
 	.asciz	"/inner/again.txt"
+	.data
+/* The fifty-ninth check: where it listens, the options of its sockets, and its file system. */
+	.balign	8
+held_address:
+	.short	AF_INET, 0
+	.byte	127, 0, 0, 1
+	.skip	8
+held_length:
+	.long	16
+held_small:
+	.long	4096
+held_one:
+	.long	1
+fuse_node:
+	.asciz	"/fuse-device"
+fuse_dir:
+	.asciz	"/fuse"
+fuse_type:
+	.asciz	"fuse"
+fuse_options:
+	.asciz	"fd=99,rootmode=40000,user_id=0,group_id=0"
+
 	.balign	8
 inner_type_at:
 	.quad	inner_type
+/* The program writes the file's number into it. */
 inner_config:
 	.long	0, PAGE				/* the file, and the device's block */
 	.quad	0, 0, 0, PAGE, 0		/* where in the file it begins */
 	.long	0, 0, 0, LOOP_ONCE
 	.skip	240
+	.section .rodata
+	.balign	8
 /* The fifty-fifth check's ring: a page to a block, and how many frames (struct tpacket_req). */
 ring_about:
 	.long	PAGE, RING_PAGES, RING_FRAME, RING_SIZE / RING_FRAME
@@ -9800,6 +10347,11 @@ moved_path:
 	.balign	8
 spare_range:
 	.quad	2 * PAGE, PAGE
+fence_path:
+	.asciz	"/fences"
+fences_line:
+	.ascii	"init: a fence waited for another process, and a killed program's ended with an error\n"
+fences_line_end:
 misc_path:
 	.asciz	"/proc/misc"
 link_path:
@@ -9812,18 +10364,7 @@ pressure_trigger:
 pressure_trigger_end:
 render_path:
 	.asciz	"/dev/dri/renderD128"
-/* The fifty-second check's file of what the kernel told the program when it started. */
-/* The fifty-fourth check: how each way to read the time names itself with what it took. */
-asked_cost:
-	.ascii	"init: the time by a system call took            "
-asked_digits_end:
-	.ascii	" ns\n"
-asked_cost_end:
-inside_cost:
-	.ascii	"init: the time through the vDSO took            "
-inside_digits_end:
-	.ascii	" ns\n"
-inside_cost_end:
+/* The fifty-fourth check's other words. */
 time_agrees:
 	.ascii	"init: the time is one in every process, and a time namespace's own there\n"
 time_agrees_end:
@@ -9847,6 +10388,7 @@ vdso_names:
 	.asciz	"__kernel_clock_getres"
 	.asciz	"__kernel_rt_sigreturn"
 	.byte	0
+/* The fifty-second check's file of what the kernel told the program when it started. */
 auxv_path:
 	.asciz	"/proc/self/auxv"
 sensors_path:
@@ -9930,6 +10472,18 @@ check_failure_end:
 check_status:
 	.ascii	" failed with status "
 check_status_end:
+probed_told:
+	.ascii	"init: check 33: signal, stack, si_addr, fault_address, syndrome, d0, d8 and x22 are"
+probed_told_end:
+fault_line:
+	.ascii	"init: a fault at "
+fault_line_end:
+fault_touched:
+	.ascii	", which touched "
+fault_touched_end:
+fault_called:
+	.ascii	", called from "
+fault_called_end:
 data_failure:
 	.ascii	"init: /data failed at line 0x"
 data_failure_end:
@@ -10205,6 +10759,17 @@ datagram_cost:
 datagram_digits_end:
 	.ascii	" ns\n"
 datagram_cost_end:
+/* The fifty-fourth check: how each way to read the time names itself with what it took. */
+asked_cost:
+	.ascii	"init: the time by a system call took            "
+asked_digits_end:
+	.ascii	" ns\n"
+asked_cost_end:
+inside_cost:
+	.ascii	"init: the time through the vDSO took            "
+inside_digits_end:
+	.ascii	" ns\n"
+inside_cost_end:
 names_line:
 	.ascii	"init: another computer answered a datagram\n"
 names_line_end:
@@ -10524,6 +11089,15 @@ scan:
 	.quad	96, SCAN_AND_PROTECT, 0, 0, 0, 0, 4, 0, 0, IS_WRITTEN, 0, IS_WRITTEN
 	.bss
 	.balign	8
+/* The fifty-ninth check: the two parts of a page it reads to. */
+	.balign	8
+held_parts:
+	.skip	32
+/* The fifty-eighth check: what it asks of its device, and what a sync file tells. */
+fence_asked:
+	.skip	16
+fence_info:
+	.skip	FENCE_INFO_SIZE
 /* The check that runs now, from the fortieth on, for what check_failed says. */
 check_now:
 	.skip	4
@@ -10584,8 +11158,11 @@ hex_room:
 	.skip	16
 data_step:
 	.skip	8
+/* Of the last fault: the signal, the stack, si_addr, fault_address and the syndrome; then d0, d8 and x22 after it. */
+fault_told:
+	.skip	64
 failure_room:
-	.skip	128
+	.skip	320
 usage:
 	.skip	USAGE_SIZE
 seen:

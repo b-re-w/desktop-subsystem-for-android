@@ -34,8 +34,7 @@ impl SecretLauncher {
     }
 }
 
-impl dsa_host_core::session::GuestLauncher for SecretLauncher {
-    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
+impl dsa_host_core::test_guest::TestGuest for SecretLauncher {
     fn start(&mut self, secret: &dsa_protocol::auth::BootSecret) -> Result<(), String> {
         self.0.set(Some(secret.clone()));
         Ok(())

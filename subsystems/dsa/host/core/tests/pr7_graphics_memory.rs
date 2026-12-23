@@ -695,8 +695,7 @@ struct DeviceRefusedLauncher;
 const DEVICE_REFUSED: &str = "Android did not start with the device it comes through (HCS \
                               would not let the service host the VM's devices (0x80070032))";
 
-impl dsa_host_core::session::GuestLauncher for DeviceRefusedLauncher {
-    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
+impl dsa_host_core::test_guest::TestGuest for DeviceRefusedLauncher {
     fn start(&mut self, _: &dsa_protocol::auth::BootSecret) -> Result<(), String> {
         Ok(())
     }
@@ -793,8 +792,7 @@ const FIXED_INSTEAD: &str = "Android did not start with the device it comes thro
                              host-visible graphics memory goes through shared memory of a fixed \
                              size instead";
 
-impl dsa_host_core::session::GuestLauncher for FixedRegionsLauncher {
-    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
+impl dsa_host_core::test_guest::TestGuest for FixedRegionsLauncher {
     fn start(&mut self, _: &dsa_protocol::auth::BootSecret) -> Result<(), String> {
         Ok(())
     }

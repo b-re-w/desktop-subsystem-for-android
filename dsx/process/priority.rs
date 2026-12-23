@@ -9,6 +9,8 @@
 
 pub use dsx_kernel::spaces::State;
 
+// A Linux host runs guest processes on x86_64 only, so elsewhere it has no process to ask for.
+#[cfg(any(not(target_os = "linux"), target_arch = "x86_64"))]
 #[cfg_attr(windows, path = "priority.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "priority.linux.rs")]
 #[cfg_attr(target_os = "macos", path = "priority.macos.rs")]
@@ -16,6 +18,7 @@ mod host;
 
 #[cfg(windows)]
 pub(crate) use host::Ahead;
+#[cfg(any(not(target_os = "linux"), target_arch = "x86_64"))]
 pub(crate) use host::{give, own};
 
 /// How fast the guest as a whole is to work.
@@ -75,6 +78,7 @@ impl Level {
 
     /// What a new process has before the host is asked for anything, if that is known: it begins
     /// with what the process that starts it has, which is this.
+    #[cfg(any(not(target_os = "linux"), target_arch = "x86_64"))]
     pub(crate) fn begins(self) -> Option<Level> {
         // A host passes on a part of the others only.
         (self == Level::Usual).then_some(Level::Usual)

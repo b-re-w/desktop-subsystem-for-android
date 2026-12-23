@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use dsa_host_core::android_api::conformance::Waited;
 use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::handshake::ControlHandshake;
-use dsa_host_core::session::{GuestLauncher, Session, SessionConfig};
+use dsa_host_core::session::{Session, SessionConfig};
+use dsa_host_core::test_guest::TestGuest;
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{envelope::Body, Role};
 use dsa_protocol::handshake::{guest_connect, local_hello};
@@ -25,7 +26,7 @@ struct Launcher {
     secret: Arc<Waited<Option<BootSecret>>>,
 }
 
-impl GuestLauncher for Launcher {
+impl TestGuest for Launcher {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         self.secret.set(Some(secret.clone()));
         Ok(())
@@ -34,8 +35,6 @@ impl GuestLauncher for Launcher {
         self.secret.set(None);
         Ok(())
     }
-
-    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
 }
 
 /// The secret of the boot, once the session has started the guest.

@@ -1571,12 +1571,38 @@ fn ready(at: *const u8, length: u64) {
 /// and in a debug build a touch from one of its stacks that comes first is the fault it would
 /// be if the stack had no room.
 #[cfg(windows)]
-pub(crate) fn touched(address: u64, stack: u64) -> bool {
-    mapped().is_some_and(|mapped| {
-        let own = mapped.memory.holds(stack);
-        !(own && cfg!(debug_assertions))
-            && (mapped.memory.touched(address) || mapped.window.touched(address))
-    })
+pub(crate) fn touched(address: u64, stack: u64) -> io::Result<bool> {
+    match mapped() {
+        Some(mapped) if !(mapped.memory.holds(stack) && cfg!(debug_assertions)) => {
+            Ok(mapped.memory.touched(address)? || mapped.window.touched(address)?)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Whether the byte at `address` is one of the kernel's memory.
+#[cfg(target_os = "linux")]
+pub(crate) fn own_memory_holds(address: u64) -> bool {
+    mapped().is_some_and(|mapped| mapped.memory.holds(address))
+}
+
+// Whether the host refused something the kernel panics without.
+static REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the kernel that ran last panicked as the host refused it what it cannot go on
+/// without: the host's failure, not the kernel's.
+pub fn host_refused() -> bool {
+    REFUSED.load(Ordering::Acquire)
+}
+
+/// Notes a refusal of the host's own, which carries the host's number for it. What the kernel
+/// asked for wrongly carries none, and is the kernel's failure. For the calls whose failure the
+/// kernel answers with a panic alone.
+fn note_refusal(done: io::Result<()>) -> io::Result<()> {
+    if matches!(&done, Err(why) if why.raw_os_error().is_some()) {
+        REFUSED.store(true, Ordering::Release);
+    }
+    done
 }
 
 /// Whether what the host wrote on the thread's stack when its code was at `stack`, down to `here`,
@@ -1982,10 +2008,10 @@ fn kernel_map(address: u64, pages: u64, at: u64, access: u32) -> u64 {
                 execute: access & ACCESS_EXECUTE != 0,
             };
             // A touch through the window is not one the pool hears of.
-            mapped.memory.commit(at, len).is_ok()
-                && (mapped.window)
-                    .show(place, &mapped.memory, at, len, access)
-                    .is_ok()
+            note_refusal(mapped.memory.commit(at, len).and_then(|()| {
+                (mapped.window).show(place, &mapped.memory, at, len, access)
+            }))
+            .is_ok()
         });
     u64::from(shown)
 }
@@ -2093,7 +2119,9 @@ fn kernel_unmap(address: u64, pages: u64) {
 
 kernel_abi! {
 fn kernel_own(address: u64, length: u64) -> u64 {
-    own_memory(address, length, dsx_memory::Window::own)
+    own_memory(address, length, |window, at, len| {
+        note_refusal(window.own(at, len))
+    })
 }
 }
 
@@ -3303,6 +3331,7 @@ fn run_from(
     // until
     // the kernel has halted and this returns.
     HALTED.store(0, Ordering::Release);
+    REFUSED.store(false, Ordering::Release);
     *ON_FAULT.lock().unwrap_or_else(|held| held.into_inner()) = options.on_fault;
     TABLE.store(std::ptr::from_ref(&table).cast_mut(), Ordering::Release);
     // Bytes given before the kernel started are waiting already: it hears of them at once.

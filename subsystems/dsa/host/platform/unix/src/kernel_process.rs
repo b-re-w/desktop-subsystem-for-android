@@ -38,7 +38,7 @@ use dsa_host_core::host_virtualization::HostVirtualization;
 use dsa_host_core::hosted_boot::shared_folder;
 use dsa_host_core::kernel_launch::{KernelFolder, KernelLink, KernelOrders, KernelStart};
 use dsa_host_core::kernel_record::KernelRecord;
-use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall};
+use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall, MemoryResizer};
 use dsa_host_core::start_failure::{cannot_run_programs, FailureSide};
 use dsa_host_core::vsock_ports::device;
 use dsa_protocol::auth::BootSecret;
@@ -741,6 +741,62 @@ impl GuestLauncher for KernelLauncher {
     fn agent_refused_for_keys(&mut self) -> bool {
         self.record.agent_refused_for_keys()
     }
+
+    /// The programs beside the service find the kernel by the sockets in the user's folder.
+    fn vm_id(&self) -> Option<String> {
+        None
+    }
+
+    /// Its programs' memory is that of this computer's processes, so nothing of it is a region of
+    /// a computer of its own: decoded video stays with the kernel's process, which shows it.
+    fn shared_memory(&self) -> Vec<dsa_protocol::control::GuestSharedMemory> {
+        Vec::new()
+    }
+
+    /// Each document has memory of its own on its link ([`Self::prints_through_links`]).
+    fn print_region(&self) -> Option<Arc<dyn dsa_host_core::video_slots::SharedRegion>> {
+        None
+    }
+
+    /// The renderer lends each piece of graphics memory on a link, and no window is set aside for
+    /// them, of whatever size: so none is unavailable either.
+    fn graphics_memory(
+        &self,
+    ) -> Option<Arc<dyn dsa_host_core::graphics_memory::GraphicsMemoryHost>> {
+        None
+    }
+
+    fn graphics_memory_unavailable(&self) -> Option<String> {
+        None
+    }
+
+    fn fixed_graphics_memory(&self) -> Option<dsa_host_core::graphics_memory::DataWindow> {
+        None
+    }
+
+    /// A start gives the kernel everything it was to have, or fails: no device of a virtual
+    /// machine can end a process that all the others would need, and the disks are the image's own
+    /// files.
+    fn left_out(&self) -> Option<String> {
+        None
+    }
+
+    /// Android's memory is the ordinary memory of its processes: it has no size to set, grows as
+    /// they ask for it and goes back as they let go of it.
+    fn memory_growth(&self) -> Option<Box<dyn dsa_host_core::memory::GuestMemoryGrowth>> {
+        None
+    }
+
+    /// Never asked, as no growth is given ([`Self::memory_growth`]).
+    fn set_memory_mb(&mut self, _mb: u64) -> Result<(), String> {
+        Err("Android's memory is that of its processes and has no size to set".into())
+    }
+
+    fn memory_resizer(&mut self) -> Option<Box<dyn MemoryResizer>> {
+        None
+    }
+
+    fn memory_growth_failed(&mut self, _why: &str) {}
 }
 
 #[cfg(test)]

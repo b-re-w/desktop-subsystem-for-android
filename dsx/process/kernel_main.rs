@@ -79,6 +79,7 @@ mod host;
 use crate::devices::{self, Names};
 use crate::orders::{code, Order};
 use crate::programs::Kernel;
+use dsx_kernel::fault::{Fault, FaultKind};
 use dsx_kernel::links::{Keeper, Program};
 use dsx_kernel::start::EVERY_DRIVE;
 use std::ffi::OsString;
@@ -430,7 +431,7 @@ fn take_orders(guests: &crate::guests::Guests) {
 /// The whole life of the kernel's process that `program` names.
 pub fn run(program: &Kernel<'_>) -> ExitCode {
     use crate::guests::Guests;
-    use dsx_kernel::start::{run_image, Connect, Ended, Options, StartError};
+    use dsx_kernel::start::{host_refused, run_image, Connect, Ended, Options, StartError};
     use std::io::Write;
 
     let given: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -555,7 +556,7 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         // Its other processors may wait for ever for the one that is gone.
         on_fault: Some(|fault| {
             eprintln!("{fault}");
-            std::process::exit(code::FAULTED.into())
+            std::process::exit(fault_code(&fault).into())
         }),
     };
     // Each piece is written through at once, so what the kernel said last is not lost if it
@@ -596,10 +597,10 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         );
     }));
     match run_image(&file, options, &mut show, guests) {
-        Ok(Ended::Halted(code)) => ExitCode::from(code as u8),
+        Ok(Ended::Halted(code)) => ExitCode::from(halt_code(code as u8, host_refused())),
         Ok(Ended::Faulted(fault)) => {
             eprintln!("{fault}");
-            ExitCode::from(code::FAULTED)
+            ExitCode::from(fault_code(&fault))
         }
         Err(why) => {
             eprintln!("{why}");
@@ -608,5 +609,46 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
                 _ => code::NOT_RUN,
             })
         }
+    }
+}
+
+/// What the program ends with when the kernel halted with `halted`; `host_refused` says that the
+/// host refused what this kernel panics without.
+fn halt_code(halted: u8, host_refused: bool) -> u8 {
+    match halted {
+        code::PANICKED if host_refused => code::HOST_REFUSED,
+        halted => halted,
+    }
+}
+
+fn fault_code(fault: &Fault) -> u8 {
+    match fault.kind {
+        FaultKind::HostMemory => code::HOST_REFUSED,
+        _ => code::FAULTED,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fr14_nfr5_a_kernel_the_host_had_no_memory_for_does_not_end_as_its_own_failure() {
+        assert_eq!(halt_code(code::PANICKED, true), code::HOST_REFUSED);
+        assert_eq!(halt_code(code::PANICKED, false), code::PANICKED);
+        assert_eq!(halt_code(code::HALTED, true), code::HALTED);
+        let of = |kind| {
+            fault_code(&Fault {
+                kind,
+                at: 0,
+                made: false,
+                address: None,
+                stack: 0,
+                top: None,
+            })
+        };
+        assert_eq!(of(FaultKind::HostMemory), code::HOST_REFUSED);
+        assert_eq!(of(FaultKind::Access), code::FAULTED);
+        assert!(!code::KERNELS_OWN.contains(&code::HOST_REFUSED));
     }
 }

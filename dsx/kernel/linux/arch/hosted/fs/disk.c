@@ -130,6 +130,31 @@ int __wrap_iomap_iter(struct iomap_iter *iter, const struct iomap_ops *operation
 	return more;
 }
 
+/*
+ * As it brings a page into a file that others may have too, fs/dax.c first takes the page from every
+ * program that maps it there (--wrap in the Makefile). The file did not have it until now: its entry
+ * says so (empty), and whoever maps a page of a file has it from an entry that names it. So there
+ * is nobody to take it from. Looking for them all the same is dear: it goes through every mapping
+ * of the file in every program, and while it is in a program where another thread takes pages away
+ * as well, the memory manager can no longer tell which pages are concerned. The host is then told
+ * of all of that program's memory again, for one page that nobody had.
+ */
+void __real_unmap_mapping_pages(struct address_space *mapping, pgoff_t start, pgoff_t count,
+				bool even_cows);
+void __wrap_unmap_mapping_pages(struct address_space *mapping, pgoff_t start, pgoff_t count,
+				bool even_cows);
+void __wrap_unmap_mapping_pages(struct address_space *mapping, pgoff_t start, pgoff_t count,
+				bool even_cows)
+{
+	if (count == 1 && !even_cows && dax_mapping(mapping)) {
+		void *entry = xa_load(&mapping->i_pages, start);
+
+		if (xa_is_value(entry) && (xa_to_value(entry) & DAX_ENTRY_EMPTY))
+			return;
+	}
+	__real_unmap_mapping_pages(mapping, start, count, even_cows);
+}
+
 static int disk_zero_page_range(struct dax_device *dax, pgoff_t page, size_t count)
 {
 	return -EROFS;

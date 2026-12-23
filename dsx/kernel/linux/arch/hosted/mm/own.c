@@ -963,57 +963,190 @@ static enum home lent_again(struct going_home *one)
  * lent before goes to a piece of its process's instead (lent_again()), and one there already is
  * left where it is (got()).
  *
- * A page still held at a return is looked at again at the task's next return. That look is
- * held_elsewhere(), a compare of the page's count with what its mappings hold: no lock, no
- * mapping taken away, no copy. So a holder that keeps a page for long costs its task a few loads
- * a return, and the page moves once, when it is let go. A thread of the kernel and an I/O worker
- * do not return to a program, so their pages wait for the next task that takes one.
+ * A page still held at a return is looked at again when the task has run its program and returns
+ * once more (hosted_look_home()), not before: the holder may wait for what the program does next.
+ * That look is held_elsewhere(), a compare of the page's count with what its mappings hold: no
+ * page's lock, no mapping taken away, no copy. So a holder that keeps a page for long costs its
+ * task a few loads a return, and the page moves once, when it is let go. A task that ends, and an
+ * I/O worker, which does not return to a program, leave the look to another thread of the process.
+ * A thread of the kernel that works for a process has none: its pages wait for the next task of
+ * the process that takes one.
+ *
+ * The pages are listed with their address space (mm->context.held), by the frame number of their
+ * folio and each once, however often it was taken: a program that gives a call two parts of one
+ * page (a FUSE server its answer's header and the rest) has it taken twice, and with two holds of
+ * the list's own each would keep the other from ending.
  */
-static LLIST_HEAD(held_by_get);
+
+/* The CPUs' lists of new pages let go of it once already. */
+#define HELD_DRAINED	XA_MARK_0
 
 static void after_get(struct callback_head *work);
+
+/* Another thread of the calling task's process looks at the pages at its next return. */
+static void pass_look_on(void)
+{
+	struct task_struct *other;
+
+	rcu_read_lock();
+	for_each_thread(current, other) {
+		if (other == current || (other->flags & PF_IO_WORKER))
+			continue;
+		WRITE_ONCE(other->thread.home_left, true);
+		/* One that ends meanwhile finds it as it ends, or is seen to end here. */
+		smp_mb();
+		if (!(READ_ONCE(other->flags) & PF_EXITING))
+			break;
+	}
+	rcu_read_unlock();
+}
 
 static void arm_after_get(void)
 {
 	struct thread_struct *thread = &current->thread;
 
-	if ((current->flags & (PF_KTHREAD | PF_IO_WORKER)) || thread->home_armed)
+	if (current->flags & PF_IO_WORKER) {
+		pass_look_on();
+		return;
+	}
+	if ((current->flags & PF_KTHREAD) || thread->home_armed)
 		return;
 	init_task_work(&thread->home_work, after_get);
 	if (!task_work_add(current, &thread->home_work, TWA_RESUME))
 		thread->home_armed = true;
 }
 
+/* The task ran its program since after_get() left a page that was still held. */
+void hosted_look_home(void)
+{
+	WRITE_ONCE(current->thread.home_left, false);
+	arm_after_get();
+}
+
+/* The calling task ends: what it was to look at again is for another thread of its process. */
+void hosted_look_home_end(void)
+{
+	if (!READ_ONCE(current->thread.home_left))
+		return;
+	WRITE_ONCE(current->thread.home_left, false);
+	pass_look_on();
+}
+
+/* Whether the page at `index` of `held` was looked at before and is held still. */
+static bool still_held(struct xarray *held, unsigned long index)
+{
+	struct folio *folio;
+	bool still;
+
+	/* While it is listed, the list holds it. */
+	xa_lock(held);
+	folio = xa_load(held, index);
+	still = folio && xa_get_mark(held, index, HELD_DRAINED) && held_elsewhere(folio);
+	xa_unlock(held);
+	return still;
+}
+
+/* Lists `one`, which is held still, once more. False when it is listed again already. */
+static bool hold_on(struct xarray *held, struct going_home *one)
+{
+	unsigned long index = folio_pfn(one->folio);
+
+	/* Without the memory for it, or when it was taken again meanwhile, this hold ends. */
+	if (xa_insert(held, index, one->folio, GFP_KERNEL)) {
+		folio_put(one->folio);
+		return false;
+	}
+	/* On a page that another thread listed since, it saves only a look at the CPUs' lists. */
+	if (one->drained)
+		xa_set_mark(held, index, HELD_DRAINED);
+	return true;
+}
+
 static void after_get(struct callback_head *work)
 {
-	struct llist_node *list = llist_del_all(&held_by_get);
-	struct going_home *one, *next;
+	struct mm_struct *mm = current->mm;
+	struct xarray *held;
+	struct folio *folio;
+	unsigned long index;
 	bool left = false;
 
 	current->thread.home_armed = false;
-	llist_for_each_entry_safe(one, next, list, node) {
-		struct folio *folio = one->folio;
-
-		if (test_bit(PG_arch_1, &folio->flags.f)) {
-			if (lent_again(one) == HOME_HELD) {
-				llist_add(&one->node, &held_by_get);
-				left = true;
-				continue;
-			}
-		} else {
-			if (go_home_entry(one) == HOME_HELD) {
-				llist_add(&one->node, &held_by_get);
-				left = true;
-				continue;
-			}
-			/* The next time it is lent, it is lent again. */
-			set_bit(PG_arch_1, &folio->flags.f);
-			folio_put(folio);
-		}
-		mempool_free(one, going_home_entries);
+	/* A task that ends runs this without its address space. */
+	if (!mm) {
+		WRITE_ONCE(current->thread.home_left, true);
+		return;
 	}
+	held = READ_ONCE(mm->context.held);
+	if (!held)
+		return;
+	xa_for_each(held, index, folio) {
+		struct going_home one = {};
+
+		if (still_held(held, index)) {
+			left = true;
+			continue;
+		}
+		/* Another thread may be at it. */
+		one.folio = xa_erase(held, index);
+		if (!one.folio)
+			continue;
+		if (test_bit(PG_arch_1, &one.folio->flags.f)) {
+			if (lent_again(&one) == HOME_HELD)
+				left |= hold_on(held, &one);
+			continue;
+		}
+		if (go_home_entry(&one) == HOME_HELD) {
+			left |= hold_on(held, &one);
+			continue;
+		}
+		/* The next time it is lent, it is lent again. */
+		set_bit(PG_arch_1, &one.folio->flags.f);
+		folio_put(one.folio);
+	}
+	/*
+	 * It is not armed here: the kernel runs what is armed before a task returns until there is
+	 * nothing left, so the task would look for as long as a page is held and not run its
+	 * program, which the holder may wait for.
+	 */
 	if (left)
-		arm_after_get();
+		WRITE_ONCE(current->thread.home_left, true);
+}
+
+/* The calling task's address space's list, made the first time a page is held for it. */
+static struct xarray *held_list(void)
+{
+	struct mm_struct *mm = current->mm;
+	struct xarray *held, *first;
+
+	if (!mm)
+		return NULL;
+	held = READ_ONCE(mm->context.held);
+	if (held)
+		return held;
+	held = kmalloc(sizeof(*held), GFP_ATOMIC);
+	if (!held)
+		return NULL;
+	xa_init(held);
+	first = cmpxchg(&mm->context.held, NULL, held);
+	if (!first)
+		return held;
+	kfree(held);
+	return first;
+}
+
+void hosted_held_end(struct mm_struct *mm)
+{
+	struct xarray *held = mm->context.held;
+	struct folio *folio;
+	unsigned long index;
+
+	if (!held)
+		return;
+	xa_for_each(held, index, folio)
+		folio_put(folio);
+	xa_destroy(held);
+	kfree(held);
+	mm->context.held = NULL;
 }
 
 /*
@@ -1023,25 +1156,24 @@ static void after_get(struct callback_head *work)
  */
 static void got(struct page **pages, unsigned long count)
 {
-	bool any = false;
+	struct xarray *held = NULL;
 	unsigned long at;
 
 	for (at = 0; at < count; at++) {
 		struct folio *folio = page_folio(pages[at]);
-		struct going_home *one;
 
 		if (!one_process_here(folio) || in_own_piece(folio, current->mm))
 			continue;
-		one = mempool_alloc(going_home_entries, GFP_ATOMIC);
-		if (!one)
-			break;
+		if (!held)
+			held = held_list();
+		if (!held)
+			return;
 		folio_get(folio);
-		one->folio = folio;
-		one->drained = false;
-		llist_add(&one->node, &held_by_get);
-		any = true;
+		/* One that is listed already is looked at at this task's return as well. */
+		if (xa_insert(held, folio_pfn(folio), folio, GFP_ATOMIC))
+			folio_put(folio);
 	}
-	if (any)
+	if (held)
 		arm_after_get();
 }
 

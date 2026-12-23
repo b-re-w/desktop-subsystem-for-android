@@ -39,6 +39,11 @@ void hosted_space_around(struct vm_area_struct *vma, unsigned long address);
  * page, attaches every page of its table that the driver put there. False for other memory.
  */
 bool hosted_space_given(struct vm_area_struct *vma, unsigned long address);
+/*
+ * The same for a page of a file that is the host's own page and never changes: with the page, maps
+ * and attaches the pages of the file around it. False for other memory.
+ */
+bool hosted_space_shown(struct vm_area_struct *vma, unsigned long address);
 
 #ifdef CONFIG_HOSTED_TEST_MAPPED_APK
 /* Compares what the process reads at the page of `address` with the kernel's page (a test). */
