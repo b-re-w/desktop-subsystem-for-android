@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 use dsa_host_core::android_api::conformance::Waited;
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::session::{
-    GuestExit, GuestLauncher, PrerequisiteChange, Session, SessionConfig, SessionState, StopReason,
+    GuestExit, PrerequisiteChange, Session, SessionConfig, SessionState, StopReason,
 };
+use dsa_host_core::test_guest::TestGuest;
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{envelope::Body, Envelope, GuestBoot, Role};
 use dsa_protocol::encode;
@@ -95,7 +96,7 @@ impl TellingLauncher {
     }
 }
 
-impl GuestLauncher for TellingLauncher {
+impl TestGuest for TellingLauncher {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         self.0.change(|guest| {
             guest.secret = Some(secret.clone());

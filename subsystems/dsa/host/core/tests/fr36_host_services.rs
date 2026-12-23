@@ -24,7 +24,8 @@ use dsa_host_core::passkeys::encoding::{attested_credential, base64url, from_bas
 use dsa_host_core::passkeys::{
     https_origin_host, valid_rp_id, CeremonyResult, PasskeyEvent, PasskeyService,
 };
-use dsa_host_core::session::{GuestLauncher, Session, SessionConfig, SessionState};
+use dsa_host_core::session::{Session, SessionConfig, SessionState};
+use dsa_host_core::test_guest::TestGuest;
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{
     self, envelope::Body, BackupDataKind, BackupStatus, Envelope, PasskeyOperation, PasskeyStatus,
@@ -55,7 +56,7 @@ impl FakeLauncher {
     }
 }
 
-impl GuestLauncher for FakeLauncher {
+impl TestGuest for FakeLauncher {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         self.0.set(Some(secret.clone()));
         Ok(())
@@ -81,6 +82,14 @@ impl HostKeyStore for MemoryKeys {
     fn remove(&self, purpose: KeyPurpose) -> Result<(), KeyError> {
         self.0.lock().unwrap().remove(&purpose);
         Ok(())
+    }
+
+    fn protection(
+        &self,
+        _: dsa_host_core::host_keys::KeyPurpose,
+    ) -> Result<Option<dsa_host_core::host_keys::KeyProtection>, dsa_host_core::host_keys::KeyError>
+    {
+        Ok(None)
     }
 }
 

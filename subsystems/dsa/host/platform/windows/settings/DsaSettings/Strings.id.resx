@@ -100,6 +100,9 @@ Jika bcdedit menampilkan "hypervisorlaunchtype Off", jalankan "bcdedit /set hype
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
     <value>Konfigurasi boot mencegah hypervisor berjalan ("hypervisorlaunchtype Off"). Jalankan "bcdedit /set hypervisorlaunchtype auto" sebagai administrator.</value>
   </data>
+  <data name="LastReason_VirtualizationRestart" xml:space="preserve">
+    <value>Komputer ini tidak dapat menjalankan Android karena virtualisasi mati. Versi Android yang digunakan tetap dipertahankan. Yang dibutuhkan Android sudah aktif, dan Windows baru memakainya setelah mulai ulang: mulai ulang komputer.</value>
+  </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Pengaturan yang dipakai Android untuk mulai tidak valid. Perbarui atau instal ulang DSA.</value>
   </data>

@@ -624,12 +624,14 @@ impl Pool {
 
     /// Has the page that holds the byte at `address` be there after the host refused a read or
     /// a write of it. `true` when it is there now and the same read or write is to be done
-    /// again; `false` when it was refused for another reason, or the address is not the pool's.
+    /// again; `false` when it was refused for another reason, or the address is not the pool's. An
+    /// error when the host has no memory to give for it.
     #[cfg(windows)]
-    pub fn touched(&self, address: u64) -> bool {
-        address
-            .checked_sub(self.host.base() as u64)
-            .is_some_and(|at| at < self.len && self.host.touched(at))
+    pub fn touched(&self, address: u64) -> Result<bool> {
+        match address.checked_sub(self.host.base() as u64) {
+            Some(at) if at < self.len => self.host.touched(at),
+            _ => Ok(false),
+        }
     }
 
     /// Lets code in the committed pages that hold `len` bytes from `at` run in this process.

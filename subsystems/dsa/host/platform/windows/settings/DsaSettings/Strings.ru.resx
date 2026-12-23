@@ -100,6 +100,9 @@
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
     <value>Конфигурация загрузки не даёт запуститься гипервизору («hypervisorlaunchtype Off»). Выполните «bcdedit /set hypervisorlaunchtype auto» от имени администратора.</value>
   </data>
+  <data name="LastReason_VirtualizationRestart" xml:space="preserve">
+    <value>Этот компьютер не может запустить Android, потому что виртуализация выключена. Используемая версия Android сохраняется. Всё, что нужно Android, уже включено, но Windows начнёт использовать это только после перезагрузки: перезагрузите компьютер.</value>
+  </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Параметры, с которыми запускается Android, недопустимы. Обновите или переустановите DSA.</value>
   </data>

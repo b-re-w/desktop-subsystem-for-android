@@ -12,7 +12,8 @@ use dsa_host_core::android_api::conformance::RunningService;
 use dsa_host_core::device_crash::DeviceCrash;
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api::{HostApiClient, PerUser, UserAndroid};
-use dsa_host_core::session::{GuestLauncher, Session, SessionConfig};
+use dsa_host_core::session::{Session, SessionConfig};
+use dsa_host_core::test_guest::TestGuest;
 
 const WAIT: Duration = Duration::from_secs(10);
 const BUILD: &str = "1.1.1-dev.80";
@@ -70,7 +71,7 @@ struct Launcher {
     left_out: Option<String>,
 }
 
-impl GuestLauncher for Launcher {
+impl TestGuest for Launcher {
     fn start(&mut self, _: &dsa_protocol::auth::BootSecret) -> Result<(), String> {
         Ok(())
     }

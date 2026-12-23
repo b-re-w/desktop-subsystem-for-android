@@ -609,11 +609,10 @@ impl Section {
         (u64::from(parts) * PART).min(self.len)
     }
 
-    /// Whether a read or a write of the byte at `at`, which the host refused, can be done now.
-    pub(crate) fn touched(&self, at: u64) -> bool {
-        if self.commit(at - at % PAGE, PAGE).is_err() {
-            return false;
-        }
+    /// Whether a read or a write of the byte at `at`, which the host refused, can be done now. An
+    /// error when the host has no memory to give for it.
+    pub(crate) fn touched(&self, at: u64) -> Result<bool> {
+        self.commit(at - at % PAGE, PAGE)?;
         // Another thread may have committed it since, or the page is shut.
         let _pieces = self.pieces();
         // SAFETY: zeros are a value of the type, and the call fills it.
@@ -626,7 +625,7 @@ impl Section {
                 size_of::<MEMORY_BASIC_INFORMATION>(),
             )
         };
-        told != 0 && about.State == MEM_COMMIT && about.Protect != PAGE_NOACCESS
+        Ok(told != 0 && about.State == MEM_COMMIT && about.Protect != PAGE_NOACCESS)
     }
 
     /// Calls `each` for every part of the `len` bytes from `at`, with the bytes in it.

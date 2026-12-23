@@ -416,11 +416,18 @@ fn fr14_a_new_image_that_does_not_boot_is_undone_by_the_service() {
         told.wait_until(&mut seen, Some(deadline));
     };
     eprintln!("the service told the user: {notice}");
-    assert!(
-        notice.contains("16.0.2") && notice.contains("16.0.1"),
-        "{notice}"
-    );
+    let hypervisor = dsx_process::hypervisor::usable();
+    assert!(notice.contains("16.0.2"), "{notice}");
+    assert!(notice.contains("16.0.1") || hypervisor.is_err(), "{notice}");
     let state = store.state().unwrap();
+    if hypervisor.is_err() {
+        // Nothing of the image has run, so it is not to blame: it stays, and is tried again once
+        // the computer can run Android.
+        assert!(notice.contains("is not to blame"), "{notice}");
+        assert_eq!(state.current.version, "16.0.2");
+        assert!(state.failed.is_empty() && state.on_trial);
+        return;
+    }
     assert_eq!(
         state.current.version, "16.0.1",
         "the service went back to the first image"

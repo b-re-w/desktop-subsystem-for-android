@@ -3,12 +3,16 @@
 //! Two things decide it. The guest's own manager says what each process is to the user
 //! ([`State`]), and the subsystem says how fast the guest as a whole is to work ([`Speed`]). Each
 //! process has the [`Level`] that follows from both ([`Level::of`]), and the host is asked for it
-//! once, when it changes: nothing looks at it again meanwhile.
+//! as the process starts and when it changes: nothing looks at it again meanwhile. A host may pass
+//! the level of whoever starts a process on to it (a service or a task the host itself runs behind
+//! the user's programs), so none is taken to have one of its own.
 //!
 //! The kernel's process works for all of them, so it goes as a process in front does.
 
 pub use dsx_kernel::spaces::State;
 
+// A Linux host runs guest processes on x86_64 only, so elsewhere it has no process to ask for.
+#[cfg(any(not(target_os = "linux"), target_arch = "x86_64"))]
 #[cfg_attr(windows, path = "priority.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "priority.linux.rs")]
 #[cfg_attr(target_os = "macos", path = "priority.macos.rs")]
@@ -16,6 +20,7 @@ mod host;
 
 #[cfg(windows)]
 pub(crate) use host::Ahead;
+#[cfg(any(not(target_os = "linux"), target_arch = "x86_64"))]
 pub(crate) use host::{give, own};
 
 /// How fast the guest as a whole is to work.
@@ -71,13 +76,6 @@ impl Level {
             (State::Front, Speed::Usual) => Level::Usual,
             (State::Front, Speed::Full) => Level::Raised,
         }
-    }
-
-    /// What a new process has before the host is asked for anything, if that is known: it begins
-    /// with what the process that starts it has, which is this.
-    pub(crate) fn begins(self) -> Option<Level> {
-        // A host passes on a part of the others only.
-        (self == Level::Usual).then_some(Level::Usual)
     }
 }
 

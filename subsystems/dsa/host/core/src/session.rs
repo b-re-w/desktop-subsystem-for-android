@@ -507,6 +507,11 @@ impl fmt::Debug for PrerequisiteChange {
 }
 
 /// Starts and stops the guest container. Implemented per platform.
+///
+/// No method that a host has to answer has a body here: a launcher that lacks something would
+/// quietly go without it, and the feature behind it would be gone with nothing to say so. A
+/// launcher whose guest truly has none of it says that itself, with the reason. The guests of the
+/// tests, which stand for one part of a real one, are `test_guest::TestGuest`.
 pub trait GuestLauncher: Send + 'static {
     /// Starts the container. Returns once it has been started; the agent connects later.
     ///
@@ -525,18 +530,13 @@ pub trait GuestLauncher: Send + 'static {
     /// [`GuestLauncher::stop`] once the VM has ended or has had its time. A launcher that says
     /// so also says when the guest ends ([`GuestLauncher::notify_exit`],
     /// [`GuestLauncher::exited`]).
-    fn can_power_off(&self) -> bool {
-        false
-    }
+    fn can_power_off(&self) -> bool;
 
     /// Asks the running VM to power itself off, with whatever its hypervisor has for that, and
     /// does not wait until it has. It is for a guest whose control daemon does not answer, or
     /// did not get Android to shut down in its time: one way to have the guest's file systems
     /// written and unmounted, with no word to its apps. It may take up to `within` to ask.
-    fn ask_power_off(&mut self, within: Duration) -> Result<(), String> {
-        let _ = within;
-        Err("this kind of guest cannot be asked to power off".into())
-    }
+    fn ask_power_off(&mut self, within: Duration) -> Result<(), String>;
 
     /// The time on a clock that stands still while the computer sleeps, as the guest does
     /// ([`crate::awake`]).
@@ -550,9 +550,7 @@ pub trait GuestLauncher: Send + 'static {
     /// and a guest that dies later is reported stopped even when its control channel stays
     /// open. A launcher that cannot give that notice is asked while the session waits for
     /// the agent and about once a second while the guest runs. It must not block.
-    fn exited(&mut self) -> Option<String> {
-        None
-    }
+    fn exited(&mut self) -> Option<String>;
 
     /// Arranges for `exit` to be told when the guest that was just started ends, from
     /// whatever thread the platform reports it on, at once when it has already ended. The
@@ -562,109 +560,82 @@ pub trait GuestLauncher: Send + 'static {
     ///
     /// Returns false when the launcher cannot tell, and the session then asks
     /// [`GuestLauncher::exited`] every so often instead.
-    fn notify_exit(&mut self, exit: GuestExit) -> bool {
-        let _ = exit;
-        false
-    }
+    fn notify_exit(&mut self, exit: GuestExit) -> bool;
 
     /// What the launcher can tell about the last boot, for a start that failed: for example
     /// the last lines the guest printed and where the rest is kept. The session asks after
     /// the guest has been stopped and puts the answer in the reason it reports.
-    fn diagnostics(&mut self) -> Option<String> {
-        None
-    }
+    fn diagnostics(&mut self) -> Option<String>;
 
     /// Which side the start that just failed failed on: the host, when it never ran the
     /// guest, or the guest. The session asks right after a start failed, the guest ended
     /// during boot, or its agent did not connect in time, before it stops the guest. Only a
-    /// guest-side failure counts against the image. The default, for a launcher that cannot tell, is the guest.
-    fn failure_side(&mut self) -> crate::start_failure::FailureSide {
-        crate::start_failure::FailureSide::Guest
-    }
+    /// guest-side failure counts against the image. A launcher that cannot tell says the guest.
+    fn failure_side(&mut self) -> crate::start_failure::FailureSide;
 
     /// What keeps the computer's hypervisor from running, as far as the launcher can read it.
     /// The session asks after a start failed because virtualization is off
     /// ([`crate::start_failure::virtualization_off`]), and puts the answer in the reason it
     /// reports, so every surface names only the causes found. It may take a few seconds, but
-    /// must bound its own waiting. The default, for a launcher that cannot read any of it, is
+    /// must bound its own waiting. A launcher that cannot read any of it answers
     /// [`crate::host_virtualization::HostVirtualization::unknown`], and the surfaces name all
     /// three causes.
-    fn host_virtualization(&mut self) -> crate::host_virtualization::HostVirtualization {
-        crate::host_virtualization::HostVirtualization::unknown()
-    }
+    fn host_virtualization(&mut self) -> crate::host_virtualization::HostVirtualization;
 
     /// The guest's console around a kernel crash in the boot that just ended, when the
     /// launcher saw one ([`crate::guest_crash::ConsoleWatch`]). The session asks after the
     /// guest has been stopped, when the guest ended or its control channel was lost while it
     /// ran, and reads the crash from it; without it, from [`GuestLauncher::diagnostics`].
-    fn crash_console(&mut self) -> Option<String> {
-        None
-    }
+    fn crash_console(&mut self) -> Option<String>;
 
     /// The runtime ID of the guest, if running (such as the VM GUID on Windows).
-    fn vm_id(&self) -> Option<String> {
-        None
-    }
+    fn vm_id(&self) -> Option<String>;
 
     /// The regions of host memory the running guest sees as physical memory of its own, where
     /// it is: each boot's control daemon is told them after its handshake, so its kernel can
     /// map them (see `crate::video_slots` for the one that carries decoded video pictures).
-    /// None by default, and for a launcher whose guest has none.
-    fn shared_memory(&self) -> Vec<control::GuestSharedMemory> {
-        Vec::new()
-    }
+    /// None for a launcher whose guest has none.
+    fn shared_memory(&self) -> Vec<control::GuestSharedMemory>;
 
     /// The service's own view of the region of [`GuestLauncher::shared_memory`] that carries the
     /// PDFs apps print (`crate::print_region`), through which the session lends each print
-    /// layout a slot. None by default, and for a launcher whose guest has no such region: the
+    /// layout a slot. None for a launcher whose guest has no such region: the
     /// documents then come in pieces.
-    fn print_region(&self) -> Option<Arc<dyn crate::video_slots::SharedRegion>> {
-        None
-    }
+    fn print_region(&self) -> Option<Arc<dyn crate::video_slots::SharedRegion>>;
 
     /// Whether each PDF an app prints goes through a link of its own (`crate::print_link`): the
     /// guest's agent makes the document's memory on the `print` link, the window manager takes
     /// it, and nothing is shared beforehand. True for a launcher whose guest's kernel is a program
-    /// of the host and lends a link's memory to the window manager; false by default.
-    fn prints_through_links(&self) -> bool {
-        false
-    }
+    /// of the host and lends a link's memory to the window manager.
+    fn prints_through_links(&self) -> bool;
 
     /// The running guest's graphics memory window (`crate::graphics_memory`), whose pieces the
-    /// renderer backs and drops through the local API while the guest runs. None by default,
-    /// and for a launcher whose guest has no such window: host-visible memory is then copied
+    /// renderer backs and drops through the local API while the guest runs. None
+    /// for a launcher whose guest has no such window: host-visible memory is then copied
     /// through the graphics stream.
-    fn graphics_memory(&self) -> Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
-        None
-    }
+    fn graphics_memory(&self) -> Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>>;
 
     /// Why the running guest has no graphics memory window although one was configured: what
     /// refused it this boot (the host would not take the device it comes through, say), in
     /// which case the guest started without it and host-visible memory is copied through the
-    /// graphics stream. None by default, while the window is there, and when the settings turn
+    /// graphics stream. None while the window is there, and when the settings turn
     /// it off.
-    fn graphics_memory_unavailable(&self) -> Option<String> {
-        None
-    }
+    fn graphics_memory_unavailable(&self) -> Option<String>;
 
     /// The data window the running guest's graphics memory was configured with, when it goes
     /// through fixed regions (`crate::graphics_memory::fixed_regions`) instead of a window that
     /// grows and shrinks: the renderer hands those regions out itself, without asking the
-    /// service, so it is told the cap the settings set from this. None by default, while the
+    /// service, so it is told the cap the settings set from this. None while the
     /// guest has a window, and while its graphics memory goes through neither.
-    fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
-        None
-    }
+    fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow>;
 
     /// What the launcher left out of the last start while Android still started, and why, as a
     /// sentence the status shows until a start no longer leaves it out: a device a crash record
     /// holds out of every boot (see `crate::device_crash`), or a direct-mapped copy of the system
     /// disk that could not be made sound again, so the boot attached the image's own disk (the VM
-    /// structure's verified boot). The session asks after each start. None by
-    /// default, and while nothing is left out.
-    fn left_out(&self) -> Option<String> {
-        None
-    }
+    /// structure's verified boot). The session asks after each start. None
+    /// while nothing is left out.
+    fn left_out(&self) -> Option<String>;
 
     /// What the guest cannot run without and is missing now, as a sentence saying so and what
     /// to do; `None` when nothing is. The launcher tries to provide it each time it is asked.
@@ -672,9 +643,7 @@ pub trait GuestLauncher: Send + 'static {
     /// says it may have changed ([`notify_prerequisite`](Self::notify_prerequisite)), and about
     /// once a second while something is missing or when the launcher cannot say. It must not
     /// take long.
-    fn prerequisite(&mut self) -> Option<String> {
-        None
-    }
+    fn prerequisite(&mut self) -> Option<String>;
 
     /// Uses `change` from now on, for the guest just started, whenever what
     /// [`prerequisite`](Self::prerequisite) answers may have changed (or what it does besides,
@@ -682,92 +651,64 @@ pub trait GuestLauncher: Send + 'static {
     /// and nothing is missing, the session asks only then, and when the user's window manager
     /// comes or goes ([`Session::window_manager_watching`]). A launcher that cannot tell
     /// returns false, and is asked about once a second instead.
-    fn notify_prerequisite(&mut self, change: PrerequisiteChange) -> bool {
-        let _ = change;
-        false
-    }
+    fn notify_prerequisite(&mut self, change: PrerequisiteChange) -> bool;
 
     /// Whether [`prerequisite`](Self::prerequisite) keeps the user's window manager running.
     /// The window manager tells the session when it begins and stops watching the tasks, which
     /// is when the answer changes; until one watches, the session asks about once a second, so
     /// one that ends before it ever watches is still started again.
-    fn keeps_window_manager(&self) -> bool {
-        false
-    }
+    fn keeps_window_manager(&self) -> bool;
 
     /// What the launcher can tell about a running guest that is late, such as what its console
     /// shows and what to do. It must not take long.
-    fn explain_stall(&mut self, stall: GuestStall) -> Option<String> {
-        let _ = stall;
-        None
-    }
+    fn explain_stall(&mut self, stall: GuestStall) -> Option<String>;
 
     /// Whether what the guest printed shows its agent was refused the control channel because
     /// its data disk was made under other signing keys. It must not take long.
-    fn agent_refused_for_keys(&mut self) -> bool {
-        false
-    }
+    fn agent_refused_for_keys(&mut self) -> bool;
 
     /// Stops every process of the running guest where it is, keeping its memory, until
     /// [`thaw`](Self::thaw). The session asks only when freezing was chosen. A launcher that
     /// cannot freeze its guest says so, and the guest stays as it was.
-    fn freeze(&mut self) -> Result<(), String> {
-        Err("this kind of guest cannot be frozen".into())
-    }
+    fn freeze(&mut self) -> Result<(), String>;
 
     /// Lets a frozen guest's processes run again.
-    fn thaw(&mut self) -> Result<(), String> {
-        Ok(())
-    }
+    fn thaw(&mut self) -> Result<(), String>;
 
     /// The rules the running guest's memory grows and shrinks by, from the memory it started
     /// with, when the launcher can change it while the guest runs; `None` when its memory is
     /// fixed.
-    fn memory_growth(&self) -> Option<Box<dyn crate::memory::GuestMemoryGrowth>> {
-        None
-    }
+    fn memory_growth(&self) -> Option<Box<dyn crate::memory::GuestMemoryGrowth>>;
 
     /// Sets the running guest's memory to `mb` MiB: more is added to it, less is taken back.
-    fn set_memory_mb(&mut self, mb: u64) -> Result<(), String> {
-        Err(format!("this kind of guest cannot be resized to {mb} MiB"))
-    }
+    fn set_memory_mb(&mut self, mb: u64) -> Result<(), String>;
 
     /// A handle that resizes the running guest's memory from a thread of its own, for a
     /// platform whose resize can take long (Hyper-V answered one after 45 s). The session's
-    /// thread then keeps serving windows, input and requests meanwhile. `None`, the default,
+    /// thread then keeps serving windows, input and requests meanwhile. `None`
     /// has the session call [`GuestLauncher::set_memory_mb`] on its own thread, for a resize
     /// that returns at once.
-    fn memory_resizer(&mut self) -> Option<Box<dyn MemoryResizer>> {
-        None
-    }
+    fn memory_resizer(&mut self) -> Option<Box<dyn MemoryResizer>>;
 
     /// Growing the guest's memory did not work, for the reason given. The launcher starts the
     /// next guest at a fixed size instead.
-    fn memory_growth_failed(&mut self, why: &str) {
-        let _ = why;
-    }
+    fn memory_growth_failed(&mut self, why: &str);
 
     /// The host volume that holds the running guest's disk file (see [`crate::disk_room`]). The session asks at each event that may have
-    /// moved the volume's free space, so it must not take long. `None`, the default, for a
+    /// moved the volume's free space, so it must not take long. `None` for a
     /// launcher that cannot tell: the guest's free space is then left as its disk has it.
-    fn disk_facts(&mut self) -> Option<crate::disk_room::DiskFacts> {
-        None
-    }
+    fn disk_facts(&mut self) -> Option<crate::disk_room::DiskFacts>;
 
     /// Calls `changed` each time the OS says the host volume that holds the running guest's
     /// disk file changed, from now until the guest stops; the session calls this once Android
-    /// has booted. The watch waits on the OS's notification and wakes for nothing else. The
-    /// default watches nothing: the guest is then asked only when it boots, connects again,
-    /// thaws or reports by itself.
-    fn watch_disk_volume(&mut self, changed: crate::disk_room::VolumeChanged) {
-        let _ = changed;
-    }
+    /// has booted. The watch waits on the OS's notification and wakes for nothing else. A
+    /// launcher that watches nothing says why: the guest is then asked only when it boots, connects
+    /// again, thaws or reports by itself.
+    fn watch_disk_volume(&mut self, changed: crate::disk_room::VolumeChanged);
 
     /// How `/data` stood at the guest's last report, for the launcher to decide whether the
     /// disk file is worth compacting once the guest stops.
-    fn guest_disk_space(&mut self, space: &crate::disk_room::GuestSpace) {
-        let _ = space;
-    }
+    fn guest_disk_space(&mut self, space: &crate::disk_room::GuestSpace);
 }
 
 /// Checks a new control channel connection before the session trusts it.
@@ -1783,6 +1724,33 @@ impl Shared {
             return None;
         }
         Some(sender.send(frame).map_err(SessionError::Transport))
+    }
+
+    /// Sends the running guest's daemon what the log's readers need of it now, with the newest
+    /// `tail` records first. `None` when no daemon is connected, or the guest is frozen. What is
+    /// needed is read while nothing else can be sent, so the last word the daemon gets is what
+    /// holds however many readers come and go at once.
+    fn send_log_stream(&self, tail: u32) -> Option<Result<(), SessionError>> {
+        let mut sender = self.sender.lock().unwrap_or_else(|e| e.into_inner());
+        let sender = sender.as_mut()?;
+        let state = self.status.lock().unwrap_or_else(|e| e.into_inner()).0;
+        if !matches!(
+            state,
+            SessionState::Starting
+                | SessionState::Stalled
+                | SessionState::Active
+                | SessionState::Dozing
+        ) {
+            return None;
+        }
+        let mut stream = self.logs.lock().unwrap_or_else(|e| e.into_inner()).stream();
+        if stream.on {
+            stream.tail = tail;
+        }
+        let frame = dsa_protocol::encode(&control::Envelope {
+            body: Some(Body::LogStream(stream)),
+        });
+        Some(sender.send(&frame).map_err(SessionError::Transport))
     }
 
     /// Hands the agent's word on an install to whoever sends that APK. Word on an install
@@ -5330,17 +5298,16 @@ impl Session {
     /// it to stop, so a guest whose log nobody reads pays nothing for it. The watch lasts
     /// across restarts of the guest: each boot is asked again.
     pub fn watch_log(&self, filter: LogFilter) -> LogWatch {
-        let (id, history, entries, stream) = {
+        let (id, history, entries, first) = {
             let mut hub = self.shared.logs.lock().unwrap_or_else(|e| e.into_inner());
             let first = hub.reader_count() == 0;
             let (id, history, entries) = hub.subscribe(filter);
-            (id, history, entries, (hub.stream(), first))
+            (id, history, entries, first)
         };
-        let (stream, first) = stream;
         if first {
             eprintln!("guest log: a reader is attached; asking Android for its log");
         }
-        send_quietly(&self.shared, &self.commands, Body::LogStream(stream));
+        ask_for_log(&self.shared, &self.commands);
         let shared = Arc::clone(&self.shared);
         let commands = self.commands.clone();
         LogWatch::new(history, entries, move || {
@@ -5357,11 +5324,11 @@ impl Session {
         filter: LogFilter,
         each: impl FnMut(&LogEntry) + Send + 'static,
     ) -> LogTap {
-        let (id, stream) = {
+        let id = {
             let mut hub = self.shared.logs.lock().unwrap_or_else(|e| e.into_inner());
-            (hub.tap(filter, each), hub.stream())
+            hub.tap(filter, each)
         };
-        send_quietly(&self.shared, &self.commands, Body::LogStream(stream));
+        ask_for_log(&self.shared, &self.commands);
         let shared = Arc::downgrade(&self.shared);
         let commands = self.commands.clone();
         LogTap::new(move || {
@@ -5697,15 +5664,35 @@ fn serve_log_port_connection(
 
 /// Takes the reader `id` off the guest's log, and tells the guest what it still has to send.
 fn end_log_reader(shared: &Shared, commands: &Sender<Command>, id: u64) {
-    let stream = {
+    let read = {
         let mut hub = shared.logs.lock().unwrap_or_else(|e| e.into_inner());
         hub.unsubscribe(id);
-        hub.stream()
+        hub.stream().on
     };
-    if !stream.on {
+    if !read {
         eprintln!("guest log: no reader is attached; Android stops sending its log");
     }
-    send_quietly(shared, commands, Body::LogStream(stream));
+    ask_for_log(shared, commands);
+}
+
+/// Tells the guest what its log's readers need of it now. Its daemon reads the log from the
+/// moment it connects, which is long before Android has booted, so it is told then too. One that
+/// connects later is told as it does.
+fn ask_for_log(shared: &Shared, commands: &Sender<Command>) {
+    match shared.send_log_stream(0) {
+        Some(Ok(())) => {}
+        Some(Err(error)) => {
+            eprintln!("control channel: a message to the guest did not go out: {error}")
+        }
+        None => {
+            let stream = shared
+                .logs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .stream();
+            send_quietly(shared, commands, Body::LogStream(stream));
+        }
+    }
 }
 
 /// Hands one message from the log port to whoever waits for it.
@@ -5720,12 +5707,12 @@ fn deliver_log(shared: &Shared, commands: &Sender<Command>, message: LogPortMess
             if !error.is_empty() {
                 eprintln!("guest log: Android cannot send its log: {error}");
             }
-            let stream = {
+            let changed = {
                 let mut hub = shared.logs.lock().unwrap_or_else(|e| e.into_inner());
-                hub.publish(entries).then(|| hub.stream())
+                hub.publish(entries)
             };
-            if let Some(stream) = stream {
-                send_quietly(shared, commands, Body::LogStream(stream));
+            if changed {
+                ask_for_log(shared, commands);
             }
         }
         LogPortMessage::Records {
@@ -8799,15 +8786,17 @@ impl Worker {
         self.follow_disk_space();
         // A new boot's daemon reads no log until it is asked; with readers waiting, it starts
         // with the newest records the boot has logged.
-        let mut stream = self
+        let read = self
             .shared
             .logs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .stream();
-        if stream.on {
-            stream.tail = STREAM_TAIL;
-            self.send_body(Body::LogStream(stream));
+            .stream()
+            .on;
+        if read {
+            if let Some(Err(error)) = self.shared.send_log_stream(STREAM_TAIL) {
+                eprintln!("control channel: a message to the guest did not go out: {error}");
+            }
         }
         // The agent takes the screen to be on when it connects. The session stays Starting
         // until the guest says it is ready.

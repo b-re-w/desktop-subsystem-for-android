@@ -62,11 +62,14 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
     let here = std::ptr::from_ref(&touched) as u64;
     let whole = !crate::start::passed_the_stack(sp(context), here);
     // The processor says whether it was a read (0), a write (1) or code (8).
-    if record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION
+    let there = match record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION
         && record.NumberParameters >= 2
         && record.ExceptionInformation[0] <= 1
-        && crate::start::touched(record.ExceptionInformation[1] as u64, sp(context))
     {
+        true => crate::start::touched(record.ExceptionInformation[1] as u64, sp(context)),
+        false => Ok(false),
+    };
+    if matches!(there, Ok(true)) {
         if whole {
             // The instruction is done again. One of the kernel's gets there as from any call
             // into the host, looking at its interrupts on the way.
@@ -81,6 +84,7 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
         );
     }
     let (kind, address) = match record.ExceptionCode {
+        _ if there.is_err() => (FaultKind::HostMemory, touched()),
         EXCEPTION_ACCESS_VIOLATION | EXCEPTION_IN_PAGE_ERROR => (FaultKind::Access, touched()),
         EXCEPTION_STACK_OVERFLOW => (FaultKind::Access, None),
         EXCEPTION_ILLEGAL_INSTRUCTION | EXCEPTION_PRIV_INSTRUCTION => {

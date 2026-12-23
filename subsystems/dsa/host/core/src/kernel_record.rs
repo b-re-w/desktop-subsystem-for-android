@@ -237,6 +237,8 @@ mod tests {
             Ok(137),
             Ok(0xC000_0005),
             Ok(code::NOT_RUN.into()),
+            // The host had no memory left for it.
+            Ok(code::HOST_REFUSED.into()),
             Err("no such process".to_owned()),
         ] {
             let (record, run, _folder) = started();

@@ -100,6 +100,9 @@ bcdedit に「hypervisorlaunchtype Off」と表示される場合は、管理者
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
     <value>ブート構成でハイパーバイザーが起動しないようになっています (「hypervisorlaunchtype Off」)。管理者として「bcdedit /set hypervisorlaunchtype auto」を実行してください。</value>
   </data>
+  <data name="LastReason_VirtualizationRestart" xml:space="preserve">
+    <value>仮想化がオフになっているため、このコンピューターで Android を実行できません。使用中の Android のバージョンはそのまま保たれます。Android に必要な設定はすでにオンになっており、Windows は再起動後にそれを使います。コンピューターを再起動してください。</value>
+  </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
     <value>Android の起動設定が正しくありません。DSA を更新するか再インストールしてください。</value>
   </data>
