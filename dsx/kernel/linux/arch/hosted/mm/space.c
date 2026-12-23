@@ -84,6 +84,7 @@ void destroy_context(struct mm_struct *mm)
 	free_pages(mm->context.queue, HOSTED_QUEUE_ORDER);
 	mm->context.space = 0;
 	mm->context.queue = 0;
+	hosted_small_ended(mm);
 }
 
 /*
