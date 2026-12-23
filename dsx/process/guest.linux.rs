@@ -699,6 +699,19 @@ impl Memory for Process {
         word_op(word, op, operand, expected)
     }
 
+    fn code(&self, address: u64) -> Option<[u8; 2]> {
+        let held = self.held();
+        for at in [address, address + 1] {
+            let (_, access) = held.space.lookup(at)?;
+            if !access.read {
+                return None;
+            }
+        }
+        // SAFETY: both bytes are in pages mapped for reading, which stay while the address space
+        // is held.
+        Some(unsafe { (address as *const [u8; 2]).read_unaligned() })
+    }
+
     fn read_kernel(&self, at: u64, bytes: &mut [u8]) -> bool {
         self.pool.read(at, bytes).is_ok()
     }

@@ -44,6 +44,10 @@ pub trait Memory: Sync {
     /// A futex's operation on the word at `address` of the process, or a compare and exchange,
     /// and what the word held before; `None` when no page the process may write is there.
     fn word(&self, address: u64, op: u32, operand: u32, expected: u32) -> Option<u32>;
+    /// The two bytes of the guest's code at `address`, where a system call's instruction would
+    /// be. `None` when they are not both in pages the process may read now: a thread may be
+    /// about to run code whose page it does not have yet.
+    fn code(&self, address: u64) -> Option<[u8; 2]>;
     /// Reads `bytes.len()` bytes at `at` of the kernel's memory.
     fn read_kernel(&self, at: u64, bytes: &mut [u8]) -> bool;
     /// Writes `bytes` at `at` of the kernel's memory.
@@ -932,11 +936,12 @@ extern "C" fn on_kick(_signal: i32, _info: *mut libc::siginfo_t, context: *mut l
         return;
     } else {
         let at = trapped.reg(libc::REG_RIP);
-        // SAFETY: the thread ran code at `at` just now, so its page is there to read.
-        let instruction = unsafe { (at as *const [u8; 2]).read_unaligned() };
+        // The signal may have come before the thread's first instruction at `at`, whose page is
+        // then not there: a touch of it here would end the process, with every signal held off.
+        let instruction = process.setup.memory.code(at);
         let number = trapped.reg(libc::REG_RAX);
         let arguments = trapped.arguments();
-        let passes = instruction == crate::x86_64::SYSCALL_INSTRUCTION
+        let passes = instruction == Some(crate::x86_64::SYSCALL_INSTRUCTION)
             && process.setup.list.decide(
                 Processor::X86_64,
                 number,

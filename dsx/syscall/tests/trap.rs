@@ -38,6 +38,13 @@ impl Memory for NoMemory {
     fn word(&self, _address: u64, _op: u32, _operand: u32, _expected: u32) -> Option<u32> {
         None
     }
+    fn code(&self, address: u64) -> Option<[u8; 2]> {
+        // The guest has one page of code, and nothing where it has not been yet.
+        (CODE_AT..CODE_AT + 4095)
+            .contains(&address)
+            // SAFETY: the test mapped the page before the thread ran.
+            .then(|| unsafe { (address as *const [u8; 2]).read_unaligned() })
+    }
     fn read_kernel(&self, _at: u64, _bytes: &mut [u8]) -> bool {
         false
     }
@@ -399,4 +406,60 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
     assert_eq!(shared.get(13), 0, "the descriptor was not taken");
     assert_eq!(shared.get(14), 0, "the filter was not added");
     assert_eq!(shared.get(15), 1, "the descriptor is not at 9");
+}
+
+#[test]
+fn fr49_a_kick_before_a_thread_has_its_code_takes_it_to_the_kernel() {
+    let shared = Shared::new();
+    let status = in_child(|| {
+        // Where the thread is to run, and nothing is: its page comes with its first instruction.
+        const NOWHERE: u64 = CODE_AT + 0x1_0000;
+        let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096), false);
+        let channel = Channel::create(Channel::SPIN).unwrap();
+        // SAFETY: a new descriptor of the channel's file, which the kernel's end owns.
+        let kernel = unsafe {
+            let file = libc::fcntl(channel.handles()[0] as i32, libc::F_DUPFD_CLOEXEC, 100);
+            assert!(file >= 100);
+            Channel::open([file as usize, usize::MAX, usize::MAX], Channel::SPIN).unwrap()
+        };
+        trap::prepare(Setup {
+            list: List::first(),
+            host: HOST,
+            descriptors: table,
+            socket: -1,
+            report: 2,
+            memory: &NO_MEMORY,
+        })
+        .unwrap();
+        let kernel = std::thread::spawn(move || {
+            let Some(Request::Start { place }) = kernel.next() else {
+                panic!("the thread did not start");
+            };
+            // The thread is in its handler, which holds the signal off until it goes to its code.
+            // SAFETY: plain values; the thread is this process's.
+            let sent = unsafe {
+                libc::syscall(
+                    libc::SYS_tgkill,
+                    libc::getpid(),
+                    place as libc::pid_t,
+                    trap::kick_signal(),
+                )
+            };
+            assert_eq!(sent, 0);
+            let mut frame: Frame = [0; FRAME];
+            frame[FRAME_RIP] = NOWHERE;
+            frame[FRAME_RFLAGS] = 0x202;
+            kernel.reply(Reply::SetFrame(frame));
+            let said = kernel.next();
+            kernel.reply(Reply::End);
+            said
+        });
+        let after = trap::enter(channel, THREAD_HOST_AT);
+        let said = kernel.join().unwrap();
+        shared.set(0, (said == Some(Request::Stopped)) as u64);
+        shared.set(1, (after == trap::After::End) as u64);
+    });
+    assert_eq!(status, 0, "the process did not live through the kick");
+    assert_eq!(shared.get(0), 1, "the kernel did not hear that it stopped");
+    assert_eq!(shared.get(1), 1, "the thread did not end where it entered");
 }
