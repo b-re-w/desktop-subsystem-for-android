@@ -33,6 +33,9 @@ pub(crate) use cpu::{met, stands_at};
 pub(crate) type Words = [u64; DEBUG_WORDS];
 
 /// What is done with a thread while it is stopped.
+// It lives on the stack of whoever asks, for one question: a box would only add an allocation,
+// which a child of fork may not make.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy)]
 pub(crate) enum Ask {
     /// How many breakpoints and watchpoints a thread may have: the second in the upper 32 bits.

@@ -4,10 +4,10 @@
 //! pieces, and the host's kernel carries out the calls the guest's kernel lets pass.
 
 use super::{Guests, Host};
-use crate::debug::{self, Ask};
+use crate::debug;
 use crate::kernel::{Asked, Guest};
 use crate::layout::{self, Layout};
-use dsx_kernel::spaces::{DEBUG_WORDS, NARROWED_WORDS};
+use dsx_kernel::spaces::NARROWED_WORDS;
 use dsx_memory::{Pool, Room};
 use dsx_syscall::pass::{self, Instruction, List, Processor};
 use std::io::{Error, Read, Result};
