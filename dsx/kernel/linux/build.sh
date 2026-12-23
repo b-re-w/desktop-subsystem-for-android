@@ -160,7 +160,8 @@ fi
 echo "configured: $out/.config" >&2
 [[ "$stage" == config ]] && exit 0
 
-make -s "${flags[@]}" prepare
+# DSX_KERNEL_KEEP_GOING: go on past a file that does not compile, to see every error at once.
+make -s ${DSX_KERNEL_KEEP_GOING:+-k} "${flags[@]}" prepare
 [[ "$stage" == prepare ]] && exit 0
 
 if [[ "$target" == wasm64-* ]]; then
@@ -172,6 +173,5 @@ if [[ "$target" == wasm64-* ]]; then
     exit 0
 fi
 
-# DSX_KERNEL_KEEP_GOING: go on past a file that does not compile, to see every error at once.
 make -s ${DSX_KERNEL_KEEP_GOING:+-k} "${flags[@]}" vmlinux
 echo "built: $out/vmlinux" >&2

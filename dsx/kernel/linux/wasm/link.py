@@ -726,9 +726,10 @@ def main():
     wraps = [f"--wrap={name}" for name in re.findall(r"--wrap=(\w+)", makefile.read_text()) if f"__wrap_{name}" in defined]
 
     checked = ["_text", "_sdata", "__bss_start", "_end"]
-    run(linker, "-mwasm64", "--fatal-warnings", "--error-limit=0", laid, "--no-entry", "--import-memory", "--shared-memory",
-        f"--max-memory={1 << 32}", "--stack-first", "-z", f"stack-size={BASE}", f"--table-base={TABLE_BASE}",
-        *wraps, *(f"--export={name}" for name in checked), "-o", module)
+    # The kernel asks for debug information of RCU's files whatever its configuration says.
+    run(linker, "-mwasm64", "--fatal-warnings", "--error-limit=0", "--strip-debug", laid,
+        "--no-entry", "--import-memory", "--shared-memory", f"--max-memory={1 << 32}", "--stack-first",
+        "-z", f"stack-size={BASE}", f"--table-base={TABLE_BASE}", *wraps, *(f"--export={name}" for name in checked), "-o", module)
     given, expected = globals_of(module.read_bytes()), {name: address for address, name in addresses}
     for name in checked:
         if given.get(name) != expected[name]:
@@ -736,7 +737,7 @@ def main():
 
     run("wasm-opt", module, "-g", "--enable-threads", "--enable-bulk-memory", "--enable-mutable-globals", "--enable-sign-ext",
         "--enable-memory64", "--enable-reference-types", "--enable-multivalue", "--enable-nontrapping-float-to-int",
-        "--table64-lowering", "--memory64-lowering", "-o", out / "vmlinux.wasm")
+        "--memory64-lowering", "-o", out / "vmlinux.wasm")
     print(f"the kernel's data: {split >> 10} KiB, and {len(kernel.segments[1].data) >> 10} KiB of zeros", file=sys.stderr)
 
 
