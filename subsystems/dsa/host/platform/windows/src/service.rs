@@ -382,6 +382,7 @@ pub fn create_user_android(
                 &[],
                 &crate::power::ComputerFacts,
                 Some(u64::from(guest.memory_mb)),
+                &crate::compositor::system_settings::SignedInUser(key_owner.clone()),
             ) + &dsa_host_core::adb_keys::bootconfig(&crate::profile::adb_key_files(&key_owner))
                 + dsa_host_core::adb_links::BOOTCONFIG
         }),

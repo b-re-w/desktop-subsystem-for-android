@@ -35,6 +35,8 @@
 //!
 //! [`socket_starts`] tells a client of the local API when the service begins listening, by the
 //! socket appearing in its folder.
+//!
+//! [`user_languages`] reads the languages a user's Android starts in, as that user.
 
 pub mod backup_folder;
 #[cfg(unix)]
@@ -62,6 +64,7 @@ pub mod socket;
 pub mod socket_starts;
 #[cfg(unix)]
 pub mod stack_tray;
+pub mod user_languages;
 #[cfg(target_os = "linux")]
 pub mod users;
 pub use dsa_host_vm::vhdx_to_raw as vhdx;
