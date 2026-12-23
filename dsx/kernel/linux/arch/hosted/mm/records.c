@@ -63,6 +63,7 @@
 #include <linux/page-isolation.h>
 #include <linux/pageblock-flags.h>
 #include <linux/spinlock.h>
+#include <linux/vmstat.h>
 
 #include <asm/host.h>
 #include <asm/records.h>
@@ -142,6 +143,16 @@ static bool block_there(unsigned long pfn)
 }
 
 /*
+ * The records of `blocks` more page blocks are in use, or of less than none. /proc/vmstat
+ * (nr_memmap_boot_pages) says what they take, not what those of all memory would. The one page of
+ * records that each free block keeps for its first is not in it.
+ */
+static void records_in_use(long blocks)
+{
+	memmap_boot_pages_add(blocks * (long)((pageblock_nr_pages * sizeof(struct page)) / PAGE_SIZE));
+}
+
+/*
  * Has the records of `count` pages from page `pfn` be there before they are used. Whole page blocks
  * of them can be walked from then on.
  */
@@ -157,8 +168,9 @@ void hosted_records_commit(unsigned long pfn, unsigned long count)
 		block = pfn >> pageblock_order;
 		if (test_bit(block, walked) || !block_there(pfn))
 			continue;
-		smp_mb__before_atomic();
-		set_bit(block, walked);
+		/* Orders as smp_mb__before_atomic() would, and says who was first. */
+		if (!test_and_set_bit(block, walked))
+			records_in_use(1);
 	}
 }
 
@@ -196,6 +208,8 @@ int __init hosted_records_start(unsigned long pages)
 		if (!there)
 			return -ENOMEM;
 	}
+	/* The kernel counts those of all memory as it lays them out (sparse_init()). */
+	records_in_use(-(long)(covered >> pageblock_order));
 	hosted_records_commit(0, PAGES_PER_SECTION);
 	/* Freeing the last pages looks for free ones after them to join. */
 	for (order = 0; order < MAX_PAGE_ORDER; order++)
@@ -236,7 +250,8 @@ long hosted_records_give_back(struct page *page, unsigned int order)
 	first = page_to_pfn(page);
 	for (at = 0; first < covered && at + pageblock_nr_pages <= 1UL << order;
 	     at += pageblock_nr_pages)
-		clear_bit((first + at) >> pageblock_order, walked);
+		if (test_and_clear_bit((first + at) >> pageblock_order, walked))
+			records_in_use(-1);
 	if (!there) {
 		if (!hosted_host->kernel_free(from, end - from))
 			return 0;
