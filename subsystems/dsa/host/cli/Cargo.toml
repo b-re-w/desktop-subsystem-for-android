@@ -14,6 +14,9 @@ path = "src/main.rs"
 [dependencies]
 dsa-transport.workspace = true
 dsa-host-core.workspace = true
+# The AI agent's requests and the accessibility tree it reads, for dsa agent.
+dsa-protocol.workspace = true
+dsx-window.workspace = true
 serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]

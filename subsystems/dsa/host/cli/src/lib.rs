@@ -626,6 +626,7 @@ pub const USAGE: &str =
      virtualization [plan <cause>... [--lang <tag>] | fix <cause>...|all]> \
      [--wait] [--timeout <seconds>] [--json] [--pipe <name> | --socket <path>]";
 
+pub mod agent;
 pub mod desktop;
 pub mod device;
 pub mod game_controls;
@@ -634,6 +635,8 @@ pub mod logs;
 /// What to ask the service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
+    /// `dsa agent`: an AI agent uses an app the owner allowed.
+    Agent,
     Status,
     Start,
     Stop,
@@ -1313,6 +1316,8 @@ pub struct Invocation {
     /// `dsa settings set root-elevation on --root-approval <mode>`: the root approval mode to
     /// set with turning the feature on.
     pub root_approval: Option<String>,
+    /// `dsa agent`: what the agent asks.
+    pub agent: Option<agent::AgentCommand>,
 }
 
 /// Whether `name` can be an Android package name: dot-separated parts of letters, digits
@@ -1370,9 +1375,24 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     let mut from_setup = false;
     let mut account = None;
     let mut root_approval = None;
+    let mut agent_words: Vec<String> = Vec::new();
     let mut args = args.iter().peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            // Everything after `agent` is the agent command's, except where the service is.
+            "agent" if command.is_none() => {
+                command = Some(Command::Agent);
+                while let Some(word) = args.next() {
+                    match word.as_str() {
+                        "--pipe" | "--socket" => {
+                            let value =
+                                args.next().ok_or_else(|| format!("{word} needs a value"))?;
+                            endpoint = Some(value.clone());
+                        }
+                        _ => agent_words.push(word.clone()),
+                    }
+                }
+            }
             "logcat" if command.is_none() => command = Some(Command::Logcat),
             "app-window" if command.is_none() => command = Some(Command::AppWindow),
             "games" if command.is_none() => command = Some(Command::Games),
@@ -2159,6 +2179,10 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         }
     }
     let command = command.ok_or(USAGE)?;
+    let agent = match command {
+        Command::Agent => Some(agent::parse(&agent_words, json)?),
+        _ => None,
+    };
     let widgets = (command == Command::Widgets).then(|| widgets.unwrap_or(WidgetAction::List));
     let apps = (command == Command::Apps).then(|| apps.unwrap_or(AppsAction::List));
     if if_running {
@@ -2327,6 +2351,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         from_setup,
         account,
         root_approval,
+        agent,
     })
 }
 
@@ -7333,6 +7358,13 @@ pub fn run_with_starter(
     connector: &mut dyn Connector,
     starter: Option<&dyn ServiceStarter>,
 ) -> Result<String, String> {
+    if let Some(command) = &invocation.agent {
+        let can_start = !invocation.no_start;
+        let timeout = invocation.timeout;
+        return agent::run(command, connector, &|connector| {
+            connect(connector, starter, can_start, timeout)
+        });
+    }
     if invocation.command == Command::ApkInfo {
         return apk_info(invocation, connector);
     }
