@@ -293,10 +293,12 @@ mod lender {
 
     /// Follows the local API for the devices it carries (the location, print jobs, passkey
     /// ceremonies, web links, the user's settings and the game controllers) until `stop`,
-    /// each on a thread of its own with its own connection.
+    /// each on a thread of its own with its own connection. What the guest's kernel lends for them
+    /// comes on sockets in the folder of `user`'s that the guest's ports are relayed to.
     pub fn start_followers(
         connect: ConnectorFactory,
         socket: std::path::PathBuf,
+        user: &UserFolders,
         which: Followers,
         stop: &Stop,
         log: &Log,
@@ -324,9 +326,10 @@ mod lender {
         if which.print {
             let (connector, starts, stop, log) =
                 (connect(), starts(&socket), stop.clone(), Arc::clone(log));
+            let links = user.relay_dir();
             threads.extend(spawn("dsa-print", &Arc::clone(&log), move || {
                 let print: super::print_jobs::Print = Arc::new(super::print::print);
-                super::print_jobs::serve(connector, starts, print, stop, log)
+                super::print_jobs::serve(connector, starts, print, stop, log, &links)
             }));
         }
         if which.passkeys {

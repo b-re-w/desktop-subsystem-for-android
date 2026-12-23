@@ -720,6 +720,7 @@ fn create_kernel_android(
     });
     let places = crate::kernel_process::KernelPlaces {
         agent: user.kernel_links(),
+        lent: user.relay_dir(),
         window_manager: {
             fn window_manager(port: u32) -> PathBuf {
                 relay_socket(
