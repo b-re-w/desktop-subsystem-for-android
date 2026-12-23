@@ -145,8 +145,23 @@ pub struct Plan {
     pub mount: Vec<(String, String)>,
 }
 
-/// What brings `mounted` (the 9p mount points under `storage`) to `wanted`.
-pub fn plan(wanted: Option<&Wanted>, mounted: &[String], storage: &str) -> Plan {
+/// Whether what `looked` says of a mount point is that the folder mounted there is gone on the
+/// host. A folder the host stopped sharing and shares again is another one to the kernel, and the
+/// two changes may come so close together that only the last is seen here: the mount of the
+/// first is still there, and answers nothing any more.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn is_gone<T>(looked: &std::io::Result<T>) -> bool {
+    looked.as_ref().is_err_and(|why| {
+        matches!(
+            why.raw_os_error(),
+            Some(libc::ESTALE | libc::EIO | libc::ENOTCONN)
+        )
+    })
+}
+
+/// What brings `mounted` (the mount points under `storage`) to `wanted`. Those of `gone` answer
+/// nothing any more ([`is_gone`]), and are mounted again where they are wanted.
+pub fn plan(wanted: Option<&Wanted>, mounted: &[String], gone: &[String], storage: &str) -> Plan {
     let target = |location: &str, folder: &str| {
         format!("{}/{location}/{folder}", storage.trim_end_matches('/'))
     };
@@ -162,12 +177,14 @@ pub fn plan(wanted: Option<&Wanted>, mounted: &[String], storage: &str) -> Plan 
     Plan {
         unmount: mounted
             .iter()
-            .filter(|path| !targets.iter().any(|(_, target)| target == *path))
+            .filter(|path| {
+                gone.contains(path) || !targets.iter().any(|(_, target)| target == *path)
+            })
             .cloned()
             .collect(),
         mount: targets
             .into_iter()
-            .filter(|(_, target)| !mounted.contains(target))
+            .filter(|(_, target)| !mounted.contains(target) || gone.contains(target))
             .collect(),
     }
 }
@@ -233,7 +250,11 @@ pub fn run_unmount(say: &dyn Fn(&str)) -> i32 {
 fn apply(wanted: Option<&Wanted>, say: &dyn Fn(&str)) {
     let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
     let now = mounted(&mounts, STORAGE);
-    let plan = plan(wanted, &now, STORAGE);
+    let gone: Vec<String> = (now.iter())
+        .filter(|target| is_gone(&std::fs::metadata(target)))
+        .cloned()
+        .collect();
+    let plan = plan(wanted, &now, &gone, STORAGE);
     for target in &plan.unmount {
         match sys::unmount(target) {
             Ok(()) => {
@@ -474,12 +495,12 @@ mod tests {
                       /dev/block/dm-5 /data ext4 rw 0 0\n";
         let now = mounted(mounts, STORAGE);
         assert_eq!(now.len(), 2);
-        let off = plan(None, &now, STORAGE);
+        let off = plan(None, &now, &[], STORAGE);
         assert_eq!(off.unmount, now);
         assert!(off.mount.is_empty());
 
         let wanted = parse("5590 Host Pictures,Music").unwrap();
-        let changed = plan(Some(&wanted), &now, STORAGE);
+        let changed = plan(Some(&wanted), &now, &[], STORAGE);
         assert_eq!(
             changed.unmount,
             vec!["/data/media/0/Host/Documents".to_string()]
@@ -506,10 +527,10 @@ mod tests {
         let now = mounted(mounts, STORAGE);
         assert_eq!(now.len(), 2);
         assert_eq!(
-            plan(Some(&wanted), &now, STORAGE).unmount,
+            plan(Some(&wanted), &now, &[], STORAGE).unmount,
             ["/data/media/0/other"]
         );
-        assert_eq!(plan(None, &now, STORAGE).unmount, now);
+        assert_eq!(plan(None, &now, &[], STORAGE).unmount, now);
     }
 
     #[test]
@@ -527,7 +548,7 @@ mod tests {
         let mounts = "dsa-Documents /data/media/0/Windows/Documents 9p rw 0 0\n";
         let now = mounted(mounts, STORAGE);
         let wanted = parse("5590 Host Documents").unwrap();
-        let moved = plan(Some(&wanted), &now, STORAGE);
+        let moved = plan(Some(&wanted), &now, &[], STORAGE);
         assert_eq!(
             moved.unmount,
             vec!["/data/media/0/Windows/Documents".to_string()]
@@ -552,5 +573,37 @@ mod tests {
             .unwrap();
         assert!(documents < windows, "a folder goes before the one it is in");
         assert!(old.iter().all(|p| !p.starts_with("/data/media/0/Host")));
+    }
+
+    /// Off and on again, seen here as one change: the folder is still mounted, and the kernel
+    /// answers nothing for the one that went.
+    #[test]
+    fn fr29_a_folder_shared_again_is_mounted_again_where_its_mount_is_gone() {
+        let wanted = parse("0 Host Documents,Pictures").unwrap();
+        let documents = "/data/media/0/Host/Documents".to_string();
+        let now = [documents.clone(), "/data/media/0/Host/Pictures".to_string()];
+        let again = plan(
+            Some(&wanted),
+            &now,
+            std::slice::from_ref(&documents),
+            STORAGE,
+        );
+        assert_eq!(again.unmount, std::slice::from_ref(&documents));
+        assert_eq!(again.mount, [("Documents".to_string(), documents.clone())]);
+        // Taken away for good, it is only unmounted.
+        let off = plan(None, &now, std::slice::from_ref(&documents), STORAGE);
+        assert_eq!(off.unmount, now);
+        assert!(off.mount.is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fr29_only_a_mount_that_answers_nothing_is_gone() {
+        use std::io::Error;
+        for number in [libc::ESTALE, libc::EIO, libc::ENOTCONN] {
+            assert!(is_gone::<()>(&Err(Error::from_raw_os_error(number))));
+        }
+        assert!(!is_gone(&Ok(())));
+        assert!(!is_gone::<()>(&Err(Error::from_raw_os_error(libc::EACCES))));
     }
 }
