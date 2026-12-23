@@ -697,15 +697,6 @@ impl Memory for Process {
         made.is_ok()
     }
 
-    fn may_write(&self, address: u64, len: u64) -> bool {
-        let held = self.held();
-        let Some(end) = address.checked_add(len) else {
-            return false;
-        };
-        (address / PAGE..end.div_ceil(PAGE))
-            .all(|page| (held.space.lookup(page * PAGE)).is_some_and(|(_, access)| access.write))
-    }
-
     fn read_kernel(&self, at: u64, bytes: &mut [u8]) -> bool {
         self.pool.read(at, bytes).is_ok()
     }

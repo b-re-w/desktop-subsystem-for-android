@@ -61,14 +61,6 @@ bool hosted_device_bytes(struct vm_area_struct *vma, unsigned long address, void
 			 unsigned long count, bool write);
 
 /*
- * Makes the device request `command` with its argument at `user` of the current process, by
- * `make(of)`, and again as often as the host's kernel does not find memory of the process that the
- * request uses and this kernel can bring (kernel/request.c). What it returned.
- */
-long hosted_request_make(long (*make)(const void *of), const void *of, unsigned int command,
-			 unsigned long user);
-
-/*
  * The current thread, which the host let go, asked for something again: the task waits for
  * that holding no processor (kernel/guest.c).
  */

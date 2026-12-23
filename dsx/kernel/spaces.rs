@@ -422,9 +422,9 @@ pub trait Spaces: Sync {
     fn pass_close(&self, _thread: u64, _fd: u64) {}
 
     /// The device request `command` on descriptor `fd` of the process of `space` passes from
-    /// now on: whether it did not before. `None` when the process's table holds no more requests.
-    fn pass_command(&self, _space: u64, _fd: u64, _command: u32) -> Option<bool> {
-        None
+    /// now on. `false` when the process's table holds no more requests.
+    fn pass_command(&self, _space: u64, _fd: u64, _command: u32) -> bool {
+        false
     }
 
     /// Which calls that may pass the guest's own seccomp filter `program` (classic BPF, one

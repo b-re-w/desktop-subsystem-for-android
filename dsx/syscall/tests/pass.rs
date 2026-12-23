@@ -174,9 +174,7 @@ fn fr49_an_ioctl_passes_only_for_the_commands_the_guest_kernel_allowed() {
         decide(&list, &table, IOCTL_CALL, &[9, 0xc010_6400]),
         Decision::Guest
     );
-    assert_eq!(table.allow_command(9, 0xc010_6400), Some(true));
-    // One that comes back although it was allowed is told from a new one.
-    assert_eq!(table.allow_command(9, 0xc010_6400), Some(false));
+    assert!(table.allow_command(9, 0xc010_6400));
     assert_eq!(
         decide(&list, &table, IOCTL_CALL, &[9, 0xc010_6400]),
         Decision::Host
@@ -208,10 +206,7 @@ fn fr49_commands_stay_found_as_others_are_taken_away() {
     for descriptor in 0..200 {
         table.set(descriptor, IOCTL);
         for command in 0..4 {
-            assert_eq!(
-                table.allow_command(descriptor, 0x6400 + command),
-                Some(true)
-            );
+            assert!(table.allow_command(descriptor, 0x6400 + command));
         }
     }
     for descriptor in (0..200).step_by(2) {

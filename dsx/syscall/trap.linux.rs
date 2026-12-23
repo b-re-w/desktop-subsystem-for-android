@@ -72,9 +72,6 @@ pub trait Memory: Sync {
     /// Has the process keep none of its own pages at the `len` bytes from `address`, where the
     /// kernel has it map something of the host's next.
     fn make_way(&self, address: u64, len: u64) -> bool;
-    /// Whether the process may write each of the `len` bytes from `address`, in pages that are
-    /// there.
-    fn may_write(&self, address: u64, len: u64) -> bool;
     /// Reads `bytes.len()` bytes at `at` of the kernel's memory.
     fn read_kernel(&self, at: u64, bytes: &mut [u8]) -> bool;
     /// Writes `bytes` at `at` of the kernel's memory.
@@ -405,15 +402,6 @@ impl Trapped<'_> {
             Route::Descriptor { right, .. } => right,
             Route::Host => 0,
         };
-        // A device writes its answer into the argument last, when the request is done: one that
-        // failed only then would be made twice. The guest's kernel brings the argument first.
-        if right == IOCTL {
-            if let Some((at, len)) = answer(&call) {
-                if !self.process.setup.memory.may_write(at, len) {
-                    return Some(Request::Syscall(call));
-                }
-            }
-        }
         let mut made = call;
         let mut until = 0;
         // A `timespec` of the host's, which the call reads as it begins.
@@ -455,7 +443,9 @@ impl Trapped<'_> {
                 until,
             });
         }
-        if result == failed(libc::EFAULT) || ended_short(&call, right, result) {
+        // A request of a device's names more memory than its argument, in a way only the device
+        // knows: the guest's kernel could not bring it.
+        if (result == failed(libc::EFAULT) && right != IOCTL) || ended_short(&call, right, result) {
             return Some(Request::Syscall(call));
         }
         self.result_is(result);
@@ -494,16 +484,6 @@ const COUNT_MOST: u64 = 0x7fff_f000;
 /// What a raw call returns that failed with `error`.
 fn failed(error: i32) -> u64 {
     (-i64::from(error)) as u64
-}
-
-/// Where a device writes its answer to the request `call`, as the request's own number says it
-/// (`_IOC_READ`, and the argument's size). `None` when it writes none there.
-fn answer(call: &Call) -> Option<(u64, u64)> {
-    let command = call.arguments[1] as u32;
-    let len = u64::from(command >> 16 & 0x3fff);
-    // A tag in the address's top byte (ARM64) is no part of where the memory is.
-    let at = ((call.arguments[2] << 8) as i64 >> 8) as u64;
-    (command >> 31 != 0 && len != 0).then_some((at, len))
 }
 
 /// The operation of a futex call without its two flags.

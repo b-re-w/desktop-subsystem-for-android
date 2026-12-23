@@ -802,13 +802,12 @@ impl<'a> Descriptors<'a> {
         false
     }
 
-    /// Notes that the guest's kernel allowed `command` for `descriptor` from now on, and says
-    /// whether it was not allowed before. `None` when the table has no room left, and the command
-    /// then goes on reaching the guest's kernel. Only the guest's kernel's host calls this, one
-    /// change at a time for a process.
-    pub fn allow_command(&self, descriptor: u64, command: u32) -> Option<bool> {
+    /// Notes that the guest's kernel allowed `command` for `descriptor` from now on. `false` when
+    /// the table has no room left, and the command then goes on reaching the guest's kernel.
+    /// Only the guest's kernel's host calls this, one change at a time for a process.
+    pub fn allow_command(&self, descriptor: u64, command: u32) -> bool {
         if descriptor >= DESCRIPTORS {
-            return None;
+            return false;
         }
         let key = Self::key(descriptor, command);
         let mut slot = Self::slot(key);
@@ -816,13 +815,13 @@ impl<'a> Descriptors<'a> {
             match self.commands[slot].load(Ordering::Relaxed) {
                 0 => {
                     self.commands[slot].store(key, Ordering::Release);
-                    return Some(true);
+                    return true;
                 }
-                held if held == key => return Some(false),
+                held if held == key => return true,
                 _ => slot = (slot + 1) % COMMANDS,
             }
         }
-        None
+        false
     }
 
     /// Takes away every command allowed for `descriptor`. The entries behind a removed one move

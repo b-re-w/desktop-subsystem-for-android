@@ -11,7 +11,7 @@
 
 use dsx_syscall::channel::{Call, Channel, Reply, Request, NARROWED};
 use dsx_syscall::pass::{
-    self, Descriptors, List, Narrowed, Processor, DESCRIPTORS_LEN, IOCTL, READ, READ_AT,
+    self, Descriptors, List, Narrowed, Processor, DESCRIPTORS_LEN, READ, READ_AT,
 };
 use dsx_syscall::trap::{self, Memory, Setup};
 
@@ -23,8 +23,6 @@ const THREAD_HOST_AT: u64 = 0x3900_0000;
 const CODE_AT: u64 = 0x1000_0000;
 const STACK_AT: u64 = 0x2000_0000;
 const STACK_LEN: usize = 64 << 10;
-/// Where a test's guest process may not write, as its [`Memory`] says.
-const READ_ONLY: u64 = 0x2800_0800;
 
 use processor::{calls_code, exchange_code, one_call, EXIT, GETPID, READ_CALL};
 
@@ -48,9 +46,6 @@ impl Memory for NoMemory {
     }
     fn make_way(&self, _address: u64, _len: u64) -> bool {
         true
-    }
-    fn may_write(&self, address: u64, _len: u64) -> bool {
-        address != READ_ONLY
     }
     fn read_kernel(&self, _at: u64, _bytes: &mut [u8]) -> bool {
         false
@@ -594,11 +589,6 @@ fn fr49_a_passed_call_that_finds_no_memory_or_must_end_goes_to_the_guest_kernel(
     const PREAD: u64 = libc::SYS_pread64 as u64;
     const PREADV: u64 = libc::SYS_preadv as u64;
     const GETRANDOM: u64 = libc::SYS_getrandom as u64;
-    const REQUEST: u64 = libc::SYS_ioctl as u64;
-    /// A request whose number says it writes 8 bytes into its argument (FS_IOC_GETFLAGS), and one
-    /// whose number says nothing of what it writes.
-    const ANSWERS: u64 = 0x8008_6601;
-    const LEFT: u64 = libc::FIONREAD;
     /// The seconds a wait has, and as much time as the test may take, in nanoseconds.
     const LATER: u64 = 3600;
     const SLACK: u64 = 30_000_000_000;
@@ -625,9 +615,6 @@ fn fr49_a_passed_call_that_finds_no_memory_or_must_end_goes_to_the_guest_kernel(
             (PREAD, [5, BUFFER + PAGE - 4, 8, 0, 0, 0]),
             (PREADV, [5, PARTS, 2, 0, 0, 0]),
             (GETRANDOM, [BUFFER + PAGE - 4, 8, 0, 0, 0, 0]),
-            // The host's kernel finds no memory for the answer, and the other is not made.
-            (REQUEST, [5, LEFT, NOWHERE, 0, 0, 0]),
-            (REQUEST, [5, ANSWERS, READ_ONLY, 0, 0, 0]),
             // The file ends before what is asked for: the read is whole.
             (PREAD, [5, INTO, 100, 0, 0, 0]),
             (FUTEX, [WORD, WAIT | PRIVATE, 0, TIME, 0, 0]),
@@ -655,11 +642,7 @@ fn fr49_a_passed_call_that_finds_no_memory_or_must_end_goes_to_the_guest_kernel(
         let results = map_at(0x3700_0000, 4096).cast::<u64>();
         let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096));
         // SAFETY: the mapping is the table's, aligned and long enough.
-        let descriptors = unsafe { Descriptors::at(table) };
-        descriptors.set(5, READ_AT | IOCTL);
-        for command in [LEFT, ANSWERS] {
-            assert_eq!(descriptors.allow_command(5, command as u32), Some(true));
-        }
+        unsafe { Descriptors::at(table) }.set(5, READ_AT);
         let channel = Channel::create(Channel::SPIN).unwrap();
         // SAFETY: a new descriptor of the channel's file, which the kernel's end owns.
         let kernel = unsafe {
@@ -686,7 +669,7 @@ fn fr49_a_passed_call_that_finds_no_memory_or_must_end_goes_to_the_guest_kernel(
             let frame = processor::frame(CODE_AT, STACK_AT + STACK_LEN as u64, results_at);
             kernel.reply(Reply::SetFrame(frame));
             // Each call that found no memory comes whole, as the thread made it.
-            for (index, (number, arguments)) in calls.iter().take(7).enumerate() {
+            for (index, (number, arguments)) in calls.iter().take(5).enumerate() {
                 match kernel.next() {
                     Some(Request::Syscall(call)) => {
                         assert_eq!((call.number, call.arguments), (*number, *arguments));
@@ -728,23 +711,22 @@ fn fr49_a_passed_call_that_finds_no_memory_or_must_end_goes_to_the_guest_kernel(
         // The guest's kernel ends either wait as Linux does: the one with a time goes on to the
         // moment that time says, counted from the call.
         let (arguments, result, until) = broke[0];
-        assert_eq!((arguments, result), (calls[8].1, -516));
+        assert_eq!((arguments, result), (calls[6].1, -516));
         assert!((ends..ends + SLACK).contains(&until));
-        assert_eq!(broke[1], (calls[9].1, -512, 0));
-        for index in 0..10 {
+        assert_eq!(broke[1], (calls[7].1, -512, 0));
+        for index in 0..8 {
             // SAFETY: the results page is the child's own; the guest thread is done with it.
             shared.set(index, unsafe { results.add(index).read() });
         }
         // SAFETY: the buffer's page is the child's own.
-        shared.set(10, unsafe {
+        shared.set(8, unsafe {
             buffer.add((INTO - BUFFER) as usize / 8).read()
         });
     });
     assert_eq!(status, 0, "the child did not run to its end");
-    let said: Vec<u64> = (0..10).map(|index| shared.get(index)).collect();
-    let whole = [100, 101, 102, 103, 104, 105, 106, 8, 201, 202];
-    assert_eq!(said, whole);
-    assert_eq!(shared.get(10), u64::from_ne_bytes(*b"12345678"));
+    let said: Vec<u64> = (0..8).map(|index| shared.get(index)).collect();
+    assert_eq!(said, [100, 101, 102, 103, 104, 8, 201, 202]);
+    assert_eq!(shared.get(8), u64::from_ne_bytes(*b"12345678"));
 }
 
 /// Memory whose changes cannot be applied without a fault, as with a mistake of the host's code.
@@ -766,9 +748,6 @@ impl Memory for Faults {
     }
     fn make_way(&self, _address: u64, _len: u64) -> bool {
         true
-    }
-    fn may_write(&self, _address: u64, _len: u64) -> bool {
-        false
     }
     fn read_kernel(&self, _at: u64, _bytes: &mut [u8]) -> bool {
         false

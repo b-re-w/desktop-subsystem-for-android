@@ -31,8 +31,6 @@
  *   which a child made by fork has too.
  *   Where this kernel itself reads or writes there for the process (a pipe's bytes, a debugger's
  *   word), the host maps the bytes in the kernel's process for that one copy.
- * - A request whose argument leads to memory of the process that is not there yet, or not there to
- *   write, comes here, and is carried once this kernel brought it (kernel/request.c).
  * - poll() asks the host whether the object is ready, and has it tell once when it becomes so
  *   (HOSTED_IRQ_DEVICE): nothing looks on a timer.
  *
@@ -329,25 +327,20 @@ out:
 	return result;
 }
 
-/* A call on an object, with its arguments after the descriptor. */
-struct carried {
-	unsigned long object, number, first, second;
-};
-
-static long carry_once(const void *of)
+long hosted_device_carry(unsigned long object, unsigned long number, unsigned long first,
+			 unsigned long second)
 {
-	const struct carried *call = of;
 	unsigned long thread = current->thread.guest;
 	unsigned long arguments[6] = {};
 	long own, result;
 
-	own = hosted_host->device_give(thread, call->object);
+	own = hosted_host->device_give(thread, object);
 	if (own < 0)
 		return own;
 	arguments[0] = own;
-	arguments[1] = call->first;
-	arguments[2] = call->second;
-	result = hosted_host->device_start(thread, call->number, arguments);
+	arguments[1] = first;
+	arguments[2] = second;
+	result = hosted_host->device_start(thread, number, arguments);
 	if (result >= 0) {
 		/* Let go: the task waits for the thread to ask, holding no processor. */
 		if (result)
@@ -356,16 +349,6 @@ static long carry_once(const void *of)
 	}
 	hosted_host->device_drop(thread, own);
 	return result;
-}
-
-long hosted_device_carry(unsigned long object, unsigned long number, unsigned long first,
-			 unsigned long second)
-{
-	struct carried call = { object, number, first, second };
-
-	if (number == __NR_ioctl)
-		return hosted_request_make(carry_once, &call, first, second);
-	return carry_once(&call);
 }
 
 /* Where device_fences says a request holds fences' descriptors. */

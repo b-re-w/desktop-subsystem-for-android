@@ -744,7 +744,7 @@ impl crate::guests::Process for Guest {
         Self::host(thread, libc::SYS_close, [fd, 0, 0, 0, 0, 0]);
     }
 
-    fn pass_command(&self, fd: u64, command: u32) -> Option<bool> {
+    fn pass_command(&self, fd: u64, command: u32) -> bool {
         self.table.descriptors().allow_command(fd, command)
     }
 

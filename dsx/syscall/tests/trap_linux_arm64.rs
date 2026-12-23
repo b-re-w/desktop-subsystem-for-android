@@ -46,9 +46,6 @@ impl Memory for NoMemory {
     fn make_way(&self, _address: u64, _len: u64) -> bool {
         true
     }
-    fn may_write(&self, _address: u64, _len: u64) -> bool {
-        true
-    }
     fn read_kernel(&self, _at: u64, _bytes: &mut [u8]) -> bool {
         false
     }
