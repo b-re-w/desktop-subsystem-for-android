@@ -176,6 +176,13 @@ fn main() -> std::process::ExitCode {
         user.root.display()
     );
 
+    // Android's display refreshes as fast as the fastest display, which only a program that runs
+    // AppKit hears change: the service reads what is recorded here.
+    if let Err(why) = dsa_host_macos::display_power::record(user.tmp(), |line| eprintln!("{line}"))
+    {
+        eprintln!("display: a change of the displays' refresh rate is not heard: {why}");
+    }
+
     // When stopped: let every device end, then end the run loop, and with it the program.
     {
         let spawned = std::thread::Builder::new()

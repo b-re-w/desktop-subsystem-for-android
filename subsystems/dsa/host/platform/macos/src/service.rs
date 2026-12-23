@@ -175,11 +175,11 @@ fn serve_user(
     shared.power.attach(&session);
     // The guest's display refreshes as fast as the Mac's fastest display, and at 60 Hz in Low
     // Power Mode, which comes with the power.
-    let watched = Arc::downgrade(&session);
-    if let Err(why) = thread::Builder::new()
-        .name("dsa-display-power".into())
-        .spawn(move || crate::display_power::follow(watched))
-    {
+    let tmp = shared.user.tmp();
+    let followed = session.follow_monitor_refresh(tmp.clone(), move || {
+        dsa_host_core::guest_refresh::read_record(&tmp)
+    });
+    if let Err(why) = followed {
         eprintln!("display: cannot follow the displays' refresh rate: {why}");
     }
     match &shared.updates {

@@ -657,23 +657,18 @@ fn serve_android(
     }
     // The guest's display refreshes as fast as the user's fastest monitor, which their session
     // records; energy saver, which comes with the power, caps it at 60 Hz.
-    let (watched, owner) = (Arc::downgrade(&session), sid.to_string());
-    if let Err(error) = std::thread::Builder::new()
-        .name("dsa-monitor-refresh".into())
-        .spawn(move || {
-            dsa_host_core::guest_refresh::follow_monitors(
-                watched,
-                || {
-                    crate::paths::user_root_of(&owner)
-                        .map(|root| root.dir().to_path_buf())
-                        .ok()
-                        .and_then(|dir| crate::monitors::recorded_refresh(&dir))
-                },
-                dsa_host_core::guest_refresh::MONITOR_POLL,
-            )
-        })
-    {
-        eprintln!("{sid}: display: cannot follow the monitors' refresh rate: {error}");
+    let followed = crate::paths::user_root_of(sid)
+        .map_err(|why| why.to_string())
+        .and_then(|root| {
+            let dir = root.dir().to_path_buf();
+            session
+                .follow_monitor_refresh(dir.clone(), move || {
+                    crate::monitors::recorded_refresh(&dir)
+                })
+                .map_err(|error| error.to_string())
+        });
+    if let Err(why) = followed {
+        eprintln!("{sid}: display: cannot follow the monitors' refresh rate: {why}");
     }
     // How fast Android works follows its power HAL's hints and the user's input: the kernel's
     // process hears each change, and has the host treat Android's processes so.

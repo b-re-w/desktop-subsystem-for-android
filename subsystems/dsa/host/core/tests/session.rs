@@ -3412,6 +3412,31 @@ fn fr10_battery_saver_caps_the_guest_refresh_rate_at_once_and_lifts_it_when_off(
     assert_eq!(next_body(&mut agent), display_refresh(120));
 }
 
+#[test]
+fn nfr3_a_new_record_of_the_monitors_rate_reaches_the_guest_when_it_is_written() {
+    use dsa_host_core::guest_refresh::{read_record, Recorder};
+    let folder = std::env::temp_dir().join(format!("dsa-monitor-refresh-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let mut recorder = Recorder::new(Some(folder.clone()));
+    recorder.record(Some(60)).unwrap();
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    let read = folder.clone();
+    session
+        .follow_monitor_refresh(folder.clone(), move || read_record(&read))
+        .unwrap();
+    session.windows_shown(true).unwrap();
+    session.start();
+    let mut agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    // What was recorded before the session was made is known too.
+    assert_eq!(next_body(&mut agent), display_refresh(60));
+    recorder.record(Some(144)).unwrap();
+    assert_eq!(next_body(&mut agent), display_refresh(144));
+    drop(session);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// A task the agent reports on a display of `side` by `side` guest pixels.
 fn task_on_display(task_id: i32, side: u32) -> Body {
     match task_updated(task_id, "Clock") {
