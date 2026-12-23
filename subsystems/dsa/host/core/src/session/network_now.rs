@@ -8,7 +8,7 @@ use std::thread;
 
 use dsa_protocol::host_api::types::{HostConnectionKind, ListeningPort};
 use dsx_hal::connection::{Carrier, Connection as HostConnection};
-use dsx_transport::Listener;
+use dsa_transport::Listener;
 
 use super::{Session, SessionState, Shared};
 use crate::host_api::NetworkStatus;
