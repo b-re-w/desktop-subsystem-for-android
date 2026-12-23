@@ -36,6 +36,8 @@ data class GuestWindow(
      * SurfaceFlinger's list. Empty when the list did not say.
      */
     val windowName: String = "",
+    /** Whether it has FLAG_SECURE: a screenshot of the guest never shows it. */
+    val secure: Boolean = false,
 )
 
 /** Where the windows of the default display come from: SurfaceFlinger's list on a device. */
