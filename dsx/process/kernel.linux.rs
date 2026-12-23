@@ -104,18 +104,8 @@ unsafe impl Sync for Table {}
 
 impl Table {
     fn new() -> Result<Self> {
-        // SAFETY: the name ends in a zero byte; the flags are plain values.
-        let file = checked(
-            unsafe { libc::memfd_create(c"descriptors".as_ptr(), libc::MFD_CLOEXEC) }
-                as libc::c_long,
-        )?;
-        // SAFETY: made just now, and this function's own.
-        let file = unsafe { OwnedFd::from_raw_fd(file as RawFd) };
-        // SAFETY: the descriptor is open; a file of zeros takes no memory.
-        checked(
-            unsafe { libc::ftruncate(file.as_raw_fd(), DESCRIPTORS_LEN as libc::off_t) }
-                as libc::c_long,
-        )?;
+        // The process has it too, and may not change the length.
+        let file = dsx_memory::fixed_file(c"descriptors", DESCRIPTORS_LEN as u64, false)?;
         // SAFETY: a new shared mapping of the file, wherever the host chooses.
         let view = unsafe {
             libc::mmap(
