@@ -10891,6 +10891,9 @@ def main():
     if args.framework:
         framework_payloads, framework_description = checked_framework(
             args.framework, spec["build_id"], spec["android_major"], args.arch)
+    else:
+        print("warning: made without --framework, so the image has the published framework: the mouse does "
+              "not land where the host's pointer is, and every other framework patch is missing", flush=True)
     inputs = args.inputs / f"{spec['build_id']}-{args.arch}"
     target_files = inputs / spec["files"]["target_files"]["name"]
     keys = args.keys.resolve()

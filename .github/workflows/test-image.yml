@@ -1014,6 +1014,14 @@ jobs:
           .github/scripts/apps/download-documentsui.sh ${{ matrix.android }} .scratch/default-apps
           .github/scripts/apps/download-documentsui.sh ${{ matrix.android }} .scratch/default-apps system-screens
 
+      # The framework a release's image has. The published one scales and speeds up the guest's
+      # mouse, so on an image without the patches a click lands beside the host's pointer.
+      - name: Download the patched framework
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FRAMEWORK_BRANCH: ${{ env.PREBUILT_BRANCH }}
+        run: .github/scripts/framework/download-framework.sh ${{ matrix.android }} ${{ matrix.arch }} .scratch/framework
+
       # The default ARM translator an x86_64 Android 17 image carries, taken as a release takes
       # it: the package the Translator build made from this commit's lock and patches, from the
       # newest passing Translator build run on PREBUILT_BRANCH that has it. The image booted below lays
@@ -1068,12 +1076,13 @@ jobs:
           args+=(--bluetooth-hal .scratch/bluetooth-hal/dsa-bluetooth)
           args+=(--agent .scratch/agent/DsaAgent.apk)
           args+=(--default-apps .scratch/default-apps)
+          args+=(--framework .scratch/framework)
           args+=(--aapt2 .scratch/build-tools/aapt2)
           args+=(${{ steps.translator.outputs.args }})
           printf '%s\n' "${args[@]}" > .scratch/image-args
           programs=(.scratch/guest-graphics .scratch/channeld .scratch/hwcomposer .scratch/codec2 .scratch/audio
                     .scratch/sensors .scratch/camera .scratch/power-hal .scratch/gnss-hal .scratch/bluetooth-hal
-                    .scratch/agent
+                    .scratch/agent .scratch/framework
                     .scratch/default-apps .scratch/build-tools/aapt2)
           [[ -d .scratch/arm-translation ]] && programs+=(.scratch/arm-translation)
           {
