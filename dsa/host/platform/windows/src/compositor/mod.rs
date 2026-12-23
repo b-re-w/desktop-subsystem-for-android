@@ -40,6 +40,7 @@ pub mod display_gpu;
 pub mod fluent;
 pub mod fluent_dialog;
 pub mod fluent_menu;
+pub mod frame_section;
 pub mod frames;
 pub mod game_input;
 pub mod gamepads;
@@ -1458,7 +1459,12 @@ impl Compositor {
             );
         }
         // "Android" in Explorer's navigation pane, kept pointing at this user's files door.
-        if let Err(why) = crate::android_files::register_in_navigation_pane() {
+        // A portable installation registers nothing in Explorer.
+        let portable = crate::paths::app_shortcuts_folder().is_some();
+        if let Err(why) = (!portable)
+            .then(crate::android_files::register_in_navigation_pane)
+            .unwrap_or(Ok(String::new()))
+        {
             note(
                 self.logger.as_deref(),
                 &format!("Android is not in Explorer's navigation pane: {why}"),
@@ -1553,6 +1559,10 @@ impl Compositor {
             gestures
         });
         let router = Arc::new(FrameRouter::new());
+        {
+            let logger = logger.clone();
+            router.on_note(Box::new(move |line: &str| note(logger.as_deref(), line)));
+        }
         if let Some(presenter) = &self.presenter {
             let presenter = Arc::clone(presenter);
             router.on_forget(Box::new(move |display| presenter.forget_display(display)));

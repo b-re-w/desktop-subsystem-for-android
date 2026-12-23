@@ -19,7 +19,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::aidl;
 use crate::router::{
-    agent_caller, bluetooth_hal_caller, Delivery, Listener, ListenerId, Peer, Router,
+    agent_caller, bluetooth_hal_caller, Delivery, Listener, ListenerId, Peer, Router, SendError,
 };
 
 /// The Bluetooth HAL's instance. servicemanager has it registered from when the HAL starts
@@ -58,6 +58,7 @@ const STATUS_UNKNOWN_TRANSACTION: binder_status_t = -74; // -EBADMSG
 const EX_NONE: binder_exception_t = 0;
 const EX_ILLEGAL_ARGUMENT: binder_exception_t = -3;
 const EX_NULL_POINTER: binder_exception_t = -4;
+const EX_ILLEGAL_STATE: binder_exception_t = -5;
 const FLAG_ONEWAY: u32 = 0x01;
 /// What a vendor process's generated code adds to each call: check the callee's stability
 /// against the vendor's level rather than the system library's own.
@@ -595,6 +596,36 @@ unsafe fn transact(
                 }
             }
         }
+        aidl::MOUSE => {
+            let (mut kind, mut x, mut y) = (0i32, 0f32, 0f32);
+            let (mut buttons, mut wheel, mut hwheel) = (0i32, 0i32, 0i32);
+            for read in [
+                (ndk.AParcel_readInt32)(input, &mut kind),
+                (ndk.AParcel_readFloat)(input, &mut x),
+                (ndk.AParcel_readFloat)(input, &mut y),
+                (ndk.AParcel_readInt32)(input, &mut buttons),
+                (ndk.AParcel_readInt32)(input, &mut wheel),
+                (ndk.AParcel_readInt32)(input, &mut hwheel),
+            ] {
+                if read != STATUS_OK {
+                    return read;
+                }
+            }
+            let peer = Peer((ndk.AIBinder_getCallingPid)());
+            match service
+                .router
+                .mouse(peer, kind, x, y, buttons, wheel, hwheel)
+            {
+                Ok(()) => write_status(ndk, output, None),
+                // The agent reads the pointer's place and gives it: an IllegalStateException.
+                Err(error @ SendError::Unplaced(_)) => {
+                    write_status(ndk, output, Some((EX_ILLEGAL_STATE, &error.to_string())))
+                }
+                Err(error) => {
+                    write_status(ndk, output, Some((EX_ILLEGAL_ARGUMENT, &error.to_string())))
+                }
+            }
+        }
         aidl::GET_INTERFACE_VERSION => {
             let written = write_status(ndk, output, None);
             if written != STATUS_OK {
@@ -614,7 +645,7 @@ unsafe fn transact(
     }
 }
 
-/// A client's `IChannelListener`, called one way.
+/// A client's `IChannelListener`, called one way, or waiting for the call to return.
 struct BinderListener {
     binder: *mut AIBinder,
 }
@@ -624,10 +655,21 @@ unsafe impl Send for BinderListener {}
 unsafe impl Sync for BinderListener {}
 
 impl BinderListener {
-    /// Makes the one-way call `code`, whose arguments `write` puts in the parcel.
+    fn frame(&self, flags: u32, frame: &[u8]) -> Delivery {
+        self.call(aidl::ON_FRAME, flags, |ndk, input| {
+            // SAFETY: a parcel prepareTransaction made, and a slice that outlives the call.
+            unsafe {
+                (ndk.AParcel_writeByteArray)(input, frame.as_ptr().cast(), frame.len() as i32)
+            }
+        })
+    }
+
+    /// Makes the call `code`, whose arguments `write` puts in the parcel: one way, or with
+    /// `flags` 0 returning once the client has taken it.
     fn call(
         &self,
         code: u32,
+        flags: u32,
         write: impl FnOnce(&Ndk, *mut AParcel) -> binder_status_t,
     ) -> Delivery {
         let Some(service) = SERVICE.get() else {
@@ -648,7 +690,7 @@ impl BinderListener {
                         code,
                         &mut input,
                         &mut output,
-                        FLAG_ONEWAY | FLAG_PRIVATE_VENDOR,
+                        flags | FLAG_PRIVATE_VENDOR,
                     );
                     if !output.is_null() {
                         (ndk.AParcel_delete)(output);
@@ -670,16 +712,17 @@ impl BinderListener {
 
 impl Listener for BinderListener {
     fn deliver(&self, frame: &[u8]) -> Delivery {
-        self.call(aidl::ON_FRAME, |ndk, input| {
-            // SAFETY: a parcel prepareTransaction made, and a slice that outlives the call.
-            unsafe {
-                (ndk.AParcel_writeByteArray)(input, frame.as_ptr().cast(), frame.len() as i32)
-            }
-        })
+        self.frame(FLAG_ONEWAY, frame)
+    }
+
+    fn deliver_waiting(&self, frame: &[u8]) -> Delivery {
+        // The client's stub answers nothing to a method declared one way, so only the call's
+        // own status comes back. The kernel takes no one-way quota for it.
+        self.frame(0, frame)
     }
 
     fn property(&self, name: &str, value: &str) -> Delivery {
-        self.call(aidl::ON_PROPERTY, |ndk, input| {
+        self.call(aidl::ON_PROPERTY, FLAG_ONEWAY, |ndk, input| {
             // SAFETY: a parcel prepareTransaction made; each string is UTF-8 of the length
             // given, which libbinder_ndk writes as the String the Java client reads.
             unsafe {

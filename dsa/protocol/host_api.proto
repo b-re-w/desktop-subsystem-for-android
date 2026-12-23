@@ -180,6 +180,8 @@ enum AppSettingsPage {
   APP_SETTINGS_PAGE_ASPECT_RATIO = 1;
   // Whether the links the app supports open in the app or in the browser.
   APP_SETTINGS_PAGE_OPEN_BY_DEFAULT = 2;
+  // The app's notifications: which it may post, and how each kind sounds and shows.
+  APP_SETTINGS_PAGE_NOTIFICATIONS = 3;
 }
 
 // Uninstalls an app the user installed in the caller's Android. Android must be running. The
@@ -813,6 +815,30 @@ message Notification {
   // for the reply beside one that takes a reply, and passes the one chosen with
   // ActOnNotification.
   repeated NotificationButton buttons = 11;
+  // Its progress: `progress` of `progress_max`; none when `progress_max` is 0 and it is not
+  // `progress_indeterminate`.
+  int32 progress = 12;
+  int32 progress_max = 13;
+  bool progress_indeterminate = 14;
+  // The app's own icon, a PNG image; empty for none. `icon_png` is the notification's own.
+  bytes app_icon_png = 15;
+  // The line Android shows beside the app's name; empty for none.
+  string sub_text = 16;
+  // A new version of it replaces the old one without a sound or a pop-up.
+  bool alert_once = 17;
+  // The app's group of notifications and the group's title; empty for none.
+  string group = 18;
+  string group_title = 19;
+  // A big picture, a JPEG image; empty for none.
+  bytes picture_jpeg = 20;
+  // Whether `icon_png` is a person's picture, shown round.
+  bool icon_is_person = 21;
+  // Whether the app keeps it until its work ends.
+  bool ongoing = 22;
+  // Whether Android's Do Not Disturb holds it back: no sound and no pop-up.
+  bool silenced = 23;
+  // What it is about, as Android names it ("call", "alarm", "msg"); empty for none.
+  string category = 24;
 }
 
 // One action button of a notification.
@@ -1769,6 +1795,9 @@ message Task {
   // The status bar color the app set, as 0xAARRGGBB; 0 when none. Used only while the
   // appearance is unspecified.
   fixed32 status_bar_color = 12;
+  // The colour the app gives its task as its own (its task description's primary colour), as
+  // 0xAARRGGBB, which the title bar's key map accent follows. 0 when the app has none.
+  fixed32 primary_color = 30;
   // The orientation the task's top activity is locked to, if any.
   TaskOrientation orientation = 20;
   // Whether the task's app asked to fill the screen, in either way.
@@ -1827,6 +1856,9 @@ message OverlayWindow {
   // The density the app draws this window at once it took the one the window manager asked
   // for it (SetOverlayDensity); 0 while it draws it as the rest of its process.
   uint32 density_dpi = 4;
+  // For a dialog of the system about one app's task (an app not responding): that task, whose
+  // window owns the overlay's window, which is modal to it. 0 for any other.
+  int32 owner_task_id = 5;
 }
 
 // How a task's app asks to fill the screen.
@@ -2516,6 +2548,11 @@ message Settings {
   // it off; a client sends back the value it read. Off, a downloaded image is used from the
   // next time the user starts Android.
   bool image_auto_restart = 39;
+  // Whether the caller's window manager starts Android when the caller signs in, so the first
+  // app opens without waiting for a boot. On unless the user turned it off; a client sends back
+  // the value it read. Off, the window manager and the notification area icon still start at
+  // sign-in, and Android starts when an app opens, from [Start] or from `dsa start`.
+  bool start_at_sign_in = 95;
   // Whether the caller's Android trusts, as system certificates, the root certificates a user
   // or an administrator added to this computer (imported_certificates). On unless the user
   // turned it off; a client sends back the value it read. It applies at once, without
@@ -2651,6 +2688,24 @@ message GetBackupRecoveryKey {}
 message BackupRecoveryKey {
   // Groups of letters and digits with a check at the end, such as `ABCD-EFGH-...`.
   string key = 1;
+}
+
+// Asks for the caller's KeyMint root key, encrypted under their backup key, to carry to another
+// computer: the root key is sealed by this computer's hardware, and only the recovery key
+// opens the backup. Answered with KeyBackup.
+message ExportKeys {}
+
+message KeyBackup {
+  // `DSAKEYS1`, a 24-byte nonce, and the root key sealed by XChaCha20-Poly1305.
+  bytes data = 1;
+}
+
+// Takes the caller's KeyMint root key from `data`, a KeyBackup made on another computer, opened
+// with `recovery_key`, which also becomes the backup key here. Android must be stopped. A backup
+// that does not open with the key is ERROR_CODE_INVALID_SETTING. Answered with Done.
+message ImportKeys {
+  string recovery_key = 1;
+  bytes data = 2;
 }
 
 // Keeps `key`, a recovery key GetBackupRecoveryKey gave, as the caller's backup key, so a
@@ -3586,6 +3641,37 @@ enum KeyControlKind {
   // press at the centre again. A shortcut turns it on and off; it takes no key or mouse
   // button, and a map holds at most one.
   KEY_CONTROL_KIND_MOUSE_VIEW = 6;
+  // The key plays `steps` in order, each after its delay: a key step sends the key to the app
+  // as a key press and release, a touch step taps its point.
+  KEY_CONTROL_KIND_MACRO = 7;
+  // A mouse view that fires too: while the view is on, the mouse's motion drags its area as
+  // MOUSE_VIEW does, and its keys or mouse button tap the fire button at (x + dx, y + dy). A
+  // map holds one MOUSE_VIEW or FIRE at most.
+  KEY_CONTROL_KIND_FIRE = 8;
+  // The key puts a touch on the skill button at (x, y); while it is down the touch moves from
+  // the button toward the pointer, as far as the radius, and the release lifts it there.
+  KEY_CONTROL_KIND_SKILL = 9;
+  // The wheel turned up, or the first key, pinches out at (x, y) with two touches; the wheel
+  // turned down, or the second key, pinches in. With mode 1 one touch drags up or down
+  // instead.
+  KEY_CONTROL_KIND_SCROLL = 10;
+  // The first key tilts the device to the left, the second to the right: the accelerometer's
+  // reading turns while the key is down when the app reads the accelerometer, and otherwise
+  // a touch at (x, y) drags that way as far as the radius.
+  KEY_CONTROL_KIND_TILT = 11;
+  // Holding the key opens a wheel of four options around (x, y), radius away (up, left, down,
+  // right); the pointer's direction from (x, y) picks one, and the release taps it.
+  KEY_CONTROL_KIND_WHEEL = 12;
+}
+
+// One step of a macro: after `delay_ms` (0 to 10000) from the step before (or from the
+// press, for the first), a key press and release of `key_code` (an Android key code), or, when
+// it is 0, a tap at (x, y), fractions of the window's client area.
+message MacroStep {
+  uint32 key_code = 1;
+  float x = 2;
+  float y = 3;
+  uint32 delay_ms = 4;
 }
 
 // One control of a key map. Positions and sizes are fractions of the window's client area
@@ -3593,12 +3679,14 @@ enum KeyControlKind {
 // scale: x and dx of the width, y and dy of the height, the radius of the smaller side.
 message KeyControl {
   KeyControlKind kind = 1;
-  // The keys, as Android key codes (android.view.KeyEvent.KEYCODE_*): one for every kind but
-  // JOYSTICK, which takes four in the order up, left, down, right. Empty when a mouse button
-  // works the control.
+  // The keys, as Android key codes (android.view.KeyEvent.KEYCODE_*): any of them works the
+  // control (four at most), but for JOYSTICK, which takes four in the order up, left, down,
+  // right. A mouse button may work the control beside them. When two controls name the same
+  // key or button, the first of them takes it.
   repeated uint32 key_codes = 2;
   // A mouse button in place of a key, for every kind but JOYSTICK: the bit of
-  // PointerEvent.buttons (1 primary, 2 secondary, 4 middle, 8 back, 16 forward); 0 for none.
+  // PointerEvent.buttons (1 primary, 2 secondary, 4 middle, 8 back, 16 forward), or 256 for
+  // the wheel turned up and 512 for the wheel turned down, which tap; 0 for none.
   // The primary (left) button works its control only while the map's mouse view is on, and
   // is the app's click otherwise.
   uint32 mouse_button = 3;
@@ -3615,6 +3703,34 @@ message KeyControl {
   // A mouse view's touch pixels per count of the mouse's own motion (0.1 to 10); 0 for the
   // other kinds.
   float sensitivity = 10;
+  // Controller buttons that work the control too, as bits of GamepadState.buttons, one bit
+  // each. A joystick and a mouse view take a stick instead.
+  repeated uint32 pad_buttons = 11;
+  // A joystick's or mouse view's controller stick: 0 none, 1 the left stick, 2 the right.
+  uint32 pad_stick = 12;
+  // A macro's steps, 64 at most.
+  repeated MacroStep steps = 13;
+  // Whether the user placed the control themselves (moved or sized it, or added it where it
+  // is). A design that arranges the controls its own way (fantasy's honeycomb) leaves such a
+  // control where the user put it.
+  bool placed = 14;
+  // How a JOYSTICK works: 0 fixed at (x, y), 1 floating (it starts where the pointer is when
+  // that is inside its circle), 2 in eight directions only. How a SCROLL works: 0 a pinch,
+  // 1 a drag. 0 for the other kinds.
+  uint32 mode = 15;
+  // The name the user gave the control, shown in its caption and the editor; empty for none.
+  string name = 16;
+  // How opaque the control is drawn while playing, in percent (20 to 100); 0 for fully.
+  uint32 opacity = 17;
+  // True when the control's hint is not drawn while playing; it still works.
+  bool hint_hidden = 18;
+}
+
+// A named key map of an app besides the one in use: its controls, kept as KeyMap keeps the
+// current one.
+message KeyProfile {
+  string name = 1;
+  repeated KeyControl controls = 2;
 }
 
 // The user's key map for one app: keys and mouse buttons that touch its windows.
@@ -3623,7 +3739,16 @@ message KeyMap {
   // Whether the map is on for the app. Off by default; a shortcut turns it on and off while
   // the user plays.
   bool on = 2;
+  // The current profile's controls.
   repeated KeyControl controls = 3;
+  // The current profile's name; empty for a map made before profiles, which reads as
+  // "Default".
+  string profile = 4;
+  // The app's other profiles, in the order the user made them.
+  repeated KeyProfile profiles = 5;
+  // The design the app's key map is drawn in: "sf", "tactical", "fantasy", "neon", "casual" or
+  // "arcade". Empty while the app follows the default design (KeyMapLook.theme).
+  string theme = 6;
 }
 
 // Lists the caller's key maps. The service answers KeyMaps.
@@ -3639,6 +3764,25 @@ message SetKeyMap {
 // The caller's key maps, one for each app that has one.
 message KeyMaps {
   repeated KeyMap maps = 1;
+  // How every map is drawn unless an app chose otherwise.
+  KeyMapLook look = 2;
+}
+
+// How the caller's key maps are drawn: the default design, whether the key hints show over
+// a game, and whether a press shows its design's effect. Every field is off by default, so
+// the default is SF with the hints and the effects on.
+message KeyMapLook {
+  // The default design ("sf" when empty), which every app without its own follows.
+  string theme = 1;
+  bool hide_hints = 2;
+  bool no_press_effects = 3;
+}
+
+// Replaces how the caller's key maps are drawn. The service answers KeyMaps with every map
+// and the look as they are then, or ERROR_CODE_INVALID_SETTING for a design it does not
+// know; the watches of the maps hear the change.
+message SetKeyMapLook {
+  KeyMapLook look = 1;
 }
 
 // Watches the caller's key maps. The service answers KeyMaps with every map as it is now, and
@@ -3931,6 +4075,8 @@ message Request {
     WatchPasskeys watch_passkeys = 645;
     ReportPasskeyCeremony report_passkey_ceremony = 646;
     SetBackup set_backup = 647;
+    ExportKeys export_keys = 649;
+    ImportKeys import_keys = 650;
     GetKeyProtection get_key_protection = 648;
     WatchAppAudio watch_app_audio = 660;
     SetAppVolume set_app_volume = 661;
@@ -3953,6 +4099,7 @@ message Request {
     WatchGamepadList watch_gamepad_list = 766;
     PressKeys press_keys = 767;
     AnswerWindowKeys answer_window_keys = 768;
+    SetKeyMapLook set_key_map_look = 769;
     ServeBluetooth serve_bluetooth = 800;
     ReportDevicePort report_device_port = 810;
     WatchStatus watch_status = 820;
@@ -3999,6 +4146,7 @@ message Response {
     BackupReport backup_report = 620;
     BackupRecoveryKey backup_recovery_key = 621;
     KeyProtection key_protection = 622;
+    KeyBackup key_backup = 623;
     AppAudio app_audio = 660;
     Widevine widevine = 700;
     WidgetPreviews widget_previews = 740;

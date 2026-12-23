@@ -53,6 +53,7 @@ pub mod host_config;
 pub mod input;
 pub mod keychain;
 pub mod launchd;
+pub mod menu_bar;
 pub mod org_policy;
 pub mod power;
 pub mod print_region;
@@ -76,6 +77,8 @@ pub mod fetch;
 pub mod gfx;
 #[cfg(target_os = "macos")]
 pub mod host_certificates;
+#[cfg(target_os = "macos")]
+pub mod host_lock;
 #[cfg(target_os = "macos")]
 pub mod host_memory;
 #[cfg(target_os = "macos")]

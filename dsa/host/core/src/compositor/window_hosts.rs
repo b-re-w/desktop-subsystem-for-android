@@ -150,6 +150,18 @@ pub enum ToHost {
         /// The press the window answers ([`FromHost::KeysAnswered`]) when the keys go down.
         press_id: u64,
     },
+    /// A game controller's buttons and sticks changed while the window has the keyboard focus
+    /// (`connected` false: it went away), sent on each change: the window's key map works
+    /// the controls bound to them. The controller reaches Android as well, as before.
+    Pad {
+        task_id: i32,
+        pad_id: u32,
+        connected: bool,
+        buttons: u32,
+        /// The sticks, from -32768 (left, or up) to 32767 (right, or down).
+        left: (i32, i32),
+        right: (i32, i32),
+    },
     /// The tone of the window's caption buttons, which follows the app's status bar; `None`
     /// when the app expressed nothing, so the window reads it from the pixels under its band.
     /// On the wire, `None` is the tone left unspecified.
@@ -182,6 +194,12 @@ pub enum ToHost {
         task_id: i32,
         back: bool,
     },
+    /// The colour the app gives the task as its own, as 0xAARRGGBB (0 for none): the title
+    /// bar's key map accent.
+    AppColor {
+        task_id: i32,
+        color: u32,
+    },
     /// The window opened for task `task_id` shows task `shown_task_id` from now on, which
     /// took it over after a GPU reset. Messages still name the window by `task_id`; what the
     /// window sends Android itself goes to `shown_task_id` (see [`super::window_tasks`]).
@@ -192,6 +210,8 @@ pub enum ToHost {
     /// Where the app has the overlay the window shows, and what the overlay takes: its top
     /// left corner on the guest's display, the display's size, and whether it may take the
     /// keyboard focus and takes pointer input. For a window in [`WindowMode::Overlay`] only.
+    /// `owner_task_id` is the task whose window owns it, for a dialog of the system about that
+    /// task; 0 for any other overlay.
     Overlay {
         task_id: i32,
         left: i32,
@@ -199,6 +219,7 @@ pub enum ToHost {
         display: (u32, u32),
         focusable: bool,
         touchable: bool,
+        owner_task_id: i32,
     },
     /// What every window of the app offers in its system menu: New window only when the app
     /// supports several windows. It is about the app, not one window, so it names no task.
@@ -294,10 +315,12 @@ impl ToHost {
             | ToHost::ImeEditor { task_id, .. }
             | ToHost::PointerCapture { task_id, .. }
             | ToHost::Keys { task_id, .. }
+            | ToHost::Pad { task_id, .. }
             | ToHost::CaptionTone { task_id, .. }
             | ToHost::Mode { task_id, .. }
             | ToHost::CaptionMode { task_id, .. }
             | ToHost::CaptionBack { task_id, .. }
+            | ToHost::AppColor { task_id, .. }
             | ToHost::ShownTask { task_id, .. }
             | ToHost::Overlay { task_id, .. }
             | ToHost::Close { task_id } => *task_id,
@@ -886,6 +909,10 @@ impl WindowHosts {
                 task_id: *task_id,
                 back: *back,
             }),
+            WindowChange::AppColor { task_id, color } => self.forward(ToHost::AppColor {
+                task_id: *task_id,
+                color: *color,
+            }),
             WindowChange::ShownTask {
                 task_id,
                 shown_task_id,
@@ -900,6 +927,7 @@ impl WindowHosts {
                 display,
                 focusable,
                 touchable,
+                owner_task_id,
             } => self.forward(ToHost::Overlay {
                 task_id: *task_id,
                 left: *left,
@@ -907,6 +935,7 @@ impl WindowHosts {
                 display: *display,
                 focusable: *focusable,
                 touchable: *touchable,
+                owner_task_id: *owner_task_id,
             }),
         }
     }
@@ -1471,6 +1500,9 @@ pub fn to_wire(message: &ToHost) -> Body {
         ToHost::CaptionBack { task_id, back } => {
             Body::SetCaptionBack(dsa_protocol::window_host::types::SetCaptionBack { task_id, back })
         }
+        ToHost::AppColor { task_id, color } => {
+            Body::SetAppColor(dsa_protocol::window_host::types::SetAppColor { task_id, color })
+        }
         ToHost::PointerCapture { task_id, captured } => {
             Body::SetPointerCapture(dsa_protocol::window_host::types::SetPointerCapture {
                 task_id,
@@ -1488,6 +1520,23 @@ pub fn to_wire(message: &ToHost) -> Body {
             down,
             press_id,
         }),
+        ToHost::Pad {
+            task_id,
+            pad_id,
+            connected,
+            buttons,
+            left,
+            right,
+        } => Body::PadInput(dsa_protocol::window_host::types::PadInput {
+            task_id,
+            pad_id,
+            connected,
+            buttons,
+            left_x: left.0,
+            left_y: left.1,
+            right_x: right.0,
+            right_y: right.1,
+        }),
         ToHost::ShownTask {
             task_id,
             shown_task_id,
@@ -1502,6 +1551,7 @@ pub fn to_wire(message: &ToHost) -> Body {
             display: (display_width, display_height),
             focusable,
             touchable,
+            owner_task_id,
         } => Body::SetOverlay(dsa_protocol::window_host::types::SetOverlay {
             task_id,
             left,
@@ -1510,6 +1560,7 @@ pub fn to_wire(message: &ToHost) -> Body {
             display_height,
             focusable,
             touchable,
+            owner_task_id,
         }),
         ToHost::AppMenu { new_window } => {
             Body::AppMenu(dsa_protocol::window_host::types::AppMenu { new_window })
@@ -1652,6 +1703,10 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
             task_id: set.task_id,
             back: set.back,
         },
+        Body::SetAppColor(set) => ToHost::AppColor {
+            task_id: set.task_id,
+            color: set.color,
+        },
         Body::SetPointerCapture(set) => ToHost::PointerCapture {
             task_id: set.task_id,
             captured: set.captured,
@@ -1661,6 +1716,14 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
             key_codes: keys.key_codes,
             down: keys.down,
             press_id: keys.press_id,
+        },
+        Body::PadInput(pad) => ToHost::Pad {
+            task_id: pad.task_id,
+            pad_id: pad.pad_id,
+            connected: pad.connected,
+            buttons: pad.buttons,
+            left: (pad.left_x, pad.left_y),
+            right: (pad.right_x, pad.right_y),
         },
         Body::SetShownTask(set) => ToHost::ShownTask {
             task_id: set.task_id,
@@ -1673,6 +1736,7 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
             display: (set.display_width, set.display_height),
             focusable: set.focusable,
             touchable: set.touchable,
+            owner_task_id: set.owner_task_id,
         },
         Body::AppMenu(menu) => ToHost::AppMenu {
             new_window: menu.new_window,
@@ -2596,6 +2660,7 @@ mod tests {
                 display: (3840, 3840),
                 focusable: true,
                 touchable: false,
+                owner_task_id: 7,
             },
             ToHost::TaskSize {
                 task_id: 5,
@@ -2684,6 +2749,10 @@ mod tests {
             ToHost::CaptionBack {
                 task_id: 11,
                 back: true,
+            },
+            ToHost::AppColor {
+                task_id: 11,
+                color: 0xFF6750A4,
             },
             ToHost::PointerCapture {
                 task_id: 11,
@@ -3145,5 +3214,18 @@ mod tests {
                 button: 99,
             });
         assert_eq!(report_from_wire(&unknown), None);
+    }
+
+    #[test]
+    fn fr44_a_pad_change_reaches_the_window_host_unchanged() {
+        let pad = ToHost::Pad {
+            task_id: 7,
+            pad_id: 2,
+            connected: true,
+            buttons: 0x10,
+            left: (32767, -5),
+            right: (0, -32768),
+        };
+        assert_eq!(to_host_from_wire(&to_wire(&pad)), Some(pad));
     }
 }

@@ -291,6 +291,9 @@ pub struct Settings {
     /// Whether Android restarts by itself into an Android image the service downloaded. On
     /// by default; off, the image is used the next time the user starts Android.
     pub image_auto_restart: bool,
+    /// Whether Android starts when the user signs in. On by default; off, Android starts when
+    /// an app opens or from Start.
+    pub start_at_sign_in: bool,
     pub network: Option<Network>,
     pub file_sharing: bool,
     pub shared_folders: Vec<String>,
@@ -433,6 +436,7 @@ impl Settings {
             stop_without_asking: flag(json, "stop_without_asking", false),
             advanced_networking: flag(json, "advanced_networking", false),
             image_auto_restart: flag(json, "image_auto_restart", true),
+            start_at_sign_in: flag(json, "start_at_sign_in", true),
             network: json
                 .get("network")
                 .filter(|n| n.is_object())
@@ -968,16 +972,36 @@ impl PlacedWidget {
     }
 }
 
+/// The apps installed in Android as `dsa apps list --if-running` reports them. While Android is
+/// stopped (`running` false) they are the apps it listed when it last ran, which the service
+/// keeps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppsList {
+    pub running: bool,
+    pub apps: Vec<App>,
+}
+
+impl AppsList {
+    pub fn read(json: &Value) -> AppsList {
+        AppsList {
+            running: flag(json, "running", true),
+            apps: items(json, "apps").iter().map(App::read).collect(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Widgets {
+    pub running: bool,
     pub offers: Vec<WidgetOffer>,
     pub placed: Vec<PlacedWidget>,
 }
 
 impl Widgets {
     pub fn read(json: &Value) -> Widgets {
-        Widgets {
-            offers: items(json, "providers")
+        let running = flag(json, "running", true);
+        let offers = if running {
+            items(json, "providers")
                 .iter()
                 .map(|p| WidgetOffer {
                     provider: text(p, "provider"),
@@ -1000,7 +1024,13 @@ impl Widgets {
                     height_dp: signed(p, "default_height_dp"),
                     needs_configuration: flag(p, "needs_configuration", false),
                 })
-                .collect(),
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Widgets {
+            running,
+            offers,
             placed: items(json, "widgets")
                 .iter()
                 .map(PlacedWidget::read)
@@ -1224,6 +1254,29 @@ pub struct KeyMapEntry {
     pub icon_png: Vec<u8>,
     pub on: bool,
     pub controls: Vec<KeyMapControl>,
+    /// The app's own design (`sf`, `tactical`, ...), or empty when it follows the default.
+    pub design: String,
+}
+
+/// How every key map is drawn, as `dsa keymap look` prints it: the default design, whether
+/// the key hints show over a game, and whether a press shows its design's effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyMapLook {
+    pub design: dsa_host_core::key_map_theme::ThemeId,
+    pub hints: bool,
+    pub press_effects: bool,
+}
+
+impl KeyMapLook {
+    /// The look of what `dsa keymap look --json` printed; a design it does not know is SF.
+    pub fn read(json: &Value) -> KeyMapLook {
+        KeyMapLook {
+            design: dsa_host_core::key_map_theme::ThemeId::from_key(&text(json, "design"))
+                .unwrap_or_default(),
+            hints: flag(json, "hints", true),
+            press_effects: flag(json, "press_effects", true),
+        }
+    }
 }
 
 impl KeyMapEntry {
@@ -1250,6 +1303,7 @@ impl KeyMapEntry {
                             .unwrap_or(0),
                     })
                     .collect(),
+                design: text(m, "design"),
             })
             .filter(|m| !m.package.is_empty())
             .collect()
@@ -2650,10 +2704,14 @@ impl Client {
         }
     }
 
-    /// Every app installed in Android; Android is started first when it is not running.
-    pub fn apps(&self) -> Result<Vec<App>, Failure> {
-        let json = self.json(&["apps", "list"])?;
-        Ok(items(&json, "apps").iter().map(App::read).collect())
+    /// Every app installed in Android; does not start Android when it is stopped, and then lists
+    /// the apps as Android last listed them.
+    pub fn apps(&self) -> Result<AppsList, Failure> {
+        Ok(AppsList::read(&self.json(&[
+            "apps",
+            "list",
+            "--if-running",
+        ])?))
     }
 
     pub fn launch(&self, package: &str) -> Result<(), Failure> {
@@ -2847,9 +2905,14 @@ impl Client {
         }
     }
 
-    /// The widgets on offer and the ones placed, starting Android when it is not running.
+    /// The widgets on offer and the ones placed when Android is running; does not start
+    /// Android when it is stopped.
     pub fn widgets(&self) -> Result<Widgets, Failure> {
-        Ok(Widgets::read(&self.json(&["widgets", "list"])?))
+        Ok(Widgets::read(&self.json(&[
+            "widgets",
+            "list",
+            "--if-running",
+        ])?))
     }
 
     /// Places a widget; when its app asks for a setup, this waits for the user to finish it.
@@ -3033,6 +3096,53 @@ impl Client {
     /// Writes `package`'s key map to `file`.
     pub fn key_map_export(&self, package: &str, file: &str) -> Result<(), Failure> {
         self.json(&["keymap", "export", package, file]).map(|_| ())
+    }
+
+    /// How every key map is drawn now.
+    pub fn key_map_look(&self) -> Result<KeyMapLook, Failure> {
+        Ok(KeyMapLook::read(&self.json(&["keymap", "look"])?))
+    }
+
+    /// Makes `design` the design of every game without its own.
+    pub fn key_map_default_design(
+        &self,
+        design: dsa_host_core::key_map_theme::ThemeId,
+    ) -> Result<KeyMapLook, Failure> {
+        Ok(KeyMapLook::read(&self.json(&[
+            "keymap",
+            "design",
+            design.key(),
+        ])?))
+    }
+
+    /// Shows or hides the key hints over games.
+    pub fn key_map_hints(&self, on: bool) -> Result<KeyMapLook, Failure> {
+        Ok(KeyMapLook::read(&self.json(&[
+            "keymap",
+            "hints",
+            if on { "on" } else { "off" },
+        ])?))
+    }
+
+    /// Turns the press effects on or off.
+    pub fn key_map_press_effects(&self, on: bool) -> Result<KeyMapLook, Failure> {
+        Ok(KeyMapLook::read(&self.json(&[
+            "keymap",
+            "effects",
+            if on { "on" } else { "off" },
+        ])?))
+    }
+
+    /// Gives `package` its own design, or makes it follow the default (`None`).
+    pub fn key_map_design(
+        &self,
+        package: &str,
+        design: Option<dsa_host_core::key_map_theme::ThemeId>,
+    ) -> Result<Vec<KeyMapEntry>, Failure> {
+        let design = design.map_or("default", |id| id.key());
+        Ok(KeyMapEntry::read_list(
+            &self.json(&["keymap", "design", package, design])?,
+        ))
     }
 
     /// Reads a key map from `file` for the app it names, and gives the maps then, with how

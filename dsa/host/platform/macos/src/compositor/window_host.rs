@@ -192,6 +192,8 @@ impl WindowEvents for Events {
     }
 
     fn focused(&mut self, focused: bool) {
+        // The title bar's cells dim with the window's title.
+        super::key_map::title_look_changed(self.task_id);
         if !focused {
             // The keys' releases go to another window now: the key map's touches lift.
             super::key_map::ended(self.task_id, MapEnd::FocusLost);
@@ -284,7 +286,13 @@ impl WindowEvents for Events {
         );
     }
 
+    fn title_look(&mut self) {
+        super::key_map::title_look_changed(self.task_id);
+    }
+
     fn caption(&mut self, band: CaptionBand) {
+        // The key map's HUD starts below the band, so it moves when the band changes.
+        super::key_map::window_changed(self.task_id);
         report(
             &self.reports,
             FromHost::Caption {
@@ -493,6 +501,44 @@ fn report_room(reports: Option<&Reports>, task_id: i32, window: &mut TaskWindow)
     }
 }
 
+/// Watches the accessibility display options for as long as the window host runs: when the
+/// user turns Reduce motion on or off, the key map's press effects and knob follow at once.
+fn watch_reduce_motion() {
+    use block2::RcBlock;
+    use objc2::rc::Retained;
+    unsafe {
+        let Ok(workspaces) = class(c"NSWorkspace") else {
+            return;
+        };
+        let workspace: *mut AnyObject = msg_send![workspaces, sharedWorkspace];
+        let Ok(queues) = class(c"NSOperationQueue") else {
+            return;
+        };
+        let main_queue: *mut AnyObject = msg_send![queues, mainQueue];
+        if workspace.is_null() || main_queue.is_null() {
+            return;
+        }
+        // The workspace posts it on its own notification centre, not the default one.
+        let center: *mut AnyObject = msg_send![workspace, notificationCenter];
+        if center.is_null() {
+            return;
+        }
+        let changed = RcBlock::new(|_note: *mut AnyObject| {
+            super::key_map::reduced_motion_changed();
+        });
+        let none: *mut AnyObject = std::ptr::null_mut();
+        let observer: Option<Retained<AnyObject>> = msg_send![
+            center,
+            addObserverForName: &*ns_string("NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification"),
+            object: none,
+            queue: main_queue,
+            usingBlock: &*changed
+        ];
+        // The window host watches until it quits, which ends the process.
+        std::mem::forget(observer);
+    }
+}
+
 /// Watches the screens for as long as the window host runs: when the Dock or the menu bar
 /// changes a screen's visible frame, or the screens are arranged anew, each window may turn to
 /// another size there, and says so.
@@ -539,6 +585,37 @@ fn watch_screen_parameters() {
 
 /// Tells the window manager when the window starts or stops keeping the size it was given
 /// (zoomed or in full screen).
+/// Which of the app's windows take no input, by task: each one a dialog of the system about
+/// its task is open over, as the core's rule says ([`owner_takes_input`]). `windows` are the
+/// app's windows: each one's task and, for a dialog's window, the task it is about.
+fn blocked_windows(windows: &[(i32, Option<i32>)]) -> Vec<(i32, bool)> {
+    use dsa_host_core::compositor::overlay_windows::owner_takes_input;
+    let owners: Vec<i32> = windows.iter().filter_map(|(_, owner)| *owner).collect();
+    windows
+        .iter()
+        .map(|(task_id, _)| {
+            (
+                *task_id,
+                !owner_takes_input(*task_id, owners.iter().copied()),
+            )
+        })
+        .collect()
+}
+
+/// Blocks the input of each window a dialog of the system is open over, and gives it back to
+/// each one whose dialogs all went. Called when a dialog opens, changes owner or closes.
+fn block_owners(windows: &HashMap<i32, TaskWindow>) {
+    let shown: Vec<(i32, Option<i32>)> = windows
+        .iter()
+        .map(|(task_id, window)| (*task_id, window.dialog_owner()))
+        .collect();
+    for (task_id, blocked) in blocked_windows(&shown) {
+        if let Some(window) = windows.get(&task_id) {
+            window.set_input_blocked(blocked);
+        }
+    }
+}
+
 fn report_held(reports: Option<&Reports>, task_id: i32, window: &mut TaskWindow) {
     if let (Some(held), Some(reports)) = (window.held_change(), reports) {
         report(reports, FromHost::Held { task_id, held });
@@ -585,6 +662,8 @@ fn handle(message: ToHost) {
             super::key_map::window_closed(task_id);
             let mut state = state.borrow_mut();
             state.windows.remove(&task_id);
+            // A dialog of the system that went gives its owner's input back.
+            block_owners(&state.windows);
             state.textures.retain(|_, (task, _)| *task != task_id);
             state.awaited.retain(|_, task| *task != task_id);
             if state.windows.is_empty() {
@@ -656,17 +735,35 @@ fn handle(message: ToHost) {
                 report_held(reports.as_ref(), task_id, window);
             }
         }),
+        // The key map hears the controllers through this window host's own GameController
+        // observers, as they change, while its window is the key window.
+        ToHost::Pad { .. } => {}
         ToHost::Overlay {
             task_id,
             left,
             top,
             display,
+            focusable,
             touchable,
-            ..
+            owner_task_id,
         } => STATE.with(|state| {
-            if let Some(window) = state.borrow_mut().windows.get_mut(&task_id) {
-                window.place_overlay((left, top), display, touchable);
+            let mut state = state.borrow_mut();
+            // A dialog of the system about one of the app's tasks goes over that task's window;
+            // any other overlay where its app has it.
+            let owner = (owner_task_id != 0)
+                .then(|| state.windows.get(&owner_task_id))
+                .flatten()
+                .map(|owner| owner.ns_window() as *const AnyObject);
+            if let Some(window) = state.windows.get_mut(&task_id) {
+                match owner {
+                    // SAFETY: the owner's window stays in the state on this thread meanwhile.
+                    Some(owner) => unsafe {
+                        window.own_dialog(owner_task_id, &*owner, focusable, touchable)
+                    },
+                    None => window.place_overlay((left, top), display, touchable),
+                }
             }
+            block_owners(&state.windows);
         }),
         // An app that starts below the title bar gets the standard one; every other window
         // has the unified title bar, whose name is hidden while the app draws its own. A forced
@@ -687,6 +784,7 @@ fn handle(message: ToHost) {
                 window.set_back(back);
             }
         }),
+        ToHost::AppColor { color, .. } => super::key_map::app_color(color),
         // The window's view holds the pointer for the app's capture while it is the key window.
         ToHost::PointerCapture { task_id, captured } => {
             let view = STATE.with(|state| {
@@ -1136,6 +1234,7 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
         state.drags = Some(drags);
     });
     watch_screen_parameters();
+    watch_reduce_motion();
 
     std::thread::Builder::new()
         .name("dsa-app-window-messages".into())
@@ -1202,6 +1301,22 @@ mod tests {
     use dsa_transport::{Connection, TransportError};
 
     const USER: &str = "test-user";
+
+    #[test]
+    fn fr41_a_system_dialog_does_not_block_input_to_other_tasks() {
+        // Firefox's task 42 with its ANR dialog (overlay 0x40000000), and its task 43.
+        let windows = [(42, None), (43, None), (0x4000_0000, Some(42))];
+        let blocked = blocked_windows(&windows);
+        assert!(blocked.contains(&(42, true)));
+        assert!(blocked.contains(&(43, false)));
+        // The dialog's own window takes input.
+        assert!(blocked.contains(&(0x4000_0000, false)));
+        // Once the dialog is gone (Wait), its app's window takes input again.
+        assert_eq!(
+            blocked_windows(&[(42, None), (43, None)]),
+            vec![(42, false), (43, false)]
+        );
+    }
 
     /// Connects to the in-memory local API as [`USER`].
     struct AsUser(MemoryLocalConnector);

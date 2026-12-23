@@ -1284,6 +1284,28 @@ public interface EnvelopeOrBuilder extends
   io.github.thisisthepy.dsa.control.v1.SetAppVolume getSetAppVolume();
 
   /**
+   * <code>.dsa.control.v1.AudioLayoutWatch audio_layout_watch = 108;</code>
+   * @return Whether the audioLayoutWatch field is set.
+   */
+  boolean hasAudioLayoutWatch();
+  /**
+   * <code>.dsa.control.v1.AudioLayoutWatch audio_layout_watch = 108;</code>
+   * @return The audioLayoutWatch.
+   */
+  io.github.thisisthepy.dsa.control.v1.AudioLayoutWatch getAudioLayoutWatch();
+
+  /**
+   * <code>.dsa.control.v1.AudioOutputLayout audio_output_layout = 109;</code>
+   * @return Whether the audioOutputLayout field is set.
+   */
+  boolean hasAudioOutputLayout();
+  /**
+   * <code>.dsa.control.v1.AudioOutputLayout audio_output_layout = 109;</code>
+   * @return The audioOutputLayout.
+   */
+  io.github.thisisthepy.dsa.control.v1.AudioOutputLayout getAudioOutputLayout();
+
+  /**
    * <code>.dsa.control.v1.VideoCapabilities video_capabilities = 120;</code>
    * @return Whether the videoCapabilities field is set.
    */
@@ -2833,6 +2855,61 @@ public interface EnvelopeOrBuilder extends
    * @return The powerOff.
    */
   io.github.thisisthepy.dsa.control.v1.PowerOff getPowerOff();
+
+  /**
+   * <code>.dsa.control.v1.HostLockRequest host_lock_request = 900;</code>
+   * @return Whether the hostLockRequest field is set.
+   */
+  boolean hasHostLockRequest();
+  /**
+   * <code>.dsa.control.v1.HostLockRequest host_lock_request = 900;</code>
+   * @return The hostLockRequest.
+   */
+  io.github.thisisthepy.dsa.control.v1.HostLockRequest getHostLockRequest();
+
+  /**
+   * <code>.dsa.control.v1.HostLock host_lock = 901;</code>
+   * @return Whether the hostLock field is set.
+   */
+  boolean hasHostLock();
+  /**
+   * <code>.dsa.control.v1.HostLock host_lock = 901;</code>
+   * @return The hostLock.
+   */
+  io.github.thisisthepy.dsa.control.v1.HostLock getHostLock();
+
+  /**
+   * <code>.dsa.control.v1.UserAuthRequest user_auth_request = 902;</code>
+   * @return Whether the userAuthRequest field is set.
+   */
+  boolean hasUserAuthRequest();
+  /**
+   * <code>.dsa.control.v1.UserAuthRequest user_auth_request = 902;</code>
+   * @return The userAuthRequest.
+   */
+  io.github.thisisthepy.dsa.control.v1.UserAuthRequest getUserAuthRequest();
+
+  /**
+   * <code>.dsa.control.v1.UserAuthResult user_auth_result = 903;</code>
+   * @return Whether the userAuthResult field is set.
+   */
+  boolean hasUserAuthResult();
+  /**
+   * <code>.dsa.control.v1.UserAuthResult user_auth_result = 903;</code>
+   * @return The userAuthResult.
+   */
+  io.github.thisisthepy.dsa.control.v1.UserAuthResult getUserAuthResult();
+
+  /**
+   * <code>.dsa.control.v1.FingerprintTouch fingerprint_touch = 904;</code>
+   * @return Whether the fingerprintTouch field is set.
+   */
+  boolean hasFingerprintTouch();
+  /**
+   * <code>.dsa.control.v1.FingerprintTouch fingerprint_touch = 904;</code>
+   * @return The fingerprintTouch.
+   */
+  io.github.thisisthepy.dsa.control.v1.FingerprintTouch getFingerprintTouch();
 
   public io.github.thisisthepy.dsa.control.v1.Envelope.BodyCase getBodyCase();
 }

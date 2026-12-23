@@ -284,6 +284,11 @@ if has_program dsa-compositor; then
     install -m 0644 "$here/systemd/90-dsa-user.preset" "$stage/usr/lib/systemd/user-preset/"
     user_units+=(dsa-compositor.service)
 fi
+if has_program dsa-tray; then
+    install -m 0644 "$here/systemd/dsa-tray.service" "$stage/usr/lib/systemd/user/"
+    install -m 0644 "$here/systemd/90-dsa-user.preset" "$stage/usr/lib/systemd/user-preset/"
+    user_units+=(dsa-tray.service)
+fi
 install -m 0644 "$here/udev/70-dsa.rules" "$stage/usr/lib/udev/rules.d/"
 install -m 0644 "$here/udev/dsa-modules.conf" "$stage/usr/lib/modules-load.d/dsa.conf"
 
@@ -307,6 +312,10 @@ for kind in scalable symbolic; do
     install -m 0644 "$settings_dir/data/icons/hicolor/$kind/apps/"*.svg \
         "$stage/usr/share/icons/hicolor/$kind/apps/"
 done
+# The panel indicator's symbolic status icon, a line glyph the panel recolours.
+install -d "$stage/usr/share/icons/hicolor/scalable/status"
+install -m 0644 "$settings_dir/data/icons/hicolor/scalable/status/"*.svg \
+    "$stage/usr/share/icons/hicolor/scalable/status/"
 
 # DSA Settings: its desktop entry, its AppStream entry and its translations.
 if has_program dsa-settings; then

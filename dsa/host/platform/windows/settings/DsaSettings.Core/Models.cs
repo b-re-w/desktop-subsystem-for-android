@@ -127,7 +127,8 @@ public sealed record SettingsInfo(
     IReadOnlyList<string>? InstallAllowlist = null,
     IReadOnlyList<string>? Managed = null,
     bool AlternativeStoresAllowed = true,
-    bool GooglePlayAllowed = true)
+    bool GooglePlayAllowed = true,
+    bool StartAtSignIn = true)
 {
     /// <summary>The allowlist's entries, each "&lt;sha256&gt;" or "&lt;sha256&gt; &lt;package&gt;";
     /// none from a service that does not report it.</summary>
@@ -390,8 +391,9 @@ public sealed record PlacedWidget(int Id, string Provider, string Label, string 
 /// <see cref="DsaService.WidgetPreviewsAsync"/> draws when the app is opened.</summary>
 public sealed record WidgetApp(string Package, string AppLabel, byte[] IconPng, IReadOnlyList<WidgetOffer> Widgets);
 
-/// <summary>The widgets on offer grouped by app, in app name order, and the ones placed.</summary>
-public sealed record WidgetGallery(IReadOnlyList<WidgetApp> Apps, IReadOnlyList<PlacedWidget> Placed);
+/// <summary>The widgets on offer grouped by app, in app name order, and the ones placed.
+/// <paramref name="Running"/> is false when Android is stopped and was not started to read them.</summary>
+public sealed record WidgetGallery(IReadOnlyList<WidgetApp> Apps, IReadOnlyList<PlacedWidget> Placed, bool Running = true);
 
 /// <summary>A widget's preview as Android drew it: <see cref="Source"/> says where it came
 /// from (<c>layout</c>, <c>image</c>, <c>icon</c> or <c>none</c>), and <see cref="Png"/> is

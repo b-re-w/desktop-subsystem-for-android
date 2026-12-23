@@ -53,6 +53,8 @@ struct Guest {
     /// Set when the host ended the guest's VM, as when Hyper-V's VM worker process dies: the
     /// launcher then reports the failure as the host's.
     host_ended_it: bool,
+    /// Set to make the launcher say the guest never ran: its kernel printed nothing.
+    never_ran: bool,
     /// What the launcher tells about the boot when a start fails.
     diagnostics: Option<String>,
     /// The console around a kernel crash the launcher saw, as a launcher that watches the
@@ -277,9 +279,11 @@ impl GuestLauncher for FakeLauncher {
     }
 
     fn failure_side(&mut self) -> dsa_host_core::start_failure::FailureSide {
+        // One lock for both: a second lock in the same statement would wait for the first.
+        let guest = self.0.lock().unwrap();
         dsa_host_core::start_failure::FailureSide::from_ended_vm(
-            self.0.lock().unwrap().host_ended_it,
-            Some(true),
+            guest.host_ended_it,
+            Some(!guest.never_ran),
         )
     }
 
@@ -884,6 +888,48 @@ fn fr2_an_agent_that_never_connects_returns_the_session_to_stopped_with_the_caus
         launcher.processes(),
         0,
         "the half-started guest was stopped"
+    );
+}
+
+#[test]
+fn fr14_an_agent_that_never_connects_to_a_guest_that_never_ran_is_a_host_failure() {
+    // A VM that runs but whose kernel prints nothing until the time is up, as an ARM64
+    // firmware that found no kernel in the boot folder: the image never ran.
+    let launcher = FakeLauncher::default();
+    launcher.0.lock().unwrap().never_ran = true;
+    launcher.0.lock().unwrap().diagnostics =
+        Some("The Android console printed nothing during this boot".into());
+    let timeout = Duration::from_millis(200);
+    let (session, _connector) = session_with(launcher.clone(), timeout);
+    session.start();
+    assert!(session.wait_for(SessionState::Starting, WAIT));
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+
+    let reason = session.last_reason().expect("a reason");
+    match &reason {
+        StopReason::HostFailed { why, diagnostics } => {
+            assert!(why.contains("did not connect"), "{why}");
+            assert!(why.contains("printed nothing"), "{why}");
+            assert_eq!(
+                diagnostics.as_deref(),
+                Some("The Android console printed nothing during this boot")
+            );
+        }
+        other => panic!("expected HostFailed, got {other:?}"),
+    }
+    assert!(
+        dsa_host_core::start_failure::host_problem_reason(&reason.to_string()).is_some(),
+        "the status says it is a host problem: {reason}"
+    );
+    assert_eq!(
+        launcher.processes(),
+        0,
+        "the half-started guest was stopped"
+    );
+    assert_eq!(
+        launcher.0.lock().unwrap().starts,
+        2,
+        "tried once more, and no more"
     );
 }
 
@@ -3368,7 +3414,8 @@ fn fr4_a_window_that_opens_grows_the_guest_display_for_the_monitors_connected_th
         Monitor::at_dpi(2560, 1440, 120),
     ]);
     send_body(&mut agent, task_on_display(8, 2880));
-    assert_eq!(display_sizes_asked(&mut agent), vec![(4096, 4096)]);
+    // The display holds that area and the one-pixel strip the mouse pointer parks in.
+    assert_eq!(display_sizes_asked(&mut agent), vec![(4097, 4097)]);
     // Another report of a window that is open already opens nothing.
     send_body(&mut agent, task_on_display(8, 2880));
     assert!(display_sizes_asked(&mut agent).is_empty());
@@ -5155,11 +5202,12 @@ fn guest_notification(key: &str, title: &str) -> dsa_protocol::control::GuestNot
         clearable: true,
         when_millis: 1_700_000_000_000,
         buttons: Vec::new(),
+        ..Default::default()
     }
 }
 
 fn posted(key: &str, title: &str) -> NotificationEvent {
-    NotificationEvent::Posted(Notification {
+    NotificationEvent::posted(Notification {
         key: key.into(),
         package_name: "com.example.chat".into(),
         app_label: "Chat".into(),
@@ -5171,6 +5219,7 @@ fn posted(key: &str, title: &str) -> NotificationEvent {
         clearable: true,
         when_millis: 1_700_000_000_000,
         buttons: Vec::new(),
+        ..Notification::default()
     })
 }
 

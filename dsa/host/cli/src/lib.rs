@@ -18,8 +18,9 @@
 //! dsa settings device | set device.<field> <value> | reset device[.<field>]
 //! dsa memory [--watch | snapshot -o <file.zip>]
 //! dsa gpus
-//! dsa widgets [list [--by-app] | previews <provider>... | add <provider> | remove <id> | watch]
-//! dsa apps [list | info <package> | uninstall <package> | settings [<package>] |
+//! dsa widgets [list [--by-app] [--if-running] | previews <provider>... [--if-running] |
+//!     add <provider> | remove <id> | watch]
+//! dsa apps [list [--if-running] | info <package> | uninstall <package> | settings [<package>] |
 //!     run-as-arm <package> on|off [--erase-data] | root <package> off|ask|remember]
 //! dsa background [list | open <package> | stop <package>]
 //! dsa app-window [<package> [--fixed-size on|off] [--start-size <width>x<height>|auto]
@@ -29,7 +30,8 @@
 //!     remove <package>... | addable | watch]
 //! dsa gamepads [list | watch | android <key> on|off | rumble <key>]
 //! dsa keymap [list | show <package> | on|off <package> | delete <package> |
-//!     export <package> <file> | import <file>]
+//!     export <package> <file> | import <file> | look | design <design> |
+//!     design <package> <design>|default | hints on|off | effects on|off]
 //! dsa key <package> <key>... [--hold <ms>]
 //! dsa logcat [-d] [-b <buffers>] [<tag>[:<priority>] ...]
 //! dsa logs collect -o <file.zip>
@@ -38,7 +40,8 @@
 //! dsa drm widevine [status | install [--yes] | remove]
 //! dsa reset-data --yes
 //! dsa backup [status | on | off [--delete-backups] | now | restore | key show |
-//!             key import <recovery key>]
+//!             key import <recovery key> | key export <file> |
+//!             key restore <file> <recovery key>]
 //! dsa virtualization [plan <cause>... [--lang <tag>] | fix <cause>...|all]
 //! ```
 //!
@@ -68,6 +71,10 @@
 //! Android when it is not running. The folder is encrypted with a key the computer's credential
 //! store keeps. `dsa backup key show` prints its recovery key, to write down; on another
 //! computer, or for another user, `dsa backup key import <recovery key>` lets that folder be
+//! read there. `dsa backup key export <file>` writes Android's KeyMint root key to a file,
+//! encrypted under the backup key, and `dsa backup key restore <file> <recovery key>` takes it on
+//! another computer, where the TPM that sealed it is not, while Android is stopped. Portable
+//! mode moves the keys with them.
 //! read there. With `--json` they print the report's fields (`recovery_key` for `key show`).
 //! `dsa backup status` also says how the root key of Android's KeyMint is sealed on this
 //! computer (the TPM, the Secure Enclave, or the credential store where there is none), as
@@ -242,9 +249,11 @@
 //! `preview_png` in base64, in the order asked.
 //!
 //! `dsa widgets watch` prints the placed widgets, then a line each time one is placed or
-//! removed, until it is stopped or Android stops. With `--json` each line is one JSON
-//! object: `{"event":"widgets","widgets":[...]}` first, then
+//! removed, until it is stopped or Android stops. It does not start Android. With `--json` each
+//! line is one JSON object: `{"event":"widgets","widgets":[...]}` first, then
 //! `{"event":"placed","widget":{...}}` or `{"event":"removed","id":N}`.
+//! With `--if-running`, `list`, `list --by-app` and `previews` do not start Android when it is
+//! stopped; with `--json` they print `"running": false` and empty lists.
 //!
 //! `dsa apps list` (or `dsa apps`) lists the apps installed in Android that a launcher lists,
 //! each with its package, name, version and size; `(system)` marks the apps that are part of
@@ -256,7 +265,9 @@
 //! exit code 1. Windows' list of installed apps runs it to uninstall an app from there.
 //! `dsa apps settings <package>` opens Android's own settings of the app (its permissions,
 //! storage and notifications) in a window, and `dsa apps settings` Android's list of every app.
-//! Android is started first when it is not running. With `--json`, `list` prints `apps`, each
+//! Android is started first when it is not running, unless `list` is given `--if-running`,
+//! which prints `"running": false` and an empty `apps` list under `--json` without starting it.
+//! With `--json`, `list` prints `running` and `apps`, each
 //! with `package`, `label`, `version_name`, `version_code`, `first_install_time_ms`,
 //! `last_update_time_ms`, `system_app`, `app_bytes`, `data_bytes`, `cache_bytes`,
 //! `total_bytes` and `icon_png` in base64; `info` prints one such object; `uninstall` prints
@@ -373,6 +384,9 @@
 //! pointer reaches the top edge of the screen; off, the pointer never does, as a game keeps it
 //! there, and Alt pressed and released still shows the bar and Esc hides it. An app's own
 //! choice (`dsa app-window --top-edge-reveal`) wins over it.
+//! `start-at-sign-in` (on by default) starts the user's Android when they sign in, so the first
+//! app opens without waiting for a boot; off, the window manager and the notification area icon
+//! still start, and Android starts when an app opens, from Start or from `dsa start`.
 //! `image-auto-restart` (on by default) restarts the user's running Android by itself into an
 //! Android image the service downloaded: at once while no app window is open, and otherwise
 //! after the desktop asks ([Restart now] or [Later], which waits until every window is closed);
@@ -578,9 +592,9 @@ pub const USAGE: &str =
      tasks | settings [set <name> <value> | device | reset device[.<field>]] | \
      memory [--watch | snapshot -o <file.zip>] | \
      network | gpus | \
-     widgets [list [--by-app] | previews <provider>... | add <provider> | settings <id> | \
-     remove <id> | watch] | \
-     apps [list | info <package> | uninstall <package> | settings [<package>] | \
+     widgets [list [--by-app] [--if-running] | previews <provider>... [--if-running] | \
+     add <provider> | settings <id> | remove <id> | watch] | \
+     apps [list [--if-running] | info <package> | uninstall <package> | settings [<package>] | \
      run-as-arm <package> on|off [--erase-data] | root <package> off|ask|remember | \
      shortcut <package> <id> | desktop-shortcut <package>] | \
      background [list | open <package> | stop <package>] | \
@@ -591,7 +605,8 @@ pub const USAGE: &str =
      remove <package>... | addable | watch] | \
      gamepads [list | watch | android <key> on|off | rumble <key>] | \
      keymap [list | show <package> | on|off <package> | delete <package> | \
-     export <package> <file> | import <file>] | \
+     export <package> <file> | import <file> | look | design <design> | \
+     design <package> <design>|default | hints on|off | effects on|off] | \
      key <package> <key>... [--hold <ms>] | \
      logcat [-d] [-b <buffers>] [<tag>[:<priority>] ...] | logs collect -o <file.zip> | \
      arm-translation [status | install <folder> | fetch google [--yes] | remove | use-default] | \
@@ -599,7 +614,8 @@ pub const USAGE: &str =
      stores [status | install onestore|aurora|fdroid|microg [--progress]] | \
      drm widevine [status | install [--yes] | remove] | reset-data --yes | \
      backup [status | on | off [--delete-backups] | now | restore | key show | \
-     key import <recovery key>] | \
+     key import <recovery key> | key export <file> | \
+     key restore <file> <recovery key>] | \
      android [version | use <major>|latest [--erase-data] | restart | install-image <folder>] | \
      virtualization [plan <cause>... [--lang <tag>] | fix <cause>...|all]> \
      [--wait] [--timeout <seconds>] [--json] [--pipe <name> | --socket <path>]";
@@ -715,6 +731,11 @@ pub enum Command {
     BackupKeyShow,
     /// Keep the recovery key [`Invocation::backup_key`] as the backup key.
     BackupKeyImport,
+    /// Write the KeyMint root key, encrypted under the backup key, to [`Invocation::key_file`].
+    BackupKeyExport,
+    /// Take the KeyMint root key from [`Invocation::key_file`] with the recovery key
+    /// [`Invocation::backup_key`].
+    BackupKeyRestore,
     /// Show the Android version that runs and the ones that can be chosen.
     AndroidVersion,
     /// Choose the Android version [`Invocation::android`] names.
@@ -932,6 +953,7 @@ pub enum Change {
     /// Whether every app's full screen title bar comes out at the top edge.
     AppTopEdgeReveal(bool),
     ImageAutoRestart(bool),
+    StartAtSignIn(bool),
     HostCertificates(bool),
     RootElevation(bool),
     /// How the account's root requests are approved: "admin" or "owner".
@@ -1015,6 +1037,7 @@ impl Change {
             "app-immersive" => parse_full_screen_place(name, value).map(Change::AppImmersive),
             "app-top-edge-reveal" => switch().map(Change::AppTopEdgeReveal),
             "image-auto-restart" => switch().map(Change::ImageAutoRestart),
+            "start-at-sign-in" => switch().map(Change::StartAtSignIn),
             "host-certificates" => switch().map(Change::HostCertificates),
             "adb-port" => match value.parse::<u16>() {
                 Ok(port) if port > 0 => Ok(Change::AdbPort(port)),
@@ -1030,7 +1053,8 @@ impl Change {
                  install-allowlist-remove, memory-limit, developer-mode, adb-port, adb-auto-connect, \
                  arm-translation, stop-without-asking, file-sharing, shared-folders, \
                  advanced-networking, touch-gestures-off, app-fullscreen, app-immersive, \
-                 app-top-edge-reveal, image-auto-restart, host-certificates, vulkan-driver and \
+                 app-top-edge-reveal, image-auto-restart, start-at-sign-in, host-certificates, \
+                 vulkan-driver and \
                  device.<field>"
             )),
         }
@@ -1247,6 +1271,10 @@ pub struct Invocation {
     /// app follows an update this way while setup has stopped the service, so it does not
     /// start the old service again under setup.
     pub no_start: bool,
+    /// `dsa apps list --if-running` and `dsa widgets list|previews --if-running`: ask Android
+    /// only when it is already running, and print an empty answer without starting it when it
+    /// is stopped.
+    pub if_running: bool,
     /// `dsa status --watch`: print the status as it is, then again at each change, one JSON
     /// line each, and say when settings or the Android versions changed, until the process is
     /// ended. A settings app follows the service this way instead of asking every few
@@ -1254,6 +1282,8 @@ pub struct Invocation {
     pub watch: bool,
     /// `dsa backup key import <key>`: the recovery key to keep.
     pub backup_key: Option<String>,
+    /// `dsa backup key export|restore <file>`: the key backup file.
+    pub key_file: Option<String>,
     /// `dsa backup off --delete-backups`: remove the backups made so far and their key.
     pub delete_backups: bool,
     /// `dsa virtualization plan|fix <cause>...`: the causes of virtualization being off, by
@@ -1309,8 +1339,10 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     let mut android = None;
     let mut erase_data = false;
     let mut no_start = false;
+    let mut if_running = false;
     let mut watch = false;
     let mut backup_key = None;
+    let mut key_file = None;
     let mut delete_backups = false;
     let mut progress = false;
     let mut buffers: u32 = 0;
@@ -1729,6 +1761,32 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                     Some("restore") => Command::BackupRestore,
                     Some("key") => match args.next().map(String::as_str) {
                         Some("show") => Command::BackupKeyShow,
+                        Some(verb @ ("export" | "restore")) => {
+                            let Some(file) = args.next().filter(|f| !f.starts_with("--")) else {
+                                return Err(format!(
+                                    "dsa backup key {verb} takes the key backup file\n{USAGE}"
+                                ));
+                            };
+                            key_file = Some(file.clone());
+                            if verb == "export" {
+                                Command::BackupKeyExport
+                            } else {
+                                let mut words = Vec::new();
+                                while let Some(word) = args.peek() {
+                                    if word.starts_with("--") {
+                                        break;
+                                    }
+                                    words.push(args.next().unwrap().clone());
+                                }
+                                if words.is_empty() {
+                                    return Err(format!(
+                                        "dsa backup key restore takes the recovery key\n{USAGE}"
+                                    ));
+                                }
+                                backup_key = Some(words.join(" "));
+                                Command::BackupKeyRestore
+                            }
+                        }
                         Some("import") => {
                             // A recovery key may be written with spaces, as several words.
                             let mut words = Vec::new();
@@ -1748,7 +1806,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                         }
                         other => {
                             return Err(format!(
-                                "dsa backup key takes show or import, not {other:?}\n{USAGE}"
+                                "dsa backup key takes show, import, export or restore, not {other:?}\n{USAGE}"
                             ))
                         }
                     },
@@ -1977,6 +2035,9 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                 erase_data = true
             }
             "--no-start" if command == Some(Command::Status) => no_start = true,
+            "--if-running" if matches!(command, Some(Command::Apps | Command::Widgets)) => {
+                if_running = true;
+            }
             "--watch" if matches!(command, Some(Command::Status | Command::Memory)) => watch = true,
             "--delete-backups" if command == Some(Command::BackupOff) => delete_backups = true,
             "reset-data" if command.is_none() => command = Some(Command::ResetData),
@@ -2082,6 +2143,27 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     let command = command.ok_or(USAGE)?;
     let widgets = (command == Command::Widgets).then(|| widgets.unwrap_or(WidgetAction::List));
     let apps = (command == Command::Apps).then(|| apps.unwrap_or(AppsAction::List));
+    if if_running {
+        match command {
+            Command::Apps if matches!(apps, Some(AppsAction::List)) => {}
+            Command::Apps => return Err("--if-running goes with dsa apps list".into()),
+            Command::Widgets
+                if matches!(
+                    widgets,
+                    Some(WidgetAction::List | WidgetAction::ListByApp | WidgetAction::Previews(_))
+                ) => {}
+            Command::Widgets => {
+                return Err(
+                    "--if-running goes with dsa widgets list or dsa widgets previews".into(),
+                );
+            }
+            _ => {
+                return Err(
+                    "--if-running goes with dsa apps list or dsa widgets list or previews".into(),
+                );
+            }
+        }
+    }
     let app_window =
         (command == Command::AppWindow).then(|| app_window.unwrap_or(AppWindowAction::List));
     match &games {
@@ -2217,8 +2299,10 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         android,
         erase_data,
         no_start,
+        if_running,
         watch,
         backup_key,
+        key_file,
         delete_backups,
         virtualization,
         lang,
@@ -2421,14 +2505,61 @@ pub fn describe_widgets(providers: &[WidgetProvider], placed: &[Widget]) -> Stri
     out
 }
 
-/// `dsa widgets`: makes sure Android runs (and, on Windows, the window manager that shows the
-/// widgets), then lists, places or removes widgets.
+/// What `dsa widgets list --if-running` prints when Android is stopped: says so, then lists any
+/// widgets still placed on the desktop.
+fn describe_widgets_stopped(placed: &[Widget]) -> String {
+    let mut out = String::from("Android is not running.");
+    if !placed.is_empty() {
+        out.push_str("\nPlaced widgets (dsa widgets remove <id>):");
+        for widget in placed {
+            let _ = write!(
+                out,
+                "\n  {}  {} ({}) at {},{} {}x{} dp",
+                widget.widget_id,
+                widget.provider.label,
+                widget.provider.provider,
+                widget.placement.x,
+                widget.placement.y,
+                widget.placement.width_dp,
+                widget.placement.height_dp
+            );
+        }
+    }
+    out
+}
+
+/// `dsa widgets`: makes sure Android runs (except for `watch` and `--if-running` queries), then
+/// lists, places, watches or removes widgets.
 fn widgets(
     invocation: &Invocation,
     mut client: HostApiClient,
     connector: &mut dyn Connector,
 ) -> Result<String, String> {
     let action = invocation.widgets.clone().unwrap_or(WidgetAction::List);
+    // Watching placed widgets follows the service's stream across restarts and needs no running
+    // Android.
+    if matches!(action, WidgetAction::Watch) {
+        let mut stream = client.watch_widgets().map_err(|e| e.to_string())?;
+        let stdout = std::io::stdout();
+        let mut out = stdout.lock();
+        let first = widgets_now_line(stream.current(), invocation.json);
+        if !print_line(&mut out, &first) {
+            return Ok(String::new());
+        }
+        loop {
+            match stream.next(Duration::from_secs(60)) {
+                Ok(Some(event)) => {
+                    if let Some(line) = widget_event_line(&event, invocation.json) {
+                        if !print_line(&mut out, &line) {
+                            return Ok(String::new());
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => return Err(format!("the watch on the widgets ended: {e}")),
+            }
+        }
+    }
     #[cfg(windows)]
     if invocation.endpoint.is_none()
         && matches!(
@@ -2438,45 +2569,104 @@ fn widgets(
     {
         ensure_window_manager()?;
     }
-    client
-        .ensure_running(OPEN_START_TIMEOUT, || status_watch(&mut *connector), |_| {})
-        .map_err(|e| format!("Android did not start: {e}"))?;
-    drop(client);
-    let mut client = connect(connector, None, false, Duration::from_secs(10))?;
+    let mut client = if invocation.if_running {
+        client
+    } else {
+        client
+            .ensure_running(OPEN_START_TIMEOUT, || status_watch(&mut *connector), |_| {})
+            .map_err(|e| format!("Android did not start: {e}"))?;
+        drop(client);
+        connect(connector, None, false, Duration::from_secs(10))?
+    };
     match action {
         WidgetAction::List => {
-            let providers = client.widget_providers().map_err(|e| e.to_string())?;
+            let providers = match client.widget_providers() {
+                Ok(providers) => Some(providers),
+                Err(ref e) if invocation.if_running && e.is_not_running() => None,
+                Err(e) => return Err(e.to_string()),
+            };
             let (placed, _) = client.widgets().map_err(|e| e.to_string())?;
-            Ok(if invocation.json {
-                json!({
-                    "providers": providers.iter().map(provider_json).collect::<Vec<_>>(),
-                    "widgets": placed.iter().map(widget_json).collect::<Vec<_>>(),
-                })
-                .to_string()
-            } else {
-                describe_widgets(&providers, &placed)
+            Ok(match providers {
+                None => {
+                    if invocation.json {
+                        json!({
+                            "running": false,
+                            "providers": [],
+                            "widgets": placed.iter().map(widget_json).collect::<Vec<_>>(),
+                        })
+                        .to_string()
+                    } else {
+                        describe_widgets_stopped(&placed)
+                    }
+                }
+                Some(providers) => {
+                    if invocation.json {
+                        json!({
+                            "running": true,
+                            "providers": providers.iter().map(provider_json).collect::<Vec<_>>(),
+                            "widgets": placed.iter().map(widget_json).collect::<Vec<_>>(),
+                        })
+                        .to_string()
+                    } else {
+                        describe_widgets(&providers, &placed)
+                    }
+                }
             })
         }
         WidgetAction::ListByApp => {
-            let gallery = client.widget_gallery().map_err(|e| e.to_string())?;
-            let apps = group_by_app(&gallery.providers, &gallery.app_icons);
+            let gallery = match client.widget_gallery() {
+                Ok(gallery) => Some(gallery),
+                Err(ref e) if invocation.if_running && e.is_not_running() => None,
+                Err(e) => return Err(e.to_string()),
+            };
             let (placed, _) = client.widgets().map_err(|e| e.to_string())?;
-            Ok(if invocation.json {
-                json!({
-                    "apps": apps.iter().map(widget_app_json).collect::<Vec<_>>(),
-                    "widgets": placed.iter().map(widget_json).collect::<Vec<_>>(),
-                })
-                .to_string()
-            } else {
-                describe_widget_apps(&apps, &placed)
+            Ok(match gallery {
+                None => {
+                    if invocation.json {
+                        json!({
+                            "running": false,
+                            "apps": [],
+                            "widgets": placed.iter().map(widget_json).collect::<Vec<_>>(),
+                        })
+                        .to_string()
+                    } else {
+                        describe_widgets_stopped(&placed)
+                    }
+                }
+                Some(gallery) => {
+                    let apps = group_by_app(&gallery.providers, &gallery.app_icons);
+                    if invocation.json {
+                        json!({
+                            "running": true,
+                            "apps": apps.iter().map(widget_app_json).collect::<Vec<_>>(),
+                            "widgets": placed.iter().map(widget_json).collect::<Vec<_>>(),
+                        })
+                        .to_string()
+                    } else {
+                        describe_widget_apps(&apps, &placed)
+                    }
+                }
             })
         }
         WidgetAction::Previews(providers) => {
-            let previews = client
-                .widget_previews(&providers)
-                .map_err(|e| format!("the widgets' previews were not drawn: {e}"))?;
+            let previews = match client.widget_previews(&providers) {
+                Ok(previews) => previews,
+                Err(ref e) if invocation.if_running && e.is_not_running() => {
+                    return Ok(if invocation.json {
+                        json!({
+                            "running": false,
+                            "previews": [],
+                        })
+                        .to_string()
+                    } else {
+                        "Android is not running.".into()
+                    });
+                }
+                Err(e) => return Err(format!("the widgets' previews were not drawn: {e}")),
+            };
             Ok(if invocation.json {
                 json!({
+                    "running": true,
                     "previews": previews.iter().map(preview_json).collect::<Vec<_>>(),
                 })
                 .to_string()
@@ -2485,6 +2675,7 @@ fn widgets(
             })
         }
         WidgetAction::Add(provider, stack_with) => {
+            allow_foreground();
             let widget = client
                 .add_widget_to_stack(
                     &provider,
@@ -2535,28 +2726,7 @@ fn widgets(
                 format!("Removed widget {id}")
             })
         }
-        WidgetAction::Watch => {
-            let mut stream = client.watch_widgets().map_err(|e| e.to_string())?;
-            let stdout = std::io::stdout();
-            let mut out = stdout.lock();
-            let first = widgets_now_line(stream.current(), invocation.json);
-            if !print_line(&mut out, &first) {
-                return Ok(String::new());
-            }
-            loop {
-                match stream.next(Duration::from_secs(60)) {
-                    Ok(Some(event)) => {
-                        if let Some(line) = widget_event_line(&event, invocation.json) {
-                            if !print_line(&mut out, &line) {
-                                return Ok(String::new());
-                            }
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(e) => return Err(format!("the watch on the widgets ended: {e}")),
-                }
-            }
-        }
+        WidgetAction::Watch => unreachable!("handled above"),
     }
 }
 
@@ -2826,17 +2996,48 @@ fn apps(
     {
         ensure_window_manager()?;
     }
-    client
-        .ensure_running(OPEN_START_TIMEOUT, || status_watch(&mut *connector), |_| {})
-        .map_err(|e| format!("Android did not start: {e}"))?;
-    drop(client);
-    let mut client = connect(connector, None, false, Duration::from_secs(10))?;
+    let mut client = if invocation.if_running {
+        client
+    } else {
+        client
+            .ensure_running(OPEN_START_TIMEOUT, || status_watch(&mut *connector), |_| {})
+            .map_err(|e| format!("Android did not start: {e}"))?;
+        drop(client);
+        connect(connector, None, false, Duration::from_secs(10))?
+    };
     match action {
         AppsAction::List => {
-            let apps = client
-                .refreshed_apps()
-                .map_err(|e| e.to_string())?
-                .unwrap_or_default();
+            let apps = match client.refreshed_apps() {
+                Ok(apps) => apps.unwrap_or_default(),
+                Err(ref e) if invocation.if_running && e.is_not_running() => {
+                    // The apps as Android last listed them, which the service keeps; their
+                    // sizes are not read again until it runs.
+                    let apps = client
+                        .installed_apps()
+                        .map_err(|e| e.to_string())?
+                        .unwrap_or_default();
+                    let translation = translates_arm64(&mut client);
+                    return Ok(if invocation.json {
+                        let apps: Vec<Value> = apps
+                            .iter()
+                            .map(|app| {
+                                let mut value = app_json(app, true);
+                                value["run_as_arm"] = run_as_arm_json(app, translation);
+                                value
+                            })
+                            .collect();
+                        json!({ "running": false, "apps": apps }).to_string()
+                    } else if apps.is_empty() {
+                        "Android is not running.".into()
+                    } else {
+                        format!(
+                            "Android is not running. The apps as it last listed them:\n{}",
+                            describe_apps(&apps)
+                        )
+                    });
+                }
+                Err(e) => return Err(e.to_string()),
+            };
             let translation = translates_arm64(&mut client);
             Ok(if invocation.json {
                 let apps: Vec<Value> = apps
@@ -2847,7 +3048,7 @@ fn apps(
                         value
                     })
                     .collect();
-                json!({ "apps": apps }).to_string()
+                json!({ "running": true, "apps": apps }).to_string()
             } else {
                 describe_apps(&apps)
             })
@@ -2919,6 +3120,7 @@ fn apps(
             })
         }
         AppsAction::Settings(package) => {
+            allow_foreground();
             client
                 .open_app_settings(package.as_deref())
                 .map_err(|e| e.to_string())?;
@@ -3364,6 +3566,7 @@ fn background(invocation: &Invocation, mut client: HostApiClient) -> Result<Stri
             })
         }
         BackgroundAction::Open(package) => {
+            allow_foreground();
             client
                 .act_on_background(&package, BackgroundCommand::Open)
                 .map_err(|e| e.to_string())?;
@@ -3499,6 +3702,7 @@ pub fn settings_json(report: &SettingsReport) -> Value {
     settings["managed"] = Value::from(report.install.managed.clone());
     settings["alternative_stores_allowed"] = Value::from(report.install.alternative_stores_allowed);
     settings["google_play_allowed"] = Value::from(report.install.google_play_allowed);
+    settings["start_at_sign_in"] = Value::from(report.settings.start_at_sign_in);
     settings
 }
 
@@ -3714,6 +3918,30 @@ fn backup(
     connector: &mut dyn Connector,
 ) -> Result<String, String> {
     let report = match invocation.command {
+        Command::BackupKeyExport => {
+            let file = invocation.key_file.as_deref().unwrap_or_default();
+            let data = client.export_keys().map_err(|e| e.to_string())?;
+            std::fs::write(file, data).map_err(|e| format!("writing {file}: {e}"))?;
+            return Ok(if invocation.json {
+                json!({ "file": file }).to_string()
+            } else {
+                format!(
+                    "Wrote the key backup to {file}. Your recovery key (dsa backup key show) \
+                     opens it on another computer (dsa backup key restore)."
+                )
+            });
+        }
+        Command::BackupKeyRestore => {
+            let file = invocation.key_file.as_deref().unwrap_or_default();
+            let key = invocation.backup_key.as_deref().unwrap_or_default();
+            let data = std::fs::read(file).map_err(|e| format!("reading {file}: {e}"))?;
+            client.import_keys(key, &data).map_err(|e| e.to_string())?;
+            return Ok(if invocation.json {
+                json!({ "restored": true }).to_string()
+            } else {
+                "The keys are restored; Android opens its data with them at its next start".into()
+            });
+        }
         Command::BackupKeyShow => {
             let key = client.backup_recovery_key().map_err(|e| e.to_string())?;
             return Ok(if invocation.json {
@@ -4441,6 +4669,10 @@ pub fn describe_settings(report: &SettingsReport) -> String {
             on_off(settings.image_auto_restart)
         ),
         format!(
+            "Start Android when you sign in: {} (start-at-sign-in)",
+            on_off(settings.start_at_sign_in)
+        ),
+        format!(
             "An app's full screen: {} (app-fullscreen); bars hidden alone: {} (app-immersive)",
             describe_full_screen_place(settings.app_full_screen.fullscreen),
             describe_full_screen_place(settings.app_full_screen.immersive)
@@ -4888,6 +5120,7 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
             Change::AppImmersive(place) => wanted.app_full_screen.immersive = *place,
             Change::AppTopEdgeReveal(on) => wanted.app_full_screen.top_edge_reveal = *on,
             Change::ImageAutoRestart(on) => wanted.image_auto_restart = *on,
+            Change::StartAtSignIn(on) => wanted.start_at_sign_in = *on,
             Change::HostCertificates(on) => wanted.host_certificates = *on,
             Change::RootElevation(on) => wanted.root_elevation = *on,
             Change::RootApproval(_) => {}
@@ -6905,6 +7138,14 @@ pub fn first_frame_json(package: &str, frame: &FirstFrame) -> Value {
 #[cfg(windows)]
 const SHOWN_WAIT: Duration = Duration::from_secs(2);
 
+/// On Windows, passes the right to take the foreground that this command has from the user's
+/// terminal or launch to the window manager alone, which passes it to the window host that
+/// opens the window this command asks for.
+fn allow_foreground() {
+    #[cfg(windows)]
+    dsa_host_windows::foreground::pass_to_window_manager();
+}
+
 /// Launches `package` and waits until a window of it opened after this started has presented
 /// its first frame and that frame was shown.
 ///
@@ -6928,6 +7169,7 @@ fn launch_and_wait_first_frame(
     let marks = MarksChanged::new()?;
     let before: Vec<isize> = task_windows().into_iter().map(|(hwnd, _)| hwnd).collect();
     let start = host_clock();
+    allow_foreground();
     client.launch_app(package).map_err(|e| e.to_string())?;
     let answered = host_clock();
     let deadline = Instant::now() + invocation.timeout;
@@ -7085,6 +7327,7 @@ pub fn run_with_starter(
             if invocation.wait_first_frame {
                 return launch_and_wait_first_frame(invocation, client, package);
             }
+            allow_foreground();
             client.launch_app(package).map_err(|e| e.to_string())?;
             return Ok(format!("Launching {package}"));
         }
@@ -7193,7 +7436,9 @@ pub fn run_with_starter(
         | Command::BackupNow
         | Command::BackupRestore
         | Command::BackupKeyShow
-        | Command::BackupKeyImport => return backup(invocation, &mut client, connector),
+        | Command::BackupKeyImport
+        | Command::BackupKeyExport
+        | Command::BackupKeyRestore => return backup(invocation, &mut client, connector),
         Command::AndroidVersion | Command::AndroidUse => {
             return android_version(invocation, &mut client)
         }

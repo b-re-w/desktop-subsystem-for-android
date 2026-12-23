@@ -825,6 +825,43 @@ pub struct Notification {
     /// ActOnNotification.
     #[prost(message, repeated, tag = "11")]
     pub buttons: ::prost::alloc::vec::Vec<NotificationButton>,
+    /// Its progress: `progress` of `progress_max`; none when `progress_max` is 0 and it is not
+    /// `progress_indeterminate`.
+    #[prost(int32, tag = "12")]
+    pub progress: i32,
+    #[prost(int32, tag = "13")]
+    pub progress_max: i32,
+    #[prost(bool, tag = "14")]
+    pub progress_indeterminate: bool,
+    /// The app's own icon, a PNG image; empty for none. `icon_png` is the notification's own.
+    #[prost(bytes = "vec", tag = "15")]
+    pub app_icon_png: ::prost::alloc::vec::Vec<u8>,
+    /// The line Android shows beside the app's name; empty for none.
+    #[prost(string, tag = "16")]
+    pub sub_text: ::prost::alloc::string::String,
+    /// A new version of it replaces the old one without a sound or a pop-up.
+    #[prost(bool, tag = "17")]
+    pub alert_once: bool,
+    /// The app's group of notifications and the group's title; empty for none.
+    #[prost(string, tag = "18")]
+    pub group: ::prost::alloc::string::String,
+    #[prost(string, tag = "19")]
+    pub group_title: ::prost::alloc::string::String,
+    /// A big picture, a JPEG image; empty for none.
+    #[prost(bytes = "vec", tag = "20")]
+    pub picture_jpeg: ::prost::alloc::vec::Vec<u8>,
+    /// Whether `icon_png` is a person's picture, shown round.
+    #[prost(bool, tag = "21")]
+    pub icon_is_person: bool,
+    /// Whether the app keeps it until its work ends.
+    #[prost(bool, tag = "22")]
+    pub ongoing: bool,
+    /// Whether Android's Do Not Disturb holds it back: no sound and no pop-up.
+    #[prost(bool, tag = "23")]
+    pub silenced: bool,
+    /// What it is about, as Android names it ("call", "alarm", "msg"); empty for none.
+    #[prost(string, tag = "24")]
+    pub category: ::prost::alloc::string::String,
 }
 /// One action button of a notification.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -1881,6 +1918,10 @@ pub struct Task {
     /// appearance is unspecified.
     #[prost(fixed32, tag = "12")]
     pub status_bar_color: u32,
+    /// The colour the app gives its task as its own (its task description's primary colour), as
+    /// 0xAARRGGBB, which the title bar's key map accent follows. 0 when the app has none.
+    #[prost(fixed32, tag = "30")]
+    pub primary_color: u32,
     /// The orientation the task's top activity is locked to, if any.
     #[prost(enumeration = "TaskOrientation", tag = "20")]
     pub orientation: i32,
@@ -1955,6 +1996,10 @@ pub struct OverlayWindow {
     /// for it (SetOverlayDensity); 0 while it draws it as the rest of its process.
     #[prost(uint32, tag = "4")]
     pub density_dpi: u32,
+    /// For a dialog of the system about one app's task (an app not responding): that task, whose
+    /// window owns the overlay's window, which is modal to it. 0 for any other.
+    #[prost(int32, tag = "5")]
+    pub owner_task_id: i32,
 }
 /// The task ended.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -2761,6 +2806,12 @@ pub struct Settings {
     /// next time the user starts Android.
     #[prost(bool, tag = "39")]
     pub image_auto_restart: bool,
+    /// Whether the caller's window manager starts Android when the caller signs in, so the first
+    /// app opens without waiting for a boot. On unless the user turned it off; a client sends back
+    /// the value it read. Off, the window manager and the notification area icon still start at
+    /// sign-in, and Android starts when an app opens, from \[Start\] or from `dsa start`.
+    #[prost(bool, tag = "95")]
+    pub start_at_sign_in: bool,
     /// Whether the caller's Android trusts, as system certificates, the root certificates a user
     /// or an administrator added to this computer (imported_certificates). On unless the user
     /// turned it off; a client sends back the value it read. It applies at once, without
@@ -2916,6 +2967,27 @@ pub struct BackupRecoveryKey {
     /// Groups of letters and digits with a check at the end, such as `ABCD-EFGH-...`.
     #[prost(string, tag = "1")]
     pub key: ::prost::alloc::string::String,
+}
+/// Asks for the caller's KeyMint root key, encrypted under their backup key, to carry to another
+/// computer: the root key is sealed by this computer's hardware, and only the recovery key
+/// opens the backup. Answered with KeyBackup.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ExportKeys {}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct KeyBackup {
+    /// `DSAKEYS1`, a 24-byte nonce, and the root key sealed by XChaCha20-Poly1305.
+    #[prost(bytes = "vec", tag = "1")]
+    pub data: ::prost::alloc::vec::Vec<u8>,
+}
+/// Takes the caller's KeyMint root key from `data`, a KeyBackup made on another computer, opened
+/// with `recovery_key`, which also becomes the backup key here. Android must be stopped. A backup
+/// that does not open with the key is ERROR_CODE_INVALID_SETTING. Answered with Done.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ImportKeys {
+    #[prost(string, tag = "1")]
+    pub recovery_key: ::prost::alloc::string::String,
+    #[prost(bytes = "vec", tag = "2")]
+    pub data: ::prost::alloc::vec::Vec<u8>,
 }
 /// Keeps `key`, a recovery key GetBackupRecoveryKey gave, as the caller's backup key, so a
 /// backup folder made on another computer or under another user can be read here. Text that
@@ -4006,6 +4078,20 @@ pub struct Gamepads {
     #[prost(bool, tag = "2")]
     pub watched: bool,
 }
+/// One step of a macro: after `delay_ms` (0 to 10000) from the step before (or from the
+/// press, for the first), a key press and release of `key_code` (an Android key code), or, when
+/// it is 0, a tap at (x, y), fractions of the window's client area.
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct MacroStep {
+    #[prost(uint32, tag = "1")]
+    pub key_code: u32,
+    #[prost(float, tag = "2")]
+    pub x: f32,
+    #[prost(float, tag = "3")]
+    pub y: f32,
+    #[prost(uint32, tag = "4")]
+    pub delay_ms: u32,
+}
 /// One control of a key map. Positions and sizes are fractions of the window's client area
 /// (0 to 1), so a control touches the same place whatever the window's size or its monitor's
 /// scale: x and dx of the width, y and dy of the height, the radius of the smaller side.
@@ -4013,13 +4099,15 @@ pub struct Gamepads {
 pub struct KeyControl {
     #[prost(enumeration = "KeyControlKind", tag = "1")]
     pub kind: i32,
-    /// The keys, as Android key codes (android.view.KeyEvent.KEYCODE_*): one for every kind but
-    /// JOYSTICK, which takes four in the order up, left, down, right. Empty when a mouse button
-    /// works the control.
+    /// The keys, as Android key codes (android.view.KeyEvent.KEYCODE_*): any of them works the
+    /// control (four at most), but for JOYSTICK, which takes four in the order up, left, down,
+    /// right. A mouse button may work the control beside them. When two controls name the same
+    /// key or button, the first of them takes it.
     #[prost(uint32, repeated, tag = "2")]
     pub key_codes: ::prost::alloc::vec::Vec<u32>,
     /// A mouse button in place of a key, for every kind but JOYSTICK: the bit of
-    /// PointerEvent.buttons (1 primary, 2 secondary, 4 middle, 8 back, 16 forward); 0 for none.
+    /// PointerEvent.buttons (1 primary, 2 secondary, 4 middle, 8 back, 16 forward), or 256 for
+    /// the wheel turned up and 512 for the wheel turned down, which tap; 0 for none.
     /// The primary (left) button works its control only while the map's mouse view is on, and
     /// is the app's click otherwise.
     #[prost(uint32, tag = "3")]
@@ -4044,6 +4132,44 @@ pub struct KeyControl {
     /// other kinds.
     #[prost(float, tag = "10")]
     pub sensitivity: f32,
+    /// Controller buttons that work the control too, as bits of GamepadState.buttons, one bit
+    /// each. A joystick and a mouse view take a stick instead.
+    #[prost(uint32, repeated, tag = "11")]
+    pub pad_buttons: ::prost::alloc::vec::Vec<u32>,
+    /// A joystick's or mouse view's controller stick: 0 none, 1 the left stick, 2 the right.
+    #[prost(uint32, tag = "12")]
+    pub pad_stick: u32,
+    /// A macro's steps, 64 at most.
+    #[prost(message, repeated, tag = "13")]
+    pub steps: ::prost::alloc::vec::Vec<MacroStep>,
+    /// Whether the user placed the control themselves (moved or sized it, or added it where it
+    /// is). A design that arranges the controls its own way (fantasy's honeycomb) leaves such a
+    /// control where the user put it.
+    #[prost(bool, tag = "14")]
+    pub placed: bool,
+    /// How a JOYSTICK works: 0 fixed at (x, y), 1 floating (it starts where the pointer is when
+    /// that is inside its circle), 2 in eight directions only. How a SCROLL works: 0 a pinch,
+    /// 1 a drag. 0 for the other kinds.
+    #[prost(uint32, tag = "15")]
+    pub mode: u32,
+    /// The name the user gave the control, shown in its caption and the editor; empty for none.
+    #[prost(string, tag = "16")]
+    pub name: ::prost::alloc::string::String,
+    /// How opaque the control is drawn while playing, in percent (20 to 100); 0 for fully.
+    #[prost(uint32, tag = "17")]
+    pub opacity: u32,
+    /// True when the control's hint is not drawn while playing; it still works.
+    #[prost(bool, tag = "18")]
+    pub hint_hidden: bool,
+}
+/// A named key map of an app besides the one in use: its controls, kept as KeyMap keeps the
+/// current one.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct KeyProfile {
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(message, repeated, tag = "2")]
+    pub controls: ::prost::alloc::vec::Vec<KeyControl>,
 }
 /// The user's key map for one app: keys and mouse buttons that touch its windows.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -4054,8 +4180,20 @@ pub struct KeyMap {
     /// the user plays.
     #[prost(bool, tag = "2")]
     pub on: bool,
+    /// The current profile's controls.
     #[prost(message, repeated, tag = "3")]
     pub controls: ::prost::alloc::vec::Vec<KeyControl>,
+    /// The current profile's name; empty for a map made before profiles, which reads as
+    /// "Default".
+    #[prost(string, tag = "4")]
+    pub profile: ::prost::alloc::string::String,
+    /// The app's other profiles, in the order the user made them.
+    #[prost(message, repeated, tag = "5")]
+    pub profiles: ::prost::alloc::vec::Vec<KeyProfile>,
+    /// The design the app's key map is drawn in: "sf", "tactical", "fantasy", "neon", "casual" or
+    /// "arcade". Empty while the app follows the default design (KeyMapLook.theme).
+    #[prost(string, tag = "6")]
+    pub theme: ::prost::alloc::string::String,
 }
 /// Lists the caller's key maps. The service answers KeyMaps.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -4073,6 +4211,30 @@ pub struct SetKeyMap {
 pub struct KeyMaps {
     #[prost(message, repeated, tag = "1")]
     pub maps: ::prost::alloc::vec::Vec<KeyMap>,
+    /// How every map is drawn unless an app chose otherwise.
+    #[prost(message, optional, tag = "2")]
+    pub look: ::core::option::Option<KeyMapLook>,
+}
+/// How the caller's key maps are drawn: the default design, whether the key hints show over
+/// a game, and whether a press shows its design's effect. Every field is off by default, so
+/// the default is SF with the hints and the effects on.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct KeyMapLook {
+    /// The default design ("sf" when empty), which every app without its own follows.
+    #[prost(string, tag = "1")]
+    pub theme: ::prost::alloc::string::String,
+    #[prost(bool, tag = "2")]
+    pub hide_hints: bool,
+    #[prost(bool, tag = "3")]
+    pub no_press_effects: bool,
+}
+/// Replaces how the caller's key maps are drawn. The service answers KeyMaps with every map
+/// and the look as they are then, or ERROR_CODE_INVALID_SETTING for a design it does not
+/// know; the watches of the maps hear the change.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetKeyMapLook {
+    #[prost(message, optional, tag = "1")]
+    pub look: ::core::option::Option<KeyMapLook>,
 }
 /// Watches the caller's key maps. The service answers KeyMaps with every map as it is now, and
 /// the connection then carries a Response with id 0 and KeyMaps each time one of them changes,
@@ -4253,7 +4415,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 800, 810, 820, 821, 840, 841, 842, 843, 844"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -4449,6 +4611,10 @@ pub mod request {
         ReportPasskeyCeremony(super::ReportPasskeyCeremony),
         #[prost(message, tag = "647")]
         SetBackup(super::SetBackup),
+        #[prost(message, tag = "649")]
+        ExportKeys(super::ExportKeys),
+        #[prost(message, tag = "650")]
+        ImportKeys(super::ImportKeys),
         #[prost(message, tag = "648")]
         GetKeyProtection(super::GetKeyProtection),
         #[prost(message, tag = "660")]
@@ -4493,6 +4659,8 @@ pub mod request {
         PressKeys(super::PressKeys),
         #[prost(message, tag = "768")]
         AnswerWindowKeys(super::AnswerWindowKeys),
+        #[prost(message, tag = "769")]
+        SetKeyMapLook(super::SetKeyMapLook),
         #[prost(message, tag = "800")]
         ServeBluetooth(super::ServeBluetooth),
         #[prost(message, tag = "810")]
@@ -4519,7 +4687,7 @@ pub struct Response {
     pub id: u64,
     #[prost(
         oneof = "response::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 80, 17, 18, 300, 90, 320, 321, 330, 332, 400, 401, 340, 341, 620, 621, 622, 660, 700, 740, 760, 763, 767, 840, 841"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 80, 17, 18, 300, 90, 320, 321, 330, 332, 400, 401, 340, 341, 620, 621, 622, 623, 660, 700, 740, 760, 763, 767, 840, 841"
     )]
     pub body: ::core::option::Option<response::Body>,
 }
@@ -4589,6 +4757,8 @@ pub mod response {
         BackupRecoveryKey(super::BackupRecoveryKey),
         #[prost(message, tag = "622")]
         KeyProtection(super::KeyProtection),
+        #[prost(message, tag = "623")]
+        KeyBackup(super::KeyBackup),
         #[prost(message, tag = "660")]
         AppAudio(super::AppAudio),
         #[prost(message, tag = "700")]
@@ -4888,6 +5058,8 @@ pub enum AppSettingsPage {
     AspectRatio = 1,
     /// Whether the links the app supports open in the app or in the browser.
     OpenByDefault = 2,
+    /// The app's notifications: which it may post, and how each kind sounds and shows.
+    Notifications = 3,
 }
 impl AppSettingsPage {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -4899,6 +5071,7 @@ impl AppSettingsPage {
             Self::Details => "APP_SETTINGS_PAGE_DETAILS",
             Self::AspectRatio => "APP_SETTINGS_PAGE_ASPECT_RATIO",
             Self::OpenByDefault => "APP_SETTINGS_PAGE_OPEN_BY_DEFAULT",
+            Self::Notifications => "APP_SETTINGS_PAGE_NOTIFICATIONS",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -4907,6 +5080,7 @@ impl AppSettingsPage {
             "APP_SETTINGS_PAGE_DETAILS" => Some(Self::Details),
             "APP_SETTINGS_PAGE_ASPECT_RATIO" => Some(Self::AspectRatio),
             "APP_SETTINGS_PAGE_OPEN_BY_DEFAULT" => Some(Self::OpenByDefault),
+            "APP_SETTINGS_PAGE_NOTIFICATIONS" => Some(Self::Notifications),
             _ => None,
         }
     }
@@ -6240,6 +6414,27 @@ pub enum KeyControlKind {
     /// press at the centre again. A shortcut turns it on and off; it takes no key or mouse
     /// button, and a map holds at most one.
     MouseView = 6,
+    /// The key plays `steps` in order, each after its delay: a key step sends the key to the app
+    /// as a key press and release, a touch step taps its point.
+    Macro = 7,
+    /// A mouse view that fires too: while the view is on, the mouse's motion drags its area as
+    /// MOUSE_VIEW does, and its keys or mouse button tap the fire button at (x + dx, y + dy). A
+    /// map holds one MOUSE_VIEW or FIRE at most.
+    Fire = 8,
+    /// The key puts a touch on the skill button at (x, y); while it is down the touch moves from
+    /// the button toward the pointer, as far as the radius, and the release lifts it there.
+    Skill = 9,
+    /// The wheel turned up, or the first key, pinches out at (x, y) with two touches; the wheel
+    /// turned down, or the second key, pinches in. With mode 1 one touch drags up or down
+    /// instead.
+    Scroll = 10,
+    /// The first key tilts the device to the left, the second to the right: the accelerometer's
+    /// reading turns while the key is down when the app reads the accelerometer, and otherwise
+    /// a touch at (x, y) drags that way as far as the radius.
+    Tilt = 11,
+    /// Holding the key opens a wheel of four options around (x, y), radius away (up, left, down,
+    /// right); the pointer's direction from (x, y) picks one, and the release taps it.
+    Wheel = 12,
 }
 impl KeyControlKind {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -6255,6 +6450,12 @@ impl KeyControlKind {
             Self::Swipe => "KEY_CONTROL_KIND_SWIPE",
             Self::Repeat => "KEY_CONTROL_KIND_REPEAT",
             Self::MouseView => "KEY_CONTROL_KIND_MOUSE_VIEW",
+            Self::Macro => "KEY_CONTROL_KIND_MACRO",
+            Self::Fire => "KEY_CONTROL_KIND_FIRE",
+            Self::Skill => "KEY_CONTROL_KIND_SKILL",
+            Self::Scroll => "KEY_CONTROL_KIND_SCROLL",
+            Self::Tilt => "KEY_CONTROL_KIND_TILT",
+            Self::Wheel => "KEY_CONTROL_KIND_WHEEL",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -6267,6 +6468,12 @@ impl KeyControlKind {
             "KEY_CONTROL_KIND_SWIPE" => Some(Self::Swipe),
             "KEY_CONTROL_KIND_REPEAT" => Some(Self::Repeat),
             "KEY_CONTROL_KIND_MOUSE_VIEW" => Some(Self::MouseView),
+            "KEY_CONTROL_KIND_MACRO" => Some(Self::Macro),
+            "KEY_CONTROL_KIND_FIRE" => Some(Self::Fire),
+            "KEY_CONTROL_KIND_SKILL" => Some(Self::Skill),
+            "KEY_CONTROL_KIND_SCROLL" => Some(Self::Scroll),
+            "KEY_CONTROL_KIND_TILT" => Some(Self::Tilt),
+            "KEY_CONTROL_KIND_WHEEL" => Some(Self::Wheel),
             _ => None,
         }
     }

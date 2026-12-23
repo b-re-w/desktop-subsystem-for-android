@@ -47,6 +47,11 @@ struct GeneralPage: View {
                 }
             }
             Section {
+                // The user's own setting, kept by the service; the menu bar item changes the same one.
+                SwitchRow(title: T("StartAtSignInCard.Header"), detail: T("StartAtSignInCard.Description"),
+                          isOn: settings.startAtSignIn, enabled: settings.canChange) { await settings.setStartAtSignIn($0) }
+            }
+            Section {
                 ButtonRow(title: T("FreezeNowCard.Header"), detail: T("FreezeNowCard.Description"),
                           action: T("FreezeNowButton.Content"), enabled: vm.canFreeze) {
                     Task { await vm.freeze() }
@@ -297,7 +302,9 @@ struct UpdatesPage: View {
                     LabeledContent(T("AndroidBuildCard.Header"), value: android.buildId)
                     LabeledContent(T("AndroidPatchCard.Header"), value: android.securityPatch)
                 }
-                LabeledContent(T("AndroidFollowsCard.Header"), value: android.channelText)
+                // Which versions it follows is a sentence, so it wraps under the title, flush
+                // left, rather than as a value against the row's right edge.
+                RowLabel(title: T("AndroidFollowsCard.Header"), detail: android.channelText)
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(alignment: .firstTextBaseline) {

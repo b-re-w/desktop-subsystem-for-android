@@ -885,7 +885,7 @@ impl Drop for WindowsTray {
 }
 
 #[cfg(windows)]
-mod win {
+pub(crate) mod win {
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::ptr::{null, null_mut};
@@ -930,11 +930,6 @@ mod win {
     /// A left click or Enter on an icon, with version 4 of the notification area's messages.
     const NIN_SELECT: u32 = 0x0400;
     const NIN_KEYSELECT: u32 = 0x0401;
-
-    /// DSA's own notification area icon, in one colour: dark for a light taskbar, white for
-    /// a dark one. An app whose icon cannot be read shows it.
-    const TRAY_FOR_LIGHT_TASKBAR: &[u8] = include_bytes!("../../resources/icons/tray-light.ico");
-    const TRAY_FOR_DARK_TASKBAR: &[u8] = include_bytes!("../../resources/icons/tray-dark.ico");
 
     struct Icon {
         id: u32,
@@ -1373,8 +1368,10 @@ mod win {
         }
     }
 
-    /// Whether the taskbar uses the light theme (Windows' "default app mode" is separate).
-    fn taskbar_is_light() -> bool {
+    /// The taskbar's theme, from `SystemUsesLightTheme` (Windows' "default app mode" is separate).
+    use dsa_host_core::stack_tray::TrayBadge;
+
+    fn taskbar_theme() -> crate::tray_icon::TaskbarTheme {
         use windows_sys::Win32::System::Registry::{
             RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD,
         };
@@ -1394,28 +1391,13 @@ mod win {
                 &mut size,
             )
         };
-        status == 0 && value == 1
+        crate::tray_icon::TaskbarTheme::from_system_uses_light_theme((status == 0).then_some(value))
     }
 
-    /// The PNG image of DSA's own notification area icon for the taskbar's theme: the
-    /// smallest of its sizes that is at least `size` pixels, else its largest.
-    fn dsa_tray_png(size: u32) -> Option<Vec<u8>> {
-        let file = if taskbar_is_light() {
-            TRAY_FOR_LIGHT_TASKBAR
-        } else {
-            TRAY_FOR_DARK_TASKBAR
-        };
-        let images = dsa_exe_resources::parse_ico(file).ok()?;
-        let side = |image: &dsa_exe_resources::IconImage| match image.width {
-            0 => 256,
-            width => u32::from(width),
-        };
-        images
-            .iter()
-            .filter(|image| side(image) >= size)
-            .min_by_key(|image| side(image))
-            .or_else(|| images.iter().max_by_key(|image| side(image)))
-            .map(|image| image.data.clone())
+    /// The PNG image of DSA's own notification area icon for the taskbar's theme at `size`
+    /// pixels. An app whose icon cannot be read shows it too.
+    fn dsa_tray_png(badge: TrayBadge, size: u32) -> Option<Vec<u8>> {
+        crate::tray_icon::png_for(taskbar_theme(), badge, size)
     }
 
     /// An icon of the notification area's size from the app's PNG, else DSA's own icon for
@@ -1441,15 +1423,51 @@ mod win {
         };
         let (pixels, themed) = match decode(png) {
             Some(pixels) => (Some(pixels), false),
-            None => (dsa_tray_png(size).and_then(|png| decode(&png)), true),
+            None => (
+                dsa_tray_png(TrayBadge::None, size).and_then(|png| decode(&png)),
+                true,
+            ),
         };
         let fallback = || {
             // SAFETY: a system icon, which is never destroyed.
             (unsafe { LoadIconW(null_mut(), IDI_APPLICATION) }, false)
         };
-        let Some(pixels) = pixels else {
-            return fallback();
-        };
+        match pixels.and_then(|pixels| icon_from_pixels(&pixels, size)) {
+            Some(icon) => (icon, themed),
+            None => fallback(),
+        }
+    }
+
+    /// The notification area's icon size for the DPI of `window`, in pixels.
+    pub(crate) fn small_icon_size(window: HWND) -> u32 {
+        // SAFETY: plain calls; the DPI of a window of this thread.
+        (unsafe {
+            let dpi = GetDpiForWindow(window).max(96);
+            GetSystemMetricsForDpi(SM_CXSMICON, dpi).max(16)
+        }) as u32
+    }
+
+    /// DSA's own notification area icon at the size of the notification area for `window`,
+    /// drawn for the taskbar's current theme; the default application icon when it cannot be
+    /// read. The caller destroys it unless it is the default one, which the flag says.
+    pub(crate) fn dsa_icon(window: HWND, badge: TrayBadge) -> (HICON, bool) {
+        let size = small_icon_size(window);
+        let pixels = crate::compositor::widgets::png::Decoder::new()
+            .ok()
+            .zip(dsa_tray_png(badge, size))
+            .and_then(|(decoder, png)| decoder.decode_straight(&png, size, size).ok());
+        match pixels.and_then(|pixels| icon_from_pixels(&pixels, size)) {
+            Some(icon) => (icon, true),
+            // SAFETY: a system icon, which is never destroyed.
+            None => (unsafe { LoadIconW(null_mut(), IDI_APPLICATION) }, false),
+        }
+    }
+
+    /// An icon of `size` pixels on a side from straight BGRA `pixels`.
+    fn icon_from_pixels(pixels: &[u8], size: u32) -> Option<HICON> {
+        if pixels.len() < (size * size * 4) as usize {
+            return None;
+        }
         // SAFETY: a DIB section of the given size, filled from `pixels`, and a mask bitmap,
         // both deleted once the icon has copied them.
         unsafe {
@@ -1471,9 +1489,13 @@ mod win {
             let color =
                 CreateDIBSection(null_mut(), &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
             if color.is_null() || bits.is_null() {
-                return fallback();
+                return None;
             }
-            std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u8, pixels.len());
+            std::ptr::copy_nonoverlapping(
+                pixels.as_ptr(),
+                bits as *mut u8,
+                (size * size * 4) as usize,
+            );
             let mask = CreateBitmap(size as i32, size as i32, 1, 1, null());
             let info = ICONINFO {
                 fIcon: 1,
@@ -1485,11 +1507,7 @@ mod win {
             let icon = CreateIconIndirect(&info);
             DeleteObject(color);
             DeleteObject(mask);
-            if icon.is_null() {
-                fallback()
-            } else {
-                (icon, themed)
-            }
+            (!icon.is_null()).then_some(icon)
         }
     }
 

@@ -156,6 +156,14 @@ mod windows_host {
                 .package_notes
                 .push(format!("reading {}: {error}", package_path.display())),
         }
+        // A portable installation keeps the images beside its data folder rather than in it,
+        // and the installer records where: the store is read there.
+        if let (Some(images), Some(_)) = (
+            dsa_host_windows::paths::images_folder(),
+            config.images_dir.as_ref(),
+        ) {
+            config.images_dir = Some(images);
+        }
         config.machine_root = Some(data);
         Ok(config)
     }
@@ -232,9 +240,13 @@ mod windows_host {
             }
             [mode] if mode == "start-window-managers" => {
                 let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-                let program = exe.with_file_name("dsa-wm.exe");
-                for why in dsa_host_windows::window_manager::start_for_signed_in_users(&program) {
-                    eprintln!("{why}");
+                // The window manager and DSA's notification area icon, as signing in starts both.
+                for name in ["dsa-wm.exe", "dsa-tray.exe"] {
+                    let program = exe.with_file_name(name);
+                    for why in dsa_host_windows::window_manager::start_for_signed_in_users(&program)
+                    {
+                        eprintln!("{why}");
+                    }
                 }
                 Ok(())
             }
@@ -409,10 +421,12 @@ mod windows_host {
             eprintln!("{why}");
         }
         scm::WindowsServiceStarter::new(SERVICE, Duration::from_secs(60)).start()?;
-        for why in
-            dsa_host_windows::window_manager::start_for_signed_in_users(&folder.join("dsa-wm.exe"))
-        {
-            eprintln!("{why}");
+        for name in ["dsa-wm.exe", "dsa-tray.exe"] {
+            for why in
+                dsa_host_windows::window_manager::start_for_signed_in_users(&folder.join(name))
+            {
+                eprintln!("{why}");
+            }
         }
         Ok(())
     }
@@ -433,6 +447,12 @@ mod windows_host {
             let mut roots = vec![UserRoot::in_local_app_data(&local)];
             if local != default_local {
                 roots.push(UserRoot::in_profile(&profile));
+            }
+            // The folder at the location the installer recorded, when it is another.
+            if let Ok(root) = dsa_host_windows::paths::user_root_of(&sid) {
+                if !roots.contains(&root) {
+                    roots.push(root);
+                }
             }
             for root in &roots {
                 for why in remove_user_files(root, &programs) {

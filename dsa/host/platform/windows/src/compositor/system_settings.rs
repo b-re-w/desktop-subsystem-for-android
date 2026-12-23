@@ -31,8 +31,9 @@ use crate::sensors::ScreenWatch;
 /// The build the window manager names itself by when it gives the settings.
 const BUILD: &str = "dsa-wm system settings";
 
-/// The window class of the hidden window that hears of changes.
-const CLASS: &str = "DsaSystemSettings";
+/// The window class of the hidden window that hears of changes, which also names the window
+/// manager's process to the programs that pass it the right to take the foreground.
+const CLASS: &str = crate::foreground::WINDOW_MANAGER_CLASS;
 
 /// `WM_DWMCOLORIZATIONCOLORCHANGED`: the accent color changed.
 const WM_DWMCOLORIZATIONCOLORCHANGED: u32 = 0x0320;
@@ -56,6 +57,13 @@ pub fn accent_from_dwm(value: u32) -> u32 {
     let green = (value >> 8) & 0xff;
     let blue = (value >> 16) & 0xff;
     0xff00_0000 | (red << 16) | (green << 8) | blue
+}
+
+/// The user's accent color now, as `0xAARRGGBB`; 0 when Windows keeps none.
+pub fn accent_color() -> u32 {
+    user_dword("Software\\Microsoft\\Windows\\DWM", "AccentColor")
+        .map(accent_from_dwm)
+        .unwrap_or(0)
 }
 
 /// The key under the current user's registry key that holds the text size.

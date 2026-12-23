@@ -4,7 +4,9 @@
 //! ```text
 //! dsa gamepads [list | watch | android <key> on|off | rumble <key>] [--json]
 //! dsa keymap [list | show <package> | on|off <package> | delete <package> |
-//!             export <package> <file> | import <file>] [--json]
+//!             export <package> <file> [<profile>] | import <file> | presets |
+//!             profile <package> use|delete <name> | profile <package> new <name> [<preset>] |
+//!             profile <package> rename <name> <new name>] [--json]
 //! dsa key <package> <key>... [--hold <ms>] [--json]
 //! ```
 //!
@@ -23,6 +25,16 @@
 //! and `import` reads one back, for the app the file names. With `--json`, the list is `maps`,
 //! each with `package`, `label`, `icon_png`, `on` and `controls` (each with `kind`, `keys`,
 //! `mouse_button`, `x`, `y`, `radius`, `dx`, `dy`, `interval_ms`, `sensitivity` and `label`).
+//! Each map also has `profile` (the current profile's name) and `profiles` (every profile, the
+//! current first, each with `name`, `current` and `controls`), and each control `pad_buttons`
+//! (controller buttons, as bits of the controller's state), `pad_stick` (0 none, 1 left,
+//! 2 right) and, for a macro, `steps` (each `key`, `x`, `y` and `delay_ms`).
+//! `export` writes one profile, the current one or the one named; `import` adds the file's
+//! profile to its app's map, or replaces the one of the same name, and makes it current; a file
+//! of the older format (version 1) reads as the app's default profile. `profile` makes a
+//! profile current (`use`), adds one from a preset (`new`, empty without one), renames or
+//! deletes one; `presets` lists the presets a profile starts from, with `--json` as `presets`
+//! (each `name` and `controls`).
 //! A `mouse-view` control takes no key: its `label` is the shortcut that turns it on, and its
 //! `sensitivity` the touch pixels it moves for each count of the mouse. A control the left
 //! button works (`mouse_button` 1, `label` `LMB`) works only while the mouse view is on, and
@@ -48,6 +60,7 @@
 use dsa_host_core::gamepads::{buttons, GamepadReport};
 use dsa_host_core::host_api::{GamepadList, HostApiClient};
 use dsa_host_core::key_map::{self, KeyMap};
+use dsa_host_core::key_map_theme::{KeyMapLook, ThemeId};
 use dsa_host_core::keys::PressedKeys;
 use serde_json::{json, Value};
 
@@ -69,8 +82,32 @@ pub enum KeyMapAction {
     Show(String),
     Turn(String, bool),
     Delete(String),
-    Export(String, String),
+    /// The app, the file, and the profile to export (the current one when `None`).
+    Export(String, String, Option<String>),
     Import(String),
+    Presets,
+    Profile(String, ProfileAction),
+    /// Shows how the maps are drawn, or changes it.
+    Look(Option<LookChange>),
+    /// Gives the app a design, or makes it follow the default (`None`).
+    Design(String, Option<ThemeId>),
+}
+
+/// What `dsa keymap design|hints|effects` changes of how every map is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookChange {
+    Design(ThemeId),
+    Hints(bool),
+    Effects(bool),
+}
+
+/// What `dsa keymap profile <package>` does with the app's profiles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileAction {
+    Use(String),
+    New(String, key_map::Preset),
+    Rename(String, String),
+    Delete(String),
 }
 
 /// What `dsa key` presses: the app, its keys (the guest's key codes, in the order they go
@@ -87,7 +124,10 @@ pub struct KeyPress {
 pub const GAMEPADS_USAGE: &str =
     "dsa gamepads [list | watch | android <key> on|off | rumble <key>] [--json]";
 pub const KEYMAP_USAGE: &str = "dsa keymap [list | show <package> | on|off <package> | \
-     delete <package> | export <package> <file> | import <file>] [--json]";
+     delete <package> | export <package> <file> [<profile>] | import <file> | presets | \
+     profile <package> use|delete <name> | profile <package> new <name> [<preset>] | \
+     profile <package> rename <name> <new name> | look | design <design> | \
+     design <package> <design>|default | hints on|off | effects on|off] [--json]";
 pub const KEY_USAGE: &str =
     "dsa key <package> <key>... [--hold <ms>] [--json], such as dsa key com.example.game W --hold 500";
 
@@ -116,6 +156,35 @@ pub fn parse_gamepads(words: &[String]) -> Result<GamepadsAction, String> {
     }
 }
 
+/// The design `name` names (sf, tactical, fantasy, neon, casual or arcade).
+fn theme(name: &str) -> Result<ThemeId, String> {
+    ThemeId::from_key(name).ok_or_else(|| {
+        format!(
+            "{name:?} is not a design; the designs are {}\n{KEYMAP_USAGE}",
+            ThemeId::ALL.map(|id| id.key()).join(", ")
+        )
+    })
+}
+
+/// How the maps are drawn, as `dsa keymap look` prints it.
+pub fn look_text(look: &KeyMapLook, json: bool) -> String {
+    if json {
+        return json!({
+            "design": look.theme_id().key(),
+            "designs": ThemeId::ALL.map(|id| id.key()),
+            "hints": !look.hide_hints,
+            "press_effects": !look.no_press_effects,
+        })
+        .to_string();
+    }
+    format!(
+        "Design: {}\nHints: {}\nPress effects: {}",
+        look.theme_id().key(),
+        if look.hide_hints { "off" } else { "on" },
+        if look.no_press_effects { "off" } else { "on" },
+    )
+}
+
 /// The action the words after `dsa keymap` name.
 pub fn parse_keymap(words: &[String]) -> Result<KeyMapAction, String> {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
@@ -132,8 +201,52 @@ pub fn parse_keymap(words: &[String]) -> Result<KeyMapAction, String> {
         [] | ["list"] => Ok(KeyMapAction::List),
         ["show", name] => Ok(KeyMapAction::Show(package(name)?)),
         ["delete", name] => Ok(KeyMapAction::Delete(package(name)?)),
-        ["export", name, file] => Ok(KeyMapAction::Export(package(name)?, file.to_string())),
+        ["export", name, file] => Ok(KeyMapAction::Export(package(name)?, file.to_string(), None)),
+        ["export", name, file, profile] => Ok(KeyMapAction::Export(
+            package(name)?,
+            file.to_string(),
+            Some(profile.to_string()),
+        )),
         ["import", file] => Ok(KeyMapAction::Import(file.to_string())),
+        ["presets"] => Ok(KeyMapAction::Presets),
+        ["look"] => Ok(KeyMapAction::Look(None)),
+        ["design", design] => Ok(KeyMapAction::Look(Some(LookChange::Design(theme(design)?)))),
+        ["design", name, "default"] => Ok(KeyMapAction::Design(package(name)?, None)),
+        ["design", name, design] => Ok(KeyMapAction::Design(package(name)?, Some(theme(design)?))),
+        ["hints", value] if on_off(value).is_some() => Ok(KeyMapAction::Look(Some(
+            LookChange::Hints(on_off(value).unwrap_or(true)),
+        ))),
+        ["effects", value] if on_off(value).is_some() => Ok(KeyMapAction::Look(Some(
+            LookChange::Effects(on_off(value).unwrap_or(true)),
+        ))),
+        ["profile", name, "use", profile] => Ok(KeyMapAction::Profile(
+            package(name)?,
+            ProfileAction::Use(profile.to_string()),
+        )),
+        ["profile", name, "delete", profile] => Ok(KeyMapAction::Profile(
+            package(name)?,
+            ProfileAction::Delete(profile.to_string()),
+        )),
+        ["profile", name, "rename", from, to] => Ok(KeyMapAction::Profile(
+            package(name)?,
+            ProfileAction::Rename(from.to_string(), to.to_string()),
+        )),
+        ["profile", name, "new", profile] => Ok(KeyMapAction::Profile(
+            package(name)?,
+            ProfileAction::New(profile.to_string(), key_map::Preset::Empty),
+        )),
+        ["profile", name, "new", profile, preset] => {
+            let Some(preset) = key_map::Preset::from_name(preset) else {
+                return Err(format!(
+                    "{preset:?} is not a preset; the presets are {}\n{KEYMAP_USAGE}",
+                    key_map::Preset::ALL.map(|preset| preset.name()).join(", ")
+                ));
+            };
+            Ok(KeyMapAction::Profile(
+                package(name)?,
+                ProfileAction::New(profile.to_string(), preset),
+            ))
+        }
         [value, name] if on_off(value).is_some() => Ok(KeyMapAction::Turn(
             package(name)?,
             on_off(value).unwrap_or(false),
@@ -370,12 +483,27 @@ fn key_maps_json(maps: &[KeyMap], apps: &[dsa_host_core::tasks::AppInfo]) -> Val
         .iter()
         .map(|map| {
             let found = app(&map.package_name);
+            let mut profiles = vec![json!({
+                "name": map.profile_name(),
+                "current": true,
+                "controls": map.controls.iter().map(control_json).collect::<Vec<_>>(),
+            })];
+            profiles.extend(map.profiles.iter().map(|profile| {
+                json!({
+                    "name": profile.name,
+                    "current": false,
+                    "controls": profile.controls.iter().map(control_json).collect::<Vec<_>>(),
+                })
+            }));
             json!({
                 "package": map.package_name,
                 "label": found.map(|app| app.label.clone()).unwrap_or_default(),
                 "icon_png": found.map(|app| base64(&app.icon_png)).unwrap_or_default(),
                 "on": map.on,
                 "controls": map.controls.iter().map(control_json).collect::<Vec<_>>(),
+                "profile": map.profile_name(),
+                "profiles": profiles,
+                "design": map.theme,
             })
         })
         .collect();
@@ -444,8 +572,17 @@ pub fn key_maps_text(
                     line
                 })
                 .collect();
+            let profiles = if map.profiles.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " [profile {}; also {}]",
+                    map.profile_name(),
+                    map.profile_names()[1..].join(", ")
+                )
+            };
             format!(
-                "{label} ({}): {}, {}",
+                "{label} ({}){profiles}: {}, {}",
                 map.package_name,
                 if map.on { "on" } else { "off" },
                 if controls.is_empty() {
@@ -478,26 +615,70 @@ pub fn keymap(
         KeyMapAction::Delete(package) => client
             .set_key_map(&KeyMap::empty(&package))
             .map_err(|e| e.to_string())?,
-        KeyMapAction::Export(package, file) => {
+        KeyMapAction::Export(package, file, profile) => {
             let map = key_map::map_of(&maps, &package);
-            if map.controls.is_empty() {
-                return Err(format!("{package} has no key map to export"));
+            let profile = profile.unwrap_or_else(|| map.profile_name().to_string());
+            let one = map.switched(&profile)?;
+            if one.controls.is_empty() {
+                return Err(format!(
+                    "the profile {profile:?} of {package} has no controls to export"
+                ));
             }
-            std::fs::write(&file, key_map::export(&map))
+            std::fs::write(&file, key_map::export(&one))
                 .map_err(|e| format!("writing {file}: {e}"))?;
             return Ok(if invocation.json {
-                json!({ "exported": package, "file": file }).to_string()
+                json!({ "exported": package, "profile": one.profile_name(), "file": file })
+                    .to_string()
             } else {
-                format!("Exported the key map of {package} to {file}")
+                format!(
+                    "Exported the profile {} of {package} to {file}",
+                    one.profile_name()
+                )
             });
         }
         KeyMapAction::Import(file) => {
             let text =
                 std::fs::read_to_string(&file).map_err(|e| format!("reading {file}: {e}"))?;
-            let (map, left_out) = key_map::import(&text)?;
+            let (imported, left_out) = key_map::import(&text)?;
+            let map = imported_into(&maps, &imported)?;
             let maps = client.set_key_map(&map).map_err(|e| e.to_string())?;
             let apps = client.installed_apps().ok().flatten().unwrap_or_default();
             return Ok(imported_text(&maps, &apps, invocation.json, left_out));
+        }
+        KeyMapAction::Presets => return Ok(presets_text(invocation.json)),
+        KeyMapAction::Look(change) => {
+            let look = client.key_map_look().map_err(|e| e.to_string())?;
+            let look = match change {
+                None => look,
+                Some(change) => {
+                    let changed = match change {
+                        LookChange::Design(id) => look.with_theme(id),
+                        LookChange::Hints(on) => KeyMapLook {
+                            hide_hints: !on,
+                            ..look
+                        },
+                        LookChange::Effects(on) => KeyMapLook {
+                            no_press_effects: !on,
+                            ..look
+                        },
+                    };
+                    client
+                        .set_key_map_look(&changed)
+                        .map_err(|e| e.to_string())?
+                }
+            };
+            return Ok(look_text(&look, invocation.json));
+        }
+        KeyMapAction::Design(package, design) => {
+            let map = KeyMap {
+                theme: design.map_or(String::new(), |id| id.key().to_string()),
+                ..key_map::map_of(&maps, &package)
+            };
+            client.set_key_map(&map).map_err(|e| e.to_string())?
+        }
+        KeyMapAction::Profile(package, action) => {
+            let map = profile_changed(&key_map::map_of(&maps, &package), &action)?;
+            client.set_key_map(&map).map_err(|e| e.to_string())?
         }
     };
     // The names and icons are the ones the service keeps; a map is listed without them when
@@ -506,9 +687,102 @@ pub fn keymap(
     Ok(key_maps_text(&maps, &apps, invocation.json))
 }
 
+/// The app's map with an imported profile in it ([`key_map::KeyMap::with_imported`]): its
+/// other profiles and whether it is on stay as they are.
+pub fn imported_into(maps: &[KeyMap], imported: &KeyMap) -> Result<KeyMap, String> {
+    let existing = key_map::map_of(maps, &imported.package_name);
+    if existing.controls.is_empty() && existing.profiles.is_empty() {
+        // An app with no map yet takes the file as it is, on or off as it says.
+        return Ok(imported.clone());
+    }
+    existing.with_imported(imported)
+}
+
+/// The app's map after `action`.
+pub fn profile_changed(map: &KeyMap, action: &ProfileAction) -> Result<KeyMap, String> {
+    match action {
+        ProfileAction::Use(name) => map.switched(name),
+        ProfileAction::New(name, preset) => map.with_profile(name, *preset),
+        ProfileAction::Rename(from, to) => map.renamed(from, to),
+        ProfileAction::Delete(name) => map.without_profile(name),
+    }
+}
+
+/// The presets as `dsa keymap presets` prints them.
+pub fn presets_text(json: bool) -> String {
+    if json {
+        let presets: Vec<Value> = key_map::Preset::ALL
+            .iter()
+            .map(|preset| {
+                json!({
+                    "name": preset.name(),
+                    "controls": preset.controls().iter().map(control_json).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        return json!({ "presets": presets }).to_string();
+    }
+    key_map::Preset::ALL
+        .iter()
+        .map(|preset| format!("{}: {} controls", preset.name(), preset.controls().len()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr44_the_cli_manages_profiles_presets_and_per_profile_import() {
+        let words = |line: &str| {
+            line.split_whitespace()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            parse_keymap(&words("profile com.example.game new Sniper shooter")).unwrap(),
+            KeyMapAction::Profile(
+                "com.example.game".into(),
+                ProfileAction::New("Sniper".into(), key_map::Preset::Shooter)
+            )
+        );
+        assert!(parse_keymap(&words("profile com.example.game new Sniper nothing")).is_err());
+        assert_eq!(
+            parse_keymap(&words("export com.example.game out.json Sniper")).unwrap(),
+            KeyMapAction::Export(
+                "com.example.game".into(),
+                "out.json".into(),
+                Some("Sniper".into())
+            )
+        );
+        let map = KeyMap::empty("com.example.game");
+        let map = profile_changed(
+            &map,
+            &ProfileAction::New("Sniper".into(), key_map::Preset::Shooter),
+        )
+        .unwrap();
+        assert_eq!(map.profile_name(), "Sniper");
+        assert!(!map.controls.is_empty());
+        let json: Value =
+            serde_json::from_str(&key_maps_text(std::slice::from_ref(&map), &[], true)).unwrap();
+        assert_eq!(json["maps"][0]["profile"], "Sniper");
+        assert_eq!(
+            json["maps"][0]["profiles"][1]["name"],
+            key_map::DEFAULT_PROFILE
+        );
+        // Importing a profile of the same name replaces it and keeps the others.
+        let exported = key_map::export(&map);
+        let (imported, _) = key_map::import(&exported).unwrap();
+        let back =
+            profile_changed(&map, &ProfileAction::Use(key_map::DEFAULT_PROFILE.into())).unwrap();
+        let merged = imported_into(std::slice::from_ref(&back), &imported).unwrap();
+        assert_eq!(merged.profile_name(), "Sniper");
+        assert_eq!(merged.controls, map.controls);
+        assert_eq!(merged.profiles.len(), 1);
+        let presets: Value = serde_json::from_str(&presets_text(true)).unwrap();
+        assert_eq!(presets["presets"].as_array().unwrap().len(), 4);
+    }
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_string).collect()
@@ -534,6 +808,7 @@ mod tests {
             package_name: "com.example.game".into(),
             on: true,
             controls: vec![view],
+            ..KeyMap::default()
         };
         // The shortcut as this host's windows take it: Command on a Mac, Ctrl elsewhere.
         let keys = key_map::MapShortcut::View.keys_in(SHORTCUTS);
@@ -571,6 +846,7 @@ mod tests {
                 fire,
                 key_map::KeyControl::new(key_map::ControlKind::MouseView, 0.5, 0.5),
             ],
+            ..KeyMap::default()
         };
         let text = key_maps_text(std::slice::from_ref(&map), &[], false);
         assert!(
@@ -605,7 +881,7 @@ mod tests {
         );
         assert_eq!(
             parse_keymap(&words("export com.example.game map.json")).unwrap(),
-            KeyMapAction::Export("com.example.game".into(), "map.json".into())
+            KeyMapAction::Export("com.example.game".into(), "map.json".into(), None)
         );
         assert!(parse_keymap(&words("on not/a/package")).is_err());
         assert!(parse_keymap(&words("frobnicate")).is_err());
@@ -711,5 +987,29 @@ mod tests {
             vec!["A", "RB", "Left"]
         );
         assert!(held_buttons(0).is_empty());
+    }
+
+    #[test]
+    fn fr44_keymap_names_the_default_design_and_each_apps_own() {
+        assert_eq!(
+            parse_keymap(&words("design neon")).unwrap(),
+            KeyMapAction::Look(Some(LookChange::Design(ThemeId::Neon)))
+        );
+        assert_eq!(
+            parse_keymap(&words("design com.example.game arcade")).unwrap(),
+            KeyMapAction::Design("com.example.game".into(), Some(ThemeId::Arcade))
+        );
+        assert_eq!(
+            parse_keymap(&words("design com.example.game default")).unwrap(),
+            KeyMapAction::Design("com.example.game".into(), None)
+        );
+        assert_eq!(
+            parse_keymap(&words("effects off")).unwrap(),
+            KeyMapAction::Look(Some(LookChange::Effects(false)))
+        );
+        assert!(parse_keymap(&words("design plaid")).is_err());
+        let look: Value = serde_json::from_str(&look_text(&KeyMapLook::default(), true)).unwrap();
+        assert_eq!(look["design"], "sf");
+        assert_eq!(look["hints"], true);
     }
 }

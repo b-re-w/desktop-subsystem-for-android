@@ -247,6 +247,11 @@ public sealed record AppWindowSetting(string Package, bool FixedSize, int? Start
 /// size Android gives the task.</summary>
 public sealed record StartSizeChoice(string Label, int? Width, int? Height);
 
+/// <summary>The apps installed in Android as <c>dsa apps list --if-running</c> reports them.
+/// <paramref name="Running"/> is false when Android is stopped and was not started; the apps are
+/// then the ones Android listed when it last ran, which the service keeps.</summary>
+public sealed record InstalledAppsList(IReadOnlyList<InstalledAppInfo> Apps, bool Running);
+
 /// <summary>How an uninstall went: <paramref name="Status"/> is dsa's stable reason
 /// (<c>uninstalled</c>, <c>not-installed</c>, <c>system-app</c>, <c>blocked</c> or <c>other</c>),
 /// <paramref name="Message"/> Android's own words.</summary>
@@ -383,11 +388,13 @@ public sealed class AppsService
         return String(json, "adb_shell_root");
     }
 
-    /// <summary>Every app installed in Android, with its size read again; Android is started
-    /// first when it is not running.</summary>
-    public async Task<IReadOnlyList<InstalledAppInfo>> ListAsync()
+    /// <summary>Every app installed in Android, with its size read again when Android is
+    /// running; does not start Android when it is stopped, and then lists the apps as Android
+    /// last listed them.</summary>
+    public async Task<InstalledAppsList> ListIfRunningAsync()
     {
-        var json = await RunJsonAsync("apps", "list").ConfigureAwait(true);
+        var json = await RunJsonAsync("apps", "list", "--if-running").ConfigureAwait(true);
+        var running = !json.TryGetProperty("running", out var flag) || flag.ValueKind != JsonValueKind.False;
         var apps = new List<InstalledAppInfo>();
         if (json.TryGetProperty("apps", out var list) && list.ValueKind == JsonValueKind.Array)
         {
@@ -400,8 +407,12 @@ public sealed class AppsService
                 }
             }
         }
-        return apps;
+        return new InstalledAppsList(apps, running);
     }
+
+    /// <summary>Every app installed in Android, as <see cref="ListIfRunningAsync"/> lists them.</summary>
+    public async Task<IReadOnlyList<InstalledAppInfo>> ListAsync() =>
+        (await ListIfRunningAsync().ConfigureAwait(true)).Apps;
 
     /// <summary>Opens the app in a window of its own.</summary>
     public async Task OpenAsync(string package)
@@ -644,7 +655,8 @@ public sealed record AppRow(
     bool BelowTitleBar = false,
     bool IsExpanded = false,
     int TopEdgeRevealIndex = 0,
-    bool TitleBarContract = false)
+    bool TitleBarContract = false,
+    bool CanUseAndroid = true)
 {
     public bool NoIcon => Icon is null;
 
@@ -695,6 +707,7 @@ public sealed class AppsViewModel : ObservableObject
     private string? _error;
     private string? _message;
     private bool _busy;
+    private bool _androidNotRunning;
     private string _adbShellRoot = "";
 
     public AppsViewModel(AppsService service, ITextSource text)
@@ -709,15 +722,16 @@ public sealed class AppsViewModel : ObservableObject
     public bool HasError => _error is not null;
     public string Message => _message ?? "";
     public bool HasMessage => _message is not null;
-    public bool HasNoApps => _apps is { Count: 0 };
+    public bool AndroidNotRunning => _androidNotRunning;
+    public bool HasNoApps => !_androidNotRunning && _apps is { Count: 0 };
     public bool HasNoMatches => _apps is { Count: > 0 } && Rows.Count == 0;
-    public bool ShowAdbShellRoot => _adbShellRoot.Length > 0;
+    public bool ShowAdbShellRoot => !_androidNotRunning && _adbShellRoot.Length > 0;
     public int AdbShellRootIndex => RootLevels.Parse(_adbShellRoot) is { } level ? (int)level : -1;
     public bool CanChangeAdbShellRoot => !_busy && RootLevels.Parse(_adbShellRoot) is not null;
     public string? AdbShellRootTip => RootTipOf(_adbShellRoot);
 
     /// <summary>How many apps are installed, and how many the search shows.</summary>
-    public string Count => _apps is null
+    public string Count => _apps is null || (_androidNotRunning && _apps.Count == 0)
         ? ""
         : _search.Trim().Length == 0
             ? string.Format(CultureInfo.CurrentCulture, _text.Get("Apps_Count"), _apps.Count)
@@ -956,7 +970,9 @@ public sealed class AppsViewModel : ObservableObject
             string.Join(" · ", parts),
             Size(app.TotalBytes),
             app.IconPng.Length > 0 ? app.IconPng : null,
-            !app.SystemApp,
+            // Uninstalling, opening and Android's app info need Android running; the
+            // settings the host keeps for the app work while it is stopped.
+            !app.SystemApp && !_androidNotRunning,
             app.SystemApp,
             app.SystemApp ? _text.Get("Apps_SystemTip") : null,
             !WindowOf(app.Package).FixedSize,
@@ -966,7 +982,7 @@ public sealed class AppsViewModel : ObservableObject
             (int)WindowOf(app.Package).FullScreen,
             (int)WindowOf(app.Package).Immersive,
             arm.On,
-            arm.Available,
+            arm.Available && !_androidNotRunning,
             RunAsArmTipOf(arm),
             app.Package == _highlighted,
             RootLevels.Parse(app.Root) is { } level ? (int)level : -1,
@@ -977,7 +993,8 @@ public sealed class AppsViewModel : ObservableObject
             WindowOf(app.Package).BelowTitleBar,
             _expanded.Contains(app.Package),
             (int)WindowOf(app.Package).TopEdgeReveal,
-            WindowOf(app.Package).TitleBarContract);
+            WindowOf(app.Package).TitleBarContract,
+            !_androidNotRunning);
     }
 
     /// <summary>The root levels the page offers, in the order of <see cref="RootLevel"/>.</summary>
@@ -1306,8 +1323,22 @@ public sealed class AppsViewModel : ObservableObject
             return;
         }
         _apps = null;
+        _androidNotRunning = false;
         _message = null;
         ChangedAll();
+    }
+
+    /// <summary>Whether <paramref name="news"/> moved Android between stopped and running,
+    /// so the page should read the list again without starting Android.</summary>
+    public bool ShouldRefreshFor(StatusNews news)
+    {
+        if (news.Kind != StatusNewsKind.Status || news.Status is null)
+        {
+            return false;
+        }
+        var running = news.Status.State is SessionState.Active or SessionState.Dozing or SessionState.Frozen;
+        return (running && _androidNotRunning)
+            || (news.Status.State == SessionState.Stopped && !_androidNotRunning && _apps is not null);
     }
 
     /// <summary>The name an app goes by on the page.</summary>
@@ -1329,12 +1360,22 @@ public sealed class AppsViewModel : ObservableObject
             _message = await work().ConfigureAwait(true);
             if (reload)
             {
-                _apps = await _service.ListAsync().ConfigureAwait(true);
-                try
+                var listed = await _service.ListIfRunningAsync().ConfigureAwait(true);
+                _androidNotRunning = !listed.Running;
+                // While Android is stopped these are the apps it listed when it last ran.
+                _apps = listed.Apps;
+                if (listed.Running)
                 {
-                    _adbShellRoot = await _service.AdbShellRootAsync().ConfigureAwait(true);
+                    try
+                    {
+                        _adbShellRoot = await _service.AdbShellRootAsync().ConfigureAwait(true);
+                    }
+                    catch (DsaException)
+                    {
+                        _adbShellRoot = "";
+                    }
                 }
-                catch (DsaException)
+                else
                 {
                     _adbShellRoot = "";
                 }

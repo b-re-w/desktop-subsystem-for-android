@@ -136,6 +136,8 @@ public  final class Envelope extends
     AUDIO_INPUT_OPENED(105),
     APP_AUDIO(106),
     SET_APP_VOLUME(107),
+    AUDIO_LAYOUT_WATCH(108),
+    AUDIO_OUTPUT_LAYOUT(109),
     VIDEO_CAPABILITIES(120),
     VIDEO_DECODER_OPEN(121),
     VIDEO_DECODER_OPENED(122),
@@ -277,6 +279,11 @@ public  final class Envelope extends
     GUEST_DISK_ROOM(832),
     DEVICE_PORT_LISTENING(833),
     POWER_OFF(836),
+    HOST_LOCK_REQUEST(900),
+    HOST_LOCK(901),
+    USER_AUTH_REQUEST(902),
+    USER_AUTH_RESULT(903),
+    FINGERPRINT_TOUCH(904),
     BODY_NOT_SET(0);
     private final int value;
     private BodyCase(int value) {
@@ -408,6 +415,8 @@ public  final class Envelope extends
         case 105: return AUDIO_INPUT_OPENED;
         case 106: return APP_AUDIO;
         case 107: return SET_APP_VOLUME;
+        case 108: return AUDIO_LAYOUT_WATCH;
+        case 109: return AUDIO_OUTPUT_LAYOUT;
         case 120: return VIDEO_CAPABILITIES;
         case 121: return VIDEO_DECODER_OPEN;
         case 122: return VIDEO_DECODER_OPENED;
@@ -549,6 +558,11 @@ public  final class Envelope extends
         case 832: return GUEST_DISK_ROOM;
         case 833: return DEVICE_PORT_LISTENING;
         case 836: return POWER_OFF;
+        case 900: return HOST_LOCK_REQUEST;
+        case 901: return HOST_LOCK;
+        case 902: return USER_AUTH_REQUEST;
+        case 903: return USER_AUTH_RESULT;
+        case 904: return FINGERPRINT_TOUCH;
         case 0: return BODY_NOT_SET;
         default: return null;
       }
@@ -6365,6 +6379,106 @@ public  final class Envelope extends
    */
   private void clearSetAppVolume() {
     if (bodyCase_ == 107) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int AUDIO_LAYOUT_WATCH_FIELD_NUMBER = 108;
+  /**
+   * <code>.dsa.control.v1.AudioLayoutWatch audio_layout_watch = 108;</code>
+   */
+  @java.lang.Override
+  public boolean hasAudioLayoutWatch() {
+    return bodyCase_ == 108;
+  }
+  /**
+   * <code>.dsa.control.v1.AudioLayoutWatch audio_layout_watch = 108;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.AudioLayoutWatch getAudioLayoutWatch() {
+    if (bodyCase_ == 108) {
+       return (io.github.thisisthepy.dsa.control.v1.AudioLayoutWatch) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.AudioLayoutWatch.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.AudioLayoutWatch audio_layout_watch = 108;</code>
+   */
+  private void setAudioLayoutWatch(io.github.thisisthepy.dsa.control.v1.AudioLayoutWatch value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 108;
+  }
+  /**
+   * <code>.dsa.control.v1.AudioLayoutWatch audio_layout_watch = 108;</code>
+   */
+  private void mergeAudioLayoutWatch(io.github.thisisthepy.dsa.control.v1.AudioLayoutWatch value) {
+    value.getClass();
+  if (bodyCase_ == 108 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.AudioLayoutWatch.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.AudioLayoutWatch.newBuilder((io.github.thisisthepy.dsa.control.v1.AudioLayoutWatch) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 108;
+  }
+  /**
+   * <code>.dsa.control.v1.AudioLayoutWatch audio_layout_watch = 108;</code>
+   */
+  private void clearAudioLayoutWatch() {
+    if (bodyCase_ == 108) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int AUDIO_OUTPUT_LAYOUT_FIELD_NUMBER = 109;
+  /**
+   * <code>.dsa.control.v1.AudioOutputLayout audio_output_layout = 109;</code>
+   */
+  @java.lang.Override
+  public boolean hasAudioOutputLayout() {
+    return bodyCase_ == 109;
+  }
+  /**
+   * <code>.dsa.control.v1.AudioOutputLayout audio_output_layout = 109;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.AudioOutputLayout getAudioOutputLayout() {
+    if (bodyCase_ == 109) {
+       return (io.github.thisisthepy.dsa.control.v1.AudioOutputLayout) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.AudioOutputLayout.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.AudioOutputLayout audio_output_layout = 109;</code>
+   */
+  private void setAudioOutputLayout(io.github.thisisthepy.dsa.control.v1.AudioOutputLayout value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 109;
+  }
+  /**
+   * <code>.dsa.control.v1.AudioOutputLayout audio_output_layout = 109;</code>
+   */
+  private void mergeAudioOutputLayout(io.github.thisisthepy.dsa.control.v1.AudioOutputLayout value) {
+    value.getClass();
+  if (bodyCase_ == 109 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.AudioOutputLayout.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.AudioOutputLayout.newBuilder((io.github.thisisthepy.dsa.control.v1.AudioOutputLayout) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 109;
+  }
+  /**
+   * <code>.dsa.control.v1.AudioOutputLayout audio_output_layout = 109;</code>
+   */
+  private void clearAudioOutputLayout() {
+    if (bodyCase_ == 109) {
       bodyCase_ = 0;
       body_ = null;
     }
@@ -13420,6 +13534,256 @@ public  final class Envelope extends
     }
   }
 
+  public static final int HOST_LOCK_REQUEST_FIELD_NUMBER = 900;
+  /**
+   * <code>.dsa.control.v1.HostLockRequest host_lock_request = 900;</code>
+   */
+  @java.lang.Override
+  public boolean hasHostLockRequest() {
+    return bodyCase_ == 900;
+  }
+  /**
+   * <code>.dsa.control.v1.HostLockRequest host_lock_request = 900;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.HostLockRequest getHostLockRequest() {
+    if (bodyCase_ == 900) {
+       return (io.github.thisisthepy.dsa.control.v1.HostLockRequest) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.HostLockRequest.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.HostLockRequest host_lock_request = 900;</code>
+   */
+  private void setHostLockRequest(io.github.thisisthepy.dsa.control.v1.HostLockRequest value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 900;
+  }
+  /**
+   * <code>.dsa.control.v1.HostLockRequest host_lock_request = 900;</code>
+   */
+  private void mergeHostLockRequest(io.github.thisisthepy.dsa.control.v1.HostLockRequest value) {
+    value.getClass();
+  if (bodyCase_ == 900 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.HostLockRequest.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.HostLockRequest.newBuilder((io.github.thisisthepy.dsa.control.v1.HostLockRequest) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 900;
+  }
+  /**
+   * <code>.dsa.control.v1.HostLockRequest host_lock_request = 900;</code>
+   */
+  private void clearHostLockRequest() {
+    if (bodyCase_ == 900) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int HOST_LOCK_FIELD_NUMBER = 901;
+  /**
+   * <code>.dsa.control.v1.HostLock host_lock = 901;</code>
+   */
+  @java.lang.Override
+  public boolean hasHostLock() {
+    return bodyCase_ == 901;
+  }
+  /**
+   * <code>.dsa.control.v1.HostLock host_lock = 901;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.HostLock getHostLock() {
+    if (bodyCase_ == 901) {
+       return (io.github.thisisthepy.dsa.control.v1.HostLock) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.HostLock.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.HostLock host_lock = 901;</code>
+   */
+  private void setHostLock(io.github.thisisthepy.dsa.control.v1.HostLock value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 901;
+  }
+  /**
+   * <code>.dsa.control.v1.HostLock host_lock = 901;</code>
+   */
+  private void mergeHostLock(io.github.thisisthepy.dsa.control.v1.HostLock value) {
+    value.getClass();
+  if (bodyCase_ == 901 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.HostLock.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.HostLock.newBuilder((io.github.thisisthepy.dsa.control.v1.HostLock) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 901;
+  }
+  /**
+   * <code>.dsa.control.v1.HostLock host_lock = 901;</code>
+   */
+  private void clearHostLock() {
+    if (bodyCase_ == 901) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int USER_AUTH_REQUEST_FIELD_NUMBER = 902;
+  /**
+   * <code>.dsa.control.v1.UserAuthRequest user_auth_request = 902;</code>
+   */
+  @java.lang.Override
+  public boolean hasUserAuthRequest() {
+    return bodyCase_ == 902;
+  }
+  /**
+   * <code>.dsa.control.v1.UserAuthRequest user_auth_request = 902;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.UserAuthRequest getUserAuthRequest() {
+    if (bodyCase_ == 902) {
+       return (io.github.thisisthepy.dsa.control.v1.UserAuthRequest) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.UserAuthRequest.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.UserAuthRequest user_auth_request = 902;</code>
+   */
+  private void setUserAuthRequest(io.github.thisisthepy.dsa.control.v1.UserAuthRequest value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 902;
+  }
+  /**
+   * <code>.dsa.control.v1.UserAuthRequest user_auth_request = 902;</code>
+   */
+  private void mergeUserAuthRequest(io.github.thisisthepy.dsa.control.v1.UserAuthRequest value) {
+    value.getClass();
+  if (bodyCase_ == 902 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.UserAuthRequest.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.UserAuthRequest.newBuilder((io.github.thisisthepy.dsa.control.v1.UserAuthRequest) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 902;
+  }
+  /**
+   * <code>.dsa.control.v1.UserAuthRequest user_auth_request = 902;</code>
+   */
+  private void clearUserAuthRequest() {
+    if (bodyCase_ == 902) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int USER_AUTH_RESULT_FIELD_NUMBER = 903;
+  /**
+   * <code>.dsa.control.v1.UserAuthResult user_auth_result = 903;</code>
+   */
+  @java.lang.Override
+  public boolean hasUserAuthResult() {
+    return bodyCase_ == 903;
+  }
+  /**
+   * <code>.dsa.control.v1.UserAuthResult user_auth_result = 903;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.UserAuthResult getUserAuthResult() {
+    if (bodyCase_ == 903) {
+       return (io.github.thisisthepy.dsa.control.v1.UserAuthResult) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.UserAuthResult.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.UserAuthResult user_auth_result = 903;</code>
+   */
+  private void setUserAuthResult(io.github.thisisthepy.dsa.control.v1.UserAuthResult value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 903;
+  }
+  /**
+   * <code>.dsa.control.v1.UserAuthResult user_auth_result = 903;</code>
+   */
+  private void mergeUserAuthResult(io.github.thisisthepy.dsa.control.v1.UserAuthResult value) {
+    value.getClass();
+  if (bodyCase_ == 903 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.UserAuthResult.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.UserAuthResult.newBuilder((io.github.thisisthepy.dsa.control.v1.UserAuthResult) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 903;
+  }
+  /**
+   * <code>.dsa.control.v1.UserAuthResult user_auth_result = 903;</code>
+   */
+  private void clearUserAuthResult() {
+    if (bodyCase_ == 903) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int FINGERPRINT_TOUCH_FIELD_NUMBER = 904;
+  /**
+   * <code>.dsa.control.v1.FingerprintTouch fingerprint_touch = 904;</code>
+   */
+  @java.lang.Override
+  public boolean hasFingerprintTouch() {
+    return bodyCase_ == 904;
+  }
+  /**
+   * <code>.dsa.control.v1.FingerprintTouch fingerprint_touch = 904;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.FingerprintTouch getFingerprintTouch() {
+    if (bodyCase_ == 904) {
+       return (io.github.thisisthepy.dsa.control.v1.FingerprintTouch) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.FingerprintTouch.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.FingerprintTouch fingerprint_touch = 904;</code>
+   */
+  private void setFingerprintTouch(io.github.thisisthepy.dsa.control.v1.FingerprintTouch value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 904;
+  }
+  /**
+   * <code>.dsa.control.v1.FingerprintTouch fingerprint_touch = 904;</code>
+   */
+  private void mergeFingerprintTouch(io.github.thisisthepy.dsa.control.v1.FingerprintTouch value) {
+    value.getClass();
+  if (bodyCase_ == 904 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.FingerprintTouch.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.FingerprintTouch.newBuilder((io.github.thisisthepy.dsa.control.v1.FingerprintTouch) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 904;
+  }
+  /**
+   * <code>.dsa.control.v1.FingerprintTouch fingerprint_touch = 904;</code>
+   */
+  private void clearFingerprintTouch() {
+    if (bodyCase_ == 904) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
   public static io.github.thisisthepy.dsa.control.v1.Envelope parseFrom(
       java.nio.ByteBuffer data)
       throws com.google.protobuf.InvalidProtocolBufferException {
@@ -19096,6 +19460,102 @@ public  final class Envelope extends
     public Builder clearSetAppVolume() {
       copyOnWrite();
       instance.clearSetAppVolume();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.AudioLayoutWatch audio_layout_watch = 108;</code>
+     */
+    @java.lang.Override
+    public boolean hasAudioLayoutWatch() {
+      return instance.hasAudioLayoutWatch();
+    }
+    /**
+     * <code>.dsa.control.v1.AudioLayoutWatch audio_layout_watch = 108;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.AudioLayoutWatch getAudioLayoutWatch() {
+      return instance.getAudioLayoutWatch();
+    }
+    /**
+     * <code>.dsa.control.v1.AudioLayoutWatch audio_layout_watch = 108;</code>
+     */
+    public Builder setAudioLayoutWatch(io.github.thisisthepy.dsa.control.v1.AudioLayoutWatch value) {
+      copyOnWrite();
+      instance.setAudioLayoutWatch(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.AudioLayoutWatch audio_layout_watch = 108;</code>
+     */
+    public Builder setAudioLayoutWatch(
+        io.github.thisisthepy.dsa.control.v1.AudioLayoutWatch.Builder builderForValue) {
+      copyOnWrite();
+      instance.setAudioLayoutWatch(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.AudioLayoutWatch audio_layout_watch = 108;</code>
+     */
+    public Builder mergeAudioLayoutWatch(io.github.thisisthepy.dsa.control.v1.AudioLayoutWatch value) {
+      copyOnWrite();
+      instance.mergeAudioLayoutWatch(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.AudioLayoutWatch audio_layout_watch = 108;</code>
+     */
+    public Builder clearAudioLayoutWatch() {
+      copyOnWrite();
+      instance.clearAudioLayoutWatch();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.AudioOutputLayout audio_output_layout = 109;</code>
+     */
+    @java.lang.Override
+    public boolean hasAudioOutputLayout() {
+      return instance.hasAudioOutputLayout();
+    }
+    /**
+     * <code>.dsa.control.v1.AudioOutputLayout audio_output_layout = 109;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.AudioOutputLayout getAudioOutputLayout() {
+      return instance.getAudioOutputLayout();
+    }
+    /**
+     * <code>.dsa.control.v1.AudioOutputLayout audio_output_layout = 109;</code>
+     */
+    public Builder setAudioOutputLayout(io.github.thisisthepy.dsa.control.v1.AudioOutputLayout value) {
+      copyOnWrite();
+      instance.setAudioOutputLayout(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.AudioOutputLayout audio_output_layout = 109;</code>
+     */
+    public Builder setAudioOutputLayout(
+        io.github.thisisthepy.dsa.control.v1.AudioOutputLayout.Builder builderForValue) {
+      copyOnWrite();
+      instance.setAudioOutputLayout(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.AudioOutputLayout audio_output_layout = 109;</code>
+     */
+    public Builder mergeAudioOutputLayout(io.github.thisisthepy.dsa.control.v1.AudioOutputLayout value) {
+      copyOnWrite();
+      instance.mergeAudioOutputLayout(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.AudioOutputLayout audio_output_layout = 109;</code>
+     */
+    public Builder clearAudioOutputLayout() {
+      copyOnWrite();
+      instance.clearAudioOutputLayout();
       return this;
     }
 
@@ -25867,6 +26327,246 @@ public  final class Envelope extends
       return this;
     }
 
+    /**
+     * <code>.dsa.control.v1.HostLockRequest host_lock_request = 900;</code>
+     */
+    @java.lang.Override
+    public boolean hasHostLockRequest() {
+      return instance.hasHostLockRequest();
+    }
+    /**
+     * <code>.dsa.control.v1.HostLockRequest host_lock_request = 900;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.HostLockRequest getHostLockRequest() {
+      return instance.getHostLockRequest();
+    }
+    /**
+     * <code>.dsa.control.v1.HostLockRequest host_lock_request = 900;</code>
+     */
+    public Builder setHostLockRequest(io.github.thisisthepy.dsa.control.v1.HostLockRequest value) {
+      copyOnWrite();
+      instance.setHostLockRequest(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.HostLockRequest host_lock_request = 900;</code>
+     */
+    public Builder setHostLockRequest(
+        io.github.thisisthepy.dsa.control.v1.HostLockRequest.Builder builderForValue) {
+      copyOnWrite();
+      instance.setHostLockRequest(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.HostLockRequest host_lock_request = 900;</code>
+     */
+    public Builder mergeHostLockRequest(io.github.thisisthepy.dsa.control.v1.HostLockRequest value) {
+      copyOnWrite();
+      instance.mergeHostLockRequest(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.HostLockRequest host_lock_request = 900;</code>
+     */
+    public Builder clearHostLockRequest() {
+      copyOnWrite();
+      instance.clearHostLockRequest();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.HostLock host_lock = 901;</code>
+     */
+    @java.lang.Override
+    public boolean hasHostLock() {
+      return instance.hasHostLock();
+    }
+    /**
+     * <code>.dsa.control.v1.HostLock host_lock = 901;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.HostLock getHostLock() {
+      return instance.getHostLock();
+    }
+    /**
+     * <code>.dsa.control.v1.HostLock host_lock = 901;</code>
+     */
+    public Builder setHostLock(io.github.thisisthepy.dsa.control.v1.HostLock value) {
+      copyOnWrite();
+      instance.setHostLock(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.HostLock host_lock = 901;</code>
+     */
+    public Builder setHostLock(
+        io.github.thisisthepy.dsa.control.v1.HostLock.Builder builderForValue) {
+      copyOnWrite();
+      instance.setHostLock(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.HostLock host_lock = 901;</code>
+     */
+    public Builder mergeHostLock(io.github.thisisthepy.dsa.control.v1.HostLock value) {
+      copyOnWrite();
+      instance.mergeHostLock(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.HostLock host_lock = 901;</code>
+     */
+    public Builder clearHostLock() {
+      copyOnWrite();
+      instance.clearHostLock();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.UserAuthRequest user_auth_request = 902;</code>
+     */
+    @java.lang.Override
+    public boolean hasUserAuthRequest() {
+      return instance.hasUserAuthRequest();
+    }
+    /**
+     * <code>.dsa.control.v1.UserAuthRequest user_auth_request = 902;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.UserAuthRequest getUserAuthRequest() {
+      return instance.getUserAuthRequest();
+    }
+    /**
+     * <code>.dsa.control.v1.UserAuthRequest user_auth_request = 902;</code>
+     */
+    public Builder setUserAuthRequest(io.github.thisisthepy.dsa.control.v1.UserAuthRequest value) {
+      copyOnWrite();
+      instance.setUserAuthRequest(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.UserAuthRequest user_auth_request = 902;</code>
+     */
+    public Builder setUserAuthRequest(
+        io.github.thisisthepy.dsa.control.v1.UserAuthRequest.Builder builderForValue) {
+      copyOnWrite();
+      instance.setUserAuthRequest(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.UserAuthRequest user_auth_request = 902;</code>
+     */
+    public Builder mergeUserAuthRequest(io.github.thisisthepy.dsa.control.v1.UserAuthRequest value) {
+      copyOnWrite();
+      instance.mergeUserAuthRequest(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.UserAuthRequest user_auth_request = 902;</code>
+     */
+    public Builder clearUserAuthRequest() {
+      copyOnWrite();
+      instance.clearUserAuthRequest();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.UserAuthResult user_auth_result = 903;</code>
+     */
+    @java.lang.Override
+    public boolean hasUserAuthResult() {
+      return instance.hasUserAuthResult();
+    }
+    /**
+     * <code>.dsa.control.v1.UserAuthResult user_auth_result = 903;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.UserAuthResult getUserAuthResult() {
+      return instance.getUserAuthResult();
+    }
+    /**
+     * <code>.dsa.control.v1.UserAuthResult user_auth_result = 903;</code>
+     */
+    public Builder setUserAuthResult(io.github.thisisthepy.dsa.control.v1.UserAuthResult value) {
+      copyOnWrite();
+      instance.setUserAuthResult(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.UserAuthResult user_auth_result = 903;</code>
+     */
+    public Builder setUserAuthResult(
+        io.github.thisisthepy.dsa.control.v1.UserAuthResult.Builder builderForValue) {
+      copyOnWrite();
+      instance.setUserAuthResult(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.UserAuthResult user_auth_result = 903;</code>
+     */
+    public Builder mergeUserAuthResult(io.github.thisisthepy.dsa.control.v1.UserAuthResult value) {
+      copyOnWrite();
+      instance.mergeUserAuthResult(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.UserAuthResult user_auth_result = 903;</code>
+     */
+    public Builder clearUserAuthResult() {
+      copyOnWrite();
+      instance.clearUserAuthResult();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.FingerprintTouch fingerprint_touch = 904;</code>
+     */
+    @java.lang.Override
+    public boolean hasFingerprintTouch() {
+      return instance.hasFingerprintTouch();
+    }
+    /**
+     * <code>.dsa.control.v1.FingerprintTouch fingerprint_touch = 904;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.FingerprintTouch getFingerprintTouch() {
+      return instance.getFingerprintTouch();
+    }
+    /**
+     * <code>.dsa.control.v1.FingerprintTouch fingerprint_touch = 904;</code>
+     */
+    public Builder setFingerprintTouch(io.github.thisisthepy.dsa.control.v1.FingerprintTouch value) {
+      copyOnWrite();
+      instance.setFingerprintTouch(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.FingerprintTouch fingerprint_touch = 904;</code>
+     */
+    public Builder setFingerprintTouch(
+        io.github.thisisthepy.dsa.control.v1.FingerprintTouch.Builder builderForValue) {
+      copyOnWrite();
+      instance.setFingerprintTouch(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.FingerprintTouch fingerprint_touch = 904;</code>
+     */
+    public Builder mergeFingerprintTouch(io.github.thisisthepy.dsa.control.v1.FingerprintTouch value) {
+      copyOnWrite();
+      instance.mergeFingerprintTouch(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.FingerprintTouch fingerprint_touch = 904;</code>
+     */
+    public Builder clearFingerprintTouch() {
+      copyOnWrite();
+      instance.clearFingerprintTouch();
+      return this;
+    }
+
     // @@protoc_insertion_point(builder_scope:dsa.control.v1.Envelope)
   }
   @java.lang.Override
@@ -25973,6 +26673,8 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.AudioInputOpened.class,
             io.github.thisisthepy.dsa.control.v1.AppAudio.class,
             io.github.thisisthepy.dsa.control.v1.SetAppVolume.class,
+            io.github.thisisthepy.dsa.control.v1.AudioLayoutWatch.class,
+            io.github.thisisthepy.dsa.control.v1.AudioOutputLayout.class,
             io.github.thisisthepy.dsa.control.v1.PowerHint.class,
             io.github.thisisthepy.dsa.control.v1.VideoCapabilities.class,
             io.github.thisisthepy.dsa.control.v1.VideoDecoderOpen.class,
@@ -26142,9 +26844,14 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.SetTaskReturnSize.class,
             io.github.thisisthepy.dsa.control.v1.SetTaskTurnSize.class,
             io.github.thisisthepy.dsa.control.v1.PowerOff.class,
+            io.github.thisisthepy.dsa.control.v1.HostLockRequest.class,
+            io.github.thisisthepy.dsa.control.v1.HostLock.class,
+            io.github.thisisthepy.dsa.control.v1.UserAuthRequest.class,
+            io.github.thisisthepy.dsa.control.v1.UserAuthResult.class,
+            io.github.thisisthepy.dsa.control.v1.FingerprintTouch.class,
           };
           java.lang.String info =
-              "\u0000\u0101\u0001\u0000\u0001\u0344\u0101\u0000\u0000\u0000\u0001<\u0000\u0002<" +
+              "\u0000\u0108\u0001\u0000\u0001\u0388\u0108\u0000\u0000\u0000\u0001<\u0000\u0002<" +
               "\u0000\u0003<\u0000\u0004<\u0000\u0005<\u0000\u0006<\u0000\u0007<\u0000\b<\u0000" +
               "\t<\u0000\n<\u0000\u000b<\u0000\f<\u0000\r<\u0000\u000e<\u0000\u000f<\u0000\u0010" +
               "<\u0000\u0011<\u0000\u0012<\u0000\u0013<\u0000\u0014<\u0000\u0015<\u0000\u0016<\u0000" +
@@ -26155,32 +26862,33 @@ public  final class Envelope extends
               "I<\u0000J<\u0000K<\u0000L<\u0000M<\u0000N<\u0000O<\u0000P<\u0000Q<\u0000R<\u0000" +
               "S<\u0000T<\u0000U<\u0000Z<\u0000[<\u0000\\<\u0000]<\u0000^<\u0000_<\u0000`<\u0000" +
               "a<\u0000b<\u0000c<\u0000d<\u0000e<\u0000f<\u0000g<\u0000h<\u0000i<\u0000j<\u0000" +
-              "k<\u0000n<\u0000x<\u0000y<\u0000z<\u0000{<\u0000|<\u0000}<\u0000~<\u0000<\u0000" +
-              "\u0080<\u0000\u0081<\u0000\u0082<\u0000\u0083<\u0000\u0084<\u0000\u0085<\u0000\u0086" +
-              "<\u0000\u0087<\u0000\u0088<\u0000\u008c<\u0000\u008d<\u0000\u0098<\u0000\u0099<\u0000" +
-              "\u009a<\u0000\u009b<\u0000\u009c<\u0000\u00c8<\u0000\u00c9<\u0000\u00ca<\u0000\u00dc" +
-              "<\u0000\u00dd<\u0000\u00de<\u0000\u00df<\u0000\u00e0<\u0000\u00e1<\u0000\u00e2<\u0000" +
-              "\u00f0<\u0000\u00f1<\u0000\u00f2<\u0000\u0104<\u0000\u0105<\u0000\u0106<\u0000\u0107" +
-              "<\u0000\u0108<\u0000\u0109<\u0000\u010a<\u0000\u010b<\u0000\u0122<\u0000\u0123<\u0000" +
-              "\u0154<\u0000\u0155<\u0000\u0156<\u0000\u0157<\u0000\u0158<\u0000\u015e<\u0000\u015f" +
-              "<\u0000\u0160<\u0000\u0161<\u0000\u0162<\u0000\u0179<\u0000\u017c<\u0000\u017d<\u0000" +
-              "\u017e<\u0000\u017f<\u0000\u0192<\u0000\u0193<\u0000\u0194<\u0000\u0195<\u0000\u0196" +
-              "<\u0000\u0197<\u0000\u0198<\u0000\u0199<\u0000\u019a<\u0000\u019b<\u0000\u019c<\u0000" +
-              "\u019d<\u0000\u019e<\u0000\u019f<\u0000\u01a0<\u0000\u01a1<\u0000\u01a2<\u0000\u01c2" +
-              "<\u0000\u01c3<\u0000\u01c4<\u0000\u01d6<\u0000\u01d7<\u0000\u01d8<\u0000\u01d9<\u0000" +
-              "\u026c<\u0000\u026d<\u0000\u026e<\u0000\u026f<\u0000\u0270<\u0000\u0271<\u0000\u0272" +
-              "<\u0000\u0273<\u0000\u0274<\u0000\u0275<\u0000\u0276<\u0000\u0277<\u0000\u0280<\u0000" +
-              "\u0281<\u0000\u0282<\u0000\u0283<\u0000\u0284<\u0000\u0285<\u0000\u0286<\u0000\u0287" +
-              "<\u0000\u0288<\u0000\u0289<\u0000\u028a<\u0000\u028b<\u0000\u028c<\u0000\u028d<\u0000" +
-              "\u028e<\u0000\u028f<\u0000\u0290<\u0000\u0291<\u0000\u0292<\u0000\u02a8<\u0000\u02a9" +
-              "<\u0000\u02aa<\u0000\u02ab<\u0000\u02ac<\u0000\u02b2<\u0000\u02b3<\u0000\u02c6<\u0000" +
-              "\u02cb<\u0000\u02cc<\u0000\u02da<\u0000\u02db<\u0000\u02e4<\u0000\u02e5<\u0000\u0320" +
-              "<\u0000\u0321<\u0000\u0322<\u0000\u0323<\u0000\u0324<\u0000\u0325<\u0000\u0326<\u0000" +
-              "\u0327<\u0000\u0328<\u0000\u0329<\u0000\u032a<\u0000\u032b<\u0000\u032c<\u0000\u032d" +
-              "<\u0000\u032e<\u0000\u032f<\u0000\u0330<\u0000\u0331<\u0000\u0332<\u0000\u0333<\u0000" +
-              "\u0334<\u0000\u0335<\u0000\u0336<\u0000\u0337<\u0000\u0338<\u0000\u0339<\u0000\u033a" +
-              "<\u0000\u033b<\u0000\u033c<\u0000\u033d<\u0000\u033e<\u0000\u033f<\u0000\u0340<\u0000" +
-              "\u0341<\u0000\u0342<\u0000\u0343<\u0000\u0344<\u0000";
+              "k<\u0000l<\u0000m<\u0000n<\u0000x<\u0000y<\u0000z<\u0000{<\u0000|<\u0000}<\u0000" +
+              "~<\u0000<\u0000\u0080<\u0000\u0081<\u0000\u0082<\u0000\u0083<\u0000\u0084<\u0000" +
+              "\u0085<\u0000\u0086<\u0000\u0087<\u0000\u0088<\u0000\u008c<\u0000\u008d<\u0000\u0098" +
+              "<\u0000\u0099<\u0000\u009a<\u0000\u009b<\u0000\u009c<\u0000\u00c8<\u0000\u00c9<\u0000" +
+              "\u00ca<\u0000\u00dc<\u0000\u00dd<\u0000\u00de<\u0000\u00df<\u0000\u00e0<\u0000\u00e1" +
+              "<\u0000\u00e2<\u0000\u00f0<\u0000\u00f1<\u0000\u00f2<\u0000\u0104<\u0000\u0105<\u0000" +
+              "\u0106<\u0000\u0107<\u0000\u0108<\u0000\u0109<\u0000\u010a<\u0000\u010b<\u0000\u0122" +
+              "<\u0000\u0123<\u0000\u0154<\u0000\u0155<\u0000\u0156<\u0000\u0157<\u0000\u0158<\u0000" +
+              "\u015e<\u0000\u015f<\u0000\u0160<\u0000\u0161<\u0000\u0162<\u0000\u0179<\u0000\u017c" +
+              "<\u0000\u017d<\u0000\u017e<\u0000\u017f<\u0000\u0192<\u0000\u0193<\u0000\u0194<\u0000" +
+              "\u0195<\u0000\u0196<\u0000\u0197<\u0000\u0198<\u0000\u0199<\u0000\u019a<\u0000\u019b" +
+              "<\u0000\u019c<\u0000\u019d<\u0000\u019e<\u0000\u019f<\u0000\u01a0<\u0000\u01a1<\u0000" +
+              "\u01a2<\u0000\u01c2<\u0000\u01c3<\u0000\u01c4<\u0000\u01d6<\u0000\u01d7<\u0000\u01d8" +
+              "<\u0000\u01d9<\u0000\u026c<\u0000\u026d<\u0000\u026e<\u0000\u026f<\u0000\u0270<\u0000" +
+              "\u0271<\u0000\u0272<\u0000\u0273<\u0000\u0274<\u0000\u0275<\u0000\u0276<\u0000\u0277" +
+              "<\u0000\u0280<\u0000\u0281<\u0000\u0282<\u0000\u0283<\u0000\u0284<\u0000\u0285<\u0000" +
+              "\u0286<\u0000\u0287<\u0000\u0288<\u0000\u0289<\u0000\u028a<\u0000\u028b<\u0000\u028c" +
+              "<\u0000\u028d<\u0000\u028e<\u0000\u028f<\u0000\u0290<\u0000\u0291<\u0000\u0292<\u0000" +
+              "\u02a8<\u0000\u02a9<\u0000\u02aa<\u0000\u02ab<\u0000\u02ac<\u0000\u02b2<\u0000\u02b3" +
+              "<\u0000\u02c6<\u0000\u02cb<\u0000\u02cc<\u0000\u02da<\u0000\u02db<\u0000\u02e4<\u0000" +
+              "\u02e5<\u0000\u0320<\u0000\u0321<\u0000\u0322<\u0000\u0323<\u0000\u0324<\u0000\u0325" +
+              "<\u0000\u0326<\u0000\u0327<\u0000\u0328<\u0000\u0329<\u0000\u032a<\u0000\u032b<\u0000" +
+              "\u032c<\u0000\u032d<\u0000\u032e<\u0000\u032f<\u0000\u0330<\u0000\u0331<\u0000\u0332" +
+              "<\u0000\u0333<\u0000\u0334<\u0000\u0335<\u0000\u0336<\u0000\u0337<\u0000\u0338<\u0000" +
+              "\u0339<\u0000\u033a<\u0000\u033b<\u0000\u033c<\u0000\u033d<\u0000\u033e<\u0000\u033f" +
+              "<\u0000\u0340<\u0000\u0341<\u0000\u0342<\u0000\u0343<\u0000\u0344<\u0000\u0384<\u0000" +
+              "\u0385<\u0000\u0386<\u0000\u0387<\u0000\u0388<\u0000";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

@@ -73,6 +73,9 @@
 //! - The host's key map touches come from the agent alone ([`Router::key_map_touch`]) and go
 //!   to the daemon's key map touchscreen ([`Router::on_key_map_touches`]), a device of its own.
 //!   When the host goes away, or the agent does, every key map touch still down is called off.
+//! - The host's mouse comes from the agent alone as well ([`Router::mouse`]) and goes to the
+//!   guest's mouse ([`Router::on_guest_mouse`]). When the host goes away, or the agent does,
+//!   every button still down is released.
 //! - The diagnostics the agent gathers go to the log port ([`Router::divert_diagnostics`]),
 //!   never on the control channel, and only the agent may send them. The guest's log is the
 //!   daemon's own to send; no client may.
@@ -98,6 +101,7 @@ use crate::arm_translation::ArmTranslation;
 use crate::data_disk::DataDisk;
 use crate::gamepad::GamepadDevices;
 use crate::gapps::Gapps;
+use crate::guest_mouse::{GuestMouse, MouseCall, MouseError};
 use crate::key_map_touch::{KeyMapTouchscreen, TouchAction};
 
 /// The agent's package, which is the name of its process.
@@ -179,11 +183,41 @@ pub enum Delivery {
 pub trait Listener: Send + Sync {
     fn deliver(&self, frame: &[u8]) -> Delivery;
 
+    /// Like [`Listener::deliver`], but returns only once the listener has the frame, so no
+    /// frame given this way waits in its queue behind another. It may block: the router calls
+    /// it without its state locked.
+    fn deliver_waiting(&self, frame: &[u8]) -> Delivery {
+        self.deliver(frame)
+    }
+
     /// Tells the listener that the system property `name` holds `value` now. Only the agent's
     /// listener is called. One that cannot be told does not take it.
     fn property(&self, _name: &str, _value: &str) -> Delivery {
         Delivery::Failed
     }
+}
+
+/// Whether a message from the host is the agent's alone and may carry a piece of something large
+/// (an APK, a file, a clip, a backup, speech), or belongs in order with those pieces.
+///
+/// A process takes one-way calls in half of its 1 MiB binder buffer, beside what the rest of
+/// Android sends it, and one that does not fit is lost. The pieces of an APK were: one went
+/// missing on the way to a busy agent, which then gave the install up. So these wait until the
+/// agent has each, and are not copied to the HALs, which do nothing with them.
+fn waits_for_agent(body: &Body) -> bool {
+    matches!(
+        body,
+        Body::InstallApk(_)
+            | Body::ApkChunk(_)
+            | Body::CancelInstall(_)
+            | Body::OpenFile(_)
+            | Body::FileChunk(_)
+            | Body::ClipboardText(_)
+            | Body::ClipboardImage(_)
+            | Body::BackupFetchData(_)
+            | Body::SpeechAudio(_)
+            | Body::SpeechDone(_)
+    )
 }
 
 /// Why a frame a guest client sent was not passed on.
@@ -193,12 +227,17 @@ pub enum SendError {
     Malformed(String),
     /// It is a message only the daemon itself may send, or carries no message at all.
     NotAllowed(String),
+    /// A move of the guest's mouse to a place, before the pointer's place is known: the caller
+    /// reads the place from the framework, gives it, and moves again.
+    Unplaced(String),
 }
 
 impl std::fmt::Display for SendError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SendError::Malformed(why) | SendError::NotAllowed(why) => f.write_str(why),
+            SendError::Malformed(why) | SendError::NotAllowed(why) | SendError::Unplaced(why) => {
+                f.write_str(why)
+            }
         }
     }
 }
@@ -460,6 +499,8 @@ pub struct Router {
     gamepads: Option<Arc<GamepadDevices>>,
     /// The touchscreen the host's key map touches on.
     key_map_touches: Option<Arc<KeyMapTouchscreen>>,
+    /// The guest's mouse, which the host's mouse moves.
+    guest_mouse: Option<Arc<GuestMouse>>,
     /// Hands the host's room to /data, and says how /data stands.
     data_disk: Option<Arc<DataDisk>>,
     /// Drives the kernel's su guard for the host's root elevation config.
@@ -572,6 +613,7 @@ impl Router {
             dax_share: None,
             gamepads: None,
             key_map_touches: None,
+            guest_mouse: None,
             data_disk: None,
             root_elevation: None,
             su_relay: None,
@@ -866,10 +908,54 @@ impl Router {
             .map_err(SendError::NotAllowed)
     }
 
-    /// The host went away: no window it showed lifts the key map's touches any more.
+    /// Puts the host's mouse, which the agent passes on, on `mouse`. Without one the agent is
+    /// refused.
+    pub fn on_guest_mouse(mut self, mouse: Option<Arc<GuestMouse>>) -> Router {
+        self.guest_mouse = mouse;
+        self
+    }
+
+    /// The agent passes on the host's mouse: `kind` 0 moves the pointer to (`x`, `y`), pixels of
+    /// the display, 1 says the pointer is there, 2 moves it by (`x`, `y`) under pointer capture;
+    /// `buttons` are the buttons down after it, in Android's numbering, and `wheel` and `hwheel`
+    /// the wheels' turn in 120ths of a notch. Only the agent may.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mouse(
+        &self,
+        sender: Peer,
+        kind: i32,
+        x: f32,
+        y: f32,
+        buttons: i32,
+        wheel: i32,
+        hwheel: i32,
+    ) -> Result<(), SendError> {
+        (self.agent_check)(sender).map_err(|why| {
+            SendError::NotAllowed(format!("only the agent passes on the mouse: {why}"))
+        })?;
+        let call = MouseCall::from_call(kind, x, y).ok_or_else(|| {
+            SendError::Malformed(format!("{kind} at ({x}, {y}) is not a mouse call"))
+        })?;
+        let mouse = self
+            .guest_mouse
+            .as_ref()
+            .ok_or_else(|| SendError::NotAllowed("this guest has no mouse".to_string()))?;
+        mouse
+            .report(call, buttons, wheel, hwheel)
+            .map_err(|error| match error {
+                MouseError::Unplaced => SendError::Unplaced(error.to_string()),
+                MouseError::Device(why) => SendError::NotAllowed(why),
+            })
+    }
+
+    /// The host went away: no window it showed lifts the key map's touches or releases the
+    /// mouse's buttons any more.
     pub fn host_lost(&self) {
         if let Some(touchscreen) = &self.key_map_touches {
             touchscreen.host_lost();
+        }
+        if let Some(mouse) = &self.guest_mouse {
+            mouse.release_all("lost the host");
         }
     }
 
@@ -1112,6 +1198,10 @@ impl Router {
             if let Some(touchscreen) = &self.key_map_touches {
                 touchscreen.cancel_all("the agent is gone");
             }
+            // So are the mouse buttons it held, and the pointer's place it gave.
+            if let Some(mouse) = &self.guest_mouse {
+                mouse.agent_gone();
+            }
             // The shutdown it had begun may have died with the framework, as when the zygote
             // restarts. One that got as far as init goes on unchanged.
             if state.powering_off {
@@ -1280,6 +1370,9 @@ impl Router {
             }
             state.tasks_shown_frame = Some(frame.to_vec());
         }
+        if body.as_ref().is_some_and(waits_for_agent) && self.hand_to_agent(frame) {
+            return;
+        }
         let mut state = self.lock();
         match body {
             // The agent settles a task's insets when the task starts, and it starts after the
@@ -1323,6 +1416,36 @@ impl Router {
         }
         state.deliver(frame, None);
         self.tell_host_of_departures(&mut state);
+    }
+
+    /// Hands `frame` to the agent alone and returns once it has it. False when no agent is
+    /// connected. The host's frames come from one thread, so they stay in order.
+    fn hand_to_agent(&self, frame: &[u8]) -> bool {
+        let agent: Vec<_> = {
+            let state = self.lock();
+            let Some(agent) = state.agent else {
+                return false;
+            };
+            state
+                .listeners
+                .iter()
+                .filter(|s| s.peer == agent)
+                .map(|s| (s.id, Arc::clone(&s.listener)))
+                .collect()
+        };
+        for (id, listener) in agent {
+            match listener.deliver_waiting(frame) {
+                Delivery::Delivered => {}
+                Delivery::Gone => {
+                    self.remove(id);
+                }
+                Delivery::Failed => eprintln!(
+                    "dsa-channeld: the agent did not take a message of {} bytes from the host",
+                    frame.len()
+                ),
+            }
+        }
+        true
     }
 
     /// The host stops Android: the agent has it shut down, which lets apps and the system's

@@ -50,7 +50,9 @@
 //! An icon drawn with nothing behind it can vanish into a band of its own colour, as a white
 //! logo on a white title bar. Core reads the icon once at each size, and for the band the
 //! window draws over it tells whether the icon's picture stands out; when it does not, the
-//! icon is drawn on a borderless pale plate at its own size ([`caption_icon::TitleIcon`]).
+//! adaptive icon is drawn whole, its own background layer under its foreground as Android
+//! composed it, and an icon without a background of its own on a borderless pale plate at its
+//! own size ([`caption_icon::TitleIcon`]).
 //!
 //! An app that draws nothing behind the band (an old theme draws no system bar background)
 //! would leave it black. The presenter samples the band and the row under it from the app's
@@ -192,6 +194,7 @@ pub(super) unsafe fn palette(tone: CaptionTone) -> CaptionPalette {
         glyph: system_color(COLOR_BTNTEXT),
         glyph_highlighted: highlight_text,
         glyph_inactive: system_color(COLOR_GRAYTEXT),
+        button_inactive: system_color(COLOR_GRAYTEXT),
         hover: highlight,
         pressed: highlight,
         close_hover: highlight,
@@ -557,31 +560,45 @@ type Drawn = (
     bool,
     Option<BackButton>,
     Option<IconLook>,
+    Option<dsa_host_core::key_map_hud::CaptionKeyMap>,
 );
 
-/// The app's icon `side` pixels square, as a title bar draws it: the adaptive icon's logo
-/// alone when there is one, else the whole icon. It is the one the window manager sent since
-/// the program started, else the adaptive icon's foreground the program carries, else the
-/// program's own icon `icon_id`. The whole icon is read only when there is no logo.
-pub(super) fn title_icon(icon_id: usize, side: u32) -> Option<Vec<u8>> {
+/// The hit test code of the title bar's key map cells: a press there is the window's, and
+/// neither moves it nor reaches the app.
+const HT_KEY_MAP: u32 = windows_sys::Win32::UI::WindowsAndMessaging::HTOBJECT;
+
+/// The app's icon `side` pixels square, as a title bar draws it: an adaptive icon's logo
+/// alone with the whole icon (its own background layer under the foreground, as Android
+/// composed it) for a band the logo would vanish into, else the whole icon alone. It is the
+/// one the window manager sent since the program started, else the adaptive icon's foreground
+/// the program carries with the program's own icon `icon_id`, else that icon alone.
+pub(super) fn title_icon(icon_id: usize, side: u32) -> Option<TitleIcon> {
+    let program_icon = || {
+        super::splash::icon_pixels(icon_id, side)
+            .filter(|(_, size)| *size == (side, side))
+            .map(|(pixels, _)| pixels)
+    };
     if let Some(live) = super::live_icon::current() {
+        let whole = super::live_icon::premultiplied(&live.icon_png, side);
         let logo = (!live.caption_icon_png.is_empty())
             .then(|| super::live_icon::caption_logo(&live.caption_icon_png, side))
             .flatten();
-        let icon = logo.or_else(|| super::live_icon::premultiplied(&live.icon_png, side));
+        let icon = match logo {
+            Some(logo) => TitleIcon::adaptive(logo, whole, side),
+            None => whole.and_then(|whole| TitleIcon::new(whole, side)),
+        };
         if icon.is_some() {
             return icon;
         }
     }
-    super::splash::caption_icon_pixels(side).or_else(|| {
-        super::splash::icon_pixels(icon_id, side)
-            .filter(|(_, size)| *size == (side, side))
-            .map(|(pixels, _)| pixels)
-    })
+    match super::splash::caption_icon_pixels(side) {
+        Some(logo) => TitleIcon::adaptive(logo, program_icon(), side),
+        None => program_icon().and_then(|icon| TitleIcon::new(icon, side)),
+    }
 }
 
-/// The title bar's icon at one side, read once for each side: the adaptive icon's logo alone,
-/// else the whole icon; `icon` is `None` when there is neither.
+/// The title bar's icon at one side, read once for each side: the adaptive icon's logo with
+/// its whole icon, else the whole icon; `icon` is `None` when there is neither.
 struct IconPixels {
     side: u32,
     icon: Option<TitleIcon>,
@@ -786,6 +803,20 @@ impl CaptionWindow {
     /// Whether the title bar may be drawn now (`true`), or waits while the window hides it
     /// (`false`): every paint asked for meanwhile draws nothing, and the next one after it
     /// comes back draws it whole.
+    /// The title bar's height over the top of the client area now; 0 while the window hides
+    /// it.
+    ///
+    /// # Safety
+    ///
+    /// `hwnd` is this window, a live window of the calling thread.
+    pub unsafe fn bar_height(&self, hwnd: HWND) -> u32 {
+        if self.on_screen.get() {
+            self.layout(hwnd).height
+        } else {
+            0
+        }
+    }
+
     pub fn set_on_screen(&self, on_screen: bool) {
         if self.on_screen.replace(on_screen) != on_screen {
             self.drawn.replace(None);
@@ -1016,7 +1047,7 @@ impl CaptionWindow {
     }
 
     /// How the title bar's icon, `side` pixels square, is drawn over the band now: as it is
-    /// while its picture stands out against the band, else on a borderless plate
+    /// while its picture stands out against the band, else whole or on a borderless plate
     /// ([`TitleIcon::look`]). The icon is read once for each side, and the look for a band is
     /// two searches in what was read then.
     fn choose_icon_look(&self, side: u32, palette: &CaptionPalette) -> Option<IconLook> {
@@ -1050,7 +1081,7 @@ impl CaptionWindow {
     /// one, else the whole icon, from the ones the window manager sent since the program
     /// started, else from the ones the program carries.
     fn read_icon(&self, side: u32) -> IconPixels {
-        let icon = title_icon(self.icon_id, side).and_then(|pixels| TitleIcon::new(pixels, side));
+        let icon = title_icon(self.icon_id, side);
         IconPixels { side, icon }
     }
 
@@ -1141,6 +1172,18 @@ impl CaptionWindow {
         } else {
             None
         };
+        // The app's key map shows its cells left of the buttons while the band has room.
+        // An app that draws its own title bar has the band, and no cells go over it.
+        let key_map = if self.app_drawn.get() {
+            None
+        } else {
+            let look = dsa_host_core::key_map_hud::TitleBarLook::of(
+                self.shown(),
+                self.active.get(),
+                self.fill(),
+            );
+            super::key_mapping::caption_cells(hwnd as isize, &layout, dpi, &look)
+        };
         let now = Some((
             layout,
             state,
@@ -1151,6 +1194,7 @@ impl CaptionWindow {
             self.app_drawn.get(),
             self.back_button(),
             look,
+            key_map.as_ref().map(|(shown, _, _)| shown.clone()),
         ));
         if *self.drawn.borrow() == now {
             return;
@@ -1190,7 +1234,18 @@ impl CaptionWindow {
         };
         let slot = buttons_slot(&layout, highest.max(dpi), self.slot.get());
         self.slot.set(slot);
-        let image = paint_caption_image(&layout, dpi, &palette, &state, &content, slot);
+        let mut image = paint_caption_image(&layout, dpi, &palette, &state, &content, slot);
+        if let Some((_, cover, cells)) = &key_map {
+            let (width, height) = image.pieces.size();
+            dsa_host_core::key_map_hud::cells_onto_band(
+                &mut image.pixels,
+                width,
+                image.pieces.band_start(),
+                height,
+                *cover,
+                cells,
+            );
+        }
         if presenter
             .show_caption(image, layout.width, self.full_screen.get())
             .is_ok()
@@ -1272,9 +1327,23 @@ impl CaptionWindow {
                     y: ((lparam >> 16) & 0xffff) as i16 as i32,
                 };
                 ScreenToClient(hwnd, &mut point);
+                let layout = self.layout(hwnd);
+                let dpi = GetDpiForWindow(hwnd).max(96);
+                if !self.app_drawn.get()
+                    && super::key_mapping::caption_cell_at(
+                        hwnd as isize,
+                        &layout,
+                        dpi,
+                        point.x,
+                        point.y,
+                    )
+                    .is_some()
+                {
+                    return Some(HT_KEY_MAP as LRESULT);
+                }
                 let interactive = self.interactive.borrow();
                 let mode = self.mode(&interactive);
-                Some(hit_code(&self.layout(hwnd), point.x, point.y, &mode) as LRESULT)
+                Some(hit_code(&layout, point.x, point.y, &mode) as LRESULT)
             }
             WM_NCMOUSEMOVE => {
                 if !self.tracking.get() {
@@ -1310,6 +1379,26 @@ impl CaptionWindow {
                     self.paint(hwnd, presenter);
                 }
                 Some(DefWindowProcW(hwnd, message, wparam, lparam))
+            }
+            // The key map cells act on the release, as the buttons do.
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if wparam as u32 == HT_KEY_MAP => Some(0),
+            WM_NCLBUTTONUP if wparam as u32 == HT_KEY_MAP => {
+                let mut point = POINT {
+                    x: (lparam & 0xffff) as i16 as i32,
+                    y: ((lparam >> 16) & 0xffff) as i16 as i32,
+                };
+                ScreenToClient(hwnd, &mut point);
+                let dpi = GetDpiForWindow(hwnd).max(96);
+                if let Some(cell) = super::key_mapping::caption_cell_at(
+                    hwnd as isize,
+                    &self.layout(hwnd),
+                    dpi,
+                    point.x,
+                    point.y,
+                ) {
+                    super::key_mapping::caption_click(hwnd as isize, cell);
+                }
+                Some(0)
             }
             WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if wparam as u32 == HT_BACK => {
                 self.press_back();

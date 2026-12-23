@@ -1271,6 +1271,13 @@ impl UserAndroid for UpdatingAndroid {
     fn watch_tasks(&self) -> Option<TaskWatch> {
         UserAndroid::watch_tasks(&*self.session)
     }
+    fn keep_installed(
+        &self,
+        kept: crate::session::KeptApps,
+        keeper: crate::session::InstalledKeeper,
+    ) {
+        UserAndroid::keep_installed(&*self.session, kept, keeper)
+    }
     fn window_manager_watching(&self, watching: bool) {
         UserAndroid::window_manager_watching(&*self.session, watching)
     }
@@ -1676,6 +1683,12 @@ impl UserAndroid for UpdatingAndroid {
     }
     fn forget_keymint_root_key(&self) {
         UserAndroid::forget_keymint_root_key(&*self.session)
+    }
+    fn export_keys(&self) -> Result<Vec<u8>, String> {
+        UserAndroid::export_keys(&*self.session)
+    }
+    fn import_keys(&self, recovery_key: &str, data: &[u8]) -> Result<(), String> {
+        UserAndroid::import_keys(&*self.session, recovery_key, data)
     }
     fn serve_language(&self) -> Option<crate::language::relay::Served> {
         UserAndroid::serve_language(&*self.session)

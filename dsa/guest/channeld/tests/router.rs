@@ -9,9 +9,9 @@ use dsa_guest_channeld::router::{
 };
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
-    AgentConnected, AppInfo, AuthProof, BluetoothGattValue, BluetoothUse, CaptionCompat, CloseTask,
-    DisplaySize, Envelope, GuestBoot, Hello, LaunchApp, LocationRequest, PowerHint, PowerHintKind,
-    PowerState, Rect, TaskFrames, TaskRemoved, TaskUpdated, TasksShown,
+    AgentConnected, ApkChunk, AppInfo, AuthProof, BluetoothGattValue, BluetoothUse, CaptionCompat,
+    CloseTask, DisplaySize, Envelope, GuestBoot, Hello, LaunchApp, LocationRequest, PowerHint,
+    PowerHintKind, PowerState, Rect, TaskFrames, TaskRemoved, TaskUpdated, TasksShown,
 };
 
 /// A client's callback that keeps what it is given, and can be made to die.
@@ -292,6 +292,64 @@ fn fr3_a_listener_that_missed_a_frame_keeps_its_subscription() {
     router.subscribe(AGENT, Arc::new(Busy));
     router.from_host(&frame(Body::CloseTask(CloseTask { task_id: 7 })));
     assert_eq!(router.listener_count(), 1);
+}
+
+/// A client whose one-way queue is full: it takes only the frames the router waits for.
+#[derive(Default)]
+struct Full {
+    waited: Mutex<Vec<Vec<u8>>>,
+    dead: AtomicBool,
+}
+
+impl Listener for Full {
+    fn deliver(&self, _: &[u8]) -> Delivery {
+        Delivery::Failed
+    }
+    fn deliver_waiting(&self, frame: &[u8]) -> Delivery {
+        if self.dead.load(Ordering::Relaxed) {
+            return Delivery::Gone;
+        }
+        self.waited.lock().unwrap().push(frame.to_vec());
+        Delivery::Delivered
+    }
+}
+
+#[test]
+fn fr11_every_piece_of_an_apk_reaches_an_agent_whose_queue_is_full_and_no_one_else() {
+    // The image test: one 128 KiB piece of a 46 MB APK did not fit the agent's binder buffer,
+    // was dropped, and the agent gave the install up ("a piece of the APK arrived out of order").
+    let (router, host) = router();
+    let agent = Arc::new(Full::default());
+    let composer = Arc::new(Recorder::default());
+    router.subscribe(AGENT, agent.clone());
+    router.subscribe(COMPOSER, composer.clone());
+    router
+        .from_guest(
+            AGENT,
+            frame(Body::AgentConnected(AgentConnected::default())),
+        )
+        .unwrap();
+    let pieces: Vec<_> = (0..8u64)
+        .map(|n| {
+            frame(Body::ApkChunk(ApkChunk {
+                transfer_id: 1,
+                offset: n * 128 * 1024,
+                data: vec![n as u8; 128 * 1024],
+            }))
+        })
+        .collect();
+    for piece in &pieces {
+        router.from_host(piece);
+    }
+    assert_eq!(*agent.waited.lock().unwrap(), pieces);
+    assert!(composer.frames().is_empty(), "the HALs take no APK");
+
+    // An agent that died is noticed here too, and the host is told.
+    while host.try_recv().is_ok() {}
+    agent.dead.store(true, Ordering::Relaxed);
+    router.from_host(&pieces[0]);
+    assert!(!router.agent_connected());
+    assert!(host.try_recv().is_ok());
 }
 
 #[test]
@@ -1522,4 +1580,57 @@ fn fr26_the_bluetooth_hal_is_told_by_its_domain() {
     assert!(bluetooth_hal_caller(Some("u:r:hal_bluetooth_default_exec:s0")).is_err());
     assert!(bluetooth_hal_caller(Some("u:object_r:hal_bluetooth_default:s0")).is_err());
     assert!(bluetooth_hal_caller(None).is_err());
+}
+
+/// The guest's mouse, keeping every report it is given.
+struct MouseRecorder(Arc<Mutex<Vec<Vec<dsa_guest_channeld::gamepad::InputEvent>>>>);
+
+impl dsa_guest_channeld::guest_mouse::MouseDevice for MouseRecorder {
+    fn write(&mut self, events: &[dsa_guest_channeld::gamepad::InputEvent]) -> Result<(), String> {
+        self.0.lock().unwrap().push(events.to_vec());
+        Ok(())
+    }
+}
+
+#[test]
+fn fr5_the_agent_alone_moves_the_guests_mouse_and_its_buttons_go_up_with_the_host_or_the_agent() {
+    use dsa_guest_channeld::guest_mouse::{GuestMouse, BTN_LEFT};
+    let (router, _host) = router();
+    let written = Arc::new(Mutex::new(Vec::new()));
+    let mouse = Arc::new(GuestMouse::new(Box::new(MouseRecorder(written.clone()))));
+    let router = router.on_guest_mouse(Some(mouse.clone()));
+    let agent = Arc::new(Recorder::default());
+    let id = router.subscribe(AGENT, agent);
+    router.from_guest(AGENT, agent_connected()).unwrap();
+
+    // Only the agent, and a move to a place waits for the pointer's place.
+    assert!(matches!(
+        router.mouse(COMPOSER, 1, 0.0, 0.0, 0, 0, 0),
+        Err(SendError::NotAllowed(_))
+    ));
+    assert!(matches!(
+        router.mouse(AGENT, 0, 5.0, 5.0, 1, 0, 0),
+        Err(SendError::Unplaced(_))
+    ));
+    assert!(matches!(
+        router.mouse(AGENT, 7, 5.0, 5.0, 0, 0, 0),
+        Err(SendError::Malformed(_))
+    ));
+    router.mouse(AGENT, 1, 4.0, 4.0, 0, 0, 0).unwrap();
+    router.mouse(AGENT, 0, 5.0, 5.0, 1, 0, 0).unwrap();
+    assert_eq!(mouse.buttons(), 1);
+
+    // The host goes away: the button goes up.
+    router.host_lost();
+    assert_eq!(mouse.buttons(), 0);
+    let release = written.lock().unwrap().last().unwrap().clone();
+    assert_eq!(release[0].code, BTN_LEFT);
+    assert_eq!(release[0].value, 0);
+
+    // The agent goes away: its button goes up and the place it gave is forgotten.
+    router.host_connected();
+    router.mouse(AGENT, 0, 6.0, 5.0, 1, 0, 0).unwrap();
+    assert!(router.remove(id));
+    assert_eq!(mouse.buttons(), 0);
+    assert_eq!(mouse.place(), None);
 }

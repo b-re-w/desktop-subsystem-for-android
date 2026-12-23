@@ -1272,6 +1272,13 @@ impl UserAndroid for WithProgramStatus {
     fn watch_tasks(&self) -> Option<TaskWatch> {
         self.android.watch_tasks()
     }
+    fn keep_installed(
+        &self,
+        kept: crate::session::KeptApps,
+        keeper: crate::session::InstalledKeeper,
+    ) {
+        self.android.keep_installed(kept, keeper)
+    }
     fn window_manager_watching(&self, watching: bool) {
         self.android.window_manager_watching(watching)
     }
@@ -1534,6 +1541,12 @@ impl UserAndroid for WithProgramStatus {
     }
     fn forget_keymint_root_key(&self) {
         UserAndroid::forget_keymint_root_key(&*self.android)
+    }
+    fn export_keys(&self) -> Result<Vec<u8>, String> {
+        UserAndroid::export_keys(&*self.android)
+    }
+    fn import_keys(&self, recovery_key: &str, data: &[u8]) -> Result<(), String> {
+        UserAndroid::import_keys(&*self.android, recovery_key, data)
     }
     fn serve_language(&self) -> Option<crate::language::relay::Served> {
         UserAndroid::serve_language(&*self.android)

@@ -287,6 +287,12 @@ class Agent(
     /** The framework's pointer capture: which window holds it, and ending it for the host. */
     pointerCaptureWindows: io.github.thisisthepy.dsa.agent.input.PointerCaptureWindows =
         io.github.thisisthepy.dsa.agent.input.PointerCaptureWindows.NONE,
+    /** Where the framework's mouse pointer is, which the guest's mouse starts from. */
+    cursorPosition: io.github.thisisthepy.dsa.agent.input.CursorPosition =
+        io.github.thisisthepy.dsa.agent.input.CursorPosition { null },
+    /** User 0's lock, which follows the host's sign-in ([HostLock]). */
+    lockSettings: io.github.thisisthepy.dsa.agent.lock.LockCalls =
+        io.github.thisisthepy.dsa.agent.lock.LockCalls.NONE,
 ) {
     private val network = NetworkSetup(wifi, log, privateDns)
     private val channel = ChannelClient(
@@ -318,6 +324,11 @@ class Agent(
         ownPackage,
         apps,
         givenDensity = { window -> overlayDensity.given(window) },
+        // A system dialog about an app goes over the app's task the user last worked in.
+        taskOf = { packageName ->
+            reporter.focusedTask()?.takeIf { reporter.reportedPackage(it) == packageName }
+                ?: reporter.reported.firstOrNull { reporter.reportedPackage(it) == packageName }
+        },
     ) { frame ->
         channel.send(frame)
     }
@@ -343,10 +354,32 @@ class Agent(
         display.width > 0 && display.height > 0 &&
             channel.touch(pointerId, action, x / display.width, y / display.height)
     }
+
+    /**
+     * The display's size for the input thread: read when first needed, and again after the
+     * display says it changed.
+     */
+    @Volatile
+    private var inputDisplaySize: Pair<Int, Int>? = null
+
+    private fun displaySizeForInput(): Pair<Int, Int>? = inputDisplaySize ?: try {
+        windowing.displaySize().takeIf { it.width > 0 && it.height > 0 }?.let { it.width to it.height }
+    } catch (e: Exception) {
+        null
+    }?.also { inputDisplaySize = it }
+
+    /** The control daemon's mouse, which the host's mouse moves, on the input thread. */
+    private val guestMouse = io.github.thisisthepy.dsa.agent.input.GuestMouse(
+        { kind, x, y, buttons, wheel, hwheel -> channel.mouse(kind, x, y, buttons, wheel, hwheel) },
+        cursorPosition,
+        ::displaySizeForInput,
+        log,
+    )
     private val pointer = PointerInput(
         injector,
         { taskId -> taskBounds[taskId] },
         log,
+        guestMouse,
         keyMapTouchscreen,
         inputFrames,
     ) { taskId, keyCode, down ->
@@ -373,9 +406,19 @@ class Agent(
         }
         if (event.action == PointerAction.POINTER_ACTION_DOWN) {
             // The editor a press focuses is in this task's window; text input belongs to the
-            // scheduler's thread.
+            // scheduler's thread. A press in a task's window takes the keys back from a dialog
+            // of the system that had them, so the guest's focus follows the user's window.
             val taskId = event.taskId
-            scheduler.post { text.addressed(taskId) }
+            scheduler.post {
+                // A press in a dialog's own window gives it the keys, as its window becomes the
+                // active one on the host.
+                if (dialogFocus.isDialog(taskId)) {
+                    dialogFocus.focus(taskId)
+                } else if (reporter.isReported(taskId)) {
+                    dialogFocus.release()
+                }
+                text.addressed(taskId)
+            }
         }
         val frames = frameTrace
         if (frames != null && event.action == PointerAction.POINTER_ACTION_UP) {
@@ -383,13 +426,30 @@ class Agent(
             scheduler.post { frames.released(reporter.reportedPackage(event.taskId)) }
         }
     }
+    /**
+     * Which window takes the keys while a dialog of the system is up: the dialog while the user
+     * works in its desktop window, else the task the user works in.
+     */
+    private val dialogFocus = io.github.thisisthepy.dsa.agent.overlays.DialogFocus(
+        dialogWindow = { id -> overlays.dialogWindow(id) },
+        giveKeys = actions::setDialogFocus,
+        focusTask = actions::focusTask,
+    )
+
+    /**
+     * Whether a window has the keys. An app's overlay is never given the focus as a task is:
+     * the window manager gives a focusable overlay the focus itself, and a key for it goes
+     * where the focus is. A dialog of the system has them once it was given them, and a task
+     * while no dialog has them.
+     */
+    private fun hasKeys(id: Int): Boolean =
+        if (overlays.isReported(id) && !dialogFocus.isDialog(id)) true else dialogFocus.holds(id, reporter::reportedFocused)
+
     private val keys = KeyInput(
         injector,
         { id -> reporter.isReported(id) || overlays.isReported(id) },
-        // An overlay is never given the focus as a task is: the window manager gives a
-        // focusable overlay the focus itself, and a key for it goes where the focus is.
-        { id -> reporter.reportedFocused(id) || overlays.isReported(id) },
-        actions::focusTask,
+        ::hasKeys,
+        dialogFocus::focus,
         log,
         // A task the agent has not read yet counts as on its first screen, so a key never
         // takes it back past where it began.
@@ -402,7 +462,7 @@ class Agent(
      * and the host's captured mouse, injected on the input thread.
      */
     private val pointerCapture = io.github.thisisthepy.dsa.agent.input.PointerCapture(
-        injector,
+        guestMouse,
         pointerCaptureWindows,
         focusedTask = reporter::focusedTask,
         tasks = { reporter.reported },
@@ -424,8 +484,8 @@ class Agent(
         injector = injector,
         keys = textKeys,
         isReported = { id -> reporter.isReported(id) || overlays.isReported(id) },
-        isFocused = { id -> reporter.reportedFocused(id) || overlays.isReported(id) },
-        focus = actions::focusTask,
+        isFocused = ::hasKeys,
+        focus = dialogFocus::focus,
         bounds = { id -> reporter.reportedBounds(id) ?: overlays.bounds[id] },
         focusedTask = reporter::focusedTask,
         send = { frame -> channel.send(frame) },
@@ -508,6 +568,12 @@ class Agent(
 
     /** The credential provider's half on the host's side ([HostPasskeys]). */
     val passkeys = HostPasskeys(hostCalls, log)
+
+    /**
+     * Android's lock, which is the host's sign-in, and the check of the user apps ask for,
+     * which is the host's own ([io.github.thisisthepy.dsa.agent.lock.HostLock]).
+     */
+    val hostLock = io.github.thisisthepy.dsa.agent.lock.HostLock(hostCalls, lockSettings, log)
     private val backupRuns = BackupRuns(
         backupManager,
         hostBackup,
@@ -601,7 +667,13 @@ class Agent(
     }
     private val playServices =DesktopPlayServices(componentStates, scheduler, log, clock)
     private val freeform = FreeformSetup(windowing, scheduler, log)
-    private val arranger = TaskArranger(actions, windowing::displaySize, log)
+    // Tasks stay out of the strip the guest's mouse pointer parks in; the area is also what the
+    // host is told is the largest a task can be.
+    private val arranger = TaskArranger(
+        actions,
+        { io.github.thisisthepy.dsa.agent.windowing.TaskArea.of(windowing.displaySize()) },
+        log,
+    )
     private val captions = CaptionInsets(actions, log)
     private val belowTitleBar = BelowTitleBar()
     private val titleBarContract = TitleBarContract()
@@ -798,6 +870,10 @@ class Agent(
     private fun listenToDisplay() {
         try {
             windowing.listenToDisplay {
+                // The mouse's display is read again, and the framework may have moved its
+                // pointer with the display: the daemon is told where it is now.
+                inputDisplaySize = null
+                inputScheduler.post { guestMouse.displayChanged() }
                 scheduler.post {
                     requestRefresh()
                     // After the refresh, which reads the display's new size.
@@ -836,6 +912,7 @@ class Agent(
         val before = overlays.reported
         try {
             overlays.update(lastWindows, arranger.display, overlayWindows.density())
+            dialogFocus.gone()
         } catch (e: Exception) {
             log.warn("reporting the app overlay windows failed", e)
             return
@@ -1094,6 +1171,9 @@ class Agent(
         apkInstaller.connected()
         printer.connected()
         hostCalls.connected()
+        // Android's lock follows the host's sign-in, which opens the user's storage at boot.
+        // The host answers on this thread, so the wait for it runs on a thread of its own.
+        Thread({ hostLock.follow() }, "dsa-host-lock").apply { isDaemon = true }.start()
         installVerification.connected()
         language.connected()
         networkLocation.connected()
@@ -1730,6 +1810,7 @@ class Agent(
         // display's size once it is known.
         try {
             overlays.update(lastWindows, arranger.display, overlayWindows.density())
+            dialogFocus.gone()
         } catch (e: Exception) {
             log.warn("reporting the app overlay windows failed", e)
         }

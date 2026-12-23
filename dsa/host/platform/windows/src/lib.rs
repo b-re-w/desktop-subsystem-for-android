@@ -116,6 +116,8 @@ pub mod dns_resolver;
 #[cfg(windows)]
 pub mod file_share;
 #[cfg(windows)]
+pub mod foreground;
+#[cfg(windows)]
 pub mod graphics_device;
 pub mod graphics_region;
 pub mod guest_performance;
@@ -127,6 +129,8 @@ pub mod hcs;
 #[cfg(windows)]
 pub mod host_certificates;
 pub mod host_config;
+#[cfg(windows)]
+pub mod host_lock;
 pub mod host_memory;
 pub mod host_virtualization;
 #[cfg(windows)]
@@ -153,6 +157,8 @@ pub mod picture_region;
 #[cfg(windows)]
 pub mod pipe;
 pub mod pmem_disk;
+#[cfg(windows)]
+pub mod portable;
 pub mod power;
 pub mod print_section;
 #[cfg(windows)]
@@ -172,16 +178,23 @@ pub mod sensors;
 pub mod service;
 pub mod setup;
 #[cfg(windows)]
+pub mod stack_tray;
+#[cfg(windows)]
 pub mod start_menu;
 #[cfg(windows)]
 pub(crate) mod stop_event;
+pub mod tray_icon;
 pub mod ui_automation;
 pub mod ui_language;
 pub mod uninstall;
 #[cfg(windows)]
+pub mod user_data_folder;
+#[cfg(windows)]
 pub mod user_disk;
 #[cfg(windows)]
 pub mod user_registry;
+#[cfg(windows)]
+pub mod v2_carry;
 pub mod video_decoder;
 pub mod virtualization_fix;
 pub mod vm;

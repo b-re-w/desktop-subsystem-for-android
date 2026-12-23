@@ -335,6 +335,16 @@ SETTINGS_CODE_WITHOUT_REMOVED_APPS = {
         SETTINGS_BRIGHTNESS_DIALOG_STARTS,
     "Lcom/android/settings/display/BrightnessLevelPreference;->onPreferenceClick": SETTINGS_BRIGHTNESS_DIALOG_STARTS,
     "Lcom/android/settings/BrightnessPreference;->onClick": SETTINGS_BRIGHTNESS_DIALOG_STARTS,
+    # The "Screen lock" entry shows the PC's sign-in as the lock and opens nothing: the lock
+    # chooser and the lock's own settings page could only change a lock the framework lets
+    # no one but DSA's agent change. A click is not handled, and the gear is not shown.
+    "Lcom/android/settings/security/ScreenLockPreferenceDetailsUtils;->openChooseLockGenericFragment": (
+        "return false", None),
+    "Lcom/android/settings/security/ScreenLockPreferenceDetailsUtils;->shouldShowGearMenu": (
+        "return false", None),
+    "Lcom/android/settings/security/ScreenLockPreferenceDetailsUtils;->openScreenLockSettings": [
+        ("skip call", "Landroid/content/Context;->startActivity"),
+    ],
 }
 # The Display page's Brightness category, taken out of the compiled page with everything in
 # it: "Brightness level", "Adaptive brightness" and "HDR brightness". On a PC the host owns the
@@ -799,20 +809,14 @@ OPENGLES_VERSION = 0x30002
 # Buffers the app streams to the device (DYNAMIC_DRAW, STREAM_DRAW) and glReadPixels' staging
 # still prefer coherence, and ANGLE has no switch for them.
 #
-# One more switch is not about memory: supportsAndroidNativeFenceSync off. Without a virtio-gpu
-# device or a goldfish sync device, the guest Vulkan driver has no way to make a sync fd the
-# host signals, so vkGetFenceFdKHR and vkGetSemaphoreFdKHR succeed and give back -1. ANGLE
-# offered EGL_ANDROID_native_fence_sync on top of that, and every eglDupNativeFenceFDANDROID
-# returned EGL_NO_NATIVE_FENCE_FD_ANDROID with no error: SurfaceFlinger logged "failed to dup
-# EGL native fence sync: 0x3000" for each frame it composed itself (thousands an hour), and
-# GLConsumer's release fence failed outright. With no fd, RenderEngine waits for the GPU on the
-# CPU before handing the frame on, which is what it does without the extension too, so turning
-# it off changes nothing but the noise; GLConsumer moves to EGL_KHR_fence_sync. Upstream ANGLE
-# turns it off on Lavapipe for the same reason.
+# supportsAndroidNativeFenceSync stays on: the guest driver exports each fence as a sync file that
+# /dev/dsa_sync makes and the host's work signals. Turned off, ANGLE leaves
+# EGL_ANDROID_native_fence_sync out, but an app may use it all the same: the ANGLE Chrome brings
+# along assumes it on every Android from 7.0 on, since Android's libEGL does not list it. Each
+# eglCreateSyncKHR then failed, and Chrome handed SurfaceFlinger its buffers with no fence, before
+# the GPU had drawn them.
 ANGLE_MEMORY_PROPS = {
-    "debug.angle.feature_overrides_disabled": (
-        "preferDeviceLocalMemoryHostVisible:supportsAndroidNativeFenceSync"
-    ),
+    "debug.angle.feature_overrides_disabled": "preferDeviceLocalMemoryHostVisible",
     "debug.angle.feature_overrides_enabled": "preferCachedNoncoherentForDynamicStreamBufferUsage",
 }
 
@@ -1536,6 +1540,7 @@ def settings_overlay_map():
     Settings' ids."""
     mapping = {name: name for name in SETTINGS_OVERLAID}
     mapping.update({f"bool/{name}": f"bool/{name}" for name in SETTINGS_OVERLAY_BOOLEANS})
+    mapping.update({f"string/{name}": f"string/{name}" for name in SETTINGS_LOCK_SUMMARIES})
     mapping[f"style/{SETTINGS_TITLE_THEME}"] = "style/DsaAppBarTheme"
     mapping[f"style/{SETTINGS_TITLE_THEME_PARENT}"] = f"style/{SETTINGS_TITLE_THEME_PARENT}"
     mapping["attr/expanded"] = "attr/expanded"
@@ -1563,6 +1568,10 @@ def settings_overlay_files():
         f"res/layout-h{DESIGN_TALL_WINDOW_DP}dp/{SETTINGS_HOME_LAYOUT}.xml": settings_home_layout(large_title=True),
         f"res/drawable/{SETTINGS_SEARCH_ICON}.xml": search_icon(),
     }
+    for folder, text in SETTINGS_LOCK_SUMMARY_TEXT.items():
+        escaped = text.replace("'", "\\'")
+        files[f"res/{folder}/dsa_lock.xml"] = resources_xml(
+            [f'<string name="{name}">{escaped}</string>' for name in SETTINGS_LOCK_SUMMARIES])
     for folder, expanded in SETTINGS_TITLE_EXPANDS.items():
         files[f"res/{folder}/dsa_title.xml"] = resources_xml([
             f'<style name="DsaAppBarTheme" parent="@style/{SETTINGS_TITLE_THEME_PARENT}">'
@@ -3940,6 +3949,13 @@ CUTTLEFISH_COMPOSER_APEXES = [
 # Cuttlefish's power APEX also holds its power statistics HAL, a mock the framework does not
 # need. Each runs in the vendor policy's own domain for its HAL; power.cil lets both reach
 # dsa-channeld.
+#
+# The fingerprint HAL is built with them (dsa/guest/power). Its one finger is the host's owner
+# check: an app's biometric prompt succeeds when the host's FingerprintTouch says the owner
+# confirmed it is them. It is also a party of KeyMint's shared secret
+# (ISharedSecret/fingerprint), so the tokens it signs are KeyMint's to trust. It declares the
+# fingerprint feature itself (dsa-fingerprint-feature.xml), which the image otherwise
+# withdraws, and keeps each user's finger in its own folder.
 POWER_DIR = REPO / "dsa/guest/power"
 POWER_FILES = {
     "VENDOR/bin/hw/dsa-power": None,
@@ -3948,10 +3964,22 @@ POWER_FILES = {
     "VENDOR/etc/init/dsa-health.rc": POWER_DIR / "dsa-health.rc",
     "VENDOR/etc/vintf/manifest/dsa-power.xml": POWER_DIR / "dsa-power.xml",
     "VENDOR/etc/vintf/manifest/dsa-health.xml": POWER_DIR / "dsa-health.xml",
+    "VENDOR/bin/hw/dsa-fingerprint": None,
+    "VENDOR/etc/init/dsa-fingerprint.rc": POWER_DIR / "dsa-fingerprint.rc",
+    "VENDOR/etc/vintf/manifest/dsa-fingerprint.xml": POWER_DIR / "dsa-fingerprint.xml",
+    "VENDOR/etc/permissions/dsa-fingerprint.xml": POWER_DIR / "dsa-fingerprint-feature.xml",
 }
+FINGERPRINT_DATA_DIR = "/data/vendor/dsa_fingerprint"
+FINGERPRINT_SECRET_INSTANCE = "android.hardware.security.sharedsecret.ISharedSecret/fingerprint"
+FINGERPRINT_SECRET_CONTEXT = f"{FINGERPRINT_SECRET_INSTANCE} u:object_r:hal_sharedsecret_service:s0"
+FINGERPRINT_FEATURE = "android.hardware.fingerprint"
 POWER_CONTEXTS = [
     (r"/vendor/bin/hw/dsa-power", "/vendor/bin/hw/dsa-power u:object_r:hal_power_default_exec:s0"),
     (r"/vendor/bin/hw/dsa-health", "/vendor/bin/hw/dsa-health u:object_r:hal_health_default_exec:s0"),
+    (r"/vendor/bin/hw/dsa-fingerprint",
+     "/vendor/bin/hw/dsa-fingerprint u:object_r:dsa_fingerprint_exec:s0"),
+    ("/data/vendor/dsa_fingerprint(",
+     "/data/vendor/dsa_fingerprint(/.*)? u:object_r:dsa_fingerprint_data_file:s0"),
 ]
 CUTTLEFISH_POWER_APEXES = [
     "com.android.hardware.power",
@@ -4023,13 +4051,14 @@ BLUETOOTH_DATA_MKDIR = f"    mkdir {BLUETOOTH_DATA_DIR} 0700 bluetooth bluetooth
 BLUETOOTH_FEATURES = ["android.hardware.bluetooth", "android.hardware.bluetooth_le"]
 
 
-def unavailable_features(bluetooth=False):
+def unavailable_features(bluetooth=False, fingerprint=False):
     """The features the image withdraws (unavailable-features.xml), the Bluetooth ones only
-    while it has no Bluetooth HAL."""
+    while it has no Bluetooth HAL, and the fingerprint one only while it has no fingerprint HAL
+    (`fingerprint`, which comes with the power HALs)."""
     text = (HERE / "unavailable-features.xml").read_text()
-    if bluetooth:
-        text = "".join(line for line in text.splitlines(keepends=True)
-                       if not any(f'<unavailable-feature name="{f}" />' in line for f in BLUETOOTH_FEATURES))
+    kept = (BLUETOOTH_FEATURES if bluetooth else []) + ([FINGERPRINT_FEATURE] if fingerprint else [])
+    text = "".join(line for line in text.splitlines(keepends=True)
+                   if not any(f'<unavailable-feature name="{f}" />' in line for f in kept))
     return text.encode()
 
 # DSA's Codec 2.0 HAL (dsa/guest/codec2), whose video decoders decode on the host's GPU. It
@@ -5649,11 +5678,20 @@ GRAPHICS_MEMORY_PROPERTY_CONTEXT = f"{GRAPHICS_MEMORY_PROPERTY} u:object_r:dsa_g
 # The driver's device, labelled as the GPU is: every process that draws with the GPU maps its own
 # host-visible memory from it, and the driver keeps each to the grants the host gave it.
 GRAPHICS_MEMORY_DEVICE_CONTEXT = "/dev/dsa_graphics_memory u:object_r:gpu_device:s0"
+# DSA's sync device (dsa_sync in DSA's kernel), labelled as the GPU is: every process that draws
+# with the GPU (apps, isolated and privileged apps, system_server, SurfaceFlinger, the composer)
+# exports its Vulkan fences as sync files it makes there. A type of its own would need rules for
+# each of those domains, and the platform's neverallows keep untrusted apps to the devices it
+# names, gpu_device among them, on Android 16 and 17 alike.
+SYNC_DEVICE_CONTEXT = "/dev/dsa_sync u:object_r:gpu_device:s0"
 # Text the guest Vulkan driver carries only when it has the two fixes app processes need: it
 # opens its own /proc/self/pagemap while the app is not dumpable (dsa_dirty_pages.h), and it says
 # why /dev/dsa_graphics_memory could not be opened (dsa_graphics_memory_device.h).
 VULKAN_DRIVER_PAGEMAP_TEXT = b"process made dumpable for the open"
 VULKAN_DRIVER_GRAPHICS_DEVICE_TEXT = b"/dev/dsa_graphics_memory could not be opened (No such device"
+# Text the driver carries only when it makes the sync files of exported fences at /dev/dsa_sync. One
+# without it answers -1 for each, which ANGLE passes on as EGL_ANDROID_native_fence_sync's fence.
+VULKAN_DRIVER_SYNC_DEVICE_TEXT = b"cannot open /dev/dsa_sync"
 
 
 def graphics_memory_access_problems(plat_sepolicy, vendor_file_contexts, vendor_property_contexts,
@@ -5677,6 +5715,9 @@ def graphics_memory_access_problems(plat_sepolicy, vendor_file_contexts, vendor_
     if GRAPHICS_MEMORY_DEVICE_CONTEXT not in vendor_file_contexts.splitlines():
         problems.append("vendor_file_contexts does not label /dev/dsa_graphics_memory gpu_device, so "
                         "apps may not open it and their host-visible memory is copied through the stream")
+    if SYNC_DEVICE_CONTEXT not in vendor_file_contexts.splitlines():
+        problems.append("vendor_file_contexts does not label /dev/dsa_sync gpu_device, so apps may not "
+                        "open it and every Vulkan fence they export as a sync file fails")
     if GRAPHICS_MEMORY_PROPERTY_CONTEXT not in vendor_property_contexts.splitlines():
         problems.append(f"{GRAPHICS_MEMORY_PROPERTY} has no property context, so dsa-channeld cannot say "
                         "where the host's graphics memory is")
@@ -5687,6 +5728,9 @@ def graphics_memory_access_problems(plat_sepolicy, vendor_file_contexts, vendor_
         if VULKAN_DRIVER_GRAPHICS_DEVICE_TEXT not in vulkan_driver:
             problems.append("the Vulkan driver predates the graphics memory fixes for apps (it does not "
                             "say why /dev/dsa_graphics_memory could not be opened)")
+        if VULKAN_DRIVER_SYNC_DEVICE_TEXT not in vulkan_driver:
+            problems.append("the Vulkan driver makes no sync file at /dev/dsa_sync for a fence an app "
+                            "exports, so apps show buffers the GPU has not drawn yet")
     return problems
 
 
@@ -6612,8 +6656,37 @@ SETTINGS_OVERLAID = [
 # which ended Settings each time the page opened (see SETTINGS_CODE_WITHOUT_REMOVED_APPS).
 # Off, the entry's controller is unavailable: the page leaves the row out and asks nothing,
 # and search does not list the gesture's page.
+
 SETTINGS_OVERLAY_BOOLEANS = {
     "config_show_emergency_gesture_settings": False,
+}
+# The PC's sign-in is the guest's screen lock: DSA's agent sets Android's lock with the host's
+# credential, and the framework refuses a lock set by anything else (framework patch 0032).
+# Settings' "Screen lock" entry stays on the Security page and says so: its summary, whatever
+# kind of lock Android holds (or none, when the PC has no sign-in lock), reads "Uses your PC
+# sign-in" in each of DSA's languages. An overlay value is used only where its locale matches
+# at least as well as Settings' own, so every language has its folder.
+# The "off" summaries are left: Settings shows them only for a work profile or a lock screen
+# turned off, which the guest has neither of, and one of them exists only in Android 17.
+SETTINGS_LOCK_SUMMARIES = [
+    "unlock_set_unlock_mode_none", "unlock_set_unlock_mode_pattern",
+    "unlock_set_unlock_mode_pin", "unlock_set_unlock_mode_password",
+]
+SETTINGS_LOCK_SUMMARY_TEXT = {
+    "values": "Uses your PC sign-in",
+    "values-ko": "PC 로그인 사용",
+    "values-ja": "PC のサインインを使用",
+    "values-zh-rCN": "使用电脑的登录方式",
+    "values-zh-rTW": "使用電腦的登入方式",
+    "values-es": "Usa el inicio de sesión del PC",
+    "values-fr": "Utilise la connexion du PC",
+    "values-de": "Verwendet die Anmeldung des PCs",
+    "values-pt-rBR": "Usa o login do PC",
+    "values-ru": "Используется вход в систему ПК",
+    "values-it": "Usa l'accesso del PC",
+    "values-vi": "Dùng thông tin đăng nhập của PC",
+    "values-in": "Menggunakan proses masuk PC",
+    "values-tr": "Bilgisayarın oturum açma yöntemini kullanır",
 }
 # SettingsLib's arrow (packages/SettingsLib/CollapsingToolbarBaseActivity, Android 16).
 SETTINGS_BACK_ARROW = (
@@ -7140,6 +7213,8 @@ def update_vendor_file_contexts(fc_text, channeld=False, hwcomposer=False, power
     entries.append((r"/dev/dsa_video_pictures", VIDEO_PICTURES_DEVICE_CONTEXT))
     # The kernel's shared graphics memory: every GPU user may open it.
     entries.append((r"/dev/dsa_graphics_memory", GRAPHICS_MEMORY_DEVICE_CONTEXT))
+    # The kernel's sync device: every GPU user makes its exported fences' sync files there.
+    entries.append((r"/dev/dsa_sync", SYNC_DEVICE_CONTEXT))
     # The kernel's shared print documents: the agent alone may open it.
     entries.append((r"/dev/dsa_print_documents", PRINT_DOCUMENTS_DEVICE_CONTEXT))
     if dxg:
@@ -7152,9 +7227,10 @@ def update_vendor_file_contexts(fc_text, channeld=False, hwcomposer=False, power
     return "\n".join(lines) + ("\n" if lines else "")
 
 
-def update_vendor_service_contexts(text, codec2=False, channeld=True, camera=False):
+def update_vendor_service_contexts(text, codec2=False, channeld=True, camera=False, fingerprint=False):
     """Labels the daemon's binder service in vendor_service_contexts if it is not yet, the
-    codec HAL's when `codec2` is set, and the camera HAL's when `camera` is set."""
+    codec HAL's when `codec2` is set, the camera HAL's when `camera` is set, and the
+    fingerprint HAL's shared secret party (a shared secret service) when `fingerprint` is set."""
     lines = text.splitlines()
     if channeld and not any(line.split()[:1] == [CHANNEL_INSTANCE] for line in lines):
         lines.append(CHANNEL_SERVICE_CONTEXT)
@@ -7162,6 +7238,8 @@ def update_vendor_service_contexts(text, codec2=False, channeld=True, camera=Fal
         lines.append(CODEC2_SERVICE_CONTEXT)
     if camera and not any(line.split()[:1] == [CAMERA_INSTANCE] for line in lines):
         lines.append(CAMERA_SERVICE_CONTEXT)
+    if fingerprint and not any(line.split()[:1] == [FINGERPRINT_SECRET_INSTANCE] for line in lines):
+        lines.append(FINGERPRINT_SECRET_CONTEXT)
     return "\n".join(lines) + "\n"
 
 
@@ -7358,6 +7436,8 @@ CHANNEL_CALLBACK_HALS = [
     ("dsa-hwcomposer", "hal_graphics_composer_server", "channeld.cil", "no task gets a window"),
     ("dsa-power", "hal_power_server", "power.cil", "the host never hears the guest's power hints"),
     ("dsa-health", "hal_health_server", "power.cil", "the guest's battery never follows the host's power"),
+    ("dsa-fingerprint", "hal_fingerprint_server", "power.cil",
+     "an app's biometric prompt never hears the host's owner check"),
     ("dsa-gnss", "hal_gnss_server", "gnss.cil", "the guest's location never follows the host's"),
     ("dsa-bluetooth", "hal_bluetooth_server", "bluetooth.cil", "apps never reach the host's Bluetooth"),
 ]
@@ -7826,6 +7906,21 @@ def conflicting_genfscon(policy_text):
     return twice
 
 
+def secilc_failing_lines(stderr, root, around=2):
+    """The lines of the CIL files under `root` that secilc's `stderr` names (".../file.cil:LINE"),
+    each with `around` lines on either side, so a failure says which statement it is."""
+    out = []
+    for path, number in re.findall(r"(\S+\.cil):(\d+)", stderr):
+        path, number = Path(path), int(number)
+        if not path.is_file() or root not in path.parents:
+            continue
+        lines = path.read_text(errors="replace").splitlines()
+        first, last = max(number - around, 1), min(number + around, len(lines))
+        out.append(f"\n{path.relative_to(root).as_posix()}:")
+        out.extend(f"{'>' if n == number else ' '} {n}: {lines[n - 1]}" for n in range(first, last + 1))
+    return "\n".join(out)
+
+
 def recompile_precompiled_sepolicy(otatools, cil_map, vendor_version, genfs_version, work_dir=None):
     """Recompiles precompiled_sepolicy with secilc from otatools if available."""
     if not otatools:
@@ -7870,7 +7965,8 @@ def recompile_precompiled_sepolicy(otatools, cil_map, vendor_version, genfs_vers
             # init compiles the same CIL at boot when the precompiled policy does not match, and
             # would fail the same way, so an image that fails here would not boot.
             raise SystemExit(f"the SELinux policy does not compile (secilc code {res.returncode}), "
-                             f"so Android would not boot: {res.stderr.strip()}")
+                             f"so Android would not boot: {res.stderr.strip()}"
+                             + secilc_failing_lines(res.stderr, tmp_path))
         except Exception as e:
             print(f"Could not execute secilc: {e}")
         return None
@@ -8396,10 +8492,10 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                     if widevine_hal:
                         data = with_widevine_file_contexts(data.decode()).encode()
                 elif name == VENDOR_SERVICE_CONTEXTS:
-                    if channeld_payload is not None or has_codec2 or has_camera:
+                    if channeld_payload is not None or has_codec2 or has_camera or has_power:
                         data = update_vendor_service_contexts(
                             data.decode(), codec2=has_codec2, channeld=channeld_payload is not None,
-                            camera=has_camera).encode()
+                            camera=has_camera, fingerprint=has_power).encode()
                     # Whatever the vendor policy declares: a vendor built without Widevine
                     # labels no such service, and servicemanager would refuse the module's.
                     data = with_widevine_service_context(data.decode()).encode()
@@ -8452,7 +8548,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             zout.writestr(directory_entry(folder + "/"), b"")
         if VENDOR_PROPERTY_CONTEXTS not in names:
             zout.writestr(VENDOR_PROPERTY_CONTEXTS, update_vendor_property_contexts(""))
-        zout.writestr(UNAVAILABLE_FEATURES, unavailable_features(has_bluetooth))
+        zout.writestr(UNAVAILABLE_FEATURES, unavailable_features(has_bluetooth, fingerprint=has_power))
         if has_hwcomposer:
             zout.writestr(HWCOMPOSER_BINARY, hwcomposer_payload)
             zout.writestr(HWCOMPOSER_RC, (HWCOMPOSER_DIR / "dsa-hwcomposer.rc").read_bytes())
@@ -8504,7 +8600,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             zout.writestr(KEYMINT_RC, KEYMINT_RC_SOURCE.read_bytes())
         if VENDOR_SERVICE_CONTEXTS not in names:
             contexts = update_vendor_service_contexts(
-                "", codec2=has_codec2, channeld=channeld_payload is not None, camera=has_camera)
+                "", codec2=has_codec2, channeld=channeld_payload is not None, camera=has_camera,
+                fingerprint=has_power)
             contexts = with_widevine_service_context(contexts)
             zout.writestr(VENDOR_SERVICE_CONTEXTS, contexts)
         if overlay_payload is not None:
@@ -8667,8 +8764,10 @@ EDITED_APPS = [SETTINGS_APP]
 # format and name, ART's instruction set and its variant, and the ELF machine number of a
 # binary built for the guest. arm64 is 64-bit only: the guest runs no 32-bit ARM code.
 ARCHES = {
-    "x86_64": {"kernel": "bzImage", "isa": "x86_64", "isa_variant": "x86_64", "elf_machine": 62},
-    "arm64": {"kernel": "Image", "isa": "arm64", "isa_variant": "generic", "elf_machine": 183},
+    "x86_64": {"kernel": "bzImage", "isa": "x86_64", "isa_variant": "x86_64", "elf_machine": 62,
+               "abi": "x86_64"},
+    "arm64": {"kernel": "Image", "isa": "arm64", "isa_variant": "generic", "elf_machine": 183,
+              "abi": "arm64-v8a"},
 }
 DEFAULT_ARCH = "x86_64"
 # The binaries DSA builds for the guest, where the image keeps them.
@@ -9842,6 +9941,122 @@ def edit_apex_apks(data, name, edit, otatools, work):
     return result
 
 
+def apk_native_libraries(infos):
+    """The native libraries of an APK by the ABI it carries them for: {abi: {file name}}, of its
+    zip entries `infos`. Android reads them from lib/<abi>/ alone."""
+    libraries = {}
+    for info in infos:
+        parts = info.filename.split("/")
+        if len(parts) == 3 and parts[0] == "lib" and parts[2].endswith(".so"):
+            libraries.setdefault(parts[1], set()).add(parts[2])
+    return libraries
+
+
+def with_published_native_libraries(built, published, name):
+    """The APK `built` from dsa/apps with the native libraries of `published`, the APK it takes
+    the place of (`name` in the image).
+
+    The Framework build makes each app once, in the x86_64 tree, for the images of every
+    architecture. Its dex and resources are the same for all of them, but a native library a
+    dependency brings (Android 17's Bluetooth app carries DataStore's) is built for x86_64 alone,
+    and Android refuses to install an app whose libraries are all for another processor. The
+    published app is of the same commit and of the image's own architecture, so its libraries
+    are the ones that belong there. An app without any is returned as it is; one with a library
+    the published app lacks is refused, as nothing has that library for this image."""
+    with zipfile.ZipFile(io.BytesIO(built)) as ours:
+        wanted = apk_native_libraries(ours.infolist())
+        if not wanted:
+            return built
+        with zipfile.ZipFile(io.BytesIO(published)) as theirs:
+            have = apk_native_libraries(theirs.infolist())
+            missing = sorted(set.union(*wanted.values())
+                             - (set.intersection(*have.values()) if have else set()))
+            if missing:
+                raise ValueError(f"{name} built from dsa/apps has {', '.join(missing)} for "
+                                 f"{', '.join(sorted(wanted))}, which the published app does not have, "
+                                 "so there is none for the image's own processor")
+            out = io.BytesIO()
+            # Each entry keeps its compression; signing aligns the stored ones again.
+            with zipfile.ZipFile(out, "w") as mixed:
+                for info in ours.infolist():
+                    if not info.filename.startswith("lib/"):
+                        mixed.writestr(info, ours.read(info))
+                for info in theirs.infolist():
+                    if info.filename.startswith("lib/") and not info.is_dir():
+                        mixed.writestr(info, theirs.read(info))
+    print(f"{name} keeps the published app's native libraries for {', '.join(sorted(have))}", flush=True)
+    return out.getvalue()
+
+
+def apk_processor_problems(data, name, arch):
+    """What keeps the APK `data` (`name` in the image) from running on an `arch` guest: native
+    libraries for other processors alone, which makes the package manager refuse the app, or a
+    library that is not of the processor its folder names."""
+    abi = ARCHES[arch]["abi"]
+    machines = {a["abi"]: a["elf_machine"] for a in ARCHES.values()}
+    problems = []
+    with zipfile.ZipFile(io.BytesIO(data)) as apk:
+        libraries = apk_native_libraries(apk.infolist())
+        if libraries and abi not in libraries:
+            problems.append(f"{name} has native libraries for {', '.join(sorted(libraries))} and none for "
+                            f"{abi}, so Android refuses to install it")
+        for folder, files in sorted(libraries.items()):
+            for file in sorted(files):
+                with apk.open(f"lib/{folder}/{file}") as library:
+                    machine = elf_machine(library.read(20))
+                if folder in machines and machine != machines[folder]:
+                    problems.append(f"{name}:lib/{folder}/{file} is not a library for {folder}")
+    return problems
+
+
+# The e_machine of the programs each processor family runs, 32-bit and 64-bit. A guest is
+# 64-bit only, so it runs the one ARCHES names and none of the others.
+PROCESSOR_MACHINES = {3: "32-bit x86", 62: "x86_64", 40: "32-bit ARM", 183: "arm64"}
+
+
+def program_processor_problems(head, name, arch):
+    """The problem of a file that starts with `head`, when it is a program or a library for
+    another processor than `arch`'s. Other ELF files (the BPF programs the kernel loads) are
+    not for a processor."""
+    if len(head) < 20 or head[:4] != b"\x7fELF":
+        return []
+    machine = int.from_bytes(head[18:20], "little")
+    if machine not in PROCESSOR_MACHINES or machine == ARCHES[arch]["elf_machine"]:
+        return []
+    return [f"{name} is built for {PROCESSOR_MACHINES[machine]}, not {arch}"]
+
+
+def processor_problems(signed, arch, otatools, work, env):
+    """Everything in a signed target_files that is for another processor than `arch`'s: each
+    app, program and library of every partition, and those inside every APEX. An image is made
+    from several builds, and one file for the wrong processor can stop its boot: 1.1.1's arm64
+    image of Android 17 had an x86_64 Bluetooth app, and system_server ended again and again
+    without its service."""
+    problems = []
+    with zipfile.ZipFile(signed) as z:
+        for info in z.infolist():
+            name = info.filename
+            if info.is_dir() or name.split("/", 1)[0] not in PARTITION_DIRS:
+                continue
+            if name.endswith(".apk"):
+                problems += apk_processor_problems(z.read(info), name, arch)
+            elif name.endswith((".apex", ".capex")):
+                folder = Path(work).resolve() / "apex-processor-check"
+                _, payload = apex_payload(z.read(info), name, otatools, folder, env)
+                for path in sorted(p for p in payload.rglob("*") if p.is_file() and not p.is_symlink()):
+                    inner = f"{name}:{path.relative_to(payload).as_posix()}"
+                    if path.suffix == ".apk":
+                        problems += apk_processor_problems(path.read_bytes(), inner, arch)
+                    else:
+                        with path.open("rb") as file:
+                            problems += program_processor_problems(file.read(20), inner, arch)
+                shutil.rmtree(folder, ignore_errors=True)
+            else:
+                with z.open(info) as file:
+                    problems += program_processor_problems(file.read(20), name, arch)
+    return problems
+
+
 def edit_permission_apex(data, name, otatools, work, replacement=None):
     """The permission APEX with PermissionController's lists edited (see
     permission_controller_edits), and with `replacement`, PermissionController built from
@@ -9856,7 +10071,7 @@ def edit_permission_apex(data, name, otatools, work, replacement=None):
             return apk
         if replacement is not None:
             print(f"replacing {apk_name} with the app built from dsa/apps", flush=True)
-            apk = replacement
+            apk = with_published_native_libraries(replacement, apk, apk_name)
         return edit_permission_controller_apk(apk, apk_name)
 
     return edit_apex_apks(data, name, edit, otatools, work)
@@ -9877,7 +10092,7 @@ def edit_apex_app(data, name, app, otatools, work, replacement):
         if not apk_name.endswith("/" + apk_file):
             return apk
         print(f"replacing {apk_name} with the app built from dsa/apps", flush=True)
-        return replacement
+        return with_published_native_libraries(replacement, apk, apk_name)
 
     return edit_apex_apks(data, name, edit, otatools, work)
 
@@ -10699,6 +10914,9 @@ def main():
     # Signing packs the permission APEX once more as it signs the apps in it; what it packed
     # must still carry the edit.
     problems = permission_controller_problems(signed, otatools, work, env)
+    # Nothing boots the arm64 image before a release, so a file for the wrong processor has to
+    # stop the image here.
+    problems += processor_problems(signed, args.arch, otatools, work, env)
     if problems:
         raise ValueError("; ".join(problems))
     compile_apps(signed, inputs / spec["files"]["dexpreopt_tools"]["name"], otatools, work, env,

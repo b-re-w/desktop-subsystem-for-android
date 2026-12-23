@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 use dsa_host_core::background::MediaCommand;
 use dsa_host_core::compositor::blank_windows::BlankWatch;
 use dsa_host_core::compositor::early_frames::EarlyFrames;
-use dsa_host_core::compositor::frame_buffers::texture_fits;
+use dsa_host_core::compositor::frame_buffers::{pixel_texture_fits, texture_fits};
 use dsa_host_core::compositor::frame_stall::{FrameStall, Stall};
 use dsa_host_core::compositor::gpu_reset::{GpuResetWindows, Report};
 use dsa_host_core::compositor::idle_device::IdleDevice;
@@ -93,7 +93,10 @@ pub fn pipe_name(session: u32) -> String {
 pub(crate) fn open_app_page(package: &str) -> Result<(), String> {
     let program =
         crate::start_menu::default_uninstaller().ok_or("the settings app's place is not known")?;
-    dsa_host_core::links::open_app_page_with(&program, package)
+    // The user asked for it in a window, which passed its right to take the foreground here.
+    dsa_host_core::links::open_app_page_with(&program, package).map(|process| {
+        crate::foreground::pass_to(process);
+    })
 }
 
 /// Opens DSA's settings on the Widgets page as the picker of a widget that joins the stack of
@@ -102,7 +105,11 @@ pub(crate) fn open_app_page(package: &str) -> Result<(), String> {
 pub(crate) fn open_widget_picker(stack_with: i32) -> Result<(), String> {
     let program =
         crate::start_menu::default_uninstaller().ok_or("the settings app's place is not known")?;
-    dsa_host_core::links::open_widget_picker_with(&program, stack_with)
+    // The user asked for it in a widget or a window, which passed its right to take the
+    // foreground here.
+    dsa_host_core::links::open_widget_picker_with(&program, stack_with).map(|process| {
+        crate::foreground::pass_to(process);
+    })
 }
 
 /// What the other threads tell the manager.
@@ -238,6 +245,48 @@ pub fn controllers_reach_android() -> bool {
     )
 }
 
+/// The task window with the keyboard focus and the link to its window host, which the game
+/// controllers' changes go to for the window's key map ([`pads_changed`]).
+static FOCUSED_HOST: Mutex<Option<(i32, Arc<HostLink>)>> = Mutex::new(None);
+
+/// What the focused window's host was last told of the controllers.
+static PADS_TOLD: Mutex<Option<dsa_host_core::gamepads::PadChanges>> = Mutex::new(None);
+
+/// The controllers connected now, after one came, went or changed (the gamepad thread hears
+/// it from Windows): each change goes to the window with the keyboard focus, whose key map
+/// works the controls bound to the controller. Nothing goes while no task window has it.
+pub fn pads_changed(
+    pads: &[(
+        dsa_host_core::gamepads::GamepadInfo,
+        dsa_host_core::gamepads::GamepadState,
+        dsa_host_core::gamepads::GamepadDetails,
+    )],
+) {
+    let changed = PADS_TOLD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(Default::default)
+        .changed(pads);
+    let focused = FOCUSED_HOST
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let Some((task_id, link)) = focused else {
+        return;
+    };
+    for (pad, connected) in changed {
+        let raw = |value: f32| (value * 32767.0).round() as i32;
+        link.send(to_wire(&ToHost::Pad {
+            task_id,
+            pad_id: pad.pad_id,
+            connected,
+            buttons: pad.buttons,
+            left: (raw(pad.left.0), raw(pad.left.1)),
+            right: (raw(pad.right.0), raw(pad.right.1)),
+        }));
+    }
+}
+
 /// Who is told when whether the game controllers reach Android changes, and what it was told
 /// last.
 static CONTROLLERS_REACH: std::sync::Mutex<Option<(ReachListener, bool)>> =
@@ -313,6 +362,9 @@ pub struct HostLink {
     closer: Closer,
     /// The window host's process, which textures' handles are placed in.
     process: Option<ProcessHandle>,
+    /// The ID of the window host's process, which a focused window it opens may bring to the
+    /// front ([`crate::foreground`]).
+    process_id: u32,
     /// The last frame each task's window host has copied out, by task.
     presented: Mutex<HashMap<i32, u64>>,
     progress: Condvar,
@@ -346,6 +398,7 @@ impl HostLink {
             sender: Mutex::new(Some(sender)),
             closer,
             process: (!process.is_null()).then_some(ProcessHandle(process)),
+            process_id,
             presented: Mutex::new(HashMap::new()),
             progress: Condvar::new(),
             closed: AtomicBool::new(false),
@@ -357,6 +410,11 @@ impl HostLink {
 
     pub fn id(&self) -> HostId {
         self.id
+    }
+
+    /// The ID of the window host's process.
+    pub fn process_id(&self) -> u32 {
+        self.process_id
     }
 
     /// Sends `body` to the window host. False when the connection is gone.
@@ -701,10 +759,15 @@ fn frame_size(texture: &HostTexture, (width, height): (u32, u32)) -> (u32, u32) 
 /// here, apart from those a connected window host numbers from 1.
 static EARLY_TEXTURE: AtomicU64 = AtomicU64::new(1 << 48);
 
-impl FrameTarget for RemoteWindow {
-    type Texture = HostTexture;
-
-    fn texture(&self, width: u32, height: u32) -> Option<Arc<HostTexture>> {
+impl RemoteWindow {
+    /// The window's texture for a frame of `width` x `height` pixels: the one it has while
+    /// `fits` says the frame fits it, otherwise a new one of that size.
+    fn texture_where(
+        &self,
+        width: u32,
+        height: u32,
+        fits: fn((u32, u32), (u32, u32)) -> bool,
+    ) -> Option<Arc<HostTexture>> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.closed || state.link.as_ref().is_some_and(|link| link.is_closed()) {
             return None;
@@ -719,7 +782,7 @@ impl FrameTarget for RemoteWindow {
         let generation = self.gpu.generation();
         if let Some(texture) = &state.texture {
             if texture.shared.generation() == generation
-                && texture_fits(texture.shared.size(), (width, height))
+                && fits(texture.shared.size(), (width, height))
             {
                 return Some(Arc::clone(texture));
             }
@@ -793,6 +856,34 @@ impl FrameTarget for RemoteWindow {
         }
         state.texture = Some(Arc::clone(&texture));
         Some(texture)
+    }
+}
+
+impl FrameTarget for RemoteWindow {
+    type Texture = HostTexture;
+
+    fn texture(&self, width: u32, height: u32) -> Option<Arc<HostTexture>> {
+        self.texture_where(width, height, texture_fits)
+    }
+
+    fn pixel_texture(&self, width: u32, height: u32) -> Option<Arc<HostTexture>> {
+        self.texture_where(width, height, pixel_texture_fits)
+    }
+
+    fn upload(&self, texture: &HostTexture, rgba: &[u8], size: (u32, u32)) -> bool {
+        match texture.shared.upload(rgba, size) {
+            Ok(()) => true,
+            Err(why) => {
+                note(
+                    self.logger.as_deref(),
+                    &format!(
+                        "task {}'s read-back frame was not shown: {why}",
+                        self.task_id
+                    ),
+                );
+                false
+            }
+        }
     }
 
     fn handle(texture: &HostTexture) -> isize {
@@ -1719,6 +1810,21 @@ impl Manager {
     /// any is changes.
     fn focus_changed(&mut self) {
         FOCUSED_WINDOWS.store(self.focused.len(), Ordering::Relaxed);
+        let focused_host = self
+            .last_focused
+            .filter(|task_id| self.focused.contains(task_id))
+            .and_then(|task_id| {
+                let host = self.hosts.host_of(task_id)?;
+                Some((task_id, Arc::clone(self.links.get(&host)?)))
+            });
+        let mut told = FOCUSED_HOST.lock().unwrap_or_else(|e| e.into_inner());
+        if told.as_ref().map(|(id, _)| *id) != focused_host.as_ref().map(|(id, _)| *id) {
+            // The window that takes the focus hears every controller at its next change; the
+            // one that lost it let go of what they held when it lost the keyboard focus.
+            *PADS_TOLD.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        *told = focused_host;
+        drop(told);
         let kept = self.focused.is_empty()
             && self
                 .last_focused
@@ -1759,15 +1865,40 @@ impl Manager {
     /// The task rules' changes the guest did not cause by ending a task: to the window hosts,
     /// with the IDs of the windows the tasks show.
     fn change(&mut self, changes: Vec<WindowChange>, now: Instant) {
+        self.log_modes(&changes);
         self.closing(&changes);
         let changes = self.resets.changes(changes);
         self.send_to_hosts(changes, now);
+    }
+
+    /// Logs every mode a task window is told, with why the task rules chose it. A mode
+    /// changes rarely, so the line costs nothing between changes.
+    fn log_modes(&self, changes: &[WindowChange]) {
+        for change in changes {
+            if let WindowChange::Mode {
+                task_id,
+                mode,
+                resizable,
+                top_edge_reveal,
+            } = change
+            {
+                let why = self
+                    .windows
+                    .mode_reason(*task_id)
+                    .unwrap_or_else(|| "the task is not known".to_string());
+                self.log(&format!(
+                    "task {task_id}: its window is told mode {mode:?} (resizable {resizable}, \
+                     top edge reveal {top_edge_reveal}): {why}"
+                ));
+            }
+        }
     }
 
     /// The task rules' changes after the guest's tasks changed. A task that ended soon after a
     /// GPU reset keeps its window and its app is started again; the app's new task takes the
     /// window over.
     fn guest_change(&mut self, changes: Vec<WindowChange>, now: Instant) {
+        self.log_modes(&changes);
         self.closing(&changes);
         let outcome = self.resets.guest_changes(changes, now);
         for window in &outcome.kept {
@@ -2049,6 +2180,20 @@ impl Manager {
                     // A window whose task drew before its window host connected: its frames
                     // are handed over once the window host has the window.
                     let mut waiting = None;
+                    // A window that opens focused may come to the front: the window host that
+                    // opens it gets the right to take the foreground from this window manager,
+                    // once, now. The right came from the program the user acted in (DSA
+                    // Settings, `dsa`, an app's shortcut), or, when an app window in front
+                    // opened it, from that window, which is asked for it first.
+                    if let ToHost::Show { focused: true, .. } = &message {
+                        let opener = link.process_id();
+                        crate::foreground::take_from_foreground_task_window(opener, |process| {
+                            self.links
+                                .values()
+                                .any(|other| other.process_id() == process)
+                        });
+                        crate::foreground::pass_to(opener);
+                    }
                     match &message {
                         ToHost::Show { task_id, .. } => match self.remotes.get(task_id) {
                             Some(remote) if remote.is_waiting() => {
@@ -2085,9 +2230,11 @@ impl Manager {
                         | ToHost::ImeEditor { .. }
                         | ToHost::PointerCapture { .. }
                         | ToHost::Keys { .. }
+                        | ToHost::Pad { .. }
                         | ToHost::CaptionTone { .. }
                         | ToHost::CaptionMode { .. }
                         | ToHost::CaptionBack { .. }
+                        | ToHost::AppColor { .. }
                         | ToHost::ShownTask { .. }
                         | ToHost::Overlay { .. }
                         | ToHost::Mode { .. } => {}

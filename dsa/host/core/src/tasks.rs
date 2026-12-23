@@ -59,6 +59,9 @@ pub struct Task {
     pub status_bar: StatusBarAppearance,
     /// The status bar color the app set, as 0xAARRGGBB; 0 when none.
     pub status_bar_color: u32,
+    /// The colour the app gives the task as its own (its task description's primary colour),
+    /// as 0xAARRGGBB; 0 when none. The title bar's key map accent follows it.
+    pub primary_color: u32,
     /// The orientation the task's top activity is locked to, if any.
     pub orientation: TaskOrientation,
     /// Which kind of full screen the task's app asks for, if any.
@@ -117,6 +120,11 @@ pub struct OverlayWindow {
     /// for it ([`TaskRequest::SetOverlayDensity`]), in dots per inch; 0 while the app draws it
     /// as the rest of its process.
     pub density_dpi: u32,
+    /// For a dialog of the system about one app's task (an app not responding, an app that
+    /// keeps stopping): that task. Its window owns the overlay's window, which is modal to it
+    /// ([`crate::compositor::overlay_windows::owned_dialog_place`]). 0 for an app's overlay and
+    /// a system dialog about no task, which opens on its own.
+    pub owner_task_id: i32,
 }
 
 /// The first ID the guest gives an app overlay window. Android's task IDs stay far below it.
@@ -207,6 +215,8 @@ pub enum AppSettingsPage {
     AspectRatio,
     /// Whether the links the app supports open in the app or in the browser.
     OpenByDefault,
+    /// The app's notifications: which it may post, and how each kind sounds and shows.
+    Notifications,
 }
 
 /// The name and launcher icon of an app the guest has a task of.
@@ -646,6 +656,7 @@ impl TaskRequest {
                     AppSettingsPage::Details => "info",
                     AppSettingsPage::AspectRatio => "aspect ratio",
                     AppSettingsPage::OpenByDefault => "open by default",
+                    AppSettingsPage::Notifications => "notifications",
                 };
                 format!("open Android's {page} page of {package_name}")
             }
@@ -1174,6 +1185,20 @@ impl TaskTable {
         self.shortcuts
             .retain(|package, _| packages.iter().any(|named| named == package));
         TaskEvent::Installed(installed_list(&apps))
+    }
+
+    /// Takes `apps` as the installed apps while the guest has not listed its own yet, and
+    /// returns the event that says so. The host keeps the last list it saw, so the apps can be
+    /// shown and set up before Android starts, even after the host restarted. The guest's own
+    /// list always wins: once it has listed its apps, a kept list changes nothing. An empty
+    /// list is no list: the apps stay unknown.
+    pub fn remember_installed(&mut self, apps: &[AppInfo]) -> Option<TaskEvent> {
+        if self.installed.is_some() || apps.is_empty() {
+            return None;
+        }
+        let list = installed_list(apps);
+        self.installed = Some(list.clone());
+        Some(TaskEvent::Installed(list))
     }
 
     /// The apps installed in the guest that a launcher lists, in package order; `None` until
@@ -1711,6 +1736,33 @@ mod tests {
             Some(vec![app("com.example.clock", "Clock")])
         );
         assert_eq!(table.installed_event(&[]), TaskEvent::Installed(Vec::new()));
+    }
+
+    #[test]
+    fn fr23_a_kept_app_list_stands_until_the_guest_lists_its_apps() {
+        let mut table = TaskTable::new();
+        let kept = vec![app("com.example.clock", "Clock")];
+        assert_eq!(
+            table.remember_installed(&[]),
+            None,
+            "nothing kept is no list"
+        );
+        assert_eq!(table.installed(), None);
+        assert_eq!(
+            table.remember_installed(&kept),
+            Some(TaskEvent::Installed(kept.clone()))
+        );
+        assert_eq!(table.installed(), Some(kept.clone()));
+
+        // The guest's own list replaces it, and a kept list no longer changes anything.
+        table.describe_installed(&app("com.example.maps", "Maps"));
+        let event = table.installed_event(&["com.example.maps".into()]);
+        assert!(table.apply(&event));
+        assert_eq!(table.remember_installed(&kept), None);
+        assert_eq!(
+            table.installed(),
+            Some(vec![app("com.example.maps", "Maps")])
+        );
     }
 
     #[test]

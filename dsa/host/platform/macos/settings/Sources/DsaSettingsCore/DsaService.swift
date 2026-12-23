@@ -107,6 +107,7 @@ public final class DsaService {
         s.rootElevation = json.bool("root_elevation")
         s.rootApproval = json.optionalString("root_approval").flatMap { $0.isEmpty ? nil : $0 } ?? "admin"
         s.imageAutoRestart = json.bool("image_auto_restart", missing: true)
+        s.startAtSignIn = json.bool("start_at_sign_in", missing: true)
         s.hostCertificates = json.bool("host_certificates", missing: true)
         s.importedCertificates = json["imported_certificates"].items.filter(\.isObject).map(readImportedCertificate)
         // A service from before the install policy says none of these: open, an empty
@@ -182,6 +183,7 @@ public final class DsaService {
     public func setImageUpdates(_ on: Bool) async throws -> SettingsInfo { try await set("image-updates", onOff(on)) }
     /// Whether Android restarts by itself into an Android image the service downloaded.
     public func setImageAutoRestart(_ on: Bool) async throws -> SettingsInfo { try await set("image-auto-restart", onOff(on)) }
+    public func setStartAtSignIn(_ on: Bool) async throws -> SettingsInfo { try await set("start-at-sign-in", onOff(on)) }
     /// Chooses the release channel: on takes pre-releases as well as stable releases.
     public func setPrereleaseUpdates(_ on: Bool) async throws -> SettingsInfo { try await set("prerelease-updates", onOff(on)) }
     public func setInputTrace(_ on: Bool) async throws -> SettingsInfo { try await set("input-trace", onOff(on)) }
@@ -404,17 +406,18 @@ public final class DsaService {
         }
     }
 
-    /// The widgets the apps in Android offer and the ones placed, starting Android first when
-    /// it is not running.
+    /// The widgets the apps in Android offer and the ones placed when Android is running;
+    /// does not start Android when it is stopped.
     public func widgets() async throws -> WidgetList {
-        let json = try await runJson(["widgets", "list"])
-        let offers = json["providers"].items.map {
+        let json = try await runJson(["widgets", "list", "--if-running"])
+        let running = json.bool("running", missing: true)
+        let offers: [WidgetOffer] = running ? json["providers"].items.map {
             WidgetOffer(provider: $0.string("provider"), package: $0.string("package"), label: $0.string("label"),
                         previewPng: $0.base64("preview_png"), defaultWidthDp: $0.int("default_width_dp"),
                         defaultHeightDp: $0.int("default_height_dp"), needsConfiguration: $0.bool("needs_configuration"),
                         appLabel: $0.string("app"))
-        }
-        return WidgetList(offers: offers, placed: json["widgets"].items.map(DsaService.readPlaced))
+        } : []
+        return WidgetList(offers: offers, placed: json["widgets"].items.map(DsaService.readPlaced), running: running)
     }
 
     /// Places a widget of `provider` on the desktop. When its app asks for a setup, this waits

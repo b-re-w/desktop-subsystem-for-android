@@ -10,7 +10,7 @@
 //! as at 100%. Pango falls back to other fonts for characters the font lacks, Hangul among
 //! them.
 
-use std::ffi::{c_char, c_int, c_void, CString};
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
 
 use libloading::Library;
 
@@ -156,6 +156,8 @@ impl Text {
     /// # Safety
     ///
     /// `cr` is a live cairo context; the layout returned is unreferenced by the caller.
+    // Each argument is one fact of the layout, and Pango takes each in a call of its own.
+    #[allow(clippy::too_many_arguments)]
     unsafe fn layout(
         &self,
         cr: *mut Cairo,
@@ -164,6 +166,7 @@ impl Text {
         max_width: Option<u32>,
         wrap: bool,
         bold: bool,
+        face: &CStr,
     ) -> *mut Layout {
         let api = &self.api;
         let layout = (api.create_layout)(cr);
@@ -172,12 +175,12 @@ impl Text {
         }
         let bold_family = bold
             .then(|| {
-                let mut family = self.family.as_bytes().to_vec();
+                let mut family = face.to_bytes().to_vec();
                 family.extend_from_slice(b" Bold");
                 CString::new(family).ok()
             })
             .flatten();
-        let family = bold_family.as_deref().unwrap_or(&self.family);
+        let family = bold_family.as_deref().unwrap_or(face);
         let font = (api.font_description_from_string)(family.as_ptr());
         if !font.is_null() {
             (api.font_description_set_absolute_size)(font, px * PANGO_SCALE);
@@ -202,13 +205,83 @@ impl Text {
     /// cannot draw.
     pub fn line(&self, text: &str, px: f64, max_width: Option<u32>) -> Option<Coverage> {
         let text: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
-        self.render(&text, px, max_width, false, false)
+        self.render(&text, px, max_width, false, false, &self.family)
     }
 
     /// `text` at `px` pixels, bold or not, wrapped onto as many lines as it takes to be at
     /// most `width` pixels wide, as coverage: the key map's labels and banners over a game.
     pub fn paragraph(&self, text: &str, px: f64, width: u32, bold: bool) -> Option<Coverage> {
-        self.render(text, px, Some(width), true, bold)
+        self.render(text, px, Some(width), true, bold, &self.family)
+    }
+
+    /// The size in pixels `text` takes on one line at `px` in the face [`Text::paragraph`]
+    /// draws in.
+    pub fn paragraph_size(&self, text: &str, px: f64, bold: bool) -> Option<(u32, u32)> {
+        self.face_size(text, px, None, bold, &self.family)
+    }
+
+    /// The same in the desktop's monospace face, for the key map's HUD.
+    pub fn mono_paragraph(&self, text: &str, px: f64, width: u32, bold: bool) -> Option<Coverage> {
+        self.render(text, px, Some(width), true, bold, c"Monospace")
+    }
+
+    /// The same in `family`, a key map design's face.
+    pub fn face_paragraph(
+        &self,
+        text: &str,
+        px: f64,
+        width: u32,
+        bold: bool,
+        family: &CStr,
+    ) -> Option<Coverage> {
+        self.render(text, px, Some(width), true, bold, family)
+    }
+
+    /// The size in pixels `text` takes in the monospace face at `px`, laid out as
+    /// [`Text::mono_paragraph`] lays it out: wrapped by words at `width`, or on one line when
+    /// there is none. `None` for empty text, or when cairo cannot lay it out.
+    pub fn mono_size(
+        &self,
+        text: &str,
+        px: f64,
+        width: Option<u32>,
+        bold: bool,
+    ) -> Option<(u32, u32)> {
+        self.face_size(text, px, width, bold, c"Monospace")
+    }
+
+    /// The same in `family` ([`Text::face_paragraph`]).
+    pub fn face_size(
+        &self,
+        text: &str,
+        px: f64,
+        width: Option<u32>,
+        bold: bool,
+        family: &CStr,
+    ) -> Option<(u32, u32)> {
+        if text.is_empty() || width == Some(0) {
+            return None;
+        }
+        let api = &self.api;
+        // SAFETY: every object made here is destroyed here.
+        unsafe {
+            let (mut w, mut h) = (0, 0);
+            let scratch = (api.image_surface_create)(CAIRO_FORMAT_A8, 1, 1);
+            if (api.surface_status)(scratch) != 0 {
+                (api.surface_destroy)(scratch);
+                return None;
+            }
+            let cr = (api.create)(scratch);
+            let layout = self.layout(cr, text, px, width, width.is_some(), bold, family);
+            let laid = !layout.is_null();
+            if laid {
+                (api.layout_get_pixel_size)(layout, &mut w, &mut h);
+                (api.object_unref)(layout);
+            }
+            (api.destroy)(cr);
+            (api.surface_destroy)(scratch);
+            (laid && w >= 0 && h >= 0).then_some((w as u32, h as u32))
+        }
     }
 
     fn render(
@@ -218,6 +291,7 @@ impl Text {
         max_width: Option<u32>,
         wrap: bool,
         bold: bool,
+        face: &CStr,
     ) -> Option<Coverage> {
         if text.is_empty() || max_width == Some(0) {
             return None;
@@ -233,7 +307,7 @@ impl Text {
                 return None;
             }
             let cr = (api.create)(scratch);
-            let layout = self.layout(cr, text, px, max_width, wrap, bold);
+            let layout = self.layout(cr, text, px, max_width, wrap, bold, face);
             if !layout.is_null() {
                 (api.layout_get_pixel_size)(layout, &mut width, &mut height);
                 (api.object_unref)(layout);
@@ -258,7 +332,7 @@ impl Text {
                 return None;
             }
             let cr = (api.create)(surface);
-            let layout = self.layout(cr, text, px, max_width, wrap, bold);
+            let layout = self.layout(cr, text, px, max_width, wrap, bold, face);
             if !layout.is_null() {
                 (api.set_source_rgba)(cr, 0.0, 0.0, 0.0, 1.0);
                 (api.move_to)(cr, 0.0, 0.0);

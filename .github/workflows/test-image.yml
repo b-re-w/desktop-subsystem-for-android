@@ -79,7 +79,7 @@ on:
   # On the release pull request into main, each update starts a run that waits for the
   # owner: the "approval" job below uses the run-tests environment, whose required reviewer
   # approves or rejects it on the pull request page. Nothing else runs until then, so
-  # Release sync updating that pull request on every push to develop takes no runner.
+  # Release sync updating that pull request on every push to preview takes no runner.
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -143,6 +143,11 @@ env:
   # File and line tables only in the debug builds of the Rust code: backtraces still name
   # the line, and the cached target folders stay a fraction of their full size.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  # The branch whose Framework build and Translator build runs the image takes its DocumentsUI,
+  # system screens and ARM translator from: preview for preview itself and for the release pull
+  # request, as a release takes them (release-image.yml), and develop for every other branch.
+  # The two branches carry other patches, so a build of one is of no use to the other.
+  PREBUILT_BRANCH: ${{ (github.event_name == 'pull_request' || github.ref_name == 'preview' || github.ref_name == 'release') && 'preview' || 'develop' }}
 
 jobs:
   # The release pull request's gate: on a pull request it uses the run-tests environment, so
@@ -328,14 +333,14 @@ jobs:
           if-no-files-found: error
 
       # aidl comes from the runner's Android SDK build-tools.
-      - name: Build dsa-power and dsa-health for the guest
+      - name: Build dsa-power, dsa-health and dsa-fingerprint for the guest
         id: power
         if: ${{ !cancelled() }}
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk26.outputs.ndk-path }}
         run: bash dsa/guest/power/build.sh .scratch .scratch/build-power
 
-      - name: Verify the power and health HALs link only the platform's C libraries
+      - name: Verify the power, health and fingerprint HALs link only the platform's C libraries
         id: power-verify
         if: ${{ !cancelled() && steps.power.outcome == 'success' }}
         run: |
@@ -345,8 +350,15 @@ jobs:
             echo "$target needs: $needed"
             test "$needed" = "libbinder_ndk.so libc.so libdl.so liblog.so"
           done
+          # The fingerprint HAL also takes the platform's BoringSSL, which every supported
+          # vendor partition carries.
+          target=.scratch/build-power/dsa-fingerprint
+          readelf -h "$target" | grep -Fq "$GUEST_MACHINE"
+          needed=$(readelf -d "$target" | sed -nE 's/.*NEEDED.*\[(.*)\]/\1/p' | sort | xargs)
+          echo "$target needs: $needed"
+          test "$needed" = "libbinder_ndk.so libc.so libcrypto.so libdl.so liblog.so"
 
-      - name: Keep the power and health HALs
+      - name: Keep the power, health and fingerprint HALs
         if: ${{ !cancelled() && steps.power-verify.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
@@ -354,6 +366,7 @@ jobs:
           path: |
             .scratch/build-power/dsa-power
             .scratch/build-power/dsa-health
+            .scratch/build-power/dsa-fingerprint
           if-no-files-found: error
 
       # aidl comes from the runner's Android SDK build-tools.
@@ -939,9 +952,9 @@ jobs:
           name: guest-power-hal${{ matrix.arch == 'arm64' && '-arm64' || '' }}
           path: .scratch/power-hal
 
-      - name: Check the power and health HALs start on the image
+      - name: Check the power, health and fingerprint HALs start on the image
         run: |
-          for hal in dsa-power dsa-health; do
+          for hal in dsa-power dsa-health dsa-fingerprint; do
             uv run dsa/graphics/check-guest-driver.py --executable ".scratch/power-hal/$hal" .scratch/aosp-inputs/*/*target_files*.zip
           done
 
@@ -993,13 +1006,14 @@ jobs:
       - name: Download the patched DocumentsUI
         env:
           GH_TOKEN: ${{ github.token }}
+          FRAMEWORK_BRANCH: ${{ env.PREBUILT_BRANCH }}
         run: |
           .github/scripts/apps/download-documentsui.sh ${{ matrix.android }} .scratch/default-apps
           .github/scripts/apps/download-documentsui.sh ${{ matrix.android }} .scratch/default-apps system-screens
 
       # The default ARM translator an x86_64 Android 17 image carries, taken as a release takes
       # it: the package the Translator build made from this commit's lock and patches, from the
-      # newest passing Translator build run on develop that has it. The image booted below lays
+      # newest passing Translator build run on PREBUILT_BRANCH that has it. The image booted below lays
       # it over its system and the overlay check runs ARM code through it, so the check tests
       # the translator this commit ships. A package from a published release was built from
       # that release's commit: a fix to the translator's patches could never pass the check
@@ -1014,7 +1028,7 @@ jobs:
           android="android${{ matrix.android }}"
           name="arm-translation-$android-$(python3 dsa/guest/arm-translation/digitalis_lock.py version "$android")"
           echo "looking for $name"
-          for run in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow translator.yml --branch develop \
+          for run in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow translator.yml --branch "$PREBUILT_BRANCH" \
                          --status success --limit 30 --json databaseId --jq '.[].databaseId'); do
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=$name" \
               --jq '.artifacts[] | select(.expired | not) | .id' | grep -q . || continue
@@ -1024,7 +1038,7 @@ jobs:
             echo "args=--arm-translation .scratch/arm-translation" >> "$GITHUB_OUTPUT"
             exit 0
           done
-          echo "::error::No passing Translator build run on develop has $name, the translator this commit's lock and patches make. Run the Translator build workflow (translator.yml) on develop, then this test."
+          echo "::error::No passing Translator build run on $PREBUILT_BRANCH has $name, the translator this commit's lock and patches make. Run the Translator build workflow (translator.yml) on $PREBUILT_BRANCH, then this test."
           exit 1
 
       # Everything that decides the image names its cache entry: the pinned AOSP build

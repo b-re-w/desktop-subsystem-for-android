@@ -19,7 +19,7 @@ on:
   # On the release pull request into main, each update starts a run that waits for the
   # owner: the "approval" job below uses the run-tests environment, whose required reviewer
   # approves or rejects it on the pull request page. Nothing else runs until then, so
-  # Release sync updating that pull request on every push to develop takes no runner.
+  # Release sync updating that pull request on every push to preview takes no runner.
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -248,8 +248,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-4-dev libadwaita-1-dev erofs-utils
 
+      # One crate at a time: rustfmt takes every file of what it checks on one command line,
+      # and the whole workspace's files are more than Windows allows (os error 206). On
+      # Windows jq ends its lines with a carriage return, which is no part of a crate's name.
       - name: Check formatting
-        run: cargo fmt --all --check
+        shell: bash
+        run: |
+          failed=0
+          for package in $(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name' | tr -d '\r'); do
+            cargo fmt --check -p "$package" || failed=1
+          done
+          exit "$failed"
 
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -861,7 +870,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # OpenSSL's libcrypto stands in for the guest's BoringSSL in the Bluetooth HAL's tests.
+      # OpenSSL's libcrypto stands in for the guest's BoringSSL in the Bluetooth and fingerprint
+      # HALs' tests.
       - name: Install the protobuf runtime and libcrypto
         run: |
           sudo apt-get update
@@ -880,7 +890,7 @@ jobs:
         if: ${{ !cancelled() && needs.changes.outputs.codec2 == 'true' }}
         run: dsa/guest/codec2/test.sh
 
-      - name: Test the guest power and health HALs' rules
+      - name: Test the guest power, health and fingerprint HALs' rules
         if: ${{ !cancelled() && needs.changes.outputs.power == 'true' }}
         run: dsa/guest/power/test.sh
 

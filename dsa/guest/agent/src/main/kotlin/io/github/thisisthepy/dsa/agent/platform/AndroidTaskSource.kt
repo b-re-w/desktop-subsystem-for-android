@@ -62,7 +62,12 @@ class AndroidTaskSource(
     private val appearances = SystemBarAppearances()
 
     // The status bar is also sent the apps' text toasts, which are drawn in the tasks' windows.
-    private val systemBars = AndroidSystemBars(log, AndroidToasts(context, log, ::snapshot))
+    // And BiometricService's dialog that checks the user, which the host's own check answers.
+    private val systemBars = AndroidSystemBars(
+        log,
+        AndroidToasts(context, log, ::snapshot),
+        AndroidAuthDialogs(context, log) { AgentApplication.agent?.hostLock },
+    )
 
     // Held while the tasks are read, so two reads at once do not mix up which tasks are setups.
     override fun snapshot(): List<TaskSnapshot> = synchronized(setups) {
@@ -130,6 +135,7 @@ class AndroidTaskSource(
             minWidth = smallest?.first ?: 0,
             minHeight = smallest?.second ?: 0,
             statusBarColor = fields.statusBarColor(info),
+            primaryColor = info.taskDescription?.primaryColor ?: 0,
             orientation = orientation,
             // Full screen whichever way an app asks for it: leaving freeform for the fullscreen
             // windowing mode, a full screen theme, which is known before the activity has a

@@ -198,7 +198,8 @@ public sealed partial class DsaService
         Strings(json, "install_allowlist"),
         Strings(json, "managed"),
         Bool(json, "alternative_stores_allowed", missing: true),
-        Bool(json, "google_play_allowed", missing: true));
+        Bool(json, "google_play_allowed", missing: true),
+        Bool(json, "start_at_sign_in", missing: true));
 
     /// <summary>The graphics state a name stands for. An empty or unknown name, as an older
     /// service gives, is unknown.</summary>
@@ -334,6 +335,8 @@ public sealed partial class DsaService
     /// <summary>Whether Android restarts by itself into an Android image the service
     /// downloaded.</summary>
     public Task<SettingsInfo> SetImageAutoRestartAsync(bool on) => SetAsync("image-auto-restart", on ? "on" : "off");
+
+    public Task<SettingsInfo> SetStartAtSignInAsync(bool on) => SetAsync("start-at-sign-in", on ? "on" : "off");
 
     /// <summary>Whether stopping an app from the notification area skips the question that
     /// confirms it.</summary>
@@ -683,17 +686,20 @@ public sealed partial class DsaService
             Bool(p, "needs_configuration"), String(p, "app"));
 
     /// <summary>The widgets the apps in Android offer, grouped by app as dsa groups them, with
-    /// each app's icon and no widget's preview, and the ones placed on the desktop, starting
-    /// Android first when it is not running.</summary>
+    /// each app's icon and no widget's preview, and the ones placed on the desktop. Does not
+    /// start Android when it is stopped.</summary>
     public async Task<WidgetGallery> WidgetGalleryAsync()
     {
-        var json = await RunJsonAsync("widgets", "list", "--by-app").ConfigureAwait(true);
-        var apps = Items(json, "apps")
-            .Select(a => new WidgetApp(String(a, "package"), String(a, "app"), Base64(a, "icon_png"),
-                Items(a, "widgets").Select(ReadOffer).ToList()))
-            .ToList();
+        var json = await RunJsonAsync("widgets", "list", "--by-app", "--if-running").ConfigureAwait(true);
+        var running = !json.TryGetProperty("running", out var flag) || flag.ValueKind != JsonValueKind.False;
+        IReadOnlyList<WidgetApp> apps = running
+            ? Items(json, "apps")
+                .Select(a => new WidgetApp(String(a, "package"), String(a, "app"), Base64(a, "icon_png"),
+                    Items(a, "widgets").Select(ReadOffer).ToList()))
+                .ToList()
+            : Array.Empty<WidgetApp>();
         var placed = Items(json, "widgets").Select(ReadPlaced).ToList();
-        return new WidgetGallery(apps, placed);
+        return new WidgetGallery(apps, placed, Running: running);
     }
 
     /// <summary>The most previews one call asks dsa for.</summary>
@@ -701,7 +707,7 @@ public sealed partial class DsaService
 
     /// <summary>The previews of the widgets <paramref name="providers"/> names (at most
     /// <see cref="MaxPreviewsAsked"/>), each the best its app gives, in the order asked. A
-    /// widget that is not on offer has none.</summary>
+    /// widget that is not on offer has none. Does not start Android when it is stopped.</summary>
     public async Task<IReadOnlyList<WidgetPreview>> WidgetPreviewsAsync(IReadOnlyList<string> providers)
     {
         if (providers.Count == 0)
@@ -710,6 +716,7 @@ public sealed partial class DsaService
         }
         var args = new List<string> { "widgets", "previews" };
         args.AddRange(providers.Take(MaxPreviewsAsked));
+        args.Add("--if-running");
         var json = await RunJsonAsync(args.ToArray()).ConfigureAwait(true);
         return Items(json, "previews")
             .Select(p => new WidgetPreview(String(p, "provider"), String(p, "source"), Base64(p, "preview_png")))

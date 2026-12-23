@@ -4,6 +4,7 @@ import base64
 import gzip
 import hashlib
 import importlib.util
+import inspect
 import io
 import json
 import re
@@ -1873,13 +1874,16 @@ class ImageLayoutTests(unittest.TestCase):
                 if line.startswith("debug.angle.feature_overrides_"):
                     self.assertNotIn(" ", line)
 
-    def test_fr4_angle_offers_no_native_fence_sync_the_guest_driver_cannot_back(self):
-        # Issue #387: the guest Vulkan driver has no sync device, so a sync fd it exports is -1,
-        # and SurfaceFlinger logged "failed to dup EGL native fence sync: 0x3000" for every
-        # frame it composed. ANGLE does not offer EGL_ANDROID_native_fence_sync on it.
+    def test_fr22_pr3_angle_offers_the_native_fence_sync_chrome_uses_for_its_tab_strip(self):
+        # Chrome's own ANGLE calls eglCreateSyncKHR for a native fence whether or not the system's
+        # offers it. With the feature off each call failed ("Failed to create android native fence
+        # sync object") and Chrome presented the buffer of its tab strip with no fence for the
+        # GPU's work, while the tab strip in the title bar was black. The guest driver makes the
+        # sync files at /dev/dsa_sync, so nothing turns the feature off.
         for vendor in (False, True):
             props = make_image.edit_props("ro.debuggable=1\n", vendor=vendor)
-            self.assertIn("supportsAndroidNativeFenceSync", disabled_angle_features(props))
+            self.assertNotIn("supportsAndroidNativeFenceSync", props)
+            self.assertEqual(disabled_angle_features(props), ["preferDeviceLocalMemoryHostVisible"])
             self.assertEqual(props.count("debug.angle.feature_overrides_disabled="), 1)
 
     def test_fr32_pr3_android_reports_opengles_3_2_to_app_stores(self):
@@ -2180,13 +2184,24 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertEqual(sorted(builders), sorted(entries),
                          "give every program that builds dsa/guest/channel_link an entry in CHANNEL_CALLBACK_HALS")
 
-        # The domain each program runs in, from the label make-image.py gives its binary.
+        # The domain each program runs in, from the label make-image.py gives its binary. A
+        # vendor policy's <hal>_default domain is one of <hal>_server; a domain DSA declares
+        # itself (dsa_fingerprint) is one of the HAL server attributes its policy files give it.
+        dsa_policy = re.sub(r";[^\n]*", "", "\n".join(
+            path.read_text() for path in sorted((here / "sepolicy").glob("*.cil"))))
+        def server_attribute(domain):
+            if domain.endswith("_default"):
+                return domain[:-len("_default")] + "_server"
+            servers = [attribute for attribute, members in re.findall(
+                           r"\(typeattributeset\s+(hal_\w+_server)\s+\(([^()]*)\)\s*\)", dsa_policy)
+                       if domain in members.split()]
+            return servers[0] if len(servers) == 1 else None
         labels = {}
         def collect(value):
             if isinstance(value, str):
-                match = re.fullmatch(r"/vendor/bin/hw/(\S+) u:object_r:(\S+)_default_exec:s0", value)
+                match = re.fullmatch(r"/vendor/bin/hw/(\S+) u:object_r:(\S+)_exec:s0", value)
                 if match:
-                    labels[match.group(1)] = match.group(2) + "_server"
+                    labels[match.group(1)] = server_attribute(match.group(2))
             elif isinstance(value, (list, tuple)):
                 for item in value:
                     collect(item)
@@ -2681,21 +2696,19 @@ class ImageLayoutTests(unittest.TestCase):
         for source in (repo / "dsa/guest").rglob("*.kt"):
             self.assertNotIn("verifier_default_response", source.read_text(errors="replace"), source)
 
-    def test_fr5_the_mouse_wheel_stretches_framework_lists_and_comes_from_the_guests_mouse(self):
+    def test_fr5_the_mouse_wheel_stretches_framework_lists_and_the_host_draws_the_pointer(self):
         # Framework patch 0023 (framework.jar) gives ScrollView, HorizontalScrollView and
-        # AbsListView the edge stretch under a mouse's wheel, and 0024 (services.jar) keeps the
-        # guest's mouse, which the control daemon makes on uinput, as the device of the wheel
-        # the agent injects. The image takes both jars from the framework build, which applies
-        # every patch of its release. Each release's case: the names the patches use, read at
-        # the frameworks/base commits the images are built from (16: 45034f06, 17: 94b4c163).
+        # AbsListView the edge stretch under a mouse's wheel, and 0024 (services.jar) hides the
+        # pointer of the guest's mouse, which the control daemon makes on uinput and the host's
+        # mouse moves, and turns its scaling off. The image takes both jars from the framework
+        # build, which applies every patch of its release. Each release's case: the names the
+        # patches use, read at the frameworks/base commits the images are built from
+        # (16: 45034f06, 17: 94b4c163).
         widget_names = {"ScrollView.canOverscroll", "HorizontalScrollView.canOverscroll",
                         "AbsListView.contentFits", "AbsListView.motionView"}
-        input_names = {"InputManagerService.getInputDevice(int)",
-                       "InputManagerService.LocalService.setDisplayInteractivities",
-                       "NativeInputManagerService.setNonInteractiveDisplays(int[])",
-                       "WindowManagerPolicy.FLAG_DISABLE_KEY_REPEAT", "WindowManagerPolicy.FLAG_FILTERED",
-                       "WindowManagerPolicy.FLAG_INTERACTIVE", "WindowManagerPolicy.FLAG_PASS_TO_USER",
-                       "android.view.Display", "android.view.InputDevice", "android.view.InputEvent"}
+        input_names = {"InputManagerService.setPointerIconVisible(boolean, int)",
+                       "InputManagerService.setMouseScalingEnabledInternal(boolean, int)",
+                       "DisplayViewport.displayId"}
         declared = {16: widget_names | input_names, 17: widget_names | input_names}
         uses = {
             "ScrollView.canOverscroll": ("ScrollView.java", "boolean canOverscroll = (overscrollMode"),
@@ -2703,22 +2716,11 @@ class ImageLayoutTests(unittest.TestCase):
                                                    "boolean canOverscroll = (overscrollMode"),
             "AbsListView.contentFits": ("AbsListView.java", "&& !contentFits()))) {"),
             "AbsListView.motionView": ("AbsListView.java", "} else if (motionView != null"),
-            "InputManagerService.getInputDevice(int)": ("InputManagerService.java",
-                                                        "getInputDevice(motion.getDeviceId())"),
-            "InputManagerService.LocalService.setDisplayInteractivities": (
-                "InputManagerService.java", "nonInteractiveDisplays.add(displayId);"),
-            "NativeInputManagerService.setNonInteractiveDisplays(int[])": (
-                "InputManagerService.java", "mNative.setNonInteractiveDisplays(nonInteractive);"),
-            "WindowManagerPolicy.FLAG_DISABLE_KEY_REPEAT": ("InputManagerService.java",
-                                                            "WindowManagerPolicy.FLAG_DISABLE_KEY_REPEAT"),
-            "WindowManagerPolicy.FLAG_FILTERED": ("InputManagerService.java", "WindowManagerPolicy.FLAG_FILTERED"),
-            "WindowManagerPolicy.FLAG_INTERACTIVE": ("InputManagerService.java",
-                                                     "WindowManagerPolicy.FLAG_INTERACTIVE"),
-            "WindowManagerPolicy.FLAG_PASS_TO_USER": ("InputManagerService.java",
-                                                      "WindowManagerPolicy.FLAG_PASS_TO_USER"),
-            "android.view.Display": ("InputManagerService.java", "Display.INVALID_DISPLAY"),
-            "android.view.InputDevice": ("InputManagerService.java", "InputDevice.SOURCE_MOUSE"),
-            "android.view.InputEvent": ("InputManagerService.java", "dsaWheelPolicyFlags(InputEvent event"),
+            "InputManagerService.setPointerIconVisible(boolean, int)": (
+                "InputManagerService.java", "setPointerIconVisible(false, displayId);"),
+            "InputManagerService.setMouseScalingEnabledInternal(boolean, int)": (
+                "InputManagerService.java", "setMouseScalingEnabledInternal(false, displayId);"),
+            "DisplayViewport.displayId": ("InputManagerService.java", "dsaHostDrawsPointer(viewport.displayId);"),
         }
         repo = make_image.REPO
         supported = json.loads((repo / "dsa/android-versions.json").read_text())
@@ -2734,13 +2736,12 @@ class ImageLayoutTests(unittest.TestCase):
             with self.subTest(android=major):
                 self.assertIn(major, declared)
                 (stretch,) = (base / f"android{major}").glob("0023-*.patch")
-                (device,) = (base / f"android{major}").glob("0024-*.patch")
+                (pointer,) = (base / f"android{major}").glob("0024-*.patch")
                 texts = {"stretch": stretch.read_text().replace("\r\n", "\n"),
-                         "device": device.read_text().replace("\r\n", "\n")}
+                         "pointer": pointer.read_text().replace("\r\n", "\n")}
                 for name, (file_name, written) in uses.items():
                     self.assertIn(name, declared[major])
-                    text = texts["device" if file_name == "InputManagerService.java" else "stretch"]
-                    self.assertIn(f"+++ b/", text)
+                    text = texts["pointer" if file_name == "InputManagerService.java" else "stretch"]
                     self.assertIn(file_name, text)
                     self.assertIn(written, text, name)
                 # The mouse's exclusion goes from each widget, and only it.
@@ -2748,73 +2749,14 @@ class ImageLayoutTests(unittest.TestCase):
                            if line.startswith("-") and not line.startswith("---")]
                 self.assertEqual(len(removed), 5)
                 self.assertEqual(sum("!event.isFromSource(InputDevice.SOURCE_MOUSE)" in line for line in removed), 3)
-        # The device the patch keeps is the one the daemon makes and the agent names.
-        daemon = (repo / "dsa/guest/channeld/src/guest_mouse.rs").read_text()
-        agent = (repo / "dsa/guest/agent/src/main/kotlin/io/github/thisisthepy/dsa/agent/platform/"
-                 "AndroidInputInjector.kt").read_text()
-        name = re.search(r'pub const NAME: &str = "([^"]+)";', daemon).group(1)
-        self.assertIn(f'const val GUEST_MOUSE = "{name}"', agent)
+                # No patch of the release keeps an injected mouse's device any more.
+                for patch in (base / f"android{major}").glob("*.patch"):
+                    self.assertNotIn("dsaWheelPolicyFlags", patch.read_text(), patch.name)
+                    self.assertNotIn("dsaCapturedMousePolicyFlags", patch.read_text(), patch.name)
         # The daemon may open uinput, as for the key map's touchscreen and the gamepads.
         policy = (repo / "dsa/guest/image/sepolicy/channeld.cil").read_text()
         self.assertIn("(allow dsa_channeld uhid_device (chr_file (ioctl read write open getattr)))", policy)
         self.assertIn("group system readproc uhid", (repo / "dsa/guest/image/dsa-channeld.rc").read_text())
-
-    def test_fr5_captured_mouse_events_come_from_the_guests_mouse(self):
-        # Framework patch 0028 (services.jar) keeps the guest's mouse as the device of the
-        # captured mouse events the agent injects while a window holds pointer capture, as 0024
-        # does for the wheel and 0026 for the keys, whose lines it stacks on. The image takes
-        # services.jar from the framework build, which applies every patch of its release. Each
-        # release's case: the names the patch uses, read at the frameworks/base commits the
-        # images are built from (16: 45034f06, 17: 94b4c163), and those it takes from 0024 and
-        # 0026 of the same release.
-        names = {"InputManagerService.getInputDevice(int)", "InputDevice.SOURCE_MOUSE",
-                 "InputDevice.SOURCE_MOUSE_RELATIVE", "InputDevice.isVirtual()",
-                 "InputDevice.supportsSource(int)", "InputEvent.isFromSource(int)",
-                 "WindowManagerPolicy.FLAG_FILTERED", "WindowManagerPolicy.FLAG_INTERACTIVE",
-                 "WindowManagerPolicy.FLAG_PASS_TO_USER", "android.view.Display"}
-        declared = {16: names, 17: names}
-        uses = {
-            "InputManagerService.getInputDevice(int)": "getInputDevice(motion.getDeviceId())",
-            "InputDevice.SOURCE_MOUSE": "device.supportsSource(InputDevice.SOURCE_MOUSE)",
-            "InputDevice.SOURCE_MOUSE_RELATIVE": "motion.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)",
-            "InputDevice.isVirtual()": "device.isVirtual()",
-            "InputDevice.supportsSource(int)": "device.supportsSource(InputDevice.SOURCE_MOUSE_RELATIVE)",
-            "InputEvent.isFromSource(int)": "motion.isFromSource(",
-            "WindowManagerPolicy.FLAG_FILTERED": "WindowManagerPolicy.FLAG_FILTERED",
-            "WindowManagerPolicy.FLAG_INTERACTIVE": "WindowManagerPolicy.FLAG_INTERACTIVE",
-            "WindowManagerPolicy.FLAG_PASS_TO_USER": "WindowManagerPolicy.FLAG_PASS_TO_USER",
-            "android.view.Display": "Display.INVALID_DISPLAY",
-        }
-        repo = make_image.REPO
-        supported = json.loads((repo / "dsa/android-versions.json").read_text())
-        base = repo / "dsa/guest/framework/patches/frameworks/base"
-        self.assertEqual(make_image.SERVICES_JAR, "SYSTEM/framework/services.jar")
-        self.assertIn('SERVICES_JAR: ["services"]', (repo / "dsa/guest/framework/framework_lock.py").read_text())
-        for major in supported["supported_majors"]:
-            with self.subTest(android=major):
-                self.assertIn(major, declared)
-                (captured,) = (base / f"android{major}").glob("0028-*.patch")
-                (keys,) = (base / f"android{major}").glob("0026-*.patch")
-                (wheel,) = (base / f"android{major}").glob("0024-*.patch")
-                text = captured.read_text().replace("\r\n", "\n")
-                self.assertIn("+++ b/services/core/java/com/android/server/input/InputManagerService.java", text)
-                for name, written in uses.items():
-                    self.assertIn(name, declared[major])
-                    self.assertIn(written, text, name)
-                # The interactivity it reads is kept by 0024, and the helper it calls added by 0026.
-                self.assertIn("private volatile int[] mDsaNonInteractiveDisplays", wheel.read_text())
-                self.assertIn("private boolean dsaDisplayInteractive(int displayId) {", keys.read_text())
-                self.assertIn("dsaDisplayInteractive(displayId)", text)
-        # The device the patch keeps is the one the daemon makes and the agent names.
-        daemon = (repo / "dsa/guest/channeld/src/guest_mouse.rs").read_text()
-        agent = (repo / "dsa/guest/agent/src/main/kotlin/io/github/thisisthepy/dsa/agent/platform/"
-                 "AndroidInputInjector.kt").read_text()
-        capture = (repo / "dsa/guest/agent/src/main/kotlin/io/github/thisisthepy/dsa/agent/input/"
-                   "PointerCapture.kt").read_text()
-        name = re.search(r'pub const NAME: &str = "([^"]+)";', daemon).group(1)
-        self.assertIn(f'const val GUEST_MOUSE = "{name}"', agent)
-        self.assertIn("InputDevice.SOURCE_MOUSE_RELATIVE", agent)
-        self.assertIn("deviceId = injector.mouseDevice()", capture)
 
     def test_fr3_an_agent_needs_a_system_ext_partition(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2900,6 +2842,7 @@ class ImageLayoutTests(unittest.TestCase):
             hal.mkdir()
             (hal / "dsa-power").write_bytes(b"\x7fELF power")
             (hal / "dsa-health").write_bytes(b"\x7fELF health")
+            (hal / "dsa-fingerprint").write_bytes(b"\x7fELF fingerprint")
             channeld = root / "dsa-channeld"
             channeld.write_bytes(b"\x7fELF channeld")
             with zipfile.ZipFile(source, "w") as archive:
@@ -2956,6 +2899,35 @@ class ImageLayoutTests(unittest.TestCase):
                 # Both subscribe when servicemanager calls them back with the daemon's registration.
                 self.assertIn("(allow servicemanager hal_power_server (binder (call transfer)))", policy)
                 self.assertIn("(allow servicemanager hal_health_server (binder (call transfer)))", policy)
+
+                # The fingerprint HAL comes with them: its finger is the host's owner check.
+                self.assertEqual(archive.read("VENDOR/bin/hw/dsa-fingerprint"), b"\x7fELF fingerprint")
+                self.assertIn("service vendor.dsa-fingerprint /vendor/bin/hw/dsa-fingerprint",
+                              archive.read("VENDOR/etc/init/dsa-fingerprint.rc").decode())
+                fingerprint = archive.read("VENDOR/etc/vintf/manifest/dsa-fingerprint.xml").decode()
+                self.assertIn("<fqname>IFingerprint/default</fqname>", fingerprint)
+                self.assertIn("<fqname>ISharedSecret/fingerprint</fqname>", fingerprint)
+                self.assertIn('<feature name="android.hardware.fingerprint" />',
+                              archive.read("VENDOR/etc/permissions/dsa-fingerprint.xml").decode())
+                self.assertIn("/vendor/bin/hw/dsa-fingerprint u:object_r:dsa_fingerprint_exec:s0", contexts)
+                self.assertIn("/data/vendor/dsa_fingerprint(/.*)? u:object_r:dsa_fingerprint_data_file:s0", contexts)
+                self.assertIn(make_image.FINGERPRINT_SECRET_CONTEXT,
+                              archive.read("VENDOR/etc/selinux/vendor_service_contexts").decode())
+                self.assertIn("(allow dsa_fingerprint hal_sharedsecret_service (service_manager (add find)))", policy)
+                self.assertIn("(allow keystore dsa_fingerprint (binder (call transfer)))", policy)
+                # The platform policy declares no hal_sharedsecret attribute on Android 16 or 17.
+                self.assertNotIn("hal_sharedsecret_server", policy)
+                self.assertNotIn('<unavailable-feature name="android.hardware.fingerprint" />',
+                                 archive.read("VENDOR/etc/permissions/dsa-unavailable-features.xml").decode())
+
+    def test_fr36_without_the_fingerprint_hal_the_feature_stays_withdrawn(self):
+        self.assertIn(b'<unavailable-feature name="android.hardware.fingerprint" />',
+                      make_image.unavailable_features())
+        self.assertNotIn(b'<unavailable-feature name="android.hardware.fingerprint" />',
+                         make_image.unavailable_features(fingerprint=True))
+        # Bluetooth's lines go only with its own HAL.
+        self.assertIn(b'<unavailable-feature name="android.hardware.bluetooth" />',
+                      make_image.unavailable_features(fingerprint=True))
 
     def test_pr4_the_power_hals_need_the_channel_daemon(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -5607,6 +5579,7 @@ def dex_code(dex, method):
 
 
 EMERGENCY_GESTURE_SHOWN = "config_show_emergency_gesture_settings"
+SCREEN_LOCK_SHOWN = "config_show_unlock_set_or_change"
 EMERGENCY_UTILS = "Lcom/android/settingslib/emergencynumber/EmergencyNumberUtils;"
 EMERGENCY_GESTURE_ENABLED = EMERGENCY_UTILS + "->getEmergencyGestureEnabled"
 EMERGENCY_SOUND_ENABLED = EMERGENCY_UTILS + "->getEmergencyGestureSoundEnabled"
@@ -5695,6 +5668,27 @@ class SettingsWithoutRemovedAppsTests(unittest.TestCase):
                          [(EMERGENCY_GESTURE_SHOWN, "false")])
         self.assertIn((f"bool/{EMERGENCY_GESTURE_SHOWN}", f"@bool/{EMERGENCY_GESTURE_SHOWN}"),
                       [(item.get("target"), item.get("value")) for item in overlay_map.findall("item")])
+
+    def test_fr36_settings_says_the_pc_sign_in_is_the_screen_lock(self):
+        # The entry stays shown, and its summary names the PC's sign-in for every kind of lock.
+        self.assertNotIn(SCREEN_LOCK_SHOWN, make_image.SETTINGS_OVERLAY_BOOLEANS)
+        self.assertEqual(len(make_image.SETTINGS_LOCK_SUMMARY_TEXT), 14)
+        for name in make_image.SETTINGS_LOCK_SUMMARIES:
+            self.assertEqual(make_image.settings_overlay_map()[f"string/{name}"], f"string/{name}")
+        with tempfile.TemporaryDirectory() as tmp:
+            make_image.settings_overlay_sources(Path(tmp))
+            for folder, text in make_image.SETTINGS_LOCK_SUMMARY_TEXT.items():
+                values = ET.fromstring((Path(tmp) / f"res/{folder}/dsa_lock.xml").read_text(encoding="utf-8"))
+                self.assertEqual([(item.get("name"), item.text.replace("\\'", "'"))
+                                  for item in values.findall("string")],
+                                 [(name, text) for name in make_image.SETTINGS_LOCK_SUMMARIES])
+        self.assertEqual(make_image.SETTINGS_LOCK_SUMMARY_TEXT["values"], "Uses your PC sign-in")
+        # Clicking it opens neither the lock chooser nor the lock's settings, and it has no gear.
+        utils = "Lcom/android/settings/security/ScreenLockPreferenceDetailsUtils;"
+        self.assertEqual(make_image.SETTINGS_CODE[utils + "->openChooseLockGenericFragment"], ("return false", None))
+        self.assertEqual(make_image.SETTINGS_CODE[utils + "->shouldShowGearMenu"], ("return false", None))
+        self.assertEqual(make_image.SETTINGS_CODE[utils + "->openScreenLockSettings"],
+                         [("skip call", "Landroid/content/Context;->startActivity")])
 
     def test_fr1_an_overlay_for_a_settings_without_the_emergency_switch_is_not_built(self):
         # A Settings build that names the switch otherwise would keep the entry, and the crash.
@@ -7330,15 +7324,16 @@ class ListBottomRoomTests(unittest.TestCase):
         self.assertNotIn(app, make_image.default_apps())
         self.assertEqual(app["replaces"], [])
         name = "SYSTEM/apex/com.android.bt.apex"
-        payloads = {app["image"]: (app, b"patched")}
-        self.assertEqual(make_image.apex_app_for(name, payloads), (app, b"patched"))
+        patched = self.app_with({}, dex=b"patched")
+        payloads = {app["image"]: (app, patched)}
+        self.assertEqual(make_image.apex_app_for(name, payloads), (app, patched))
         self.assertIsNone(make_image.apex_app_for("SYSTEM/apex/com.android.permission.apex", payloads))
         calls = []
         with tempfile.TemporaryDirectory() as tmp, patch.object(make_image, "run", self.fake_apex_tools(calls)):
-            edited = make_image.edit_apex_app(self.bluetooth_apex(b"published"), name, app,
-                                              Path(tmp) / "otatools", Path(tmp), b"patched")
+            edited = make_image.edit_apex_app(self.bluetooth_apex(self.app_with({})), name, app,
+                                              Path(tmp) / "otatools", Path(tmp), patched)
         with zipfile.ZipFile(io.BytesIO(edited)) as outer,                 zipfile.ZipFile(io.BytesIO(outer.read("apex_payload.img"))) as payload:
-            self.assertEqual(payload.read("app/Bluetooth/Bluetooth.apk"), b"patched")
+            self.assertEqual(payload.read("app/Bluetooth/Bluetooth.apk"), patched)
             # The stack's native half is the published build's own.
             self.assertEqual(payload.read("lib64/libbluetooth_jni.so"), b"stack")
         self.assertTrue(any(Path(c[0]).name == "apexer" for c in calls))
@@ -7347,6 +7342,93 @@ class ListBottomRoomTests(unittest.TestCase):
         with patch.object(make_image, "run") as run:
             self.assertEqual(make_image.edit_apex_app(published, name, app, None, Path("."), b"patched"), published)
         run.assert_not_called()
+
+    @staticmethod
+    def library(arch):
+        """The start of a native library for a guest architecture."""
+        return (b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x03\x00"
+                + make_image.ARCHES[arch]["elf_machine"].to_bytes(2, "little") + b"library of " + arch.encode())
+
+    @staticmethod
+    def app_with(libraries, dex=b"published"):
+        """An APK with `dex` and the native libraries {path: bytes}."""
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as apk:
+            apk.writestr("classes.dex", dex)
+            for path, data in libraries.items():
+                apk.writestr(path, data)
+        return out.getvalue()
+
+    def test_fr27_an_arm64_image_gets_the_patched_bluetooth_app_with_arm64_libraries(self):
+        app, = make_image.module_apps()
+        name, library = "SYSTEM/apex/com.android.bt.apex", "libdatastore_shared_counter.so"
+        # The Framework build makes the app once, in the x86_64 tree.
+        built = self.app_with({f"lib/x86_64/{library}": self.library("x86_64")}, dex=b"patched")
+        for arch, facts in make_image.ARCHES.items():
+            published = self.app_with({f"lib/{facts['abi']}/{library}": self.library(arch)})
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(make_image, "run", self.fake_apex_tools([])):
+                tmp = Path(tmp)
+                edited = make_image.edit_apex_app(self.bluetooth_apex(published), name, app,
+                                                  tmp / "otatools", tmp, built)
+                signed = tmp / "signed.zip"
+                with zipfile.ZipFile(signed, "w") as z:
+                    z.writestr(name, edited)
+                self.assertEqual(make_image.processor_problems(signed, arch, tmp / "otatools", tmp, {}), [])
+                _, payload = make_image.apex_payload(edited, name, tmp / "otatools", tmp / "look", {})
+                with zipfile.ZipFile(payload / "app/Bluetooth/Bluetooth.apk") as apk:
+                    self.assertEqual(sorted(apk.namelist()), ["classes.dex", f"lib/{facts['abi']}/{library}"])
+                    self.assertEqual(apk.read("classes.dex"), b"patched")
+                    self.assertEqual(apk.read(f"lib/{facts['abi']}/{library}"), self.library(arch))
+
+    def test_fr27_an_app_library_the_published_app_lacks_stops_the_image(self):
+        built = self.app_with({"lib/x86_64/libnew.so": self.library("x86_64")})
+        for published in (self.app_with({}), self.app_with({"lib/arm64-v8a/libother.so": self.library("arm64")})):
+            with self.assertRaisesRegex(ValueError, "libnew.so"):
+                make_image.with_published_native_libraries(built, published, "Bluetooth.apk")
+
+    def test_fr27_an_image_with_anything_for_another_processor_is_refused(self):
+        wrong = {"x86_64": "arm64", "arm64": "x86_64"}
+        for arch, other in wrong.items():
+            abi, other_abi = make_image.ARCHES[arch]["abi"], make_image.ARCHES[other]["abi"]
+            ours, theirs = self.library(arch), self.library(other)
+            cases = {
+                # The app of 1.1.1's arm64 image: libraries for the other processor alone.
+                "SYSTEM/apex/com.android.bt.apex": self.bluetooth_apex(
+                    self.app_with({f"lib/{other_abi}/libcounter.so": theirs})),
+                "PRODUCT/app/Camera/Camera.apk": self.app_with({f"lib/{other_abi}/libcounter.so": theirs}),
+                # In the right folder, but built for the other processor.
+                "SYSTEM/app/Mislabelled/Mislabelled.apk": self.app_with({f"lib/{abi}/libcounter.so": theirs}),
+                "VENDOR/bin/hw/dsa-power": theirs,
+                "SYSTEM/lib64/libnative.so": theirs,
+                # 32-bit ARM: no guest runs it.
+                "VENDOR/lib/libold.so": b"\x7fELF\x01\x01\x01" + bytes(9) + b"\x03\x00\x28\x00",
+            }
+            fine = {
+                "PRODUCT/app/Both/Both.apk": self.app_with({f"lib/{abi}/a.so": ours, f"lib/{other_abi}/a.so": theirs}),
+                "PRODUCT/app/Dex/Dex.apk": self.app_with({}),
+                "SYSTEM/bin/init": ours,
+                "SYSTEM/etc/bpf/netd.o": ours[:18] + (247).to_bytes(2, "little"),
+                "SYSTEM/etc/hosts": b"127.0.0.1 localhost",
+            }
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(make_image, "run", self.fake_apex_tools([])):
+                tmp = Path(tmp)
+                signed = tmp / "signed.zip"
+                with zipfile.ZipFile(signed, "w") as z:
+                    for path, data in {**cases, **fine}.items():
+                        z.writestr(path, data)
+                problems = make_image.processor_problems(signed, arch, tmp / "otatools", tmp, {})
+                self.assertEqual(len(problems), len(cases), problems)
+                for path in cases:
+                    self.assertTrue(any(p.startswith(path) for p in problems), f"{path}: {problems}")
+
+    def test_fr27_every_image_is_checked_for_its_processor_before_it_is_made(self):
+        # The check runs in make-image.py itself, so a Development build, the Image test and a
+        # release all stop on it, for each architecture.
+        main = inspect.getsource(make_image.main)
+        self.assertIn("processor_problems(signed, args.arch,", main)
+        self.assertLess(main.index("processor_problems("), main.index("add_img_to_target_files"))
 
     def test_fr34_without_otatools_the_permission_apex_is_left_as_it_is(self):
         capex = self.permission_capex(b"controller")
@@ -12625,7 +12707,8 @@ class AppGraphicsMemoryAccessTests(unittest.TestCase):
     FILE_CONTEXTS = make_image.update_vendor_file_contexts("")
     PROPERTY_CONTEXTS = make_image.update_vendor_property_contexts("")
     DRIVER = (b"\0host-visible memory\0" + make_image.VULKAN_DRIVER_PAGEMAP_TEXT + b"\0" +
-              make_image.VULKAN_DRIVER_GRAPHICS_DEVICE_TEXT + b", errno 19)\0")
+              make_image.VULKAN_DRIVER_GRAPHICS_DEVICE_TEXT + b", errno 19)\0" +
+              make_image.VULKAN_DRIVER_SYNC_DEVICE_TEXT + b" (%s): a fence cannot be exported\0")
 
     def problems(self, policy=None, file_contexts=None, property_contexts=None, driver=DRIVER):
         return make_image.graphics_memory_access_problems(
@@ -12667,6 +12750,51 @@ class AppGraphicsMemoryAccessTests(unittest.TestCase):
         header = (self.HERE.parent.parent / "graphics/include/dsa_graphics_memory_device.h").read_text(
             encoding="utf-8")
         self.assertIn('"' + make_image.VULKAN_DRIVER_GRAPHICS_DEVICE_TEXT.decode() + ", errno", header)
+
+    def test_pr3_an_image_whose_apps_cannot_open_the_sync_device_is_refused(self):
+        problems = self.problems(file_contexts=self.FILE_CONTEXTS.replace(make_image.SYNC_DEVICE_CONTEXT, ""))
+        self.assertEqual(len(problems), 1)
+        self.assertIn("/dev/dsa_sync", problems[0])
+
+    def test_fr22_pr3_an_image_whose_driver_exports_no_sync_file_is_refused(self):
+        # ANGLE offers native fences on every image, so the driver must be able to make them.
+        problems = self.problems(driver=self.DRIVER.replace(make_image.VULKAN_DRIVER_SYNC_DEVICE_TEXT, b""))
+        self.assertEqual(len(problems), 1)
+        self.assertIn("/dev/dsa_sync", problems[0])
+        patch, = (self.HERE.parent.parent / "graphics/patches/guest/mesa").glob("0022-export-a-fence-*.patch")
+        self.assertIn('"' + make_image.VULKAN_DRIVER_SYNC_DEVICE_TEXT.decode() + " (%s)",
+                      patch.read_text(encoding="utf-8"))
+
+
+class SyncDeviceImageTests(unittest.TestCase):
+    """DSA's sync device, where each process's Vulkan driver makes the sync files of the fences it
+    exports. Every domain that draws with the GPU opens it, on every supported release."""
+
+    HERE = Path(make_image.__file__).parent
+    MEMORY = (HERE / "sepolicy/memory.cil").read_text()
+    RC = (HERE / "dsa-memory.rc").read_text()
+
+    def test_pr3_every_gpu_user_opens_the_sync_device_on_every_release(self):
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(supported["supported_majors"]), [16, 17])
+        for android in supported["supported_majors"]:
+            with self.subTest(android=android):
+                # gpu_device: the platform policy of 16 and 17 opens it to untrusted, isolated,
+                # platform and privileged apps, system_server, SurfaceFlinger and the composer,
+                # and lets untrusted apps open no device type of DSA's own.
+                self.assertEqual(make_image.SYNC_DEVICE_CONTEXT, "/dev/dsa_sync u:object_r:gpu_device:s0")
+                for codec2 in (False, True):
+                    contexts = make_image.update_vendor_file_contexts("", codec2=codec2).splitlines()
+                    self.assertEqual(contexts.count(make_image.SYNC_DEVICE_CONTEXT), 1)
+                # Every user may open the node ueventd made root's; init may change its mode.
+                early_boot = self.RC.replace("\r\n", "\n").split("on early-boot\n", 1)[1].split("\n\n", 1)[0]
+                self.assertIn("    chmod 0666 /dev/dsa_sync", early_boot)
+                self.assertIn("(allow vendor_init gpu_device (chr_file (getattr setattr)))", self.MEMORY)
+                self.assertNotIn("dsa_sync_device", self.MEMORY)
+
+    def test_pr3_the_kernel_makes_the_node_the_image_labels(self):
+        patch = (Path(make_image.__file__).parents[2] / "kernel/patches/dsa-sync-file.patch").read_text()
+        self.assertIn('+\t.name = "dsa_sync",', patch)
 
 
 class DxgDriverTests(unittest.TestCase):
