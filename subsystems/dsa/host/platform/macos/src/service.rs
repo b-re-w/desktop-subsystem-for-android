@@ -150,6 +150,8 @@ fn serve_user(
     name: &str,
     prompt: Arc<dyn ApprovalPrompt>,
 ) -> Arc<dyn UserAndroid> {
+    // Android's display grows to the monitors connected as a window opens.
+    session.set_monitor_source(Arc::new(crate::display_power::connected_monitors));
     // An app's root request that needs the administrator is asked through macOS's own
     // administrator dialog, by the levels in the user's settings.
     // While VoiceOver runs the dialog has longer to be answered, as hearing it read out takes
@@ -289,7 +291,8 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
         let memory_kb =
             dsx_memory::host_facts::HostFacts::physical_memory_kb(&MacFacts).unwrap_or(0);
         let memory_mb = u32::try_from(memory_kb / 1024).unwrap_or(u32::MAX);
-        let cmdline = with_display_size(&image.cmdline, display_or_smallest(None));
+        let monitors = crate::display_power::connected_monitors();
+        let cmdline = with_display_size(&image.cmdline, display_or_smallest(monitors.as_deref()));
         let cmdline = with_display_density(
             &cmdline,
             boot_density(crate::display_power::main_display_dpi()),
