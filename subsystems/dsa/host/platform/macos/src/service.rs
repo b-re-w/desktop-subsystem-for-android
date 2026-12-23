@@ -418,6 +418,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
             .map_err(|why| format!("adb's connections cannot be taken: {why}"))?;
     session.set_adb_connect(Arc::new(move |_| links.take(Duration::from_secs(5))));
     session.set_adb_server(crate::adb_discovery::adb_server());
+    session.set_adb_server_starts(crate::adb_discovery::adb_server_starts());
     session.set_adb_advertise(crate::adb_discovery::advertiser());
     // The user's folders are the kernel's own, used with the user's rights while they share them:
     // no file server is in between.
