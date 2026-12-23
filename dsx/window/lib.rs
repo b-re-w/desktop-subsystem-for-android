@@ -44,6 +44,8 @@
 //!   what a person typed.
 //! - [`touch_gestures`]: whether the user's window manager can turn the host's own touch
 //!   gestures off while a task window is in front.
+//! - [`tree_watch`]: when a task window reads its guest's accessibility tree, and the watch that
+//!   reads it.
 //! - [`window_manager`]: keeping a user's window manager running while their guest runs.
 //! - Windows only: [`foreground`] (passing the right to take the foreground to the window
 //!   manager), [`scheduling`] (keeping the window code off efficiency scheduling),
@@ -99,6 +101,7 @@ pub mod still_frames;
 pub mod tasks;
 pub mod text_edit;
 pub mod touch_gestures;
+pub mod tree_watch;
 pub mod ui_automation;
 pub mod ui_text;
 pub mod widget_stacks;

@@ -13,7 +13,9 @@ use windows::core::AsImpl;
 use windows::Win32::System::Variant::{VT_R8, VT_UNKNOWN};
 
 use super::*;
-use crate::ui_automation::{enclosing_unit, move_endpoint, move_range, scroll_percent, TextUnit};
+use crate::accessibility::Announcement;
+pub(super) use crate::ui_automation::list_scroll;
+use crate::ui_automation::{enclosing_unit, items_of, move_endpoint, move_range, TextUnit};
 
 // --- The loading item -----------------------------------------------------------------------
 
@@ -150,47 +152,6 @@ pub(super) fn expand_state(node: &Node) -> ExpandCollapseState {
     } else {
         ExpandCollapseState_LeafNode
     }
-}
-
-/// The items of a list or a grid on the screen: its children, or theirs for a list that
-/// wraps its rows.
-fn items_of<'a>(tree: &'a Tree, node: &Node) -> Vec<&'a Node> {
-    let mut items = Vec::new();
-    for child in &node.children {
-        let Some(child) = tree.node(*child) else {
-            continue;
-        };
-        if child.collection_item.is_some() {
-            items.push(child);
-        } else {
-            items.extend(
-                child
-                    .children
-                    .iter()
-                    .filter_map(|id| tree.node(*id))
-                    .filter(|grandchild| grandchild.collection_item.is_some()),
-            );
-        }
-    }
-    items
-}
-
-/// Where a list is scrolled to, from the items it shows ([`scroll_percent`]).
-pub(super) fn list_scroll(tree: &Tree, node: &Node) -> Option<(f64, f64)> {
-    let collection = node.collection?;
-    let horizontal = collection.rows <= 1 && collection.columns > 1;
-    let places: HashSet<i32> = items_of(tree, node)
-        .iter()
-        .filter_map(|item| item.collection_item)
-        .map(|item| if horizontal { item.column } else { item.row })
-        .collect();
-    let first = places.iter().copied().min()?;
-    let count = if horizontal {
-        collection.columns
-    } else {
-        collection.rows
-    };
-    scroll_percent(count, first, places.len() as i32)
 }
 
 /// A SAFEARRAY of interface pointers, as UI Automation takes element and range lists.
