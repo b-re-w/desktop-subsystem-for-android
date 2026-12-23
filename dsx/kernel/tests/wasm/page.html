@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>The kernel in a browser</title>
+  <script type="module">
+    // The test's page. boot.mjs calls window.boot and reads what the kernel said.
+    import { startKernel } from "/kernel/start.wasmJs.js";
+
+    window.boot = async ({ until, ...options }) => {
+      let said = "";
+      const seen = new Promise((done) => {
+        window.kernel = startKernel({
+          ...options,
+          print(text) {
+            said += text;
+            if (until && said.includes(until)) done({ seen: true });
+          },
+        });
+      });
+      try {
+        // A kernel that hangs says nothing more, so the test's patience ends it.
+        const patience = new Promise((done) => setTimeout(() => done({ late: true }), 120_000));
+        return { ...(await Promise.race([seen, window.kernel.ended, patience])), said };
+      } catch (error) {
+        return { error: String(error.stack ?? error), said };
+      }
+    };
+    window.ready = true;
+  </script>
+</html>
