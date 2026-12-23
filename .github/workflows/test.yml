@@ -432,6 +432,8 @@ jobs:
           for try in 1 2 3; do
             timeout 300 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y weston libxkbcommon0 dbus && break
             test "$try" -lt 3 || exit 1
+            # A runner's nearest mirror can be too slow to finish in time; the next one is asked.
+            sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt 2>/dev/null || true
           done
 
       - name: Run the Linux host's tests
@@ -520,6 +522,8 @@ jobs:
             timeout 300 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y libgtk-4-dev libadwaita-1-dev \
               gettext desktop-file-utils appstream weston && break
             test "$try" -lt 3 || exit 1
+            # A runner's nearest mirror can be too slow to finish in time; the next one is asked.
+            sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt 2>/dev/null || true
           done
 
       - name: Run the settings app's tests
