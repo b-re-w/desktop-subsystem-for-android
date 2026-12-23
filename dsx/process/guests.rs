@@ -321,6 +321,12 @@ pub trait Process: Send + Sync + 'static {
         None
     }
 
+    /// The breakpoint a thread with the registers `frame` and the debug registers `words` stands
+    /// at, where the process would run that instruction without meeting it.
+    fn stands_at(&self, _words: &[u64; DEBUG_WORDS], _frame: &Frame) -> Option<Request> {
+        None
+    }
+
     /// What the kernel hears of `request`, which the thread at `place` made while it had the debug
     /// registers `words`: a breakpoint it met, with what the thread itself could not say of it.
     fn met(&self, _place: u32, _words: &[u64; DEBUG_WORDS], request: Request) -> Request {
@@ -2075,6 +2081,15 @@ impl<H: Host> Spaces for Guests<H> {
         if waiting.load(Ordering::Acquire) != 0 {
             self.running().remove(&processor);
             return Left::Interrupt;
+        }
+        // Nor does a thread go on that stands at a breakpoint where its process would run past it.
+        let met = match (&known.debug, &known.owed) {
+            (Some(words), Owed::Frame(frame)) => known.guest.stands_at(words, frame),
+            _ => None,
+        };
+        if met.is_some() {
+            self.running().remove(&processor);
+            return left(met, registers, &mut known.owed);
         }
         let owed = std::mem::replace(&mut known.owed, Owed::Nothing);
         let reply = match owed {

@@ -2,7 +2,8 @@
 //! (`NT_ARM_HW_BREAK`) and its watchpoints (`NT_ARM_HW_WATCH`), each a value and a control register.
 
 use super::{trace, Ask, Words};
-use dsx_syscall::channel::Request;
+use dsx_syscall::aarch64::{FRAME_PC, FRAME_PSTATE};
+use dsx_syscall::channel::{Frame, Request};
 use std::io::{Error, Result};
 
 const BREAKPOINTS: usize = 0x402;
@@ -116,6 +117,25 @@ const BREAKPOINT: u64 = 0x30 << 26;
 const WATCHPOINT: u64 = 0x34 << 26;
 const CLASS: u64 = 0x3f << 26;
 
+fn breaks_at(words: &Words, address: u64) -> bool {
+    let mut breakpoints = words[..WORDS].chunks_exact(2);
+    breakpoints.any(|pair| pair[1] & 1 != 0 && pair[0] == address & !3)
+}
+
+/// The breakpoint a thread that is to run one instruction stands at. The processor tells of it
+/// before it steps, and the process runs a single instruction elsewhere, where none is.
+pub(crate) fn stands_at(words: &Words, frame: &Frame) -> Option<Request> {
+    /// PSTATE.SS: the kernel asks for one instruction.
+    const STEP: u64 = 1 << 21;
+    /// A 32 bit instruction, and a debug exception's status.
+    const DEBUG: u64 = 1 << 25 | 0x22;
+    let address = frame[FRAME_PC];
+    (frame[FRAME_PSTATE] & STEP != 0 && breaks_at(words, address)).then_some(Request::Exception {
+        syndrome: BREAKPOINT | DEBUG,
+        address,
+    })
+}
+
 /// What the guest's kernel hears of `request`, which the thread made with the registers `words`. A
 /// signal has one address, which is the code's for a breakpoint. A watchpoint on the very
 /// instruction that reads it has the same, and is told from it by the registers.
@@ -126,9 +146,11 @@ pub(crate) fn met(
 ) -> Request {
     match request {
         Request::Exception { syndrome, address } if syndrome & CLASS == BREAKPOINT => {
-            let mut breakpoints = words[..WORDS].chunks_exact(2);
-            let there = breakpoints.any(|pair| pair[1] & 1 != 0 && pair[0] == address & !3);
-            let class = if there { BREAKPOINT } else { WATCHPOINT };
+            let class = if breaks_at(words, address) {
+                BREAKPOINT
+            } else {
+                WATCHPOINT
+            };
             Request::Exception {
                 syndrome: syndrome & !CLASS | class,
                 address,
@@ -167,5 +189,21 @@ mod tests {
         };
         assert_eq!(met(trap(0x2000), &words, || None), watched);
         assert_eq!(met(Request::Stopped, &words, || None), Request::Stopped);
+        // A step from a breakpoint meets it, and one from elsewhere does not. Without a step the
+        // code runs where it is.
+        let mut frame: Frame = [0; dsx_syscall::channel::FRAME];
+        frame[FRAME_PC] = 0x1000;
+        assert_eq!(stands_at(&words, &frame), None);
+        frame[FRAME_PSTATE] = 1 << 21;
+        let met = stands_at(&words, &frame);
+        assert!(matches!(
+            met,
+            Some(Request::Exception {
+                address: 0x1000,
+                ..
+            })
+        ));
+        frame[FRAME_PC] = 0x1004;
+        assert_eq!(stands_at(&words, &frame), None);
     }
 }

@@ -23,7 +23,7 @@ mod cpu;
 #[path = "debug.linuxX64.rs"]
 mod cpu;
 
-pub(crate) use cpu::met;
+pub(crate) use cpu::{met, stands_at};
 
 /// A thread's debug registers, as the guest's kernel gives them.
 pub(crate) type Words = [u64; DEBUG_WORDS];

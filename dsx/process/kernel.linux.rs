@@ -23,7 +23,7 @@ use crate::layout::{Layout, PAGE};
 use crate::Start;
 use dsx_kernel::links::{hear, Hearing};
 use dsx_memory::{Peer, Pool, Room, FILE_NUMBERS};
-use dsx_syscall::channel::{Names, Socket, OWN_DESCRIPTOR};
+use dsx_syscall::channel::{Frame, Names, Socket, OWN_DESCRIPTOR};
 use dsx_syscall::pass::{Descriptors, DESCRIPTORS_LEN};
 use dsx_syscall::{Call, Channel, Reply, Request};
 use std::fs::File;
@@ -577,6 +577,10 @@ impl crate::guests::Process for Guest {
             eprintln!("the host did not take a debugger's breakpoints: {why}");
         }
         Some(set.is_ok())
+    }
+
+    fn stands_at(&self, words: &Words, frame: &Frame) -> Option<Request> {
+        debug::stands_at(words, frame)
     }
 
     fn met(&self, place: u32, words: &Words, request: Request) -> Request {

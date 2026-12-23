@@ -2,7 +2,7 @@
 //! its `struct user`.
 
 use super::{trace, Ask, Words};
-use dsx_syscall::channel::Request;
+use dsx_syscall::channel::{Frame, Request};
 use std::io::{Error, Result};
 
 /// The words: DR0 to DR3, then DR7.
@@ -77,6 +77,11 @@ pub(crate) fn met(
         },
         other => other,
     }
+}
+
+/// The processor steps the code where it is, and meets each breakpoint itself.
+pub(crate) fn stands_at(_words: &Words, _frame: &Frame) -> Option<Request> {
+    None
 }
 
 /// The registers that watch the eight bytes at `address` for writes.
