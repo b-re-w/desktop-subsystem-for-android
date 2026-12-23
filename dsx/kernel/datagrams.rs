@@ -6,6 +6,7 @@
 //! by the guest's kernel itself, straight from the host, when it has been told that there is
 //! something: nothing is kept here.
 
+use crate::guard::{Guard, Peers};
 use crate::links::{Setting, Shared, BROKEN, ENDED, MADE, SPACE};
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
@@ -144,6 +145,8 @@ struct State {
     /// The host has yet to take the last datagram.
     sending: bool,
     here: SocketAddr,
+    /// The host's programs it heard from, which it may answer.
+    heard: Peers,
     over: bool,
     closed: bool,
 }
@@ -201,11 +204,15 @@ impl Place {
 
 /// The sockets of one kernel.
 #[derive(Default)]
-pub(crate) struct Datagrams(Mutex<BTreeMap<u64, Arc<Place>>>);
+pub(crate) struct Datagrams {
+    places: Mutex<BTreeMap<u64, Arc<Place>>>,
+    /// Keeps the guest from the host's own services, where this process does.
+    pub(crate) guard: Option<Guard>,
+}
 
 impl Datagrams {
     fn places(&self) -> MutexGuard<'_, BTreeMap<u64, Arc<Place>>> {
-        self.0.lock().unwrap_or_else(|held| held.into_inner())
+        self.places.lock().unwrap_or_else(|held| held.into_inner())
     }
 
     fn place(&self, number: u64) -> Option<Arc<Place>> {
@@ -220,6 +227,9 @@ impl Datagrams {
         wanted: Wanted,
     ) -> Result<u64, i32> {
         let (socket, here) = host::Socket::new(socket, at, wanted)?;
+        if let Some(guard) = &self.guard {
+            socket.set(Setting::Group(guard.first_group(at.is_ipv6())));
+        }
         let place = Arc::new(Place {
             number: links.number(),
             links: Arc::downgrade(links),
@@ -228,6 +238,7 @@ impl Datagrams {
                 watching: false,
                 sending: false,
                 here,
+                heard: Peers::default(),
                 over: false,
                 closed: false,
             }),
@@ -236,10 +247,19 @@ impl Datagrams {
         Ok(place.number)
     }
 
+    /// Whether a socket in `state` may send to `to`.
+    fn check(&self, to: Option<SocketAddr>, state: &State) -> Result<(), i32> {
+        match (&self.guard, to) {
+            (Some(guard), Some(to)) => guard.check(to, &state.heard),
+            _ => Ok(()),
+        }
+    }
+
     pub(crate) fn peer(&self, number: u64, to: Option<SocketAddr>) -> Result<(), i32> {
         let place = self.place(number).ok_or(GONE)?;
-        let here = place.socket.peer(to)?;
-        place.state().here = here;
+        let mut state = place.state();
+        self.check(to, &state)?;
+        state.here = place.socket.peer(to)?;
         Ok(())
     }
 
@@ -254,6 +274,7 @@ impl Datagrams {
         if state.sending {
             return Err(AGAIN);
         }
+        self.check(to, &state)?;
         state.sending = !place.socket.send(&place, to, bytes)?;
         Ok(())
     }
@@ -264,6 +285,9 @@ impl Datagrams {
         let place = self.place(number).ok_or(GONE)?;
         let mut state = place.state();
         if let Some(came) = place.socket.receive(to)? {
+            if let Some(guard) = &self.guard {
+                guard.heard(came.1, &mut state.heard);
+            }
             return Ok(came);
         }
         if !state.watching && !state.over {
@@ -287,7 +311,10 @@ impl Datagrams {
 
     pub(crate) fn set(&self, number: u64, setting: Setting) {
         if let Some(place) = self.place(number) {
-            place.socket.set(setting);
+            place.socket.set(match (&self.guard, setting) {
+                (Some(guard), Setting::Group(to)) => Setting::Group(guard.group(to)),
+                (_, setting) => setting,
+            });
         }
     }
 

@@ -7164,6 +7164,10 @@ bringer:
 	movl	$137, %ebx
 	testq	%rax, %rax
 	jnz	failed
+	/* The processor's name, the fifth of its texts of 65 bytes, is "x86_64". */
+	movabsq	$0x000034365f363878, %rax
+	cmpq	%rax, (PAGE + 4 * 65)(%r13)
+	jne	failed
 	call	written
 	cmpq	$1, %rax
 	jne	failed

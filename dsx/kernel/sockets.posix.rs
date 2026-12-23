@@ -9,7 +9,7 @@ use super::{Carrier, Link, Setting};
 use crate::poll::{self, errno};
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
-use std::os::fd::RawFd;
+use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
 
 /// How long a connection is quiet before the host asks whether the other side is there.
@@ -339,6 +339,12 @@ fn reached_when(watch: &Arc<Watch>, link: Arc<Link>) -> io::Result<()> {
             }
         }),
     )
+}
+
+/// Closes `socket`, which the caller gives away and nothing is done with.
+pub(super) fn close(socket: usize) {
+    // SAFETY: the caller gives the socket away.
+    drop(unsafe { OwnedFd::from_raw_fd(socket as RawFd) });
 }
 
 /// Has `link` be the connection to `to`.

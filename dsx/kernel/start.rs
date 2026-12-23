@@ -81,6 +81,10 @@ pub struct Options {
     /// The host's programs in this process that the guest can connect to, after `links`: its
     /// devices, which this process uses itself.
     pub served: Vec<Served>,
+    /// How the host is asked for its own addresses, where this process is what keeps the guest
+    /// from the host's own services ([`crate::guard`]). `None` where the host itself does, or
+    /// nothing is to.
+    pub own_addresses: Option<crate::guard::Ask>,
     /// The guest's first files, as the archive the kernel unpacks (cpio, or several one after
     /// another, each compressed or not). They are put at the end of its memory, which it has
     /// back once they are unpacked. Empty when the kernel carries what it needs inside itself.
@@ -2950,11 +2954,19 @@ fn run_from(
         move || time.raise(0, IRQ_LINK)
     })
     .with_served(&options.served, gather(&memory));
+    let own = (options.own_addresses).map(|ask| Arc::new(crate::guard::Own::new(ask)));
+    let links = match &own {
+        Some(own) => links.with_guard(crate::guard::Guard::new(own.clone())),
+        None => links,
+    };
     LINKS.store(std::ptr::from_ref(&links).cast_mut(), Ordering::Release);
-    let networks = Networks::new({
-        let time = time.share();
-        move || time.raise(0, IRQ_NETWORK)
-    });
+    let networks = Networks::with_own(
+        {
+            let time = time.share();
+            move || time.raise(0, IRQ_NETWORK)
+        },
+        own,
+    );
     NETWORKS.store(std::ptr::from_ref(&networks).cast_mut(), Ordering::Release);
     let pressure = Pressure::new({
         let time = time.share();

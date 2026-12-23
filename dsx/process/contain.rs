@@ -56,6 +56,14 @@ impl Container {
         self.0.admit(folder, host::Right::Write)
     }
 
+    /// Lets programs inside connect to the Unix sockets of the host's programs at `place` or below
+    /// it, and to no others but the host's resolver's. To be let into a folder is not to be let
+    /// connect there.
+    #[cfg(target_os = "macos")]
+    pub fn admit_connecting(&self, place: &Path) -> Result<()> {
+        self.0.admit_connecting(place)
+    }
+
     /// Takes back what [`Container::admit`] or [`Container::admit_writing`] gave for `folder`.
     pub fn dismiss(&self, folder: &Path) -> Result<()> {
         self.0.admit(folder, host::Right::None)
@@ -122,6 +130,13 @@ impl Container {
 #[cfg(target_os = "macos")]
 pub fn follow_starter() -> Result<()> {
     host::follow_starter()
+}
+
+/// Whether this process runs in a container, on a host where its programs themselves keep the
+/// guest from the host's own services (macOS, whose sandbox cannot name the host's addresses).
+#[cfg(target_os = "macos")]
+pub fn contained() -> bool {
+    host::contained()
 }
 
 /// Programs of the host reach programs inside a container over the host's own addresses while

@@ -1,7 +1,7 @@
 //! Programs that speak to a proxy, to destinations that the host knows different ways to.
 
 use dsx_proxy::sign::{decode, encode, serve, Remote, Scheme, Signer, Signing, Token};
-use dsx_proxy::{end_of_head, reach, reach_signed, Way};
+use dsx_proxy::{end_of_head, reach, reach_guarded, reach_signed, Way};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::thread::{self, JoinHandle};
@@ -386,4 +386,26 @@ fn fr28_a_proxy_that_refuses_the_users_sign_in_says_so_itself_to_the_program() {
         Content-Length: 0\r\nConnection: close\r\n\r\n"
     );
     assert!(reached.stream.is_none());
+}
+
+#[test]
+fn fr28_a_way_never_leads_to_an_address_the_guest_is_kept_from() {
+    let here = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = here.local_addr().unwrap().port();
+    here.set_nonblocking(true).unwrap();
+    let head = b"CONNECT example.test:443 HTTP/1.1\r\n\r\n";
+    // A proxy of the host's own is one of its services too, whichever way it is spoken to.
+    for way in [
+        Way::Http("127.0.0.1".into(), port),
+        Way::Socks("127.0.0.1".into(), port),
+    ] {
+        let reached = reach_guarded(head, |_| vec![way], &dsx_proxy::sign::Nobody, &|to| {
+            to.port() == port
+        });
+        assert!(reached.stream.is_none());
+        assert!(reached.told.starts_with(b"HTTP/1.1 403 "));
+    }
+    // Nobody ever came.
+    let came = here.accept().map(|_| ()).unwrap_err();
+    assert_eq!(came.kind(), std::io::ErrorKind::WouldBlock);
 }

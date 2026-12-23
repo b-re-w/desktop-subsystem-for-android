@@ -89,6 +89,8 @@ struct Reads<'a> {
     first_files: Option<&'a std::path::Path>,
     /// What the devices read of the host's ([`host::read_by_devices`]).
     devices: Option<&'a std::path::Path>,
+    /// Where the host's program that says which app each output plays answers.
+    app_audio: Option<&'a str>,
 }
 
 #[cfg(any(
@@ -111,6 +113,7 @@ fn inside(
     let Reads {
         first_files,
         devices,
+        app_audio,
     } = reads;
     use dsx_kernel::links::Keeper;
     use dsx_process::contain::Container;
@@ -163,6 +166,7 @@ fn inside(
                 .clone()
                 .try_for_each(|folder| container.admit_writing(folder))
         })
+        .and_then(|()| host::let_connect(&container, links, app_audio))
         .and_then(|()| {
             host::while_inside(&container, || container.start(&own, &arguments)?.wait())
         });
@@ -294,6 +298,7 @@ fn main() -> ExitCode {
             Reads {
                 first_files: first_files.as_deref().map(std::path::Path::new),
                 devices: host::read_by_devices(&names),
+                app_audio: names.app_audio.as_deref(),
             },
             image.as_ref(),
             &rest,
@@ -350,6 +355,7 @@ fn main() -> ExitCode {
         folders,
         links,
         served: devices.served(),
+        own_addresses: host::own_addresses(),
         first_files,
         // Its other processors may wait for ever for the one that is gone.
         on_fault: Some(|fault| {
