@@ -422,11 +422,14 @@
 //! `dsa settings set <name> <value>` changes one;
 //! the switches take `on` or `off`. `dsa memory` shows how much memory the user's Android
 //! takes, on the host and inside Android. `dsa network` shows how the user's Android reaches
-//! the network: NAT, advanced or none while it is not running, its addresses (a program on this
-//! computer reaches a server in Android at any of them), who answers its DNS queries (this
-//! computer's resolver, or the DNS servers it shows when that does not answer) and its
-//! gateway. With `--json` it prints `mode`, `addresses`, `dns_servers`, `gateway`, `problem`
-//! and `dns_resolver` (`host`, `network`, or empty while nobody can say). `dsa gpus` lists the
+//! the network: this computer's own, NAT, advanced or none while it is not running, what
+//! connects this computer, its addresses (a program on this computer reaches a server in
+//! Android at any of them), who answers its DNS queries (this
+//! computer's resolver, or the DNS servers it shows), its gateway and the
+//! ports Android's apps listen on. With `--json` it prints `mode`, `connection` (`none`,
+//! `ethernet`, `wifi`, `cellular`, or empty while nobody can say), `addresses`, `dns_servers`,
+//! `gateway`, `problem`, `dns_resolver` (`host`, `network`, or empty while nobody can say) and
+//! `listening_ports`. `dsa gpus` lists the
 //! GPUs of this machine, for choosing the render GPU.
 //!
 //! `dsa arm-translation status` (or `dsa arm-translation`) says whether apps built only for
@@ -575,8 +578,8 @@ use dsa_host_core::files::{FileAction, FileTransfer};
 use dsa_host_core::gapps;
 use dsa_host_core::graphics_state::GraphicsState;
 use dsa_host_core::host_api::{
-    ClientError, HostApiClient, NetworkStatus, ProgramPhase, Status, StatusNews, StatusStream,
-    TaskList,
+    ClientError, HostApiClient, HostConnectionKind, NetworkStatus, ProgramPhase, Status,
+    StatusNews, StatusStream, TaskList,
 };
 use dsa_host_core::memory::MemorySnapshot;
 use dsa_host_core::native_abi;
@@ -3814,17 +3817,30 @@ pub fn describe_certificate_source(source: &str, location: &str) -> String {
     }
 }
 
-/// The network as one JSON object (`mode`, `addresses`, `dns_servers`, `gateway`, `problem`,
-/// `dns_resolver`), or null from a service that does not report it.
+/// What connects the host, as `--json` names it and in words. Empty when nobody can say.
+fn connection_words(kind: HostConnectionKind) -> (&'static str, &'static str) {
+    match kind {
+        HostConnectionKind::Unspecified => ("", ""),
+        HostConnectionKind::None => ("none", "none"),
+        HostConnectionKind::Wired => ("ethernet", "Ethernet"),
+        HostConnectionKind::Wifi => ("wifi", "Wi-Fi"),
+        HostConnectionKind::Cellular => ("cellular", "cellular"),
+    }
+}
+
+/// The network as one JSON object (`mode`, `connection`, `addresses`, `dns_servers`, `gateway`,
+/// `problem`, `dns_resolver`, `listening_ports`), or null from a service that does not report it.
 pub fn network_json(network: Option<&NetworkStatus>) -> Value {
     match network {
         Some(network) => json!({
             "mode": network.mode,
+            "connection": connection_words(network.connection).0,
             "addresses": network.addresses,
             "dns_servers": network.dns_servers,
             "gateway": network.gateway,
             "problem": network.problem,
             "dns_resolver": network.dns_resolver,
+            "listening_ports": network.listening_ports,
         }),
         None => Value::Null,
     }
@@ -3840,6 +3856,7 @@ pub fn describe_network(report: &SettingsReport) -> String {
         return format!("{setting}\nThis service does not report the network; update it.");
     };
     let mode = match network.mode.as_str() {
+        NetworkStatus::HOST => "this computer's own",
         NetworkStatus::NAT => "NAT (behind this computer)",
         NetworkStatus::ADVANCED => "advanced (on this computer's network)",
         NetworkStatus::OFF => "none (Android is not running)",
@@ -3854,6 +3871,10 @@ pub fn describe_network(report: &SettingsReport) -> String {
     };
     let mut lines = vec![setting, format!("Network: {mode}")];
     if network.mode != NetworkStatus::OFF {
+        let connection = connection_words(network.connection).1;
+        if !connection.is_empty() {
+            lines.push(format!("Connection: {connection}"));
+        }
         lines.push(format!("Addresses: {}", list(&network.addresses)));
         lines.push(match network.dns_resolver.as_str() {
             NetworkStatus::DNS_HOST => "DNS: answered by this computer's resolver".to_string(),
@@ -3866,12 +3887,19 @@ pub fn describe_network(report: &SettingsReport) -> String {
         if !network.gateway.is_empty() {
             lines.push(format!("Gateway: {}", network.gateway));
         }
+        if network.mode == NetworkStatus::HOST {
+            let ports: Vec<String> = (network.listening_ports.iter())
+                .map(ToString::to_string)
+                .collect();
+            lines.push(format!("Ports apps listen on: {}", list(&ports)));
+        }
     }
     if let Some(problem) = &network.problem {
         lines.push(format!("Problem: {problem}"));
     }
     if report.settings.advanced_networking != (network.mode == NetworkStatus::ADVANCED)
         && network.mode != NetworkStatus::OFF
+        && network.mode != NetworkStatus::HOST
         && network.problem.is_none()
     {
         lines.push("The change applies the next time Android starts.".into());

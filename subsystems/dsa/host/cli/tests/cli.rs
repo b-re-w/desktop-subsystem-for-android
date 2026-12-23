@@ -3090,6 +3090,40 @@ fn fr9_dsa_open_refuses_a_file_larger_than_the_limit() {
 }
 
 #[test]
+fn fr28_dsa_network_shows_the_connection_the_dns_servers_and_the_listening_ports() {
+    use dsa_host_core::host_api::{
+        HostApiService, HostConnectionKind, NetworkStatus, ServiceFacts,
+    };
+    use dsa_host_core::settings::MemorySettings;
+    let ((listener, _, user), endpoint) = local_pair();
+    let androids = Arc::new(FakeAndroids::default());
+    (androids.of(&user).unwrap()).set_network(NetworkStatus {
+        mode: NetworkStatus::HOST.into(),
+        dns_servers: vec!["192.168.0.1".into(), "9.9.9.9".into()],
+        connection: HostConnectionKind::Wifi,
+        listening_ports: vec![8080, 9090],
+        ..NetworkStatus::default()
+    });
+    let service = HostApiService::new(androids, "test service")
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
+        .with_settings(Arc::new(MemorySettings::default()), ServiceFacts::default());
+    let _service = RunningService::start_service(listener, service);
+    let status = json_of(&dsa(&endpoint, "network --json"));
+    assert_eq!(status["mode"], "host");
+    assert_eq!(status["connection"], "wifi");
+    assert_eq!(status["dns_servers"][1], "9.9.9.9");
+    assert_eq!(status["listening_ports"][0], 8080);
+    let text = stdout(&dsa(&endpoint, "network"));
+    for line in [
+        "Connection: Wi-Fi",
+        "DNS servers: 192.168.0.1, 9.9.9.9",
+        "Ports apps listen on: 8080, 9090",
+    ] {
+        assert!(text.contains(line), "{text}");
+    }
+}
+
+#[test]
 fn fr28_dsa_turns_advanced_networking_on_and_dsa_network_shows_the_address_and_dns() {
     use dsa_cli::Change;
     use dsa_host_core::host_api::{HostApiService, NetworkSource, NetworkStatus, ServiceFacts};
@@ -3120,6 +3154,7 @@ fn fr28_dsa_turns_advanced_networking_on_and_dsa_network_shows_the_address_and_d
                 gateway: "172.28.16.1".into(),
                 problem: None,
                 dns_resolver: resolver.lock().unwrap().clone(),
+                ..NetworkStatus::default()
             })
         }
     });
