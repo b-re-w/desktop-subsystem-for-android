@@ -213,3 +213,18 @@ upstream=(
 "$cxx" -std=c++17 -Wall -Wextra -Werror -pthread "${upstream[@]}" -I"$include" \
     "$here/hvsocket_stream_test.cpp" "$out/HvSocketStream.o" -o "$out/hvsocket_stream_test"
 "$out/hvsocket_stream_test"
+
+# A guest thread's connection from its first call until the thread ends (guest/mesa 0032): Mesa's
+# connection manager, with fake_transports.h in the place of each transport it includes.
+manager="$out/connection-manager"
+mkdir -p "$manager/util"
+cp "$scratch"/mesa3d/src/gfxstream/guest/connection-manager/GfxStreamConnection{,Manager}.{cpp,h} \
+    "$here/fake_transports.h" "$manager/"
+for header in GoldfishAddressSpaceStream QemuPipeStream VirtGpu HvSocketStream \
+    VirtioGpuAddressSpaceStream VirtioGpuPipeStream util/log; do
+    echo '#include "fake_transports.h"' > "$manager/$header.h"
+done
+"$cxx" -std=c++17 -O2 -Wall -Wextra -pthread "${upstream[@]:2:2}" -I"$manager" -I"$include" \
+    "$manager/GfxStreamConnection.cpp" "$manager/GfxStreamConnectionManager.cpp" \
+    "$here/connection_manager_test.cpp" -o "$out/connection_manager_test"
+"$out/connection_manager_test"

@@ -38,6 +38,8 @@ device, as a desktop embedder of the renderer does.
 - gfxstream: Take a sequence number only in the stream's own generation,
   so a thread that has not noticed the renderer went cannot take one of
   the new count into the dead connection
+- gfxstream: Report a lost device on a thread that has no connection to
+  the renderer, or one to a renderer that does not know the process
 - gfxstream: Answer the Android loader's core command lookups and list
   only the device extensions vkCreateDevice takes
 - gfxstream: Export a fence as a sync file signalled when the host

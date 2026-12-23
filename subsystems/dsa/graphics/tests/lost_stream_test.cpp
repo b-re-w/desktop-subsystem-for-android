@@ -206,11 +206,19 @@ static void nfr5_attempts_to_connect_again_are_spaced_while_the_renderer_restart
     EXPECT(dsx::shouldReconnect(stream.generation(), attempt + dsx::kReconnectInterval, attempt));
 }
 
+static void nfr5_a_thread_that_never_had_a_connection_spaces_its_attempts_too() {
+    const auto attempt = kStart + 10s;
+    EXPECT(dsx::mayConnect(attempt, {}));
+    EXPECT(!dsx::mayConnect(attempt + 100ms, attempt));
+    EXPECT(dsx::mayConnect(attempt + dsx::kReconnectInterval, attempt));
+}
+
 int main() {
     nfr5_a_stream_that_ended_is_lost_once_and_the_process_hears_of_it();
     nfr5_a_lost_stream_reads_zeros_and_writes_nowhere();
     nfr5_a_lost_thread_connects_again_only_after_the_process_starts_over();
     nfr5_attempts_to_connect_again_are_spaced_while_the_renderer_restarts();
+    nfr5_a_thread_that_never_had_a_connection_spaces_its_attempts_too();
     nfr5_a_stream_that_has_not_noticed_takes_no_number_of_the_new_count();
     nfr5_a_late_notice_on_an_old_stream_does_not_start_the_process_over_again();
     nfr5_what_belongs_to_no_generation_is_always_lost();

@@ -150,12 +150,17 @@ class LostStream {
     std::vector<uint8_t> mScratch;
 };
 
+// Whether a thread tries to connect now, when its last attempt failed at `lastAttempt`.
+inline bool mayConnect(std::chrono::steady_clock::time_point now,
+                       std::chrono::steady_clock::time_point lastAttempt) {
+    return now - lastAttempt >= kReconnectInterval;
+}
+
 // Whether a thread whose stream is from `streamGeneration` connects again now.
 inline bool shouldReconnect(uint32_t streamGeneration,
                             std::chrono::steady_clock::time_point now,
                             std::chrono::steady_clock::time_point lastAttempt) {
-    return streamGeneration != StreamGenerations::current() &&
-           now - lastAttempt >= kReconnectInterval;
+    return streamGeneration != StreamGenerations::current() && mayConnect(now, lastAttempt);
 }
 
 }  // namespace dsx
