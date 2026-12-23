@@ -194,7 +194,7 @@ fn put_inode(
 /// - 15: a folder, in block 40, which stays in the ext4;
 /// - 16: removed while a program still had it open: it is not carried;
 /// - 18: 100 bytes with fs-verity: its block at 45 and the tree's last block, with the
-///   descriptor, at 46, the file's 17th.
+///   descriptor, at 46, the file's 17th. Its length ends that block, as ext4 has it.
 fn ext4(len: usize) -> Vec<u8> {
     ext4_with(
         len,
@@ -272,6 +272,7 @@ fn ext4_with(len: usize, journal: &[(u32, u16, u32)], leaf: Option<usize>, csum:
     for block in [20, 21, 22, 30, 700, 40, 45, 46, 60] {
         img[block * BS..(block + 1) * BS].copy_from_slice(&pattern(block));
     }
+    img[46 * BS..47 * BS].copy_from_slice(&descriptor_block());
     // The journal's inode: its tree, the blocks it counts and room for the high checksum.
     let inode = 4 * BS + 7 * 256;
     if let Some(leaf) = leaf {
@@ -370,6 +371,13 @@ fn set_group_sums(img: &mut [u8]) {
     img[1024 + 0x3FC..2048].copy_from_slice(&sum.to_le_bytes());
 }
 
+/// What the block with file 18's fs-verity descriptor holds.
+fn descriptor_block() -> Vec<u8> {
+    let mut block = pattern(46);
+    block[BS - 4..].copy_from_slice(&256u32.to_le_bytes());
+    block
+}
+
 /// The host file the kernel finds for inode `number`, as the test's ext4 has it.
 fn expected_file(number: u64) -> Option<Vec<u8>> {
     let bytes = |len: usize, at: &[(usize, usize)]| {
@@ -383,7 +391,10 @@ fn expected_file(number: u64) -> Option<Vec<u8>> {
         12 => bytes(3 * BS, &[(0, 20), (1, 21), (2, 22)]),
         13 => bytes(6 * BS, &[(0, 30), (5, 700)]),
         17 => bytes(BS, &[(0, 70)]),
-        18 => bytes(17 * BS, &[(0, 45), (16, 46)]),
+        18 => bytes(17 * BS, &[(0, 45)]).map(|mut held| {
+            held[16 * BS..].copy_from_slice(&descriptor_block());
+            held
+        }),
         _ => None,
     }
 }
@@ -499,7 +510,8 @@ fn plain(data: &[u8]) -> Vec<u8> {
 
 /// Checks the kernel's disk `data` holds the partitions of the VM's disk `disk` in their
 /// slots, encrypted, every page of zeros a page of zeros, and nothing else: `userdata`'s ext4
-/// without the blocks of what files hold, which are in host files.
+/// without the blocks of what files hold, which are in host files, and with file 18's
+/// attribute that says where its fs-verity descriptor is.
 fn check_slots(data: &[u8], disk: &[u8], parts: &[Partition]) {
     let part = |name: &str| parts.iter().find(|p| p.name == name).unwrap().clone();
     let mut disk = disk.to_vec();
@@ -507,9 +519,26 @@ fn check_slots(data: &[u8], disk: &[u8], parts: &[Partition]) {
     for block in CONTENT {
         disk[userdata + block * BS..userdata + (block + 1) * BS].fill(0);
     }
-    let disk = &disk[..];
     let decrypted = plain(data);
     let first = (MISC_BYTES + METADATA_BYTES) as usize;
+    // File 18's inode has no room for attributes: they are in the block its descriptor was in,
+    // which its extents no longer have, and ext4 does not take it for a verified file.
+    let inode = 5 * BS + 256;
+    let now = &decrypted[first + inode..first + inode + 256];
+    assert_eq!(now[0x20..0x24], 0x8_0000u32.to_le_bytes());
+    assert_eq!(now[0x2A], 1);
+    assert_eq!(now[0x68..0x6C], 46u32.to_le_bytes());
+    let block = &decrypted[first + 46 * BS..first + 47 * BS];
+    assert_eq!(block[32..34], [10, 4]);
+    assert_eq!(&block[48..58], b"dsx.verity");
+    let place = usize::from(u16::from_le_bytes([block[34], block[35]]));
+    let mut expected = [0u8; 16];
+    expected[..8].copy_from_slice(&65536u64.to_le_bytes());
+    expected[8..12].copy_from_slice(&256u32.to_le_bytes());
+    assert_eq!(block[place..place + 16], expected);
+    disk[userdata + inode..userdata + inode + 256].copy_from_slice(now);
+    disk[userdata + 46 * BS..userdata + 47 * BS].copy_from_slice(block);
+    let disk = &disk[..];
     for (name, slot, room) in [
         ("misc", 0, MISC_BYTES as usize),
         ("metadata", MISC_BYTES as usize, METADATA_BYTES as usize),
@@ -1090,7 +1119,7 @@ fn fr56_a_journal_in_pieces_keeps_its_first_blocks_and_every_checksum() {
 /// [`secret`]. 2.0 has the same host files and disk in its own tests, where its kernel mounts them.
 const EXAMPLE_VM: &[u8] = include_bytes!("../../tests/data/v2-carry/vm.pages");
 const EXAMPLE_DISK: &[u8] = include_bytes!("../../tests/data/v2-carry/data.pages");
-const EXAMPLE_CONTENTS: [(u64, &[u8]); 3] = [
+const EXAMPLE_CONTENTS: [(u64, &[u8]); 4] = [
     (
         0xc,
         include_bytes!("../../tests/data/v2-carry/contents/0/c"),
@@ -1102,6 +1131,10 @@ const EXAMPLE_CONTENTS: [(u64, &[u8]); 3] = [
     (
         0x12,
         include_bytes!("../../tests/data/v2-carry/contents/0/12"),
+    ),
+    (
+        0x13,
+        include_bytes!("../../tests/data/v2-carry/contents/0/13"),
     ),
 ];
 /// The file system `make.py` says the example is.
