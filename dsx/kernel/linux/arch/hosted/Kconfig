@@ -18,13 +18,17 @@ config HOSTED
 	select ARCH_ENABLE_MEMORY_HOTPLUG
 	select ARCH_ENABLE_MEMORY_HOTREMOVE
 	select ARCH_HAS_PTE_SPECIAL
+	select ARCH_HAS_VDSO_TIME_DATA
 	select ARCH_STACKWALK
 	select ARCH_USES_PG_ARCH_2 if HOSTED_ARM64
 	select ARCH_WANT_DEFAULT_BPF_JIT
 	select ARCH_WANT_DEFAULT_TOPDOWN_MMAP_LAYOUT
 	select ARCH_WANT_FRAME_POINTERS
 	select GENERIC_CPU_DEVICES
+	select GENERIC_GETTIMEOFDAY
 	select GENERIC_IRQ_SHOW
+	select GENERIC_TIME_VSYSCALL
+	select GENERIC_VDSO_OVERFLOW_PROTECT
 	select HAVE_ARCH_MMAP_RND_BITS
 	select HAVE_ARCH_SECCOMP_FILTER
 	select HAVE_ARCH_TRACEHOOK
@@ -34,6 +38,7 @@ config HOSTED
 	select HAVE_EBPF_JIT
 	select HAVE_EFFICIENT_UNALIGNED_ACCESS
 	select HAVE_EXIT_THREAD
+	select HAVE_GENERIC_VDSO
 	select HAVE_HW_BREAKPOINT if PERF_EVENTS
 	select HAVE_MIXED_BREAKPOINTS_REGS if PERF_EVENTS && HOSTED_X86_64
 	select HAVE_PAGE_SIZE_4KB
@@ -162,6 +167,13 @@ config HOSTED_DATA
 	  file of a folder the host shares, encrypted as the ext4 would keep it. Those files are
 	  read and written past the host's cache, and the bytes a program reads are in that
 	  program's memory alone, not in the kernel's.
+
+config HOSTED_FENCE
+	bool "Fences a program of the guest signals itself"
+	select SYNC_FILE
+	help
+	  The device /dev/dsa_sync, for the guest's driver of a GPU whose work a program of the
+	  host does: it gives out sync files at once and signals them when the host is done.
 
 config HOSTED_TEST_BPF
 	bool "Test what runs BPF's programs as the kernel starts"

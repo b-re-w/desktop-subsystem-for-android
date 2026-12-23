@@ -239,6 +239,22 @@
  * included: 52. AT_PAGESZ says 4096, and code put at a 4 KiB boundary that is no 16 KiB boundary
  * runs while the page beside it is still written, as an app's native code aligned to 4 KiB does.
  *
+ * Then it checks the time that is read without a call: 54. the kernel put its vDSO into the
+ * program, with the names this processor's Linux has there, and /proc/self/maps shows it. The
+ * program may not write the kernel's page of the time, nor have the kernel write there. What the
+ * vDSO says lies between what a system call says before and after, and never goes back from one
+ * process to another, four of which look in turn, some by a call. The vDSO may be moved, where the
+ * kernel lets it, and works from there, also for the handler of a signal that names no way back.
+ * In a time namespace that began a thousand seconds later, the vDSO and the system call both say
+ * so. The program says what each way to read the time took.
+ *
+ * Then it checks the fences a program signals itself, as the driver of a GPU of the host's does:
+ * 55. a fence is not signalled when it is made. Another process signals the second of three, and
+ * the first is signalled before it, and the third is not. A number that was not given is refused.
+ * When the last process that has the timeline is killed, who waits for the third wakes up and is
+ * told an error, and so it is for a timeline that is closed. A kernel without them has no such
+ * device, and the check passes over it.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -246,6 +262,13 @@
  * reuse the first checks' statuses, a line says the check's number first. The line goes to the
  * console the kernel opened for the program, which the host process shows.
  */
+/* The requests of asm/hosted_fence.h, and SYNC_IOC_FILE_INFO with where two of its fields are. */
+#define FENCE_CREATE	0xc0104460
+#define FENCE_SIGNAL	0x40104461
+#define FENCE_INFO	0xc0383e04
+#define FENCE_INFO_SIZE	56
+#define FENCE_STATUS	32
+#define FENCE_COUNT	40
 #define SIGUSR1		10
 #define SIGSEGV		11
 #define SIGALRM		14
@@ -308,6 +331,7 @@
 .equ	SYS_timerfd_settime, 86
 .equ	SYS_exit, 93
 .equ	SYS_exit_group, 94
+.equ	SYS_unshare, 97
 .equ	SYS_futex, 98
 .equ	SYS_nanosleep, 101
 .equ	SYS_setitimer, 103
@@ -443,6 +467,7 @@
 #define TIOCGPTN	0x80045430
 #define FUTEX_WAIT	0
 #define FUTEX_WAKE	1
+#define FUTEX_WAIT_BITSET 9
 #define FUTEX_WAKE_OP	5
 #define FUTEX_PRIVATE	128
 /* For FUTEX_WAKE_OP: add 1 to the word. */
@@ -595,6 +620,24 @@
 #define OWNER		1000
 /* A word and a half: what is left of the file that is made. */
 #define CUT		21
+/* The fifty-fourth check. */
+#define AT_SYSINFO_EHDR	33
+#define PT_DYNAMIC	2
+#define DT_HASH		4
+#define DT_STRTAB	5
+#define DT_SYMTAB	6
+#define VVAR_PAGES	4		/* [vvar], right before the vDSO */
+#define LOOKERS		4
+#define TIME_LOOKS	2000
+#define CLONE_NEWTIME	0x80
+/* How much later the time namespace's clock is: a thousand seconds, in nanoseconds. */
+#define NAMESPACE_LATER	1000000000000
+/* In the memory the processes share: the lock, the last time any saw, and the namespace's. */
+#define TIME_LOCK	0
+#define TIME_LAST	8
+#define TIME_BEFORE	16
+#define TIME_WORD	24		/* a futex, which stays 0 */
+#define TIME_ALONE	32		/* another, which nobody wakes */
 #define MAP_SHARED	0x1
 #define MAP_PRIVATE	0x2
 /* The nineteenth check's long file, how much of it the host shows at once, and its rounds. */
@@ -2591,7 +2634,7 @@ checks_18:
 	mov	w19, #219
 	ldr	x9, [x22]
 	cmp	x0, x9
-	b.ne	failed
+	b.ne	far_place_failed
 	ldr	w9, =C1_RETURN_42
 	str	w9, [x0]
 	ldr	w9, =C1_RET
@@ -2769,11 +2812,15 @@ look_at_word:
 	.section .rodata
 /*
  * Where the twenty-second check maps a page: the lowest a program may have, the first beyond
- * 39 bits, one in the middle, and one 4 GiB below the top of ARM64's 48 bits.
+ * 39 bits, one in the middle, and one near the top of ARM64's 48 bits. Nothing else is at the
+ * last: a stack begins in the last 1 GiB, and the kernel's own choice of a place for a mapping
+ * is at least 9 MiB below that, the most this stack may grow and its guard. What is further
+ * down may be taken. The host's pages of a process on Linux go there, and are longer than the
+ * memory the kernel has.
  */
 	.balign	8
 c1_far_places:
-	.quad	0x10000, 0x8000000000, 0x555555555000, 0xffff00000000, 0
+	.quad	0x10000, 0x8000000000, 0x555555555000, 0xffffbfc00000, 0
 /* The most bits of a mapping's place that ARM64 chooses at random, with 48 bits and 4 KiB pages. */
 c1_most_random:
 	.ascii	"33"
@@ -8058,6 +8105,378 @@ render_done:
 	mov	x1, #0x8000
 	call_kernel munmap
 
+	mov	w9, #54
+	str_at	w9, check_now
+	/* 54. The vDSO's header is where the auxiliary vector says. */
+	addr	x0, auxv_path
+	bl	read_whole
+	mov	w19, #100
+	b.lt	check_failed
+	addr	x9, text
+	add	x10, x9, x25
+	mov	w19, #101
+1:	cmp	x9, x10
+	b.hs	check_failed
+	ldp	x11, x12, [x9], #16
+	cmp	x11, #AT_SYSINFO_EHDR
+	b.ne	1b
+	str_at	x12, vdso_at
+	mov	w19, #102
+	ldr	w9, [x12]
+	ldr	w10, =0x464c457f	/* "\177ELF" */
+	cmp	w9, w10
+	b.ne	check_failed
+	/* Its tables, as a program's loader finds them. */
+	mov	w19, #103
+	ldrh	w10, [x12, #56]
+	ldr	x9, [x12, #32]
+	add	x9, x9, x12
+2:	cbz	w10, check_failed
+	ldr	w11, [x9]
+	cmp	w11, #PT_DYNAMIC
+	b.eq	3f
+	add	x9, x9, #56
+	sub	w10, w10, #1
+	b	2b
+3:	ldr	x9, [x9, #16]
+	add	x9, x9, x12
+4:	ldp	x10, x11, [x9], #16
+	add	x11, x11, x12
+	cmp	x10, #DT_HASH
+	csel	x13, x11, x13, eq
+	cmp	x10, #DT_STRTAB
+	csel	x14, x11, x14, eq
+	cmp	x10, #DT_SYMTAB
+	csel	x15, x11, x15, eq
+	cbnz	x10, 4b
+	str_at	x13, vdso_hash
+	str_at	x14, vdso_strings
+	str_at	x15, vdso_symbols
+	/* Every name is there. */
+	addr	x22, vdso_names
+5:	mov	x0, x22
+	bl	vdso_symbol
+	mov	w19, #104
+	cbz	x0, check_failed
+	ldr_at	x9, vdso_clock
+	cbnz	x9, 6f
+	str_at	x0, vdso_clock
+6:	ldrb	w9, [x22], #1
+	cbnz	w9, 6b
+	ldrb	w9, [x22]
+	cbnz	w9, 5b
+	addr	x0, maps_path
+	bl	read_whole
+	mov	w19, #105
+	b.lt	check_failed
+	addr	x1, vdso_name
+	mov	x2, #(vdso_name_end - vdso_name)
+	bl	count
+	mov	w19, #106
+	cmp	x0, #1
+	b.ne	check_failed
+	addr	x1, vvar_name
+	mov	x2, #(vvar_name_end - vvar_name)
+	bl	count
+	cmp	x0, #1
+	b.ne	check_failed
+	/* The kernel's page is not to be written: not by the program, nor by a call of it. */
+	ldr_at	x23, vdso_at
+	sub	x23, x23, #(VVAR_PAGES * PAGE)
+	mov	x0, x23
+	mov	x1, #PAGE
+	mov	x2, #READ_WRITE
+	call_kernel mprotect
+	mov	w19, #107
+	tbz	x0, #63, check_failed
+	mov	x1, x23
+	bl	now
+	mov	w19, #108
+	cmn	x0, #EFAULT
+	b.ne	check_failed
+	/* What the vDSO says lies between what two calls say. */
+	mov	w22, #TIME_LOOKS
+1:	bl	time_between
+	mov	w19, #109
+	cbnz	x0, check_failed
+	subs	w22, w22, #1
+	b.ne	1b
+	/* What each way takes. */
+	addr	x1, began
+	bl	now
+	mov	w22, #CALLS
+1:	bl	time_asked
+	subs	w22, w22, #1
+	b.ne	1b
+	mov	x3, #CALLS
+	addr	x1, asked_cost
+	mov	x2, #(asked_cost_end - asked_cost)
+	addr	x7, asked_digits_end
+	bl	say_cost
+	addr	x1, began
+	bl	now
+	mov	w22, #CALLS
+1:	bl	time_inside
+	subs	w22, w22, #1
+	b.ne	1b
+	mov	x3, #CALLS
+	addr	x1, inside_cost
+	mov	x2, #(inside_cost_end - inside_cost)
+	addr	x7, inside_digits_end
+	bl	say_cost
+	/* Four processes look at the time in turn, whichever comes: it never goes back. */
+	mov	x0, #0
+	mov	x1, #PAGE
+	mov	x2, #READ_WRITE
+	mov	x3, #0x21		/* SHARED, ANONYMOUS */
+	mov	x4, #-1
+	mov	x5, #0
+	call_kernel mmap
+	mov	w19, #110
+	tbnz	x0, #63, check_failed
+	str_at	x0, time_shared
+	mov	w22, #LOOKERS
+1:	bl	time_fork
+	mov	w19, #111
+	tbnz	x0, #63, check_failed
+	cbz	x0, time_looker
+	str	x0, [sp, #-16]!
+	subs	w22, w22, #1
+	b.ne	1b
+	mov	w22, #LOOKERS
+	mov	w23, #0
+2:	ldr	x24, [sp], #16
+	str_at	wzr, child_status
+	bl	await
+	eor	w0, w0, #0x700
+	orr	w23, w23, w0
+	subs	w22, w22, #1
+	b.ne	2b
+	mov	w19, #112
+	cbnz	w23, check_failed
+	/* A process moves it, and one makes a time namespace. */
+	bl	time_fork
+	mov	w19, #113
+	tbnz	x0, #63, check_failed
+	cbz	x0, time_mover
+	mov	x24, x0
+	str_at	wzr, child_status
+	bl	await
+	mov	w19, #114
+	cmp	w0, #0x700
+	b.ne	check_failed
+	bl	time_fork
+	mov	w19, #115
+	tbnz	x0, #63, check_failed
+	cbz	x0, time_namespace
+	mov	x24, x0
+	str_at	wzr, child_status
+	bl	await
+	mov	w19, #116
+	cmp	w0, #0x700
+	b.eq	1f
+	/* Which step it was: 116 and what the process ended with, or 116 when a signal ended it. */
+	add	w19, w19, w0, lsr #8
+	b	check_failed
+1:	mov	x0, #1
+	addr	x1, time_agrees
+	mov	x2, #(time_agrees_end - time_agrees)
+	call_kernel write
+
+	mov	w9, #55
+	str_at	w9, check_now
+	/* 55. The device's number is in /proc/misc, as in the thirty-fifth check. */
+	addr	x0, misc_path
+	bl	read_whole
+	mov	w19, #120
+	b.lt	check_failed
+	addr	x9, text
+	add	x25, x25, x9		/* where what was read ends */
+	mov	w13, #10
+1:	mov	w10, #0
+2:	cmp	x9, x25
+	b.hs	fences_done		/* this kernel has none */
+	ldrb	w11, [x9], #1
+	cmp	w11, #'\n'
+	b.eq	1b
+	sub	w11, w11, #'0'
+	cmp	w11, #9
+	b.hi	3f
+	madd	w10, w10, w13, w11
+	b	2b
+3:	ldr	w11, [x9]
+	ldr	w12, =0x5f617364	/* "dsa_" */
+	cmp	w11, w12
+	b.ne	2b
+	ldr	w11, [x9, #4]
+	ldr	w12, =0x636e7973	/* "sync" */
+	cmp	w11, w12
+	b.ne	2b
+	and	w11, w10, #0xff		/* the minor number, in two parts */
+	and	w10, w10, #~0xff
+	lsl	w10, w10, #12
+	add	w10, w10, w11
+	add	w3, w10, #(10 << 8)
+	mov	x0, #AT_FDCWD
+	addr	x1, fence_path
+	mov	x2, #(0020000 | 0600)
+	call_kernel mknodat
+	cbnz	x0, check_failed
+	bl	fence_timeline
+	b.lt	check_failed
+	/* Three fences, the first of which nothing has signalled. */
+	mov	w19, #121
+	bl	fence_made
+	cbnz	x0, check_failed
+	addr	x9, fence_asked
+	ldr	x10, [x9]
+	cmp	x10, #1
+	b.ne	check_failed
+	ldr	w23, [x9, #8]
+	bl	fence_made
+	cbnz	x0, check_failed
+	addr	x9, fence_asked
+	ldr	x10, [x9]
+	cmp	x10, #2
+	b.ne	check_failed
+	ldr	w21, [x9, #8]
+	bl	fence_made
+	cbnz	x0, check_failed
+	addr	x9, fence_asked
+	ldr	x10, [x9]
+	cmp	x10, #3
+	b.ne	check_failed
+	ldr	w26, [x9, #8]
+	mov	w19, #122
+	mov	w0, w23
+	addr	x2, e_no_time
+	bl	fence_waited
+	cmp	x0, #0
+	b.ne	check_failed
+	/* Another process signals up to the second while this one waits: the first comes before it. */
+	bl	time_fork
+	mov	w19, #123
+	tbnz	x0, #63, check_failed
+	cbnz	x0, 1f
+	mov	x1, #2
+	bl	fence_signalled
+	cbnz	x0, failed
+	mov	w19, #7
+	b	failed
+1:	mov	x24, x0
+	mov	w19, #124
+	mov	w0, w21
+	addr	x2, e_ten_seconds
+	bl	fence_waited
+	cmp	x0, #1
+	b.ne	check_failed
+	mov	w19, #125
+	mov	w0, w23
+	addr	x2, e_no_time
+	bl	fence_waited
+	cmp	x0, #1
+	b.ne	check_failed
+	mov	w19, #126
+	mov	w0, w23
+	bl	fence_status
+	cmp	w0, #1
+	b.ne	check_failed
+	mov	w19, #127
+	str_at	wzr, child_status
+	bl	await
+	cmp	w0, #0x700
+	b.ne	check_failed
+	mov	w19, #128
+	mov	w0, w26
+	addr	x2, e_no_time
+	bl	fence_waited
+	cmp	x0, #0
+	b.ne	check_failed
+	mov	w19, #129
+	mov	x1, #4			/* no fence has this number */
+	bl	fence_signalled
+	cmn	x0, #22			/* EINVAL */
+	b.ne	check_failed
+	/* A process that sleeps is the last to have the timeline, and is killed. */
+	bl	time_fork
+	mov	w19, #130
+	tbnz	x0, #63, check_failed
+	cbnz	x0, 2f
+1:	mov	x0, #0
+	mov	x1, #0
+	mov	x2, #0
+	mov	x3, #0
+	mov	x4, #8
+	call_kernel ppoll
+	b	1b
+2:	mov	x24, x0
+	mov	w0, w22
+	call_kernel close
+	mov	w19, #131
+	mov	w0, w26
+	addr	x2, e_no_time
+	bl	fence_waited
+	cmp	x0, #0
+	b.ne	check_failed
+	mov	w19, #132
+	mov	x0, x24
+	mov	x1, #9
+	call_kernel kill
+	cbnz	x0, check_failed
+	mov	w19, #133
+	mov	w0, w26
+	addr	x2, e_ten_seconds
+	bl	fence_waited
+	cmp	x0, #1
+	b.ne	check_failed
+	mov	w19, #134
+	mov	w0, w26
+	bl	fence_status
+	cmn	w0, #ENOENT
+	b.ne	check_failed
+	mov	w19, #135
+	str_at	wzr, child_status
+	bl	await
+	cmp	w0, #9
+	b.ne	check_failed
+	mov	w0, w23
+	call_kernel close
+	mov	w0, w21
+	call_kernel close
+	mov	w0, w26
+	call_kernel close
+	/* A timeline that is closed. */
+	mov	w19, #136
+	bl	fence_timeline
+	b.lt	check_failed
+	bl	fence_made
+	cbnz	x0, check_failed
+	addr	x9, fence_asked
+	ldr	x10, [x9]
+	cmp	x10, #1
+	b.ne	check_failed
+	ldr	w23, [x9, #8]
+	mov	w0, w22
+	call_kernel close
+	mov	w19, #137
+	mov	w0, w23
+	addr	x2, e_no_time
+	bl	fence_waited
+	cmp	x0, #1
+	b.ne	check_failed
+	mov	w19, #138
+	mov	w0, w23
+	bl	fence_status
+	cmn	w0, #ENOENT
+	b.ne	check_failed
+	mov	w0, w23
+	call_kernel close
+	mov	x0, #1
+	addr	x1, fences_line
+	mov	x2, #(fences_line_end - fences_line)
+	call_kernel write
+fences_done:
+
 	mov	x0, #1
 	addr	x1, line
 	ldr	x2, =(line_end - line)
@@ -8067,6 +8486,41 @@ failed:
 	mov	w0, w19
 	call_kernel exit_group
 	udf	#0
+
+/*
+ * The twenty-second check asked for a page at x9 and has x0 instead: it says both, then fails
+ * with the status in w19.
+ */
+far_place_failed:
+	mov	x20, x0
+	mov	x21, x9
+	addr	x7, failure_room
+	addr	x1, far_refused
+	ldr	x2, =(far_refused_end - far_refused)
+	bl	copy
+	mov	x0, x21
+	bl	put_hex
+	cmn	x20, #4095		/* an error number negated? */
+	b.hs	1f
+	addr	x1, far_elsewhere
+	ldr	x2, =(far_elsewhere_end - far_elsewhere)
+	bl	copy
+	mov	x0, x20
+	bl	put_hex
+	b	2f
+1:	addr	x1, far_errno
+	ldr	x2, =(far_errno_end - far_errno)
+	bl	copy
+	neg	x0, x20
+	mov	x1, #10
+	bl	put_number
+2:	mov	w9, #'\n'
+	strb	w9, [x7], #1
+	mov	x0, #1
+	addr	x1, failure_room
+	sub	x2, x7, x1
+	call_kernel write
+	b	failed
 
 /*
  * A check from the fortieth on failed, with the status in w19. Every status but 7 is an earlier
@@ -8302,11 +8756,19 @@ handler:
  * and the frame says what happened: si_addr and the frame's fault_address are NOWHERE, and its
  * record of the syndrome says a data abort of user code, a write, to a page that is not there.
  * Whatever it finds, it sends the code on past the write, so that a wrong frame is a failed
- * check and not a loop.
+ * check and not a loop. A fault anywhere else is nobody's check: it says where that was, and what
+ * was touched, and ends the program.
  */
 fault_handler:
 	ldr	x9, [x2, #UC_PC]
 	str_at	x9, fault_was_at
+	addr	x10, fault_at
+	cmp	x9, x10
+	b.eq	1f
+	addr	x10, probed_fault
+	cmp	x9, x10
+	b.ne	fault_elsewhere
+1:
 	ldr_at	x9, fault_goes_on
 	str	x9, [x2, #UC_PC]
 	mov	x9, sp
@@ -8349,6 +8811,34 @@ fault_handler:
 1:	spoil
 	ret
 
+fault_elsewhere:
+	ldr	x19, [x1, #16]		/* si_addr */
+	ldr	x20, [x2, #(UC_PC - 16)]	/* x30, before the stack pointer and the place */
+	addr	x7, failure_room
+	addr	x1, fault_line
+	ldr	x2, =(fault_line_end - fault_line)
+	bl	copy
+	ldr_at	x0, fault_was_at
+	bl	put_hex
+	addr	x1, fault_touched
+	ldr	x2, =(fault_touched_end - fault_touched)
+	bl	copy
+	mov	x0, x19
+	bl	put_hex
+	addr	x1, fault_called
+	ldr	x2, =(fault_called_end - fault_called)
+	bl	copy
+	mov	x0, x20
+	bl	put_hex
+	mov	w9, #'\n'
+	strb	w9, [x7], #1
+	mov	x0, #1
+	addr	x1, failure_room
+	sub	x2, x7, x1
+	call_kernel write
+	mov	w19, #53
+	b	failed
+
 /*
  * The handler of the timer in the fifth case: it notes the signal as the first handler does,
  * then writes the byte the broken-off read waits for.
@@ -8384,6 +8874,347 @@ forked:
 	b	await
 1:	ret
 2:	br	x19
+
+/* Opens a timeline of fences as x22. Negative, with the flags of that, when it could not. */
+fence_timeline:
+	mov	x0, #AT_FDCWD
+	addr	x1, fence_path
+	mov	x2, #O_RDWR
+	mov	x3, #0
+	call_kernel openat
+	mov	x22, x0
+	cmp	x0, #0
+	ret
+
+/* Makes the next fence of the timeline x22: what the kernel says of it is at fence_asked. */
+fence_made:
+	addr	x2, fence_asked
+	stp	xzr, xzr, [x2]
+	mov	x0, x22
+	ldr	w1, =FENCE_CREATE
+	call_kernel ioctl
+	ret
+
+/* Signals the fences of the timeline x22 up to number x1, without an error. */
+fence_signalled:
+	addr	x2, fence_asked
+	stp	x1, xzr, [x2]
+	mov	x0, x22
+	ldr	w1, =FENCE_SIGNAL
+	call_kernel ioctl
+	ret
+
+/* Waits for the sync file w0, for the time at x2: 1 when it was signalled, 0 when not. */
+fence_waited:
+	addr	x9, link_wait
+	mov	w10, #1			/* POLLIN, and nothing came yet */
+	stp	w0, w10, [x9]
+	mov	x0, x9
+	mov	x1, #1
+	mov	x3, #0
+	mov	x4, #8
+	call_kernel ppoll
+	tbnz	x0, #63, 1f
+	addr	x9, link_wait
+	ldrh	w0, [x9, #6]		/* what came: POLLIN alone is 1 */
+1:	ret
+
+/* What the sync file w0 tells, to w0: 1 when it was signalled, or its error. */
+fence_status:
+	addr	x2, fence_info
+	str	wzr, [x2, #FENCE_STATUS]
+	str	wzr, [x2, #FENCE_COUNT]
+	ldr	w1, =FENCE_INFO
+	call_kernel ioctl
+	addr	x2, fence_info
+	ldr	w0, [x2, #FENCE_STATUS]
+	ret
+
+/* Makes a process; what clone returns is in x0. */
+time_fork:
+	mov	x0, #SIGCHLD
+	mov	x1, #0
+	mov	x2, #0
+	mov	x3, #0
+	mov	x4, #0
+	call_kernel clone
+	ret
+
+/* Where the vDSO has the function whose name is at x0, to x0, or 0. */
+vdso_symbol:
+	ldr_at	x9, vdso_hash
+	ldr	w9, [x9, #4]		/* how many symbols */
+	ldr_at	x10, vdso_symbols
+	ldr_at	x11, vdso_strings
+1:	cbz	w9, 4f
+	ldr	w12, [x10]
+	add	x12, x12, x11
+	mov	x13, x0
+2:	ldrb	w14, [x12], #1
+	ldrb	w15, [x13], #1
+	cmp	w14, w15
+	b.ne	3f
+	cbnz	w14, 2b
+	ldr	x14, [x10, #8]
+	cbz	x14, 3f
+	ldr_at	x0, vdso_at
+	add	x0, x0, x14
+	ret
+3:	add	x10, x10, #24
+	sub	w9, w9, #1
+	b	1b
+4:	mov	x0, #0
+	ret
+
+/* The time through the vDSO, in nanoseconds, to x0. It keeps what a function keeps. */
+time_inside:
+	stp	x29, x30, [sp, #-32]!
+	mov	x29, sp
+	mov	x0, #CLOCK_MONOTONIC
+	add	x1, sp, #16
+	ldr_at	x9, vdso_clock
+	blr	x9
+	sxtw	x0, w0
+	cbnz	x0, 1f
+	ldp	x9, x10, [sp, #16]
+	ldr	x11, =1000000000
+	madd	x0, x9, x11, x10
+1:	ldp	x29, x30, [sp], #32
+	ret
+
+/* The same by a system call. */
+time_asked:
+	sub	sp, sp, #16
+	mov	x0, #CLOCK_MONOTONIC
+	mov	x1, sp
+	call_kernel clock_gettime
+	ldp	x9, x10, [sp], #16
+	ldr	x11, =1000000000
+	madd	x0, x9, x11, x10
+	ret
+
+/* x0 is not 0 when the vDSO's time is not between those of a call before and one after. */
+time_between:
+	stp	x29, x30, [sp, #-32]!
+	stp	x20, x21, [sp, #16]
+	bl	time_asked
+	mov	x20, x0
+	bl	time_inside
+	mov	x21, x0
+	bl	time_asked
+	cmp	x21, x20
+	ccmp	x0, x21, #0, hs		/* no carry when the vDSO's is earlier */
+	cset	x0, lo
+	ldp	x20, x21, [sp, #16]
+	ldp	x29, x30, [sp], #32
+	ret
+
+/*
+ * One of the processes that look at the time in turn: under the lock, what it sees is no earlier
+ * than what the last one saw. Every fourth look is a call.
+ */
+time_looker:
+	ldr_at	x23, time_shared
+	mov	w22, #TIME_LOOKS
+	mov	w24, #7
+1:	ldaxr	w9, [x23]		/* TIME_LOCK */
+	cbnz	w9, 2f
+	mov	w9, #1
+	stxr	w10, w9, [x23]
+	cbz	w10, 3f
+	b	1b
+2:	clrex
+	call_kernel sched_yield
+	b	1b
+3:	tst	w22, #3
+	b.eq	4f
+	bl	time_inside
+	b	5f
+4:	bl	time_asked
+5:	ldr	x9, [x23, #TIME_LAST]
+	cmp	x0, x9
+	b.hs	6f
+	mov	w24, #1
+6:	str	x0, [x23, #TIME_LAST]
+	stlr	wzr, [x23]
+	subs	w22, w22, #1
+	b.ne	1b
+time_child_ends:
+	mov	w0, w24
+	call_kernel exit_group
+	udf	#0
+
+/*
+ * Moves [vvar] and [vdso] elsewhere, side by side, reads the time there, and takes a signal whose
+ * handler returns through the vDSO. Where the kernel has them stay, moving them fails, and
+ * nothing is moved.
+ */
+time_mover:
+	mov	w24, #1
+	mov	x0, #0
+	mov	x1, #(64 * PAGE)
+	mov	x2, #0
+	mov	x3, #MAP_OWN
+	mov	x4, #-1
+	mov	x5, #0
+	call_kernel mmap
+	tbnz	x0, #63, time_child_ends
+	mov	x22, x0
+	ldr_at	x0, vdso_at
+	sub	x0, x0, #(VVAR_PAGES * PAGE)
+	mov	x1, #(VVAR_PAGES * PAGE)
+	mov	x2, #(VVAR_PAGES * PAGE)
+	mov	x3, #3			/* MAYMOVE, FIXED */
+	mov	x4, x22
+	call_kernel mremap
+	cmn	x0, #1			/* EPERM */
+	b.eq	1f
+	cmp	x0, x22
+	b.ne	time_child_ends
+	/* The vDSO's length: its first segment's, in whole pages. */
+	ldr_at	x0, vdso_at
+	ldr	x9, [x0, #32]
+	add	x9, x9, x0
+	ldr	x1, [x9, #40]
+	add	x1, x1, #(PAGE - 1)
+	and	x1, x1, #~(PAGE - 1)
+	mov	x2, x1
+	mov	x3, #3
+	add	x4, x22, #(VVAR_PAGES * PAGE)
+	call_kernel mremap
+	add	x4, x22, #(VVAR_PAGES * PAGE)
+	cmp	x0, x4
+	b.ne	time_child_ends
+	ldr_at	x9, vdso_at
+	sub	x9, x0, x9
+	ldr_at	x10, vdso_clock
+	add	x10, x10, x9
+	str_at	x10, vdso_clock
+1:	bl	time_between
+	cbnz	x0, time_child_ends
+	/* The action names no way back. */
+	addr	x9, handler
+	str_at	x9, action
+	mov	x9, #SA_SIGINFO
+	str_at	x9, action+8
+	mov	x0, #SIGUSR1
+	bl	act
+	cbnz	x0, time_child_ends
+	str_at	wzr, seen
+	call_kernel getpid
+	mov	x1, #SIGUSR1
+	call_kernel kill
+	ldr_at	w9, seen
+	cmp	w9, #SIGUSR1
+	b.ne	time_child_ends
+	mov	w24, #7
+	b	time_child_ends
+
+/*
+ * Makes a time namespace whose clock is ahead, and a process in it, which looks. The one in it
+ * then waits on a futex until a time of its clock, which comes when that clock says so, and until
+ * one far off, from which this process wakes it: one outside the namespace.
+ */
+time_namespace:
+	mov	w24, #1
+	mov	x0, #CLONE_NEWTIME
+	call_kernel unshare
+	cbnz	x0, time_child_ends
+	mov	w24, #2
+	mov	x0, #AT_FDCWD
+	addr	x1, offsets_path
+	mov	x2, #1			/* O_WRONLY */
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, time_child_ends
+	addr	x1, offsets_said
+	mov	x2, #(offsets_said_end - offsets_said)
+	call_kernel write
+	ldr	x9, =(offsets_said_end - offsets_said)
+	cmp	x0, x9
+	b.ne	time_child_ends
+	ldr_at	x23, time_shared
+	bl	time_inside
+	str	x0, [x23, #TIME_BEFORE]
+	mov	w24, #3
+	bl	time_fork
+	tbnz	x0, #63, time_child_ends
+	cbnz	x0, 1f
+	mov	w24, #4
+	bl	time_inside
+	ldr	x9, [x23, #TIME_BEFORE]
+	sub	x0, x0, x9
+	ldr	x10, =NAMESPACE_LATER
+	cmp	x0, x10
+	b.lt	time_child_ends
+	/* Not added twice either. */
+	lsl	x10, x10, #1
+	cmp	x0, x10
+	b.ge	time_child_ends
+	mov	w24, #5
+	bl	time_between
+	cbnz	x0, time_child_ends
+	mov	w24, #6
+	bl	time_inside
+	ldr	x9, =10000000
+	add	x25, x0, x9
+	mov	x0, x25
+	add	x1, x23, #TIME_ALONE
+	bl	time_waits
+	cmn	x0, #110		/* ETIMEDOUT */
+	b.ne	time_child_ends
+	bl	time_inside
+	cmp	x0, x25
+	b.lt	time_child_ends
+	mov	w24, #8
+	bl	time_inside
+	ldr	x9, =60000000000
+	add	x0, x0, x9
+	add	x1, x23, #TIME_WORD
+	bl	time_waits
+	cbnz	x0, time_child_ends
+	mov	w24, #7
+	b	time_child_ends
+1:	mov	x24, x0
+	/* Until a wake finds it, or twenty seconds went by: it then says itself that none did. */
+	mov	w25, #20000
+2:	add	x0, x23, #TIME_WORD
+	mov	x1, #FUTEX_WAKE
+	mov	x2, #1
+	call_kernel futex
+	cmp	x0, #1
+	b.eq	3f
+	ldr	x9, =1000000
+	stp	xzr, x9, [sp, #-16]!
+	mov	x0, sp
+	mov	x1, #0
+	call_kernel nanosleep
+	add	sp, sp, #16
+	subs	w25, w25, #1
+	b.ne	2b
+3:	str_at	wzr, child_status
+	bl	await
+	lsr	w24, w0, #8
+	b	time_child_ends
+
+/*
+ * Waits on the futex at x1 until x0 nanoseconds of the process's own monotonic clock, and leaves
+ * what the call returned in x0.
+ */
+time_waits:
+	ldr	x10, =1000000000
+	udiv	x9, x0, x10
+	msub	x10, x9, x10, x0
+	stp	x9, x10, [sp, #-16]!
+	mov	x0, x1
+	mov	x1, #FUTEX_WAIT_BITSET
+	mov	x2, #0
+	mov	x3, sp
+	mov	x4, #0
+	mov	x5, #0xffffffff
+	call_kernel futex
+	add	sp, sp, #16
+	ret
 
 /* Waits for process x24 to stop or end; its status goes to w0. */
 await:
@@ -8661,6 +9492,7 @@ counted:
  * The thirty-first check's program, in BPF's instructions: what to do, the registers (the source
  * in the high half), an offset and a number. Then what the kernel is asked to load, and to tell.
  */
+	.data
 	.balign	8
 packet_program:
 	.byte	0x61, 0x12; .short 76; .long 0		/* r2 = where the packet begins */
@@ -8877,6 +9709,11 @@ moved_path:
 	.balign	8
 spare_range:
 	.quad	2 * PAGE, PAGE
+fence_path:
+	.asciz	"/fences"
+fences_line:
+	.ascii	"init: a fence waited for another process, and a killed program's ended with an error\n"
+fences_line_end:
 misc_path:
 	.asciz	"/proc/misc"
 link_path:
@@ -8889,6 +9726,30 @@ pressure_trigger:
 pressure_trigger_end:
 render_path:
 	.asciz	"/dev/dri/renderD128"
+/* The fifty-fourth check's other words. */
+time_agrees:
+	.ascii	"init: the time is one in every process, and a time namespace's own there\n"
+time_agrees_end:
+maps_path:
+	.asciz	"/proc/self/maps"
+offsets_path:
+	.asciz	"/proc/self/timens_offsets"
+offsets_said:
+	.ascii	"1 1000 0\n"
+offsets_said_end:
+vdso_name:
+	.ascii	"[vdso]"
+vdso_name_end:
+vvar_name:
+	.ascii	"[vvar]"
+vvar_name_end:
+/* The names the vDSO has; the first is the one this program calls. */
+vdso_names:
+	.asciz	"__kernel_clock_gettime"
+	.asciz	"__kernel_gettimeofday"
+	.asciz	"__kernel_clock_getres"
+	.asciz	"__kernel_rt_sigreturn"
+	.byte	0
 /* The fifty-second check's file of what the kernel told the program when it started. */
 auxv_path:
 	.asciz	"/proc/self/auxv"
@@ -8967,12 +9828,30 @@ ahead_line:
 ahead_line_end:
 mountstats_path:
 	.asciz	"/proc/self/mountstats"
+far_refused:
+	.ascii	"init: a page asked for at "
+far_refused_end:
+far_errno:
+	.ascii	" was refused with errno "
+far_errno_end:
+far_elsewhere:
+	.ascii	" was given at "
+far_elsewhere_end:
 check_failure:
 	.ascii	"init: check "
 check_failure_end:
 check_status:
 	.ascii	" failed with status "
 check_status_end:
+fault_line:
+	.ascii	"init: a fault at "
+fault_line_end:
+fault_touched:
+	.ascii	", which touched "
+fault_touched_end:
+fault_called:
+	.ascii	", called from "
+fault_called_end:
 data_failure:
 	.ascii	"init: /data failed at line 0x"
 data_failure_end:
@@ -9248,6 +10127,17 @@ datagram_cost:
 datagram_digits_end:
 	.ascii	" ns\n"
 datagram_cost_end:
+/* The fifty-fourth check: how each way to read the time names itself with what it took. */
+asked_cost:
+	.ascii	"init: the time by a system call took            "
+asked_digits_end:
+	.ascii	" ns\n"
+asked_cost_end:
+inside_cost:
+	.ascii	"init: the time through the vDSO took            "
+inside_digits_end:
+	.ascii	" ns\n"
+inside_cost_end:
 names_line:
 	.ascii	"init: another computer answered a datagram\n"
 names_line_end:
@@ -9567,6 +10457,11 @@ scan:
 	.quad	96, SCAN_AND_PROTECT, 0, 0, 0, 0, 4, 0, 0, IS_WRITTEN, 0, IS_WRITTEN
 	.bss
 	.balign	8
+/* The fifty-fifth check: what it asks of its device, and what a sync file tells. */
+fence_asked:
+	.skip	16
+fence_info:
+	.skip	FENCE_INFO_SIZE
 /* The check that runs now, from the fortieth on, for what check_failed says. */
 check_now:
 	.skip	4
@@ -9652,6 +10547,21 @@ cpus:
 threads:
 	.skip	8
 /* Two timespecs: when the token set out, and when it came back for the last time. */
+	.balign	8
+/* The vDSO: where it is, its tables, and its function for the time. */
+vdso_at:
+	.skip	8
+vdso_hash:
+	.skip	8
+vdso_strings:
+	.skip	8
+vdso_symbols:
+	.skip	8
+vdso_clock:
+	.skip	8
+/* The memory the processes that look at the time share. */
+time_shared:
+	.skip	8
 began:
 	.skip	16
 ended:

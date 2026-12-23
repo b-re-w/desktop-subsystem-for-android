@@ -173,7 +173,7 @@ arch_of_file() {
 }
 
 check() {
-    local worktree="$1" all=0 wanted=all file targets headers others status=0 log arch owner
+    local worktree="$1" all=0 wanted=all file targets own headers others status=0 log arch owner
     local checked=()
     shift
     while (($#)); do
@@ -212,6 +212,7 @@ check() {
         configured "$arch" || configure "$arch"
         flags_of "$arch"
         targets=()
+        own=()
         others=()
         headers=0
         if ((all)); then
@@ -232,15 +233,25 @@ check() {
             done
             # A header is checked by compiling what includes it: every file of the architecture,
             # and files of the kernel's own that include the architecture's headers most.
-            ((headers)) && targets+=(arch/hosted/ init/main.o kernel/sched/core.o mm/memory.o fs/namei.o fs/binfmt_elf.o \
+            # The changed files are among the architecture's, and naming one beside it keeps make
+            # from finishing a folder that was never built. They are named afterwards, on their own:
+            # the folder leaves out a file whose option this configuration does not have.
+            ((headers)) && own=("${targets[@]}") && targets=(arch/hosted/ init/main.o kernel/sched/core.o mm/memory.o fs/namei.o fs/binfmt_elf.o \
                 mm/huge_memory.o mm/khugepaged.o mm/pgtable-generic.o mm/pagewalk.o \
                 kernel/events/hw_breakpoint.o fs/proc/task_mmu.o mm/mprotect.o mm/mremap.o \
-                mm/migrate.o mm/rmap.o mm/madvise.o mm/gup.o mm/userfaultfd.o)
+                mm/migrate.o mm/rmap.o mm/madvise.o mm/gup.o mm/userfaultfd.o \
+                kernel/time/vsyscall.o kernel/time/timekeeping.o kernel/time/namespace.o \
+                lib/vdso/datastore.o)
         fi
 
         if ((${#targets[@]})); then
             say "compiling for $arch: ${targets[*]}"
             nice -n 19 make -k -s "${flags[@]}" "${targets[@]}" 2>&1 | sed "s#^#[$arch] #" | tee -a "$log" ||
+                status=${PIPESTATUS[0]}
+        fi
+        if ((${#own[@]})); then
+            say "compiling for $arch: ${own[*]}"
+            nice -n 19 make -k -s "${flags[@]}" "${own[@]}" 2>&1 | sed "s#^#[$arch] #" | tee -a "$log" ||
                 status=${PIPESTATUS[0]}
         fi
         for file in "${others[@]}"; do

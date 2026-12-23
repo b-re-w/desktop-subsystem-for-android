@@ -3,16 +3,19 @@
 //! Every thread of a guest process has the filter of [`crate::pass::filter`]. A call it does not
 //! let run raises SIGSYS, whose handler runs on the thread's own signal stack. The handler and
 //! the stack are in the host's own pages, which the guest's kernel set aside in the process's
-//! memory map (`[host]`) and gives the guest nothing in. The handler reads the call from the signal's frame and decides it with
-//! the list and the process's table of passed descriptors ([`crate::pass::List::decide`]): the
-//! host's kernel carries it out right there, or the guest's kernel gets it over the thread's
-//! channel ([`super::carry_out`]), and the frame takes what the kernel answers. Returning from the
-//! handler runs the guest's code on with that frame.
+//! memory map (`[host]`) and gives the guest nothing in. The handler reads the call from the
+//! signal's frame and decides it with the list and the process's table of passed descriptors
+//! ([`crate::pass::List::decide`]): the host's kernel carries it out right there, or the guest's
+//! kernel gets it over the thread's channel ([`super::carry_out`]), and the frame takes what the
+//! kernel answers. The guest's kernel also gets a call for which the host's did not find the
+//! program's memory. Returning from the handler runs the guest's code on with that frame.
 //!
 //! The same handler takes the thread in when the guest's kernel wants it while its code runs
 //! (a signal for the guest, a stop): the kernel's process sends the thread the host signal
-//! [`Process::kick`]. A passed call the signal broke off is handed to the guest's kernel as the
-//! call it is, so the kernel delivers its own signals and restarts the call as Linux would.
+//! [`Process::kick`]. A passed call that may wait is made from this handler, with that signal let in
+//! for the call alone (`open_call.linuxX64.rs`). One the signal broke off is handed to the guest's
+//! kernel as the call it is, so the kernel delivers its own signals and restarts the call as Linux
+//! would.
 //!
 //! The guest's code keeps its own thread pointer where the processor has it (FS on x86-64,
 //! TPIDR_EL0 on ARM64). The handler is host code that uses the host's, so it puts the host's there
@@ -25,10 +28,18 @@
 //! What only one processor has (its registers, their place in a signal's frame, its exceptions) is
 //! in the file of that processor, `trap.linuxX64.rs` or `trap.linuxArm64.rs`, the same names in each.
 
+#[cfg(target_arch = "x86_64")]
+#[path = "open_call.linuxX64.rs"]
+mod open_call;
+#[cfg(target_arch = "aarch64")]
+#[path = "open_call.linuxArm64.rs"]
+mod open_call;
+
 use super::{carry_out, After, Thread};
 use crate::channel::{Call, Channel, Frame, Request, Socket, OWN_DESCRIPTOR};
 use crate::pass::{
-    Decision, Descriptors, Instruction, List, Narrowed, NARROWED_WORDS, NARROWING_MOST,
+    Decision, Descriptors, Instruction, List, Narrowed, Route, IOCTL, NARROWED_WORDS,
+    NARROWING_MOST, READ_AT, WRITE_AT,
 };
 use std::io::{Error, Result, Write};
 use std::ops::Range;
@@ -58,6 +69,9 @@ pub trait Memory: Sync {
     /// A futex's operation on the word at `address` of the process, or a compare and exchange,
     /// and what the word held before; `None` when no page the process may write is there.
     fn word(&self, address: u64, op: u32, operand: u32, expected: u32) -> Option<u32>;
+    /// Has the process keep none of its own pages at the `len` bytes from `address`, where the
+    /// kernel has it map something of the host's next.
+    fn make_way(&self, address: u64, len: u64) -> bool;
     /// Reads `bytes.len()` bytes at `at` of the kernel's memory.
     fn read_kernel(&self, at: u64, bytes: &mut [u8]) -> bool;
     /// Writes `bytes` at `at` of the kernel's memory.
@@ -205,9 +219,6 @@ struct State {
     /// The thread pointer of the guest's code, and of the host's.
     guest_pointer: u64,
     host_pointer: u64,
-    /// Where the guest thread's id is cleared and woken when it ends, as the guest's kernel said
-    /// (`set_tid_address`, `CLONE_CHILD_CLEARTID`): the host thread's own is its C library's.
-    clear_tid: u64,
     /// The thread is about to run guest code for the first time.
     entering: bool,
     /// What the thread keeps of its processor's: the registers and the extended state [`enter`]
@@ -253,7 +264,6 @@ pub fn enter(channel: Channel, stack_at: u64) -> After {
             narrowed: Narrowed::NONE,
             guest_pointer: 0,
             host_pointer: process.cpu.thread_pointer(),
-            clear_tid: 0,
             entering: true,
             kept: cpu::Kept::NEW,
             made: None,
@@ -378,17 +388,236 @@ impl Trapped<'_> {
         ) == Decision::Host
     }
 
-    /// Carries `call` out on the host when it passes. When it does not, what to tell the guest's
-    /// kernel.
+    /// Carries `call` out on the host when it passes. When it does not, when the host's kernel did
+    /// not find the program's memory, or when the guest's kernel wants the thread, what to tell the
+    /// guest's kernel.
     fn judge(&mut self, call: Call) -> Option<Request> {
         if !self.passes(&call) {
             return Some(Request::Syscall(call));
         }
-        // SAFETY: the guest's kernel passed what the call uses, and the host's carries it out.
-        let result = unsafe { raw(call.number, call.arguments) };
+        let Some(entry) = self.process.setup.list.entry(THIS, call.number) else {
+            return Some(Request::Syscall(call));
+        };
+        let right = match entry.route {
+            Route::Descriptor { right, .. } => right,
+            Route::Host => 0,
+        };
+        let mut made = call;
+        let mut until = 0;
+        // A `timespec` of the host's, which the call reads as it begins.
+        let mut end = [0u64; 2];
+        if waits_with_a_time(&call) {
+            let Some(wait) = TimedWait::of(&call) else {
+                return Some(Request::Syscall(call));
+            };
+            // 0 stands for a wait without a time, and the first nanosecond is over as well.
+            until = wait.until.max(1);
+            end = [until / NANOSECONDS, until % NANOSECONDS];
+            made.arguments[1] = wait.op;
+            made.arguments[3] = std::ptr::from_ref(&end) as u64;
+            made.arguments[5] = wait.bits;
+        }
+        // The guest's kernel passed what the call uses, and the host's carries it out.
+        let (result, kicked) = if entry.waits {
+            self.state.channel.waits_in(&call, self.stack());
+            let done = self.open(&made);
+            self.state.channel.waits_no_more();
+            done
+        } else {
+            // SAFETY: as above, and no signal of the thread's waits for such a call.
+            (unsafe { raw(made.number, made.arguments) }, false)
+        };
+        std::hint::black_box(&end);
+        if entry.waits && result == failed(libc::EINTR) {
+            // One with a time goes on to it, or fails with EINTR under any handler; another is
+            // made again whole, or fails under a handler that does not ask for that.
+            let result = if until != 0 {
+                (-ERESTART_RESTARTBLOCK) as u64
+            } else {
+                (-ERESTARTSYS) as u64
+            };
+            self.result_is(result);
+            return Some(Request::Broke {
+                call,
+                result,
+                until,
+            });
+        }
+        // A request of a device's names more memory than its argument, in a way only the device
+        // knows: the guest's kernel could not bring it.
+        if (result == failed(libc::EFAULT) && right != IOCTL) || ended_short(&call, right, result) {
+            return Some(Request::Syscall(call));
+        }
         self.result_is(result);
-        None
+        // The guest's kernel asked for the thread as the call was over.
+        kicked.then_some(Request::Stopped)
     }
+
+    /// Makes `call` on the host with the kick let in for it alone, which breaks it off: it then
+    /// fails with EINTR. What it returned, and whether the kick came, which it may have done when
+    /// the call was over.
+    fn open(&self, call: &Call) -> (u64, bool) {
+        let mut words = [0; 7];
+        words[0] = call.number;
+        words[1..].copy_from_slice(&call.arguments);
+        // Every signal is held off again after the call, as in the whole handler.
+        let mut masks = [!(1 << (self.process.kick - 1)), !0, 0];
+        // SAFETY: the words live until the call returned, and the handler's own stack has room for
+        // the kick's, which finds the thread there and touches nothing else.
+        let result = unsafe { open_call::dsx_open_call(words.as_ptr(), masks.as_mut_ptr()) };
+        (result, masks[2] != 0)
+    }
+}
+
+/// What a call that a signal broke off returned, as Linux's kernel has it inside: made again, or
+/// failed with EINTR under a handler without SA_RESTART.
+const ERESTARTSYS: i64 = 512;
+/// The same of a wait with a time: gone on with to that time, or failed with EINTR under any
+/// handler.
+const ERESTART_RESTARTBLOCK: i64 = 516;
+
+const NANOSECONDS: u64 = 1_000_000_000;
+
+/// The most bytes one read or write moves.
+const COUNT_MOST: u64 = 0x7fff_f000;
+
+/// What a raw call returns that failed with `error`.
+fn failed(error: i32) -> u64 {
+    (-i64::from(error)) as u64
+}
+
+/// The operation of a futex call without its two flags.
+fn futex_command(call: &Call) -> i32 {
+    call.arguments[1] as i32 & !(libc::FUTEX_PRIVATE_FLAG | libc::FUTEX_CLOCK_REALTIME)
+}
+
+/// Whether `call` waits on a futex, for so long or until some time.
+fn waits_with_a_time(call: &Call) -> bool {
+    call.number == libc::SYS_futex as u64
+        && matches!(
+            futex_command(call),
+            libc::FUTEX_WAIT | libc::FUTEX_WAIT_BITSET
+        )
+        && call.arguments[3] != 0
+}
+
+/// A futex wait until a moment, which it goes on to when it was broken off.
+struct TimedWait {
+    /// FUTEX_WAIT_BITSET, whose time is a moment, with the call's flags.
+    op: u64,
+    bits: u64,
+    /// The moment in nanoseconds, on the clock `op` says.
+    until: u64,
+}
+
+impl TimedWait {
+    /// The wait of `call`, or `None` where its time cannot be read or is none: the guest's kernel
+    /// brings the one and refuses the other.
+    fn of(call: &Call) -> Option<Self> {
+        let mut time = [0u8; 16];
+        if !read_own(call.arguments[3], &mut time) {
+            return None;
+        }
+        let word = |at: usize| u64::from_ne_bytes(time[at..at + 8].try_into().unwrap_or_default());
+        let (seconds, nanoseconds) = (word(0), word(8));
+        if i64::try_from(seconds).is_err() || nanoseconds >= NANOSECONDS {
+            return None;
+        }
+        // As far as the host's kernel counts.
+        let most = i64::MAX as u64;
+        let given = (seconds.saturating_mul(NANOSECONDS))
+            .saturating_add(nanoseconds)
+            .min(most);
+        if futex_command(call) == libc::FUTEX_WAIT_BITSET {
+            return Some(Self {
+                op: call.arguments[1],
+                bits: call.arguments[5],
+                until: given,
+            });
+        }
+        if call.arguments[1] as i32 & libc::FUTEX_CLOCK_REALTIME != 0 {
+            return None;
+        }
+        let mut now = [0u64; 2];
+        let clock = [
+            libc::CLOCK_MONOTONIC as u64,
+            std::ptr::from_mut(&mut now) as u64,
+            0,
+            0,
+            0,
+            0,
+        ];
+        // SAFETY: the call writes the two words, a `timespec` of the host's.
+        unsafe { raw(libc::SYS_clock_gettime as u64, clock) };
+        let now = now[0] * NANOSECONDS + now[1];
+        Some(Self {
+            op: (libc::FUTEX_WAIT_BITSET | libc::FUTEX_PRIVATE_FLAG) as u64,
+            bits: u64::from(u32::MAX),
+            until: now.saturating_add(given).min(most),
+        })
+    }
+}
+
+/// Whether passed `call`, by the right `right` or 0 for one without a descriptor, did only the
+/// `done` bytes before memory that is not there, where it is to do all it can. Such a call names
+/// where it reads or writes, or asks for random bytes, so the guest's kernel makes it once more
+/// from its start.
+fn ended_short(call: &Call, right: u8, done: u64) -> bool {
+    if done as i64 <= 0 {
+        return false;
+    }
+    if call.number == libc::SYS_getrandom as u64 {
+        return done < call.arguments[1].min(COUNT_MOST);
+    }
+    if right != READ_AT && right != WRITE_AT {
+        // A stream gives what it has at the time.
+        return false;
+    }
+    let plain = [libc::SYS_pread64 as u64, libc::SYS_pwrite64 as u64].contains(&call.number);
+    let asked = if plain {
+        Some(call.arguments[2])
+    } else {
+        parts_length(call.arguments[1], call.arguments[2])
+    };
+    if asked.is_some_and(|asked| done >= asked.min(COUNT_MOST)) {
+        return false;
+    }
+    if right == WRITE_AT {
+        return true;
+    }
+    // A read that found the file's end is whole: nothing is behind it.
+    let mut byte = 0u8;
+    let next = [
+        call.arguments[0],
+        std::ptr::from_mut(&mut byte) as u64,
+        1,
+        call.arguments[3].wrapping_add(done),
+        0,
+        0,
+    ];
+    // SAFETY: the descriptor is the one the call read, and the byte is this function's own.
+    let more = unsafe { raw(libc::SYS_pread64 as u64, next) };
+    more == 1
+}
+
+/// How many bytes the `count` parts at `at` have, each an address and a length.
+fn parts_length(at: u64, count: u64) -> Option<u64> {
+    const PART: usize = 16;
+    let mut parts = [0u8; 32 * PART];
+    let (mut length, mut read) = (0u64, 0);
+    while read < count {
+        let now = (count - read).min(32);
+        let parts = &mut parts[..now as usize * PART];
+        if !read_own(at + read * PART as u64, parts) {
+            return None;
+        }
+        for part in parts.chunks_exact(PART) {
+            let one = u64::from_ne_bytes(part[8..].try_into().unwrap_or_default());
+            length = length.saturating_add(one);
+        }
+        read += now;
+    }
+    Some(length)
 }
 
 impl Thread for Trapped<'_> {
@@ -413,14 +642,36 @@ impl Thread for Trapped<'_> {
     }
 
     fn host(&mut self, call: &Call) -> u64 {
-        if call.number == libc::SYS_set_tid_address as u64 {
-            // The host thread's own word is its C library's: the guest's is cleared and woken
-            // here when the guest thread ends.
-            self.state.clear_tid = call.arguments[0];
-            return 0;
+        // The guest's kernel maps what the guest asks for itself. This is a device's memory.
+        if call.number == libc::SYS_mmap as u64 {
+            let [address, len, ..] = call.arguments;
+            if !self.process.setup.memory.make_way(address, len) {
+                return (-i64::from(libc::ENOMEM)) as u64;
+            }
         }
+        self.state.channel.waits_in(call, self.stack());
         // SAFETY: the guest's kernel checked the call and asks the host's to carry it out.
-        unsafe { raw(call.number, call.arguments) }
+        let result = unsafe { raw(call.number, call.arguments) };
+        self.state.channel.waits_no_more();
+        result
+    }
+
+    fn wait(&mut self, call: &Call, place: u64, until: [u64; 2]) -> u64 {
+        self.state.channel.waits_in(call, self.stack());
+        // A `timespec` of the host's: two words of 64 bits, which the call reads as it begins.
+        let mut call = *call;
+        if let Some(argument) = usize::try_from(place)
+            .ok()
+            .and_then(|at| call.arguments.get_mut(at))
+        {
+            *argument = std::ptr::from_ref(&until) as u64;
+        }
+        // The guest's kernel, which had the thread make the call, looks at what waits for the
+        // thread once it has the result.
+        let (result, _) = self.open(&call);
+        self.state.channel.waits_no_more();
+        std::hint::black_box(&until);
+        result
     }
 
     fn take_descriptor(&mut self, number: u64) -> u64 {
@@ -658,6 +909,11 @@ extern "C" fn on_sigsys(_signal: i32, info: *mut libc::siginfo_t, context: *mut 
 }
 
 extern "C" fn on_kick(_signal: i32, _info: *mut libc::siginfo_t, context: *mut libc::c_void) {
+    // Before anything of the thread's is looked at: its handler below this one is using it.
+    // SAFETY: the handler's own frame.
+    if open_call::kicked(unsafe { &mut *context.cast::<libc::ucontext_t>() }) {
+        return;
+    }
     let Some(process) = Process::get() else {
         return;
     };
@@ -691,19 +947,9 @@ extern "C" fn on_kick(_signal: i32, _info: *mut libc::siginfo_t, context: *mut l
         back_to_guest(process, trapped.state);
         return;
     } else {
-        match trapped.call_here().filter(|call| trapped.passes(call)) {
-            // A passed call the host's kernel broke off and set up to be made again, or one
-            // about to be made. The guest's kernel delivers what made it take the thread, and
-            // then has the call made again or fails it as Linux does; made again, it is the
-            // host's kernel that makes it once more.
-            Some(call) => {
-                let result = process.setup.list.broke_off(THIS, call.number);
-                trapped.go_past(&call);
-                trapped.result_is(result);
-                Request::Broke { call, result }
-            }
-            None => Request::Stopped,
-        }
+        // Also where the code is about to make a passed call: it does so once the guest's kernel
+        // lets it run on.
+        Request::Stopped
     };
     run(process, trapped, request);
 }
@@ -807,24 +1053,6 @@ fn run(process: &'static Process, mut trapped: Trapped<'_>, mut request: Request
     match after {
         After::Run => back_to_guest(process, trapped.state),
         After::End => {
-            let clear = trapped.state.clear_tid;
-            if clear != 0 {
-                // The guest's kernel cleared the word as the thread ended; whoever waits on it
-                // waits on the host's futex queues, which hold the waiters, so the wake is made
-                // there. A waiter of either kind is woken: the private one and the shared one.
-                for op in [
-                    libc::FUTEX_WAKE,
-                    libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG,
-                ] {
-                    // SAFETY: plain values; a wake changes no memory.
-                    unsafe {
-                        raw(
-                            libc::SYS_futex as u64,
-                            [clear, op as u64, i32::MAX as u64, 0, 0, 0],
-                        )
-                    };
-                }
-            }
             trapped.state.after = After::End;
             // Back where [`enter`] took the thread in, with the host's thread pointer, and the
             // registers and the extended state its code had there.

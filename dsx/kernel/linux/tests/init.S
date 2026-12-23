@@ -232,6 +232,21 @@
  * again, says what one sleep took, and on average one takes less than two. A host whose waits
  * end on its own clock's tick (15.6 ms on Windows by default) would make each sleep that long.
  *
+ * Then it checks the time that is read without a call: 54. the kernel put its vDSO into the
+ * program, with the names this processor's Linux has there, and /proc/self/maps shows it. The
+ * program may not write the kernel's page of the time, nor have the kernel write there. What the
+ * vDSO says lies between what a system call says before and after, and never goes back from one
+ * process to another, four of which look in turn, some by a call. The vDSO may be moved, where the
+ * kernel lets it, and works from there. In a time namespace that began a thousand seconds later,
+ * the vDSO and the system call both say so. The program says what each way to read the time took.
+ *
+ * Then it checks the fences a program signals itself, as the driver of a GPU of the host's does:
+ * 55. a fence is not signalled when it is made. Another process signals the second of three, and
+ * the first is signalled before it, and the third is not. A number that was not given is refused.
+ * When the last process that has the timeline is killed, who waits for the third wakes up and is
+ * told an error, and so it is for a timeline that is closed. A kernel without them has no such
+ * device, and the check passes over it.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -239,6 +254,13 @@
  * reuse the first checks' statuses, a line says the check's number first. The line goes to the
  * console the kernel opened for the program, which the host process shows.
  */
+/* The requests of asm/hosted_fence.h, and SYNC_IOC_FILE_INFO with where two of its fields are. */
+#define FENCE_CREATE	0xc0104460
+#define FENCE_SIGNAL	0x40104461
+#define FENCE_INFO	0xc0383e04
+#define FENCE_INFO_SIZE	56
+#define FENCE_STATUS	32
+#define FENCE_COUNT	40
 #define SIGUSR1		10
 #define SIGSEGV		11
 #define SIGALRM		14
@@ -303,6 +325,24 @@
 #define USAGE_KERNEL	16
 #define USAGE_ASKED	128
 #define USAGE_FORCED	136
+/* The fifty-fourth check. */
+#define AT_SYSINFO_EHDR	33
+#define PT_DYNAMIC	2
+#define DT_HASH		4
+#define DT_STRTAB	5
+#define DT_SYMTAB	6
+#define VVAR_PAGES	4		/* [vvar], right before the vDSO */
+#define LOOKERS		4
+#define TIME_LOOKS	2000
+#define CLONE_NEWTIME	0x80
+/* How much later the time namespace's clock is: a thousand seconds, in nanoseconds. */
+#define NAMESPACE_LATER	1000000000000
+/* In the memory the processes share: the lock, the last time any saw, and the namespace's. */
+#define TIME_LOCK	0
+#define TIME_LAST	8
+#define TIME_BEFORE	16
+#define TIME_WORD	24		/* a futex, which stays 0 */
+#define TIME_ALONE	32		/* another, which nobody wakes */
 /* The thirty-second check: how many elements the map gets, and the bytes of each. */
 #define LARGE_ELEMENTS	64
 #define LARGE_SIZE	4000
@@ -331,6 +371,7 @@
 #define TIOCGPTN	0x80045430
 #define FUTEX_WAIT	0
 #define FUTEX_WAKE	1
+#define FUTEX_WAIT_BITSET 9
 #define FUTEX_WAKE_OP	5
 #define FUTEX_PRIVATE	128
 /* For FUTEX_WAKE_OP: add 1 to the word. */
@@ -2053,7 +2094,7 @@ fault_after:
 	syscall
 	movl	$219, %ebx
 	cmpq	(%r12), %rax
-	jne	failed
+	jne	far_place_failed
 	movabsq	$0xc30000002ab8, %rcx	/* movl $42, %eax; ret */
 	movq	%rcx, (%rax)
 	call	*%rax
@@ -4327,6 +4368,399 @@ render_done:
 	cmpq	$(SLEEPS * MOST_SLEEP), %rax
 	jae	check_failed
 
+	movl	$54, check_now(%rip)
+	/* 54. The vDSO's header is where the auxiliary vector says. */
+	leaq	own_auxv_path(%rip), %rdi
+	call	read_whole
+	movl	$100, %ebx
+	js	check_failed
+	leaq	text(%rip), %rsi
+	leaq	(%rsi,%r15), %rdi
+	movl	$101, %ebx
+1:	cmpq	%rdi, %rsi
+	jae	check_failed
+	movq	(%rsi), %rax
+	movq	8(%rsi), %rdx
+	addq	$16, %rsi
+	cmpq	$AT_SYSINFO_EHDR, %rax
+	jne	1b
+	movq	%rdx, vdso_at(%rip)
+	movl	$102, %ebx
+	cmpl	$0x464c457f, (%rdx)	/* "\177ELF" */
+	jne	check_failed
+	/* Its tables, as a program's loader finds them. */
+	movzwl	56(%rdx), %ecx
+	movq	32(%rdx), %rsi
+	addq	%rdx, %rsi
+2:	movl	$103, %ebx
+	testl	%ecx, %ecx
+	jz	check_failed
+	cmpl	$PT_DYNAMIC, (%rsi)
+	je	3f
+	addq	$56, %rsi
+	decl	%ecx
+	jmp	2b
+3:	movq	16(%rsi), %rsi
+	addq	%rdx, %rsi
+4:	movq	(%rsi), %rax
+	movq	8(%rsi), %rdi
+	addq	%rdx, %rdi
+	addq	$16, %rsi
+	cmpq	$DT_HASH, %rax
+	cmoveq	%rdi, %r8
+	cmpq	$DT_STRTAB, %rax
+	cmoveq	%rdi, %r9
+	cmpq	$DT_SYMTAB, %rax
+	cmoveq	%rdi, %r10
+	testq	%rax, %rax
+	jnz	4b
+	movq	%r8, vdso_hash(%rip)
+	movq	%r9, vdso_strings(%rip)
+	movq	%r10, vdso_symbols(%rip)
+	/* Every name is there. */
+	leaq	vdso_names(%rip), %r12
+5:	movq	%r12, %rdi
+	call	vdso_symbol
+	movl	$104, %ebx
+	testq	%rax, %rax
+	jz	check_failed
+	cmpq	$0, vdso_clock(%rip)
+	jne	6f
+	movq	%rax, vdso_clock(%rip)
+6:	incq	%r12
+	cmpb	$0, -1(%r12)
+	jne	6b
+	cmpb	$0, (%r12)
+	jne	5b
+	leaq	maps_path(%rip), %rdi
+	call	read_whole
+	movl	$105, %ebx
+	js	check_failed
+	leaq	vdso_name(%rip), %rsi
+	movl	$(vdso_name_end - vdso_name), %edx
+	call	count
+	movl	$106, %ebx
+	cmpq	$1, %rax
+	jne	check_failed
+	leaq	vvar_name(%rip), %rsi
+	movl	$(vvar_name_end - vvar_name), %edx
+	call	count
+	cmpq	$1, %rax
+	jne	check_failed
+	/* The kernel's page is not to be written: not by the program, nor by a call of it. */
+	movq	vdso_at(%rip), %r13
+	subq	$(VVAR_PAGES * PAGE), %r13
+	movl	$10, %eax		/* mprotect */
+	movq	%r13, %rdi
+	movl	$PAGE, %esi
+	movl	$READ_WRITE, %edx
+	syscall
+	movl	$107, %ebx
+	testq	%rax, %rax
+	jns	check_failed
+	movq	%r13, %rsi
+	call	now
+	movl	$108, %ebx
+	cmpq	$-14, %rax		/* EFAULT */
+	jne	check_failed
+	/* What the vDSO says lies between what two calls say. */
+	movl	$TIME_LOOKS, %r12d
+1:	call	time_between
+	movl	$109, %ebx
+	jc	check_failed
+	decl	%r12d
+	jnz	1b
+	/* What each way takes. */
+	leaq	began(%rip), %rsi
+	call	now
+	movl	$CALLS, %r12d
+1:	call	time_asked
+	decl	%r12d
+	jnz	1b
+	movl	$CALLS, %ecx
+	leaq	asked_cost(%rip), %rsi
+	movl	$(asked_cost_end - asked_cost), %edx
+	leaq	asked_digits_end(%rip), %rdi
+	call	say_cost
+	leaq	began(%rip), %rsi
+	call	now
+	movl	$CALLS, %r12d
+1:	call	time_inside
+	decl	%r12d
+	jnz	1b
+	movl	$CALLS, %ecx
+	leaq	inside_cost(%rip), %rsi
+	movl	$(inside_cost_end - inside_cost), %edx
+	leaq	inside_digits_end(%rip), %rdi
+	call	say_cost
+	/* Four processes look at the time in turn, whichever comes: it never goes back. */
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$PAGE, %esi
+	movl	$READ_WRITE, %edx
+	movl	$0x21, %r10d		/* SHARED, ANONYMOUS */
+	movq	$-1, %r8
+	xorl	%r9d, %r9d
+	syscall
+	movl	$110, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, time_shared(%rip)
+	movl	$LOOKERS, %r12d
+1:	movl	$57, %eax		/* fork */
+	syscall
+	movl	$111, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	jz	time_looker
+	pushq	%rax
+	decl	%r12d
+	jnz	1b
+	movl	$LOOKERS, %r12d
+	xorl	%r13d, %r13d
+2:	popq	%r14
+	movl	$0, child_status(%rip)
+	call	await
+	xorl	$0x700, %eax
+	orl	%eax, %r13d
+	decl	%r12d
+	jnz	2b
+	movl	$112, %ebx
+	testl	%r13d, %r13d
+	jnz	check_failed
+	/* A process moves it, and one makes a time namespace. */
+	movl	$57, %eax		/* fork */
+	syscall
+	movl	$113, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	jz	time_mover
+	movq	%rax, %r14
+	movl	$0, child_status(%rip)
+	call	await
+	movl	$114, %ebx
+	cmpl	$0x700, %eax
+	jne	check_failed
+	movl	$57, %eax		/* fork */
+	syscall
+	movl	$115, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	jz	time_namespace
+	movq	%rax, %r14
+	movl	$0, child_status(%rip)
+	call	await
+	movl	$116, %ebx
+	cmpl	$0x700, %eax
+	je	1f
+	/* Which step it was: 116 and what the process ended with, or 116 when a signal ended it. */
+	shrl	$8, %eax
+	addl	%eax, %ebx
+	jmp	check_failed
+1:
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	time_agrees(%rip), %rsi
+	movl	$(time_agrees_end - time_agrees), %edx
+	syscall
+
+	movl	$55, check_now(%rip)
+	/* 55. The device's number is in /proc/misc, as in the thirty-fifth check. */
+	leaq	misc_path(%rip), %rdi
+	call	read_whole
+	movl	$120, %ebx
+	js	check_failed
+	leaq	text(%rip), %rdi
+	addq	%rdi, %r15		/* where what was read ends */
+1:	xorl	%edx, %edx
+2:	cmpq	%r15, %rdi
+	jae	fences_done		/* this kernel has none */
+	movzbl	(%rdi), %eax
+	incq	%rdi
+	cmpb	$'\n', %al
+	je	1b
+	subl	$'0', %eax
+	cmpl	$9, %eax
+	ja	3f
+	imull	$10, %edx, %edx
+	addl	%eax, %edx
+	jmp	2b
+3:	cmpl	$0x5f617364, (%rdi)	/* "dsa_" */
+	jne	2b
+	cmpl	$0x636e7973, 4(%rdi)	/* "sync" */
+	jne	2b
+	movl	%edx, %eax		/* the minor number, in two parts */
+	andl	$0xff, %eax
+	andl	$~0xff, %edx
+	shll	$12, %edx
+	leal	(10 << 8)(%rax,%rdx), %edx
+	movl	$133, %eax		/* mknod */
+	leaq	fence_path(%rip), %rdi
+	movl	$(0020000 | 0600), %esi
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	call	fence_timeline
+	js	check_failed
+	/* Three fences, the first of which nothing has signalled. */
+	movl	$121, %ebx
+	call	fence_made
+	testq	%rax, %rax
+	jnz	check_failed
+	cmpq	$1, fence_asked(%rip)
+	jne	check_failed
+	movl	fence_asked + 8(%rip), %r13d
+	call	fence_made
+	testq	%rax, %rax
+	jnz	check_failed
+	cmpq	$2, fence_asked(%rip)
+	jne	check_failed
+	movl	fence_asked + 8(%rip), %ebp
+	call	fence_made
+	testq	%rax, %rax
+	jnz	check_failed
+	cmpq	$3, fence_asked(%rip)
+	jne	check_failed
+	movl	fence_asked + 8(%rip), %r15d
+	movl	$122, %ebx
+	movl	%r13d, %edi
+	movl	$0, %edx
+	call	fence_waited
+	cmpq	$0, %rax
+	jne	check_failed
+	/* Another process signals up to the second while this one waits: the first comes before it. */
+	movl	$57, %eax		/* fork */
+	syscall
+	movl	$123, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	jnz	1f
+	movl	$2, %esi
+	call	fence_signalled
+	testq	%rax, %rax
+	jnz	failed
+	movl	$7, %ebx
+	jmp	failed
+1:	movq	%rax, %r14
+	movl	$124, %ebx
+	movl	%ebp, %edi
+	movl	$10000, %edx
+	call	fence_waited
+	cmpq	$1, %rax
+	jne	check_failed
+	movl	$125, %ebx
+	movl	%r13d, %edi
+	movl	$0, %edx
+	call	fence_waited
+	cmpq	$1, %rax
+	jne	check_failed
+	movl	$126, %ebx
+	movl	%r13d, %edi
+	call	fence_status
+	cmpl	$1, %eax
+	jne	check_failed
+	movl	$127, %ebx
+	movl	$0, child_status(%rip)
+	call	await
+	cmpl	$0x700, %eax
+	jne	check_failed
+	movl	$128, %ebx
+	movl	%r15d, %edi
+	movl	$0, %edx
+	call	fence_waited
+	cmpq	$0, %rax
+	jne	check_failed
+	movl	$129, %ebx
+	movl	$4, %esi		/* no fence has this number */
+	call	fence_signalled
+	cmpq	$-22, %rax		/* EINVAL */
+	jne	check_failed
+	/* A process that sleeps is the last to have the timeline, and is killed. */
+	movl	$57, %eax		/* fork */
+	syscall
+	movl	$130, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	jnz	2f
+1:	movl	$34, %eax		/* pause */
+	syscall
+	jmp	1b
+2:	movq	%rax, %r14
+	movl	$3, %eax		/* close */
+	movl	%r12d, %edi
+	syscall
+	movl	$131, %ebx
+	movl	%r15d, %edi
+	movl	$0, %edx
+	call	fence_waited
+	cmpq	$0, %rax
+	jne	check_failed
+	movl	$132, %ebx
+	movl	$62, %eax		/* kill */
+	movq	%r14, %rdi
+	movl	$9, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$133, %ebx
+	movl	%r15d, %edi
+	movl	$10000, %edx
+	call	fence_waited
+	cmpq	$1, %rax
+	jne	check_failed
+	movl	$134, %ebx
+	movl	%r15d, %edi
+	call	fence_status
+	cmpl	$-ENOENT, %eax
+	jne	check_failed
+	movl	$135, %ebx
+	movl	$0, child_status(%rip)
+	call	await
+	cmpl	$9, %eax
+	jne	check_failed
+	movl	$3, %eax		/* close */
+	movl	%r13d, %edi
+	syscall
+	movl	$3, %eax		/* close */
+	movl	%ebp, %edi
+	syscall
+	movl	$3, %eax		/* close */
+	movl	%r15d, %edi
+	syscall
+	/* A timeline that is closed. */
+	movl	$136, %ebx
+	call	fence_timeline
+	js	check_failed
+	call	fence_made
+	testq	%rax, %rax
+	jnz	check_failed
+	cmpq	$1, fence_asked(%rip)
+	jne	check_failed
+	movl	fence_asked + 8(%rip), %r13d
+	movl	$3, %eax		/* close */
+	movl	%r12d, %edi
+	syscall
+	movl	$137, %ebx
+	movl	%r13d, %edi
+	movl	$0, %edx
+	call	fence_waited
+	cmpq	$1, %rax
+	jne	check_failed
+	movl	$138, %ebx
+	movl	%r13d, %edi
+	call	fence_status
+	cmpl	$-ENOENT, %eax
+	jne	check_failed
+	movl	$3, %eax		/* close */
+	movl	%r13d, %edi
+	syscall
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	fences_line(%rip), %rsi
+	movl	$(fences_line_end - fences_line), %edx
+	syscall
+fences_done:
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -4343,6 +4777,43 @@ failed:
  * The thirty-ninth check failed: it says at which line of this file, and what the call there
  * returned, then fails with the code in ebx.
  */
+/*
+ * The twenty-second check asked for a page at the place r12 is at and has rax instead: it says
+ * both, then fails with the status in ebx.
+ */
+far_place_failed:
+	movq	%rax, %r14
+	leaq	failure_room(%rip), %rdi
+	leaq	far_refused(%rip), %rsi
+	movl	$(far_refused_end - far_refused), %ecx
+	rep movsb
+	movq	(%r12), %rax
+	call	put_hex
+	cmpq	$-4095, %r14		/* an error number negated? */
+	jae	1f
+	leaq	far_elsewhere(%rip), %rsi
+	movl	$(far_elsewhere_end - far_elsewhere), %ecx
+	rep movsb
+	movq	%r14, %rax
+	call	put_hex
+	jmp	2f
+1:	leaq	far_errno(%rip), %rsi
+	movl	$(far_errno_end - far_errno), %ecx
+	rep movsb
+	movq	%r14, %rax
+	negq	%rax
+	movl	$10, %r9d
+	call	put_number
+2:	movb	$'\n', (%rdi)
+	incq	%rdi
+	leaq	failure_room(%rip), %rsi
+	movq	%rdi, %rdx
+	subq	%rsi, %rdx
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	syscall
+	jmp	failed
+
 /*
  * A check from the fortieth on failed, with the status in ebx. Every status but 7 is an earlier
  * check's already, so it says first which check this was (check_now), and then ends as any.
@@ -4372,6 +4843,63 @@ check_failed:
 	syscall
 	movq	%r14, %rbx
 	jmp	failed
+
+/* Opens a timeline of fences as r12. Negative, with the flags of that, when it could not. */
+fence_timeline:
+	movl	$2, %eax		/* open */
+	leaq	fence_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	xorl	%edx, %edx
+	syscall
+	movq	%rax, %r12
+	testq	%rax, %rax
+	ret
+
+/* Makes the next fence of the timeline r12: what the kernel says of it is at fence_asked. */
+fence_made:
+	movq	$0, fence_asked(%rip)
+	movq	$0, fence_asked + 8(%rip)
+	movl	$16, %eax		/* ioctl */
+	movq	%r12, %rdi
+	movl	$FENCE_CREATE, %esi
+	leaq	fence_asked(%rip), %rdx
+	syscall
+	ret
+
+/* Signals the fences of the timeline r12 up to number rsi, without an error. */
+fence_signalled:
+	movq	%rsi, fence_asked(%rip)
+	movq	$0, fence_asked + 8(%rip)
+	movl	$16, %eax		/* ioctl */
+	movq	%r12, %rdi
+	movl	$FENCE_SIGNAL, %esi
+	leaq	fence_asked(%rip), %rdx
+	syscall
+	ret
+
+/* Waits edx milliseconds at most for the sync file edi: 1 when it was signalled, 0 when not. */
+fence_waited:
+	movl	%edi, link_wait(%rip)
+	movl	$1, link_wait + 4(%rip)	/* POLLIN, and nothing came yet */
+	movl	$7, %eax		/* poll */
+	leaq	link_wait(%rip), %rdi
+	movl	$1, %esi
+	syscall
+	testq	%rax, %rax
+	js	1f
+	movzwl	link_wait + 6(%rip), %eax	/* what came: POLLIN alone is 1 */
+1:	ret
+
+/* What the sync file edi tells, to eax: 1 when it was signalled, or its error. */
+fence_status:
+	movl	$0, fence_info + FENCE_STATUS(%rip)
+	movl	$0, fence_info + FENCE_COUNT(%rip)
+	movl	$16, %eax		/* ioctl */
+	movl	$FENCE_INFO, %esi
+	leaq	fence_info(%rip), %rdx
+	syscall
+	movl	fence_info + FENCE_STATUS(%rip), %eax
+	ret
 
 /* Puts the text from label s to s_end at rdi, and leaves rdi behind it. */
 #define PUT(s)	leaq s(%rip), %rsi; movl $(s##_end - s), %ecx; rep movsb
@@ -7535,6 +8063,274 @@ thread:
 	syscall
 	ud2
 
+/* Where the vDSO has the function whose name is at rdi, to rax, or 0. */
+vdso_symbol:
+	movq	vdso_hash(%rip), %rax
+	movl	4(%rax), %ecx		/* how many symbols */
+	movq	vdso_symbols(%rip), %rsi
+1:	xorl	%eax, %eax
+	testl	%ecx, %ecx
+	jz	4f
+	movl	(%rsi), %r8d
+	addq	vdso_strings(%rip), %r8
+	xorl	%edx, %edx
+2:	movb	(%rdi,%rdx), %al
+	cmpb	(%r8,%rdx), %al
+	jne	3f
+	incq	%rdx
+	testb	%al, %al
+	jnz	2b
+	movq	8(%rsi), %rax
+	testq	%rax, %rax
+	jz	3f
+	addq	vdso_at(%rip), %rax
+4:	ret
+3:	addq	$24, %rsi
+	decl	%ecx
+	jmp	1b
+
+/* The time through the vDSO, in nanoseconds, to rax. It keeps what a function keeps. */
+time_inside:
+	pushq	%rbp
+	movq	%rsp, %rbp
+	subq	$16, %rsp
+	andq	$-16, %rsp
+	movl	$CLOCK_MONOTONIC, %edi
+	movq	%rsp, %rsi
+	call	*vdso_clock(%rip)
+	cltq
+	testq	%rax, %rax
+	jnz	1f
+	imulq	$1000000000, (%rsp), %rax
+	addq	8(%rsp), %rax
+1:	leave
+	ret
+
+/* The same by a system call. */
+time_asked:
+	subq	$16, %rsp
+	movq	%rsp, %rsi
+	call	now
+	imulq	$1000000000, (%rsp), %rax
+	addq	8(%rsp), %rax
+	addq	$16, %rsp
+	ret
+
+/* The carry says that the vDSO's time is not between those of a call before and one after. */
+time_between:
+	pushq	%r12
+	pushq	%r13
+	call	time_asked
+	movq	%rax, %r12
+	call	time_inside
+	movq	%rax, %r13
+	call	time_asked
+	cmpq	%r12, %r13		/* carry: the vDSO's is earlier */
+	jc	1f
+	cmpq	%r13, %rax		/* carry: the later call's is */
+1:	popq	%r13
+	popq	%r12
+	ret
+
+/*
+ * One of the processes that look at the time in turn: under the lock, what it sees is no earlier
+ * than what the last one saw. Every fourth look is a call.
+ */
+time_looker:
+	movq	time_shared(%rip), %r13
+	movl	$TIME_LOOKS, %r12d
+	movl	$7, %r14d
+1:	movl	$1, %eax
+	xchgl	%eax, TIME_LOCK(%r13)
+	testl	%eax, %eax
+	jz	2f
+	movl	$24, %eax		/* sched_yield */
+	syscall
+	jmp	1b
+2:	testl	$3, %r12d
+	jz	3f
+	call	time_inside
+	jmp	4f
+3:	call	time_asked
+4:	cmpq	TIME_LAST(%r13), %rax
+	jae	5f
+	movl	$1, %r14d
+5:	movq	%rax, TIME_LAST(%r13)
+	movl	$0, TIME_LOCK(%r13)
+	decl	%r12d
+	jnz	1b
+time_child_ends:
+	movl	$231, %eax		/* exit_group */
+	movl	%r14d, %edi
+	syscall
+	ud2
+
+/*
+ * Moves [vvar] and [vdso] elsewhere, side by side, and reads the time there. Where the kernel has
+ * them stay, moving them fails, and nothing is moved.
+ */
+time_mover:
+	movl	$1, %r14d
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$(64 * PAGE), %esi
+	xorl	%edx, %edx
+	movl	$MAP_OWN, %r10d
+	movq	$-1, %r8
+	xorl	%r9d, %r9d
+	syscall
+	testq	%rax, %rax
+	js	time_child_ends
+	movq	%rax, %r12
+	movl	$25, %eax		/* mremap */
+	movq	vdso_at(%rip), %rdi
+	subq	$(VVAR_PAGES * PAGE), %rdi
+	movl	$(VVAR_PAGES * PAGE), %esi
+	movl	$(VVAR_PAGES * PAGE), %edx
+	movl	$3, %r10d		/* MAYMOVE, FIXED */
+	movq	%r12, %r8
+	syscall
+	cmpq	$-1, %rax		/* EPERM */
+	je	1f
+	cmpq	%r12, %rax
+	jne	time_child_ends
+	/* The vDSO's length: its first segment's, in whole pages. */
+	movq	vdso_at(%rip), %rdi
+	movq	32(%rdi), %rax
+	movq	40(%rdi,%rax), %rsi
+	addq	$(PAGE - 1), %rsi
+	andq	$-PAGE, %rsi
+	movq	%rsi, %rdx
+	leaq	(VVAR_PAGES * PAGE)(%r12), %r8
+	movl	$3, %r10d
+	movl	$25, %eax		/* mremap */
+	syscall
+	leaq	(VVAR_PAGES * PAGE)(%r12), %r8
+	cmpq	%r8, %rax
+	jne	time_child_ends
+	subq	vdso_at(%rip), %rax
+	addq	%rax, vdso_clock(%rip)
+1:	call	time_between
+	jc	time_child_ends
+	movl	$7, %r14d
+	jmp	time_child_ends
+
+/*
+ * Waits on the futex at rdi until rax nanoseconds of the process's own monotonic clock, and leaves
+ * what the call returned in rax.
+ */
+time_waits:
+	subq	$24, %rsp
+	xorl	%edx, %edx
+	movl	$1000000000, %ecx
+	divq	%rcx
+	movq	%rax, (%rsp)
+	movq	%rdx, 8(%rsp)
+	movl	$202, %eax		/* futex */
+	movl	$FUTEX_WAIT_BITSET, %esi
+	xorl	%edx, %edx
+	movq	%rsp, %r10
+	xorl	%r8d, %r8d
+	movl	$-1, %r9d
+	syscall
+	addq	$24, %rsp
+	ret
+
+/*
+ * Makes a time namespace whose clock is ahead, and a process in it, which looks. The one in it
+ * then waits on a futex until a time of its clock, which comes when that clock says so, and until
+ * one far off, from which this process wakes it: one outside the namespace.
+ */
+time_namespace:
+	movl	$1, %r14d
+	movl	$272, %eax		/* unshare */
+	movl	$CLONE_NEWTIME, %edi
+	syscall
+	testq	%rax, %rax
+	jnz	time_child_ends
+	movl	$2, %r14d
+	movl	$2, %eax		/* open, to write */
+	leaq	offsets_path(%rip), %rdi
+	movl	$1, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	time_child_ends
+	movq	%rax, %rdi
+	movl	$1, %eax		/* write */
+	leaq	offsets_said(%rip), %rsi
+	movl	$(offsets_said_end - offsets_said), %edx
+	syscall
+	cmpq	$(offsets_said_end - offsets_said), %rax
+	jne	time_child_ends
+	movq	time_shared(%rip), %r13
+	call	time_inside
+	movq	%rax, TIME_BEFORE(%r13)
+	movl	$3, %r14d
+	movl	$57, %eax		/* fork */
+	syscall
+	testq	%rax, %rax
+	js	time_child_ends
+	jnz	1f
+	movl	$4, %r14d
+	call	time_inside
+	subq	TIME_BEFORE(%r13), %rax
+	movabsq	$NAMESPACE_LATER, %rcx
+	cmpq	%rcx, %rax
+	jl	time_child_ends
+	/* Not added twice either. */
+	addq	%rcx, %rcx
+	cmpq	%rcx, %rax
+	jge	time_child_ends
+	movl	$5, %r14d
+	call	time_between
+	jc	time_child_ends
+	movl	$6, %r14d
+	call	time_inside
+	leaq	10000000(%rax), %r15
+	movq	%r15, %rax
+	leaq	TIME_ALONE(%r13), %rdi
+	call	time_waits
+	cmpq	$-110, %rax		/* ETIMEDOUT */
+	jne	time_child_ends
+	call	time_inside
+	cmpq	%r15, %rax
+	jl	time_child_ends
+	movl	$8, %r14d
+	call	time_inside
+	movabsq	$60000000000, %rcx
+	addq	%rcx, %rax
+	leaq	TIME_WORD(%r13), %rdi
+	call	time_waits
+	testq	%rax, %rax
+	jnz	time_child_ends
+	movl	$7, %r14d
+	jmp	time_child_ends
+1:	movq	%rax, %r14
+	/* Until a wake finds it, or twenty seconds went by: it then says itself that none did. */
+	movl	$20000, %r15d
+2:	movl	$202, %eax		/* futex */
+	leaq	TIME_WORD(%r13), %rdi
+	movl	$FUTEX_WAKE, %esi
+	movl	$1, %edx
+	syscall
+	cmpq	$1, %rax
+	je	3f
+	pushq	$1000000
+	pushq	$0
+	movl	$35, %eax		/* nanosleep */
+	movq	%rsp, %rdi
+	xorl	%esi, %esi
+	syscall
+	addq	$16, %rsp
+	decl	%r15d
+	jnz	2b
+3:	movl	$0, child_status(%rip)
+	call	await
+	movl	%eax, %r14d
+	shrl	$8, %r14d
+	jmp	time_child_ends
+
 /* Waits for process r14 to stop or end; its status goes to eax. */
 await:
 	movl	$61, %eax		/* wait4 */
@@ -8575,6 +9371,11 @@ moved_path:
 	.balign	8
 spare_range:
 	.quad	2 * PAGE, PAGE
+fence_path:
+	.asciz	"/fences"
+fences_line:
+	.ascii	"init: a fence waited for another process, and a killed program's ended with an error\n"
+fences_line_end:
 misc_path:
 	.asciz	"/proc/misc"
 link_path:
@@ -8664,6 +9465,15 @@ ahead_line:
 ahead_line_end:
 mountstats_path:
 	.asciz	"/proc/self/mountstats"
+far_refused:
+	.ascii	"init: a page asked for at "
+far_refused_end:
+far_errno:
+	.ascii	" was refused with errno "
+far_errno_end:
+far_elsewhere:
+	.ascii	" was given at "
+far_elsewhere_end:
 check_failure:
 	.ascii	"init: check "
 check_failure_end:
@@ -9000,6 +9810,48 @@ datagram_cost:
 datagram_digits_end:
 	.ascii	" ns\n"
 datagram_cost_end:
+/* The fifty-fourth check: how each way to read the time names itself with what it took. */
+asked_cost:
+	.ascii	"init: the time by a system call took            "
+asked_digits_end:
+	.ascii	" ns\n"
+asked_cost_end:
+inside_cost:
+	.ascii	"init: the time through the vDSO took            "
+inside_digits_end:
+	.ascii	" ns\n"
+inside_cost_end:
+time_agrees:
+	.ascii	"init: the time is one in every process, and a time namespace's own there\n"
+time_agrees_end:
+own_auxv_path:
+	.asciz	"/proc/self/auxv"
+maps_path:
+	.asciz	"/proc/self/maps"
+offsets_path:
+	.asciz	"/proc/self/timens_offsets"
+offsets_said:
+	.ascii	"1 1000 0\n"
+offsets_said_end:
+vdso_name:
+	.ascii	"[vdso]"
+vdso_name_end:
+vvar_name:
+	.ascii	"[vvar]"
+vvar_name_end:
+/* The names the vDSO has; the first is the one this program calls. */
+vdso_names:
+	.asciz	"__vdso_clock_gettime"
+	.asciz	"__vdso_gettimeofday"
+	.asciz	"__vdso_time"
+	.asciz	"__vdso_getcpu"
+	.asciz	"__vdso_clock_getres"
+	.asciz	"clock_gettime"
+	.asciz	"gettimeofday"
+	.asciz	"time"
+	.asciz	"getcpu"
+	.asciz	"clock_getres"
+	.byte	0
 sleep_cost:
 	.ascii	"init: a sleep of a millisecond took            "
 sleep_digits_end:
@@ -9323,6 +10175,11 @@ scan:
 	.quad	96, SCAN_AND_PROTECT, 0, 0, 0, 0, 4, 0, 0, IS_WRITTEN, 0, IS_WRITTEN
 	.bss
 	.balign	8
+/* The fifty-fifth check: what it asks of its device, and what a sync file tells. */
+fence_asked:
+	.skip	16
+fence_info:
+	.skip	FENCE_INFO_SIZE
 /* The check that runs now, from the fortieth on, for what check_failed says. */
 check_now:
 	.skip	4
@@ -9403,6 +10260,21 @@ cpus:
 threads:
 	.skip	8
 /* Two timespecs: when the token set out, and when it came back for the last time. */
+	.balign	8
+/* The vDSO: where it is, its tables, and its function for the time. */
+vdso_at:
+	.skip	8
+vdso_hash:
+	.skip	8
+vdso_strings:
+	.skip	8
+vdso_symbols:
+	.skip	8
+vdso_clock:
+	.skip	8
+/* The memory the processes that look at the time share. */
+time_shared:
+	.skip	8
 began:
 	.skip	16
 ended:

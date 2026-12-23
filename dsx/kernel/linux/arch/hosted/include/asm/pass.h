@@ -18,6 +18,13 @@ void hosted_pass_before(struct pt_regs *regs, unsigned long number);
 void hosted_pass_after(struct pt_regs *regs, unsigned long number);
 /* A task is made by `current`, with clone's `flags`. */
 void hosted_pass_clone(struct task_struct *task, unsigned long flags);
+/*
+ * The thread's call `number` with `arguments`, where the host's kernel holds what it is about: a
+ * futex, whose waiters are in the host's queues, and a time the host's own function asked for.
+ * True when it was carried out so, with what it returns in `result` (kernel/pass_here.c).
+ */
+bool hosted_pass_here(struct pt_regs *regs, unsigned long number,
+		      const unsigned long *arguments, long *result);
 /* The address space ends: what it was given goes with it. */
 void hosted_pass_end(struct mm_struct *mm);
 
@@ -47,5 +54,24 @@ long hosted_device_carry(unsigned long object, unsigned long number, unsigned lo
  * that holding no processor (kernel/guest.c).
  */
 void hosted_guest_away(void);
+/* As hosted_guest_away, but the thread is taken back only for a signal, as a call that sleeps is. */
+void hosted_guest_away_interruptible(void);
+struct futex_vector;
+/* The same, and also once a wake found one of the `count` futexes the task is queued on. */
+void hosted_guest_away_queued(struct futex_vector *queued, unsigned int count);
+
+/*
+ * A signal broke off the wait on a futex the host's kernel carried out for the current thread,
+ * whose registers are `regs`: what restart_syscall goes on with, until `until` nanoseconds on the
+ * host's clock the call names.
+ */
+void hosted_pass_wait_broken(struct pt_regs *regs, unsigned long until);
+
+/*
+ * Brings the memory of the current process from `at` on, `length` bytes, so that the host's kernel
+ * can use it in the way `access` says (HOSTED_ACCESS_*) for the thread. False when the process has
+ * none to use so.
+ */
+bool hosted_pass_bring(unsigned long at, unsigned long length, unsigned int access);
 
 #endif

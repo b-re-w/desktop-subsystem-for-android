@@ -457,6 +457,11 @@ impl Trapped<'_> {
         self.context.uc_mcontext.regs[0] = result;
     }
 
+    /// Where the guest's code has its stack.
+    pub(super) fn stack(&self) -> u64 {
+        self.context.uc_mcontext.sp
+    }
+
     /// The registers of the guest's code, in [`crate::aarch64::FRAME`]'s order.
     pub(super) fn registers(&self) -> Frame {
         let mut frame: Frame = [0; crate::channel::FRAME];

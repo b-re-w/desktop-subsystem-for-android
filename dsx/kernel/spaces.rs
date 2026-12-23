@@ -13,6 +13,37 @@ use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
+/// The processor's own counter, which the kernel and the programs of a guest process both read.
+#[derive(Debug, Clone, Copy)]
+pub struct Counter {
+    /// How often it counts in a second.
+    pub frequency: u64,
+    /// How many counts a guest process's may be behind the kernel's.
+    pub slack: u64,
+    /// What a processor whose counter may be used says beside it: never 0, and nearly always
+    /// another number after a sleep of the computer.
+    pub epoch: fn() -> u32,
+    /// How long the computer slept since it started: another number after each sleep.
+    pub slept: fn() -> u64,
+    /// What the kernel's says now.
+    pub now: fn() -> u64,
+}
+
+/// What [`Spaces::registers`] wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Told {
+    /// Nothing: the thread is gone, or was let go and runs its own code.
+    Nothing,
+    /// Every register of the thread.
+    All,
+    /// The system call that the host's kernel carries out for the thread, which was let go, as if
+    /// the thread had left for it, and the thread's stack pointer: nothing else.
+    Waits,
+    /// Nothing: a processor runs the thread's code, or another call about the thread is not over.
+    /// It is never waited for here, as its code may run for any time.
+    Held,
+}
+
 /// What the kernel's host does for the address spaces of the guest's processes. The kernel
 /// calls it from its own thread, with a space named by the number [`Spaces::open`] gave.
 pub trait Spaces: Sync {
@@ -236,8 +267,9 @@ pub trait Spaces: Sync {
     fn on_wake(&self, _wake: Box<dyn Fn() + Send + Sync>) {}
 
     /// Writes all the thread's registers: every one but [`ORIG_AX`], [`CS`] and [`SS`], which
-    /// are the kernel's to say. `false` when the thread is gone.
-    fn registers(&self, thread: u64, registers: &mut Registers) -> bool;
+    /// are the kernel's to say. Of a thread that was let go ([`Left::Away`]), which nobody can
+    /// ask, it writes what [`Told::Waits`] says.
+    fn registers(&self, thread: u64, registers: &mut Registers) -> Told;
 
     /// Writes the thread's extended state (its floating point and vector registers, as an
     /// XSAVE area in the standard form) into the kernel's memory at offset `at`, where
@@ -348,6 +380,21 @@ pub trait Spaces: Sync {
         NOT_SUPPORTED
     }
 
+    /// As [`Spaces::call_away`], for a call on a futex that the kernel took from the thread, in the
+    /// host's own queues, which hold every waiter. Its argument `place` is to point at the time
+    /// `until`, in seconds and nanoseconds, kept where the host has room for it; with `place` 6
+    /// the call has none. [`Spaces::take`] ends the wait, and the call has then failed with EINTR.
+    fn futex_away(
+        &self,
+        _thread: u64,
+        _number: u64,
+        _arguments: [u64; 6],
+        _place: u64,
+        _until: [u64; 2],
+    ) -> i64 {
+        NOT_SUPPORTED
+    }
+
     /// What the call that [`Spaces::call_away`] had guest thread `thread` make returned, as a
     /// raw system call returns it. Called once the thread asked.
     fn called(&self, _thread: u64) -> i64 {
@@ -389,18 +436,17 @@ pub trait Spaces: Sync {
 
     /// Guest thread `thread`, and with `all_threads` every thread of its process, sends the
     /// calls `narrowed` names, and with `all` every call, to the kernel from before it runs on.
+    /// With `monotonic` the thread, and never its process with it, also sends those that name a
+    /// time on the monotonic clock.
     fn pass_narrow(
         &self,
         _thread: u64,
         _narrowed: &[u64; NARROWED_WORDS],
         _all: bool,
+        _monotonic: bool,
         _all_threads: bool,
     ) {
     }
-
-    /// Where guest thread `thread`'s id is cleared when it ends, 0 for nowhere. The kernel
-    /// clears it; the host wakes whoever waits on the word in its own futex queues.
-    fn clear_tid(&self, _thread: u64, _address: u64) {}
 
     /// How many pages of its own the host has in each guest process: where a process's own code
     /// hands its calls to the kernel (a host that [`Spaces::passes`]), that code is at addresses
@@ -414,6 +460,20 @@ pub trait Spaces: Sync {
     /// As [`Spaces::host_pages`], for each thread of a guest process
     /// ([`Spaces::place_thread_host`]).
     fn host_thread_pages(&self) -> u64 {
+        0
+    }
+
+    /// The processor's counter as a guest process reads it, where the kernel's process can read
+    /// the same one: the guest's programs then read the time without the kernel. `None` where
+    /// they cannot.
+    fn counter(&self) -> Option<Counter> {
+        None
+    }
+
+    /// How many bytes before the end of [`Spaces::host_pages`] a guest process has the host's own
+    /// function for the time (`clock_gettime`), on a host whose kernel answers that call of a
+    /// guest thread itself ([`Spaces::passes`]). 0 where it has none.
+    fn host_clock(&self) -> u64 {
         0
     }
 
@@ -568,8 +628,13 @@ pub enum Left {
     /// The host's kernel broke off the call `number`, which it carried out for the thread
     /// itself, when the kernel asked to have the thread. The call returned `result` (one of
     /// Linux's codes for a call to make again, negated), and the registers stand after its
-    /// instruction.
-    Broken { number: u64, result: u64 },
+    /// instruction. Where that code is of a wait on a futex that goes on to its end, `until` is
+    /// that moment in nanoseconds on the host's clock the call names, and 0 otherwise.
+    Broken {
+        number: u64,
+        result: u64,
+        until: u64,
+    },
     /// The host cannot run the thread any more.
     Gone,
 }
@@ -636,8 +701,8 @@ impl Spaces for NoSpaces {
 
     fn interrupt(&self, _processor: usize) {}
 
-    fn registers(&self, _thread: u64, _registers: &mut Registers) -> bool {
-        false
+    fn registers(&self, _thread: u64, _registers: &mut Registers) -> Told {
+        Told::Nothing
     }
 
     fn extended(&self, _thread: u64, _at: u64, _capacity: u64) -> Option<(u64, u64)> {
@@ -765,8 +830,8 @@ impl Spaces for Recorded {
 
     fn interrupt(&self, _processor: usize) {}
 
-    fn registers(&self, _thread: u64, _registers: &mut Registers) -> bool {
-        false
+    fn registers(&self, _thread: u64, _registers: &mut Registers) -> Told {
+        Told::Nothing
     }
 
     fn extended(&self, _thread: u64, _at: u64, _capacity: u64) -> Option<(u64, u64)> {

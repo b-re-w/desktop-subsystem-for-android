@@ -324,28 +324,14 @@ impl Trapped<'_> {
         })
     }
 
-    /// The call the thread is about to make, when it stands at one.
-    pub(super) fn call_here(&self) -> Option<Call> {
-        let at = self.reg(libc::REG_RIP);
-        // The thread may not have run its first instruction at `at`, whose page is then not there:
-        // a touch of it here would end the process, with every signal held off.
-        let mut instruction = [0; 2];
-        let there = super::read_own(at, &mut instruction);
-        (there && instruction == crate::x86_64::SYSCALL_INSTRUCTION).then(|| Call {
-            number: self.reg(libc::REG_RAX),
-            arguments: self.arguments(),
-            next: at + 2,
-        })
-    }
-
-    /// The thread stands after `call`, as when the call returned.
-    pub(super) fn go_past(&mut self, call: &Call) {
-        self.set_reg(libc::REG_RIP, call.next);
-    }
-
     /// The call ends with `result`.
     pub(super) fn result_is(&mut self, result: u64) {
         self.set_reg(libc::REG_RAX, result);
+    }
+
+    /// Where the guest's code has its stack.
+    pub(super) fn stack(&self) -> u64 {
+        self.reg(libc::REG_RSP)
     }
 
     /// The registers of the guest's code, in [`crate::x86_64::FRAME`]'s order.

@@ -43,9 +43,11 @@ const REST: Duration = Duration::from_millis(2);
 
 /// What [`Processor::holder`] is when no thread's registers are there.
 const NOBODY: u32 = u32::MAX;
+/// What [`Processor::clock`] is before its counter was set: no [`Hypervisor::clock`] is as large.
+const UNSET: u64 = u64::MAX;
 /// What [`Processor::owner`] is while a bound processor is not there.
 const GONE: u64 = 0;
-/// What it has beside the thread's place while the thread uses the processor.
+/// What [`Processor::holder`] has beside the thread's place while the thread uses the processor.
 const USED: u32 = 1 << 31;
 
 /// What a thread has beside the processors while another thread is on the one it used.
@@ -108,6 +110,8 @@ pub struct Processor {
     pub forgot: AtomicU64,
     /// It remembers a way that the page tables do not have any more.
     pub outdated: AtomicBool,
+    /// The [`Hypervisor::clock`] its counter was set for, or [`UNSET`].
+    pub clock: AtomicU64,
     /// Where processors are bound: the host thread that made it, or [`GONE`].
     owner: AtomicU64,
 }
@@ -552,6 +556,7 @@ impl Processors {
         processor.since.store(0, Ordering::Relaxed);
         processor.forgot.store(0, Ordering::SeqCst);
         (processor.outdated).store(self.forgets_first, Ordering::Relaxed);
+        processor.clock.store(UNSET, Ordering::Relaxed);
         processor.holder.store(seat.place | USED, Ordering::SeqCst);
         processor.owner.store(this_thread(), Ordering::SeqCst);
         self.live.fetch_add(1, Ordering::SeqCst);
@@ -624,6 +629,7 @@ impl Processors {
                 inside: AtomicBool::new(false),
                 forgot: AtomicU64::new(0),
                 outdated: AtomicBool::new(self.forgets_first),
+                clock: AtomicU64::new(UNSET),
                 owner: AtomicU64::new(GONE),
             })
         });

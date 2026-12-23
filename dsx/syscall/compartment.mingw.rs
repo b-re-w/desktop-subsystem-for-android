@@ -5,11 +5,12 @@
 // The platform's constants keep the names its headers give them.
 #![allow(non_upper_case_globals)]
 
+use crate::counter::{host as counter, Counter, Unsure};
 use crate::partition::{self, Ran};
 use crate::x86_64::{Left, Reg, Value, TOP_TABLE, X64};
 use crate::{Error, SyscallTrap};
 use std::ffi::c_void;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::System::Hypervisor::*;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 
@@ -34,6 +35,11 @@ const E_NOTIMPL: i32 = 0x8000_4001u32 as i32;
 /// A partition of the Windows Hypervisor Platform.
 pub struct Partition {
     handle: WHV_PARTITION_HANDLE,
+    /// What the first processor whose counter was looked at says of it, 0 when it could not be
+    /// told, and the [`counter::epoch`] of then. The others say the same until the computer
+    /// sleeps, since the processors of a partition have one offset. No word: that one's counter
+    /// was written since, and each is looked at by itself.
+    first: Mutex<Option<(u32, Option<u32>)>>,
 }
 
 // SAFETY: the handle is the platform's, which any thread may use.
@@ -103,6 +109,152 @@ impl Partition {
         check("WHvResumePartitionTime", unsafe {
             WHvResumePartitionTime(self.handle)
         })
+    }
+
+    /// Sets one register that is a word.
+    fn set_word(&self, index: u32, name: WHV_REGISTER_NAME, word: u64) -> Result<(), Error> {
+        let value = Aligned(WHV_REGISTER_VALUE { Reg64: word });
+        // SAFETY: one name and one value, as the call is told.
+        check("WHvSetVirtualProcessorRegisters", unsafe {
+            WHvSetVirtualProcessorRegisters(self.handle, index, &name, 1, &value.0)
+        })
+    }
+
+    /// The registers of processor `index` without its extended state.
+    fn values(&self, index: u32) -> Result<Saved, Error> {
+        let mut values = Saved([WHV_REGISTER_VALUE::default(); REGISTERS.len()]);
+        // SAFETY: both arrays have as many entries as the call is told.
+        check("WHvGetVirtualProcessorRegisters", unsafe {
+            WHvGetVirtualProcessorRegisters(
+                self.handle,
+                index,
+                REGISTERS.as_ptr(),
+                REGISTERS.len() as u32,
+                values.0.as_mut_ptr(),
+            )
+        })?;
+        Ok(values)
+    }
+
+    fn set_values(&self, index: u32, values: &Saved) -> Result<(), Error> {
+        // SAFETY: both arrays have as many entries as the call is told.
+        check("WHvSetVirtualProcessorRegisters", unsafe {
+            WHvSetVirtualProcessorRegisters(
+                self.handle,
+                index,
+                REGISTERS.as_ptr(),
+                REGISTERS.len() as u32,
+                values.0.as_ptr(),
+            )
+        })
+    }
+
+    /// What the counter of processor `index` has more than the host's, as
+    /// [`counter::difference`] finds out. The code for that runs on the processor in real mode,
+    /// in a page at address 0, where a compartment has nothing: the thread whose registers are
+    /// there finds them as they were, or, with the outer error, cannot go on.
+    fn difference(
+        &self,
+        index: u32,
+        host: &Counter,
+    ) -> Result<Result<counter::Bounds, Unsure>, Error> {
+        let kept = self.values(index)?;
+        let line = counter::Line::new();
+        let at = (&raw const *line).cast_mut().cast();
+        let len = size_of::<counter::Line>() as u64;
+        // SAFETY: the line outlives its place in the partition, which ends below. What both
+        // sides write in it is atomic.
+        unsafe { partition::Hypervisor::map(self, 0, at, len, true) }?;
+        let found = counter::difference(host, &line, || self.halts(index));
+        partition::Hypervisor::unmap(self, 0, len)?;
+        self.set_values(index, &kept)?;
+        Ok(found)
+    }
+
+    /// Has processor `index` say beside its counter by how much that is behind the host's, with
+    /// `clock` as the epoch. What it says, and whether its counter was written for that: one that
+    /// is further from the host's than can be said, as after a sleep, is given the host's anew. The
+    /// outer error is of a thread that cannot go on.
+    pub(crate) fn tells(
+        &self,
+        index: u32,
+        clock: u32,
+        host: &Counter,
+    ) -> Result<Result<(u32, bool), Unsure>, Error> {
+        let mut written = false;
+        let lag = loop {
+            match self.difference(index, host)?.map(|bounds| bounds.lag()) {
+                Err(why) => return Ok(Err(why)),
+                Ok(Some(lag)) => break lag,
+                Ok(None) if written => {
+                    let why = "it is not near the host's once written";
+                    return Ok(Err(Unsure::Failed(why.into())));
+                }
+                Ok(None) => {
+                    self.set_word(index, WHvX64RegisterTsc, (host.now)())?;
+                    written = true;
+                }
+            }
+        };
+        let said = clock | lag;
+        Ok(
+            match self.set_word(index, WHvX64RegisterTscAux, said.into()) {
+                Ok(()) => Ok((said, written)),
+                Err(error) => Err(Unsure::Failed(error.to_string())),
+            },
+        )
+    }
+
+    /// Runs the code at address 0 in real mode until it halts.
+    fn halts(&self, index: u32) -> Result<(), Error> {
+        let segment = |attributes| {
+            let mut held = WHV_X64_SEGMENT_REGISTER {
+                Limit: 0xFFFF,
+                ..Default::default()
+            };
+            held.Anonymous.Attributes = attributes;
+            WHV_REGISTER_VALUE { Segment: held }
+        };
+        let word = |value| WHV_REGISTER_VALUE { Reg64: value };
+        let names = [
+            // As a processor starts: no paging, no protection.
+            (WHvX64RegisterCr0, word(0x10)),
+            (WHvX64RegisterCr4, word(0)),
+            (WHvX64RegisterEfer, word(0)),
+            (WHvX64RegisterCs, segment(0x9B)),
+            (WHvX64RegisterSs, segment(0x93)),
+            (WHvX64RegisterRip, word(0)),
+            (WHvX64RegisterRflags, word(2)),
+            (WHvX64RegisterDr7, word(crate::x86_64::DR7_FIXED)),
+        ];
+        let mut values = Values::new();
+        for (slot, (_, value)) in values.0.iter_mut().zip(&names) {
+            *slot = *value;
+        }
+        let names = names.map(|(name, _)| name);
+        // SAFETY: both arrays have as many entries as the call is told.
+        check("WHvSetVirtualProcessorRegisters", unsafe {
+            WHvSetVirtualProcessorRegisters(
+                self.handle,
+                index,
+                names.as_ptr(),
+                names.len() as u32,
+                values.0.as_ptr(),
+            )
+        })?;
+        loop {
+            match partition::Hypervisor::run(self, index)? {
+                Ran::Left(Left::Halted { .. }) => return Ok(()),
+                // Whoever stops the thread left a mark, which is looked at before its code runs.
+                Ran::Canceled { .. } | Ran::Again => {}
+                _ => {
+                    return Err(Error {
+                        call: "reading the counter in the compartment",
+                        code: 0,
+                    })
+                }
+            }
+        }
     }
 }
 
@@ -210,7 +362,10 @@ unsafe impl partition::Hypervisor for Partition {
         // SAFETY: the calls take the handle and plain values that live across each call.
         unsafe {
             check("WHvCreatePartition", WHvCreatePartition(&mut handle))?;
-            let made = Partition { handle };
+            let made = Partition {
+                handle,
+                first: Mutex::new(None),
+            };
             made.property(WHvPartitionPropertyCodeProcessorCount, &MOST)?;
             // Every exception leaves the compartment: there is no handler inside it. Bit 2 of
             // the extended exits asks for that, for the exceptions the bitmap names. The
@@ -327,17 +482,7 @@ unsafe impl partition::Hypervisor for Partition {
     }
 
     fn save(&self, index: u32) -> Result<Registers, Error> {
-        let mut values = Saved([WHV_REGISTER_VALUE::default(); REGISTERS.len()]);
-        // SAFETY: both arrays have as many entries as the call is told.
-        check("WHvGetVirtualProcessorRegisters", unsafe {
-            WHvGetVirtualProcessorRegisters(
-                self.handle,
-                index,
-                REGISTERS.as_ptr(),
-                REGISTERS.len() as u32,
-                values.0.as_mut_ptr(),
-            )
-        })?;
+        let values = self.values(index)?;
         let mut area = self.area(index)?;
         area.shrink_to_fit();
         Ok(Registers { values, area })
@@ -345,16 +490,7 @@ unsafe impl partition::Hypervisor for Partition {
 
     fn put(&self, index: u32, saved: &Registers) -> Result<(), Error> {
         // Before the area: they say which parts of it there are.
-        // SAFETY: both arrays have as many entries as the call is told.
-        check("WHvSetVirtualProcessorRegisters", unsafe {
-            WHvSetVirtualProcessorRegisters(
-                self.handle,
-                index,
-                REGISTERS.as_ptr(),
-                REGISTERS.len() as u32,
-                saved.values.0.as_ptr(),
-            )
-        })?;
+        self.set_values(index, &saved.values)?;
         self.set_area(index, &saved.area)
     }
 
@@ -422,6 +558,37 @@ unsafe impl partition::Hypervisor for Partition {
     /// A page fault on an entry that is there.
     fn outdated(left: &Left) -> bool {
         matches!(left, Left::Exception { vector: 14, code, .. } if code & 1 != 0)
+    }
+
+    fn clock() -> u32 {
+        counter::epoch()
+    }
+
+    /// TSC_AUX says by how much the processor's counter is behind the host's. Where that cannot
+    /// be told, it says 0, as a processor does that was just made, or what it said before the
+    /// computer slept. No page of the time says either, so the code then asks its kernel for the
+    /// time.
+    fn set_clock(&self, index: u32, clock: u32) -> Result<(), Error> {
+        let Some(host) = counter::counter() else {
+            return Ok(());
+        };
+        let mut first = self.first.lock().unwrap_or_else(|held| held.into_inner());
+        let said = match *first {
+            Some((then, Some(said))) if then == clock => said,
+            Some(_) => {
+                drop(first);
+                self.tells(index, clock, &host)?.map_or(0, |(said, _)| said)
+            }
+            None => {
+                let told = self.tells(index, clock, &host)?;
+                let (said, written) = told.unwrap_or((0, false));
+                *first = Some((clock, (!written).then_some(said)));
+                said
+            }
+        };
+        // A platform that has no such register leaves it as it is.
+        let _ = self.set_word(index, WHvX64RegisterTscAux, said.into());
+        Ok(())
     }
 
     fn get(&self, index: u32, registers: &[Reg]) -> Result<Vec<u64>, Error> {

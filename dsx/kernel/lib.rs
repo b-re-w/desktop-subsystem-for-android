@@ -108,6 +108,11 @@ mod code;
     any(target_arch = "x86_64", target_arch = "aarch64"),
     any(windows, target_os = "linux", target_os = "macos")
 ))]
+mod counter;
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(windows, target_os = "linux", target_os = "macos")
+))]
 pub mod fault;
 #[cfg(all(
     target_arch = "aarch64",

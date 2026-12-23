@@ -42,6 +42,10 @@ first)
     echo "the program was not told when the program of the host listened again" >&2
     exit 1
   fi
+  if ! grep -q "init: a fence waited for another process, and a killed program's ended with an error" "$said"; then
+    echo "the fences a program signals itself were not there" >&2
+    exit 1
+  fi
   if ! grep -q "init: a word over the network and back took" "$said"; then
     echo "the program did not reach the network" >&2
     exit 1
@@ -112,6 +116,12 @@ first)
     echo "the host did not say how the pages of the kernel's image are held" >&2
     exit 1
   fi
+  # What reading the time took, by a call and through the vDSO. Where the host cannot vouch for
+  # the processor's counter the vDSO makes the call itself, and is not the cheaper one.
+  if ! grep -a "init: the time by a system call took" "$said" || ! grep -a "init: the time through the vDSO took" "$said"; then
+    echo "the first program did not say what reading the time took" >&2
+    exit 1
+  fi
   # What an app's memory took with large folios and without, and where it was.
   if ! grep -a "init: an app's 32 MiB" "$said"; then
     echo "the first program did not say what an app's memory took" >&2
@@ -168,7 +178,7 @@ again)
   done
   ;;
 inside)
-  for line in "Attempted to kill init! exitcode=0x00000700" "init: a guest program runs" "init: a word to a program of the host and back took" "init: a program of the host that started again was waited for and reached" "init: another computer answered" "init: another computer answered a datagram" "init: the host's resolver answered a name" "init: what goes through the host is counted, and kept back" "init: the host's proxy answered for the way" "init: a rule of the guest's own forbids a way, and its last rule leaves the host's" "init: what /data synced was there after the kernel ended"; do
+  for line in "Attempted to kill init! exitcode=0x00000700" "init: a guest program runs" "init: a word to a program of the host and back took" "init: a program of the host that started again was waited for and reached" "init: another computer answered" "init: another computer answered a datagram" "init: the host's resolver answered a name" "init: what goes through the host is counted, and kept back" "init: the host's proxy answered for the way" "init: a rule of the guest's own forbids a way, and its last rule leaves the host's" "init: a fence waited for another process, and a killed program's ended with an error" "init: what /data synced was there after the kernel ended"; do
     if ! grep -q "$line" "$said"; then
       echo "the kernel's first program did not run to its end in the container" >&2
       exit 1

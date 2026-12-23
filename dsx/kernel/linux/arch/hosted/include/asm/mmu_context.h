@@ -37,6 +37,7 @@ void hosted_devices_inherit(void);
 static inline int arch_dup_mmap(struct mm_struct *oldmm, struct mm_struct *mm)
 {
 	oldmm->context.forked = true;
+	mm->context.vdso = oldmm->context.vdso;
 	hosted_host_pages_dup(oldmm, mm);
 	return 0;
 }

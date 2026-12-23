@@ -753,18 +753,16 @@ impl crate::guests::Process for Guest {
         thread: &Channel,
         narrowed: &[u64; dsx_kernel::spaces::NARROWED_WORDS],
         all: bool,
+        monotonic: bool,
         all_threads: bool,
     ) {
         thread.reply(Reply::Narrow {
             calls: *narrowed,
             all,
+            monotonic,
             all_threads,
         });
         done(thread);
-    }
-
-    fn clear_tid(&self, thread: &Channel, address: u64) {
-        Self::host(thread, libc::SYS_set_tid_address, [address, 0, 0, 0, 0, 0]);
     }
 
     fn thread_ended(&self, _thread: &Channel, host_at: Option<u64>) {

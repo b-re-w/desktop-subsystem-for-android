@@ -23,6 +23,11 @@ struct hosted_left {
 	 * holds its number.
 	 */
 	unsigned long detail;
+	/*
+	 * HOSTED_LEFT_BROKEN with -ERESTART_RESTARTBLOCK: the moment the thread waits on a futex
+	 * until, in nanoseconds on the host's clock the call names. 0 otherwise.
+	 */
+	unsigned long until;
 };
 
 #define HOSTED_LEFT_SYSCALL	1UL
@@ -45,6 +50,14 @@ struct hosted_left {
  */
 #define HOSTED_LEFT_AWAY	7UL
 
+/*
+ * What guest_registers says: every register is there, or the call of a thread that was let go, or
+ * none, as somebody else runs the thread or asks about it.
+ */
+#define HOSTED_REGISTERS_ALL	1UL
+#define HOSTED_REGISTERS_WAITS	2UL
+#define HOSTED_REGISTERS_HELD	3UL
+
 /* What guest_wait says: the host keeps the task from now on, the thread asked, or it kept it. */
 #define HOSTED_WAIT_KEPT	0UL
 #define HOSTED_WAIT_ASKED	1UL
@@ -61,6 +74,13 @@ struct hosted_left {
 #define HOSTED_PASS_WRITE_AT	8UL
 #define HOSTED_PASS_SYNC	16UL
 #define HOSTED_PASS_IOCTL	32UL
+
+/*
+ * What pass_narrow sends here besides the calls it names: every call, or on that thread those
+ * that name a time on the monotonic clock (reading it, and waiting on a futex until a time).
+ */
+#define HOSTED_NARROW_ALL	1UL
+#define HOSTED_NARROW_MONOTONIC	2UL
 
 /*
  * What the host says of a file. The id and the moment it was made name it while it exists. A
@@ -250,6 +270,11 @@ struct hosted_network {
 #define HOSTED_IRQ_DEVICE	1024UL
 /* A thread that was let go asked for something (guests_woken). Only the first processor gets it. */
 #define HOSTED_IRQ_GUEST	2048UL
+/* The computer goes to sleep, or woke (counter_state). Only the first processor gets it. */
+#define HOSTED_IRQ_CLOCK	4096UL
+
+/* In counter_state: the counter is not to be used, as while the computer goes to sleep. */
+#define HOSTED_COUNTER_RESTS	(1UL << 32)
 
 /* The code the kernel halts with when it panicked. */
 #define HOSTED_HALT_PANIC	2
@@ -262,6 +287,9 @@ extern const struct hosted_host *hosted_host;
  */
 /* The timer ran out: called with interrupts off, inside irq_enter(). */
 void hosted_timer_interrupt(void);
+
+/* Looks whether the processor's counter may be used (HOSTED_IRQ_CLOCK). */
+void hosted_clock_interrupt(void);
 
 /* Gives the calling processor, `cpu`, its timer. */
 void hosted_timer_start(unsigned int cpu);

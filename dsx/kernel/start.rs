@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
+use crate::counter::Kept;
 use crate::datagrams::Wanted;
 use crate::echoes::{Request, What, OPTIONS};
 use crate::fault::{Fault, Watch};
@@ -28,7 +29,7 @@ use crate::networks::{Network, Networks};
 use crate::pressure::{Pressure, Stall};
 use crate::shown::Shown;
 use crate::spaces::{
-    Left, NoSpaces, Registers, Spaces, Waited, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
+    Left, NoSpaces, Registers, Spaces, Told, Waited, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
 };
 use crate::time::{processor, set_processor, Shared, Time};
 use dsx_files::folder::{About, Errno, Folders};
@@ -40,6 +41,7 @@ struct LeftWords {
     reason: u64,
     address: u64,
     detail: u64,
+    until: u64,
 }
 
 const LEFT_SYSCALL: u64 = 1;
@@ -828,6 +830,28 @@ fn device_start(thread: u64, number: u64, arguments: *const u64) -> i64 {
 }
 
 kernel_abi! {
+fn futex_start(
+    thread: u64,
+    number: u64,
+    arguments: *const u64,
+    place: u64,
+    until: *const u64,
+) -> i64 {
+    let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) else {
+        return NOT_PASSED;
+    };
+    // SAFETY: the kernel passes 6 words and 2 words of its own.
+    let (arguments, until) = unsafe {
+        (
+            arguments.cast::<[u64; 6]>().read(),
+            until.cast::<[u64; 2]>().read(),
+        )
+    };
+    spaces.futex_away(thread, number, arguments, place, until)
+}
+}
+
+kernel_abi! {
 fn device_called(thread: u64) -> i64 {
     match (spaces(), thread.checked_sub(1)) {
         (Some(spaces), Some(thread)) => spaces.called(thread),
@@ -1378,6 +1402,39 @@ fn time() -> Option<&'static Shared> {
 kernel_abi! {
 fn clock() -> u64 {
     time().map_or(0, Shared::clock)
+}
+}
+
+/// The interrupt that tells the kernel whether it may use the processor's counter
+/// ([`counter_state`]). Its first processor takes it.
+const IRQ_CLOCK: u64 = 4096;
+
+/// The processor's counter while a kernel runs that keeps its time with it. Null without one.
+static COUNTER: AtomicPtr<Kept> = AtomicPtr::new(std::ptr::null_mut());
+
+fn kept() -> Option<&'static Kept> {
+    // SAFETY: `COUNTER` points at a value of the `run` that the calling thread is inside, which
+    // outlives the kernel's call.
+    unsafe { COUNTER.load(Ordering::Acquire).as_ref() }
+}
+
+kernel_abi! {
+fn counter() -> u64 {
+    kept().map_or(0, |kept| (kept.counter().now)())
+}
+}
+
+kernel_abi! {
+fn counter_state() -> u64 {
+    kept().map_or(0, Kept::state)
+}
+}
+
+kernel_abi! {
+fn counter_left(state: u64) {
+    if let Some(kept) = kept() {
+        kept.left(state);
+    }
 }
 }
 
@@ -2076,6 +2133,7 @@ unsafe fn guest_run(
             reason: LEFT_SYSCALL,
             address: 0,
             detail: 0,
+            until: 0,
         },
         Left::Memory { address, access } => LeftWords {
             reason: LEFT_MEMORY,
@@ -2085,44 +2143,56 @@ unsafe fn guest_run(
                     | (if access.write { ACCESS_WRITE } else { 0 })
                     | (if access.execute { ACCESS_EXECUTE } else { 0 }),
             ),
+            until: 0,
         },
         #[cfg(target_arch = "x86_64")]
         Left::Fault { vector } => LeftWords {
             reason: LEFT_FAULT,
             address: 0,
             detail: vector,
+            until: 0,
         },
         #[cfg(target_arch = "x86_64")]
         Left::Debug { status } => LeftWords {
             reason: LEFT_FAULT,
             address: status,
             detail: 1,
+            until: 0,
         },
         #[cfg(target_arch = "aarch64")]
         Left::Fault { syndrome, address } => LeftWords {
             reason: LEFT_FAULT,
             address,
             detail: syndrome,
+            until: 0,
         },
         Left::Interrupt => LeftWords {
             reason: LEFT_INTERRUPT,
             address: 0,
             detail: 0,
+            until: 0,
         },
         Left::Gone => LeftWords {
             reason: LEFT_GONE,
             address: 0,
             detail: 0,
+            until: 0,
         },
-        Left::Broken { number, result } => LeftWords {
+        Left::Broken {
+            number,
+            result,
+            until,
+        } => LeftWords {
             reason: LEFT_BROKEN,
             address: number,
             detail: result,
+            until,
         },
         Left::Away => LeftWords {
             reason: LEFT_AWAY,
             address: 0,
             detail: 0,
+            until: 0,
         },
     };
     // SAFETY: the kernel gave a place of its own for the answer.
@@ -2138,7 +2208,12 @@ unsafe fn guest_registers(thread: u64, registers: *mut Registers) -> u64 {
     match (spaces(), thread.checked_sub(1)) {
         // SAFETY: the kernel keeps the registers until this returns.
         (Some(spaces), Some(thread)) => {
-            u64::from(spaces.registers(thread, unsafe { &mut *registers }))
+            match spaces.registers(thread, unsafe { &mut *registers }) {
+                Told::Nothing => 0,
+                Told::All => 1,
+                Told::Waits => 2,
+                Told::Held => 3,
+            }
         }
         _ => 0,
     }
@@ -2282,6 +2357,10 @@ fn pass_command(space: u64, fd: u64, command: u64) -> u64 {
 }
 }
 
+/// What the kernel's `pass_narrow` names besides the calls themselves (`HOSTED_NARROW_*`).
+const NARROW_ALL: u64 = 1;
+const NARROW_MONOTONIC: u64 = 2;
+
 /// The most instructions a classic BPF program has (`BPF_MAXINSNS`).
 const FILTER_MOST: u64 = 4096;
 
@@ -2304,20 +2383,13 @@ fn pass_judge(program: *const u64, length: u64, narrowed: *mut u64) -> u64 {
 }
 
 kernel_abi! {
-fn pass_narrow(thread: u64, narrowed: *const u64, all: u64, all_threads: u64) {
+fn pass_narrow(thread: u64, narrowed: *const u64, ways: u64, all_threads: u64) {
     // SAFETY: the kernel passes NARROWED_WORDS words of its own, which it does not change
     // during the call.
     let words = unsafe { &*narrowed.cast::<[u64; NARROWED_WORDS]>() };
     if let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) {
-        spaces.pass_narrow(thread, words, all != 0, all_threads != 0);
-    }
-}
-}
-
-kernel_abi! {
-fn guest_clear_tid(thread: u64, address: u64) {
-    if let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) {
-        spaces.clear_tid(thread, address);
+        let (all, monotonic) = (ways & NARROW_ALL != 0, ways & NARROW_MONOTONIC != 0);
+        spaces.pass_narrow(thread, words, all, monotonic, all_threads != 0);
     }
 }
 }
@@ -2980,6 +3052,16 @@ fn run_from(
     // this returns and `spaces` can end.
     let spaces: &'static dyn Spaces = unsafe { std::mem::transmute(spaces) };
     SPACES.store(std::ptr::from_ref(&spaces).cast_mut(), Ordering::Release);
+    let counted = spaces.counter().and_then(|counter| {
+        let time = time.share();
+        Kept::new(counter, move || time.raise(0, IRQ_CLOCK))
+    });
+    COUNTER.store(
+        counted.as_ref().map_or(std::ptr::null_mut(), |kept| {
+            std::ptr::from_ref(kept).cast_mut()
+        }),
+        Ordering::Release,
+    );
     let table = host_table! {
         memory_base: address,
         memory_size: memory.len(),
@@ -2998,6 +3080,9 @@ fn run_from(
         passes: u64::from(spaces.passes()),
         host_pages: spaces.host_pages(),
         host_thread_pages: spaces.host_thread_pages(),
+        counter_frequency: counted.as_ref().map_or(0, |kept| kept.counter().frequency),
+        counter_slack: counted.as_ref().map_or(0, |kept| kept.counter().slack),
+        host_clock: spaces.host_clock(),
     };
     let pages_of_files = Shown::new(memory.clone());
     SHOWN.store(
@@ -3109,6 +3194,8 @@ fn run_from(
     PRESSURE.store(std::ptr::null_mut(), Ordering::Release);
     GPU.store(std::ptr::null_mut(), Ordering::Release);
     SHOWN.store(std::ptr::null_mut(), Ordering::Release);
+    COUNTER.store(std::ptr::null_mut(), Ordering::Release);
+    drop(counted);
     TIME.store(std::ptr::null_mut(), Ordering::Release);
     drop(time);
     // After the timer's thread, the last to bring a processor to an interrupt.

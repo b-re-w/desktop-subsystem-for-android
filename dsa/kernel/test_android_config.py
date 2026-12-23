@@ -34,6 +34,12 @@ class AndroidKernelConfigTests(unittest.TestCase):
                        "VIRT_WIFI", "VIRTIO_NET", "HYPERV_NET"]:
             self.assertNotIn(f"CONFIG_{device}=y", options)
 
+    def test_pr3_the_kernel_that_is_a_host_process_has_the_fences_the_vulkan_driver_signals(self):
+        # Without the device a fence cannot be exported, and SurfaceFlinger waits for the GPU.
+        options = fragment_lines(HOSTED_CONFIG)
+        self.assertIn("CONFIG_SYNC_FILE=y", options)
+        self.assertIn("CONFIG_HOSTED_FENCE=y", options)
+
     def test_nfr5_the_debug_fragment_has_the_memory_checks_and_only_an_opt_in_merges_it(self):
         debug = fragment_lines(DEBUG_CONFIG)
         for option in ["CONFIG_DEBUG_VM=y", "CONFIG_KFENCE=y", "CONFIG_PAGE_OWNER=y", "CONFIG_DEBUG_LIST=y",

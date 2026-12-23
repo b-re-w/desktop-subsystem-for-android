@@ -19,7 +19,7 @@
 mod first_files;
 
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -229,8 +229,170 @@ fn fr49_a_guest_program_runs_in_its_own_host_process_on_linux() {
     );
 }
 
+// A program that reads the time through the vDSO the kernel gave it. It ends with status 7 when
+// what the vDSO says is always between what two system calls say, and reading the time there
+// took less than the calls, and with another one when not. It refers to nothing by address, and
+// keeps what it needs on its stack.
+#[cfg(target_arch = "x86_64")]
+std::arch::global_asm!(
+    ".pushsection .rodata.reads_the_time,\"a\",@progbits",
+    ".globl reads_the_time",
+    ".globl reads_the_time_end",
+    "reads_the_time:",
+    // The vDSO's header is where the auxiliary vector says (33), after the environment.
+    "mov rcx, [rsp]",
+    "lea rsi, [rsp + rcx * 8 + 16]",
+    "2: lodsq",
+    "test rax, rax",
+    "jnz 2b",
+    "mov edi, 2",
+    "3: lodsq",
+    "mov rdx, rax",
+    "lodsq",
+    "test rdx, rdx",
+    "jz 90f",
+    "cmp rdx, 33",
+    "jne 3b",
+    "mov rbx, rax",
+    // Its dynamic table (2), and there its table of symbols (4, 5, 6).
+    "mov rsi, [rbx + 32]",
+    "add rsi, rbx",
+    "4: cmp dword ptr [rsi], 2",
+    "je 5f",
+    "add rsi, 56",
+    "jmp 4b",
+    "5: mov rsi, [rsi + 16]",
+    "add rsi, rbx",
+    "6: lodsq",
+    "mov rdx, rax",
+    "lodsq",
+    "add rax, rbx",
+    "cmp rdx, 4",
+    "cmove r8, rax",
+    "cmp rdx, 5",
+    "cmove r9, rax",
+    "cmp rdx, 6",
+    "cmove r10, rax",
+    "test rdx, rdx",
+    "jnz 6b",
+    "mov r8d, [r8 + 4]",
+    "7: mov edi, 3",
+    "test r8d, r8d",
+    "jz 90f",
+    "mov edi, [r10]",
+    "add rdi, r9",
+    "lea rsi, [rip + 95f]",
+    "mov ecx, 21",
+    "repe cmpsb",
+    "je 8f",
+    "add r10, 24",
+    "dec r8d",
+    "jmp 7b",
+    "8: add rbx, [r10 + 8]",
+    // r12 to r14: the times of a call, the vDSO and another call; r15: rounds.
+    "and rsp, -16",
+    "sub rsp, 32",
+    "mov r15d, 10000",
+    "9: call 80f",
+    "mov r12, rax",
+    "call 70f",
+    "mov r13, rax",
+    "call 80f",
+    "mov edi, 4",
+    "cmp r13, r12",
+    "jb 90f",
+    "cmp rax, r13",
+    "jb 90f",
+    "dec r15d",
+    "jnz 9b",
+    // How long ten thousand of each take.
+    "call 80f",
+    "mov r12, rax",
+    "mov r15d, 10000",
+    "22: call 80f",
+    "dec r15d",
+    "jnz 22b",
+    "mov r13, rax",
+    "mov r15d, 10000",
+    "23: call 70f",
+    "dec r15d",
+    "jnz 23b",
+    "sub rax, r13",
+    "sub r13, r12",
+    "mov edi, 5",
+    "cmp rax, r13",
+    "jae 90f",
+    "mov edi, 7",
+    // exit_group
+    "90: mov eax, 231",
+    "syscall",
+    "ud2",
+    // The monotonic time by the vDSO, in nanoseconds: all ones when it failed.
+    "70: sub rsp, 24",
+    "mov edi, 1",
+    "mov rsi, rsp",
+    "call rbx",
+    "jmp 81f",
+    // The same by a system call, clock_gettime.
+    "80: sub rsp, 24",
+    "mov eax, 228",
+    "mov edi, 1",
+    "mov rsi, rsp",
+    "syscall",
+    "81: test eax, eax",
+    "jnz 82f",
+    "imul rax, qword ptr [rsp], 1000000000",
+    "add rax, [rsp + 8]",
+    "add rsp, 24",
+    "ret",
+    "82: mov edi, 6",
+    "jmp 90b",
+    "95: .asciz \"__vdso_clock_gettime\"",
+    "reads_the_time_end:",
+    ".popsection",
+);
+
+#[cfg(target_arch = "x86_64")]
+extern "C" {
+    static reads_the_time: u8;
+    static reads_the_time_end: u8;
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+#[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
+fn fr49_a_guest_program_on_linux_reads_the_hosts_time_without_a_call() {
+    // A host that sealed its vDSO does not let a process move it, and the guest makes the call.
+    let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+    let vdso = smaps.split_once("[vdso]").expect("the host has no vDSO").1;
+    let flags = vdso.lines().find(|line| line.starts_with("VmFlags:"));
+    if flags.unwrap().split(' ').any(|flag| flag == "sl") {
+        eprintln!("skipped: this host's vDSO is sealed");
+        return;
+    }
+    // SAFETY: both are in the bytes of one section, in this order.
+    let code = unsafe {
+        let (start, end) = (&raw const reads_the_time, &raw const reads_the_time_end);
+        std::slice::from_raw_parts(start, end as usize - start as usize)
+    };
+    let said = run("guest-linux-time", &elf(code, 0));
+    assert!(
+        said.contains(&format!(
+            "Attempted to kill init! exitcode=0x{:08x}",
+            u32::from(STATUS) << 8
+        )),
+        "the program did not end with its status: 4 is a time out of order, 5 one that took long"
+    );
+}
+
 /// Runs the kernel with `program` as its first, and gives what came out of its console.
 fn run(name: &str, program: &[u8]) -> String {
+    run_with(name, program, None, "")
+}
+
+/// [`run`], with a folder of the host's that the guest's kernel knows as `shared`, and `line` as
+/// its command line.
+fn run_with(name: &str, program: &[u8], shared: Option<&Path>, line: &str) -> String {
     let image = std::env::var_os("DSX_TEST_KERNEL_IMAGE").expect("DSX_TEST_KERNEL_IMAGE");
     let kernel = std::env::var_os("DSX_TEST_PROCESS_KERNEL").expect("DSX_TEST_PROCESS_KERNEL");
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -238,10 +400,18 @@ fn run(name: &str, program: &[u8]) -> String {
     let files = folder.join("first.cpio");
     std::fs::write(&files, first_files::with_init(program)).unwrap();
 
-    let mut run = Command::new(kernel)
-        .arg("--first-files")
-        .arg(&files)
-        .arg(image)
+    let mut command = Command::new(kernel);
+    command.arg("--first-files").arg(&files);
+    if let Some(shared) = shared {
+        command
+            .arg("--folder")
+            .arg(format!("shared={}", shared.display()));
+    }
+    command.arg(image);
+    if !line.is_empty() {
+        command.arg(line);
+    }
+    let mut run = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -345,6 +515,17 @@ impl Steps {
         self.0.extend((steps.0.len() as u32).to_le_bytes());
         self.0.extend(&steps.0);
     }
+
+    /// Does `steps` again and again until their result is `value`.
+    fn until(&mut self, value: u64, steps: &Steps) {
+        let from = self.0.len();
+        self.0.extend(&steps.0);
+        self.put(1, value);
+        // cmp rax, rcx; then jne back to the first of the steps
+        self.0.extend([0x48, 0x39, 0xc8, 0x0f, 0x85]);
+        let back = self.0.len() + 4 - from;
+        self.0.extend((-(back as i32)).to_le_bytes());
+    }
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -394,6 +575,17 @@ impl Steps {
         let past = steps.0.len() as u32 / 4 + 1;
         self.word(0x5400_0000 | past << 5 | u32::from(is));
         self.0.extend(&steps.0);
+    }
+
+    /// Does `steps` again and again until their result is `value`.
+    fn until(&mut self, value: u64, steps: &Steps) {
+        let from = self.0.len();
+        self.0.extend(&steps.0);
+        self.put(9, value);
+        // cmp x0, x9; then b.ne back to the first of the steps
+        self.word(0xeb09_001f);
+        let back = -((self.0.len() - from) as i32 / 4);
+        self.word(0x5400_0001 | (back as u32 & 0x7_ffff) << 5);
     }
 }
 
@@ -535,6 +727,152 @@ fn fr49_a_devices_memory_outlives_a_fork_and_goes_with_its_map() {
     );
     let left = std::fs::read(&node).unwrap();
     assert_eq!(left[1..4], WRITTEN, "the processes used another memory");
+}
+
+/// What the file of the host says that [`memory_program`] reads, and a byte of the disk's first
+/// page, whose first word is 0.
+const WORDS: &[u8] = b"from the host\n";
+const MARK: usize = 8;
+
+/// A program whose calls use memory that the host's kernel does not find: pages nobody touched,
+/// and one that a new process shares until it is written. Then a thread sleeps on a futex that is
+/// not private while the disk's first page is read straight into the futex's page, which takes the
+/// page into the guest's kernel and back, and a wake has to find the thread. It ends with
+/// [`STATUS`], or with the number of the step that went wrong.
+fn memory_program() -> Vec<u8> {
+    const HERE: u64 = -100i64 as u64;
+    const PAGE: u64 = 4096;
+    const AT: u64 = 0x1000_0000;
+    const PAGES: u64 = 16;
+    const FUTEX: u64 = libc::SYS_futex as u64;
+    const PREAD: u64 = libc::SYS_pread64 as u64;
+    const WAIT: u64 = libc::FUTEX_WAIT as u64;
+    const WAKE: u64 = libc::FUTEX_WAKE as u64;
+    const PRIVATE: u64 = libc::FUTEX_PRIVATE_FLAG as u64;
+    // CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD
+    const THREAD: u64 = 0x1_0f00;
+    let failed = |error: i32| -i64::from(error) as u64;
+    let page = |index: u64| AT + index * PAGE;
+
+    let mut data = Vec::new();
+    let mut place = |bytes: &[u8]| {
+        let at = BASE + HEADERS + data.len() as u64;
+        data.extend(bytes);
+        data.resize(data.len().next_multiple_of(8), 0);
+        at
+    };
+    let time = |seconds: u64, nanoseconds: u64| {
+        [seconds.to_le_bytes(), nanoseconds.to_le_bytes()].concat()
+    };
+    let tenth = place(&time(0, 100_000_000));
+    let minute = place(&time(60, 0));
+    // A name of its own: a kernel for tests has folders built in, as /host.
+    let folder = place(b"/words\0");
+    let shared = place(b"shared\0");
+    let kind = place(b"hosted\0");
+    let options = place(b"uid=0,gid=0\0");
+    let file = place(b"/words/words.txt\0");
+    let disk = place(b"/disk\0");
+
+    let mut steps = Steps::default();
+    // To read and write, private, anonymous and at that address: nothing is there yet.
+    steps.call(number::MMAP, &[AT, PAGES * PAGE, 3, 0x32, u64::MAX, 0]);
+    steps.expect(AT, 20);
+    steps.call(libc::SYS_mkdirat as u64, &[HERE, folder, 0o755]);
+    steps.expect(0, 21);
+    steps.call(libc::SYS_mount as u64, &[shared, folder, kind, 0, options]);
+    steps.expect(0, 22);
+    // The first descriptor after the three the program has.
+    steps.call(number::OPENAT, &[HERE, file, 0, 0]);
+    steps.expect(3, 23);
+    // The guest's kernel makes the first read, and lets those that follow pass.
+    steps.call(PREAD, &[3, page(0), 8, 0]);
+    steps.expect(8, 24);
+    steps.call(PREAD, &[3, page(1), 8, 0]);
+    steps.expect(8, 25);
+    steps.read(page(1));
+    steps.expect(WORDS[0].into(), 26);
+    // Half in one page and half in the next, of which only the first is there.
+    steps.write(page(2), 1);
+    steps.call(PREAD, &[3, page(3) - 4, 8, 0]);
+    steps.expect(8, 27);
+    steps.read(page(3));
+    steps.expect(WORDS[4].into(), 28);
+
+    // The word is 0, as in every new page.
+    steps.call(FUTEX, &[page(4), WAIT | PRIVATE, 1, 0]);
+    steps.expect(failed(libc::EAGAIN), 29);
+    steps.call(FUTEX, &[page(5), WAIT | PRIVATE, 0, tenth]);
+    steps.expect(failed(libc::ETIMEDOUT), 30);
+
+    // A new process shares the page, so nobody writes it before the guest's kernel copied it.
+    steps.write(page(6), 1);
+    let mut child = Steps::default();
+    child.call(number::EXIT_GROUP, &[0]);
+    // SIGCHLD
+    steps.call(number::CLONE, &[17, 0, 0, 0, 0]);
+    steps.branch(0, true, &child);
+    let clock = libc::CLOCK_MONOTONIC as u64;
+    steps.call(libc::SYS_clock_gettime as u64, &[clock, page(6)]);
+    steps.expect(0, 31);
+
+    // The disk, past the guest's cache.
+    steps.call(number::MKNODAT, &[HERE, disk, 0o060_600, 259 << 8]);
+    steps.expect(0, 32);
+    steps.call(number::OPENAT, &[HERE, disk, libc::O_DIRECT as u64, 0]);
+    steps.expect(4, 33);
+    let (word, woken) = (page(8), page(9));
+    steps.write(woken, 0);
+    let mut thread = Steps::default();
+    thread.call(FUTEX, &[word, WAIT, 0, minute]);
+    thread.expect(0, 40);
+    thread.write(woken, 1);
+    thread.call(libc::SYS_exit as u64, &[0]);
+    steps.call(number::CLONE, &[THREAD, 0, 0, 0, 0]);
+    steps.branch(0, true, &thread);
+    let mut a_while = Steps::default();
+    a_while.call(libc::SYS_nanosleep as u64, &[tenth, 0]);
+    // The thread sleeps by then. If it does not yet, the wake finds nobody and is made again.
+    steps.0.extend(&a_while.0);
+    let mut moved = Steps::default();
+    moved.call(PREAD, &[4, word, PAGE, 0]);
+    moved.expect(PAGE, 34);
+    moved.read(word + MARK as u64);
+    moved.expect(FILLED.into(), 35);
+    moved.call(FUTEX, &[word, WAKE, 1]);
+    steps.until(1, &moved);
+    let mut looked = a_while;
+    looked.read(woken);
+    steps.until(1, &looked);
+    steps.call(number::EXIT_GROUP, &[STATUS.into()]);
+
+    let entry = data.len() as u64;
+    data.extend(steps.0);
+    elf(&data, entry)
+}
+
+#[test]
+#[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
+fn fr49_a_passed_call_finds_the_programs_memory_and_a_wake_its_thread_wherever_the_page_is() {
+    let shared = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("guest-memory-shared");
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::write(shared.join("words.txt"), WORDS).unwrap();
+    let mut disk = vec![0; 1 << 20];
+    disk[MARK] = FILLED;
+    std::fs::write(shared.join("disk.img"), disk).unwrap();
+    let said = run_with(
+        "guest-memory",
+        &memory_program(),
+        Some(&shared),
+        "hosted_disk_writable=spare=shared/disk.img",
+    );
+    assert!(
+        said.contains(&format!(
+            "Attempted to kill init! exitcode=0x{:08x}",
+            u32::from(STATUS) << 8
+        )),
+        "a step of the program did not find what it should: its status says which"
+    );
 }
 
 /// A program that opens a card of the guest kernel's own, `card`, and the host's render node of
