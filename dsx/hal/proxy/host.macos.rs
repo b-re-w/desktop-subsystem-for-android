@@ -73,6 +73,8 @@ extern "C" {
     ) -> CFTypeRef;
     fn CFStringGetCString(string: CFTypeRef, buffer: *mut c_char, size: isize, encoding: u32)
         -> u8;
+    fn CFStringGetLength(string: CFTypeRef) -> isize;
+    fn CFStringGetMaximumSizeForEncoding(length: isize, encoding: u32) -> isize;
     fn CFNumberGetValue(number: CFTypeRef, kind: isize, value: *mut c_void) -> u8;
     fn CFArrayCreate(
         allocator: CFTypeRef,
@@ -186,7 +188,11 @@ fn text(object: CFTypeRef) -> Option<String> {
     if object.is_null() || unsafe { CFGetTypeID(object) != CFStringGetTypeID() } {
         return None;
     }
-    let mut buffer = [0 as c_char; 1024];
+    // As long as the string can be: a proxy script given whole is read here too, and one that is
+    // cut would send its connections the direct way.
+    // SAFETY: a live string.
+    let room = unsafe { CFStringGetMaximumSizeForEncoding(CFStringGetLength(object), UTF8) };
+    let mut buffer = vec![0 as c_char; usize::try_from(room).ok()? + 1];
     // SAFETY: the buffer's length is given.
     let got =
         unsafe { CFStringGetCString(object, buffer.as_mut_ptr(), buffer.len() as isize, UTF8) };
@@ -693,6 +699,13 @@ impl Drop for Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr28_a_script_given_whole_is_read_to_its_end() {
+        let script = "// a long proxy script\n".repeat(400);
+        let object = cf_string(&script).unwrap();
+        assert_eq!(text(object.0), Some(script));
+    }
 
     #[test]
     fn fr28_the_macs_proxy_entries_are_the_ways_they_name() {
