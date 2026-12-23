@@ -19,7 +19,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::aidl;
 use crate::router::{
-    agent_caller, bluetooth_hal_caller, Delivery, Listener, ListenerId, Peer, Router, SendError,
+    agent_caller, bluetooth_hal_caller, Delivery, Listener, ListenerId, Peer, Router,
 };
 
 /// The Bluetooth HAL's instance. servicemanager has it registered from when the HAL starts
