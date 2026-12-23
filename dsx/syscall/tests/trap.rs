@@ -812,6 +812,54 @@ fn nfr5_a_fault_in_the_handler_says_where_it_was() {
     );
 }
 
+#[test]
+fn fr21_nfr5_a_guest_process_that_cannot_go_on_rings_with_its_thread_and_waits() {
+    let shared = Shared::new();
+    let status = in_child(|| {
+        let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096));
+        let channel = Channel::create(Channel::SPIN).unwrap();
+        // SAFETY: new descriptors, of the channel's file, which the kernel's end owns, and of a
+        // bell.
+        let (kernel, bell) = unsafe {
+            let file = libc::fcntl(channel.handles()[0] as i32, libc::F_DUPFD_CLOEXEC, 100);
+            assert!(file >= 100);
+            let kernel = Channel::open([file as usize, usize::MAX, usize::MAX], Channel::SPIN);
+            (kernel.unwrap(), libc::eventfd(0, libc::EFD_CLOEXEC))
+        };
+        assert!(bell >= 0);
+        trap::prepare(Setup {
+            list: List::first(),
+            host: HOST,
+            descriptors: table,
+            socket: -1,
+            bell,
+            report: 2,
+            memory: &FAULTS,
+        })
+        .unwrap();
+        // SAFETY: a plain call.
+        shared.set(0, unsafe { libc::syscall(libc::SYS_gettid) } as u64);
+        let heard = &shared as *const Shared as usize;
+        std::thread::spawn(move || {
+            kernel.next();
+            kernel.reply(Reply::Resume);
+            // What the kernel's process does: it hears the bell, and has this process ended.
+            let mut count = 0u64;
+            // SAFETY: eight bytes of this frame's, which an eventfd writes; the parent's words
+            // outlive this process; and the process ends here.
+            unsafe {
+                assert_eq!(libc::read(bell, (&raw mut count).cast(), 8), 8);
+                (*(heard as *const Shared)).set(1, count);
+                libc::_exit(3)
+            }
+        });
+        trap::enter(channel, THREAD_HOST_AT);
+    });
+    // It did not end itself, which it does with 125.
+    assert_eq!(status, 3);
+    assert_eq!(shared.get(1), shared.get(0) << 32);
+}
+
 /// What the tests know of the processor: its calls' numbers, its code and its registers.
 #[cfg(target_arch = "x86_64")]
 mod processor {

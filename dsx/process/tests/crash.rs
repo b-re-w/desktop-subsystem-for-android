@@ -1,6 +1,9 @@
 //! The kernel's program that ends wrongly in its container waits until its starter has written
 //! down what it was doing.
-#![cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+#![cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(windows, target_os = "linux")
+))]
 
 use dsx_process::contain::{Contained, Container};
 use dsx_process::crash::{Fallen, Watch, DUMP, OPTION, WORD};
@@ -11,19 +14,45 @@ use std::path::{Path, PathBuf};
 
 const KERNEL: &str = env!("CARGO_BIN_EXE_dsx-process-kernel");
 
-/// A kernel image that halts with `code` at once. It is entered with the host's table in `rdi`.
-fn halting(code: u8) -> Vec<u8> {
-    const HEADER: usize = 64;
-    const PART: usize = 56;
-    const START: usize = HEADER + 2 * PART;
-    let program = [
+/// The ELF number of this computer's processor.
+#[cfg(target_arch = "x86_64")]
+const MACHINE: u16 = 62;
+#[cfg(target_arch = "aarch64")]
+const MACHINE: u16 = 183;
+
+/// A kernel's code that halts with `code`. It is entered with the host's table in `rdi`.
+#[cfg(target_arch = "x86_64")]
+fn halt(code: u8) -> Vec<u8> {
+    [
         &[0x53][..],            // push rbx
         &[0x48, 0x89, 0xfb],    // mov rbx, rdi
         &[0xbf, code, 0, 0, 0], // mov edi, code
         &[0xff, 0x53, 0x30],    // call [rbx + 48]: halt
         &[0x0f, 0x0b],          // ud2
     ]
-    .concat();
+    .concat()
+}
+
+/// As above, with the table in `x0`.
+#[cfg(target_arch = "aarch64")]
+fn halt(code: u8) -> Vec<u8> {
+    [
+        0xf940_1810,                        // ldr x16, [x0, #48]: halt
+        0x5280_0000 | u32::from(code) << 5, // mov w0, code
+        0xd63f_0200,                        // blr x16
+        0xd420_0000,                        // brk #0
+    ]
+    .iter()
+    .flat_map(|word| word.to_le_bytes())
+    .collect()
+}
+
+/// A kernel image that halts with `code` at once.
+fn halting(code: u8) -> Vec<u8> {
+    const HEADER: usize = 64;
+    const PART: usize = 56;
+    const START: usize = HEADER + 2 * PART;
+    let program = halt(code);
     // What every kernel says of itself: its memory begins at a multiple of 1 MiB.
     let note = [
         &4u32.to_le_bytes()[..],
@@ -36,7 +65,7 @@ fn halting(code: u8) -> Vec<u8> {
     let loaded = START + program.len();
     let mut image = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0".to_vec();
     image.extend(3u16.to_le_bytes());
-    image.extend(62u16.to_le_bytes());
+    image.extend(MACHINE.to_le_bytes());
     image.extend(0u32.to_le_bytes());
     for word in [START, HEADER, 0] {
         image.extend((word as u64).to_le_bytes());
