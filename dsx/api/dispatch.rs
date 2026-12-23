@@ -168,13 +168,6 @@ pub trait UserGuest: Send + Sync {
     fn agent_use(&self, task_id: i32, in_use: bool) {
         let _ = (task_id, in_use);
     }
-    /// Asks this user, through the host's owner check, to let AI agents use `package`, or,
-    /// with `None`, to let the agents they stopped work again. `Ok` names who confirmed;
-    /// `Err` says why not. A guest whose host cannot check its owner lets no agent in.
-    fn confirm_agents(&self, package: Option<&str>) -> Result<String, String> {
-        let _ = package;
-        Err("this computer cannot check that its owner is at it".into())
-    }
     /// Passes text composed or committed in a task's window to this guest.
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError>;
     /// Passes the mouse of a task that holds pointer capture, or the end of the capture, to

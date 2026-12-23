@@ -496,10 +496,6 @@ impl UserGuest for Session {
         Session::agent_use(self, task_id, in_use);
     }
 
-    fn confirm_agents(&self, package: Option<&str>) -> Result<String, String> {
-        Session::confirm_agents(self, package)
-    }
-
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
         Session::ime(self, event).map_err(request_error)
     }

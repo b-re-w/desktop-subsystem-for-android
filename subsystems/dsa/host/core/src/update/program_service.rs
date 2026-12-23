@@ -1342,10 +1342,6 @@ impl UserGuest for WithProgramStatus {
         self.android.agent_use(task_id, in_use)
     }
 
-    fn confirm_agents(&self, package: Option<&str>) -> Result<String, String> {
-        self.android.confirm_agents(package)
-    }
-
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
         self.android.ime(event)
     }

@@ -3575,34 +3575,6 @@ impl Session {
         ))
     }
 
-    /// Asks the account's owner, through the owner check root requests use, to let AI agents use
-    /// `package`, or, with `None`, to let the agents the owner stopped work again. `Ok` names
-    /// who confirmed; `Err` says why not, including when this host has no owner check.
-    pub fn confirm_agents(&self, package: Option<&str>) -> Result<String, String> {
-        let approval = self
-            .shared
-            .root_approval
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(|(approval, _)| Arc::clone(approval));
-        let Some(approval) = approval else {
-            return Err("this computer cannot check that its owner is at it".into());
-        };
-        let app = package.map(|package| {
-            self.shared
-                .installed_app(package)
-                .unwrap_or_else(|| AppInfo {
-                    package_name: package.to_string(),
-                    ..Default::default()
-                })
-        });
-        approval.confirm_user(
-            crate::root_approval::ApprovalRequest::agents(app)
-                .with_language(&self.shared.prompt_language()),
-        )
-    }
-
     /// Gives the guest's agent the device name `source` says each time it connects, which the
     /// agent makes the guest's.
     pub fn set_device_name_source(&self, source: DeviceNameSource) {

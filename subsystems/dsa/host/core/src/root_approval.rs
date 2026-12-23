@@ -142,11 +142,6 @@ pub enum Purpose {
     /// through the owner check, whatever the root settings say; `command` holds the title and
     /// the description the app gave its prompt.
     ConfirmUser,
-    /// Letting AI agents use an app: the account's owner is asked, through the owner check,
-    /// since any program of the same user, an agent among them, can make the request.
-    AllowAgents,
-    /// Letting the AI agents the owner stopped work again, asked of the owner the same way.
-    ResumeAgents,
 }
 
 /// What the administrator prompt is asked about, with what the prompt shows.
@@ -322,36 +317,21 @@ impl ApprovalRequest {
         }
     }
 
-    /// The request to let AI agents use `app`, or, with `None`, to let the agents the owner
-    /// stopped work again. Only the account's owner is asked.
-    pub fn agents(app: Option<AppInfo>) -> ApprovalRequest {
-        let purpose = match app {
-            Some(_) => Purpose::AllowAgents,
-            None => Purpose::ResumeAgents,
-        };
-        ApprovalRequest {
-            app: app.unwrap_or_else(|| AppInfo {
-                label: "Desktop Subsystem for Android".to_string(),
-                ..Default::default()
-            }),
-            purpose,
-            ..Default::default()
-        }
-    }
-
     /// Whether DSA asks this itself, under its own name and icon, rather than an app.
     pub fn asked_by_dsa(&self) -> bool {
-        matches!(
-            self.purpose,
-            Purpose::OwnerMode | Purpose::InstallPolicy | Purpose::ResumeAgents
-        )
+        matches!(self.purpose, Purpose::OwnerMode | Purpose::InstallPolicy)
     }
 
     /// The sentence of the owner check in `language`: the account's owner confirms it is them
     /// before who asks runs what it asks for.
     pub fn owner_check_text_in(&self, language: UiLanguage) -> String {
+        let words = crate::root_approval::ui_text::owner_words(language);
         fill(
-            crate::root_approval::ui_text::OwnerAsk::of(self.purpose).sentence(language),
+            if self.purpose == Purpose::ConfirmUser {
+                words.confirm
+            } else {
+                words.check
+            },
             &[
                 ("who", &self.name_in(language)),
                 ("command", &self.command_text_in(language)),
@@ -504,10 +484,6 @@ impl ApprovalRequest {
                     .to_string()
             }
             Purpose::ConfirmUser => self.command.join(": "),
-            Purpose::AllowAgents => self.package().to_string(),
-            Purpose::ResumeAgents => crate::root_approval::ui_text::agent_words(language)
-                .resume
-                .to_string(),
         }
     }
 
@@ -531,8 +507,6 @@ impl ApprovalRequest {
                 self.command.join(", ")
             ),
             Purpose::ConfirmUser => "to confirm the user is there".to_string(),
-            Purpose::AllowAgents => format!("letting AI agents use {}", self.package()),
-            Purpose::ResumeAgents => "letting the stopped AI agents work again".to_string(),
             Purpose::Run if self.command.is_empty() => command_text(&[], self.interactive),
             Purpose::Run => format!("`{}`", self.command_line()),
         }
@@ -558,10 +532,7 @@ impl ApprovalRequest {
                 &[("what", &self.command.join(", "))],
             );
         }
-        if matches!(
-            self.purpose,
-            Purpose::ConfirmUser | Purpose::AllowAgents | Purpose::ResumeAgents
-        ) {
+        if self.purpose == Purpose::ConfirmUser {
             return self.owner_check_text_in(language);
         }
         let words = prompt_words(language);
@@ -591,9 +562,7 @@ impl ApprovalRequest {
                 Purpose::KeepRoot
                 | Purpose::OwnerMode
                 | Purpose::InstallPolicy
-                | Purpose::ConfirmUser
-                | Purpose::AllowAgents
-                | Purpose::ResumeAgents => words.shared_keep_root,
+                | Purpose::ConfirmUser => words.shared_keep_root,
                 Purpose::Run if self.command.is_empty() => words.shared_shell,
                 Purpose::Run => words.shared_run,
             };
@@ -614,9 +583,7 @@ impl ApprovalRequest {
             Purpose::KeepRoot
             | Purpose::OwnerMode
             | Purpose::InstallPolicy
-            | Purpose::ConfirmUser
-            | Purpose::AllowAgents
-            | Purpose::ResumeAgents => words.keep_root,
+            | Purpose::ConfirmUser => words.keep_root,
             Purpose::Run if self.command.is_empty() => words.open_shell,
             Purpose::Run => words.run,
         };
@@ -2109,8 +2076,7 @@ impl RootApproval {
     }
 
     /// Asks the account's owner to confirm it is them for an Android app that asked Android to
-    /// confirm the user is there ([`Purpose::ConfirmUser`]), or before AI agents may use an app
-    /// ([`Purpose::AllowAgents`], [`Purpose::ResumeAgents`]): the owner check alone, by the same
+    /// confirm the user is there ([`Purpose::ConfirmUser`]): the owner check alone, by the same
     /// prompt and the same proof as root requests, whatever the root settings and the approval
     /// mode say. Blocks at most the prompt's time. `Ok` names the account that confirmed;
     /// `Err` says why not, in words for the app's user.
@@ -2200,18 +2166,6 @@ impl RootApproval {
                 request.uid,
                 request.what(),
                 request.request_id,
-            ));
-            return;
-        }
-        if matches!(
-            request.purpose,
-            Purpose::AllowAgents | Purpose::ResumeAgents
-        ) {
-            (self.log)(&format!(
-                "AI agents: {} {}: {}: {how}",
-                utc_stamp(since_epoch),
-                self.user,
-                request.what(),
             ));
             return;
         }

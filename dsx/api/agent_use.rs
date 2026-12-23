@@ -15,12 +15,6 @@
 //! - [`AgentWatchTree`](types::AgentWatchTree): the task's accessibility tree, as a watch, so
 //!   the node IDs stay as long as the agent watches.
 //!
-//! An agent runs as the same user as the owner's own programs, so the account a request comes from
-//! does not say which of the two sent it. Anything that lets agents do more (allowing an app,
-//! letting stopped agents go on) therefore asks the owner to confirm it is them, in the host's own
-//! check of the person ([`UserGuest::confirm_agents`]); taking an app back and stopping agents ask
-//! nobody. A guest whose host has no such check lets no agent in.
-//!
 //! Stopping agents closes every connection an agent holds open: a gesture under way lifts its
 //! fingers and lets go of its keys, and a watch ends.
 
@@ -475,33 +469,6 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         })
     }
 
-    /// Has the owner confirm it is them before agents may use `package`, or, with `None`, before
-    /// the stopped agents go on. Blocks until the owner answered, or did not in time.
-    fn owner_lets_agents(&self, peer: &Peer, package: Option<&str>) -> Result<(), Refused> {
-        let guest = self
-            .guests()
-            .guest(&peer.user)
-            .map_err(|why| Box::new(error(ErrorCode::Unavailable, why)))?;
-        let what = package.map_or_else(
-            || "letting AI agents work again".to_string(),
-            |package| format!("letting AI agents use {package}"),
-        );
-        match guest.confirm_agents(package) {
-            Ok(owner) => {
-                eprintln!("local API: {owner} confirmed {what}");
-                Ok(())
-            }
-            Err(why) => {
-                eprintln!("local API: {} asked for {what}, refused: {why}", peer.user);
-                Err(error(
-                    ErrorCode::NotAllowed,
-                    format!("{what} needs this computer's owner to confirm it: {why}"),
-                )
-                .into())
-            }
-        }
-    }
-
     /// Answers AgentLaunchApp.
     pub(crate) fn agent_launch_app(
         &self,
@@ -547,11 +514,6 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 }
                 let package = set.package_name.clone();
                 let allowed = set.allowed;
-                if allowed && !self.agent_access(&peer.user).allowed.contains(&package) {
-                    if let Err(refused) = self.owner_lets_agents(peer, Some(&package)) {
-                        return *refused;
-                    }
-                }
                 eprintln!(
                     "local API: {} {} AI agents {package}",
                     peer.user,
@@ -563,11 +525,6 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             }
             Req::StopAgents(stop) => {
                 let stopped = stop.stopped;
-                if !stopped && self.agent_access(&peer.user).stopped {
-                    if let Err(refused) = self.owner_lets_agents(peer, None) {
-                        return *refused;
-                    }
-                }
                 let changed = self.change_agent_access(&peer.user, &mut |access| {
                     access.stopped = stopped;
                 });

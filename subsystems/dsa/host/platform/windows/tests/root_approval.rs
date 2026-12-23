@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::android_settings::{AndroidMachineOptions, AndroidSettings};
-use dsa_host_core::root_approval::ui_text::{AskedWords, OwnerAsk};
+use dsa_host_core::root_approval::ui_text::AskedWords;
 use dsa_host_core::root_approval::{Account, ApprovalRequest, Approver, PromptAnswer, Purpose};
 use dsa_host_core::tasks::AppInfo;
 use dsa_host_windows::root_approval::{
@@ -216,7 +216,7 @@ fn fr35_the_window_program_reads_what_the_service_asks() {
         command: "sh -c 'echo hi'".into(),
         language: UiLanguage::Korean,
         seconds: 55,
-        asks: OwnerAsk::Root,
+        confirm: false,
     };
     let line = approval_arguments(&pipe, &words);
     let args: Vec<String> = line.split(' ').map(str::to_string).collect();
@@ -576,7 +576,7 @@ fn fr35_the_owner_check_answers_only_as_the_session_user() {
         command: "id".into(),
         language: UiLanguage::Korean,
         seconds: 55,
-        asks: OwnerAsk::Root,
+        confirm: false,
     };
     let args: Vec<String> = owner_arguments(&pipe, &words)
         .split(' ')
@@ -629,7 +629,7 @@ fn fr36_device_credential_prompts_are_answered_by_the_host_owner_check() {
     )
     .with_language("en");
     let words = AskedWords::of(&request);
-    assert_eq!(words.asks, OwnerAsk::Confirm);
+    assert!(words.confirm);
     let args: Vec<String> = owner_arguments(&pipe, &words)
         .split(' ')
         .map(str::to_string)
@@ -954,38 +954,5 @@ fn fr35_the_owner_check_takes_the_credentials_before_the_key_through_the_pipe() 
             _ => assert_eq!(got, Err(PromptAnswer::Denied)),
         }
         drop(connector);
-    }
-}
-
-#[test]
-fn fr45_letting_ai_agents_use_an_app_is_asked_as_an_owner_check() {
-    let pipe = secret();
-    let app = AppInfo {
-        package_name: "com.example.notes".into(),
-        label: "Notes".into(),
-        ..Default::default()
-    };
-    for (request, asks) in [
-        (ApprovalRequest::agents(Some(app)), OwnerAsk::AllowAgents),
-        (ApprovalRequest::agents(None), OwnerAsk::ResumeAgents),
-    ] {
-        let words = AskedWords::of(&request.with_language("en"));
-        assert_eq!(words.asks, asks);
-        let args: Vec<String> = owner_arguments(&pipe, &words)
-            .split(' ')
-            .map(str::to_string)
-            .collect();
-        let Some(HelperMode::Owner { words: read, .. }) = helper_mode(&args) else {
-            panic!("the program was not asked for the owner check");
-        };
-        assert_eq!(read, words);
-        let text = dsa_host_core::root_approval::ui_text::owner_check_text_for(&read);
-        assert!(text.contains("AI agents"), "{text}");
-        assert!(!text.contains("root"), "{text}");
-        assert_eq!(
-            text.contains("Notes (com.example.notes)"),
-            asks == OwnerAsk::AllowAgents,
-            "{text}"
-        );
     }
 }

@@ -378,17 +378,6 @@ fn fr17_the_owner_check_reads_in_every_language() {
             assert!(text.contains("Backup"), "{language:?}: {text}");
             assert_eq!(confirm.purpose, Purpose::ConfirmUser);
         }
-        // Letting AI agents use an app names the app and its package; letting the stopped ones
-        // work again names none.
-        let allow = ApprovalRequest::agents(Some(backup_app())).owner_check_text_in(language);
-        assert!(allow.contains("Backup"), "{language:?}: {allow}");
-        let resume = ApprovalRequest::agents(None).owner_check_text_in(language);
-        for text in [&allow, &resume] {
-            assert!(!text.trim().is_empty(), "{language:?}");
-            assert!(!text.contains(dash), "{language:?}: {text}");
-            assert!(!text.contains('{'), "{language:?}: {text}");
-        }
-        assert_ne!(allow, resume, "{language:?}");
     }
 }
 

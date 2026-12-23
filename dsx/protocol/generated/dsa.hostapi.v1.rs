@@ -4108,10 +4108,7 @@ pub struct AgentLaunchApp {
 /// AgentAccess.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GetAgentAccess {}
-/// Lets agents use an app (`allowed`), or no longer. Any program of the user can send this, an
-/// agent among them, so allowing an app first asks the account's owner to confirm it is them, by
-/// the check root requests use; the answer waits for that, and is NOT_ALLOWED when it does not
-/// pass. Taking an app back asks nobody. Answered with AgentAccess.
+/// Lets agents use an app (`allowed`), or no longer. Answered with AgentAccess.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetAgentAccess {
     #[prost(string, tag = "1")]
@@ -4120,8 +4117,7 @@ pub struct SetAgentAccess {
     pub allowed: bool,
 }
 /// Stops every agent at once (`stopped`): open watches end, gestures under way end, and nothing
-/// is answered until the owner lets them go on (`stopped` clear), which asks the owner as
-/// SetAgentAccess does. Answered with AgentAccess.
+/// is answered until the owner lets them go on (`stopped` clear). Answered with AgentAccess.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct StopAgents {
     #[prost(bool, tag = "1")]

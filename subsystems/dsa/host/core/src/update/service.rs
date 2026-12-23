@@ -1312,10 +1312,6 @@ impl UserGuest for UpdatingAndroid {
         UserGuest::agent_use(&*self.session, task_id, in_use)
     }
 
-    fn confirm_agents(&self, package: Option<&str>) -> Result<String, String> {
-        UserGuest::confirm_agents(&*self.session, package)
-    }
-
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
         UserGuest::ime(&*self.session, event)
     }

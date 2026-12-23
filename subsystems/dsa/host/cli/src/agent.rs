@@ -38,9 +38,6 @@ pub const AGENT_USAGE: &str = "usage: dsa agent <command> [--json]\n\
 
 /// How long a tree is waited for once the watch began.
 const TREE_WAIT: Duration = Duration::from_secs(10);
-/// How long the owner has to confirm that agents may use an app, as the service gives the same
-/// check for root requests.
-const OWNER_WAIT: Duration = dsa_host_core::root_elevation::ANSWER_TIMEOUT;
 /// How long a gesture may take, beyond its own length, before the answer is given up.
 const INPUT_SLACK: Duration = Duration::from_secs(10);
 
@@ -628,21 +625,12 @@ fn describe_agent_apps(apps: &Value) -> String {
     out.trim_end().to_string()
 }
 
-/// What the owner allows agents, and what they did. Allowing an app or letting stopped agents
-/// go on waits for the owner to confirm it on the screen.
+/// What the owner allows agents, and what they did.
 pub fn access(
     client: &mut HostApiClient,
     body: request::Body,
 ) -> Result<types::AgentAccess, String> {
-    let wait = match &body {
-        request::Body::SetAgentAccess(set) if set.allowed => OWNER_WAIT,
-        request::Body::StopAgents(stop) if !stop.stopped => OWNER_WAIT,
-        _ => client.timeout(),
-    };
-    match client
-        .exchange(body, wait.max(client.timeout()))
-        .map_err(err)?
-    {
+    match client.exchange(body, client.timeout()).map_err(err)? {
         response::Body::AgentAccess(access) => Ok(access),
         _ => Err("the service did not answer with what agents may use".into()),
     }
