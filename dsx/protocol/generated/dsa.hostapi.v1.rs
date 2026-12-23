@@ -2262,7 +2262,10 @@ pub struct InstalledApps {
 /// A change to the tasks of the caller's Android, sent after the answer to WatchTasks.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct TaskEvent {
-    #[prost(oneof = "task_event::Body", tags = "1, 2, 3, 4, 5, 7, 6, 8, 9, 10, 11")]
+    #[prost(
+        oneof = "task_event::Body",
+        tags = "1, 2, 3, 4, 5, 7, 6, 8, 9, 10, 11, 12, 13"
+    )]
     pub body: ::core::option::Option<task_event::Body>,
 }
 /// Nested message and enum types in `TaskEvent`.
@@ -2300,6 +2303,13 @@ pub mod task_event {
         /// not part of the tasks a late watcher starts from.
         #[prost(message, tag = "11")]
         AppLaunched(super::AppLaunched),
+        /// Read the frame a task's window shows, for an agent's picture. It is passed on as it
+        /// comes and is not part of the tasks a late watcher starts from.
+        #[prost(message, tag = "12")]
+        CaptureFrame(super::CaptureFrame),
+        /// Whether an agent uses a task now. Part of the tasks a late watcher starts from.
+        #[prost(message, tag = "13")]
+        AgentUse(super::AgentUse),
     }
 }
 /// The answer to ListTasks and WatchTasks: the tasks there are now.
@@ -3865,6 +3875,267 @@ pub struct AccessibilityActionResult {
     #[prost(string, tag = "3")]
     pub error: ::prost::alloc::string::String,
 }
+/// Takes a picture of an app's window: the frame of its task alone, read from the task's own
+/// buffer, so a window that is covered, minimized or on another monitor gives the app and
+/// nothing else. A task that shows a secure screen (a window with FLAG_SECURE, such as a payment
+/// or a password) gives a black picture, as the guest's own screenshots do. The task is
+/// `task_id`, or the app's frontmost task when only `package_name` is set. Answered with
+/// AppCapture; ERROR_CODE_AGENT_REFUSED when the owner did not allow the app or stopped agents,
+/// ERROR_CODE_NO_WINDOW when the app has no window.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CaptureApp {
+    #[prost(string, tag = "1")]
+    pub package_name: ::prost::alloc::string::String,
+    #[prost(int32, tag = "2")]
+    pub task_id: i32,
+    #[prost(enumeration = "CaptureSize", tag = "3")]
+    pub size: i32,
+}
+/// An app's picture, as a PNG.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AppCapture {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(string, tag = "2")]
+    pub package_name: ::prost::alloc::string::String,
+    #[prost(bytes = "vec", tag = "3")]
+    pub png: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint32, tag = "4")]
+    pub width: u32,
+    #[prost(uint32, tag = "5")]
+    pub height: u32,
+    #[prost(enumeration = "CaptureSize", tag = "6")]
+    pub size: i32,
+    /// The task's size in the guest's pixels.
+    #[prost(uint32, tag = "7")]
+    pub android_width: u32,
+    #[prost(uint32, tag = "8")]
+    pub android_height: u32,
+    /// Window pixels per guest pixel: how the two spaces map.
+    #[prost(float, tag = "9")]
+    pub scale: f32,
+    /// Whether the task showed a secure screen, so the picture is black.
+    #[prost(bool, tag = "10")]
+    pub secure: bool,
+}
+/// Service to the window manager, in a TaskEvent: read the frame the window of `task_id` shows
+/// from the task's buffer, and answer with AnswerCaptureFrame naming `capture_id`.
+/// With `scale_only`, no frame is read: the answer gives only the scale the window shows the
+/// task at, so an agent's input in window pixels maps to the task's without a picture.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CaptureFrame {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint64, tag = "2")]
+    pub capture_id: u64,
+    #[prost(bool, tag = "3")]
+    pub scale_only: bool,
+}
+/// The window manager's answer to CaptureFrame: the app's content (without the band of a title
+/// bar drawn over it) as a PNG in the task's pixels, and the scale its window shows it at; or
+/// why there is none. The service answers Done.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AnswerCaptureFrame {
+    #[prost(uint64, tag = "1")]
+    pub capture_id: u64,
+    #[prost(bytes = "vec", tag = "2")]
+    pub png: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint32, tag = "3")]
+    pub width: u32,
+    #[prost(uint32, tag = "4")]
+    pub height: u32,
+    /// Window pixels per guest pixel.
+    #[prost(float, tag = "5")]
+    pub scale: f32,
+    /// No window shows the task.
+    #[prost(bool, tag = "6")]
+    pub no_window: bool,
+    /// Why the frame could not be read, when it could not.
+    #[prost(string, tag = "7")]
+    pub error: ::prost::alloc::string::String,
+}
+/// Service to the window manager, in a TaskEvent: an agent began using the task (`in_use`), or
+/// the last agent that used it is done. The window says so while an agent uses it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AgentUse {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(bool, tag = "2")]
+    pub in_use: bool,
+}
+/// A point, in the coordinates of an AgentSpace.
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct AgentPoint {
+    #[prost(float, tag = "1")]
+    pub x: f32,
+    #[prost(float, tag = "2")]
+    pub y: f32,
+}
+/// One finger's path: down at the first point, up at the last.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AgentPath {
+    #[prost(message, repeated, tag = "1")]
+    pub points: ::prost::alloc::vec::Vec<AgentPoint>,
+}
+/// A finger down at a point and up after `hold_ms` (0 for a tap); a long press holds longer.
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct AgentTap {
+    #[prost(message, optional, tag = "1")]
+    pub at: ::core::option::Option<AgentPoint>,
+    #[prost(uint32, tag = "2")]
+    pub hold_ms: u32,
+}
+/// Fingers down together, each along its own path, up together after `duration_ms`. One
+/// finger is a drag or a swipe; two moving apart or together are a pinch.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AgentFingers {
+    #[prost(message, repeated, tag = "1")]
+    pub paths: ::prost::alloc::vec::Vec<AgentPath>,
+    #[prost(uint32, tag = "2")]
+    pub duration_ms: u32,
+}
+/// The mouse: moved over the app with no button (`click` clear), or a button pressed and
+/// released at the point.
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct AgentMouse {
+    #[prost(message, optional, tag = "1")]
+    pub at: ::core::option::Option<AgentPoint>,
+    #[prost(bool, tag = "2")]
+    pub click: bool,
+    #[prost(enumeration = "AgentButton", tag = "3")]
+    pub button: i32,
+}
+/// The wheel turned with the mouse at a point, in notches: positive `dy` scrolls up, positive
+/// `dx` right.
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct AgentWheel {
+    #[prost(message, optional, tag = "1")]
+    pub at: ::core::option::Option<AgentPoint>,
+    #[prost(float, tag = "2")]
+    pub dx: f32,
+    #[prost(float, tag = "3")]
+    pub dy: f32,
+}
+/// Keys pressed together in order and released in the reverse order: the guest's key codes
+/// (android.view.KeyEvent.KEYCODE_*), a modifier first. Back, Home, Enter, arrows, shortcuts.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AgentKeys {
+    #[prost(uint32, repeated, tag = "1")]
+    pub key_codes: ::prost::alloc::vec::Vec<u32>,
+}
+/// Input an agent sends an app's task, straight to the task through the control channel: the
+/// host's pointer, keyboard and focus are not touched, and the window need not be in front. The
+/// task is `task_id`, or the app's frontmost task when only `package_name` is set. The service
+/// answers Done once the gesture is over; closing the connection before that ends the gesture
+/// (fingers lift, keys come up), and so does the owner stopping agents. Refused as CaptureApp
+/// is.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AgentInput {
+    #[prost(string, tag = "1")]
+    pub package_name: ::prost::alloc::string::String,
+    #[prost(int32, tag = "2")]
+    pub task_id: i32,
+    #[prost(enumeration = "AgentSpace", tag = "3")]
+    pub space: i32,
+    #[prost(oneof = "agent_input::Gesture", tags = "10, 11, 12, 13, 14, 15")]
+    pub gesture: ::core::option::Option<agent_input::Gesture>,
+}
+/// Nested message and enum types in `AgentInput`.
+pub mod agent_input {
+    #[derive(Clone, PartialEq, ::prost::Oneof)]
+    pub enum Gesture {
+        #[prost(message, tag = "10")]
+        Tap(super::AgentTap),
+        #[prost(message, tag = "11")]
+        Fingers(super::AgentFingers),
+        #[prost(message, tag = "12")]
+        Mouse(super::AgentMouse),
+        #[prost(message, tag = "13")]
+        Wheel(super::AgentWheel),
+        #[prost(message, tag = "14")]
+        Keys(super::AgentKeys),
+        /// Typed into the focused editor whole, any script, through the input method's connection.
+        #[prost(string, tag = "15")]
+        Text(::prost::alloc::string::String),
+    }
+}
+/// Watches an app's accessibility tree for an agent, as WatchAccessibility does, for an app the
+/// owner allowed. The nodes keep their IDs while the watch lasts, however the screen changes,
+/// so an agent can name a node by its ID. Each AccessibilityAction the agent sends is recorded.
+/// The watch ends when the owner stops agents or no longer allows the app. The answer is
+/// AgentTreeAnswer, then the trees as WatchAccessibility sends them.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AgentWatchTree {
+    #[prost(string, tag = "1")]
+    pub package_name: ::prost::alloc::string::String,
+    #[prost(int32, tag = "2")]
+    pub task_id: i32,
+}
+/// The answer to AgentWatchTree: the task watched, and how its two coordinate spaces map. Node
+/// bounds are in the guest's pixels; times `scale` they are the window's.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AgentTreeAnswer {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(string, tag = "2")]
+    pub package_name: ::prost::alloc::string::String,
+    #[prost(uint32, tag = "3")]
+    pub android_width: u32,
+    #[prost(uint32, tag = "4")]
+    pub android_height: u32,
+    #[prost(float, tag = "5")]
+    pub scale: f32,
+}
+/// Reads what the owner allows agents, and the record of what they did. Answered with
+/// AgentAccess.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetAgentAccess {}
+/// Lets agents use an app (`allowed`), or no longer. Answered with AgentAccess.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetAgentAccess {
+    #[prost(string, tag = "1")]
+    pub package_name: ::prost::alloc::string::String,
+    #[prost(bool, tag = "2")]
+    pub allowed: bool,
+}
+/// Stops every agent at once (`stopped`): open watches end, gestures under way end, and nothing
+/// is answered until the owner lets them go on (`stopped` clear). Answered with AgentAccess.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StopAgents {
+    #[prost(bool, tag = "1")]
+    pub stopped: bool,
+}
+/// One thing an agent did, or was refused.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AgentRecord {
+    /// The local time, as "2026-12-23 14:30:22".
+    #[prost(string, tag = "1")]
+    pub at: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub caller: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub package_name: ::prost::alloc::string::String,
+    #[prost(int32, tag = "4")]
+    pub task_id: i32,
+    #[prost(string, tag = "5")]
+    pub what: ::prost::alloc::string::String,
+    /// Why it was refused; empty when it was done.
+    #[prost(string, tag = "6")]
+    pub refused: ::prost::alloc::string::String,
+}
+/// What the owner allows agents, and what they did, oldest first.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AgentAccess {
+    #[prost(string, repeated, tag = "1")]
+    pub allowed: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(bool, tag = "2")]
+    pub stopped: bool,
+    #[prost(message, repeated, tag = "3")]
+    pub records: ::prost::alloc::vec::Vec<AgentRecord>,
+    /// The tasks agents use now.
+    #[prost(int32, repeated, tag = "4")]
+    pub in_use: ::prost::alloc::vec::Vec<i32>,
+}
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Error {
     #[prost(enumeration = "ErrorCode", tag = "1")]
@@ -4435,7 +4706,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844, 870, 871, 872, 873, 874, 875, 876"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -4701,6 +4972,20 @@ pub mod request {
         GrowGraphicsTable(super::GrowGraphicsTable),
         #[prost(message, tag = "844")]
         ShrinkGraphicsTable(super::ShrinkGraphicsTable),
+        #[prost(message, tag = "870")]
+        CaptureApp(super::CaptureApp),
+        #[prost(message, tag = "871")]
+        AnswerCaptureFrame(super::AnswerCaptureFrame),
+        #[prost(message, tag = "872")]
+        AgentInput(super::AgentInput),
+        #[prost(message, tag = "873")]
+        AgentWatchTree(super::AgentWatchTree),
+        #[prost(message, tag = "874")]
+        GetAgentAccess(super::GetAgentAccess),
+        #[prost(message, tag = "875")]
+        SetAgentAccess(super::SetAgentAccess),
+        #[prost(message, tag = "876")]
+        StopAgents(super::StopAgents),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -4709,7 +4994,7 @@ pub struct Response {
     pub id: u64,
     #[prost(
         oneof = "response::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 80, 17, 18, 300, 90, 320, 321, 330, 332, 400, 401, 340, 341, 620, 621, 622, 623, 660, 700, 740, 760, 763, 767, 840, 841"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 80, 17, 18, 300, 90, 320, 321, 330, 332, 400, 401, 340, 341, 620, 621, 622, 623, 660, 700, 740, 760, 763, 767, 840, 841, 870, 871, 872"
     )]
     pub body: ::core::option::Option<response::Body>,
 }
@@ -4797,6 +5082,12 @@ pub mod response {
         GraphicsMemoryGrowth(super::GraphicsMemoryGrowth),
         #[prost(message, tag = "841")]
         GraphicsMemoryPieces(super::GraphicsMemoryPieces),
+        #[prost(message, tag = "870")]
+        AppCapture(super::AppCapture),
+        #[prost(message, tag = "871")]
+        AgentTreeAnswer(super::AgentTreeAnswer),
+        #[prost(message, tag = "872")]
+        AgentAccess(super::AgentAccess),
     }
 }
 /// The one message type on the wire. Each frame carries exactly one.
@@ -6300,6 +6591,97 @@ impl NodeAction {
         }
     }
 }
+/// The coordinates an agent gives and gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum AgentSpace {
+    /// The guest's display pixels, (0, 0) the task's top left. What a picture of
+    /// CAPTURE_SIZE_ANDROID shows.
+    Android = 0,
+    /// The window's pixels, (0, 0) the top left of the app's content. What a picture of
+    /// CAPTURE_SIZE_WINDOW shows.
+    Window = 1,
+}
+impl AgentSpace {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Android => "AGENT_SPACE_ANDROID",
+            Self::Window => "AGENT_SPACE_WINDOW",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "AGENT_SPACE_ANDROID" => Some(Self::Android),
+            "AGENT_SPACE_WINDOW" => Some(Self::Window),
+            _ => None,
+        }
+    }
+}
+/// The size of an app's picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum CaptureSize {
+    /// The guest's pixels as they are.
+    Android = 0,
+    /// Fitted to the size of the app's content in its window.
+    Window = 1,
+}
+impl CaptureSize {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Android => "CAPTURE_SIZE_ANDROID",
+            Self::Window => "CAPTURE_SIZE_WINDOW",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "CAPTURE_SIZE_ANDROID" => Some(Self::Android),
+            "CAPTURE_SIZE_WINDOW" => Some(Self::Window),
+            _ => None,
+        }
+    }
+}
+/// Which mouse button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum AgentButton {
+    Primary = 0,
+    /// A right click.
+    Secondary = 1,
+    Tertiary = 2,
+}
+impl AgentButton {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Primary => "AGENT_BUTTON_PRIMARY",
+            Self::Secondary => "AGENT_BUTTON_SECONDARY",
+            Self::Tertiary => "AGENT_BUTTON_TERTIARY",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "AGENT_BUTTON_PRIMARY" => Some(Self::Primary),
+            "AGENT_BUTTON_SECONDARY" => Some(Self::Secondary),
+            "AGENT_BUTTON_TERTIARY" => Some(Self::Tertiary),
+            _ => None,
+        }
+    }
+}
 /// What went wrong with a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
@@ -6337,6 +6719,9 @@ pub enum ErrorCode {
     /// The window refused keys pressed in it. The detail says why, such as its key map editor
     /// being open.
     KeysRefused = 12,
+    /// An AI agent asked for an app the owner did not let agents use, or the owner stopped every
+    /// agent. The detail says which, and how the owner changes it.
+    AgentRefused = 13,
 }
 impl ErrorCode {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -6358,6 +6743,7 @@ impl ErrorCode {
             Self::DataWouldBeLost => "ERROR_CODE_DATA_WOULD_BE_LOST",
             Self::NoWindow => "ERROR_CODE_NO_WINDOW",
             Self::KeysRefused => "ERROR_CODE_KEYS_REFUSED",
+            Self::AgentRefused => "ERROR_CODE_AGENT_REFUSED",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -6376,6 +6762,7 @@ impl ErrorCode {
             "ERROR_CODE_DATA_WOULD_BE_LOST" => Some(Self::DataWouldBeLost),
             "ERROR_CODE_NO_WINDOW" => Some(Self::NoWindow),
             "ERROR_CODE_KEYS_REFUSED" => Some(Self::KeysRefused),
+            "ERROR_CODE_AGENT_REFUSED" => Some(Self::AgentRefused),
             _ => None,
         }
     }

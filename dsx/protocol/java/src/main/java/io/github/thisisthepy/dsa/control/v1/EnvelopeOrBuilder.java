@@ -2922,5 +2922,16 @@ public interface EnvelopeOrBuilder extends
    */
   io.github.thisisthepy.dsa.control.v1.FingerprintTouch getFingerprintTouch();
 
+  /**
+   * <code>.dsa.control.v1.TaskSecure task_secure = 837;</code>
+   * @return Whether the taskSecure field is set.
+   */
+  boolean hasTaskSecure();
+  /**
+   * <code>.dsa.control.v1.TaskSecure task_secure = 837;</code>
+   * @return The taskSecure.
+   */
+  io.github.thisisthepy.dsa.control.v1.TaskSecure getTaskSecure();
+
   public io.github.thisisthepy.dsa.control.v1.Envelope.BodyCase getBodyCase();
 }
