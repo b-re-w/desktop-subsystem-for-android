@@ -741,6 +741,12 @@ struct hosted_host {
 	 */
 	unsigned long (*guest_vector_length)(void);
 	/*
+	 * Whether the calls of guest thread `thread` that the host's kernel carries out itself may be
+	 * passed tagged addresses from its next run on, for a kernel of ARM64: 1 for `on`. 1, or 0 with
+	 * the thread as it was when the thread is gone or that kernel lets no program ask for it.
+	 */
+	unsigned long (*pass_tagged)(unsigned long thread, unsigned long on);
+	/*
 	 * Has the kernel's code in the `len` bytes of its memory from byte `at` be written as the rest of
 	 * its memory is: code it frees once it has started, which runs no more. On a host that never lets
 	 * memory be written and run at once, whole pages of the host's. 1, or 0 when the host could not.

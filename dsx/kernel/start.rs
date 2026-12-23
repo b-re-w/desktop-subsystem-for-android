@@ -116,6 +116,12 @@ pub enum StartError {
         image: usize,
         memory: usize,
     },
+    /// The host's own pages of a guest process leave the guest's programs too few of the
+    /// addresses a process has on this host.
+    TooFewAddresses {
+        host: u64,
+        addresses: u64,
+    },
     /// One of the folders is not there, or may not be opened.
     Folders(io::Error),
     /// The command line has a zero byte in it.
@@ -135,6 +141,13 @@ impl fmt::Display for StartError {
                 f,
                 "the kernel's image and its first files take {image} bytes and its memory is only \
                  {memory}"
+            ),
+            StartError::TooFewAddresses { host, addresses } => write!(
+                f,
+                "a guest process needs {} GiB of addresses to reach the kernel's memory, and this \
+                 computer's kernel gives a process only {} GiB: give the guest less memory",
+                host.div_ceil(1 << 30),
+                addresses >> 30
             ),
             StartError::Folders(why) => {
                 write!(f, "a folder for the kernel could not be opened: {why}")
@@ -2380,6 +2393,15 @@ fn guest_vector_length() -> u64 {
 }
 
 kernel_abi! {
+fn pass_tagged(thread: u64, on: u64) -> u64 {
+    match (spaces(), thread.checked_sub(1)) {
+        (Some(spaces), Some(thread)) => u64::from(spaces.pass_tagged(thread, on != 0)),
+        _ => 0,
+    }
+}
+}
+
+kernel_abi! {
 /// 1 when the kernel's code in the `len` bytes of its memory from byte `at`, which it frees
 /// once it has started, may be written as the rest of its memory is.
 fn code_free(at: u64, len: u64) -> u64 {
@@ -2771,6 +2793,17 @@ fn code_runs(segments: &[crate::image::Segment], grain: u64) -> io::Result<Vec<(
     Ok(runs)
 }
 
+/// Whether a guest process of `addresses` bytes of addresses has enough of them for its program
+/// beside the `host_pages` pages that are the host's own there: at least half. A host may give a
+/// process as few as 512 GiB, and the host's pages grow with the kernel's memory.
+fn addresses_left(addresses: u64, host_pages: u64) -> Result<(), StartError> {
+    let host = host_pages.saturating_mul(dsx_memory::PAGE);
+    if host > addresses / 2 {
+        return Err(StartError::TooFewAddresses { host, addresses });
+    }
+    Ok(())
+}
+
 fn run_from(
     source: Source<'_>,
     mut options: Options,
@@ -2811,6 +2844,9 @@ fn run_from(
         Pool::with_room(options.memory as u64, options.file_room as u64)
             .map_err(StartError::Memory)?,
     );
+    spaces.begin(&memory);
+    let (user_start, user_end) = spaces.addresses();
+    addresses_left(user_end - user_start, spaces.host_pages())?;
     // The image's code and read-only data are pieces of its file; the rest is committed now,
     // and the rest of the memory when it is first touched.
     for (index, from) in from_file.iter().enumerate() {
@@ -2921,8 +2957,6 @@ fn run_from(
     // this returns and `spaces` can end.
     let spaces: &'static dyn Spaces = unsafe { std::mem::transmute(spaces) };
     SPACES.store(std::ptr::from_ref(&spaces).cast_mut(), Ordering::Release);
-    spaces.begin(&memory);
-    let (user_start, user_end) = spaces.addresses();
     let table = host_table! {
         memory_base: address,
         memory_size: memory.len(),
@@ -3061,6 +3095,25 @@ fn run_from(
         Some(fault) => Ended::Faulted(fault),
         None => Ended::Halted(code),
     })
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::addresses_left;
+
+    #[test]
+    fn fr49_a_guest_whose_processes_have_too_few_addresses_is_refused_with_the_reason() {
+        let pages = |gib: u64| gib << 18;
+        addresses_left(1 << 47, pages(100)).expect("enough");
+        addresses_left(1 << 39, pages(256)).expect("half is enough");
+        addresses_left(1 << 39, 0).expect("a host with none of its own there");
+        let why = addresses_left(1 << 39, pages(256) + 1).expect_err("less than half is left");
+        let shown = why.to_string();
+        assert!(
+            shown.contains("257 GiB") && shown.contains("512 GiB"),
+            "{shown}"
+        );
+    }
 }
 
 #[cfg(test)]

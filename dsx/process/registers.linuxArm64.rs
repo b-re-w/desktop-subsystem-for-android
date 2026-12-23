@@ -2,7 +2,7 @@
 //! What an ARM64 guest thread has on Linux, where its host process runs its code itself: the
 //! addresses and the vector registers the host's kernel gives a program.
 
-use dsx_syscall::aarch64;
+use dsx_syscall::{aarch64, Call};
 use std::sync::OnceLock;
 
 /// How many bits a program's addresses have, as an ARM64 kernel with pages of 4 KiB may be
@@ -43,6 +43,18 @@ fn is_an_address(at: u64) -> bool {
 /// process has, which each guest process is started with, or 0 without SVE.
 pub(crate) fn vector_length() -> u64 {
     dsx_syscall::trap::sve_length().map_or(0, u64::from)
+}
+
+/// The call a thread makes on the host for its calls there to take tagged addresses, or not. The
+/// host's kernel refuses them from each thread until then, as the guest's does.
+pub(crate) fn tagged_call(on: bool) -> Option<Call> {
+    /// `PR_SET_TAGGED_ADDR_CTRL`, with `PR_TAGGED_ADDR_ENABLE` or nothing.
+    const SET: u64 = 55;
+    Some(Call {
+        number: libc::SYS_prctl as u64,
+        arguments: [SET, u64::from(on), 0, 0, 0, 0],
+        next: 0,
+    })
 }
 
 /// Has the program this process runs next start with vector registers as long as this process's:

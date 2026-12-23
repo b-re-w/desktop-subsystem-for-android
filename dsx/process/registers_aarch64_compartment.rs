@@ -27,6 +27,12 @@ pub(crate) fn vector_length() -> u64 {
         .map_or(0, u64::from)
 }
 
+/// The call a thread makes on the host for its calls there to take tagged addresses, or not: none,
+/// as the host carries out no call of a compartment's code.
+pub(crate) fn tagged_call(_on: bool) -> Option<dsx_syscall::Call> {
+    None
+}
+
 /// A thread that starts with no registers, which the kernel gives it.
 pub(crate) const START: u64 = aarch64::USER_START;
 

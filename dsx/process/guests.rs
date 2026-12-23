@@ -2189,6 +2189,18 @@ impl<H: Host> Spaces for Guests<H> {
         registers::vector_length()
     }
 
+    fn pass_tagged(&self, thread: u64, on: bool) -> bool {
+        let Some(call) = registers::tagged_call(on) else {
+            return false;
+        };
+        let Some((_, known)) = self.thread(thread) else {
+            return false;
+        };
+        let known = locked(&known);
+        known.channel.reply(Reply::Host(call));
+        known.channel.next() == Some(Request::Done(0))
+    }
+
     fn passes(&self) -> bool {
         self.host.passes()
     }

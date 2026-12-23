@@ -92,6 +92,12 @@ pub(crate) fn vector_length() -> u64 {
 }
 
 /// What a compartment's thread has of these registers.
+/// The call a thread makes on the host for its calls there to take tagged addresses, or not: an
+/// x86-64 thread asks for none here.
+pub(crate) fn tagged_call(_on: bool) -> Option<dsx_syscall::Call> {
+    None
+}
+
 #[cfg(windows)]
 #[path = "registers_x86_64.mingw.rs"]
 mod compartment;

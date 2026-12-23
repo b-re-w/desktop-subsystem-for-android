@@ -272,6 +272,13 @@ pub trait Spaces: Sync {
         0
     }
 
+    /// Whether the calls of the ARM64 thread that the host's kernel carries out itself may be
+    /// passed tagged addresses from its next run on. `false`, with the thread as it was, when the
+    /// thread is gone or that kernel lets no program ask for it.
+    fn pass_tagged(&self, _thread: u64, _on: bool) -> bool {
+        false
+    }
+
     /// Whether the host's kernel carries out some of a guest process's calls itself, once the
     /// kernel checked what they use: a host whose kernel is Linux, where a guest process runs
     /// as an ordinary process of it. The calls below are only made when it does.
