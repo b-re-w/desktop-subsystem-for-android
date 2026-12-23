@@ -84,7 +84,8 @@ LDFLAGS_vmlinux += --wrap=si_meminfo --wrap=si_mem_available
 # kernel lets go of once it has, in fs/disk.c.
 ifdef CONFIG_HOSTED_DISK
 # Files there may have pages in common, which the kernel is told as it maps one, in the same file.
-LDFLAGS_vmlinux += --wrap=dax_copy_to_iter --wrap=iomap_iter
+LDFLAGS_vmlinux += --wrap=dax_copy_to_iter --wrap=iomap_iter \
+		   --wrap=unmap_mapping_pages
 
 # An ext4 in a file on such a disk, mounted through a loop device, uses the host's own pages of that
 # file, in fs/loop.c.

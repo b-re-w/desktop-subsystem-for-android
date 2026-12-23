@@ -26,6 +26,8 @@ typedef struct {
 	bool forked;
 	/* The pieces of memory that hold its pages alone (mm/own.c), under their own lock. */
 	struct list_head pieces;
+	/* Its pages that a plain get_user_pages() took and that are held (mm/own.c), or NULL. */
+	struct xarray *held;
 	/*
 	 * The descriptors whose calls the host's kernel carries out for the process, where it
 	 * does (kernel/pass.c). NULL until the first is passed.
