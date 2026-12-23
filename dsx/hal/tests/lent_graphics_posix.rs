@@ -84,7 +84,6 @@ fn lend(kernel: &mut UnixStream, file: &std::fs::File, length: u64, backs: Recor
         length,
         access: Access::Write,
         handles: (0..pieces).map(|piece| piece * SHARED_PIECE).collect(),
-        places: (0..pieces).map(|piece| piece * SHARED_PIECE).collect(),
     }
     .encode();
     let mut part = libc::iovec {
