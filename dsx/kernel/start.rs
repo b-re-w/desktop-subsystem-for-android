@@ -1189,6 +1189,18 @@ impl Address {
 /// EACCES, for a process the host gives no socket.
 const NO_SOCKET: i64 = -13;
 
+/// ENOBUFS, as where a queue on a packet's way is full: more is asked of the process that answers
+/// than it takes.
+const FULL: i64 = -105;
+
+/// What the kernel hears when who answers names, or finds the way through a proxy, is not asked.
+fn not_asked(error: std::io::Error) -> i64 {
+    match error.kind() {
+        std::io::ErrorKind::WouldBlock => FULL,
+        _ => NO_SOCKET,
+    }
+}
+
 kernel_abi! {
 fn socket_connect(thread: u64, from: *const Address, to: *const Address) -> i64 {
     // SAFETY: the kernel passes addresses it keeps until this returns, and null for none.
@@ -1360,7 +1372,7 @@ fn proxy_open(thread: u64) -> i64 {
     };
     (spaces.proxy(thread))
         .and_then(|(pipe, fetch)| links.through(pipe, fetch))
-        .map_or(NO_SOCKET, |link| link as i64)
+        .map_or_else(not_asked, |link| link as i64)
 }
 }
 
@@ -1372,7 +1384,7 @@ fn names_open(thread: u64, datagrams: u64) -> i64 {
     };
     (spaces.names(thread, datagrams != 0))
         .and_then(|pipe| links.over(pipe))
-        .map_or(NO_SOCKET, |link| link as i64)
+        .map_or_else(not_asked, |link| link as i64)
 }
 }
 

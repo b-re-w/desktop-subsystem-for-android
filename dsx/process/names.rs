@@ -1,4 +1,5 @@
-//! The names that the programs of a guest process ask for, answered by its host process.
+//! The names that the programs of a guest process ask for, answered by its host process,
+//! or on Linux by another run of that process's program (`answers.linux.rs`).
 //!
 //! The host's resolver is asked here and not in the kernel's process, because the host knows a
 //! question by the program that asks it: what filters or routes names by the program sees the
@@ -13,57 +14,79 @@
 #[cfg_attr(target_os = "macos", path = "names.macos.rs")]
 mod host;
 
-#[cfg(not(target_os = "macos"))]
+pub(crate) use host::pair;
+#[cfg(windows)]
 pub(crate) use host::value;
-pub(crate) use host::{open, pair};
+#[cfg(not(target_os = "linux"))]
+pub(crate) use {here::answer, host::open};
 
 use dsx_names::{response_of, HostResolver};
-use dsx_syscall::channel::Names;
 use host::Resolver;
 use std::io::{Read, Result, Write};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// The questions a process has the host look at together. The program asks again what had no
-/// answer.
-const AT_A_TIME: usize = 64;
+/// What stands for a datagram that is not answered, as a server leaves one: an answer of no
+/// length. A pipe that ends without it says that who was to answer is gone.
+const NO_ANSWER: [u8; 2] = [0; 2];
 
-/// What the resolver's own calls need, with what they load the first time.
-const STACK: usize = 256 << 10;
-
-static ASKING: AtomicUsize = AtomicUsize::new(0);
-
-/// One thread that asks, for as long as it does.
-struct Asking;
-
-impl Asking {
-    fn new() -> Option<Self> {
-        let one = Self;
-        (ASKING.fetch_add(1, Ordering::Relaxed) < AT_A_TIME).then_some(one)
-    }
+/// Answers what comes over `pipe` until the kernel's side is done with it.
+pub(crate) fn serve(pipe: &mut (impl Read + Write), datagrams: bool) {
+    // It ends with the pipe, which the kernel's side closes.
+    while answer_one(pipe, datagrams).is_ok() {}
 }
 
-impl Drop for Asking {
-    fn drop(&mut self) {
-        ASKING.fetch_sub(1, Ordering::Relaxed);
-    }
-}
+/// Answering in the guest process itself, where its threads run the guest's code in a
+/// compartment.
+#[cfg(not(target_os = "linux"))]
+mod here {
+    use super::{open, serve, NO_ANSWER};
+    use dsx_syscall::channel::Names;
+    use std::io::Write;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Answers what comes over `names`, on a thread of its own until the kernel's side is done with
-/// it. That side sees the end at once when this cannot.
-pub(crate) fn answer(names: Names) {
-    // SAFETY: the kernel's process gave this process the handle, for this alone.
-    let mut pipe = unsafe { open(names.pipe) };
-    let Some(asking) = Asking::new() else {
-        return;
-    };
-    let _ = std::thread::Builder::new()
-        .name("names".into())
-        .stack_size(STACK)
-        .spawn(move || {
-            let _asking = asking;
-            // It ends with the pipe, which the kernel's side closes.
-            while answer_one(&mut pipe, names.datagrams).is_ok() {}
-        });
+    /// The questions a process has the host look at together. The program asks again what had no
+    /// answer.
+    const AT_A_TIME: usize = 64;
+
+    /// What the resolver's own calls need, with what they load the first time.
+    const STACK: usize = 256 << 10;
+
+    static ASKING: AtomicUsize = AtomicUsize::new(0);
+
+    /// One thread that asks, for as long as it does.
+    struct Asking;
+
+    impl Asking {
+        fn new() -> Option<Self> {
+            let one = Self;
+            (ASKING.fetch_add(1, Ordering::Relaxed) < AT_A_TIME).then_some(one)
+        }
+    }
+
+    impl Drop for Asking {
+        fn drop(&mut self) {
+            ASKING.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Answers what comes over `names`, on a thread of its own until the kernel's side is done
+    /// with it. That side sees the end at once when this cannot.
+    pub(crate) fn answer(names: Names) {
+        // SAFETY: the kernel's process gave this process the handle, for this alone.
+        let mut pipe = unsafe { open(names.pipe) };
+        let Some(asking) = Asking::new() else {
+            if names.datagrams {
+                let _ = pipe.write_all(&NO_ANSWER);
+            }
+            return;
+        };
+        let _ = std::thread::Builder::new()
+            .name("names".into())
+            .stack_size(STACK)
+            .spawn(move || {
+                let _asking = asking;
+                serve(&mut pipe, names.datagrams);
+            });
+    }
 }
 
 fn answer_one(pipe: &mut (impl Read + Write), datagrams: bool) -> Result<()> {
@@ -76,7 +99,12 @@ fn answer_one(pipe: &mut (impl Read + Write), datagrams: bool) -> Result<()> {
         response_of(question, Resolver.resolve(question, &query))
     });
     // What is no question has no answer.
-    let answer = answer.ok_or(std::io::ErrorKind::InvalidData)?;
+    let Some(answer) = answer else {
+        if datagrams {
+            pipe.write_all(&NO_ANSWER)?;
+        }
+        return Err(std::io::ErrorKind::InvalidData.into());
+    };
     let length = u16::try_from(answer.len()).map_err(std::io::Error::other)?;
     pipe.write_all(&[&length.to_be_bytes(), &answer[..]].concat())
 }

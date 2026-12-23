@@ -8,23 +8,26 @@
 //!
 //! - the trap's socket: the descriptors a guest thread takes into the guest's table
 //!   ([`Reply::TakeDescriptor`]), one at a time;
-//! - the control's socket: a new thread's channel, just before [`Reply::Spawn`], and the pipe
-//!   names or a proxy's way go over, just before [`Reply::Names`] or [`Reply::Proxy`];
+//! - the control's socket: a new thread's channel, just before [`Reply::Spawn`];
 //! - the files' socket: the files a change maps pages of ([`dsx_memory::Change::MapFile`]),
 //!   which the process takes before it applies its queue.
+//!
+//! What the guest asks the host's resolver and its proxies is not asked in the process, but by
+//! another run of its program ([`crate::answers`]).
 //!
 //! Nothing waits for the process on a thread of its own: its bell, which a thread that was let go
 //! rings when it asks, and its end are heard by the loop that carries the guest's connections
 //! ([`dsx_kernel::links::hear`]).
 
 use super::{ask_socket, Control};
+use crate::answers::{Answers, Question};
 use crate::debug::{self, Ask, Words};
 use crate::layout::{Layout, NO_SEQUENCES, PAGE};
 use crate::priority::Level;
 use crate::Start;
 use dsx_kernel::links::{hear, Hearing};
 use dsx_memory::{Peer, Pool, Room, FILE_NUMBERS};
-use dsx_syscall::channel::{Frame, Names, Socket, OWN_DESCRIPTOR};
+use dsx_syscall::channel::{Frame, Socket, OWN_DESCRIPTOR};
 use dsx_syscall::pass::{Descriptors, DESCRIPTORS_LEN};
 use dsx_syscall::{Call, Channel, Reply, Request};
 use std::fs::File;
@@ -171,8 +174,14 @@ fn pair() -> Result<(OwnedFd, OwnedFd)> {
     Ok(unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) })
 }
 
-/// Sends `bytes`, and `fd` with them when there is one, over `socket`.
-fn send(socket: &OwnedFd, bytes: &[u8], fd: Option<RawFd>) -> Result<()> {
+/// Sends `bytes`, and `fd` with them when there is one, over `socket`, as `flags`
+/// (`MSG_*`) say.
+pub(crate) fn send(
+    socket: &OwnedFd,
+    bytes: &[u8],
+    fd: Option<RawFd>,
+    flags: libc::c_int,
+) -> Result<()> {
     let mut io = libc::iovec {
         iov_base: bytes.as_ptr().cast_mut().cast(),
         iov_len: bytes.len(),
@@ -198,7 +207,8 @@ fn send(socket: &OwnedFd, bytes: &[u8], fd: Option<RawFd>) -> Result<()> {
     }
     // SAFETY: the message's buffers live for the call.
     checked(
-        unsafe { libc::sendmsg(socket.as_raw_fd(), &message, libc::MSG_NOSIGNAL) } as libc::c_long,
+        unsafe { libc::sendmsg(socket.as_raw_fd(), &message, libc::MSG_NOSIGNAL | flags) }
+            as libc::c_long,
     )?;
     Ok(())
 }
@@ -211,6 +221,8 @@ pub struct Guest {
     pid: libc::pid_t,
     child: Arc<Mutex<Child>>,
     peer: Peer,
+    /// Who asks the host's resolver and its proxies for the process.
+    answers: Answers,
     /// Where the process keeps the pages of its own that are at no guest address.
     room: Room,
     /// Where the host's pages of the process are.
@@ -374,6 +386,7 @@ impl Guest {
             pid,
             child,
             peer,
+            answers: Answers::new(program.to_path_buf()),
             room: Room::new(start.own_at + layout.room, pool.len()),
             host_at: start.own_at,
             control: Control::new(control),
@@ -469,33 +482,7 @@ impl Guest {
     /// which takes it.
     fn hand(&self, file: RawFd, reply: Reply) -> bool {
         let _handing = locked(&self.handing);
-        send(&self.control_socket, &[0], Some(file)).is_ok() && self.control.ask(reply)
-    }
-
-    /// Has the process answer names, and returns the kernel's end of the pipe they go over.
-    pub fn names(&self, datagrams: bool) -> Result<OwnedFd> {
-        let (ours, theirs) = crate::names::pair()?;
-        let asked = Reply::Names(Names {
-            pipe: OWN_DESCRIPTOR as usize,
-            datagrams,
-        });
-        if !self.hand(crate::names::value(&theirs) as RawFd, asked) {
-            return Err(std::io::ErrorKind::BrokenPipe.into());
-        }
-        Ok(ours)
-    }
-
-    /// Has the process find the way for the requests that a program sends to a proxy, and returns
-    /// the kernel's end of the pipe they go over ([`dsx_kernel::links::Links::through`]).
-    pub fn proxy(&self) -> Result<OwnedFd> {
-        let (ours, theirs) = crate::names::pair()?;
-        if !self.hand(
-            crate::names::value(&theirs) as RawFd,
-            Reply::Proxy(OWN_DESCRIPTOR as usize),
-        ) {
-            return Err(std::io::ErrorKind::BrokenPipe.into());
-        }
-        Ok(ours)
+        send(&self.control_socket, &[0], Some(file), 0).is_ok() && self.control.ask(reply)
     }
 
     /// Has the process apply what is queued for it and returns when it did.
@@ -523,6 +510,7 @@ impl Guest {
             &self.files_socket,
             &number.to_ne_bytes(),
             Some(file as RawFd),
+            0,
         ) {
             numbers.free.push(number);
             return Err(error);
@@ -533,7 +521,7 @@ impl Guest {
     /// Takes back what [`Guest::give_file`] gave as `number`.
     pub fn take_file(&self, number: u32) {
         let mut numbers = locked(&self.file_numbers);
-        let _ = send(&self.files_socket, &number.to_ne_bytes(), None);
+        let _ = send(&self.files_socket, &number.to_ne_bytes(), None, 0);
         numbers.free.push(number);
     }
 
@@ -541,7 +529,7 @@ impl Guest {
     /// [`OWN_DESCRIPTOR`], on the thread on `thread`. Its number, or an error's number negated.
     fn take(&self, thread: &Channel, fd: u64, file: RawFd) -> i64 {
         let _passing = locked(&self.passing);
-        if let Err(error) = send(&self.trap_socket, &[0], Some(file)) {
+        if let Err(error) = send(&self.trap_socket, &[0], Some(file), 0) {
             return -i64::from(error.raw_os_error().unwrap_or(libc::EIO));
         }
         thread.reply(Reply::TakeDescriptor { number: fd });
@@ -626,6 +614,7 @@ impl crate::guests::Process for Guest {
     }
 
     fn give_level(&self, level: Level) -> Result<()> {
+        self.answers.give_level(level);
         // Its number is no other process's as long as nobody waited for its end.
         let mut child = locked(&self.child);
         match child.try_wait()? {
@@ -655,15 +644,20 @@ impl crate::guests::Process for Guest {
     }
 
     fn names(&self, datagrams: bool) -> Result<usize> {
-        Ok(Guest::names(self, datagrams)?.into_raw_fd() as usize)
+        let question = if datagrams {
+            Question::NamesInDatagrams
+        } else {
+            Question::NamesInStream
+        };
+        Ok(self.answers.ask(question)?.into_raw_fd() as usize)
     }
 
     fn proxy(&self) -> Result<usize> {
-        Ok(Guest::proxy(self)?.into_raw_fd() as usize)
+        Ok(self.answers.ask(Question::Proxy)?.into_raw_fd() as usize)
     }
 
     fn fetch(&self, handle: usize) -> Result<usize> {
-        self.peer.fetch(handle)
+        self.answers.fetch(handle)
     }
 
     fn place_host(&self, address: u64) {

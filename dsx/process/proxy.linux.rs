@@ -6,7 +6,7 @@ use std::os::fd::AsRawFd;
 
 /// The number the kernel's process fetches `stream` by.
 pub(crate) fn value(stream: &TcpStream) -> u64 {
-    stream.as_raw_fd() as u64
+    crate::answers::handle(stream.as_raw_fd())
 }
 
 /// Who answers a proxy that asks who the user is: nobody, so the program is told that it asked.

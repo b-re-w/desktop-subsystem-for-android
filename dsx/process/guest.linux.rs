@@ -38,7 +38,6 @@ use crate::layout::{self, Layout, CLOCK, HEAP, NO_SEQUENCES, PAGE, STACK};
 use crate::Start;
 use dsx_kernel::spaces::WORD_LOAD;
 use dsx_memory::{AddressSpace, Changes, PoolFile, Room};
-use dsx_syscall::channel::Names;
 use dsx_syscall::pass::{List, DESCRIPTORS_LEN};
 use dsx_syscall::trap::{self, After, Memory, Setup};
 use dsx_syscall::{Channel, Reply, Request};
@@ -235,10 +234,15 @@ fn fail(what: &str) -> ! {
 }
 
 /// The whole life of a guest process's host process: placing itself, as the host started it with
-/// the start line on `input`, or running, as its placed copy.
+/// the start line on `input`, or running, as its placed copy. Or that of the process beside it
+/// that asks the host for it ([`crate::answers`]).
 pub fn main(input: impl BufRead) -> i32 {
     let mut arguments = std::env::args_os().skip(1);
-    if arguments.next().as_deref() != Some(OsStr::new(PLACED)) {
+    let first = arguments.next();
+    if first.as_deref() == Some(OsStr::new(crate::answers::ANSWERS)) {
+        return crate::answers::run();
+    }
+    if first.as_deref() != Some(OsStr::new(PLACED)) {
         return live(input, place);
     }
     let line = arguments.next().unwrap_or_default();
@@ -793,7 +797,11 @@ static PROCESS: OnceLock<Process> = OnceLock::new();
 /// # Safety
 ///
 /// `socket` is a socket of this process's.
-unsafe fn receive(socket: RawFd, own_from: u64, now: bool) -> Option<([u8; 4], Option<OwnedFd>)> {
+pub(crate) unsafe fn receive(
+    socket: RawFd,
+    own_from: u64,
+    now: bool,
+) -> Option<([u8; 4], Option<OwnedFd>)> {
     let mut bytes = [0u8; 4];
     let mut io = libc::iovec {
         iov_base: bytes.as_mut_ptr().cast(),
@@ -964,14 +972,6 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
                 control.request(Request::Applied);
                 Ok(())
             }
-            // The pipe came over the control's socket just before.
-            Some(Reply::Names(asked)) => threads.handed().map(|pipe| {
-                crate::names::answer(Names {
-                    pipe,
-                    datagrams: asked.datagrams,
-                })
-            }),
-            Some(Reply::Proxy(_)) => threads.handed().map(crate::proxy::answer),
             Some(Reply::Release(at)) => {
                 threads.release(at);
                 control.request(Request::Applied);
@@ -1001,15 +1001,6 @@ struct Entered {
 }
 
 impl Threads {
-    /// The descriptor that came over the control's socket, the caller's own.
-    fn handed(&self) -> std::result::Result<usize, Failure> {
-        // SAFETY: the socket is this process's own, and only this thread reads it.
-        let file = unsafe { receive(self.socket, self.own_from, false) }
-            .and_then(|(_, file)| file)
-            .ok_or("what the kernel handed the control did not come")?;
-        Ok(file.into_raw_fd() as usize)
-    }
-
     /// Starts the guest thread whose pages of the host's are at `at`, on the channel whose file
     /// came over the control's socket.
     fn start(&mut self, at: u64) -> std::result::Result<(), Failure> {

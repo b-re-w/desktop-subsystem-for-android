@@ -42,6 +42,12 @@
 //! - [`Start`]: what the kernel's process hands a guest process when it starts it.
 //! - [`tie`]: a guest process's life, tied to the kernel's process.
 
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[path = "answers.linux.rs"]
+pub mod answers;
 pub mod awake;
 #[cfg(all(
     target_os = "linux",
