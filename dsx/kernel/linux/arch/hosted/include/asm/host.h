@@ -260,7 +260,7 @@ struct hosted_network {
 /* The computer goes to sleep, or woke (counter_state). Only the first processor gets it. */
 #define HOSTED_IRQ_CLOCK	4096UL
 
-/* In counter_state: the computer goes to sleep, and the counter is not to be used. */
+/* In counter_state: the counter is not to be used, as while the computer goes to sleep. */
 #define HOSTED_COUNTER_RESTS	(1UL << 32)
 
 /* The code the kernel halts with when it panicked. */

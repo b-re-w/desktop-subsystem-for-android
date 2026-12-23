@@ -5,7 +5,7 @@
 // The platform's constants keep the names its headers give them.
 #![allow(non_upper_case_globals)]
 
-use crate::counter::host as counter;
+use crate::counter::{host as counter, Counter, Unsure};
 use crate::partition::{self, Ran};
 use crate::x86_64::{Left, Reg, Value, TOP_TABLE, X64};
 use crate::{Error, SyscallTrap};
@@ -35,10 +35,11 @@ const E_NOTIMPL: i32 = 0x8000_4001u32 as i32;
 /// A partition of the Windows Hypervisor Platform.
 pub struct Partition {
     handle: WHV_PARTITION_HANDLE,
-    /// The first counter that was brought near the host's: by how much it was moved, if it could
-    /// be, and the [`counter::epoch`] of then. The others are moved by as much, since the
-    /// processors of a partition have one offset, until the computer sleeps.
-    moved: Mutex<Option<(u32, Option<i64>)>>,
+    /// What the first processor whose counter was looked at says of it, 0 when it could not be
+    /// told, and the [`counter::epoch`] of then. The others say the same until the computer
+    /// sleeps, since the processors of a partition have one offset. No word: that one's counter
+    /// was written since, and each is looked at by itself.
+    first: Mutex<Option<(u32, Option<u32>)>>,
 }
 
 // SAFETY: the handle is the platform's, which any thread may use.
@@ -110,19 +111,7 @@ impl Partition {
         })
     }
 
-    /// One register that is a word.
-    fn word(&self, index: u32, name: WHV_REGISTER_NAME) -> Result<u64, Error> {
-        let mut value = Aligned(WHV_REGISTER_VALUE::default());
-        // SAFETY: one name and one value, as the call is told, and the value is a word.
-        unsafe {
-            check(
-                "WHvGetVirtualProcessorRegisters",
-                WHvGetVirtualProcessorRegisters(self.handle, index, &name, 1, &mut value.0),
-            )?;
-            Ok(value.0.Reg64)
-        }
-    }
-
+    /// Sets one register that is a word.
     fn set_word(&self, index: u32, name: WHV_REGISTER_NAME, word: u64) -> Result<(), Error> {
         let value = Aligned(WHV_REGISTER_VALUE { Reg64: word });
         // SAFETY: one name and one value, as the call is told.
@@ -160,24 +149,60 @@ impl Partition {
         })
     }
 
-    /// By how much the counter of processor `index` is to be moved, as
+    /// What the counter of processor `index` has more than the host's, as
     /// [`counter::difference`] finds out. The code for that runs on the processor in real mode,
     /// in a page at address 0, where a compartment has nothing: the thread whose registers are
-    /// there finds them as they were. `None` too when the platform does not run it.
-    fn difference(&self, index: u32, host: &crate::counter::Counter) -> Result<Option<i64>, Error> {
+    /// there finds them as they were, or, with the outer error, cannot go on.
+    fn difference(
+        &self,
+        index: u32,
+        host: &Counter,
+    ) -> Result<Result<counter::Bounds, Unsure>, Error> {
         let kept = self.values(index)?;
         let line = counter::Line::new();
         let at = (&raw const *line).cast_mut().cast();
         let len = size_of::<counter::Line>() as u64;
         // SAFETY: the line outlives its place in the partition, which ends below. What both
         // sides write in it is atomic.
-        if unsafe { partition::Hypervisor::map(self, 0, at, len, true) }.is_err() {
-            return Ok(None);
-        }
-        let found = counter::difference(host, &line, || self.halts(index).is_ok());
+        unsafe { partition::Hypervisor::map(self, 0, at, len, true) }?;
+        let found = counter::difference(host, &line, || self.halts(index));
         partition::Hypervisor::unmap(self, 0, len)?;
         self.set_values(index, &kept)?;
         Ok(found)
+    }
+
+    /// Has processor `index` say beside its counter by how much that is behind the host's, with
+    /// `clock` as the epoch. What it says, and whether its counter was written for that: one that
+    /// is further from the host's than can be said, as after a sleep, is given the host's anew. The
+    /// outer error is of a thread that cannot go on.
+    pub(crate) fn tells(
+        &self,
+        index: u32,
+        clock: u32,
+        host: &Counter,
+    ) -> Result<Result<(u32, bool), Unsure>, Error> {
+        let mut written = false;
+        let lag = loop {
+            match self.difference(index, host)?.map(|bounds| bounds.lag()) {
+                Err(why) => return Ok(Err(why)),
+                Ok(Some(lag)) => break lag,
+                Ok(None) if written => {
+                    let why = "it is not near the host's once written";
+                    return Ok(Err(Unsure::Failed(why.into())));
+                }
+                Ok(None) => {
+                    self.set_word(index, WHvX64RegisterTsc, (host.now)())?;
+                    written = true;
+                }
+            }
+        };
+        let said = clock | lag;
+        Ok(
+            match self.set_word(index, WHvX64RegisterTscAux, said.into()) {
+                Ok(()) => Ok((said, written)),
+                Err(error) => Err(Unsure::Failed(error.to_string())),
+            },
+        )
     }
 
     /// Runs the code at address 0 in real mode until it halts.
@@ -339,7 +364,7 @@ unsafe impl partition::Hypervisor for Partition {
             check("WHvCreatePartition", WHvCreatePartition(&mut handle))?;
             let made = Partition {
                 handle,
-                moved: Mutex::new(None),
+                first: Mutex::new(None),
             };
             made.property(WHvPartitionPropertyCodeProcessorCount, &MOST)?;
             // Every exception leaves the compartment: there is no handler inside it. Bit 2 of
@@ -539,36 +564,30 @@ unsafe impl partition::Hypervisor for Partition {
         counter::epoch()
     }
 
-    /// The processor's counter is moved, and TSC_AUX says so. Where that cannot be, it says 0,
-    /// as a processor does that was just made, or what it said before the computer slept. No
-    /// page of the time says either, so the code then asks its kernel for the time.
+    /// TSC_AUX says by how much the processor's counter is behind the host's. Where that cannot
+    /// be told, it says 0, as a processor does that was just made, or what it said before the
+    /// computer slept. No page of the time says either, so the code then asks its kernel for the
+    /// time.
     fn set_clock(&self, index: u32, clock: u32) -> Result<(), Error> {
-        let Some(host) = crate::counter::of_this_host() else {
+        let Some(host) = counter::counter() else {
             return Ok(());
         };
-        let first = {
-            let mut moved = self.moved.lock().unwrap_or_else(|held| held.into_inner());
-            if moved.is_none() {
-                *moved = Some((clock, self.difference(index, &host)?));
+        let mut first = self.first.lock().unwrap_or_else(|held| held.into_inner());
+        let said = match *first {
+            Some((then, Some(said))) if then == clock => said,
+            Some(_) => {
+                drop(first);
+                self.tells(index, clock, &host)?.map_or(0, |(said, _)| said)
             }
-            *moved
+            None => {
+                let told = self.tells(index, clock, &host)?;
+                let (said, written) = told.unwrap_or((0, false));
+                *first = Some((clock, (!written).then_some(said)));
+                said
+            }
         };
-        // After a sleep each processor's counter is looked at by itself, as it is now.
-        let by = match first {
-            Some((then, by)) if then == clock => by,
-            _ => match self.word(index, WHvX64RegisterTscAdjust) {
-                Ok(now) => (self.difference(index, &host)?).map(|by| by.wrapping_add(now as i64)),
-                Err(_) => None,
-            },
-        };
-        let moved =
-            by.is_some_and(|by| (self.set_word(index, WHvX64RegisterTscAdjust, by as u64)).is_ok());
         // A platform that has no such register leaves it as it is.
-        let _ = self.set_word(
-            index,
-            WHvX64RegisterTscAux,
-            if moved { clock.into() } else { 0 },
-        );
+        let _ = self.set_word(index, WHvX64RegisterTscAux, said.into());
         Ok(())
     }
 

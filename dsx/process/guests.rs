@@ -2363,12 +2363,22 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn counter(&self) -> Option<spaces::Counter> {
-        dsx_syscall::counter::of_this_host().map(|counter| spaces::Counter {
-            frequency: counter.frequency,
-            slack: counter.slack,
-            epoch: counter.epoch,
-            now: counter.now,
-        })
+        match dsx_syscall::counter::of_this_host() {
+            Ok(counter) => Some(spaces::Counter {
+                frequency: counter.frequency,
+                slack: counter.slack,
+                epoch: counter.epoch,
+                slept: counter.slept,
+                now: counter.now,
+            }),
+            Err(why) => {
+                // Not on a Linux host, whose own function gives its programs the time.
+                if self.host.host_clock() == 0 {
+                    eprintln!("programs ask the kernel for the time: {why}");
+                }
+                None
+            }
+        }
     }
 
     fn host_clock(&self) -> u64 {

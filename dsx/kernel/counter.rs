@@ -4,9 +4,12 @@
 //! kernel keeps the time with it. A computer's sleep ends that: the counter may start again, and
 //! that of a guest process may stand elsewhere then. So before the computer sleeps, the kernel is
 //! told and goes over to the host's clock, and the sleep waits until it did. After the sleep it
-//! is told again, and takes the counter up as another one ([`Counter::epoch`]).
+//! is told again, and takes the counter up as another one ([`Counter::epoch`]). An epoch that was
+//! there before is not taken: a processor nobody looked at since then may still say it. The kernel
+//! then keeps to the host's clock until the next sleep.
 
 use crate::spaces::Counter;
+use std::collections::BTreeSet;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -29,6 +32,22 @@ struct State {
     rests: bool,
     /// The kernel said that it left the counter for it.
     left: bool,
+    /// How long the computer had slept when `epochs` was last looked at.
+    slept: u64,
+    /// The epochs there were, and whether the one now is a new one among them.
+    epochs: BTreeSet<u32>,
+    new: bool,
+}
+
+impl State {
+    /// Looks at the epoch of now, if the computer slept since the last time.
+    fn look(&mut self, counter: &Counter) {
+        let slept = (counter.slept)();
+        if self.epochs.is_empty() || slept != self.slept {
+            self.slept = slept;
+            self.new = self.epochs.insert((counter.epoch)());
+        }
+    }
 }
 
 /// What the host's word of the sleep reaches.
@@ -49,10 +68,8 @@ impl Sleep {
     /// The computer is about to sleep. Returns when the kernel does not use the counter any more.
     fn begins(&self) {
         let mut state = self.state();
-        *state = State {
-            rests: true,
-            left: false,
-        };
+        state.rests = true;
+        state.left = false;
         drop(state);
         (self.tell)();
         state = self.state();
@@ -108,7 +125,9 @@ impl Kept {
 
     /// Whether the counter may be used, as the kernel's `counter_state` gives it.
     pub(crate) fn state(&self) -> u64 {
-        let rests = self.sleep.state().rests;
+        let mut state = self.sleep.state();
+        state.look(&self.counter);
+        let rests = state.rests || !state.new;
         u64::from((self.counter.epoch)()) | if rests { RESTS } else { 0 }
     }
 
@@ -124,15 +143,17 @@ impl Kept {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
     #[test]
     fn fr49_the_computer_sleeps_once_the_kernel_left_the_counter() {
         static EPOCH: AtomicU32 = AtomicU32::new(7);
+        static SLEPT: AtomicU64 = AtomicU64::new(0);
         let counter = Counter {
             frequency: 1_000_000_000,
             slack: 0,
             epoch: || EPOCH.load(Ordering::SeqCst),
+            slept: || SLEPT.load(Ordering::SeqCst),
             now: || 0,
         };
         let told = Arc::new(AtomicUsize::new(0));
@@ -159,8 +180,18 @@ mod tests {
             sleeps.join().unwrap();
         });
         EPOCH.store(9, Ordering::SeqCst);
+        SLEPT.store(100, Ordering::SeqCst);
         kept.sleep.ended();
         assert_eq!(told.load(Ordering::SeqCst), 2);
         assert_eq!(kept.state(), 9);
+        assert_eq!(kept.state(), 9, "it stays until the next sleep");
+
+        // An epoch of before: a processor that nobody looked at since may say it still.
+        EPOCH.store(7, Ordering::SeqCst);
+        SLEPT.store(200, Ordering::SeqCst);
+        assert_eq!(kept.state(), 7 | RESTS);
+        EPOCH.store(11, Ordering::SeqCst);
+        SLEPT.store(300, Ordering::SeqCst);
+        assert_eq!(kept.state(), 11);
     }
 }

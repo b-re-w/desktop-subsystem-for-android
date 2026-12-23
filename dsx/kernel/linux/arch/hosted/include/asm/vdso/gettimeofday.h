@@ -20,6 +20,14 @@
 #endif
 #define VDSO_HAS_CLOCK_GETRES	1
 
+/*
+ * x86-64: the bits of TSC_AUX in which the host says by how much the processor's counter is behind
+ * the kernel's, in pieces of so many counts (as a power of two). The host has the same two
+ * numbers, LAG_BITS and LAG_GRAIN in dsx/syscall/counter.rs.
+ */
+#define HOSTED_COUNTER_LAG		((1U << 18) - 1)
+#define HOSTED_COUNTER_LAG_GRAIN	6
+
 /* What a counter that cannot be used now reads as. No counter gets there. */
 #define HOSTED_NO_CYCLES	(~0ULL)
 
@@ -65,8 +73,8 @@ static __always_inline long clock_getres_fallback(clockid_t clock,
  * page is looked at again after the reading, to see that it was not written meanwhile.
  *
  * On x86-64 one instruction reads the counter and, of the same processor at the same moment,
- * TSC_AUX, which the host sets to the page's epoch on the processors whose counter it found to
- * be behind the kernel's by no more than the page's slack. A thread that moves to another
+ * TSC_AUX, in which the host says the page's epoch and by how much the counter is behind the
+ * kernel's, once it found that out to within the page's slack. A thread that moves to another
  * processor in between cannot mix the two.
  *
  * Two processes' counters are not equal, and those of a computer's own processors need not be.
@@ -84,17 +92,17 @@ static __always_inline u64 hosted_vdso_counter(const struct vdso_time_data *vd)
 	return cycles;
 #else
 	u32 slack = READ_ONCE(vd->arch_data.slack);
-	u32 low, high, epoch;
+	u32 low, high, beside;
 	u64 cycles;
 
-	asm volatile("rdtscp\n\tlfence" : "=a" (low), "=d" (high), "=c" (epoch) : : "memory");
-	if (unlikely(epoch != READ_ONCE(vd->arch_data.epoch)))
+	asm volatile("rdtscp\n\tlfence" : "=a" (low), "=d" (high), "=c" (beside) : : "memory");
+	if (unlikely((beside & ~HOSTED_COUNTER_LAG) != READ_ONCE(vd->arch_data.epoch)))
 		return HOSTED_NO_CYCLES;
 	cycles = (u64)high << 32 | low;
 	do {
 		asm volatile("rdtsc\n\tlfence" : "=a" (low), "=d" (high) : : "memory");
 	} while (((u64)high << 32 | low) - cycles < slack);
-	return cycles;
+	return cycles + ((u64)(beside & HOSTED_COUNTER_LAG) << HOSTED_COUNTER_LAG_GRAIN);
 #endif
 }
 

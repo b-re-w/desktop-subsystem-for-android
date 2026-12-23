@@ -627,17 +627,18 @@ call code_free(at: u64, len: u64) -> u64
 /// host cannot vouch for that; the time is then read with `clock`.
 value counter_frequency u64
 /// How many counts a guest's program waits after it read the counter, before it goes on with the
-/// time: the counter of a process is behind the host's by no more than that, however the host
-/// placed the two, so no other process, and no processor, then reads an earlier time. 0 where all
-/// read one and the same.
+/// time: the counter of a process, with what its processor says it is behind, is behind the host's
+/// by no more than that, however the host placed the two, so no other process, and no processor,
+/// then reads an earlier time. 0 where all read one and the same.
 value counter_slack u64
 /// What that counter says now, for a kernel of ARM64: the host's processes read theirs at another
 /// offset. A kernel of x86-64 reads the counter itself.
 call counter() -> u64
-/// Whether the counter may be used now: in the low 32 bits how often the computer slept, which a
-/// processor whose counter was looked at since says of itself (TSC_AUX on x86-64), and
-/// HOSTED_COUNTER_RESTS while the computer goes to sleep. The host sets HOSTED_IRQ_CLOCK in the
-/// first processor's word when it changes.
+/// Whether the counter may be used now: in the low 32 bits a number for the time since the
+/// computer last slept, which a processor whose counter was looked at since says of itself (TSC_AUX
+/// on x86-64), and HOSTED_COUNTER_RESTS while it may not: while the computer goes to sleep, and
+/// after a sleep whose number was there before. The host sets HOSTED_IRQ_CLOCK in the first
+/// processor's word when it changes.
 call counter_state() -> u64
 /// The kernel, and with it every program, reads the time with `clock` since it saw `state`, which
 /// has HOSTED_COUNTER_RESTS. The host holds the computer's sleep for this.

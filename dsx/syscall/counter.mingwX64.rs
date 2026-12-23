@@ -4,23 +4,26 @@
 //! sleep, the same for each of its processors. The hypervisor sets it when the partition is made
 //! and when the counter is written, both times to what its own reading then was. No call tells
 //! it: `WHvX64RegisterTscVirtualOffset` reads as 0 whatever it is and refuses to be written, and
-//! so does the offset an exit for `rdtsc` gives (Windows 11 build 26300). But what is written to
-//! TSC_ADJUST moves the counter by exactly that much.
+//! so does the offset an exit for `rdtsc` gives (Windows 11 build 26300).
 //!
 //! So the offset is held between two bounds, from what must come before what ([`ask`]): a thread
 //! of the host reads its counter and asks, the compartment's code reads its own and answers, and
 //! the thread reads again. With both on neighbouring processors the bounds are 50 to 250 ns apart
-//! after a few dozen questions, which take some 10 us. The counter is then moved back by the
-//! upper bound, so it is never before the host's and behind it by no more than the bounds are
-//! apart. That is what [`Counter::slack`] covers.
+//! after a few dozen questions, which take some 10 us. The processor then says beside its counter,
+//! in TSC_AUX, by how much it is behind the host's at the least ([`Bounds::lag`]). Whoever adds
+//! that is never before the host's, and behind it by no more than the bounds are apart, which is
+//! what [`Counter::slack`] covers. The counter itself stays as it is: TSC_ADJUST, which would move
+//! it by exactly as much, is only on processors of Intel's, and a virtual machine may lack it.
 //!
 //! The counters of the computer's own processors are not equal either: up to 90 ns apart, and now
 //! and then a processor is seen to read an earlier time than another did before it, by some 20
 //! ns (Core Ultra 9 185H). The slack has [`APART`] for that.
 
-use super::Counter;
+use super::{Counter, Unsure, LAG_BITS, LAG_GRAIN};
+use crate::partition::Hypervisor;
+use crate::SyscallTrap;
 use core::arch::x86_64::{__cpuid, __rdtscp, _mm_lfence, _rdtsc};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use windows_sys::Win32::System::Hypervisor::{
     WHvCapabilityCodeProcessorClockFrequency, WHvCapabilityCodeProcessorFeatures, WHvGetCapability,
@@ -68,7 +71,7 @@ fn capability(code: WHV_CAPABILITY_CODE) -> Option<u64> {
 /// virtual machine, the hypervisor below says so), Windows itself keeps the time with it, and a
 /// compartment can read it with what the processor says beside it. That does not change while
 /// the computer runs, so it is asked once.
-pub(super) fn counter() -> Option<Counter> {
+pub(crate) fn counter() -> Option<Counter> {
     static COUNTER: OnceLock<Option<Counter>> = OnceLock::new();
     *COUNTER.get_or_init(|| {
         let last = __cpuid(0x8000_0000).eax;
@@ -85,12 +88,30 @@ pub(super) fn counter() -> Option<Counter> {
         let frequency = capability(WHvCapabilityCodeProcessorClockFrequency)?;
         (frequency != 0).then_some(Counter {
             frequency,
-            slack: counts(frequency, BOUNDS + APART),
+            // What is said is rounded down to whole pieces.
+            slack: counts(frequency, BOUNDS + APART) + (1 << LAG_GRAIN),
             epoch,
+            slept,
             // SAFETY: the instruction reads a counter and nothing else.
             now: || unsafe { _rdtsc() },
         })
     })
+}
+
+/// The counter, if a compartment's can be told on this computer: some virtual machines answer too
+/// slowly for it. The kernel's process asks before the kernel starts, so the kernel has one clock
+/// for all its programs from the first moment on, and says why when it is not the counter.
+pub(super) fn vouched() -> Result<Counter, Unsure> {
+    static VOUCHED: OnceLock<Result<Counter, Unsure>> = OnceLock::new();
+    let vouched = VOUCHED.get_or_init(|| {
+        let counter = counter().ok_or(Unsure::NoCounter)?;
+        let failed = |error: crate::Error| Unsure::Failed(error.to_string());
+        let partition = crate::compartment::Partition::new(SyscallTrap::Target).map_err(failed)?;
+        partition.make(0).map_err(failed)?;
+        partition.tells(0, epoch(), &counter).map_err(failed)??;
+        Ok(counter)
+    });
+    vouched.clone()
 }
 
 /// How many counts `nanoseconds` are.
@@ -98,10 +119,21 @@ fn counts(frequency: u64, nanoseconds: u64) -> u64 {
     (u128::from(frequency) * u128::from(nanoseconds) / 1_000_000_000) as u64
 }
 
-/// Another number after each sleep, and never 0.
-pub(crate) fn epoch() -> u32 {
+fn slept() -> u64 {
     // SAFETY: every program can read the page, and the aligned value is read whole.
-    unsafe { (SLEPT as *const u64).read_volatile() as u32 | 1 }
+    unsafe { (SLEPT as *const u64).read_volatile() }
+}
+
+/// What [`Counter::epoch`] says. Every process of the host works it out from the same value.
+pub(crate) fn epoch() -> u32 {
+    epoch_after(slept())
+}
+
+fn epoch_after(slept: u64) -> u32 {
+    const MOST: u32 = (1 << (u32::BITS - LAG_BITS)) - 1;
+    // The high bits of the product depend on every bit of the time.
+    let mixed = (slept.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as u32;
+    (mixed % MOST + 1) << LAG_BITS
 }
 
 /// What the two sides of [`ask`] write, each in a cache line of its own.
@@ -123,25 +155,26 @@ const ASKED: usize = 0x400;
 const OVER: u32 = u32::MAX;
 
 /// What the compartment runs, in real mode with the line at address 0, so that it needs nothing
-/// else in the compartment:
+/// else in the compartment. It reaches the line through SS, which the host sets: the thread whose
+/// processor it is may have left DS with nothing.
 ///
 /// ```text
 ///         xor  ebx, ebx
-/// again:  cmp  ebx, [0x400]
+/// again:  cmp  ebx, ss:[0x400]
 ///         je   again
-///         mov  ebx, [0x400]
+///         mov  ebx, ss:[0x400]
 ///         rdtscp                  ; after the question was seen
-///         mov  [0x448], eax
-///         mov  [0x44c], edx
-///         mov  [0x440], ebx
+///         mov  ss:[0x448], eax
+///         mov  ss:[0x44c], edx
+///         mov  ss:[0x440], ebx
 ///         cmp  ebx, -1
 ///         jne  again
 ///         hlt
 /// ```
-const ANSWERS: [u8; 39] = [
-    0x66, 0x31, 0xDB, 0x66, 0x3B, 0x1E, 0x00, 0x04, 0x74, 0xF9, 0x66, 0x8B, 0x1E, 0x00, 0x04, 0x0F,
-    0x01, 0xF9, 0x66, 0xA3, 0x48, 0x04, 0x66, 0x89, 0x16, 0x4C, 0x04, 0x66, 0x89, 0x1E, 0x40, 0x04,
-    0x66, 0x83, 0xFB, 0xFF, 0x75, 0xDD, 0xF4,
+const ANSWERS: [u8; 44] = [
+    0x66, 0x31, 0xDB, 0x66, 0x36, 0x3B, 0x1E, 0x00, 0x04, 0x74, 0xF8, 0x66, 0x36, 0x8B, 0x1E, 0x00,
+    0x04, 0x0F, 0x01, 0xF9, 0x66, 0x36, 0xA3, 0x48, 0x04, 0x66, 0x36, 0x89, 0x16, 0x4C, 0x04, 0x66,
+    0x36, 0x89, 0x1E, 0x40, 0x04, 0x66, 0x83, 0xFB, 0xFF, 0x75, 0xD8, 0xF4,
 ];
 
 impl Line {
@@ -180,27 +213,29 @@ impl Bounds {
         self.high = self.high.min(between.wrapping_sub(before) as i64);
     }
 
-    /// Whether they are near enough. Bounds that cross are: the computer's own processors differ
-    /// by that much, which the slack has room for.
-    fn near(&self, most: u64) -> bool {
-        self.low.checked_sub(self.high).is_some_and(|by| by >= 0)
-            || self
-                .high
-                .checked_sub(self.low)
-                .is_some_and(|by| by as u64 <= most)
+    /// How many counts they are apart. Bounds that cross are none apart: the computer's own
+    /// processors differ by that much, which the slack has room for.
+    fn apart(&self) -> u64 {
+        u64::try_from(self.high.saturating_sub(self.low)).unwrap_or(0)
+    }
+
+    /// By how much the compartment's counter is behind the host's at the least, as the processor
+    /// says it. `None` when it is ahead, or further behind than can be said.
+    pub fn lag(&self) -> Option<u32> {
+        let behind = u64::try_from(self.high.checked_neg()?).ok()? >> LAG_GRAIN;
+        (behind < 1 << LAG_BITS).then_some(behind as u32)
     }
 }
 
-/// How many questions are asked of one place, and how long one may stay without an answer, in
-/// counts: far longer than an answer takes, and shorter than anybody notices when the other side
-/// does not run.
+/// How many questions are asked of one place.
 const QUESTIONS: u32 = 64;
-const PATIENCE: u64 = 1 << 22;
 
-/// Asks what `line`'s other side runs. `None` when it does not answer.
-fn ask(line: &Line, from: &mut u32, bounds: &mut Bounds) -> Option<()> {
-    for _ in 0..QUESTIONS {
-        *from += 1;
+/// Asks what `line`'s other side runs. `None` when that is `gone` with a question open. A
+/// processor's first run in a new partition takes a millisecond and more before its code begins,
+/// and any side may lose its processor for a while, so only that ends the wait.
+fn ask(line: &Line, gone: &AtomicBool) -> Option<Bounds> {
+    let mut bounds = Bounds::NONE;
+    for question in 1..=QUESTIONS {
         // SAFETY: the instructions read a counter and order loads, which every x86-64 processor
         // that `counter` trusts has.
         let before = unsafe {
@@ -209,10 +244,9 @@ fn ask(line: &Line, from: &mut u32, bounds: &mut Bounds) -> Option<()> {
             _mm_lfence();
             now
         };
-        line.asked.store(*from, Ordering::Release);
-        while line.answered.load(Ordering::Acquire) != *from {
-            // SAFETY: as above.
-            if unsafe { _rdtsc() }.wrapping_sub(before) > PATIENCE {
+        line.asked.store(question, Ordering::Release);
+        while line.answered.load(Ordering::Acquire) != question {
+            if gone.load(Ordering::Relaxed) {
                 return None;
             }
         }
@@ -220,7 +254,7 @@ fn ask(line: &Line, from: &mut u32, bounds: &mut Bounds) -> Option<()> {
         let after = unsafe { __rdtscp(&mut 0) };
         bounds.hold(before, line.counter.load(Ordering::Relaxed), after);
     }
-    Some(())
+    Some(bounds)
 }
 
 /// Has the calling thread run on `processor` of its group alone, until this goes. A thread that
@@ -246,50 +280,54 @@ impl Drop for Placed {
 /// How often the two sides are placed on other processors before they are given up.
 const PLACES: u32 = 4;
 
-/// By how much a compartment's counter is to be moved so that it is never before the host's, and
-/// behind it by no more than the slack covers. `None` when that could not be found out: a
-/// computer with one processor, or one whose processors are too far apart.
+/// The bounds of what a compartment's counter has more than the host's, near enough for the slack.
 ///
-/// `answers` runs the code of `line` in the compartment until it halts, on the calling thread,
-/// and says whether it did.
+/// `answers` runs the code of `line` in the compartment until it halts, on the calling thread.
 pub(crate) fn difference(
     counter: &Counter,
     line: &Line,
-    mut answers: impl FnMut() -> bool,
-) -> Option<i64> {
+    mut answers: impl FnMut() -> Result<(), crate::Error>,
+) -> Result<Bounds, Unsure> {
     // SAFETY: the call takes nothing.
     let here = unsafe { GetCurrentProcessorNumber() };
-    let most = counts(counter.frequency, BOUNDS);
     let count = std::thread::available_parallelism().map_or(1, |count| count.get() as u32);
     if count < 2 {
-        return None;
+        return Err(Unsure::OneProcessor);
     }
     // Other processors of the thread's group, two further each time: neighbours by number are
     // the two halves of a core, or share a cache.
     let places = count.min(usize::BITS);
+    let mut least = u64::MAX;
     for place in 0..PLACES {
         let own = (here + 2 * place) % places;
         let _placed = Placed::on(own);
         line.asked.store(0, Ordering::Relaxed);
         line.answered.store(0, Ordering::Relaxed);
+        let gone = AtomicBool::new(false);
         let bounds = std::thread::scope(|scope| {
             // Without the other side the code would wait for its questions for ever.
-            let asking = std::thread::Builder::new().spawn_scoped(scope, || {
-                let _placed = Placed::on((own ^ 1) % places);
-                let (mut from, mut bounds) = (0, Bounds::NONE);
-                let answered = ask(line, &mut from, &mut bounds);
-                line.asked.store(OVER, Ordering::Release);
-                answered.map(|()| bounds)
-            });
-            let asking = asking.ok()?;
+            let asking = std::thread::Builder::new()
+                .spawn_scoped(scope, || {
+                    let _placed = Placed::on((own ^ 1) % places);
+                    let bounds = ask(line, &gone);
+                    line.asked.store(OVER, Ordering::Release);
+                    bounds
+                })
+                .map_err(|error| Unsure::Failed(error.to_string()))?;
             let halted = answers();
-            asking.join().ok().flatten().filter(|_| halted)
-        });
-        if let Some(bounds) = bounds.filter(|bounds| bounds.near(most)) {
-            return Some(-bounds.high);
+            gone.store(true, Ordering::Relaxed);
+            let bounds = asking.join().ok().flatten();
+            halted.map_err(|error| Unsure::Failed(error.to_string()))?;
+            bounds.ok_or_else(|| Unsure::Failed("its code ended with a question open".into()))
+        })?;
+        let apart = bounds.apart();
+        if apart <= counts(counter.frequency, BOUNDS) {
+            return Ok(bounds);
         }
+        least = least.min(apart);
     }
-    None
+    let nanoseconds = u128::from(least) * 1_000_000_000 / u128::from(counter.frequency);
+    Err(Unsure::Apart(nanoseconds as u64))
 }
 
 #[cfg(test)]
@@ -317,8 +355,24 @@ mod tests {
                 high: -970
             }
         );
-        assert!(bounds.near(70) && !bounds.near(69));
-        assert!(!Bounds::NONE.near(u64::MAX >> 1));
+        assert_eq!(bounds.apart(), 70);
+        assert_eq!(Bounds::NONE.apart(), i64::MAX as u64);
+        // Two processors of the host that differ: the bounds cross.
+        bounds.hold(9_000, 8_020, 9_000);
+        assert_eq!(bounds.apart(), 0);
+    }
+
+    #[test]
+    fn fr49_a_processor_says_no_more_than_its_counter_is_behind() {
+        let lag = |high| Bounds { low: high, high }.lag();
+        assert_eq!(lag(0), Some(0));
+        assert_eq!(lag(-63), Some(0));
+        assert_eq!(lag(-6_500), Some(101));
+        assert_eq!(lag(1), None, "it is ahead");
+        let most = 1 << (LAG_BITS + LAG_GRAIN);
+        assert_eq!(lag(-(most - 1)), Some((1 << LAG_BITS) - 1));
+        assert_eq!(lag(-most), None, "it is too far behind");
+        assert_eq!(Bounds::NONE.lag(), None);
     }
 
     #[test]
@@ -330,12 +384,17 @@ mod tests {
         // The jump back is to the comparison, behind the first instruction.
         let jump = ANSWERS.len() - 1;
         assert_eq!(jump as i32 + i32::from(ANSWERS[jump - 1] as i8), 3);
-        assert_eq!(10 + i32::from(ANSWERS[9] as i8), 3);
+        assert_eq!(11 + i32::from(ANSWERS[10] as i8), 3);
     }
 
     #[test]
     fn fr49_the_epoch_is_the_same_until_the_computer_sleeps() {
-        assert_ne!(epoch(), 0);
         assert_eq!(epoch(), epoch());
+        for slept in [0, 1, 2, 10_000_000, 36_000_000_000, u64::MAX] {
+            let epoch = epoch_after(slept);
+            assert_ne!(epoch, 0);
+            assert_eq!(epoch & ((1 << LAG_BITS) - 1), 0, "the lag's bits are free");
+        }
+        assert_ne!(epoch_after(10_000_000), epoch_after(20_000_000));
     }
 }

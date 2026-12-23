@@ -756,9 +756,9 @@ struct hosted_host {
 	unsigned long counter_frequency;
 	/*
 	 * How many counts a guest's program waits after it read the counter, before it goes on with the
-	 * time: the counter of a process is behind the host's by no more than that, however the host
-	 * placed the two, so no other process, and no processor, then reads an earlier time. 0 where all
-	 * read one and the same.
+	 * time: the counter of a process, with what its processor says it is behind, is behind the host's
+	 * by no more than that, however the host placed the two, so no other process, and no processor,
+	 * then reads an earlier time. 0 where all read one and the same.
 	 */
 	unsigned long counter_slack;
 	/*
@@ -767,10 +767,11 @@ struct hosted_host {
 	 */
 	unsigned long (*counter)(void);
 	/*
-	 * Whether the counter may be used now: in the low 32 bits how often the computer slept, which a
-	 * processor whose counter was looked at since says of itself (TSC_AUX on x86-64), and
-	 * HOSTED_COUNTER_RESTS while the computer goes to sleep. The host sets HOSTED_IRQ_CLOCK in the
-	 * first processor's word when it changes.
+	 * Whether the counter may be used now: in the low 32 bits a number for the time since the
+	 * computer last slept, which a processor whose counter was looked at since says of itself (TSC_AUX
+	 * on x86-64), and HOSTED_COUNTER_RESTS while it may not: while the computer goes to sleep, and
+	 * after a sleep whose number was there before. The host sets HOSTED_IRQ_CLOCK in the first
+	 * processor's word when it changes.
 	 */
 	unsigned long (*counter_state)(void);
 	/*
