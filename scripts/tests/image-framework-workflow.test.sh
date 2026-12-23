@@ -37,7 +37,7 @@ grep -Fq 'name: framework-${{ matrix.android }}-${{ matrix.arch }}-${{ steps.pin
 grep -Fq 'name="framework-$android-$arch-$version"' "$script"
 fake="$(mktemp -d)"
 trap 'rm -rf "$fake"' EXIT
-printf '#!/usr/bin/env bash\n[[ "$1" == run ]] && echo 1\nexit 0\n' > "$fake/gh"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$fake/gh"
 printf '#!/usr/bin/env bash\necho 17-abc\n' > "$fake/python3"
 chmod +x "$fake/gh" "$fake/python3"
 if said="$(PATH="$fake:$PATH" GITHUB_REPOSITORY=x/y bash "$script" 17 x86_64 "$fake/out")"; then
