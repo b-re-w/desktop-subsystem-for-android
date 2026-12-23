@@ -779,6 +779,10 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
         "{build}: serving the local API on {}",
         config.socket.display()
     );
+    // A client that connects from now on is answered, at the latest once the loop below runs.
+    if let Err(why) = crate::service_ready::say() {
+        eprintln!("{build}: the service manager was not told that the service answers: {why}");
+    }
     // The IIO sensors' buffers, which only root may set up, lent to each user's device lender.
     let sensor_socket = crate::sensor_buffers::socket_beside(&config.socket);
     if let Err(why) = crate::sensor_buffers::serve(&sensor_socket, build) {

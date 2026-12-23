@@ -95,6 +95,8 @@ pub mod secret_service;
 pub mod sensor_buffers;
 #[cfg(target_os = "linux")]
 pub mod service;
+#[cfg(target_os = "linux")]
+mod service_ready;
 pub mod shell;
 pub mod tpm2;
 #[cfg(target_os = "linux")]

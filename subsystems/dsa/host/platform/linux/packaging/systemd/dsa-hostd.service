@@ -6,7 +6,7 @@ After=network-online.target systemd-modules-load.service
 Wants=network-online.target
 
 [Service]
-Type=simple
+Type=notify
 ExecStart=/usr/lib/dsa/bin/dsa-linux-hostd serve /etc/dsa/dsa-hostd.json
 RuntimeDirectory=dsa
 RuntimeDirectoryMode=0755
