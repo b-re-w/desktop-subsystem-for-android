@@ -25,6 +25,7 @@
 #include <asm/host.h>
 #include <asm/host_pages.h>
 #include <asm/mmu_context.h>
+#include <asm/processor.h>
 
 /* The pages are the host's: this kernel has none to give there, and reads nothing of them. */
 static vm_fault_t host_fault(const struct vm_special_mapping *mapping,
@@ -132,6 +133,47 @@ void hosted_setup_new_exec(void)
 	/* Nobody hears of it here: arch_setup_additional_pages() tells the loader. */
 	if (error)
 		mm->context.host_at = error;
+}
+
+/*
+ * Where a program that names an interpreter goes: from two thirds of the addresses on, as on any
+ * Linux, unless the host's pages, which cannot move, may be in its way there. They are far above
+ * that where a process has 47 or 48 bits of addresses, but an ARM64 host may give it only 39, of
+ * which those pages take a good part. The program then goes in the middle of the largest range
+ * that is free. The host's pages are at most half of the addresses (the host starts no kernel
+ * otherwise), so that range is longer than the eighth of the addresses the place is chosen from
+ * at random (setup_arch).
+ */
+unsigned long hosted_program_base(void)
+{
+	struct mm_struct *mm = current->mm;
+	unsigned long base = PAGE_ALIGN(TASK_SIZE / 3 * 2);
+	unsigned long random = TASK_SIZE / 8;
+	unsigned long from = hosted_user_start;
+	unsigned long longest = 0;
+	unsigned long at = base;
+	struct vm_area_struct *vma;
+	VMA_ITERATOR(areas, mm, 0);
+
+	mmap_read_lock(mm);
+	/* The place chosen, and a third of that range again for the program and its heap. */
+	if (!find_vma_intersection(mm, base, base + random + random / 3))
+		goto out;
+	for_each_vma(areas, vma) {
+		if (vma->vm_start > from && vma->vm_start - from > longest) {
+			longest = vma->vm_start - from;
+			at = from;
+		}
+		from = vma->vm_end;
+	}
+	if (TASK_SIZE > from && TASK_SIZE - from > longest) {
+		longest = TASK_SIZE - from;
+		at = from;
+	}
+	base = longest > random ? PAGE_ALIGN(at + (longest - random) / 2) : at;
+out:
+	mmap_read_unlock(mm);
+	return base;
 }
 
 /* The program is mapped. One that has a new host process gets the host's pages beside it. */
