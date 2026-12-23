@@ -8029,6 +8029,17 @@ Linux arm64 호스트에서 게스트 프로세스를 x86_64와 같은 방식(�
 
 값은 16 KiB 컴퓨터에서 잰 것이 아니다. 짓기 전에 Raspberry Pi 5의 기본 커널에서 `KVM_RUN` 왕복과 빈 VM 하나의 메모리를 잰다.
 
+### 4. 호스트가 하는 콜과 게스트의 메모리 (x86_64도 같다)
+
+통과한 콜은 호스트 커널이 하고, 호스트 커널은 게스트 커널이 가져다 놓은 쪽만 안다. 아직 닿지 않은 쪽과 fork 뒤 아직 베끼지 않은 쪽에서는 EFAULT가 나거나 읽기가 짧게 끝난다. CI에서 둘 다 났다. x86_64는 fork 뒤의 `clock_gettime`(51286615741, 상태 93, 원인은 로그와 코드에서 끌어낸 판단), arm64는 첫 `futex`(51279445418, 상태 111)다.
+
+- **메모리를 쓰는 콜은 처리기가 한다.** EFAULT나 짧은 결과가 나오면 콜을 통째로 게스트 커널에 보낸다. 게스트 커널이 쪽을 가져오고 콜을 한다.
+- **futex의 줄은 둘로 나뉜다.** 프로세스 안의 futex(`FUTEX_PRIVATE_FLAG`)는 호스트의 줄에 선다. 호스트가 주소로 구별하므로 쪽이 옮겨져도 같다. 그 밖의 futex는 게스트 커널의 줄에 선다. 호스트는 그것을 쪽의 자리로 구별하는데, 게스트 커널은 직접 입출력 같은 일에서 쪽을 프로세스와 자기 사이로 옮긴다. 그 사이에 잠든 스레드에는 깨우기가 닿지 않는다.
+- R153의 "기다리는 줄은 호스트 커널에 하나다"는 이제 프로세스 안의 futex에만 맞다.
+- **남은 것.** 장치 요청(`ioctl`)의 EFAULT는 그대로 프로그램에 간다. 요청이 가리키는 메모리는 장치만 안다.
+
+시험은 썼고 아직 돌리지 않았다.
+
 출처: [Linux v6.12](https://github.com/torvalds/linux/tree/v6.12), [Debian의 perf 제한 패치](https://salsa.debian.org/kernel-team/linux/-/blob/debian/6.12/trixie/debian/patches/features/all/security-perf-allow-further-restriction-of-perf_event_open.patch), [Fedora kernel-ark](https://gitlab.com/cki-project/kernel-ark/-/blob/os-build/kernel/events/core.c), [Ubuntu의 perf 4단계](https://lists.snapcraft.io/archives/kernel-team/2025-November/164446.html), [Raspberry Pi config.txt](https://www.raspberrypi.com/documentation/computers/config_txt.html), [muvm](https://github.com/AsahiLinux/muvm).
 ## R153. 격리 칸 안에서 시간을 읽기: 호스트마다 카운터가 커널의 시계와 어떤 사이인가 (2026-12-23)
 
