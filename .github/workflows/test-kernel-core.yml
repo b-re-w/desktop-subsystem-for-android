@@ -596,7 +596,7 @@ jobs:
     name: Start the core's kernel in a host process (linux, arm64)
     needs: build-arm64
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out-arm64
     steps:
@@ -618,7 +618,7 @@ jobs:
       - name: Install the tools that read the kernel
         run: |
           bash "$GITHUB_WORKSPACE/.github/scripts/ci/apt-update.sh" -q
-          sudo apt-get install -y -q llvm
+          sudo apt-get install -y -q llvm dmsetup
 
       # The runner image has no Rust for ARM64 Linux of its own.
       - name: Install Rust
@@ -642,13 +642,57 @@ jobs:
 
       - name: Test the kernel and the packages around it
         working-directory: dsx
-        run: cargo test -q --no-fail-fast -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-files -p dsx-syscall -p dsx-hal
+        run: cargo test -q --no-fail-fast -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-files -p dsx-syscall -p dsx-hal -p dsx-proxy
 
       - name: Enter the kernel in a host process
         working-directory: dsx
         run: |
           cargo build -q -p dsx-kernel --example enter
           bash ../.github/scripts/kernel/enter.sh "timeout 120" target/debug/examples/enter "$DSX_KERNEL_OUT/vmlinux"
+
+      # As on x86_64, from the same scripts: a program of the test's own, then the first program.
+      - name: Build the programs of guest processes
+        id: programs
+        working-directory: dsx
+        run: |
+          cargo build -q --release -p dsx-process --bin dsx-process-kernel
+          cargo rustc -q --release -p dsx-process --bin dsx-process-host -- -C target-feature=+crt-static
+          readelf -lh target/release/dsx-process-host | grep -E 'Type:|INTERP' || true
+
+      - name: Run a program in a guest process
+        working-directory: dsx
+        run: |
+          DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \
+            DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
+            cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
+            fr49_a_guest_program_runs_in_its_own_host_process_on_linux
+
+      # The kernel's own first program, tests/init_arm64.S, in guest processes of this host: processes,
+      # threads, signals, memory, files, disks and the network, with the lines the Windows job
+      # asks for. A step that fails does not keep the next from saying what it finds.
+      - name: Ask the kernel to power off
+        id: off
+        if: ${{ !cancelled() && steps.programs.outcome == 'success' }}
+        working-directory: dsx
+        run: |
+          cargo build -q -p dsx-process --example echo
+          bash ../.github/scripts/kernel/linux-guest.sh off "$DSX_KERNEL_OUT"
+
+      - name: Run the kernel's first program in a guest process
+        id: first
+        if: ${{ !cancelled() && steps.programs.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh first "$DSX_KERNEL_OUT"
+
+      - name: End the kernel at once after a sync, and start it again
+        if: ${{ !cancelled() && steps.first.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh ended "$DSX_KERNEL_OUT"
+
+      - name: Run the kernel's first program in the host's container
+        if: ${{ !cancelled() && steps.first.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh inside "$DSX_KERNEL_OUT"
 
       - name: Drop what the cache does not need
         if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
