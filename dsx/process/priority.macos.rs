@@ -32,6 +32,24 @@ pub(crate) fn own(level: Level) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// Whether another process put `pid` in the background, as the host says of that process.
+    ///
+    /// `getpriority(PRIO_DARWIN_PROCESS, pid)` does not say it: the host answers with the
+    /// background of the process that asks, whichever it is asked about
+    /// (`get_background_proc` in xnu's `bsd/kern/kern_resource.c`, which reads `current_task()`).
+    fn behind(pid: libc::pid_t) -> bool {
+        /// `PROC_FLAG_EXT_DARWINBG`, which only the host's private header names.
+        const PUT_BEHIND: u32 = 0x10000;
+        // SAFETY: zeros are a valid record, which the call fills.
+        let mut about: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let len = std::mem::size_of_val(&about) as libc::c_int;
+        let room = std::ptr::from_mut(&mut about).cast();
+        // SAFETY: the record is this frame's own and as long as `len` says.
+        let filled = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, room, len) };
+        assert_eq!(filled, len, "{}", Error::last_os_error());
+        about.pbi_flags & PUT_BEHIND != 0
+    }
+
     #[test]
     fn fr44_a_process_of_the_host_goes_behind_the_others_and_comes_back() {
         let mut child = std::process::Command::new("sleep")
@@ -39,16 +57,13 @@ mod tests {
             .spawn()
             .unwrap();
         let pid = child.id() as libc::pid_t;
-        // SAFETY: a plain call.
-        let background =
-            || unsafe { libc::getpriority(libc::PRIO_DARWIN_PROCESS, pid as libc::id_t) };
-        let mut seen = vec![background()];
+        let mut seen = vec![behind(pid)];
         for level in [Level::Low, Level::Lowest, Level::Usual, Level::Raised] {
             give(pid, level).unwrap();
-            seen.push(background());
+            seen.push(behind(pid));
         }
         child.kill().unwrap();
         child.wait().unwrap();
-        assert_eq!(seen, [0, 1, 1, 0, 0]);
+        assert_eq!(seen, [false, true, true, false, false]);
     }
 }
