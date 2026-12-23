@@ -142,6 +142,7 @@ if (-not $console) {
         ForEach-Object { Get-Content -Raw -LiteralPath $_ }) -join "`n"
     $required = [ordered]@{
         'androidboot.fstab_suffix=dsa_hosted' = 'the boot did not name the mount table without swap (fstab.dsa_hosted)'
+        'dsa_su: su guard ready' = 'the kernel started without the su guard, so every app finds su'
         'Returning avb_handle with status: Success' = 'first stage init did not open verified boot with the host''s vbmeta digest'
     }
     foreach ($line in $required.Keys) {
@@ -154,6 +155,7 @@ if (-not $console) {
         'Failed to create bow device'           = 'the kernel has no dm-bow, so /data cannot keep a checkpoint'
         'Failed to add bow target'              = 'the kernel has no dm-bow, so /data cannot keep a checkpoint'
         'failed to create temporary tombstone'  = 'a program that hung or crashed left no trace, as /data refused the file'
+        "Unable to write to file '/sys/kernel/security/dsa_su/control'" = 'the su guard was not told where su is, so every app finds it'
         'controller cpuset is not found'        = 'the cpuset controller Android mounts is missing'
         'swapon_all'                            = 'init started a swap on the kernel process'
         'zram0'                                 = 'init touched zram on the kernel process'
