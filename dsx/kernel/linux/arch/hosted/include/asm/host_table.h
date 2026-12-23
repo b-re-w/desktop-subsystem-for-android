@@ -282,6 +282,12 @@ struct hosted_host {
 	 */
 	long (*file_clear)(unsigned long open, unsigned long at, unsigned long length);
 	/*
+	 * Keeps room on the host's disk for what an open file has none for in the `length` bytes from
+	 * byte `at` on, which are within the file. What it holds there is as before, and nobody
+	 * else may write there meanwhile.
+	 */
+	long (*file_fill)(unsigned long open, unsigned long at, unsigned long length);
+	/*
 	 * Nanoseconds since 1970 began, in UTC, by the clock the host shows its user, or 0 when
 	 * that is set before then. Unlike `clock` it moves when the host's clock is set.
 	 */

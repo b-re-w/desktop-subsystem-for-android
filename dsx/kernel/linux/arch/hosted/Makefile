@@ -85,6 +85,12 @@ LDFLAGS_vmlinux += --wrap=si_meminfo --wrap=si_mem_available
 ifdef CONFIG_HOSTED_DISK
 # Files there may have pages in common, which the kernel is told as it maps one, in the same file.
 LDFLAGS_vmlinux += --wrap=dax_copy_to_iter --wrap=iomap_iter
+# An ext4 on a disk whose file has holes has the host's room for what it changes before its journal
+# says so, and for the journal itself, in fs/room.c.
+ifdef CONFIG_EXT4_FS
+LDFLAGS_vmlinux += --wrap=jbd2_journal_get_write_access --wrap=jbd2_journal_get_create_access \
+		   --wrap=jbd2_journal_load
+endif
 
 # An ext4 or an EROFS in a file on such a disk or of /data, mounted through a loop device or, an
 # EROFS, from the file itself, uses the host's own pages of that file, in fs/loop.c.

@@ -21,6 +21,8 @@
  * what is written goes to the host's file, and has reached the host's disk when a flush returns.
  * What hosted_disk_grows=<name> names of these grows while it is used, with its last part, when the
  * host's volume is larger than it is (hosted_disk_grow()).
+ * Its file has holes, and the host's volume may have no room for them when they are written, so the
+ * file systems on such a disk are kept whole on a volume that is full (room.c).
  * What the guest says it has no use for any more (a discard) is zeros then, and takes no room on
  * the host's disk. Its file is read and written past the host's cache, in whole pages, so what
  * the kernel's cache has of it is in memory once.
@@ -58,6 +60,7 @@
 #include "grow.h"
 #include "pieces.h"
 #include "places.h"
+#include "room.h"
 
 struct disk {
 	/* The host's number for the open file. */
@@ -66,8 +69,8 @@ struct disk {
 	struct pieces pieces;
 	/* The keys of every page (data, tweaks), NULL for a disk the host has no key for. */
 	struct crypto_aes_ctx *cipher;
-	/* Whether it grows with the host's volume. */
-	bool grows;
+	/* The room its file has on the host's volume, for a disk that grows with that, or NULL. */
+	struct room *room;
 	/* The block device's name, for what the kernel's log says of it. */
 	char name[DISK_NAME_LEN];
 };
@@ -180,14 +183,25 @@ static int disk_crypt(struct disk *disk, char *bytes, unsigned long at, unsigned
 static int disk_move(struct disk *disk, char *bytes, unsigned long at, unsigned long length,
 		     bool write)
 {
+	unsigned long done = 0;
 	long moved;
 
-	if (write)
-		moved = hosted_host->file_write(disk->open, at, bytes, length);
-	else
-		moved = hosted_host->file_read(disk->open, at, bytes, length);
-	if (moved == length)
+	do {
+		if (write)
+			moved = hosted_host->file_write(disk->open, at + done, bytes + done,
+							length - done);
+		else
+			moved = hosted_host->file_read(disk->open, at + done, bytes + done,
+						       length - done);
+		/* The host's volume was full after some of it: the next call says so. */
+		if (moved > 0)
+			done += round_down(moved, PAGE_SIZE);
+	} while (write && moved >= (long)PAGE_SIZE && done < length);
+	if (done == length)
 		return 0;
+	/* The user's disk waits until there is room (room.c), and another's user hears of it. */
+	if (write && (moved >= 0 || moved == -ENOSPC || moved == -EDQUOT))
+		return -ENOSPC;
 	/* The bio fails as a whole: no part of it is taken as read or written. */
 	pr_err_ratelimited("%s: %s %lu bytes at byte %lu of its file moved %ld\n", disk->name,
 			   write ? "writing" : "reading", length, at, moved);
@@ -334,6 +348,37 @@ static int disk_change(struct disk *disk, struct bio *bio)
 				       bio->bi_iter.bi_size);
 }
 
+/*
+ * Does what `bio` asks of a disk whose room is looked after. The file systems of such a disk were
+ * told that what they write is kept, so a write that finds the host's volume full is not failed: it
+ * takes of the room set aside, and waits when that is gone.
+ */
+static int disk_change_kept(struct disk *disk, struct bio *bio)
+{
+	u64 at = bio->bi_iter.bi_sector << SECTOR_SHIFT, length = bio->bi_iter.bi_size;
+	unsigned int freed;
+	int error;
+
+	if (bio_op(bio) == REQ_OP_DISCARD) {
+		error = disk_change(disk, bio);
+		room_gone(disk->room, at, length);
+		room_again(disk->room);
+		return error;
+	}
+	for (;;) {
+		freed = room_freed(disk->room);
+		room_write_begin(disk->room);
+		error = disk_change(disk, bio);
+		room_write_end(disk->room);
+		if (error != -ENOSPC)
+			break;
+		room_wait(disk->room, freed);
+	}
+	if (bio_op(bio) == REQ_OP_WRITE_ZEROES)
+		room_gone(disk->room, at, length);
+	return error;
+}
+
 static void disk_submit(struct bio *bio)
 {
 	struct disk *disk = bio->bi_bdev->bd_disk->private_data;
@@ -350,7 +395,7 @@ static void disk_submit(struct bio *bio)
 		if (bio->bi_opf & REQ_PREFLUSH)
 			error = hosted_host->file_sync(disk->open);
 		if (!error)
-			error = disk_change(disk, bio);
+			error = disk->room ? disk_change_kept(disk, bio) : disk_change(disk, bio);
 		if (!error && (bio->bi_opf & REQ_FUA))
 			error = hosted_host->file_sync(disk->open);
 		break;
@@ -366,6 +411,13 @@ static const struct block_device_operations disk_operations = {
 	.submit_bio	= disk_submit,
 };
 
+struct room *hosted_disk_room(struct block_device *bdev)
+{
+	struct disk *disk = bdev->bd_disk->private_data;
+
+	return bdev->bd_disk->fops == &disk_operations ? disk->room : NULL;
+}
+
 int hosted_disk_grow(struct block_device *bdev, u64 bytes)
 {
 	struct gendisk *gendisk = bdev->bd_disk;
@@ -375,7 +427,7 @@ int hosted_disk_grow(struct block_device *bdev, u64 bytes)
 	bool grew = false;
 	int error = 0;
 
-	if (gendisk->fops != &disk_operations || !disk->grows)
+	if (!hosted_disk_room(bdev))
 		return -ENODEV;
 	mutex_lock(&growing);
 	now = get_capacity(gendisk);
@@ -444,7 +496,6 @@ static int __init disk_add(struct device *parent, const char *name, const char *
 	if (!disk)
 		return -ENOMEM;
 	strscpy(disk->name, name, DISK_NAME_LEN);
-	disk->grows = grows;
 	error = file_find(path,
 			  writable ? HOSTED_READ | HOSTED_WRITE | HOSTED_DIRECT : HOSTED_READ, &about,
 			  &disk->open);
@@ -466,6 +517,14 @@ static int __init disk_add(struct device *parent, const char *name, const char *
 		limits.max_write_zeroes_sectors = UINT_MAX >> SECTOR_SHIFT;
 		/* A file system need not tell of less: a host may keep the room of it. */
 		limits.discard_granularity = SZ_64K;
+		if (grows) {
+			disk->room = room_start(disk->name, path, disk->open);
+			if (IS_ERR(disk->room)) {
+				error = PTR_ERR(disk->room);
+				disk->room = NULL;
+				goto close;
+			}
+		}
 	} else if (places_exist()) {
 		dax = alloc_dax(disk, &disk_dax_operations);
 		if (IS_ERR(dax)) {
@@ -503,6 +562,7 @@ undax:
 		put_dax(dax);
 	}
 close:
+	room_end(disk->room);
 	kfree_sensitive(disk->cipher);
 	hosted_host->file_close(disk->open);
 free:
@@ -542,7 +602,7 @@ static int __init writable_ask(char *text)
 }
 __setup("hosted_disk_writable=", writable_ask);
 
-/* The writable disk that grows with the host's volume. */
+/* The writable disk that grows with the host's volume, and whose room there is looked after. */
 static char *grows __initdata;
 
 static int __init grows_ask(char *text)

@@ -466,6 +466,50 @@ fn nfr9_bytes_that_are_cleared_take_no_room_on_the_disk() {
 }
 
 #[test]
+fn nfr9_the_holes_of_a_file_are_given_room_and_the_rest_stays() {
+    const LONG: u64 = 4 << 20;
+    const PAGE: usize = 4096;
+    let scratch = Scratch::new("fill");
+    let folders = scratch.folders();
+    let (open, _) = folders.open(0, b"/word.txt", READ | WRITE).unwrap();
+    folders.resize(open, LONG).unwrap();
+    // The file may have holes from here on, and is one but for a page in its middle.
+    folders.clear(open, 0, LONG).unwrap();
+    assert_eq!(folders.write(open, LONG / 2, &[7; PAGE]), Ok(PAGE));
+    folders.sync(open).unwrap();
+    let path = scratch.0.join("shared/word.txt");
+    assert!(on_disk(&path) <= 256 << 10, "{}", on_disk(&path));
+    folders.close(open);
+    // As the kernel has the file of a disk open: past the host's cache.
+    let (open, _) = folders
+        .open(0, b"/word.txt", READ | WRITE | DIRECT)
+        .unwrap();
+    folders.fill(open, 1 << 20, 2 << 20).unwrap();
+    folders.sync(open).unwrap();
+    let kept = on_disk(&path);
+    assert!((2 << 20..3 << 20).contains(&kept), "{kept} bytes");
+    folders.fill(open, 0, LONG).unwrap();
+    folders.fill(open, 0, LONG).unwrap();
+    folders.sync(open).unwrap();
+    assert!(on_disk(&path) >= LONG, "{}", on_disk(&path));
+    folders.close(open);
+    let (open, about) = folders.open(0, b"/word.txt", READ).unwrap();
+    assert_eq!(about.size, LONG);
+    let mut bytes = vec![1; LONG as usize];
+    assert_eq!(folders.read(open, 0, &mut bytes), Ok(LONG as usize));
+    let middle = LONG as usize / 2;
+    let is_as_it_was = |(at, byte): (usize, &u8)| {
+        *byte
+            == if (middle..middle + PAGE).contains(&at) {
+                7
+            } else {
+                0
+            }
+    };
+    assert!(bytes.iter().enumerate().all(is_as_it_was));
+}
+
+#[test]
 fn fr51_a_file_opened_direct_goes_past_the_host_cache() {
     const PAGE: usize = 4096;
     let scratch = Scratch::new("direct");

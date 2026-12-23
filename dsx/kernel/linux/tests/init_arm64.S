@@ -185,6 +185,10 @@
  * cipher text. A file it removes leaves its host's file, empty, for the next file of the
  * number. tests/disk.sh makes the disk; a kernel that was given none passes over the check.
  *
+ * Given the word "full" by the kernel's command line, it is on a host's volume that is full, and
+ * ends with the thirty-ninth check, with status 8: it makes folders until it is told that there is
+ * no room, takes each away again, and has all of it written to the disk.
+ *
  * Then it checks that the kernel's own code takes interrupts: 40. two threads on two processors
  * each have the kernel make the other pass a barrier, again and again, at the same time, so that
  * each waits in the kernel for the other while the other asks it for the same. Without a second
@@ -690,6 +694,9 @@
 /* The thirty-ninth check: the disk of the guest's data, its ioctls, and what it writes. */
 #define META_DISK	0x10302		/* 259:2 */
 #define DATA_EEXIST	17
+#define DATA_ENOSPC	28
+/* More folders than what is set aside on the host's volume holds. */
+#define FULL_MOST	8192
 #define ADD_KEY		0xc0506617	/* FS_IOC_ADD_ENCRYPTION_KEY */
 #define SET_POLICY	0x800c6613	/* FS_IOC_SET_ENCRYPTION_POLICY */
 #define DATA_PLAIN	0x4e49414c50585344	/* "DSXPLAIN" */
@@ -799,6 +806,7 @@
 _start:
 	/* Run again by its own sixteenth check: there is nothing to do but to end. */
 	ldr	x9, [sp]
+	str_at	x9, word_count
 	cmp	x9, #2
 	b.ne	1f
 	ldr	x9, [sp, #16]
@@ -6507,6 +6515,10 @@ checks_38:
 	b.ne	data_failed
 	addr	x1, survived_line
 	ldr	x2, =(survived_line_end - survived_line)
+	/* On a host's volume that is full there is another check to do. */
+	ldr_at	x9, word_count
+	cmp	x9, #2
+	b.eq	data_full
 	b	3f
 2:	addr	x0, kept_path
 	DATA_STEP
@@ -6762,6 +6774,63 @@ checks_38:
 	call_kernel write
 data_done:
 	b	checks_40
+
+	/* The number in w22 of a folder, as four letters in its path, which x1 then is. */
+full_name:
+	addr	x9, full_number
+	mov	w10, w22
+	mov	x11, #3
+1:	and	w12, w10, #15
+	add	w12, w12, #'a'
+	strb	w12, [x9, x11]
+	lsr	w10, w10, #4
+	subs	x11, x11, #1
+	b.pl	1b
+	addr	x1, full_path
+	ret
+
+	/* What it synced earlier is there. Folders are made until there is no room for one. */
+data_full:
+	mov	x0, #1
+	DATA_STEP
+	call_kernel write
+	mov	w22, #0
+1:	bl	full_name
+	mov	x0, #AT_FDCWD
+	mov	x2, #0700
+	DATA_STEP
+	call_kernel mkdirat
+	cmn	x0, #DATA_ENOSPC
+	b.eq	2f
+	cbnz	x0, data_failed
+	add	w22, w22, #1
+	cmp	w22, #FULL_MOST
+	b.lo	1b
+	DATA_STEP
+	b	data_failed
+	/* The first ones had the room that was set aside. */
+2:	DATA_STEP
+	cbz	w22, data_failed
+	/* Each can be taken away on the full volume. */
+3:	sub	w22, w22, #1
+	bl	full_name
+	mov	x0, #AT_FDCWD		/* rmdir */
+	mov	x2, #0x200		/* AT_REMOVEDIR */
+	DATA_STEP
+	call_kernel unlinkat
+	cbnz	x0, data_failed
+	cbnz	w22, 3b
+	/* And the ext4 can write all it changed to its place. */
+	ldr_at	x0, data_fd
+	DATA_STEP
+	call_kernel syncfs
+	cbnz	x0, data_failed
+	mov	x0, #1
+	addr	x1, full_line
+	ldr	x2, =(full_line_end - full_line)
+	call_kernel write
+	mov	w19, #8
+	b	failed
 
 /*
  * The thirty-ninth check failed: it says at which line of this file, and what the call there
@@ -9910,6 +9979,16 @@ synced_line_end:
 survived_line:
 	.ascii	"init: what /data synced was there after the kernel ended\n"
 survived_line_end:
+full_line:
+	.ascii	"init: folders made on a full volume were removed and written\n"
+full_line_end:
+	.data
+/* A folder the full volume has room for, by its number in letters. */
+full_path:
+	.ascii	"/data/full-"
+full_number:
+	.asciz	"aaaa"
+	.section .rodata
 kept_none_line:
 	.ascii	"init: /data read 8 MiB and the kernel kept none of it\n"
 kept_none_line_end:
@@ -10527,6 +10606,10 @@ scan:
 /* The check that runs now, from the fortieth on, for what check_failed says. */
 check_now:
 	.skip	4
+	.balign	8
+/* How many words the program was started with. */
+word_count:
+	.skip	8
 	.balign	8
 /* The fiftieth check: what /proc/pressure/memory says. */
 pressure_room:

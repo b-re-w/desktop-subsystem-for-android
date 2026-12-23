@@ -269,6 +269,10 @@ value first_files_size u64
 /// the host's disk back. The file stays as long as it is. The host gives room back in
 /// pieces of its own size, 64 KiB at most.
 call file_clear(open: u64, at: u64, length: u64) -> i64
+/// Keeps room on the host's disk for what an open file has none for in the `length` bytes from
+/// byte `at` on, which are within the file. What it holds there is as before, and nobody
+/// else may write there meanwhile.
+call file_fill(open: u64, at: u64, length: u64) -> i64
 /// Nanoseconds since 1970 began, in UTC, by the clock the host shows its user, or 0 when
 /// that is set before then. Unlike `clock` it moves when the host's clock is set.
 call wall_clock() -> u64
