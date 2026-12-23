@@ -27,7 +27,7 @@
 
 use super::{live, word_op, Failure, FAILED};
 use crate::clock::HostClock;
-use crate::layout::{self, Layout, CLOCK, HEAP, PAGE, STACK};
+use crate::layout::{self, Layout, CLOCK, HEAP, NO_SEQUENCES, PAGE, STACK};
 use crate::Start;
 use dsx_memory::{AddressSpace, Changes, PoolFile, Room};
 use dsx_syscall::channel::Names;
@@ -373,14 +373,19 @@ fn free_outside(len: u64, avoid: (u64, u64)) -> std::result::Result<u64, Failure
 }
 
 /// The stack a new program starts with, as the host's kernel lays it out, ending at `top`: the
-/// count of arguments, the arguments, no environment, and the auxiliary vector. The bytes from
+/// count of arguments, the arguments, the environment, and the auxiliary vector. The bytes from
 /// the stack pointer to `top`, and the stack pointer.
-fn first_stack(top: u64, arguments: &[&[u8]], auxv: &[(u64, u64)]) -> (Vec<u8>, u64) {
+fn first_stack(
+    top: u64,
+    arguments: &[&[u8]],
+    environment: &[&[u8]],
+    auxv: &[(u64, u64)],
+) -> (Vec<u8>, u64) {
     let mut cursor = top;
     let mut strings = Vec::new();
-    for argument in arguments {
-        cursor -= argument.len() as u64 + 1;
-        strings.push((cursor, *argument));
+    for string in arguments.iter().chain(environment) {
+        cursor -= string.len() as u64 + 1;
+        strings.push((cursor, *string));
     }
     cursor -= 16;
     let random_at = cursor;
@@ -388,8 +393,11 @@ fn first_stack(top: u64, arguments: &[&[u8]], auxv: &[(u64, u64)]) -> (Vec<u8>, 
     // SAFETY: the buffer is this frame's, as many bytes as said.
     unsafe { libc::getrandom(random.as_mut_ptr().cast(), random.len(), 0) };
     let mut words: Vec<u64> = vec![arguments.len() as u64];
-    words.extend(strings.iter().map(|(at, _)| *at));
-    words.extend([0, 0]);
+    let (first, rest) = strings.split_at(arguments.len());
+    for part in [first, rest] {
+        words.extend(part.iter().map(|(at, _)| *at));
+        words.push(0);
+    }
     for &(key, value) in auxv {
         words.extend([key, value]);
     }
@@ -452,7 +460,11 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
         PLACED.as_bytes(),
         line.trim_end().as_bytes(),
     ];
-    let (first, rsp) = first_stack(stack_at + STACK, &arguments, &auxv);
+    // The copy's C library starts again, and hears the same.
+    let (name, value) = NO_SEQUENCES;
+    let setting = format!("{name}={value}");
+    let environment = [setting.as_bytes()];
+    let (first, rsp) = first_stack(stack_at + STACK, &arguments, &environment, &auxv);
 
     // The second plan, at the bottom of the copy's stack: everything outside the host's pages
     // is taken, but the copy's heap, which stays free.
@@ -1051,4 +1063,31 @@ extern "C" fn enter_thread(entered: *mut libc::c_void) -> *mut libc::c_void {
         After::Lost(why) => fail(why),
     }
     std::ptr::null_mut()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fr49_the_placed_program_finds_its_arguments_and_its_environment() {
+        const TOP_AT: u64 = 0x10_0000;
+        let (bytes, rsp) = first_stack(TOP_AT, &[b"host", b"line"], &[b"A=1"], &[(6, 4096)]);
+        let word =
+            |index: usize| u64::from_le_bytes(bytes[index * 8..index * 8 + 8].try_into().unwrap());
+        let string = |index: usize| {
+            let from = (word(index) - rsp) as usize;
+            let len = bytes[from..].iter().position(|&byte| byte == 0).unwrap();
+            &bytes[from..from + len]
+        };
+        assert_eq!(rsp + bytes.len() as u64, TOP_AT);
+        assert_eq!(rsp % 16, 0);
+        assert_eq!(word(0), 2);
+        assert_eq!(
+            (string(1), string(2), word(3)),
+            (&b"host"[..], &b"line"[..], 0)
+        );
+        assert_eq!((string(4), word(5)), (&b"A=1"[..], 0));
+        assert_eq!((word(6), word(7)), (6, 4096));
+    }
 }

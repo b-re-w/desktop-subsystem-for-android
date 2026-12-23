@@ -29,9 +29,29 @@ const STATUS: u8 = 7;
 /// Where the program is loaded in the guest.
 const BASE: u64 = 0x40_0000;
 
-/// A static x86_64 program that writes [`SAID`] to its output and ends with [`STATUS`].
+/// A static x86_64 program that waits, starts a thread that ends at once, waits again, writes
+/// [`SAID`] to its output and ends with [`STATUS`]. The kernel asks the host process's first
+/// thread for the new one after that had nothing to do for a while.
 fn program() -> Vec<u8> {
     let mut code = Vec::new();
+    // A tenth of a second, on the stack: sub rsp, 16; mov qword [rsp], 0; mov qword [rsp + 8], ns
+    code.extend([0x48, 0x83, 0xec, 0x10]);
+    code.extend([0x48, 0xc7, 0x04, 0x24, 0, 0, 0, 0]);
+    code.extend([0x48, 0xc7, 0x44, 0x24, 0x08]);
+    code.extend(100_000_000u32.to_le_bytes());
+    // nanosleep(rsp, 0)
+    let wait = [0xb8, 35, 0, 0, 0, 0x48, 0x89, 0xe7, 0x31, 0xf6, 0x0f, 0x05];
+    code.extend(wait);
+    // clone(CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD, 0, 0, 0, 0): the
+    // thread has its maker's stack pointer and uses no stack.
+    code.extend([0xb8, 56, 0, 0, 0, 0xbf]);
+    code.extend(0x1_0f00u32.to_le_bytes());
+    code.extend([0x31, 0xf6, 0x31, 0xd2, 0x45, 0x31, 0xd2, 0x45, 0x31, 0xc0]);
+    code.extend([0x0f, 0x05]);
+    // The new thread, which finds 0: exit(0). Its maker goes on past it.
+    code.extend([0x85, 0xc0, 0x75, 9]);
+    code.extend([0xb8, 60, 0, 0, 0, 0x31, 0xff, 0x0f, 0x05]);
+    code.extend(wait);
     // write(1, said, length)
     code.extend([0xb8, 1, 0, 0, 0]);
     code.extend([0xbf, 1, 0, 0, 0]);
