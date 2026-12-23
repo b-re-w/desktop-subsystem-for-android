@@ -502,6 +502,7 @@
 #define FUTEX_WAIT	0
 #define FUTEX_WAKE	1
 #define FUTEX_WAIT_BITSET 9
+#define FUTEX_REQUEUE	3
 #define FUTEX_WAKE_OP	5
 #define FUTEX_PRIVATE	128
 /* For FUTEX_WAKE_OP: add 1 to the word. */
@@ -1276,7 +1277,8 @@ checks_6:
 	 * processor, two at least, this one included. The first one started sleeps on the gate,
 	 * which holds 0 throughout, so only a wake that finds it asleep lets it on. All of them
 	 * add to the sum at once. The kernel clears a thread's id and wakes whoever waits for
-	 * that when the thread ends.
+	 * that when the thread ends. The first one started ends only once this one sleeps on its
+	 * id, so nothing but that wake lets this one on.
 	 */
 	addr	x0, gate
 	mov	x1, #(FUTEX_WAIT | FUTEX_PRIVATE)
@@ -1467,7 +1469,10 @@ child:
 	mov	w19, #CHILD_STATUS
 	b	failed
 
-/* A thread the tenth check started. The first one sleeps until it is woken. */
+/*
+ * A thread the tenth check started. The first one sleeps until it is woken, and ends once the
+ * program sleeps on its id.
+ */
 adder:
 	cmp	x23, #1
 	b.ne	1f
@@ -1479,7 +1484,25 @@ adder:
 	mov	w19, #114
 	cbnz	x0, failed
 1:	bl	adds
-	mov	x0, #0
+	cmp	x23, #1
+	b.ne	3f
+	/*
+	 * Moving who waits on the id to the same word moves nobody, and says how many they are.
+	 * It is not private, as the wait is, and wakes nobody.
+	 */
+2:	addr	x0, ids+4
+	mov	x1, #FUTEX_REQUEUE
+	mov	x2, #0
+	mov	x3, #1
+	mov	x4, x0
+	call_kernel futex
+	mov	w19, #118
+	cmp	x0, #0
+	b.lt	failed
+	b.ne	3f
+	call_kernel sched_yield		/* it does not sleep yet */
+	b	2b
+3:	mov	x0, #0
 	call_kernel exit
 	udf	#0
 

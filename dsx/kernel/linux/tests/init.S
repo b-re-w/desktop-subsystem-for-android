@@ -405,6 +405,7 @@
 #define FUTEX_WAIT	0
 #define FUTEX_WAKE	1
 #define FUTEX_WAIT_BITSET 9
+#define FUTEX_REQUEUE	3
 #define FUTEX_WAKE_OP	5
 #define FUTEX_PRIVATE	128
 /* For FUTEX_WAKE_OP: add 1 to the word. */
@@ -1089,7 +1090,8 @@ fault_after:
 	 * processor, two at least, this one included. The first one started sleeps on the gate,
 	 * which holds 0 throughout, so only a wake that finds it asleep lets it on. All of them
 	 * add to the sum at once. The kernel clears a thread's id and wakes whoever waits for
-	 * that when the thread ends.
+	 * that when the thread ends. The first one started ends only once this one sleeps on its
+	 * id, so nothing but that wake lets this one on.
 	 */
 	movl	$202, %eax		/* futex */
 	leaq	gate(%rip), %rdi
@@ -9115,7 +9117,11 @@ child:
 	movl	$CHILD_STATUS, %ebx
 	jmp	failed
 
-/* A thread the tenth check started. The first one sleeps until it is woken. */
+/*
+ * A thread the tenth check started. The first one sleeps until it is woken, and ends once the
+ * program sleeps on its id: moving who waits there to the same word moves nobody, and says how
+ * many they are.
+ */
 adder:
 	cmpq	$1, %r13
 	jne	1f
@@ -9129,7 +9135,23 @@ adder:
 	testq	%rax, %rax
 	jnz	failed
 1:	call	adds
-	movl	$60, %eax		/* exit */
+	cmpq	$1, %r13
+	jne	3f
+2:	movl	$202, %eax		/* futex */
+	leaq	ids + 4(%rip), %rdi
+	movl	$FUTEX_REQUEUE, %esi	/* not private, as the wait is */
+	xorl	%edx, %edx		/* wake nobody */
+	movl	$1, %r10d
+	movq	%rdi, %r8
+	syscall
+	movl	$118, %ebx
+	testq	%rax, %rax
+	js	failed
+	jnz	3f
+	movl	$24, %eax		/* sched_yield: it does not sleep yet */
+	syscall
+	jmp	2b
+3:	movl	$60, %eax		/* exit */
 	xorl	%edi, %edi
 	syscall
 	ud2
