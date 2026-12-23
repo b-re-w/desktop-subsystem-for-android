@@ -155,6 +155,7 @@ impl dsa_host_core::system_settings::UserLanguages for InKorean {
 
 #[test]
 fn fr30_a_start_reads_the_users_languages_and_goes_on_when_it_cannot() {
+    use dsa_host_core::addon_disk::AttachedAddons;
     use dsa_host_core::bootconfig::for_boot;
     use dsa_host_core::settings::MemorySettings;
     use dsa_host_core::system_settings::UserLanguages;
