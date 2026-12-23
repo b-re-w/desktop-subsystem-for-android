@@ -306,9 +306,10 @@ impl Offered {
     }
 
     /// Offers the folder at `path`, or every drive ([`super::EVERY_DRIVE`]), under the name the
-    /// guest mounts it by. A kernel that runs has it when this returns.
+    /// guest mounts it by. A kernel that runs has it when this returns. The folder itself is
+    /// looked at first when a file of it is asked for.
     pub fn add(&self, name: &str, path: &Path) -> Result<()> {
-        let own = Own::new(path)?;
+        let own = Own::unseen(path)?;
         let told = {
             let mut state = lock(&self.0);
             if state.shares.iter().any(|share| share.name == name) {

@@ -4,6 +4,7 @@
 
 use super::Carries;
 use dsx_files::folder::Passing;
+use dsx_kernel::links::{open_own, Keeper};
 use dsx_transport::stream::{
     accept_when_ready, shut_down_both_ways, FramedConnection, RawStreamConnection, Readiness,
     StreamSocket,
@@ -202,7 +203,10 @@ pub fn connect(place: &str) -> io::Result<Box<dyn Connection>> {
     Ok(Box::new(FramedConnection::new(Socket(stream))))
 }
 
-/// [`connect`], for a connection that brings open files.
-pub fn connect_passing(place: &str) -> io::Result<Passing> {
-    of_this_user(UnixStream::connect(place)?).map(Passing::new)
+/// [`connect`], for a connection that brings open files, to a program that is `keeper`'s.
+pub fn connect_passing(place: &str, keeper: Keeper) -> io::Result<Passing> {
+    let stream = UnixStream::from(open_own(place, keeper)?);
+    // It is opened as the guest's connections are, which nothing waits in.
+    stream.set_nonblocking(false)?;
+    Ok(Passing::new(stream))
 }

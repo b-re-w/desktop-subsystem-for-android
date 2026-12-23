@@ -1,9 +1,9 @@
 //! The kernel's process: enters the kernel in a file and runs the guest's processes.
 //!
 //! `<kernel program> [--inside <container>] [--guest-program <path>] [--folder <name>=<path>]...
-//! [--offered <place>] [--link <name>=<place>]... [--service-link <name>=<place>]...
-//! [--link-memory <name>=<read|write>]... [--memory <MiB>] [--power-button]
-//! [--first-files <archive>] [<the devices' names>]... [--disk-key <disk>]...
+//! [--offered <place> | --service-offered <place>] [--link <name>=<place>]...
+//! [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... [--memory <MiB>]
+//! [--power-button] [--first-files <archive>] [<the devices' names>]... [--disk-key <disk>]...
 //! <kernel image> [command line]`. The process ends with the code the kernel halted with, or
 //! with 3 when its code faulted, after saying where. Each subsystem ships this program under its
 //! own name ([`crate::programs::kernel`]).
@@ -19,7 +19,8 @@
 //! `--offered` is where a program of the user's answers that offers more folders, which come and
 //! go while the kernel runs (`dsx_files::folder::Offered`): that program opens their files, so a
 //! container is let into none of them, and one that is taken away is closed at once. The guest
-//! mounts them by their names as the others.
+//! mounts them by their names as the others. With `--service-offered` it is the host's own service
+//! that answers there, as with `--service-link`.
 //!
 //! `--link` gives the guest a program of the host to connect to by that name: the one that
 //! answers at that place (a named pipe on Windows, a Unix socket on Linux). The place has to
@@ -87,8 +88,8 @@ pub struct Command {
     pub guest_program: Option<PathBuf>,
     /// The host's folders the kernel mounts, by name.
     pub folders: Vec<(String, PathBuf)>,
-    /// Where the host's program that offers more folders answers.
-    pub offered: Option<String>,
+    /// Where the host's program that offers more folders answers, and who runs it.
+    pub offered: Option<(String, Keeper)>,
     /// The host's programs the guest connects to.
     pub links: Vec<Program>,
     /// The kernel's memory, in MiB.
@@ -147,10 +148,16 @@ impl Command {
                 Some("--first-files") => arguments
                     .next()
                     .map(|file| command.first_files = Some(file)),
-                Some("--offered") => arguments
+                Some(kind @ ("--offered" | "--service-offered")) => arguments
                     .next()
                     .and_then(|place| place.into_string().ok())
-                    .map(|place| command.offered = Some(place)),
+                    .map(|place| {
+                        let keeper = match kind {
+                            "--service-offered" => Keeper::Service,
+                            _ => Keeper::User,
+                        };
+                        command.offered = Some((place, keeper))
+                    }),
                 Some("--disk-key") => arguments
                     .next()
                     .and_then(|name| name.into_string().ok())
@@ -230,7 +237,8 @@ impl Command {
 pub fn usage(name: &str) -> String {
     format!(
         "usage: {name} [--inside <container>] [--guest-program <path>] \
-         [--folder <name>=<path>]... [--offered <place>] [--link <name>=<place>]... \
+         [--folder <name>=<path>]... [--offered <place> | --service-offered <place>] \
+         [--link <name>=<place>]... \
          [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... \
          [--memory <MiB>] [--power-button] \
          [--first-files <archive>] {} [--disk-key <disk>]... <kernel image> [command line]",
@@ -248,8 +256,8 @@ struct Reaches<'a> {
     devices: Option<&'a Path>,
     /// Where the host's program that says which app each output plays answers.
     app_audio: Option<&'a str>,
-    /// Where the host's program that offers folders answers.
-    offered: Option<&'a str>,
+    /// Where the host's program that offers folders answers, and who runs it.
+    offered: Option<(&'a str, Keeper)>,
 }
 
 fn inside(
@@ -298,7 +306,7 @@ fn inside(
     }
     let folders: Vec<_> = programs.clone().chain(shared_paths.clone()).collect();
     let places: Vec<&str> = (links.iter().map(|link| link.place.as_str()))
-        .chain(offered)
+        .chain(offered.map(|(place, _)| place))
         .chain(app_audio)
         .collect();
     let container = Container::open(name)?;
@@ -322,8 +330,12 @@ fn inside(
             arguments.push(format!("{}={}", program.name, access.name()));
         }
     }
-    if let Some(place) = offered {
-        arguments.extend(["--offered".to_owned(), place.to_owned()]);
+    if let Some((place, keeper)) = offered {
+        let option = match keeper {
+            Keeper::User => "--offered",
+            Keeper::Service => "--service-offered",
+        };
+        arguments.extend([option.to_owned(), place.to_owned()]);
     }
     if let Some(files) = &first_files {
         arguments.push("--first-files".to_owned());
@@ -439,7 +451,7 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
                 first_files: first_files.as_deref().map(Path::new),
                 devices: host::read_by_devices(&names),
                 app_audio: names.app_audio.as_deref(),
-                offered: offered.as_deref(),
+                offered: (offered.as_ref()).map(|(place, keeper)| (place.as_str(), *keeper)),
             },
             path.as_ref(),
             &rest,
@@ -490,8 +502,9 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         // As many processors as the host has, in all its groups, each a thread of this process.
         processors: dsx_kernel::processors::count(),
         folders,
-        offered: offered
-            .map(|place| Connect::new(move || crate::link_listener::connect_passing(&place))),
+        offered: offered.map(|(place, keeper)| {
+            Connect::new(move || crate::link_listener::connect_passing(&place, keeper))
+        }),
         links,
         served: devices.served(),
         own_addresses: host::own_addresses(),

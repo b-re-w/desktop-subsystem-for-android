@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use dsx_files::file_share::ninep::errno;
 use dsx_files::folder::{Connect, Folders, Offered, EVERY_DRIVE, FILE, FOLDER, READ, WRITE};
-use dsx_process::link_listener::{connect_passing, Carries, LinkListener};
+use dsx_process::link_listener::{connect_passing, Carries, Keeper, LinkListener};
 
 struct Scratch(PathBuf);
 
@@ -47,7 +47,7 @@ fn followed(offered: &Arc<Offered>, scratch: &Scratch) -> Folders {
     });
     let folders = Folders::new(&[]).unwrap();
     folders
-        .follow(Connect::new(move || connect_passing(&place)))
+        .follow(Connect::new(move || connect_passing(&place, Keeper::User)))
         .unwrap();
     folders
 }

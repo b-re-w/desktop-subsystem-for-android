@@ -236,23 +236,30 @@ struct Parent {
 impl Own {
     /// `path` is a folder's, or [`EVERY_DRIVE`].
     fn new(path: &Path) -> io::Result<Own> {
+        let own = Own::unseen(path)?;
+        if let Own::Folder(path, known) = &own {
+            match Place::new(path.clone(), 0) {
+                Ok(place) => {
+                    let _ = known.set(place);
+                }
+                Err(why)
+                    if matches!(
+                        why.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                    ) => {}
+                Err(why) => return Err(why),
+            }
+        }
+        Ok(own)
+    }
+
+    /// As [`Own::new`], for a folder that nobody looks at before a file of it is asked for: only
+    /// who asks waits for a disk that does not answer.
+    fn unseen(path: &Path) -> io::Result<Own> {
         if path.as_os_str() == EVERY_DRIVE {
             return Ok(Own::Drives);
         }
-        let path = std::path::absolute(path)?;
-        let known = OnceLock::new();
-        match Place::new(path.clone(), 0) {
-            Ok(place) => {
-                let _ = known.set(place);
-            }
-            Err(why)
-                if matches!(
-                    why.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-                ) => {}
-            Err(why) => return Err(why),
-        }
-        Ok(Own::Folder(path, known))
+        Ok(Own::Folder(std::path::absolute(path)?, OnceLock::new()))
     }
 
     /// Where `path` is on the host. `None` for the folder that has the drives.

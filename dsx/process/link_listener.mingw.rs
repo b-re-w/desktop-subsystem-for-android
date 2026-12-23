@@ -232,8 +232,8 @@ pub fn connect(place: &str) -> io::Result<Box<dyn Connection>> {
     Ok(Box::new(FramedConnection::new(ServicePipe::served(pipe)?)))
 }
 
-/// [`connect`], for a connection that brings open files.
-pub fn connect_passing(place: &str) -> io::Result<Passing> {
-    let pipe = open_own(place, Keeper::User)?;
+/// [`connect`], for a connection that brings open files, to a program that is `keeper`'s.
+pub fn connect_passing(place: &str, keeper: Keeper) -> io::Result<Passing> {
+    let pipe = open_own(place, keeper)?;
     Ok(Passing::connected(ServicePipe::served(pipe)?))
 }

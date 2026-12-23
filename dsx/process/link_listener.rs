@@ -18,6 +18,7 @@ mod host;
 #[path = "link_listener.posix.rs"]
 mod host;
 
+pub use dsx_kernel::links::Keeper;
 pub use host::{connect, connect_passing, LinkListener};
 
 /// What a connection to the place carries.

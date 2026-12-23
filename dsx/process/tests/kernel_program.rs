@@ -5,6 +5,7 @@
     all(target_os = "linux", target_arch = "x86_64")
 ))]
 
+use dsx_kernel::links::Keeper;
 use dsx_process::programs::{usage, Command, Kernel};
 use std::ffi::OsString;
 use std::path::Path;
@@ -48,6 +49,21 @@ fn fr48_a_relative_guest_program_is_taken_from_where_the_kernel_was_started() {
     let path = command.guest_program.unwrap();
     assert!(path.is_absolute(), "{}", path.display());
     assert_eq!(path, std::env::current_dir().unwrap().join("sub-process"));
+}
+
+#[test]
+fn fr29_the_kernel_is_told_who_offers_the_folders() {
+    for (option, keeper) in [
+        ("--offered", Keeper::User),
+        ("--service-offered", Keeper::Service),
+    ] {
+        let command = Command::parse(given(&[option, "place", "vmlinux"])).unwrap();
+        assert_eq!(command.offered, Some(("place".to_owned(), keeper)));
+    }
+    assert!(Command::parse(given(&["vmlinux"]))
+        .unwrap()
+        .offered
+        .is_none());
 }
 
 #[test]
