@@ -47,7 +47,9 @@ jobs:
       - name: Build and translate the programs
         run: bash .github/scripts/wasm/build-measure.sh arm64 out
 
+      # What was built goes on even when a program could not be: missing.arm64.txt says which.
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: wasm-arm64-programs
           path: out
@@ -56,6 +58,9 @@ jobs:
   measure:
     name: Measure in the browsers
     needs: arm64
+    # A way that is missing does not keep the others from being measured. It still fails the run,
+    # by the job or the step it is missing from.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -67,14 +72,17 @@ jobs:
           path: out
 
       - name: Install the tools
+        if: ${{ !cancelled() }}
         run: |
           bash .github/scripts/ci/apt-update.sh -q
           sudo apt-get install -y -q clang libc6-dev
 
       - name: Build the programs
+        if: ${{ !cancelled() }}
         run: bash .github/scripts/wasm/build-measure.sh x64 out
 
       - name: Fetch unkernel
+        if: ${{ !cancelled() }}
         run: |
           mkdir -p .scratch/wasm-measure/unkernel
           cd .scratch/wasm-measure
@@ -84,6 +92,7 @@ jobs:
           tar -xzf unkernel.tgz -C unkernel --strip-components=1
 
       - name: Measure
+        if: ${{ !cancelled() }}
         run: |
           node dsx/process/tests/wasm/measure.mjs --out out \
             --unkernel .scratch/wasm-measure/unkernel --results wasm-measurements.json
@@ -96,5 +105,6 @@ jobs:
             wasm-measurements.json
             out/*.checked.txt
             out/native.arm64.txt
+            out/missing.*.txt
           if-no-files-found: warn
           retention-days: 30
