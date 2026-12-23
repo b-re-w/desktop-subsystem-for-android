@@ -96,6 +96,8 @@ fi
 # there while another is still writing it.
 # When the process has started over with a new connection, a stream of the older one takes no
 # sequence number of the new count, its connection is hung up, and an object it gave is lost.
+# A thread that has no connection, or one to a renderer that does not know the process, reports a
+# lost device.
 for patch in "$patch_dir"/guest/mesa/*.patch; do
     git -C "$mesa_dir" apply --recount --check "$patch"
     git -C "$mesa_dir" apply --recount "$patch"

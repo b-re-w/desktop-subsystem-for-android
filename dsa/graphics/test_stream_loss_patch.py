@@ -11,6 +11,8 @@ MESA_PATCH = next((HERE / "patches/guest/mesa").glob("0001-*.patch"))
 GFXSTREAM_PATCH = next((HERE / "patches/guest/gfxstream").glob("0001-*.patch"))
 GENERATION_PATCH = next((HERE / "patches/guest/mesa").glob("0025-*.patch"))
 HANG_UP_PATCH = next((HERE / "patches/guest/gfxstream").glob("0004-*.patch"))
+NO_CONNECTION_PATCH = next((HERE / "patches/guest/mesa").glob("0027-*.patch"))
+NEXT_RENDERER_PATCH = next((HERE / "patches/guest/gfxstream").glob("0005-*.patch"))
 FETCH = HERE / "fetch.sh"
 HEADER = HERE / "include/dsa_lost_stream.h"
 
@@ -132,6 +134,35 @@ class StreamLossPatchTests(unittest.TestCase):
         added, _ = file_hunks(HANG_UP_PATCH, "guest/OpenglSystemCommon/HvSocketStream.cpp")
         self.assertIn("        open_.closing();", added)
         self.assertIn("    open_.connected(fd_);", added)
+
+    def test_nfr5_a_thread_without_a_connection_gets_an_encoder_that_reports_the_lost_device(self):
+        added, removed = file_hunks(NO_CONNECTION_PATCH, "src/gfxstream/guest/vulkan/gfxstream_vk_device.cpp")
+        text = "\n".join(added)
+        # The null connection is replaced before anything follows it, and no path gives null.
+        self.assertLess(text.index("    if (!mgr) {\n        mgr = GfxStreamConnectionManager::threadLocalWithoutStream("),
+                        text.index("mgr->getEncoder(GFXSTREAM_CONNECTION_VULKAN);"))
+        self.assertEqual(len([l for l in removed if l.strip() == "return nullptr;"]), 2)
+        self.assertIn("        generation = dsa::kNoGeneration;", added)
+        self.assertIn("    if (!dsa::mayConnect(now, sLastReconnectAttempt)) {", added)
+        # The encoder does without a stream.
+        added, _ = file_hunks(NO_CONNECTION_PATCH, "src/gfxstream/guest/vulkan_enc/VulkanStreamGuest.cpp")
+        self.assertIn("    if (mStream) mStream->incRef();", added)
+        self.assertIn("bool VulkanStreamGuest::decStreamRef() { return mStream && mStream->decRef(); }", added)
+
+    def test_nfr5_a_process_the_renderer_does_not_know_says_no_number_to_it(self):
+        # The next renderer gives the last one's process numbers out again. A new thread's
+        # connection reaches it with the process still registered with the last one.
+        added, _ = file_hunks(NEXT_RENDERER_PATCH, "guest/renderControl_enc/GfxStreamRenderControl.cpp")
+        self.assertEqual(added.count("        if (!processRegistered(mgr)) {"), 2)
+        text = NEXT_RENDERER_PATCH.read_text(encoding="utf-8")
+        asked = text.index("rcEnc->queryVersion();")
+        looked = text.index("+        if (!processRegistered(mgr)) {", asked)
+        self.assertLess(looked, text.index("rcEnc->rcSetPuid(rcEnc, puid);"))
+        # An instance-level call finds it at once and starts over.
+        added, _ = file_hunks(NO_CONNECTION_PATCH, "src/gfxstream/guest/vulkan/gfxstream_vk_device.cpp")
+        text = "\n".join(added)
+        self.assertLess(text.index("const uint32_t generation = dsa::StreamGenerations::current();"),
+                        text.index("if (renderControlProcessEnded()) {"))
 
     def test_nfr5_fetch_applies_the_guest_patches_after_the_ones_they_build_on(self):
         script = FETCH.read_text(encoding="utf-8")
