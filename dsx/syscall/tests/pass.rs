@@ -90,6 +90,24 @@ fn fr49_a_call_the_list_does_not_name_reaches_the_guest_kernel() {
 }
 
 #[test]
+fn fr49_a_barrier_passes_and_what_registers_a_process_for_one_does_not() {
+    const MEMBARRIER: u64 = 324;
+    let list = List::first();
+    let mut table = Table::new();
+    let table = table.view();
+    // To ask what there is, the barriers, and to ask what is registered.
+    for command in [0, 1, 1 << 1, 1 << 3, 1 << 5, 1 << 7, 1 << 9] {
+        let decision = decide(&list, &table, MEMBARRIER, &[command]);
+        assert_eq!(decision, Decision::Host, "{command}");
+    }
+    // The guest's kernel keeps these for the processes this one makes.
+    for command in [1 << 2, 1 << 4, 1 << 6, 1 << 8] {
+        let decision = decide(&list, &table, MEMBARRIER, &[command]);
+        assert_eq!(decision, Decision::Guest, "{command}");
+    }
+}
+
+#[test]
 fn fr49_a_descriptor_passes_only_with_the_right_the_guest_kernel_gave() {
     let list = List::first();
     let mut table = Table::new();

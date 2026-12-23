@@ -29,9 +29,12 @@
  * too. A call on a futex that came here goes on in the host's queues all the same, so that one
  * queue holds all who wait (pass_here.c).
  * The descriptor table is the process's, and the futex queues, the monotonic clock and
- * the scheduler are the host's, so no fact has two owners.
+ * the scheduler are the host's, so no fact has two owners. Barriers (membarrier) are the host's
+ * as well; what a process registered itself with for them is kept here for the processes it
+ * makes, which the host cannot know (hosted_pass_barrier).
  */
 
+#include <linux/bitops.h>
 #include <linux/cred.h>
 #include <linux/fdtable.h>
 #include <linux/file.h>
@@ -54,6 +57,7 @@
 #include <linux/uaccess.h>
 #include <linux/xarray.h>
 #include <uapi/linux/filter.h>
+#include <uapi/linux/membarrier.h>
 #include <uapi/linux/prctl.h>
 
 #include <asm/host.h>
@@ -604,6 +608,31 @@ void hosted_pass_after(struct pt_regs *regs, unsigned long number)
 		break;
 	}
 	kfree(filter);
+}
+
+/* The commands of membarrier() that register the process. */
+#define REGISTERING	(MEMBARRIER_CMD_REGISTER_GLOBAL_EXPEDITED |		\
+			 MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED |		\
+			 MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_SYNC_CORE |	\
+			 MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_RSEQ)
+
+long hosted_pass_barrier(const unsigned long *arguments)
+{
+	unsigned long thread = current->thread.guest;
+	/* The kernel takes the low half of each. */
+	unsigned int command = arguments[0];
+	long result = hosted_host->device_start(thread, __NR_membarrier, arguments);
+
+	if (result >= 0) {
+		/* Let go: the task waits for the thread to ask, holding no processor. */
+		if (result)
+			hosted_guest_away();
+		result = hosted_host->device_called(thread);
+	}
+	/* Threads of the process may register it at once, each for its own command. */
+	if (!result && command && !(command & (command - 1)) && (command & REGISTERING))
+		set_bit(__ffs(command), &current->mm->context.barriers);
+	return result;
 }
 
 static bool in_time_namespace(void)

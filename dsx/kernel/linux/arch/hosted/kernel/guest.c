@@ -60,6 +60,14 @@ void hosted_regs_change(struct task_struct *task)
 	task->thread.changed = true;
 }
 
+static long carry_out(long number, const unsigned long *arguments)
+{
+	if (number == __NR_membarrier && hosted_host->passes)
+		return hosted_pass_barrier(arguments);
+	return hosted_syscalls[number](arguments[0], arguments[1], arguments[2], arguments[3],
+				       arguments[4], arguments[5]);
+}
+
 static void guest_syscall(struct pt_regs *regs)
 {
 	bool traced = test_thread_flag(TIF_SYSCALL_TRACE);
@@ -87,8 +95,7 @@ static void guest_syscall(struct pt_regs *regs)
 		syscall_get_arguments(current, regs, arguments);
 		hosted_pass_before(regs, number);
 		if (!hosted_pass_here(regs, number, arguments, &result))
-			result = hosted_syscalls[number](arguments[0], arguments[1], arguments[2],
-							 arguments[3], arguments[4], arguments[5]);
+			result = carry_out(number, arguments);
 		syscall_set_return_value(current, regs, 0, result);
 		hosted_pass_after(regs, number);
 	} else if (number != -1) {

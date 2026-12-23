@@ -30,6 +30,12 @@ typedef struct {
 	 */
 	struct hosted_passes *passes;
 	/*
+	 * The commands of membarrier() that the process registered itself with, where the host's
+	 * kernel carries barriers out (kernel/pass.c): bit n is command 1 << n. A process made by
+	 * fork has its maker's, and a new program none.
+	 */
+	unsigned long barriers;
+	/*
 	 * Where the host's own pages of the process are (mm/host.c), 0 for none. Before a program
 	 * is loaded into a space that a host process goes on with, where they were for the old
 	 * program, which the new one has them at too: the host's code runs there.

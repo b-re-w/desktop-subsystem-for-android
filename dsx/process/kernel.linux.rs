@@ -54,7 +54,13 @@ pub const DESCRIPTORS: RawFd = 9;
 pub const BELL: RawFd = 10;
 
 /// What a [`Start`] carries on Linux, where the handles are these fixed descriptors.
-pub fn start_line(pool_len: u64, changes_at: u64, changes_pages: u64, host_at: u64) -> Start {
+pub fn start_line(
+    pool_len: u64,
+    changes_at: u64,
+    changes_pages: u64,
+    host_at: u64,
+    barriers: u64,
+) -> Start {
     const NONE: usize = usize::MAX;
     Start {
         pool: POOL as usize,
@@ -69,6 +75,7 @@ pub fn start_line(pool_len: u64, changes_at: u64, changes_pages: u64, host_at: u
         changes_at,
         changes_pages,
         own_at: host_at,
+        barriers,
     }
 }
 
@@ -236,15 +243,13 @@ struct FileNumbers {
 }
 
 impl Guest {
-    /// Starts `program`, the host process of a guest process, over `pool`, with the host's pages
-    /// of the process at `host_at` as `layout` says. Its queue of changes is in `changes_pages`
-    /// pages of the pool from `changes_at`. `asked` is called whenever it rings its bell or ends.
+    /// Starts `program`, the host process of a guest process, over `pool`, with what `start`
+    /// ([`start_line`]) says and the host's pages of the process as `layout` says. `asked` is
+    /// called whenever it rings its bell or ends.
     pub fn start(
         program: &Path,
         pool: &Arc<Pool>,
-        changes_at: u64,
-        changes_pages: u64,
-        host_at: u64,
+        start: Start,
         layout: Layout,
         asked: Asked,
     ) -> Result<Self> {
@@ -305,10 +310,9 @@ impl Guest {
         drop((image, trap_theirs, control_theirs, files_theirs));
         let pid = child.id() as libc::pid_t;
         let ready = Peer::of(&child).and_then(|peer| {
-            let line = start_line(pool.len(), changes_at, changes_pages, host_at).to_line();
             let mut input =
                 (child.stdin.take()).ok_or_else(|| Error::other("the new process has no input"))?;
-            input.write_all(line.as_bytes())?;
+            input.write_all(start.to_line().as_bytes())?;
             Ok(peer)
         });
         let peer = match ready {
@@ -367,8 +371,8 @@ impl Guest {
             pid,
             child,
             peer,
-            room: Room::new(host_at + layout.room, pool.len()),
-            host_at,
+            room: Room::new(start.own_at + layout.room, pool.len()),
+            host_at: start.own_at,
             control: Control::new(control),
             trap_socket,
             control_socket,
