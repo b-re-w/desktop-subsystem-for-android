@@ -1682,3 +1682,202 @@ fn nfr12_a_service_without_a_guests_own_part_answers_those_requests_as_unknown()
     ));
     assert!(client.status().is_ok());
 }
+
+/// An Android whose host asks its owner before an agent may do more, and records what it was
+/// asked and what reached it.
+struct Owned {
+    /// What the owner answers: whether they confirmed.
+    confirms: std::sync::atomic::AtomicBool,
+    asked: std::sync::Mutex<Vec<Option<String>>>,
+    launched: std::sync::Mutex<Vec<String>>,
+}
+
+impl UserGuest for Owned {
+    type Subsystem = dsa_host_core::host_api::Dsa;
+
+    fn state(&self) -> SessionState {
+        SessionState::Active
+    }
+
+    fn last_reason(&self) -> Option<String> {
+        None
+    }
+
+    fn start(&self) {}
+
+    fn stop(&self) {}
+
+    fn request(&self, request: dsa_host_core::tasks::TaskRequest) -> Result<(), TaskRequestError> {
+        if let dsa_host_core::tasks::TaskRequest::Launch { package_name } = request {
+            self.launched.lock().unwrap().push(package_name);
+        }
+        Ok(())
+    }
+
+    fn confirm_agents(&self, package: Option<&str>) -> Result<String, String> {
+        self.asked.lock().unwrap().push(package.map(str::to_string));
+        if self.confirms.load(std::sync::atomic::Ordering::Relaxed) {
+            Ok("the owner".into())
+        } else {
+            Err("nobody confirmed".into())
+        }
+    }
+
+    fn pointer(&self, _: &PointerEvent) -> Result<(), TaskRequestError> {
+        Err(TaskRequestError::Failed("no input here".into()))
+    }
+
+    fn key(&self, _: &KeyEvent) -> Result<(), TaskRequestError> {
+        Err(TaskRequestError::Failed("no input here".into()))
+    }
+
+    fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
+        Err(TaskRequestError::Failed("no input here".into()))
+    }
+
+    fn captured(
+        &self,
+        _: &dsa_host_core::input::CaptureInput,
+    ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
+        Ok(())
+    }
+
+    fn share_clipboard(&self, _: bool) {}
+}
+
+impl UserAndroid for Owned {
+    fn host_clipboard(&self, _: String) {}
+
+    fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
+        None
+    }
+}
+
+mod agents {
+    use super::*;
+    use dsa_host_core::host_api::ClientError;
+    use dsa_protocol::host_api::types::{self, request, response, ErrorCode};
+    use std::sync::atomic::Ordering;
+
+    const APP: &str = "org.example.notes";
+
+    fn owned(confirms: bool) -> (Arc<Owned>, HostApiClient, RunningService) {
+        let android = Arc::new(Owned {
+            confirms: confirms.into(),
+            asked: Default::default(),
+            launched: Default::default(),
+        });
+        let (listener, mut connector) = local::pair();
+        let kept = Arc::clone(&android);
+        let androids = Arc::new(PerUser::new(move |_: &str| {
+            Ok(Arc::clone(&kept) as Arc<dyn UserAndroid>)
+        }));
+        let service = RunningService::start(Box::new(listener), androids);
+        let client = HostApiClient::connect(&mut connector, "test", WAIT).unwrap();
+        (android, client, service)
+    }
+
+    fn access(
+        client: &mut HostApiClient,
+        body: request::Body,
+    ) -> Result<types::AgentAccess, ErrorCode> {
+        match client.exchange(body, WAIT) {
+            Ok(response::Body::AgentAccess(access)) => Ok(access),
+            Err(ClientError::Service { code, .. }) => Err(code),
+            other => panic!("expected what agents may do, got {other:?}"),
+        }
+    }
+
+    fn allow(allowed: bool) -> request::Body {
+        request::Body::SetAgentAccess(types::SetAgentAccess {
+            package_name: APP.into(),
+            allowed,
+        })
+    }
+
+    fn stop(stopped: bool) -> request::Body {
+        request::Body::StopAgents(types::StopAgents { stopped })
+    }
+
+    fn launch(client: &mut HostApiClient) -> Result<(), ErrorCode> {
+        let body = request::Body::AgentLaunchApp(types::AgentLaunchApp {
+            package_name: APP.into(),
+        });
+        match client.exchange(body, WAIT) {
+            Ok(_) => Ok(()),
+            Err(ClientError::Service { code, .. }) => Err(code),
+            Err(other) => panic!("expected an answer, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fr45_no_app_is_an_agents_until_the_owner_allows_it() {
+        let (android, mut client, _service) = owned(true);
+        assert_eq!(launch(&mut client), Err(ErrorCode::AgentRefused));
+        assert!(android.launched.lock().unwrap().is_empty());
+        assert!(android.asked.lock().unwrap().is_empty());
+        let get = request::Body::GetAgentAccess(types::GetAgentAccess {});
+        let now = access(&mut client, get).unwrap();
+        assert!(now.allowed.is_empty());
+        // The refusal is in the record the owner reads.
+        assert_eq!(now.records.len(), 1);
+        assert!(!now.records[0].refused.is_empty());
+    }
+
+    #[test]
+    fn fr45_a_program_of_the_same_user_cannot_allow_an_app_without_the_owner() {
+        let (android, mut client, _service) = owned(false);
+        assert_eq!(
+            access(&mut client, allow(true)).unwrap_err(),
+            ErrorCode::NotAllowed
+        );
+        assert_eq!(launch(&mut client), Err(ErrorCode::AgentRefused));
+
+        android.confirms.store(true, Ordering::Relaxed);
+        assert_eq!(
+            access(&mut client, allow(true)).unwrap().allowed,
+            [APP.to_string()]
+        );
+        assert_eq!(launch(&mut client), Ok(()));
+        assert_eq!(*android.launched.lock().unwrap(), [APP.to_string()]);
+        assert_eq!(
+            *android.asked.lock().unwrap(),
+            [Some(APP.to_string()), Some(APP.to_string())]
+        );
+    }
+
+    #[test]
+    fn fr45_stopping_agents_asks_nobody_and_letting_them_go_on_asks_the_owner() {
+        let (android, mut client, _service) = owned(true);
+        access(&mut client, allow(true)).unwrap();
+        android.confirms.store(false, Ordering::Relaxed);
+        android.asked.lock().unwrap().clear();
+
+        assert!(access(&mut client, stop(true)).unwrap().stopped);
+        assert!(android.asked.lock().unwrap().is_empty());
+        assert_eq!(launch(&mut client), Err(ErrorCode::AgentRefused));
+
+        assert_eq!(
+            access(&mut client, stop(false)).unwrap_err(),
+            ErrorCode::NotAllowed
+        );
+        assert_eq!(*android.asked.lock().unwrap(), [None]);
+        assert_eq!(launch(&mut client), Err(ErrorCode::AgentRefused));
+
+        // Taking an app back asks nobody either.
+        android.asked.lock().unwrap().clear();
+        let now = access(&mut client, allow(false)).unwrap();
+        assert!(now.allowed.is_empty());
+        assert!(android.asked.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn fr45_a_host_that_cannot_check_its_owner_lets_no_agent_in() {
+        let android = Arc::new(Booting::new(SessionState::Active, 0, false));
+        let (mut client, _connector, _service) = booting_client(android);
+        assert_eq!(
+            access(&mut client, allow(true)).unwrap_err(),
+            ErrorCode::NotAllowed
+        );
+    }
+}
