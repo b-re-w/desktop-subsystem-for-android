@@ -102,8 +102,9 @@ pub struct LinkListener {
 
 impl LinkListener {
     /// Listens at `place`, a path no other program listens at. A file that a program left when
-    /// it ended is replaced.
-    pub fn bind(place: &str, carries: Carries) -> io::Result<LinkListener> {
+    /// it ended is replaced. The programs of a container are the user's here, and whoever starts
+    /// it shows them the socket, so there is nothing to do for `_inside`.
+    pub fn bind(place: &str, carries: Carries, _inside: Option<&str>) -> io::Result<LinkListener> {
         let place = Path::new(place);
         match std::fs::symlink_metadata(place) {
             Ok(there) if there.file_type().is_socket() => match UnixStream::connect(place) {
