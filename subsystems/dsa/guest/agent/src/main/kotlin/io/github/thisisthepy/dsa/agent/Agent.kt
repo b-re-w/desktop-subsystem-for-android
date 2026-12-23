@@ -60,9 +60,7 @@ import io.github.thisisthepy.dsa.agent.power.DevicePower
 import io.github.thisisthepy.dsa.agent.power.Lifecycle
 import io.github.thisisthepy.dsa.agent.memory.AppProcesses
 import io.github.thisisthepy.dsa.agent.memory.BackgroundProcesses
-import io.github.thisisthepy.dsa.agent.memory.AppMemoryPort
 import io.github.thisisthepy.dsa.agent.memory.CachedProcesses
-import io.github.thisisthepy.dsa.agent.memory.HiddenApps
 import io.github.thisisthepy.dsa.agent.memory.SpeedUndo
 import io.github.thisisthepy.dsa.agent.memory.SpeedUndoPort
 import io.github.thisisthepy.dsa.agent.memory.ClosedApps
@@ -268,8 +266,6 @@ class Agent(
     shareNotice: (String) -> Unit = {},
     appAudio: AppAudioPort = AppAudioPort.NONE,
     appVolumes: AppVolumeStore = AppVolumeStore.memory(),
-    /** Trims the apps the user cannot see. */
-    private val appMemory: AppMemoryPort = AppMemoryPort.NONE,
     /** Takes the apps an earlier agent compiled with speed back, once. */
     speedUndoPort: SpeedUndoPort = SpeedUndoPort.NONE,
     /** The default display's windows, among them the apps' overlay windows the host shows. */
@@ -307,7 +303,6 @@ class Agent(
         onConnected = ::onConnected,
         intercept = ::interceptFrame,
         onLost = ::onLost,
-        onProperty = ::onProperty,
     )
     private val reporter = TaskReporter(ownPackage, apps) { frame -> channel.send(frame) }
     private val requests = HostRequests(
@@ -742,21 +737,6 @@ class Agent(
         log,
         isConnected = { channel.connected },
     )
-    private val hiddenApps = HiddenApps(
-        appMemory,
-        scheduler,
-        log,
-        clock,
-        playing = { appAudio.playing() },
-        hasForegroundService = appProcesses::hasForegroundService,
-        ownPackage = ownPackage,
-        // Both must tell, or a busy app is looked at on the clock.
-        followBusy = { changed ->
-            val players = appAudio.followPlaying(changed)
-            val services = appProcesses.followForegroundServices(changed)
-            players && services
-        },
-    )
     private val speedUndo = SpeedUndo(speedUndoPort, scheduler, log, clock)
     private val networkLocation = NetworkLocation({ frame -> channel.send(frame) }, log, isConnected = { channel.connected })
     private val bluetoothUse = BluetoothUse(
@@ -817,11 +797,6 @@ class Agent(
             closedApps.configure()
             cachedProcesses?.start()
             playServices.start()
-            try {
-                appMemory.start()
-            } catch (e: Exception) {
-                log.warn("could not make sure the apps the user cannot see are compacted", e)
-            }
             try {
                 inputMethods.useHostInputMethod()
             } catch (e: Exception) {
@@ -1201,11 +1176,6 @@ class Agent(
         bluetoothUse.disconnected()
     }
 
-    /** A property the control daemon watches for the agent holds [value] now. */
-    private fun onProperty(name: String, value: String) {
-        if (name == TRIM_ANSWER) hiddenApps.trimAnswered(value)
-    }
-
     private fun onFrame(frame: ByteArray) {
         if (input(frame)) return
         if (memoryRequest(frame)) return
@@ -1422,25 +1392,20 @@ class Agent(
     }
 
     /**
-     * What the trims of the apps the user cannot see and the way back from speed follow: which
-     * task windows the user can see, whether any window is shown, and the host's power. Each
-     * frame goes on to whatever else acts on it.
+     * What the way back from speed follows: whether any window is shown, and the host's power.
+     * Each frame goes on to whatever else acts on it.
      */
     private fun appMemoryFrame(envelope: Envelope) {
         try {
             when (envelope.bodyCase) {
-                Envelope.BodyCase.SCREEN_STATE -> {
-                    hiddenApps.screen(envelope.screenState.on)
-                    speedUndo.screen(envelope.screenState.on)
-                }
-                Envelope.BodyCase.TASKS_SHOWN -> hiddenApps.shown(envelope.tasksShown.taskIdsList.toSet())
+                Envelope.BodyCase.SCREEN_STATE -> speedUndo.screen(envelope.screenState.on)
                 Envelope.BodyCase.POWER_STATE -> envelope.powerState.let {
                     speedUndo.power(it.acOnline, it.batteryPresent, it.powerSaver)
                 }
                 else -> Unit
             }
         } catch (e: Exception) {
-            log.warn("following which apps the user can see failed", e)
+            log.warn("following the screen and the host's power failed", e)
         }
     }
 
@@ -1828,7 +1793,6 @@ class Agent(
         // Every task's app keeps its processes, a task the host was not told of included.
         cachedProcesses?.tasks(packages + overlays.packages + running.mapNotNull { it.packageName })
         appSound.tasks(packages, reporter.focusedTask()?.let(reporter::reportedPackage))
-        hiddenApps.tasks(reported.mapNotNull { taskId -> reporter.reportedPackage(taskId)?.let { taskId to it } }.toMap())
     }
 
     /**
@@ -1848,9 +1812,6 @@ class Agent(
 
     private companion object {
         const val RETRY_MILLIS = 1000L
-
-        /** The trim script's answer, which the daemon tells as it changes. */
-        const val TRIM_ANSWER = "vendor.dsa.app.trim.done"
 
         /** How long the thread that draws widget previews waits for more before it ends. */
         const val PREVIEW_THREAD_IDLE_SECONDS = 30L

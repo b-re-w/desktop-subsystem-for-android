@@ -679,7 +679,6 @@ fn take_held(service: &Service, peer: Peer) {
 #[derive(Clone, Copy)]
 enum Call<'a> {
     Frame(&'a [u8]),
-    Property(&'a str, &'a str),
 }
 
 /// The most a one-way call can carry: half of a process's binder buffer (1 MiB less two
@@ -690,14 +689,12 @@ const LARGEST_ONE_WAY: usize = (1024 * 1024 - 2 * 4096) / 2;
 /// A call a listener has not taken yet.
 enum Held {
     Frame(Vec<u8>),
-    Property(String, String),
 }
 
 impl Held {
     fn call(&self) -> Call<'_> {
         match self {
             Held::Frame(frame) => Call::Frame(frame),
-            Held::Property(name, value) => Call::Property(name, value),
         }
     }
 }
@@ -707,14 +704,12 @@ impl Call<'_> {
     fn len(self) -> usize {
         match self {
             Call::Frame(frame) => frame.len(),
-            Call::Property(name, value) => name.len() + value.len(),
         }
     }
 
     fn hold(self) -> Held {
         match self {
             Call::Frame(frame) => Held::Frame(frame.to_vec()),
-            Call::Property(name, value) => Held::Property(name.to_string(), value.to_string()),
         }
     }
 }
@@ -794,18 +789,6 @@ impl BinderListener {
                     (ndk.AParcel_writeByteArray)(input, frame.as_ptr().cast(), frame.len() as i32)
                 }
             }),
-            Call::Property(name, value) => self.call(aidl::ON_PROPERTY, |ndk, input| {
-                // SAFETY: a parcel prepareTransaction made; each string is UTF-8 of the length
-                // given, which libbinder_ndk writes as the String the Java client reads.
-                unsafe {
-                    let status =
-                        (ndk.AParcel_writeString)(input, name.as_ptr().cast(), name.len() as i32);
-                    if status != STATUS_OK {
-                        return status;
-                    }
-                    (ndk.AParcel_writeString)(input, value.as_ptr().cast(), value.len() as i32)
-                }
-            }),
         }
     }
 
@@ -856,10 +839,6 @@ impl BinderListener {
 impl Listener for BinderListener {
     fn deliver(&self, frame: &[u8]) -> Delivery {
         self.hand(Call::Frame(frame))
-    }
-
-    fn property(&self, name: &str, value: &str) -> Delivery {
-        self.hand(Call::Property(name, value))
     }
 }
 

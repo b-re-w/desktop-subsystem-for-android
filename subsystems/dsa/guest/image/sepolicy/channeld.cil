@@ -164,12 +164,6 @@
 (allow dsa_channeld dsa_graphics_memory_prop (property_service (set)))
 (allow dsa_channeld dsa_graphics_memory_prop (file (read open getattr map)))
 
-; The answer of the agent's trim script (vendor.dsa.app.trim.done; its type,
-; dsa_app_memory_prop, is in app-memory.cil, which the image always carries): the daemon waits
-; on it and tells the agent its new value, which the agent, a Java process, cannot wait for. It
-; only reads it.
-(allow dsa_channeld dsa_app_memory_prop (file (read open getattr map)))
-
 ; The gradual trim skips a guest under memory pressure, which the daemon reads from the
 ; kernel's pressure stall information.
 (allow dsa_channeld proc_pressure_mem (file (read open getattr)))

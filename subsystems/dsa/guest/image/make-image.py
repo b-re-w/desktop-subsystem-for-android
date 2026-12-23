@@ -5596,17 +5596,13 @@ GAPPS_COMPILE_PROPERTY_CONTEXTS = {
     GAPPS_COMPILE_PROPERTY: f"{GAPPS_COMPILE_PROPERTY} u:object_r:dsa_gapps_compile_prop:s0 exact string",
     GAPPS_IMAGE_FORMAT_PROPERTY: f"{GAPPS_IMAGE_FORMAT_PROPERTY} u:object_r:dsa_gapps_compile_prop:s0 exact string",
 }
-# The agent's requests for the memory of the apps the user uses (dsa-app-memory.rc): a trim
-# and a compaction of an app no window of which the user can see (app-trim.sh), and the way
-# back, once, for an app an earlier version compiled with speed (app-compile.sh). Both scripts
-# run as the shell, which may ask the activity manager and the package manager for them; the
-# agent sets the request properties (sepolicy/app-memory.cil).
+# The agent's request for the apps the user uses (dsa-app-memory.rc): the way back, once, for an
+# app an earlier version compiled with speed (app-compile.sh). The script runs as the shell,
+# which may ask the package manager for it; the agent sets the request property
+# (sepolicy/app-memory.cil).
 APP_MEMORY_RC = "SYSTEM/etc/init/dsa-app-memory.rc"
-APP_TRIM_SCRIPT = "SYSTEM/etc/dsa/app-trim.sh"
 APP_COMPILE_SCRIPT = "SYSTEM/etc/dsa/app-compile.sh"
 APP_MEMORY_PROPERTIES = [
-    "vendor.dsa.app.trim",
-    "vendor.dsa.app.trim.done",
     "vendor.dsa.app.compile",
 ]
 APP_MEMORY_PROPERTY_CONTEXTS = {
@@ -5614,7 +5610,6 @@ APP_MEMORY_PROPERTY_CONTEXTS = {
 }
 APP_MEMORY_FS_CONFIG = [
     "system/etc/init/dsa-app-memory.rc 0 0 644 capabilities=0x0",
-    "system/etc/dsa/app-trim.sh 0 0 644 capabilities=0x0",
     "system/etc/dsa/app-compile.sh 0 0 644 capabilities=0x0",
 ]
 APP_MEMORY_POLICY_FILE = "sepolicy/app-memory.cil"
@@ -8303,7 +8298,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             plat_patched += "\n" + ARM_TRANSLATION_POLICY.read_text()
             # init laying a user's Google apps over /product and /system_ext.
             plat_patched += "\n" + GAPPS_POLICY.read_text()
-            # The agent's trim, compaction and compile requests for the apps the user uses.
+            # The agent's compile requests for the apps the user uses.
             plat_patched += "\n" + APP_MEMORY_POLICY.read_text()
             # init mounting the user's add-on disk, which those images are on.
             plat_patched += "\n" + ADDONS_POLICY.read_text()
@@ -8671,7 +8666,6 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             zout.writestr(target, source_file.read_bytes())
         zout.writestr(GAPPS_COMPILE_SCRIPT, (HERE / "gapps-compile.sh").read_bytes())
         zout.writestr(APP_MEMORY_RC, (HERE / "dsa-app-memory.rc").read_bytes())
-        zout.writestr(APP_TRIM_SCRIPT, (HERE / "app-trim.sh").read_bytes())
         zout.writestr(APP_COMPILE_SCRIPT, (HERE / "app-compile.sh").read_bytes())
         for folder in added_gapps_folders:
             zout.writestr(directory_entry(folder + "/"), b"")

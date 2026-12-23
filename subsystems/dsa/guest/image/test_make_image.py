@@ -10039,19 +10039,11 @@ echo "$*" >> {state}/log
 
 
 class AppMemoryTests(unittest.TestCase):
-    """The agent's trims and compactions of the apps the user cannot see, and the way back for the
-    apps an earlier version compiled with speed, which init runs as the shell (dsa-app-memory.rc)."""
+    """The way back for the apps an earlier version compiled with speed, which init runs as the
+    shell (dsa-app-memory.rc)."""
 
     RC = Path(__file__).with_name("dsa-app-memory.rc")
-    TRIM = Path(__file__).with_name("app-trim.sh")
     COMPILE = Path(__file__).with_name("app-compile.sh")
-
-    def test_nfr1_init_runs_the_trim_as_the_shell_when_the_agent_asks(self):
-        sections = dict(GoogleAppsCompileTests._sections(self.RC.read_text()))
-        commands = sections["service dsa_app_trim /system/bin/sh /system/etc/dsa/app-trim.sh"]
-        for line in ["user shell", "seclabel u:r:shell:s0", "oneshot", "disabled"]:
-            self.assertIn(line, commands)
-        self.assertEqual(sections["on property:vendor.dsa.app.trim=*"], ["start dsa_app_trim"])
 
     def test_nfr1_init_runs_the_way_back_from_speed_as_the_shell_when_the_agent_asks(self):
         sections = dict(GoogleAppsCompileTests._sections(self.RC.read_text()))
@@ -10079,7 +10071,6 @@ class AppMemoryTests(unittest.TestCase):
             make_image.modify(source, modified)
             with zipfile.ZipFile(modified) as archive:
                 self.assertEqual(archive.read(make_image.APP_MEMORY_RC), self.RC.read_bytes())
-                self.assertEqual(archive.read(make_image.APP_TRIM_SCRIPT), self.TRIM.read_bytes())
                 self.assertEqual(archive.read(make_image.APP_COMPILE_SCRIPT), self.COMPILE.read_bytes())
                 config = archive.read("META/filesystem_config.txt").decode()
                 contexts = archive.read(make_image.VENDOR_PROPERTY_CONTEXTS).decode().splitlines()
@@ -10088,26 +10079,10 @@ class AppMemoryTests(unittest.TestCase):
             self.assertIn(line, config)
         for name in make_image.APP_MEMORY_PROPERTIES:
             self.assertIn(f"{name} u:object_r:dsa_app_memory_prop:s0 exact string", contexts)
-        # The agent asks and the scripts answer; no other domain sets them.
+        # The agent asks; no other domain but the script's sets it.
         setters = set(re.findall(r"\(allow (\S+) dsa_app_memory_prop \(property_service \(set\)\)\)", policy))
         self.assertEqual(setters, {"platform_app", "shell"})
         self.assertIn("(allow platform_app dsa_app_memory_prop (file (read open getattr map)))", policy)
-
-    def test_nfr3_the_daemon_waits_on_each_answer_alone_and_reads_it_for_the_agent(self):
-        # Each answer has a value from the start, so the daemon's wait is on that property and
-        # no other change wakes it; 0 is no request's number.
-        sections = dict(GoogleAppsCompileTests._sections(self.RC.read_text()))
-        self.assertEqual(sections["on post-fs-data"], [
-            "setprop vendor.dsa.app.trim.done 0",
-        ])
-        # The daemon only reads them, and its rule goes with its own domain's policy, which
-        # declares dsa_channeld; app-memory.cil goes in every image and must not name it.
-        here = Path(__file__).parent
-        channeld = (here / "sepolicy" / "channeld.cil").read_text()
-        app_memory = (here / make_image.APP_MEMORY_POLICY_FILE).read_text()
-        self.assertIn("(allow dsa_channeld dsa_app_memory_prop (file (read open getattr map)))", channeld)
-        self.assertNotIn("(allow dsa_channeld dsa_app_memory_prop (property_service", channeld)
-        self.assertNotIn("dsa_channeld", app_memory)
 
     def _run(self, script, request, tools):
         """Runs `script` with the request property set to `request`, fake `getprop`, `setprop`
@@ -10120,8 +10095,7 @@ class AppMemoryTests(unittest.TestCase):
         bin_dir.mkdir()
         state = root / "state"
         state.mkdir()
-        name = "vendor.dsa.app.trim" if script == self.TRIM else "vendor.dsa.app.compile"
-        (state / f"prop.{name}").write_text(request)
+        (state / "prop.vendor.dsa.app.compile").write_text(request)
         scripts = {
             "getprop": f'#!/bin/sh\ncat "{state}/prop.$1" 2>/dev/null\n',
             "setprop": f'#!/bin/sh\nprintf %s "$2" > "{state}/prop.$1"\n',
@@ -10133,114 +10107,6 @@ class AppMemoryTests(unittest.TestCase):
             (bin_dir / tool).chmod(0o755)
         subprocess.run(["sh", str(script)], env={"PATH": f"{bin_dir}:/usr/bin:/bin"}, check=True, timeout=30)
         return state
-
-    AM = '#!/bin/sh\necho "$*" >> "{s}/calls"\n'
-
-    @unittest.skipUnless(sys.platform.startswith("linux"), "runs the script with a POSIX sh")
-    def test_nfr1_a_hidden_app_is_trimmed_then_compacted_once(self):
-        state = self._run(self.TRIM, "7 HIDDEN 0 com.spotify.music", {"am": self.AM})
-        self.assertEqual((state / "calls").read_text().splitlines(), ["send-trim-memory com.spotify.music HIDDEN"])
-        self.assertEqual((state / "prop.vendor.dsa.app.trim.done").read_text(), "7 sent")
-        state = self._run(self.TRIM, "8 BACKGROUND 1 com.spotify.music", {"am": self.AM})
-        self.assertEqual((state / "calls").read_text().splitlines(),
-                         ["send-trim-memory com.spotify.music BACKGROUND", "compact full com.spotify.music"])
-        self.assertEqual((state / "prop.vendor.dsa.app.trim.done").read_text(), "8 sent")
-        # A level or a process name it does not take is answered but never passed on.
-        for request in ["9 COMPLETE 1 com.spotify.music", "9 HIDDEN 1 com.x;reboot"]:
-            state = self._run(self.TRIM, request, {"am": self.AM})
-            self.assertFalse((state / "calls").exists(), request)
-            self.assertEqual((state / "prop.vendor.dsa.app.trim.done").read_text(), "9 invalid")
-
-    # The activity manager's answer when setProcessMemoryTrimLevel refuses a process in the
-    # foreground, as ShellCommand prints an exception, and its exit status.
-    REFUSED = ('#!/bin/sh\necho "$*" >> "{s}/calls"\n'
-               'if [ "$1" = send-trim-memory ]; then\n'
-               "    echo\n"
-               "    echo \"Exception occurred while executing 'send-trim-memory':\" >&2\n"
-               '    echo "java.lang.IllegalArgumentException: Unable to set a background trim level on a foreground process" >&2\n'
-               '    printf "\\tat com.android.server.am.ActivityManagerService.setProcessMemoryTrimLevel(ActivityManagerService.java:3761)\\n" >&2\n'
-               '    printf "\\tat android.os.Binder.shellCommand(Binder.java:1151)\\n" >&2\n'
-               "    exit 255\n"
-               "fi\n"
-               'echo "Finished full compaction for 4242"\n')
-
-    @staticmethod
-    def _activity(supported, answer="", status=0):
-        """`cmd` with the activity manager's dsa-hidden-trim (DSA's framework) when `supported`,
-        whose send answers `answer` on its error output with `status`; without it, the command
-        is unknown, as on a framework without DSA's change."""
-        if not supported:
-            return ('#!/bin/sh\necho "cmd $*" >> "{s}/calls"\n'
-                    'echo "Unknown command: $2"\nexit 255\n')
-        return ('#!/bin/sh\n'
-                'if [ "$1 $2" = "activity dsa-hidden-trim" ] && [ $# = 2 ]; then echo supported; exit 0; fi\n'
-                'echo "cmd $*" >> "{s}/calls"\n'
-                f'printf "%s" "{answer}" >&2\nexit {status}\n')
-
-    @unittest.skipUnless(sys.platform.startswith("linux"), "runs the script with a POSIX sh")
-    def test_nfr1_a_hidden_app_receives_ui_hidden_through_the_frameworks_hidden_trim(self):
-        # With DSA's framework the trim goes to the activity manager's dsa-hidden-trim, which
-        # sends it although Android shows the app's task; send-trim-memory is not asked.
-        state = self._run(self.TRIM, "7 HIDDEN 0 com.android.deskclock",
-                          {"am": self.AM, "cmd": self._activity(True)})
-        self.assertEqual((state / "calls").read_text().splitlines(),
-                         ["cmd activity dsa-hidden-trim send com.android.deskclock HIDDEN"])
-        self.assertEqual((state / "prop.vendor.dsa.app.trim.done").read_text(), "7 sent")
-        self.assertIn("sent com.android.deskclock the memory trim HIDDEN (dsa-hidden-trim)",
-                      (state / "log").read_text())
-        state = self._run(self.TRIM, "8 BACKGROUND 1 com.android.deskclock",
-                          {"am": self.AM, "cmd": self._activity(True)})
-        self.assertEqual((state / "calls").read_text().splitlines(),
-                         ["cmd activity dsa-hidden-trim send com.android.deskclock BACKGROUND",
-                          "compact full com.android.deskclock"])
-        self.assertEqual((state / "prop.vendor.dsa.app.trim.done").read_text(), "8 sent")
-
-    @unittest.skipUnless(sys.platform.startswith("linux"), "runs the script with a POSIX sh")
-    def test_nfr1_a_framework_without_hidden_trim_gets_send_trim_memory_as_before(self):
-        state = self._run(self.TRIM, "7 HIDDEN 0 com.android.deskclock",
-                          {"am": self.AM, "cmd": self._activity(False)})
-        calls = (state / "calls").read_text().splitlines()
-        self.assertEqual(calls[-1], "send-trim-memory com.android.deskclock HIDDEN")
-        self.assertNotIn("cmd activity dsa-hidden-trim send com.android.deskclock HIDDEN", calls)
-        self.assertEqual((state / "prop.vendor.dsa.app.trim.done").read_text(), "7 sent")
-        self.assertIn("(send-trim-memory)", (state / "log").read_text())
-
-    @unittest.skipUnless(sys.platform.startswith("linux"), "runs the script with a POSIX sh")
-    def test_nfr1_hidden_trim_reports_the_frameworks_refusal(self):
-        # The activity manager's own words reach the log and the answer, not a guess; the
-        # compaction that follows still runs, and its answer is logged too.
-        state = self._run(self.TRIM, "7 BACKGROUND 1 com.android.deskclock",
-                          {"am": self.REFUSED, "cmd": self._activity(False)})
-        log = (state / "log").read_text()
-        self.assertIn("the activity manager did not send com.android.deskclock the memory trim BACKGROUND "
-                      "(send-trim-memory, exit status 255): ", log)
-        self.assertIn("java.lang.IllegalArgumentException: Unable to set a background trim level on a foreground process",
-                      log)
-        # The stack frames say nothing the exception's line does not.
-        self.assertNotIn("Binder.shellCommand", log)
-        self.assertIn("compacted com.android.deskclock: Finished full compaction for 4242", log)
-        self.assertEqual((state / "prop.vendor.dsa.app.trim.done").read_text(),
-                         "7 refused Unable to set a background trim level on a foreground process")
-        # DSA's framework refuses an app the agent did not say the host hides, in one line.
-        state = self._run(self.TRIM, "8 HIDDEN 0 com.android.deskclock", {
-            "am": self.AM,
-            "cmd": self._activity(True, "Error: The host has not hidden the tasks of com.android.deskclock", 255),
-        })
-        self.assertIn("(dsa-hidden-trim, exit status 255): Error: The host has not hidden the tasks of "
-                      "com.android.deskclock", (state / "log").read_text())
-        done = (state / "prop.vendor.dsa.app.trim.done").read_text()
-        self.assertEqual(done, "8 refused The host has not hidden the tasks of com.android.deskclock")
-        # Android keeps a property's value under 92 bytes.
-        self.assertLess(len(f"{2**63} refused " + "x" * 63), 92)
-
-    @unittest.skipUnless(sys.platform.startswith("linux"), "runs the script with a POSIX sh")
-    def test_nfr1_hidden_trim_reports_a_failed_compaction(self):
-        failing = '#!/bin/sh\nif [ "$1" = compact ]; then echo "Error: could not find process" >&2; exit 255; fi\n'
-        state = self._run(self.TRIM, "7 BACKGROUND 1 com.android.deskclock",
-                          {"am": failing, "cmd": self._activity(True)})
-        self.assertIn("could not compact com.android.deskclock (exit status 255): Error: could not find process",
-                      (state / "log").read_text())
-        self.assertEqual((state / "prop.vendor.dsa.app.trim.done").read_text(), "7 sent")
 
     @staticmethod
     def _package_manager(status, after=("speed-profile", "cmdline"), then=None):

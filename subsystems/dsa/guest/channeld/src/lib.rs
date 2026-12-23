@@ -37,7 +37,6 @@
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod adb_link;
-pub mod agent_properties;
 pub mod aidl;
 pub mod app_cgroups;
 pub mod arm_translation;
