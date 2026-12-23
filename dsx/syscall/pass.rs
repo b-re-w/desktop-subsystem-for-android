@@ -138,7 +138,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 #[path = "pass.linux.rs"]
 mod host;
 #[cfg(target_os = "linux")]
-pub use host::{filter, install, install_now, narrowing, Refused, NARROWING_MOST};
+pub use host::{filter, install, install_now, narrowing, opened_within, Refused, NARROWING_MOST};
 
 /// The first list, as the project keeps it.
 pub const LIST: &str = include_str!("pass.calls");

@@ -10,10 +10,12 @@
 
 use super::{
     arch_word, bpf, first_argument, Instruction, List, Narrowed, Processor, Route, Test,
-    NARROWED_WORDS, VERDICT_ALLOW,
+    NARROWED_WORDS, READ, READ_AT, VERDICT_ALLOW, WRITE, WRITE_AT,
 };
+use std::fs::File;
 use std::io::{Error, Result};
 use std::ops::Range;
+use std::os::fd::AsRawFd;
 
 /// The host's kernel raises SIGSYS on the thread, and the call does not run.
 const TRAP: u32 = 0x0003_0000;
@@ -531,6 +533,26 @@ pub fn narrowing<'a>(
     &into[..len]
 }
 
+/// Whether the host opened `file` for no more than a passed descriptor with `rights` may do.
+///
+/// Only a file with contents, a regular one, is looked at. The filter cannot see the rights, so the
+/// open file itself must hold to them: one that the guest may only read, or only add to at its end,
+/// is not passed when the host has it open for writing.
+pub fn opened_within(file: &File, rights: u8) -> Result<bool> {
+    if !file.metadata()?.is_file() {
+        return Ok(true);
+    }
+    // SAFETY: plain values; the descriptor is open for as long as `file`.
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0 {
+        return Err(Error::last_os_error());
+    }
+    let mode = flags & libc::O_ACCMODE;
+    let reads = mode == libc::O_RDONLY || mode == libc::O_RDWR;
+    let writes = mode == libc::O_WRONLY || mode == libc::O_RDWR;
+    Ok((!reads || rights & (READ | READ_AT) != 0) && (!writes || rights & (WRITE | WRITE_AT) != 0))
+}
+
 /// Gives the calling thread `program` as one more seccomp filter, and with `all_threads` every
 /// other thread of the process too. The thread may not gain privileges from then on, which a
 /// guest process never asks of the host.
@@ -616,6 +638,32 @@ pub fn install_now(program: &[Instruction], all_threads: bool) -> std::result::R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr49_a_file_open_for_more_than_its_rights_is_not_within_them() {
+        let place = std::env::temp_dir().join(format!("dsx-opened-{}", std::process::id()));
+        let open = |read: bool, write: bool| {
+            (File::options().read(read).write(write))
+                .create(write)
+                .truncate(false)
+                .open(&place)
+                .unwrap()
+        };
+        let both = open(true, true);
+        let (reads, writes) = (open(true, false), open(false, true));
+        std::fs::remove_file(&place).unwrap();
+        let within = |file: &File, rights| opened_within(file, rights).unwrap();
+        assert!(within(&both, READ_AT | WRITE_AT));
+        // Such as one the guest opened to add to its end, or whose size its limits hold.
+        assert!(!within(&both, READ_AT));
+        assert!(!within(&both, WRITE_AT));
+        assert!(within(&reads, READ_AT));
+        assert!(!within(&reads, 0));
+        assert!(within(&writes, WRITE_AT));
+        assert!(!within(&writes, READ_AT));
+        // What has no contents to read or change is not looked at.
+        assert!(within(&File::open("/dev/null").unwrap(), 0));
+    }
 
     /// What the filter answers a call `number` made with the address `ip` after its instruction,
     /// arguments all 0.

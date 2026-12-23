@@ -28,7 +28,7 @@ use crate::Start;
 use dsx_kernel::links::{hear, Hearing};
 use dsx_memory::{Peer, Pool, Room, FILE_NUMBERS};
 use dsx_syscall::channel::{Frame, Socket, OWN_DESCRIPTOR};
-use dsx_syscall::pass::{Descriptors, DESCRIPTORS_LEN};
+use dsx_syscall::pass::{opened_within, Descriptors, DESCRIPTORS_LEN};
 use dsx_syscall::{Call, Channel, Reply, Request};
 use std::fs::File;
 use std::io::{Error, Result, Write};
@@ -676,6 +676,12 @@ impl crate::guests::Process for Guest {
     }
 
     fn pass_file(&self, thread: &Channel, fd: u64, file: &File, rights: u8) -> i64 {
+        // Its calls go on coming to the guest's kernel when it does not pass.
+        match opened_within(file, rights) {
+            Ok(true) => {}
+            Ok(false) => return -i64::from(libc::EACCES),
+            Err(error) => return -i64::from(error.raw_os_error().unwrap_or(libc::EIO)),
+        }
         let taken = self.take(thread, fd, file.as_raw_fd());
         if taken < 0 {
             return taken;
