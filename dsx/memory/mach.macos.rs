@@ -4,8 +4,8 @@
 //! A named memory entry is a piece of memory with a port that names it. Whoever holds a send
 //! right to the port maps the same pages, so the kernel's process and a guest process share
 //! memory through it, and the right is all that is handed over. The process that makes an entry
-//! "ledger tagged" owns its pages: the host counts them in that process's footprint, once,
-//! however many processes map them. Pages nobody touched take no memory.
+//! "ledger tagged" owns its pages, until another takes them over ([`own`]): the host counts them in
+//! that process's footprint, once, however many processes map them. Pages nobody touched take no memory.
 
 use std::io::{Error, ErrorKind, Result};
 
@@ -59,7 +59,11 @@ extern "C" {
         inheritance: u32,
     ) -> i32;
     fn mach_port_deallocate(task: Port, name: Port) -> i32;
+    fn mach_memory_entry_ownership(entry: Port, owner: Port, tag: i32, flags: i32) -> i32;
 }
+
+/// `VM_LEDGER_TAG_DEFAULT`: the pages count in the footprint of the task that owns them.
+const LEDGER_TAG_DEFAULT: i32 = 1;
 
 /// This process's own task.
 fn task() -> Port {
@@ -111,6 +115,17 @@ pub(crate) fn make_entry(len: u64, run: bool) -> Result<Port> {
         ));
     }
     Ok(entry)
+}
+
+/// Has this process own the pages of `entry`, which another process made with [`make_entry`]: the
+/// host counts them in this one's footprint from now on, also those the other touches. Any process
+/// that holds such an entry may take it for itself.
+pub(crate) fn own(entry: Port) -> Result<()> {
+    // SAFETY: plain values; a port that names no such entry makes the call fail.
+    match unsafe { mach_memory_entry_ownership(entry, task(), LEDGER_TAG_DEFAULT, 0) } {
+        KERN_SUCCESS => Ok(()),
+        code => Err(failed("mach_memory_entry_ownership", code)),
+    }
 }
 
 /// Makes entries for `len` bytes, each [`ENTRY`] bytes but the last, which has the rest.

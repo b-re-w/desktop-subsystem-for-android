@@ -32,6 +32,10 @@ mod host;
 ))]
 pub use host::*;
 
+#[cfg_attr(windows, path = "wait.mingw.rs")]
+#[cfg_attr(unix, path = "wait.posix.rs")]
+mod wait;
+
 use dsx_syscall::channel::Socket;
 use dsx_syscall::{Channel, Reply, Request};
 use std::io::Result;
@@ -43,18 +47,29 @@ fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
     it.lock().unwrap_or_else(|held| held.into_inner())
 }
 
+/// Ends the guest process `child`, which did what no host process of a guest does, and says so.
+/// Its channels close then, as they do when it ends by itself. This waits for nothing.
+pub(crate) fn end(child: &Mutex<Child>) {
+    let mut child = locked(child);
+    let number = child.id();
+    // It fails, or does nothing, for a process that has ended.
+    let _ = child.kill();
+    eprintln!("the host process {number} of a guest process did what it was not asked, and ends");
+}
+
 /// The end of a guest process's host process, watched. When the process ends, for whatever
 /// reason, every channel of its threads that the kernel's side still holds is closed: no
 /// thread of the kernel that waits for a request of one of them waits for ever.
 pub struct Watch {
     /// The channels of the process's threads, for as long as the kernel's side holds them.
     channels: Arc<Mutex<Vec<Weak<Channel>>>>,
+    child: Arc<Mutex<Child>>,
     ended: Mutex<Receiver<Result<ExitStatus>>>,
 }
 
 impl Watch {
     /// Watches `child`, whose channels so far are `channels`, from a thread of its own.
-    pub fn start(mut child: Child, channels: &[&Arc<Channel>]) -> Result<Self> {
+    pub fn start(child: Child, channels: &[&Arc<Channel>]) -> Result<Self> {
         let channels = Arc::new(Mutex::new(
             (channels.iter())
                 .map(|channel| Arc::downgrade(channel))
@@ -62,10 +77,15 @@ impl Watch {
         ));
         let (send, ended) = mpsc::channel();
         let watched = channels.clone();
+        let running = wait::running(&child);
+        let child = Arc::new(Mutex::new(child));
+        let waited = child.clone();
         std::thread::Builder::new()
             .name("guest process watch".into())
             .spawn(move || {
-                let status = child.wait();
+                // Not locked while it runs: whoever ends it needs it then.
+                wait::until_ended(running);
+                let status = locked(&waited).wait();
                 for channel in locked(&watched).iter() {
                     if let Some(channel) = channel.upgrade() {
                         channel.close();
@@ -75,8 +95,14 @@ impl Watch {
             })?;
         Ok(Self {
             channels,
+            child,
             ended: Mutex::new(ended),
         })
+    }
+
+    /// The process that is watched.
+    pub fn child(&self) -> &Arc<Mutex<Child>> {
+        &self.child
     }
 
     /// Closes `channel` too when the process ends. Those the kernel's side let go of are
@@ -104,22 +130,56 @@ impl Watch {
 /// The process is asked here and not on a channel of one of its threads: those belong to
 /// whoever runs that thread, and with more than one processor another one may be running it
 /// right now. The control's thread says [`Request::Spawned`] whenever it waits.
-pub struct Control(Mutex<Arc<Channel>>);
+///
+/// A process that says something else there than it was asked is ended.
+pub struct Control {
+    channel: Mutex<Arc<Channel>>,
+    child: Arc<Mutex<Child>>,
+}
 
 impl Control {
-    /// The control on `channel`.
-    pub fn new(channel: Arc<Channel>) -> Self {
-        Self(Mutex::new(channel))
+    /// The control on `channel` of the process `child`.
+    pub fn new(channel: Arc<Channel>, child: Arc<Mutex<Child>>) -> Self {
+        Self {
+            channel: Mutex::new(channel),
+            child,
+        }
+    }
+
+    /// Whether the control's thread says `wanted`, once it says something.
+    fn says(&self, control: &Channel, wanted: Request) -> bool {
+        match control.next() {
+            Some(said) if said == wanted => true,
+            Some(_) => {
+                end(&self.child);
+                false
+            }
+            None => false,
+        }
     }
 
     /// Waits for the control's thread to say it waits, and gives it `reply`. `false` when the
     /// process is gone.
     pub fn ask(&self, reply: Reply) -> bool {
-        let control = locked(&self.0);
-        if control.next() != Some(Request::Spawned) {
+        let control = locked(&self.channel);
+        if !self.says(&control, Request::Spawned) {
             return false;
         }
         control.reply(reply);
+        true
+    }
+
+    /// As [`Control::ask`], and returns once the control says it did what `reply` asks.
+    fn done(&self, reply: Reply) -> bool {
+        let control = locked(&self.channel);
+        if !self.says(&control, Request::Spawned) {
+            return false;
+        }
+        control.reply(reply);
+        if !self.says(&control, Request::Applied) {
+            return false;
+        }
+        control.reply(Reply::Resume);
         true
     }
 
@@ -127,43 +187,30 @@ impl Control {
     /// hold for all its threads, also for those whose code runs, which go on running. `false`
     /// when the process is gone, and with it whatever its threads had.
     pub fn settle(&self) -> bool {
-        let control = locked(&self.0);
-        if control.next() != Some(Request::Spawned) {
-            return false;
-        }
-        control.reply(Reply::Apply);
-        if control.next() != Some(Request::Applied) {
-            return false;
-        }
-        control.reply(Reply::Resume);
-        true
+        self.done(Reply::Apply)
     }
 
     /// Has the process let go of the pages of the host's at `at`, of a thread that ended, and
     /// returns once its host thread is gone from them ([`Reply::Release`]). `false` when the
     /// process is gone, and with it the thread.
     pub fn release(&self, at: u64) -> bool {
-        let control = locked(&self.0);
-        if control.next() != Some(Request::Spawned) {
-            return false;
-        }
-        control.reply(Reply::Release(at));
-        if control.next() != Some(Request::Applied) {
-            return false;
-        }
-        control.reply(Reply::Resume);
-        true
+        self.done(Reply::Release(at))
     }
 }
 
 /// Asks for a socket of the process's on `channel`, whose thread waits for the kernel's answer,
 /// and returns the process's own handle of it, which it closes when it has its next reply. The
-/// thread waits again then.
-pub fn ask_socket(channel: &Channel, kind: Socket) -> Result<usize> {
+/// thread waits again then. `child`, the process, is ended when it answers anything else.
+pub fn ask_socket(channel: &Channel, kind: Socket, child: &Mutex<Child>) -> Result<usize> {
     channel.reply(Reply::Socket(kind));
     match channel.next() {
         Some(Request::Socket(Ok(socket))) => Ok(socket),
         Some(Request::Socket(Err(error))) => Err(std::io::Error::from_raw_os_error(error)),
-        _ => Err(std::io::ErrorKind::BrokenPipe.into()),
+        said => {
+            if said.is_some() {
+                end(child);
+            }
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
     }
 }

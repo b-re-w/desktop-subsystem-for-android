@@ -79,15 +79,11 @@ pub struct OwnPages(Own);
 
 #[cfg(target_os = "macos")]
 impl OwnPages {
-    /// Places for the own pages of a process of a pool of `len` bytes. None holds a page yet.
-    pub fn new(len: u64) -> std::io::Result<Self> {
-        Own::beside(len).map(Self)
-    }
-
-    /// The memory entry the places are, which the kernel's process maps to read and write them.
-    /// The process keeps its send right.
-    pub fn entry(&self) -> u32 {
-        self.0.entry()
+    /// Places for the own pages of a process of a pool of `len` bytes, in `entry`, which the
+    /// kernel's process made for them ([`crate::peer::meet`]). This process owns them from now on.
+    /// None holds a page yet.
+    pub fn of(entry: u32, len: u64) -> std::io::Result<Self> {
+        Own::given(entry, len).map(Self)
     }
 }
 
@@ -497,8 +493,8 @@ impl AddressSpace {
         })
     }
 
-    /// An empty address space over pool, whose own pages are own (macOS): the process made
-    /// them before it had the pool, to hand the kernel's process their entry for it.
+    /// An empty address space over pool, whose own pages are own (macOS): the kernel's
+    /// process, which reaches them too, made their memory.
     #[cfg(target_os = "macos")]
     pub fn with_own_pages(pool: Arc<Pool>, own: OwnPages) -> Self {
         Self::over(pool, Some(own.0))
@@ -684,9 +680,10 @@ mod tests {
     #[test]
     fn fr44_the_kernel_reaches_the_own_pages_of_the_next_program_too() {
         let pool = Arc::new(Pool::create(64 * PAGE).unwrap());
-        let own = OwnPages::new(pool.len()).unwrap();
+        let entry = mach::make_entry(pool.len(), false).unwrap();
         let access = mach::VM_PROT_READ | mach::VM_PROT_WRITE;
-        let kernel = mach::map_anywhere(own.entry(), 0, pool.len(), access).unwrap();
+        let kernel = mach::map_anywhere(entry, 0, pool.len(), access).unwrap();
+        let own = OwnPages::of(entry, pool.len()).unwrap();
         // SAFETY: inside the mapping made above, which stays for the test.
         let seen = |at: u64| unsafe { kernel.add(at as usize).read_volatile() };
         let mut space = AddressSpace::with_own_pages(pool, own);
