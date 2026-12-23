@@ -3,7 +3,7 @@
 //! `<kernel program> [--inside <container>] [--guest-program <path>] [--folder <name>=<path>]...
 //! [--offered <place> | --service-offered <place>] [--link <name>=<place>]...
 //! [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... [--memory <MiB>]
-//! [--power-button] [--orders] [--first-files <archive>] [<the devices' names>]...
+//! [--power-button] [--orders] [--crash-watch] [--first-files <archive>] [<the devices' names>]...
 //! [--disk-key <disk>]... <kernel image> [command line]`. The process ends with the code the kernel
 //! halted with, or with another of [`code`]'s after saying why. Each subsystem ships this program under its
 //! own name ([`crate::programs::kernel`]).
@@ -103,6 +103,9 @@ pub struct Command {
     pub power_button: bool,
     /// The input is orders ([`crate::orders`]), and not typed for the console.
     pub orders: bool,
+    /// The program that started this one keeps a record when it ends wrongly: the word it is to
+    /// say comes first on the input ([`crate::crash`]).
+    pub crash_watch: bool,
     /// The archive of the guest's first files.
     pub first_files: Option<OsString>,
     /// The encrypted disks, whose keys come on the input in this order.
@@ -130,6 +133,7 @@ impl Command {
             memory: 64,
             power_button: false,
             orders: false,
+            crash_watch: false,
             first_files: None,
             disk_keys: Vec::new(),
             names: host::names(),
@@ -156,6 +160,10 @@ impl Command {
                 }
                 Some("--orders") => {
                     command.orders = true;
+                    Some(())
+                }
+                Some(crate::crash::OPTION) => {
+                    command.crash_watch = true;
                     Some(())
                 }
                 Some("--first-files") => arguments
@@ -225,6 +233,10 @@ impl Command {
             known?;
         };
         command.rest = arguments.collect();
+        // The one that is told is the program that started this one, and not the run inside.
+        if command.crash_watch && command.inside.is_some() {
+            return None;
+        }
         // Each program that takes memory is one the host gives.
         for (name, access) in lent {
             let program = command
@@ -253,7 +265,7 @@ pub fn usage(name: &str) -> String {
          [--folder <name>=<path>]... [--offered <place> | --service-offered <place>] \
          [--link <name>=<place>]... \
          [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... \
-         [--memory <MiB>] [--power-button] [--orders] \
+         [--memory <MiB>] [--power-button] [--orders] [--crash-watch] \
          [--first-files <archive>] {} [--disk-key <disk>]... <kernel image> [command line]",
         host::NAME_USAGE
     )
@@ -461,6 +473,7 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         memory,
         power_button,
         orders,
+        crash_watch,
         first_files,
         disk_keys,
         names,
@@ -506,6 +519,13 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
                 ExitCode::from(code::NOT_RUN)
             }
         };
+    }
+    // The word comes before the keys, and all that this process says of its end after it.
+    if crash_watch {
+        if let Err(why) = crate::crash::follow(std::io::stdin().lock()) {
+            eprintln!("what to say of a crash did not come on the input: {why}");
+            return ExitCode::from(code::NOT_RUN);
+        }
     }
     let command_line = rest
         .first()
@@ -556,7 +576,16 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         // Its other processors may wait for ever for the one that is gone.
         on_fault: Some(|fault| {
             eprintln!("{fault}");
-            std::process::exit(fault_code(&fault).into())
+            let ended = fault_code(&fault).into();
+            crate::crash::fall(ended, 0, fault.stack);
+            std::process::exit(ended as i32)
+        }),
+        // A kernel that panicked said why on its console; its memory goes when this returns.
+        on_halt: Some(|halted, stack| {
+            if halted == code::PANICKED.into() {
+                let ended = halt_code(code::PANICKED, host_refused());
+                crate::crash::fall(ended.into(), 0, stack);
+            }
         }),
     };
     // Each piece is written through at once, so what the kernel said last is not lost if it

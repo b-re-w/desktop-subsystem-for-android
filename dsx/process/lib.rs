@@ -42,6 +42,13 @@ pub mod awake;
 mod clock;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod contain;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+// No guest runs on this host yet, so only the starter's side is used there.
+#[cfg_attr(
+    all(target_os = "linux", not(target_arch = "x86_64")),
+    allow(dead_code)
+)]
+pub mod crash;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     target_os = "linux",

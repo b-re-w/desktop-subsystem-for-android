@@ -44,6 +44,7 @@ const LONG: Duration = Duration::from_secs(30);
 /// The whole life of a guest process's host process, from the line the kernel's process
 /// started it with to the status it ends with.
 pub fn main(input: impl BufRead) -> i32 {
+    crate::crash::follow_kernel();
     live(input, run)
 }
 
@@ -128,7 +129,7 @@ fn run(start: Start) -> Result<i32, Failure> {
                 if let Err(error) = asked.compartment.stop(place) {
                     // The kernel waits to hear from a thread that this process cannot stop.
                     eprintln!("the guest process cannot run: {error}");
-                    std::process::exit(FAILED)
+                    crate::crash::leave(FAILED)
                 }
             }
         })?;
@@ -159,7 +160,7 @@ fn run(start: Start) -> Result<i32, Failure> {
             };
             if let Err(error) = started {
                 eprintln!("the guest process cannot run: {error}");
-                std::process::exit(FAILED)
+                crate::crash::leave(FAILED)
             }
         })?;
     // The process ends when the kernel says so, on whichever thread it says it, or lets go of

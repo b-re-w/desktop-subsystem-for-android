@@ -277,6 +277,7 @@ impl Guest {
         command.stdin(Stdio::piped());
         let (name, value) = NO_SEQUENCES;
         command.env(name, value);
+        command.envs(crate::crash::for_guests());
         // SAFETY: only calls the host's C library allows between fork and exec.
         unsafe {
             command.pre_exec(move || {
@@ -335,6 +336,7 @@ impl Guest {
             let mut count = 0u64;
             // SAFETY: eight bytes of this frame's, which an eventfd writes; it waits for nothing.
             unsafe { libc::read(fd, std::ptr::from_mut(&mut count).cast(), 8) };
+            crate::crash::host::rung(pid as u32, count);
             if let Some(asked) = rung.get() {
                 asked();
             }

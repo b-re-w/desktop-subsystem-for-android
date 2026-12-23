@@ -304,6 +304,7 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
             host: HOST,
             descriptors: table,
             socket: sockets[0],
+            bell: -1,
             report: 2,
             memory: &NO_MEMORY,
         })
@@ -459,6 +460,7 @@ fn fr49_a_futex_call_the_guest_kernel_took_waits_in_the_hosts_queue_and_a_stop_e
             host: HOST,
             descriptors: table,
             socket: -1,
+            bell: -1,
             report: 2,
             memory: &NO_MEMORY,
         })
@@ -558,6 +560,7 @@ fn fr49_a_kick_before_a_thread_has_its_code_takes_it_to_the_kernel() {
             host: HOST,
             descriptors: table,
             socket: -1,
+            bell: -1,
             report: 2,
             memory: &NO_MEMORY,
         })
@@ -645,6 +648,7 @@ fn nfr5_a_fault_in_the_handler_says_where_it_was() {
             host: HOST,
             descriptors: table,
             socket: -1,
+            bell: -1,
             report: write,
             memory: &FAULTS,
         })

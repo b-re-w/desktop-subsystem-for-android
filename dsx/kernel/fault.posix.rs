@@ -11,6 +11,18 @@ use super::{going_on, note, FaultKind};
 const SIGNALS: [c_int; 4] = [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE];
 const STACK_SIZE: usize = 64 * 1024;
 
+/// What hears of a signal that is not the kernel's fault, before it does what it does to any
+/// process.
+#[cfg(target_os = "linux")]
+static OTHERS: std::sync::OnceLock<fn(c_int)> = std::sync::OnceLock::new();
+
+/// Has `hear` called with a signal of a fault that is not in the kernel's code, in the signal's
+/// handler. Only the first `hear` counts.
+#[cfg(target_os = "linux")]
+pub fn others_go_to(hear: fn(c_int)) {
+    let _ = OTHERS.set(hear);
+}
+
 pub struct Installed {
     before: [libc::sigaction; 4],
     stack_before: libc::stack_t,
@@ -108,6 +120,10 @@ extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_v
             set_second(context, crate::start::entered_from());
         }
         None => {
+            #[cfg(target_os = "linux")]
+            if let Some(hear) = OTHERS.get() {
+                hear(signal);
+            }
             // Not the kernel's code. The instruction runs again when this returns and
             // faults again, and this time the signal does what it does to any process.
             // SAFETY: setting a signal's action back to the default.

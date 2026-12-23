@@ -99,7 +99,15 @@ pub struct Options {
     /// held, so [`run_with`] may never return: a process that is there only for the kernel
     /// says what happened and ends itself here.
     pub on_fault: Option<fn(Fault)>,
+    /// Called once when the kernel halts, with its code and the stack pointer it halted with, on
+    /// the thread of the processor that did, while all of the kernel's memory is still there: a
+    /// program that wants a record of a panic says so here, before [`run_with`] returns.
+    pub on_halt: Option<OnHalt>,
 }
+
+/// What hears of the kernel's halt: its code, and the stack pointer it halted with
+/// ([`Options::on_halt`]).
+pub type OnHalt = fn(i32, u64);
 
 /// How a kernel that was entered came to an end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2715,6 +2723,8 @@ pub(crate) fn interrupted(processor: usize) {
 /// The code the kernel halted with, from whichever processor halted it, with
 /// [`HALT_SAID`] set. 0 until a processor halts.
 static HALTED: AtomicU64 = AtomicU64::new(0);
+/// The stack pointer the kernel halted with, until it is told.
+static HALT_STACK: AtomicU64 = AtomicU64::new(0);
 const HALT_SAID: u64 = 1 << 32;
 
 /// What the thread of a processor that stopped leaves the kernel with. The kernel's halt
@@ -2736,12 +2746,16 @@ kernel_abi! {
 /// Called on a task's stack of the kernel: it takes no lock and calls nothing that could
 /// need more of it.
 fn halt(code: i32) -> ! {
-    let _ = HALTED.compare_exchange(
+    let said = HALTED.compare_exchange(
         0,
         HALT_SAID | u64::from(code as u32),
         Ordering::AcqRel,
         Ordering::Acquire,
     );
+    if said.is_ok() {
+        // This frame is on the stack of the kernel's task that halts.
+        HALT_STACK.store(std::ptr::from_ref(&code) as u64, Ordering::Release);
+    }
     // SAFETY: only the kernel calls this, on a thread that `kernel_enter` took into it, and
     // the stack pointer is the one that call left for this thread.
     unsafe { kernel_leave(code, entered_from()) }
@@ -2758,8 +2772,18 @@ fn processor_stop() -> ! {
 /// Who hears of a fault in the kernel's code ([`Options::on_fault`]), until it is told.
 static ON_FAULT: Mutex<Option<fn(Fault)>> = Mutex::new(None);
 
-/// Tells of the kernel's fault, if that is why the calling thread left the kernel.
-fn tell_fault() {
+/// Who hears of the kernel's halt.
+static ON_HALT: Mutex<Option<OnHalt>> = Mutex::new(None);
+
+/// Tells of the kernel's fault or its halt, if that is why the calling thread left the kernel.
+fn tell_end() {
+    let stack = HALT_STACK.swap(0, Ordering::AcqRel);
+    if stack != 0 {
+        let told = (ON_HALT.lock().unwrap_or_else(|held| held.into_inner())).take();
+        if let Some(told) = told {
+            told(HALTED.load(Ordering::Acquire) as u32 as i32, stack);
+        }
+    }
     if let Some(fault) = crate::fault::taken() {
         let told = (ON_FAULT.lock().unwrap_or_else(|held| held.into_inner())).take();
         if let Some(told) = told {
@@ -2785,7 +2809,7 @@ fn processor_start(processor: u64, entry: u64) -> u64 {
             // `run` has waited for this thread.
             unsafe { kernel_enter(entry, table as *const HostTable) };
             drop(begun);
-            tell_fault();
+            tell_end();
         });
     match spawned {
         Ok(thread) => {
@@ -3324,6 +3348,7 @@ fn run_from(
     HALTED.store(0, Ordering::Release);
     REFUSED.store(false, Ordering::Release);
     *ON_FAULT.lock().unwrap_or_else(|held| held.into_inner()) = options.on_fault;
+    *ON_HALT.lock().unwrap_or_else(|held| held.into_inner()) = options.on_halt;
     TABLE.store(std::ptr::from_ref(&table).cast_mut(), Ordering::Release);
     // Bytes given before the kernel started are waiting already: it hears of them at once.
     {
@@ -3352,7 +3377,7 @@ fn run_from(
         drop(begun);
         first
     };
-    tell_fault();
+    tell_end();
     // The kernel ends on every processor before anything it uses goes: a processor that
     // halts the kernel has stopped the others, and their threads leave it.
     loop {

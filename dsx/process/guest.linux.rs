@@ -355,7 +355,7 @@ fn tell(what: std::fmt::Arguments<'_>) {
 
 fn fail(what: &str) -> ! {
     report(what);
-    std::process::exit(FAILED)
+    crate::crash::leave(FAILED)
 }
 
 /// The whole life of a guest process's host process: placing itself, as the host started it with
@@ -585,7 +585,13 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
     // The copy's C library starts again, and hears the same.
     let (name, value) = NO_SEQUENCES;
     let setting = format!("{name}={value}");
-    let environment = [setting.as_bytes()];
+    // Its kernel's process says to the copy whether somebody watches.
+    let watched = crate::crash::host::for_copy();
+    let environment: Vec<&[u8]> = [Some(setting.as_str()), watched.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(str::as_bytes)
+        .collect();
     let (first, rsp) = first_stack(stack_at + STACK, &arguments, &environment, &auxv);
 
     // The second plan, at the bottom of the copy's stack: everything outside the host's pages
@@ -1001,6 +1007,8 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
     let control = own(start.control[0] as RawFd, own_from)?;
     let descriptors = own(start.stops[0] as RawFd, own_from)?;
     let bell = own(start.stops[1] as RawFd, own_from)?;
+    crate::crash::host::rings(bell);
+    crate::crash::follow_kernel();
     // SAFETY: plain values; nothing of this process uses them any more.
     unsafe { libc::syscall(libc::SYS_close_range, 0u32, own_from as u32 - 1, 0u32) };
 
@@ -1064,6 +1072,7 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
         descriptors: table_at as *const u8,
         socket: trap_socket,
         report: REPORT.load(Ordering::Relaxed),
+        bell: crate::crash::host::bell(),
         memory: process,
     })?;
     let mut threads = Threads {

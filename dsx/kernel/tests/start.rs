@@ -155,6 +155,7 @@ fn options() -> Options {
         served: Vec::new(),
         own_addresses: None,
         on_fault: None,
+        on_halt: None,
     }
 }
 
@@ -376,6 +377,31 @@ fn nfr5_a_fault_in_the_kernels_code_is_reported_and_the_host_process_goes_on() {
     let ended = run(&sample(), &options(), &mut output).unwrap();
     assert_eq!(ended, Ended::Halted(7));
     assert_eq!(printed, [MESSAGE.to_vec(), b"quiet".to_vec()]);
+}
+
+#[test]
+fn fr21_a_halt_is_told_once_with_its_stack_while_the_kernels_memory_is_there() {
+    let _alone = alone();
+    static TOLD: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
+    let telling = Options {
+        on_halt: Some(|code, stack| {
+            // SAFETY: the stack the kernel halted on, which is still there.
+            unsafe { std::ptr::read_volatile((stack & !7) as *const u64) };
+            TOLD.lock().unwrap().push(code);
+        }),
+        ..options()
+    };
+    assert_eq!(
+        run(&sample(), &telling, &mut |_| {}).unwrap(),
+        Ended::Halted(7)
+    );
+    assert_eq!(*TOLD.lock().unwrap(), [7]);
+    // The next kernel's halt is none of this one's.
+    assert_eq!(
+        run(&sample(), &options(), &mut |_| {}).unwrap(),
+        Ended::Halted(7)
+    );
+    assert_eq!(*TOLD.lock().unwrap(), [7]);
 }
 
 #[test]

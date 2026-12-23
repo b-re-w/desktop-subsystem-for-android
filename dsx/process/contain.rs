@@ -149,7 +149,7 @@ pub struct Reachable {
 }
 
 /// A program running inside a container.
-pub struct Contained(host::Contained);
+pub struct Contained(pub(crate) host::Contained);
 
 impl Contained {
     /// Waits for the program to end and gives the code it ended with.
