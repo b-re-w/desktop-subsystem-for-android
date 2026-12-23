@@ -242,7 +242,11 @@ fn fr49_a_thread_let_go_rings_for_each_request_however_soon_it_is_answered() {
         assert!(matches!(channel.next(), Some(Request::Syscall(_))));
         channel.let_go(Reply::Return(number));
     }
-    channel.close();
+    // Closed only for a caller that nobody would answer: one that has not taken its last answer
+    // yet when the channel closes is told that it closed instead.
+    if lost.is_some() {
+        channel.close();
+    }
     let answered = caller.join().unwrap();
     // SAFETY: nobody rings it any more.
     unsafe { libc::close(bell) };
