@@ -428,10 +428,10 @@ fn run(script: Script, target: &Owned) -> Option<Vec<Way>> {
     // SAFETY: the run loop, the source and the mode are live.
     unsafe { CFRunLoopAddSource(run_loop, source.0, mode.0) };
     let until = Instant::now() + PATIENCE;
-    // SAFETY: the callback writes only from this thread, inside `CFRunLoopRunInMode`.
-    while !unsafe { (*ran).done } {
+    loop {
         let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        // SAFETY: the callback writes only from this thread, inside `CFRunLoopRunInMode`.
+        if unsafe { (*ran).done } || left.is_zero() {
             break;
         }
         // SAFETY: the mode holds the source, which calls back on this thread.

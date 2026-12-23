@@ -37,7 +37,7 @@ pub struct Pool {
 impl Pool {
     /// A pool of up to `len` bytes, a whole number of pages. No page of it is committed yet.
     pub fn create(len: u64) -> Result<Self> {
-        Self::make(len, 0)
+        Self::make(len, 0, crate::VIEW)
     }
 
     /// A pool as [`Pool::create`] makes it, with `room` bytes of addresses right after its
@@ -51,10 +51,25 @@ impl Pool {
                 "a pool with room for files is whole pieces, and so is the room",
             ));
         }
-        Self::make(len, room)
+        Self::make(len, room, crate::VIEW)
     }
 
-    fn make(len: u64, room: u64) -> Result<Self> {
+    /// A pool as [`Pool::with_room`] makes it, whose first page is at a multiple of `block`
+    /// bytes in this process: the largest block of pages a kernel hands out at once. A kernel
+    /// takes a page's place in its block from the page's address alone, so in memory that began
+    /// anywhere else it would take one page's bytes for another's. `block` is a power of two. It
+    /// costs addresses while the pool is made, and no memory.
+    pub fn for_kernel(len: u64, room: u64, block: u64) -> Result<Self> {
+        if len % crate::VIEW != 0 || room % crate::VIEW != 0 || !block.is_power_of_two() {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "a kernel's memory and its room are whole pieces, and its block a power of two",
+            ));
+        }
+        Self::make(len, room, block.max(crate::VIEW))
+    }
+
+    fn make(len: u64, room: u64, block: u64) -> Result<Self> {
         if len == 0 || len % PAGE != 0 {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
@@ -62,7 +77,7 @@ impl Pool {
             ));
         }
         Ok(Self {
-            host: host::Section::create(len, room)?,
+            host: host::Section::create(len, room, block)?,
             len,
             room,
             files: Mutex::default(),

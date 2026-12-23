@@ -7,6 +7,7 @@
 //!
 //! Whoever measures the guest's memory sends this process `SIGUSR1`.
 
+use dsx_kernel::links::Program;
 use dsx_process::contain::Container;
 use dsx_process::devices::Names;
 use std::ffi::OsString;
@@ -82,6 +83,24 @@ pub fn while_inside(
     run: impl FnOnce() -> std::io::Result<u32>,
 ) -> std::io::Result<u32> {
     run()
+}
+
+/// Lets the container's programs connect to the host's programs at `links`, and to the one that
+/// says which app each output plays.
+pub fn let_connect(
+    container: &Container,
+    links: &[Program],
+    app_audio: Option<&str>,
+) -> std::io::Result<()> {
+    (links.iter().map(|link| link.place.as_str()))
+        .chain(app_audio)
+        .try_for_each(|place| container.admit_connecting(Path::new(place)))
+}
+
+/// How the host is asked for its own addresses, whose services this process keeps the guest from
+/// while it runs in a container: the host's sandbox cannot name them.
+pub fn own_addresses() -> Option<dsx_kernel::guard::Ask> {
+    dsx_process::contain::contained().then_some(dsx_kernel::networks::own_addresses)
 }
 
 /// Calls `tell` whenever this process is sent `SIGUSR1`. The signal is heard on a queue of its

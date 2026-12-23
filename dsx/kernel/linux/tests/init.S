@@ -107,7 +107,9 @@
  *
  * Then it checks a disk it may write: 30. it writes a word to one in two places, has them go to
  * the disk, says it has no use for the second one any more, and finds only the first in the host's
- * file. Without such a disk it passes over the check.
+ * file. Then it writes 128 KiB to 2 MiB in one call each, every word its own place on the disk,
+ * and finds each where it belongs in the host's file: the kernel holds such a write in one large
+ * block of pages. Without such a disk it passes over the check.
  *
  * Then it checks what BPF's programs may do: 31. the kernel takes one that reads four bytes of a
  * packet at an address that is no multiple of four, as x86-64 and arm64 kernels do, and has made
@@ -510,6 +512,10 @@
 #define A_DISK		0060600
 #define FIRST_DISK	0x10300		/* 259:0 */
 #define SECOND_DISK	0x10301
+/* The large writes of the thirtieth check: from the first length to the last, each twice the one
+ * before, and each to the place that is as far into the disk as it is long. */
+#define LARGE_FIRST	0x20000
+#define LARGE_LAST	0x200000
 #define ENXIO		6
 /* The thirty-ninth check: the disk of the guest's data, its ioctls, and what it writes. */
 #define META_DISK	0x10302		/* 259:2 */
@@ -2503,6 +2509,80 @@ fault_after:
 	call	count
 	cmpq	$1, %rax
 	jne	failed
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$LARGE_LAST, %esi
+	movl	$READ_WRITE, %edx
+	movl	$MAP_OWN, %r10d
+	movq	$-1, %r8
+	xorl	%r9d, %r9d
+	syscall
+	movl	$79, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r14
+	movl	$LARGE_FIRST, %r15d
+5:	xorl	%ecx, %ecx
+6:	leaq	(%r15,%rcx), %rax
+	movq	%rax, (%r14,%rcx)
+	addq	$8, %rcx
+	cmpq	%r15, %rcx
+	jb	6b
+	movl	$18, %eax		/* pwrite64 */
+	movq	%r12, %rdi
+	movq	%r14, %rsi
+	movq	%r15, %rdx
+	movq	%r15, %r10
+	syscall
+	cmpq	%r15, %rax
+	jne	failed
+	addq	%r15, %r15
+	cmpq	$LARGE_LAST, %r15
+	jbe	5b
+	movl	$74, %eax		/* fsync */
+	movq	%r12, %rdi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$2, %eax		/* open, to read */
+	leaq	spare_file(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	movl	$80, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %rbp
+	movl	$LARGE_FIRST, %r15d
+7:	movl	$17, %eax		/* pread64 */
+	movq	%rbp, %rdi
+	movq	%r14, %rsi
+	movq	%r15, %rdx
+	movq	%r15, %r10
+	syscall
+	cmpq	%r15, %rax
+	jne	failed
+	xorl	%ecx, %ecx
+8:	leaq	(%r15,%rcx), %rax
+	cmpq	%rax, (%r14,%rcx)
+	jne	failed
+	addq	$8, %rcx
+	cmpq	%r15, %rcx
+	jb	8b
+	addq	%r15, %r15
+	cmpq	$LARGE_LAST, %r15
+	jbe	7b
+	movl	$3, %eax		/* close */
+	movq	%rbp, %rdi
+	syscall
+	movl	$11, %eax		/* munmap */
+	movq	%r14, %rdi
+	movl	$LARGE_LAST, %esi
+	syscall
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	large_line(%rip), %rsi
+	movl	$(large_line_end - large_line), %edx
+	syscall
 1:
 
 	/* 31. */
@@ -6098,11 +6178,7 @@ see_vpn:
 	xorl	%r8d, %r8d
 	call	send_word
 	jne	not_outside
-	xorl	%eax, %eax		/* read */
-	movq	tun_file(%rip), %rdi
-	leaq	tun_packet(%rip), %rsi
-	movl	$64, %edx
-	syscall
+	call	take_packet
 	cmpq	$36, %rax		/* IPv4 20, UDP 8, the word 8 */
 	jne	not_outside
 	cmpb	$0x45, tun_packet(%rip)
@@ -6176,11 +6252,7 @@ see_vpn:
 	xorl	%r8d, %r8d
 	call	send_word
 	jne	not_outside
-	xorl	%eax, %eax		/* read */
-	movq	tun_file(%rip), %rdi
-	leaq	tun_packet(%rip), %rsi
-	movl	$64, %edx
-	syscall
+	call	take_packet
 	cmpq	$-EAGAIN, %rax
 	jne	not_outside
 	movl	$3, %eax		/* close */
@@ -7011,6 +7083,25 @@ send_word:
 	cmpq	$8, %rax
 	ret
 
+/*
+ * Takes the next IPv4 packet from the VPN app's file into `tun_packet`. The device is up for IPv6
+ * too, so the kernel may send packets of its own there at any time, such as those that say which
+ * groups it listens to. A VPN app gets those as well, and here they are passed over.
+ */
+take_packet:
+	xorl	%eax, %eax		/* read */
+	movq	tun_file(%rip), %rdi
+	leaq	tun_packet(%rip), %rsi
+	movl	$64, %edx
+	syscall
+	testq	%rax, %rax
+	jle	1f
+	movb	tun_packet(%rip), %cl
+	shrb	$4, %cl
+	cmpb	$6, %cl
+	je	take_packet
+1:	ret
+
 /* Takes a datagram, whose goes to `address`. Equal: it has eight bytes. */
 take_word:
 	movl	$32, address_length(%rip)
@@ -7164,6 +7255,10 @@ bringer:
 	movl	$137, %ebx
 	testq	%rax, %rax
 	jnz	failed
+	/* The processor's name, the fifth of its texts of 65 bytes, is "x86_64". */
+	movabsq	$0x000034365f363878, %rax
+	cmpq	%rax, (PAGE + 4 * 65)(%r13)
+	jne	failed
 	call	written
 	cmpq	$1, %rax
 	jne	failed
@@ -8627,6 +8722,9 @@ spare_file:
 spare_word:
 	.ascii	"init: a word for the disk"
 spare_word_end:
+large_line:
+	.ascii	"init: large writes to a disk are where they belong in the host's file\n"
+large_line_end:
 mapped_path:
 	.asciz	"/host/mapped.txt"
 long_path:

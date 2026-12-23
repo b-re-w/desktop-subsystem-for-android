@@ -81,6 +81,10 @@ pub struct Options {
     /// The host's programs in this process that the guest can connect to, after `links`: its
     /// devices, which this process uses itself.
     pub served: Vec<Served>,
+    /// How the host is asked for its own addresses, where this process is what keeps the guest
+    /// from the host's own services ([`crate::guard`]). `None` where the host itself does, or
+    /// nothing is to.
+    pub own_addresses: Option<crate::guard::Ask>,
     /// The guest's first files, as the archive the kernel unpacks (cpio, or several one after
     /// another, each compressed or not). They are put at the end of its memory, which it has
     /// back once they are unpacked. Empty when the kernel carries what it needs inside itself.
@@ -2781,6 +2785,8 @@ fn run_from(
     if Some(image.machine()) != crate::image::Machine::HOST {
         return Err(ImageError::Processor(image.machine()).into());
     }
+    // Without it the memory might begin where the kernel destroys what is on its disks.
+    let block = image.block().ok_or(ImageError::NoBlock)?;
     let span = image.span();
     let view = dsx_memory::VIEW;
     // Where each piece of the image comes from: a piece of its file, or a copy.
@@ -2803,8 +2809,9 @@ fn run_from(
 
     // The kernel's physical memory is a pool: what the kernel hands a process as a page is a
     // page of it, which that process's own view of the pool holds as well.
+    // It begins where the kernel can use it: at a multiple of the kernel's largest block.
     let memory = Arc::new(
-        Pool::with_room(options.memory as u64, options.file_room as u64)
+        Pool::for_kernel(options.memory as u64, options.file_room as u64, block)
             .map_err(StartError::Memory)?,
     );
     // The image's code and read-only data are pieces of its file; the rest is committed now,
@@ -2950,11 +2957,19 @@ fn run_from(
         move || time.raise(0, IRQ_LINK)
     })
     .with_served(&options.served, gather(&memory));
+    let own = (options.own_addresses).map(|ask| Arc::new(crate::guard::Own::new(ask)));
+    let links = match &own {
+        Some(own) => links.with_guard(crate::guard::Guard::new(own.clone())),
+        None => links,
+    };
     LINKS.store(std::ptr::from_ref(&links).cast_mut(), Ordering::Release);
-    let networks = Networks::new({
-        let time = time.share();
-        move || time.raise(0, IRQ_NETWORK)
-    });
+    let networks = Networks::with_own(
+        {
+            let time = time.share();
+            move || time.raise(0, IRQ_NETWORK)
+        },
+        own,
+    );
     NETWORKS.store(std::ptr::from_ref(&networks).cast_mut(), Ordering::Release);
     let pressure = Pressure::new({
         let time = time.share();
