@@ -16,7 +16,7 @@ use super::manifest::{self, ImageEntry};
 use super::policy::{decide_for, decide_on_channel, Decision, InstalledImage};
 use super::program::ReleaseChannel;
 use super::restart::ImageRestart;
-use super::store::{Fetch, ImageStore, Recovery};
+use super::store::{Fetch, FetchError, ImageStore, Recovery};
 use super::trial::{self, Boot, Outcome};
 use super::versions::{
     prerelease_image_list_url, AndroidVersions, Channel, ChooseError, VersionReport,
@@ -75,18 +75,29 @@ impl UpdateNotices {
     }
 }
 
-/// A request for the update service to check for images now rather than at its next turn,
-/// set when the user chooses another Android version.
+/// What makes the update service check for images before its next turn: a request, set when the
+/// user chooses another Android version, and the return of the computer's network, for a chosen
+/// version whose download the network failed.
 #[derive(Default)]
-pub struct CheckNow(AtomicBool);
+pub struct CheckNow {
+    asked: AtomicBool,
+    network_back: AtomicBool,
+}
 
 impl CheckNow {
     pub fn request(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.asked.store(true, Ordering::SeqCst);
     }
     /// Whether a check was asked for since the last call.
     pub fn take(&self) -> bool {
-        self.0.swap(false, Ordering::SeqCst)
+        self.asked.swap(false, Ordering::SeqCst)
+    }
+    /// The computer has a network that leads out again, or another one.
+    pub fn network_back(&self) {
+        self.network_back.store(true, Ordering::SeqCst);
+    }
+    fn take_network_back(&self) -> bool {
+        self.network_back.swap(false, Ordering::SeqCst)
     }
 }
 
@@ -241,13 +252,19 @@ pub fn check_on_channel(
 /// The release list at `list_url` and its signature at `list_url` + `.sig`.
 fn fetch_list(fetch: &dyn Fetch, list_url: &str) -> Result<(Vec<u8>, String), UpdateError> {
     let mut list = Vec::new();
-    fetch
-        .fetch(list_url, &mut list)
-        .map_err(|e| UpdateError::Download(format!("the release list: {e}")))?;
+    fetch.download(list_url, &mut list).map_err(|e| match e {
+        FetchError::Network(e) => UpdateError::Network(format!("the release list: {e}")),
+        FetchError::Other(e) => UpdateError::Download(format!("the release list: {e}")),
+    })?;
     let mut signature = Vec::new();
     fetch
-        .fetch(&format!("{list_url}.sig"), &mut signature)
-        .map_err(|e| UpdateError::BadSignature(format!("fetching the signature: {e}")))?;
+        .download(&format!("{list_url}.sig"), &mut signature)
+        .map_err(|e| match e {
+            FetchError::Network(e) => UpdateError::Network(format!("the signature: {e}")),
+            FetchError::Other(e) => {
+                UpdateError::BadSignature(format!("fetching the signature: {e}"))
+            }
+        })?;
     Ok((list, String::from_utf8_lossy(&signature).into_owned()))
 }
 
@@ -2099,6 +2116,9 @@ pub struct UpdateChecker {
     keys: Vec<VerifyingKey>,
     interval: Duration,
     next: Instant,
+    /// The version the user chose could not be downloaded for want of a network, whose return
+    /// is waited for.
+    waits_for_network: bool,
 }
 
 impl UpdateChecker {
@@ -2112,6 +2132,7 @@ impl UpdateChecker {
             keys,
             interval,
             next: now,
+            waits_for_network: false,
         };
         if !checker.no_image() {
             checker.next = now + FIRST_CHECK_DELAY;
@@ -2138,15 +2159,19 @@ impl UpdateChecker {
         let updates = &self.check.updates;
         let build = &self.check.build;
         self.next = next_image_check(self.next, now, !self.no_image(), FIRST_IMAGE_RETRY);
-        // A user who chose another Android version waits for it now, not at the next turn.
-        if updates.check_now.take() {
+        // A user who chose another Android version waits for it now, not at the next turn, and
+        // still does when the network that failed its download is back. A return is taken at
+        // each turn, so that one from before the failure is not taken for one after it.
+        let network_back = updates.check_now.take_network_back();
+        if updates.check_now.take() || (network_back && self.waits_for_network) {
             self.next = now;
         }
         if now < self.next {
             return false;
         }
         let waiting_for_first = self.no_image();
-        // A version the user chose and waits for is tried again as soon as the first image is.
+        self.waits_for_network = false;
+        // A version the user chose, and is told of when it does not come.
         let chosen_waits = updates.store.switch_pending()
             && updates
                 .store
@@ -2169,7 +2194,6 @@ impl UpdateChecker {
             self.next = now + SETTINGS_RECHECK;
             return true;
         }
-        let mut failed = false;
         let mut announcer = DownloadAnnouncer::default();
         let mut announce =
             |download: &Download| announcer.announce(download, build, &updates.notices);
@@ -2194,7 +2218,6 @@ impl UpdateChecker {
             }
             Ok(None) => {}
             Err(error) => {
-                failed = true;
                 eprintln!("{build}: checking for updates: {error}");
                 if waiting_for_first {
                     updates.notices.set(format!(
@@ -2203,10 +2226,17 @@ impl UpdateChecker {
                         FIRST_IMAGE_RETRY.as_secs() / 60
                     ));
                 } else if chosen_waits {
+                    // Only what failed it can help: the network's return, or, for a file that
+                    // is missing or wrong or a full disk, the next release list or the user.
+                    self.waits_for_network = matches!(error, UpdateError::Network(_));
+                    let when = if self.waits_for_network {
+                        "when this computer's network is back"
+                    } else {
+                        "when it next reads the release list"
+                    };
                     updates.notices.set(format!(
                         "the Android version chosen could not be downloaded yet ({error}); the \
-                         service tries again in {} minutes",
-                        FIRST_IMAGE_RETRY.as_secs() / 60
+                         service tries again {when}, or as soon as you choose the version again"
                     ));
                 }
             }
@@ -2214,7 +2244,7 @@ impl UpdateChecker {
         // A download takes minutes: the next check counts from its end.
         let after = now.max(Instant::now());
         self.next = after
-            + if self.no_image() || (failed && chosen_waits) {
+            + if self.no_image() {
                 FIRST_IMAGE_RETRY
             } else {
                 self.interval
@@ -2226,13 +2256,16 @@ impl UpdateChecker {
 /// Checks the release list a minute after the service starts and then every
 /// `check_interval_hours`, until `stop` is set. Without an image to boot (an installation
 /// that bundled none), it checks at once and again every few minutes until one is in place,
-/// and tells the user what it is downloading.
+/// and tells the user what it is downloading. A version the user chose whose download the
+/// network failed is tried again when the computer says its network is back.
 pub fn run_update_checks(check: UpdateCheck, fetch: &dyn Fetch, stop: Arc<AtomicBool>) {
     let build = check.build.clone();
     let mut checker = match UpdateChecker::new(check, Instant::now()) {
         Ok(checker) => checker,
         Err(error) => return eprintln!("{build}: not checking for updates: {error}"),
     };
+    let check_now = Arc::clone(&checker.check.updates.check_now);
+    let _online = dsx_hal::connection::Online::new(move || check_now.network_back());
     while !stop.load(Ordering::Relaxed) {
         if !checker.tick(Instant::now(), fetch) {
             thread::sleep(Duration::from_secs(1));

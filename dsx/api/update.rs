@@ -26,6 +26,9 @@ pub enum UpdateError {
     Refused(String),
     /// A download failed or did not match its hash or size.
     Download(String),
+    /// A download failed because the network did not carry it: no server answered, or it
+    /// stopped halfway. It may work once the network does.
+    Network(String),
     /// Reading or writing the image store failed.
     Store(String),
 }
@@ -38,7 +41,9 @@ impl fmt::Display for UpdateError {
             }
             UpdateError::BadManifest(why) => write!(f, "the release list is not usable: {why}"),
             UpdateError::Refused(why) => write!(f, "the update was not applied: {why}"),
-            UpdateError::Download(why) => write!(f, "downloading the update failed: {why}"),
+            UpdateError::Download(why) | UpdateError::Network(why) => {
+                write!(f, "downloading the update failed: {why}")
+            }
             UpdateError::Store(why) => write!(f, "the image store: {why}"),
         }
     }

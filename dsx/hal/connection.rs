@@ -11,6 +11,7 @@ use dsx_protocol::control;
 use std::io;
 use std::net::IpAddr;
 use std::sync::mpsc::{self, Sender};
+use std::sync::Arc;
 use std::thread;
 
 #[cfg(windows)]
@@ -19,7 +20,16 @@ mod host;
 #[cfg(not(windows))]
 mod host {
     //! No guest process runs on these hosts yet, so nobody asks.
-    use super::{Connection, Wake};
+    use super::{Back, Connection, Wake};
+
+    /// These hosts tell of their networks, which [`super::Online`] hears, and of nothing more.
+    pub(super) struct Internet;
+
+    impl Internet {
+        pub(super) fn new(_: Back) -> Self {
+            Self
+        }
+    }
 
     pub(super) struct Watch;
 
@@ -110,6 +120,31 @@ pub fn to_control(connection: Option<&Connection>) -> control::HostConnection {
             .collect(),
         mtu: connection.mtu.unwrap_or(0),
         proxied: connection.proxied,
+    }
+}
+
+type Back = Arc<dyn Fn() + Send + Sync>;
+
+/// Hears when the host may reach the internet again, until it is dropped: what failed for want
+/// of a network is worth another try then.
+pub struct Online {
+    _networks: dsx_kernel::networks::Networks,
+    _internet: host::Internet,
+}
+
+impl Online {
+    /// `back` is called, on a thread of the host's, each time a network that leads out comes or
+    /// changes, and, on a host that says so, when the internet is reached through one again. It
+    /// may be called more than once for one of them, and is not called when a network goes.
+    pub fn new(back: impl Fn() + Send + Sync + 'static) -> Self {
+        let back: Back = Arc::new(back);
+        Self {
+            _networks: dsx_kernel::networks::Networks::leading_out({
+                let back = back.clone();
+                move || back()
+            }),
+            _internet: host::Internet::new(back),
+        }
     }
 }
 

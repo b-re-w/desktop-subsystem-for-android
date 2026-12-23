@@ -9,7 +9,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use dsa_host_core::update::store::FileFetch;
+use dsa_host_core::update::store::{Fetch, FetchError, FileFetch};
 
 /// Whether `url` is one `curl` fetches (`http:` or `https:`); anything else is a file path or a
 /// `file:` URL, a mirror on a local or network drive.
@@ -55,9 +55,29 @@ pub fn fetch_with_curl_as(
     user_agent: Option<&str>,
     out: &mut dyn Write,
 ) -> Result<u64, String> {
-    use dsa_host_core::update::store::Fetch;
+    download_with_curl(curl, url, user_agent, out).map_err(|e| e.to_string())
+}
+
+/// Whether curl's exit code `code` says that the network failed: no name found, no connection,
+/// or one that broke, timed out or could not be made safe (as before signing in to a public
+/// network). An HTTP error (22) or a body that could not be handed on (23) is not the
+/// network's.
+pub fn network_failed(code: Option<i32>) -> bool {
+    matches!(
+        code,
+        Some(5 | 6 | 7 | 16 | 18 | 28 | 35 | 52 | 55 | 56 | 60 | 92)
+    )
+}
+
+/// As [`fetch_with_curl_as`], saying whether it was the network that failed.
+pub fn download_with_curl(
+    curl: &Path,
+    url: &str,
+    user_agent: Option<&str>,
+    out: &mut dyn Write,
+) -> Result<u64, FetchError> {
     if !is_web_url(url) {
-        return FileFetch.fetch(url, out);
+        return FileFetch.download(url, out);
     }
     let mut command = Command::new(curl);
     if let Some(agent) = user_agent {
@@ -70,7 +90,10 @@ pub fn fetch_with_curl_as(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("running curl for {url}: {e}"))?;
-    let mut body = child.stdout.take().ok_or("curl gave no output")?;
+    let mut body = child
+        .stdout
+        .take()
+        .ok_or_else(|| "curl gave no output".to_string())?;
     let copied = std::io::copy(&mut body, out).map_err(|e| format!("downloading {url}: {e}"));
     let mut error = String::new();
     if let Some(mut stderr) = child.stderr.take() {
@@ -78,9 +101,14 @@ pub fn fetch_with_curl_as(
     }
     let status = child.wait().map_err(|e| format!("waiting for curl: {e}"))?;
     if !status.success() {
-        return Err(format!("downloading {url}: {}", error.trim()));
+        let why = format!("downloading {url}: {}", error.trim());
+        return Err(if network_failed(status.code()) {
+            FetchError::Network(why)
+        } else {
+            FetchError::Other(why)
+        });
     }
-    copied
+    Ok(copied?)
 }
 
 #[cfg(test)]
@@ -103,6 +131,17 @@ mod tests {
             &args[args.len() - 2..],
             ["--", "https://example.invalid/releases.json"]
         );
+    }
+
+    #[test]
+    fn fr14_only_what_the_network_failed_waits_for_the_network() {
+        for (code, what) in [(6, "no name found"), (7, "no connection"), (28, "too slow")] {
+            assert!(network_failed(Some(code)), "{what}");
+        }
+        for (code, what) in [(22, "HTTP 404"), (23, "a full disk")] {
+            assert!(!network_failed(Some(code)), "{what}");
+        }
+        assert!(!network_failed(None), "ended by a signal");
     }
 
     #[test]
