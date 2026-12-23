@@ -26,6 +26,7 @@
 //!   keeps them and as its compartment does.
 //! - [`session`]: a guest's session as the host sees it: its states and the rules that move it
 //!   from one to the next.
+//! - `shell_client`: a subsystem's command line at one end of a shell in the guest.
 //! - [`terminal`]: the host's terminal: shells in a guest, their profiles in the host's
 //!   terminal program, and the path rule between host and guest.
 //! - [`sign`]: the user's sign-in for a proxy that asks for it, made beside the container.
@@ -90,6 +91,8 @@ mod registers;
 #[path = "service_pipe.mingw.rs"]
 mod service_pipe;
 pub mod session;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod shell_client;
 #[cfg(windows)]
 pub mod sign;
 #[cfg(any(
