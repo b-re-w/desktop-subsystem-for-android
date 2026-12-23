@@ -84,23 +84,14 @@ static unsigned long set_aside(struct mm_struct *mm, unsigned long at, unsigned 
  * Every program has the host's pages of its process. A program that a host process goes on with
  * has them where the old one had them, since the host's code runs there and does not move, and
  * the thread that runs it keeps its own pages where they were, since its handler's stack is
- * there. A program whose own segments are already there cannot run in that process.
+ * there. A program linked for the very addresses they are at cannot run in that process.
  */
-int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
+static int set_aside_for_program(struct mm_struct *mm)
 {
-	struct mm_struct *mm = current->mm;
 	struct thread_struct *thread = &current->thread;
 	unsigned long length = hosted_host->host_pages << PAGE_SHIFT;
-	/* The host process goes on with this program (hosted_activate_mm). */
-	bool going_on = mm->context.host_at;
 	unsigned long address;
-	int error = hosted_sigpage_setup(mm);
 
-	if (error || !length)
-		return error;
-	/* A new host process makes a new host thread, whose pages are set aside when it runs. */
-	if (!going_on)
-		thread->host_pages = 0;
 	address = set_aside(mm, mm->context.host_at, length,
 			    VM_READ | VM_EXEC | VM_MAYREAD | VM_MAYEXEC | VM_DONTDUMP | VM_SEALED,
 			    &process_pages);
@@ -120,6 +111,47 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 		}
 	}
 	return 0;
+}
+
+/*
+ * A new program begins, and nothing of it is mapped yet but its arguments. When its host process
+ * is the old program's (hosted_activate_mm), the host's pages have their place already, so they
+ * take it now: the loader then finds places for the program and its interpreter around them, as
+ * it does around anything that is mapped. Those are chosen at random, and once the program is
+ * mapped over the host's pages it is too late: the old program is gone, and the kernel can only
+ * end the process.
+ */
+void hosted_setup_new_exec(void)
+{
+	struct mm_struct *mm = current->mm;
+	int error;
+
+	if (!mm->context.host_at)
+		return;
+	error = set_aside_for_program(mm);
+	/* Nobody hears of it here: arch_setup_additional_pages() tells the loader. */
+	if (error)
+		mm->context.host_at = error;
+}
+
+/* The program is mapped. One that has a new host process gets the host's pages beside it. */
+int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
+{
+	struct mm_struct *mm = current->mm;
+	unsigned long already = mm->context.host_at;
+	int error = hosted_sigpage_setup(mm);
+
+	if (error || !hosted_host->host_pages)
+		return error;
+	if (IS_ERR_VALUE(already)) {
+		mm->context.host_at = 0;
+		return already;
+	}
+	if (already)
+		return 0;
+	/* A new host process makes a new host thread, whose pages are set aside when it runs. */
+	current->thread.host_pages = 0;
+	return set_aside_for_program(mm);
 }
 
 /* The process made by fork has its maker's map, the host's pages of the process in it. */
@@ -156,7 +188,7 @@ bool hosted_host_thread_pages(void)
  * may live on as the address space of the process that made it by vfork. A task that runs another
  * program keeps their address: where its host process goes on with the new program, its host
  * thread's stack is still there, so the new program has the pages there too
- * (arch_setup_additional_pages), and nothing of the program is mapped over the stack the thread's
+ * (hosted_setup_new_exec), and nothing of the program is mapped over the stack the thread's
  * handler is on while the call runs.
  *
  * A task that ends leaves its address space before its host thread is told (exit_thread), and
