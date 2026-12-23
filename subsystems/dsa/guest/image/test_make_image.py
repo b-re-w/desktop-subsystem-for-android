@@ -9147,7 +9147,10 @@ class ArmTranslationImageTests(unittest.TestCase):
             on = archive.read("SYSTEM/etc/dsa/gapps-on.prop").decode().splitlines()
             props = [line for line in on if line and not line.startswith("#")]
             self.assertEqual([line.split("=", 1)[0] for line in props],
-                             ["ro.oem.build.fingerprint", "ro.control_privapp_permissions"])
+                             ["ro.oem.build.fingerprint", "ro.control_privapp_permissions",
+                              # The user's Google apps are not of the image's build, which has a
+                              # first boot ask nothing about its own apps.
+                              "pm.dexopt.first-boot"])
             off = archive.read("SYSTEM/etc/dsa/gapps-off.prop").decode().splitlines()
             self.assertEqual([line for line in off if line and not line.startswith("#")], [])
             config = archive.read("META/filesystem_config.txt").decode()
