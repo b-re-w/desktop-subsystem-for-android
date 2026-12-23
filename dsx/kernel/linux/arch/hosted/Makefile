@@ -45,6 +45,14 @@ endif
 # (kernel/vmlinux.lds.S).
 LDFLAGS_vmlinux += -z max-page-size=0x10000
 
+# The list of the kernel's own symbols holds the kernel's address among its read-only data, which
+# the linker refuses to leave to the host unless it is told that the host fills such places in too.
+# The host does. Only a kernel with that list is told so (memory allocation profiling asks for it):
+# in any other, an address in read-only data is still a fault that stops the link.
+ifdef CONFIG_KALLSYMS
+LDFLAGS_vmlinux += -z notext
+endif
+
 # Show every symbol that is missing, not the first twenty: one run then names all of them.
 LDFLAGS_vmlinux += --error-limit=0
 

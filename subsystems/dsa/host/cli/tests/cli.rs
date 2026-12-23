@@ -2534,7 +2534,7 @@ fn nfr1_dsa_memory_says_what_it_knows_of_the_host_and_android() {
     let output = dsa(&endpoint, "memory");
     assert!(output.status.success(), "{}", stderr(&output));
     let text = stdout(&output);
-    assert!(text.starts_with("Host: 0 MiB in all"), "{text}");
+    assert!(text.starts_with("Memory in use: 0 MiB"), "{text}");
     assert!(
         text.contains("no process of this Android is running"),
         "{text}"
@@ -3096,11 +3096,12 @@ fn fr9_dsa_open_refuses_a_file_larger_than_the_limit() {
 #[test]
 fn fr28_dsa_network_shows_the_connection_the_dns_servers_and_the_listening_ports() {
     use dsa_host_core::host_api::{
-        HostApiService, HostConnectionKind, NetworkStatus, ServiceFacts,
+        HostApiService, HostConnectionKind, NetworkStatus, ServiceFacts, UserGuests,
     };
     use dsa_host_core::settings::MemorySettings;
     let ((listener, _, user), endpoint) = local_pair();
     let androids = Arc::new(FakeAndroids::default());
+    androids.guest(&user).unwrap();
     (androids.of(&user).unwrap()).set_network(NetworkStatus {
         mode: NetworkStatus::HOST.into(),
         dns_servers: vec!["192.168.0.1".into(), "9.9.9.9".into()],

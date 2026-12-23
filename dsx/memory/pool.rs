@@ -704,6 +704,27 @@ impl Pool {
         self.host.discard(at, len, at + len < self.len)
     }
 
+    /// As [`Pool::discard`], and a piece of [`crate::VIEW`] bytes that the pages cover whole stays
+    /// committed: for pages whose place in the pool is in use while their bytes are elsewhere. A
+    /// piece that went would have to be told to the processes that show it.
+    ///
+    /// On Windows it asks the host once for each piece there is, and not at all where there is none.
+    pub fn empty(&self, at: u64, len: u64) -> Result<()> {
+        #[cfg(windows)]
+        {
+            self.check(at, len)?;
+            if at % PAGE != 0 || len % PAGE != 0 {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    "pages are emptied whole",
+                ));
+            }
+            self.host.empty(at, len)
+        }
+        #[cfg(not(windows))]
+        self.discard(at, len)
+    }
+
     /// Has this process no longer hold the whole pages of a file shown in the `len` bytes from
     /// `at`, in the pool's room ([`Pool::show_file`]). They stay shown and stay in the host's
     /// cache, which is where this process finds them when it next touches them. A page this

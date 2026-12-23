@@ -27,7 +27,8 @@
  *   takes in place of the guest's, and the fence it makes comes to this kernel as such a file.
  * - A sync object that signals an eventfd of the guest's (DRM_IOCTL_SYNCOBJ_EVENTFD) signals an
  *   eventfd of the host's instead, and the host tells when it did (HOSTED_IRQ_DEVICE).
- * - A map of the file or of a buffer is the host kernel's map, at the address this kernel chose.
+ * - A map of the file or of a buffer is the host kernel's map, at the address this kernel chose,
+ *   which a child made by fork has too.
  * - poll() asks the host whether the object is ready, and has it tell once when it becomes so
  *   (HOSTED_IRQ_DEVICE): nothing looks on a timer.
  *
@@ -48,6 +49,7 @@
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/poll.h>
+#include <linux/printk.h>
 #include <linux/rcupdate.h>
 #include <linux/slab.h>
 #include <linux/string.h>
@@ -62,6 +64,7 @@
 #include <asm/host.h>
 #include <asm/host_table.h>
 #include <asm/pass.h>
+#include <asm/mmu_context.h>
 #include <asm/processor.h>
 #include <asm/unistd.h>
 
@@ -535,11 +538,17 @@ static long object_ioctl(struct file *file, unsigned int command, unsigned long 
 	return request(file, command, user, HOSTED_PASS_IOCTL);
 }
 
-/* A read of the node's events passes, with its requests. */
+/*
+ * A read of the node's events passes, with its requests. The host's kernel gives one event or more
+ * at the start of `to`, whose page may not be in the process yet: then the call is here again.
+ */
 static ssize_t node_read(struct file *file, char __user *to, size_t length, loff_t *at)
 {
 	struct hosted_object *object = file->private_data;
 
+	if (length && !hosted_pass_bring((unsigned long)to, min(length, PAGE_SIZE),
+					 HOSTED_ACCESS_WRITE))
+		return -EFAULT;
 	if (!hosted_pass_device(file, object->object, HOSTED_PASS_READ | HOSTED_PASS_IOCTL, 0,
 				__NR_read))
 		return hosted_device_carry(object->object, __NR_read, (unsigned long)to, length);
@@ -559,27 +568,99 @@ static __poll_t object_poll(struct file *file, poll_table *wait)
 							   wait && wait->_qproc);
 }
 
-static int object_mmap(struct file *file, struct vm_area_struct *vma)
+/*
+ * The host's kernel maps the device's memory in the process: this kernel's tables have no page of
+ * it, so nothing that follows the tables (mm/space.c) says that it came, changed or went. What
+ * happens to such an area is told to the host here instead: each time it is mapped, moved or
+ * given another access, when a child made by fork first runs, and when it goes. Until then the
+ * host keeps it, whatever the tables say of the addresses around it.
+ */
+static int object_map(struct vm_area_struct *vma, unsigned long start, unsigned long end,
+		      unsigned long flags)
 {
-	struct hosted_object *object = file->private_data;
+	struct hosted_object *object = vma->vm_file->private_data;
 	unsigned long access = 0;
 	long done;
 
-	if (vma->vm_flags & VM_READ)
+	if (flags & VM_READ)
 		access |= HOSTED_ACCESS_READ;
-	if (vma->vm_flags & VM_WRITE)
+	if (flags & VM_WRITE)
 		access |= HOSTED_ACCESS_WRITE;
-	if (vma->vm_flags & VM_EXEC)
+	if (flags & VM_EXEC)
 		access |= HOSTED_ACCESS_EXECUTE;
-	/*
-	 * The host's kernel maps the device's memory there: this kernel has no page of it, and a
-	 * child made by fork does not have it, as it has no such map on the host.
-	 */
-	vm_flags_set(vma, VM_IO | VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP | VM_DONTCOPY);
-	done = hosted_host->device_map(current->thread.guest, vma->vm_start,
-				       vma->vm_end - vma->vm_start, object->object,
-				       vma->vm_pgoff << PAGE_SHIFT, access);
+	done = hosted_host->device_map(current->thread.guest, start, end - start, object->object,
+				       (vma->vm_pgoff << PAGE_SHIFT) + (start - vma->vm_start),
+				       access);
 	return done < 0 ? done : 0;
+}
+
+/* A copy of an area: for a child's process, which the host has not made yet, or a part of one. */
+static void object_vma_open(struct vm_area_struct *vma)
+{
+	if (vma->vm_mm != current->mm)
+		vma->vm_mm->context.devices_due = true;
+}
+
+/* The area goes, or the part of one that was split off for it. */
+static void object_vma_close(struct vm_area_struct *vma)
+{
+	struct mm_struct *mm = vma->vm_mm;
+
+	/* With its last user the host's process goes, or went on with another program. */
+	if (!mm->context.space || !atomic_read(&mm->mm_users))
+		return;
+	hosted_host->device_unmap(mm->context.space, vma->vm_start, vma->vm_end - vma->vm_start);
+	hosted_host->space_settle(mm->context.space);
+}
+
+static int object_vma_mprotect(struct vm_area_struct *vma, unsigned long start,
+			       unsigned long end, unsigned long flags)
+{
+	return object_map(vma, start, end, flags);
+}
+
+/* The area is a new one at another address; the old one closes. */
+static int object_vma_mremap(struct vm_area_struct *vma)
+{
+	return object_map(vma, vma->vm_start, vma->vm_end, vma->vm_flags);
+}
+
+static const struct vm_operations_struct object_vm_ops = {
+	.open		= object_vma_open,
+	.close		= object_vma_close,
+	.mprotect	= object_vma_mprotect,
+	.mremap		= object_vma_mremap,
+};
+
+void hosted_devices_inherit(void)
+{
+	struct mm_struct *mm = current->mm;
+	struct vm_area_struct *vma;
+	VMA_ITERATOR(areas, mm, 0);
+
+	if (!mm->context.devices_due)
+		return;
+	/* The child's only thread, before any of its code. */
+	mm->context.devices_due = false;
+	mmap_read_lock(mm);
+	for_each_vma(areas, vma) {
+		if (vma->vm_ops == &object_vm_ops &&
+		    object_map(vma, vma->vm_start, vma->vm_end, vma->vm_flags))
+			pr_warn_ratelimited("hosted: a child does not have its maker's device memory at %lx\n",
+					    vma->vm_start);
+	}
+	mmap_read_unlock(mm);
+}
+
+static int object_mmap(struct file *file, struct vm_area_struct *vma)
+{
+	int error;
+
+	vm_flags_set(vma, VM_IO | VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP);
+	error = object_map(vma, vma->vm_start, vma->vm_end, vma->vm_flags);
+	if (!error)
+		vma->vm_ops = &object_vm_ops;
+	return error;
 }
 
 static loff_t object_seek(struct file *file, loff_t offset, int whence)

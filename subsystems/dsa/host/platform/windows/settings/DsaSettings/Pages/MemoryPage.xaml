@@ -85,7 +85,7 @@
                     <ui:CardControl.Header>
                         <StackPanel>
                             <TextBlock Text="{l:Text MemoryHostTotalCard.Header}" Style="{StaticResource CardTitle}" />
-                            <TextBlock Text="{Binding Split, Mode=OneWay}" Style="{StaticResource CardDescription}" />
+                            <TextBlock l:Words.Text="{Binding Split, Mode=OneWay}" Style="{StaticResource CardDescription}" />
                             <TextBlock Text="{l:Text Memory_Meaning}" Style="{StaticResource CardDescription}" />
                         </StackPanel>
                     </ui:CardControl.Header>

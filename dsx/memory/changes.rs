@@ -62,6 +62,9 @@ pub struct Changes {
     base: *mut u8,
     pages: u64,
     capacity: u64,
+    /// How many changes this side queued. The count in the queue is for the process, which can
+    /// write there too, so the side that queues goes by this one.
+    queued: AtomicU64,
     keep: Keep,
 }
 
@@ -111,8 +114,10 @@ impl Changes {
             base: pool.address(at),
             pages,
             capacity: Self::capacity_of(pages),
+            queued: AtomicU64::new(0),
             keep: Keep::Pool(pool, at),
         }
+        .counted()
     }
 
     /// The queue in the `pages` pages at `base` of this process, which are the queue's pages of
@@ -128,8 +133,10 @@ impl Changes {
             base,
             pages,
             capacity: Self::capacity_of(pages),
+            queued: AtomicU64::new(0),
             keep: Keep::Given,
         }
+        .counted()
     }
 
     /// The queue in `pages` pages of the pool from `at`, mapped from the pool's file `pool` at
@@ -169,8 +176,17 @@ impl Changes {
             base: place as *mut u8,
             pages,
             capacity: Self::capacity_of(pages),
+            queued: AtomicU64::new(0),
             keep: Keep::Mapped,
-        })
+        }
+        .counted())
+    }
+
+    /// The queue, whose count goes on from what is in it.
+    fn counted(self) -> Self {
+        let queued = self.word(0).load(Ordering::Acquire);
+        self.queued.store(queued, Ordering::Release);
+        self
     }
 
     fn capacity_of(pages: u64) -> u64 {
@@ -197,7 +213,7 @@ impl Changes {
     /// queued first.
     pub fn push(&self, change: Change) -> bool {
         let (written, read) = (
-            self.word(0).load(Ordering::Relaxed),
+            self.queued.load(Ordering::Relaxed),
             self.word(1).load(Ordering::Acquire),
         );
         if written.wrapping_sub(read) >= self.capacity {
@@ -250,6 +266,8 @@ impl Changes {
             self.record(written, field as u64)
                 .store(value, Ordering::Relaxed);
         }
+        self.queued
+            .store(written.wrapping_add(1), Ordering::Release);
         self.word(0)
             .store(written.wrapping_add(1), Ordering::Release);
         true
@@ -258,15 +276,24 @@ impl Changes {
     /// How many more changes the queue takes now.
     pub fn room(&self) -> u64 {
         let (written, read) = (
-            self.word(0).load(Ordering::Relaxed),
+            self.queued.load(Ordering::Relaxed),
             self.word(1).load(Ordering::Acquire),
         );
         self.capacity.saturating_sub(written.wrapping_sub(read))
     }
 
-    /// How many changes were queued since the queue was made.
+    /// How many changes this side queued since the queue was made.
     pub fn written(&self) -> u64 {
-        self.word(0).load(Ordering::Acquire)
+        self.queued.load(Ordering::Acquire)
+    }
+
+    /// Whether the process has applied the first `before` changes, by its own count of them, which
+    /// it cannot have right when it counts more than were queued. For the side that queues.
+    pub fn applied_since(&self, before: u64) -> bool {
+        // What is applied first: more may be queued and applied meanwhile, never fewer.
+        let applied = self.applied();
+        let written = self.written();
+        written.wrapping_sub(applied) <= written.wrapping_sub(before)
     }
 
     /// How many changes the process has applied since the queue was made: those it took with

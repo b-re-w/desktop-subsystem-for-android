@@ -158,7 +158,7 @@ pub struct Watch(Arc<Watched>);
 struct Watched {
     /// The channels of the process's threads, for as long as the kernel's side holds them.
     channels: Mutex<Vec<Weak<Channel>>>,
-    child: Mutex<Child>,
+    child: Arc<Mutex<Child>>,
     ended: Mutex<Option<Result<ExitStatus>>>,
     told: Condvar,
     ending: Mutex<Option<Arc<Ending>>>,
@@ -175,7 +175,7 @@ impl Watch {
                     .map(|channel| Arc::downgrade(channel))
                     .collect(),
             ),
-            child: Mutex::new(child),
+            child: Arc::new(Mutex::new(child)),
             ended: Mutex::new(None),
             told: Condvar::new(),
             ending: Mutex::new(None),
@@ -193,6 +193,11 @@ impl Watch {
         // callback's reference keeps until the wait has ended.
         unsafe { SetThreadpoolWait(wait, process, null()) };
         Ok(Self(watched))
+    }
+
+    /// The process that is watched.
+    pub fn child(&self) -> &Arc<Mutex<Child>> {
+        &self.0.child
     }
 
     /// Closes `channel` too when the process ends. Those the kernel's side let go of are
@@ -307,7 +312,7 @@ impl Guest {
             pieces: Mutex::new(BTreeMap::from([queue_piece])),
             _left: None,
             _tie: tie,
-            control: Control::new(control),
+            control: Control::new(control, watch.child().clone()),
             stops,
             watch,
         })
@@ -456,7 +461,7 @@ impl Guest {
     /// Asks for a socket of the process's on `channel`, whose thread waits for the kernel's
     /// answer, and returns a handle of this process's own to it. The thread waits again then.
     pub fn socket(&self, channel: &Channel, kind: Socket) -> Result<usize> {
-        self.peer.fetch(ask_socket(channel, kind)?)
+        (self.peer).fetch(ask_socket(channel, kind, self.watch.child())?)
     }
 
     /// Has the process answer names that a program asks for, in datagrams or in a stream, and
@@ -518,6 +523,10 @@ impl crate::guests::Process for Guest {
 
     fn host_id(&self) -> u32 {
         self.pid
+    }
+
+    fn end(&self) {
+        super::end(self.watch.child())
     }
 
     fn stop(&self, place: u32) {
@@ -642,6 +651,7 @@ fn hand_over(
         changes_at,
         changes_pages,
         own_at,
+        barriers: 0,
     };
     let mut input = child
         .stdin

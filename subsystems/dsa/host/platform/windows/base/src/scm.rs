@@ -121,6 +121,15 @@ pub fn on_clock_set(hook: impl Fn(SystemTime, SystemTime) + Send + Sync + 'stati
     *CLOCK_SET.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(hook));
 }
 
+static BEFORE_STOPPED: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+
+/// Calls `last` once the service's work is over, however it ended, before the SCM hears that
+/// the service stopped: whoever waits for that finds what `last` did. A process the SCM did not
+/// start never calls it.
+pub fn before_stopped(last: impl FnOnce() + Send + 'static) {
+    *BEFORE_STOPPED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(last));
+}
+
 /// 100-nanosecond intervals from 1601-01-01, where a `FILETIME` counts from, to 1970-01-01.
 const FILE_TIME_TO_UNIX: i64 = 116_444_736_000_000_000;
 
@@ -329,6 +338,10 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core
     // A service that stopped itself (to restart into new files) set the flag, not the SCM;
     // it ends with success all the same, so the flag counts as a stop that was asked for.
     let asked = shared.stop_requested.load(Ordering::Relaxed) || shared.stop.is_stopped();
+    let last = (BEFORE_STOPPED.lock().unwrap_or_else(|e| e.into_inner())).take();
+    if let Some(last) = last {
+        last();
+    }
     {
         let _order = shared.reporting.lock().unwrap_or_else(|e| e.into_inner());
         shared.stopped.store(true, Ordering::Relaxed);

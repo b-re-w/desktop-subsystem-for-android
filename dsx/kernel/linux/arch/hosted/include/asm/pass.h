@@ -16,6 +16,12 @@ void hosted_pass_enter(void);
 /* Around a call this kernel carries out for the thread: what the call may change. */
 void hosted_pass_before(struct pt_regs *regs, unsigned long number);
 void hosted_pass_after(struct pt_regs *regs, unsigned long number);
+/*
+ * membarrier() with these arguments, which the host's kernel carries out, as it runs every
+ * thread: whether this kernel saw the call because it registers the process, or because
+ * something follows the thread's calls.
+ */
+long hosted_pass_barrier(const unsigned long *arguments);
 /* A task is made by `current`, with clone's `flags`. */
 void hosted_pass_clone(struct task_struct *task, unsigned long flags);
 /*
@@ -56,5 +62,22 @@ long hosted_device_carry(unsigned long object, unsigned long number, unsigned lo
 void hosted_guest_away(void);
 /* As hosted_guest_away, but the thread is taken back only for a signal, as a call that sleeps is. */
 void hosted_guest_away_interruptible(void);
+struct futex_vector;
+/* The same, and also once a wake found one of the `count` futexes the task is queued on. */
+void hosted_guest_away_queued(struct futex_vector *queued, unsigned int count);
+
+/*
+ * A signal broke off the wait on a futex the host's kernel carried out for the current thread,
+ * whose registers are `regs`: what restart_syscall goes on with, until `until` nanoseconds on the
+ * host's clock the call names.
+ */
+void hosted_pass_wait_broken(struct pt_regs *regs, unsigned long until);
+
+/*
+ * Brings the memory of the current process from `at` on, `length` bytes, so that the host's kernel
+ * can use it in the way `access` says (HOSTED_ACCESS_*) for the thread. False when the process has
+ * none to use so.
+ */
+bool hosted_pass_bring(unsigned long at, unsigned long length, unsigned int access);
 
 #endif

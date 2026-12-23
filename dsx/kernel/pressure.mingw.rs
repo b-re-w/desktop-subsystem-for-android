@@ -315,8 +315,8 @@ unsafe fn next(context: *mut c_void, what: For) {
             return;
         }
         let (level, following) = match what {
-            For::Low => (Level::Full, For::High),
-            For::High => (Level::Plenty, For::Low),
+            For::Low => (Level::Critical, For::High),
+            For::High => (Level::Normal, For::Low),
         };
         super::tracker().level(level, now);
         match register(std::ptr::from_ref(shared), &state, following) {
