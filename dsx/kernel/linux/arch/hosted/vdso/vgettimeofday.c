@@ -49,19 +49,25 @@ static __always_inline int read_clock(clockid_t clock, struct __kernel_timespec 
 	const struct vdso_time_data *vd = __arch_get_vdso_u_time_data();
 	const struct vdso_time_data *kernels = kernels_page(vd);
 
-	if (unlikely(kernels->arch_data.host_clock) && (u32)clock < 32) {
-		/*
-		 * A time namespace has the host's wall clock, and other clocks than the host for the
-		 * rest. The host's function may make the system call itself, and that call then
-		 * comes to this kernel (kernel/pass.c), which gives the namespace's time: nothing
-		 * may be added to it here. So the program asks for those clocks at once.
-		 */
-		bool own = kernels != vd;
+	if (unlikely(kernels->arch_data.host_clock) && (u32)clock < 32 &&
+	    ((HOST_WALL | HOST_MONOTONIC) & BIT(clock))) {
+		const struct timens_offset *later = &vd->clock_data[0].offset[clock];
+		long error = hosted_vdso_host_clock(kernels, clock, time);
 
-		if ((own ? HOST_WALL : HOST_WALL | HOST_MONOTONIC) & BIT(clock))
-			return hosted_vdso_host_clock(kernels, clock, time);
-		if (own)
-			return clock_gettime_fallback(clock, time);
+		/*
+		 * A time namespace has the host's wall clock, and a monotonic clock of its own, ahead
+		 * of the host's or behind it. The host's function says the host's time also when it
+		 * makes the system call itself (kernel/pass_here.c).
+		 */
+		if (kernels != vd && !error && (HOST_MONOTONIC & BIT(clock))) {
+			time->tv_sec += later->sec;
+			time->tv_nsec += later->nsec;
+			if (time->tv_nsec >= NSEC_PER_SEC) {
+				time->tv_nsec -= NSEC_PER_SEC;
+				time->tv_sec++;
+			}
+		}
+		return error;
 	}
 	return __cvdso_clock_gettime(clock, time);
 }

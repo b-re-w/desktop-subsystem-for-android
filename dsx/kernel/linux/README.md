@@ -63,10 +63,13 @@ maps to read only, and one of three things beside it:
   after it sees an earlier one. The kernel leaves the counter while the computer sleeps.
 - the host's own function, where the host's kernel runs the guest's code itself (`host_clock`,
   Linux): the guest process moves the host's vDSO to the end of the host's pages (`mm/host.c`).
+  A host whose kernel seals its vDSO in place (`CONFIG_MSEAL_SYSTEM_MAPPINGS`) runs no guest process.
 - nothing, where neither holds (Windows on ARM64): the vDSO then makes the system call, save for
   the clocks that need no counter.
 
-A time namespace has a page of its own before that one, as on any Linux. On ARM64 a signal's
+A time namespace has a page of its own before that one, as on any Linux. Its futexes are everyone's:
+where the host's kernel holds the queues, a wait until a time of the namespace comes to this kernel
+only to have that time made the host's (`kernel/pass_here.c`). On ARM64 a signal's
 handler that names no way back returns through the vDSO.
 
 It shows folders of the host as file systems (`fs/folder.c`): `mount -t hosted <name> <where>`
