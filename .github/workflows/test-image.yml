@@ -834,11 +834,12 @@ jobs:
       # inputs. One image is about 3 GB there; the four would not fit in the repository's
       # 10 GB with the other caches, so only the one the boot checks wait for is kept.
       CACHE_IMAGE: "false"
-      # Whether the image is handed to the boot checks. Each x86_64 image is: the boot on the
-      # kernel process (kernel-boot) boots every Android release dispatched. Android 17 x86_64
-      # is made by the boot-image job below, which keeps the artifact's old name.
-      BOOT_IMAGE: ${{ matrix.arch == 'x86_64' && 'true' || 'false' }}
-      BOOT_IMAGE_ARTIFACT: boot-image-android-${{ matrix.android }}
+      # Whether the image is handed to the boot checks. Each one is: the boots on the kernel
+      # process (kernel-boot, kernel-boot-linux) boot every Android release dispatched, on x86_64
+      # and, on Linux, on arm64. Android 17 x86_64 is made by the boot-image job below, which
+      # keeps the artifact's old name.
+      BOOT_IMAGE: "true"
+      BOOT_IMAGE_ARTIFACT: boot-image-android-${{ matrix.android }}${{ matrix.arch == 'arm64' && '-arm64' || '' }}
     steps: &image-steps
       - uses: actions/checkout@v4
 
@@ -1324,8 +1325,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
+      KERNEL_ARTIFACT: hosted-kernel
+      KERNEL_CCACHE: core-kernel-ccache-build-android
+      # The check of one APK of the x86_64 image that this test kernel alone carries (see the
+      # step below).
+      KERNEL_CHECKS: CONFIG_HOSTED_TEST_MAPPED_APK=y
       DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out-android
-      # Android's options, and a check this test kernel alone carries (see the step below).
+      # Android's options, and those checks.
       DSX_KERNEL_CONFIG: ${{ github.workspace }}/.scratch/kernel-core/hosted-test.config
       CCACHE_DIR: ${{ github.workspace }}/.scratch/kernel-core/ccache
       CCACHE_BASEDIR: ${{ github.workspace }}
@@ -1337,7 +1343,7 @@ jobs:
       KBUILD_BUILD_TIMESTAMP: "2000-01-01 00:00:00 UTC"
       KBUILD_BUILD_USER: dsx
       KBUILD_BUILD_HOST: ci
-    steps:
+    steps: &hosted-kernel-steps
       - uses: actions/checkout@v4
 
       - name: Install the build tools
@@ -1355,10 +1361,10 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .scratch/kernel-core/ccache
-          key: core-kernel-ccache-build-android-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'dsa/kernel/**') }}
+          key: ${{ env.KERNEL_CCACHE }}-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'dsa/kernel/**') }}
           restore-keys: |
-            core-kernel-ccache-build-android-${{ hashFiles('dsx/kernel/linux/revision') }}-
-            core-kernel-ccache-build-android-
+            ${{ env.KERNEL_CCACHE }}-${{ hashFiles('dsx/kernel/linux/revision') }}-
+            ${{ env.KERNEL_CCACHE }}-
 
       - name: Fetch the source if it is not there, and put the compiler cache to use
         run: bash .github/scripts/kernel/core-build.sh setup
@@ -1369,7 +1375,7 @@ jobs:
       - name: Add the test kernel's checks to Android's options
         run: |
           mkdir -p .scratch/kernel-core
-          { cat dsa/kernel/hosted.config; echo; echo CONFIG_HOSTED_TEST_MAPPED_APK=y; } > "$DSX_KERNEL_CONFIG"
+          { cat dsa/kernel/hosted.config; echo; echo "$KERNEL_CHECKS"; } > "$DSX_KERNEL_CONFIG"
 
       - name: Configure the kernel
         run: dsx/kernel/linux/build.sh config
@@ -1399,10 +1405,36 @@ jobs:
       - name: Keep the kernel for the boot on the kernel process
         uses: actions/upload-artifact@v4
         with:
-          name: hosted-kernel
+          name: ${{ env.KERNEL_ARTIFACT }}
           path: .scratch/kernel-core/out-android/vmlinux
           if-no-files-found: error
           retention-days: 1
+
+  # The same for an ARM64 host, built on one: the kernel is the host processor's own code. Its
+  # compiler cache is the one the Kernel core test keeps for its arm64 kernel, read only.
+  hosted-kernel-arm64:
+    name: Build the kernel that is a program of the host (arm64)
+    needs: approval
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      KERNEL_ARTIFACT: hosted-kernel-arm64
+      KERNEL_CCACHE: core-kernel-ccache-build-arm64
+      KERNEL_CHECKS: ""
+      DSX_KERNEL_ARCH: arm64
+      DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out-android
+      DSX_KERNEL_CONFIG: ${{ github.workspace }}/.scratch/kernel-core/hosted-test.config
+      CCACHE_DIR: ${{ github.workspace }}/.scratch/kernel-core/ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "1"
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+      CCACHE_COMPRESS: "1"
+      CCACHE_MAXSIZE: 400M
+      KBUILD_BUILD_TIMESTAMP: "2000-01-01 00:00:00 UTC"
+      KBUILD_BUILD_USER: dsx
+      KBUILD_BUILD_HOST: ci
+    steps: *hosted-kernel-steps
 
   # Each Android release dispatched, booted on the kernel process through the service, as an
   # installed DSA boots it: the service makes its uncompressed copy of the image's system disk,
@@ -1416,8 +1448,8 @@ jobs:
   # checks that the kernel mounted the user's add-on disk and the add-on's image from it.
   #
   # x86_64 only. The arm64 image cannot be booted this way in CI: the only ARM64 Windows runner,
-  # windows-11-arm, has no hypervisor, so no isolation compartment can be made there, and no
-  # arm64 kernel that is a program of the host is built yet.
+  # windows-11-arm, has no hypervisor, so no isolation compartment can be made there. The boot
+  # on Linux below, which needs none, boots the arm64 image.
   kernel-boot:
     name: Boot the image on the kernel process (windows-latest, Android ${{ matrix.android }}, x86_64)
     needs: [image, boot-image, hosted-kernel]
@@ -1588,10 +1620,10 @@ jobs:
   # its AppArmor profile), and the kernel in a container as the runner's user. x86_64 only, as the
   # kernel built above is.
   kernel-boot-linux:
-    name: Boot the image on the kernel process (ubuntu-latest, Android ${{ matrix.android }}, x86_64)
-    needs: [image, boot-image, hosted-kernel]
-    if: ${{ !cancelled() && needs.hosted-kernel.result == 'success' }}
-    runs-on: ubuntu-latest
+    name: Boot the image on the kernel process (${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}, Android ${{ matrix.android }}, ${{ matrix.arch }})
+    needs: [image, boot-image, hosted-kernel, hosted-kernel-arm64]
+    if: ${{ !cancelled() && (needs.hosted-kernel.result == 'success' || needs.hosted-kernel-arm64.result == 'success') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 120
     permissions:
       contents: read
@@ -1603,6 +1635,7 @@ jobs:
       fail-fast: false
       matrix:
         android: ${{ fromJSON(github.event_name == 'workflow_dispatch' && (inputs.android == 'all' && '["17", "16"]' || format('["{0}"]', inputs.android)) || '["17", "16"]') }}
+        arch: [x86_64, arm64]
     steps:
       - uses: actions/checkout@v4
 
@@ -1629,13 +1662,13 @@ jobs:
       - name: Download the kernel
         uses: actions/download-artifact@v4
         with:
-          name: hosted-kernel
+          name: ${{ matrix.arch == 'arm64' && 'hosted-kernel-arm64' || 'hosted-kernel' }}
           path: .scratch/kernel-boot/kernel
 
       - name: Download the image
         uses: actions/download-artifact@v4
         with:
-          name: ${{ matrix.android == '17' && 'boot-image' || format('boot-image-android-{0}', matrix.android) }}
+          name: ${{ matrix.arch == 'arm64' && format('boot-image-android-{0}-arm64', matrix.android) || matrix.android == '17' && 'boot-image' || format('boot-image-android-{0}', matrix.android) }}
           path: .scratch/kernel-boot/image
 
       - name: Read the image's verified boot key
@@ -1674,10 +1707,12 @@ jobs:
             sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt 2>/dev/null || true
           done
 
+      # Only an x86_64 Android has one to install: an arm64 one runs arm64 apps itself.
       - name: Download an add-on to install
+        if: matrix.arch == 'x86_64'
         run: .github/scripts/translator/download-package.sh "android${{ matrix.android }}" .scratch/kernel-boot/addon
 
-      - name: Boot Android ${{ matrix.android }} on the kernel process, open an app's window and boot with an add-on
+      - name: Boot Android ${{ matrix.android }} on the kernel process, open an app's window and boot again
         timeout-minutes: 60
         run: |
           # Lavapipe is the only Vulkan driver on the runner; naming it keeps it so.
@@ -1685,14 +1720,14 @@ jobs:
           export VK_ICD_FILENAMES="$icd" VK_DRIVER_FILES="$icd"
           bash .github/scripts/kernel-boot/boot-android.sh \
             --kernel .scratch/kernel-boot/kernel/vmlinux --programs .scratch/kernel-boot/programs \
-            --image "$KERNEL_BOOT_IMAGE" --addon .scratch/kernel-boot/addon --logs .scratch/kernel-boot/logs
+            --image "$KERNEL_BOOT_IMAGE" ${{ matrix.arch == 'x86_64' && '--addon .scratch/kernel-boot/addon' || '' }} --logs .scratch/kernel-boot/logs
 
       # Also of a boot that passed: the picture of the desktop is among them.
       - name: Keep the kernel's console log, Android's log and the desktop's picture
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: kernel-boot-linux-logs-android-${{ matrix.android }}
+          name: kernel-boot-linux-logs-android-${{ matrix.android }}-${{ matrix.arch }}
           path: |
             .scratch/kernel-boot/logs/
           include-hidden-files: true
