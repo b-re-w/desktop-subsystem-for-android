@@ -937,8 +937,13 @@ impl Pool {
     pub fn free_code(&self, at: u64, len: u64) -> Result<()> {
         self.check(at, len)?;
         #[cfg(target_os = "macos")]
-        return self.host.free_code(at, len);
-        #[cfg(not(target_os = "macos"))]
+        {
+            self.host.free_code(at, len)?;
+            // Those pieces show the file no more: a process that is to have a page there has the
+            // pool's.
+            let mut code = self.code.lock().unwrap_or_else(|held| held.into_inner());
+            code.retain(|&shown, _| shown + crate::VIEW <= at || shown >= at + len);
+        }
         Ok(())
     }
 
