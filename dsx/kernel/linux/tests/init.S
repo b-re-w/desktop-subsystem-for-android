@@ -484,6 +484,10 @@
 /* The seventeenth check: the pages a child inherits, and the most faults it may take. */
 #define INHERITED	1024
 #define MOST_FAULTS	(INHERITED / 4)
+/* How long the thirty-fourth check runs code of its own: how often, and the turns of each. */
+#define OWN_TIMES	1024
+#define OWN_TURNS	0x100000
+
 /* Where a process's own count of faults is in what getrusage writes. */
 #define USAGE_FAULTS	64
 #define USAGE_SIZE	144
@@ -2879,12 +2883,23 @@ probed_fault_after:
 	cmpq	$2, %rax
 	jne	failed
 2:
-	/* 34. */
+	/*
+	 * 34. The kernel's clock sees which code ran only when it ticks, so the program's own code
+	 * runs until a tick found it. In all its turns, about a third of a second, many ticks come.
+	 */
+	movl	$176, %ebx
+	movl	$OWN_TIMES, %ebp
+1:	movl	$OWN_TURNS, %ecx
+3:	decl	%ecx
+	jnz	3b
 	call	faults
 	movq	usage(%rip), %rax
 	orq	usage + 8(%rip), %rax
-	movl	$176, %ebx
-	jz	failed
+	jnz	4f
+	decl	%ebp
+	jnz	1b
+	jmp	failed
+4:
 
 	/*
 	 * 35. The number of the device for the host's program is in /proc/misc, one to a line
