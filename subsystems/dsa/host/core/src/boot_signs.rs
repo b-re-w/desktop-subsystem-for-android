@@ -6,9 +6,8 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
 
-use crate::guest_log::{LogFilter, LogWatch, DEFAULT_BUFFERS, WARN};
+use crate::guest_log::{LogFilter, LogTap, DEFAULT_BUFFERS, WARN};
 use crate::session::{Session, SessionState};
 
 /// What a boot has shown that explains a guest that is late, counted line by line.
@@ -103,7 +102,7 @@ pub fn explain_unreachable_agent(
         .unwrap_or_else(|| "the Android data disk".to_string());
     let remedy = format!(
         "To start over, {} {disk} somewhere else: Android makes a new disk at its next start, \
-         without your apps and their data, which stay in the file you moved.",
+         without your apps and their data, which stay in what you moved.",
         words.start_over
     );
     if signs.channel_denials > 0 {
@@ -131,11 +130,17 @@ pub fn explain_unreachable_agent(
 /// Reads Android's log while it boots (`Starting` or `Stalled`), and only then, for what
 /// explains a boot that stalls: SELinux refusing the agent the channel, or the hwcomposer
 /// not reaching the renderer. Once Android is up, or stopped, the log is no longer read.
+///
+/// Each record is counted as it arrives, and this thread wakes only when the session's state
+/// changes.
 pub fn watch_boot_signs(session: Weak<Session>, signs: Arc<Mutex<BootSigns>>) {
-    let Some(events) = session.upgrade().map(|s| s.events()) else {
-        return;
-    };
-    let mut watch: Option<LogWatch> = None;
+    let changed = crate::queue::Bell::new();
+    match session.upgrade() {
+        Some(session) => session.ring_on_change(&changed),
+        None => return,
+    }
+    let mut seen = 0;
+    let mut reading: Option<LogTap> = None;
     loop {
         let Some(running) = session.upgrade() else {
             return;
@@ -144,29 +149,23 @@ pub fn watch_boot_signs(session: Weak<Session>, signs: Arc<Mutex<BootSigns>>) {
             running.state(),
             SessionState::Starting | SessionState::Stalled
         );
-        if booting && watch.is_none() {
-            watch = Some(running.watch_log(LogFilter {
+        if !booting {
+            reading = None;
+        } else if reading.is_none() {
+            let signs = Arc::clone(&signs);
+            let filter = LogFilter {
                 buffers: DEFAULT_BUFFERS,
                 tags: vec![("*".into(), WARN)],
+            };
+            reading = Some(running.tap_log(filter, move |entry| {
+                signs
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .read_line(&format!("{}: {}", entry.tag, entry.message));
             }));
-        } else if !booting {
-            watch = None;
         }
         drop(running);
-        match &watch {
-            Some(log) => {
-                if let Ok(entry) = log.entries.recv_timeout(Duration::from_millis(500)) {
-                    let mut signs = signs.lock().unwrap_or_else(|e| e.into_inner());
-                    for entry in std::iter::once(entry).chain(log.entries.try_iter()) {
-                        signs.read_line(&format!("{}: {}", entry.tag, entry.message));
-                    }
-                }
-            }
-            None => match events.recv_timeout(Duration::from_secs(1)) {
-                Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-            },
-        }
+        changed.wait_until(&mut seen, None);
     }
 }
 
@@ -215,7 +214,7 @@ mod tests {
         assert!(said.contains("priv_app"), "{said}");
         assert!(said.contains("signed with other keys"), "{said}");
         assert!(said.contains("move android.vhdx"), "{said}");
-        assert!(said.contains("which stay in the file you moved"), "{said}");
+        assert!(said.contains("which stay in what you moved"), "{said}");
     }
 
     #[test]
