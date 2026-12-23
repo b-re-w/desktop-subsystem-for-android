@@ -30,12 +30,14 @@ use crate::apk::{self, InstallOutcome, InstallPart, InstallStatus, InstalledPack
 use crate::arm_translation::{GuestArmTranslation, Package};
 use crate::gapps::{self, GuestGapps};
 use crate::host_api::{
-    ClientError, HostApiService, UpdateProgram, UserAndroid, UserAndroids, UserGuest, UserGuests,
+    ClientError, HostApiService, ShellReply, UpdateProgram, UserAndroid, UserAndroids, UserGuest,
+    UserGuests,
 };
 use crate::host_api_conformance::{connect, facts, WAIT};
 use crate::session::SessionState;
 use crate::settings::{MemorySettings, Settings, SettingsStore};
 use crate::tasks::TaskRequestError;
+use crate::terminal::{Shell, ShellHub, ShellMessage, ShellSpec};
 
 pub use crate::host_api_conformance::*;
 
@@ -75,6 +77,13 @@ pub struct FakeAndroidPart {
     pub install_abis: Mutex<Vec<Option<String>>>,
     /// Each "Run as ARM" change it was asked for: the package, on, and whether its data may go.
     pub run_as_arm: Mutex<Vec<(String, bool, bool)>>,
+    /// The shells it opened, in order.
+    pub shells_opened: Mutex<Vec<ShellSpec>>,
+    /// What each of its shells was told, in order, by the shell's id.
+    pub shell_messages: Arc<Waited<Vec<(u64, ShellMessage)>>>,
+    /// The version `getprop ro.build.version.release` prints in it.
+    pub release: Mutex<String>,
+    shells: Arc<ShellHub>,
 }
 
 impl Default for FakeAndroidPart {
@@ -96,6 +105,10 @@ impl Default for FakeAndroidPart {
             translating: Mutex::new(false),
             install_abis: Mutex::new(Vec::new()),
             run_as_arm: Mutex::new(Vec::new()),
+            shells_opened: Mutex::new(Vec::new()),
+            shell_messages: Arc::default(),
+            release: Mutex::new("17".into()),
+            shells: Arc::default(),
         }
     }
 }
@@ -127,6 +140,46 @@ pub const INSTALLED_SIGNER: &[u8] = b"\x30\x03\x02\x01\x07";
 pub const INSTALLED_PACKAGE: &str = "com.example.installed";
 
 impl AndroidUser for FakeAndroid {
+    /// A shell with a few commands: `false` ends with 1, `getprop` prints the version, and any
+    /// other writes back what it is given, says so on standard error where it has no terminal,
+    /// and ends with 0 at the end of its input.
+    fn open_shell(&self, spec: &ShellSpec) -> Result<Shell, String> {
+        self.running_or()?;
+        self.shells_opened.lock().unwrap().push(spec.clone());
+        let (id, events) = self.shells.register();
+        let sink = {
+            let (shells, messages) = (Arc::clone(&self.shells), Arc::clone(&self.shell_messages));
+            let pty = spec.pty;
+            Box::new(move |id, message: ShellMessage| {
+                match &message {
+                    ShellMessage::Input(data) => {
+                        shells.output(id, data.clone(), false);
+                        if !pty {
+                            shells.output(id, b"read".to_vec(), true);
+                        }
+                    }
+                    ShellMessage::EndInput => shells.exited(id, 0, None),
+                    ShellMessage::Resize { .. } | ShellMessage::HangUp => {}
+                }
+                messages.change(|all| all.push((id, message)));
+                Ok(())
+            })
+        };
+        let forget = {
+            let shells = Arc::clone(&self.shells);
+            Box::new(move |id| shells.forget(id))
+        };
+        match spec.command.first().map(String::as_str) {
+            Some("false") => self.shells.exited(id, 1, None),
+            Some("getprop") => {
+                let release = format!("{}\n", self.release.lock().unwrap());
+                self.shells.output(id, release.into_bytes(), false);
+                self.shells.exited(id, 0, None);
+            }
+            _ => {}
+        }
+        Ok(Shell::new(id, events, sink, forget))
+    }
     fn links_in_android(&self, on: bool) {
         self.links_in_android.lock().unwrap().push(on);
     }
@@ -389,6 +442,117 @@ fn sample_apk() -> Vec<u8> {
     (0..apk::LOCAL_CHUNK_BYTES * 2 + 12_345)
         .map(|i| (i % 251) as u8)
         .collect()
+}
+
+fn shell_spec(command: &[&str], pty: bool) -> ShellSpec {
+    ShellSpec {
+        command: command.iter().map(|word| word.to_string()).collect(),
+        rows: 24,
+        cols: 80,
+        pty,
+    }
+}
+
+/// `dsa shell` end to end: the shell opens in the caller's Android (a stopped one is started
+/// first), what is typed reaches it and its output comes back, a resize reaches the guest's
+/// side, and closing the terminal hangs it up.
+pub fn shell_carries_input_output_and_size(make: MakeLocal<'_>) {
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    let mut shell = connect(&mut *connector)
+        .open_shell(&shell_spec(&[], true))
+        .expect("opening a shell");
+    let android = androids.of(&user).unwrap();
+    assert_eq!(
+        android.state(),
+        SessionState::Active,
+        "it was started for the shell"
+    );
+    assert_eq!(
+        *android.shells_opened.lock().unwrap(),
+        [shell_spec(&[], true)]
+    );
+    let mut input = shell.input().expect("a handle for the terminal's input");
+    // Ctrl+C is a byte like any other: the guest's terminal makes it a signal.
+    input.write(b"ls\r\x03").unwrap();
+    assert_eq!(
+        shell.reply().unwrap(),
+        ShellReply::Output {
+            data: b"ls\r\x03".to_vec(),
+            stderr: false
+        }
+    );
+    input.resize(50, 132).unwrap();
+    let told = |wanted: ShellMessage| {
+        android
+            .shell_messages
+            .wait_for(WAIT, |all| {
+                all.iter()
+                    .any(|(_, message)| *message == wanted)
+                    .then_some(())
+            })
+            .unwrap_or_else(|| panic!("the guest's side never heard {wanted:?}"))
+    };
+    told(ShellMessage::Resize {
+        rows: 50,
+        cols: 132,
+    });
+    drop(input);
+    drop(shell);
+    told(ShellMessage::HangUp);
+}
+
+/// A command's exit code is the shell's own (`false` gives 1), and without a terminal its
+/// standard error stays apart and the end of the input reaches it, as a pipeline needs.
+pub fn shell_gives_the_exit_code(make: MakeLocal<'_>) {
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    let mut failing = connect(&mut *connector)
+        .open_shell(&shell_spec(&["false"], false))
+        .unwrap();
+    assert_eq!(
+        failing.reply().unwrap(),
+        ShellReply::Exited {
+            code: 1,
+            error: None
+        }
+    );
+    let mut cat = connect(&mut *connector)
+        .open_shell(&shell_spec(&["cat"], false))
+        .unwrap();
+    let mut input = cat.input().unwrap();
+    input.write(b"\x00\xff\r\n").unwrap();
+    input.end().unwrap();
+    assert_eq!(
+        cat.reply().unwrap(),
+        ShellReply::Output {
+            data: b"\x00\xff\r\n".to_vec(),
+            stderr: false
+        }
+    );
+    assert_eq!(
+        cat.reply().unwrap(),
+        ShellReply::Output {
+            data: b"read".to_vec(),
+            stderr: true
+        }
+    );
+    assert_eq!(
+        cat.reply().unwrap(),
+        ShellReply::Exited {
+            code: 0,
+            error: None
+        }
+    );
+    // A shell that ended is not hung up as well.
+    let android = androids.of(&user).unwrap();
+    assert!(!android
+        .shell_messages
+        .lock()
+        .iter()
+        .any(|(_, message)| *message == ShellMessage::HangUp));
 }
 
 pub fn apk_is_installed(make: MakeLocal<'_>) {
@@ -2299,6 +2463,14 @@ pub fn developer_mode_port_refusal_is_reported(make: MakeLocal<'_>) {
 #[macro_export]
 macro_rules! android_api_conformance {
     ($make:expr) => {
+        #[test]
+        fn fr46_a_shells_input_output_and_size_cross_and_closing_it_hangs_it_up() {
+            $crate::android_api::conformance::shell_carries_input_output_and_size(&mut || $make);
+        }
+        #[test]
+        fn fr46_a_shell_command_gives_its_exit_code_and_its_errors_apart() {
+            $crate::android_api::conformance::shell_gives_the_exit_code(&mut || $make);
+        }
         #[test]
         fn fr11_an_apk_a_client_sends_is_installed_in_the_callers_android() {
             $crate::android_api::conformance::apk_is_installed(&mut || $make);

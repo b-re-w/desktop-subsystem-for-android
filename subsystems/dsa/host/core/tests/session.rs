@@ -9898,3 +9898,80 @@ fn nfr9_a_launcher_that_cannot_tell_its_volume_asks_the_guest_nothing() {
         Vec::<Body>::new()
     );
 }
+
+/// A shell of the host's terminal, from the session to the guest's side of the control channel:
+/// the guest is told what to run and in which size, its output and exit code come back, and each
+/// change of the terminal's size reaches it.
+#[test]
+fn fr46_a_shell_crosses_the_control_channel_and_its_size_reaches_the_guest() {
+    use dsa_host_core::terminal::{ShellEvent, ShellSpec};
+    use dsa_protocol::control;
+    let (session, mut agent, _launcher) = active_session();
+    let mut shell = session
+        .open_shell(&ShellSpec {
+            command: vec!["false".into()],
+            rows: 24,
+            cols: 80,
+            pty: true,
+        })
+        .unwrap();
+    let id = shell.id();
+    assert_eq!(
+        next_body(&mut agent),
+        Body::ShellOpen(control::ShellOpen {
+            shell_id: id,
+            command: vec!["false".into()],
+            rows: 24,
+            cols: 80,
+            pty: true,
+        })
+    );
+    shell.input(b"\x03".to_vec()).unwrap();
+    assert_eq!(
+        next_body(&mut agent),
+        Body::ShellInput(control::ShellInput {
+            shell_id: id,
+            data: b"\x03".to_vec(),
+        })
+    );
+    shell.resize(50, 132).unwrap();
+    assert_eq!(
+        next_body(&mut agent),
+        Body::ShellResize(control::ShellResize {
+            shell_id: id,
+            rows: 50,
+            cols: 132,
+        })
+    );
+    send_body(
+        &mut agent,
+        Body::ShellOutput(control::ShellOutput {
+            shell_id: id,
+            data: b"out".to_vec(),
+            stderr: false,
+        }),
+    );
+    send_body(
+        &mut agent,
+        Body::ShellExited(control::ShellExited {
+            shell_id: id,
+            exit_code: 1,
+            error: String::new(),
+        }),
+    );
+    assert_eq!(
+        shell.events().recv_timeout(WAIT).unwrap(),
+        ShellEvent::Output {
+            data: b"out".to_vec(),
+            stderr: false
+        }
+    );
+    assert_eq!(
+        shell.events().recv_timeout(WAIT).unwrap(),
+        ShellEvent::Exited {
+            code: 1,
+            error: None
+        }
+    );
+    shell.ended();
+}
