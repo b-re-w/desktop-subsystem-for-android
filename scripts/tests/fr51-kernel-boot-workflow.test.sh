@@ -21,7 +21,7 @@ test -f "$script" || { echo "there is no boot script"; exit 1; }
 # The test kernel adds its own checks to those options, never others.
 grep -Fq 'DSX_KERNEL_CONFIG: ${{ github.workspace }}/.scratch/kernel-core/hosted-test.config' <<<"$kernel"
 grep -Fq '{ cat dsa/kernel/hosted.config; echo; echo CONFIG_HOSTED_TEST_MAPPED_APK=y; } > "$DSX_KERNEL_CONFIG"' <<<"$kernel"
-for option in CONFIG_DM_VERITY CONFIG_DM_BOW CONFIG_CPUSETS_V1 CONFIG_SWAP CONFIG_ZRAM; do
+for option in CONFIG_DM_VERITY CONFIG_DM_BOW CONFIG_CPUSETS_V1 CONFIG_EFI_PARTITION CONFIG_SWAP CONFIG_ZRAM; do
   grep -Fq "$option" <<<"$kernel" || { echo "the kernel job does not check $option"; exit 1; }
 done
 grep -Fq 'name: hosted-kernel' <<<"$kernel"
@@ -54,6 +54,11 @@ for line in 'androidboot.fstab_suffix=dsa_hosted' 'Returning avb_handle with sta
     'swapon_all' 'failed to create temporary tombstone'; do
   grep -Fq -- "$line" "$script" || { echo "the boot script does not look for: $line"; exit 1; }
 done
+# An add-on is installed and Android started again: the kernel mounts the add-on disk's partitions.
+grep -Fq 'scripts/translator/download-package.sh "android${{ matrix.android }}" .scratch/kernel-boot/addon' <<<"$boot"
+grep -Fq -- '-Addon "$scratch\addon"' <<<"$boot"
+grep -Fq 'Invoke-Dsa arm-translation install $Addon' "$script"
+grep -Fq '(device (addons\d+)\): mounted' "$script"
 # The logs are kept when the boot fails.
 grep -Fq 'name: kernel-boot-logs-android-${{ matrix.android }}' <<<"$boot"
 grep -Fq 'if: failure()' <<<"$boot"

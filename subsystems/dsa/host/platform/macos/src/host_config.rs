@@ -325,9 +325,10 @@ impl UserFolders {
     pub fn pstore_disk(&self) -> PathBuf {
         self.root.join("pstore.img")
     }
-    /// The disk of the add-ons the user installed (raw), which the VM attaches read only.
+    /// The disk of the add-ons the user installed (raw), which their Android reads only, in a
+    /// folder that holds nothing else, which the kernel's process is let into.
     pub fn addon_disk(&self) -> PathBuf {
-        self.root.join("addons.img")
+        self.root.join("addons").join("addons.img")
     }
     /// The disk the guest's zram writes its coldest pages to (raw, sparse), made new at each
     /// start.
