@@ -35,6 +35,9 @@ device, as a desktop embedder of the renderer does.
   what a CPU wrote and only what the device changed
 - gfxstream: Report a dropped renderer stream as a lost device, and open
   every buffer again with a renderer that started again
+- gfxstream: Take a sequence number only in the stream's own generation,
+  so a thread that has not noticed the renderer went cannot take one of
+  the new count into the dead connection
 - gfxstream: Answer the Android loader's core command lookups and list
   only the device extensions vkCreateDevice takes
 - gfxstream: Export a fence as a sync file signalled when the host
