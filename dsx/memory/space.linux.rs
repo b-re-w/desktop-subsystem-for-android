@@ -46,7 +46,7 @@
 use super::{Change, Run, Runs, Source};
 use crate::book::{Book, Ordered};
 use crate::file::{map_at, protection};
-use crate::own::{map_fixed, move_pages, protect, unmap, Own};
+use crate::own::{map_fixed, move_pages, protect, small_pages, unmap, Own};
 use crate::{Access, PoolFile, PAGE};
 use std::borrow::Borrow;
 use std::io::{Error, ErrorKind, Result};
@@ -361,6 +361,8 @@ impl AddressSpace {
                 -1,
                 0,
             )?;
+            // The table and each book have addresses for the most they could hold.
+            small_pages(room.at + parts.files, parts.end - parts.files);
         }
         let part = |part: u64| (room.at + part) as *mut u8;
         let (owns, runs) = (own_capacity(room.pool_len), runs_capacity(room.pool_len));

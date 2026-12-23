@@ -34,6 +34,7 @@ struct Guest {
     pool: Arc<Pool>,
     file: Arc<PoolFile>,
     space: AddressSpace,
+    room: u64,
     at: u64,
 }
 
@@ -45,6 +46,7 @@ fn guest() -> Guest {
     // SAFETY: the descriptor was made above and nothing else uses it.
     let file = Arc::new(unsafe { PoolFile::open(copy as usize, POOL) });
     let room = Room::new(reserve(Room::len_for(POOL)), POOL);
+    let room_at = room.at();
     let at = reserve(GUEST);
     // SAFETY: the room and the guest's addresses were set aside above for this alone.
     let space = unsafe { AddressSpace::new(file.clone(), room) }.unwrap();
@@ -52,6 +54,7 @@ fn guest() -> Guest {
         pool,
         file,
         space,
+        room: room_at,
         at,
     }
 }
@@ -131,6 +134,29 @@ fn fr49_a_page_of_the_pool_is_the_pools_file_at_the_guest_address() {
     g.pool.read(3 * PAGE, &mut seen).unwrap();
     assert_eq!(seen, page(9));
     assert_eq!(access_at(g.at).as_deref(), Some("rw-s"));
+}
+
+/// A guest process has addresses for books of every page of the pool, and writes few of them. On a
+/// host that uses huge pages everywhere each book would take one with its first entry.
+#[test]
+fn nfr1_the_books_of_a_guest_process_never_take_huge_pages() {
+    let g = guest();
+    let room = g.room..g.room + Room::len_for(POOL);
+    let maps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+    let (mut writable, mut within) = (0, false);
+    for line in maps.lines() {
+        let mut words = line.split(' ');
+        let range = words.next().and_then(|range| range.split_once('-'));
+        let range = range.map(|(a, b)| (u64::from_str_radix(a, 16), u64::from_str_radix(b, 16)));
+        if let Some((Ok(from), Ok(to))) = range {
+            within = room.start < to && from < room.end && words.next() == Some("rw-p");
+            writable += u32::from(within);
+        }
+        if let Some(flags) = line.strip_prefix("VmFlags:").filter(|_| within) {
+            assert!(flags.split(' ').any(|flag| flag == "nh"), "{flags}");
+        }
+    }
+    assert_ne!(writable, 0, "the books are not in the room");
 }
 
 #[test]

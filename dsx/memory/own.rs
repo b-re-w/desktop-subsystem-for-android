@@ -27,7 +27,7 @@ use std::io::Result;
 #[cfg_attr(target_os = "macos", path = "own.macos.rs")]
 mod host;
 #[cfg(target_os = "linux")]
-pub(crate) use host::{map_fixed, move_pages, protect, unmap};
+pub(crate) use host::{map_fixed, move_pages, protect, small_pages, unmap};
 
 /// The addresses for a process's own pages, one for each page of the pool.
 pub(crate) struct Own {

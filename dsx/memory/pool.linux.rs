@@ -34,7 +34,7 @@ pub(crate) struct Section {
 }
 
 /// `len` bytes anywhere the host chooses that read as zeros and may be written, and take memory
-/// only for the pages that are written.
+/// only for the pages that are written, which are few.
 fn zeros(len: usize) -> Result<*mut u8> {
     // SAFETY: a new range anywhere the host chooses; nothing of this process is touched.
     let words = unsafe {
@@ -50,6 +50,8 @@ fn zeros(len: usize) -> Result<*mut u8> {
     if words == libc::MAP_FAILED {
         return Err(Error::last_os_error());
     }
+    // SAFETY: the range was made above.
+    unsafe { crate::own::small_pages(words as u64, len as u64) };
     Ok(words.cast())
 }
 
