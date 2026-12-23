@@ -49,6 +49,7 @@ fn pr6_padding_keeps_the_trailer_aligned_for_any_length() {
 
 #[test]
 fn fr32_a_boots_bootconfig_names_the_computers_memory_and_no_add_ons_when_none_are_attached() {
+    use dsa_host_core::addon_disk::AttachedAddons;
     use dsa_host_core::bootconfig::for_boot;
     use dsa_host_core::settings::MemorySettings;
     let store = MemorySettings::default();
@@ -56,7 +57,7 @@ fn fr32_a_boots_bootconfig_names_the_computers_memory_and_no_add_ons_when_none_a
         &store,
         "user",
         None,
-        &[],
+        &AttachedAddons::default(),
         &Facts(Some(16 * 1024 * 1024), None),
         Some(16 * 1024),
     );
@@ -65,12 +66,20 @@ fn fr32_a_boots_bootconfig_names_the_computers_memory_and_no_add_ons_when_none_a
         "{text}"
     );
     assert!(!text.contains("androidboot.dsa.addon_disk"), "{text}");
-    let unknown = for_boot(&store, "user", None, &[], &Facts(None, None), None);
+    let unknown = for_boot(
+        &store,
+        "user",
+        None,
+        &AttachedAddons::default(),
+        &Facts(None, None),
+        None,
+    );
     assert!(!unknown.contains("total_kb"), "{unknown}");
 }
 
 #[test]
 fn fr32_a_boots_bootconfig_names_the_memory_the_computer_is_installed_with() {
+    use dsa_host_core::addon_disk::AttachedAddons;
     use dsa_host_core::bootconfig::for_boot;
     use dsa_host_core::settings::MemorySettings;
     let store = MemorySettings::default();
@@ -78,7 +87,7 @@ fn fr32_a_boots_bootconfig_names_the_memory_the_computer_is_installed_with() {
         &store,
         "user",
         None,
-        &[],
+        &AttachedAddons::default(),
         &Facts(Some(33_043_084), Some(32 * 1024 * 1024)),
         None,
     );
@@ -89,6 +98,46 @@ fn fr32_a_boots_bootconfig_names_the_memory_the_computer_is_installed_with() {
         ),
         "{text}"
     );
+}
+
+#[test]
+fn fr32_a_boot_that_maps_the_add_on_disk_mounts_each_image_from_its_own_partition() {
+    use dsa_host_core::addon_disk::{Addon, AttachedAddons};
+    use dsa_host_core::android_settings::AndroidSettings;
+    use dsa_host_core::arm_translation::Package;
+    use dsa_host_core::bootconfig::for_boot;
+    use dsa_host_core::settings::MemorySettings;
+    let store = MemorySettings::default();
+    let package = Package {
+        name: "Translator".into(),
+        version: "1".into(),
+        library: "libberberis_arm64.so".into(),
+        abis: vec!["arm64-v8a".into()],
+        license: String::new(),
+    };
+    store.set_arm_translation("user", Some(&package)).unwrap();
+    let text = |mapped| {
+        for_boot(
+            &store,
+            "user",
+            None,
+            &AttachedAddons {
+                addons: vec![Addon::ArmTranslation],
+                mapped,
+            },
+            &Facts(None, None),
+            None,
+        )
+    };
+    for (mapped, place) in [(true, "dax"), (false, "disk")] {
+        let text = text(mapped);
+        assert!(
+            text.starts_with("androidboot.dsa.addon_disk = \"on\"\n"),
+            "{text}"
+        );
+        let image = format!("androidboot.dsa.arm_translation_image = \"{place}\"\n");
+        assert!(text.contains(&image), "{text}");
+    }
 }
 
 /// A host that reads its memory both ways.

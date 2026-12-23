@@ -195,7 +195,7 @@ impl Planner {
         }
         // The add-on disk this start attaches: a change the user made while Android ran takes
         // the place of the disk before now, and a disk without add-ons is not attached.
-        let attached = dsa_host_core::addon_disk::AddonDisk::new(
+        let attached = dsa_host_core::addon_disk::AddonDisk::of_user(
             self.user.addon_disk(),
             dsa_host_core::addon_disk::Format::Raw,
         )
@@ -295,7 +295,7 @@ impl Planner {
                 &*self.settings,
                 &self.name,
                 Some(dir.as_path()),
-                &attached,
+                &attached.into(),
                 &MacFacts,
                 Some(max),
             ) + (if zram_disk {
@@ -657,6 +657,10 @@ fn create_kernel_android(
             user.kernel_disk().with_file_name("verified-boot.json"),
         )),
         user_disks: user.kernel_disk(),
+        addon_disk: dsa_host_core::addon_disk::AddonDisk::of_user(
+            user.addon_disk(),
+            dsa_host_core::addon_disk::Format::Raw,
+        ),
         data_disk_size_gb: config.data_disk_size_gb,
         // APFS makes a file sparse as it is made.
         make_sparse: dsa_host_core::kernel_boot::sparse_already,
@@ -692,7 +696,7 @@ fn create_kernel_android(
                 &*settings,
                 &owner,
                 Some(dir.as_path()),
-                &[],
+                &image.addons,
                 &MacFacts,
                 Some(u64::from(memory_mb)),
             )
@@ -1186,7 +1190,7 @@ pub fn serve(
     service = service.with_addon_disks({
         let addons = user.addon_disk();
         Arc::new(move |_: &str| {
-            Ok(dsa_host_core::addon_disk::AddonDisk::new(
+            Ok(dsa_host_core::addon_disk::AddonDisk::of_user(
                 &addons,
                 dsa_host_core::addon_disk::Format::Raw,
             ))

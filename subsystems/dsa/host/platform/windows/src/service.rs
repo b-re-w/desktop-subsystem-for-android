@@ -70,6 +70,7 @@ use crate::pipe::{NamedPipeListener, DEFAULT_PIPE_SDDL};
 use crate::render_gpu::previous_render_gpu;
 use crate::setup::SetupInstaller;
 use crate::window_manager::UserWindowManager;
+use dsa_host_core::addon_disk::{AddonDisk, Format};
 use dsa_host_core::clock_trace::ClockTrace;
 
 /// Gives back the service's free heap memory and empties its working set once each time the
@@ -335,6 +336,7 @@ pub fn create_user_android(
                 .join("verified-boot.json"),
         )),
         user_disks: crate::hosted_disks::user_disk_folder(&user.android_disk),
+        addon_disk: AddonDisk::of_user(user.addon_disk, Format::Vhd),
         data_disk_size_gb: user.data_disk_size_gb,
         make_sparse: crate::sparse_file::make_sparse,
         volume_bytes: crate::sparse_file::volume_bytes,
@@ -373,7 +375,7 @@ pub fn create_user_android(
                 &*store,
                 &key_owner,
                 guest.initrd.as_deref().and_then(std::path::Path::parent),
-                &[],
+                &guest.addons,
                 &crate::power::ComputerFacts,
                 Some(u64::from(guest.memory_mb)),
             ) + &dsa_host_core::adb_keys::bootconfig(&crate::profile::adb_key_files(&key_owner))
@@ -436,6 +438,7 @@ impl HostedBoot {
             // Every processor of every group, as the kernel's process starts them.
             processors: u32::try_from(dsx_kernel::processors::count()).unwrap_or(u32::MAX),
             image_version: Some(image.version),
+            addons: image.addons,
         };
         Ok(crate::kernel_process::KernelBoot {
             guest,
@@ -778,10 +781,7 @@ fn move_user_disks(config: &HostConfig, build: &str) {
             let _ = crate::background_thread::lower_this_thread();
             for sid in users {
                 if let Ok(user) = config.user_guest(&sid) {
-                    let disk = dsa_host_core::addon_disk::AddonDisk::new(
-                        user.addon_disk,
-                        dsa_host_core::addon_disk::Format::Vhd,
-                    );
+                    let disk = AddonDisk::of_user(user.addon_disk, Format::Vhd);
                     if disk.path().exists() {
                         let intact = disk.verify();
                         eprintln!(
@@ -1296,7 +1296,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         .with_old_package_dir(config.machine_root().gapps()),
     );
     // Each user's add-ons, on their add-on disk: in the machine's folder for them when their
-    // Android disk is in their profile, else beside it.
+    // Android disk is in their profile, else near it.
     service = service.with_addon_disks({
         let config = config.clone();
         Arc::new(move |sid: &str| {
@@ -1304,10 +1304,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
             if user.disk_in_profile {
                 crate::machine_user_folder::prepare(&config.machine_root(), sid)?;
             }
-            Ok(dsa_host_core::addon_disk::AddonDisk::new(
-                user.addon_disk,
-                dsa_host_core::addon_disk::Format::Vhd,
-            ))
+            Ok(AddonDisk::of_user(user.addon_disk, Format::Vhd))
         })
     });
     if let Some(versions) = version_store {
