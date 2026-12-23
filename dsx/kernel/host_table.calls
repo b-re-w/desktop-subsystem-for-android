@@ -618,12 +618,6 @@ call guest_keys(thread: u64, keys: words, enabled: u64) -> u64
 /// The length in bytes of the SVE vector registers a guest thread's code has, for a kernel of
 /// ARM64: one length for every thread. 0 when a guest thread has no SVE, and on x86-64.
 call guest_vector_length() -> u64
-/// The kernel's memory from byte `at`, `length` bytes of whole pieces of HOSTED_SHARE_PIECE,
-/// is not what it was any more: a program of the host that was given it keeps what is there,
-/// and nothing of the kernel's goes there again. The host has new memory there, zeros, once the
-/// kernel touches it again (memory_ready). Its contents are left as they are, for whoever holds
-/// them still. The kernel calls it before the pages go back to its allocator.
-call memory_retire(at: u64, length: u64)
 /// Has the kernel's code in the `len` bytes of its memory from byte `at` be written as the rest of
 /// its memory is: code it frees once it has started, which runs no more. On a host that never lets
 /// memory be written and run at once, whole pages of the host's. 1, or 0 when the host could not.
@@ -662,6 +656,12 @@ value host_clock u64
 /// device_called says what the call returned: a negative error number, that of EINTR when
 /// guest_take ended the wait. Only where some calls pass (passes).
 call futex_start(thread: u64, number: u64, arguments: words, place: u64, until: words) -> i64
+/// The kernel's memory from byte `at`, `length` bytes of whole pieces of HOSTED_SHARE_PIECE,
+/// is not what it was any more: a program of the host that was given it keeps what is there,
+/// and nothing of the kernel's goes there again. The host has new memory there, zeros, once the
+/// kernel touches it again (memory_ready). Its contents are left as they are, for whoever holds
+/// them still. The kernel calls it before the pages go back to its allocator.
+call memory_retire(at: u64, length: u64)
 /// Memory for what the kernel uses at addresses of its own alone, as the records of its pages: it
 /// is the host process's, in no piece of the kernel's memory. kernel_own makes the `length` bytes
 /// from `address`, between vmalloc_start and vmalloc_end and where nothing is mapped, addresses of
