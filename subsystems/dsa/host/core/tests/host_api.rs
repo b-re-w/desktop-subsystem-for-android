@@ -342,6 +342,50 @@ fn pr5_a_user_the_factory_refuses_is_retried_on_the_next_request() {
     assert!(per_user.android("alice").is_ok());
 }
 
+/// Whatever making one user's Android waits for, everybody else is answered, the service can
+/// stop, and the user has one Android however many ask for it meanwhile.
+#[test]
+fn pr5_the_service_answers_while_a_users_android_is_being_made() {
+    use std::sync::mpsc;
+    let (begun, begins) = mpsc::channel();
+    let (go, waits) = mpsc::channel::<()>();
+    let (begun, waits) = (std::sync::Mutex::new(begun), std::sync::Mutex::new(waits));
+    let per_user = Arc::new(PerUser::new(move |user: &str| {
+        if user == "alice" {
+            begun.lock().unwrap().send(()).unwrap();
+            waits.lock().unwrap().recv().unwrap();
+        }
+        Ok(Arc::new(FakeAndroid::new()) as Arc<dyn UserAndroid>)
+    }));
+    let bob = per_user.android("bob").unwrap();
+    bob.start();
+    let ask = || {
+        let per_user = Arc::clone(&per_user);
+        std::thread::spawn(move || per_user.android("alice").unwrap())
+    };
+    let first = ask();
+    begins.recv().unwrap();
+    let second = ask();
+    // Alice's is being made until this test says so.
+    let (answered, answers) = mpsc::channel();
+    let others = Arc::clone(&per_user);
+    std::thread::spawn(move || {
+        let running = others.running();
+        let bobs = others.android("bob").unwrap();
+        let left = others.stop_all(Duration::from_secs(5));
+        answered.send((running, bobs.state(), left)).unwrap();
+    });
+    let (running, bobs, left) = answers
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the service answers meanwhile");
+    assert_eq!(running, [("bob".to_string(), SessionState::Active)]);
+    assert_eq!(bobs, SessionState::Stopped);
+    assert!(left.is_empty(), "{left:?}");
+    go.send(()).unwrap();
+    // A second one would wait for ever, as nothing more is sent.
+    assert!(Arc::ptr_eq(&first.join().unwrap(), &second.join().unwrap()));
+}
+
 #[test]
 fn fr2_stopping_the_service_stops_every_users_android() {
     let per_user = PerUser::new(|_: &str| Ok(Arc::new(FakeAndroid::new()) as Arc<dyn UserAndroid>));

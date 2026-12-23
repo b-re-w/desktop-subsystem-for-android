@@ -504,9 +504,14 @@ pub trait UserGuests<U: ?Sized>: Send + Sync {
 }
 
 /// One guest per user, each created by `create` the first time its user asks.
+///
+/// Making one may take long. Everybody else is answered meanwhile: only who asks for a guest
+/// that is not made yet waits for it.
 pub struct PerUser<F, U: ?Sized> {
     create: F,
     androids: Mutex<HashMap<String, Arc<U>>>,
+    /// Held while a guest is made, so each user has one. `androids` is not held with it.
+    making: Mutex<()>,
     /// The bells of [`UserGuests::ring_on_change`], given to each guest as it is made.
     followers: Mutex<Vec<Bell>>,
 }
@@ -519,6 +524,7 @@ where
         PerUser {
             create,
             androids: Mutex::new(HashMap::new()),
+            making: Mutex::new(()),
             followers: Mutex::new(Vec::new()),
         }
     }
@@ -602,6 +608,14 @@ pub fn wait_for_status<U: ?Sized + UserGuest>(
 }
 
 impl<F, U: ?Sized> PerUser<F, U> {
+    fn made(&self, user: &str) -> Option<Arc<U>> {
+        self.androids
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(user)
+            .cloned()
+    }
+
     fn snapshot(&self) -> Vec<(String, Arc<U>)> {
         self.androids
             .lock()
@@ -617,13 +631,20 @@ where
     F: Fn(&str) -> Result<Arc<U>, String> + Send + Sync,
 {
     fn guest(&self, user: &str) -> Result<Arc<U>, String> {
-        let mut androids = self.androids.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(android) = androids.get(user) {
-            return Ok(Arc::clone(android));
+        if let Some(android) = self.made(user) {
+            return Ok(android);
+        }
+        let making = self.making.lock().unwrap_or_else(|e| e.into_inner());
+        // Another request may have made it while this one waited.
+        if let Some(android) = self.made(user) {
+            return Ok(android);
         }
         let android = (self.create)(user)?;
-        androids.insert(user.to_string(), Arc::clone(&android));
-        drop(androids);
+        self.androids
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(user.to_string(), Arc::clone(&android));
+        drop(making);
         for bell in self
             .followers
             .lock()
