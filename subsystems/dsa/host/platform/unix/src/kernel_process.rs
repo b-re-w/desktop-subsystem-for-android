@@ -31,7 +31,7 @@ use std::time::{Duration, SystemTime};
 use dsa_host_core::backup::FileAccess;
 use dsa_host_core::boot_initrd::{write_boot_initrd, TransientFile};
 use dsa_host_core::boot_signs::{BootSigns, BootWords};
-use dsa_host_core::console_record::ConsoleLog;
+use dsa_host_core::console_record::{ConsoleFile, ConsoleLog};
 use dsa_host_core::file_share::{ShareHost, Sharing, FOLDERS};
 use dsa_host_core::host_keys::Secret;
 use dsa_host_core::host_virtualization::HostVirtualization;
@@ -494,7 +494,12 @@ impl KernelLauncher {
             arguments.last().map_or("", String::as_str),
         );
         let console = with_rights(as_user, || {
-            Ok(ConsoleLog::begin_boot(&setup.console_log, &header))
+            // Written with the user's own rights, so a folder of theirs may be a link.
+            let kept = ConsoleFile {
+                path: setup.console_log.clone(),
+                user_folder: None,
+            };
+            Ok(ConsoleLog::begin_boot(&kept, &header))
         })?;
         // Where the user's apps and their data are.
         let data = (boot.folders.iter())

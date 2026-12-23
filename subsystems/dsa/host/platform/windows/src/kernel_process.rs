@@ -57,7 +57,7 @@ use dsx_process::hypervisor::Unusable;
 use dsx_process::sign::Signing;
 use windows_sys::Win32::System::Pipes::CreatePipe;
 
-use crate::console_log::{boot_header, ConsoleLog, BOOT_WORDS};
+use crate::console_log::{boot_header, ConsoleFile, ConsoleLog, BOOT_WORDS};
 use crate::guest_address::{passing_listener, pipe_name, GuestAddress, KERNEL_CONTAINER};
 use crate::guest_listener::GuestSlot;
 use crate::guid::Guid;
@@ -171,7 +171,7 @@ pub struct KernelLauncher {
     program: PathBuf,
     /// `dsa-process.exe`, the program of each of Android's processes.
     guest_program: PathBuf,
-    console_log: PathBuf,
+    console: ConsoleFile,
     boot_dir: PathBuf,
     slot: GuestSlot,
     /// What the kernel that runs is told.
@@ -372,7 +372,7 @@ impl KernelLauncher {
         id: &str,
         user: &str,
         process: &KernelProcess,
-        console_log: PathBuf,
+        console: ConsoleFile,
         boot_dir: PathBuf,
         config: KernelConfigSource,
         bootconfig: BootconfigSource,
@@ -387,7 +387,7 @@ impl KernelLauncher {
             shares: None,
             program: process.program.clone(),
             guest_program: process.guest_program(),
-            console_log,
+            console,
             boot_dir,
             slot: GuestSlot::default(),
             orders: KernelOrders::default(),
@@ -551,7 +551,7 @@ impl KernelLauncher {
             vm.image_version.as_deref(),
             arguments.last().map_or("", String::as_str),
         );
-        let console = ConsoleLog::begin_boot(&self.console_log, &header);
+        let console = ConsoleLog::begin_boot(&self.console, &header);
         // Where the user's apps and their data are.
         let data = (folders.iter())
             .find(|folder| folder.writable)

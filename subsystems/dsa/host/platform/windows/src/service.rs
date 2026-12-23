@@ -173,7 +173,7 @@ pub fn host_logs_of(config: &HostConfig, sid: &str) -> Vec<HostFile> {
         crate::safe_fs::as_user(sid, check).unwrap_or_else(|_| check())
     };
     if let Ok(user) = config.user_guest(sid) {
-        for (name, path) in dsa_host_core::console_log::diagnostic_files(&user.console_log) {
+        for (name, path) in dsa_host_core::console_log::diagnostic_files(&user.console.path) {
             if plain_in_user_root(&path) {
                 files.push(HostFile {
                     name: name.into(),
@@ -363,7 +363,7 @@ pub fn create_user_android(
         &user.name,
         sid,
         process,
-        user.console_log,
+        user.console,
         config.machine_root().tmp(),
         Box::new(move || {
             let mut boot = next_boot.boot()?;
