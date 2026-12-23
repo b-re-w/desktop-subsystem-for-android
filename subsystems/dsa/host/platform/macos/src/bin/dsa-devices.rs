@@ -168,7 +168,7 @@ fn main() -> std::process::ExitCode {
         ));
     }
     threads.extend(devices::start_followers(
-        connect, api_socket, which, &stop, &log,
+        connect, api_socket, &user, which, &stop, &log,
     ));
     eprintln!(
         "dsa-devices {}: running for {}",

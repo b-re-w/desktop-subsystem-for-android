@@ -69,6 +69,12 @@ pub const WINDOW_MANAGER_DEVICES: [(&str, u32); 2] = [
     ),
 ];
 
+/// The devices whose connections carry memory, with what the program that takes it does: the
+/// renderer writes the graphics memory and the device lender, which shows the print panel, reads
+/// each document.
+pub const LINK_MEMORY: [(&str, &str); 2] =
+    [(device::GRAPHICS_MEMORY, "write"), (device::PRINT, "read")];
+
 /// What one start boots.
 pub struct KernelBoot {
     pub kernel: PathBuf,
@@ -104,6 +110,9 @@ pub struct KernelPlaces {
     pub agent: PathBuf,
     /// The window manager's socket for each port it listens on.
     pub window_manager: fn(u32) -> PathBuf,
+    /// The folder where the user's programs that take the memory of a connection listen
+    /// ([`LINK_MEMORY`]).
+    pub lent: PathBuf,
 }
 
 /// Starts and stops Android's kernel process.
@@ -185,16 +194,20 @@ pub fn links(places: &KernelPlaces) -> Vec<KernelLink> {
     let window_manager = WINDOW_MANAGER_DEVICES
         .iter()
         .map(|(device, port)| (*device, (places.window_manager)(*port)));
+    let lent = LINK_MEMORY
+        .iter()
+        .map(|(device, _)| (*device, place(&places.lent, device)));
     agent
         .chain(window_manager)
+        .chain(lent)
         .map(|(device, path)| KernelLink {
             device,
             place: path.display().to_string(),
             // The agent is the user's own program, as the kernel is: no service of the Mac's.
             by_service: false,
-            // This host's kernel lends no memory of a connection yet: the renderer's messages
-            // carry it.
-            memory: None,
+            memory: (LINK_MEMORY.iter())
+                .find(|(lent, _)| *lent == device)
+                .map(|(_, access)| *access),
         })
         .collect()
 }
@@ -432,6 +445,12 @@ impl GuestLauncher for KernelLauncher {
         Ok(())
     }
 
+    /// The device lender takes each print document's memory on the `print` link ([`LINK_MEMORY`]),
+    /// so nothing is shared for print documents before an app prints.
+    fn prints_through_links(&self) -> bool {
+        true
+    }
+
     /// The user's window manager is the only prerequisite, and the session hears its comings
     /// and goings from the window manager itself.
     fn notify_prerequisite(&mut self, _change: dsa_host_core::session::PrerequisiteChange) -> bool {
@@ -497,6 +516,7 @@ mod tests {
         let links = links(&KernelPlaces {
             agent: PathBuf::from("/u/kernel"),
             window_manager,
+            lent: PathBuf::from("/u/vsock"),
         });
         let control = links.iter().find(|link| link.device == device::CONTROL);
         assert_eq!(control.unwrap().place, "/u/kernel/control.sock");
@@ -507,6 +527,17 @@ mod tests {
                 "/u/vsock/{}.sock",
                 dsa_host_core::compositor::GRAPHICS_COMMAND_PORT
             )
+        );
+        // The renderer writes the memory it is lent, and the print panel's program only reads.
+        let lent: Vec<_> = (links.iter())
+            .filter_map(|link| Some((link.place.as_str(), link.memory?)))
+            .collect();
+        assert_eq!(
+            lent,
+            [
+                ("/u/vsock/graphics-memory.sock", "write"),
+                ("/u/vsock/print.sock", "read")
+            ]
         );
         // The sound of each app is a name the kernel is given, not a device of the guest.
         assert!(links.iter().all(|link| link.device != APP_AUDIO));
