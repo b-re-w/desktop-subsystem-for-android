@@ -3,6 +3,7 @@
 //! configd keeps those of the network in use (`State:/Network/Global/DNS`) and says when they
 //! change (`SCDynamicStore`), on a queue of this one's: no thread waits for it.
 
+use objc2::runtime::AnyObject;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::io::{Error, Result};
 use std::net::IpAddr;
@@ -63,7 +64,7 @@ extern "C" {
 }
 
 extern "C" {
-    fn dispatch_queue_create(label: *const c_char, attributes: *const c_void) -> *mut c_void;
+    fn dispatch_queue_create(label: *const c_char, attributes: *const c_void) -> *mut AnyObject;
     fn dispatch_release(object: *mut c_void);
     fn dispatch_sync_f(queue: *mut c_void, context: *mut c_void, work: extern "C" fn(*mut c_void));
 }
@@ -183,8 +184,9 @@ impl Watch {
             }
         };
         // SAFETY: a name that ends with a zero; the queue runs one block at a time.
-        let queue =
-            unsafe { dispatch_queue_create(c"org.thisisthepy.dsx.dns".as_ptr(), std::ptr::null()) };
+        let queue = unsafe {
+            dispatch_queue_create(c"org.thisisthepy.dsx.dns".as_ptr(), std::ptr::null()).cast()
+        };
         // From here on the watch's drop lets go of everything.
         let watch = Self {
             store,
