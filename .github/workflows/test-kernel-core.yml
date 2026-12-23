@@ -55,7 +55,9 @@ jobs:
     env:
       DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out
       DSX_KERNEL_KEEP_GOING: ${{ inputs.keep_going && '1' || '' }}
-      # The kernel under test carries one program, tests/init.S, as its /init.
+      # The kernel under test carries one program, tests/init.S, as its /init, and the device
+      # that an app's VPN needs, which the program makes.
+      DSX_KERNEL_CONFIG: ${{ github.workspace }}/dsx/kernel/linux/tests/init.config
       DSX_KERNEL_TEST_INIT: "1"
       CCACHE_DIR: ${{ github.workspace }}/.scratch/kernel-core/ccache
       CCACHE_BASEDIR: ${{ github.workspace }}
@@ -790,6 +792,10 @@ jobs:
             echo "the guest's rules did not tell a forbidden way from one that is the host's" >&2
             exit 1
           fi
+          if ! grep -q "init: a VPN app's device carried the app's packets, and its protected socket went to the host" "$RUNNER_TEMP/guest.txt"; then
+            echo "an app's packets did not go through a VPN app's device, or a protected socket did not go to the host" >&2
+            exit 1
+          fi
           if ! grep -q "init: the host's resolver answered a name" "$RUNNER_TEMP/guest.txt"; then
             echo "the host did not answer a name that a guest's program asked for" >&2
             exit 1
@@ -1320,6 +1326,10 @@ jobs:
             echo "the guest's rules did not tell a forbidden way from one that is the host's" >&2
             exit 1
           fi
+          if ! grep -q "init: a VPN app's device carried the app's packets, and its protected socket went to the host" "$RUNNER_TEMP/guest.txt"; then
+            echo "an app's packets did not go through a VPN app's device, or a protected socket did not go to the host" >&2
+            exit 1
+          fi
           if ! grep -q "init: the host's resolver answered a name" "$RUNNER_TEMP/guest.txt"; then
             echo "the host did not answer a name that a guest's program asked for" >&2
             exit 1
@@ -1611,11 +1621,6 @@ jobs:
           fi
           if ! grep -q "init: a binder call and its answer took" "$RUNNER_TEMP/binder.txt"; then
             echo "the program did not say how long a call took" >&2
-            exit 1
-          fi
-          # Only this kernel has TUN, so only here does the first program make a VPN.
-          if ! grep -q "init: a VPN app's device carried the app's packets, and its protected socket went to the host" "$RUNNER_TEMP/binder.txt"; then
-            echo "an app's packets did not go through a VPN app's device, or a protected socket did not go to the host" >&2
             exit 1
           fi
 
