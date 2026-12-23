@@ -68,6 +68,10 @@ pub struct Agents {
     memory: Mutex<HashMap<String, AgentAccess>>,
 }
 
+/// The answer that refuses an agent's request. Boxed: an answer is large, and most requests are
+/// not refused.
+type Refused = Box<response::Body>;
+
 /// An agent's connection, held open until it is dropped; then it no longer counts.
 struct OpenConnection<'a> {
     agents: &'a Agents,
@@ -393,11 +397,11 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         package: &str,
         task_id: i32,
         what: &str,
-    ) -> Result<(Arc<U>, Target), response::Body> {
+    ) -> Result<(Arc<U>, Target), Refused> {
         let guest = self
             .guests()
             .guest(&peer.user)
-            .map_err(|why| error(ErrorCode::Unavailable, why))?;
+            .map_err(|why| Box::new(error(ErrorCode::Unavailable, why)))?;
         let tasks: Vec<Task> = guest
             .watch_tasks()
             .map(|watch| watch.current)
@@ -416,7 +420,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 } else {
                     ErrorCode::NotRunning
                 };
-                return Err(error(code, why));
+                return Err(error(code, why).into());
             }
         };
         if let Err(refusal) = self.agent_access(&peer.user).permits(&task.package_name) {
@@ -427,7 +431,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 what,
                 &refusal.to_string(),
             );
-            return Err(refused(refusal));
+            return Err(refused(refusal).into());
         }
         Ok((guest, Target { task }))
     }
@@ -473,11 +477,11 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
 
     /// Has the owner confirm it is them before agents may use `package`, or, with `None`, before
     /// the stopped agents go on. Blocks until the owner answered, or did not in time.
-    fn owner_lets_agents(&self, peer: &Peer, package: Option<&str>) -> Result<(), response::Body> {
+    fn owner_lets_agents(&self, peer: &Peer, package: Option<&str>) -> Result<(), Refused> {
         let guest = self
             .guests()
             .guest(&peer.user)
-            .map_err(|why| error(ErrorCode::Unavailable, why))?;
+            .map_err(|why| Box::new(error(ErrorCode::Unavailable, why)))?;
         let what = package.map_or_else(
             || "letting AI agents work again".to_string(),
             |package| format!("letting AI agents use {package}"),
@@ -492,7 +496,8 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 Err(error(
                     ErrorCode::NotAllowed,
                     format!("{what} needs this computer's owner to confirm it: {why}"),
-                ))
+                )
+                .into())
             }
         }
     }
@@ -544,7 +549,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 let allowed = set.allowed;
                 if allowed && !self.agent_access(&peer.user).allowed.contains(&package) {
                     if let Err(refused) = self.owner_lets_agents(peer, Some(&package)) {
-                        return refused;
+                        return *refused;
                     }
                 }
                 eprintln!(
@@ -560,7 +565,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 let stopped = stop.stopped;
                 if !stopped && self.agent_access(&peer.user).stopped {
                     if let Err(refused) = self.owner_lets_agents(peer, None) {
-                        return refused;
+                        return *refused;
                     }
                 }
                 let changed = self.change_agent_access(&peer.user, &mut |access| {
@@ -656,13 +661,13 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             "took a picture",
         ) {
             Ok(found) => found,
-            Err(body) => return body,
+            Err(body) => return *body,
         };
         let task_id = target.task.task_id;
         let _in_use = self.agent_in_use(&guest, &peer.user, task_id);
         let frame = match self.ask_window(&guest, &peer.user, &target, false) {
             Ok(frame) => frame,
-            Err(body) => return body,
+            Err(body) => return *body,
         };
         // The guest's rule: a secure screen never shows in a screenshot. The frame itself says
         // it holds none; one that says nothing came without its pixels.
@@ -719,7 +724,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         user: &str,
         target: &Target,
         scale_only: bool,
-    ) -> Result<FrameCapture, response::Body> {
+    ) -> Result<FrameCapture, Refused> {
         let task_id = target.task.task_id;
         let capture_id = self.agents().next_capture.fetch_add(1, Ordering::SeqCst) + 1;
         let key = (user.to_string(), capture_id);
@@ -743,11 +748,12 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 return Err(error(
                     ErrorCode::NoWindow,
                     format!("task {task_id} has just ended"),
-                ));
+                )
+                .into());
             }
             Err(why) => {
                 forget();
-                return Err(request_error(why));
+                return Err(request_error(why).into());
             }
         }
         let frame = match rx.recv_timeout(CAPTURE_WAIT) {
@@ -760,7 +766,8 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                         "no window manager of yours answered for the window of task {task_id}; \
                          sign in to your desktop"
                     ),
-                ));
+                )
+                .into());
             }
         };
         if frame.no_window {
@@ -771,17 +778,18 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                      one",
                     target.package()
                 ),
-            ));
+            )
+            .into());
         }
         if !frame.error.is_empty() {
-            return Err(error(ErrorCode::Unavailable, frame.error));
+            return Err(error(ErrorCode::Unavailable, frame.error).into());
         }
         Ok(frame)
     }
 
     /// How `target`'s two coordinate systems map: its size in the guest's pixels, and the
     /// scale its window shows it at, which the window manager gives.
-    fn view_of(&self, guest: &Arc<U>, user: &str, target: &Target) -> Result<View, response::Body> {
+    fn view_of(&self, guest: &Arc<U>, user: &str, target: &Target) -> Result<View, Refused> {
         let frame = self.ask_window(guest, user, target, true)?;
         let (width, height) = target.size();
         Ok(View {
@@ -808,7 +816,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         let (guest, target) =
             match self.agent_target(peer, &input.package_name, input.task_id, &what) {
                 Ok(found) => found,
-                Err(body) => return body,
+                Err(body) => return *body,
             };
         let task_id = target.task.task_id;
         let space = space_from_wire(input.space());
@@ -816,7 +824,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             // Only window pixels need the window's scale.
             Space::Window => match self.view_of(&guest, &peer.user, &target) {
                 Ok(view) => view,
-                Err(body) => return body,
+                Err(body) => return *body,
             },
             Space::Android => {
                 let (width, height) = target.size();
@@ -883,7 +891,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         connection: &dyn Connection,
         peer: &Peer,
         watch: &types::AgentWatchTree,
-    ) -> Result<(i32, response::Body, impl Drop + '_), response::Body> {
+    ) -> Result<(i32, response::Body, impl Drop + '_), Refused> {
         let (guest, target) =
             self.agent_target(peer, &watch.package_name, watch.task_id, "read the tree")?;
         let task_id = target.task.task_id;
@@ -932,7 +940,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                     &mut *connection,
                     types::envelope::Body::Response(types::Response {
                         id,
-                        body: Some(body),
+                        body: Some(*body),
                     }),
                 );
                 return;

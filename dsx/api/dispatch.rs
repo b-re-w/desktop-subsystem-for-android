@@ -969,6 +969,9 @@ impl SettingsSaves {
     }
 }
 
+/// Whether an action on a task's tree may go to the guest, or why not.
+type ActionGate<'a> = dyn Fn(&ActionRequest) -> Result<(), String> + 'a;
+
 impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
     pub fn new(guests: Arc<dyn UserGuests<U>>, build: &str) -> ApiService<U> {
         ApiService {
@@ -1476,10 +1479,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         peer: &Peer,
         id: u64,
         target: AccessibilityTarget,
-        agent: Option<(
-            response::Body,
-            &dyn Fn(&ActionRequest) -> Result<(), String>,
-        )>,
+        agent: Option<(response::Body, &ActionGate)>,
     ) {
         let watch = match self.guests.guest(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
