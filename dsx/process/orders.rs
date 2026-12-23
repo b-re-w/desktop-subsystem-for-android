@@ -16,6 +16,8 @@ pub mod code {
     pub const NOT_RUN: u8 = 4;
     /// The file given is no kernel this program can run, on any computer.
     pub const UNUSABLE: u8 = 5;
+    /// The host refused the running kernel memory it cannot go on without.
+    pub const HOST_REFUSED: u8 = 6;
 
     /// The codes that mean the kernel ran and ended by itself. Every other end is the host's
     /// doing: a program the host ends has 1, a signal's or an exception's code. The kernel halts
