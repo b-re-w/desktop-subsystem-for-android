@@ -75,7 +75,7 @@ mod daemon {
     use dsa_guest_channeld::gapps::{self, Gapps, GuestFacts};
     use dsa_guest_channeld::key_map_touch::KeyMapTouchscreen;
     use dsa_guest_channeld::logbridge::{
-        files_in, DiagnosticFiles, LogBridge, LogPackets, LogSource, PortConnector,
+        files_in, DiagnosticFiles, End, LogBridge, LogPackets, LogSource, PortConnector,
     };
     use dsa_guest_channeld::logd::{LogdSocket, LOGDR_SOCKET};
     use dsa_guest_channeld::router::{Peer, Router};
@@ -102,9 +102,17 @@ mod daemon {
     struct LogdPackets(LogdSocket);
 
     impl LogPackets for LogdPackets {
-        fn next(&mut self, timeout: std::time::Duration) -> Result<Option<Vec<u8>>, String> {
-            let millis = timeout.as_millis().min(i32::MAX as u128) as i32;
+        fn next(
+            &mut self,
+            timeout: Option<std::time::Duration>,
+        ) -> Result<Option<Vec<u8>>, String> {
+            let millis = timeout.map_or(-1, |limit| limit.as_millis().min(i32::MAX as u128) as i32);
             self.0.next(millis).map_err(|e| e.to_string())
+        }
+
+        fn end(&self) -> Result<End, String> {
+            let end = self.0.end().map_err(|e| e.to_string())?;
+            Ok(Box::new(end))
         }
     }
 
