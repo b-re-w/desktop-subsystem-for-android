@@ -175,7 +175,9 @@ fn fr2_a_start_that_fails_leaves_nothing_and_the_next_one_works() {
             })
         }),
         Box::new(|_| String::new()),
-    );
+    )
+    // The programs started here are none of Android's, so they run without a hypervisor.
+    .with_hypervisor(|| Ok(()));
     let guest = launcher.vm_id_slot();
     let secret = BootSecret::generate().unwrap();
     let why = launcher.start(&secret).unwrap_err();
