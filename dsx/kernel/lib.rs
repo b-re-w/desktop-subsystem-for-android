@@ -13,6 +13,7 @@
 //!   in this process ([`links::served`]).
 //! - [`listens`]: where others connect to a program of the guest.
 //! - [`networks`]: the host's addresses, for the guest's programs that ask.
+//! - [`guard`]: what of the host itself the guest's programs may reach over the network.
 //! - [`owners`]: which of the kernel's pages live in the memory of a guest process.
 //! - [`processors`]: how many processors the host has, and where each of the kernel's runs.
 //! - `shown`: the pages of host files that the kernel has among its own.
@@ -79,6 +80,7 @@ macro_rules! kernel_abi_with {
 pub mod datagrams;
 pub mod echoes;
 pub mod gpu;
+pub mod guard;
 pub mod image;
 pub mod links;
 pub mod listens;

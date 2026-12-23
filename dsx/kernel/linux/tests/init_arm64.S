@@ -3877,6 +3877,13 @@ bringer:
 	call_kernel uname
 	mov	w19, #137
 	cbnz	x0, failed
+	/* The processor's name, the fifth of its texts of 65 bytes, is "aarch64". */
+	add	x9, x23, #PAGE
+	add	x9, x9, #(4 * 65)
+	ldr	x9, [x9]
+	ldr	x10, =0x0034366863726161
+	cmp	x9, x10
+	b.ne	failed
 	bl	written
 	cmp	x0, #1
 	b.ne	failed

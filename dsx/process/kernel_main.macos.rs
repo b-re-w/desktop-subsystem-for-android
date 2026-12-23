@@ -9,6 +9,7 @@
 
 use crate::contain::Container;
 use crate::devices::Names;
+use dsx_kernel::links::Program;
 use std::ffi::OsString;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::path::Path;
@@ -93,6 +94,24 @@ pub fn answer_memory_views(
     _build: String,
     _views: Box<dyn Fn() -> dsx_protocol::host_api::types::MemoryViews + Send>,
 ) {
+}
+
+/// Lets the container's programs connect to the host's programs at `links`, and to the one that
+/// says which app each output plays.
+pub fn let_connect(
+    container: &Container,
+    links: &[Program],
+    app_audio: Option<&str>,
+) -> std::io::Result<()> {
+    (links.iter().map(|link| link.place.as_str()))
+        .chain(app_audio)
+        .try_for_each(|place| container.admit_connecting(Path::new(place)))
+}
+
+/// How the host is asked for its own addresses, whose services this process keeps the guest from
+/// while it runs in a container: the host's sandbox cannot name them.
+pub fn own_addresses() -> Option<dsx_kernel::guard::Ask> {
+    crate::contain::contained().then_some(dsx_kernel::networks::own_addresses)
 }
 
 /// Calls `tell` whenever this process is sent `SIGUSR1`. The signal is heard on a queue of its

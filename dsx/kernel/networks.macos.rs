@@ -269,6 +269,27 @@ fn default_routes() -> io::Result<Vec<(u32, IpAddr, u32)>> {
     Ok(found)
 }
 
+/// Every address the host has, on any network and whatever its state, its loopback's too: what
+/// goes to one of them goes to the host itself.
+pub fn own_addresses() -> io::Result<Vec<IpAddr>> {
+    let mut first: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: the call makes the list, which is freed below.
+    if unsafe { libc::getifaddrs(&mut first) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut found = Vec::new();
+    let mut each = first;
+    // SAFETY: each entry of the list lives until it is freed.
+    while let Some(entry) = unsafe { each.as_ref() } {
+        // SAFETY: the host wrote whole addresses of the families they say.
+        found.extend(unsafe { ip_of(entry.ifa_addr) });
+        each = entry.ifa_next;
+    }
+    // SAFETY: the list made above, used no more.
+    unsafe { libc::freeifaddrs(first) };
+    Ok(found)
+}
+
 pub(super) fn now() -> io::Result<Vec<Network>> {
     let routes = default_routes()?;
     let socket = crate::poll::socket(libc::AF_INET6, libc::SOCK_DGRAM, 0, false)?;
@@ -370,6 +391,15 @@ mod tests {
         let v6: Ipv6Addr = "ffff:ffff:ffff:ffff::".parse().unwrap();
         assert_eq!(prefix_of(Some(v6.into())), 64);
         assert_eq!(prefix_of(None), 0);
+    }
+
+    #[test]
+    fn fr28_every_address_of_a_network_is_the_hosts_own() {
+        let own = own_addresses().unwrap();
+        assert!(own.contains(&Ipv4Addr::LOCALHOST.into()), "{own:?}");
+        for network in now().unwrap() {
+            assert!(own.contains(&network.address), "{network:?}");
+        }
     }
 
     #[test]

@@ -16,6 +16,7 @@
 
 use crate::datagrams::{Datagrams, Wanted};
 use crate::echoes::{Asker, Came, Echoes, Request};
+use crate::guard::{Guard, Peers};
 use crate::listens::Listens;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -73,6 +74,8 @@ mod sockets {
     pub(super) fn accepted(_: &Arc<Link>, _: usize) -> Result<SocketAddr, i32> {
         Err(UNREACHABLE)
     }
+
+    pub(super) fn close(_: usize) {}
 }
 #[cfg(not(any(windows, unix)))]
 mod host {
@@ -1039,6 +1042,8 @@ pub struct Links {
     lend: Option<lent::Lend>,
     shared: Arc<Shared>,
     datagrams: Datagrams,
+    /// Keeps the guest from the host's own services, where this process does.
+    guard: Option<Guard>,
     echoes: Echoes,
     listens: Listens,
     /// Whether each of `programs` is there, by the same place.
@@ -1084,6 +1089,7 @@ impl Links {
             lend: None,
             shared,
             datagrams: Datagrams::default(),
+            guard: None,
             echoes: Echoes::default(),
             listens: Listens::default(),
             presences,
@@ -1124,6 +1130,14 @@ impl Links {
     /// ([`Program::memory`]).
     pub fn with_lending(mut self, lend: Option<lent::Lend>) -> Self {
         self.lend = lend;
+        self
+    }
+
+    /// With `guard` asked before each connection and each datagram: what is to go to the host's
+    /// own services is refused, and nothing of it reaches the host.
+    pub fn with_guard(mut self, guard: Guard) -> Self {
+        self.datagrams.guard = Some(guard.clone());
+        self.guard = Some(guard);
         self
     }
 
@@ -1237,6 +1251,13 @@ impl Links {
         from: Option<SocketAddr>,
         to: SocketAddr,
     ) -> Result<u64, i32> {
+        if let Some(guard) = &self.guard {
+            // It heard from nobody: it makes one connection, and has made none.
+            if let Err(refused) = guard.check(to, &Peers::default()) {
+                sockets::close(socket);
+                return Err(refused);
+            }
+        }
         let link = self.begin();
         sockets::connect(&link, socket, from, to)
             .map(|()| link.number)

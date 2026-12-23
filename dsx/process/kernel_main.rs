@@ -228,6 +228,8 @@ struct Reads<'a> {
     first_files: Option<&'a Path>,
     /// What the devices read of the host's ([`host::read_by_devices`]).
     devices: Option<&'a Path>,
+    /// Where the host's program that says which app each output plays answers.
+    app_audio: Option<&'a str>,
 }
 
 fn inside(
@@ -243,6 +245,7 @@ fn inside(
         guest_program,
         first_files,
         devices,
+        app_audio,
     } = reads;
     use crate::contain::Container;
 
@@ -303,6 +306,7 @@ fn inside(
                 .clone()
                 .try_for_each(|folder| container.admit_writing(folder))
         })
+        .and_then(|()| host::let_connect(&container, links, app_audio))
         .and_then(|()| {
             host::while_inside(&container, || container.start(&own, &arguments)?.wait())
         });
@@ -398,6 +402,7 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
                 guest_program: &guest_program,
                 first_files: first_files.as_deref().map(Path::new),
                 devices: host::read_by_devices(&names),
+                app_audio: names.app_audio.as_deref(),
             },
             path.as_ref(),
             &rest,
@@ -450,6 +455,7 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         folders,
         links,
         served: devices.served(),
+        own_addresses: host::own_addresses(),
         first_files,
         // Its other processors may wait for ever for the one that is gone.
         on_fault: Some(|fault| {
