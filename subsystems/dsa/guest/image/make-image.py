@@ -5645,6 +5645,10 @@ SHARES_PROPERTY_CONTEXT = f"{SHARES_PROPERTY} u:object_r:dsa_shares_prop:s0 exac
 # to 0 when it is off; dsa-channeld.rc starts and stops the elevation helper to match (su.cil).
 ROOT_ELEVATION_PROPERTY = "vendor.dsa.root_elevation"
 ROOT_ELEVATION_PROPERTY_CONTEXT = f"{ROOT_ELEVATION_PROPERTY} u:object_r:dsa_root_elevation_prop:s0 exact bool"
+# Set to 1 by the daemon while the host has a shell open, and to 0 once none is; dsa-channeld.rc
+# starts and stops the shell host to match (terminal.cil).
+SHELL_PROPERTY = "vendor.dsa.shell"
+SHELL_PROPERTY_CONTEXT = f"{SHELL_PROPERTY} u:object_r:dsa_shell_prop:s0 exact bool"
 # dsa-channeld sets this to "on" while the host answers the guest's DNS queries and to "off"
 # when it stays unreachable; dsa-channeld.rc has dsa-channeld --dns-redirect send every DNS
 # query to the daemon's stub, or stop doing so, to match (channeld.cil).
@@ -7312,6 +7316,8 @@ def update_vendor_property_contexts(text):
         lines.append(ADB_PROPERTY_CONTEXT)
     if not any(line.split()[:1] == [SHARES_PROPERTY] for line in lines):
         lines.append(SHARES_PROPERTY_CONTEXT)
+    if not any(line.split()[:1] == [SHELL_PROPERTY] for line in lines):
+        lines.append(SHELL_PROPERTY_CONTEXT)
     if not any(line.split()[:1] == [ROOT_ELEVATION_PROPERTY] for line in lines):
         lines.append(ROOT_ELEVATION_PROPERTY_CONTEXT)
     if not any(line.split()[:1] == [DNS_PROPERTY] for line in lines):
@@ -7470,6 +7476,7 @@ GFXSTREAM_ALLOWED_PERMS = {
 SEPOLICY_FRAGMENT = HERE / "sepolicy/graphics-vsock.cil"
 CHANNELD_POLICY = HERE / "sepolicy/channeld.cil"
 FILES_POLICY = HERE / "sepolicy/files.cil"
+TERMINAL_POLICY = HERE / "sepolicy/terminal.cil"
 POWER_POLICY = HERE / "sepolicy/power.cil"
 GNSS_POLICY = HERE / "sepolicy/gnss.cil"
 BLUETOOTH_POLICY = HERE / "sepolicy/bluetooth.cil"
@@ -8246,6 +8253,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 # Root elevation: the su client, and the elevation helper, which is the
                 # daemon's program in a mode of its own, with its sockets.
                 plat_patched += "\n" + SU_POLICY.read_text()
+                # The host's terminal: the shell host and the shells it starts.
+                plat_patched += "\n" + TERMINAL_POLICY.read_text()
                 # The host's root certificates among Android's system certificates.
                 plat_patched += "\n" + CACERTS_POLICY.read_text()
             if has_power:

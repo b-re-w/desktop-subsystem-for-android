@@ -11558,6 +11558,39 @@ class RootElevationImageTests(unittest.TestCase):
             )
 
 
+class TerminalImageTests(unittest.TestCase):
+    """The guest image's side of the host's terminal: the shell host init starts while the host
+    has a shell open, and the policy it runs under."""
+
+    HERE = Path(__file__).parent
+    POLICY = (Path(__file__).parent / "sepolicy" / "terminal.cil").read_text()
+
+    def test_fr46_the_shell_host_is_the_shell_user_from_its_start(self):
+        rc = (self.HERE / "dsa-channeld.rc").read_text()
+        start = rc.index("service dsa_shell ")
+        service = [line.strip() for line in rc[start:rc.index("\n\n", start)].splitlines()]
+        # Through /system/bin/sh, the one program init may enter the shell domain by.
+        self.assertEqual(service[0],
+                         'service dsa_shell /system/bin/sh -c "exec /vendor/bin/dsa-channeld --shell-host"')
+        self.assertIn("user shell", service)
+        self.assertIn("seclabel u:r:shell:s0", service)
+        self.assertIn("disabled", service)
+        self.assertIn(f"on property:{make_image.SHELL_PROPERTY}=1\n    start dsa_shell\n", rc)
+        self.assertIn(f"on property:{make_image.SHELL_PROPERTY}=0\n    stop dsa_shell\n", rc)
+        self.assertEqual(rc.count("start dsa_shell\n"), 1)
+
+    def test_fr46_the_shell_stays_in_androids_own_enforcing_domain(self):
+        rules = [line for line in self.POLICY.splitlines() if line and not line.startswith(";")]
+        self.assertFalse([line for line in rules if "typepermissive" in line or "typetransition" in line])
+        self.assertEqual(re.findall(r"\(type\s+(\S+)\)", "\n".join(rules)), ["dsa_shell_prop"])
+
+    def test_fr46_only_the_daemon_starts_the_shell_host(self):
+        setters = re.findall(r"\(allow\s+(\S+)\s+dsa_shell_prop\s+\(property_service", self.POLICY)
+        self.assertEqual(setters, ["dsa_channeld"])
+        self.assertIn(make_image.SHELL_PROPERTY_CONTEXT,
+                      make_image.update_vendor_property_contexts("").splitlines())
+
+
 class KeyMintKeyImageTests(unittest.TestCase):
     """The guest image's side of KeyMint's root key from the host: the daemon's mode that
     fetches it once each boot, the tmpfs folder it goes to, and the policy that lets only

@@ -1932,6 +1932,15 @@ mod daemon {
                 }
             };
         }
+        if std::env::args().nth(1).as_deref() == Some("--shell-host") {
+            return match dsa_guest_channeld::shell_host::run() {
+                Ok(()) => 0,
+                Err(error) => {
+                    say!("shell host failed: {error}");
+                    1
+                }
+            };
+        }
         if std::env::args().nth(1).as_deref() == Some("--share-mount") {
             return dsa_guest_channeld::share_mount::run(&read_property, &say_line);
         }
@@ -2090,6 +2099,17 @@ mod daemon {
         );
         // Until the host says otherwise, su exists for no app, whatever the image holds.
         su_config.hide_all();
+        // The host's terminal: its shells run in the shell host, which init starts while one
+        // is open.
+        let terminals = dsa_guest_channeld::shell_host::Terminals::new(
+            to_host.clone(),
+            Box::new(|on| {
+                set_property(
+                    dsa_guest_channeld::shell_host::PROPERTY,
+                    if on { "1" } else { "0" },
+                )
+            }),
+        );
         let data_disk_to_host = to_host.clone();
         // The host's key map touches on a touchscreen of their own, made now, before Android's
         // framework starts: one that came later would change every app's configuration.
@@ -2165,6 +2185,7 @@ mod daemon {
                     data_disk_to_host,
                     |line| say!("{line}"),
                 )))
+                .on_shells(move |body| terminals.from_host(body))
                 .on_root_elevation(Arc::clone(&su_relay), move |config| {
                     su_config.apply(config);
                 }),

@@ -503,6 +503,8 @@ pub struct Router {
     root_elevation: Option<RootElevationSwitch>,
     /// The su relay, which the host's su decisions answer.
     su_relay: Option<Arc<crate::su_relay::SuRelay>>,
+    /// Takes the host's shell messages, for the shells of the host's terminal.
+    shells: Option<Box<dyn Fn(&Body) -> bool + Send + Sync>>,
     /// Where the agent's diagnostics go instead of the host's control channel.
     diagnostics: Mutex<Option<Sender<Vec<u8>>>>,
     /// How many times an app's last task has ended, and the wake-up for whoever waits on it.
@@ -609,6 +611,7 @@ impl Router {
             data_disk: None,
             root_elevation: None,
             su_relay: None,
+            shells: None,
             diagnostics: Mutex::new(None),
             apps_closed: (Mutex::new(0), Condvar::new()),
             closed_packages: Mutex::new(Vec::new()),
@@ -850,6 +853,12 @@ impl Router {
     ) -> Router {
         self.su_relay = Some(relay);
         self.root_elevation = Some(Box::new(switch));
+        self
+    }
+
+    /// Hands the host's shell messages to `shells`, which says whether it took one.
+    pub fn on_shells(mut self, shells: impl Fn(&Body) -> bool + Send + Sync + 'static) -> Router {
+        self.shells = Some(Box::new(shells));
         self
     }
 
@@ -1306,6 +1315,12 @@ impl Router {
                 switch(config);
             }
             return;
+        }
+        if let (Some(shells), Some(body)) = (&self.shells, &body) {
+            // For the daemon alone: it carries them to the shell host.
+            if shells(body) {
+                return;
+            }
         }
         if let Some(Body::SuDecision(decision)) = &body {
             // For the daemon alone: it answers a waiting su call.

@@ -1,0 +1,21 @@
+; Desktop Subsystem for Android (DSA)
+; The host's terminal: `dsa shell` on the host opens a shell here over the control channel,
+; never through adb. init starts the shell host (dsa-channeld --shell-host) only while the host
+; has a shell open (vendor.dsa.shell, dsa-channeld.rc), as the shell user in Android's own shell
+; domain, and the shells it starts stay in that domain. A shell may therefore do exactly what
+; adb shell may, enforced by the platform's own rules, and asks for root through su as adb shell
+; does (su.cil). The platform lets init enter that domain through /system/bin/sh alone, so the
+; service is a shell that runs the daemon's program in its place.
+
+(type dsa_shell_prop)
+(roletype object_r dsa_shell_prop)
+(typeattributeset property_type (dsa_shell_prop))
+(typeattributeset vendor_property_type (dsa_shell_prop))
+(allow dsa_channeld dsa_shell_prop (property_service (set)))
+(allow dsa_channeld dsa_shell_prop (file (read open getattr map)))
+(allow vendor_init dsa_shell_prop (file (read open getattr map)))
+
+; The daemon's program, run in the shell domain with no change of domain.
+(allow shell dsa_channeld_exec (file (read open getattr map execute execute_no_trans)))
+; It reaches the daemon on the daemon's abstract socket, which takes the shell user alone.
+(allow shell dsa_channeld (unix_stream_socket (connectto)))

@@ -296,6 +296,24 @@ on property:vendor.dsa.root_elevation=1
 on property:vendor.dsa.root_elevation=0
     stop dsa_su
 
+# The shell host, while the host's terminal has a shell open: dsa-channeld sets
+# vendor.dsa.shell to 1 when the first shell opens and to 0 once the last one has ended. It
+# is what adb shell is from its first instruction: the shell user, adb shell's groups and
+# Android's own shell domain, which init may enter only through /system/bin/sh. It connects
+# back to the daemon, which carries each shell's bytes over the control channel, and holds no
+# socket of its own.
+service dsa_shell /system/bin/sh -c "exec /vendor/bin/dsa-channeld --shell-host"
+    user shell
+    group shell adb log input inet net_bt net_bt_admin sdcard_r sdcard_rw net_bw_stats readproc uhid ext_data_rw ext_obb_rw readtracefs
+    seclabel u:r:shell:s0
+    disabled
+
+on property:vendor.dsa.shell=1
+    start dsa_shell
+
+on property:vendor.dsa.shell=0
+    stop dsa_shell
+
 # The guest's DNS, answered by the host's resolver. dsa-channeld listens on the loopback
 # addresses (port 5553, UDP and TCP) and hands each query to the host on the DNS port; it sets
 # vendor.dsa.dns to "on" while the host answers and to "off" when the host stays unreachable.
