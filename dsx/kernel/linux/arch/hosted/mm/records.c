@@ -7,7 +7,9 @@
  * it holds: 128 MiB for 8 GiB. But the record of a page inside a free block says nothing the
  * block's first record does not: the allocator reads only that one until it splits the block,
  * and writes each record it then needs. So when a free block goes back to the host, the pages
- * of records that only describe its other pages go back with it.
+ * of records that only describe its other pages go back with it. The kernel uses them where it
+ * maps them (vmemmap), so that is where the host is told of them (kernel_free): a host may keep
+ * a page's memory for as long as any address that touched it has it.
  *
  * A record page that came back from the host holds either what it held or zeros. A zero record
  * is a free page's record in every field but one: its map count reads 0 where a free page's
@@ -35,6 +37,7 @@ static bool records_are_read(void)
 static unsigned long give_back(unsigned long start, unsigned long end)
 {
 	unsigned long given = 0;
+	unsigned long from = start;
 	unsigned long run = 0;
 	unsigned long pages = 0;
 	unsigned long address;
@@ -46,12 +49,13 @@ static unsigned long give_back(unsigned long start, unsigned long end)
 			pages++;
 			continue;
 		}
-		if (pages && hosted_host->memory_free(run, pages << PAGE_SHIFT))
+		if (pages && hosted_host->kernel_free(from, pages, run))
 			given += pages;
+		from = address;
 		run = at;
 		pages = 1;
 	}
-	if (pages && hosted_host->memory_free(run, pages << PAGE_SHIFT))
+	if (pages && hosted_host->kernel_free(from, pages, run))
 		given += pages;
 	return given;
 }

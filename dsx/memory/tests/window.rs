@@ -10,6 +10,78 @@ fn pool() -> Pool {
     pool
 }
 
+/// How many of the `pages` pages from `address` hold host memory in this process now.
+#[cfg(windows)]
+fn held(address: *const u8, pages: u64) -> usize {
+    use windows_sys::Win32::System::ProcessStatus::{
+        QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut asked: Vec<PSAPI_WORKING_SET_EX_INFORMATION> = (0..pages)
+        .map(|page| {
+            // SAFETY: the structure is plain data, and zero is a valid value of it.
+            let mut one: PSAPI_WORKING_SET_EX_INFORMATION = unsafe { std::mem::zeroed() };
+            one.VirtualAddress = address.wrapping_add((page * PAGE) as usize) as *mut _;
+            one
+        })
+        .collect();
+    // SAFETY: the buffer is `asked`, of the length given, and the process is this one.
+    let read = unsafe {
+        QueryWorkingSetEx(
+            GetCurrentProcess(),
+            asked.as_mut_ptr().cast(),
+            std::mem::size_of_val(asked.as_slice()) as u32,
+        )
+    };
+    assert_ne!(read, 0);
+    asked
+        .iter()
+        // SAFETY: the call filled the attributes; bit 0 says the page is in the working set.
+        .filter(|one| unsafe { one.VirtualAttributes.Flags } & 1 != 0)
+        .count()
+}
+
+/// The kernel uses the records of its pages through a window. Those of free memory go back to
+/// the host, which has their memory only when no view holds it, and the kernel then writes them
+/// again where they are.
+#[test]
+fn nfr1_pages_given_back_through_a_window_hold_no_memory_and_can_be_used_again() {
+    const PAGES: u64 = 32;
+    let pool = pool();
+    let window = Window::reserve(256 * PAGE).unwrap();
+    for page in 0..PAGES {
+        window
+            .show(
+                (8 + page) * PAGE,
+                &pool,
+                page * PAGE,
+                PAGE,
+                Access::READ_WRITE,
+            )
+            .unwrap();
+        pool.write(page * PAGE, &[5]).unwrap();
+        assert_eq!(peek(&window, (8 + page) * PAGE), 5);
+    }
+    // All but the first and the last page.
+    window
+        .discard(9 * PAGE, &pool, PAGE, (PAGES - 2) * PAGE)
+        .unwrap();
+    #[cfg(windows)]
+    {
+        let shown = window.address().wrapping_add((8 * PAGE) as usize);
+        assert_eq!((held(pool.address(0), PAGES), held(shown, PAGES)), (2, 2));
+    }
+    assert_eq!(peek(&window, 8 * PAGE), 5);
+    assert_eq!(peek(&window, (7 + PAGES) * PAGE), 5);
+    for page in 1..PAGES - 1 {
+        // The pages are still the same ones at both addresses.
+        pool.write(page * PAGE + 1, &[page as u8]).unwrap();
+        assert_eq!(peek(&window, (8 + page) * PAGE + 1), page as u8);
+    }
+    assert!(window.discard(0, &pool, 1, PAGE).is_err(), "no whole page");
+    assert!(window.discard(256 * PAGE, &pool, 0, PAGE).is_err());
+}
+
 /// The byte at `at` in the window.
 fn peek(window: &Window, at: u64) -> u8 {
     // SAFETY: the tests read only addresses they have shown a committed page at.

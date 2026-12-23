@@ -124,6 +124,24 @@ impl Window {
         }
     }
 
+    /// Gives the host back the memory of the `len` bytes of `pool` from `from`, which the window
+    /// shows at `at` and goes on showing. What was in them is lost: they read as zeros, or as
+    /// they were, and take host memory again when they are next touched, here or in the pool.
+    ///
+    /// [`Pool::discard`] is not enough for pages that are used through a window: Windows keeps a
+    /// page's memory for as long as any view of it holds the page, so each view gives it up.
+    pub fn discard(&self, at: u64, pool: &Pool, from: u64, len: u64) -> Result<()> {
+        self.check(at, len)?;
+        #[cfg(windows)]
+        {
+            pool.empty(from, len)?;
+            self.host.discard(at, len)
+        }
+        // The pool's file or entries give the pages up for every address that shows them.
+        #[cfg(not(windows))]
+        pool.discard(from, len)
+    }
+
     /// Makes the `len` bytes of addresses from `at` show nothing again. Addresses that showed
     /// nothing stay so.
     pub fn hide(&self, at: u64, len: u64) -> Result<()> {

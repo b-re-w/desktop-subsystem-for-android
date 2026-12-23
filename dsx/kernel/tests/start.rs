@@ -560,6 +560,43 @@ fn nfr1_memory_the_kernel_frees_goes_back_to_the_host() {
 }
 
 #[test]
+fn nfr1_memory_freed_where_the_kernel_maps_it_stays_mapped() {
+    let _alone = alone();
+    // Maps the page at 0x80000 of its memory where its own mappings begin, writes 8 there and
+    // 4 through its memory beside it, frees the page where it is mapped, writes 2 through its
+    // memory, and halts with the answer, 1, and what it reads at the two in the mapping: 1 + 2,
+    // and 0 or 4, since the host may leave what was there.
+    let code = [
+        0x48, 0x83, 0xec, 0x08, // sub rsp, 8
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0x4c, 0x8b, 0x23, // mov r12, [rbx]: where its memory is
+        0x4c, 0x8b, 0x6b, 0x10, // mov r13, [rbx + 16]: map_start
+        0x4c, 0x89, 0xef, // mov rdi, r13
+        0xbe, 1, 0, 0, 0, // mov esi, 1
+        0xba, 0x00, 0x00, 0x08, 0x00, // mov edx, 0x80000
+        0xb9, 3, 0, 0, 0, // mov ecx, 3: to be read and written
+        0xff, 0x93, 184, 0, 0, 0, // call [rbx + 184]: kernel_map
+        0x41, 0xc6, 0x45, 0x00, 8, // mov byte [r13], 8
+        0x41, 0xc6, 0x84, 0x24, 0x01, 0x00, 0x08, 0x00, 4, // mov byte [r12 + 0x80001], 4
+        0x4c, 0x89, 0xef, // mov rdi, r13
+        0xbe, 1, 0, 0, 0, // mov esi, 1
+        0xba, 0x00, 0x00, 0x08, 0x00, // mov edx, 0x80000
+        0xff, 0x93, 0xc0, 0x04, 0x00, 0x00, // call [rbx + 1216]: kernel_free
+        0x41, 0xc6, 0x84, 0x24, 0x00, 0x00, 0x08, 0x00, 2, // mov byte [r12 + 0x80000], 2
+        0x41, 0x02, 0x45, 0x00, // add al, [r13]
+        0x41, 0x02, 0x45, 0x01, // add al, [r13 + 1]
+        0x0f, 0xb6, 0xf8, // movzx edi, al
+        0xff, 0x53, 0x30, // call [rbx + 48]: halt
+        0x0f, 0x0b, // ud2
+    ];
+    let ended = run(&image_of(&code), &options(), &mut |_| {}).unwrap();
+    assert!(
+        matches!(ended, Ended::Halted(3 | 7)),
+        "the kernel ended with {ended:?}"
+    );
+}
+
+#[test]
 fn nfr1_the_host_writes_to_memory_the_kernel_has_not_touched() {
     let _alone = alone();
     // Has the host fill 256 KiB at 0x40000 of its memory with random bytes, which nobody has

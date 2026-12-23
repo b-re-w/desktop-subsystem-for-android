@@ -7,9 +7,9 @@ use std::io::{Error, Result};
 use std::sync::Mutex;
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_INVALID_ADDRESS, HANDLE};
 use windows_sys::Win32::System::Memory::{
-    MapViewOfFile3, UnmapViewOfFile2, VirtualAlloc2, VirtualFree, MEMORY_MAPPED_VIEW_ADDRESS,
-    MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE,
-    MEM_RESERVE_PLACEHOLDER, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_NOACCESS,
+    DiscardVirtualMemory, MapViewOfFile3, UnmapViewOfFile2, VirtualAlloc2, VirtualFree,
+    MEMORY_MAPPED_VIEW_ADDRESS, MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE, MEM_REPLACE_PLACEHOLDER,
+    MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_NOACCESS,
     PAGE_READONLY, PAGE_READWRITE,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -181,6 +181,27 @@ impl Range {
             self.unmap(unsafe { self.base.add(index * PAGE as usize) })?;
             shown[index / 64] &= !(1 << (index % 64));
             index += 1;
+        }
+        Ok(())
+    }
+
+    /// Has the pages shown in the `len` bytes from `at` hold no memory for these views. The host
+    /// takes one view in a call, and refuses a range of several.
+    pub(crate) fn discard(&self, at: u64, len: u64) -> Result<()> {
+        for index in (at / PAGE) as usize..((at + len) / PAGE) as usize {
+            // Held for a page at a time: another thread may wait to show or hide one.
+            let shown = self.shown.lock().unwrap_or_else(|held| held.into_inner());
+            if shown.views[index / 64] & 1 << (index % 64) == 0 {
+                continue;
+            }
+            // SAFETY: the page is a view of this window's, and the caller has no use for what is
+            // in it.
+            let error = unsafe {
+                DiscardVirtualMemory(self.base.add(index * PAGE as usize).cast(), PAGE as usize)
+            };
+            if error != 0 {
+                return Err(Error::from_raw_os_error(error as i32));
+            }
         }
         Ok(())
     }

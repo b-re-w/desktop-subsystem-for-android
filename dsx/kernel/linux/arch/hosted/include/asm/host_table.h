@@ -755,6 +755,15 @@ struct hosted_host {
 	 * memory be written and run at once, whole pages of the host's. 1, or 0 when the host could not.
 	 */
 	unsigned long (*code_free)(unsigned long at, unsigned long len);
+	/*
+	 * The kernel has no use for what its mapping of `pages` pages from `address` holds now, and
+	 * keeps the mapping: the pages are those of its memory from byte `at`, which nothing else uses.
+	 * What is in them is lost, and the host uses their memory for something else until the kernel
+	 * touches them again: they are zeros then, or still what they were. memory_free is not enough
+	 * for pages the kernel uses at such an address, since a host may keep a page's memory for as
+	 * long as the page is at any address. Returns 0 when the host kept them.
+	 */
+	unsigned long (*kernel_free)(unsigned long address, unsigned long pages, unsigned long at);
 };
 
 #endif

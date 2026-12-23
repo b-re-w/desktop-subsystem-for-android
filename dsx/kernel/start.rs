@@ -2002,6 +2002,25 @@ fn kernel_unmap(address: u64, pages: u64) {
 }
 
 kernel_abi! {
+/// 1 when the host has back the memory of the kernel's `pages` pages from byte `at`, which its
+/// mapping from `address` shows and goes on showing.
+fn kernel_free(address: u64, pages: u64, at: u64) -> u64 {
+    let Some(mapped) = mapped() else {
+        return 0;
+    };
+    let freed = address
+        .checked_sub(mapped.window.address() as u64)
+        .zip(pages.checked_mul(dsx_memory::PAGE))
+        .is_some_and(|(place, len)| {
+            (mapped.window)
+                .discard(place, &mapped.memory, at, len)
+                .is_ok()
+        });
+    u64::from(freed)
+}
+}
+
+kernel_abi! {
 fn space_open(queue_at: u64, queue_pages: u64) -> u64 {
     // A space is never 0 to the kernel, so a host's own numbering goes up by one.
     spaces()

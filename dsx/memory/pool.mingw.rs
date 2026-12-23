@@ -698,17 +698,10 @@ impl Section {
                 // What was never committed has no memory to give back.
                 return Ok(());
             }
-            // A view of a piece is a range of its own, so this costs the same wherever it is.
-            // The pages go first, also from the piece itself: a page of the kernel's that is
-            // shown a second time ([`crate::Window`]) or attached to a compartment holds the
-            // piece, but not its memory.
-            // SAFETY: the range is inside one committed view; the call drops the pages'
-            // contents and nothing else.
-            let error =
-                unsafe { DiscardVirtualMemory(self.base.add(at as usize).cast(), len as usize) };
-            if error != 0 {
-                return Err(Error::from_raw_os_error(error as i32));
-            }
+            // The pages go first: they are nobody's, also where another view still holds the
+            // piece. A view that touched a page keeps its memory until it gives the page up
+            // itself: the kernel's own second one does that in [`crate::Window::discard`].
+            self.empty_part(at, len)?;
             // A piece that is free as a whole goes, and the host has back what it set aside.
             if len == self.part_len(part) {
                 if let Some(made) = self.take(at)? {
@@ -718,6 +711,31 @@ impl Section {
             Ok(())
         })?;
         Ok(gone)
+    }
+
+    /// Has this process's own view hold no memory for the whole pages from `at` for `len` bytes,
+    /// and keeps their pieces, which other views show too.
+    pub(crate) fn empty(&self, at: u64, len: u64) -> Result<()> {
+        let Some(ready) = &self.ready else {
+            return Ok(());
+        };
+        self.each_part(at, len, |part, at, len| match is_ready(ready, part) {
+            true => self.empty_part(at, len),
+            false => Ok(()),
+        })
+    }
+
+    /// Drops what is in `len` bytes from `at`, inside one committed piece.
+    fn empty_part(&self, at: u64, len: u64) -> Result<()> {
+        // A view of a piece is a range of its own, so this costs the same wherever it is.
+        // SAFETY: the range is inside one committed view, as the callers checked; the call drops
+        // the pages' contents and nothing else.
+        let error =
+            unsafe { DiscardVirtualMemory(self.base.add(at as usize).cast(), len as usize) };
+        if error != 0 {
+            return Err(Error::from_raw_os_error(error as i32));
+        }
+        Ok(())
     }
 
     pub(crate) fn let_go(&self, at: u64, len: u64) {

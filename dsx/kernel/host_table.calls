@@ -627,3 +627,10 @@ call memory_retire(at: u64, length: u64)
 /// its memory is: code it frees once it has started, which runs no more. On a host that never lets
 /// memory be written and run at once, whole pages of the host's. 1, or 0 when the host could not.
 call code_free(at: u64, len: u64) -> u64
+/// The kernel has no use for what its mapping of `pages` pages from `address` holds now, and
+/// keeps the mapping: the pages are those of its memory from byte `at`, which nothing else uses.
+/// What is in them is lost, and the host uses their memory for something else until the kernel
+/// touches them again: they are zeros then, or still what they were. memory_free is not enough
+/// for pages the kernel uses at such an address, since a host may keep a page's memory for as
+/// long as the page is at any address. Returns 0 when the host kept them.
+call kernel_free(address: u64, pages: u64, at: u64) -> u64
