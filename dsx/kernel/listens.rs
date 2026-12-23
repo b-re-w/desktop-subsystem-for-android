@@ -81,7 +81,20 @@ pub struct Listening {
 }
 
 /// What hears where the guest's programs listen.
-pub type Told = Box<dyn Fn(Vec<Listening>) + Send>;
+#[derive(Clone)]
+pub struct Told(Arc<dyn Fn(Vec<Listening>) + Send + Sync>);
+
+impl Told {
+    pub fn new(hears: impl Fn(Vec<Listening>) + Send + Sync + 'static) -> Told {
+        Told(Arc::new(hears))
+    }
+}
+
+impl std::fmt::Debug for Told {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Told")
+    }
+}
 
 struct State {
     /// The socket for whoever comes next, or for who came.
@@ -184,7 +197,7 @@ impl Listens {
                 })
             })
             .collect();
-        told(listening);
+        (told.0)(listening);
     }
 
     pub(crate) fn of_user(&self, number: u64, user: u32) {

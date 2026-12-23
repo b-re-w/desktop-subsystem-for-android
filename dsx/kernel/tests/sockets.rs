@@ -240,7 +240,7 @@ fn fr28_a_connection_given_up_before_it_is_made_goes() {
 mod listens {
     use super::{socket, Guest, SOON};
     use dsx_kernel::links::{BROKEN, BYTES, ENDED, MADE};
-    use dsx_kernel::listens::{Listening, AGAIN, WENT};
+    use dsx_kernel::listens::{Listening, Told, AGAIN, WENT};
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpListener, TcpStream};
 
@@ -314,7 +314,7 @@ mod listens {
     fn fr28_the_ports_the_guests_programs_listen_on_are_told_as_they_change() {
         let mut guest = Guest::new();
         let (tell, told) = std::sync::mpsc::channel();
-        guest.links = guest.links.with_listening(Box::new(move |ports| {
+        guest.links = guest.links.with_listening(Told::new(move |ports| {
             tell.send(ports).unwrap();
         }));
         let anywhere = "127.0.0.1:0".parse().unwrap();

@@ -412,7 +412,7 @@ fn tell_listening_ports(place: String, build: String) -> Option<dsx_kernel::list
         log(&format!("listening ports: no thread to tell them: {why}"));
         return None;
     }
-    Some(Box::new(move |listening| {
+    Some(dsx_kernel::listens::Told::new(move |listening| {
         latest.set(
             (listening.into_iter())
                 .map(|one| ListeningPort {
