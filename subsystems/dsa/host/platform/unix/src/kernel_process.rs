@@ -7,8 +7,8 @@
 //! Android's services reach ([`crate::kernel_link`]): the service's own (Android's control
 //! channel, its log, KeyMint's root key, adb, the sound of each app), and those of the user's
 //! other programs (the graphics streams, the graphics memory, the printed documents). The
-//! container is let into those folders and nothing else. What the kernel prints goes to the
-//! console log.
+//! container is let into those folders, into the user's own only while the user shares them
+//! ([`KernelShares`]), and nothing else. What the kernel prints goes to the console log.
 //!
 //! Android's sound, microphone, video codecs, cameras and sensors have no socket: the kernel's
 //! process uses those devices itself, as the user's own program, so what the host asks of a
@@ -31,7 +31,9 @@ use std::time::{Duration, SystemTime};
 use dsa_host_core::backup::FileAccess;
 use dsa_host_core::boot_initrd::{write_boot_initrd, TransientFile};
 use dsa_host_core::console_record::ConsoleLog;
+use dsa_host_core::file_share::{ShareHost, Sharing, FOLDERS};
 use dsa_host_core::host_keys::Secret;
+use dsa_host_core::hosted_boot::shared_folder;
 use dsa_host_core::kernel_launch::{KernelEnd, KernelFolder, KernelLink, KernelStart};
 use dsa_host_core::session::{GuestExit, GuestLauncher};
 use dsa_host_core::start_failure::FailureSide;
@@ -74,6 +76,83 @@ pub const GRAPHICS_DEVICES: [(&str, u32); 2] = [
 /// each document.
 pub const LINK_MEMORY: [(&str, &str); 2] =
     [(device::GRAPHICS_MEMORY, "write"), (device::PRINT, "read")];
+
+/// The user's folders that their Android may show, as the kernel's own folders: the kernel is given
+/// every one of them by name at each start, and its container is let into one while the user shares
+/// it. So it reads and writes the user's files with the host's own file calls, and no file server is
+/// in between.
+#[derive(Clone)]
+pub struct KernelShares {
+    host: Arc<dyn ShareHost>,
+    now: Arc<Mutex<SharesNow>>,
+}
+
+#[derive(Default)]
+struct SharesNow {
+    /// The folders the user shares, by their names in Android.
+    shared: Vec<&'static str>,
+    /// The container of the kernel that runs.
+    container: Option<Arc<Container>>,
+}
+
+impl KernelShares {
+    pub fn new(host: Arc<dyn ShareHost>) -> KernelShares {
+        KernelShares {
+            host,
+            now: Arc::default(),
+        }
+    }
+
+    /// Each of the user's folders that their Android may show and that they have, by the name
+    /// the kernel gives it.
+    pub fn folders(&self) -> Vec<(String, PathBuf)> {
+        FOLDERS
+            .iter()
+            .filter_map(|name| Some((shared_folder(name), self.host.folder(name)?)))
+            .collect()
+    }
+
+    /// Lets the kernel's container into each folder `sharing` shares, and out of the others: the one
+    /// that runs now, and each that starts from now on.
+    pub fn follow(&self, sharing: &Sharing) {
+        let mut now = lock(&self.now);
+        now.shared = (FOLDERS.into_iter())
+            .filter(|name| sharing.shares(name))
+            .collect();
+        if let Some(container) = &now.container {
+            for name in FOLDERS {
+                self.set(container, name, now.shared.contains(&name));
+            }
+        }
+    }
+
+    /// The kernel in `container` has started: it is let into what is shared. Its profile names none
+    /// of these folders, since what a profile lets a program into cannot be taken back.
+    fn started(&self, container: Arc<Container>) {
+        let mut now = lock(&self.now);
+        for name in &now.shared {
+            self.set(&container, name, true);
+        }
+        now.container = Some(container);
+    }
+
+    fn ended(&self) {
+        lock(&self.now).container = None;
+    }
+
+    fn set(&self, container: &Container, name: &str, shares: bool) {
+        let Some(path) = self.host.folder(name) else {
+            return;
+        };
+        let (done, what) = match shares {
+            true => (container.admit_writing(&path), "let into"),
+            false => (container.dismiss(&path), "let out of"),
+        };
+        if let Err(why) = done {
+            eprintln!("Android could not be {what} {}: {why}", path.display());
+        }
+    }
+}
 
 /// What one start boots.
 pub struct KernelBoot {
@@ -137,6 +216,8 @@ pub struct KernelLauncher {
     boot: KernelBootSource,
     prerequisite: Option<Prerequisite>,
     data_disk_key: Option<DataDiskKey>,
+    /// The user's folders their Android may show: without them, it shows none.
+    shares: Option<KernelShares>,
     kernel: KernelProcess,
     running: Option<Running>,
     /// What the last finished boot's console says, for a start that failed.
@@ -260,6 +341,7 @@ impl KernelLauncher {
             boot,
             prerequisite: None,
             data_disk_key: None,
+            shares: None,
             kernel: KernelProcess::default(),
             running: None,
             report: None,
@@ -270,6 +352,12 @@ impl KernelLauncher {
     /// Has the data disk's key come from `key` at each start that names that disk.
     pub fn with_data_disk_key(mut self, key: DataDiskKey) -> KernelLauncher {
         self.data_disk_key = Some(key);
+        self
+    }
+
+    /// Gives each kernel the user's folders of `shares`.
+    pub fn with_shares(mut self, shares: KernelShares) -> KernelLauncher {
+        self.shares = Some(shares);
         self
     }
 
@@ -323,6 +411,7 @@ impl KernelLauncher {
                 &first_files,
             )
         })?);
+        let shared = (self.shares.as_ref()).map_or_else(Vec::new, KernelShares::folders);
         let arguments = dsa_host_core::kernel_launch::arguments(&KernelStart {
             // The one beside the kernel program.
             guest_program: None,
@@ -332,8 +421,7 @@ impl KernelLauncher {
             cmdline: &boot.cmdline,
             first_files: &first_files,
             folders: &boot.folders,
-            // Android shows none of the user's folders on this kernel yet.
-            shared: &[],
+            shared: &shared,
             links: &setup.links,
             names: &setup.names,
             data_disk: data_disk_key.is_some(),
@@ -343,6 +431,7 @@ impl KernelLauncher {
             Some(account) => Container::open_for(KERNEL_CONTAINER, account),
             None => Container::open(KERNEL_CONTAINER),
         }
+        .map(Arc::new)
         .map_err(|why| format!("the container for Android could not be made: {why}"))?;
         with_rights(as_user, || let_in(&container, setup, &boot, &first.folder))?;
 
@@ -379,16 +468,20 @@ impl KernelLauncher {
             }
         };
         self.kernel.started(kernel.id());
+        if let Some(shares) = &self.shares {
+            shares.started(Arc::clone(&container));
+        }
         // The kernel's end is the only one left to write with, so reading ends when it does.
         drop((input, output));
         let kernel = Arc::new(kernel);
         let watch = Arc::new(KernelEnd::default());
         let reader = {
-            let (kernel, watch, console, process) = (
+            let (kernel, watch, console, process, shares) = (
                 Arc::clone(&kernel),
                 Arc::clone(&watch),
                 Arc::clone(&console),
                 self.kernel.clone(),
+                self.shares.clone(),
             );
             let mut first = Some(first);
             move || {
@@ -401,6 +494,9 @@ impl KernelLauncher {
                 let code = kernel.wait().map_err(|why| why.to_string());
                 drop(first);
                 process.ended();
+                if let Some(shares) = &shares {
+                    shares.ended();
+                }
                 watch.ended(code);
             }
         };
@@ -555,6 +651,36 @@ impl GuestLauncher for KernelLauncher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr29_the_kernel_is_given_the_users_folders_by_name_at_every_start() {
+        // A user with two of the folders, the second under another name.
+        let shares = KernelShares::new(Arc::new(dsa_host_core::file_share::PlainShareHost {
+            folders: vec![
+                ("Pictures".into(), "/home/ann/Pictures".into()),
+                ("Videos".into(), "/home/ann/Movies".into()),
+            ],
+            location: String::new(),
+        }));
+        // All the user has, shared or not: which of them the container is let into is the
+        // setting's.
+        assert_eq!(
+            shares.folders(),
+            [
+                ("share-Pictures".to_owned(), "/home/ann/Pictures".into()),
+                ("share-Videos".to_owned(), "/home/ann/Movies".into()),
+            ]
+        );
+        // A kernel that starts is let into what is shared when it starts.
+        let sharing = |on| Sharing {
+            on,
+            folders: vec!["Videos".into(), "Music".into()],
+        };
+        shares.follow(&sharing(true));
+        assert_eq!(lock(&shares.now).shared, ["Music", "Videos"]);
+        shares.follow(&sharing(false));
+        assert!(lock(&shares.now).shared.is_empty());
+    }
 
     fn links_of(by_service: bool) -> Vec<KernelLink> {
         links(
