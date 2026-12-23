@@ -1852,10 +1852,12 @@ impl<H: Host> Spaces for Guests<H> {
                     had = true;
                 }
             }
-            // A process whose threads all wait would keep the pieces for as long as they do.
-            let queued = !had || space.queue_late();
+            // Pages of its own that were freed for it, not by it, stay with it the same way.
+            let owes = had || !space.own_reachable();
+            // A process whose threads all wait would keep the memory for as long as they do.
+            let queued = !owes || space.queue_late();
             drop(space);
-            if had && guest.let_go() && !queued {
+            if owes && guest.let_go() && !queued {
                 // The queue is full. The process applies what is in it, and there is room.
                 self.applied(number);
             }
@@ -2888,6 +2890,25 @@ mod tests {
         let one = guests.space(1).unwrap();
         let written = locked(&one).queue.as_ref().unwrap().written();
         assert_eq!(written, 3, "the piece, the page, and that the piece goes");
+    }
+
+    #[test]
+    fn nfr1_a_process_that_waits_is_told_of_its_own_pages_freed_meanwhile() {
+        let guests = Guests::with_host(PieceHost);
+        let (mut space, guest) = space_with_pieces();
+        space.change(Change::Drop {
+            pages: 1,
+            at: 2 * VIEW,
+            own: 2 * VIEW,
+        });
+        (guests.held().spaces).insert(1, Arc::new(Mutex::new(space)));
+        // No piece went: none of the pool is behind a page of a process's own.
+        guests.pieces_gone(&[]);
+        assert_eq!(*locked(&guest.told), 1);
+        let space = guests.space(1).unwrap();
+        locked(&space).queue.as_ref().unwrap().take();
+        guests.pieces_gone(&[]);
+        assert_eq!(*locked(&guest.told), 1, "it has applied it");
     }
 
     /// A space with its queue, on a host whose processes keep their own pages in slots.

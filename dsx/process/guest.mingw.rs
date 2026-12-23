@@ -212,10 +212,17 @@ impl Process {
         let _ = pipe.write_all(&dsx_memory::views::encode(&views));
     }
 
-    /// Applies the changes the kernel queued.
+    /// Applies the changes the kernel queued, for code that runs or is about to.
     fn apply(&self) -> Result<(), Failure> {
         let began = clock();
         let _awake = self.compartment.awake()?;
+        self.apply_as_it_is(began)
+    }
+
+    /// Applies the changes the kernel queued, whether the process's code is to run or not. A
+    /// compartment that rests goes on resting: the changes hold for it when it is made again.
+    /// `began` is when it was asked for, in a build that says where the time goes.
+    fn apply_as_it_is(&self, began: Option<Instant>) -> Result<(), Failure> {
         let mut memory = self.memory.lock().unwrap_or_else(|held| held.into_inner());
         let (space, changes) = &mut *memory;
         if !cfg!(feature = "settle-dump") {
@@ -280,17 +287,31 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
     });
     let compartment = step.elapsed();
     let step = Instant::now();
-    // The thread lives as long as the process: it has no end of its own to wait for.
+    // It sleeps on the line of stops, since only this process can take a thread out of its
+    // compartment, and lets go of memory the kernel is done with while every guest thread waits:
+    // the host has a piece of the pool back only when no process has it any more. The thread
+    // lives as long as the process: it has no end of its own to wait for.
     let asked = process.clone();
     std::thread::Builder::new()
         .name("stops".into())
         .stack_size(HOST_STACK)
         .spawn(move || loop {
-            // The kernel's process asks for stops alone here.
-            let (places, _) = stops.next();
+            let (places, apply) = stops.next();
             for place in places {
                 if let Err(error) = asked.compartment.stop(place) {
                     // The kernel waits to hear from a thread that this process cannot stop.
+                    eprintln!("the guest process cannot run: {error}");
+                    std::process::exit(FAILED)
+                }
+            }
+            if apply {
+                let applied = asked.apply_as_it_is(clock()).and_then(|()| {
+                    if asked.compartment.rests() {
+                        asked.compartment.rest(Duration::ZERO)?;
+                    }
+                    Ok(())
+                });
+                if let Err(error) = applied {
                     eprintln!("the guest process cannot run: {error}");
                     std::process::exit(FAILED)
                 }

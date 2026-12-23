@@ -8,6 +8,7 @@
 use dsx_kernel::owners::Owner;
 use dsx_kernel::shown::Shown;
 use dsx_kernel::spaces::{Left, Registers, Spaces, FLAGS, IP, REGISTERS};
+use dsx_memory::views::Key;
 use dsx_memory::{Access, Pool, PAGE, VIEW};
 use dsx_process::guests::{Guests, KernelMemory};
 use dsx_syscall::Compartment;
@@ -624,4 +625,72 @@ fn nfr1_a_piece_of_one_process_alone_counts_as_its_own() {
             own: 0
         }
     );
+}
+
+/// Asks `look` again until it says yes, and says whether it did in time. What it looks at is another
+/// process's, which nothing tells this test of.
+fn comes_to_be(look: impl Fn() -> bool) -> bool {
+    let until = Instant::now() + SOON;
+    while !look() {
+        if Instant::now() > until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    true
+}
+
+/// The host has a piece of the kernel's memory back only once no process shows it any more. One
+/// whose threads all wait in the kernel lets go of it all the same, and runs on as before.
+#[test]
+fn nfr1_a_process_that_waits_lets_go_of_a_piece_the_kernel_freed() {
+    let Some(guest) = Adders::new() else { return };
+    let (space, thread) = guest.process(0);
+    let piece = 2 * VIEW;
+    guest.pool.commit(piece, PAGE).unwrap();
+    guest
+        .guests
+        .map(space, DATA_AT, 1, piece, Access::READ_WRITE);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    let shows = || {
+        let views: Vec<_> = (guest.guests.views().into_iter())
+            .flat_map(|(_, views)| views.unwrap())
+            .collect();
+        views.iter().any(|view| {
+            matches!(view.key, Key::Kernel(at) if at < piece + VIEW && piece < at + view.length)
+        })
+    };
+    assert!(shows());
+    guest.guests.unmap(space, DATA_AT, 1);
+    let gone = guest.pool.give_back(piece, VIEW).unwrap();
+    assert_eq!(gone.len(), 1);
+    assert!(shows(), "nothing told the process yet");
+    guest.guests.pieces_gone(&gone);
+    assert!(comes_to_be(|| !shows()), "the process keeps the piece");
+
+    guest.hand_out(space);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    assert_eq!(guest.own_word(PAGE_AT), Some(1));
+    guest.guests.close(space, false);
+}
+
+/// A page of a process's own that the kernel frees while its threads all wait goes back too, as the
+/// kernel gives the host its free memory.
+#[test]
+fn nfr1_a_process_that_waits_gives_back_its_own_page_that_was_freed() {
+    let Some(guest) = Adders::new() else { return };
+    let (space, thread) = guest.process(0);
+    guest.hand_out(space);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    guest.guests.unmap(space, DATA_AT, 1);
+    guest.guests.drop_pages(PAGE_AT, 1);
+    guest.hand_out(space);
+    // Its place is reached again only once the process has applied that the page went.
+    assert_eq!(guest.own_word(PAGE_AT), None);
+    guest.guests.pieces_gone(&[]);
+    assert!(
+        comes_to_be(|| guest.own_word(PAGE_AT) == Some(0)),
+        "the process keeps the page"
+    );
+    guest.guests.close(space, false);
 }

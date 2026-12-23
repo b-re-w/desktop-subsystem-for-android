@@ -1980,8 +1980,9 @@ fn memory_free(at: u64, len: u64) -> u64 {
         let Ok(gone) = mapped.memory.give_back(at, len) else {
             return 0;
         };
-        // The processes that have one of those pieces let go of it too.
-        if let (Some(spaces), false) = (spaces(), gone.is_empty()) {
+        // The processes that have one of those pieces let go of it too, and each of its own pages
+        // that went: no piece is behind those.
+        if let Some(spaces) = spaces() {
             spaces.pieces_gone(&gone);
         }
         1

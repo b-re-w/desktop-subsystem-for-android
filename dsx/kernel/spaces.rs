@@ -164,7 +164,8 @@ pub trait Spaces: Sync {
 
     /// The pieces of the kernel's memory at these places, each with its number
     /// ([`dsx_memory::Pool::piece`]), are gone: every page of them was free. A process that was
-    /// given one lets go of it.
+    /// given one lets go of it, also when all its threads wait, and so does one of the pages of
+    /// its own that are free. Without a piece it is about those alone.
     fn pieces_gone(&self, _gone: &[(u64, u64)]) {}
 
     /// The kernel has no use for the space any more. Nothing of it is named again. With
