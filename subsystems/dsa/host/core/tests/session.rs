@@ -48,6 +48,10 @@ struct Guest {
     processes: usize,
     starts: usize,
     fail_start: Option<String>,
+    /// Whether the launcher keeps the user's window manager running, as the services do.
+    keeps_window_manager: bool,
+    /// The languages each start was given.
+    languages: Vec<Vec<String>>,
     fail_stop: Option<String>,
     /// Set to make the guest end by itself, as a VM that crashes during boot does.
     exited: Option<String>,
@@ -230,6 +234,14 @@ impl GuestLauncher for FakeLauncher {
     fn print_region(&self) -> Option<Arc<dyn dsa_host_core::video_slots::SharedRegion>> {
         let region = self.0.lock().unwrap().print_region.clone()?;
         Some(region as Arc<dyn dsa_host_core::video_slots::SharedRegion>)
+    }
+
+    fn keeps_window_manager(&self) -> bool {
+        self.0.lock().unwrap().keeps_window_manager
+    }
+
+    fn set_languages(&mut self, languages: &[String]) {
+        self.0.lock().unwrap().languages.push(languages.to_vec());
     }
 
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
@@ -8374,6 +8386,56 @@ fn fr30_the_hosts_system_settings_reach_the_agent_when_it_connects_and_on_each_c
         panic!("expected the system settings");
     };
     assert_eq!(berlin.time_zone, "Europe/Berlin");
+}
+
+#[test]
+fn fr30_the_first_start_waits_for_the_users_settings_and_carries_the_languages() {
+    let launcher = FakeLauncher::default();
+    launcher.0.lock().unwrap().keeps_window_manager = true;
+    let (session, _connector) = session_with(launcher.clone(), WAIT);
+    session.start();
+    wait_until("the start has found the window manager", || {
+        launcher.0.lock().unwrap().prerequisite_looks > 0
+    });
+    assert_eq!(launcher.0.lock().unwrap().starts, 0);
+    session.set_system_settings(seoul_settings(true));
+    wait_until("the guest starts", || {
+        launcher.0.lock().unwrap().starts == 1
+    });
+    assert_eq!(
+        launcher.0.lock().unwrap().languages,
+        vec![vec![
+            "ko-KR-u-fw-sun-hc-h12".to_string(),
+            "en-US-u-fw-sun-hc-h12-rg-krzzzz".to_string(),
+        ]]
+    );
+}
+
+#[test]
+fn fr30_a_start_that_waits_for_the_users_settings_can_be_stopped() {
+    let launcher = FakeLauncher::default();
+    launcher.0.lock().unwrap().keeps_window_manager = true;
+    let (session, _connector) = session_with(launcher.clone(), WAIT);
+    session.start();
+    assert!(session.wait_for(SessionState::Starting, WAIT));
+    session.stop();
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    assert_eq!(launcher.0.lock().unwrap().starts, 0);
+}
+
+#[test]
+fn fr30_a_start_with_no_word_of_the_users_settings_still_starts() {
+    let launcher = FakeLauncher::default();
+    launcher.0.lock().unwrap().keeps_window_manager = true;
+    let (session, _connector) = session_with(launcher.clone(), WAIT);
+    session.start();
+    wait_until("the guest starts", || {
+        launcher.0.lock().unwrap().starts == 1
+    });
+    assert_eq!(
+        launcher.0.lock().unwrap().languages,
+        vec![Vec::<String>::new()]
+    );
 }
 
 #[test]

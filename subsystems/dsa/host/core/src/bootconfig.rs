@@ -43,6 +43,20 @@ pub fn for_boot(
         )
 }
 
+/// The bootconfig lines that start Android in `languages`, its user's system languages as
+/// [`SystemSettings::guest_languages`](crate::system_settings::SystemSettings::guest_languages)
+/// makes them: the whole list, and the first one by itself, which the guest's first processes
+/// start in. Nothing when there are none, and Android then keeps the languages it has.
+pub fn languages(languages: &[String]) -> String {
+    match languages.first() {
+        Some(first) => format!(
+            "androidboot.dsa.locales = \"{}\"\nandroidboot.dsa.locale = \"{first}\"\n",
+            languages.join(",")
+        ),
+        None => String::new(),
+    }
+}
+
 /// `initrd` followed by `text` as bootconfig: the text, NUL-terminated and padded with NULs
 /// to a multiple of four bytes, its size and checksum (little-endian 32-bit), and the magic.
 pub fn append(initrd: &[u8], text: &str) -> Vec<u8> {

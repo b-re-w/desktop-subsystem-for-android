@@ -5949,6 +5949,18 @@ class DeveloperModeTests(unittest.TestCase):
         source = Path(make_image.__file__).read_text()
         self.assertIn('zout.writestr(ADB_RC, (HERE / "dsa-adb.rc").read_bytes())', source)
 
+    def test_fr30_the_first_process_starts_in_the_first_language_the_host_passes(self):
+        rc = (Path(__file__).with_name("dsa-language.rc")).read_text()
+        # After init.rc's own part of post-fs-data, which loads the kept properties, and before the
+        # zygote reads the language; nothing is set when the host passes none.
+        commands = [line for line in rc.splitlines() if line and not line.startswith("#")]
+        self.assertEqual(commands, ["on post-fs-data && property:ro.boot.dsa.locale=*",
+                                    "    setprop persist.sys.locale ${ro.boot.dsa.locale}"])
+        self.assertEqual(make_image.LANGUAGE_RC, "SYSTEM/etc/init/dsa-language.rc")
+        self.assertIn("system/etc/init/dsa-language.rc 0 0 644 capabilities=0x0", make_image.TRACE_FS_CONFIG)
+        source = Path(make_image.__file__).read_text()
+        self.assertIn('zout.writestr(LANGUAGE_RC, (HERE / "dsa-language.rc").read_bytes())', source)
+
     def test_fr20_adbd_listens_on_vsock_only_and_the_usb_configuration_does_not_start_it(self):
         props = make_image.edit_props(
             "persist.adb.tcp.port=5555\nservice.adb.tcp.port=5555\npersist.sys.usb.config=adb\n"

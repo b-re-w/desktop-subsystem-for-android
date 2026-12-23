@@ -114,3 +114,18 @@ fn fr17_the_bootconfig_still_ends_an_initrd_with_the_identity_file() {
     assert!(booted.ends_with(b"#BOOTCONFIG\n"));
     assert_eq!(&booted[..combined.len()], &combined[..]);
 }
+
+#[test]
+fn fr30_a_boot_carries_the_languages_and_nothing_when_there_are_none() {
+    use dsa_host_core::bootconfig::languages;
+    let tags = [
+        "ko-KR-u-fw-sun-hc-h12".to_string(),
+        "en-US-u-fw-sun-hc-h12-rg-krzzzz".to_string(),
+    ];
+    assert_eq!(
+        languages(&tags),
+        "androidboot.dsa.locales = \"ko-KR-u-fw-sun-hc-h12,en-US-u-fw-sun-hc-h12-rg-krzzzz\"\n\
+         androidboot.dsa.locale = \"ko-KR-u-fw-sun-hc-h12\"\n"
+    );
+    assert_eq!(languages(&[]), "");
+}

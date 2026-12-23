@@ -513,6 +513,15 @@ pub trait GuestLauncher: Send + 'static {
     /// guest's control daemon can read it, never where an app could, and keeps no copy.
     fn start(&mut self, secret: &BootSecret) -> Result<(), String>;
 
+    /// The guest's system languages for the next start, preferred first
+    /// ([`SystemSettings::guest_languages`]), which the launcher hands the guest with the boot
+    /// ([`crate::bootconfig::languages`]). Called right before each start; empty when the host's
+    /// are not known, and the guest then starts in the ones it has. A launcher that cannot
+    /// hand them over leaves the guest to hear of them from its agent.
+    fn set_languages(&mut self, languages: &[String]) {
+        let _ = languages;
+    }
+
     /// Ends the container, by force when it still runs, and lets go of what it used. Returns
     /// `Ok` only once every process in it has ended, and an error if that did not happen within
     /// `timeout`. The session first leaves a guest that can power itself off to do so
@@ -5923,6 +5932,11 @@ const PROGRESS_TIMEOUT: Duration = Duration::from_secs(30);
 /// window manager watches, or the launcher cannot say when the answer changes.
 const PREREQUISITE_POLL: Duration = Duration::from_secs(1);
 
+/// How long a start waits for the host's system settings when the user's session has not given
+/// them. Its programs give them as soon as they reach the service, so this passes only when they
+/// cannot, and Android then starts in the languages it has.
+const SYSTEM_SETTINGS_LIMIT: Duration = Duration::from_secs(3);
+
 /// How often a running session asks the launcher whether the guest has ended by itself. A VM
 /// can end without its control channel closing (the Virtualization framework keeps the
 /// host's end of a vsock connection open after the guest is gone), so the channel alone does
@@ -8461,6 +8475,36 @@ impl Worker {
         }
     }
 
+    /// Waits until the programs of the user's session, one of which the guest needs and is there
+    /// by now, have given the host's system settings: the boot carries the languages. Returns
+    /// false once the start was abandoned. A launcher that keeps no window manager in the
+    /// user's session waits for nothing.
+    fn wait_for_system_settings(&mut self) -> bool {
+        let deadline = Instant::now() + SYSTEM_SETTINGS_LIMIT;
+        while self.system_settings.is_none() && self.launcher.keeps_window_manager() {
+            match self.next_command(Some(deadline)) {
+                Ok(command) => {
+                    if !self.handle_starting(command) {
+                        return false;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    eprintln!(
+                        "session: nothing has given the host's system settings; Android starts in \
+                         the languages it has"
+                    );
+                    return true;
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.shutting_down = true;
+                    self.stop(StopReason::Requested);
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     fn start(&mut self, reason: &str) {
         eprintln!("session: starting Android, asked by: {reason}");
         self.lifecycle.starting();
@@ -8469,7 +8513,7 @@ impl Worker {
         self.disk_pending = false;
         self.disk_error_logged = false;
         self.disk_room_sent = None;
-        if !self.wait_for_prerequisite() {
+        if !self.wait_for_prerequisite() || !self.wait_for_system_settings() {
             return;
         }
         // Every way of starting (an app, the tray, dsa start) comes through here.
@@ -8496,6 +8540,12 @@ impl Worker {
         };
         // The boot takes the root elevation switch as it stands now.
         self.shared.root_elevation_boot(true);
+        let languages = self
+            .system_settings
+            .as_ref()
+            .map(SystemSettings::guest_languages)
+            .unwrap_or_default();
+        self.launcher.set_languages(&languages);
         let started = self.launcher.start(&secret);
         // What the launcher left out of this start shows in the status until the next one.
         self.shared.set_left_out(self.launcher.left_out());

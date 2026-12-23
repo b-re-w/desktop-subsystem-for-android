@@ -33,6 +33,10 @@ class AndroidSystemSettings(private val context: Context) : SystemSettingsPort {
 
     override fun setLocales(tags: List<String>) {
         val locales = LocaleList.forLanguageTags(tags.joinToString(","))
+        // The host gives the languages with the boot too, so most boots have them already.
+        // Settings.System.SYSTEM_LOCALES: not in the SDK, but any app may read it.
+        val now = Settings.System.getString(context.contentResolver, "system_locales")
+        if (now == locales.toLanguageTags()) return
         // com.android.internal.app.LocalePicker: not in the SDK; platform apps may call it.
         Class.forName("com.android.internal.app.LocalePicker")
             .getMethod("updateLocales", LocaleList::class.java)

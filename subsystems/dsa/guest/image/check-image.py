@@ -148,6 +148,9 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     if make_image.ADB_RC not in names:
         problems.append(f"the image has no {make_image.ADB_RC}, so adbd never learns the user's adb key "
                         "and asks for an authorisation no screen can give")
+    if make_image.LANGUAGE_RC not in names:
+        problems.append(f"the image has no {make_image.LANGUAGE_RC}, so a new Android's first boot starts in "
+                        "English whatever the host's language is")
     if f"service.adb.listen_addrs=vsock:{make_image.ADB_VSOCK_PORT}" not in lines:
         problems.append(f"adbd does not listen on vsock port {make_image.ADB_VSOCK_PORT} alone")
     if "persist.sys.usb.config=none" not in lines:
