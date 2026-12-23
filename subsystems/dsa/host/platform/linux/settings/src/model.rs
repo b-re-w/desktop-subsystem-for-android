@@ -201,55 +201,46 @@ pub struct ProgramUpdateAnswer {
     pub detail: String,
 }
 
-/// How Android reaches the network.
+/// What connects this computer to the network, which is the network Android's apps use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NetworkMode {
+pub enum NetworkConnection {
+    /// The service did not say.
     Unknown,
-    Nat,
-    Advanced,
+    /// Android is not running.
     Off,
+    /// Nothing connects this computer now.
+    None,
+    Wired,
+    Wifi,
+    Cellular,
 }
 
-/// Who answers Android's DNS queries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DnsResolver {
-    /// The service did not say: Android is still starting, or the service is older.
-    Unknown,
-    /// This computer's resolver, so its hosts file, VPN and DNS filters apply.
-    Host,
-    /// This computer's resolver does not answer, so Android asks the network's DNS servers
-    /// itself.
-    Network,
-}
-
+/// The network Android's apps are on, as the service reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Network {
-    pub mode: NetworkMode,
-    pub addresses: Vec<String>,
+    pub connection: NetworkConnection,
+    /// The DNS servers this computer asks, which answer Android's apps too.
     pub dns_servers: Vec<String>,
-    pub gateway: String,
-    pub problem: Option<String>,
-    pub dns_resolver: DnsResolver,
+    /// The ports Android's apps listen on.
+    pub listening_ports: Vec<String>,
 }
 
 impl Network {
     pub fn read(json: &Value) -> Network {
         Network {
-            mode: match json["mode"].as_str() {
-                Some("nat") => NetworkMode::Nat,
-                Some("advanced") => NetworkMode::Advanced,
-                Some("off") => NetworkMode::Off,
-                _ => NetworkMode::Unknown,
+            connection: match (json["mode"].as_str(), json["connection"].as_str()) {
+                (Some("off"), _) => NetworkConnection::Off,
+                (_, Some("none")) => NetworkConnection::None,
+                (_, Some("ethernet")) => NetworkConnection::Wired,
+                (_, Some("wifi")) => NetworkConnection::Wifi,
+                (_, Some("cellular")) => NetworkConnection::Cellular,
+                _ => NetworkConnection::Unknown,
             },
-            addresses: texts(json, "addresses"),
             dns_servers: texts(json, "dns_servers"),
-            gateway: text(json, "gateway"),
-            problem: optional_text(json, "problem"),
-            dns_resolver: match json["dns_resolver"].as_str() {
-                Some("host") => DnsResolver::Host,
-                Some("network") => DnsResolver::Network,
-                _ => DnsResolver::Unknown,
-            },
+            listening_ports: (json["listening_ports"].as_array().into_iter().flatten())
+                .filter_map(|port| port.as_u64())
+                .map(|port| port.to_string())
+                .collect(),
         }
     }
 }

@@ -279,14 +279,20 @@ msgstr "Android가 앱을 설치하는 ABI: {0}"
 msgid "Android is not running, so what it supports now is not known."
 msgstr "Android가 실행 중이 아니어서 지금 지원하는 것을 알 수 없습니다."
 
-msgid "Connected through this computer (NAT). Android apps see it as Wi-Fi, with no data charges."
-msgstr "이 컴퓨터를 거쳐 연결되어 있습니다(NAT). Android 앱에는 데이터 요금이 없는 와이파이로 보입니다."
-
-msgid "Connected to this computer's network as a device of its own (advanced networking)."
-msgstr "이 컴퓨터의 네트워크에 독립된 기기로 연결되어 있습니다(고급 네트워킹)."
-
 msgid "Android is not running, so it has no network yet."
 msgstr "Android가 실행 중이 아니어서 아직 네트워크가 없습니다."
+
+msgid "Ethernet"
+msgstr "이더넷"
+
+msgid "Wi-Fi"
+msgstr "Wi-Fi"
+
+msgid "Mobile data"
+msgstr "모바일 데이터"
+
+msgid "Not connected"
+msgstr "연결 안 됨"
 
 msgid "The DSA service does not report the network. Update DSA to see it."
 msgstr "DSA 서비스가 네트워크를 알려 주지 않습니다. DSA를 업데이트하면 볼 수 있습니다."
@@ -975,41 +981,23 @@ msgstr "기본값으로 되돌렸습니다. 지금 쓰려면 Android를 다시 �
 msgid "Android started again with this identity."
 msgstr "Android가 이 기기 정보로 다시 시작했습니다."
 
-msgid "Android's network"
-msgstr "Android의 네트워크"
-
 msgid "Connection"
 msgstr "연결"
-
-msgid "Address"
-msgstr "주소"
 
 msgid "DNS"
 msgstr "DNS"
 
-msgid "Answered by this computer's resolver, so its hosts file, VPN and DNS filters apply to Android apps."
-msgstr "이 컴퓨터의 해석기가 응답합니다. 이 컴퓨터의 hosts 파일, VPN, DNS 필터가 Android 앱에도 적용됩니다."
-
-msgid "This computer's resolver does not answer, so Android asks the network's DNS servers: {0}"
-msgstr "이 컴퓨터의 해석기가 응답하지 않아 Android가 네트워크의 DNS 서버에 직접 묻습니다: {0}"
-
-msgid "Gateway"
-msgstr "게이트웨이"
-
-msgid "Advanced networking is not in use"
-msgstr "고급 네트워킹을 쓰지 못하고 있습니다"
-
-msgid "Restart Android to apply"
-msgstr "적용하려면 Android를 다시 시작하세요"
-
-msgid "The change applies the next time Android starts. Stop Android on the General page, then open an app."
-msgstr "바뀐 설정은 Android가 다음에 시작할 때 적용됩니다. 일반 페이지에서 Android를 중지한 뒤 앱을 여세요."
+msgid "Ports apps are listening on"
+msgstr "앱이 듣고 있는 포트"
 
 msgid "Advanced networking"
 msgstr "고급 네트워킹"
 
-msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly. Programs on this computer can always reach a server in Android at the address above."
-msgstr "기본값은 꺼짐입니다. 켜면 Android가 이 컴퓨터의 네트워크에 독립된 기기로 들어갑니다. 그러면 네트워크의 다른 기기와 Android 앱이 서로 바로 닿습니다. 이 컴퓨터의 프로그램은 언제나 위의 주소로 Android의 서버에 닿을 수 있습니다."
+msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly."
+msgstr "기본값은 꺼짐입니다. 켜면 Android가 이 컴퓨터의 네트워크에 독립된 기기로 들어갑니다. 그러면 네트워크의 다른 기기와 Android 앱이 서로 바로 닿습니다."
+
+msgid "Restart Android to apply"
+msgstr "적용하려면 Android를 다시 시작하세요"
 
 msgid "Trusted certificates"
 msgstr "신뢰할 수 있는 인증서"

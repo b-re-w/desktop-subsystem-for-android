@@ -279,14 +279,20 @@ msgstr "Android menginstal aplikasi untuk: {0}"
 msgid "Android is not running, so what it supports now is not known."
 msgstr "Android tidak berjalan, sehingga dukungannya saat ini tidak diketahui."
 
-msgid "Connected through this computer (NAT). Android apps see it as Wi-Fi, with no data charges."
-msgstr "Terhubung melalui komputer ini (NAT). Aplikasi Android melihatnya sebagai Wi-Fi, tanpa biaya data."
-
-msgid "Connected to this computer's network as a device of its own (advanced networking)."
-msgstr "Terhubung ke jaringan komputer ini sebagai perangkat tersendiri (jaringan lanjutan)."
-
 msgid "Android is not running, so it has no network yet."
 msgstr "Android tidak berjalan, sehingga belum memiliki jaringan."
+
+msgid "Ethernet"
+msgstr "Ethernet"
+
+msgid "Wi-Fi"
+msgstr "Wi-Fi"
+
+msgid "Mobile data"
+msgstr "Data seluler"
+
+msgid "Not connected"
+msgstr "Tidak terhubung"
 
 msgid "The DSA service does not report the network. Update DSA to see it."
 msgstr "Layanan DSA tidak melaporkan jaringan. Perbarui DSA untuk melihatnya."
@@ -975,41 +981,23 @@ msgstr "Kembali ke bawaan. Mulai ulang Android untuk menggunakannya sekarang."
 msgid "Android started again with this identity."
 msgstr "Android dimulai lagi dengan identitas ini."
 
-msgid "Android's network"
-msgstr "Jaringan Android"
-
 msgid "Connection"
 msgstr "Koneksi"
-
-msgid "Address"
-msgstr "Alamat"
 
 msgid "DNS"
 msgstr "DNS"
 
-msgid "Answered by this computer's resolver, so its hosts file, VPN and DNS filters apply to Android apps."
-msgstr "Dijawab oleh resolver komputer ini, sehingga berkas hosts, VPN, dan filter DNS-nya berlaku untuk aplikasi Android."
-
-msgid "This computer's resolver does not answer, so Android asks the network's DNS servers: {0}"
-msgstr "Resolver komputer ini tidak menjawab, sehingga Android bertanya ke server DNS jaringan: {0}"
-
-msgid "Gateway"
-msgstr "Gateway"
-
-msgid "Advanced networking is not in use"
-msgstr "Jaringan lanjutan tidak digunakan"
-
-msgid "Restart Android to apply"
-msgstr "Mulai ulang Android untuk menerapkan"
-
-msgid "The change applies the next time Android starts. Stop Android on the General page, then open an app."
-msgstr "Perubahan berlaku saat Android dimulai berikutnya. Hentikan Android di halaman Umum, lalu buka aplikasi."
+msgid "Ports apps are listening on"
+msgstr "Port yang didengarkan aplikasi"
 
 msgid "Advanced networking"
 msgstr "Jaringan lanjutan"
 
-msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly. Programs on this computer can always reach a server in Android at the address above."
-msgstr "Nonaktif secara bawaan. Jika aktif, Android bergabung ke jaringan komputer ini sebagai perangkat tersendiri. Perangkat lain di jaringan dan aplikasi Android lalu dapat saling terhubung secara langsung. Program di komputer ini selalu dapat menjangkau server di Android melalui alamat di atas."
+msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly."
+msgstr "Nonaktif secara bawaan. Jika aktif, Android bergabung ke jaringan komputer ini sebagai perangkat tersendiri. Perangkat lain di jaringan dan aplikasi Android lalu dapat saling terhubung secara langsung."
+
+msgid "Restart Android to apply"
+msgstr "Mulai ulang Android untuk menerapkan"
 
 msgid "Trusted certificates"
 msgstr "Sertifikat tepercaya"

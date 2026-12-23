@@ -279,14 +279,20 @@ msgstr "Android 可安裝的應用程式架構：{0}"
 msgid "Android is not running, so what it supports now is not known."
 msgstr "Android 未在執行，因此目前無法得知其支援的項目。"
 
-msgid "Connected through this computer (NAT). Android apps see it as Wi-Fi, with no data charges."
-msgstr "透過這台電腦連線（NAT）。Android 應用程式會將其視為 Wi-Fi，不會產生數據費用。"
-
-msgid "Connected to this computer's network as a device of its own (advanced networking)."
-msgstr "以獨立裝置的身分連線到這台電腦的網路（進階網路）。"
-
 msgid "Android is not running, so it has no network yet."
 msgstr "Android 未在執行，因此尚無網路。"
+
+msgid "Ethernet"
+msgstr "乙太網路"
+
+msgid "Wi-Fi"
+msgstr "Wi-Fi"
+
+msgid "Mobile data"
+msgstr "行動數據"
+
+msgid "Not connected"
+msgstr "未連線"
 
 msgid "The DSA service does not report the network. Update DSA to see it."
 msgstr "DSA 服務未回報網路資訊。請更新 DSA 以查看。"
@@ -975,41 +981,23 @@ msgstr "已恢復預設值。請重新啟動 Android 以立即使用。"
 msgid "Android started again with this identity."
 msgstr "Android 已使用此識別重新啟動。"
 
-msgid "Android's network"
-msgstr "Android 的網路"
-
 msgid "Connection"
 msgstr "連線"
-
-msgid "Address"
-msgstr "位址"
 
 msgid "DNS"
 msgstr "DNS"
 
-msgid "Answered by this computer's resolver, so its hosts file, VPN and DNS filters apply to Android apps."
-msgstr "由這台電腦的解析程式回應，因此其 hosts 檔案、VPN 與 DNS 篩選器也會套用到 Android 應用程式。"
-
-msgid "This computer's resolver does not answer, so Android asks the network's DNS servers: {0}"
-msgstr "這台電腦的解析程式沒有回應，因此 Android 會詢問網路的 DNS 伺服器：{0}"
-
-msgid "Gateway"
-msgstr "閘道"
-
-msgid "Advanced networking is not in use"
-msgstr "未使用進階網路"
-
-msgid "Restart Android to apply"
-msgstr "請重新啟動 Android 以套用"
-
-msgid "The change applies the next time Android starts. Stop Android on the General page, then open an app."
-msgstr "變更會在下次 Android 啟動時生效。請在「一般」頁面停止 Android，然後開啟應用程式。"
+msgid "Ports apps are listening on"
+msgstr "應用程式正在接聽的連接埠"
 
 msgid "Advanced networking"
 msgstr "進階網路"
 
-msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly. Programs on this computer can always reach a server in Android at the address above."
-msgstr "預設為關閉。開啟時，Android 會以獨立裝置的身分加入這台電腦的網路。之後網路上的其他裝置與 Android 應用程式可以直接互相連線。這台電腦上的程式隨時都能透過上方位址連到 Android 中的伺服器。"
+msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly."
+msgstr "預設為關閉。開啟時，Android 會以獨立裝置的身分加入這台電腦的網路。之後網路上的其他裝置與 Android 應用程式可以直接互相連線。"
+
+msgid "Restart Android to apply"
+msgstr "請重新啟動 Android 以套用"
 
 msgid "Trusted certificates"
 msgstr "受信任的憑證"

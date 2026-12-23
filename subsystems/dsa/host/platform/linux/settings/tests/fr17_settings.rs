@@ -313,8 +313,8 @@ fn fr17_settings_are_read_as_the_service_reports_them() {
     assert_eq!(settings.shared_folders, vec!["Documents", "Pictures"]);
     assert_eq!(settings.adb_connect(), "adb connect 127.0.0.1:58526");
     assert_eq!(
-        settings.network.as_ref().unwrap().addresses,
-        vec!["10.0.2.15"]
+        settings.network.as_ref().unwrap().dns_servers,
+        vec!["10.0.2.3"]
     );
 
     // A service from before a switch existed leaves it at its default.

@@ -279,14 +279,20 @@ msgstr "Android устанавливает приложения для: {0}"
 msgid "Android is not running, so what it supports now is not known."
 msgstr "Android не запущен, поэтому неизвестно, что он сейчас поддерживает."
 
-msgid "Connected through this computer (NAT). Android apps see it as Wi-Fi, with no data charges."
-msgstr "Подключение через этот компьютер (NAT). Приложения Android видят его как Wi-Fi без платы за трафик."
-
-msgid "Connected to this computer's network as a device of its own (advanced networking)."
-msgstr "Подключение к сети этого компьютера как отдельное устройство (расширенная сеть)."
-
 msgid "Android is not running, so it has no network yet."
 msgstr "Android не запущен, поэтому сети у него пока нет."
+
+msgid "Ethernet"
+msgstr "Ethernet"
+
+msgid "Wi-Fi"
+msgstr "Wi-Fi"
+
+msgid "Mobile data"
+msgstr "Мобильная сеть"
+
+msgid "Not connected"
+msgstr "Нет подключения"
 
 msgid "The DSA service does not report the network. Update DSA to see it."
 msgstr "Служба DSA не сообщает о сети. Обновите DSA, чтобы её видеть."
@@ -975,41 +981,23 @@ msgstr "Значения по умолчанию восстановлены. П�
 msgid "Android started again with this identity."
 msgstr "Android перезапущен с этими сведениями об устройстве."
 
-msgid "Android's network"
-msgstr "Сеть Android"
-
 msgid "Connection"
 msgstr "Подключение"
-
-msgid "Address"
-msgstr "Адрес"
 
 msgid "DNS"
 msgstr "DNS"
 
-msgid "Answered by this computer's resolver, so its hosts file, VPN and DNS filters apply to Android apps."
-msgstr "Отвечает DNS-резолвер этого компьютера, поэтому его файл hosts, VPN и DNS-фильтры действуют и для приложений Android."
-
-msgid "This computer's resolver does not answer, so Android asks the network's DNS servers: {0}"
-msgstr "DNS-резолвер этого компьютера не отвечает, поэтому Android обращается к DNS-серверам сети: {0}"
-
-msgid "Gateway"
-msgstr "Шлюз"
-
-msgid "Advanced networking is not in use"
-msgstr "Расширенная сеть не используется"
-
-msgid "Restart Android to apply"
-msgstr "Перезапустите Android, чтобы применить"
-
-msgid "The change applies the next time Android starts. Stop Android on the General page, then open an app."
-msgstr "Изменение вступит в силу при следующем запуске Android. Остановите Android на странице «Общие», затем откройте приложение."
+msgid "Ports apps are listening on"
+msgstr "Порты, которые слушают приложения"
 
 msgid "Advanced networking"
 msgstr "Расширенная сеть"
 
-msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly. Programs on this computer can always reach a server in Android at the address above."
-msgstr "Выключено по умолчанию. Если включено, Android подключается к сети этого компьютера как отдельное устройство. Тогда другие устройства в сети и приложения Android могут напрямую связываться друг с другом. Программы на этом компьютере всегда могут обратиться к серверу в Android по адресу выше."
+msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly."
+msgstr "Выключено по умолчанию. Если включено, Android подключается к сети этого компьютера как отдельное устройство. Тогда другие устройства в сети и приложения Android могут напрямую связываться друг с другом."
+
+msgid "Restart Android to apply"
+msgstr "Перезапустите Android, чтобы применить"
 
 msgid "Trusted certificates"
 msgstr "Доверенные сертификаты"

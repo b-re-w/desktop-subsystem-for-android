@@ -279,14 +279,20 @@ msgstr "Android installiert Apps für: {0}"
 msgid "Android is not running, so what it supports now is not known."
 msgstr "Android läuft nicht, daher ist nicht bekannt, was es derzeit unterstützt."
 
-msgid "Connected through this computer (NAT). Android apps see it as Wi-Fi, with no data charges."
-msgstr "Über diesen Computer verbunden (NAT). Android-Apps sehen die Verbindung als WLAN, ohne Datenkosten."
-
-msgid "Connected to this computer's network as a device of its own (advanced networking)."
-msgstr "Als eigenes Gerät mit dem Netzwerk dieses Computers verbunden (erweitertes Netzwerk)."
-
 msgid "Android is not running, so it has no network yet."
 msgstr "Android läuft nicht, daher hat es noch kein Netzwerk."
+
+msgid "Ethernet"
+msgstr "Ethernet"
+
+msgid "Wi-Fi"
+msgstr "WLAN"
+
+msgid "Mobile data"
+msgstr "Mobile Daten"
+
+msgid "Not connected"
+msgstr "Nicht verbunden"
 
 msgid "The DSA service does not report the network. Update DSA to see it."
 msgstr "Der DSA-Dienst meldet das Netzwerk nicht. Aktualisieren Sie DSA, um es zu sehen."
@@ -975,41 +981,23 @@ msgstr "Standardwerte wiederhergestellt. Starten Sie Android neu, um sie jetzt z
 msgid "Android started again with this identity."
 msgstr "Android wurde mit dieser Identität neu gestartet."
 
-msgid "Android's network"
-msgstr "Netzwerk von Android"
-
 msgid "Connection"
 msgstr "Verbindung"
-
-msgid "Address"
-msgstr "Adresse"
 
 msgid "DNS"
 msgstr "DNS"
 
-msgid "Answered by this computer's resolver, so its hosts file, VPN and DNS filters apply to Android apps."
-msgstr "Beantwortet vom Resolver dieses Computers, daher gelten seine hosts-Datei, sein VPN und seine DNS-Filter auch für Android-Apps."
-
-msgid "This computer's resolver does not answer, so Android asks the network's DNS servers: {0}"
-msgstr "Der Resolver dieses Computers antwortet nicht, daher fragt Android die DNS-Server des Netzwerks: {0}"
-
-msgid "Gateway"
-msgstr "Gateway"
-
-msgid "Advanced networking is not in use"
-msgstr "Erweitertes Netzwerk wird nicht verwendet"
-
-msgid "Restart Android to apply"
-msgstr "Zum Anwenden Android neu starten"
-
-msgid "The change applies the next time Android starts. Stop Android on the General page, then open an app."
-msgstr "Die Änderung gilt beim nächsten Start von Android. Stoppen Sie Android auf der Seite Allgemein und öffnen Sie dann eine App."
+msgid "Ports apps are listening on"
+msgstr "Ports, an denen Apps lauschen"
 
 msgid "Advanced networking"
 msgstr "Erweitertes Netzwerk"
 
-msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly. Programs on this computer can always reach a server in Android at the address above."
-msgstr "Standardmäßig aus. Wenn an, tritt Android dem Netzwerk dieses Computers als eigenes Gerät bei. Andere Geräte im Netzwerk und Android-Apps können sich dann direkt erreichen. Programme auf diesem Computer erreichen einen Server in Android immer unter der obigen Adresse."
+msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly."
+msgstr "Standardmäßig aus. Wenn an, tritt Android dem Netzwerk dieses Computers als eigenes Gerät bei. Andere Geräte im Netzwerk und Android-Apps können sich dann direkt erreichen."
+
+msgid "Restart Android to apply"
+msgstr "Zum Anwenden Android neu starten"
 
 msgid "Trusted certificates"
 msgstr "Vertrauenswürdige Zertifikate"

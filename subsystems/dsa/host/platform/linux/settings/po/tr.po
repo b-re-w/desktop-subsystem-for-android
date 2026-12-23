@@ -279,14 +279,20 @@ msgstr "Android uygulamaları şunlar için yükler: {0}"
 msgid "Android is not running, so what it supports now is not known."
 msgstr "Android çalışmıyor, bu yüzden şu anda neyi desteklediği bilinmiyor."
 
-msgid "Connected through this computer (NAT). Android apps see it as Wi-Fi, with no data charges."
-msgstr "Bu bilgisayar üzerinden bağlı (NAT). Android uygulamaları bunu veri ücreti olmayan Wi-Fi olarak görür."
-
-msgid "Connected to this computer's network as a device of its own (advanced networking)."
-msgstr "Bu bilgisayarın ağına ayrı bir cihaz olarak bağlı (gelişmiş ağ)."
-
 msgid "Android is not running, so it has no network yet."
 msgstr "Android çalışmıyor, bu yüzden henüz ağı yok."
+
+msgid "Ethernet"
+msgstr "Ethernet"
+
+msgid "Wi-Fi"
+msgstr "Wi-Fi"
+
+msgid "Mobile data"
+msgstr "Mobil veri"
+
+msgid "Not connected"
+msgstr "Bağlı değil"
 
 msgid "The DSA service does not report the network. Update DSA to see it."
 msgstr "DSA hizmeti ağı bildirmiyor. Görmek için DSA'yı güncelleyin."
@@ -975,41 +981,23 @@ msgstr "Varsayılanlara dönüldü. Şimdi kullanmak için Android'i yeniden ba�
 msgid "Android started again with this identity."
 msgstr "Android bu kimlikle yeniden başladı."
 
-msgid "Android's network"
-msgstr "Android'in ağı"
-
 msgid "Connection"
 msgstr "Bağlantı"
-
-msgid "Address"
-msgstr "Adres"
 
 msgid "DNS"
 msgstr "DNS"
 
-msgid "Answered by this computer's resolver, so its hosts file, VPN and DNS filters apply to Android apps."
-msgstr "Bu bilgisayarın çözümleyicisi yanıtlar, bu yüzden hosts dosyası, VPN ve DNS filtreleri Android uygulamalarına da uygulanır."
-
-msgid "This computer's resolver does not answer, so Android asks the network's DNS servers: {0}"
-msgstr "Bu bilgisayarın çözümleyicisi yanıt vermiyor, bu yüzden Android ağın DNS sunucularına soruyor: {0}"
-
-msgid "Gateway"
-msgstr "Ağ geçidi"
-
-msgid "Advanced networking is not in use"
-msgstr "Gelişmiş ağ kullanılmıyor"
-
-msgid "Restart Android to apply"
-msgstr "Uygulamak için Android'i yeniden başlatın"
-
-msgid "The change applies the next time Android starts. Stop Android on the General page, then open an app."
-msgstr "Değişiklik Android bir sonraki başladığında uygulanır. Genel sayfasında Android'i durdurun, ardından bir uygulama açın."
+msgid "Ports apps are listening on"
+msgstr "Uygulamaların dinlediği bağlantı noktaları"
 
 msgid "Advanced networking"
 msgstr "Gelişmiş ağ"
 
-msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly. Programs on this computer can always reach a server in Android at the address above."
-msgstr "Varsayılan olarak kapalı. Açıkken Android, bu bilgisayarın ağına ayrı bir cihaz olarak katılır. Böylece ağdaki diğer cihazlar ve Android uygulamaları birbirine doğrudan erişebilir. Bu bilgisayardaki programlar, Android'deki bir sunucuya her zaman yukarıdaki adresten erişebilir."
+msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly."
+msgstr "Varsayılan olarak kapalı. Açıkken Android, bu bilgisayarın ağına ayrı bir cihaz olarak katılır. Böylece ağdaki diğer cihazlar ve Android uygulamaları birbirine doğrudan erişebilir."
+
+msgid "Restart Android to apply"
+msgstr "Uygulamak için Android'i yeniden başlatın"
 
 msgid "Trusted certificates"
 msgstr "Güvenilen sertifikalar"

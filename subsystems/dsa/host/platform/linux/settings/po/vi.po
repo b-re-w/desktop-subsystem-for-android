@@ -279,14 +279,20 @@ msgstr "Android cài ứng dụng cho: {0}"
 msgid "Android is not running, so what it supports now is not known."
 msgstr "Android không chạy nên chưa biết hiện nó hỗ trợ những gì."
 
-msgid "Connected through this computer (NAT). Android apps see it as Wi-Fi, with no data charges."
-msgstr "Kết nối qua máy tính này (NAT). Ứng dụng Android thấy đây là Wi-Fi, không tính phí dữ liệu."
-
-msgid "Connected to this computer's network as a device of its own (advanced networking)."
-msgstr "Kết nối với mạng của máy tính này như một thiết bị riêng (mạng nâng cao)."
-
 msgid "Android is not running, so it has no network yet."
 msgstr "Android không chạy nên chưa có mạng."
+
+msgid "Ethernet"
+msgstr "Ethernet"
+
+msgid "Wi-Fi"
+msgstr "Wi-Fi"
+
+msgid "Mobile data"
+msgstr "Dữ liệu di động"
+
+msgid "Not connected"
+msgstr "Chưa kết nối"
 
 msgid "The DSA service does not report the network. Update DSA to see it."
 msgstr "Dịch vụ DSA không báo cáo mạng. Hãy cập nhật DSA để xem."
@@ -975,41 +981,23 @@ msgstr "Đã trở về mặc định. Hãy khởi động lại Android để d
 msgid "Android started again with this identity."
 msgstr "Android đã khởi động lại với danh tính này."
 
-msgid "Android's network"
-msgstr "Mạng của Android"
-
 msgid "Connection"
 msgstr "Kết nối"
-
-msgid "Address"
-msgstr "Địa chỉ"
 
 msgid "DNS"
 msgstr "DNS"
 
-msgid "Answered by this computer's resolver, so its hosts file, VPN and DNS filters apply to Android apps."
-msgstr "Được trình phân giải của máy tính này trả lời, nên tệp hosts, VPN và bộ lọc DNS của nó áp dụng cho ứng dụng Android."
-
-msgid "This computer's resolver does not answer, so Android asks the network's DNS servers: {0}"
-msgstr "Trình phân giải của máy tính này không trả lời, nên Android hỏi các máy chủ DNS của mạng: {0}"
-
-msgid "Gateway"
-msgstr "Cổng mạng"
-
-msgid "Advanced networking is not in use"
-msgstr "Mạng nâng cao không được sử dụng"
-
-msgid "Restart Android to apply"
-msgstr "Khởi động lại Android để áp dụng"
-
-msgid "The change applies the next time Android starts. Stop Android on the General page, then open an app."
-msgstr "Thay đổi có hiệu lực ở lần khởi động Android tiếp theo. Hãy dừng Android ở trang Chung, rồi mở một ứng dụng."
+msgid "Ports apps are listening on"
+msgstr "Các cổng mà ứng dụng đang lắng nghe"
 
 msgid "Advanced networking"
 msgstr "Mạng nâng cao"
 
-msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly. Programs on this computer can always reach a server in Android at the address above."
-msgstr "Tắt theo mặc định. Khi bật, Android tham gia mạng của máy tính này như một thiết bị riêng. Khi đó các thiết bị khác trong mạng và ứng dụng Android có thể kết nối trực tiếp với nhau. Các chương trình trên máy tính này luôn kết nối được tới máy chủ trong Android qua địa chỉ ở trên."
+msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly."
+msgstr "Tắt theo mặc định. Khi bật, Android tham gia mạng của máy tính này như một thiết bị riêng. Khi đó các thiết bị khác trong mạng và ứng dụng Android có thể kết nối trực tiếp với nhau."
+
+msgid "Restart Android to apply"
+msgstr "Khởi động lại Android để áp dụng"
 
 msgid "Trusted certificates"
 msgstr "Chứng chỉ tin cậy"

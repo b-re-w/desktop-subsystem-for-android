@@ -7,9 +7,9 @@ use crate::api::{Failure, Problem};
 use crate::i18n::{tr, trf};
 use crate::model::{
     AdbAutoConnectState, AltStore, AndroidVersion, App, AppWindow, ArmTranslation, Backup,
-    BackupJob, DnsResolver, DpiScaling, FullScreenPlace, GameApp, Gamepad, GamepadList, Gapps,
-    GappsState, GuestMemory, HostRole, ImportedCertificate, KeyMapEntry, KeyProtection,
-    KeyProtectionShown, Memory, MemoryShare, Network, NetworkMode, Outcome, ProgramUpdateAnswer,
+    BackupJob, DpiScaling, FullScreenPlace, GameApp, Gamepad, GamepadList, Gapps, GappsState,
+    GuestMemory, HostRole, ImportedCertificate, KeyMapEntry, KeyProtection, KeyProtectionShown,
+    Memory, MemoryShare, Network, NetworkConnection, Outcome, ProgramUpdateAnswer,
     ProgramUpdatePhase, State, Status, ALL_FOLDERS,
 };
 
@@ -1621,55 +1621,34 @@ pub fn toggle_folder(current: &[String], folder: &str, on: bool) -> Vec<String> 
         .collect()
 }
 
-pub fn network_mode_text(network: Option<&Network>) -> String {
-    tr(match network.map(|n| n.mode) {
-        Some(NetworkMode::Nat) => {
-            "Connected through this computer (NAT). Android apps see it as Wi-Fi, with no data charges."
+/// What connects this computer, or why there is nothing to say.
+pub fn network_connection_text(network: Option<&Network>) -> String {
+    tr(match network.map(|n| n.connection) {
+        Some(NetworkConnection::Wired) => "Ethernet",
+        Some(NetworkConnection::Wifi) => "Wi-Fi",
+        Some(NetworkConnection::Cellular) => "Mobile data",
+        Some(NetworkConnection::None) => "Not connected",
+        Some(NetworkConnection::Off) => "Android is not running, so it has no network yet.",
+        Some(NetworkConnection::Unknown) | None => {
+            "The DSA service does not report the network. Update DSA to see it."
         }
-        Some(NetworkMode::Advanced) => {
-            "Connected to this computer's network as a device of its own (advanced networking)."
-        }
-        Some(NetworkMode::Off) => "Android is not running, so it has no network yet.",
-        _ => "The DSA service does not report the network. Update DSA to see it.",
     })
 }
 
-/// Who answers Android's DNS queries: this computer's resolver, or, when that does not answer,
-/// the network's DNS servers. A service that does not say shows the servers.
-pub fn network_dns_text(network: Option<&Network>) -> String {
-    let servers = list_or_none(
-        network
-            .map(|n| n.dns_servers.as_slice())
-            .unwrap_or_default(),
-    );
-    match network.map(|n| n.dns_resolver) {
-        Some(DnsResolver::Host) => tr(
-            "Answered by this computer's resolver, so its hosts file, VPN and DNS filters apply to Android apps.",
-        ),
-        Some(DnsResolver::Network) => trf(
-            "This computer's resolver does not answer, so Android asks the network's DNS servers: {0}",
-            &[servers.as_str()],
-        ),
-        _ => servers,
-    }
+/// Whether the service told a network, so its DNS servers and ports are shown.
+pub fn has_network_details(network: Option<&Network>) -> bool {
+    !matches!(
+        network.map(|n| n.connection),
+        None | Some(NetworkConnection::Unknown | NetworkConnection::Off)
+    )
 }
 
-/// A list of addresses, or "None".
+/// A list of addresses or ports, or "None".
 pub fn list_or_none(items: &[String]) -> String {
     if items.is_empty() {
         tr("None")
     } else {
         items.join(", ")
-    }
-}
-
-/// Whether the advanced networking setting differs from the network Android has now, so it
-/// applies only at the next start.
-pub fn network_restart_needed(advanced_setting: bool, network: Option<&Network>) -> bool {
-    match network.map(|n| n.mode) {
-        Some(NetworkMode::Nat) => advanced_setting,
-        Some(NetworkMode::Advanced) => !advanced_setting,
-        _ => false,
     }
 }
 

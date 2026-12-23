@@ -279,14 +279,20 @@ msgstr "Android がアプリをインストールする対象: {0}"
 msgid "Android is not running, so what it supports now is not known."
 msgstr "Android が実行されていないため、現在の対応状況はわかりません。"
 
-msgid "Connected through this computer (NAT). Android apps see it as Wi-Fi, with no data charges."
-msgstr "このコンピューターを経由して接続しています (NAT)。Android アプリからは、通信料のかからない Wi-Fi として見えます。"
-
-msgid "Connected to this computer's network as a device of its own (advanced networking)."
-msgstr "このコンピューターのネットワークに独立したデバイスとして接続しています (高度なネットワーク)。"
-
 msgid "Android is not running, so it has no network yet."
 msgstr "Android が実行されていないため、まだネットワークはありません。"
+
+msgid "Ethernet"
+msgstr "イーサネット"
+
+msgid "Wi-Fi"
+msgstr "Wi-Fi"
+
+msgid "Mobile data"
+msgstr "モバイル データ"
+
+msgid "Not connected"
+msgstr "接続されていません"
 
 msgid "The DSA service does not report the network. Update DSA to see it."
 msgstr "DSA サービスがネットワークの情報を返しません。表示するには DSA をアップデートしてください。"
@@ -975,41 +981,23 @@ msgstr "既定値に戻しました。今すぐ使うには Android を再起動
 msgid "Android started again with this identity."
 msgstr "Android がこの ID で再起動しました。"
 
-msgid "Android's network"
-msgstr "Android のネットワーク"
-
 msgid "Connection"
 msgstr "接続"
-
-msgid "Address"
-msgstr "アドレス"
 
 msgid "DNS"
 msgstr "DNS"
 
-msgid "Answered by this computer's resolver, so its hosts file, VPN and DNS filters apply to Android apps."
-msgstr "このコンピューターのリゾルバーが応答するため、hosts ファイル、VPN、DNS フィルターが Android アプリにも適用されます。"
-
-msgid "This computer's resolver does not answer, so Android asks the network's DNS servers: {0}"
-msgstr "このコンピューターのリゾルバーが応答しないため、Android はネットワークの DNS サーバーに問い合わせます: {0}"
-
-msgid "Gateway"
-msgstr "ゲートウェイ"
-
-msgid "Advanced networking is not in use"
-msgstr "高度なネットワークは使用されていません"
-
-msgid "Restart Android to apply"
-msgstr "適用するには Android を再起動してください"
-
-msgid "The change applies the next time Android starts. Stop Android on the General page, then open an app."
-msgstr "変更は次回の Android 起動時に適用されます。「全般」ページで Android を停止してから、アプリを開いてください。"
+msgid "Ports apps are listening on"
+msgstr "アプリが待ち受けているポート"
 
 msgid "Advanced networking"
 msgstr "高度なネットワーク"
 
-msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly. Programs on this computer can always reach a server in Android at the address above."
-msgstr "既定ではオフです。オンにすると、Android はこのコンピューターのネットワークに独立したデバイスとして参加します。ネットワーク上のほかのデバイスと Android アプリが、互いに直接通信できるようになります。このコンピューター上のプログラムからは、いつでも上のアドレスで Android 内のサーバーに接続できます。"
+msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly."
+msgstr "既定ではオフです。オンにすると、Android はこのコンピューターのネットワークに独立したデバイスとして参加します。ネットワーク上のほかのデバイスと Android アプリが、互いに直接通信できるようになります。"
+
+msgid "Restart Android to apply"
+msgstr "適用するには Android を再起動してください"
 
 msgid "Trusted certificates"
 msgstr "信頼する証明書"
