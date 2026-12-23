@@ -746,6 +746,44 @@ struct hosted_host {
 	 * memory be written and run at once, whole pages of the host's. 1, or 0 when the host could not.
 	 */
 	unsigned long (*code_free)(unsigned long at, unsigned long len);
+	/*
+	 * How often in a second the processor's own counter counts (x86-64's time stamp counter, ARM64's
+	 * virtual counter), where a guest thread's code reads the counter the host does: the kernel and
+	 * the guest's programs then read the time from it, and no program asks the kernel. 0 where the
+	 * host cannot vouch for that; the time is then read with `clock`.
+	 */
+	unsigned long counter_frequency;
+	/*
+	 * How many counts a guest's program waits after it read the counter, before it goes on with the
+	 * time: the counter of a process is behind the host's by no more than that, however the host
+	 * placed the two, so no other process, and no processor, then reads an earlier time. 0 where all
+	 * read one and the same.
+	 */
+	unsigned long counter_slack;
+	/*
+	 * What that counter says now, for a kernel of ARM64: the host's processes read theirs at another
+	 * offset. A kernel of x86-64 reads the counter itself.
+	 */
+	unsigned long (*counter)(void);
+	/*
+	 * Whether the counter may be used now: in the low 32 bits how often the computer slept, which a
+	 * processor whose counter was looked at since says of itself (TSC_AUX on x86-64), and
+	 * HOSTED_COUNTER_RESTS while the computer goes to sleep. The host sets HOSTED_IRQ_CLOCK in the
+	 * first processor's word when it changes.
+	 */
+	unsigned long (*counter_state)(void);
+	/*
+	 * The kernel, and with it every program, reads the time with `clock` since it saw `state`, which
+	 * has HOSTED_COUNTER_RESTS. The host holds the computer's sleep for this.
+	 */
+	void (*counter_left)(unsigned long state);
+	/*
+	 * How many bytes before the end of the host's pages of a process (host_pages) the host's own
+	 * function for the time is there, as its vDSO has it: long (*)(clockid_t, struct timespec *). It
+	 * gives the time the host's kernel answers a clock_gettime that passes with. 0 where there is
+	 * none.
+	 */
+	unsigned long host_clock;
 };
 
 #endif

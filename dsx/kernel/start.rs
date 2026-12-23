@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
+use crate::counter::Kept;
 use crate::datagrams::Wanted;
 use crate::echoes::{Request, What, OPTIONS};
 use crate::fault::{Fault, Watch};
@@ -1353,6 +1354,39 @@ fn time() -> Option<&'static Shared> {
 kernel_abi! {
 fn clock() -> u64 {
     time().map_or(0, Shared::clock)
+}
+}
+
+/// The interrupt that tells the kernel whether it may use the processor's counter
+/// ([`counter_state`]). Its first processor takes it.
+const IRQ_CLOCK: u64 = 4096;
+
+/// The processor's counter while a kernel runs that keeps its time with it. Null without one.
+static COUNTER: AtomicPtr<Kept> = AtomicPtr::new(std::ptr::null_mut());
+
+fn kept() -> Option<&'static Kept> {
+    // SAFETY: `COUNTER` points at a value of the `run` that the calling thread is inside, which
+    // outlives the kernel's call.
+    unsafe { COUNTER.load(Ordering::Acquire).as_ref() }
+}
+
+kernel_abi! {
+fn counter() -> u64 {
+    kept().map_or(0, |kept| (kept.counter().now)())
+}
+}
+
+kernel_abi! {
+fn counter_state() -> u64 {
+    kept().map_or(0, Kept::state)
+}
+}
+
+kernel_abi! {
+fn counter_left(state: u64) {
+    if let Some(kept) = kept() {
+        kept.left(state);
+    }
 }
 }
 
@@ -2919,6 +2953,16 @@ fn run_from(
     SPACES.store(std::ptr::from_ref(&spaces).cast_mut(), Ordering::Release);
     spaces.begin(&memory);
     let (user_start, user_end) = spaces.addresses();
+    let counted = spaces.counter().and_then(|counter| {
+        let time = time.share();
+        Kept::new(counter, move || time.raise(0, IRQ_CLOCK))
+    });
+    COUNTER.store(
+        counted.as_ref().map_or(std::ptr::null_mut(), |kept| {
+            std::ptr::from_ref(kept).cast_mut()
+        }),
+        Ordering::Release,
+    );
     let table = host_table! {
         memory_base: address,
         memory_size: memory.len(),
@@ -2937,6 +2981,9 @@ fn run_from(
         passes: u64::from(spaces.passes()),
         host_pages: spaces.host_pages(),
         host_thread_pages: spaces.host_thread_pages(),
+        counter_frequency: counted.as_ref().map_or(0, |kept| kept.counter().frequency),
+        counter_slack: counted.as_ref().map_or(0, |kept| kept.counter().slack),
+        host_clock: spaces.host_clock(),
     };
     let pages_of_files = Shown::new(memory.clone());
     SHOWN.store(
@@ -3040,6 +3087,8 @@ fn run_from(
     PRESSURE.store(std::ptr::null_mut(), Ordering::Release);
     GPU.store(std::ptr::null_mut(), Ordering::Release);
     SHOWN.store(std::ptr::null_mut(), Ordering::Release);
+    COUNTER.store(std::ptr::null_mut(), Ordering::Release);
+    drop(counted);
     TIME.store(std::ptr::null_mut(), Ordering::Release);
     drop(time);
     // After the timer's thread, the last to bring a processor to an interrupt.

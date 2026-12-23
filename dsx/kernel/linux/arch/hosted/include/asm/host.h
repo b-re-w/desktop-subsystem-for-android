@@ -250,6 +250,11 @@ struct hosted_network {
 #define HOSTED_IRQ_DEVICE	1024UL
 /* A thread that was let go asked for something (guests_woken). Only the first processor gets it. */
 #define HOSTED_IRQ_GUEST	2048UL
+/* The computer goes to sleep, or woke (counter_state). Only the first processor gets it. */
+#define HOSTED_IRQ_CLOCK	4096UL
+
+/* In counter_state: the computer goes to sleep, and the counter is not to be used. */
+#define HOSTED_COUNTER_RESTS	(1UL << 32)
 
 /* The code the kernel halts with when it panicked. */
 #define HOSTED_HALT_PANIC	2
@@ -262,6 +267,9 @@ extern const struct hosted_host *hosted_host;
  */
 /* The timer ran out: called with interrupts off, inside irq_enter(). */
 void hosted_timer_interrupt(void);
+
+/* Looks whether the processor's counter may be used (HOSTED_IRQ_CLOCK). */
+void hosted_clock_interrupt(void);
 
 /* Gives the calling processor, `cpu`, its timer. */
 void hosted_timer_start(unsigned int cpu);

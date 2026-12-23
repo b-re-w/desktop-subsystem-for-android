@@ -28,6 +28,7 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	INIT_LIST_HEAD(&mm->context.pieces);
 	mm->context.passes = NULL;
 	mm->context.host_at = 0;
+	mm->context.vdso = 0;
 	mm->context.queue = __get_free_pages(GFP_KERNEL | __GFP_ZERO, HOSTED_QUEUE_ORDER);
 	if (!mm->context.queue)
 		return -ENOMEM;

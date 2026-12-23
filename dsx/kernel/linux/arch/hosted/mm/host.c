@@ -25,6 +25,7 @@
 #include <asm/host.h>
 #include <asm/host_pages.h>
 #include <asm/mmu_context.h>
+#include <asm/vdso.h>
 
 /* The pages are the host's: this kernel has none to give there, and reads nothing of them. */
 static vm_fault_t host_fault(const struct vm_special_mapping *mapping,
@@ -54,10 +55,12 @@ static const struct vm_special_mapping thread_pages = {
 /*
  * Sets aside `length` bytes of `mm` as `mapping`: exactly at `at` when it is not 0, where the
  * host's own pages already are and cannot move, or anywhere free otherwise. The address, or an
- * error number negated (-EEXIST when something of the program is at `at`).
+ * error number negated (-EEXIST when something of the program is at `at`). `room` bytes right
+ * after it are free then too.
  */
 static unsigned long set_aside(struct mm_struct *mm, unsigned long at, unsigned long length,
-			       vm_flags_t flags, const struct vm_special_mapping *mapping)
+			       unsigned long room, vm_flags_t flags,
+			       const struct vm_special_mapping *mapping)
 {
 	struct vm_area_struct *vma;
 	unsigned long address;
@@ -65,9 +68,9 @@ static unsigned long set_aside(struct mm_struct *mm, unsigned long at, unsigned 
 	if (mmap_write_lock_killable(mm))
 		return -EINTR;
 	if (at)
-		address = find_vma_intersection(mm, at, at + length) ? -EEXIST : at;
+		address = find_vma_intersection(mm, at, at + length + room) ? -EEXIST : at;
 	else
-		address = get_unmapped_area(NULL, 0, length, 0, 0);
+		address = get_unmapped_area(NULL, 0, length + room, 0, 0);
 	if (!IS_ERR_VALUE(address)) {
 		vma = _install_special_mapping(mm, address, length, flags, mapping);
 		if (IS_ERR(vma))
@@ -85,6 +88,8 @@ static unsigned long set_aside(struct mm_struct *mm, unsigned long at, unsigned 
  * has them where the old one had them, since the host's code runs there and does not move, and
  * the thread that runs it keeps its own pages where they were, since its handler's stack is
  * there. A program whose own segments are already there cannot run in that process.
+ *
+ * It has the vDSO beside them (vdso/vma.c).
  */
 int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 {
@@ -94,14 +99,16 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 	/* The host process goes on with this program (hosted_activate_mm). */
 	bool going_on = mm->context.host_at;
 	unsigned long address;
-	int error = hosted_sigpage_setup(mm);
+	/* Where the host has its own function for the time there, the vDSO is right after it. */
+	unsigned long room = hosted_host->host_clock ? hosted_vdso_len() : 0;
+	int error;
 
-	if (error || !length)
-		return error;
+	if (!length)
+		return hosted_vdso_map(mm, 0);
 	/* A new host process makes a new host thread, whose pages are set aside when it runs. */
 	if (!going_on)
 		thread->host_pages = 0;
-	address = set_aside(mm, mm->context.host_at, length,
+	address = set_aside(mm, mm->context.host_at, length, room,
 			    VM_READ | VM_EXEC | VM_MAYREAD | VM_MAYEXEC | VM_DONTDUMP | VM_SEALED,
 			    &process_pages);
 	if (IS_ERR_VALUE(address)) {
@@ -110,9 +117,12 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 	}
 	mm->context.host_at = address;
 	hosted_host->space_host(mm->context.space, address);
+	error = hosted_vdso_map(mm, room ? address + length : 0);
+	if (error)
+		return error;
 	if (thread->host_pages) {
 		address = set_aside(mm, thread->host_pages,
-				    hosted_host->host_thread_pages << PAGE_SHIFT, THREAD_FLAGS,
+				    hosted_host->host_thread_pages << PAGE_SHIFT, 0, THREAD_FLAGS,
 				    &thread_pages);
 		if (IS_ERR_VALUE(address)) {
 			thread->host_pages = 0;
@@ -143,7 +153,7 @@ bool hosted_host_thread_pages(void)
 		hosted_host->guest_host_pages(thread->guest, thread->host_pages);
 		return true;
 	}
-	address = set_aside(current->mm, 0, length, THREAD_FLAGS, &thread_pages);
+	address = set_aside(current->mm, 0, length, 0, THREAD_FLAGS, &thread_pages);
 	if (IS_ERR_VALUE(address))
 		return false;
 	thread->host_pages = address;

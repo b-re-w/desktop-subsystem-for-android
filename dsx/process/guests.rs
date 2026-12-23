@@ -134,6 +134,11 @@ pub trait Host: Send + Sync + 'static {
         0
     }
 
+    /// As [`Spaces::host_clock`].
+    fn host_clock(&self) -> u64 {
+        0
+    }
+
     /// Whether a thread's code, and the calls the host's kernel makes for it, run with no
     /// processor of the kernel's: the kernel lets the thread go after each answer
     /// ([`Channel::let_go`], [`Left::Away`]) and hears of it again when it asks. Its process
@@ -2330,6 +2335,19 @@ impl<H: Host> Spaces for Guests<H> {
 
     fn host_thread_pages(&self) -> u64 {
         self.host.host_thread_pages()
+    }
+
+    fn counter(&self) -> Option<spaces::Counter> {
+        dsx_syscall::counter::of_this_host().map(|counter| spaces::Counter {
+            frequency: counter.frequency,
+            slack: counter.slack,
+            epoch: counter.epoch,
+            now: counter.now,
+        })
+    }
+
+    fn host_clock(&self) -> u64 {
+        self.host.host_clock()
     }
 
     fn place_host(&self, space: u64, address: u64) {

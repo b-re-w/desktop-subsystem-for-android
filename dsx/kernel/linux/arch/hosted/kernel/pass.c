@@ -24,7 +24,10 @@
  *
  * A thread whose calls something follows lets none of them pass: a debugger, the audit of
  * system calls, and its own seccomp filters for the calls they may refuse (pass_judge says
- * which). The descriptor table is the process's, and the futex queues, the monotonic clock and
+ * which). A process in a time namespace of its own has another monotonic clock than the host, so
+ * its calls that read that clock, and those that wait on a futex until a time on it, come here
+ * too, and with them every other call on a futex, so that one queue holds all who wait.
+ * The descriptor table is the process's, and the futex queues, the monotonic clock and
  * the scheduler are the host's, so no fact has two owners.
  */
 
@@ -36,6 +39,7 @@
 #include <linux/init.h>
 #include <linux/mm.h>
 #include <linux/notifier.h>
+#include <linux/nsproxy.h>
 #include <linux/resource.h>
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
@@ -45,6 +49,7 @@
 #include <linux/security.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
+#include <linux/time_namespace.h>
 #include <linux/uaccess.h>
 #include <linux/xarray.h>
 #include <uapi/linux/filter.h>
@@ -600,6 +605,35 @@ void hosted_pass_after(struct pt_regs *regs, unsigned long number)
 	kfree(filter);
 }
 
+static bool in_time_namespace(void)
+{
+#ifdef CONFIG_TIME_NS
+	return current->nsproxy && current->nsproxy->time_ns != &init_time_ns;
+#else
+	return false;
+#endif
+}
+
+/* The calls whose times are the host's, which are not those of a time namespace. */
+static const unsigned int timed[] = {
+	__NR_clock_gettime, __NR_futex, __NR_futex_waitv,
+	__NR_futex_wake, __NR_futex_wait, __NR_futex_requeue,
+};
+
+/*
+ * The process went into a time namespace, which every thread of it is then in. The host is told
+ * of these calls with all the others the thread sends here.
+ */
+static void narrow_timed(struct thread_struct *thread)
+{
+	unsigned int at;
+
+	for (at = 0; at < ARRAY_SIZE(timed); at++)
+		__set_bit(timed[at], thread->pass_narrowed);
+	thread->pass_timed = true;
+	thread->pass_told = false;
+}
+
 /* Each time before the thread runs its code: what it was given still holds, or it goes. */
 void hosted_pass_enter(void)
 {
@@ -619,6 +653,8 @@ void hosted_pass_enter(void)
 		thread->pass_told = true;
 		narrow(none, true, false);
 	}
+	if (!thread->pass_timed && in_time_namespace())
+		narrow_timed(thread);
 	/* A new host thread has none of the narrowing its filters ask for. */
 	if (!thread->pass_told) {
 		thread->pass_told = true;

@@ -13,6 +13,20 @@ use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
+/// The processor's own counter, which the kernel and the programs of a guest process both read.
+#[derive(Debug, Clone, Copy)]
+pub struct Counter {
+    /// How often it counts in a second.
+    pub frequency: u64,
+    /// How many counts a guest process's may be behind the kernel's.
+    pub slack: u64,
+    /// What a processor whose counter may be used says beside it: another number after each
+    /// sleep of the computer, and never 0.
+    pub epoch: fn() -> u32,
+    /// What the kernel's says now.
+    pub now: fn() -> u64,
+}
+
 /// What the kernel's host does for the address spaces of the guest's processes. The kernel
 /// calls it from its own thread, with a space named by the number [`Spaces::open`] gave.
 pub trait Spaces: Sync {
@@ -396,6 +410,20 @@ pub trait Spaces: Sync {
     /// As [`Spaces::host_pages`], for each thread of a guest process
     /// ([`Spaces::place_thread_host`]).
     fn host_thread_pages(&self) -> u64 {
+        0
+    }
+
+    /// The processor's counter as a guest process reads it, where the kernel's process can read
+    /// the same one: the guest's programs then read the time without the kernel. `None` where
+    /// they cannot.
+    fn counter(&self) -> Option<Counter> {
+        None
+    }
+
+    /// How many bytes before the end of [`Spaces::host_pages`] a guest process has the host's own
+    /// function for the time (`clock_gettime`), on a host whose kernel answers that call of a
+    /// guest thread itself ([`Spaces::passes`]). 0 where it has none.
+    fn host_clock(&self) -> u64 {
         0
     }
 
