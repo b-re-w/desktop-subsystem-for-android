@@ -14,8 +14,9 @@
 # connected), which the CLI hears from the service, and for Android to say it displayed an app's
 # window, which it writes in its log once the window has drawn. The timeouts are the only bound. Then
 # it reads the kernel's console log and Android's log for what the image needs of the kernel
-# (kernel-lines.tsv), and keeps a picture of the desktop beside them. Android is then started once
-# more with an add-on installed, whose disk the kernel has to mount.
+# (kernel-lines.tsv). Android is then started once more with an add-on installed, whose disk the
+# kernel has to mount. Each time a picture of the desktop is kept beside the logs, and it has to show
+# the app's window with a page in it (window_picture.py).
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -67,9 +68,14 @@ printf 'a test keyring\n' | gnome-keyring-daemon --unlock --components=secrets
 [[ "$(gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets \
     --method org.freedesktop.Secret.Service.ReadAlias default)" == *collection* ]] \
     || { echo "::error::the session has no keyring to keep keys in"; exit 1; }
-# The debug protocol lets the screenshot below be taken.
-weston --debug --backend=headless --socket=wayland-dsa --idle-time=0 --width=1920 --height=1080 \
-    > "$logs/weston.log" 2>&1 &
+# The debug protocol lets the pictures below be taken, and only a renderer that draws has any to
+# give: the headless desktop's own default draws nothing. The desktop is one color with nothing on
+# it, so whatever else a picture shows is a window.
+background=204060
+printf '[shell]\nbackground-color=0xff%s\npanel-position=none\nlocking=false\n' "$background" \
+    > "$logs/weston.ini"
+weston --config="$logs/weston.ini" --debug --backend=headless --renderer=pixman --socket=wayland-dsa \
+    --idle-time=0 --width=1920 --height=1080 > "$logs/weston.log" 2>&1 &
 started=($!)
 timeout 30 bash -c 'until [[ -S "$XDG_RUNTIME_DIR/wayland-dsa" ]]; do sleep 0.2; done'
 export WAYLAND_DISPLAY=wayland-dsa
@@ -96,6 +102,24 @@ drew_a_window() {
         || problems+=("$package drew no window")
 }
 
+# Android says when the app drew, and the window shows it a few frames later. Nothing but the desktop
+# itself tells when its page is on it, so the desktop is asked for picture after picture, each of
+# which it gives with its next frame, until one shows the page or the time is up. The last is kept.
+picture_of_the_window() {
+    local until=$((SECONDS + 60)) said=""
+    while true; do
+        rm -f "$logs"/wayland-screenshot-*.png
+        XDG_PICTURES_DIR="$logs" timeout 30 weston-screenshooter 2>> "$logs/weston-screenshooter.log" \
+            && mv "$logs"/wayland-screenshot-*.png "$logs/$1.png" \
+            || { problems+=("no picture of the desktop was taken"); return; }
+        if said="$(uv run "$here/window_picture.py" "$logs/$1.png" "$background")"; then
+            echo "$1.png shows $said"
+            return
+        fi
+        [[ $SECONDS -lt $until ]] || { problems+=("$1.png: ${said:-it could not be read}"); return; }
+    done
+}
+
 boot() {
     local from=$SECONDS
     follow_log logcat-stream
@@ -104,7 +128,7 @@ boot() {
     dsa status || problems+=("dsa status failed")
     dsa launch "$package" || problems+=("$package did not open")
     drew_a_window
-    (cd "$logs" && weston-screenshooter) || echo "no picture of the desktop was taken"
+    picture_of_the_window window
     dsa logcat -d -b all > "$logs/logcat.txt" || problems+=("dsa logcat failed")
 }
 
@@ -118,6 +142,7 @@ boot_with_addon() {
     dsa arm-translation status || problems+=("dsa arm-translation status failed")
     dsa launch "$package" || problems+=("$package did not open with an add-on")
     drew_a_window
+    picture_of_the_window window-with-addon
 }
 if [[ ${#problems[@]} -eq 0 ]]; then boot; fi
 if [[ ${#problems[@]} -eq 0 ]]; then boot_with_addon; with_addon=1; fi

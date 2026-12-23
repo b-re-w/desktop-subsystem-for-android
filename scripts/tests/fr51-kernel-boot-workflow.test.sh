@@ -82,5 +82,11 @@ grep -Fq 'apparmor/dsa-container' "$linux_script"
 grep -Fq 'dsa start --wait --timeout "$start_timeout"' "$linux_script"
 grep -Fq 'dsa arm-translation install "$addon"' "$linux_script"
 grep -Fq 'scripts/translator/download-package.sh' <<<"$linux"
+# The desktop is drawn, and each start passes only with a picture of the window with a page in it.
+grep -Fq -- '--renderer=pixman' "$linux_script"
+for picture in window window-with-addon; do
+  grep -Eq "^    picture_of_the_window $picture\$" "$linux_script"
+done
+grep -Fq 'setup-uv' <<<"$linux"
 if grep -Fq 'crosvm' "$linux_script"; then echo "the Linux boot uses crosvm"; exit 1; fi
 echo "kernel process boot workflow: ok"
