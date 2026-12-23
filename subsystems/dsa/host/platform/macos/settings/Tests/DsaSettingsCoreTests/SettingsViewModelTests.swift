@@ -153,7 +153,7 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(settings.adbConnect, "adb connect 127.0.0.1:5555")
     }
 
-    func test_fr17_memory_limit_offers_automatic_the_sizes_and_one_set_elsewhere() async {
+    func test_fr17_memory_limit_offers_none_the_sizes_and_one_set_elsewhere() async {
         let (cli, service) = make()
         cli.answer("settings --json", #"{"memory_limit_mb":5000}"#)
         let settings = SettingsViewModel(service: service, text: KeyText())
@@ -264,133 +264,103 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertFalse(settings.isResetting)
     }
 
-    func test_fr17_memory_page_shows_the_vm_and_the_guest_breakdown() async {
+    /// A report of 700 MiB: 300 private and 400 shared, with 50 of files beside it.
+    private static let memoryReport = """
+        {"breakdown":{"total_kb":716800,"private_kb":307200,"shared_kb":409600,"files_kb":51200,"free_kb":10240,"parts":[
+         {"part":"apps","size_kb":204800,"rows":[
+          {"about":"","title":"Maps","text":"","package_name":"org.maps","presence":"front","pids":[1,2],"size_kb":102400},
+          {"about":"","title":"Mail","text":"","package_name":"org.mail","presence":"cached","pids":[3],"size_kb":51200},
+          {"about":"google_play","title":"Google Play services","text":"What Google apps need","package_name":"","presence":"","pids":[4,5],"size_kb":40960},
+          {"about":"","title":"Clock","text":"","package_name":"org.clock","presence":"background","pids":[6],"size_kb":10240}]},
+         {"part":"system","size_kb":102400,"rows":[
+          {"about":"a_word_added_later","title":"Something new","text":"What it is for","package_name":"","presence":"","pids":[7],"size_kb":81920},
+          {"about":"","title":"vendor.example.thing","text":"","package_name":"","presence":"","pids":[8],"size_kb":20480}]},
+         {"part":"kernel","size_kb":358400,"rows":[
+          {"about":"held_free","title":"Held, not in use","text":"Free pieces","package_name":"","presence":"","pids":[],"size_kb":358400}]},
+         {"part":"programs","size_kb":51200,"rows":[
+          {"about":"service","title":"DSA service","text":"Starts and stops Android","package_name":"","presence":"","pids":[9],"size_kb":51200}]}]}}
+        """
+
+    func test_nfr1_the_memory_page_shows_private_and_shared_memory_counted_once() async throws {
+        let (cli, service) = make()
+        cli.answer("memory --json", Self.memoryReport)
+        let memory = MemoryViewModel(service: service, text: try LanguageText("en"))
+        await memory.refresh()
+        XCTAssertEqual(memory.total, Format.size(716800))
+        XCTAssertEqual(memory.split, "\(Format.size(307200)) private + \(Format.size(409600)) shared, counted once")
+        XCTAssertTrue(memory.hasFiles)
+        XCTAssertEqual(memory.files, Format.size(51200))
+        XCTAssertFalse(memory.notRunning)
+        // The parts are the total once more, not a sum of its own.
+        XCTAssertEqual(memory.report?.parts.reduce(UInt64(0)) { $0 + $1.sizeKb }, memory.report?.totalKb)
+
+        cli.answer("memory --json", #"{"breakdown":{"total_kb":1024,"private_kb":1024,"shared_kb":null,"parts":[]}}"#)
+        await memory.refresh()
+        XCTAssertEqual(memory.split, "\(Format.size(1024)) private. What processes share could not be counted.")
+    }
+
+    func test_fr17_each_memory_row_says_what_it_is_and_what_it_is_for() async throws {
+        let (cli, service) = make()
+        cli.answer("memory --json", Self.memoryReport)
+        let memory = MemoryViewModel(service: service, text: try LanguageText("en"))
+        await memory.refresh()
+        XCTAssertEqual(memory.parts.map(\.title),
+                       ["Apps", "Android's system", "Android's kernel", "DSA's programs on this computer"])
+        let apps = memory.parts[0].rows
+        XCTAssertEqual(apps.map(\.label), ["Maps", "Mail", "Google Play services"])
+        XCTAssertEqual(apps[0].detail, "In front · 2 processes")
+        XCTAssertEqual(apps[1].detail, "Cached")
+        let system = memory.parts[1].rows
+        // A thing this app does not know has the words dsa sends; one nobody described has its
+        // name in Android, never only a number.
+        XCTAssertEqual(system[0].label, "Something new")
+        XCTAssertEqual(system[0].detail, "What it is for")
+        XCTAssertEqual(system[1].label, "vendor.example.thing")
+    }
+
+    func test_fr17_a_part_shows_its_largest_rows_until_the_others_are_asked_for() async throws {
+        let (cli, service) = make()
+        cli.answer("memory --json", Self.memoryReport)
+        let memory = MemoryViewModel(service: service, text: try LanguageText("en"))
+        await memory.refresh()
+        XCTAssertEqual(memory.parts[0].moreText, "Show 1 more")
+        XCTAssertNil(memory.parts[1].moreText)
+        memory.toggle("apps")
+        XCTAssertEqual(memory.parts[0].rows.count, 4)
+        XCTAssertEqual(memory.parts[0].moreText, "Show fewer")
+        // A refresh leaves the part as the user set it.
+        await memory.refresh()
+        XCTAssertEqual(memory.parts[0].rows.count, 4)
+        memory.toggle("apps")
+        XCTAssertEqual(memory.parts[0].rows.count, 3)
+    }
+
+    func test_fr17_an_app_on_the_memory_page_has_its_icon() async {
+        let (cli, service) = make()
+        cli.answer("memory --json", Self.memoryReport)
+        cli.answer("apps list --if-running --json",
+                   #"{"running":true,"apps":[{"package":"org.maps","label":"Maps","icon_png":"AQID"}]}"#)
+        let memory = MemoryViewModel(service: service, text: KeyText())
+        await memory.refresh()
+        XCTAssertEqual(memory.parts[0].rows[0].icon, Data([1, 2, 3]))
+        XCTAssertNil(memory.parts[0].rows[1].icon)
+        // The list is read again only for an app that was not asked for yet.
+        await memory.refresh()
+        XCTAssertEqual(cli.calls.filter { $0.starts(with: ["apps", "list"]) }.count, 1)
+    }
+
+    func test_fr17_memory_page_shows_the_service_alone_while_android_is_not_running() async {
         let (cli, service) = make()
         cli.answer("memory --json", """
-        {"host":[{"role":"vm","pid":10,"working_set_kb":1048576,"private_kb":2048,"on_memory_page":true},
-                 {"role":"window manager","pid":11,"working_set_kb":10240,"private_kb":1024,"on_memory_page":true},
-                 {"role":"graphics renderer","pid":12,"working_set_kb":20480,"private_kb":2048,"on_memory_page":true}],
-         "host_total_kb":1058816,"memory_page_total_kb":1079296,"vm_beyond_guest_kb":204800,
-         "guest":{"mem_total_kb":2097152,"mem_available_kb":1048576,"mem_free_kb":524288,"cached_kb":102400,
-                  "buffers_kb":0,"total_pss_kb":409600,"age_seconds":30,
-                  "top_processes":[{"pid":400,"name":"system_server","pss_kb":102400}],
-                  "kernel":{"slab_unreclaimable_kb":10240,"mem_online_kb":2097152,"cma_total_kb":0,"reserved_at_boot_kb":65536}}}
+        {"breakdown":{"total_kb":10240,"private_kb":10240,"shared_kb":0,"files_kb":0,"parts":[
+         {"part":"programs","size_kb":10240,"rows":[
+          {"about":"service","title":"DSA service","text":"","package_name":"","presence":"","pids":[2],"size_kb":10240}]}]}}
         """)
         let memory = MemoryViewModel(service: service, text: KeyText())
         await memory.refresh()
-        let en = Locale(identifier: "en_US")
-        XCTAssertEqual(Format.size(1048576, locale: en), "1.00 GB")
-        XCTAssertEqual(memory.hostRows.map(\.label), ["Role_Vm", "Role_WindowManager", "Role_Renderer"])
-        XCTAssertTrue(memory.hasVmSize)
-        XCTAssertTrue(memory.hasVmBeyondGuest)
-        XCTAssertEqual(memory.guestUsedFraction, 0.5, accuracy: 0.0001)
-        XCTAssertEqual(memory.guestRows.map(\.label).first, "Memory_Apps")
-        XCTAssertEqual(memory.kernelRows.last?.label, "Memory_KernelReserved")
-        XCTAssertEqual(memory.guestProcessRows.first?.label, "system_server")
-        XCTAssertEqual(memory.guestAge, "Memory_ReportAge")
-    }
-
-    func test_fr17_memory_page_rows_add_up_to_its_total_without_the_settings_app() async {
-        let (cli, service) = make()
-        // As dsa memory prints it with the settings app open, and with a role this app does not
-        // know: dsa puts that one on the page, so it needs a row too.
-        cli.answer("memory --json", """
-        {"host":[{"role":"vm","pid":10,"working_set_kb":409600,"private_kb":400000,"mapped_kb":102400,"on_memory_page":true},
-                 {"role":"window manager","pid":11,"working_set_kb":28979,"private_kb":20000,"on_memory_page":true},
-                 {"role":"settings app","pid":40,"working_set_kb":214016,"private_kb":200000,"on_memory_page":false},
-                 {"role":"service","pid":2,"working_set_kb":31744,"private_kb":30000,"on_memory_page":true},
-                 {"role":"a role added later","pid":50,"working_set_kb":10240,"private_kb":5000,"on_memory_page":true}],
-         "host_total_kb":694579,"memory_page_total_kb":378163,"guest":null}
-        """)
-        let memory = MemoryViewModel(service: service, text: KeyText())
-        await memory.refresh()
-        XCTAssertEqual(memory.hostRows.map(\.label), ["Role_Vm", "Role_WindowManager", "Role_Service", "Role_Other"])
-        XCTAssertEqual(memory.hostRows[2].detail, "Memory_ServiceDetail")
-        let shown = (memory.report?.host ?? []).reduce(UInt64(0)) { $0 + $1.ownKb }
-        XCTAssertEqual(shown, memory.report?.pageTotalKb)
-        XCTAssertEqual(memory.hostTotal, Format.size(378163))
-        XCTAssertTrue(memory.hostRunning)
-
-        cli.answer("memory --json", """
-        {"host":[{"role":"service","pid":2,"working_set_kb":31744,"private_kb":30000,"on_memory_page":true}],
-         "host_total_kb":31744,"memory_page_total_kb":31744,"guest":null}
-        """)
-        await memory.refresh()
-        XCTAssertEqual(memory.hostRows.map(\.label), ["Role_Service"])
-        XCTAssertTrue(memory.hostNotRunning, "the service runs for the whole Mac, Android does not")
-    }
-
-    func test_fr17_every_memory_row_has_a_description_in_every_language() async throws {
-        for language in InterfaceLanguage.all {
-            let (cli, service) = make()
-            cli.answer("memory --json", """
-            {"host":[{"role":"vm","pid":10,"working_set_kb":1048576,"private_kb":1000,"on_memory_page":true},
-                     {"role":"window manager","pid":11,"working_set_kb":2048,"private_kb":1024,"on_memory_page":true}],
-             "host_total_kb":1050624,"vm_beyond_guest_kb":262144,
-             "guest":{"mem_total_kb":2097152,"mem_available_kb":1310720,"mem_free_kb":1000000,
-                      "total_pss_kb":409600,"cached_kb":1024,"buffers_kb":0,"shmem_kb":2048,
-                      "zram_original_kb":4096,"zram_used_kb":1024,"age_seconds":3,
-                      "google_play":{"processes":2,"pss_kb":1024,"swap_pss_kb":0,"resident_kb":1024,
-                                     "compressed_kb":0,"swapped_out_kb":0,"total_kb":1024},
-                      "top_processes":[{"pid":400,"name":"system_server","pss_kb":102400}],
-                      "kernel":{"slab_unreclaimable_kb":51200,"kernel_stack_kb":10240,"page_tables_kb":20480,
-                                "vmalloc_used_kb":30720,"percpu_kb":1024,"cma_total_kb":0,"mem_online_kb":2228224,
-                                "unaccounted_kb":40960,"reserved_at_boot_kb":131072}}}
-            """)
-            let memory = MemoryViewModel(service: service, text: try LanguageText(language))
-            await memory.refresh()
-            XCTAssertEqual(memory.kernelRows.count, 7)
-            for row in memory.hostRows + memory.guestRows + memory.kernelRows + memory.guestProcessRows {
-                // A text the catalog lacks comes back as its key, which starts with the page's name.
-                XCTAssertFalse(row.detail.trimmingCharacters(in: .whitespaces).isEmpty,
-                               "\(language): \"\(row.label)\" has no description")
-                XCTAssertFalse(row.detail.contains("Memory_"), "\(language): \(row.detail)")
-            }
-        }
-    }
-
-    func test_nfr2_memory_page_counts_zram_compressed_and_google_play_services_apart() async {
-        let (cli, service) = make()
-        cli.answer("memory --json", """
-        {"host":[],"host_total_kb":0,
-         "guest":{"mem_total_kb":4194304,"mem_free_kb":1048576,"total_pss_kb":512000,"swap_pss_kb":307200,
-                  "zram_original_kb":307200,"zram_used_kb":102400,"age_seconds":12,
-                  "apps":{"resident_kb":204800,"compressed_kb":102400,"swapped_out_kb":307200,"total_kb":307200},
-                  "google_play":{"processes":2,"pss_kb":138240,"swap_pss_kb":125952,"resident_kb":12288,
-                                 "compressed_kb":41984,"swapped_out_kb":125952,"total_kb":54272},
-                  "top_processes":[{"pid":700,"name":"com.google.android.gms","pss_kb":82944,"swap_pss_kb":76800,
-                                    "google_play":true,"resident_kb":6144,"compressed_kb":25600},
-                                   {"pid":42,"name":"system_server","pss_kb":153600,"swap_pss_kb":0,
-                                    "google_play":false,"resident_kb":153600,"compressed_kb":0}]}}
-        """)
-        let memory = MemoryViewModel(service: service, text: KeyText())
-        await memory.refresh()
-        let guest = memory.report?.guest
-        XCTAssertEqual(guest?.apps, MemoryShare(residentKb: 204800, compressedKb: 102400))
-        XCTAssertEqual(guest?.googlePlay?.processes, 2)
-        XCTAssertEqual(guest?.googlePlay?.cost.totalKb, 54272)
-        XCTAssertEqual(memory.guestRows.map(\.label).prefix(2), ["Memory_Apps", "Memory_GooglePlay"])
-        XCTAssertEqual(memory.guestRows[0].size, Format.size(307200))
-        XCTAssertEqual(memory.guestRows[1].size, Format.size(54272))
-        XCTAssertEqual(memory.guestProcessRows[0].size, Format.size(31744))
-        XCTAssertEqual(memory.guestProcessRows[0].detail, "Memory_GuestProcessGooglePlay")
-        XCTAssertEqual(memory.guestProcessRows[1].detail, "Memory_GuestProcessDetail")
-    }
-
-    func test_nfr2_memory_page_leaves_google_play_out_and_says_when_zram_is_unmeasured() async {
-        let (cli, service) = make()
-        cli.answer("memory --json", """
-        {"host":[],"host_total_kb":0,
-         "guest":{"mem_total_kb":4194304,"total_pss_kb":204800,"swap_pss_kb":102400,"age_seconds":1,
-                  "apps":{"resident_kb":102400,"compressed_kb":null,"swapped_out_kb":102400,"total_kb":102400},
-                  "google_play":null,"top_processes":[]}}
-        """)
-        let memory = MemoryViewModel(service: service, text: KeyText())
-        await memory.refresh()
-        XCTAssertEqual(memory.report?.guest?.apps, MemoryShare(residentKb: 102400, compressedKb: nil))
-        XCTAssertNil(memory.report?.guest?.googlePlay)
-        XCTAssertFalse(memory.guestRows.map(\.label).contains("Memory_GooglePlay"))
-        XCTAssertEqual(memory.guestRows[0].size, Format.size(102400))
+        XCTAssertTrue(memory.notRunning, "the service runs for the whole Mac, Android does not")
+        XCTAssertEqual(memory.parts.map(\.part), ["programs"])
+        XCTAssertFalse(memory.hasFiles)
     }
 
     func test_fr17_sizes_follow_the_users_number_format() {
