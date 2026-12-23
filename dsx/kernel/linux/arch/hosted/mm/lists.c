@@ -27,9 +27,17 @@
  * The allocator works both numbers out again when a processor comes, or when a program sets how much
  * memory is to stay free, as Android does while it starts. A round of reports calls this, so the
  * numbers are these again soon after.
+ *
+ * What a processor took before that stays with it: it lets go of one refill for each page it frees,
+ * so one that frees little keeps the rest, and the allocator lets each have thousands of pages where
+ * there are few processors. So all of it goes back when the numbers change.
+ *
+ * A block of 2 MiB is not held to the number: a refill of those brings two. The kernel takes hardly
+ * any, as programs get none, and the next hosted_lists_give_back() takes back one that is left over.
  */
 void hosted_lists_bound(void)
 {
+	bool changed = false;
 	struct zone *zone;
 	int cpu;
 
@@ -47,8 +55,11 @@ void hosted_lists_bound(void)
 			WRITE_ONCE(own->high_min, zone->pageset_high_min);
 			WRITE_ONCE(own->high_max, zone->pageset_high_max);
 		}
+		changed = true;
 	}
 	put_online_mems();
+	if (changed)
+		drain_all_pages(NULL);
 }
 
 /* How many pages the processors keep, and in `refill` how many one refill for each brings. */
@@ -86,6 +97,23 @@ void hosted_lists_give_back(void)
 }
 
 #ifdef CONFIG_HOSTED_TEST_MEMORY
+/* Lets each processor keep `most` pages, as the allocator does where there are few of them. */
+void hosted_lists_test_unbound(int most)
+{
+	struct zone *zone;
+	int cpu;
+
+	for_each_populated_zone(zone) {
+		zone->pageset_high_min = zone->pageset_high_max = most;
+		for_each_possible_cpu(cpu) {
+			struct per_cpu_pages *own = per_cpu_ptr(zone->per_cpu_pageset, cpu);
+
+			WRITE_ONCE(own->high_max, most);
+			WRITE_ONCE(own->high_min, most);
+		}
+	}
+}
+
 unsigned long hosted_lists_test_hold(unsigned long *refill)
 {
 	return lists_hold(refill);

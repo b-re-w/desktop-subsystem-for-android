@@ -48,5 +48,6 @@ bool hosted_report_test_waited(void);
 void hosted_report_test_release(void);
 /* How many free pages the processors keep, and how many one refill for each brings. */
 unsigned long hosted_lists_test_hold(unsigned long *refill);
+void hosted_lists_test_unbound(int most);
 
 #endif
