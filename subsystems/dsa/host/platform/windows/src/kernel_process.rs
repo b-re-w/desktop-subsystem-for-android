@@ -548,24 +548,18 @@ impl KernelLauncher {
             Some(shares) => Some(self.offer(shares, id, session)?),
             None => None,
         };
-        let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
-        let kernel = admitted
-            .container
-            .start_into(&self.program, &words, &input, &output)
-            .map_err(|why| format!("{} could not be started: {why}", self.program.display()))?;
-        self.slot.set_process(kernel.id());
-        // The kernel's end is the only one left to write with, so reading ends when it does.
-        drop((input, output));
-        let kernel = Arc::new(kernel);
+        // The thread that reads what the kernel prints is there before the program runs, so
+        // there is nothing after it that can fail and leave it running with nobody to end it.
         let watch = Arc::new(KernelEnd::default());
+        let (follow, followed) = std::sync::mpsc::channel::<(Arc<Contained>, BootFolder)>();
         let reader = {
-            let (kernel, watch, console) = (
-                Arc::clone(&kernel),
-                Arc::clone(&watch),
-                Arc::clone(&console),
-            );
-            let mut boot = Some(boot);
+            let (watch, console) = (Arc::clone(&watch), Arc::clone(&console));
             move || {
+                // None comes when the program could not be started.
+                let Ok((kernel, boot)) = followed.recv() else {
+                    return;
+                };
+                let mut boot = Some(boot);
                 let mut bytes = vec![0; 16 * 1024];
                 while let Ok(read @ 1..) = printed.read(&mut bytes) {
                     // It prints once it has read its first files, and needs them no more.
@@ -581,6 +575,17 @@ impl KernelLauncher {
             .name("dsa-kernel".into())
             .spawn(reader)
             .map_err(|why| format!("nothing could read the kernel's console: {why}"))?;
+        let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        let kernel = admitted
+            .container
+            .start_into(&self.program, &words, &input, &output)
+            .map_err(|why| format!("{} could not be started: {why}", self.program.display()))?;
+        self.slot.set_process(kernel.id());
+        // The kernel's end is the only one left to write with, so reading ends when it does.
+        drop((input, output));
+        let kernel = Arc::new(kernel);
+        // The thread waits for this alone, so it is there to take it.
+        let _ = follow.send((Arc::clone(&kernel), boot));
         Ok(Running {
             power_button: Some(power_button),
             kernel,
