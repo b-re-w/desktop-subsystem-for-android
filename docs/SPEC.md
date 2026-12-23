@@ -1826,3 +1826,4 @@ hwcomposer는 SurfaceFlinger가 레이어마다 주는 바뀐 영역(`surfaceDam
 | D38 | FR-54 |
 | D39 | FR-55, FR-56 |
 | D40 | FR-50 |
+| D41 | FR-28 |
