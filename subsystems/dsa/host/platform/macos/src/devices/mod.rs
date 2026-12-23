@@ -49,6 +49,7 @@ pub use dsx_hal::location::host as location;
 pub mod passkey_ceremonies;
 #[cfg(target_os = "macos")]
 pub use dsx_base::permissions;
+#[cfg(target_os = "macos")]
 pub mod print_jobs;
 pub use dsx_hal::sensors::host as sensors;
 pub mod settings;
