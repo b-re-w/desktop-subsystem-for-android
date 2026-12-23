@@ -27,12 +27,12 @@
 //! This layer names no guest and no subsystem. What a guest has of its own (the list of its
 //! images, the words its messages say) stays in that subsystem, which builds on what is here.
 
-pub mod agent_use;
 pub mod client;
 pub mod client_requests;
 pub mod dispatch;
 pub mod follow_status;
 pub mod org_policy;
+pub mod screenshots;
 pub mod service;
 pub mod settings;
 pub mod status;

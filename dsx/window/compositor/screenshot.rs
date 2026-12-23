@@ -197,7 +197,7 @@ pub fn screenshot_folder(
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::take;
+pub use mac::{png, take};
 
 #[cfg(target_os = "macos")]
 #[path = "screenshot.macos.rs"]

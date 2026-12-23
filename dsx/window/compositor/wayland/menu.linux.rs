@@ -33,7 +33,7 @@ use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 
 use super::screenshot_folder as screenshot;
 use super::shm::ShmBuffer;
-use super::State;
+use super::{Event, State};
 use crate::compositor::drawn_title_bar::Coverage;
 pub use crate::compositor::drawn_window_menu::MenuPlace;
 use crate::compositor::drawn_window_menu::{
@@ -44,6 +44,7 @@ use crate::compositor::x11_pip::MenuInput;
 use crate::key_map::{MapEnd, MapShortcut};
 use crate::key_map_windows::{EditorMenu, EditorMenuEntry};
 use crate::program_names::names;
+use crate::screenshot::{FrameCapture, Part};
 use crate::ui_text::key_map::key_map_text;
 use dsx_base::png::{self, Rgba};
 
@@ -695,29 +696,12 @@ impl State {
     /// Takes a screenshot of `task_id`'s window: its last frame without the title bar's
     /// band, to the clipboard (from the input event `serial`) and the Screenshots folder.
     fn screenshot(&mut self, task_id: i32, serial: u32) {
-        let Some(window) = self.windows.get(&task_id) else {
+        if !self.windows.contains_key(&task_id) {
             return;
-        };
-        // The frame is the task's, in its pixels: the band covers fewer or more of its rows
-        // when the window shows it at another scale.
-        let band = window.model.caption_rows_in_frame();
-        // A GPU frame is read back from under the band only; a frame in memory has it all.
-        let last_gpu = window.last_gpu;
-        let frame = match last_gpu {
-            Some((display_id, frame)) => self
-                .read_gpu_frame(display_id, frame, band)
-                .map(|frame| (frame, 0)),
-            None => self
-                .windows
-                .get(&task_id)
-                .and_then(|window| window.last.clone())
-                .map(|frame| (frame, band))
-                .ok_or_else(|| "the app has not drawn its window yet".to_string()),
-        };
-        let image = frame.and_then(|(frame, band)| {
-            screenshot::app_content(&frame.pixels, frame.width, frame.height, band)
-                .ok_or_else(|| "the window shows nothing under its title bar".to_string())
-        });
+        }
+        let image = self
+            .read_frame(task_id, Part::UnderTitleBar)
+            .map(|(image, _)| image);
         let image = match image {
             Ok(image) => image,
             Err(why) => {
@@ -749,59 +733,65 @@ impl State {
         }
     }
 
-    /// Reads the frame `task_id`'s window shows for an AI agent's picture of the app
-    /// (`capture_id`) and reports it: the app's content without the title bar's band, as a PNG
-    /// in the task's pixels, with the scale the window shows it at. The window is neither
-    /// activated nor raised for it.
-    pub(crate) fn agent_capture(&mut self, task_id: i32, capture_id: u64) {
-        use crate::agent_use::FrameCapture;
-        let Some(window) = self.windows.get(&task_id) else {
-            self.report(FromHost::FrameCaptured {
-                task_id,
-                capture: FrameCapture::no_window(capture_id),
+    /// Reads `part` of the frame `task_id`'s window shows, and whether it is known to hold no
+    /// secure layer. The window is neither activated nor raised for it. The menu's Screenshot
+    /// and [`Self::capture`] both take it here.
+    fn read_frame(&mut self, task_id: i32, part: Part) -> Result<(png::Rgba, bool), String> {
+        let window = self.windows.get(&task_id).ok_or("the window has closed")?;
+        // The frame is the task's, in its pixels: the band covers fewer or more of its rows
+        // when the window shows it at another scale.
+        let cut = part.rows_cut(window.model.caption_rows_in_frame());
+        // A GPU frame is read back from under the cut rows only; a frame in memory has it all.
+        let (frame, cut) = match window.last_gpu {
+            Some((display_id, frame)) => (self.read_gpu_frame(display_id, frame, cut)?, 0),
+            None => (
+                window
+                    .last
+                    .clone()
+                    .ok_or("the app has not drawn its window yet")?,
+                cut,
+            ),
+        };
+        let image = screenshot::app_content(&frame.pixels, frame.width, frame.height, cut)
+            .ok_or("the window shows nothing under its title bar")?;
+        Ok((image, frame.no_secure_layer))
+    }
+
+    /// Reads the whole frame `task_id`'s window shows for the picture `capture_id` of the app
+    /// and reports it as a PNG in the task's pixels, with the scale the window shows it at. It
+    /// is encoded on a thread of its own, so the windows keep answering.
+    pub(crate) fn capture(&mut self, task_id: i32, capture_id: u64) {
+        let scale = self
+            .windows
+            .get(&task_id)
+            .map(|window| window.model.frame_scale);
+        let events = self.events.clone();
+        let answer = move |capture| {
+            events.send(Event::Report(FromHost::FrameCaptured { task_id, capture }));
+        };
+        let (scale, image, no_secure_layer) = match (scale, self.read_frame(task_id, Part::Whole)) {
+            (None, _) => return answer(FrameCapture::no_window(capture_id)),
+            (Some(_), Err(why)) => return answer(FrameCapture::failed(capture_id, why)),
+            (Some(scale), Ok((image, no_secure_layer))) => (scale, image, no_secure_layer),
+        };
+        let answer_from_thread = answer.clone();
+        let spawned = std::thread::Builder::new()
+            .name(format!("{}-screenshot", super::desktop_names().namespace))
+            .spawn(move || {
+                answer_from_thread(FrameCapture::of(
+                    capture_id,
+                    (image.width, image.height),
+                    scale,
+                    no_secure_layer,
+                    || Ok(png::encode(&image, false)),
+                ));
             });
-            return;
-        };
-        let band = window.model.caption_rows_in_frame();
-        let scale = window.model.frame_scale;
-        let last_gpu = window.last_gpu;
-        let frame = match last_gpu {
-            Some((display_id, frame)) => self
-                .read_gpu_frame(display_id, frame, band)
-                .map(|frame| (frame, 0)),
-            None => self
-                .windows
-                .get(&task_id)
-                .and_then(|window| window.last.clone())
-                .map(|frame| (frame, band))
-                .ok_or_else(|| "the app has not drawn its window yet".to_string()),
-        };
-        let image = frame.and_then(|(frame, band)| {
-            screenshot::app_content(&frame.pixels, frame.width, frame.height, band)
-                .map(|image| (image, frame.no_secure_layer))
-                .ok_or_else(|| "the window shows nothing under its title bar".to_string())
-        });
-        let capture = match image {
-            // A frame not known to hold no secure layer never leaves as a picture.
-            Ok((image, false)) => {
-                FrameCapture::secure(capture_id, (image.width, image.height), scale)
-            }
-            Ok((image, true)) => FrameCapture {
+        if let Err(why) = spawned {
+            answer(FrameCapture::failed(
                 capture_id,
-                png: png::encode(&image, false),
-                width: image.width,
-                height: image.height,
-                scale,
-                no_secure_layer: true,
-                ..FrameCapture::default()
-            },
-            Err(error) => FrameCapture {
-                capture_id,
-                error,
-                ..FrameCapture::default()
-            },
-        };
-        self.report(FromHost::FrameCaptured { task_id, capture });
+                format!("could not start encoding the frame: {why}"),
+            ));
+        }
     }
 
     /// The screenshot becomes the desktop's clipboard, as `image/png`.

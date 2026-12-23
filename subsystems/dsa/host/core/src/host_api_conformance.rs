@@ -1073,6 +1073,28 @@ impl<P: Send + Sync + 'static> UserGuest for FakeGuest<P> {
         Ok(())
     }
 
+    fn capture_frame(
+        &self,
+        task_id: i32,
+        capture_id: u64,
+        scale_only: bool,
+    ) -> Result<bool, TaskRequestError> {
+        // As a session does: through the watches of the tasks.
+        let event = TaskEvent::CaptureFrame {
+            task_id,
+            capture_id,
+            scale_only,
+        };
+        let mut tasks = self.tasks.lock().unwrap();
+        if !tasks.0.apply(&event) {
+            return Ok(false);
+        }
+        tasks
+            .1
+            .retain(|watcher| watcher.send(event.clone()).is_ok());
+        Ok(true)
+    }
+
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
         if self.state() != SessionState::Active {
             return Err(TaskRequestError::NotRunning(format!(

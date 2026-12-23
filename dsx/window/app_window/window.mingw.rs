@@ -3400,7 +3400,7 @@ impl Ui {
                             });
                         }
                     }
-                    // An AI agent's picture of the app: the frame the window shows, read on a
+                    // A picture of the app: the frame the window shows, read on a
                     // thread of its own; the window is neither activated nor shown for it.
                     ToHost::Capture {
                         task_id,
@@ -3412,7 +3412,7 @@ impl Ui {
                             .and_then(|hwnd| window_data(*hwnd))
                             .and_then(|data| data.presenter.borrow().clone());
                         match presenter {
-                            Some(presenter) => super::screenshot::agent_capture(
+                            Some(presenter) => super::screenshot::capture(
                                 presenter,
                                 task_id,
                                 capture_id,
@@ -3420,7 +3420,7 @@ impl Ui {
                             ),
                             None => (self.setup.report)(FromHost::FrameCaptured {
                                 task_id,
-                                capture: crate::agent_use::FrameCapture::no_window(capture_id),
+                                capture: crate::screenshot::FrameCapture::no_window(capture_id),
                             }),
                         }
                     }

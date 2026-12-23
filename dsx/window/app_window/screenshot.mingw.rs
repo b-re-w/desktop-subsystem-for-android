@@ -18,23 +18,39 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::screenshot::PixelOrder;
+use crate::screenshot::{FrameCapture, Part, PixelOrder};
 
 use crate::compositor::log::{note, CompositorLogger};
 use crate::compositor::present::{CapturedFrame, WindowPresenter};
+use crate::compositor::window_hosts::FromHost;
 
 pub use crate::screenshot::Shot;
 
-/// The app's content of `frame`: the rows under the title bar's band, every pixel opaque.
-/// `None` when nothing is left under the band.
-pub fn app_content(frame: &CapturedFrame) -> Option<Shot> {
+/// The rows of `frame` that `part` names, every pixel opaque. `None` when nothing is left.
+pub fn app_content(frame: &CapturedFrame, part: Part) -> Option<Shot> {
     crate::screenshot::app_content(
         &frame.rgba,
         frame.width as usize * 4,
         (frame.width, frame.height),
-        frame.band,
+        part.rows_cut(frame.band),
         PixelOrder::Rgba,
     )
+}
+
+/// Reads the frame the window shows: `part` of it, and whether it is known to hold no secure
+/// layer. The window is neither activated nor shown for it, so a covered or minimized window
+/// gives its app's frame all the same. The menu's Screenshot and [`capture`] both take it here.
+fn read(presenter: &WindowPresenter, part: Part) -> Result<(Shot, bool), String> {
+    let frame = presenter
+        .capture()?
+        .ok_or("the app has not drawn its window yet")?;
+    let shot = app_content(&frame, part).ok_or("the window shows nothing under its title bar")?;
+    Ok((shot, frame.no_secure_layer))
+}
+
+/// The PNG of `shot`, on a thread that has not started COM.
+fn png(shot: &Shot) -> Result<Vec<u8>, String> {
+    crate::compositor::png::with_com(|| encode_png(shot))
 }
 
 pub use crate::screenshot::{file_name, free_path, LocalTime};
@@ -97,82 +113,44 @@ pub fn take(
     }
 }
 
-/// Reads the frame the window shows for an AI agent's picture of the app (`capture_id`) and
-/// reports it ([`FromHost::FrameCaptured`]): the app's content without the title bar's band, as
-/// a PNG in the task's pixels, with the scale the window shows it at. The window is neither
-/// activated nor shown for it, so a covered or minimized window gives its app's frame all the
-/// same. It runs on a thread of its own, as the Screenshot does.
-pub fn agent_capture(
+/// Reads the whole frame the window shows for the picture `capture_id` of the app and reports it
+/// ([`FromHost::FrameCaptured`]) as a PNG in the task's pixels, with the scale the window shows
+/// it at. It runs on a thread of its own, as the menu's Screenshot does.
+pub fn capture(
     presenter: Arc<WindowPresenter>,
     task_id: i32,
     capture_id: u64,
     report: super::window::Report,
 ) {
-    use crate::agent_use::FrameCapture;
-    use crate::compositor::window_hosts::FromHost;
     let answer =
         move |capture: FrameCapture| (report)(FromHost::FrameCaptured { task_id, capture });
     let fallback = answer.clone();
     let spawned = std::thread::Builder::new()
-        .name(presenter.looks().names.thread("app-window-agent-capture"))
+        .name(presenter.looks().names.thread("app-window-screenshot"))
         .spawn(move || {
             let scale = presenter.scale();
-            let capture = match presenter.capture() {
-                Ok(Some(frame)) => match app_content(&frame) {
-                    // A frame not known to hold no secure layer never leaves as a picture.
-                    Some(shot) if !frame.no_secure_layer => {
-                        FrameCapture::secure(capture_id, (shot.width, shot.height), scale)
-                    }
-                    Some(shot) => match crate::compositor::png::with_com(|| encode_png(&shot)) {
-                        Ok(png) => FrameCapture {
-                            capture_id,
-                            png,
-                            width: shot.width,
-                            height: shot.height,
-                            scale,
-                            no_secure_layer: true,
-                            ..FrameCapture::default()
-                        },
-                        Err(why) => FrameCapture {
-                            capture_id,
-                            error: why,
-                            ..FrameCapture::default()
-                        },
-                    },
-                    None => FrameCapture {
-                        capture_id,
-                        error: "the window shows nothing under its title bar".into(),
-                        ..FrameCapture::default()
-                    },
-                },
-                Ok(None) => FrameCapture {
+            answer(match read(&presenter, Part::Whole) {
+                Ok((shot, no_secure_layer)) => FrameCapture::of(
                     capture_id,
-                    error: "the app has not drawn its window yet".into(),
-                    ..FrameCapture::default()
-                },
-                Err(why) => FrameCapture {
-                    capture_id,
-                    error: why,
-                    ..FrameCapture::default()
-                },
-            };
-            answer(capture);
+                    (shot.width, shot.height),
+                    scale,
+                    no_secure_layer,
+                    || png(&shot),
+                ),
+                Err(why) => FrameCapture::failed(capture_id, why),
+            });
         });
     if let Err(e) = spawned {
-        fallback(FrameCapture {
+        fallback(FrameCapture::failed(
             capture_id,
-            error: format!("could not start reading the frame: {e}"),
-            ..FrameCapture::default()
-        });
+            format!("could not start reading the frame: {e}"),
+        ));
     }
 }
 
 fn shoot(presenter: &WindowPresenter, hwnd: isize, prefix: &str) -> Result<(), String> {
-    let frame = presenter
-        .capture()?
-        .ok_or("the app has not drawn its window yet")?;
-    let shot = app_content(&frame).ok_or("the window shows nothing under its title bar")?;
-    let png = crate::compositor::png::with_com(|| encode_png(&shot))?;
+    let (shot, _) = read(presenter, Part::UnderTitleBar)?;
+    let png = png(&shot)?;
     // The clipboard first: a folder that cannot be written still leaves the picture to paste.
     let copied = put_on_clipboard(hwnd, &shot, &png);
     let saved = save(&png, prefix);
@@ -406,23 +384,23 @@ mod tests {
 
     #[test]
     fn fr22_a_screenshot_leaves_out_the_title_bar() {
-        let shot = app_content(&frame(2, 5, 2)).unwrap();
+        let shot = app_content(&frame(2, 5, 2), Part::UnderTitleBar).unwrap();
         assert_eq!((shot.width, shot.height), (2, 3));
         // The first row is the one right under the band, and every pixel is opaque.
         assert_eq!(&shot.rgba[..4], &[2, 0, 0, 0xFF]);
         assert_eq!(&shot.rgba[shot.rgba.len() - 4..], &[4, 0, 0, 0xFF]);
         // A window that fills its monitor has no band, so all of it is the app's.
-        let whole = app_content(&frame(2, 5, 0)).unwrap();
+        let whole = app_content(&frame(2, 5, 0), Part::UnderTitleBar).unwrap();
         assert_eq!(whole.height, 5);
         assert_eq!(&whole.rgba[..4], &[0, 0, 0, 0xFF]);
         // Nothing under the band, or a frame shorter than it says, is no screenshot.
-        assert_eq!(app_content(&frame(2, 2, 2)), None);
-        assert_eq!(app_content(&frame(2, 2, 9)), None);
+        assert_eq!(app_content(&frame(2, 2, 2), Part::UnderTitleBar), None);
+        assert_eq!(app_content(&frame(2, 2, 9), Part::UnderTitleBar), None);
         let short = CapturedFrame {
             rgba: vec![0; 4],
             ..frame(2, 2, 0)
         };
-        assert_eq!(app_content(&short), None);
+        assert_eq!(app_content(&short, Part::UnderTitleBar), None);
     }
 
     #[test]

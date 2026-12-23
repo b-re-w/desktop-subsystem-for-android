@@ -493,7 +493,6 @@ dependencies = [
  "dsa-host-macos",
  "dsa-host-unix",
  "dsa-host-windows",
- "dsx-protocol",
  "dsx-transport",
  "dsx-window",
  "serde_json",

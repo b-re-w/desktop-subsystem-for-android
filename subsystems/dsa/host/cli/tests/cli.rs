@@ -1141,6 +1141,142 @@ fn fr5_dsa_tap_presses_and_releases_in_the_apps_task_through_the_local_api() {
 }
 
 #[test]
+fn fr45_dsa_tap_reads_how_it_presses() {
+    use dsx_window::gestures::{MouseButton, Space};
+    let plain = parse(&args("tap com.example 1 2")).unwrap();
+    assert_eq!(plain.tap, Default::default());
+    let tap = parse(&args(
+        "tap com.example 1 2 --button right --hold 800 --window",
+    ))
+    .unwrap()
+    .tap;
+    assert_eq!(tap.button, Some(MouseButton::Secondary));
+    assert_eq!((tap.hold_ms, tap.space), (Some(800), Space::Window));
+    assert!(
+        parse(&args("tap com.example 1 2 --touch"))
+            .unwrap()
+            .tap
+            .touch
+    );
+    for wrong in [
+        "tap com.example 1 2 --button up",
+        "tap com.example 1 2 --hold long",
+        "launch com.example --touch",
+        "agent tree com.example",
+    ] {
+        assert!(parse(&args(wrong)).is_err(), "{wrong}");
+    }
+}
+
+#[test]
+fn fr45_a_point_of_dsa_screenshot_is_the_point_the_app_gets() {
+    use dsa_host_core::android_api::conformance::sample_task;
+    use dsa_host_core::ime::ImeEvent;
+    use dsa_host_core::input::{buttons, PointerAction, PointerTool};
+    use dsa_host_core::tasks::TaskEvent;
+    use dsx_window::screenshot::FrameCapture;
+    let ((listener, mut connector, user), endpoint) = local_pair();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    assert!(dsa(&endpoint, "start").status.success());
+    let android = androids.of(&user).unwrap();
+    let task = sample_task(5, "App");
+    let size = (task.bounds.width(), task.bounds.height());
+    android.publish(TaskEvent::Updated(task));
+
+    // The window manager shows the task at half its size, with one mark on black at (200, 300).
+    let connect = |connector: &mut dyn dsa_transport::Connector| {
+        dsa_host_core::host_api::HostApiClient::connect(connector, "test", Duration::from_secs(10))
+            .unwrap()
+    };
+    let mut watch = connect(&mut *connector)
+        .watch_tasks_as_window_manager()
+        .unwrap();
+    let mut answers = connect(&mut *connector);
+    std::thread::spawn(move || {
+        while let Ok(event) = watch.next(Duration::from_secs(10)) {
+            let Some(TaskEvent::CaptureFrame { capture_id, .. }) = event else {
+                continue;
+            };
+            let frame = FrameCapture::of(capture_id, size, (1, 2), true, || {
+                let mut pixels = [0, 0, 0, 0xff].repeat((size.0 * size.1) as usize);
+                pixels[((300 * size.0 + 200) * 4) as usize] = 0xff;
+                Ok(dsa_host_core::png::encode(
+                    &dsa_host_core::png::Rgba {
+                        width: size.0,
+                        height: size.1,
+                        pixels,
+                    },
+                    false,
+                ))
+            });
+            if answers.answer_capture_frame(&frame).is_err() {
+                return;
+            }
+        }
+    });
+
+    let folder = std::env::temp_dir().join(format!("dsa-cli-shot-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("app.png");
+    let shot = Command::new(env!("CARGO_BIN_EXE_dsa"))
+        .args(["screenshot", "com.example.app", "-o"])
+        .arg(&file)
+        .args([endpoint_flag(), &endpoint])
+        .output()
+        .expect("running dsa");
+    assert!(shot.status.success(), "{}", stderr(&shot));
+    let image = dsa_host_core::png::decode(&std::fs::read(&file).unwrap()).unwrap();
+    let _ = std::fs::remove_dir_all(&folder);
+    assert_eq!((image.width, image.height), size);
+    let mark = image
+        .pixels
+        .chunks_exact(4)
+        .position(|pixel| pixel[0] == 0xff)
+        .unwrap() as u32;
+    let (x, y) = (mark % size.0, mark / size.0);
+
+    // The mark's place in the picture, and in the window at half the size, is one point.
+    for line in [
+        format!("tap com.example.app {x} {y} --touch"),
+        format!(
+            "tap com.example.app {} {} --window --button right",
+            x / 2,
+            y / 2
+        ),
+    ] {
+        let tap = dsa(&endpoint, &line);
+        assert!(tap.status.success(), "{}", stderr(&tap));
+    }
+    let drag = dsa(&endpoint, "drag com.example.app 1,1;5,1 9,9;5,9 --ms 20");
+    assert!(drag.status.success(), "{}", stderr(&drag));
+    let text = dsa(&endpoint, "text com.example.app hello there");
+    assert!(text.status.success(), "{}", stderr(&text));
+
+    let typed = android.wait_until(Duration::from_secs(10), |android| {
+        android.text.lock().unwrap().first().cloned()
+    });
+    assert_eq!(
+        typed,
+        Some(ImeEvent::Commit {
+            task_id: 5,
+            text: "hello there".into(),
+        })
+    );
+    let pointers = android.pointers.lock().unwrap().clone();
+    let downs: Vec<_> = pointers
+        .iter()
+        .filter(|event| event.action == PointerAction::Down)
+        .collect();
+    assert_eq!(downs.len(), 4, "{pointers:?}");
+    assert_eq!(downs[0].tool, PointerTool::Touch);
+    assert_eq!((downs[0].x, downs[0].y), (200.0, 300.0));
+    assert_eq!(downs[1].buttons, buttons::SECONDARY);
+    assert_eq!((downs[1].x, downs[1].y), (200.0, 300.0));
+    assert_ne!(downs[2].pointer_id, downs[3].pointer_id);
+}
+
+#[test]
 fn fr44_dsa_key_names_the_app_the_keys_and_the_hold() {
     use dsa_host_core::keys::keycode;
     let key = parse(&args("key com.example.game Ctrl+C W --hold 250 --json")).unwrap();

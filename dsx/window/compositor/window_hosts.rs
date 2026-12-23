@@ -137,7 +137,7 @@ pub enum ToHost {
         /// The press the window answers ([`FromHost::KeysAnswered`]) when the keys go down.
         press_id: u64,
     },
-    /// Read the frame the window shows, for an AI agent's picture of the app, and answer
+    /// Read the frame the window shows, for a picture of the app, and answer
     /// ([`FromHost::FrameCaptured`]) naming `capture_id`. The window is not activated.
     Capture {
         task_id: i32,
@@ -435,10 +435,10 @@ pub enum FromHost {
         press_id: u64,
         outcome: crate::keys::KeysOutcome,
     },
-    /// The frame the window showed, for the AI agent's picture of [`ToHost::Capture`].
+    /// The frame the window showed, for the picture of [`ToHost::Capture`].
     FrameCaptured {
         task_id: i32,
-        capture: crate::agent_use::FrameCapture,
+        capture: crate::screenshot::FrameCapture,
     },
 }
 
@@ -588,7 +588,7 @@ pub struct WindowHosts<A> {
     /// The command line's key presses given to a window host and not answered yet, with their
     /// task.
     presses: BTreeMap<u64, i32>,
-    /// The agents' pictures asked of a window host and not answered yet, with their task.
+    /// The pictures asked of a window host and not answered yet, with their task.
     captures: BTreeMap<u64, i32>,
     /// The answers to presses no window host can give, until the window manager takes them
     /// ([`WindowHosts::take_key_answers`]).
@@ -952,7 +952,7 @@ impl<A: HostedApp> WindowHosts<A> {
                 } else {
                     // No window host shows the task: the picture is answered so at once.
                     self.key_answers.push(TaskRequest::AnswerCapture(
-                        crate::agent_use::FrameCapture::no_window(*capture_id),
+                        crate::screenshot::FrameCapture::no_window(*capture_id),
                     ));
                 }
                 actions
@@ -1430,7 +1430,7 @@ impl<A: HostedApp> WindowHosts<A> {
         for capture_id in gone {
             self.captures.remove(&capture_id);
             self.key_answers.push(TaskRequest::AnswerCapture(
-                crate::agent_use::FrameCapture::no_window(capture_id),
+                crate::screenshot::FrameCapture::no_window(capture_id),
             ));
         }
         std::mem::take(&mut self.key_answers)
@@ -2214,7 +2214,7 @@ pub fn report_from_wire(body: &Body) -> Option<FromHost> {
         }
         Body::WindowFrameCaptured(ref captured) => FromHost::FrameCaptured {
             task_id: captured.task_id,
-            capture: crate::agent_use::FrameCapture {
+            capture: crate::screenshot::FrameCapture {
                 capture_id: captured.capture_id,
                 png: captured.png.clone(),
                 width: captured.width,

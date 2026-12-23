@@ -426,11 +426,6 @@ impl<P: Platform> Manager<P> {
         self.windows.watch_frames(drawn);
     }
 
-    /// The language of the words the windows' titles carry, asked as each title is made.
-    pub fn speak(&mut self, language: fn() -> dsx_base::ui_language::UiLanguage) {
-        self.windows.speak(language);
-    }
-
     /// Reads the monitors and notes the title bar band a task window shows on each, which the
     /// guest is told by density so a task's first window has its icon and caption buttons
     /// where they will be. Read when the manager starts and when the monitors changed
@@ -850,7 +845,7 @@ impl<P: Platform> Manager<P> {
             FromHost::KeysAnswered {
                 press_id, outcome, ..
             } => self.request(vec![TaskRequest::AnswerKeys { press_id, outcome }]),
-            // The frame a window showed for an agent's picture: the service answers the agent.
+            // The frame a window showed for a picture of the app: the service answers whoever asked.
             FromHost::FrameCaptured { capture, .. } => {
                 self.request(vec![TaskRequest::AnswerCapture(capture)])
             }

@@ -2824,8 +2824,8 @@ impl Session {
         rx
     }
 
-    /// Asks the window manager for the frame the window of a task shows, for an AI agent's
-    /// picture, through the watches of the tasks; with `scale_only`, only the scale the window
+    /// Asks the window manager for the frame the window of a task shows, for a picture
+    /// of the app, through the watches of the tasks; with `scale_only`, only the scale the window
     /// shows the task at. False when the guest has no such task.
     pub fn capture_frame(&self, task_id: i32, capture_id: u64, scale_only: bool) -> bool {
         self.shared.publish_task_told(TaskEvent::CaptureFrame {
@@ -2833,13 +2833,6 @@ impl Session {
             capture_id,
             scale_only,
         })
-    }
-
-    /// Tells the window manager an AI agent began using a task, or the last one is done, so
-    /// its window says so. False when the guest has no such task.
-    pub fn agent_use(&self, task_id: i32, in_use: bool) -> bool {
-        self.shared
-            .publish_task_told(TaskEvent::AgentUse { task_id, in_use })
     }
 
     /// The guest's last memory report and how old it is. `None` until the agent has sent one

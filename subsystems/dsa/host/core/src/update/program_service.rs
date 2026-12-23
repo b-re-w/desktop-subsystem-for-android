@@ -1338,10 +1338,6 @@ impl UserGuest for WithProgramStatus {
         self.android.capture_frame(task_id, capture_id, scale_only)
     }
 
-    fn agent_use(&self, task_id: i32, in_use: bool) {
-        self.android.agent_use(task_id, in_use)
-    }
-
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
         self.android.ime(event)
     }

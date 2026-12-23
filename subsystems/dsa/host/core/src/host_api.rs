@@ -492,10 +492,6 @@ impl UserGuest for Session {
         ))
     }
 
-    fn agent_use(&self, task_id: i32, in_use: bool) {
-        Session::agent_use(self, task_id, in_use);
-    }
-
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
         Session::ime(self, event).map_err(request_error)
     }
@@ -1212,13 +1208,6 @@ impl Deref for HostApiClient {
 impl DerefMut for HostApiClient {
     fn deref_mut(&mut self) -> &mut Client<Dsa> {
         &mut self.0
-    }
-}
-
-impl HostApiClient {
-    /// The connection itself, for a request whose answer turns it into a watch.
-    pub fn into_connection(self) -> Box<dyn Connection> {
-        self.0.into_connection()
     }
 }
 

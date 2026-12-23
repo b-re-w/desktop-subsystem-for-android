@@ -61,7 +61,6 @@
 //! subsystem and moves here a piece at a time.
 
 pub mod accessibility;
-pub mod agent_use;
 #[cfg(windows)]
 #[path = "app_window.mingw.rs"]
 pub mod app_window;
@@ -74,6 +73,7 @@ pub mod flyout;
 #[cfg(windows)]
 #[path = "foreground.mingw.rs"]
 pub mod foreground;
+pub mod gestures;
 pub mod guest_model;
 pub mod ime;
 pub mod input;

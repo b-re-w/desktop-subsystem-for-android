@@ -56,11 +56,37 @@ impl<S: Subsystem> Client<S> {
         }))
     }
 
-    /// Gives the service the frame a task's window showed, for an AI agent's picture
+    /// Takes a picture of the window of task `task_id` in `size`, or, with `scale_only`, asks
+    /// only for the scale the window shows the task at.
+    pub fn take_screenshot(
+        &mut self,
+        task_id: i32,
+        size: dsx_window::screenshot::ScreenshotSize,
+        scale_only: bool,
+    ) -> Result<types::Screenshot, ClientError<S>> {
+        use dsx_window::screenshot::ScreenshotSize;
+        let size = match size {
+            ScreenshotSize::Android => types::ScreenshotSize::Android,
+            ScreenshotSize::Window => types::ScreenshotSize::Window,
+        };
+        let take = types::TakeScreenshot {
+            task_id,
+            size: size as i32,
+            scale_only,
+        };
+        match self.exchange(request::Body::TakeScreenshot(take), self.timeout())? {
+            response::Body::Screenshot(screenshot) => Ok(screenshot),
+            _ => Err(ClientError::Malformed(
+                "expected a picture of the app".into(),
+            )),
+        }
+    }
+
+    /// Gives the service the frame a task's window showed, for a picture of the app
     /// ([`TaskRequest::AnswerCapture`]).
     pub fn answer_capture_frame(
         &mut self,
-        capture: &dsx_window::agent_use::FrameCapture,
+        capture: &dsx_window::screenshot::FrameCapture,
     ) -> Result<(), ClientError<S>> {
         self.done(request::Body::AnswerCaptureFrame(
             types::AnswerCaptureFrame {

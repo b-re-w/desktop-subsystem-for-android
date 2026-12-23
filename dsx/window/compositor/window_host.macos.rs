@@ -32,6 +32,7 @@ use crate::key_map::MapEnd;
 use crate::key_map_follow::KeyMapFeed;
 use crate::program_names::names;
 use crate::records::AppPlaces;
+use crate::screenshot::{FrameCapture, Part};
 use crate::ui_automation::AppTrees;
 use dsx_protocol::window_host::types::{envelope::Body, Attach, FramePresented, WindowCovered};
 use dsx_protocol::window_host::{decode, encode_body};
@@ -796,7 +797,7 @@ fn handle(message: ToHost) {
                 );
             }
         }
-        // An AI agent's picture of the app: the frame the window shows, read here while its
+        // A picture of the app: the frame the window shows, read here while its
         // surface holds it and encoded on a thread of its own. The window is not made the key
         // window or brought forward for it.
         ToHost::Capture {
@@ -805,7 +806,10 @@ fn handle(message: ToHost) {
         } => {
             let (frame, reports) = STATE.with(|state| {
                 let state = state.borrow();
-                (agent_frame(&state, task_id), state.reports.clone())
+                (
+                    read_frame(&state, task_id, Part::Whole),
+                    state.reports.clone(),
+                )
             });
             if let Some(reports) = reports {
                 answer_capture(reports, task_id, capture_id, frame);
@@ -919,108 +923,79 @@ fn menu_chosen(item: WindowMenuItem) {
 /// app's own title bar. The frame is read here, while its surface holds it; it is encoded and
 /// saved on a thread of its own.
 fn screenshot(state: &State, task_id: i32) -> Result<(), String> {
-    let window = state.windows.get(&task_id).ok_or("the window has closed")?;
-    let (texture_id, content) = window
-        .shown_frame()
-        .ok_or("the app has not drawn its window yet")?;
-    let FrameSurface { surface, .. } = state
-        .textures
-        .get(&texture_id)
-        .ok_or("the window's frame is gone")?;
-    let band = window.band_rows_in_frame();
-    let shot = surface
-        .read(|pixels, stride| screenshot::app_content(pixels, stride, content, band))?
-        .ok_or("the window shows nothing under its title bar")?;
-    screenshot::take(shot);
+    let frame =
+        read_frame(state, task_id, Part::UnderTitleBar).ok_or("the window has closed")??;
+    screenshot::take(frame.shot);
     Ok(())
 }
 
-/// The frame task `task_id`'s window shows, for an AI agent's picture: its app's content
-/// without the band of an app's own title bar, the scale the window shows it at, and whether it
-/// is known to hold no secure layer. `None` when no window shows the task.
-fn agent_frame(state: &State, task_id: i32) -> Option<Result<AgentFrame, String>> {
+/// A frame read for a picture.
+struct ReadFrame {
+    shot: crate::screenshot::Shot,
+    /// The scale the window shows it at.
+    scale: (u32, u32),
+    /// Whether it is known to hold no secure layer.
+    no_secure_layer: bool,
+}
+
+/// Reads `part` of the frame task `task_id`'s window shows. `None` when no window shows the
+/// task. The menu's Screenshot and the pictures the window manager asks for both take it here.
+fn read_frame(state: &State, task_id: i32, part: Part) -> Option<Result<ReadFrame, String>> {
     let window = state.windows.get(&task_id)?;
-    let read = || -> Result<AgentFrame, String> {
+    let read = || -> Result<ReadFrame, String> {
         let (texture_id, content) = window
             .shown_frame()
-            .ok_or_else(|| "the app has not drawn its window yet".to_string())?;
+            .ok_or("the app has not drawn its window yet")?;
         let frame = state
             .textures
             .get(&texture_id)
-            .ok_or_else(|| "the window's frame is gone".to_string())?;
-        let band = window.band_rows_in_frame();
+            .ok_or("the window's frame is gone")?;
+        let cut = part.rows_cut(window.band_rows_in_frame());
         let shot = frame
             .surface
-            .read(|pixels, stride| screenshot::app_content(pixels, stride, content, band))?
-            .ok_or_else(|| "the window shows nothing under its title bar".to_string())?;
-        Ok((shot, window.frame_scale(), frame.no_secure_layer))
+            .read(|pixels, stride| screenshot::app_content(pixels, stride, content, cut))?
+            .ok_or("the window shows nothing under its title bar")?;
+        Ok(ReadFrame {
+            shot,
+            scale: window.frame_scale(),
+            no_secure_layer: frame.no_secure_layer,
+        })
     };
     Some(read())
 }
 
-/// A frame read for an AI agent's picture: its pixels, the scale the window shows it at, and
-/// whether it is known to hold no secure layer.
-type AgentFrame = (crate::screenshot::Shot, (u32, u32), bool);
-
-/// Answers an AI agent's picture `capture_id` with `frame`, encoded as a PNG on a thread of
-/// its own so the windows keep answering.
+/// Answers the picture `capture_id` of the app with `frame`, encoded as a PNG on a thread of its
+/// own so the windows keep answering.
 fn answer_capture(
     reports: Reports,
     task_id: i32,
     capture_id: u64,
-    frame: Option<Result<AgentFrame, String>>,
+    frame: Option<Result<ReadFrame, String>>,
 ) {
-    use crate::agent_use::FrameCapture;
     let send =
         move |capture: FrameCapture| report(&reports, FromHost::FrameCaptured { task_id, capture });
-    let (shot, scale, no_secure_layer) = match frame {
+    let frame = match frame {
         None => return send(FrameCapture::no_window(capture_id)),
-        Some(Err(why)) => {
-            return send(FrameCapture {
-                capture_id,
-                error: why,
-                ..FrameCapture::default()
-            })
-        }
+        Some(Err(why)) => return send(FrameCapture::failed(capture_id, why)),
         Some(Ok(frame)) => frame,
-    };
-    // A frame not known to hold no secure layer never leaves as a picture.
-    if !no_secure_layer {
-        return send(FrameCapture::secure(
-            capture_id,
-            (shot.width, shot.height),
-            scale,
-        ));
-    }
-    let encode = move || {
-        let png = dsx_base::png::encode(
-            &dsx_base::png::Rgba {
-                width: shot.width,
-                height: shot.height,
-                pixels: shot.rgba,
-            },
-            false,
-        );
-        FrameCapture {
-            capture_id,
-            png,
-            width: shot.width,
-            height: shot.height,
-            scale,
-            no_secure_layer,
-            ..FrameCapture::default()
-        }
     };
     let send_from_thread = send.clone();
     if let Err(e) = std::thread::Builder::new()
-        .name("app-window-agent-capture".into())
-        .spawn(move || send_from_thread(encode()))
+        .name(names().thread("screenshot"))
+        .spawn(move || {
+            send_from_thread(FrameCapture::of(
+                capture_id,
+                (frame.shot.width, frame.shot.height),
+                frame.scale,
+                frame.no_secure_layer,
+                || screenshot::png(&frame.shot),
+            ))
+        })
     {
-        send(FrameCapture {
+        send(FrameCapture::failed(
             capture_id,
-            error: format!("could not start encoding the frame: {e}"),
-            ..FrameCapture::default()
-        });
+            format!("could not start encoding the frame: {e}"),
+        ));
     }
 }
 

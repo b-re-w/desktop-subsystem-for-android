@@ -2142,11 +2142,9 @@ message TaskEvent {
     // An app was asked to open (LaunchApp, LaunchShortcut). It is passed on as it comes and is
     // not part of the tasks a late watcher starts from.
     AppLaunched app_launched = 11;
-    // Read the frame a task's window shows, for an agent's picture. It is passed on as it
+    // Read the frame a task's window shows, for TakeScreenshot. It is passed on as it
     // comes and is not part of the tasks a late watcher starts from.
     CaptureFrame capture_frame = 12;
-    // Whether an agent uses a task now. Part of the tasks a late watcher starts from.
-    AgentUse agent_use = 13;
   }
 }
 
@@ -3427,74 +3425,54 @@ message AccessibilityActionResult {
   string error = 3;
 }
 
-// An AI agent's use of an app. An agent reads an app's accessibility tree, takes a picture of
-// its window and sends it input through these requests, never through the host's own mouse and
-// keyboard, so the owner's pointer and focus stay where they are and the window need not be in
-// front. Only an app the owner allowed (SetAgentAccess) is answered, and nothing is while the
-// owner has stopped agents (StopAgents). Each request is kept in the owner's record of what
-// agents did (GetAgentAccess).
-
-// The coordinates an agent gives and gets.
-enum AgentSpace {
-  // The guest's display pixels, (0, 0) the task's top left. What a picture of
-  // CAPTURE_SIZE_ANDROID shows.
-  AGENT_SPACE_ANDROID = 0;
-  // The window's pixels, (0, 0) the top left of the app's content. What a picture of
-  // CAPTURE_SIZE_WINDOW shows.
-  AGENT_SPACE_WINDOW = 1;
-}
-
-// The size of an app's picture.
-enum CaptureSize {
+// The size a picture of an app's window comes in.
+enum ScreenshotSize {
   // The guest's pixels as they are.
-  CAPTURE_SIZE_ANDROID = 0;
-  // Fitted to the size of the app's content in its window.
-  CAPTURE_SIZE_WINDOW = 1;
+  SCREENSHOT_SIZE_ANDROID = 0;
+  // Fitted to the size the window shows the app at.
+  SCREENSHOT_SIZE_WINDOW = 1;
 }
 
-// Takes a picture of an app's window: the frame of its task alone, read from the task's own
-// buffer, so a window that is covered, minimized or on another monitor gives the app and
-// nothing else. A task that shows a secure screen (a window with FLAG_SECURE, such as a payment
-// or a password) gives a black picture, as the guest's own screenshots do. The task is
-// `task_id`, or the app's frontmost task when only `package_name` is set. Answered with
-// AppCapture; ERROR_CODE_AGENT_REFUSED when the owner did not allow the app or stopped agents,
-// ERROR_CODE_NO_WINDOW when the app has no window.
-message CaptureApp {
-  string package_name = 1;
-  int32 task_id = 2;
-  CaptureSize size = 3;
-}
-
-// An app's picture, as a PNG.
-message AppCapture {
+// Takes a picture of the window of `task_id`: the frame of its task alone, whole and read from
+// the task's own buffer, so a window that is covered, minimized or on another monitor gives the
+// app and nothing else, and a point of the picture is the same point of the task. The window is
+// not activated, shown or moved. A task that shows a secure screen (a window with FLAG_SECURE,
+// such as a payment or a password) gives a black picture, as the guest's own screenshots do.
+// With `scale_only` no picture is taken: the answer gives only `scale`, for a caller that maps
+// the window's pixels to the task's. Answered with Screenshot; ERROR_CODE_NO_WINDOW when no
+// window shows the task.
+message TakeScreenshot {
   int32 task_id = 1;
-  string package_name = 2;
-  bytes png = 3;
-  uint32 width = 4;
-  uint32 height = 5;
-  CaptureSize size = 6;
+  ScreenshotSize size = 2;
+  bool scale_only = 3;
+}
+
+// A picture of an app's window, as a PNG.
+message Screenshot {
+  bytes png = 1;
+  uint32 width = 2;
+  uint32 height = 3;
   // The task's size in the guest's pixels.
-  uint32 android_width = 7;
-  uint32 android_height = 8;
-  // Window pixels per guest pixel: how the two spaces map.
-  float scale = 9;
+  uint32 android_width = 4;
+  uint32 android_height = 5;
+  // Window pixels per guest pixel: how the window's pixels and the task's map.
+  float scale = 6;
   // Whether the task showed a secure screen, so the picture is black.
-  bool secure = 10;
+  bool secure = 7;
 }
 
 // Service to the window manager, in a TaskEvent: read the frame the window of `task_id` shows
 // from the task's buffer, and answer with AnswerCaptureFrame naming `capture_id`.
 // With `scale_only`, no frame is read: the answer gives only the scale the window shows the
-// task at, so an agent's input in window pixels maps to the task's without a picture.
+// task at.
 message CaptureFrame {
   int32 task_id = 1;
   uint64 capture_id = 2;
   bool scale_only = 3;
 }
 
-// The window manager's answer to CaptureFrame: the app's content (without the band of a title
-// bar drawn over it) as a PNG in the task's pixels, and the scale its window shows it at; or
-// why there is none. The service answers Done.
+// The window manager's answer to CaptureFrame: the task's whole frame as a PNG in the task's
+// pixels, and the scale its window shows it at; or why there is none. The service answers Done.
 message AnswerCaptureFrame {
   uint64 capture_id = 1;
   bytes png = 2;
@@ -3507,154 +3485,8 @@ message AnswerCaptureFrame {
   // Why the frame could not be read, when it could not.
   string error = 7;
   // The frame is known to hold no secure layer (a FLAG_SECURE window or a secure surface). When
-  // unset the answer has the frame's size and no `png`, and the agent gets a black picture.
+  // unset the answer has the frame's size and no `png`, and the picture is black.
   bool no_secure_layer = 8;
-}
-
-// Service to the window manager, in a TaskEvent: an agent began using the task (`in_use`), or
-// the last agent that used it is done. The window says so while an agent uses it.
-message AgentUse {
-  int32 task_id = 1;
-  bool in_use = 2;
-}
-
-// A point, in the coordinates of an AgentSpace.
-message AgentPoint {
-  float x = 1;
-  float y = 2;
-}
-
-// One finger's path: down at the first point, up at the last.
-message AgentPath {
-  repeated AgentPoint points = 1;
-}
-
-// A finger down at a point and up after `hold_ms` (0 for a tap); a long press holds longer.
-message AgentTap {
-  AgentPoint at = 1;
-  uint32 hold_ms = 2;
-}
-
-// Fingers down together, each along its own path, up together after `duration_ms`. One
-// finger is a drag or a swipe; two moving apart or together are a pinch.
-message AgentFingers {
-  repeated AgentPath paths = 1;
-  uint32 duration_ms = 2;
-}
-
-// Which mouse button.
-enum AgentButton {
-  AGENT_BUTTON_PRIMARY = 0;
-  // A right click.
-  AGENT_BUTTON_SECONDARY = 1;
-  AGENT_BUTTON_TERTIARY = 2;
-}
-
-// The mouse: moved over the app with no button (`click` clear), or a button pressed and
-// released at the point.
-message AgentMouse {
-  AgentPoint at = 1;
-  bool click = 2;
-  AgentButton button = 3;
-}
-
-// The wheel turned with the mouse at a point, in notches: positive `dy` scrolls up, positive
-// `dx` right.
-message AgentWheel {
-  AgentPoint at = 1;
-  float dx = 2;
-  float dy = 3;
-}
-
-// Keys pressed together in order and released in the reverse order: the guest's key codes
-// (android.view.KeyEvent.KEYCODE_*), a modifier first. Back, Home, Enter, arrows, shortcuts.
-message AgentKeys {
-  repeated uint32 key_codes = 1;
-}
-
-// Input an agent sends an app's task, straight to the task through the control channel: the
-// host's pointer, keyboard and focus are not touched, and the window need not be in front. The
-// task is `task_id`, or the app's frontmost task when only `package_name` is set. The service
-// answers Done once the gesture is over; closing the connection before that ends the gesture
-// (fingers lift, keys come up), and so does the owner stopping agents. Refused as CaptureApp
-// is.
-message AgentInput {
-  string package_name = 1;
-  int32 task_id = 2;
-  AgentSpace space = 3;
-  oneof gesture {
-    AgentTap tap = 10;
-    AgentFingers fingers = 11;
-    AgentMouse mouse = 12;
-    AgentWheel wheel = 13;
-    AgentKeys keys = 14;
-    // Typed into the focused editor whole, any script, through the input method's connection.
-    string text = 15;
-  }
-}
-
-// Watches an app's accessibility tree for an agent, as WatchAccessibility does, for an app the
-// owner allowed. A node keeps its stable_id while it and its window live, however the screen
-// changes and in every later watch,
-// so an agent can name a node by its ID. Each AccessibilityAction the agent sends is recorded.
-// The watch ends when the owner stops agents or no longer allows the app. The answer is
-// AgentTreeAnswer, then the trees as WatchAccessibility sends them.
-message AgentWatchTree {
-  string package_name = 1;
-  int32 task_id = 2;
-}
-
-// The answer to AgentWatchTree: the task watched, and how its two coordinate spaces map. Node
-// bounds are in the guest's pixels; times `scale` they are the window's.
-message AgentTreeAnswer {
-  int32 task_id = 1;
-  string package_name = 2;
-  uint32 android_width = 3;
-  uint32 android_height = 4;
-  float scale = 5;
-}
-
-// Opens an app for an agent as LaunchApp does, in its running window when it has one. Refused as
-// CaptureApp is, and recorded.
-message AgentLaunchApp {
-  string package_name = 1;
-}
-
-// Reads what the owner allows agents, and the record of what they did. Answered with
-// AgentAccess.
-message GetAgentAccess {}
-
-// Lets agents use an app (`allowed`), or no longer. Answered with AgentAccess.
-message SetAgentAccess {
-  string package_name = 1;
-  bool allowed = 2;
-}
-
-// Stops every agent at once (`stopped`): open watches end, gestures under way end, and nothing
-// is answered until the owner lets them go on (`stopped` clear). Answered with AgentAccess.
-message StopAgents {
-  bool stopped = 1;
-}
-
-// One thing an agent did, or was refused.
-message AgentRecord {
-  // The local time, as "2026-12-23 14:30:22".
-  string at = 1;
-  string caller = 2;
-  string package_name = 3;
-  int32 task_id = 4;
-  string what = 5;
-  // Why it was refused; empty when it was done.
-  string refused = 6;
-}
-
-// What the owner allows agents, and what they did, oldest first.
-message AgentAccess {
-  repeated string allowed = 1;
-  bool stopped = 2;
-  repeated AgentRecord records = 3;
-  // The tasks agents use now.
-  repeated int32 in_use = 4;
 }
 
 // What went wrong with a request.
@@ -3692,9 +3524,6 @@ enum ErrorCode {
   // The window refused keys pressed in it. The detail says why, such as its key map editor
   // being open.
   ERROR_CODE_KEYS_REFUSED = 12;
-  // An AI agent asked for an app the owner did not let agents use, or the owner stopped every
-  // agent. The detail says which, and how the owner changes it.
-  ERROR_CODE_AGENT_REFUSED = 13;
 }
 
 message Error {
@@ -4369,14 +4198,8 @@ message Request {
     ListGraphicsMemory list_graphics_memory = 842;
     GrowGraphicsTable grow_graphics_table = 843;
     ShrinkGraphicsTable shrink_graphics_table = 844;
-    CaptureApp capture_app = 870;
+    TakeScreenshot take_screenshot = 870;
     AnswerCaptureFrame answer_capture_frame = 871;
-    AgentInput agent_input = 872;
-    AgentWatchTree agent_watch_tree = 873;
-    GetAgentAccess get_agent_access = 874;
-    SetAgentAccess set_agent_access = 875;
-    StopAgents stop_agents = 876;
-    AgentLaunchApp agent_launch_app = 877;
   }
 }
 
@@ -4423,9 +4246,7 @@ message Response {
     KeysPressed keys_pressed = 767;
     GraphicsMemoryGrowth graphics_memory_growth = 840;
     GraphicsMemoryPieces graphics_memory_pieces = 841;
-    AppCapture app_capture = 870;
-    AgentTreeAnswer agent_tree_answer = 871;
-    AgentAccess agent_access = 872;
+    Screenshot screenshot = 870;
   }
 }
 

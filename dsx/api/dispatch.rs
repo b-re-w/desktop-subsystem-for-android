@@ -148,8 +148,8 @@ pub trait UserGuest: Send + Sync {
     fn pointer(&self, event: &PointerEvent) -> Result<(), TaskRequestError>;
     /// Passes a key pressed or released in a task's window to this guest.
     fn key(&self, event: &KeyEvent) -> Result<(), TaskRequestError>;
-    /// Asks the window manager for the frame task `task_id`'s window shows, for an AI agent's
-    /// picture (`scale_only`: only the scale the window shows it at); it answers with
+    /// Asks the window manager for the frame task `task_id`'s window shows, for a picture
+    /// of the app (`scale_only`: only the scale the window shows it at); it answers with
     /// AnswerCaptureFrame naming `capture_id`. False when the guest has no such task.
     fn capture_frame(
         &self,
@@ -159,15 +159,11 @@ pub trait UserGuest: Send + Sync {
     ) -> Result<bool, TaskRequestError> {
         let _ = (task_id, capture_id, scale_only);
         Err(TaskRequestError::Failed(format!(
-            "this {} does not show its windows to AI agents",
+            "this {} gives no pictures of its windows",
             Self::Subsystem::IDENTITY.guest
         )))
     }
-    /// Tells the window manager an AI agent began using task `task_id` (`in_use`), or the
-    /// last one is done, so its window says so.
-    fn agent_use(&self, task_id: i32, in_use: bool) {
-        let _ = (task_id, in_use);
-    }
+
     /// Passes text composed or committed in a task's window to this guest.
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError>;
     /// Passes the mouse of a task that holds pointer capture, or the end of the capture, to
@@ -937,8 +933,8 @@ pub struct ApiService<U: ?Sized + UserGuest + 'static> {
     graphics: Mutex<HashMap<String, GraphicsState>>,
     /// Each save of settings, which the watches of the status pass on.
     settings_saves: Arc<SettingsSaves>,
-    /// What AI agents use now, and the pictures they wait for.
-    agents: crate::agent_use::Agents,
+    /// The pictures of apps that wait for the window manager.
+    captures: crate::screenshots::Captures,
 }
 
 /// The saves of settings through this service, for the watches of the status: how many there
@@ -961,9 +957,6 @@ impl SettingsSaves {
         self.count.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
-
-/// Whether an action on a task's tree may go to the guest, or why not.
-type ActionGate<'a> = dyn Fn(&ActionRequest) -> Result<(), String> + 'a;
 
 impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
     pub fn new(guests: Arc<dyn UserGuests<U>>, build: &str) -> ApiService<U> {
@@ -990,13 +983,13 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             touch_gestures: Mutex::new(HashMap::new()),
             graphics: Mutex::new(HashMap::new()),
             settings_saves: Arc::new(SettingsSaves::default()),
-            agents: crate::agent_use::Agents::default(),
+            captures: crate::screenshots::Captures::default(),
         }
     }
 
-    /// What AI agents use now, and the pictures they wait for.
-    pub(crate) fn agents(&self) -> &crate::agent_use::Agents {
-        &self.agents
+    /// The pictures of apps that wait for the window manager.
+    pub(crate) fn captures(&self) -> &crate::screenshots::Captures {
+        &self.captures
     }
 
     /// Hands the requests only `guest`'s kind of guest answers, and its part of the settings,
@@ -1287,31 +1280,19 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             }
             if let Some(request::Body::WatchAccessibility(watch)) = &request.body {
                 let target = AccessibilityTarget::of(watch.task_id, watch.widget_id);
-                return self.watch_accessibility(connection, &peer, request.id, target, None);
+                return self.watch_accessibility(connection, &peer, request.id, target);
             }
-            // An AI agent's use of an app: each checks what the owner allows first.
-            if let Some(request::Body::AgentWatchTree(watch)) = &request.body {
-                return self.agent_watch_tree(connection, &peer, request.id, watch);
-            }
-            let agent_answer = match &request.body {
-                Some(body @ request::Body::GetAgentAccess(_))
-                | Some(body @ request::Body::SetAgentAccess(_))
-                | Some(body @ request::Body::StopAgents(_)) => {
-                    Some(self.serve_agent_access(&peer, body))
-                }
-                Some(request::Body::CaptureApp(capture)) => Some(self.capture_app(&peer, capture)),
-                Some(request::Body::AgentLaunchApp(launch)) => {
-                    Some(self.agent_launch_app(&peer, launch))
-                }
-                Some(request::Body::AgentInput(input)) => {
-                    Some(self.agent_input(&mut *connection, &peer, input))
+            // A picture of an app's window, and the window manager's part of it.
+            let screenshot = match &request.body {
+                Some(request::Body::TakeScreenshot(take)) => {
+                    Some(self.take_screenshot(&peer, take))
                 }
                 Some(request::Body::AnswerCaptureFrame(answer)) => {
                     Some(self.answer_capture_frame(&peer, answer.clone()))
                 }
                 _ => None,
             };
-            if let Some(body) = agent_answer {
+            if let Some(body) = screenshot {
                 let response = Response {
                     id: request.id,
                     body: Some(body),
@@ -1422,14 +1403,12 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             |out| {
                 pass_on(&events, |event| {
                     // Only a window manager shows windows to press keys in, to open for an
-                    // app that was opened, to read an agent's picture from or to mark as in
-                    // an agent's use.
+                    // app that was opened, or to read a picture from.
                     if matches!(
                         event,
                         GuestTaskEvent::WindowKeys(_)
                             | GuestTaskEvent::Launched { .. }
                             | GuestTaskEvent::CaptureFrame { .. }
-                            | GuestTaskEvent::AgentUse { .. }
                     ) && !window_manager
                     {
                         return true;
@@ -1463,16 +1442,12 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
     /// say whether a screen reader listens (AccessibilityListening); one that sends anything
     /// else is disconnected. A desktop widget's tree (`target` a widget) is watched the same
     /// way.
-    ///
-    /// For an AI agent (`agent`): the answer it gets instead of Done, and the check each of its
-    /// actions passes first (an action refused is answered as failed and not sent).
-    pub(crate) fn watch_accessibility(
+    fn watch_accessibility(
         &self,
         mut connection: Box<dyn Connection>,
         peer: &Peer,
         id: u64,
         target: AccessibilityTarget,
-        agent: Option<(response::Body, &ActionGate)>,
     ) {
         let watch = match self.guests.guest(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
@@ -1508,13 +1483,9 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 return;
             }
         };
-        let (first, gate) = match agent {
-            Some((first, gate)) => (first, Some(gate)),
-            None => (response::Body::Done(types::Done {}), None),
-        };
         let answer = Response {
             id,
-            body: Some(first),
+            body: Some(response::Body::Done(types::Done {})),
         };
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
@@ -1563,13 +1534,6 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                     }
                 };
                 let request_id = action.request_id;
-                if let Some(Err(why)) = gate.map(|gate| gate(&action)) {
-                    let result = ActionResult {
-                        request_id,
-                        outcome: Err(why),
-                    };
-                    return out.send(Body::AccessibilityActionResult(result.to_host_api()));
-                }
                 let sent = match target {
                     AccessibilityTarget::Task(task_id) => {
                         android.accessibility_action(task_id, &action)

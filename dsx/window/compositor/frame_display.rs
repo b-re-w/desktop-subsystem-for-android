@@ -4,7 +4,7 @@
 //! known to hold no secure layer goes to that display with [`NO_SECURE_LAYER`] added, any
 //! other frame to the plain one, so the word travels with the frame and nothing beside it can
 //! come too early or too late. The window shows both alike; a picture of the window that is
-//! not its user's own (an AI agent's) is black unless the word is there.
+//! not taken from its own menu is black unless the word is there.
 //!
 //! A texture, a surface or a GPU image a window's frames go into never holds frames of both
 //! kinds: a window whose word changes gets new ones. What a texture says is so true of

@@ -467,7 +467,7 @@ impl State {
             WindowChange::Capture {
                 task_id,
                 capture_id,
-            } => self.agent_capture(*task_id, *capture_id),
+            } => self.capture(*task_id, *capture_id),
             WindowChange::Keys {
                 task_id,
                 key_codes,

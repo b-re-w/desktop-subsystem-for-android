@@ -249,9 +249,6 @@ pub fn event_to_wire<A: GuestApp>(event: TaskEventOf<A>) -> types::TaskEvent {
             capture_id,
             scale_only,
         }),
-        GuestTaskEvent::AgentUse { task_id, in_use } => {
-            Event::AgentUse(types::AgentUse { task_id, in_use })
-        }
     };
     types::TaskEvent { body: Some(body) }
 }
@@ -305,10 +302,6 @@ pub fn event_from_wire<A: GuestApp>(event: types::TaskEvent) -> Option<TaskEvent
             capture_id: capture.capture_id,
             scale_only: capture.scale_only,
         },
-        Event::AgentUse(agent) => GuestTaskEvent::AgentUse {
-            task_id: agent.task_id,
-            in_use: agent.in_use,
-        },
     })
 }
 
@@ -337,8 +330,7 @@ pub fn tasks_to_wire<A: GuestApp>(events: Vec<TaskEventOf<A>>) -> types::Tasks {
             | GuestTaskEvent::PointerCapture { .. }
             | GuestTaskEvent::WindowKeys(_)
             | GuestTaskEvent::Launched { .. }
-            | GuestTaskEvent::CaptureFrame { .. }
-            | GuestTaskEvent::AgentUse { .. } => {}
+            | GuestTaskEvent::CaptureFrame { .. } => {}
         }
     }
     tasks

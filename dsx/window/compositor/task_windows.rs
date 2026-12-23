@@ -28,7 +28,6 @@ use super::window_sizing::{
     density_for_dpi, rescale, scale_between, to_task_length, to_window_rect, to_window_size, Scale,
     ScalingMode, WindowSizing, SETTLE,
 };
-use dsx_base::ui_language::UiLanguage;
 
 use crate::app_windows::{
     below_title_bar_packages, desktop_caption_packages, full_screen_place, keep_focus_packages,
@@ -114,8 +113,8 @@ pub enum WindowChange {
         down: bool,
         press_id: u64,
     },
-    /// Read the frame the window shows, for an AI agent's picture of the app, and answer
-    /// naming `capture_id` ([`crate::agent_use::FrameCapture`]). The window is not activated,
+    /// Read the frame the window shows, for a picture of the app, and answer
+    /// naming `capture_id` ([`crate::screenshot::FrameCapture`]). The window is not activated,
     /// shown or moved.
     Capture { task_id: i32, capture_id: u64 },
     /// The tone the app asked its status bar's icons to take, which the window's caption
@@ -660,10 +659,6 @@ pub struct TaskWindows<A, P> {
     /// The answers to presses of the subsystem's key command for a task that has no window,
     /// until the window manager takes them ([`TaskWindows::take_key_answers`]).
     key_answers: Vec<TaskRequest>,
-    /// The tasks an AI agent uses now: their windows' titles say so.
-    agent_uses: BTreeSet<i32>,
-    /// The language of the words this puts in a title.
-    language: fn() -> UiLanguage,
     /// The app overlay windows the guest reported. They are kept apart from the tasks: none
     /// of what the host asks of a task (a size, a density, a title bar, an end) is ever asked
     /// of an overlay, whose app alone moves, sizes and removes it. The one thing asked of an
@@ -759,8 +754,6 @@ impl<A: HostedApp, P> Default for TaskWindows<A, P> {
             bands: BTreeMap::new(),
             notes: Vec::new(),
             key_answers: Vec::new(),
-            agent_uses: BTreeSet::new(),
-            language: UiLanguage::default,
             overlays: BTreeMap::new(),
             frame_requests: FrameRequests::default(),
             drawn: None,
@@ -1445,30 +1438,7 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
         let mut changes = self.apply_event(event);
         // A task of an app that draws its overlays at its own density may have taken another.
         changes.extend(self.redraw_overlays());
-        self.mark_agent_use(&mut changes);
         self.track_frames(&changes)
-    }
-
-    /// The title of each window an AI agent uses says so, whatever change gives it.
-    fn mark_agent_use(&self, changes: &mut [WindowChange]) {
-        for change in changes.iter_mut() {
-            match change {
-                WindowChange::Open { task_id, title, .. }
-                | WindowChange::Retitle { task_id, title }
-                    if self.agent_uses.contains(task_id) =>
-                {
-                    let mark = dsx_base::ui_text::caption::agent_mark((self.language)());
-                    *title = crate::agent_use::marked_title(title, true, mark);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    /// Has the words this puts in a title read in the language `language` gives, asked as each
-    /// title is made, so they follow a change of the desktop's. English until then.
-    pub fn speak(&mut self, language: fn() -> UiLanguage) {
-        self.language = language;
     }
 
     /// Where the platform reports each frame that reaches a window
@@ -1711,7 +1681,6 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
                 changes
             }
             TaskEvent::Removed { task_id } => {
-                self.agent_uses.remove(task_id);
                 // A window its app closed opens again at the size it closed at, as one the
                 // user closed does.
                 self.note_closed(*task_id);
@@ -1819,12 +1788,13 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
                 capture_id,
                 scale_only: true,
             } if self.has_window(*task_id) => {
-                self.key_answers
-                    .push(TaskRequest::AnswerCapture(crate::agent_use::FrameCapture {
+                self.key_answers.push(TaskRequest::AnswerCapture(
+                    crate::screenshot::FrameCapture {
                         capture_id: *capture_id,
                         scale: self.scale(*task_id),
-                        ..crate::agent_use::FrameCapture::default()
-                    }));
+                        ..crate::screenshot::FrameCapture::default()
+                    },
+                ));
                 Vec::new()
             }
             TaskEvent::CaptureFrame {
@@ -1838,28 +1808,9 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
             // No window shows the task: the picture is answered so at once.
             TaskEvent::CaptureFrame { capture_id, .. } => {
                 self.key_answers.push(TaskRequest::AnswerCapture(
-                    crate::agent_use::FrameCapture::no_window(*capture_id),
+                    crate::screenshot::FrameCapture::no_window(*capture_id),
                 ));
                 Vec::new()
-            }
-            // Kept for a window that opens later (its title says so as it opens); the title of
-            // one that is open changes now.
-            TaskEvent::AgentUse { task_id, in_use } => {
-                let changed = if *in_use {
-                    self.agent_uses.insert(*task_id)
-                } else {
-                    self.agent_uses.remove(task_id)
-                };
-                match self.tasks.get(task_id) {
-                    Some(task) if changed && self.has_window(*task_id) => {
-                        // Marked, when in use, by [`Self::mark_agent_use`].
-                        vec![WindowChange::Retitle {
-                            task_id: *task_id,
-                            title: window_title(task),
-                        }]
-                    }
-                    _ => Vec::new(),
-                }
             }
             // No window takes them: a press is answered so at once.
             TaskEvent::WindowKeys(keys) => {
