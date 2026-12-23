@@ -227,6 +227,7 @@ fn fr28_the_settings_report_the_connection_dns_and_listening_ports_and_say_when_
     use dsa_protocol::host_api::types::HostConnectionKind;
     let (listener, connector) = local::pair();
     let androids = Arc::new(FakeAndroids::default());
+    androids.guest("alice").unwrap();
     let alices = androids.of("alice").unwrap();
     alices.set_network(on_the_hosts_network());
     // No network service of the platform's: the apps are on the host's own network.

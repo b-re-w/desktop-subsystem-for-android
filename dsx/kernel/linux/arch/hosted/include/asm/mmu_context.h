@@ -4,6 +4,8 @@
 
 #include <linux/mm_types.h>
 
+#include <asm/report.h>
+
 struct task_struct;
 
 /*
@@ -44,6 +46,7 @@ static inline int arch_dup_mmap(struct mm_struct *oldmm, struct mm_struct *mm)
 
 static inline void arch_exit_mmap(struct mm_struct *mm)
 {
+	hosted_small_ending(mm);
 }
 
 /* The task leaves `mm`, as it ends or runs another program: its own host pages go. */

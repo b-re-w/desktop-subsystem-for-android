@@ -43,6 +43,7 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 use dsa_host_core::boot_signs::BootSigns;
+use dsa_host_core::graphics_memory::{data_window, DataWindow};
 use dsa_host_core::host_keys::Secret;
 use dsa_host_core::host_virtualization::HostVirtualization;
 use dsa_host_core::kernel_launch::{KernelLink, KernelOffers, KernelOrders, KernelStart};
@@ -52,13 +53,14 @@ use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall, MemoryResizer
 use dsa_host_core::start_failure::{cannot_run_programs, FailureSide};
 use dsa_host_core::vsock_ports::device;
 use dsa_protocol::auth::BootSecret;
+use dsx_memory::host_facts::HostFacts;
 use dsx_process::contain::{Contained, Container, Reachable};
 use dsx_process::hypervisor::Unusable;
 use dsx_process::sign::Signing;
 use windows_sys::Win32::System::Pipes::CreatePipe;
 
 use crate::console_log::{boot_header, ConsoleFile, ConsoleLog, BOOT_WORDS};
-use crate::guest_address::{passing_listener, pipe_name, GuestAddress, KERNEL_CONTAINER};
+use crate::guest_address::{kernel_container, passing_listener, pipe_name, GuestAddress};
 use crate::guest_listener::GuestSlot;
 use crate::guid::Guid;
 use crate::host_config::KernelProcess;
@@ -167,6 +169,9 @@ pub struct KernelLauncher {
     data_disk_key: Option<DataDiskKey>,
     /// The user's folders their Android may show: none, and it shows none.
     shares: Option<Arc<KernelShares>>,
+    /// The graphics memory the guest may lend the renderer, with the cap the settings put on it:
+    /// none, and it lends none.
+    graphics: Option<DataWindow>,
     /// `dsa-kernel.exe`.
     program: PathBuf,
     /// `dsa-process.exe`, the program of each of Android's processes.
@@ -292,11 +297,14 @@ fn new_id() -> Result<Guid, String> {
 }
 
 /// The programs of the host the guest connects to, each with the pipe it listens on and what it
-/// may do with the memory its connections make.
-fn links(id: Guid, by_service: bool) -> Vec<KernelLink> {
+/// may do with the memory its connections make. Without `graphics_memory` the guest has no
+/// graphics memory to lend: its kernel refuses that device, and apps' host-visible memory is
+/// copied through the graphics stream.
+fn links(id: Guid, by_service: bool, graphics_memory: bool) -> Vec<KernelLink> {
     (SERVICE_DEVICES.map(|device| (device, by_service)))
         .into_iter()
         .chain(USER_DEVICES.map(|device| (device, false)))
+        .filter(|(device, _)| graphics_memory || *device != device::GRAPHICS_MEMORY)
         .map(|(device, by_service)| KernelLink {
             device,
             place: crate::pipe::pipe_path(&pipe_name(id, device)),
@@ -307,6 +315,14 @@ fn links(id: Guid, by_service: bool) -> Vec<KernelLink> {
                 .map(|(_, access)| *access),
         })
         .collect()
+}
+
+/// The graphics memory a guest may lend the renderer for a setting of `mb` MiB, on this computer.
+fn graphics_window(mb: Option<u64>) -> Option<DataWindow> {
+    let host_bytes = crate::power::ComputerFacts
+        .physical_memory_kb()
+        .map_or(0, |kb| kb.saturating_mul(1024));
+    data_window(mb, host_bytes)
 }
 
 /// The kernel program's arguments for one start.
@@ -320,6 +336,7 @@ fn arguments(
     shares: bool,
     by_service: bool,
     data_disk: bool,
+    graphics_memory: bool,
 ) -> Vec<String> {
     // The devices the kernel's process uses itself, under the names the user knows.
     let identity = dsa_host_core::IDENTITY;
@@ -359,7 +376,7 @@ fn arguments(
             place: crate::pipe::pipe_path(&pipe_name(id, SHARES)),
             by_service,
         }),
-        links: &links(id, by_service),
+        links: &links(id, by_service, graphics_memory),
         names: &names,
         data_disk,
     })
@@ -385,6 +402,7 @@ impl KernelLauncher {
             prerequisite: None,
             data_disk_key: None,
             shares: None,
+            graphics: graphics_window(None),
             program: process.program.clone(),
             guest_program: process.guest_program(),
             console,
@@ -417,6 +435,13 @@ impl KernelLauncher {
     /// Has the data disk's key come from `key` at each start that names that disk.
     pub fn with_data_disk_key(mut self, key: DataDiskKey) -> KernelLauncher {
         self.data_disk_key = Some(key);
+        self
+    }
+
+    /// Has the guest lend the renderer at most `mb` MiB of graphics memory: no cap when `None`,
+    /// and none at all when 0.
+    pub fn with_graphics_cap(mut self, mb: Option<u64>) -> KernelLauncher {
+        self.graphics = graphics_window(mb);
         self
     }
 
@@ -512,9 +537,10 @@ impl KernelLauncher {
             self.shares.is_some(),
             by_service,
             data_disk_key.is_some(),
+            self.graphics.is_some(),
         );
 
-        let mut admitted = Admitted::open(KERNEL_CONTAINER, &self.user)?;
+        let mut admitted = Admitted::open(&kernel_container(&self.user), &self.user)?;
         // Each folder once: what is let in is taken back as often.
         let mut programs: Vec<&Path> = [
             self.program.parent(),
@@ -766,8 +792,10 @@ impl GuestLauncher for KernelLauncher {
         None
     }
 
-    fn fixed_graphics_memory(&self) -> Option<dsa_host_core::graphics_memory::DataWindow> {
-        None
+    /// What the renderer is told the settings' cap from: it hands out what the guest lends, and
+    /// keeps to the cap itself.
+    fn fixed_graphics_memory(&self) -> Option<DataWindow> {
+        self.graphics
     }
 
     /// A start gives the kernel everything it was to have, or fails: no device of a virtual
@@ -815,7 +843,7 @@ mod tests {
     #[test]
     fn pr7_the_renderer_and_the_window_manager_take_their_links_memory() {
         let id = new_id().unwrap();
-        let links = links(id, true);
+        let links = links(id, true, true);
         for (device, access) in [(device::GRAPHICS_MEMORY, "write"), (device::PRINT, "read")] {
             let pipe = crate::pipe::pipe_path(&pipe_name(id, device));
             let link = links.iter().find(|link| link.device == device).unwrap();
@@ -828,6 +856,45 @@ mod tests {
         }
         let lent = links.iter().filter(|link| link.memory.is_some());
         assert_eq!(lent.count(), 2, "no other program takes memory");
+    }
+
+    fn launcher(mb: Option<u64>) -> KernelLauncher {
+        KernelLauncher::new(
+            "test",
+            "S-1-5-21-1-2-3-1001",
+            &KernelProcess {
+                program: "dsa-kernel.exe".into(),
+            },
+            ConsoleFile {
+                path: "console.log".into(),
+                user_folder: None,
+            },
+            "boots".into(),
+            Box::new(|| Err("nothing starts".into())),
+            Box::new(|_| String::new()),
+        )
+        .with_graphics_cap(mb)
+    }
+
+    /// The renderer learns the cap from what the launcher answers, and a setting of 0 leaves the
+    /// guest without the link its graphics memory goes over.
+    #[test]
+    fn pr7_the_configured_cap_on_graphics_memory_reaches_the_renderer() {
+        let cap = |mb| launcher(mb).fixed_graphics_memory().map(|it| it.cap_bytes);
+        assert_eq!(cap(Some(512)), Some(Some(512 << 20)));
+        assert_eq!(cap(None), Some(None), "no cap but the computer's memory");
+        assert_eq!(cap(Some(0)), None);
+
+        let id = new_id().unwrap();
+        let lends = |mb| {
+            let graphics = launcher(mb).graphics.is_some();
+            let links = links(id, true, graphics);
+            let devices: Vec<_> = links.iter().map(|link| link.device).collect();
+            assert!(devices.contains(&device::GRAPHICS), "Android still draws");
+            devices.contains(&device::GRAPHICS_MEMORY)
+        };
+        assert!(lends(None) && lends(Some(512)));
+        assert!(!lends(Some(0)));
     }
 
     #[test]

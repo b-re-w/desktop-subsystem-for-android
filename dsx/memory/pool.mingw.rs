@@ -706,6 +706,18 @@ impl Section {
         Ok(gone)
     }
 
+    /// Drops what is in the `len` bytes from `at`, and keeps every piece.
+    pub(crate) fn empty(&self, at: u64, len: u64) -> Result<()> {
+        let Some(ready) = &self.ready else {
+            return Ok(());
+        };
+        self.each_part(at, len, |part, at, len| match is_ready(ready, part) {
+            true => self.empty_part(at, len),
+            // What was never committed holds nothing.
+            false => Ok(()),
+        })
+    }
+
     /// Drops what is in `len` bytes from `at`, inside one committed piece.
     fn empty_part(&self, at: u64, len: u64) -> Result<()> {
         // A view of a piece is a range of its own, so this costs the same wherever it is.

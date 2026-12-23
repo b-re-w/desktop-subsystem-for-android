@@ -669,6 +669,9 @@ value host_clock u64
 /// device_called says what the call returned: a negative error number, that of EINTR when
 /// guest_take ended the wait. Only where some calls pass (passes).
 call futex_start(thread: u64, number: u64, arguments: words, place: u64, until: words) -> i64
+/// The process of address space `space`, which no thread was opened in yet, begins registered with
+/// the commands of membarrier() in `barriers` (bit n is command 1 << n), as its maker is.
+call space_barriers(space: u64, barriers: u64)
 /// The kernel's memory from byte `at`, `length` bytes of whole pieces of HOSTED_SHARE_PIECE,
 /// is not what it was any more: a program of the host that was given it keeps what is there,
 /// and nothing of the kernel's goes there again. The host has new memory there, zeros, once the
@@ -733,6 +736,3 @@ value page_owners_there there
 call page_owners_ready(at: u64) -> u64
 call page_owners_leave(at: u64, length: u64) -> u64
 call page_owners_free(at: u64, length: u64)
-/// The process of address space `space`, which no thread was opened in yet, begins registered with
-/// the commands of membarrier() in `barriers` (bit n is command 1 << n), as its maker is.
-call space_barriers(space: u64, barriers: u64)

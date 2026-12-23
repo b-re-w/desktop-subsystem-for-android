@@ -5,14 +5,51 @@
  * The allocator keeps some free pages for each processor, so that the next allocation there takes
  * no lock. They are on none of the lists that free memory is reported from, so the host has its
  * memory behind them for as long as nothing on that processor needs them.
+ *
+ * Nothing in the allocator takes them from a processor at rest: it lowers what a processor may keep
+ * to four refills at the least, 252 pages, and each keeps those for good. So that floor is lower
+ * here, for a refill of half the size.
  */
 
 #include <linux/cpumask.h>
 #include <linux/gfp.h>
+#include <linux/memory_hotplug.h>
 #include <linux/mm.h>
 #include <linux/mmzone.h>
 
 #include <asm/report.h>
+
+/* The most pages that one refill brings, and that a processor keeps. */
+#define REFILL	31
+#define KEPT	(2 * REFILL)
+
+/*
+ * The allocator works both numbers out again when a processor comes, or when a program sets how much
+ * memory is to stay free, as Android does while it starts. A round of reports calls this, so the
+ * numbers are these again soon after.
+ */
+void hosted_lists_bound(void)
+{
+	struct zone *zone;
+	int cpu;
+
+	/* Who takes memory away has the lists turned off meanwhile. */
+	get_online_mems();
+	for_each_populated_zone(zone) {
+		if (zone->pageset_batch <= REFILL && zone->pageset_high_max <= KEPT)
+			continue;
+		zone->pageset_batch = min(zone->pageset_batch, REFILL);
+		zone->pageset_high_min = zone->pageset_high_max = 2 * zone->pageset_batch;
+		for_each_possible_cpu(cpu) {
+			struct per_cpu_pages *own = per_cpu_ptr(zone->per_cpu_pageset, cpu);
+
+			WRITE_ONCE(own->batch, zone->pageset_batch);
+			WRITE_ONCE(own->high_min, zone->pageset_high_min);
+			WRITE_ONCE(own->high_max, zone->pageset_high_max);
+		}
+	}
+	put_online_mems();
+}
 
 /* How many pages the processors keep, and in `refill` how many one refill for each brings. */
 static unsigned long lists_hold(unsigned long *refill)
@@ -34,7 +71,7 @@ static unsigned long lists_hold(unsigned long *refill)
 }
 
 /*
- * Called as a round of reports ends. What goes back here makes blocks that the next round reports.
+ * Called once a round of reports is over. What goes back here makes blocks that the next round reports.
  *
  * It is only done for more than what one refill for each processor brings. A page freed by a
  * processor at rest would otherwise be followed by a round, the round by a refill of its list, and

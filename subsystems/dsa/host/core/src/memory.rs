@@ -938,6 +938,7 @@ pub fn snapshot_json(memory: &MemorySnapshot) -> serde_json::Value {
             "working_set_kb": p.working_set_kb,
             "private_kb": p.private_kb,
             "private_working_set_kb": p.private_working_set_kb,
+            "on_memory_page": p.role.on_memory_page(),
         })).collect::<Vec<_>>(),
         "breakdown": breakdown::json(&memory.breakdown),
     })
