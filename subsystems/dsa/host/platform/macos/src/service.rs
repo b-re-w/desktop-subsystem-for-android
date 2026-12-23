@@ -678,10 +678,11 @@ fn create_kernel_android(
             .ok_or_else(dsa_host_core::start_failure::no_initrd)?;
         let dir = initrd.parent().map(Path::to_path_buf).unwrap_or_default();
         // The guest sees this Mac's memory and processors as its own: the kernel takes pages
-        // from the Mac only as Android uses them, so all of it is offered.
+        // from the Mac only as Android uses them, so all of it is offered unless the user set a
+        // limit.
         let memory_kb =
             dsx_memory::host_facts::HostFacts::physical_memory_kb(&MacFacts).unwrap_or(0);
-        let memory_mb = u32::try_from(memory_kb / 1024).unwrap_or(u32::MAX);
+        let memory_mb = dsa_host_core::kernel_launch::user_memory_mb(&*settings, &owner, memory_kb);
         let cmdline = with_display_size(&image.cmdline, display_or_smallest(None));
         let cmdline = with_display_density(
             &cmdline,

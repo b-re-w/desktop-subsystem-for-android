@@ -615,6 +615,8 @@
 /* Where in this file the thirty-ninth check is, for what it says when it fails there. */
 #define DATA_STEP	movl	$__LINE__, data_step(%rip)
 #define DATA_KEPT_AT	5000
+/* The most memory a kernel is given that runs this program. */
+#define MOST_GIVEN	(8 << 30)
 #define NUMBERS		(80 * PAGE)
 /* The faults that touching each page of them may take: the pages around one come with it. */
 #define MOST_NUMBERS_FAULTS	(NUMBERS / PAGE / 4)
@@ -3406,6 +3408,12 @@ probed_fault_after:
 	subq	%rax, %r14
 	cmpq	$(2 << 20), %r14
 	jg	data_failed
+	/* All the memory there is, is what the kernel was given, not what the host has. */
+	movl	usage + 104(%rip), %eax		/* mem_unit */
+	imulq	usage + 32(%rip), %rax		/* totalram */
+	movabsq	$MOST_GIVEN, %rcx
+	cmpq	%rcx, %rax
+	ja	data_failed
 	movl	$TEXT_SIZE, %r15d
 	leaq	plain(%rip), %rsi
 	movl	$8, %edx

@@ -6614,6 +6614,14 @@ checks_38:
 	mov	x9, #(2 << 20)
 	cmp	x24, x9
 	b.gt	data_failed
+	/* All the memory there is, is what the kernel was given, not what the host has. */
+	addr	x9, usage
+	ldr	x0, [x9, #32]		/* totalram */
+	ldr	w10, [x9, #104]		/* mem_unit */
+	mul	x0, x0, x10
+	mov	x9, #(8 << 30)		/* the most a kernel is given that runs this program */
+	cmp	x0, x9
+	b.hi	data_failed
 	mov	x25, #TEXT_SIZE
 	addr	x1, plain
 	mov	x2, #8
