@@ -1402,9 +1402,8 @@ impl GivenBack {
     pub fn from_control(p: &control::GuestMemoryPressure) -> GivenBack {
         use control::MemoryReportReason as Reason;
         let mut given = GivenBack::default();
-        match Reason::try_from(p.reason) {
-            Ok(Reason::AppExit) => given.app_exit_kb = p.given_back_kb,
-            _ => {}
+        if let Ok(Reason::AppExit) = Reason::try_from(p.reason) {
+            given.app_exit_kb = p.given_back_kb;
         }
         given
     }
