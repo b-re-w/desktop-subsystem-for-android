@@ -97,14 +97,31 @@ link() {
 }
 # lift <program>: the program's arm64 code as LLVM's text, which every way of translating it begins
 # from, so that they differ in nothing but what is added to it.
+#
+# Its blocks get names first. LLVM's reader of its own text (16 to 18) mixes up blocks that only have
+# a number where an address of one stands before the function it is in: they all become one block.
+# elfconv's tables of jump targets are such addresses, and a jump to a target that is not in them
+# goes through the whole program's list instead and never returns.
 lift() {
   [ -s "$work/$1.ll" ] && return
   cd "$work/elfconv"
   ./bin/elflift --arch aarch64 --bc_out "$work/$1.lifted" --target_elf "$out/$1.arm64" \
     --bitcode_path ./bitcode --target_arch "$(uname -p)" \
     --float_exception 0 --norm_mode 1 --fork_emulation 0
-  llvm-dis-16 "$work/$1.lifted" -o "$work/$1.new.ll"
+  opt-16 -passes=instnamer -S "$work/$1.lifted" -o "$work/$1.new.ll"
+  same_targets "$work/$1.new.ll" "$work/$1.new.ll"
   mv "$work/$1.new.ll" "$work/$1.ll"
+}
+# same_targets <before> <after>: fails when the second one, read back, has other jump targets than the
+# first one has as text.
+same_targets() {
+  llvm-as-16 "$2" -o "$work/read.bc"
+  llvm-dis-16 "$work/read.bc" -o "$work/read.ll"
+  grep blockaddress "$1" > "$work/targets.txt"
+  if ! grep blockaddress "$work/read.ll" | cmp - "$work/targets.txt"; then
+    echo "error: the jump targets of $2 are not the same when it is read back" >&2
+    return 1
+  fi
 }
 # Calls through a pointer go to calls.c instead of elfconv's search.
 direct=-Wl,--wrap=__remill_function_call
@@ -117,6 +134,7 @@ translate_checked() {
   lift "$1"
   python3 "$here/table_check.py" "$work/$1.ll" "$work/$1.checked.ll" > "$out/$1.checked.txt"
   cat "$out/$1.checked.txt"
+  same_targets "$work/$1.ll" "$work/$1.checked.ll"
   link "$out/$1.checked.wasm" "$1" "$work/$1.checked.ll" "$work/table.o"
   link "$out/$1.checked-direct.wasm" "$1" "$work/$1.checked.ll" "$work/table.o" "$work/calls.o" "$direct"
 }

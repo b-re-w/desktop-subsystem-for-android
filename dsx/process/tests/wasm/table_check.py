@@ -21,10 +21,9 @@ LOOKUP = """
 @dsx_table = external global [1024 x { i64, i32, i32 }], align 16
 declare void @dsx_table_miss(i64)
 
-; The translated code has paths that no run takes on which an address has no value: elfconv enters a
-; function at its jump targets in one place, where some registers are not known. A load there does no
-; harm, but a branch on such an address lets the compiler drop the path, and with it every jump
-; target. `freeze` gives the address some value.
+; An address may have no value on a path that no run takes. A load there does no harm, but the check
+; branches on it, and a branch on no value lets the compiler drop the path. `freeze` gives it some
+; value, so that the check is all that differs.
 define internal ptr @dsx_lookup(ptr %memory, i64 %given) alwaysinline {
   %address = freeze i64 %given
   %page = lshr i64 %address, 12
