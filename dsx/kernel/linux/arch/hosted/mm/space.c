@@ -354,38 +354,44 @@ void hosted_space_sync(struct mm_struct *mm, unsigned long start, unsigned long 
 			next = pud_addr_end(address, end);
 			if (!pud_none(*pud)) {
 				pmd_t *pmd = pmd_offset(pud, address);
+				pte_t *first = NULL;
+				pmd_t table;
 
 				next = pmd_addr_end(address, end);
-				if (pmd_leaf(*pmd)) {
+				spin_lock(&mm->context.lock);
+				/*
+				 * Read once: the table goes when it is empty, or is there instead of
+				 * a huge page, while this looks. One that went meanwhile can be read
+				 * until pte_unmap(), and all its pages are absent.
+				 */
+				table = pmdp_get_lockless(pmd);
+				if (pmd_leaf(table)) {
 					/* A huge page: its pages in a row, as one entry says. */
-					pte_t huge;
+					pte_t huge = hosted_huge_pte(table, address);
 
-					spin_lock(&mm->context.lock);
-					huge = hosted_huge_pte(pmdp_get(pmd), address);
 					for (; address < next; address += PAGE_SIZE) {
 						run_page(&run, address, huge);
 						huge = __pte(pte_val(huge) + PAGE_SIZE);
 					}
-					if (run.access)
-						run_end(&run);
-					spin_unlock(&mm->context.lock);
-					continue;
-				}
-				if (!pmd_none(*pmd)) {
-					pte_t *pte = pte_offset_kernel(pmd, address);
+				} else if (!pmd_none(table) &&
+					   (first = pte_offset_map(pmd, address))) {
+					pte_t *pte = first;
 
-					spin_lock(&mm->context.lock);
 					for (; address < next; address += PAGE_SIZE, pte++)
 						run_page(&run, address, ptep_get(pte));
-					/*
-					 * Absent pages may be told of later: a page that came
-					 * meanwhile is attached again at its next use.
-					 */
-					if (run.access)
-						run_end(&run);
-					spin_unlock(&mm->context.lock);
-					continue;
+					pte_unmap(first);
+				} else {
+					run_absent(&run, address, (next - address) >> PAGE_SHIFT);
+					address = next;
 				}
+				/*
+				 * Absent pages may be told of later: a page that came meanwhile is
+				 * attached again at its next use.
+				 */
+				if (run.access)
+					run_end(&run);
+				spin_unlock(&mm->context.lock);
+				continue;
 			}
 		}
 		run_absent(&run, address, (next - address) >> PAGE_SHIFT);
@@ -410,17 +416,24 @@ static pmd_t *table_of(struct mm_struct *mm, unsigned long address)
 	if (pud_none(*pud))
 		return NULL;
 	pmd = pmd_offset(pud, address);
-	return pmd_none(*pmd) ? NULL : pmd;
+	return pmd_none(pmdp_get_lockless(pmd)) ? NULL : pmd;
 }
 
 /* The entry of the page at `address`, in its table or in the huge page it is part of. */
 static pte_t entry_of(pmd_t *pmd, unsigned long address)
 {
-	pmd_t table = pmdp_get(pmd);
+	pmd_t table = pmdp_get_lockless(pmd);
+	pte_t *at, pte = __pte(0);
 
 	if (pmd_leaf(table))
 		return hosted_huge_pte(table, address);
-	return ptep_get(pte_offset_kernel(pmd, address));
+	/* The table may have gone, as it was empty: nothing is there then. */
+	at = pte_offset_map(pmd, address);
+	if (at) {
+		pte = ptep_get(at);
+		pte_unmap(at);
+	}
+	return pte;
 }
 
 static bool unused(pte_t pte)

@@ -53,7 +53,7 @@ static bool hold_page_of(struct mm_struct *mm, struct held *held, unsigned long 
 {
 	p4d_t *p4d;
 	pud_t *pud;
-	pmd_t *pmd;
+	pmd_t *pmd, table;
 	pte_t *entry;
 	pte_t pte;
 
@@ -69,9 +69,14 @@ static bool hold_page_of(struct mm_struct *mm, struct held *held, unsigned long 
 	if (pud_none(*pud))
 		goto absent;
 	pmd = pmd_offset(pud, address);
-	if (pmd_none(*pmd))
+	/*
+	 * Read once: the table goes when it is empty while this looks. It can be read, and its lock
+	 * taken, for as long as the interrupts are off, and says that the page is absent then.
+	 */
+	table = pmdp_get_lockless(pmd);
+	if (pmd_none(table))
 		goto absent;
-	if (pmd_leaf(pmdp_get(pmd))) {
+	if (pmd_leaf(table)) {
 		/* A huge page: its table's entry is the page's, kept by the lock of that entry. */
 		spinlock_t *lock = pmd_lockptr(mm, pmd);
 
@@ -81,17 +86,18 @@ static bool hold_page_of(struct mm_struct *mm, struct held *held, unsigned long 
 			goto absent;
 		held->lock = lock;
 		/* Split meanwhile: the fault the caller takes finds it as it is now. */
-		if (!pmd_leaf(pmdp_get(pmd)))
+		table = pmdp_get(pmd);
+		if (!pmd_leaf(table))
 			goto absent;
-		pte = hosted_huge_pte(pmdp_get(pmd), address);
+		pte = hosted_huge_pte(table, address);
 		goto found;
 	}
-	entry = pte_offset_kernel(pmd, address);
+	entry = pte_offset_kernel(&table, address);
 	pte = ptep_get(entry);
 	if (!(pte_val(pte) & _PAGE_PRESENT))
 		goto absent;
 	if (!pte_special(pte)) {
-		spinlock_t *lock = pte_lockptr(mm, pmd);
+		spinlock_t *lock = pte_lockptr(mm, &table);
 
 		if (!faulthandler_disabled())
 			spin_lock(lock);
