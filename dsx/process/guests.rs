@@ -436,6 +436,10 @@ struct Space<H: Host> {
     copied: BTreeSet<u64>,
     /// Where the host's own pages of the process are ([`Spaces::place_host`]).
     host_at: Option<u64>,
+    /// The host's own pages of the process and of each of its threads, by where each run begins
+    /// and ends. The kernel's tables have nothing there, and what it takes away from the ranges
+    /// around them stays away from them ([`Space::unmap`]).
+    kept: BTreeMap<u64, u64>,
     /// Where every process keeps its own pages, on a host whose processes keep them side by side
     /// ([`Host::OWN_SLOTS`]).
     places: Option<Arc<Mutex<Places>>>,
@@ -1261,8 +1265,34 @@ impl<H: Host> Space<H> {
             guest: None,
             files: BTreeMap::new(),
             host_at: None,
+            kept: BTreeMap::new(),
             places,
         }
+    }
+
+    /// Queues that nothing is at `guest` for `pages` pages any more, but for the host's own
+    /// pages there, which are none of the kernel's.
+    fn unmap(&mut self, guest: u64, pages: u64) {
+        let end = guest + pages * PAGE;
+        let mut kept: Vec<(u64, u64)> = (self.kept.range(..end).rev())
+            .map(|(&at, &until)| (at, until))
+            .take_while(|&(_, until)| until > guest)
+            .collect();
+        kept.reverse();
+        let mut from = guest;
+        for (at, until) in kept.into_iter().chain([(end, end)]) {
+            if from < at {
+                let pages = (at - from) / PAGE;
+                self.change(Change::Unmap { guest: from, pages });
+            }
+            from = until;
+        }
+    }
+
+    /// Whether the process has not applied yet every change the kernel made.
+    fn behind(&self) -> bool {
+        let queued = |queue: &Changes| queue.applied() != queue.written();
+        !self.late.is_empty() || self.queue.as_ref().is_some_and(queued)
     }
 
     /// Queues a change behind every change before it.
@@ -1862,7 +1892,7 @@ impl<H: Host> Spaces for Guests<H> {
 
     fn unmap(&self, space: u64, guest: u64, pages: u64) {
         if let Some(space) = self.space(space) {
-            locked(&space).change(Change::Unmap { guest, pages });
+            locked(&space).unmap(guest, pages);
         }
     }
 
@@ -1959,6 +1989,8 @@ impl<H: Host> Spaces for Guests<H> {
         old.queue = None;
         next.queue = Some(Changes::new(memory.clone(), changes_at, changes_pages));
         next.guest = old.guest.take();
+        // The host's code runs there, and does not move.
+        next.kept = std::mem::take(&mut old.kept);
         if let Some(guest) = &next.guest {
             guest.renewed();
         }
@@ -2035,10 +2067,14 @@ impl<H: Host> Spaces for Guests<H> {
         // The kernel's task closes its thread itself, so it does not wait for it meanwhile.
         locked(&self.aways.held).threads.remove(&thread);
         let gone = self.held().threads.remove(&thread);
-        if let Some((_, thread)) = gone {
+        if let Some((space, thread)) = gone {
             let thread = locked(&thread);
             thread.channel.reply(Reply::End);
             thread.guest.thread_ended(&thread.channel, thread.host_at);
+            // The host's thread is gone from its pages: the addresses are the kernel's again.
+            if let (Some(at), Some(space)) = (thread.host_at, self.space(space)) {
+                locked(&space).kept.remove(&at);
+            }
         }
     }
 
@@ -2426,10 +2462,12 @@ impl<H: Host> Spaces for Guests<H> {
         let Some(space) = self.space(space) else {
             return;
         };
+        let end = address + self.host_pages() * PAGE;
         let guest = {
             let mut space = locked(&space);
             // A space with no process yet starts it knowing this ([`Host::start`]).
             space.host_at = Some(address);
+            space.kept.insert(address, end);
             space.guest.clone()
         };
         if let Some(guest) = guest {
@@ -2438,7 +2476,7 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn place_thread_host(&self, thread: u64, address: u64) {
-        let Some((_, known)) = self.thread(thread) else {
+        let Some((number, known)) = self.thread(thread) else {
             return;
         };
         let mut known = locked(&known);
@@ -2448,6 +2486,16 @@ impl<H: Host> Spaces for Guests<H> {
             return;
         }
         known.host_at = Some(address);
+        let end = address + self.host.host_thread_pages() * PAGE;
+        let behind = self.space(number).is_some_and(|space| {
+            let mut space = locked(&space);
+            space.kept.insert(address, end);
+            space.behind()
+        });
+        // What the kernel took away there before goes before the thread's pages come.
+        if behind {
+            self.applied(number);
+        }
         known.guest.place_thread_host(&known.channel, address);
         if known.place.is_none() {
             if let Some(Request::Start { place }) = known.channel.next() {
@@ -2733,6 +2781,28 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn fr49_what_is_taken_away_leaves_the_hosts_own_pages() {
+        let mut space = space(false);
+        space.kept.insert(4 * PAGE, 6 * PAGE);
+        space.kept.insert(6 * PAGE, 7 * PAGE);
+        space.kept.insert(9 * PAGE, 12 * PAGE);
+        let mut left = |guest: u64, pages: u64| -> Vec<(u64, u64)> {
+            space.unmap(guest * PAGE, pages);
+            (space.late.drain(..))
+                .map(|change| match change {
+                    Change::Unmap { guest, pages } => (guest / PAGE, pages),
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        };
+        assert_eq!(left(0, 20), [(0, 4), (7, 2), (12, 8)], "all of them");
+        assert_eq!(left(5, 5), [(7, 2)], "from inside one to inside another");
+        assert_eq!(left(4, 3), [], "only the host's");
+        assert_eq!(left(7, 2), [(7, 2)], "between them");
+        assert_eq!(left(0, 1), [(0, 1)], "before them");
     }
 
     #[test]

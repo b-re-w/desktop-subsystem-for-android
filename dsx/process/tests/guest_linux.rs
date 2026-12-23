@@ -38,9 +38,10 @@ const MACHINE: u16 = 62;
 #[cfg(target_arch = "aarch64")]
 const MACHINE: u16 = 183;
 
-/// Code that waits, starts a thread that ends at once, waits again, writes the words behind it,
-/// [`SAID`], and ends with [`STATUS`]. The kernel asks the host process's first thread for the new
-/// one after that had nothing to do for a while.
+/// Code that waits, starts a thread that ends at once, waits again, makes a process that ends at
+/// once, waits for it, writes the words behind it, [`SAID`], and ends with [`STATUS`]. The kernel
+/// asks the host process's first thread for the new one after that had nothing to do for a while.
+/// As the process is made, the kernel says anew what its maker has at every address.
 #[cfg(target_arch = "x86_64")]
 fn code() -> Vec<u8> {
     let mut code = Vec::new();
@@ -62,6 +63,12 @@ fn code() -> Vec<u8> {
     code.extend([0x85, 0xc0, 0x75, 9]);
     code.extend([0xb8, 60, 0, 0, 0, 0x31, 0xff, 0x0f, 0x05]);
     code.extend(wait);
+    // fork(). The new process, which finds 0: exit(0). Its maker goes on past it.
+    code.extend([0xb8, 57, 0, 0, 0, 0x0f, 0x05, 0x85, 0xc0, 0x75, 9]);
+    code.extend([0xb8, 60, 0, 0, 0, 0x31, 0xff, 0x0f, 0x05]);
+    // wait4(-1, 0, 0, 0)
+    code.extend([0xb8, 61, 0, 0, 0, 0x48, 0xc7, 0xc7, 0xff, 0xff, 0xff, 0xff]);
+    code.extend([0x31, 0xf6, 0x31, 0xd2, 0x45, 0x31, 0xd2, 0x0f, 0x05]);
     // write(1, said, length)
     code.extend([0xb8, 1, 0, 0, 0]);
     code.extend([0xbf, 1, 0, 0, 0]);
@@ -123,6 +130,26 @@ fn code() -> Vec<u8> {
     ]);
     code.extend(wait);
     code.extend([
+        // clone(SIGCHLD, 0, 0, 0, 0): a new process, as fork() makes it.
+        put(0, 17),
+        put(1, 0),
+        put(2, 0),
+        put(3, 0),
+        put(4, 0),
+        put(8, 220),
+        SVC,
+        // The new process, which finds 0: exit(0). Its maker goes on past it: cbnz x0
+        0xb500_0000 | 4 << 5,
+        put(0, 0),
+        put(8, 93),
+        SVC,
+        // wait4(-1, 0, 0, 0): movn x0, #0
+        0x9280_0000,
+        put(1, 0),
+        put(2, 0),
+        put(3, 0),
+        put(8, 260),
+        SVC,
         // write(1, said, length), with `adr x1` of the words behind the eight instructions
         put(0, 1),
         0x1000_0001 | 7 << 5,
