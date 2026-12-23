@@ -2240,6 +2240,15 @@ fn page_owners_ready(at: u64) -> u64 {
 }
 
 kernel_abi! {
+/// How many parts of the entries are to go.
+fn page_owners_leave(at: u64, length: u64) -> u64 {
+    spaces()
+        .and_then(|spaces| spaces.owners())
+        .map_or(0, |owners| owners.leave(at, length))
+}
+}
+
+kernel_abi! {
 fn page_owners_free(at: u64, length: u64) {
     if let Some(spaces) = spaces() {
         spaces.free_owners(at, length);

@@ -40,6 +40,7 @@
 #include <linux/proc_fs.h>
 #include <linux/rcupdate.h>
 #include <linux/rmap.h>
+#include <linux/scatterlist.h>
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
 #include <linux/sched/signal.h>
@@ -73,12 +74,20 @@
  */
 static bool owners_there(unsigned long at)
 {
-	return smp_load_acquire(&hosted_host->page_owners_there[at >> hosted_host->page_owners_shift]);
+	return smp_load_acquire(&hosted_host->page_owners_there[at >> hosted_host->page_owners_shift]) ==
+	       1;
 }
 
 /*
  * The entry of the page at physical address `at`, NULL where the host has none: the page is in
  * the kernel's memory.
+ *
+ * The part it is in may go as soon as the page is free, and on Windows a read of it then ends the
+ * kernel's process. So whoever calls this either has the page to itself, as who allocates or frees
+ * it does, or is in an RCU read section from before the call until it is done with the entry:
+ * hosted_owners_give_back() waits for those. Who only asks where a page's bytes are takes
+ * space_of(), which needs neither. Its answer about a page that the caller does not hold may be
+ * old when it comes, but the question never faults.
  */
 static struct hosted_owner *owner_of(unsigned long at)
 {
@@ -87,24 +96,53 @@ static struct hosted_owner *owner_of(unsigned long at)
 	return &hosted_host->page_owners[at >> PAGE_SHIFT];
 }
 
-/*
- * Gives back the parts of the entries that speak of the free block of 2^`order` pages at `page`
- * alone. Whoever calls this has the block to itself, as for its records (records.c).
- */
-void hosted_owners_give_back(struct page *page, unsigned int order)
+/* What the entry of the page at `at` says of where its bytes are: 0 is the kernel's memory. */
+static unsigned long space_of(unsigned long at)
+{
+	struct hosted_owner *owner;
+	unsigned long space;
+
+	rcu_read_lock();
+	owner = owner_of(at);
+	space = owner ? READ_ONCE(owner->space) : 0;
+	rcu_read_unlock();
+	return space;
+}
+
+/* Whether a part of the entries that speaks of the `length` bytes from `at` alone is there. */
+static bool owners_of(unsigned long at, unsigned long length)
 {
 	unsigned long part = 1UL << hosted_host->page_owners_shift;
-	unsigned long end = round_down(page_to_phys(page) + (PAGE_SIZE << order), part);
-	unsigned long at;
+	unsigned long end = round_down(at + length, part);
+
+	for (at = round_up(at, part); at < end; at += part)
+		if (owners_there(at))
+			return true;
+	return false;
+}
+
+/*
+ * Gives back the parts of the entries that speak of the `count` free blocks in `list` alone.
+ * Whoever calls this has the blocks to itself, as for their records (records.c), and may sleep.
+ * It waits once for all of them, and only when a part goes.
+ */
+void hosted_owners_give_back(struct scatterlist *list, unsigned int count)
+{
+	struct scatterlist *one;
+	unsigned long leave = 0;
+	unsigned int at;
 
 	if (!hosted_host->page_owners)
 		return;
-	for (at = round_up(page_to_phys(page), part); at < end; at += part) {
-		if (owners_there(at)) {
-			hosted_host->page_owners_free(at, end - at);
-			return;
-		}
-	}
+	for_each_sg(list, one, count, at)
+		if (owners_of(sg_phys(one), one->length))
+			leave += hosted_host->page_owners_leave(sg_phys(one), one->length);
+	if (!leave)
+		return;
+	/* Who saw a part there may be at an entry of it still. */
+	synchronize_rcu();
+	for_each_sg(list, one, count, at)
+		hosted_host->page_owners_free(sg_phys(one), one->length);
 }
 
 /* A new page for a process. It reads as zeros, and takes no memory before it is used. */
@@ -149,28 +187,20 @@ late_initcall(say_owners);
 
 bool hosted_page_elsewhere(const void *page)
 {
-	struct hosted_owner *owner = owner_of(__pa(page));
-
-	return owner && READ_ONCE(owner->space);
+	return space_of(__pa(page));
 }
 
 bool hosted_page_elsewhere_for(const void *page, struct mm_struct *mm)
 {
-	struct hosted_owner *owner = owner_of(__pa(page));
-	unsigned long space;
+	unsigned long space = space_of(__pa(page));
 
-	if (!owner)
-		return false;
-	space = READ_ONCE(owner->space);
 	return space && space != mm->context.space;
 }
 
 /* Has the bytes of the page at `page` be in the kernel's memory, for good. */
 void hosted_page_here(const void *page)
 {
-	struct hosted_owner *owner = owner_of(__pa(page));
-
-	if (owner && READ_ONCE(owner->space))
+	if (space_of(__pa(page)))
 		hosted_host->page_bring(__pa(page) & PAGE_MASK, current->thread.guest);
 }
 
@@ -1440,9 +1470,8 @@ struct whose {
 
 static void whose_page(struct whose *whose, unsigned long pfn)
 {
-	struct hosted_owner *owner = owner_of(pfn << PAGE_SHIFT);
 	struct folio *folio = pfn_folio(pfn);
-	unsigned long space = owner ? READ_ONCE(owner->space) : 0;
+	unsigned long space = space_of(pfn << PAGE_SHIFT);
 
 	if (!folio_test_anon(folio))
 		return;

@@ -13,8 +13,10 @@
 //! The table has an entry for every page the kernel could have, and holds memory only for the
 //! parts with a page of a process in them. A byte beside it says of each part whether it is
 //! there, and nobody touches an entry of one that is not: its pages are the kernel's. A part
-//! comes ([`Owners::ready`]) before the first such page is noted in it, and goes
-//! ([`Owners::let_go`]) when the kernel gives the host back the free memory it speaks of.
+//! comes ([`Owners::ready`]) before the first such page is noted in it, and goes when the kernel
+//! gives the host back the free memory it speaks of: first it is there no more for who looks
+//! ([`Owners::leave`]), and its memory goes ([`Owners::let_go`]) once the kernel says that nobody
+//! who saw it there before is still at an entry of it.
 
 use dsx_memory::table::Table;
 use dsx_memory::PAGE;
@@ -27,6 +29,12 @@ const NEW: u64 = u64::MAX;
 // An entry is the number of the space, 0 for none, and the address the process has the page at.
 const ENTRY: usize = 2;
 const ENTRY_BYTES: usize = ENTRY * size_of::<u64>();
+
+/// What the byte of a part says. The kernel touches the entries of a part only when it is `THERE`.
+const GONE: u8 = 0;
+const THERE: u8 = 1;
+/// Its memory is there still, for who looked before: nobody else may touch it.
+const LEAVING: u8 = 2;
 
 /// Where the bytes of one page are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +51,7 @@ pub enum Owner {
 pub struct Owners {
     entries: Table,
     pages: u64,
-    /// 1 for each part that is there. The kernel reads it.
+    /// [`THERE`] for each part that is. The kernel reads it.
     there: Box<[AtomicU8]>,
     /// How many pages one part speaks of.
     part_pages: u64,
@@ -62,7 +70,7 @@ impl Owners {
                 .expect("the host has no addresses for the table of the kernel's pages"),
             pages,
             there: (0..pages.div_ceil(Self::part_pages()))
-                .map(|_| AtomicU8::new(0))
+                .map(|_| AtomicU8::new(GONE))
                 .collect(),
             part_pages: Self::part_pages(),
             changing: Mutex::new(()),
@@ -78,14 +86,14 @@ impl Owners {
         Self::part_pages() * PAGE
     }
 
-    /// Where the kernel finds which parts are there: a byte for each, 0 for one that is not.
+    /// Where the kernel finds which parts are there: a byte for each, 1 for one that is.
     pub fn there(&self) -> u64 {
         self.there.as_ptr() as u64
     }
 
     /// How many bytes of the table are there.
     pub fn held_bytes(&self) -> u64 {
-        let there = (self.there.iter()).filter(|part| part.load(Ordering::Relaxed) != 0);
+        let there = (self.there.iter()).filter(|part| part.load(Ordering::Relaxed) != GONE);
         (there.count() * Table::part()) as u64
     }
 
@@ -97,7 +105,7 @@ impl Owners {
 
     fn is_there(&self, at: u64) -> bool {
         // After it the part's entries can be read.
-        self.there[(at / PAGE / self.part_pages) as usize].load(Ordering::Acquire) != 0
+        self.there[(at / PAGE / self.part_pages) as usize].load(Ordering::Acquire) == THERE
     }
 
     /// Whether the entry of the page at `at` can be written now. `false` when the host has no
@@ -121,29 +129,47 @@ impl Owners {
         {
             return false;
         }
-        self.there[part].store(1, Ordering::Release);
+        self.there[part].store(THERE, Ordering::Release);
         true
     }
 
-    /// Gives the host back the parts that speak of the `len` bytes of the kernel's memory from
-    /// `at` alone. Their pages are all free and stay so during the call, and the caller keeps
-    /// everybody else of this process from looking at an entry meanwhile, as it does when one is
-    /// changed ([`Owners::set`]).
+    /// The parts that speak of the `len` bytes of the kernel's memory from `at` alone.
+    fn parts_of(&self, at: u64, len: u64) -> std::ops::Range<usize> {
+        let end = at.saturating_add(len).min(self.pages * PAGE) / Self::part();
+        at.div_ceil(Self::part()) as usize..end as usize
+    }
+
+    /// Has the parts that speak of the `len` bytes of the kernel's memory from `at` alone be there
+    /// no more for who looks from now on, and says how many were. Their pages are all free, and
+    /// stay so until [`Owners::let_go`].
+    pub fn leave(&self, at: u64, len: u64) -> u64 {
+        let _changing = self.changing();
+        let leaves = |part: &usize| {
+            self.there[*part]
+                .compare_exchange(THERE, LEAVING, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+        };
+        self.parts_of(at, len).filter(leaves).count() as u64
+    }
+
+    /// Gives the host back the memory of the parts that [`Owners::leave`] was told of for these
+    /// bytes. The caller answers for it that nobody is at an entry of theirs any more: the kernel
+    /// waited for who saw them there, and nobody else of this process looks at an entry during the
+    /// call, as when one is changed ([`Owners::set`]).
     pub fn let_go(&self, at: u64, len: u64) {
         let _changing = self.changing();
-        let end = at.saturating_add(len).min(self.pages * PAGE) / Self::part();
-        for part in at.div_ceil(Self::part())..end {
-            let there = &self.there[part as usize];
-            if there.swap(0, Ordering::AcqRel) == 0 {
+        for part in self.parts_of(at, len) {
+            let there = &self.there[part];
+            if there.load(Ordering::Acquire) != LEAVING {
                 continue;
             }
-            // SAFETY: nobody touches an entry whose part is not there, and nobody was at one: the
-            // kernel does not look at one of a free page, and nobody else does during the call.
-            let gone =
-                unsafe { (self.entries).let_go(part as usize * Table::part(), Table::part()) };
+            there.store(GONE, Ordering::Release);
+            // SAFETY: nobody touches an entry whose part is not there, and nobody is at one still,
+            // as the caller says.
+            let gone = unsafe { (self.entries).let_go(part * Table::part(), Table::part()) };
             // A part the host kept is there still, and says of its pages what it said.
             if gone.is_err() {
-                there.store(1, Ordering::Release);
+                there.store(THERE, Ordering::Release);
             }
         }
     }

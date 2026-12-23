@@ -682,13 +682,16 @@ call kernel_free(address: u64, length: u64) -> u64
 call file_rest(at: u64, length: u64)
 /// The entries at `page_owners` are there by the part, each of which speaks of 1 <<
 /// `page_owners_shift` bytes of the kernel's memory. `page_owners_there` has a byte for each part,
-/// 0 for one that is not there: the pages it speaks of are the kernel's, and nobody touches their
-/// entries, so that the host needs no memory for them.
+/// 1 for one that is there. The pages that any other speaks of are the kernel's, and nobody touches
+/// their entries, so that the host needs no memory for them.
 ///
 /// page_owners_ready has the part of the page at `at` be there, and returns 0 when the host has
-/// no memory for it. page_owners_free lets go of the parts that speak of nothing but the
-/// `length` bytes from `at`, which are free and stay so during the call.
+/// no memory for it. The parts that speak of nothing but the `length` bytes from `at`, which are
+/// free and stay so meanwhile, go in two steps: page_owners_leave has them be there no more for who
+/// looks from then on, and returns how many it was. page_owners_free lets go of their memory, once
+/// nobody of the kernel is at an entry that was there when it looked.
 value page_owners_shift u64
 value page_owners_there there
 call page_owners_ready(at: u64) -> u64
+call page_owners_leave(at: u64, length: u64) -> u64
 call page_owners_free(at: u64, length: u64)

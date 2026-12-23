@@ -128,11 +128,11 @@ static int give_back(struct page_reporting_dev_info *info, struct scatterlist *l
 	/* Pages the host kept are offered again when more are freed. */
 	for_each_sg(list, one, count, at) {
 		if (!hosted_host->memory_free(sg_phys(one), one->length))
-			return -EIO;
+			break;
 		hosted_records_give_back(sg_page(one), get_order(one->length));
-		hosted_owners_give_back(sg_page(one), get_order(one->length));
 	}
-	return 0;
+	hosted_owners_give_back(list, at);
+	return at == count ? 0 : -EIO;
 }
 
 /*

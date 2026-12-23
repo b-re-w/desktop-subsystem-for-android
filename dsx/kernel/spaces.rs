@@ -54,8 +54,8 @@ pub trait Spaces: Sync {
     }
 
     /// The `len` bytes of the kernel's memory from `at` are free and stay so during the call:
-    /// what [`Spaces::owners`] keeps of nothing but them goes back to the host
-    /// ([`Owners::let_go`]), while nobody looks at it.
+    /// what [`Spaces::owners`] keeps of nothing but them, and was told of before
+    /// ([`Owners::leave`]), goes back to the host ([`Owners::let_go`]), while nobody looks at it.
     fn free_owners(&self, at: u64, len: u64);
 
     /// The kernel is about to touch what is in the page at `at` of its memory. When this

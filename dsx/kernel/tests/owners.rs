@@ -55,7 +55,7 @@ fn nfr1_the_table_takes_memory_for_the_pages_of_processes_alone() {
     let owners = Owners::new(len);
     let there = |at: u64| {
         // SAFETY: a byte for each part, while `owners` lives.
-        unsafe { *((owners.there() + at / Owners::part()) as *const u8) != 0 }
+        unsafe { *((owners.there() + at / Owners::part()) as *const u8) == 1 }
     };
     let last = len - PAGE;
     for at in (0..len).step_by(1 << 20).chain([last]) {
@@ -78,9 +78,20 @@ fn nfr1_the_table_takes_memory_for_the_pages_of_processes_alone() {
 
     // Free memory that is less than the part speaks of leaves it, and the whole takes it.
     let from = len - Owners::part();
+    assert_eq!(owners.leave(from + PAGE, Owners::part() - PAGE), 0);
     owners.let_go(from + PAGE, Owners::part() - PAGE);
     assert_eq!(owners.of(last), one);
     owners.set(last, Owner::Kernel);
+
+    // Not before it was said to be there no more. From then on nobody new looks at it, and who
+    // did before still can.
+    owners.let_go(from, Owners::part());
+    assert!(there(last));
+    assert_eq!(owners.leave(from, Owners::part()), 1);
+    assert_eq!(owners.leave(from, Owners::part()), 0);
+    assert!(!there(last));
+    assert_eq!(owners.of(last), Owner::Kernel);
+    assert_eq!(owners.held_bytes(), part);
     owners.let_go(from, Owners::part());
     assert_eq!(owners.held_bytes(), 0);
     assert!(!there(last));
