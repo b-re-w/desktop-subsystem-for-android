@@ -448,6 +448,10 @@ pub trait Spaces: Sync {
     ) {
     }
 
+    /// The process of `space`, which no thread was opened in yet, begins registered with the
+    /// commands of membarrier() in `barriers`: bit n is command 1 << n.
+    fn register_barriers(&self, _space: u64, _barriers: u64) {}
+
     /// How many pages of its own the host has in each guest process: where a process's own code
     /// hands its calls to the kernel (a host that [`Spaces::passes`]), that code is at addresses
     /// of the process. The kernel sets them aside in every program's memory map, where it gives

@@ -765,6 +765,21 @@ fn own(fd: RawFd, own_from: u64) -> Result<RawFd> {
     Ok(moved)
 }
 
+/// Registers the process with the commands of membarrier() in `barriers`: bit n is command
+/// 1 << n. While the process has this one thread, the host's kernel has nothing to wait for.
+fn register_barriers(barriers: u64) -> Result<()> {
+    for command in (0..u32::BITS).map(|bit| 1u32 << bit) {
+        if barriers & u64::from(command) == 0 {
+            continue;
+        }
+        // SAFETY: plain values.
+        if unsafe { libc::syscall(libc::SYS_membarrier, command, 0u32, 0u32) } != 0 {
+            return Err(Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// The second step: the placed copy runs the guest's threads until the kernel ends the process.
 fn run(start: Start) -> std::result::Result<Infallible, Failure> {
     // SAFETY: plain values, before any thread is made.
@@ -773,6 +788,7 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
     if std::ptr::addr_of!(__ehdr_start) as u64 != host_at {
         return Err("the program did not start where it placed itself".into());
     }
+    register_barriers(start.barriers)?;
     let own_from = trap::own_descriptors()?;
     // Its error output stays the process's own; the guest's 0, 1 and 2 are the guest's.
     // SAFETY: plain values.
