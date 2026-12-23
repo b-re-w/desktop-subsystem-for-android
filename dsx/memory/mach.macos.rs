@@ -288,10 +288,15 @@ pub(crate) unsafe fn nothing_at(at: *mut u8, len: u64) -> Result<()> {
     Ok(())
 }
 
-/// Gives the host the `len` bytes of whole host pages at `at` back: they read as zeros, take no
-/// memory and are out of their owner's footprint until [`reuse`]. They are zeroed first, as the
-/// host does not say what a page it took back holds. A host that refuses to zero them itself has
-/// zeros written.
+/// Has the host drop what is in the `len` bytes of whole host pages at `at`: they read as zeros,
+/// and the host takes their memory as soon as something else needs it, without writing it
+/// anywhere first. Until it does, the pages are in its memory and count in their owner's
+/// footprint. They are zeroed first, as the host does not say what a page it took back holds. A
+/// host that refuses to zero them itself has zeros written.
+///
+/// `MADV_FREE_REUSABLE`, which would take them out of the footprint at once, does nothing and
+/// reports success for memory whose pages are counted for the task that owns them
+/// ([`LEDGER_TAGGED`]).
 ///
 /// # Safety
 ///
@@ -310,21 +315,7 @@ pub(crate) unsafe fn give_back(at: *mut u8, len: u64) -> Result<()> {
         }
     }
     // SAFETY: the caller's contract; the pages are zeros, which the host may drop.
-    if unsafe { libc::madvise(at.cast(), len as usize, libc::MADV_FREE_REUSABLE) } != 0 {
-        return Err(Error::last_os_error());
-    }
-    Ok(())
-}
-
-/// Has the `len` bytes of whole host pages at `at`, which [`give_back`] gave back, count in their
-/// owner's footprint again, before anything is written to them. What is in them stays.
-///
-/// # Safety
-///
-/// The `len` bytes at `at` are mapped memory.
-pub(crate) unsafe fn reuse(at: *mut u8, len: u64) -> Result<()> {
-    // SAFETY: the caller's contract; the call changes how the pages are counted, nothing else.
-    if unsafe { libc::madvise(at.cast(), len as usize, libc::MADV_FREE_REUSE) } != 0 {
+    if unsafe { libc::madvise(at.cast(), len as usize, libc::MADV_FREE) } != 0 {
         return Err(Error::last_os_error());
     }
     Ok(())

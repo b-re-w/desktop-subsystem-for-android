@@ -9,8 +9,7 @@
 //! The host's page is 16 KiB and the guest's is 4 KiB, so a page the kernel frees goes back to
 //! the host only once the other three of its host page are free too ([`crate::groups::Groups`]).
 //! A part of 64 KiB with a free page in it is not ready ([`Section::parts`]): the kernel has it
-//! made ready before it touches it again, which marks the page used and has a host page that
-//! went back counted in the footprint again.
+//! made ready before it touches it again, which marks the page used.
 //!
 //! A pool with room for files has its room right after the pages, where pieces of files are
 //! mapped shared: their pages are the host's cache of the file and nothing else.
@@ -382,24 +381,15 @@ impl Section {
         }
     }
 
-    /// Marks the pages used, and has each host page among them that went back count in the
-    /// footprint again before anything is written to it.
+    /// Marks the pages used. One whose host page went back takes memory again once it is written.
     pub(crate) fn commit(&self, at: u64, len: u64) -> Result<()> {
         let Some(groups) = &self.groups else {
             return Ok(());
         };
         let mut groups = groups.lock().unwrap_or_else(|held| held.into_inner());
-        let host_page = groups.host_page();
-        let mut failed = None;
-        groups.take(at, len, |turn| {
-            if let Turn::Reuse(group) = turn {
-                // SAFETY: a whole host page of the view.
-                let reused = unsafe { mach::reuse(self.view.add(group as usize), host_page) };
-                failed = failed.take().or(reused.err());
-            }
-        });
+        groups.take(at, len, |_| {});
         self.mark_parts(&groups, at, at + len);
-        failed.map_or(Ok(()), Err)
+        Ok(())
     }
 
     /// The kernel's code is run from the pages of its file only ([`Section::seal_code`]): the
