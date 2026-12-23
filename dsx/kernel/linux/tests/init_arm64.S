@@ -277,6 +277,12 @@
  * and the call returns to the program all the same. So does the read of a request of a FUSE file
  * system into two parts of one page, which holds the page twice. The bytes are right after both.
  *
+ * Then it checks what a C library asks of each thread as it starts: 60. rseq, with which a thread
+ * gives the kernel an area to keep its processor's number in, is a call this kernel does not have,
+ * on any host, and nothing is written to the area. The number is what getcpu says instead. A host's
+ * kernel that took the area would write there whenever the thread runs again, and end the process
+ * once a fork had made the page read-only.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -294,6 +300,11 @@
 #define FUSE_HEADER	40		/* struct fuse_in_header */
 #define FUSE_LEAST	8192		/* FUSE_MIN_READ_BUFFER */
 #define UMOUNT_NOW	3		/* MNT_FORCE, MNT_DETACH */
+
+/* The sixtieth check: a thread's area for rseq, as glibc registers it, and where its fields are. */
+#define RSEQ_SIZE	32
+#define RSEQ_CPU	4
+#define RSEQ_SIGNATURE	0xd428bc00
 
 /* The requests of asm/hosted_fence.h, and SYNC_IOC_FILE_INFO with where two of its fields are. */
 #define FENCE_CREATE	0xc0104460
@@ -384,6 +395,7 @@
 .equ	SYS_uname, 160
 .equ	SYS_getrusage, 165
 .equ	SYS_prctl, 167
+.equ	SYS_getcpu, 168
 .equ	SYS_getpid, 172
 .equ	SYS_getppid, 173
 .equ	SYS_getuid, 174
@@ -425,6 +437,7 @@
 .equ	SYS_bpf, 280
 .equ	SYS_userfaultfd, 282
 .equ	SYS_membarrier, 283
+.equ	SYS_rseq, 293
 
 /*
  * In a handler's context (struct ucontext): the saved registers of struct sigcontext, which
@@ -610,6 +623,10 @@
 /* The seventeenth check: the pages a child inherits, and the most faults it may take. */
 #define INHERITED	1024
 #define MOST_FAULTS	(INHERITED / 4)
+/* How long the thirty-fourth check runs code of its own: how often, and the turns of each. */
+#define OWN_TIMES	1024
+#define OWN_TURNS	0x100000
+
 /* Where a process's own count of faults is in what getrusage writes. */
 #define USAGE_FAULTS	64
 /* The fifty-sixth check: the device that makes loop devices, the first of them, their calls. */
@@ -3666,13 +3683,24 @@ probed_fault_after:
 	cmp	x0, #2
 	b.ne	failed
 2:
-	/* 34. */
+	/*
+	 * 34. The kernel's clock sees which code ran only when it ticks, so the program's own code
+	 * runs until a tick found it. In all its turns, about a third of a second, many ticks come.
+	 */
+	mov	w19, #176
+	mov	w23, #OWN_TIMES
+1:	mov	w9, #OWN_TURNS
+3:	subs	w9, w9, #1
+	b.ne	3b
 	bl	faults
 	ldr_at	x0, usage
 	ldr_at	x1, usage+8
 	orr	x0, x0, x1
-	mov	w19, #176
-	cbz	x0, failed
+	cbnz	x0, 4f
+	subs	w23, w23, #1
+	b.ne	1b
+	b	failed
+4:
 
 	/*
 	 * 35. The number of the device for the host's program is in /proc/misc, one to a line
@@ -8365,6 +8393,36 @@ render_done:
 	mov	x2, #(time_agrees_end - time_agrees)
 	call_kernel write
 
+	mov	w9, #60
+	str_at	w9, check_now
+	/* 60. The area as glibc fills it before it asks: a processor's number that is none. */
+	addr	x0, rseq_area
+	mov	x1, #RSEQ_SIZE
+	mov	x2, #0
+	ldr	w3, =RSEQ_SIGNATURE
+	call_kernel rseq
+	mov	w19, #120
+	cmn	x0, #38			/* ENOSYS */
+	b.ne	check_failed
+	mov	w19, #121
+	addr	x9, rseq_area
+	ldr	x10, [x9, #8]
+	cbnz	x10, check_failed
+	ldr	w10, [x9]
+	cbnz	w10, check_failed
+	ldr	w10, [x9, #RSEQ_CPU]
+	cmn	w10, #1
+	b.ne	check_failed
+	/* What sched_getcpu asks when the area has no number. */
+	addr	x0, rseq_cpu
+	mov	x1, #0
+	mov	x2, #0
+	call_kernel getcpu
+	mov	w19, #122
+	cbnz	x0, check_failed
+	ldr_at	w10, rseq_cpu
+	tbnz	w10, #31, check_failed
+
 	mov	w9, #55
 	str_at	w9, check_now
 	/* 55. The ring of a socket no packet comes to, each page read and then written. */
@@ -11161,6 +11219,12 @@ own_arguments:
  */
 scan:
 	.quad	96, SCAN_AND_PROTECT, 0, 0, 0, 0, 4, 0, 0, IS_WRITTEN, 0, IS_WRITTEN
+/* The sixtieth check: the area as a C library hands it over (no processor yet), and getcpu's. */
+	.balign	32
+rseq_area:
+	.long	0, -1, 0, 0, 0, 0, 0, 0
+rseq_cpu:
+	.long	-1
 	.bss
 	.balign	8
 /* The fifty-ninth check: the two parts of a page it reads to. */
