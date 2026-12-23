@@ -13,7 +13,6 @@
 //! (`SCDynamicStore`, on the key of the proxy settings).
 
 use super::Way;
-use std::cell::Cell;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::net::{IpAddr, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -355,20 +354,18 @@ enum Script<'a> {
     Text(&'a str),
 }
 
-/// What a script's run gave, and whether it is over. The callback writes it while the thread that
-/// waits holds it too, so both only share it.
-#[derive(Default)]
+/// What a script's run gave, and whether it is over.
 struct Run {
-    done: Cell<bool>,
-    ways: Cell<Option<Vec<Way>>>,
+    done: bool,
+    ways: Option<Vec<Way>>,
 }
 
 extern "C" fn script_ran(client: *mut c_void, list: CFTypeRef, error: CFTypeRef) {
     // SAFETY: the run this thread waits on, which outlives the source that calls this.
-    let run = unsafe { &*client.cast::<Run>() };
-    run.done.set(true);
+    let run = unsafe { &mut *client.cast::<Run>() };
+    run.done = true;
     if error.is_null() && !list.is_null() {
-        run.ways.set(Some(
+        run.ways = Some(
             entries(list)
                 .into_iter()
                 .filter_map(|entry| match entry {
@@ -377,32 +374,41 @@ extern "C" fn script_ran(client: *mut c_void, list: CFTypeRef, error: CFTypeRef)
                     _ => None,
                 })
                 .collect(),
-        ));
+        );
     }
 }
 
 /// Runs `script` for `target` through CFNetwork, on this thread's run loop in a mode of its own,
 /// so nothing else this thread waits on is run meanwhile.
 fn run(script: Script, target: &Owned) -> Option<Vec<Way>> {
-    // The callback writes it through the context, on this thread; the source is gone before it is.
-    let ran = Run::default();
+    // Written by the callback through the context, and read here only through the same pointer.
+    let ran = Box::into_raw(Box::new(Run {
+        done: false,
+        ways: None,
+    }));
+    // SAFETY: made just above; taken back once, after the source is gone.
+    let take = || unsafe { Box::from_raw(ran) }.ways;
     let mut context = CFStreamClientContext {
         version: 0,
-        info: (&raw const ran).cast_mut().cast(),
+        info: ran.cast(),
         retain: None,
         release: None,
         copy_description: None,
     };
     let source = match script {
         Script::At(at) => {
-            let at = url(at)?;
+            let Some(at) = url(at) else {
+                return take();
+            };
             // SAFETY: live URLs; the context lives until the source is removed below.
             Owned::new(unsafe {
                 CFNetworkExecuteProxyAutoConfigurationURL(at.0, target.0, script_ran, &mut context)
             })
         }
         Script::Text(text) => {
-            let text = cf_string(text)?;
+            let Some(text) = cf_string(text) else {
+                return take();
+            };
             // SAFETY: as above.
             Owned::new(unsafe {
                 CFNetworkExecuteProxyAutoConfigurationScript(
@@ -414,15 +420,18 @@ fn run(script: Script, target: &Owned) -> Option<Vec<Way>> {
             })
         }
     };
-    let (source, mode) = (source?, cf_string("org.thisisthepy.dsx.proxy")?);
+    let (Some(source), Some(mode)) = (source, cf_string("org.thisisthepy.dsx.proxy")) else {
+        return take();
+    };
     // SAFETY: this thread's own run loop.
     let run_loop = unsafe { CFRunLoopGetCurrent() };
     // SAFETY: the run loop, the source and the mode are live.
     unsafe { CFRunLoopAddSource(run_loop, source.0, mode.0) };
     let until = Instant::now() + PATIENCE;
-    while !ran.done.get() {
+    loop {
         let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        // SAFETY: the callback writes only from this thread, inside `CFRunLoopRunInMode`.
+        if unsafe { (*ran).done } || left.is_zero() {
             break;
         }
         // SAFETY: the mode holds the source, which calls back on this thread.
@@ -433,7 +442,7 @@ fn run(script: Script, target: &Owned) -> Option<Vec<Way>> {
         CFRunLoopRemoveSource(run_loop, source.0, mode.0);
         CFRunLoopSourceInvalidate(source.0);
     }
-    ran.ways.take()
+    take()
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
