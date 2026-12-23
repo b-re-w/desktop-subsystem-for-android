@@ -10,6 +10,7 @@
 //!
 //! Whoever measures the guest's memory sets the event `Local\dsx-kernel-memory-<process id>`.
 
+use dsx_kernel::links::Program;
 use dsx_process::contain::Container;
 use dsx_process::devices::{self, Names};
 use std::ffi::OsString;
@@ -112,6 +113,20 @@ pub fn while_inside(
 ) -> std::io::Result<u32> {
     let _signing = dsx_process::sign::Signing::start(container)?;
     run()
+}
+
+/// The container needs no word of the host's programs its own connect to.
+pub fn let_connect(
+    _container: &Container,
+    _links: &[Program],
+    _app_audio: Option<&str>,
+) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// The container has the host itself keep the guest from the host's own services.
+pub fn own_addresses() -> Option<dsx_kernel::guard::Ask> {
+    None
 }
 
 /// Calls `tell` whenever the event `Local\dsx-kernel-memory-<process id>` is set. The thread
