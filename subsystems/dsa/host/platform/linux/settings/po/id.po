@@ -1071,12 +1071,6 @@ msgstr "DNS"
 msgid "Ports apps are listening on"
 msgstr "Port yang didengarkan aplikasi"
 
-msgid "Advanced networking"
-msgstr "Jaringan lanjutan"
-
-msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly."
-msgstr "Nonaktif secara bawaan. Jika aktif, Android bergabung ke jaringan komputer ini sebagai perangkat tersendiri. Perangkat lain di jaringan dan aplikasi Android lalu dapat saling terhubung secara langsung."
-
 msgid "Restart Android to apply"
 msgstr "Mulai ulang Android untuk menerapkan"
 

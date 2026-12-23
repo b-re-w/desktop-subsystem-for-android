@@ -1071,12 +1071,6 @@ msgstr "DNS"
 msgid "Ports apps are listening on"
 msgstr "Порты, которые слушают приложения"
 
-msgid "Advanced networking"
-msgstr "Расширенная сеть"
-
-msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly."
-msgstr "Выключено по умолчанию. Если включено, Android подключается к сети этого компьютера как отдельное устройство. Тогда другие устройства в сети и приложения Android могут напрямую связываться друг с другом."
-
 msgid "Restart Android to apply"
 msgstr "Перезапустите Android, чтобы применить"
 

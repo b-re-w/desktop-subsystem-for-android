@@ -61,7 +61,7 @@ fn settings_json() -> serde_json::Value {
         "image_updates_available": true, "version": "0.1.0",
         "log_dir": "/var/lib/dsa/logs", "android_version": "17.0.0-1",
         "developer_mode": false, "adb_port": 58526, "memory_limit_mb": 0,
-        "shared_folders": ["Documents", "Pictures"], "advanced_networking": false,
+        "shared_folders": ["Documents", "Pictures"],
         "network": { "mode": "nat", "addresses": ["10.0.2.15"], "dns_servers": ["10.0.2.3"],
                      "gateway": "10.0.2.2", "problem": null }
     })

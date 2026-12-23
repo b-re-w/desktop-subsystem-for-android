@@ -2627,11 +2627,10 @@ message Settings {
   // "Pictures", "Music", "Videos" and "Desktop". All of them unless the user chose fewer; a
   // client sends back the list it read. A name the service does not know is refused.
   repeated string shared_folders = 31;
-  // Whether the caller's Android joins the host's LAN as a device of its own (advanced
-  // networking), so other devices on the LAN reach it and it reaches them directly. Off by
-  // default: Android is behind a NAT network the service makes for its VM. It applies from the
-  // next start of Android.
-  bool advanced_networking = 19;
+  // Was whether Android joined the host's LAN as a device of its own, behind a virtual network
+  // card. Android uses the host's own network, so there is nothing to choose.
+  reserved 19;
+  reserved "advanced_networking";
   // The caller's network as it stands now. Absent when the service cannot say. A client cannot
   // change it.
   NetworkStatus network = 20;
@@ -2784,8 +2783,8 @@ enum HostConnectionKind {
 // How the caller's Android reaches the network.
 message NetworkStatus {
   // "host" (Android uses the host's own network, as any program of the host does), "nat"
-  // (behind the NAT network the service makes for the VM), "advanced" (on the host's LAN) or
-  // "off" (Android is not running, so there is no network yet).
+  // (behind the NAT network the service makes for the VM) or "off" (Android is not running, so
+  // there is no network yet).
   string mode = 1;
   // The guest's addresses, IPv4 and IPv6, as the host's network service gave them out. A host
   // program reaches a server in Android at any of them.
@@ -2795,8 +2794,7 @@ message NetworkStatus {
   repeated string dns_servers = 3;
   // The guest's default gateway.
   string gateway = 4;
-  // Why advanced networking is not in use although it is on, or another problem with the
-  // network. Empty when there is none.
+  // What is wrong with the network. Empty when nothing is.
   string problem = 5;
   // Who answers the guest's DNS queries: "host" while this host's resolver answers them (so
   // the host's hosts file, VPN and DNS filters apply to Android's apps), "network" while the

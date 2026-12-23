@@ -149,19 +149,15 @@ fn fr19_the_trace_switches_are_machine_settings_only_an_administrator_changes() 
 }
 
 #[test]
-fn fr28_advanced_networking_is_the_users_and_the_network_is_reported_with_the_settings() {
+fn fr28_the_network_is_reported_with_the_settings_of_the_user_who_asks() {
     use dsa_host_core::host_api::{HostApiService, NetworkSource, NetworkStatus, ServiceFacts};
     use dsa_host_core::settings::{Settings, SettingsStore};
     let (listener, connector) = local::pair();
     let store = Arc::new(dsa_host_core::settings::MemorySettings::default());
     // Alice's Android runs; Bob's is not running.
-    let network: NetworkSource = Arc::new(|user: &str, settings: &Settings| {
+    let network: NetworkSource = Arc::new(|user: &str, _: &Settings| {
         (user == "alice").then(|| NetworkStatus {
-            mode: if settings.advanced_networking {
-                NetworkStatus::ADVANCED.into()
-            } else {
-                NetworkStatus::NAT.into()
-            },
+            mode: NetworkStatus::NAT.into(),
             addresses: vec!["172.28.0.2".into(), "fd5a:d5a::2".into()],
             dns_servers: vec!["172.28.0.1".into()],
             gateway: "172.28.0.1".into(),
@@ -180,27 +176,27 @@ fn fr28_advanced_networking_is_the_users_and_the_network_is_reported_with_the_se
     let report = alice
         .settings(&dsa_host_core::android_api::SETTINGS_WIRE)
         .unwrap();
-    assert!(!report.settings.advanced_networking, "off by default");
     let status = report.network.expect("the network is reported");
     assert_eq!(status.mode, NetworkStatus::NAT);
     assert_eq!(status.addresses, vec!["172.28.0.2", "fd5a:d5a::2"]);
     assert_eq!(status.dns_servers, vec!["172.28.0.1"]);
     assert_eq!(status.gateway, "172.28.0.1");
 
-    // Any user may turn it on for themselves, without being an administrator.
-    let on = alice
+    // Any user changes a setting of their own without being an administrator, and the network
+    // comes with the answer.
+    let changed = alice
         .set_settings(
             &Settings {
-                advanced_networking: true,
+                host_certificates: false,
                 ..report.settings.clone()
             },
             &dsa_host_core::android_api::SETTINGS_WIRE,
         )
         .unwrap();
-    assert!(on.settings.advanced_networking);
-    assert_eq!(on.network.unwrap().mode, NetworkStatus::ADVANCED);
-    assert!(store.get("alice").unwrap().advanced_networking);
-    assert!(!store.get("bob").unwrap().advanced_networking);
+    assert!(!changed.settings.host_certificates);
+    assert_eq!(changed.network.unwrap().mode, NetworkStatus::NAT);
+    assert!(!store.get("alice").unwrap().host_certificates);
+    assert!(store.get("bob").unwrap().host_certificates);
 
     let mut bob = HostApiClient::connect(&mut AsAdmin(connector, "bob", false), "b", WAIT).unwrap();
     assert_eq!(

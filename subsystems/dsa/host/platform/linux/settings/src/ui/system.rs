@@ -349,8 +349,6 @@ pub fn network(ctx: &Shared) -> gtk::Widget {
     status.add(&ports_row);
     page.add(&status);
 
-    let advanced = group(&tr("Advanced"), None);
-    let advanced_switch: Rc<RefCell<Option<Switch>>> = Rc::default();
     // The added root certificates: the switch first, then one row for each certificate, which
     // `certificates` replaces each time the service answers.
     let certificates = Rows::new(group(
@@ -361,15 +359,11 @@ pub fn network(ctx: &Shared) -> gtk::Widget {
     let show: Rc<dyn Fn(Result<Settings, crate::api::Failure>)> = Rc::new({
         let (page, connection) = (page.clone(), connection.clone());
         let (certificates, certificate_switch) = (certificates.clone(), certificate_switch.clone());
-        let advanced_switch = advanced_switch.clone();
         move |r: Result<Settings, crate::api::Failure>| {
             page.show_failure(&tr("The setting was not changed"), r.as_ref().err());
             let Ok(settings) = r else { return };
             if let Some(s) = certificate_switch.borrow().as_ref() {
                 s.set(settings.host_certificates);
-            }
-            if let Some(s) = advanced_switch.borrow().as_ref() {
-                s.set(settings.advanced_networking);
             }
             certificates.clear();
             if settings.imported_certificates.is_empty() {
@@ -394,21 +388,6 @@ pub fn network(ctx: &Shared) -> gtk::Widget {
             }
         }
     });
-
-    let switch = {
-        let (ctx, show) = (ctx.clone(), show.clone());
-        Switch::new(
-            &tr("Advanced networking"),
-            &tr("Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly."),
-            move |on| {
-                let show = show.clone();
-                request(&ctx, move |c| c.switch("advanced-networking", on), move |r| show(r));
-            },
-        )
-    };
-    advanced.add(&switch.row);
-    *advanced_switch.borrow_mut() = Some(switch);
-    page.add(&advanced);
 
     let trust = {
         let (ctx, show, slot) = (ctx.clone(), show.clone(), certificate_switch.clone());

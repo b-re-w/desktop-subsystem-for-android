@@ -2882,12 +2882,6 @@ pub struct Settings {
     /// client sends back the list it read. A name the service does not know is refused.
     #[prost(string, repeated, tag = "31")]
     pub shared_folders: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-    /// Whether the caller's Android joins the host's LAN as a device of its own (advanced
-    /// networking), so other devices on the LAN reach it and it reaches them directly. Off by
-    /// default: Android is behind a NAT network the service makes for its VM. It applies from the
-    /// next start of Android.
-    #[prost(bool, tag = "19")]
-    pub advanced_networking: bool,
     /// The caller's network as it stands now. Absent when the service cannot say. A client cannot
     /// change it.
     #[prost(message, optional, tag = "20")]
@@ -3054,8 +3048,8 @@ pub struct ImportedCertificate {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct NetworkStatus {
     /// "host" (Android uses the host's own network, as any program of the host does), "nat"
-    /// (behind the NAT network the service makes for the VM), "advanced" (on the host's LAN) or
-    /// "off" (Android is not running, so there is no network yet).
+    /// (behind the NAT network the service makes for the VM) or "off" (Android is not running, so
+    /// there is no network yet).
     #[prost(string, tag = "1")]
     pub mode: ::prost::alloc::string::String,
     /// The guest's addresses, IPv4 and IPv6, as the host's network service gave them out. A host
@@ -3069,8 +3063,7 @@ pub struct NetworkStatus {
     /// The guest's default gateway.
     #[prost(string, tag = "4")]
     pub gateway: ::prost::alloc::string::String,
-    /// Why advanced networking is not in use although it is on, or another problem with the
-    /// network. Empty when there is none.
+    /// What is wrong with the network. Empty when nothing is.
     #[prost(string, tag = "5")]
     pub problem: ::prost::alloc::string::String,
     /// Who answers the guest's DNS queries: "host" while this host's resolver answers them (so

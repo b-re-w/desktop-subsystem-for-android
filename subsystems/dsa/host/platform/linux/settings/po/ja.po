@@ -1071,12 +1071,6 @@ msgstr "DNS"
 msgid "Ports apps are listening on"
 msgstr "アプリが待ち受けているポート"
 
-msgid "Advanced networking"
-msgstr "高度なネットワーク"
-
-msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly."
-msgstr "既定ではオフです。オンにすると、Android はこのコンピューターのネットワークに独立したデバイスとして参加します。ネットワーク上のほかのデバイスと Android アプリが、互いに直接通信できるようになります。"
-
 msgid "Restart Android to apply"
 msgstr "適用するには Android を再起動してください"
 

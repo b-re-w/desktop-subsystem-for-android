@@ -3128,16 +3128,9 @@ fn fr28_dsa_network_shows_the_connection_the_dns_servers_and_the_listening_ports
 }
 
 #[test]
-fn fr28_dsa_turns_advanced_networking_on_and_dsa_network_shows_the_address_and_dns() {
-    use dsa_cli::Change;
+fn fr28_dsa_network_shows_the_address_and_who_answers_names() {
     use dsa_host_core::host_api::{HostApiService, NetworkSource, NetworkStatus, ServiceFacts};
     use dsa_host_core::settings::{MemorySettings, Settings};
-    assert_eq!(
-        parse(&args("settings set advanced-networking on"))
-            .unwrap()
-            .change,
-        Some(Change::AdvancedNetworking(true))
-    );
     assert_eq!(
         parse(&args("network --json")).unwrap().command,
         Cmd::Network
@@ -3146,13 +3139,9 @@ fn fr28_dsa_turns_advanced_networking_on_and_dsa_network_shows_the_address_and_d
     let resolver = Arc::new(Mutex::new(String::new()));
     let network: NetworkSource = Arc::new({
         let resolver = Arc::clone(&resolver);
-        move |_: &str, settings: &Settings| {
+        move |_: &str, _: &Settings| {
             Some(NetworkStatus {
-                mode: if settings.advanced_networking {
-                    NetworkStatus::ADVANCED.into()
-                } else {
-                    NetworkStatus::NAT.into()
-                },
+                mode: NetworkStatus::NAT.into(),
                 addresses: vec!["172.28.16.2".into(), "fd5a:d5a:0:1::2".into()],
                 dns_servers: vec!["172.28.16.1".into()],
                 gateway: "172.28.16.1".into(),
@@ -3169,7 +3158,6 @@ fn fr28_dsa_turns_advanced_networking_on_and_dsa_network_shows_the_address_and_d
     let _service = RunningService::start_service(listener, service);
 
     let settings = json_of(&dsa(&endpoint, "settings --json"));
-    assert_eq!(settings["advanced_networking"], false);
     assert_eq!(settings["network"]["mode"], "nat");
     let status = json_of(&dsa(&endpoint, "network --json"));
     assert_eq!(status["addresses"][0], "172.28.16.2");
@@ -3202,15 +3190,35 @@ fn fr28_dsa_turns_advanced_networking_on_and_dsa_network_shows_the_address_and_d
         text.contains("DNS: this computer's resolver does not answer, so Android asks 172.28.16.1"),
         "{text}"
     );
+}
 
-    let changed = json_of(&dsa(
-        &endpoint,
-        "settings set advanced-networking on --json",
-    ));
-    assert_eq!(changed["advanced_networking"], true);
-    assert_eq!(changed["network"]["mode"], "advanced");
-    let text = stdout(&dsa(&endpoint, "settings"));
-    assert!(text.contains("Advanced networking: on"), "{text}");
+/// Android is on the computer's own network, so a script that still chooses another is told why
+/// nothing is changed.
+#[test]
+fn fr28_the_network_android_is_on_is_no_setting() {
+    for value in ["on", "off", "lan"] {
+        let why = parse(&args(&format!("settings set advanced-networking {value}"))).unwrap_err();
+        assert!(why.contains("this computer's own network"), "{why}");
+    }
+    let why = parse(&args("settings set no-such-setting on")).unwrap_err();
+    assert!(!why.contains("advanced-networking"), "{why}");
+    let ((listener, _, _), endpoint) = local_pair();
+    let service = dsa_host_core::host_api::HostApiService::new(
+        Arc::new(FakeAndroids::default()),
+        "test service",
+    )
+    .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
+    .with_settings(
+        Arc::new(dsa_host_core::settings::MemorySettings::default()),
+        dsa_host_core::host_api::ServiceFacts::default(),
+    );
+    let _service = RunningService::start_service(listener, service);
+    let settings = json_of(&dsa(&endpoint, "settings --json"));
+    assert!(settings.get("advanced_networking").is_none(), "{settings}");
+    for shown in ["settings", "network"] {
+        let text = stdout(&dsa(&endpoint, shown));
+        assert!(!text.contains("Advanced networking"), "{text}");
+    }
 }
 
 #[test]

@@ -1071,12 +1071,6 @@ msgstr "DNS"
 msgid "Ports apps are listening on"
 msgstr "應用程式正在接聽的連接埠"
 
-msgid "Advanced networking"
-msgstr "進階網路"
-
-msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly."
-msgstr "預設為關閉。開啟時，Android 會以獨立裝置的身分加入這台電腦的網路。之後網路上的其他裝置與 Android 應用程式可以直接互相連線。"
-
 msgid "Restart Android to apply"
 msgstr "請重新啟動 Android 以套用"
 

@@ -371,9 +371,7 @@
 //! mode is on, so `adb devices` and Android Studio list DSA without `adb connect`; `dsa
 //! settings` says whether the adb server lists it. `stop-without-asking` (off by default)
 //! is whether stopping an app that runs in the background skips the question that confirms it.
-//! `advanced-networking` (off by default) puts the user's Android on this computer's network as
-//! a device of its own, so other devices there reach it, instead of behind a NAT network of its
-//! own; it applies the next time Android starts. `touch-gestures-off` (on by default) turns
+//! `touch-gestures-off` (on by default) turns
 //! Windows 11's three- and four-finger touch gestures off while a DSA app window is in front,
 //! so apps get every finger, and puts the user's own value back when another window comes to
 //! the front; `dsa settings` says whether the window manager can do it on this computer.
@@ -424,7 +422,7 @@
 //! takes of this computer: what its processes have alone and what they share, counted once, by
 //! app, by service of Android's, by what its kernel uses it for and by program of DSA's, and then
 //! what Android's own counters say. `dsa network` shows how the user's Android reaches
-//! the network: this computer's own, NAT, advanced or none while it is not running, what
+//! the network: this computer's own, NAT or none while it is not running, what
 //! connects this computer, its addresses (a program on this computer reaches a server in
 //! Android at any of them), who answers its DNS queries (this
 //! computer's resolver, or the DNS servers it shows), its gateway and the
@@ -961,7 +959,6 @@ pub enum Change {
     FileSharing(bool),
     /// The folders to share, in the order the service keeps them.
     SharedFolders(Vec<String>),
-    AdvancedNetworking(bool),
     TouchGesturesOff(bool),
     /// Where every app's clear full screen request shows.
     AppFullScreen(FullScreenPlace),
@@ -1051,7 +1048,12 @@ impl Change {
             "stop-without-asking" => switch().map(Change::StopWithoutAsking),
             "file-sharing" => switch().map(Change::FileSharing),
             "shared-folders" => parse_shared_folders(value).map(Change::SharedFolders),
-            "advanced-networking" => switch().map(Change::AdvancedNetworking),
+            // Scripts written before may still set it.
+            "advanced-networking" => Err(
+                "there is no advanced-networking to choose any more: Android's apps are on this \
+                 computer's own network, as its programs are"
+                    .into(),
+            ),
             "touch-gestures-off" => switch().map(Change::TouchGesturesOff),
             "app-fullscreen" => parse_full_screen_place(name, value).map(Change::AppFullScreen),
             "app-immersive" => parse_full_screen_place(name, value).map(Change::AppImmersive),
@@ -1072,7 +1074,7 @@ impl Change {
                  install-policy, install-allowlist, install-allowlist-add, \
                  install-allowlist-remove, memory-limit, developer-mode, adb-port, adb-auto-connect, \
                  arm-translation, stop-without-asking, file-sharing, shared-folders, \
-                 advanced-networking, touch-gestures-off, app-fullscreen, app-immersive, \
+                 touch-gestures-off, app-fullscreen, app-immersive, \
                  app-top-edge-reveal, image-auto-restart, start-at-sign-in, host-certificates, \
                  vulkan-driver and \
                  device.<field>"
@@ -3772,7 +3774,6 @@ fn settings_json_fields(report: &SettingsReport) -> Value {
         "stop_without_asking": report.settings.stop_without_asking,
         "file_sharing": report.settings.file_sharing,
         "shared_folders": report.settings.shared_folders,
-        "advanced_networking": report.settings.advanced_networking,
         "touch_gestures_off": report.settings.touch_gestures_off,
         "app_fullscreen": report.settings.app_full_screen.fullscreen.name(),
         "app_immersive": report.settings.app_full_screen.immersive.name(),
@@ -3848,19 +3849,14 @@ pub fn network_json(network: Option<&NetworkStatus>) -> Value {
     }
 }
 
-/// The network, one fact per line, with the advanced networking setting.
+/// The network, one fact per line.
 pub fn describe_network(report: &SettingsReport) -> String {
-    let setting = format!(
-        "Advanced networking: {}",
-        on_off(report.settings.advanced_networking)
-    );
     let Some(network) = &report.network else {
-        return format!("{setting}\nThis service does not report the network; update it.");
+        return "This service does not report the network; update it.".into();
     };
     let mode = match network.mode.as_str() {
         NetworkStatus::HOST => "this computer's own",
         NetworkStatus::NAT => "NAT (behind this computer)",
-        NetworkStatus::ADVANCED => "advanced (on this computer's network)",
         NetworkStatus::OFF => "none (Android is not running)",
         other => other,
     };
@@ -3871,7 +3867,7 @@ pub fn describe_network(report: &SettingsReport) -> String {
             items.join(", ")
         }
     };
-    let mut lines = vec![setting, format!("Network: {mode}")];
+    let mut lines = vec![format!("Network: {mode}")];
     if network.mode != NetworkStatus::OFF {
         let connection = connection_words(network.connection).1;
         if !connection.is_empty() {
@@ -3898,13 +3894,6 @@ pub fn describe_network(report: &SettingsReport) -> String {
     }
     if let Some(problem) = &network.problem {
         lines.push(format!("Problem: {problem}"));
-    }
-    if report.settings.advanced_networking != (network.mode == NetworkStatus::ADVANCED)
-        && network.mode != NetworkStatus::OFF
-        && network.mode != NetworkStatus::HOST
-        && network.problem.is_none()
-    {
-        lines.push("The change applies the next time Android starts.".into());
     }
     lines.join("\n")
 }
@@ -4721,10 +4710,6 @@ pub fn describe_settings(report: &SettingsReport) -> String {
             }
         ),
         format!(
-            "Advanced networking: {} (dsa network shows the addresses)",
-            on_off(settings.advanced_networking)
-        ),
-        format!(
             "Trust the root certificates added to this computer: {} ({} found)",
             on_off(settings.host_certificates),
             report.imported_certificates.len()
@@ -5202,7 +5187,6 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
             Change::StopWithoutAsking(on) => wanted.stop_without_asking = *on,
             Change::FileSharing(on) => wanted.file_sharing = *on,
             Change::SharedFolders(folders) => wanted.shared_folders = folders.clone(),
-            Change::AdvancedNetworking(on) => wanted.advanced_networking = *on,
             Change::TouchGesturesOff(on) => wanted.touch_gestures_off = *on,
             Change::AppFullScreen(place) => wanted.app_full_screen.fullscreen = *place,
             Change::AppImmersive(place) => wanted.app_full_screen.immersive = *place,

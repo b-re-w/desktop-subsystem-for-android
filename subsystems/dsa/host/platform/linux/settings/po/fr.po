@@ -1071,12 +1071,6 @@ msgstr "DNS"
 msgid "Ports apps are listening on"
 msgstr "Ports écoutés par les applications"
 
-msgid "Advanced networking"
-msgstr "Réseau avancé"
-
-msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly."
-msgstr "Désactivé par défaut. Activé, Android rejoint le réseau de cet ordinateur comme un appareil à part entière. Les autres appareils du réseau et les applications Android peuvent alors communiquer directement."
-
 msgid "Restart Android to apply"
 msgstr "Redémarrez Android pour appliquer"
 

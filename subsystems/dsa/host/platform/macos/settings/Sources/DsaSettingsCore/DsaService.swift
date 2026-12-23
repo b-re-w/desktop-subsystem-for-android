@@ -98,7 +98,6 @@ public final class DsaService {
         s.memoryLimitMb = json.int("memory_limit_mb")
         s.armTranslation = json.bool("arm_translation", missing: true)
         s.stopWithoutAsking = json.bool("stop_without_asking")
-        s.advancedNetworking = json.bool("advanced_networking")
         s.network = json["network"].isObject ? readNetwork(json["network"]) : nil
         s.fileSharing = json.bool("file_sharing", missing: true)
         s.sharedFolders = json["shared_folders"].isArray ? json.strings("shared_folders") : nil
@@ -152,7 +151,6 @@ public final class DsaService {
 
     private func onOff(_ on: Bool) -> String { on ? "on" : "off" }
 
-    public func setAdvancedNetworking(_ on: Bool) async throws -> SettingsInfo { try await set("advanced-networking", onOff(on)) }
     /// Whether Android trusts the root certificates a user or an administrator added to this
     /// Mac. It applies at once, without restarting Android.
     public func setHostCertificates(_ on: Bool) async throws -> SettingsInfo { try await set("host-certificates", onOff(on)) }

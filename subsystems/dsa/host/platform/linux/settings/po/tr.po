@@ -1071,12 +1071,6 @@ msgstr "DNS"
 msgid "Ports apps are listening on"
 msgstr "Uygulamaların dinlediği bağlantı noktaları"
 
-msgid "Advanced networking"
-msgstr "Gelişmiş ağ"
-
-msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly."
-msgstr "Varsayılan olarak kapalı. Açıkken Android, bu bilgisayarın ağına ayrı bir cihaz olarak katılır. Böylece ağdaki diğer cihazlar ve Android uygulamaları birbirine doğrudan erişebilir."
-
 msgid "Restart Android to apply"
 msgstr "Uygulamak için Android'i yeniden başlatın"
 

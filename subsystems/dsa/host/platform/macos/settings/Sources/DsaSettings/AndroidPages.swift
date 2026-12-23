@@ -594,8 +594,6 @@ struct NetworkPage: View {
                     LabeledContent(T("NetworkDnsLabel.Text")) { Text(vm.networkDns).textSelection(.enabled) }
                     LabeledContent(T("NetworkPortsLabel.Text")) { Text(vm.networkPorts).textSelection(.enabled) }
                 }
-                SwitchRow(title: T("AdvancedNetworkingCard.Header"), detail: T("AdvancedNetworkingCard.Description"),
-                          isOn: vm.advancedNetworking, enabled: vm.canChange, set: { await vm.setAdvancedNetworking($0) })
             }
             Section(heading: T("HostCertificatesHeader.Text")) {
                 SwitchRow(title: T("HostCertificatesCard.Header"), detail: T("HostCertificatesCard.Description"),

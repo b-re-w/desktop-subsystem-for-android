@@ -235,7 +235,6 @@ public struct SettingsInfo: Equatable, Sendable {
     public var memoryLimitMb = 0
     public var armTranslation = true
     public var stopWithoutAsking = false
-    public var advancedNetworking = false
     public var network: NetworkInfo?
     public var fileSharing = true
     public var sharedFolders: [String]?

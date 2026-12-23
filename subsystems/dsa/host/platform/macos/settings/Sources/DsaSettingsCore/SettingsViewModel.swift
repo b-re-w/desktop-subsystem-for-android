@@ -429,9 +429,6 @@ public final class SettingsViewModel: ObservableObject {
 
     // MARK: Network
 
-    /// Whether Android joins this computer's network as a device of its own. Off by default.
-    public var advancedNetworking: Bool { settings?.advancedNetworking ?? false }
-
     /// What connects this Mac, or why there is nothing to say.
     public var networkConnectionText: String {
         switch settings?.network?.connection ?? .unknown {
@@ -706,11 +703,6 @@ public final class SettingsViewModel: ObservableObject {
     public func setResizeTrace(_ on: Bool) async {
         if on == resizeTrace && loaded { return }
         await change { try await service.setResizeTrace(on) }
-    }
-
-    public func setAdvancedNetworking(_ on: Bool) async {
-        if on == advancedNetworking && loaded { return }
-        await change { try await service.setAdvancedNetworking(on) }
     }
 
     /// Erases Android's data through the service. The page asks the user first, with

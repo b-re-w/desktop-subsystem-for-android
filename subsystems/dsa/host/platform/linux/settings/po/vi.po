@@ -1071,12 +1071,6 @@ msgstr "DNS"
 msgid "Ports apps are listening on"
 msgstr "Các cổng mà ứng dụng đang lắng nghe"
 
-msgid "Advanced networking"
-msgstr "Mạng nâng cao"
-
-msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly."
-msgstr "Tắt theo mặc định. Khi bật, Android tham gia mạng của máy tính này như một thiết bị riêng. Khi đó các thiết bị khác trong mạng và ứng dụng Android có thể kết nối trực tiếp với nhau."
-
 msgid "Restart Android to apply"
 msgstr "Khởi động lại Android để áp dụng"
 

@@ -3866,7 +3866,6 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             resize_trace: wanted.resize_trace,
             file_sharing: wanted.file_sharing,
             shared_folders: wanted.shared_folders,
-            advanced_networking: wanted.advanced_networking,
             touch_gestures_off: wanted.touch_gestures_off,
             image_auto_restart: wanted.image_auto_restart,
             start_at_sign_in: wanted.start_at_sign_in,
@@ -4001,13 +4000,6 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                             "file sharing {} ({})",
                             on_off(settings.file_sharing),
                             settings.shared_folders.join(", ")
-                        ),
-                    ),
-                    (
-                        "advanced_networking",
-                        format!(
-                            "advanced networking {}",
-                            on_off(settings.advanced_networking)
                         ),
                     ),
                     (

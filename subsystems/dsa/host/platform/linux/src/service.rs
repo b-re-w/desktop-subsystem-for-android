@@ -412,16 +412,8 @@ pub fn create_user_android(
     })
     .with_direct_mapped(direct_mapped.cloned());
     if config.network {
-        let (store, user) = (Arc::clone(&store), user.to_string());
-        launcher = launcher.with_networking(
-            Box::new(move || {
-                store
-                    .get(&user)
-                    .map(|settings| settings.advanced_networking)
-                    .unwrap_or(false)
-            }),
-            network_status,
-        );
+        // Never a device of its own on the computer's network.
+        launcher = launcher.with_networking(Box::new(|| false), network_status);
     }
     if let Some(command) = config.window_manager.clone().filter(|c| !c.is_empty()) {
         let mut keeper = WindowManagerKeeper::new(

@@ -278,7 +278,6 @@ pub struct Settings {
     pub memory_limit_mb: u32,
     pub arm_translation: bool,
     pub stop_without_asking: bool,
-    pub advanced_networking: bool,
     /// Whether Android restarts by itself into an Android image the service downloaded. On
     /// by default; off, the image is used the next time the user starts Android.
     pub image_auto_restart: bool,
@@ -425,7 +424,6 @@ impl Settings {
             memory_limit_mb: number(json, "memory_limit_mb") as u32,
             arm_translation: flag(json, "arm_translation", true),
             stop_without_asking: flag(json, "stop_without_asking", false),
-            advanced_networking: flag(json, "advanced_networking", false),
             image_auto_restart: flag(json, "image_auto_restart", true),
             start_at_sign_in: flag(json, "start_at_sign_in", true),
             network: json

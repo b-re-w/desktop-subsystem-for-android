@@ -230,7 +230,6 @@ impl ServiceSettings {
                 resize_trace: settings.resize_trace,
                 file_sharing: settings.file_sharing,
                 shared_folders: settings.shared_folders,
-                advanced_networking: settings.advanced_networking,
                 touch_gestures_off: settings.touch_gestures_off,
                 image_auto_restart: settings.image_auto_restart,
                 start_at_sign_in: settings.start_at_sign_in,
@@ -306,7 +305,8 @@ impl NetworkStatus {
     pub const HOST: &'static str = "host";
     /// Behind the NAT network the service makes for the VM.
     pub const NAT: &'static str = "nat";
-    /// On the host's LAN as a device of its own.
+    /// On the host's LAN as a device of its own, which only the Linux host's VM can be. Nobody
+    /// can choose it any more.
     pub const ADVANCED: &'static str = "advanced";
     /// No network, because the guest is not running.
     pub const OFF: &'static str = "off";
@@ -436,7 +436,6 @@ pub fn settings_to_wire(
         resize_trace: settings.resize_trace,
         file_sharing: settings.file_sharing,
         shared_folders: settings.shared_folders.clone(),
-        advanced_networking: settings.advanced_networking,
         touch_gestures_off: settings.touch_gestures_off,
         image_auto_restart: settings.image_auto_restart,
         start_at_sign_in: settings.start_at_sign_in,
