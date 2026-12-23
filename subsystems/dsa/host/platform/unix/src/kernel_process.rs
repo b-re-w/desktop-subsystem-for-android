@@ -34,14 +34,16 @@ use dsa_host_core::boot_signs::{BootSigns, BootWords};
 use dsa_host_core::console_record::ConsoleLog;
 use dsa_host_core::file_share::{ShareHost, Sharing, FOLDERS};
 use dsa_host_core::host_keys::Secret;
+use dsa_host_core::host_virtualization::HostVirtualization;
 use dsa_host_core::hosted_boot::shared_folder;
 use dsa_host_core::kernel_launch::{KernelFolder, KernelLink, KernelOrders, KernelStart};
 use dsa_host_core::kernel_record::KernelRecord;
 use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall};
-use dsa_host_core::start_failure::FailureSide;
+use dsa_host_core::start_failure::{cannot_run_programs, FailureSide};
 use dsa_host_core::vsock_ports::device;
 use dsa_protocol::auth::BootSecret;
 use dsx_process::contain::{Contained, Container};
+use dsx_process::hypervisor::Unusable;
 
 use crate::kernel_link::{place, Form, KernelProcess};
 
@@ -228,6 +230,8 @@ pub struct KernelLauncher {
     running: Option<Running>,
     /// What the boots showed, for a start that fails or is late.
     record: KernelRecord,
+    /// Says whether this computer can run Android's programs now, before each start.
+    hypervisor: fn() -> Result<(), Unusable>,
 }
 
 struct Running {
@@ -334,11 +338,18 @@ pub fn names(service: &Path) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// Why this computer cannot run Android's programs, if it cannot.
+pub fn cannot_run() -> Option<String> {
+    let why = dsx_process::hypervisor::usable().err()?;
+    Some(cannot_run_programs(why, false))
+}
+
 impl KernelLauncher {
     /// Starts the user's Android with `setup`, reading the rest from `boot` at each start.
     pub fn new(setup: KernelSetup, boot: KernelBootSource) -> KernelLauncher {
         KernelLauncher {
             record: KernelRecord::new(setup.words),
+            hypervisor: dsx_process::hypervisor::usable,
             setup,
             boot,
             prerequisite: None,
@@ -358,6 +369,13 @@ impl KernelLauncher {
     /// Where whoever reads Android's log while it boots counts what it shows of a late boot.
     pub fn log_signs(&self) -> Arc<Mutex<BootSigns>> {
         self.record.log_signs()
+    }
+
+    /// Has `usable` say before each start whether this computer can run Android's programs, as a
+    /// computer of another kind would.
+    pub fn with_hypervisor(mut self, usable: fn() -> Result<(), Unusable>) -> KernelLauncher {
+        self.hypervisor = usable;
+        self
     }
 
     /// Has the data disk's key come from `key` at each start that names that disk.
@@ -578,6 +596,8 @@ impl GuestLauncher for KernelLauncher {
             return Err("Android's kernel is already running".into());
         }
         self.record.starting();
+        // The programs would not even start, and could not say why.
+        (self.hypervisor)().map_err(|why| cannot_run_programs(why, false))?;
         let running = self.run(secret)?;
         self.running = Some(running);
         Ok(())
@@ -665,6 +685,12 @@ impl GuestLauncher for KernelLauncher {
 
     fn failure_side(&mut self) -> FailureSide {
         self.record.failure_side()
+    }
+
+    /// These hosts have no switch, feature or boot setting of virtualization to read: a start
+    /// that cannot run here says why by itself, and never that virtualization is off.
+    fn host_virtualization(&mut self) -> HostVirtualization {
+        HostVirtualization::unknown()
     }
 
     fn explain_stall(&mut self, stall: GuestStall) -> Option<String> {

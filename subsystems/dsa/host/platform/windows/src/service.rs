@@ -611,17 +611,25 @@ fn serve_android(
         keymint_listener,
         &config.settings_dir(),
     );
-    // A computer that runs no hypervisor cannot start Android at all: the status says so, and
-    // how to turn virtualization on, before the user's first start is refused for it. Once the
-    // service has read what keeps the hypervisor off, it names only that.
-    if hypervisor_present() == Some(false) {
-        let why = dsa_host_core::start_failure::HYPERVISOR_NOT_RUNNING;
-        session.report_host_unready(&match crate::host_virtualization::reading_at_start() {
-            Some(reading) => dsa_host_core::host_virtualization::with_reading(why, &reading),
-            None => why.to_string(),
-        });
-    }
+    // A computer that does not let programs use a hypervisor cannot start Android at all: the
+    // status says so, and the one thing to turn on once the service has read it, before the
+    // user's first start is refused for it.
     let session = Arc::new(session);
+    if let Err(why) = dsx_process::hypervisor::usable() {
+        let why = dsa_host_core::start_failure::cannot_run_programs(why, true);
+        if dsa_host_core::start_failure::virtualization_off(&why) {
+            let refused = Arc::downgrade(&session);
+            crate::host_virtualization::when_read(move |reading| {
+                if let Some(session) = refused.upgrade() {
+                    session.report_host_unready(&dsa_host_core::host_virtualization::with_reading(
+                        &why, &reading,
+                    ));
+                }
+            });
+        } else {
+            session.report_host_unready(&why);
+        }
+    }
     // What Android's log shows while it boots, for the reason of a boot that is late.
     let (watched, user_name) = (Arc::downgrade(&session), sid.to_string());
     if let Err(error) = std::thread::Builder::new()
@@ -1043,27 +1051,17 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         Ok(updates) => (updates, None),
         Err(disabled) => (None, Some(disabled)),
     };
-    // Whether this computer can run Android's processes at all, read once: a hypervisor does not come or go
-    // without a restart of the computer.
-    let hypervisor = hypervisor_present();
-    if hypervisor == Some(false) {
-        eprintln!(
-            "{build}: {}; Android cannot start until virtualization is turned on in the \
-             computer's firmware, the Windows feature Windows Hypervisor Platform is on, and the \
-             boot configuration does not turn the hypervisor off (hypervisorlaunchtype); \
-             reading which of them it is",
-            dsa_host_core::start_failure::HYPERVISOR_NOT_RUNNING
-        );
+    // Whether this computer can run Android's processes at all, asked here and before each start.
+    let hypervisor = dsx_process::hypervisor::usable();
+    if let Err(why) = hypervisor {
+        eprintln!("{build}: Android cannot start: {why}; reading what is turned off");
         // Without waiting: WMI can take seconds, and the service answers meanwhile.
         crate::host_virtualization::read_in_background();
     }
     // Images an older build blamed for this computer's fault are tried again once it runs a
     // hypervisor.
     if let Some(line) = updates.as_ref().and_then(|updates| {
-        dsa_host_core::update::service::retry_host_failures(
-            &updates.store,
-            hypervisor != Some(false),
-        )
+        dsa_host_core::update::service::retry_host_failures(&updates.store, hypervisor.is_ok())
     }) {
         eprintln!("{build}: {line}");
     }

@@ -18,6 +18,7 @@
 //! - `guests`: the guest's processes as the host of the guest's kernel runs them: what
 //!   answers the kernel's calls with host processes, over what each host does to start and
 //!   reach one.
+//! - [`hypervisor`]: whether this computer lets a program run a guest's code, asked before a start.
 //! - [`kernel`]: how the kernel's process starts such a process and reaches it.
 //! - [`layout`]: where everything of a guest process's host process is among the host's own
 //!   pages of the process, on a host whose guest processes run with no compartment.
@@ -60,6 +61,8 @@ pub mod guest;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 pub mod guests;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod hypervisor;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod kernel;
 #[cfg(any(

@@ -445,6 +445,11 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     {
         eprintln!("{name}: power: cannot follow Android's power hints: {error}");
     }
+    // A Mac that does not give programs its hypervisor cannot start Android at all: the status
+    // says so before the user's first start is refused for it.
+    if let Some(why) = dsa_host_unix::kernel_process::cannot_run() {
+        session.report_host_unready(&why);
+    }
     let session = Arc::new(session);
     // What Android's log shows while it boots, for the reason of a boot that is late.
     let (watched, user_name) = (Arc::downgrade(&session), name.to_string());
