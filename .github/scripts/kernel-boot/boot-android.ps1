@@ -132,6 +132,9 @@ if (-not $console) {
         'controller cpuset is not found'        = 'the cpuset controller Android mounts is missing'
         'swapon_all'                            = 'init started a swap on the kernel process'
         'zram0'                                 = 'init touched zram on the kernel process'
+        # A first boot waits for each of these, and the image leaves it nothing of the kind to do.
+        'cppreopts took'                        = 'the first boot copied compiled apps to /data'
+        'is kOatContextOutOfDate'               = 'an app of the image is compiled for other shared libraries than Android loads it with'
     }
     foreach ($line in $forbidden.Keys) {
         foreach ($where in @(@{ name = $console.Name; text = $text }, @{ name = 'logcat'; text = $logcat })) {

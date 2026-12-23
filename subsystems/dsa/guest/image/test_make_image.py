@@ -8102,7 +8102,7 @@ class PublishedOdexTests(unittest.TestCase):
 
     def test_fr5_the_published_builds_own_odex_files_are_recorded(self):
         files = self.published(PUBLISHED_KEYCHAIN, art=True)
-        # system_other is not on the guest's disk, and a removed app is not in the image.
+        # What is in the other slot's partition is not kept, nor is a removed app.
         files["SYSTEM_OTHER/system/app/Stk/oat/x86_64/Stk.odex"] = fake_odex(**{"compiler-filter": "verify"})
         files["SYSTEM/app/Stk/Stk.apk"] = fake_apk(b"dex\n035\0stk")
         removed = "VENDOR/priv-app/CuttlefishService/CuttlefishService.apk"
@@ -8157,6 +8157,63 @@ class PublishedOdexTests(unittest.TestCase):
         settings = {make_image.SETTINGS_APP: fake_apk(b"dex\n035\0settings")}
         self.assertEqual(make_image.compile_jobs(settings, lambda n: settings[n]),
                          [(make_image.SETTINGS_APP, None, make_image.DEFAULT_CLASS_LOADER_CONTEXT, False)])
+
+    def test_nfr4_the_other_slots_partition_stays_empty_and_nothing_asks_for_its_files(self):
+        files = self.published(PUBLISHED_KEYCHAIN)
+        files["SYSTEM_OTHER/system/app/HTMLViewer/oat/x86_64/HTMLViewer.odex"] = b"odex"
+        files["SYSTEM_OTHER/system-other-odex-marker"] = b""
+        files["IMAGES/system_other.img"] = b"image"
+        files["VENDOR/build.prop"] = b"ro.cp_system_other_odex=1\nro.vendor.kept=1\n"
+        self.assertTrue(any("other slot" in p for p in make_image.first_boot_problems(self.archive(files))))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with zipfile.ZipFile(root / "target-files.zip", "w") as archive:
+                for name, data in files.items():
+                    archive.writestr(name, data)
+            make_image.modify(root / "target-files.zip", root / "modified.zip")
+            with zipfile.ZipFile(root / "modified.zip") as archive:
+                names = archive.namelist()
+                props = archive.read("VENDOR/build.prop").decode()
+        self.assertEqual([n for n in names if "system_other" in n.lower()], [])
+        self.assertIn("ro.vendor.kept=1", props)
+        self.assertNotIn("ro.cp_system_other_odex", props)
+
+    def test_nfr4_every_app_without_an_odex_is_verified_when_the_image_is_made(self):
+        viewer, provision = "SYSTEM/app/HTMLViewer/HTMLViewer.apk", "SYSTEM_EXT/priv-app/Provision/Provision.apk"
+        files = self.record(self.published(PUBLISHED_KEYCHAIN))
+        files.update(library_files())
+        files[viewer] = fake_apk(b"dex\n035\0viewer")
+        files[provision] = fake_apk(b"dex\n035\0provision", libraries=WINDOW_LIBRARIES)
+        # An overlay and an APK of resources hold no code.
+        files["VENDOR/overlay/An.apk"] = files["PRODUCT/app/Resources/Resources.apk"] = package_apk("an.overlay")
+        context = f"PCL[]{{{SharedLibraryTests.EXTENSIONS}#{SharedLibraryTests.SIDECAR}}}"
+        self.assertEqual(make_image.compile_jobs(files, files.__getitem__),
+                         [(viewer, "verify", "PCL[]", False), (provision, "verify", context, False)])
+        problems = make_image.first_boot_problems(self.archive(files))
+        self.assertEqual(len(problems), 2, problems)
+        self.assertTrue(all("a first boot compiles it" in p for p in problems), problems)
+
+        for apk, classpath in ((viewer, "PCL[]"), (provision, context.replace(".jar", ".jar*12345"))):
+            odex, vdex = make_image.oat_files(apk)
+            files[odex] = fake_odex(**{"classpath": classpath, "compiler-filter": "verify"})
+            files[vdex] = fake_vdex(make_image.apk_dex_checksums(files[apk]))
+        self.assertEqual(make_image.first_boot_problems(self.archive(files)), [])
+
+        # An odex ART would refuse is as good as none.
+        odex, vdex = make_image.oat_files(provision)
+        wrong = dict(files)
+        wrong[odex] = fake_odex(**{"classpath": "PCL[]", "compiler-filter": "verify"})
+        self.assertTrue(any("shared libraries" in p for p in make_image.first_boot_problems(self.archive(wrong))))
+        wrong = dict(files)
+        wrong[vdex] = fake_vdex([1])
+        self.assertTrue(any("dex checksums" in p for p in make_image.first_boot_problems(self.archive(wrong))))
+
+    def test_nfr4_an_app_of_every_partition_has_a_filesystem_configuration_for_its_odex(self):
+        for partition in make_image.PARTITION_DIRS:
+            config, rules = make_image.oat_filesystem_config(f"{partition}/app/A/A.apk")
+            self.assertTrue(config.startswith("META/"), config)
+            self.assertIn(f"{make_image.PARTITION_DIRS[partition]}/app/A/oat/x86_64/A.odex 0 0 644 "
+                          "capabilities=0x0", rules)
 
     def test_fr5_the_apps_whose_dex_is_edited_are_compiled_after_the_edits(self):
         # Their published odex was made for the unedited dex; dex2oat verifies the edited

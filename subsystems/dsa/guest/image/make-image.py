@@ -612,7 +612,12 @@ ADB_PROPS = {
 # Cuttlefish's product properties make adbd listen on TCP port 5555 as well; that goes. So does the
 # vsock port the trace service takes for virtual machines that Android would run: there are none,
 # and without vsock the service ends at each start because of it.
-DROPPED_PROPS = {"persist.adb.tcp.port", "service.adb.tcp.port", "traced.relay_producer_port"}
+#
+# With ro.cp_system_other_odex PackageManager has the compiled apps of the other slot's system
+# partition copied to /data on a first boot, and waits for it. The image has them where Android
+# looks for them (verified_apps).
+DROPPED_PROPS = {"persist.adb.tcp.port", "service.adb.tcp.port", "traced.relay_producer_port",
+                 "ro.cp_system_other_odex"}
 
 # Shared memory goes through memfd: libcutils falls back to /dev/ashmem unless this is
 # set, and DSA's kernel has no ashmem driver (its memfds answer the ashmem ioctls).
@@ -1032,6 +1037,14 @@ def without_kernel_disk_entries(text):
                    if not kernel_disk_names(line))
 
 
+# What the published build puts in the other slot's system partition (system_b) for an update to
+# fill later: the odex of the apps it does not compile in their own partition. A first boot copies
+# them to /data one by one, with three processes for each file. DSA has no other slot, and
+# compiles these apps where they are (verified_apps), so system_b stays empty.
+OTHER_SLOT_FOLDER = "SYSTEM_OTHER/"
+OTHER_SLOT_IMAGE = "IMAGES/system_other.img"
+
+
 def removed_apexes(hwcomposer=False, power=False, gnss=False, sensors=False,
                    camera=False):
     """The vendor APEXes the guest must not have; Cuttlefish's composers too when DSA's
@@ -1048,7 +1061,8 @@ def removed_apexes(hwcomposer=False, power=False, gnss=False, sensors=False,
 def removed(name, hwcomposer=False, power=False, gnss=False, sensors=False, camera=False):
     """Whether a target_files member belongs to an app, a HAL or a service the guest must not have."""
     return (
-        name in REMOVED_INIT_SCRIPTS
+        name.startswith(OTHER_SLOT_FOLDER)
+        or name in REMOVED_INIT_SCRIPTS
         or name in REMOVED_SYSTEM_FILES
         or name in REMOVED_VENDOR_FILES
         or any(f"/{app}/" in name for app in REMOVED_APPS)
@@ -8543,8 +8557,8 @@ def extract_tree(z, prefix, dest):
 
 
 # The system apps users open, compiled to machine code when the image is made. The build
-# compiles them only into system_other, which the guest does not have, and only with the
-# verify filter. On first boot ART verifies them too and nothing more, so they run
+# compiles them only with the verify filter, into the other slot's system partition, from where
+# a first boot copies them to /data. With no more than that they run
 # interpreted and through the JIT, and each screen of Settings took 100 to 350 ms to open.
 # Settings' dex is edited above, so no published odex could match it anyway. Each app is
 # compiled with speed-profile when it carries a profile (assets/dexopt/baseline.prof), and
@@ -8780,6 +8794,8 @@ PARTITION_FS_CONFIG = {
     "SYSTEM": "META/filesystem_config.txt",
     "SYSTEM_EXT": "META/system_ext_filesystem_config.txt",
     "PRODUCT": "META/product_filesystem_config.txt",
+    "VENDOR": "META/vendor_filesystem_config.txt",
+    "ODM": "META/odm_filesystem_config.txt",
 }
 OAT_KEYS = ["bootclasspath", "bootclasspath-checksums", "classpath", "compilation-reason",
             "compiler-filter"]
@@ -9789,7 +9805,60 @@ def compiled_app_problems(z):
     return problems
 
 
-# The apps the published build compiled in their own partition (not in system_other): each
+def verified_apps(names, read):
+    """The APKs of the partitions that hold code, have no odex of another kind (COMPILED_APPS,
+    PREBUILT_OAT_RECORD) and so are compiled with VERIFIED_FILTER, sorted."""
+    names = set(names)
+    record = json.loads(read(PREBUILT_OAT_RECORD)) if PREBUILT_OAT_RECORD in names else {}
+    return [name for name in sorted(names)
+            if PARTITION_APK.fullmatch(name) and name not in COMPILED_APPS and name not in record
+            and apk_dex_checksums(read(name))]
+
+
+# What a first boot compiles every app with that has no odex yet (pm.dexopt.first-boot), and the
+# published build the apps of the other slot's partition: the app's code is checked, not compiled.
+# An app that has such an odex when it first boots has nothing left to do.
+VERIFIED_FILTER = "verify"
+
+
+def first_boot_problems(z):
+    """What a first boot would have to copy or compile before Android has started: odex files in
+    the other slot's partition, and an app whose odex is missing, was made for other dex or for
+    other shared libraries than PackageManager loads it with."""
+    names = set(z.namelist())
+    problems = []
+    if any(name.startswith(OTHER_SLOT_FOLDER) or name == OTHER_SLOT_IMAGE for name in names):
+        problems.append("the image fills the other slot's system partition, whose files a first boot "
+                        "copies to /data one by one")
+    device = Device(names, z.read, apex_libraries(names, z.read))
+    for apk in verified_apps(names, z.read):
+        data = z.read(apk)
+        context = device.context(apk_manifest(data))
+        if context is None:
+            continue
+        odex, vdex = oat_files(apk)
+        if odex not in names or vdex not in names:
+            problems.append(f"{apk} has no {odex} or no vdex, so a first boot compiles it")
+            continue
+        problems += odex_problems(odex, z.read(odex), z.read(vdex), apk_dex_checksums(data), context)
+    return problems
+
+
+def odex_problems(name, odex, vdex, dex, context):
+    """Why ART would refuse the odex `name` of an app with the `dex` checksums that Android loads
+    with the class loader context `context`."""
+    problems = []
+    if vdex_checksums(vdex) != dex:
+        problems.append(f"{name} was made for dex checksums {vdex_checksums(vdex)}, but the APK's are "
+                        f"{dex}, so ART throws it away")
+    keys = oat_key_values(odex)
+    if without_checksums(keys.get("classpath")) != context:
+        problems.append(f"{name} was compiled for shared libraries {keys.get('classpath')}, but Android "
+                        f"loads the app with {context}")
+    return problems
+
+
+# The apps the published build compiled in their own partition (not in the other slot's): each
 # APK's odex, vdex and app image (.art) beside it, the filter and the shared libraries it was
 # compiled with. make-image.py records them from the published target_files, before any
 # edit, in the target_files it makes, so the image can be checked against them: signing
@@ -9871,7 +9940,8 @@ def compile_jobs(names, read, boot_image_rebuilt=False, device=None):
     published build compiled (PREBUILT_OAT_RECORD) whose odex no longer matches its APK's dex or
     the libraries it is loaded with, with the filter and the app image it was compiled with; with
     `boot_image_rebuilt`, every one of them, as each odex names the boot image it was compiled
-    against (rebuild_boot_images). `device` says the libraries (Device)."""
+    against (rebuild_boot_images). Last come the other apps, with VERIFIED_FILTER
+    (verified_apps). `device` says the libraries (Device)."""
     names = set(names)
     device = device or Device(names, read)
     jobs = []
@@ -9901,6 +9971,13 @@ def compile_jobs(names, read, boot_image_rebuilt=False, device=None):
             continue
         app_image = any(member.endswith(".art") for member in entry["files"])
         jobs.append((apk, entry["filter"], context, app_image))
+    for apk in verified_apps(names, read):
+        context = device.context(apk_manifest(read(apk)))
+        if context is None:
+            print(f"not compiling {apk}: the image lacks a shared library it needs, so Android does "
+                  "not install it", flush=True)
+            continue
+        jobs.append((apk, VERIFIED_FILTER, context, False))
     return jobs
 
 
@@ -10459,6 +10536,7 @@ def compile_apps(signed, tools_zip, otatools, work, env, profiles=None, publishe
         for apk in COMPILED_APPS:
             if apk not in names:
                 print(f"not compiling {apk}: the image does not have it", flush=True)
+        record = json.loads(z.read(PREBUILT_OAT_RECORD)) if PREBUILT_OAT_RECORD in names else {}
         for apk, filter, context, app_image in compile_jobs(names, z.read, boot_image_rebuilt=bool(stale),
                                                               device=device):
             data = z.read(apk)
@@ -10501,7 +10579,7 @@ def compile_apps(signed, tools_zip, otatools, work, env, profiles=None, publishe
             art_member = odex_member[:-len(".odex")] + ".art"
             odex = out / odex_member
             odex.parent.mkdir(parents=True, exist_ok=True)
-            edited = apk in EDITED_APPS or apk not in COMPILED_APPS
+            edited = apk in EDITED_APPS or (apk in record and apk not in COMPILED_APPS)
             run(*dex2oat_command(dex2oat, host_apk, location, odex, root, bootclasspath, boot_images,
                                  class_loader_contexts(context, root), filter,
                                  profile=profile if filter == "speed-profile" else None,
@@ -10532,7 +10610,8 @@ def compile_apps(signed, tools_zip, otatools, work, env, profiles=None, publishe
         write_compiled_target_files(z, updated, compiled, removed, rules)
     updated.replace(signed)
     with zipfile.ZipFile(signed) as z:
-        problems = compiled_app_problems(z) + prebuilt_oat_problems(z) + boot_image_problems(z)
+        problems = (compiled_app_problems(z) + prebuilt_oat_problems(z) + boot_image_problems(z)
+                    + first_boot_problems(z))
     if problems:
         raise ValueError("; ".join(problems))
     print(f"compiled system apps: {sum(sizes.values()) >> 20} MiB in all", flush=True)

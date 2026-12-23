@@ -112,9 +112,8 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   brightness.
 - The system apps users open (`COMPILED_APPS`: Settings, Files, the package installer, the
   share sheet, WebView, the agent and a few more) are compiled to the guest's machine code (x86_64 or arm64) when
-  the image is made. The build compiles them only into system_other, which the guest does not
-  have, and with the verify filter only, so they ran interpreted and each Settings screen took
-  100 to 350 ms to open. `make-image.py` runs the build's own `dex2oat` (from
+  the image is made. The build compiles them with the verify filter only, so they ran
+  interpreted and each Settings screen took 100 to 350 ms to open. `make-image.py` runs the build's own `dex2oat` (from
   `dexpreopt_tools.zip`, pinned in `inputs.json`) against the guest's boot image, after the
   dex edits and the signing, and puts each odex and vdex beside its APK: Settings with
   `speed`, the others with `speed-profile` when the APK carries a profile and `speed`
@@ -124,6 +123,16 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   compiled with `--abort-on-hard-verifier-error`, so an edited method the verifier
   rejects stops the build instead of closing the app when it loads. PermissionController is
   not compiled: it is inside the permission APEX, where ART takes no odex.
+- Every other app with code is compiled with `verify` when the image is made, the filter a
+  first boot uses. The published build puts the odex files of these apps in the other slot's
+  system partition (`system_b`, from `SYSTEM_OTHER/` in the target files), and a first boot
+  copies them to `/data` with a process or more for each, while Android waits: 42 of 164
+  seconds on one PC. The image leaves `SYSTEM_OTHER/` and `ro.cp_system_other_odex` out, so
+  `system_b` is empty and nothing is copied.
+- An odex names the shared libraries its app is loaded with, in order, and ART refuses it when
+  they differ. `make-image.py` works them out from each app's manifest as PackageManager does
+  (`Device`). An app the user updates runs from `/data` with an odex of its own there; the
+  image's stays in the image, unused.
 - Signing builds the partition images (`IMAGES/system.img` and the rest) before anything is
   compiled, and `add_img_to_target_files -a` keeps an image that is already there. So
   `make-image.py` drops them once it has compiled, builds them again from the compiled
