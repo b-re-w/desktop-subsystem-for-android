@@ -3535,6 +3535,7 @@ checks_31:
 	addr	x9, probed_fault_after
 	str_at	x9, fault_goes_on
 	str_at	wzr, seen
+	str_at	xzr, fault_told
 	ldr	x22, =VALUE
 	fmov	d0, x22
 	fmov	d8, x22
@@ -3542,16 +3543,21 @@ checks_31:
 probed_fault:
 	str	x22, [x9]
 probed_fault_after:
+	addr	x9, fault_told
+	fmov	x10, d0
+	fmov	x11, d8
+	stp	x10, x11, [x9, #40]
+	str	x22, [x9, #56]
 	mov	w19, #167
 	ldr_at	w9, seen
 	cmp	w9, #SIGSEGV
-	b.ne	failed
+	b.ne	probed_fault_failed
 	bl	whole
-	b.ne	failed
+	b.ne	probed_fault_failed
 	addr	x9, probed_fault
 	ldr_at	x10, fault_was_at
 	cmp	x9, x10
-	b.ne	failed
+	b.ne	probed_fault_failed
 
 	mov	w19, #168
 	mov	x22, #0
@@ -8814,7 +8820,14 @@ fault_handler:
 	addr	x10, probed_fault
 	cmp	x9, x10
 	b.ne	fault_elsewhere
-1:
+1:	addr	x11, fault_told
+	mov	w9, w0
+	mov	x10, sp
+	stp	x9, x10, [x11]
+	ldr	x9, [x1, #16]		/* si_addr */
+	ldr	x10, [x2, #UC_FAULT_ADDRESS]
+	stp	x9, x10, [x11, #16]
+	str	xzr, [x11, #32]
 	ldr_at	x9, fault_goes_on
 	str	x9, [x2, #UC_PC]
 	mov	x9, sp
@@ -8845,6 +8858,7 @@ fault_handler:
 	add	x9, x9, w13, uxtw
 	b	2b
 3:	ldr	x10, [x9, #8]		/* esr */
+	str_at	x10, fault_told+32
 	ubfx	x13, x10, #26, #6	/* the exception class */
 	cmp	x13, #ESR_DATA_ABORT
 	b.ne	1f
@@ -8883,6 +8897,29 @@ fault_elsewhere:
 	sub	x2, x7, x1
 	call_kernel write
 	mov	w19, #53
+	b	failed
+
+/* The fault of the probed write was not told right: says all that was, and fails with w19. */
+probed_fault_failed:
+	addr	x7, failure_room
+	addr	x1, probed_told
+	ldr	x2, =(probed_told_end - probed_told)
+	bl	copy
+	addr	x20, fault_told
+	mov	x21, #0
+1:	mov	w9, #' '
+	strb	w9, [x7], #1
+	ldr	x0, [x20, x21, lsl #3]
+	bl	put_hex
+	add	x21, x21, #1
+	cmp	x21, #8
+	b.lo	1b
+	mov	w9, #'\n'
+	strb	w9, [x7], #1
+	mov	x0, #1
+	addr	x1, failure_room
+	sub	x2, x7, x1
+	call_kernel write
 	b	failed
 
 /*
@@ -9862,6 +9899,9 @@ check_failure_end:
 check_status:
 	.ascii	" failed with status "
 check_status_end:
+probed_told:
+	.ascii	"init: check 33: signal, stack, si_addr, fault_address, syndrome, d0, d8 and x22 are"
+probed_told_end:
 fault_line:
 	.ascii	"init: a fault at "
 fault_line_end:
@@ -10536,8 +10576,11 @@ hex_room:
 	.skip	16
 data_step:
 	.skip	8
+/* Of the last fault: the signal, the stack, si_addr, fault_address and the syndrome; then d0, d8 and x22 after it. */
+fault_told:
+	.skip	64
 failure_room:
-	.skip	128
+	.skip	320
 usage:
 	.skip	USAGE_SIZE
 seen:

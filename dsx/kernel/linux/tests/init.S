@@ -2806,6 +2806,7 @@ fault_after:
 	leaq	probed_fault_after(%rip), %rax
 	movq	%rax, fault_goes_on(%rip)
 	movl	$0, seen(%rip)
+	movq	$0, fault_told(%rip)
 	movabsq	$VALUE, %rax
 	movq	%rax, %xmm0
 	movq	%rax, %r12
@@ -2813,14 +2814,16 @@ fault_after:
 probed_fault:
 	movq	%rax, (%rcx)
 probed_fault_after:
+	movq	%xmm0, fault_told + 48(%rip)
+	movq	%r12, fault_told + 56(%rip)
 	movl	$167, %ebx
 	cmpl	$SIGSEGV, seen(%rip)
-	jne	failed
+	jne	probed_fault_failed
 	call	whole
-	jne	failed
+	jne	probed_fault_failed
 	leaq	probed_fault(%rip), %rax
 	cmpq	%rax, fault_was_at(%rip)
-	jne	failed
+	jne	probed_fault_failed
 
 	movl	$168, %ebx
 	xorl	%r12d, %r12d
@@ -8740,11 +8743,30 @@ handler:
 /*
  * The handler of the fault. It notes the signal only when it runs on the stack for signals
  * and the frame says what happened: a write by user code to NOWHERE. Whatever it finds, it
- * sends the code on past the write, so that a wrong frame is a failed check and not a loop.
+ * sends the code on past the write, so that a wrong frame is a failed check and not a loop. A
+ * fault anywhere else is nobody's check: it says where that was, and what was touched, and ends
+ * the program.
  */
 fault_handler:
 	movq	CONTEXT_RIP(%rdx), %rax
 	movq	%rax, fault_was_at(%rip)
+	leaq	fault_at(%rip), %rcx
+	cmpq	%rcx, %rax
+	je	2f
+	leaq	probed_fault(%rip), %rcx
+	cmpq	%rcx, %rax
+	jne	fault_elsewhere
+2:	movl	%edi, %eax
+	movq	%rax, fault_told(%rip)
+	movq	%rsp, fault_told + 8(%rip)
+	movq	16(%rsi), %rax
+	movq	%rax, fault_told + 16(%rip)
+	movq	CONTEXT_CR2(%rdx), %rax
+	movq	%rax, fault_told + 24(%rip)
+	movq	CONTEXT_TRAPNO(%rdx), %rax
+	movq	%rax, fault_told + 32(%rip)
+	movq	CONTEXT_ERR(%rdx), %rax
+	movq	%rax, fault_told + 40(%rip)
 	movq	fault_goes_on(%rip), %rax
 	movq	%rax, CONTEXT_RIP(%rdx)
 	leaq	alternate(%rip), %rax
@@ -8765,6 +8787,60 @@ fault_handler:
 1:	pxor	%xmm0, %xmm0
 	xorl	%r12d, %r12d
 	ret
+
+fault_elsewhere:
+	movq	%rdx, %r13
+	movq	16(%rsi), %r14		/* si_addr */
+	leaq	failure_room(%rip), %rdi
+	leaq	fault_line(%rip), %rsi
+	movl	$(fault_line_end - fault_line), %ecx
+	rep movsb
+	movq	fault_was_at(%rip), %rax
+	call	put_hex
+	leaq	fault_touched(%rip), %rsi
+	movl	$(fault_touched_end - fault_touched), %ecx
+	rep movsb
+	movq	%r14, %rax
+	call	put_hex
+	leaq	fault_trap(%rip), %rsi
+	movl	$(fault_trap_end - fault_trap), %ecx
+	rep movsb
+	movq	CONTEXT_TRAPNO(%r13), %rax
+	call	put_hex
+	leaq	fault_error(%rip), %rsi
+	movl	$(fault_error_end - fault_error), %ecx
+	rep movsb
+	movq	CONTEXT_ERR(%r13), %rax
+	call	put_hex
+	movl	$53, %ebx
+	jmp	say_and_fail
+
+/* The fault of the probed write was not told right: says all that was, and fails with ebx. */
+probed_fault_failed:
+	leaq	failure_room(%rip), %rdi
+	leaq	probed_told(%rip), %rsi
+	movl	$(probed_told_end - probed_told), %ecx
+	rep movsb
+	xorl	%r12d, %r12d
+	leaq	fault_told(%rip), %r13
+1:	movb	$' ', (%rdi)
+	incq	%rdi
+	movq	(%r13,%r12,8), %rax
+	call	put_hex
+	incl	%r12d
+	cmpl	$8, %r12d
+	jb	1b
+/* Writes the line in failure_room, which ends at rdi, and fails with ebx. */
+say_and_fail:
+	movb	$'\n', (%rdi)
+	incq	%rdi
+	leaq	failure_room(%rip), %rsi
+	movq	%rdi, %rdx
+	subq	%rsi, %rdx
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	syscall
+	jmp	failed
 
 /*
  * The handler of the timer in the fifth case: it notes the signal as the first handler does,
@@ -9545,6 +9621,21 @@ ahead_line:
 ahead_line_end:
 mountstats_path:
 	.asciz	"/proc/self/mountstats"
+fault_line:
+	.ascii	"init: a fault at "
+fault_line_end:
+fault_touched:
+	.ascii	", which touched "
+fault_touched_end:
+fault_trap:
+	.ascii	", exception "
+fault_trap_end:
+fault_error:
+	.ascii	", error code "
+fault_error_end:
+probed_told:
+	.ascii	"init: check 33: signal, stack, si_addr, CR2, exception, error code, xmm0 and r12 are"
+probed_told_end:
 check_failure:
 	.ascii	"init: check "
 check_failure_end:
@@ -10305,8 +10396,11 @@ data_free_before:
 	.skip	8
 data_free_after:
 	.skip	8
+/* Of the last fault: the signal, the stack, si_addr, CR2, the exception and its error code; then xmm0 and r12 after it. */
+fault_told:
+	.skip	64
 failure_room:
-	.skip	128
+	.skip	320
 usage:
 	.skip	USAGE_SIZE
 seen:
