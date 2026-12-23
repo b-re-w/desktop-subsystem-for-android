@@ -3877,6 +3877,13 @@ bringer:
 	call_kernel uname
 	mov	w19, #137
 	cbnz	x0, failed
+	/* The processor's name, the fifth of its texts of 65 bytes, is "aarch64". */
+	add	x9, x23, #PAGE
+	add	x9, x9, #(4 * 65)
+	ldr	x9, [x9]
+	ldr	x10, =0x0034366863726161
+	cmp	x9, x10
+	b.ne	failed
 	bl	written
 	cmp	x0, #1
 	b.ne	failed
@@ -5285,10 +5292,7 @@ see_vpn:
 	mov	x4, #0
 	bl	send_word
 	b.ne	not_outside
-	ldr_at	x0, tun_file
-	addr	x1, tun_packet
-	mov	x2, #64
-	call_kernel read
+	bl	take_packet
 	cmp	x0, #36				/* IPv4 20, UDP 8, the word 8 */
 	b.ne	not_outside
 	addr	x9, tun_packet
@@ -5364,10 +5368,7 @@ see_vpn:
 	mov	x4, #0
 	bl	send_word
 	b.ne	not_outside
-	ldr_at	x0, tun_file
-	addr	x1, tun_packet
-	mov	x2, #64
-	call_kernel read
+	bl	take_packet
 	cmn	x0, #EAGAIN
 	b.ne	not_outside
 	e_close	x22
@@ -6108,6 +6109,25 @@ send_word:
 1:	call_kernel sendto
 	cmp	x0, #8
 	ret
+
+/*
+ * Takes the next IPv4 packet from the VPN app's file into `tun_packet`. The device is up for IPv6
+ * too, so the kernel may send packets of its own there at any time, such as those that say which
+ * groups it listens to. A VPN app gets those as well, and here they are passed over.
+ */
+take_packet:
+	ldr_at	x0, tun_file
+	addr	x1, tun_packet
+	mov	x2, #64
+	call_kernel read
+	cmp	x0, #0
+	b.le	1f
+	addr	x9, tun_packet
+	ldrb	w10, [x9]
+	lsr	w10, w10, #4
+	cmp	w10, #6
+	b.eq	take_packet
+1:	ret
 
 /* Takes a datagram, whose goes to `address`. Equal: it has eight bytes. */
 take_word:
