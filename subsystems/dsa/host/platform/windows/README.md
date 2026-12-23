@@ -124,6 +124,13 @@ pstore, a summary of the system services' state, the console of the user's Andro
 logs of the processes in their session, and the service's log without the lines about other
 users. `summary.txt` in the archive says what could not be gathered.
 
+`host/crash/` in the archive is what the service keeps when Android ends: why the last boot
+ended (`last-end.txt`, which the next boot has as Android's boot reason), the last lines of
+Android's log of the newest three boots, and small dumps (threads and their stacks, no other
+memory) of `dsa-kernel` and `dsa-process` when one of them ends wrongly, the newest three of
+each. They can hold what the user's apps had on their stacks and in their log, and leave the
+computer only in this archive.
+
 What the kernel prints is its console: its process's output, which the service reads and
 writes to `android-<SID>.log`, at most 2 MiB a boot.
 
@@ -141,7 +148,7 @@ that builds their paths. The settings app and the installer follow the same layo
 | `logs\` | `dsa-hostd.log`, each user's Android console, `android-<SID>.log` (what the kernel prints, at most 2 MiB a boot), and `virtualization-fix.log` (what `dsa virtualization fix` changed) |
 | `tmp\` | a folder of its own for each start of a kernel, with the boot's first files, which hold the boot's secret; it goes once the kernel has read them. SYSTEM and Administrators only, and each start's kernel is let into its own folder alone |
 | `kernel-disks\` | the uncompressed copy of the current image's system disk, `<version>.img`, which the kernel boots from (see "The system disk" below); SYSTEM writes, users read |
-| `users\<SID>\` | what the service writes for each user: `addons\addons.vhd`, in a folder of its own that the kernel is let into, the add-ons the user installed (the Google apps, an ARM translation package), with a change waiting in `addons.vhd.next` for the next start of Android, and `verified-boot.json`, the hashes of the image files it checked. SYSTEM and Administrators write, the user reads |
+| `users\<SID>\` | what the service writes for each user: `addons\addons.vhd`, in a folder of its own that the kernel is let into, the add-ons the user installed (the Google apps, an ARM translation package), with a change waiting in `addons.vhd.next` for the next start of Android, `verified-boot.json`, the hashes of the image files it checked, and `crash\`, what is kept of the boots of their Android that ended (below). SYSTEM and Administrators write, the user reads |
 
 | Each user (`%LOCALAPPDATA%\DSA`) | |
 |---|---|

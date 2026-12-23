@@ -256,6 +256,7 @@ pub mod compositor;
 pub mod computer_identity;
 pub mod console_log;
 pub mod console_record;
+pub mod crash_record;
 pub mod data_disk;
 pub mod data_reset;
 pub mod device_crash;

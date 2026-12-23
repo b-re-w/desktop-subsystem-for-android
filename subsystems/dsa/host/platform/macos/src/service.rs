@@ -721,6 +721,7 @@ pub fn serve(
     };
     let host_memory: Arc<dyn HostMemory> = Arc::new(MacHostMemory);
     let logs_user = user.clone();
+    let logs_home = home.to_path_buf();
     let identity_shared = Arc::clone(&shared);
     let mut service = dsa_host_core::android_api::service(androids.clone(), build)
         .with_data_reset(Arc::new(reset))
@@ -731,23 +732,20 @@ pub fn serve(
             config.settings_dir(&user),
         )))
         .with_host_logs(Arc::new(move |_: &str| {
-            vec![
-                HostFile {
-                    name: "host/dsa-hostd.log".into(),
-                    path: logs_user.agent_log(),
+            let console_log = logs_user.console_log();
+            let logs = dsa_host_core::console_log::diagnostic_files(&console_log);
+            (logs.into_iter())
+                .chain([("host/dsa-hostd.log", logs_user.agent_log())])
+                .map(|(name, path)| HostFile {
+                    name: name.into(),
+                    path,
                     only_user: None,
-                },
-                HostFile {
-                    name: "host/android-console.log".into(),
-                    path: logs_user.console_log(),
-                    only_user: None,
-                },
-                HostFile {
-                    name: "host/android-console.1.log".into(),
-                    path: logs_user.console_log().with_extension("1.log"),
-                    only_user: None,
-                },
-            ]
+                })
+                // What is kept of the boots that ended, and macOS' own reports of the programs
+                // that ended wrongly.
+                .chain(dsa_host_unix::kernel_process::records(&console_log, None).files())
+                .chain(dsa_host_core::crash_record::system_reports(&logs_home))
+                .collect()
         }))
         .with_device_identities(
             Arc::new(FileDeviceIdentities::new(config.settings_dir(&user))),

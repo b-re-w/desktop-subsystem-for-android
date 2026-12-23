@@ -32,6 +32,7 @@ use dsa_host_core::backup::FileAccess;
 use dsa_host_core::boot_initrd::{write_boot_initrd, TransientFile};
 use dsa_host_core::boot_signs::{BootSigns, BootWords};
 use dsa_host_core::console_record::ConsoleLog;
+use dsa_host_core::crash_record::Records;
 use dsa_host_core::file_share::{ShareHost, Sharing, FOLDERS};
 use dsa_host_core::host_keys::Secret;
 use dsa_host_core::host_virtualization::HostVirtualization;
@@ -338,6 +339,11 @@ pub fn names(service: &Path) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// What stays of each boot of the Android whose console is in `console_log`: beside it.
+pub fn records(console_log: &Path, as_user: Option<FileAccess>) -> Records {
+    Records::new(console_log.with_file_name("crash"), as_user)
+}
+
 /// Why this computer cannot run Android's programs, if it cannot.
 pub fn cannot_run() -> Option<String> {
     let why = dsx_process::hypervisor::usable().err()?;
@@ -347,8 +353,10 @@ pub fn cannot_run() -> Option<String> {
 impl KernelLauncher {
     /// Starts the user's Android with `setup`, reading the rest from `boot` at each start.
     pub fn new(setup: KernelSetup, boot: KernelBootSource) -> KernelLauncher {
+        let mut record = KernelRecord::new(setup.words);
+        record.keep_in(records(&setup.console_log, setup.as_user.clone()));
         KernelLauncher {
-            record: KernelRecord::new(setup.words),
+            record,
             hypervisor: dsx_process::hypervisor::usable,
             setup,
             boot,
@@ -424,6 +432,7 @@ impl KernelLauncher {
             as_user: setup.as_user.clone(),
         };
         let first_files = first.folder.join("first-files");
+        let bootconfig = boot.bootconfig.clone() + &self.record.bootconfig();
         first.files = Some(with_rights(as_user, || {
             use std::os::unix::fs::DirBuilderExt;
             // Only the user may look into it: the files hold the boot's secret.
@@ -436,7 +445,7 @@ impl KernelLauncher {
                 &boot.initrd,
                 boot.properties.as_deref(),
                 secret,
-                &boot.bootconfig,
+                &bootconfig,
                 &first_files,
             )
         })?);
@@ -482,7 +491,8 @@ impl KernelLauncher {
         let no_pipe = |why| format!("the kernel's console could not be made: {why}");
         let (mut printed, output) = pipe().map_err(no_pipe)?;
         let (input, mut orders) = pipe().map_err(no_pipe)?;
-        // The key is the first of the input, which the pipe holds until the kernel reads it.
+        self.record.watch(&mut orders)?;
+        // The key is the first of the input after that, which the pipe holds until the kernel reads it.
         if let Some(key) = &data_disk_key {
             orders
                 .write_all(key.bytes())
@@ -522,7 +532,9 @@ impl KernelLauncher {
                 while let Ok(read @ 1..) = printed.read(&mut bytes) {
                     // It prints once it has read its first files, and needs them no more.
                     first = None;
-                    run.printed(&bytes[..read]);
+                    for fallen in run.printed(&bytes[..read]) {
+                        run.fell(&fallen, &kernel);
+                    }
                 }
                 let code = kernel.wait().map_err(|why| why.to_string());
                 drop(first);
@@ -607,6 +619,7 @@ impl GuestLauncher for KernelLauncher {
         let Some(running) = &self.running else {
             return Ok(());
         };
+        self.record.stopping();
         running
             .kernel
             .end()

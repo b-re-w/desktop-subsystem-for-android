@@ -88,6 +88,8 @@ pub fn arguments(start: &KernelStart<'_>) -> Vec<String> {
     arguments.extend([
         "--power-button".to_owned(),
         "--orders".to_owned(),
+        // It says when it ends wrongly, in the word the record gives it first on its input.
+        dsx_process::crash::OPTION.to_owned(),
         "--memory".to_owned(),
         start.memory_mb.to_string(),
     ]);
@@ -309,6 +311,7 @@ mod tests {
             "/p/guest",
             "--power-button",
             "--orders",
+            "--crash-watch",
             "--memory",
             "8192",
             "--first-files",

@@ -407,6 +407,12 @@ impl KernelLauncher {
         self
     }
 
+    /// Has what stays of each boot kept in `records`.
+    pub fn with_records(mut self, records: dsa_host_core::crash_record::Records) -> KernelLauncher {
+        self.record.keep_in(records);
+        self
+    }
+
     /// Has the data disk's key come from `key` at each start that names that disk.
     pub fn with_data_disk_key(mut self, key: DataDiskKey) -> KernelLauncher {
         self.data_disk_key = Some(key);
@@ -488,7 +494,7 @@ impl KernelLauncher {
                 &crate::machine_user_folder::folder_sddl(&self.user),
             )?;
         }
-        let more = checked + &(self.bootconfig)(&vm);
+        let more = checked + &(self.bootconfig)(&vm) + &self.record.bootconfig();
         boot.files = Some(write_boot_initrd(
             &initrd,
             properties.as_deref(),
@@ -552,7 +558,8 @@ impl KernelLauncher {
         let no_pipe = |why| format!("the kernel's console could not be made: {why}");
         let (mut printed, output) = pipe().map_err(no_pipe)?;
         let (input, mut orders) = pipe().map_err(no_pipe)?;
-        // The key is the first of the input, which the pipe holds until the kernel reads it.
+        self.record.watch(&mut orders)?;
+        // The key is the first of the input after that, which the pipe holds until the kernel reads it.
         if let Some(key) = &data_disk_key {
             orders
                 .write_all(key.bytes())
@@ -586,7 +593,9 @@ impl KernelLauncher {
                 while let Ok(read @ 1..) = printed.read(&mut bytes) {
                     // It prints once it has read its first files, and needs them no more.
                     boot = None;
-                    run.printed(&bytes[..read]);
+                    for fallen in run.printed(&bytes[..read]) {
+                        run.fell(&fallen, &kernel);
+                    }
                 }
                 let code = kernel.wait().map_err(|why| why.to_string());
                 drop(boot);
@@ -631,6 +640,7 @@ impl GuestLauncher for KernelLauncher {
         let Some(running) = &self.running else {
             return Ok(());
         };
+        self.record.stopping();
         running
             .kernel
             .end()

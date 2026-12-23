@@ -72,6 +72,7 @@ use crate::setup::SetupInstaller;
 use crate::window_manager::UserWindowManager;
 use dsa_host_core::addon_disk::{AddonDisk, Format};
 use dsa_host_core::clock_trace::ClockTrace;
+use dsa_host_core::crash_record::Records;
 
 /// Gives back the service's free heap memory and empties its working set once each time the
 /// user's Android settles stopped (as [`Presence`] says), until the session is gone. What the
@@ -119,6 +120,19 @@ fn follow_monitors(guest: &mut KernelGuest, sid: &str) {
         None => dsa_host_core::guest_display::boot_density(None),
     };
     guest.kernel_cmdline = with_display_density(&guest.kernel_cmdline, density);
+}
+
+/// Where what stays of each boot of `sid`'s Android is kept. A dump holds what the user's apps
+/// held, so it is with their data: in the machine's folder for them, which they read and no
+/// other user, when their Android disk is in their profile, else near it.
+fn crash_folder(config: &HostConfig, sid: &str) -> Result<PathBuf, String> {
+    let user = config.user_guest(sid).map_err(|why| why.to_string())?;
+    match user.disk_in_profile {
+        true => Ok(config.machine_root().user_crash_dir(sid)),
+        false => (user.android_disk.parent())
+            .map(|folder| folder.join("crash"))
+            .ok_or_else(|| "the user's disk is in no folder".to_owned()),
+    }
 }
 
 /// The host's logs that go in `sid`'s diagnostics: the service's own (without the lines about
@@ -182,6 +196,10 @@ pub fn host_logs_of(config: &HostConfig, sid: &str) -> Vec<HostFile> {
                 });
             }
         }
+    }
+    if let Ok(folder) = crash_folder(config, sid) {
+        let records = Records::new(folder, None).files();
+        files.extend((records.into_iter()).filter(|file| plain_in_user_root(&file.path)));
     }
     if let Some(root) = &user_root {
         let logs = with_old_copy("host/dsa-wm.log", root.window_manager_log())
@@ -354,6 +372,13 @@ pub fn create_user_android(
     );
     let boot_identity = Arc::clone(&identity);
     let shares = dsa_host_core::kernel_shares::KernelShares::new();
+    let crashes = crash_folder(config, sid)?;
+    if user.disk_in_profile {
+        // Without it nothing is kept of a boot, which stops none.
+        if let Err(why) = crate::machine_user_folder::prepare(&config.machine_root(), sid) {
+            eprintln!("{sid}: what stays of Android's boots may not be kept: {why}");
+        }
+    }
     let launcher = crate::kernel_process::KernelLauncher::new(
         &user.name,
         sid,
@@ -383,6 +408,7 @@ pub fn create_user_android(
                 + dsa_host_core::adb_links::BOOTCONFIG
         }),
     )
+    .with_records(Records::new(crashes, None))
     .with_data_disk_key(data_disk_key)
     .with_shares(Arc::clone(&shares));
     let launcher = if config.keep_window_manager {

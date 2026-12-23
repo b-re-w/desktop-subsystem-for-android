@@ -358,6 +358,10 @@ fn fr19_uninstalling_removes_what_the_service_made_but_an_unmoved_disk() {
     let disk = machine.old_user_disk("S-1-5-21-1");
     std::fs::create_dir_all(disk.parent().unwrap()).unwrap();
     std::fs::write(&disk, b"disk").unwrap();
+    // Dumps and the last lines of Android's log are the user's data, and nothing needs them.
+    let crashes = machine.user_crash_dir("S-1-5-21-1");
+    std::fs::create_dir_all(&crashes).unwrap();
+    std::fs::write(crashes.join("last-end.txt"), b"running").unwrap();
 
     assert_eq!(remove_machine_files(&machine), Vec::<String>::new());
     let left: Vec<_> = std::fs::read_dir(&dir)
@@ -366,4 +370,5 @@ fn fr19_uninstalling_removes_what_the_service_made_but_an_unmoved_disk() {
         .collect();
     assert_eq!(left, vec!["users"]);
     assert!(disk.exists());
+    assert!(!crashes.exists());
 }
