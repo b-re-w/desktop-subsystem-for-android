@@ -41,6 +41,10 @@ mkdir -p "$out"
 "$out/vsync_thread_test"
 
 "$cxx" "${flags[@]}" -I"$here/tests" \
+    "$here/src/vsync_thread.cpp" "$here/tests/vsync_still_test.cpp" -pthread -o "$out/vsync_still_test"
+"$out/vsync_still_test"
+
+"$cxx" "${flags[@]}" -I"$here/tests" \
     "$here/src/frame_pipeline.cpp" "$here/tests/frame_pipeline_test.cpp" -pthread -o "$out/frame_pipeline_test"
 "$out/frame_pipeline_test"
 

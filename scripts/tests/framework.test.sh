@@ -19,6 +19,7 @@ uv run subsystems/dsa/guest/framework/test_hidden_trim_patches.py
 uv run subsystems/dsa/guest/framework/test_idle_window_patches.py
 uv run subsystems/dsa/guest/framework/test_idle_renderengine_patches.py
 uv run subsystems/dsa/guest/framework/test_idle_virtual_display_patches.py
+uv run subsystems/dsa/guest/framework/test_still_vsync_patches.py
 uv run subsystems/dsa/guest/framework/test_webview_zygote_patches.py
 uv run subsystems/dsa/guest/framework/test_microg_signature_patches.py
 uv run subsystems/dsa/guest/framework/test_verifier_timeout_patches.py
