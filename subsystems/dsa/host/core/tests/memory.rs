@@ -36,8 +36,9 @@ fn nfr1_a_give_back_logs_what_the_window_manager_still_holds() {
          GPU-mapped system memory ? -> ? MiB"
     );
 }
-use dsa_host_core::session::{GuestLauncher, Session, SessionConfig, SessionState};
+use dsa_host_core::session::{Session, SessionConfig, SessionState};
 use dsa_host_core::tasks::{Task, TaskEvent};
+use dsa_host_core::test_guest::TestGuest;
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{self, envelope::Body, Envelope, Role};
 use dsa_protocol::handshake::{guest_connect, local_hello};
@@ -51,7 +52,7 @@ const MIB: u64 = 1024;
 #[derive(Clone, Default)]
 struct Guest(Arc<dsa_host_core::android_api::conformance::Waited<Option<BootSecret>>>);
 
-impl GuestLauncher for Guest {
+impl TestGuest for Guest {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         self.0.set(Some(secret.clone()));
         Ok(())

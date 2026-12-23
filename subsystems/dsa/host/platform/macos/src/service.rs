@@ -846,13 +846,13 @@ mod tests {
 
     use super::*;
     use dsa_host_core::root_approval::{ApprovalRequest, PromptAnswer};
-    use dsa_host_core::session::GuestLauncher;
     use dsa_host_core::settings::MemorySettings;
+    use dsa_host_core::test_guest::TestGuest;
     use dsa_protocol::auth::BootSecret;
 
     struct NoGuest;
 
-    impl GuestLauncher for NoGuest {
+    impl TestGuest for NoGuest {
         fn start(&mut self, _: &BootSecret) -> Result<(), String> {
             Err("this test starts no Android".into())
         }

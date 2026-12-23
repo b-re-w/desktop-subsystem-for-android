@@ -26,11 +26,11 @@ use dsa_host_core::power::{PowerHub, PowerState};
 use dsa_host_core::power_hints::{mode, PowerHint};
 use dsa_host_core::print::{Duplex, PrintEvent, PrintLayout, PrintOutcome, PrintRequest};
 use dsa_host_core::session::{
-    BackgroundRequest, BootProblem, GuestExit, GuestIdleEvent, GuestLauncher, GuestPower,
-    GuestStall, MemoryResizer, Session, SessionConfig, SessionError, SessionEvent, SessionState,
-    StopReason,
+    BackgroundRequest, BootProblem, GuestExit, GuestIdleEvent, GuestPower, GuestStall,
+    MemoryResizer, Session, SessionConfig, SessionError, SessionEvent, SessionState, StopReason,
 };
 use dsa_host_core::tasks::{Bounds, StatusBarAppearance, Task, TaskEvent, TaskRequest};
+use dsa_host_core::test_guest::TestGuest;
 use dsa_host_core::widgets::{self, Placement, Widget, WidgetEvent, WidgetSize, WidgetSizeOf as _};
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{envelope::Body, Envelope, RejectReason, Role};
@@ -114,7 +114,7 @@ struct Guest {
     asked_to_power_off: usize,
     /// What the session asked to be told of the guest's end.
     exit: Option<GuestExit>,
-    /// The launcher's [`GuestLauncher::exited`] when the session had it end the guest, per
+    /// The launcher's [`TestGuest::exited`] when the session had it end the guest, per
     /// stop: `None` is a guest it ended by force.
     ended: Vec<Option<String>>,
 }
@@ -193,7 +193,7 @@ impl FakeLauncher {
     }
 }
 
-impl GuestLauncher for FakeLauncher {
+impl TestGuest for FakeLauncher {
     fn can_power_off(&self) -> bool {
         self.0.lock().unwrap().can_power_off
     }

@@ -48,7 +48,7 @@ use dsa_host_core::host_virtualization::HostVirtualization;
 use dsa_host_core::kernel_launch::{KernelLink, KernelOffers, KernelOrders, KernelStart};
 use dsa_host_core::kernel_record::KernelRecord;
 use dsa_host_core::kernel_shares::{KernelShares, KernelSharing};
-use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall};
+use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall, MemoryResizer};
 use dsa_host_core::start_failure::{cannot_run_programs, FailureSide};
 use dsa_host_core::vsock_ports::device;
 use dsa_protocol::auth::BootSecret;
@@ -727,6 +727,68 @@ impl GuestLauncher for KernelLauncher {
     fn vm_id(&self) -> Option<String> {
         self.slot.get().map(|address| address.to_string())
     }
+
+    /// Its programs' memory is that of this computer's processes, so nothing of it is a region of
+    /// a computer of its own: decoded video stays with the kernel's process, which shows it.
+    fn shared_memory(&self) -> Vec<dsa_protocol::control::GuestSharedMemory> {
+        Vec::new()
+    }
+
+    /// Each document has memory of its own on its link ([`Self::prints_through_links`]).
+    fn print_region(&self) -> Option<Arc<dyn dsa_host_core::video_slots::SharedRegion>> {
+        None
+    }
+
+    /// The renderer lends each piece of graphics memory on a link, and no window is set aside for
+    /// them, of whatever size: so none is unavailable either.
+    fn graphics_memory(
+        &self,
+    ) -> Option<Arc<dyn dsa_host_core::graphics_memory::GraphicsMemoryHost>> {
+        None
+    }
+
+    fn graphics_memory_unavailable(&self) -> Option<String> {
+        None
+    }
+
+    fn fixed_graphics_memory(&self) -> Option<dsa_host_core::graphics_memory::DataWindow> {
+        None
+    }
+
+    /// A start gives the kernel everything it was to have, or fails: no device of a virtual
+    /// machine can end a process that all the others would need, and the disks are the image's own
+    /// files.
+    fn left_out(&self) -> Option<String> {
+        None
+    }
+
+    /// Android's memory is the ordinary memory of its processes: it has no size to set, grows as
+    /// they ask for it and goes back as they let go of it.
+    fn memory_growth(&self) -> Option<Box<dyn dsa_host_core::memory::GuestMemoryGrowth>> {
+        None
+    }
+
+    /// Never asked, as no growth is given ([`Self::memory_growth`]).
+    fn set_memory_mb(&mut self, _mb: u64) -> Result<(), String> {
+        Err("Android's memory is that of its processes and has no size to set".into())
+    }
+
+    fn memory_resizer(&mut self) -> Option<Box<dyn MemoryResizer>> {
+        None
+    }
+
+    fn memory_growth_failed(&mut self, _why: &str) {}
+
+    /// The kernel answers what is free on Android's data disk with what is free on the host's
+    /// volume, each time a program asks. So nothing has to be told, watched or made smaller
+    /// afterwards: the disk's files are the host's own.
+    fn disk_facts(&mut self) -> Option<dsa_host_core::disk_room::DiskFacts> {
+        None
+    }
+
+    fn watch_disk_volume(&mut self, _changed: dsa_host_core::disk_room::VolumeChanged) {}
+
+    fn guest_disk_space(&mut self, _space: &dsa_host_core::disk_room::GuestSpace) {}
 }
 
 #[cfg(test)]

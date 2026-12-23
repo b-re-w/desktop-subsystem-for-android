@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use dsa_host_core::android_api::conformance::Waited;
 use dsa_host_core::handshake::ControlHandshake;
-use dsa_host_core::session::{GuestLauncher, Session, SessionConfig};
+use dsa_host_core::session::{Session, SessionConfig};
+use dsa_host_core::test_guest::TestGuest;
 use dsa_host_core::video_slots::{DEFAULT_REGION_BYTES, REGION_NAME};
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{self, envelope::Body, Role};
@@ -24,7 +25,7 @@ struct SharingLauncher {
     address: u64,
 }
 
-impl GuestLauncher for SharingLauncher {
+impl TestGuest for SharingLauncher {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         self.secret.set(Some(secret.clone()));
         Ok(())
