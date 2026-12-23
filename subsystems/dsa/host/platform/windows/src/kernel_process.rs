@@ -675,6 +675,19 @@ impl GuestLauncher for KernelLauncher {
         }
     }
 
+    /// The guest's kernel freezes each group of Android's programs, as it does for Android's own
+    /// app freezer, so no processor of the host runs any of them. Their memory stays theirs.
+    fn freeze(&mut self) -> Result<(), String> {
+        self.orders.freeze()
+    }
+
+    fn thaw(&mut self) -> Result<(), String> {
+        match self.running {
+            Some(_) => self.orders.thaw(),
+            None => Ok(()),
+        }
+    }
+
     fn exited(&mut self) -> Option<String> {
         self.running.as_ref()?.watch.exited()
     }

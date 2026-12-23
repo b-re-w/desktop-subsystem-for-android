@@ -5,6 +5,7 @@ obj-y := setup.o process.o time.o irq.o ptrace.o stacktrace.o guest.o syscall.o 
 	 pass.o pass_here.o device.o
 obj-$(CONFIG_TTY) += console.o
 obj-$(CONFIG_SMP) += smp.o
+obj-$(CONFIG_CGROUPS) += freeze.o
 obj-$(CONFIG_HW_RANDOM) += hwrng.o
 obj-$(CONFIG_HOSTED_MEMFD_ASHMEM) += memfd_ashmem.o
 obj-$(CONFIG_PERF_EVENTS) += callchain.o

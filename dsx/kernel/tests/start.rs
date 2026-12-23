@@ -5,7 +5,9 @@
 use dsx_kernel::fault::FaultKind;
 use dsx_kernel::image::ImageError;
 use dsx_kernel::spaces::{Left, Page, Recorded, Registers, Spaces, State, ORIG_AX, WHOLE};
-use dsx_kernel::start::{ask_power_off, give_input, run, run_with, Ended, Options, StartError};
+use dsx_kernel::start::{
+    ask_freeze, ask_power_off, give_input, run, run_with, Ended, Options, StartError,
+};
 use dsx_memory::Access;
 use dsx_memory::Pool;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -1160,6 +1162,55 @@ fn fr46_bytes_the_host_gives_the_console_reach_the_kernel_through_an_interrupt()
     .unwrap();
     assert_eq!(ended, Ended::Halted(7));
     assert_eq!(shown, b"ready\ntyped");
+}
+
+/// The host has the guest's programs rest and go on: a kernel with nothing to do hears each once,
+/// however often the host says the same.
+#[test]
+fn fr10_a_kernel_hears_that_the_guests_programs_are_to_rest_and_to_go_on() {
+    let _alone = alone();
+    #[rustfmt::skip]
+    let mut code = vec![
+        0x53, // push rbx
+        0x48, 0x89, 0xfb, // mov rbx, rdi: the table
+        0x48, 0x83, 0xec, 0x20, // sub rsp, 32
+        0x48, 0x8d, 0x3d, 0, 0, 0, 0, // lea rdi, [rip + ready]
+        0xbe, 6, 0, 0, 0, // mov esi, 6
+        0xff, 0x53, near("print"), // call [rbx + print]
+        // again:
+        0xff, 0x53, near("idle"), // call [rbx + idle]
+        0x48, 0x8b, 0x43, near("pending"), // mov rax, [rbx + pending]: the words of waiting interrupts
+        0xf7, 0x00, 0, 0x20, 0, 0, // test dword [rax], 8192
+        0x74, 0xf1, // jz again
+        0x48, 0xc7, 0x00, 0, 0, 0, 0, // mov qword [rax], 0: taken
+        0xff, 0x93, low("frozen"), high("frozen"), 0, 0, // call [rbx + frozen]
+        0x48, 0x85, 0xc0, // test rax, rax
+        0x74, 0x11, // jz out
+        0x48, 0x8d, 0x3d, 0, 0, 0, 0, // lea rdi, [rip + rest]
+        0xbe, 5, 0, 0, 0, // mov esi, 5
+        0xff, 0x53, near("print"), // call [rbx + print]
+        0xeb, 0xce, // jmp again
+        // out:
+        0xbf, 7, 0, 0, 0, // mov edi, 7
+        0xff, 0x53, near("halt"), // call [rbx + halt]
+        0x0f, 0x0b, // ud2
+    ];
+    let ready = code.len() as i32 - 15;
+    code[11..15].copy_from_slice(&ready.to_le_bytes());
+    code.extend(b"ready\n");
+    let rest = code.len() as i32 - 63;
+    code[59..63].copy_from_slice(&rest.to_le_bytes());
+    code.extend(b"rest\n");
+    let mut shown = Vec::new();
+    let ended = run(&image_of(&code), &options(), &mut |text| {
+        shown.extend_from_slice(text);
+        let rests = !shown.ends_with(b"rest\n");
+        ask_freeze(rests);
+        ask_freeze(rests);
+    })
+    .unwrap();
+    assert_eq!(ended, Ended::Halted(7));
+    assert_eq!(shown, b"ready\nrest\n");
 }
 
 /// A machine's power button reaches a kernel that has nothing to do, and one that has not

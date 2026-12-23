@@ -832,6 +832,11 @@ struct hosted_host {
 	 * thread, and holds locks meanwhile: the host only sets it.
 	 */
 	void (*space_state)(unsigned long space, unsigned long state);
+	/*
+	 * Whether the guest's programs are to rest now: 1 or 0. The host sets HOSTED_IRQ_FREEZE in the first
+	 * processor's word when it changes.
+	 */
+	unsigned long (*frozen)(void);
 };
 
 #endif

@@ -100,6 +100,17 @@ class AndroidKernelConfigTests(unittest.TestCase):
         self.assertIn("#include_next <linux/lsm_count.h>", count)
         self.assertIn("#define CAPABILITIES_ENABLED 1, 1,", count)
 
+    def test_fr10_the_hosted_kernel_rests_androids_programs_when_the_host_asks(self):
+        # The host's order comes as an interrupt, and the kernel's own freezer of control groups
+        # carries it out, for each group at the top.
+        irq = (HOSTED_ARCH / "kernel" / "irq.c").read_text()
+        self.assertIn("HOSTED_IRQ_FREEZE", irq)
+        self.assertIn("hosted_freeze_interrupt();", irq)
+        self.assertIn("obj-$(CONFIG_CGROUPS) += freeze.o",
+                      (HOSTED_ARCH / "kernel" / "Makefile").read_text())
+        freezer = (HOSTED_ARCH / "kernel" / "freeze.c").read_text()
+        self.assertIn("cgroup_freeze(child->cgroup, freeze);", freezer)
+
     def test_fr44_the_hosted_kernel_tells_the_host_what_each_process_is_to_the_user(self):
         # Android writes oom_score_adj whenever a process's state changes, and the kernel hears of
         # each write: nothing looks at the processes in between.

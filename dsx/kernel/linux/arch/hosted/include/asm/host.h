@@ -262,6 +262,8 @@ struct hosted_network {
 #define HOSTED_IRQ_GUEST	2048UL
 /* The computer goes to sleep, or woke (counter_state). Only the first processor gets it. */
 #define HOSTED_IRQ_CLOCK	4096UL
+/* The guest's programs are to rest, or to go on (frozen). Only the first processor gets it. */
+#define HOSTED_IRQ_FREEZE	8192UL
 
 /*
  * What a process is to the user (space_state): one they notice, one that works out of sight, and
@@ -335,6 +337,15 @@ static inline void hosted_pressure_interrupt(void)
 
 /* Wakes those who wait on objects of the host's GPU (HOSTED_IRQ_DEVICE). */
 void hosted_device_interrupt(void);
+
+/* Has the guest's programs rest, or go on (HOSTED_IRQ_FREEZE). */
+#ifdef CONFIG_CGROUPS
+void hosted_freeze_interrupt(void);
+#else
+static inline void hosted_freeze_interrupt(void)
+{
+}
+#endif
 
 /* Wakes the tasks whose threads were let go and asked for something (HOSTED_IRQ_GUEST). */
 void hosted_guest_interrupt(void);

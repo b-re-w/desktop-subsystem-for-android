@@ -167,6 +167,16 @@ impl KernelOrders {
             .map_err(|why| format!("Android's kernel does not take orders: {why}"))
     }
 
+    /// Has every program of Android's rest where it is.
+    pub fn freeze(&self) -> Result<(), String> {
+        self.give(Order::Rest)
+    }
+
+    /// Lets them go on.
+    pub fn thaw(&self) -> Result<(), String> {
+        self.give(Order::GoOn)
+    }
+
     /// Has Android work as `performance` says, by the priority the host gives its processes.
     pub fn perform(&self, performance: Performance) -> Result<(), String> {
         self.give(Order::Work(match performance {
@@ -339,24 +349,26 @@ mod tests {
     }
 
     #[test]
-    fn fr44_how_fast_android_works_is_an_order_the_kernel_reads() {
+    fn fr10_freezing_and_thawing_are_orders_the_kernel_reads() {
         let (orders, input) = (KernelOrders::default(), Input::default());
-        assert!(orders.perform(Performance::Full).is_err(), "no kernel runs");
+        assert!(orders.freeze().is_err(), "no kernel runs");
         orders.begin(input.clone());
-        orders.clone().perform(Performance::Full).unwrap();
+        orders.freeze().unwrap();
+        orders.clone().thaw().unwrap();
         orders.perform(Performance::Efficient).unwrap();
         let written = String::from_utf8(input.0.lock().unwrap().clone()).unwrap();
         let read: Vec<_> = written.lines().map(Order::parse).collect();
         assert_eq!(
             read,
             [
-                Some(Order::Work(Speed::Full)),
+                Some(Order::Rest),
+                Some(Order::GoOn),
                 Some(Order::Work(Speed::Frugal))
             ]
         );
         assert!(orders.end());
         assert!(!orders.end());
-        assert!(orders.perform(Performance::Normal).is_err());
+        assert!(orders.thaw().is_err());
         // The kernel saw the end of its input: nothing holds it any longer.
         assert_eq!(Arc::strong_count(&input.0), 1);
     }
