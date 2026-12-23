@@ -314,6 +314,16 @@ fn fr49_asking_for_a_connection_nobody_answers_does_not_wait() {
     assert_eq!(unsafe { libc::listen(other.as_raw_fd(), 0) }, 0);
     let to = other.local_addr().unwrap();
     let first = TcpStream::connect(to).unwrap();
+    // The first one is made as soon as Linux answered it, which is before it is in the queue: until
+    // it is there, the next one is answered too. Linux says when somebody can be taken.
+    let mut queued = libc::pollfd {
+        fd: other.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one entry, which outlives the call.
+    let ready = unsafe { libc::poll(&mut queued, 1, SOON.as_millis() as libc::c_int) };
+    assert_eq!((ready, queued.revents), (1, libc::POLLIN));
     let guest = Guest::new(&[]);
     // Nobody is taken before all of these are back.
     let waiting: Vec<_> = (0..3)
