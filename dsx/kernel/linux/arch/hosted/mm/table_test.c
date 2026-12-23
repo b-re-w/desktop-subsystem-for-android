@@ -20,6 +20,8 @@
 
 #include <asm/report.h>
 
+#include "../../../mm/internal.h"
+
 #define AT	(1UL << 32)
 
 /* The table of `at`, or NULL. Nobody else has the address space. */
