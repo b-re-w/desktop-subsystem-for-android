@@ -3173,7 +3173,6 @@ fn nfr1_the_session_tells_the_idle_vm_trim_when_the_guest_settles() {
             stalled: true,
             given_back: GivenBack {
                 app_exit_kb: 40 * 1024,
-                ..GivenBack::default()
             },
         }
     );
