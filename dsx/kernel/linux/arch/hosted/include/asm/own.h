@@ -18,4 +18,15 @@ bool hosted_page_elsewhere_for(const void *page, struct mm_struct *mm);
 /* Lets go of the pieces of memory that held pages of `mm` alone, as it ends: see mm/own.c. */
 void hosted_own_pieces_end(struct mm_struct *mm);
 
+/* Lets go of the pages of `mm` that were lent and still held, as it ends: see mm/own.c. */
+void hosted_held_end(struct mm_struct *mm);
+
+/*
+ * The calling task looks again at the pages it lent the kernel that were held still when it last
+ * returned to its program. For kernel/guest.c, after the program ran, when home_left says so.
+ */
+void hosted_look_home(void);
+/* The calling task ends, and leaves that to another thread of its process. */
+void hosted_look_home_end(void);
+
 #endif

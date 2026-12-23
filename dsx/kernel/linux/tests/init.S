@@ -247,12 +247,25 @@
  * Then it checks a file system in a file of the disk: 56. an ext4 there, a page into its file, is
  * mounted through a loop device and uses the host's own pages, as /proc/mounts says. Two of its
  * files hold the numbers of the disk's long file, so the disk keeps the pages of all three once,
- * and each is found right while both are mapped. The same ext4 in a file with holes, which are no
+ * and each is found right while both are mapped. Touching a page of a file that is only read
+ * brings the pages around it, so a file takes a quarter as many faults as pages at most. The same ext4 in a file with holes, which are no
  * pages of the host's, is mounted without them and read as right. Without the disk it passes over
  * the check.
  *
  * Then it checks what the kernel's memory manager starts with: 57. the lists of free pages that
  * each processor keeps have their least size, and no thread looks for memory to compact by itself.
+ *
+ * Then it checks the fences a program signals itself, as the driver of a GPU of the host's does:
+ * 58. a fence is not signalled when it is made. Another process signals the second of three, and
+ * the first is signalled before it, and the third is not. A number that was not given is refused.
+ * When the last process that has the timeline is killed, who waits for the third wakes up and is
+ * told an error, and so it is for a timeline that is closed. A kernel without them has no such
+ * device, and the check passes over it.
+ *
+ * Then it checks pages of the program that the kernel holds for a while: 59. pages sent over a
+ * connection without a copy (MSG_ZEROCOPY) to an end that reads nothing stay held after the call,
+ * and the call returns to the program all the same. So does the read of a request of a FUSE file
+ * system into two parts of one page, which holds the page twice. The bytes are right after both.
  *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
@@ -261,6 +274,24 @@
  * reuse the first checks' statuses, a line says the check's number first. The line goes to the
  * console the kernel opened for the program, which the host process shows.
  */
+/* The fifty-ninth check: what it sends at once, and what linux/socket.h and FUSE have. */
+#define HELD_SIZE	(16 * PAGE)
+#define SO_RCVBUF	8
+#define SO_ZEROCOPY	60
+#define SEND_HELD	0x4000040	/* MSG_ZEROCOPY, MSG_DONTWAIT */
+#define FUSE_DEVICE	0x0ae5		/* 10:229 */
+#define FUSE_FD		99
+#define FUSE_HEADER	40		/* struct fuse_in_header */
+#define FUSE_LEAST	8192		/* FUSE_MIN_READ_BUFFER */
+#define UMOUNT_NOW	3		/* MNT_FORCE, MNT_DETACH */
+
+/* The requests of asm/hosted_fence.h, and SYNC_IOC_FILE_INFO with where two of its fields are. */
+#define FENCE_CREATE	0xc0104460
+#define FENCE_SIGNAL	0x40104461
+#define FENCE_INFO	0xc0383e04
+#define FENCE_INFO_SIZE	56
+#define FENCE_STATUS	32
+#define FENCE_COUNT	40
 #define SIGUSR1		10
 #define SIGSEGV		11
 #define SIGALRM		14
@@ -585,6 +616,8 @@
 #define DATA_STEP	movl	$__LINE__, data_step(%rip)
 #define DATA_KEPT_AT	5000
 #define NUMBERS		(80 * PAGE)
+/* The faults that touching each page of them may take: the pages around one come with it. */
+#define MOST_NUMBERS_FAULTS	(NUMBERS / PAGE / 4)
 #define IN_NUMBERS	217096
 /*
  * The thirty-sixth check: what is asked of a userfaultfd, what it is asked for, and what
@@ -2806,6 +2839,7 @@ fault_after:
 	leaq	probed_fault_after(%rip), %rax
 	movq	%rax, fault_goes_on(%rip)
 	movl	$0, seen(%rip)
+	movq	$0, fault_told(%rip)
 	movabsq	$VALUE, %rax
 	movq	%rax, %xmm0
 	movq	%rax, %r12
@@ -2813,14 +2847,16 @@ fault_after:
 probed_fault:
 	movq	%rax, (%rcx)
 probed_fault_after:
+	movq	%xmm0, fault_told + 48(%rip)
+	movq	%r12, fault_told + 56(%rip)
 	movl	$167, %ebx
 	cmpl	$SIGSEGV, seen(%rip)
-	jne	failed
+	jne	probed_fault_failed
 	call	whole
-	jne	failed
+	jne	probed_fault_failed
 	leaq	probed_fault(%rip), %rax
 	cmpq	%rax, fault_was_at(%rip)
-	jne	failed
+	jne	probed_fault_failed
 
 	movl	$168, %ebx
 	xorl	%r12d, %r12d
@@ -4672,6 +4708,388 @@ render_done:
 	movl	$(compacting_is_end - compacting_is), %r14d
 	movl	$126, %ebx
 	call	setting_is
+
+	movl	$58, check_now(%rip)
+	/* 58. The device's number is in /proc/misc, as in the thirty-fifth check. */
+	leaq	misc_path(%rip), %rdi
+	call	read_whole
+	movl	$120, %ebx
+	js	check_failed
+	leaq	text(%rip), %rdi
+	addq	%rdi, %r15		/* where what was read ends */
+1:	xorl	%edx, %edx
+2:	cmpq	%r15, %rdi
+	jae	fences_done		/* this kernel has none */
+	movzbl	(%rdi), %eax
+	incq	%rdi
+	cmpb	$'\n', %al
+	je	1b
+	subl	$'0', %eax
+	cmpl	$9, %eax
+	ja	3f
+	imull	$10, %edx, %edx
+	addl	%eax, %edx
+	jmp	2b
+3:	cmpl	$0x5f617364, (%rdi)	/* "dsa_" */
+	jne	2b
+	cmpl	$0x636e7973, 4(%rdi)	/* "sync" */
+	jne	2b
+	movl	%edx, %eax		/* the minor number, in two parts */
+	andl	$0xff, %eax
+	andl	$~0xff, %edx
+	shll	$12, %edx
+	leal	(10 << 8)(%rax,%rdx), %edx
+	movl	$133, %eax		/* mknod */
+	leaq	fence_path(%rip), %rdi
+	movl	$(0020000 | 0600), %esi
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	call	fence_timeline
+	js	check_failed
+	/* Three fences, the first of which nothing has signalled. */
+	movl	$121, %ebx
+	call	fence_made
+	testq	%rax, %rax
+	jnz	check_failed
+	cmpq	$1, fence_asked(%rip)
+	jne	check_failed
+	movl	fence_asked + 8(%rip), %r13d
+	call	fence_made
+	testq	%rax, %rax
+	jnz	check_failed
+	cmpq	$2, fence_asked(%rip)
+	jne	check_failed
+	movl	fence_asked + 8(%rip), %ebp
+	call	fence_made
+	testq	%rax, %rax
+	jnz	check_failed
+	cmpq	$3, fence_asked(%rip)
+	jne	check_failed
+	movl	fence_asked + 8(%rip), %r15d
+	movl	$122, %ebx
+	movl	%r13d, %edi
+	movl	$0, %edx
+	call	fence_waited
+	cmpq	$0, %rax
+	jne	check_failed
+	/* Another process signals up to the second while this one waits: the first comes before it. */
+	movl	$57, %eax		/* fork */
+	syscall
+	movl	$123, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	jnz	1f
+	movl	$2, %esi
+	call	fence_signalled
+	testq	%rax, %rax
+	jnz	failed
+	movl	$7, %ebx
+	jmp	failed
+1:	movq	%rax, %r14
+	movl	$124, %ebx
+	movl	%ebp, %edi
+	movl	$10000, %edx
+	call	fence_waited
+	cmpq	$1, %rax
+	jne	check_failed
+	movl	$125, %ebx
+	movl	%r13d, %edi
+	movl	$0, %edx
+	call	fence_waited
+	cmpq	$1, %rax
+	jne	check_failed
+	movl	$126, %ebx
+	movl	%r13d, %edi
+	call	fence_status
+	cmpl	$1, %eax
+	jne	check_failed
+	movl	$127, %ebx
+	movl	$0, child_status(%rip)
+	call	await
+	cmpl	$0x700, %eax
+	jne	check_failed
+	movl	$128, %ebx
+	movl	%r15d, %edi
+	movl	$0, %edx
+	call	fence_waited
+	cmpq	$0, %rax
+	jne	check_failed
+	movl	$129, %ebx
+	movl	$4, %esi		/* no fence has this number */
+	call	fence_signalled
+	cmpq	$-22, %rax		/* EINVAL */
+	jne	check_failed
+	/* A process that sleeps is the last to have the timeline, and is killed. */
+	movl	$57, %eax		/* fork */
+	syscall
+	movl	$130, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	jnz	2f
+1:	movl	$34, %eax		/* pause */
+	syscall
+	jmp	1b
+2:	movq	%rax, %r14
+	movl	$3, %eax		/* close */
+	movl	%r12d, %edi
+	syscall
+	movl	$131, %ebx
+	movl	%r15d, %edi
+	movl	$0, %edx
+	call	fence_waited
+	cmpq	$0, %rax
+	jne	check_failed
+	movl	$132, %ebx
+	movl	$62, %eax		/* kill */
+	movq	%r14, %rdi
+	movl	$9, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$133, %ebx
+	movl	%r15d, %edi
+	movl	$10000, %edx
+	call	fence_waited
+	cmpq	$1, %rax
+	jne	check_failed
+	movl	$134, %ebx
+	movl	%r15d, %edi
+	call	fence_status
+	cmpl	$-ENOENT, %eax
+	jne	check_failed
+	movl	$135, %ebx
+	movl	$0, child_status(%rip)
+	call	await
+	cmpl	$9, %eax
+	jne	check_failed
+	movl	$3, %eax		/* close */
+	movl	%r13d, %edi
+	syscall
+	movl	$3, %eax		/* close */
+	movl	%ebp, %edi
+	syscall
+	movl	$3, %eax		/* close */
+	movl	%r15d, %edi
+	syscall
+	/* A timeline that is closed. */
+	movl	$136, %ebx
+	call	fence_timeline
+	js	check_failed
+	call	fence_made
+	testq	%rax, %rax
+	jnz	check_failed
+	cmpq	$1, fence_asked(%rip)
+	jne	check_failed
+	movl	fence_asked + 8(%rip), %r13d
+	movl	$3, %eax		/* close */
+	movl	%r12d, %edi
+	syscall
+	movl	$137, %ebx
+	movl	%r13d, %edi
+	movl	$0, %edx
+	call	fence_waited
+	cmpq	$1, %rax
+	jne	check_failed
+	movl	$138, %ebx
+	movl	%r13d, %edi
+	call	fence_status
+	cmpl	$-ENOENT, %eax
+	jne	check_failed
+	movl	$3, %eax		/* close */
+	movl	%r13d, %edi
+	syscall
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	fences_line(%rip), %rsi
+	movl	$(fences_line_end - fences_line), %edx
+	syscall
+fences_done:
+
+	/* 59. A page's number is in it, to tell afterwards that it is the page it was. */
+	movl	$59, check_now(%rip)
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$HELD_SIZE, %esi
+	movl	$READ_WRITE, %edx
+	movl	$MAP_OWN, %r10d
+	movq	$-1, %r8
+	xorl	%r9d, %r9d
+	syscall
+	movl	$120, %ebx
+	cmpq	$-4095, %rax
+	jae	check_failed
+	movq	%rax, %r13
+	xorl	%ecx, %ecx
+1:	movq	%rcx, (%r13,%rcx)
+	addq	$PAGE, %rcx
+	cmpq	$HELD_SIZE, %rcx
+	jb	1b
+	/* r12 listens and never takes who comes, with room for less than a page or two. */
+	movl	$41, %eax		/* socket */
+	movl	$AF_INET, %edi
+	movl	$SOCK_STREAM, %esi
+	xorl	%edx, %edx
+	syscall
+	movl	$121, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r12
+	movl	$54, %eax		/* setsockopt */
+	movq	%r12, %rdi
+	movl	$SOL_SOCKET, %esi
+	movl	$SO_RCVBUF, %edx
+	leaq	held_small(%rip), %r10
+	movl	$4, %r8d
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$49, %eax		/* bind */
+	movq	%r12, %rdi
+	leaq	held_address(%rip), %rsi
+	movl	$16, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$50, %eax		/* listen */
+	movq	%r12, %rdi
+	movl	$1, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$51, %eax		/* getsockname */
+	movq	%r12, %rdi
+	leaq	held_address(%rip), %rsi
+	leaq	held_length(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	/* r14 sends. */
+	movl	$41, %eax		/* socket */
+	movl	$AF_INET, %edi
+	movl	$SOCK_STREAM, %esi
+	xorl	%edx, %edx
+	syscall
+	movl	$122, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r14
+	movl	$54, %eax		/* setsockopt */
+	movq	%r14, %rdi
+	movl	$SOL_SOCKET, %esi
+	movl	$SO_ZEROCOPY, %edx
+	leaq	held_one(%rip), %r10
+	movl	$4, %r8d
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$42, %eax		/* connect */
+	movq	%r14, %rdi
+	leaq	held_address(%rip), %rsi
+	movl	$16, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	/* More than the other end has room for: the rest waits in the program's own pages. */
+	movl	$44, %eax		/* sendto */
+	movq	%r14, %rdi
+	movq	%r13, %rsi
+	movl	$HELD_SIZE, %edx
+	movl	$SEND_HELD, %r10d
+	xorl	%r8d, %r8d
+	xorl	%r9d, %r9d
+	syscall
+	movl	$123, %ebx
+	cmpq	$(4 * PAGE), %rax
+	jl	check_failed
+	movl	$3, %eax		/* close */
+	movq	%r14, %rdi
+	syscall
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movl	$124, %ebx
+	xorl	%ecx, %ecx
+1:	cmpq	%rcx, (%r13,%rcx)
+	jne	check_failed
+	addq	$PAGE, %rcx
+	cmpq	$HELD_SIZE, %rcx
+	jb	1b
+
+	/* The kernel asks a new FUSE file system what it can do: the request is read in two parts. */
+	movl	$133, %eax		/* mknod */
+	leaq	fuse_node(%rip), %rdi
+	movl	$0020600, %esi		/* a character device */
+	movl	$FUSE_DEVICE, %edx
+	syscall
+	movl	$125, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$83, %eax		/* mkdir */
+	leaq	fuse_dir(%rip), %rdi
+	movl	$0700, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$2, %eax		/* open */
+	leaq	fuse_node(%rip), %rdi
+	movl	$O_RDWR, %esi
+	syscall
+	movl	$126, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r12
+	movl	$33, %eax		/* dup2 */
+	movq	%r12, %rdi
+	movl	$FUSE_FD, %esi
+	syscall
+	cmpq	$FUSE_FD, %rax
+	jne	check_failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movl	$165, %eax		/* mount */
+	leaq	fuse_type(%rip), %rdi
+	leaq	fuse_dir(%rip), %rsi
+	leaq	fuse_type(%rip), %rdx
+	xorl	%r10d, %r10d
+	leaq	fuse_options(%rip), %r8
+	syscall
+	movl	$127, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	movq	%r13, held_parts(%rip)
+	movq	$FUSE_HEADER, held_parts + 8(%rip)
+	leaq	FUSE_HEADER(%r13), %rax
+	movq	%rax, held_parts + 16(%rip)
+	movq	$FUSE_LEAST, held_parts + 24(%rip)
+	movl	$19, %eax		/* readv */
+	movl	$FUSE_FD, %edi
+	leaq	held_parts(%rip), %rsi
+	movl	$2, %edx
+	syscall
+	movl	$128, %ebx
+	cmpq	$FUSE_HEADER, %rax
+	jle	check_failed
+	/* The request begins with its length. */
+	movl	(%r13), %ecx
+	cmpq	%rcx, %rax
+	jne	check_failed
+	movl	$166, %eax		/* umount2 */
+	leaq	fuse_dir(%rip), %rdi
+	movl	$UMOUNT_NOW, %esi
+	syscall
+	movl	$129, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$3, %eax		/* close */
+	movl	$FUSE_FD, %edi
+	syscall
+	movl	$11, %eax		/* munmap */
+	movq	%r13, %rdi
+	movl	$HELD_SIZE, %esi
+	syscall
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -4840,7 +5258,19 @@ inner_right:
 	leaq	inner_numbers(%rip), %rdi
 	call	map_numbers
 	movq	%rax, %r13
+	call	faults
+	movq	%r12, %r9
+	movq	%r13, %rax
 	call	numbers_right
+	/* The other file's pages come from the kernel's cache, when the disk gave them. */
+	testl	%r14d, %r14d
+	jnz	8f
+	call	faults
+	subq	%r9, %r12
+	movl	$138, %ebx
+	cmpq	$MOST_NUMBERS_FAULTS, %r12
+	ja	check_failed
+8:
 	leaq	inner_again(%rip), %rdi
 	call	map_numbers
 	movq	%rax, %r15
@@ -4908,6 +5338,63 @@ numbers_right:
 	addl	$(PAGE / 8), %r8d
 	cmpl	$(NUMBERS / 8), %r8d
 	jne	1b
+	ret
+
+/* Opens a timeline of fences as r12. Negative, with the flags of that, when it could not. */
+fence_timeline:
+	movl	$2, %eax		/* open */
+	leaq	fence_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	xorl	%edx, %edx
+	syscall
+	movq	%rax, %r12
+	testq	%rax, %rax
+	ret
+
+/* Makes the next fence of the timeline r12: what the kernel says of it is at fence_asked. */
+fence_made:
+	movq	$0, fence_asked(%rip)
+	movq	$0, fence_asked + 8(%rip)
+	movl	$16, %eax		/* ioctl */
+	movq	%r12, %rdi
+	movl	$FENCE_CREATE, %esi
+	leaq	fence_asked(%rip), %rdx
+	syscall
+	ret
+
+/* Signals the fences of the timeline r12 up to number rsi, without an error. */
+fence_signalled:
+	movq	%rsi, fence_asked(%rip)
+	movq	$0, fence_asked + 8(%rip)
+	movl	$16, %eax		/* ioctl */
+	movq	%r12, %rdi
+	movl	$FENCE_SIGNAL, %esi
+	leaq	fence_asked(%rip), %rdx
+	syscall
+	ret
+
+/* Waits edx milliseconds at most for the sync file edi: 1 when it was signalled, 0 when not. */
+fence_waited:
+	movl	%edi, link_wait(%rip)
+	movl	$1, link_wait + 4(%rip)	/* POLLIN, and nothing came yet */
+	movl	$7, %eax		/* poll */
+	leaq	link_wait(%rip), %rdi
+	movl	$1, %esi
+	syscall
+	testq	%rax, %rax
+	js	1f
+	movzwl	link_wait + 6(%rip), %eax	/* what came: POLLIN alone is 1 */
+1:	ret
+
+/* What the sync file edi tells, to eax: 1 when it was signalled, or its error. */
+fence_status:
+	movl	$0, fence_info + FENCE_STATUS(%rip)
+	movl	$0, fence_info + FENCE_COUNT(%rip)
+	movl	$16, %eax		/* ioctl */
+	movl	$FENCE_INFO, %esi
+	leaq	fence_info(%rip), %rdx
+	syscall
+	movl	fence_info + FENCE_STATUS(%rip), %eax
 	ret
 
 /* Puts the text from label s to s_end at rdi, and leaves rdi behind it. */
@@ -8740,11 +9227,30 @@ handler:
 /*
  * The handler of the fault. It notes the signal only when it runs on the stack for signals
  * and the frame says what happened: a write by user code to NOWHERE. Whatever it finds, it
- * sends the code on past the write, so that a wrong frame is a failed check and not a loop.
+ * sends the code on past the write, so that a wrong frame is a failed check and not a loop. A
+ * fault anywhere else is nobody's check: it says where that was, and what was touched, and ends
+ * the program.
  */
 fault_handler:
 	movq	CONTEXT_RIP(%rdx), %rax
 	movq	%rax, fault_was_at(%rip)
+	leaq	fault_at(%rip), %rcx
+	cmpq	%rcx, %rax
+	je	2f
+	leaq	probed_fault(%rip), %rcx
+	cmpq	%rcx, %rax
+	jne	fault_elsewhere
+2:	movl	%edi, %eax
+	movq	%rax, fault_told(%rip)
+	movq	%rsp, fault_told + 8(%rip)
+	movq	16(%rsi), %rax
+	movq	%rax, fault_told + 16(%rip)
+	movq	CONTEXT_CR2(%rdx), %rax
+	movq	%rax, fault_told + 24(%rip)
+	movq	CONTEXT_TRAPNO(%rdx), %rax
+	movq	%rax, fault_told + 32(%rip)
+	movq	CONTEXT_ERR(%rdx), %rax
+	movq	%rax, fault_told + 40(%rip)
 	movq	fault_goes_on(%rip), %rax
 	movq	%rax, CONTEXT_RIP(%rdx)
 	leaq	alternate(%rip), %rax
@@ -8765,6 +9271,60 @@ fault_handler:
 1:	pxor	%xmm0, %xmm0
 	xorl	%r12d, %r12d
 	ret
+
+fault_elsewhere:
+	movq	%rdx, %r13
+	movq	16(%rsi), %r14		/* si_addr */
+	leaq	failure_room(%rip), %rdi
+	leaq	fault_line(%rip), %rsi
+	movl	$(fault_line_end - fault_line), %ecx
+	rep movsb
+	movq	fault_was_at(%rip), %rax
+	call	put_hex
+	leaq	fault_touched(%rip), %rsi
+	movl	$(fault_touched_end - fault_touched), %ecx
+	rep movsb
+	movq	%r14, %rax
+	call	put_hex
+	leaq	fault_trap(%rip), %rsi
+	movl	$(fault_trap_end - fault_trap), %ecx
+	rep movsb
+	movq	CONTEXT_TRAPNO(%r13), %rax
+	call	put_hex
+	leaq	fault_error(%rip), %rsi
+	movl	$(fault_error_end - fault_error), %ecx
+	rep movsb
+	movq	CONTEXT_ERR(%r13), %rax
+	call	put_hex
+	movl	$53, %ebx
+	jmp	say_and_fail
+
+/* The fault of the probed write was not told right: says all that was, and fails with ebx. */
+probed_fault_failed:
+	leaq	failure_room(%rip), %rdi
+	leaq	probed_told(%rip), %rsi
+	movl	$(probed_told_end - probed_told), %ecx
+	rep movsb
+	xorl	%r12d, %r12d
+	leaq	fault_told(%rip), %r13
+1:	movb	$' ', (%rdi)
+	incq	%rdi
+	movq	(%r13,%r12,8), %rax
+	call	put_hex
+	incl	%r12d
+	cmpl	$8, %r12d
+	jb	1b
+/* Writes the line in failure_room, which ends at rdi, and fails with ebx. */
+say_and_fail:
+	movb	$'\n', (%rdi)
+	incq	%rdi
+	leaq	failure_room(%rip), %rsi
+	movq	%rdi, %rdx
+	subq	%rsi, %rdx
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	syscall
+	jmp	failed
 
 /*
  * The handler of the timer in the fifth case: it notes the signal as the first handler does,
@@ -9390,12 +9950,37 @@ inner_numbers:
 	.asciz	"/inner/numbers.txt"
 inner_again:
 	.asciz	"/inner/again.txt"
+	.data
+/* The fifty-ninth check: where it listens, the options of its sockets, and its file system. */
 	.balign	8
+held_address:
+	.short	AF_INET, 0
+	.byte	127, 0, 0, 1
+	.skip	8
+held_length:
+	.long	16
+held_small:
+	.long	4096
+held_one:
+	.long	1
+fuse_node:
+	.asciz	"/fuse-device"
+fuse_dir:
+	.asciz	"/fuse"
+fuse_type:
+	.asciz	"fuse"
+fuse_options:
+	.asciz	"fd=99,rootmode=40000,user_id=0,group_id=0"
+
+	.balign	8
+/* The program writes the file's number into it. */
 inner_config:
 	.long	0, PAGE				/* the file, and the device's block */
 	.quad	0, 0, 0, PAGE, 0		/* where in the file it begins */
 	.long	0, 0, 0, LOOP_ONCE
 	.skip	240
+	.section .rodata
+	.balign	8
 /* The fifty-fifth check's ring: a page to a block, and how many frames (struct tpacket_req). */
 ring_about:
 	.long	PAGE, RING_PAGES, RING_FRAME, RING_SIZE / RING_FRAME
@@ -9443,6 +10028,11 @@ moved_path:
 	.balign	8
 spare_range:
 	.quad	2 * PAGE, PAGE
+fence_path:
+	.asciz	"/fences"
+fences_line:
+	.ascii	"init: a fence waited for another process, and a killed program's ended with an error\n"
+fences_line_end:
 misc_path:
 	.asciz	"/proc/misc"
 link_path:
@@ -9541,6 +10131,21 @@ ahead_line:
 ahead_line_end:
 mountstats_path:
 	.asciz	"/proc/self/mountstats"
+fault_line:
+	.ascii	"init: a fault at "
+fault_line_end:
+fault_touched:
+	.ascii	", which touched "
+fault_touched_end:
+fault_trap:
+	.ascii	", exception "
+fault_trap_end:
+fault_error:
+	.ascii	", error code "
+fault_error_end:
+probed_told:
+	.ascii	"init: check 33: signal, stack, si_addr, CR2, exception, error code, xmm0 and r12 are"
+probed_told_end:
 check_failure:
 	.ascii	"init: check "
 check_failure_end:
@@ -10242,6 +10847,15 @@ scan:
 	.quad	96, SCAN_AND_PROTECT, 0, 0, 0, 0, 4, 0, 0, IS_WRITTEN, 0, IS_WRITTEN
 	.bss
 	.balign	8
+/* The fifty-ninth check: the two parts of a page it reads to. */
+	.balign	8
+held_parts:
+	.skip	32
+/* The fifty-eighth check: what it asks of its device, and what a sync file tells. */
+fence_asked:
+	.skip	16
+fence_info:
+	.skip	FENCE_INFO_SIZE
 /* The check that runs now, from the fortieth on, for what check_failed says. */
 check_now:
 	.skip	4
@@ -10301,8 +10915,11 @@ data_free_before:
 	.skip	8
 data_free_after:
 	.skip	8
+/* Of the last fault: the signal, the stack, si_addr, CR2, the exception and its error code; then xmm0 and r12 after it. */
+fault_told:
+	.skip	64
 failure_room:
-	.skip	128
+	.skip	320
 usage:
 	.skip	USAGE_SIZE
 seen:

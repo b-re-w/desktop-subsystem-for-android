@@ -76,6 +76,8 @@ struct thread_struct {
 	 */
 	struct callback_head home_work;
 	bool home_armed;
+	/* A page was held still then: the task looks again after its program ran. */
+	bool home_left;
 	/*
 	 * The pages that hold the extended state a new thread starts with, its maker's, and its
 	 * length there. 0 once the thread has it.

@@ -154,6 +154,12 @@ config HOSTED_GRANULE_16K
 	  the kernel frees after it has started is in host pages of its own. The patches in
 	  dsx/kernel/linux/macos/ make the rest of the kernel map memory in such blocks.
 
+# Counts in /proc/vmstat how often all of a process's memory was told to the host again
+# (nr_tlb_local_flush_all): the longer its page tables, the dearer. The names are the kernel's.
+config DEBUG_TLBFLUSH
+	def_bool y
+	depends on VM_EVENT_COUNTERS
+
 config HOSTED_DISK
 	bool "Disks that are files of the host"
 	depends on BLOCK && FS_DAX
@@ -173,6 +179,13 @@ config HOSTED_DATA
 	  file of a folder the host shares, encrypted as the ext4 would keep it. Those files are
 	  read and written past the host's cache, and the bytes a program reads are in that
 	  program's memory alone, not in the kernel's.
+
+config HOSTED_FENCE
+	bool "Fences a program of the guest signals itself"
+	select SYNC_FILE
+	help
+	  The device /dev/dsa_sync, for the guest's driver of a GPU whose work a program of the
+	  host does: it gives out sync files at once and signals them when the host is done.
 
 config HOSTED_TEST_BPF
 	bool "Test what runs BPF's programs as the kernel starts"

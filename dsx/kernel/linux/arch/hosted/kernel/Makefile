@@ -8,6 +8,7 @@ obj-$(CONFIG_SMP) += smp.o
 obj-$(CONFIG_HW_RANDOM) += hwrng.o
 obj-$(CONFIG_HOSTED_MEMFD_ASHMEM) += memfd_ashmem.o
 obj-$(CONFIG_PERF_EVENTS) += callchain.o
+obj-$(CONFIG_HOSTED_FENCE) += fence.o
 
 # What the host's processor is: its registers, how a task's stack is switched and an interrupt
 # taken, its signal frames, its breakpoints, and what /proc/cpuinfo says of it.
