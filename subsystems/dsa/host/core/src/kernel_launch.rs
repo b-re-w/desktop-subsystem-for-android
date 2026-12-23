@@ -36,6 +36,15 @@ pub struct KernelLink {
     pub memory: Option<&'static str>,
 }
 
+/// Where a program of the host offers the kernel the user's folders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KernelOffers {
+    /// Where it answers, in the host's own form.
+    pub place: String,
+    /// Whether it is the host's service, which the kernel checks of whoever answers.
+    pub by_service: bool,
+}
+
 /// What one start of the kernel program is given.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KernelStart<'a> {
@@ -52,8 +61,12 @@ pub struct KernelStart<'a> {
     /// The boot's first files, with its bootconfig at the end.
     pub first_files: &'a Path,
     pub folders: &'a [KernelFolder],
-    /// The user's folders their Android may show, by the names the guest mounts them by.
+    /// The user's folders their Android may show, by the names the guest mounts them by, where
+    /// the kernel's process opens their files itself.
     pub shared: &'a [(String, PathBuf)],
+    /// The program of the host that opens the files of the user's folders for the kernel
+    /// ([`crate::kernel_shares`]).
+    pub offered: Option<KernelOffers>,
     pub links: &'a [KernelLink],
     /// The options that name the host's own devices as the user knows them, each with its value.
     pub names: &'a [(&'static str, String)],
@@ -85,6 +98,13 @@ pub fn arguments(start: &KernelStart<'_>) -> Vec<String> {
     }
     for (name, path) in start.shared {
         option("--folder", format!("{name}={}", path.display()));
+    }
+    if let Some(offers) = &start.offered {
+        let kind = match offers.by_service {
+            true => "--service-offered",
+            false => "--offered",
+        };
+        option(kind, offers.place.clone());
     }
     if start.data_disk {
         option("--disk-key", crate::data_disk::DATA_DISK.to_owned());
@@ -216,6 +236,10 @@ mod tests {
             first_files: Path::new("/b/first-files"),
             folders: &folders,
             shared: &shared,
+            offered: Some(KernelOffers {
+                place: "/s/shares".into(),
+                by_service: true,
+            }),
             links: &links,
             names: &names,
             data_disk: true,
@@ -234,6 +258,8 @@ mod tests {
             "image=/i",
             "--folder",
             "share-Pictures=/h/Pictures",
+            "--service-offered",
+            "/s/shares",
             "--disk-key",
             crate::data_disk::DATA_DISK,
             "--service-link",
@@ -293,6 +319,7 @@ mod tests {
             first_files: Path::new("/f"),
             folders: &folders,
             shared: &shared,
+            offered: None,
             links: &[],
             names: &[],
             data_disk: false,

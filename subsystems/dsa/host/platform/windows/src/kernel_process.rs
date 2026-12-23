@@ -21,10 +21,14 @@
 //! (Android's control channel, its log, KeyMint's root key) it serves on pipes of its own, which
 //! the kernel checks, and lets in the kernel's process alone.
 //!
-//! The user's shared folders are the kernel's own too ([`KernelShares`]): it is given each of
-//! them by name at every start, and Windows lets its container into one only while the user
-//! shares it, so it reads and writes the user's files with Windows' own file calls and no file
-//! server is in between.
+//! The user's shared folders stay closed to the container, and nobody's access to any file of the
+//! user's is changed: the service opens each file Android opens there, with the user's rights,
+//! and gives the kernel's process the open file (`dsa_host_core::kernel_shares`). The kernel reads
+//! and writes it with Windows' own file calls, and no file server is in between.
+//!
+//! The folder of the user's disk, which only DSA writes, holds a file for each of Android's files.
+//! Windows keeps who may open a file on the file itself, so letting the container in or out there
+//! writes to every one of them: the container is let into it once, while it is new, and stays so.
 //!
 //! The disk Android's data is on is encrypted by the kernel with a key made from the KeyMint
 //! root key ([`dsa_host_core::data_disk`]). The service writes it at the start of the kernel's
@@ -39,7 +43,8 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 use dsa_host_core::host_keys::Secret;
-use dsa_host_core::kernel_launch::{KernelEnd, KernelLink, KernelStart};
+use dsa_host_core::kernel_launch::{KernelEnd, KernelLink, KernelOffers, KernelStart};
+use dsa_host_core::kernel_shares::{KernelShares, KernelSharing};
 use dsa_host_core::session::{GuestExit, GuestLauncher};
 use dsa_host_core::start_failure::FailureSide;
 use dsa_host_core::vsock_ports::device;
@@ -49,10 +54,11 @@ use dsx_process::sign::Signing;
 use windows_sys::Win32::System::Pipes::CreatePipe;
 
 use crate::console_log::{boot_header, ConsoleLog};
-use crate::guest_address::{pipe_name, GuestAddress, KERNEL_CONTAINER};
+use crate::guest_address::{passing_listener, pipe_name, GuestAddress, KERNEL_CONTAINER};
 use crate::guest_listener::GuestSlot;
 use crate::guid::Guid;
 use crate::host_config::KernelProcess;
+use crate::pipe::LinkListener;
 use dsa_host_core::boot_initrd::{write_boot_initrd, TransientFile};
 
 /// What the service itself serves, each as a device of the guest.
@@ -82,6 +88,9 @@ const LINK_MEMORY: [(&str, &str); 2] =
 /// sound plays, so each plays as that app in Windows' volume mixer, and takes the volumes the
 /// user sets there.
 pub const APP_AUDIO: &str = "app-audio";
+
+/// Where the kernel's process asks the service for the files of the user's shared folders.
+const SHARES: &str = "shares";
 
 pub use dsa_host_core::kernel_launch::KernelFolder;
 
@@ -131,78 +140,6 @@ pub type KernelConfigSource = Box<dyn FnMut() -> Result<KernelBoot, String> + Se
 /// names that disk.
 pub type DataDiskKey = Box<dyn FnMut() -> Result<Secret, String> + Send>;
 
-/// The user's folders that their Android may show, as the kernel's own folders: the kernel is
-/// given every one of them at each start ([`KernelShares::folders`]), and its container is let
-/// into one while the user shares it ([`KernelShares::follow`]). What is let in stays so between
-/// starts, as the setting does, so a start writes no folder's access list.
-pub struct KernelShares {
-    /// The SID of the user whose folders they are.
-    user: String,
-}
-
-impl KernelShares {
-    pub fn new(user: &str) -> KernelShares {
-        KernelShares {
-            user: user.to_owned(),
-        }
-    }
-
-    /// Each of the user's folders that their Android may show and that they have, by the name
-    /// the kernel gives it.
-    pub fn folders(&self) -> Vec<(String, PathBuf)> {
-        let host = crate::file_share::UserFolders::new(&self.user);
-        dsa_host_core::file_share::FOLDERS
-            .iter()
-            .filter_map(|name| {
-                use dsa_host_core::file_share::ShareHost;
-                let path = host.folder(name)?;
-                Some((dsa_host_core::hosted_boot::shared_folder(name), path))
-            })
-            .collect()
-    }
-
-    /// Lets the kernel's container into each folder `sharing` shares, and out of the others.
-    pub fn follow(&self, sharing: &dsa_host_core::file_share::Sharing) {
-        self.set(|name| sharing.shares(name));
-    }
-
-    /// Lets the container out of every one of the user's folders, as uninstalling does.
-    pub fn let_go(&self) {
-        self.set(|_| false);
-    }
-
-    fn set(&self, shares: impl Fn(&str) -> bool) {
-        let host = crate::file_share::UserFolders::new(&self.user);
-        let container = match Container::named(KERNEL_CONTAINER) {
-            Ok(container) => container,
-            Err(why) => {
-                eprintln!(
-                    "{}: Android cannot be let into the shared folders: {why}",
-                    self.user
-                );
-                return;
-            }
-        };
-        for name in dsa_host_core::file_share::FOLDERS {
-            use dsa_host_core::file_share::ShareHost;
-            let Some(path) = host.folder(name) else {
-                continue;
-            };
-            let (done, what) = match shares(name) {
-                true => (container.admit_writing(&path), "let into"),
-                false => (container.dismiss(&path), "let out of"),
-            };
-            if let Err(why) = done {
-                eprintln!(
-                    "{}: Android could not be {what} {}: {why}",
-                    self.user,
-                    path.display()
-                );
-            }
-        }
-    }
-}
-
 /// How long the last of the console may take to come once the kernel has ended.
 const CONSOLE_DRAIN: Duration = Duration::from_secs(2);
 
@@ -220,7 +157,7 @@ pub struct KernelLauncher {
     /// fails.
     data_disk_key: Option<DataDiskKey>,
     /// The user's folders their Android may show: none, and it shows none.
-    shares: Option<KernelShares>,
+    shares: Option<Arc<KernelShares>>,
     /// `dsa-kernel.exe`.
     program: PathBuf,
     /// `dsa-process.exe`, the program of each of Android's processes.
@@ -241,6 +178,8 @@ struct Running {
     kernel: Arc<Contained>,
     watch: Arc<KernelEnd>,
     console: Arc<Mutex<ConsoleLog>>,
+    /// What opens the files of the user's shared folders for the kernel, as long as it runs.
+    _sharing: Option<KernelSharing>,
     /// What makes the user's sign-in for a proxy that asks for it, as long as the kernel runs.
     _signing: Signing,
     /// What lets programs of this computer connect to what Android's apps listen on over its own
@@ -254,7 +193,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The folders a container was let into, which are closed to it again when this is dropped.
+/// The folders a container was let into, which are closed to it again when this is dropped, but
+/// for those it stays let into.
 struct Admitted {
     container: Container,
     folders: Vec<PathBuf>,
@@ -269,14 +209,26 @@ impl Admitted {
         })
     }
 
-    fn admit(&mut self, folder: &Path, writing: bool) -> Result<(), String> {
+    /// Lets the container read the folder while this is kept: one of few files, as each is
+    /// written to now and once more then.
+    fn admit(&mut self, folder: &Path) -> Result<(), String> {
+        self.let_in(folder, false)?;
+        self.folders.push(folder.to_path_buf());
+        Ok(())
+    }
+
+    /// Lets the container write in the folder of the user's disk, for good: where it is let in
+    /// already, nothing is written.
+    fn admit_for_good(&self, folder: &Path) -> Result<(), String> {
+        self.let_in(folder, true)
+    }
+
+    fn let_in(&self, folder: &Path, writing: bool) -> Result<(), String> {
         match writing {
             true => self.container.admit_writing(folder),
             false => self.container.admit(folder),
         }
-        .map_err(|why| format!("Android could not be let into {}: {why}", folder.display()))?;
-        self.folders.push(folder.to_path_buf());
-        Ok(())
+        .map_err(|why| format!("Android could not be let into {}: {why}", folder.display()))
     }
 }
 
@@ -362,21 +314,20 @@ fn arguments(
     id: Guid,
     first_files: &Path,
     folders: &[KernelFolder],
-    shared: &[(String, PathBuf)],
+    shares: bool,
     by_service: bool,
-    apps: Option<&Path>,
     data_disk: bool,
 ) -> Vec<String> {
     // The devices the kernel's process uses itself, under the names the user knows.
     let identity = dsa_host_core::IDENTITY;
-    let mut names = vec![
+    let names = [
         ("--guest-name", identity.guest.to_owned()),
         (
             "--sound-name",
             dsa_host_core::app_audio::SHARED_LABEL.to_owned(),
         ),
         ("--sound-identity", identity.desktop_id.to_owned()),
-        // Each app's sound plays as that app, with the icon of its own window program.
+        // Each app's sound plays as that app.
         (
             "--app-audio",
             crate::pipe::pipe_path(&pipe_name(id, APP_AUDIO)),
@@ -387,10 +338,6 @@ fn arguments(
             crate::pipe::pipe_path(&pipe_name(id, MEMORY_VIEWS)),
         ),
     ];
-    if let Some(apps) = apps {
-        names.push(("--app-programs", apps.display().to_string()));
-    }
-    names.push(("--icon-group", dsa_exe_resources::ICON_GROUP_ID.to_string()));
     dsa_host_core::kernel_launch::arguments(&KernelStart {
         // Each of Android's processes is DSA's own program, not the core's.
         guest_program: Some(guest_program),
@@ -400,7 +347,11 @@ fn arguments(
         cmdline: &vm.kernel_cmdline,
         first_files,
         folders,
-        shared,
+        shared: &[],
+        offered: shares.then(|| KernelOffers {
+            place: crate::pipe::pipe_path(&pipe_name(id, SHARES)),
+            by_service,
+        }),
         links: &links(id, by_service),
         names: &names,
         data_disk,
@@ -444,9 +395,8 @@ impl KernelLauncher {
         self
     }
 
-    /// Gives the kernel the user's folders `shares` names at each start, for their Android to
-    /// show while they share them.
-    pub fn with_shares(mut self, shares: KernelShares) -> KernelLauncher {
+    /// Offers the kernel the user's folders that `shares` says are shared, as they come and go.
+    pub fn with_shares(mut self, shares: Arc<KernelShares>) -> KernelLauncher {
         self.shares = Some(shares);
         self
     }
@@ -461,6 +411,22 @@ impl KernelLauncher {
     /// Where the running guest is, for whoever listens for it.
     pub fn vm_id_slot(&self) -> GuestSlot {
         self.slot.clone()
+    }
+
+    /// Offers `shares` to the kernel that starts under `id` in the host's session `session`.
+    fn offer(
+        &self,
+        shares: &Arc<KernelShares>,
+        id: Guid,
+        session: u32,
+    ) -> Result<KernelSharing, String> {
+        let no_share = |why| format!("the user's folders could not be shared: {why}");
+        // The kernel goes on when the user signs out, and so do their folders.
+        let folders = crate::file_share::UserFolders::signed_in(&self.user)
+            .map_err(|why| no_share(why.to_string()))?;
+        let listener = passing_listener(&self.slot, &self.user, id, session, SHARES)
+            .map_err(|why| no_share(why.to_string()))?;
+        shares.begin(Arc::new(folders), listener, LinkListener::accept_passing)
     }
 
     fn run(&mut self, secret: &BootSecret) -> Result<Running, String> {
@@ -512,35 +478,14 @@ impl KernelLauncher {
             &more,
             &first_files,
         )?);
-        // The apps' window programs, whose icons their lines in the volume mixer show. Made
-        // here when no app has one yet, so the kernel may read it once one does.
-        let apps = crate::paths::user_root_of(&self.user)
-            .map(|root| root.apps())
-            .and_then(|apps| {
-                std::fs::create_dir_all(&apps)
-                    .map(|()| apps.clone())
-                    .map_err(|why| format!("{}: {why}", apps.display()))
-            });
-        let apps = match apps {
-            Ok(apps) => Some(apps),
-            Err(why) => {
-                eprintln!(
-                    "{}: the apps' lines in the volume mixer show no icons: {why}",
-                    self.id
-                );
-                None
-            }
-        };
-        let shared = (self.shares.as_ref()).map_or_else(Vec::new, KernelShares::folders);
         let arguments = arguments(
             &self.guest_program,
             &vm,
             id,
             &first_files,
             &folders,
-            &shared,
+            self.shares.is_some(),
             by_service,
-            apps.as_deref(),
             data_disk_key.is_some(),
         );
 
@@ -557,14 +502,14 @@ impl KernelLauncher {
         programs.sort();
         programs.dedup();
         for folder in programs {
-            admitted.admit(folder, false)?;
+            admitted.admit(folder)?;
         }
-        admitted.admit(&boot.folder, false)?;
+        admitted.admit(&boot.folder)?;
         for folder in &folders {
-            admitted.admit(&folder.path, folder.writable)?;
-        }
-        if let Some(apps) = &apps {
-            admitted.admit(apps, false)?;
+            match folder.writable {
+                true => admitted.admit_for_good(&folder.path)?,
+                false => admitted.admit(&folder.path)?,
+            }
         }
         // A proxy that asks who the user is hears it from here, with the user's rights: the
         // programs inside may not make it.
@@ -597,10 +542,12 @@ impl KernelLauncher {
         drop(data_disk_key);
         // The programs that listen for the guest do so before it looks for them. The kernel runs
         // in this process's session (`Container::start_into`), where they tell it they listen.
-        self.slot.set(Some(GuestAddress::Kernel(
-            id,
-            crate::compositor::current_session(),
-        )));
+        let session = crate::compositor::current_session();
+        self.slot.set(Some(GuestAddress::Kernel(id, session)));
+        let sharing = match &self.shares {
+            Some(shares) => Some(self.offer(shares, id, session)?),
+            None => None,
+        };
         let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
         let kernel = admitted
             .container
@@ -639,6 +586,7 @@ impl KernelLauncher {
             kernel,
             watch,
             console,
+            _sharing: sharing,
             _signing: signing,
             _reachable: reachable,
             _admitted: admitted,

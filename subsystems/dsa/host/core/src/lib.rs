@@ -58,7 +58,8 @@
 //!   Bluetooth HAL while they use it.
 //! - [`ime`]: text input through the host's input method in a task's window.
 //! - [`file_share`]: the user's host folders in the guest's shared storage, and the guest's
-//!   shared storage on the host.
+//!   shared storage on the host; [`kernel_shares`]: those folders where Android's kernel is a
+//!   program of the host, whose files the service opens for it with the user's rights.
 //! - [`direct_mapped`] and [`direct_mapped_disk`]: the image's system disk as the host keeps it,
 //!   uncompressed, so the guest maps its read-only files from the host's cache instead of keeping
 //!   a copy of its own; [`vhdx`]: the disks inside the image's dynamic VHDX files, which that copy
@@ -292,6 +293,7 @@ pub mod input_relay;
 pub mod install_policy;
 pub mod kernel_boot;
 pub mod kernel_launch;
+pub mod kernel_shares;
 pub mod key_map;
 pub mod key_map_follow;
 // How the key map's HUD, icons and designs look, and how a host paints it on the CPU, are the

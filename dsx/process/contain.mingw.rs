@@ -321,20 +321,6 @@ impl Container {
         }
     }
 
-    pub(crate) fn named(name: &str) -> Result<Self> {
-        let name = wide(name.as_ref());
-        let mut this: PSID = null_mut();
-        // SAFETY: the name ends with a zero.
-        match unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut this) } {
-            0 => Ok(Container {
-                this,
-                granted: Vec::new(),
-                user: None,
-            }),
-            result => Err(failed(result)),
-        }
-    }
-
     pub(crate) fn identity(name: &str) -> Result<String> {
         let name = wide(name.as_ref());
         let mut this: PSID = null_mut();
@@ -418,8 +404,9 @@ impl Container {
         let mut done =
             unsafe { SetEntriesInAclW(entries.len() as u32, entries.as_ptr(), list, &mut changed) };
         // A folder that already lets the container in as asked is not written again: writing its
-        // list passes it down to every file below, which for a user's own folder is a walk of
-        // all their files.
+        // list passes it down to every file below, which for the folder of a guest's disk is a walk
+        // of all the guest's files. For the same reason a folder of the user's own is never let
+        // in: a program outside opens its files (`dsx_files::folder::Offered`).
         // SAFETY: both lists are whole lists the calls above made or read, each `AclSize` long.
         if done == ERROR_SUCCESS && unsafe { same_list(list, changed) } {
             // SAFETY: both were allocated by the calls above, and `list` points into `descriptor`.

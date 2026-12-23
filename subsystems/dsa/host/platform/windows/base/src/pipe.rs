@@ -16,6 +16,8 @@ use dsa_transport::local::{LocalListener, Peer};
 use dsa_transport::stream::{FramedConnection, RawStreamConnection, StreamSocket};
 use dsa_transport::{Closer, Connection, Connector, Listener, TransportError};
 
+use dsx_files::folder::Passing;
+
 use crate::stop_event::{StopEvent, Woken};
 pub use dsx_base::user::current_user_sid;
 pub use dsx_base::user::{token_user_sid, OwnedHandle};
@@ -878,6 +880,23 @@ impl LinkListener {
                 }
             }
             return Ok(pipe);
+        }
+    }
+}
+
+impl LinkListener {
+    /// Waits for the kernel to connect, and gives a connection that open files go to it over.
+    pub fn accept_passing(&mut self) -> Result<Passing, TransportError> {
+        loop {
+            let pipe = self.accept_stream(None)?;
+            let served = (pipe.client_process()).and_then(|client| Passing::served(pipe, client));
+            match served {
+                Ok(connection) => return Ok(connection),
+                // It ended meanwhile, which says nothing about the next one.
+                Err(why) => {
+                    eprintln!("a pipe client was turned away: no file can go to it ({why})")
+                }
+            }
         }
     }
 }

@@ -8,16 +8,20 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use dsa_host_core::session::{GuestExit, GuestLauncher};
-use dsa_host_windows::guest_address::GuestAddress;
+use dsa_host_windows::folder_access::access_list;
+use dsa_host_windows::guest_address::{GuestAddress, KERNEL_CONTAINER};
 use dsa_host_windows::host_config::{KernelProcess, GUEST_PROGRAM, KERNEL_PROGRAM};
 use dsa_host_windows::kernel_process::{KernelBoot, KernelFolder, KernelGuest, KernelLauncher};
 use dsa_protocol::auth::BootSecret;
+use dsx_process::contain::Container;
 
 #[test]
 fn nfr5_a_kernel_that_ends_is_told_with_what_it_printed() {
     let folder = std::env::temp_dir().join(format!("dsa-kernel-process-{}", std::process::id()));
     let (disks, boots) = (folder.join("disks"), folder.join("boots"));
     std::fs::create_dir_all(&disks).unwrap();
+    std::fs::write(disks.join("content"), "one of Android's files").unwrap();
+    let content = disks.join("content");
     std::fs::write(folder.join("vmlinux"), "kernel").unwrap();
     std::fs::write(folder.join("initrd"), "first files").unwrap();
     let vm = KernelGuest {
@@ -53,6 +57,7 @@ fn nfr5_a_kernel_that_ends_is_told_with_what_it_printed() {
     );
     let guest = launcher.vm_id_slot();
     let mut addresses = Vec::new();
+    let mut lists = Vec::new();
     for _ in 0..2 {
         launcher.start(&BootSecret::generate().unwrap()).unwrap();
         let address = guest.get().expect("whoever listens is told where it is");
@@ -75,7 +80,13 @@ fn nfr5_a_kernel_that_ends_is_told_with_what_it_printed() {
         );
         // Nothing of the boot's secret stays.
         assert_eq!(std::fs::read_dir(&boots).unwrap().count(), 0);
+        lists.push(access_list(&content).unwrap());
     }
+    // The kernel stays let into the user's disk folder: letting it in and out writes to each of
+    // Android's files, which are many, at every start and every stop.
+    let kernel = Container::identity(KERNEL_CONTAINER).unwrap();
+    assert!(lists[0].contains(&kernel), "{}", lists[0]);
+    assert_eq!(lists[0], lists[1]);
     assert_ne!(addresses[0], addresses[1]);
     let console = std::fs::read_to_string(console).unwrap();
     assert!(console.contains("maxcpus="), "{console}");

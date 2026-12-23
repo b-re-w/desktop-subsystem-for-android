@@ -56,7 +56,9 @@ impl FromStr for GuestAddress {
 }
 
 #[cfg(windows)]
-pub use listen::{listen_kernel, listen_kernel_as_service, listening_again, pass_on, Form};
+pub use listen::{
+    listen_kernel, listen_kernel_as_service, listening_again, pass_on, passing_listener, Form,
+};
 
 #[cfg(windows)]
 mod listen {
@@ -83,9 +85,35 @@ mod listen {
         form: Form,
     ) -> Result<Box<dyn Listener>, TransportError> {
         let guest = GuestAddress::Kernel(kernel, session);
+        for_the_kernel(slot, user, guest, device, form)
+            .map(|listener| Box::new(listener) as Box<dyn Listener>)
+    }
+
+    /// Listens for the kernel's process itself, which connects at the pipe called `device` for
+    /// connections that open files go to it over ([`LinkListener::accept_passing`]).
+    pub fn passing_listener(
+        slot: &GuestSlot,
+        user: &str,
+        kernel: Guid,
+        session: u32,
+        device: &str,
+    ) -> Result<LinkListener, TransportError> {
+        let guest = GuestAddress::Kernel(kernel, session);
+        for_the_kernel(slot, user, guest, device, Form::Bytes)
+    }
+
+    /// Lets in the one process that `slot` says is the kernel of `guest`, the user `user`'s.
+    fn for_the_kernel(
+        slot: &GuestSlot,
+        user: &str,
+        guest: GuestAddress,
+        device: &str,
+        form: Form,
+    ) -> Result<LinkListener, TransportError> {
+        let GuestAddress::Kernel(kernel, session) = guest;
         let slot = slot.clone();
         let container = Container::identity(KERNEL_CONTAINER)?;
-        Ok(Box::new(LinkListener::bind_for_process(
+        LinkListener::bind_for_process(
             &pipe_name(kernel, device),
             &current_user_sid()?,
             user,
@@ -95,7 +123,7 @@ mod listen {
             },
             form,
             Box::new(move |process| slot.is_kernel(guest, process)),
-        )?))
+        )
     }
 
     /// Takes the connections of the guest behind the kernel process `kernel`, in the host's

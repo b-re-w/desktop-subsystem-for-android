@@ -1229,8 +1229,8 @@ struct Shared {
     /// The host's file server once the platform serves one: its port, and the folder in the
     /// guest's shared storage the shared folders go under.
     share_server: Mutex<Option<(u32, String)>>,
-    /// Lets the kernel into the user's folders as they are shared, where its process is a
-    /// program of the host ([`Session::share_through_the_kernel`]).
+    /// Offers the kernel the user's folders that are shared, where its process is a program of
+    /// the host ([`Session::share_through_the_kernel`]).
     kernel_shares: Mutex<Option<FollowSharing>>,
     /// The token in the address of the guest's shared storage on the host, while the host
     /// serves it.
@@ -1429,7 +1429,7 @@ struct TaskHub {
     watchers: Vec<crate::queue::Sender<TaskEvent>>,
 }
 
-/// What lets the kernel into the user's folders that are shared, and out of the others
+/// What offers the kernel the user's folders that are shared, and no others
 /// ([`Session::share_through_the_kernel`]).
 pub type FollowSharing = Arc<dyn Fn(&Sharing) + Send + Sync>;
 
@@ -2545,7 +2545,7 @@ impl Session {
     /// the host: the kernel uses each folder with the host's own file calls, as the user, and
     /// the guest mounts it with the kernel's file system for the host's folders
     /// ([`crate::hosted_boot::shared_folder`]). No file server and no connection carries the
-    /// files. `follow` lets the kernel into the folders shared now and out of the others, now
+    /// files. `follow` offers the kernel the folders shared now and no others, now
     /// and after each change of the setting, before the guest is told; `location` is the folder
     /// in the guest's shared storage they go under.
     pub fn share_through_the_kernel(&self, location: String, follow: FollowSharing) {

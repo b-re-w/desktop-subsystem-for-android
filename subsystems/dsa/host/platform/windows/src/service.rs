@@ -351,6 +351,7 @@ pub fn create_user_android(
         Arc::new(crate::computer_identity::read),
     );
     let boot_identity = Arc::clone(&identity);
+    let shares = dsa_host_core::kernel_shares::KernelShares::new();
     let launcher = crate::kernel_process::KernelLauncher::new(
         &user.name,
         sid,
@@ -381,7 +382,7 @@ pub fn create_user_android(
         }),
     )
     .with_data_disk_key(data_disk_key)
-    .with_shares(crate::kernel_process::KernelShares::new(sid));
+    .with_shares(Arc::clone(&shares));
     let launcher = if config.keep_window_manager {
         let mut keeper =
             WindowManagerKeeper::new(UserWindowManager::new(sid), dsa_host_core::IDENTITY);
@@ -390,7 +391,7 @@ pub fn create_user_android(
         launcher
     };
     let guest = launcher.vm_id_slot();
-    serve_android(host, launcher, guest, identity, trace_on)
+    serve_android(host, launcher, guest, shares, identity, trace_on)
 }
 
 /// What [`serve_android`] serves a user's Android with.
@@ -453,6 +454,7 @@ fn serve_android(
     host: Host<'_>,
     launcher: impl dsa_host_core::session::GuestLauncher,
     guest: crate::guest_listener::GuestSlot,
+    shares: Arc<dsa_host_core::kernel_shares::KernelShares>,
     boot_identity: Arc<BootIdentity>,
     trace_on: Arc<AtomicBool>,
 ) -> Result<Arc<dyn UserAndroid>, String> {
@@ -501,9 +503,8 @@ fn serve_android(
             eprintln!("{sid}: Android's files cannot be shown at \\\\dsx\\Android: {why}");
         }
     }
-    // The user's folders are the kernel's own, used with the user's rights while they share
-    // them: no file server is in between.
-    let shares = crate::kernel_process::KernelShares::new(sid);
+    // The kernel's process is given the files it opens in the user's folders while they share
+    // them: no file server is in between. Nothing looks at the folders here.
     session.share_through_the_kernel(
         dsa_host_core::file_share::LOCATION.to_owned(),
         Arc::new(move |sharing| shares.follow(sharing)),
