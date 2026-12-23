@@ -54,7 +54,7 @@ use dsx_process::sign::Signing;
 use windows_sys::Win32::System::Pipes::CreatePipe;
 
 use crate::console_log::{boot_header, ConsoleLog};
-use crate::guest_address::{passing_listener, pipe_name, GuestAddress, KERNEL_CONTAINER};
+use crate::guest_address::{kernel_container, passing_listener, pipe_name, GuestAddress};
 use crate::guest_listener::GuestSlot;
 use crate::guid::Guid;
 use crate::host_config::KernelProcess;
@@ -489,7 +489,7 @@ impl KernelLauncher {
             data_disk_key.is_some(),
         );
 
-        let mut admitted = Admitted::open(KERNEL_CONTAINER, &self.user)?;
+        let mut admitted = Admitted::open(&kernel_container(&self.user), &self.user)?;
         // Each folder once: what is let in is taken back as often.
         let mut programs: Vec<&Path> = [
             self.program.parent(),
