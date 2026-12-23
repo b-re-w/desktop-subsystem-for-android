@@ -8,7 +8,7 @@
 //!   when it applies them, and the rest (a new thread's channel, a pipe of names or of a proxy,
 //!   a socket the process made) over the handing socket, one at a time.
 //! - Memory entries are Mach ports, which the process is answered with when it meets the kernel's
-//!   process ([`dsx_memory::Peer::meet`]): the pool's entries, for the entry of its own pages.
+//!   process ([`dsx_memory::Peer::meet`]): the pool's entries, and the one for its own pages.
 
 use super::{ask_socket, Control, Watch};
 use crate::tie::Tie;
