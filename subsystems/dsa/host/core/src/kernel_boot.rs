@@ -4,18 +4,20 @@
 //!
 //! The host checks the image as a bootloader does before it boots it ([`crate::verified_boot`]).
 //! A host supplies how it makes a sparse file and how large the volume of the user's disk is;
-//! everything else is the same on every host.
+//! everything else is the same on every host. One whose service runs as another account than the
+//! user's also supplies how it uses the user's files as the user ([`HostedBoot::boot_as`]).
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::backup::FileAccess;
 use crate::direct_mapped_disk::worker::DirectMappedImages;
 use crate::hosted_boot::{
     self, data_disk_bytes, grown_data_bytes, prepare_contents, DATA_FILE, IMAGE_FOLDER, USER_FOLDER,
 };
 use crate::kernel_launch::KernelFolder;
-use crate::verified_boot::{BootImage, CheckedBoot, MappedCopy, Verifier};
+use crate::verified_boot::{BootImage, CheckedBoot, MappedCopy, VerifiedBoot, Verifier};
 
 /// Makes the file at the path a sparse one, before it has a size: the host's own call.
 pub type MakeSparse = fn(&Path) -> Result<(), String>;
@@ -57,6 +59,13 @@ impl HostedBoot {
     /// What the next start boots: the image current now, its checked copy of the system disk
     /// (made now if it is not yet), and the user's disk (made empty the first time).
     pub fn boot(&self) -> Result<KernelImage, String> {
+        self.boot_as(None)
+    }
+
+    /// [`HostedBoot::boot`] with the user's disk made, grown and read by `as_user`, with the
+    /// user's own rights, so its files are theirs and nothing in their folder leads this process
+    /// anywhere they could not go. The image and the checks of it are this process's own.
+    pub fn boot_as(&self, as_user: Option<&FileAccess>) -> Result<KernelImage, String> {
         let current = crate::update::current::current_image(
             self.store.as_deref(),
             self.configured.as_deref(),
@@ -94,29 +103,15 @@ impl HostedBoot {
             }
         };
         eprintln!("{}: {}", self.id, verified.describe());
-        let data_disk = self.user_disks.join(DATA_FILE);
-        // The disk is as large as the volume it is on, read at each start: the kernel takes its
-        // partition list from the disk's size when it starts, so that is when a volume that grew
-        // can be used, whatever told the host it grew.
-        fs::create_dir_all(&self.user_disks)
-            .map_err(|why| format!("creating {}: {why}", self.user_disks.display()))?;
-        let volume_bytes = (self.volume_bytes)(&data_disk)?;
-        let version_file = hosted_boot::version_file(&data_disk);
-        if let Some(major) = current.android_major {
-            // What the disk's files held goes with it.
-            if crate::data_reset::erase_if_newer(&data_disk, &version_file, major)? {
-                hosted_boot::erase_user_disk(&self.user_disks)?;
-            }
+        let mut prepared = None;
+        let mut prepare =
+            || prepared = Some(self.prepare_user_disk(&version, current.android_major, &verified));
+        match as_user {
+            Some(as_user) => as_user(&mut prepare)?,
+            None => prepare(),
         }
-        let data_bytes = prepare_data_disk(
-            &self.user_disks,
-            self.data_disk_size_gb,
-            volume_bytes,
-            self.make_sparse,
-        )?;
-        if let Err(why) = fs::write(&version_file, &version) {
-            eprintln!("{}: recording {}: {why}", self.id, version_file.display());
-        }
+        let (data_bytes, bootconfig) =
+            prepared.unwrap_or_else(|| Err("the user's disk was not prepared".to_owned()))?;
         let copy_name = copy
             .path
             .file_name()
@@ -129,7 +124,6 @@ impl HostedBoot {
             .parent()
             .ok_or_else(|| format!("{} is in no folder", copy.path.display()))?
             .to_path_buf();
-        let say = |line: &str| eprintln!("{}: {line}", self.id);
         Ok(KernelImage {
             kernel: files.kernel,
             initrd: files.initrd,
@@ -147,8 +141,43 @@ impl HostedBoot {
                     writable: true,
                 },
             ],
-            bootconfig: verified.bootconfig_for_data(&data_disk, &say),
+            bootconfig,
         })
+    }
+
+    /// Makes the user's disk ready for a boot of the image `version` of Android `major`, checked
+    /// as `verified`, and returns its size in bytes and what the bootconfig says of the check.
+    fn prepare_user_disk(
+        &self,
+        version: &str,
+        major: Option<u32>,
+        verified: &VerifiedBoot,
+    ) -> Result<(u64, String), String> {
+        let data_disk = self.user_disks.join(DATA_FILE);
+        // The disk is as large as the volume it is on, read at each start: the kernel takes its
+        // partition list from the disk's size when it starts, so that is when a volume that grew
+        // can be used, whatever told the host it grew.
+        fs::create_dir_all(&self.user_disks)
+            .map_err(|why| format!("creating {}: {why}", self.user_disks.display()))?;
+        let volume_bytes = (self.volume_bytes)(&data_disk)?;
+        let version_file = hosted_boot::version_file(&data_disk);
+        if let Some(major) = major {
+            // What the disk's files held goes with it.
+            if crate::data_reset::erase_if_newer(&data_disk, &version_file, major)? {
+                hosted_boot::erase_user_disk(&self.user_disks)?;
+            }
+        }
+        let data_bytes = prepare_data_disk(
+            &self.user_disks,
+            self.data_disk_size_gb,
+            volume_bytes,
+            self.make_sparse,
+        )?;
+        if let Err(why) = fs::write(&version_file, version) {
+            eprintln!("{}: recording {}: {why}", self.id, version_file.display());
+        }
+        let say = |line: &str| eprintln!("{}: {line}", self.id);
+        Ok((data_bytes, verified.bootconfig_for_data(&data_disk, &say)))
     }
 }
 
