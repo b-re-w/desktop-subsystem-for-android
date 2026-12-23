@@ -683,6 +683,9 @@ extern "C" DSX_GFX_EXPORT void dsx_gfx_forget_display(uint32_t display_id) {
     }
 }
 
+/* Direct3D textures are imported on Windows only. */
+extern "C" DSX_GFX_EXPORT void dsx_gfx_let_go_texture(uint32_t, void*) {}
+
 extern "C" DSX_GFX_EXPORT int dsx_gfx_get_adapter_luid(uint8_t*) { return -1; }
 
 void dsx_gfx_display_shutdown(void) { stop_presenter(); }

@@ -9,9 +9,30 @@
 //!
 //! The host says whether each texture is free; this module decides what to do with that.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 /// The most textures a window keeps for its frames: one on the screen, one the compositor may
 /// still be letting go of, and one being written.
+///
+/// This is the one number of a window's textures. What else keeps something for each of them
+/// (the renderer's imports) is told which ones there are, or takes its bound from here.
 pub const RING_MAX: usize = 3;
+
+/// A number for a new set of textures, never given before in this process: the textures a
+/// window has at one time are one set, and once they are replaced (a new size, a new device)
+/// the next ones are another. The renderer keeps the textures of a display's newest set only,
+/// so those of the set before go with the first frame of the new one. A set also tells two
+/// textures apart whose handles have the same value because one was closed before the other
+/// was made. Never 0, which is no set.
+pub fn next_set() -> u32 {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    loop {
+        let set = NEXT.fetch_add(1, Ordering::Relaxed);
+        if set != 0 {
+            return set;
+        }
+    }
+}
 
 /// One of a window's textures, as the choice sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +105,14 @@ mod tests {
             generation: 1,
             free,
         }
+    }
+
+    #[test]
+    fn fr58_every_set_of_textures_has_a_number_of_its_own() {
+        let first = next_set();
+        let second = next_set();
+        assert_ne!(first, second);
+        assert!(first != 0 && second != 0);
     }
 
     #[test]

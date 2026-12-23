@@ -579,6 +579,10 @@ fn pr3_compositor_serves_a_gfxstream_client() {
         fn target(&self, _: u32, _: u32, _: u32) -> Option<isize> {
             None
         }
+        fn set(&self, _: u32) -> u32 {
+            // No window, so no texture is given.
+            0
+        }
         fn frame(&self, _: u32, _: (u32, u32)) {}
     }
     adapter
