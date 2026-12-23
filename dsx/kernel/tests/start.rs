@@ -4,7 +4,7 @@
 
 use dsx_kernel::fault::FaultKind;
 use dsx_kernel::image::ImageError;
-use dsx_kernel::spaces::{Left, Page, Recorded, Registers, Spaces, ORIG_AX, WHOLE};
+use dsx_kernel::spaces::{Left, Page, Recorded, Registers, Spaces, State, ORIG_AX, WHOLE};
 use dsx_kernel::start::{ask_power_off, give_input, run, run_with, Ended, Options, StartError};
 use dsx_memory::Access;
 use dsx_memory::Pool;
@@ -920,6 +920,7 @@ impl Spaces for OneCall {
     }
     fn settle(&self, _space: u64) {}
     fn forget_file(&self, _file: u32) {}
+    fn state(&self, _space: u64, _state: State) {}
 
     fn thread_open(&self, space: u64) -> Option<u64> {
         self.saw(format!("open in {space}"));

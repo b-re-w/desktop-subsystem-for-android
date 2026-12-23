@@ -371,7 +371,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
         }
         None => launcher,
     };
-    let kernel = launcher.kernel_process();
+    let (kernel, orders) = (launcher.kernel_process(), launcher.orders());
     // The agent's sockets, which take the connections of the running kernel alone.
     let mut listeners = std::collections::HashMap::new();
     for (device, form) in SERVICE_DEVICES {
@@ -423,6 +423,18 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     // The kernel's process plays each app's sound as that app, and hears from here which app
     // each output plays.
     session.serve_app_audio_player(take(APP_AUDIO), build);
+    // How fast Android works follows its power HAL's hints and the user's input: the kernel's
+    // process hears each change, and has the host treat Android's processes so.
+    let hints = session.watch_power_hints();
+    let user_name = name.to_string();
+    if let Err(error) = std::thread::Builder::new()
+        .name("dsa-guest-power".into())
+        .spawn(move || {
+            dsa_host_core::power_hints::follow(hints, &user_name, |wanted| orders.perform(wanted))
+        })
+    {
+        eprintln!("{name}: power: cannot follow Android's power hints: {error}");
+    }
     let prompt = administrator_prompt(user);
     Ok(serve_user(Arc::new(session), shared, name, prompt))
 }

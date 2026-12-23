@@ -825,6 +825,13 @@ struct hosted_host {
 	 * again. They stay shown, and are the same when they are next touched.
 	 */
 	void (*file_rest)(unsigned long at, unsigned long length);
+	/*
+	 * Address space `space` is of a process that is now `state` to the user: HOSTED_STATE_FRONT, as each
+	 * begins, HOSTED_STATE_BACKGROUND or HOSTED_STATE_CACHED. The host gives its process the priority
+	 * that goes with it. The kernel calls it once for each change, also before the process has a
+	 * thread, and holds locks meanwhile: the host only sets it.
+	 */
+	void (*space_state)(unsigned long space, unsigned long state);
 };
 
 #endif

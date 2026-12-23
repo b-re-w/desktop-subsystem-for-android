@@ -36,9 +36,12 @@ mod host;
 mod host;
 pub use host::*;
 
+use crate::priority::{Level, Speed};
 use crate::registers::{self, from_frame, to_frame};
 use dsx_kernel::owners::{Owner, Owners};
-use dsx_kernel::spaces::{self, Left, Registers, Spaces, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS};
+use dsx_kernel::spaces::{
+    self, Left, Registers, Spaces, State, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
+};
 use dsx_memory::slots::Places;
 use dsx_memory::{Access, Change, Changes, Pool, PAGE, VIEW};
 use dsx_syscall::channel::Socket;
@@ -190,6 +193,9 @@ pub trait Process: Send + Sync + 'static {
     /// Asks the thread that said `place` in its [`Request::Start`] to leave its code. Its
     /// request is the news that it did.
     fn stop(&self, place: u32);
+
+    /// Gives the process what `level` stands for on the host. Called when it changes.
+    fn give_level(&self, level: Level) -> std::io::Result<()>;
 
     /// Reads the bytes of the process's own memory that stand for those from byte `at` of the
     /// pool into `into`, inside one page. `guest` is where the kernel last mapped the page in
@@ -433,6 +439,10 @@ struct Space<H: Host> {
     copied: BTreeSet<u64>,
     /// Where the host's own pages of the process are ([`Spaces::place_host`]).
     host_at: Option<u64>,
+    /// What the process is to the user of the guest ([`Spaces::state`]).
+    state: State,
+    /// What the host was last asked to give the process, if that is known.
+    level: Option<Level>,
     /// Where every process keeps its own pages, on a host whose processes keep them side by side
     /// ([`Host::OWN_SLOTS`]).
     places: Option<Arc<Mutex<Places>>>,
@@ -677,6 +687,8 @@ pub struct Guests<H: Host = ThisHost> {
     /// Where every process keeps its own pages, on a host whose processes keep them side by side
     /// ([`Host::OWN_SLOTS`]).
     places: OnceLock<Arc<Mutex<Places>>>,
+    /// How fast the guest is to work ([`Guests::work`]). Taken after a space.
+    speed: Mutex<Speed>,
 }
 
 impl<H: Host> Guests<H> {
@@ -692,6 +704,44 @@ impl<H: Host> Guests<H> {
             own_pieces: Mutex::default(),
             aways: Arc::new(Aways::new()),
             places: OnceLock::new(),
+            speed: Mutex::default(),
+        }
+    }
+
+    /// Has every process of the guest work at `speed` from now on, and this process, which works
+    /// for them all. Each process whose level that changes is given the new one, once.
+    pub fn work(&self, speed: Speed) {
+        let before = std::mem::replace(&mut *locked(&self.speed), speed);
+        let own = Level::of(State::Front, speed);
+        if own != Level::of(State::Front, before) {
+            if let Err(why) = crate::priority::own(own) {
+                eprintln!("the kernel's process could not be made {own:?}: {why}");
+            }
+        }
+        let spaces: Vec<_> = self.held().spaces.values().cloned().collect();
+        for space in spaces {
+            self.level(&mut locked(&space));
+        }
+    }
+
+    /// What a process that starts now begins with, if that is known ([`Level::begins`]).
+    fn began(&self) -> Option<Level> {
+        Level::of(State::Front, *locked(&self.speed)).begins()
+    }
+
+    /// Gives the process of `space` the level it is to have, unless it has it.
+    fn level(&self, space: &mut Space<H>) {
+        let Some(guest) = &space.guest else {
+            return;
+        };
+        let level = Level::of(space.state, *locked(&self.speed));
+        if space.level == Some(level) {
+            return;
+        }
+        space.level = Some(level);
+        if let Err(why) = guest.give_level(level) {
+            // It goes on as it was.
+            eprintln!("a guest process could not be made {level:?}: {why}");
         }
     }
 
@@ -1390,6 +1440,8 @@ impl<H: Host> Space<H> {
             guest: None,
             files: BTreeMap::new(),
             host_at: None,
+            state: State::Front,
+            level: None,
             places,
         }
     }
@@ -2109,6 +2161,8 @@ impl<H: Host> Spaces for Guests<H> {
         old.queue = None;
         next.queue = Some(Changes::new(memory.clone(), changes_at, changes_pages));
         next.guest = old.guest.take();
+        next.level = old.level;
+        self.level(&mut next);
         if let Some(guest) = &next.guest {
             guest.renewed();
         }
@@ -2131,6 +2185,7 @@ impl<H: Host> Spaces for Guests<H> {
         let memory = self.memory.get()?.clone();
         let its_space = self.space(space)?;
         let mut started = None;
+        let mut began = None;
         // A space with no process yet has its host process started while nothing is held:
         // the host takes milliseconds to make a process, and every other process's pages
         // would wait for it under `moving`.
@@ -2146,6 +2201,7 @@ impl<H: Host> Spaces for Guests<H> {
             let mut fresh = match unstarted {
                 Some((queue_at, queue_pages, host_at)) => {
                     let starting = std::time::Instant::now();
+                    began = self.began();
                     let guest = (self.host)
                         .start(&memory, queue_at, queue_pages, host_at)
                         .ok()?;
@@ -2170,6 +2226,9 @@ impl<H: Host> Spaces for Guests<H> {
                         known.queue_pages,
                     ));
                     known.guest = Some(guest.clone());
+                    // It begins as this process is, and goes on as what it is for the user.
+                    known.level = began.filter(|_| began == self.began());
+                    self.level(&mut known);
                     if let Some(address) = known.host_at.filter(|&now| Some(now) != host_at) {
                         guest.place_host(address);
                     }
@@ -2603,6 +2662,15 @@ impl<H: Host> Spaces for Guests<H> {
         self.host.host_clock()
     }
 
+    fn state(&self, space: u64, state: State) {
+        let Some(space) = self.space(space) else {
+            return;
+        };
+        let mut space = locked(&space);
+        space.state = state;
+        self.level(&mut space);
+    }
+
     fn place_host(&self, space: u64, address: u64) {
         let Some(space) = self.space(space) else {
             return;
@@ -2649,8 +2717,11 @@ mod tests {
     /// A host that starts no process: what these tests ask of a space needs none.
     struct NoHost;
 
-    /// A process that is never started.
-    struct NoProcess;
+    /// A process that is never started, and what the host was asked to give it.
+    #[derive(Default)]
+    struct NoProcess {
+        levels: Mutex<Vec<Level>>,
+    }
 
     impl Host for NoHost {
         type Process = NoProcess;
@@ -2681,6 +2752,11 @@ mod tests {
 
         fn stop(&self, _place: u32) {}
 
+        fn give_level(&self, level: Level) -> std::io::Result<()> {
+            locked(&self.levels).push(level);
+            Ok(())
+        }
+
         fn own_read(&self, _at: u64, _guest: u64, _into: &mut [u8]) -> std::io::Result<()> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
@@ -2692,6 +2768,39 @@ mod tests {
         fn give_file(&self, _file: u32) -> std::io::Result<u32> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
+    }
+
+    #[test]
+    fn fr44_each_change_of_state_changes_a_processs_priority_once() {
+        let guests = Guests::with_host(NoHost);
+        guests.begin(&Arc::new(Pool::create(4 * VIEW).unwrap()));
+        let space = guests.open(0, 1).unwrap();
+        // A process may be behind the others before it has a thread.
+        guests.state(space, State::Background);
+        let process = Arc::new(NoProcess::default());
+        {
+            let space = guests.space(space).unwrap();
+            let mut space = locked(&space);
+            space.guest = Some(process.clone());
+            guests.level(&mut space);
+        }
+        let given = || std::mem::take(&mut *locked(&process.levels));
+        assert_eq!(given(), [Level::Low]);
+        guests.state(space, State::Background);
+        assert_eq!(given(), []);
+        guests.state(space, State::Cached);
+        assert_eq!(given(), [Level::Lowest]);
+        // What the user waits for is not this process.
+        guests.work(Speed::Full);
+        guests.work(Speed::Usual);
+        assert_eq!(given(), []);
+        guests.state(space, State::Front);
+        assert_eq!(given(), [Level::Usual]);
+        guests.work(Speed::Frugal);
+        guests.work(Speed::Frugal);
+        assert_eq!(given(), [Level::Low]);
+        guests.work(Speed::Usual);
+        assert_eq!(given(), [Level::Usual]);
     }
 
     fn space(queue: bool) -> Space<NoHost> {
@@ -2830,7 +2939,7 @@ mod tests {
         let mut space = slotted_space();
         // A page is brought from a process that is there: a change that reaches the kernel's
         // memory waits for the process to have the pieces it needs ([`Space::give_for`]).
-        space.guest = Some(Arc::new(NoProcess));
+        space.guest = Some(Arc::new(NoProcess::default()));
         space.change(own(0x10000, 1, 6 * PAGE));
         space.change(own(0x20000, 1, 8 * PAGE));
         space.queue.as_ref().unwrap().take();

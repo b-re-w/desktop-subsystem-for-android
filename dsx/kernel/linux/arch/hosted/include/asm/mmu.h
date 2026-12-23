@@ -39,6 +39,8 @@ typedef struct {
 	unsigned long host_at;
 	/* Where [vdso] is (vdso/vma.c). */
 	unsigned long vdso;
+	/* What the host was last told the process is (mm/state.c), HOSTED_STATE_FRONT at first. */
+	unsigned long state;
 #ifdef CONFIG_HOSTED_TEST_MAPPED_APK
 	/*
 	 * A test: the kernel's page that each page of the space shows, as the host was last told

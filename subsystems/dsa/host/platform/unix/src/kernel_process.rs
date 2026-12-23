@@ -34,7 +34,9 @@ use dsa_host_core::console_record::ConsoleLog;
 use dsa_host_core::file_share::{ShareHost, Sharing, FOLDERS};
 use dsa_host_core::host_keys::Secret;
 use dsa_host_core::hosted_boot::shared_folder;
-use dsa_host_core::kernel_launch::{KernelEnd, KernelFolder, KernelLink, KernelStart};
+use dsa_host_core::kernel_launch::{
+    KernelEnd, KernelFolder, KernelLink, KernelOrders, KernelStart,
+};
 use dsa_host_core::session::{GuestExit, GuestLauncher};
 use dsa_host_core::start_failure::FailureSide;
 use dsa_host_core::vsock_ports::device;
@@ -219,6 +221,8 @@ pub struct KernelLauncher {
     /// The user's folders their Android may show: without them, it shows none.
     shares: Option<KernelShares>,
     kernel: KernelProcess,
+    /// What the kernel that runs is told.
+    orders: KernelOrders,
     running: Option<Running>,
     /// What the last finished boot's console says, for a start that failed.
     report: Option<String>,
@@ -226,8 +230,6 @@ pub struct KernelLauncher {
 }
 
 struct Running {
-    /// What the kernel reads: its end is the machine's power button.
-    power_button: Option<File>,
     kernel: Arc<Contained>,
     watch: Arc<KernelEnd>,
     console: Arc<Mutex<ConsoleLog>>,
@@ -343,10 +345,16 @@ impl KernelLauncher {
             data_disk_key: None,
             shares: None,
             kernel: KernelProcess::default(),
+            orders: KernelOrders::default(),
             running: None,
             report: None,
             started: false,
         }
+    }
+
+    /// What tells the kernel that runs how fast Android works.
+    pub fn orders(&self) -> KernelOrders {
+        self.orders.clone()
     }
 
     /// Has the data disk's key come from `key` at each start that names that disk.
@@ -449,10 +457,10 @@ impl KernelLauncher {
         let console = Arc::new(Mutex::new(console));
         let no_pipe = |why| format!("the kernel's console could not be made: {why}");
         let (mut printed, output) = pipe().map_err(no_pipe)?;
-        let (input, mut power_button) = pipe().map_err(no_pipe)?;
+        let (input, mut orders) = pipe().map_err(no_pipe)?;
         // The key is the first of the input, which the pipe holds until the kernel reads it.
         if let Some(key) = &data_disk_key {
-            power_button
+            orders
                 .write_all(key.bytes())
                 .map_err(|why| format!("the kernel's input could not be written: {why}"))?;
         }
@@ -475,6 +483,7 @@ impl KernelLauncher {
         }
         // The kernel's end is the only one left to write with, so reading ends when it does.
         drop((input, output));
+        self.orders.begin(orders);
         let kernel = Arc::new(kernel);
         let watch = Arc::new(KernelEnd::default());
         let reader = {
@@ -507,7 +516,6 @@ impl KernelLauncher {
             .spawn(reader)
             .map_err(|why| format!("nothing could read the kernel's console: {why}"))?;
         Ok(Running {
-            power_button: Some(power_button),
             kernel,
             watch,
             console,
@@ -588,6 +596,7 @@ impl GuestLauncher for KernelLauncher {
             return Err("Android's kernel has not ended yet".into());
         }
         self.report = Some(lock(&running.console).failure_report());
+        self.orders.end();
         self.running = None;
         Ok(())
     }
@@ -618,9 +627,12 @@ impl GuestLauncher for KernelLauncher {
 
     /// The kernel has the image shut Android down, as a VM's shutdown driver does.
     fn ask_power_off(&mut self, _within: Duration) -> Result<(), String> {
-        let running = self.running.as_mut().ok_or("no kernel runs")?;
-        running.power_button = None;
-        Ok(())
+        match self.orders.end() {
+            true => Ok(()),
+            // It was asked already.
+            false if self.running.is_some() => Ok(()),
+            false => Err("no kernel runs".into()),
+        }
     }
 
     fn exited(&mut self) -> Option<String> {

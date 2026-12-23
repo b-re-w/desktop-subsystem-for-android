@@ -447,6 +447,11 @@ pub trait Spaces: Sync {
         0
     }
 
+    /// The process of `space` is now this to the user of the guest, also before it has a thread:
+    /// the host gives it the priority that goes with it. Called once for each change, with the
+    /// kernel's locks held: the host only sets it.
+    fn state(&self, space: u64, state: State);
+
     /// The host's pages of the process of `space` are at `address` from now on. The kernel
     /// never maps a page there, and the host keeps its own there whatever [`Spaces::unmap`]
     /// names.
@@ -455,6 +460,29 @@ pub trait Spaces: Sync {
     /// The host's pages of guest thread `thread` are at `address`, from before the thread first
     /// runs, until it is closed.
     fn place_thread_host(&self, _thread: u64, _address: u64) {}
+}
+
+/// What a process is to the user of the guest, as the guest's own manager of its programs says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum State {
+    /// The user notices it: it shows a window, or plays what they hear. Each process begins so.
+    #[default]
+    Front,
+    /// It works where the user does not notice it.
+    Background,
+    /// It does nothing, and is kept to start fast.
+    Cached,
+}
+
+impl State {
+    /// The state the kernel says by its number (`HOSTED_STATE_*`).
+    pub fn of(number: u64) -> State {
+        match number {
+            0 => State::Front,
+            1 => State::Background,
+            _ => State::Cached,
+        }
+    }
 }
 
 /// How many words a set of calls takes, a bit for each by its number (`HOSTED_NARROWED_WORDS`).
@@ -650,6 +678,9 @@ impl Spaces for NoSpaces {
 
     fn forget_file(&self, _file: u32) {}
 
+    /// There is no process to give a priority.
+    fn state(&self, _space: u64, _state: State) {}
+
     fn thread_open(&self, _space: u64) -> Option<u64> {
         None
     }
@@ -778,6 +809,9 @@ impl Spaces for Recorded {
     fn settle(&self, _space: u64) {}
 
     fn forget_file(&self, _file: u32) {}
+
+    /// There is no process to give a priority.
+    fn state(&self, _space: u64, _state: State) {}
 
     fn thread_open(&self, _space: u64) -> Option<u64> {
         None

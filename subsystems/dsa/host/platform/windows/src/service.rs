@@ -392,8 +392,8 @@ pub fn create_user_android(
     } else {
         launcher
     };
-    let guest = launcher.vm_id_slot();
-    serve_android(host, launcher, guest, shares, identity, trace_on)
+    let (guest, orders) = (launcher.vm_id_slot(), launcher.orders());
+    serve_android(host, launcher, guest, orders, shares, identity, trace_on)
 }
 
 /// What [`serve_android`] serves a user's Android with.
@@ -451,12 +451,13 @@ impl HostedBoot {
     }
 }
 
-/// Runs a user's Android, which `launcher` starts and which is at `guest` while it runs, with
-/// everything the service does for it.
+/// Runs a user's Android, which `launcher` starts and which is at `guest` while it runs and takes
+/// `orders`, with everything the service does for it.
 fn serve_android(
     host: Host<'_>,
     launcher: impl dsa_host_core::session::GuestLauncher,
     guest: crate::guest_listener::GuestSlot,
+    orders: dsa_host_core::kernel_launch::KernelOrders,
     shares: Arc<dsa_host_core::kernel_shares::KernelShares>,
     boot_identity: Arc<BootIdentity>,
     trace_on: Arc<AtomicBool>,
@@ -640,6 +641,18 @@ fn serve_android(
         })
     {
         eprintln!("{sid}: display: cannot follow the monitors' refresh rate: {error}");
+    }
+    // How fast Android works follows its power HAL's hints and the user's input: the kernel's
+    // process hears each change, and has the host treat Android's processes so.
+    let hints = session.watch_power_hints();
+    let user_name = sid.to_string();
+    if let Err(error) = std::thread::Builder::new()
+        .name("dsa-guest-power".into())
+        .spawn(move || {
+            dsa_host_core::power_hints::follow(hints, &user_name, |wanted| orders.perform(wanted))
+        })
+    {
+        eprintln!("{sid}: power: cannot follow Android's power hints: {error}");
     }
     // Each time a task's window opens, the session reads the monitors the user's session
     // recorded, and the guest's display grows when they need more of it.

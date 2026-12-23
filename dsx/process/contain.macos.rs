@@ -266,6 +266,7 @@ fn profile(folders: &[(PathBuf, Right)], sockets: &[PathBuf]) -> String {
          (allow signal (target children))\n\
          (allow process-info* (target children))\n\
          (allow process-info-pidinfo)\n\
+         (allow system-sched)\n\
          (allow sysctl-read)\n\
          (allow ipc-posix-shm*)\n\
          (allow network*)\n\
