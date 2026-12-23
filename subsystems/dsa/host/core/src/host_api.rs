@@ -1930,7 +1930,7 @@ pub struct ShellStream {
     connection: Box<dyn Connection>,
 }
 
-/// What a shell said, from [`ShellStream::next`].
+/// What a shell said, from [`ShellStream::reply`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellReply {
     Output { data: Vec<u8>, stderr: bool },
@@ -1986,7 +1986,7 @@ impl ShellStream {
 
     /// The shell's next output or its end, waiting as long as it takes. An error means the
     /// connection ended without the shell's end.
-    pub fn next(&mut self) -> Result<ShellReply, ClientError> {
+    pub fn reply(&mut self) -> Result<ShellReply, ClientError> {
         loop {
             let frame = match self.connection.recv(None) {
                 Ok(frame) => frame,

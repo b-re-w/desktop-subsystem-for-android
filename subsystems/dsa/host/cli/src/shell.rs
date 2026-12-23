@@ -126,7 +126,7 @@ fn shell(args: &ShellArgs) -> Result<i32, String> {
     console::carry_input(input, pty);
     let mut stdout = std::io::stdout().lock();
     loop {
-        match stream.next() {
+        match stream.reply() {
             Ok(ShellReply::Output { data, stderr }) => {
                 if stderr {
                     let mut err = std::io::stderr().lock();
@@ -180,7 +180,7 @@ pub fn run_path(args: &[String]) -> i32 {
 
 /// Where this host shows Android's files and the user's folders Android sees.
 fn places() -> PathPlaces {
-    use dsx_files::file_share::{ShareHost, FOLDERS};
+    use dsx_files::file_share::FOLDERS;
     let folders = user_folders();
     PathPlaces {
         view_root: view_root(),

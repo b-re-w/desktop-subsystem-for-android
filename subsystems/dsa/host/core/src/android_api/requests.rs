@@ -350,9 +350,9 @@ impl AndroidApi {
         let opened = service
             .guests()
             .guest(&peer.user)
-            .map_err(|why| error(ErrorCode::Unavailable, why))
+            .map_err(|why| (ErrorCode::Unavailable, why))
             .and_then(|android| {
-                wait_until_running(&*android).map_err(|why| error(ErrorCode::NotRunning, why))?;
+                wait_until_running(&*android).map_err(|why| (ErrorCode::NotRunning, why))?;
                 let spec = crate::terminal::ShellSpec {
                     command: open.command,
                     rows: cell_count(open.rows),
@@ -362,16 +362,16 @@ impl AndroidApi {
                 self.android_parts
                     .of(&*android)
                     .open_shell(&spec)
-                    .map_err(|why| error(ErrorCode::Unavailable, why))
+                    .map_err(|why| (ErrorCode::Unavailable, why))
             });
         let shell = match opened {
             Ok(shell) => shell,
-            Err(body) => {
+            Err((code, why)) => {
                 let _ = send(
                     &mut *connection,
                     Body::Response(Response {
                         id,
-                        body: Some(body),
+                        body: Some(error(code, why)),
                     }),
                 );
                 return;

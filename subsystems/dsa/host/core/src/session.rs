@@ -9674,6 +9674,12 @@ impl Worker {
             | Some(Body::BluetoothServerNotified(_)) => {
                 eprintln!("control channel: dropping a Bluetooth message only the host sends");
             }
+            Some(Body::ShellOpen(_))
+            | Some(Body::ShellInput(_))
+            | Some(Body::ShellResize(_))
+            | Some(Body::ShellClose(_)) => {
+                eprintln!("control channel: dropping a shell message only the host sends");
+            }
             Some(Body::SensorList(_))
             | Some(Body::SensorActivate(_))
             | Some(Body::SensorReadings(_)) => {

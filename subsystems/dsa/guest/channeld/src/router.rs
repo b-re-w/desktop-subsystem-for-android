@@ -504,7 +504,7 @@ pub struct Router {
     /// The su relay, which the host's su decisions answer.
     su_relay: Option<Arc<crate::su_relay::SuRelay>>,
     /// Takes the host's shell messages, for the shells of the host's terminal.
-    shells: Option<Box<dyn Fn(&Body) -> bool + Send + Sync>>,
+    shells: Option<ShellMessages>,
     /// Where the agent's diagnostics go instead of the host's control channel.
     diagnostics: Mutex<Option<Sender<Vec<u8>>>>,
     /// How many times an app's last task has ended, and the wake-up for whoever waits on it.
@@ -553,6 +553,9 @@ type DeveloperModeSwitch = Box<dyn Fn(bool) + Send + Sync>;
 
 /// Counts a device port the host has just started listening on.
 type DevicePortSwitch = Box<dyn Fn(u32) + Send + Sync>;
+
+/// Takes a shell message of the host's terminal, and says whether it was one.
+type ShellMessages = Box<dyn Fn(&Body) -> bool + Send + Sync>;
 
 /// Has init end every process, unmount /data and power the VM off.
 type PowerOffSwitch = Box<dyn Fn() + Send + Sync>;
