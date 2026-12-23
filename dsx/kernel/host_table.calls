@@ -679,3 +679,7 @@ call kernel_free(address: u64, length: u64) -> u64
 /// `at` of its memory, and holds none of them for that: the host has them in its cache alone
 /// again. They stay shown, and are the same when they are next touched.
 call file_rest(at: u64, length: u64)
+/// The program that listens at `place`, a number socket_bind returned, is one of the guest's user
+/// `user`: the host says so to who asks which ports the guest's programs listen on. The kernel
+/// calls it before socket_listen.
+call socket_user(place: u64, user: u64)

@@ -90,6 +90,9 @@ pub struct Options {
     /// from the host's own services ([`crate::guard`]). `None` where the host itself does, or
     /// nothing is to.
     pub own_addresses: Option<crate::guard::Ask>,
+    /// Told where the guest's programs listen for connections, each time that changes
+    /// ([`Links::with_listening`]). `None` when nobody asks.
+    pub listening: Option<crate::listens::Told>,
     /// The guest's first files, as the archive the kernel unpacks (cpio, or several one after
     /// another, each compressed or not). They are put at the end of its memory, which it has
     /// back once they are unpacked. Empty when the kernel carries what it needs inside itself.
@@ -1225,6 +1228,14 @@ fn socket_listen(thread: u64, place: u64, backlog: u64) -> i64 {
     links
         .listen(place, socket, backlog.try_into().unwrap_or(i32::MAX))
         .map_or_else(|error| -i64::from(error), |()| 0)
+}
+}
+
+kernel_abi! {
+fn socket_user(place: u64, user: u64) {
+    if let (Some(links), Ok(user)) = (links(), user.try_into()) {
+        links.listens_for(place, user);
+    }
 }
 }
 
@@ -3237,6 +3248,10 @@ fn run_from(
     let own = (options.own_addresses).map(|ask| Arc::new(crate::guard::Own::new(ask)));
     let links = match &own {
         Some(own) => links.with_guard(crate::guard::Guard::new(own.clone())),
+        None => links,
+    };
+    let links = match options.listening {
+        Some(told) => links.with_listening(told),
         None => links,
     };
     LINKS.store(std::ptr::from_ref(&links).cast_mut(), Ordering::Release);

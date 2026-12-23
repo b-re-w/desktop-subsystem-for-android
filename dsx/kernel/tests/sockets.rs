@@ -240,7 +240,7 @@ fn fr28_a_connection_given_up_before_it_is_made_goes() {
 mod listens {
     use super::{socket, Guest, SOON};
     use dsx_kernel::links::{BROKEN, BYTES, ENDED, MADE};
-    use dsx_kernel::listens::{AGAIN, WENT};
+    use dsx_kernel::listens::{Listening, AGAIN, WENT};
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpListener, TcpStream};
 
@@ -279,6 +279,44 @@ mod listens {
         assert_eq!(guest.links.state(place), 0);
         guest.links.close(place);
         assert_eq!(guest.links.state(place), ENDED | BROKEN);
+    }
+
+    #[test]
+    fn fr28_the_ports_the_guests_programs_listen_on_are_told_as_they_change() {
+        let mut guest = Guest::new();
+        let (tell, told) = std::sync::mpsc::channel();
+        guest.links = guest.links.with_listening(Box::new(move |ports| {
+            tell.send(ports).unwrap();
+        }));
+        let anywhere = "127.0.0.1:0".parse().unwrap();
+        let bind = || guest.links.bind(socket(), anywhere, false).unwrap();
+        let listen = |place, backlog| {
+            let next = Some(socket());
+            guest.links.listen(place, next, backlog).unwrap();
+        };
+        let at = |place, user| Listening {
+            port: guest.links.here(place).unwrap().port(),
+            user,
+        };
+        let (first, second) = (bind(), bind());
+        guest.links.listens_for(first, 10_123);
+        guest.links.listens_for(second, 1000);
+        assert!(told.try_recv().is_err(), "a taken port is not listened on");
+        listen(first, 8);
+        let one = at(first, 10_123);
+        assert_eq!(told.try_recv().unwrap(), [one]);
+        listen(first, 16);
+        assert!(told.try_recv().is_err(), "nothing changed");
+        listen(second, 8);
+        let two = at(second, 1000);
+        assert_eq!(told.try_recv().unwrap(), [one, two]);
+        guest.links.close(first);
+        assert_eq!(told.try_recv().unwrap(), [two]);
+        // A place given up before anyone could connect to it is no news.
+        guest.links.close(bind());
+        assert!(told.try_recv().is_err());
+        guest.links.close(second);
+        assert_eq!(told.try_recv().unwrap(), []);
     }
 
     #[test]

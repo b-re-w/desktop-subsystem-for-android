@@ -152,6 +152,7 @@ fn options() -> Options {
         links: Vec::new(),
         served: Vec::new(),
         own_addresses: None,
+        listening: None,
         on_fault: None,
     }
 }

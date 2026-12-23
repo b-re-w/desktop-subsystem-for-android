@@ -825,6 +825,12 @@ struct hosted_host {
 	 * again. They stay shown, and are the same when they are next touched.
 	 */
 	void (*file_rest)(unsigned long at, unsigned long length);
+	/*
+	 * The program that listens at `place`, a number socket_bind returned, is one of the guest's user
+	 * `user`: the host says so to who asks which ports the guest's programs listen on. The kernel
+	 * calls it before socket_listen.
+	 */
+	void (*socket_user)(unsigned long place, unsigned long user);
 };
 
 #endif

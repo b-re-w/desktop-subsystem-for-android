@@ -1141,6 +1141,14 @@ impl Links {
         self
     }
 
+    /// With `told` hearing where the guest's programs listen for connections, each time that
+    /// changes: every place at once, on the thread that changed it, so `told` returns at once.
+    /// Only places whose user the kernel said ([`Links::listens_for`]) are among them.
+    pub fn with_listening(mut self, told: crate::listens::Told) -> Self {
+        self.listens.tell(told);
+        self
+    }
+
     /// What the guest calls the host's program `index`, counted from 0.
     pub fn name(&self, index: usize) -> Option<&str> {
         let mut names = (self.programs.iter().map(|program| program.name.as_str()))
@@ -1285,6 +1293,11 @@ impl Links {
     /// takes none, and nothing is made for it.
     pub fn takes_sockets_for_listens(&self) -> bool {
         Listens::given()
+    }
+
+    /// The program that listens at `place` is one of the guest's user `user`.
+    pub fn listens_for(&self, place: u64, user: u32) {
+        self.listens.of_user(place, user);
     }
 
     /// Others can connect to `place` from now on, of whom the host keeps `backlog`. The first one
