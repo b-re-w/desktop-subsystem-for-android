@@ -101,6 +101,9 @@ public final class DsaService {
         s.network = json["network"].isObject ? readNetwork(json["network"]) : nil
         s.fileSharing = json.bool("file_sharing", missing: true)
         s.sharedFolders = json["shared_folders"].isArray ? json.strings("shared_folders") : nil
+        for folder in json["shared_folder_states"].items {
+            s.sharedFolderStates[folder.string("folder")] = SharedFolderState(rawValue: folder.string("state"))
+        }
         s.adbAutoConnect = json.bool("adb_auto_connect", missing: true)
         s.adbAutoConnectState = AdbAutoConnectState.read(json.optionalString("adb_auto_connect_state"))
         s.rootElevation = json.bool("root_elevation")
