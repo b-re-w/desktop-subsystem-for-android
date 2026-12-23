@@ -275,7 +275,7 @@ fn read_elf(program: &File) -> std::result::Result<Elf, Failure> {
 }
 
 /// The lowest address a program may map (`vm.mmap_min_addr`).
-fn lowest() -> u64 {
+pub(crate) fn lowest() -> u64 {
     let read = std::fs::read_to_string("/proc/sys/vm/mmap_min_addr").ok();
     let lowest = (read.and_then(|text| text.trim().parse().ok())).unwrap_or(65536);
     layout::up(lowest)

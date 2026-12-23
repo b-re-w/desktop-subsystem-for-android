@@ -107,6 +107,10 @@ impl Host for ThisHost {
         all
     }
 
+    fn lowest(&self) -> u64 {
+        crate::guest::lowest()
+    }
+
     fn host_pages(&self, pool: &Pool) -> u64 {
         self.layout(pool).pages()
     }
@@ -156,4 +160,35 @@ fn read_image(program: &std::path::Path) -> std::result::Result<u64, String> {
         }
     }
     layout::image_len(&headers[..len]).ok_or_else(|| "it is no 64-bit ELF program".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::layout::PAGE;
+
+    /// Whether the host lets this process map a page at `address`, where it has none.
+    fn may_map(address: u64) -> bool {
+        // SAFETY: a new mapping, only where this process has nothing, and gone again at once.
+        unsafe {
+            let at = libc::mmap(
+                address as *mut libc::c_void,
+                PAGE as usize,
+                libc::PROT_NONE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE,
+                -1,
+                0,
+            );
+            at != libc::MAP_FAILED && libc::munmap(at, PAGE as usize) == 0
+        }
+    }
+
+    #[test]
+    fn fr49_a_guest_process_has_no_address_below_what_the_host_lets_a_program_map() {
+        let lowest = crate::guest::lowest();
+        assert!(may_map(lowest));
+        // SAFETY: a plain question. The rule is not for root.
+        if unsafe { libc::geteuid() } != 0 && lowest > 0 {
+            assert!(!may_map(lowest - PAGE));
+        }
+    }
 }
