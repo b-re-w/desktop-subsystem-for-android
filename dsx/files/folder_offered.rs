@@ -5,23 +5,38 @@
 //! the host would write a new rule on each file of it. So the container is let into none of
 //! these folders: a program with the user's rights ([`Offered`]) opens each file, sees that it is
 //! below a folder that is offered now, and gives the kernel's process the open file. What is read
-//! and written goes from there straight to the host. A folder that is taken away is closed on
-//! both sides at once, whatever the guest does.
+//! and written goes from there straight to the host. An open folder is not given, since a path
+//! that begins at one may go up and out of what is offered: what it is and its names are told. A
+//! folder that is taken away is closed on both sides at once, whatever the guest does.
 //!
 //! The kernel's process begins each connection. One of them [`FOLLOW`]s: over it the program says
 //! which folder came and which went, and each is answered once it is so. Over the others the
 //! kernel's process asks, a request and its answer at a time. All numbers are little-endian.
 
+use std::collections::HashMap;
+use std::convert::Infallible;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
 use std::path::Path;
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use super::host::{self, For};
-use super::{errno, About, Change, Errno, Opened, Opener, Own, Passing, Shared, Shelf};
+use dsx_transport::Closer;
 
-/// The longest message: two of the guest's longest paths, or the names of the host's drives.
+use super::host::{self, For};
+use super::{
+    errno, About, Change, Entry, Errno, Opened, Opener, Own, Passing, Shared, Shelf, FILE,
+};
+
+/// The longest message, which has room for two of the guest's longest paths. A longer answer
+/// goes in several.
 pub(super) const LONGEST: usize = 256 << 10;
+
+/// How much of an answer one message has.
+const PART: usize = LONGEST - size_of::<u32>();
+
+/// What an answer begins with in place of why it is none, when more of it follows.
+const MORE: u32 = u32::MAX;
 
 /// Opens a connection to the program that has the user's rights.
 #[derive(Clone)]
@@ -54,9 +69,10 @@ const MAKE: u8 = 4;
 const REMOVE: u8 = 5;
 const RENAME: u8 = 6;
 const SPACE: u8 = 7;
-const DRIVES: u8 = 8;
-const CHANGE: u8 = 9;
-const CHANGE_OPEN: u8 = 10;
+const CHANGE: u8 = 8;
+const CHANGE_OPEN: u8 = 9;
+const LIST: u8 = 10;
+const SYNC: u8 = 11;
 
 /// What a [`Change`] changes.
 const LENGTH: u8 = 0;
@@ -175,6 +191,23 @@ impl Rest<'_> {
             size: self.number()?,
         })
     }
+
+    fn entry(&mut self) -> Option<Entry> {
+        let id = self.number()?;
+        let kind = u32::from_le_bytes(self.take()?);
+        let length = u32::from_le_bytes(self.take()?) as usize;
+        let (name, rest) = self.0.split_at_checked(length)?;
+        self.0 = rest;
+        let name = String::from_utf8(name.to_vec()).ok()?;
+        Some(Entry { id, kind, name })
+    }
+}
+
+fn write_entry(entry: &Entry, into: &mut Vec<u8>) {
+    into.extend(entry.id.to_le_bytes());
+    into.extend(entry.kind.to_le_bytes());
+    into.extend((entry.name.len() as u32).to_le_bytes());
+    into.extend(entry.name.as_bytes());
 }
 
 fn write_about(about: &About, into: &mut Vec<u8>) {
@@ -192,18 +225,79 @@ fn write_about(about: &About, into: &mut Vec<u8>) {
 struct Share {
     number: u32,
     name: String,
-    /// `None` once it was taken away. Whoever answers a request about it holds this.
+    /// `None` once it was taken away. Whoever answers a request about it holds this until the
+    /// answer is sent.
     own: RwLock<Option<Own>>,
+}
+
+/// What is asked for: bytes, and an open file with them, or why it is not given.
+type Answer = std::result::Result<(Vec<u8>, Option<File>), Errno>;
+
+/// Something a follower is told.
+struct Told {
+    bytes: Vec<u8>,
+    /// Dropped once it is so there, or the follower has gone.
+    _done: Sender<Infallible>,
 }
 
 /// The folders a program offers the kernel's process, which it opens the files of.
 #[derive(Default)]
-pub struct Offered {
-    shares: Mutex<Vec<Arc<Share>>>,
+pub struct Offered(Mutex<State>);
+
+#[derive(Default)]
+struct State {
+    shares: Vec<Arc<Share>>,
     /// The number of the last one, which no other has afterwards.
-    last: Mutex<u32>,
+    last: u32,
     /// The kernel's processes that are told of them: one, as a rule.
-    followers: Mutex<Vec<Passing>>,
+    followers: Vec<Sender<Told>>,
+    /// What ends each connection that is served now.
+    served: HashMap<u64, Closer>,
+    next: u64,
+    /// The kernel's process ended.
+    over: bool,
+}
+
+impl State {
+    /// Has whoever follows told. They are waited for with what this gives, once the lock is let
+    /// go of; whoever is told next hears of it after this.
+    fn tell(&mut self, what: u8, share: &Share) -> Receiver<Infallible> {
+        let (done, waits) = channel();
+        self.followers.retain(|follower| {
+            let told = Told::new(what, Some(share), &done);
+            follower.send(told).is_ok()
+        });
+        waits
+    }
+}
+
+/// Returns once every follower has it so, or has gone.
+fn wait(told: Receiver<Infallible>) {
+    // Nothing is ever sent: the wait ends with the last sender.
+    let _ = told.recv();
+}
+
+impl Told {
+    fn new(what: u8, share: Option<&Share>, done: &Sender<Infallible>) -> Told {
+        let mut bytes = vec![what];
+        if let Some(share) = share {
+            bytes.extend(share.number.to_le_bytes());
+            bytes.extend(share.name.as_bytes());
+        }
+        Told {
+            bytes,
+            _done: done.clone(),
+        }
+    }
+
+    /// Tells it, and waits until it is so there.
+    fn tell(self, follower: &mut Passing) -> Result<()> {
+        follower.send(&self.bytes, None)?;
+        match follower.receive()? {
+            Some(_) => Ok(()),
+            None => Err(ErrorKind::UnexpectedEof.into()),
+        }
+    }
 }
 
 impl Offered {
@@ -215,131 +309,187 @@ impl Offered {
     /// guest mounts it by. A kernel that runs has it when this returns.
     pub fn add(&self, name: &str, path: &Path) -> Result<()> {
         let own = Own::new(path)?;
-        let share = {
-            let mut shares = lock(&self.shares);
-            if shares.iter().any(|share| share.name == name) {
+        let told = {
+            let mut state = lock(&self.0);
+            if state.shares.iter().any(|share| share.name == name) {
                 return Err(ErrorKind::AlreadyExists.into());
             }
-            let mut last = lock(&self.last);
-            *last += 1;
+            state.last += 1;
             let share = Arc::new(Share {
-                number: *last,
+                number: state.last,
                 name: name.to_owned(),
                 own: RwLock::new(Some(own)),
             });
-            shares.push(Arc::clone(&share));
-            share
+            state.shares.push(Arc::clone(&share));
+            state.tell(CAME, &share)
         };
-        self.tell(CAME, &share);
+        wait(told);
         Ok(())
     }
 
-    /// Takes the folder `name` away. When this returns, no file of it is opened any more, and a
+    /// Takes the folder `name` away. When this returns, no file of it is given any more, and a
     /// kernel that runs has closed those it had open. Whether it was there.
     pub fn remove(&self, name: &str) -> bool {
         let share = {
-            let mut shares = lock(&self.shares);
+            let shares = &mut lock(&self.0).shares;
             let at = shares.iter().position(|share| share.name == name);
             at.map(|at| shares.remove(at))
         };
         let Some(share) = share else {
             return false;
         };
-        // What is being answered ends first, so nothing is given after this.
+        // What is being answered is sent first, so nothing is given after this.
         *share.own.write().unwrap_or_else(PoisonError::into_inner) = None;
-        self.tell(GONE, &share);
+        let told = lock(&self.0).tell(GONE, &share);
+        wait(told);
         true
     }
 
-    /// Tells whoever follows. One that does not answer has ended.
-    fn tell(&self, what: u8, share: &Share) {
-        lock(&self.followers).retain_mut(|follower| told(follower, what, Some(share)).is_ok());
+    /// Ends every connection, and serves none from now on: the kernel's process has ended, also
+    /// when another program still has its end of one.
+    pub fn end(&self) {
+        let mut state = lock(&self.0);
+        state.over = true;
+        state.followers.clear();
+        for (_, closer) in state.served.drain() {
+            closer.close();
+        }
     }
 
     /// Answers one connection of the kernel's process, with the rights of whoever calls this,
     /// until it ends. The other end is not trusted: it may ask only for files below a folder
     /// that is offered, by names that lead nowhere else.
     pub fn serve(&self, mut connection: Passing) -> Result<()> {
-        while let Some((request, file)) = connection.receive()? {
-            if request == FOLLOW {
-                // Nothing comes or goes between the list and what is told after it.
-                let mut followers = lock(&self.followers);
-                let shares = lock(&self.shares).clone();
-                for share in &shares {
-                    told(&mut connection, CAME, Some(share))?;
-                }
-                told(&mut connection, WHOLE, None)?;
-                followers.push(connection);
+        let closer = connection.closer()?;
+        let number = {
+            let mut state = lock(&self.0);
+            if state.over {
                 return Ok(());
             }
-            let (answer, file) = match self.answer(&request, file) {
-                Ok((bytes, file)) => ([&0u32.to_le_bytes()[..], &bytes].concat(), file),
-                Err(why) => (why.to_le_bytes().to_vec(), None),
-            };
-            connection.send(&answer, file.as_ref())?;
+            state.next += 1;
+            let number = state.next;
+            state.served.insert(number, closer);
+            number
+        };
+        let done = self.answer_all(&mut connection);
+        lock(&self.0).served.remove(&number);
+        done
+    }
+
+    fn answer_all(&self, connection: &mut Passing) -> Result<()> {
+        while let Some((request, file)) = connection.receive()? {
+            if request == FOLLOW {
+                return self.lead(connection);
+            }
+            self.answer(&request, file, |answer| give(connection, answer))?;
         }
         Ok(())
     }
 
-    fn answer(
-        &self,
-        request: &[u8],
-        file: Option<File>,
-    ) -> std::result::Result<(Vec<u8>, Option<File>), Errno> {
-        let request = Request::parse(request).ok_or(errno::EINVAL)?;
-        let share = lock(&self.shares)
-            .iter()
-            .find(|share| share.number == request.folder)
-            .cloned()
-            .ok_or(errno::EIO)?;
-        let own = share.own.read().unwrap_or_else(PoisonError::into_inner);
-        let own = own.as_ref().ok_or(errno::EIO)?;
-        let (path, kind) = (request.path, u32::from(request.how));
-        let mut bytes = Vec::new();
-        match request.what {
-            OPEN => {
-                let purpose = [
-                    For::Looking,
-                    For::Reading,
-                    For::Writing,
-                    For::Both,
-                    For::Direct,
-                    For::Changing,
-                ]
-                .into_iter()
-                .find(|purpose| *purpose as u8 == request.how)
-                .ok_or(errno::EINVAL)?;
-                let opened = own.open(path, purpose)?;
-                bytes.extend(opened.drive.to_le_bytes());
-                return Ok((bytes, opened.file));
+    /// Tells a follower which folders there are, and then of each that comes or goes, on the
+    /// caller's thread. Nobody else waits for its answers with a lock held.
+    fn lead(&self, connection: &mut Passing) -> Result<()> {
+        let (follower, told) = channel();
+        {
+            // Nothing comes or goes between the list and what is told after it.
+            let mut state = lock(&self.0);
+            if state.over {
+                return Ok(());
             }
-            LOOK => write_about(&own.look(path)?, &mut bytes),
-            SPELLED => bytes.push(own.is_spelled(path)?.into()),
-            MAKE => write_about(&own.make(path, kind)?, &mut bytes),
-            REMOVE => own.remove(path, kind)?,
-            RENAME => own.rename(path, request.other, request.how != 0)?,
-            SPACE => {
-                let (total, free) = own.space(path)?;
-                bytes.extend(total.to_le_bytes());
-                bytes.extend(free.to_le_bytes());
+            let (done, _) = channel();
+            let whole = std::iter::once(Told::new(WHOLE, None, &done));
+            let there = state.shares.iter();
+            let there = there.map(|share| Told::new(CAME, Some(share), &done));
+            for one in there.chain(whole) {
+                let _ = follower.send(one);
             }
-            DRIVES => {
-                for (name, about) in own.drives()? {
-                    write_about(&about, &mut bytes);
-                    bytes.extend((name.len() as u64).to_le_bytes());
-                    bytes.extend(name.as_bytes());
-                }
-            }
-            CHANGE => own.change(path, request.id, request.change().ok_or(errno::EINVAL)?)?,
-            CHANGE_OPEN => {
-                let file = file.ok_or(errno::EBADF)?;
-                own.has(&file, path)?;
-                own.change_open(&file, path, request.change().ok_or(errno::EINVAL)?)?;
-            }
-            _ => return Err(errno::EINVAL),
+            state.followers.push(follower);
         }
-        Ok((bytes, None))
+        told.into_iter().try_for_each(|one| one.tell(connection))
     }
+
+    /// Has `give` send the answer to `request`. The folder it is about is not taken away before
+    /// that is done.
+    fn answer<T>(&self, request: &[u8], file: Option<File>, give: impl FnOnce(Answer) -> T) -> T {
+        let Some(request) = Request::parse(request) else {
+            return give(Err(errno::EINVAL));
+        };
+        let share = (lock(&self.0).shares.iter())
+            .find(|share| share.number == request.folder)
+            .cloned();
+        let Some(share) = share else {
+            return give(Err(errno::EIO));
+        };
+        let own = share.own.read().unwrap_or_else(PoisonError::into_inner);
+        give(match &*own {
+            Some(own) => answer(own, &request, file),
+            None => Err(errno::EIO),
+        })
+    }
+}
+
+/// Sends an answer, in as many messages as it takes.
+fn give(connection: &mut Passing, answer: Answer) -> Result<()> {
+    let (bytes, file) = match answer {
+        Ok(answer) => answer,
+        Err(why) => return connection.send(&why.to_le_bytes(), None),
+    };
+    let mut rest = &bytes[..];
+    while let Some((part, after)) = rest.split_at_checked(PART).filter(|(_, it)| !it.is_empty()) {
+        connection.send(&[&MORE.to_le_bytes()[..], part].concat(), None)?;
+        rest = after;
+    }
+    connection.send(&[&0u32.to_le_bytes()[..], rest].concat(), file.as_ref())
+}
+
+/// What `own` answers. An open folder is never given: whoever has one may go up from it, past
+/// the folder that is offered. What it is and its names are said instead.
+fn answer(own: &Own, request: &Request<'_>, file: Option<File>) -> Answer {
+    let (path, kind) = (request.path, u32::from(request.how));
+    let mut bytes = Vec::new();
+    match request.what {
+        OPEN => {
+            let purpose = [
+                For::Looking,
+                For::Reading,
+                For::Writing,
+                For::Both,
+                For::Direct,
+            ]
+            .into_iter()
+            .find(|purpose| *purpose as u8 == request.how)
+            .ok_or(errno::EINVAL)?;
+            let opened = own.open(path, purpose)?;
+            write_about(&opened.about, &mut bytes);
+            bytes.extend(opened.drive.to_le_bytes());
+            let given = opened.about.kind == FILE && !matches!(purpose, For::Looking);
+            return Ok((bytes, opened.file.filter(|_| given)));
+        }
+        LOOK => write_about(&own.look(path)?, &mut bytes),
+        SPELLED => bytes.push(own.is_spelled(path)?.into()),
+        MAKE => write_about(&own.make(path, kind)?, &mut bytes),
+        REMOVE => own.remove(path, kind)?,
+        RENAME => own.rename(path, request.other, request.how != 0)?,
+        SPACE => {
+            let (total, free) = own.space(path)?;
+            bytes.extend(total.to_le_bytes());
+            bytes.extend(free.to_le_bytes());
+        }
+        LIST => {
+            for entry in own.list(path, request.id)? {
+                write_entry(&entry, &mut bytes);
+            }
+        }
+        SYNC => own.sync(path, request.id)?,
+        CHANGE => own.change(path, request.id, request.change().ok_or(errno::EINVAL)?)?,
+        CHANGE_OPEN => {
+            let file = file.ok_or(errno::EBADF)?;
+            own.has(&file, path)?;
+            own.change_open(&file, path, request.change().ok_or(errno::EINVAL)?)?;
+        }
+        _ => return Err(errno::EINVAL),
+    }
+    Ok((bytes, None))
 }
 
 impl Own {
@@ -350,20 +500,6 @@ impl Own {
             Own::Drives => self.below(path)?.ok_or(errno::EACCES)?.place,
         };
         place.check(file)
-    }
-}
-
-/// Tells one follower, and waits until it is so there.
-fn told(follower: &mut Passing, what: u8, share: Option<&Share>) -> Result<()> {
-    let mut bytes = vec![what];
-    if let Some(share) = share {
-        bytes.extend(share.number.to_le_bytes());
-        bytes.extend(share.name.as_bytes());
-    }
-    follower.send(&bytes, None)?;
-    match follower.receive()? {
-        Some(_) => Ok(()),
-        None => Err(ErrorKind::UnexpectedEof.into()),
     }
 }
 
@@ -418,29 +554,34 @@ struct Asking {
 }
 
 impl Asking {
-    fn ask(
-        &self,
-        request: &Request<'_>,
-        file: Option<&File>,
-    ) -> std::result::Result<(Vec<u8>, Option<File>), Errno> {
-        let asked = || -> Result<(Vec<u8>, Option<File>)> {
+    fn ask(&self, request: &Request<'_>, file: Option<&File>) -> Answer {
+        let asked = || -> Result<Answer> {
             let idle = lock(&self.idle).pop();
             let mut connection = match idle {
                 Some(connection) => connection,
                 None => (self.connect.0)()?,
             };
             connection.send(&request.bytes(), file)?;
-            let answer = connection.receive()?;
+            let mut whole = Vec::new();
+            let answer = loop {
+                let gone = || Error::from(ErrorKind::UnexpectedEof);
+                let (part, file) = connection.receive()?.ok_or_else(gone)?;
+                let (why, bytes) = part.split_first_chunk().ok_or(ErrorKind::InvalidData)?;
+                match u32::from_le_bytes(*why) {
+                    why @ (0 | MORE) => {
+                        whole.extend_from_slice(bytes);
+                        if why == 0 {
+                            break Ok((whole, file));
+                        }
+                    }
+                    why => break Err(why),
+                }
+            };
             lock(&self.idle).push(connection);
-            answer.ok_or_else(|| Error::from(ErrorKind::UnexpectedEof))
+            Ok(answer)
         };
         // The other end is gone: so are its folders.
-        let (answer, file) = asked().map_err(|_| errno::EIO)?;
-        let (why, bytes) = answer.split_first_chunk().ok_or(errno::EIO)?;
-        match u32::from_le_bytes(*why) {
-            0 => Ok((bytes.to_vec(), file)),
-            why => Err(why),
-        }
+        asked().map_err(|_| errno::EIO)?
     }
 }
 
@@ -476,8 +617,9 @@ impl Opener for Remote {
     fn open(&self, path: &str, purpose: For) -> std::result::Result<Opened, Errno> {
         let request = self.request(OPEN, purpose as u8, path);
         let (bytes, file) = self.asking.ask(&request, None)?;
-        let drive = Rest(&bytes).number().ok_or(errno::EIO)?;
-        Ok(Opened { file, drive })
+        let mut rest = Rest(&bytes);
+        let (about, drive) = (rest.about().zip(rest.number())).ok_or(errno::EIO)?;
+        Ok(Opened { file, drive, about })
     }
 
     fn look(&self, path: &str) -> std::result::Result<About, Errno> {
@@ -510,21 +652,26 @@ impl Opener for Remote {
         (rest.number().zip(rest.number())).ok_or(errno::EIO)
     }
 
-    fn drives(&self) -> std::result::Result<Vec<(String, About)>, Errno> {
-        let bytes = self.ask(DRIVES, 0, "/")?;
+    fn list(&self, path: &str, id: u64) -> std::result::Result<Vec<Entry>, Errno> {
+        let request = Request {
+            id,
+            ..self.request(LIST, 0, path)
+        };
+        let (bytes, _) = self.asking.ask(&request, None)?;
         let mut rest = Rest(&bytes);
-        let mut drives = Vec::new();
+        let mut entries = Vec::new();
         while !rest.0.is_empty() {
-            let mut one = || {
-                let about = rest.about()?;
-                let length = usize::try_from(rest.number()?).ok()?;
-                let (name, after) = rest.0.split_at_checked(length)?;
-                rest.0 = after;
-                Some((String::from_utf8(name.to_vec()).ok()?, about))
-            };
-            drives.push(one().ok_or(errno::EIO)?);
+            entries.push(rest.entry().ok_or(errno::EIO)?);
         }
-        Ok(drives)
+        Ok(entries)
+    }
+
+    fn sync(&self, path: &str, id: u64) -> std::result::Result<(), Errno> {
+        let request = Request {
+            id,
+            ..self.request(SYNC, 0, path)
+        };
+        self.asking.ask(&request, None).map(drop)
     }
 
     fn change(&self, path: &str, id: u64, change: Change) -> std::result::Result<(), Errno> {
@@ -602,6 +749,112 @@ mod tests {
         write_about(&about, &mut bytes);
         assert_eq!(Rest(&bytes).about(), Some(about));
         assert_eq!(Rest(&bytes[1..]).about(), None);
+        let entry = Entry {
+            id: 7,
+            kind: 2,
+            name: "내 폴더".to_owned(),
+        };
+        let mut bytes = Vec::new();
+        write_entry(&entry, &mut bytes);
+        assert_eq!(Rest(&bytes[1..]).entry(), None);
+        assert_eq!(Rest(&bytes).entry(), Some(entry));
+    }
+
+    /// What `offered` answers when folder `folder` is asked for `path`: whether a file is given.
+    fn asked(
+        offered: &Offered,
+        what: u8,
+        how: For,
+        folder: u32,
+        path: &str,
+    ) -> std::result::Result<bool, Errno> {
+        let request = Request {
+            what,
+            how: how as u8,
+            folder,
+            path,
+            ..Request::default()
+        };
+        offered.answer(&request.bytes(), None, |answer| {
+            answer.map(|(_, file)| file.is_some())
+        })
+    }
+
+    #[test]
+    fn x_fr21_an_open_folder_is_never_given() {
+        let folder = std::env::temp_dir().join(format!("dsx-given-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("in")).unwrap();
+        std::fs::write(folder.join("a"), b"a").unwrap();
+        let offered = Offered::new();
+        offered.add("one", &folder).unwrap();
+        let open = |how, path| asked(&offered, OPEN, how, 1, path);
+        for path in ["/", "/in"] {
+            assert_eq!(open(For::Looking, path), Ok(false), "{path}");
+            assert_eq!(open(For::Reading, path), Ok(false), "{path}");
+            assert_ne!(open(For::Both, path), Ok(true), "{path}");
+        }
+        assert_eq!(open(For::Reading, "/a"), Ok(true));
+        // What the kernel's process has no use for is not given either.
+        assert_eq!(open(For::Looking, "/a"), Ok(false));
+        assert_eq!(open(For::Changing, "/a"), Err(errno::EINVAL));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn x_fr21_a_folder_goes_only_once_its_last_answer_is_sent() {
+        let folder = std::env::temp_dir().join(format!("dsx-last-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a"), b"a").unwrap();
+        let offered = Offered::new();
+        offered.add("one", &folder).unwrap();
+        let request = Request {
+            what: OPEN,
+            how: For::Reading as u8,
+            folder: 1,
+            path: "/a",
+            ..Request::default()
+        };
+        offered.answer(&request.bytes(), None, |answer| {
+            assert!(answer.is_ok());
+            // Taking it away waits for this, so its lock is not to be had meanwhile.
+            let share = Arc::clone(&lock(&offered.0).shares[0]);
+            assert!(share.own.try_write().is_err());
+        });
+        assert!(offered.remove("one"));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// A kernel's process that stopped answering holds up nobody else, and nobody at all once it
+    /// has ended, though something still has its end of the connection.
+    #[cfg(unix)]
+    #[test]
+    fn x_fr21_a_follower_that_does_not_answer_is_let_go_of_when_it_ends() {
+        let folder = std::env::temp_dir().join(format!("dsx-silent-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a"), b"a").unwrap();
+        let offered = Offered::new();
+        for name in ["one", "two"] {
+            offered.add(name, &folder).unwrap();
+        }
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (ours, mut theirs) = (Passing::new(ours), Passing::new(theirs));
+        theirs.send(FOLLOW, None).unwrap();
+        std::thread::scope(|scope| {
+            let serving = scope.spawn(|| offered.serve(ours));
+            // It hears of the first folder, and says nothing.
+            let (told, _) = theirs.receive().unwrap().unwrap();
+            assert_eq!(told[0], CAME);
+            let removing = scope.spawn(|| offered.remove("one"));
+            while asked(&offered, OPEN, For::Reading, 1, "/a").is_ok() {
+                std::thread::yield_now();
+            }
+            assert!(!removing.is_finished());
+            assert_eq!(asked(&offered, OPEN, For::Reading, 2, "/a"), Ok(true));
+            offered.end();
+            assert!(removing.join().unwrap());
+            assert!(serving.join().unwrap().is_err());
+        });
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
@@ -612,18 +865,7 @@ mod tests {
         let offered = Offered::new();
         offered.add("one", &folder).unwrap();
         assert!(offered.add("one", &folder).is_err());
-        let ask = |folder, path| {
-            let request = Request {
-                what: OPEN,
-                how: For::Reading as u8,
-                folder,
-                path,
-                ..Request::default()
-            };
-            offered
-                .answer(&request.bytes(), None)
-                .map(|(_, file)| file.is_some())
-        };
+        let ask = |folder, path| asked(&offered, OPEN, For::Reading, folder, path);
         assert_eq!(ask(1, "/a"), Ok(true));
         assert_eq!(ask(1, "/../a"), Err(errno::ENOENT));
         assert_eq!(ask(2, "/a"), Err(errno::EIO));
