@@ -14,8 +14,8 @@
 # environment scripts/kernel-toolchain.ps1 makes (a WSL distribution of its own). A changed header
 # compiles every file of the architecture and the kernel's files that use its headers most. The
 # path is the worktree, the current one when it is left out. The kernel is built for the host's
-# own processor, so each file is compiled for x86_64 and for arm64, those of one processor alone
-# (named *_x86_64 or *_arm64) for that one; -Arch picks one of the two.
+# own processor or for a browser, so each file is compiled for x86_64, for arm64 and for wasm, those
+# of one alone (named *_x86_64, *_arm64 or *_wasm) for that one; -Arch picks one of the three.
 #
 #   pwsh scripts/compile-check.ps1 kernel-c
 #   pwsh scripts/compile-check.ps1 kernel-c .claude/worktrees/k1 -All
@@ -28,7 +28,7 @@ param(
     [string]$Path,
     [string[]]$Extra = @(),
     [switch]$All,
-    [ValidateSet('all', 'x86_64', 'arm64')]
+    [ValidateSet('all', 'x86_64', 'arm64', 'wasm')]
     [string]$Arch = 'all'
 )
 $ErrorActionPreference = 'Stop'
@@ -45,20 +45,6 @@ $common = (git -C $at rev-parse --path-format=absolute --git-common-dir).Trim()
 $scratch = Join-Path (Split-Path $common) '.scratch'
 New-Item -ItemType Directory -Force -Path $scratch | Out-Null
 $lockPath = Join-Path $scratch 'compile-check.lock'
-
-# Those that wait take turns in the order they came: Windows hands a mutex to the one that has
-# waited longest, at once. The file below alone gave it to whoever looked first after it was let
-# go, so a check could wait an hour while later ones went by. It stays for checks started from a
-# checkout that has no turns yet. A check that was stopped leaves its turn to the next one.
-$turn = [System.Threading.Mutex]::new($false, 'Local\dsa-compile-check-' + ($lockPath.ToLowerInvariant() -replace '[^a-z0-9]', '-'))
-try {
-    if (-not $turn.WaitOne(0)) {
-        Write-Host 'Another compile check is running; waiting for its turn.'
-        [void]$turn.WaitOne()
-    }
-} catch [System.Threading.AbandonedMutexException] {
-    # The one before was stopped: the turn is this check's now.
-}
 
 $lock = $null
 $waited = $false
