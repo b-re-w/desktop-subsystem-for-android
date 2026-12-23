@@ -9,6 +9,7 @@
 #![cfg(target_os = "linux")]
 
 use dsx_process::contain::Container;
+use dsx_transport::socket_path;
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -650,17 +651,20 @@ fn peer(stream: &UnixStream) -> u32 {
 /// first process of its own beside the program.
 #[test]
 fn fr49_a_contained_programs_number_is_the_one_its_connections_come_from() {
-    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("contain-number");
+    // Deeper than a socket's address holds, wherever the checkout is.
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("contain-number")
+        .join("deep".repeat(30));
     let place = folder.join("place");
     if is_inside() {
-        let mut stream = UnixStream::connect(&place).expect("the host's program was not reached");
+        let mut stream = socket_path::connect(&place).expect("the host's program was not reached");
         // Kept until the run outside looked.
         let _ = stream.read(&mut [0]);
         return;
     }
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
-    let listener = UnixListener::bind(&place).unwrap();
+    let listener = socket_path::bind(&place).unwrap();
     let all = std::fs::Permissions::from_mode(0o777);
     std::fs::set_permissions(&place, all).unwrap();
     let container = match std::env::var("SUDO_USER") {

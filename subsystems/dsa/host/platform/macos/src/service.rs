@@ -10,7 +10,6 @@
 //! (`dsa-devices`) listen on sockets of their own in the user's folder, which the kernel's process
 //! reaches itself: nothing goes through the agent.
 
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
@@ -78,7 +77,7 @@ impl WindowManagerHost for ProgramWindowManager {
             }
             self.child = None;
         }
-        UnixStream::connect(&self.socket).is_ok()
+        dsa_transport::socket_path::connect(&self.socket).is_ok()
     }
 
     fn start(&mut self) -> Result<(), String> {
