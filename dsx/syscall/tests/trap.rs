@@ -230,6 +230,12 @@ fn send_descriptor(socket: i32, descriptor: i32) {
 fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
     let shared = Shared::new();
     let status = in_child(|| {
+        // What the test opens for itself gets none of the guest's numbers: one of them at 9 would
+        // be replaced there, and closed there when it is done with.
+        for number in 3..=9 {
+            // SAFETY: a plain call on the child's own descriptors.
+            assert_eq!(unsafe { libc::dup2(2, number) }, number);
+        }
         // A pipe with two bytes, its reading end at the guest's descriptor 5.
         let mut pipe = [0; 2];
         // SAFETY: plain calls on the child's own descriptors.
@@ -270,6 +276,8 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
             assert!(file >= 100);
             Channel::open([file as usize, usize::MAX, usize::MAX], Channel::SPIN).unwrap()
         };
+        // SAFETY: the child's own, free now for the descriptor the guest's kernel puts there.
+        assert_eq!(unsafe { libc::close(9) }, 0);
         trap::prepare(Setup {
             list: List::first(),
             host: HOST,
