@@ -159,6 +159,27 @@ pub fn loading_name(language: UiLanguage) -> &'static str {
     }
 }
 
+/// What a window's title says after the app's own while an AI agent uses the app, in
+/// `language`.
+pub fn agent_mark(language: UiLanguage) -> &'static str {
+    match language {
+        UiLanguage::English => "AI agent",
+        UiLanguage::Korean => "AI 에이전트",
+        UiLanguage::Japanese => "AI エージェント",
+        UiLanguage::ChineseSimplified => "AI 智能体",
+        UiLanguage::ChineseTraditional => "AI 代理程式",
+        UiLanguage::Spanish => "Agente de IA",
+        UiLanguage::French => "Agent IA",
+        UiLanguage::German => "KI-Agent",
+        UiLanguage::PortugueseBrazil => "Agente de IA",
+        UiLanguage::Russian => "ИИ-агент",
+        UiLanguage::Italian => "Agente IA",
+        UiLanguage::Vietnamese => "Tác nhân AI",
+        UiLanguage::Indonesian => "Agen AI",
+        UiLanguage::Turkish => "Yapay zekâ aracısı",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,6 +221,14 @@ mod tests {
                 panic!("{wrong}");
             }
             assert_eq!(loading_status(language, false), None);
+            if let Some(wrong) = problem(
+                language,
+                "the AI agent mark",
+                agent_mark(UiLanguage::English),
+                agent_mark(language),
+            ) {
+                panic!("{wrong}");
+            }
             if let Some(wrong) = problem(
                 language,
                 "the loading item",
