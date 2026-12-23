@@ -2704,15 +2704,28 @@ message ImportedCertificate {
   int64 not_after = 6;
 }
 
+// What connects the host to its network.
+enum HostConnectionKind {
+  // The service cannot say.
+  HOST_CONNECTION_KIND_UNSPECIFIED = 0;
+  // The host has no connection.
+  HOST_CONNECTION_KIND_NONE = 1;
+  HOST_CONNECTION_KIND_WIRED = 2;
+  HOST_CONNECTION_KIND_WIFI = 3;
+  HOST_CONNECTION_KIND_CELLULAR = 4;
+}
+
 // How the caller's Android reaches the network.
 message NetworkStatus {
-  // "nat" (behind the NAT network the service makes for the VM), "advanced" (on the host's
-  // LAN) or "off" (Android is not running, so there is no network yet).
+  // "host" (Android uses the host's own network, as any program of the host does), "nat"
+  // (behind the NAT network the service makes for the VM), "advanced" (on the host's LAN) or
+  // "off" (Android is not running, so there is no network yet).
   string mode = 1;
   // The guest's addresses, IPv4 and IPv6, as the host's network service gave them out. A host
   // program reaches a server in Android at any of them.
   repeated string addresses = 2;
-  // The DNS servers the guest is given.
+  // The DNS servers the guest is given. With mode "host", those the host's own resolver asks,
+  // the first one it asks first.
   repeated string dns_servers = 3;
   // The guest's default gateway.
   string gateway = 4;
@@ -2724,6 +2737,24 @@ message NetworkStatus {
   // host's resolver does not answer and Android asks `dns_servers` itself. Empty while Android
   // is not running or still booting, and from a service that cannot say.
   string dns_resolver = 6;
+  // What connects the host, with mode "host".
+  HostConnectionKind connection = 7;
+  // The TCP ports Android's apps listen on, with mode "host": the same ports of the host, each
+  // once and in order.
+  repeated uint32 listening_ports = 8;
+}
+
+// A TCP port of the host that a program of the guest listens on.
+message ListeningPort {
+  uint32 port = 1;
+  // The guest's number for the user the program is one of.
+  uint32 uid = 2;
+}
+
+// Where the guest's programs listen for connections from outside the guest: all of them. The
+// kernel's process sends it on a channel of its own when it connects and each time it changed.
+message ListeningPorts {
+  repeated ListeningPort ports = 1;
 }
 
 // Erases the caller's Android data: the apps they installed, their accounts and every app's
@@ -4295,5 +4326,6 @@ message Envelope {
     MemoryChanged memory_changed = 833;
     MemoryViewsQuery memory_views_query = 850;
     MemoryViews memory_views = 851;
+    ListeningPorts listening_ports = 852;
   }
 }
