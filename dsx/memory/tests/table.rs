@@ -16,20 +16,91 @@ fn held(at: *mut u8) -> bool {
     page.State == MEM_COMMIT
 }
 
-/// The page tables of this process say it, a word for each page: one is in memory (bit 63) or was
-/// put away (bit 62). A page of zeros that only a read brought counts as well. mincore() is not
-/// asked: on kernels 7.0 it answered yes for 2048 pages of a table of which one was touched, and of
-/// which /proc/self/smaps counted 4 KiB in memory.
+/// The page tables of this process say it. The host's one page of zeros does not count: every entry
+/// that shows it shows the same page, which the host has in any case, so no memory is behind it, and
+/// /proc/self/smaps does not count it either. On kernels 7.0 the first 2048 pages of a new table
+/// show it before anything here touched them. mincore() is not asked, as it says yes for it.
 #[cfg(target_os = "linux")]
 fn held(at: *mut u8) -> bool {
-    use std::os::unix::fs::FileExt;
-    static TABLES: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
-    let tables = TABLES.get_or_init(|| std::fs::File::open("/proc/self/pagemap").unwrap());
-    let mut entry = [0; 8];
-    let place = (at as usize / Table::part() * entry.len()) as u64;
-    tables.read_exact_at(&mut entry, place).unwrap();
-    u64::from_ne_bytes(entry) & (0b11 << 62) != 0
+    match scan(at, Table::part(), true) {
+        Ok(found) => !found.is_empty(),
+        // Before 6.7: a word for each page, in memory (bit 63) or put away (bit 62).
+        Err(_) => {
+            use std::os::unix::fs::FileExt;
+            let mut entry = [0; 8];
+            let place = (at as usize / Table::part() * entry.len()) as u64;
+            tables().read_exact_at(&mut entry, place).unwrap();
+            u64::from_ne_bytes(entry) & (0b11 << 62) != 0
+        }
+    }
 }
+
+/// The page tables of this process, as a file.
+#[cfg(target_os = "linux")]
+fn tables() -> &'static std::fs::File {
+    static TABLES: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+    TABLES.get_or_init(|| std::fs::File::open("/proc/self/pagemap").unwrap())
+}
+
+#[cfg(target_os = "linux")]
+const PRESENT: u64 = 1 << 3;
+#[cfg(target_os = "linux")]
+const SWAPPED: u64 = 1 << 4;
+#[cfg(target_os = "linux")]
+const ZEROS: u64 = 1 << 5;
+#[cfg(target_os = "linux")]
+const GUARD: u64 = 1 << 8;
+
+/// The pages of the `len` bytes at `at` that the page tables have an entry for, as ranges of
+/// addresses with what each is, at most 64; with `memory`, only those with memory behind them. One
+/// walk of the kernel's, which brings nothing.
+#[cfg(target_os = "linux")]
+fn scan(at: *mut u8, len: usize, memory: bool) -> std::io::Result<Vec<[u64; 3]>> {
+    use std::os::fd::AsRawFd;
+    /// `PAGEMAP_SCAN`, which Linux has since 6.7.
+    const SCAN: u64 = 0xC060_6610;
+    let mut found = vec![[0u64; 3]; 64];
+    let from = at as u64;
+    let (unwanted, wanted) = if memory {
+        (ZEROS, PRESENT | SWAPPED)
+    } else {
+        (0, PRESENT | SWAPPED | GUARD)
+    };
+    // Its size, no flags, the range, where the walk ended, the room for answers, no limit of
+    // pages, what is asked for as absent, what is required with that turned round, any of these,
+    // and what to say of each.
+    let mut ask: [u64; 12] = [
+        96,
+        0,
+        from,
+        from + len as u64,
+        0,
+        found.as_mut_ptr() as u64,
+        found.len() as u64,
+        0,
+        unwanted,
+        unwanted,
+        wanted,
+        KINDS.iter().fold(0, |all, (bit, _)| all | bit),
+    ];
+    // SAFETY: the structure and the room it names live through the call, which writes only there.
+    let count = unsafe { libc::ioctl(tables().as_raw_fd(), SCAN as _, ask.as_mut_ptr()) };
+    if count < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    found.truncate(count as usize);
+    Ok(found)
+}
+
+#[cfg(target_os = "linux")]
+const KINDS: [(u64, &str); 6] = [
+    (1 << 2, "file"),
+    (PRESENT, "present"),
+    (SWAPPED, "swapped"),
+    (ZEROS, "the page of zeros"),
+    (1 << 6, "huge"),
+    (GUARD, "guard"),
+];
 
 #[cfg(target_os = "macos")]
 fn held(at: *mut u8) -> bool {
@@ -90,51 +161,17 @@ fn mapping(_at: usize) -> String {
     String::new()
 }
 
-/// The pages of the `len` bytes at `at` that the page tables have an entry for, with what each is:
-/// the host's one page of zeros takes no memory of its own, and smaps does not count it. One walk
-/// of the kernel's, which brings nothing.
+/// What the page tables have for the `len` bytes at `at`, in words.
 #[cfg(target_os = "linux")]
 fn kinds(at: *mut u8, len: usize) -> String {
-    use std::os::fd::AsRawFd;
-    /// `PAGEMAP_SCAN`, which Linux has since 6.7.
-    const SCAN: u64 = 0xC060_6610;
-    const KINDS: [(u64, &str); 6] = [
-        (1 << 2, "file"),
-        (1 << 3, "present"),
-        (1 << 4, "swapped"),
-        (1 << 5, "the page of zeros"),
-        (1 << 6, "huge"),
-        (1 << 8, "guard"),
-    ];
-    const THERE: u64 = 1 << 3 | 1 << 4 | 1 << 8;
-    let all = KINDS.iter().fold(0, |all, (bit, _)| all | bit);
-    let tables = std::fs::File::open("/proc/self/pagemap").unwrap();
-    let mut found = [[0u64; 3]; 64];
+    let found = match scan(at, len, false) {
+        Ok(found) => found,
+        Err(error) => return format!("not known: {error}"),
+    };
     let from = at as u64;
-    // Its size, no flags, the range, where the walk ended, the room for answers, no limit of
-    // pages, nothing inverted, nothing required, any of these, and what to say of each.
-    let mut ask: [u64; 12] = [
-        96,
-        0,
-        from,
-        from + len as u64,
-        0,
-        found.as_mut_ptr() as u64,
-        found.len() as u64,
-        0,
-        0,
-        0,
-        THERE,
-        all,
-    ];
-    // SAFETY: the structure and the room it names live through the call, which writes only there.
-    let count = unsafe { libc::ioctl(tables.as_raw_fd(), SCAN as _, ask.as_mut_ptr()) };
-    if count < 0 {
-        return format!("not known: {}", std::io::Error::last_os_error());
-    }
     let part = Table::part() as u64;
     let mut told = String::new();
-    for [start, end, kind] in &found[..count as usize] {
+    for [start, end, kind] in &found {
         let names: Vec<&str> = KINDS
             .iter()
             .filter(|(bit, _)| kind & bit != 0)
