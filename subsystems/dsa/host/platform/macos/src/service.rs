@@ -13,7 +13,7 @@
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -266,6 +266,10 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
             user.kernel_disk().with_file_name("verified-boot.json"),
         )),
         user_disks: user.kernel_disk(),
+        addon_disk: dsa_host_core::addon_disk::AddonDisk::of_user(
+            user.addon_disk(),
+            dsa_host_core::addon_disk::Format::Raw,
+        ),
         data_disk_size_gb: config.data_disk_size_gb,
         // APFS makes a file sparse as it is made.
         make_sparse: sparse_already,
@@ -302,7 +306,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
                 &*settings,
                 &owner,
                 Some(dir.as_path()),
-                &[],
+                &image.addons,
                 &MacFacts,
                 Some(u64::from(memory_mb)),
             )
@@ -758,7 +762,7 @@ pub fn serve(
     service = service.with_addon_disks({
         let addons = user.addon_disk();
         Arc::new(move |_: &str| {
-            Ok(dsa_host_core::addon_disk::AddonDisk::new(
+            Ok(dsa_host_core::addon_disk::AddonDisk::of_user(
                 &addons,
                 dsa_host_core::addon_disk::Format::Raw,
             ))
@@ -802,6 +806,8 @@ fn installer_preset_dir() -> Option<std::path::PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
     use dsa_host_core::root_approval::{ApprovalRequest, PromptAnswer};
     use dsa_host_core::session::GuestLauncher;

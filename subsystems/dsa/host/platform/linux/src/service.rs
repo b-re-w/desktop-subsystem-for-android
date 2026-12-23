@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::addon_disk::{AddonDisk, Format};
 use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::android_settings::AndroidOptionsOf;
 use dsa_host_core::boot_signs::{watch_boot_signs, BootSigns};
@@ -25,6 +26,7 @@ use dsa_host_core::clock_trace::{ClockTrace, HostClock};
 use dsa_host_core::data_reset::TemplateDataDisk;
 use dsa_host_core::device_identity::{BootIdentity, FileDeviceIdentities, ImageBuild};
 use dsa_host_core::diagnostics::HostFile;
+use dsa_host_core::file_share::ShareHost;
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api::{NetworkStatus, PerUser, ServiceFacts, UserAndroid, UserGuests};
 use dsa_host_core::host_config::{service_file_settings, updates_config, HostConfigFile};
@@ -50,6 +52,7 @@ use dsa_transport::Stop;
 
 use crate::config::HostConfig;
 use crate::crosvm::guest_cid;
+use crate::devices::file_share::UserFolders;
 use crate::image::{ImageFiles, UserDisks};
 use crate::launcher::{BootPlan, LauncherSetup, LinuxVmLauncher, SharedNetworkStatus};
 use crate::users::{uid_of, Account};
@@ -94,12 +97,18 @@ pub fn user_disk(root: &Path) -> PathBuf {
 /// of this host.
 const KERNEL_DISK: &str = "kernel-disk";
 
+const ADDON_DISK: &str = "addons.img";
+
+/// The largest add-on disk of an earlier DSA that is taken over. The user could have put any
+/// file in its place, and the machine's folder is not theirs to fill.
+const EARLIER_ADDONS_MAX: u64 = 8 << 30;
+
 /// The files of one user's Android.
 pub struct UserFiles {
     pub data_disk: PathBuf,
     pub pstore_disk: PathBuf,
-    /// The disk of the add-ons the user installed, which their VM attaches read only.
-    pub addon_disk: PathBuf,
+    /// Where an earlier DSA kept the disk of the add-ons the user installed ([`addon_disk`]).
+    pub earlier_addon_disk: PathBuf,
     /// The folder of the user's disk, where Android's kernel is a program of this host.
     pub kernel_disk: PathBuf,
     /// The disk the guest's zram writes its coldest pages to, made new at each start.
@@ -114,13 +123,94 @@ impl UserFiles {
         Ok(UserFiles {
             data_disk: user_disk(&root),
             pstore_disk: root.join("pstore.img"),
-            addon_disk: root.join("addons.img"),
+            earlier_addon_disk: root.join(ADDON_DISK),
             kernel_disk: root.join(KERNEL_DISK),
             zram_disk: root.join("zram-backing.img"),
             console_log: paths.user_logs(user)?.join("android-console.log"),
             run_dir: paths.user_tmp(user)?,
         })
     }
+}
+
+/// The disk of the add-ons `user` installed, which their Android only reads. The service writes
+/// it, so it is in the machine's folder and not in one of the user's, where a link they made could
+/// lead the service's writing anywhere. It has a folder of its own, the only one a kernel that is
+/// a program of this host is let into for it. A disk an earlier DSA kept in the user's folder is
+/// moved here once.
+pub(crate) fn addon_disk(config: &HostConfig, user: &str) -> Result<AddonDisk, String> {
+    let uid = uid_of(user)?;
+    let folder = config.machine_dir.join("addons").join(uid.to_string());
+    let disk = AddonDisk::new(folder.join(ADDON_DISK), Format::Raw);
+    let earlier = AddonDisk::new(
+        UserFiles::of(&host_paths(), user)?.earlier_addon_disk,
+        Format::Raw,
+    );
+    static MOVING: Mutex<()> = Mutex::new(());
+    let _moving = MOVING.lock().unwrap_or_else(|e| e.into_inner());
+    let theirs =
+        UserFolders::for_uid(uid).map_err(|why| format!("the folders of {user}: {why}"))?;
+    let (mut left, mut failed) = (false, false);
+    for (from, to, pending) in [
+        (earlier.path().to_owned(), disk.path().to_owned(), false),
+        (earlier.pending_path(), disk.pending_path(), true),
+    ] {
+        match take_over(&theirs, &from, &disk, &to, pending) {
+            Ok(false) => {}
+            Ok(true) => {
+                eprintln!("add-ons: moved {} to {}", from.display(), to.display());
+                left = true;
+            }
+            Err(why) => {
+                eprintln!(
+                    "add-ons: {} is not moved, and Android starts without the add-ons on it: {why}",
+                    from.display()
+                );
+                failed = true;
+            }
+        }
+    }
+    if left && !failed {
+        // What was beside them: the digests, and a disk that was never finished.
+        theirs.as_user(&mut || earlier.delete())?;
+    }
+    Ok(disk)
+}
+
+/// Moves the disk at `from`, which is opened and removed with the rights of the user it is of, to
+/// `to`, a place of `disk`. A disk that is there already wins. Whether there was one to move.
+fn take_over(
+    theirs: &dyn ShareHost,
+    from: &Path,
+    disk: &AddonDisk,
+    to: &Path,
+    pending: bool,
+) -> Result<bool, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut opened = None;
+    theirs.as_user(&mut || {
+        // What is there may be anything, and opening a pipe would wait for its other end.
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(from);
+        opened = Some(file.and_then(|file| Ok((file.metadata()?, file))));
+    })?;
+    let (about, file) = match opened {
+        Some(Ok(opened)) => opened,
+        Some(Err(why)) if why.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Some(Err(why)) => return Err(why.to_string()),
+        None => return Err("it was not opened".to_owned()),
+    };
+    if !about.is_file() || about.len() > EARLIER_ADDONS_MAX {
+        return Err("it is no add-on disk".to_owned());
+    }
+    if !to.exists() {
+        disk.take_over(&mut std::io::Read::take(file, EARLIER_ADDONS_MAX), pending)?;
+    }
+    let mut removed = Ok(());
+    theirs.as_user(&mut || removed = std::fs::remove_file(from))?;
+    removed.map_err(|why| format!("the earlier one stays: {why}"))?;
+    Ok(true)
 }
 
 /// The files of `user`'s Android under `config`, whose data disk a boot check may name.
@@ -286,6 +376,7 @@ pub fn create_user_android(
     let uid = uid_of(user)?;
     let account = Account::of_uid(uid)?;
     let files = configured_files(config, user)?;
+    let addons = addon_disk(config, user)?;
     let crosvm = match &config.crosvm {
         Some(crosvm) => crosvm.clone(),
         None => crate::network::find_program("crosvm")
@@ -366,7 +457,7 @@ pub fn create_user_android(
             page_reporting_order: config.page_reporting_order,
             data_disk: files.data_disk.clone(),
             pstore_disk: Some(files.pstore_disk.clone()),
-            addon_disk: Some(files.addon_disk.clone()),
+            addon_disk: Some(addons.path().to_owned()),
             zram_disk: Some(files.zram_disk.clone()),
             run_dir: files.run_dir.clone(),
             console_log: files.console_log.clone(),
@@ -381,14 +472,12 @@ pub fn create_user_android(
         // they are installed. Their images are on the add-on disk this boot attaches, which
         // the launcher has readied by now.
         let (store, user) = (Arc::clone(&store), user.to_string());
-        let addons = files.addon_disk.clone();
         let apps_memory = Arc::clone(&apps_memory_mb);
         let home = account.home.clone();
         let data_space = config.test_data_space;
         Box::new(move |image: &ImageFiles| {
-            use dsa_host_core::addon_disk::{AddonDisk, Format};
             let dir = image.initrd.as_deref().and_then(Path::parent);
-            let attached = AddonDisk::new(&addons, Format::Raw).attached();
+            let attached = addons.attached().into();
             // The memory the VM may grow to, which apps see as the device's memory; set by
             // this start's plan. The user's adb public key, so developer mode's adb connects
             // without a prompt the guest cannot show.
@@ -990,15 +1079,11 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
         gapps = gapps.with_project(project);
     }
     service = service.with_gapps(gapps);
-    // Each user's add-ons, on the add-on disk in their data folder, which their VM attaches
-    // read only.
-    service = service.with_addon_disks(Arc::new(|user: &str| {
-        let files = UserFiles::of(&host_paths(), user)?;
-        Ok(dsa_host_core::addon_disk::AddonDisk::new(
-            files.addon_disk,
-            dsa_host_core::addon_disk::Format::Raw,
-        ))
-    }));
+    // Each user's add-ons, on their add-on disk, which their Android attaches read only.
+    service = service.with_addon_disks({
+        let config = config.clone();
+        Arc::new(move |user: &str| addon_disk(&config, user))
+    });
     if let Some(updates) = &updates {
         service = service.with_android_versions(Arc::new(StoreVersions {
             store: Arc::clone(&updates.store),
@@ -1097,6 +1182,39 @@ mod tests {
             files.run_dir,
             PathBuf::from("/home/ana/.local/share/dsa/tmp")
         );
+    }
+
+    #[test]
+    fn fr32_an_add_on_disk_in_the_users_folder_is_taken_over_without_following_it() {
+        use dsa_host_core::file_share::PlainShareHost;
+        let root = std::env::temp_dir().join(format!("dsa-addons-moved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        let theirs = PlainShareHost {
+            folders: Vec::new(),
+            location: String::new(),
+        };
+        let disk = AddonDisk::new(root.join("machine/addons/1000/addons.img"), Format::Raw);
+        let from = root.join("home/addons.img");
+        let take = || take_over(&theirs, &from, &disk, disk.path(), false);
+
+        assert_eq!(take(), Ok(false), "there was none");
+        // A link to a file the service may read is not followed, and other files are refused.
+        let secret = root.join("secret");
+        std::fs::write(&secret, b"of the service").unwrap();
+        std::os::unix::fs::symlink(&secret, &from).unwrap();
+        assert!(take().is_err());
+        std::fs::remove_file(&from).unwrap();
+        std::fs::write(&from, b"no add-on disk").unwrap();
+        assert!(take().is_err());
+        assert!(from.exists() && !disk.path().exists());
+        // One that is in its place already wins, and the earlier one goes.
+        std::fs::create_dir_all(disk.path().parent().unwrap()).unwrap();
+        std::fs::write(disk.path(), b"the service's").unwrap();
+        assert_eq!(take(), Ok(true));
+        assert!(!from.exists());
+        assert_eq!(std::fs::read(disk.path()).unwrap(), b"the service's");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

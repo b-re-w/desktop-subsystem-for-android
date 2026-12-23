@@ -209,14 +209,14 @@ fn fr32_the_disks_the_service_writes_are_in_the_machines_folder_not_the_users_pr
         .unwrap();
     assert_eq!(
         alice.addon_disk,
-        PathBuf::from(r"C:\ProgramData\DSA\users\S-1-5-21-1-2-3-1001\addons.vhd")
+        PathBuf::from(r"C:\ProgramData\DSA\users\S-1-5-21-1-2-3-1001\addons\addons.vhd")
     );
     // A data folder is the service's own, so it stays beside the disk there.
     let shared = HostConfig::parse(SERVICE).unwrap();
     let bob = shared.user_guest("S-1-5-21-1-2-3-1002").unwrap();
     assert_eq!(
         bob.addon_disk,
-        PathBuf::from(r"C:\ProgramData\DSA\users\S-1-5-21-1-2-3-1002\addons.vhd")
+        PathBuf::from(r"C:\ProgramData\DSA\users\S-1-5-21-1-2-3-1002\addons\addons.vhd")
     );
 }
 

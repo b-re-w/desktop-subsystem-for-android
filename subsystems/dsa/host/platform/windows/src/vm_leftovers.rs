@@ -100,7 +100,9 @@ mod tests {
             fs::write(file, b"x").unwrap();
         }
         // What the kernel's Android uses stays.
-        fs::write(machine.user_addon_disk(SID), b"add-ons").unwrap();
+        let addons = machine.user_addon_disk(SID);
+        fs::create_dir_all(addons.parent().unwrap()).unwrap();
+        fs::write(&addons, b"add-ons").unwrap();
         fs::write(machine.user_dir(SID).join("verified-boot.json"), b"{}").unwrap();
         fs::create_dir_all(machine.kernel_disks()).unwrap();
 

@@ -27,6 +27,7 @@ fn nfr5_a_kernel_that_ends_is_told_with_what_it_printed() {
         memory_mb: 1024,
         processors: 2,
         image_version: None,
+        addons: Default::default(),
     };
     let console = folder.join("console.log");
     let mut launcher = KernelLauncher::new(

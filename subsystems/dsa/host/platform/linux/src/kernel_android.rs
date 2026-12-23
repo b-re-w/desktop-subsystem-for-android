@@ -135,6 +135,7 @@ pub(crate) fn create(
             (config.machine_dir.join("verified-boot")).join(format!("{uid}.json")),
         )),
         user_disks: files.kernel_disk.clone(),
+        addon_disk: crate::service::addon_disk(config, user)?,
         data_disk_size_gb: config.data_disk_size_gb,
         make_sparse: sparse_already,
         volume_bytes,
@@ -182,7 +183,7 @@ pub(crate) fn create(
                     &*store,
                     &owner,
                     Some(dir.as_path()),
-                    &[],
+                    &image.addons,
                     &ProcFacts,
                     Some(u64::from(memory_mb)),
                 )

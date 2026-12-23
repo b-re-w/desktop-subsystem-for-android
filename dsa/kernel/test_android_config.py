@@ -62,6 +62,13 @@ class AndroidKernelConfigTests(unittest.TestCase):
         options = fragment_lines(HOSTED_CONFIG)
         self.assertIn("CONFIG_CPUSETS_V1=y", options)
 
+    def test_fr32_the_kernel_that_is_a_host_process_finds_the_partitions_of_its_disks(self):
+        # The system's and the user's disk have theirs on the command line. The disk of the
+        # add-ons the user installed has a GPT: Android finds dsa_addons and each image by name.
+        options = fragment_lines(HOSTED_CONFIG)
+        for option in ["CONFIG_CMDLINE_PARTITION=y", "CONFIG_EFI_PARTITION=y"]:
+            self.assertIn(option, options)
+
     def test_nfr5_the_debug_fragment_has_the_memory_checks_and_only_an_opt_in_merges_it(self):
         debug = fragment_lines(DEBUG_CONFIG)
         for option in ["CONFIG_DEBUG_VM=y", "CONFIG_KFENCE=y", "CONFIG_PAGE_OWNER=y", "CONFIG_DEBUG_LIST=y",
