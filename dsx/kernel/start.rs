@@ -1939,6 +1939,9 @@ fn memory_retire(at: u64, length: u64) {
         }
         drop(gone);
     }
+    // No piece is lent on another host: the pages go back to it, and read as zeros.
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let _ = mapped.memory.discard(at, length);
 }
 }
 

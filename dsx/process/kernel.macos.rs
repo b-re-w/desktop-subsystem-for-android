@@ -10,7 +10,7 @@
 //! - Memory entries are Mach ports, which the process is answered with when it meets the kernel's
 //!   process ([`dsx_memory::Peer::meet`]): the pool's entries, for the entry of its own pages.
 
-use super::{ask_socket, Control, Watch};
+use super::{ask_socket, Control};
 use crate::tie::Tie;
 use crate::Start;
 use dsx_memory::{Changes, Peer, Pool};
@@ -21,7 +21,8 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 /// The fixed numbers of what a guest process starts with.
 pub const CHANNEL: RawFd = 3;
@@ -57,6 +58,60 @@ pub fn start_line(pool_len: u64, changes_at: u64, changes_pages: u64) -> Start {
 
 fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
     it.lock().unwrap_or_else(|held| held.into_inner())
+}
+
+/// The end of a guest process's host process, watched. When the process ends, for whatever
+/// reason, every channel of its threads that the kernel's side still holds is closed: no
+/// thread of the kernel that waits for a request of one of them waits for ever.
+pub struct Watch {
+    /// The channels of the process's threads, for as long as the kernel's side holds them.
+    channels: Arc<Mutex<Vec<Weak<Channel>>>>,
+    ended: Mutex<Receiver<Result<ExitStatus>>>,
+}
+
+impl Watch {
+    /// Watches `child`, whose channels so far are `channels`, from a thread of its own.
+    pub fn start(mut child: std::process::Child, channels: &[&Arc<Channel>]) -> Result<Self> {
+        let channels = Arc::new(Mutex::new(
+            (channels.iter())
+                .map(|channel| Arc::downgrade(channel))
+                .collect::<Vec<_>>(),
+        ));
+        let (send, ended) = mpsc::channel();
+        let watched = channels.clone();
+        std::thread::Builder::new()
+            .name("guest process watch".into())
+            .spawn(move || {
+                let status = child.wait();
+                for channel in locked(&watched).iter() {
+                    if let Some(channel) = channel.upgrade() {
+                        channel.close();
+                    }
+                }
+                let _ = send.send(status);
+            })?;
+        Ok(Self {
+            channels,
+            ended: Mutex::new(ended),
+        })
+    }
+
+    /// Closes `channel` too when the process ends. Those the kernel's side let go of are
+    /// forgotten here.
+    pub fn add(&self, channel: &Arc<Channel>) {
+        let mut channels = locked(&self.channels);
+        channels.retain(|known| known.strong_count() > 0);
+        channels.push(Arc::downgrade(channel));
+    }
+
+    /// Waits for the process to end and returns how it ended.
+    pub fn wait(self) -> Result<ExitStatus> {
+        self.ended
+            .into_inner()
+            .unwrap_or_else(|held| held.into_inner())
+            .recv()
+            .unwrap_or_else(|_| Err(Error::other("the watch of the process is gone")))
+    }
 }
 
 /// Two connected Unix sockets, kept from the programs this process starts, whose writes to an

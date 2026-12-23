@@ -17,6 +17,7 @@ use crate::registers;
 use crate::socket::HostSocket;
 use crate::Start;
 use crate::{names, proxy};
+use dsx_kernel::spaces::WORD_LOAD;
 use dsx_memory::{AddressSpace, Changes, OwnPages, Pool};
 use dsx_syscall::{Channel, Compartment, Reply, Request, Stops, SyscallTrap};
 use std::io::BufRead;
@@ -290,8 +291,8 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                     .unwrap_or_else(|held| held.into_inner());
                 let (space, changes) = &mut *memory;
                 changes.apply(|taken| space.apply(compartment, taken))?;
-                let held = space.word(address).and_then(|word| {
-                    // SAFETY: the word is aligned, in a page attached for writing, which stays
+                let held = space.word(address, op != WORD_LOAD).and_then(|word| {
+                    // SAFETY: the word is aligned, in a page attached for it, which stays
                     // while the address space is held; the process's code reaches it at once,
                     // and an atomic is valid for any bytes.
                     let word = unsafe { &*word.cast::<AtomicU32>() };
