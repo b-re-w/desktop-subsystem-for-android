@@ -825,6 +825,20 @@ struct hosted_host {
 	 * again. They stay shown, and are the same when they are next touched.
 	 */
 	void (*file_rest)(unsigned long at, unsigned long length);
+	/*
+	 * The entries at `page_owners` are there by the part, each of which speaks of 1 <<
+	 * `page_owners_shift` bytes of the kernel's memory. `page_owners_there` has a byte for each part,
+	 * 0 for one that is not there: the pages it speaks of are the kernel's, and nobody touches their
+	 * entries, so that the host needs no memory for them.
+	 *
+	 * page_owners_ready has the part of the page at `at` be there, and returns 0 when the host has
+	 * no memory for it. page_owners_free lets go of the parts that speak of nothing but the
+	 * `length` bytes from `at`, which are free and stay so during the call.
+	 */
+	unsigned long page_owners_shift;
+	const unsigned char *page_owners_there;
+	unsigned long (*page_owners_ready)(unsigned long at);
+	void (*page_owners_free)(unsigned long at, unsigned long length);
 };
 
 #endif

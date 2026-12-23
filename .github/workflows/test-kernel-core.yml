@@ -261,6 +261,7 @@ jobs:
             echo "the kernel did not end after its panic" >&2
             exit 1
           fi
+          bash ../.github/scripts/kernel/owner-parts.sh "$RUNNER_TEMP/kernel.txt"
           # Told to have fewer processors than the host gives, the kernel has that many.
           timeout 120 target/debug/examples/enter "$DSX_KERNEL_OUT/vmlinux" "rdinit=/none nr_cpus=2" > "$RUNNER_TEMP/kernel.txt" 2>&1 || true
           if ! grep -q "smp: Brought up 1 node, 2 CPU" "$RUNNER_TEMP/kernel.txt"; then
@@ -1175,6 +1176,7 @@ jobs:
             echo "the kernel did not end after its panic" >&2
             exit 1
           fi
+          bash ../.github/scripts/kernel/owner-parts.sh "$RUNNER_TEMP/kernel.txt"
           # Told to have fewer processors than the host gives, the kernel has that many.
           ../.github/scripts/kernel/timed.sh 120 target/debug/examples/enter.exe ../.scratch/kernel-core/out/vmlinux "rdinit=/none nr_cpus=2" > "$RUNNER_TEMP/kernel.txt" 2>&1 || true
           if ! grep -q "smp: Brought up 1 node, 2 CPU" "$RUNNER_TEMP/kernel.txt"; then
@@ -1584,6 +1586,7 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          bash ../.github/scripts/kernel/owner-parts.sh "$RUNNER_TEMP/tests.txt"
           # An allocation that needs the free blocks the host is being told of waits for them and
           # gets them, instead of the kernel being out of memory with most of it free.
           if ! grep -a "hosted_report: PASSED" "$RUNNER_TEMP/tests.txt"; then

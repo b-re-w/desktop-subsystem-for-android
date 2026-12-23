@@ -2228,6 +2228,25 @@ fn page_drop(at: u64, pages: u64) {
 }
 
 kernel_abi! {
+/// 1 when the entry of the page at `at` can be written.
+fn page_owners_ready(at: u64) -> u64 {
+    u64::from(
+        spaces()
+            .and_then(|spaces| spaces.owners())
+            .is_some_and(|owners| owners.ready(at)),
+    )
+}
+}
+
+kernel_abi! {
+fn page_owners_free(at: u64, length: u64) {
+    if let Some(spaces) = spaces() {
+        spaces.free_owners(at, length);
+    }
+}
+}
+
+kernel_abi! {
 fn space_map(space: u64, guest: u64, pages: u64, at: u64, access: u32) {
     if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
         let access = Access {
@@ -3211,6 +3230,8 @@ fn run_from(
         processors: options.processors.max(1) as u64,
         file_room: memory.room(),
         page_owners: spaces.owners().map_or(0, |owners| owners.address()),
+        page_owners_shift: u64::from(crate::owners::Owners::part().ilog2()),
+        page_owners_there: spaces.owners().map_or(0, |owners| owners.there()),
         first_files: first_files_at,
         first_files_size: first_files as u64,
         memory_ready: memory.parts() as u64,

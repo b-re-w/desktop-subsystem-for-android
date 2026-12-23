@@ -66,24 +66,86 @@
 #error "this does not ask for the bytes of a process's page yet"
 #endif
 
-/* The entry of the page at physical address `at`, NULL where the host has none. */
+/*
+ * Whether the part of the host's entries that speaks of the page at `at` is there. An entry of
+ * another part is not to be touched, not even read: Windows would give memory for it, and the
+ * entries of all pages are 126 MiB for 32 GiB.
+ */
+static bool owners_there(unsigned long at)
+{
+	return smp_load_acquire(&hosted_host->page_owners_there[at >> hosted_host->page_owners_shift]);
+}
+
+/*
+ * The entry of the page at physical address `at`, NULL where the host has none: the page is in
+ * the kernel's memory.
+ */
 static struct hosted_owner *owner_of(unsigned long at)
 {
-	if (!hosted_host->page_owners || at >= hosted_host->memory_size)
+	if (!hosted_host->page_owners || at >= hosted_host->memory_size || !owners_there(at))
 		return NULL;
 	return &hosted_host->page_owners[at >> PAGE_SHIFT];
+}
+
+/*
+ * Gives back the parts of the entries that speak of the free block of 2^`order` pages at `page`
+ * alone. Whoever calls this has the block to itself, as for its records (records.c).
+ */
+void hosted_owners_give_back(struct page *page, unsigned int order)
+{
+	unsigned long part = 1UL << hosted_host->page_owners_shift;
+	unsigned long end = round_down(page_to_phys(page) + (PAGE_SIZE << order), part);
+	unsigned long at;
+
+	if (!hosted_host->page_owners)
+		return;
+	for (at = round_up(page_to_phys(page), part); at < end; at += part) {
+		if (owners_there(at)) {
+			hosted_host->page_owners_free(at, end - at);
+			return;
+		}
+	}
 }
 
 /* A new page for a process. It reads as zeros, and takes no memory before it is used. */
 static void clear_for_one(void *page)
 {
-	struct hosted_owner *owner = owner_of(__pa(page));
+	unsigned long at = __pa(page);
+	struct hosted_owner *owner = owner_of(at);
 
+	if (!owner && hosted_host->page_owners && at < hosted_host->memory_size) {
+		if (hosted_host->page_owners_ready(at))
+			owner = owner_of(at);
+		else if (hosted_host->memory_ready)
+			/* It is the kernel's after all, and arch_alloc_page() had nothing made ready. */
+			hosted_host->memory_commit(at, PAGE_SIZE);
+	}
 	if (owner)
 		WRITE_ONCE(owner->space, HOSTED_PAGE_NEW);
 	else
 		clear_page(page);
 }
+
+unsigned long hosted_owners_there(void)
+{
+	unsigned long at, there = 0;
+
+	if (hosted_host->page_owners)
+		for (at = 0; at < hosted_host->memory_size;
+		     at += 1UL << hosted_host->page_owners_shift)
+			there += owners_there(at);
+	return there;
+}
+
+/* What the entries take when nothing of the guest has run yet: it is not to grow with the memory. */
+static int __init say_owners(void)
+{
+	pr_info("hosted_own: %lu of %lu parts of the entries of who has a page are there\n",
+		hosted_owners_there(),
+		DIV_ROUND_UP(hosted_host->memory_size, 1UL << hosted_host->page_owners_shift));
+	return 0;
+}
+late_initcall(say_owners);
 
 bool hosted_page_elsewhere(const void *page)
 {
@@ -196,19 +258,27 @@ static void own_page_freed(unsigned long pfn);
 void arch_free_page(struct page *page, int order)
 {
 	unsigned long at = page_to_pfn(page) << PAGE_SHIFT;
-	struct hosted_owner *owner = owner_of(at);
-	unsigned long number;
+	unsigned long end = at + (PAGE_SIZE << order);
+	unsigned long part = 1UL << hosted_host->page_owners_shift;
+	unsigned long page_at;
 
 	hosted_views_freed(page, order);
 	/* A page given from a piece of a process's is freed alone, as it was given. */
 	if (!order)
 		own_page_freed(page_to_pfn(page));
-	if (!owner)
+	if (!hosted_host->page_owners || at >= hosted_host->memory_size)
 		return;
-	for (number = 0; number < 1UL << order; number++) {
-		if (READ_ONCE(owner[number].space)) {
-			hosted_host->page_drop(at, 1UL << order);
-			return;
+	/* At its start the kernel frees all of its memory here once, which is no process's. */
+	for (page_at = at; page_at < end; page_at = round_down(page_at, part) + part) {
+		unsigned long next = min(end, round_down(page_at, part) + part);
+		struct hosted_owner *owner = owner_of(page_at);
+		unsigned long number;
+
+		for (number = 0; owner && number < (next - page_at) >> PAGE_SHIFT; number++) {
+			if (READ_ONCE(owner[number].space)) {
+				hosted_host->page_drop(at, 1UL << order);
+				return;
+			}
 		}
 	}
 }

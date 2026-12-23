@@ -233,7 +233,9 @@ impl Adders {
     /// The kernel takes the page for a process, as zeros. What is in it is from before.
     fn hand_out(&self, space: u64) {
         self.pool.write(PAGE_AT, &[0xEE; 64]).unwrap();
-        self.guests.owners().unwrap().set(PAGE_AT, Owner::New);
+        let owners = self.guests.owners().unwrap();
+        assert!(owners.ready(PAGE_AT));
+        owners.set(PAGE_AT, Owner::New);
         self.guests
             .map(space, DATA_AT, 1, PAGE_AT, Access::READ_WRITE);
     }
@@ -340,7 +342,9 @@ fn nfr1_a_process_has_pages_of_memory_the_kernel_never_touched() {
     // One the process writes in its own memory, which comes to the kernel's, and one that is
     // the kernel's from the start.
     for (at, owner) in [(20 * PAGE, Owner::New), (40 * PAGE, Owner::Kernel)] {
-        guest.guests.owners().unwrap().set(at, owner);
+        let owners = guest.guests.owners().unwrap();
+        assert!(owners.ready(at));
+        owners.set(at, owner);
         guest.guests.map(space, DATA_AT, 1, at, Access::READ_WRITE);
         assert_eq!(guest.add(thread), Left::Syscall);
         guest.guests.bring(at, None);
@@ -597,7 +601,9 @@ fn nfr1_a_piece_of_one_process_alone_counts_as_its_own() {
     let (made, other) = guest.process(1);
     // A page of the other process's own, in the same piece.
     let page = PAGE_AT + PAGE;
-    guest.guests.owners().unwrap().set(page, Owner::New);
+    let owners = guest.guests.owners().unwrap();
+    assert!(owners.ready(page));
+    owners.set(page, Owner::New);
     guest.guests.map(made, DATA_AT, 1, page, Access::READ_WRITE);
     assert_eq!(guest.add(other), Left::Syscall);
     assert_eq!(

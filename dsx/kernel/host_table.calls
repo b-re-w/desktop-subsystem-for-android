@@ -45,6 +45,7 @@ type pending unsigned long * | *const AtomicU64
 # Addresses the kernel reads and the host only gives.
 type owners struct hosted_owner * | u64
 type ready const unsigned long * | u64
+type there const unsigned char * | u64
 
 /// The kernel's physical memory: where it begins in the host process, and its size.
 value memory_base u64
@@ -679,3 +680,15 @@ call kernel_free(address: u64, length: u64) -> u64
 /// `at` of its memory, and holds none of them for that: the host has them in its cache alone
 /// again. They stay shown, and are the same when they are next touched.
 call file_rest(at: u64, length: u64)
+/// The entries at `page_owners` are there by the part, each of which speaks of 1 <<
+/// `page_owners_shift` bytes of the kernel's memory. `page_owners_there` has a byte for each part,
+/// 0 for one that is not there: the pages it speaks of are the kernel's, and nobody touches their
+/// entries, so that the host needs no memory for them.
+///
+/// page_owners_ready has the part of the page at `at` be there, and returns 0 when the host has
+/// no memory for it. page_owners_free lets go of the parts that speak of nothing but the
+/// `length` bytes from `at`, which are free and stay so during the call.
+value page_owners_shift u64
+value page_owners_there there
+call page_owners_ready(at: u64) -> u64
+call page_owners_free(at: u64, length: u64)

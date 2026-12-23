@@ -8,6 +8,16 @@
 bool hosted_page_elsewhere(const void *page);
 
 struct mm_struct;
+struct page;
+
+/*
+ * Gives the host back what it keeps of who has the pages of a free block, which the caller has to
+ * itself: see mm/own.c.
+ */
+void hosted_owners_give_back(struct page *page, unsigned int order);
+
+/* How many parts of the entries of who has a page the host holds memory for. */
+unsigned long hosted_owners_there(void);
 
 /*
  * Whether the bytes of the page at `page` are in the memory of another process than that of

@@ -30,6 +30,7 @@
 #include <linux/workqueue.h>
 
 #include <asm/host.h>
+#include <asm/own.h>
 #include <asm/records.h>
 #include <asm/report.h>
 
@@ -129,6 +130,7 @@ static int give_back(struct page_reporting_dev_info *info, struct scatterlist *l
 		if (!hosted_host->memory_free(sg_phys(one), one->length))
 			return -EIO;
 		hosted_records_give_back(sg_page(one), get_order(one->length));
+		hosted_owners_give_back(sg_page(one), get_order(one->length));
 	}
 	return 0;
 }

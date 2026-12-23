@@ -929,7 +929,7 @@ impl<H: Host> Guests<H> {
         };
         let mut moved: BTreeMap<u64, u64> = BTreeMap::new();
         for (place, at) in early {
-            if owners.of(at) != Owner::Kernel {
+            if owners.of(at) != Owner::Kernel || !owners.ready(at) {
                 continue;
             }
             if H::OWN_UNPLACED {
@@ -1140,7 +1140,7 @@ impl<H: Host> Guests<H> {
         if to % PAGE != 0 || from % PAGE != 0 || to >= memory.len() || from >= memory.len() {
             return false;
         }
-        if owners.of(to) != Owner::Kernel {
+        if owners.of(to) != Owner::Kernel || !owners.ready(to) {
             return false;
         }
         let Some(its) = self.space(space) else {
@@ -1642,6 +1642,14 @@ impl<H: Host> Spaces for Guests<H> {
         self.owners.get()
     }
 
+    fn free_owners(&self, at: u64, len: u64) {
+        if let Some(owners) = self.owners.get() {
+            // Whoever else of this process looks at an entry holds it.
+            let _moving = self.moving();
+            owners.let_go(at, len);
+        }
+    }
+
     fn bring(&self, at: u64, thread: Option<u64>) {
         if let Some(owners) = self.owners.get() {
             let _moving = self.moving();
@@ -1757,7 +1765,7 @@ impl<H: Host> Spaces for Guests<H> {
             return false;
         }
         let _moving = self.moving();
-        if owners.of(at) != Owner::Kernel || self.reachable(space).is_none() {
+        if owners.of(at) != Owner::Kernel || self.reachable(space).is_none() || !owners.ready(at) {
             return false;
         }
         let Some(its) = self.space(space) else {

@@ -4,7 +4,8 @@
  * to the host: the host takes their memory, no walk of memory is let into them, who looks at them
  * all the same finds no page it can use, and an allocation then finds records that say the pages
  * are new, whatever the host left in them. The tables the kernel makes once for all its memory do
- * not grow with it past a few MiB.
+ * not grow with it past a few MiB. The entries of who has a page, which the host keeps, come with
+ * the first page of a process and go with the free block.
  *
  * While every processor takes and frees blocks of every size and type, the records of each block
  * of the largest size are all there, unless it is one free block, and a free block can be taken off
@@ -24,6 +25,7 @@
 #include <linux/string.h>
 
 #include <asm/host.h>
+#include <asm/own.h>
 #include <asm/records.h>
 
 #include "../../../mm/internal.h"
@@ -174,6 +176,26 @@ static unsigned long __init use_at_once(void)
 	return missing;
 }
 
+/* No program has run yet, however much memory there is. */
+#define MOST_OWNERS	4
+
+/* Whether the entries of `page`, a block of 2^`order` pages, come and go as they should. */
+static bool __init owners_come_and_go(struct page *page, unsigned int order)
+{
+	unsigned long before = hosted_owners_there(), with;
+
+	/* A host that keeps every page in the kernel's memory has no entries. */
+	if (!hosted_host->page_owners)
+		return !before;
+	if (!hosted_host->page_owners_ready(page_to_phys(page)))
+		return false;
+	with = hosted_owners_there();
+	hosted_owners_give_back(page, order);
+	pr_info("hosted_memory: %lu parts of owners, %lu with a page of a process, %lu after\n",
+		before, with, hosted_owners_there());
+	return before <= MOST_OWNERS && with == before + 1 && hosted_owners_there() == before;
+}
+
 static int __init records_test(void)
 {
 	unsigned int order = MAX_PAGE_ORDER;
@@ -225,6 +247,8 @@ static int __init records_test(void)
 		    page[i].flags.f || page[i].mapping)
 			wrong++;
 	if (wrong)
+		failed = true;
+	if (!owners_come_and_go(page, order))
 		failed = true;
 	__free_pages(page, order);
 	/* Most of the memory was never used, and a walk is kept from its records. */
