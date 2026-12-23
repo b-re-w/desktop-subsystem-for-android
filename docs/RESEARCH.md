@@ -7186,6 +7186,12 @@ B10은 macOS(Apple silicon)에서 커널을 커널 프로세스로, Android 프�
 - 게스트 프로세스의 개인 쪽은 그 프로세스가 `MAP_MEM_LEDGER_TAGGED`로 만든 항목이라 그 프로세스의 것으로 잡힌다. 커널 프로세스도 같은 항목을 매핑해, Windows의 `ReadProcessMemory`처럼 그 쪽을 바로 읽고 쓴다(작업 포트는 옮길 수 없어 쓰지 않는다). 쪽을 버릴 때는 풀과 같이 0을 만들고 돌려준다.
 - 항목의 포트는 프로세스를 시작할 때 넘긴다. 커널 프로세스가 받는 포트를 자식의 bootstrap 특수 포트로 두고(`posix_spawnattr_setspecialport_np`), 자식이 그리로 자기의 받는 포트와 개인 쪽의 항목을 보내면 커널 프로세스가 풀의 항목과 진짜 bootstrap 포트를 돌려준다. 채널과 멈춤 선은 지금처럼 POSIX 공유 메모리의 파일 설명자다.
 
+**바로잡음 (2026-12-23).** 위의 돌려주기는 사실과 달랐다. XNU `xnu-12377.1.9`와 `xnu-11417.101.15`의 소스에서 다시 확인했다.
+
+- `MADV_FREE_REUSABLE`은 풀과 개인 쪽에 아무 일도 하지 않고 성공을 돌려준다. 주인이 정해진 객체(`vo_ledger_tag`)를 매핑하면 `vm_map_enter`가 `use_pmap`을 끄고, `vm_map_reusable_pages`는 `use_pmap`이 꺼진 항목을 건너뛴다(`kill_pages = -1`). 쪽은 0이 쓰인 더러운 쪽으로 발자국에 남았다. 그래서 `MADV_FREE`로 바꿨다. 이것은 `use_pmap`을 보지 않고 쪽을 깨끗하게 만들어 비활성 줄로 옮긴다. 호스트는 메모리가 모자랄 때 어디에도 쓰지 않고 가져간다. 그때까지는 메모리와 발자국에 남는다.
+- XNU는 익명 객체의 일부 쪽을 사용자 프로그램의 부탁으로 바로 놓아 주지 않는다. `vm_object_range_op`(`UPL_ROP_DUMP`)는 커널 안에서만 부를 수 있고, `MADV_PAGEOUT`은 배포판에서 `ENOTSUP`이다. 바로 놓이는 것은 객체의 마지막 매핑이 없어질 때와, purgeable 객체를 통째로 비울 때(`vm_object_purge`)뿐이다.
+- 커널의 쪽 기록이 쓰는 창의 메모리는 그래서 호스트 쪽마다 따로 매핑한다(`mach::own_page`). 돌려줄 때 그 쪽을 새 매핑으로 바꾸면 옛 객체가 없어지고 메모리가 그 자리에서 놓인다. `mincore`로 확인하는 시험이 있다(`window_given_back.rs`).
+
 **결정 4. CI.** macOS 러너에는 Hypervisor.framework가 없으므로 격리 칸이 필요한 시험은 지금의 격리 칸 시험처럼 `Compartment::available()`로 건너뛰고, 그 밖(풀, 창, 채널, 시계, 커널 프로세스의 시작까지)은 macOS 작업에서 돈다. 격리 칸 안에서 앱 코드가 도는 것은 CI가 확인하지 못하고, Apple silicon Mac에서 손으로 확인해야 한다.
 
 **남은 일.** 위의 어느 것도 Mac에서 재지 않았다. 결정 2의 고침과 그 위의 macOS 호스트 코드가 남았다. `/proc/vmallocinfo`로 16 KiB 반올림의 비용, 풀 쪽 사본의 낭비, vkms와 압축 EROFS가 실제로 닿는지를 Mac에서 Android 16과 17 이미지로 확인해 이 항목에 더한다. 4 KiB로 정렬된 앱이 backcompat 모드에서 얼마나 도는지는 Android 16과 17 이미지로 재어 이 항목에 더한다.
