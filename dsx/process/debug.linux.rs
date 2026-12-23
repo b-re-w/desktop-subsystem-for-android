@@ -11,10 +11,12 @@
 //! Ubuntu refuse it to programs without privilege (`kernel.perf_event_paranoid`).
 //!
 //! Inside the host's container no program may trace. The program that started the container does
-//! it there ([`ask`]), for threads of the container alone.
+//! it there ([`ask`]), for the threads of the container's guest processes alone ([`inside`]).
 
 use dsx_kernel::spaces::DEBUG_WORDS;
-use std::io::{Error, Result};
+use std::ffi::CStr;
+use std::io::{Error, Result, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
 #[cfg(target_arch = "aarch64")]
 #[path = "debug.linuxArm64.rs"]
@@ -32,6 +34,7 @@ pub(crate) type Words = [u64; DEBUG_WORDS];
 #[derive(Clone, Copy)]
 pub(crate) enum Ask {
     /// How many breakpoints and watchpoints a thread may have: the second in the upper 32 bits.
+    /// It is of no thread: whoever answers looks at a process it makes for that.
     Count,
     /// Which breakpoint the thread met last, as the processor's DR6 says it.
     Status,
@@ -48,23 +51,25 @@ impl Ask {
     fn question(&self, thread: u32) -> ([u8; QUESTION_MOST], usize) {
         let mut question = [0; QUESTION_MOST];
         question[0] = dsx_kernel::pressure::DEBUG;
-        question[2..6].copy_from_slice(&thread.to_le_bytes());
         match self {
-            Ask::Count => question[1] = 0,
+            Ask::Count => return (question, 6),
             Ask::Status => question[1] = 1,
             Ask::Set(words) => {
                 question[1] = 2;
                 for (place, word) in question[6..].chunks_exact_mut(8).zip(words) {
                     place.copy_from_slice(&word.to_le_bytes());
                 }
+                question[2..6].copy_from_slice(&thread.to_le_bytes());
                 return (question, QUESTION_MOST);
             }
         }
+        question[2..6].copy_from_slice(&thread.to_le_bytes());
         (question, 6)
     }
 
-    /// The thread and what is asked of it, of a question [`Ask::question`] made. `None` for bytes
-    /// that are none.
+    /// The thread and what is asked of it, of a question [`Ask::question`] made; a thread is named
+    /// wherever one is meant, and only there. `None` for bytes that are no such question: nothing
+    /// but these three can be asked.
     pub(crate) fn of(question: &[u8]) -> Option<(u32, Self)> {
         let thread = u32::from_le_bytes(question.get(2..6)?.try_into().ok()?);
         let ask = match (question[1], question.len()) {
@@ -79,7 +84,7 @@ impl Ask {
             }
             _ => return None,
         };
-        (thread != 0).then_some((thread, ask))
+        ((thread == 0) == matches!(ask, Ask::Count)).then_some((thread, ask))
     }
 }
 
@@ -88,21 +93,18 @@ pub(crate) fn ask(thread: u32, ask: &Ask) -> Result<u64> {
     let (question, len) = ask.question(thread);
     match dsx_kernel::pressure::ask_starter(&question[..len]) {
         Some(answer) => answer,
-        None => stopped(thread, ask),
+        // The thread is of a process this one started.
+        None => stopped(thread, ask, || Ok(())),
     }
 }
 
 /// How many breakpoints and watchpoints the host gives a guest's thread: none where it lets
 /// nobody trace a program (`kernel.yama.ptrace_scope` of 3, or a security module).
 pub(crate) fn count() -> (u8, u8) {
-    // Outside a container the thread is one of a process made for this, which this one may trace
-    // as it may a guest's. Inside, the program that started it looks at the asking thread.
-    // SAFETY: plain call.
-    let own = unsafe { libc::gettid() } as u32;
-    let (question, len) = Ask::Count.question(own);
+    let (question, len) = Ask::Count.question(0);
     let counts = match dsx_kernel::pressure::ask_starter(&question[..len]) {
         Some(answer) => answer,
-        None => of_a_child(&Ask::Count),
+        None => counted(),
     };
     match counts {
         Ok(counts) => (
@@ -116,19 +118,23 @@ pub(crate) fn count() -> (u8, u8) {
     }
 }
 
-/// Asks `ask` of a process made for it, which ends with this.
-fn of_a_child(ask: &Ask) -> Result<u64> {
-    // SAFETY: the child only waits, for the signal that ends it.
+/// The answer to [`Ask::Count`], of a process made for it, which ends with this: this process may
+/// trace it as it may a guest's.
+pub(crate) fn counted() -> Result<u64> {
+    // SAFETY: the child only waits, for the signal that ends it or its parent's end.
     let child = unsafe { libc::fork() };
     match child {
         -1 => return Err(Error::last_os_error()),
-        0 => loop {
-            // SAFETY: plain call; nothing else runs in the child.
-            unsafe { libc::pause() };
+        // SAFETY: plain calls; nothing else runs in the child.
+        0 => unsafe {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
+            loop {
+                libc::pause();
+            }
         },
         _ => {}
     }
-    let answer = stopped(child as u32, ask);
+    let answer = stopped(child as u32, &Ask::Count, || Ok(()));
     let mut status = 0;
     // SAFETY: the child is this function's own, and no longer traced.
     unsafe {
@@ -157,17 +163,122 @@ fn trace(request: libc::c_uint, thread: u32, address: usize, data: usize) -> Res
     Ok(())
 }
 
-/// Stops `thread`, asks `ask` of it and lets it go on as it was. Only plain calls: it runs in a
+/// Stops `thread`, asks `ask` of it and lets it go on as it was. `is_it` looks at the thread once
+/// it cannot go any more, and nothing is done to one it refuses. Only plain calls: it runs in a
 /// child of fork too.
-pub(crate) fn stopped(thread: u32, ask: &Ask) -> Result<u64> {
+fn stopped(thread: u32, ask: &Ask, is_it: impl FnOnce() -> Result<()>) -> Result<u64> {
     trace(libc::PTRACE_SEIZE as _, thread, 0, 0)?;
-    let answer = trace(libc::PTRACE_INTERRUPT as _, thread, 0, 0)
+    let answer = is_it()
+        .and_then(|()| trace(libc::PTRACE_INTERRUPT as _, thread, 0, 0))
         .and_then(|()| wait_stopped(thread))
         .and_then(|()| cpu::asked(thread, ask));
     match trace(libc::PTRACE_DETACH as _, thread, 0, 0) {
         Ok(()) => answer,
         Err(why) => answer.and(Err(why)),
     }
+}
+
+/// Asks `ask` of the thread `thread` of a guest process of this container, in a process of the
+/// program that started it which joined the container's namespaces: numbers are the container's.
+///
+/// The number comes from inside the container, so it is taken for nothing: the host's kernel says
+/// what the thread is ([`Folder::is_a_guests`]), before it is traced and once more while it is, as
+/// a number may have gone to another thread in between. Only plain calls: it runs in a child of
+/// fork.
+pub(crate) fn inside(thread: u32, ask: &Ask) -> Result<u64> {
+    /// The kernel's process: the first of the container's PID namespace.
+    const KERNEL: u32 = 1;
+    let folder = Folder::of(thread)?;
+    let is_it = || folder.is_a_guests(KERNEL, crate::kernel::GUEST_PROGRAM.as_bytes());
+    is_it()?;
+    stopped(thread, ask, is_it)
+}
+
+/// A thread's folder in `/proc`, which stays that thread's: once the thread is gone, nothing can
+/// be read there, whoever has its number.
+struct Folder(OwnedFd);
+
+impl Folder {
+    fn of(thread: u32) -> Result<Self> {
+        let mut path = [0u8; 24];
+        let _ = write!(&mut path[..], "/proc/{thread}");
+        let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC;
+        // SAFETY: the path ends in a zero byte, as the number has ten digits at most.
+        let fd = unsafe { libc::open(path.as_ptr().cast(), flags) };
+        if fd < 0 {
+            return Err(Error::last_os_error());
+        }
+        // SAFETY: made just now, and this value's own.
+        Ok(Self(unsafe { OwnedFd::from_raw_fd(fd) }))
+    }
+
+    /// Whether the thread is one of a guest process of the kernel whose process is `kernel`: of a
+    /// process that one started, never of its own, and one that runs the program `name` beside the
+    /// kernel's. Anything else is refused.
+    fn is_a_guests(&self, kernel: u32, name: &[u8]) -> Result<()> {
+        let mut text = [0u8; 4096];
+        let status = read_at(self.0.as_raw_fd(), c"status", &mut text)?;
+        let process = number(status, b"Tgid:");
+        let parent = number(status, b"PPid:");
+        let mut runs = [0u8; libc::PATH_MAX as usize];
+        let runs = link_at(self.0.as_raw_fd(), c"exe", &mut runs)?;
+        let mut kernels = [0u8; libc::PATH_MAX as usize];
+        let kernels = link_at(Self::of(kernel)?.0.as_raw_fd(), c"exe", &mut kernels)?;
+        if process.is_none_or(|it| it == kernel)
+            || parent != Some(kernel)
+            || !runs_beside(runs, kernels, name)
+        {
+            return Err(Error::from_raw_os_error(libc::EPERM));
+        }
+        Ok(())
+    }
+}
+
+/// Whether `runs`, a process's program as its `exe` names it, is the program `name` in the folder
+/// of the program `other`. One replaced while it runs, as an update does, has a word after its name.
+fn runs_beside(runs: &[u8], other: &[u8], name: &[u8]) -> bool {
+    let Some(folder) = other.iter().rposition(|&byte| byte == b'/') else {
+        return false;
+    };
+    runs.strip_prefix(&other[..=folder])
+        .and_then(|rest| rest.strip_prefix(name))
+        .is_some_and(|rest| rest.is_empty() || rest == b" (deleted)")
+}
+
+/// The number of the line `name` of a thread's `status`.
+fn number(status: &[u8], name: &[u8]) -> Option<u32> {
+    let line = status
+        .split(|&byte| byte == b'\n')
+        .find_map(|line| line.strip_prefix(name))?;
+    std::str::from_utf8(line).ok()?.trim().parse().ok()
+}
+
+/// The start of the file `name` of `folder`, as much as `into` has room for.
+fn read_at<'a>(folder: RawFd, name: &CStr, into: &'a mut [u8]) -> Result<&'a [u8]> {
+    // SAFETY: a name that ends in its zero byte.
+    let fd = unsafe { libc::openat(folder, name.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: made just now, and this function's own.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    // SAFETY: room of the size given.
+    let got = unsafe { libc::read(fd.as_raw_fd(), into.as_mut_ptr().cast(), into.len()) };
+    if got < 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok(&into[..got as usize])
+}
+
+/// Where the link `name` of `folder` leads.
+fn link_at<'a>(folder: RawFd, name: &CStr, into: &'a mut [u8]) -> Result<&'a [u8]> {
+    // SAFETY: a name that ends in its zero byte, and room of the size given.
+    let got =
+        unsafe { libc::readlinkat(folder, name.as_ptr(), into.as_mut_ptr().cast(), into.len()) };
+    if got < 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok(&into[..got as usize])
 }
 
 /// Waits until `thread` stands where it was interrupted. A signal that reaches it before that is
@@ -206,15 +317,75 @@ mod tests {
         let (question, len) = Ask::Set(words).question(77);
         let read = Ask::of(&question[..len]);
         assert!(matches!(read, Some((77, Ask::Set(read))) if read == words));
+        // The count is of no thread, whichever is named.
         let (question, len) = Ask::Count.question(5);
-        assert!(matches!(Ask::of(&question[..len]), Some((5, Ask::Count))));
+        assert!(matches!(Ask::of(&question[..len]), Some((0, Ask::Count))));
         let (question, len) = Ask::Status.question(5);
         assert!(matches!(Ask::of(&question[..len]), Some((5, Ask::Status))));
-        // Cut short, longer, of no thread, and of another kind.
+        // Cut short, longer, of a thread that is not meant or missing, and of another kind.
         assert!(Ask::of(&question[..5]).is_none());
         assert!(Ask::of(&[question.as_slice(), &[0]].concat()).is_none());
-        assert!(Ask::of(&[3, 0, 0, 0, 0, 0]).is_none());
+        assert!(Ask::of(&[3, 0, 1, 0, 0, 0]).is_none());
+        assert!(Ask::of(&[3, 1, 0, 0, 0, 0]).is_none());
+        assert!(Ask::of(&[3, 3, 1, 0, 0, 0]).is_none());
         assert!(Ask::of(&[3, 9, 1, 0, 0, 0]).is_none());
+    }
+
+    #[test]
+    fn fr49_only_a_thread_of_a_guest_process_is_traced_for_the_guests_kernel() {
+        let refused = |thread: u32, kernel: u32, name: &[u8]| {
+            let is_it = Folder::of(thread).and_then(|it| it.is_a_guests(kernel, name));
+            is_it.err().map(|why| why.raw_os_error())
+        };
+        // This test is the kernel's process here, and its child runs the same program, so that is
+        // the one beside it.
+        let own = std::process::id();
+        let program = std::env::current_exe().unwrap();
+        let name = program.file_name().unwrap().as_encoded_bytes();
+        // SAFETY: the child only waits, for the signal that ends it or its parent's end.
+        let child = unsafe { libc::fork() };
+        assert!(child >= 0);
+        if child == 0 {
+            // SAFETY: plain calls; nothing else runs in the child.
+            unsafe {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
+                loop {
+                    libc::pause();
+                }
+            }
+        }
+        let child = child as u32;
+        let a_guests = refused(child, own, name);
+        let another_program = refused(child, own, b"another");
+        let another_kernels = refused(child, child, name);
+        let folder = Folder::of(child).unwrap();
+        // SAFETY: the child is this test's own.
+        unsafe {
+            libc::kill(child as i32, libc::SIGKILL);
+            libc::waitpid(child as i32, std::ptr::null_mut(), 0);
+        }
+        assert_eq!(a_guests, None);
+        assert_eq!(another_program, Some(Some(libc::EPERM)));
+        assert_eq!(another_kernels, Some(Some(libc::EPERM)));
+        // Its number may be another's now, and its folder is still its own.
+        assert!(folder.is_a_guests(own, name).is_err());
+        // The kernel's own process, by its first thread and by another.
+        // SAFETY: plain call.
+        let thread = unsafe { libc::gettid() } as u32;
+        assert_eq!(refused(own, own, name), Some(Some(libc::EPERM)));
+        assert_eq!(refused(thread, own, name), Some(Some(libc::EPERM)));
+    }
+
+    #[test]
+    fn fr49_a_guest_process_runs_the_program_beside_the_kernels() {
+        let kernel = b"/opt/dsa/dsx-process-kernel";
+        let beside = |runs: &[u8]| runs_beside(runs, kernel, b"dsx-process-host");
+        assert!(beside(b"/opt/dsa/dsx-process-host"));
+        assert!(beside(b"/opt/dsa/dsx-process-host (deleted)"));
+        assert!(!beside(b"/opt/dsa/dsx-process-kernel"));
+        assert!(!beside(b"/opt/dsa/dsx-process-hosts"));
+        assert!(!beside(b"/tmp/dsx-process-host"));
+        assert!(!beside(b"dsx-process-host"));
     }
 
     /// What the watched child writes, and where its handler counts and says what it met.
@@ -255,7 +426,7 @@ mod tests {
         }
         // The other word is not watched, and the wait on the pipe goes on through the stop.
         let words = cpu::watch(WATCHED[0].as_ptr() as u64);
-        stopped(child as u32, &Ask::Set(words)).expect("the registers were not taken");
+        stopped(child as u32, &Ask::Set(words), || Ok(())).expect("the registers were not taken");
         let mut status = 0;
         // SAFETY: the pipe and the child are this test's own.
         unsafe {

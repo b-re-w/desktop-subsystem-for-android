@@ -19,8 +19,7 @@ use std::ffi::OsString;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::path::Path;
 
-/// The program of a guest process, beside this one.
-pub const GUEST_PROGRAM: &str = "dsx-process-host";
+pub use dsx_process::kernel::GUEST_PROGRAM;
 
 /// The options that name what the devices show.
 pub const NAME_OPTIONS: &[&str] = &[

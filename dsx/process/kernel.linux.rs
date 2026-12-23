@@ -35,6 +35,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
+/// The program of a guest process, beside the kernel's own.
+pub const GUEST_PROGRAM: &str = "dsx-process-host";
+
 /// The descriptors the host process starts with, past its input, output and error.
 ///
 /// Its own program, which it maps again into the host's pages of the process.

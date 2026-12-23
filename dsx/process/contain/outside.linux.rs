@@ -19,7 +19,9 @@
 //!   is root.
 //! - **A thread's debug registers.** No program inside may trace another, so the guest's kernel has
 //!   no way to give a guest thread a debugger's breakpoints. A process of this program's that joins
-//!   the container's user and PID namespaces may, and reaches the container's threads alone.
+//!   the container's namespaces may, and does it for the threads of its guest processes alone. The
+//!   three questions of `debug.linux.rs` are all that can be asked: how many registers the host
+//!   gives, which breakpoint was met, and to set the registers or clear them.
 //! - **The desktop's proxy settings.** The desktop keeps them in the user's home or in dconf's
 //!   database, which the container does not hold. This program follows them and keeps them in a
 //!   file of a folder the container is shown, read only, which the guest's processes read for
@@ -303,6 +305,7 @@ fn serve_pressure(opener: OwnedFd, process: OwnedFd, group: Option<PathBuf>) -> 
         .transpose()
         .map_err(|_| Error::from_raw_os_error(libc::EINVAL))?;
     let host = CString::new(HOST_PRESSURE).map_err(|_| Error::from_raw_os_error(libc::EINVAL))?;
+    let numbers = numbers(&process)?;
     hear(opener, move |fd: RawFd| {
         loop {
             let (got, question, given) = asked(fd);
@@ -323,7 +326,8 @@ fn serve_pressure(opener: OwnedFd, process: OwnedFd, group: Option<PathBuf>) -> 
             drop(given);
             if which == dsx_kernel::pressure::DEBUG {
                 let done = match Ask::of(&question[..got as usize]) {
-                    Some((thread, ask)) => debug(fd, process.as_raw_fd(), thread, &ask),
+                    Some((_, Ask::Count)) => crate::debug::counted().and_then(|it| answer(fd, it)),
+                    Some((thread, ask)) => debug(fd, &process, &numbers, thread, &ask),
                     None => Err(Error::from_raw_os_error(libc::EINVAL)),
                 };
                 if let Err(why) = done {
@@ -382,9 +386,64 @@ fn asked(socket: RawFd) -> (isize, [u8; QUESTION_MOST], Option<OwnedFd>) {
     (got, question, given)
 }
 
+/// The PID namespace of the container whose first process is `process`: the one of the processes
+/// that one starts. A process of its own that makes the namespaces is in none of them itself but
+/// the host's, so joining what it is in would give a number from the container the host's meaning.
+fn numbers(process: &OwnedFd) -> Result<OwnedFd> {
+    let gone = || Error::from_raw_os_error(libc::ESRCH);
+    let about = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", process.as_raw_fd()))?;
+    let id: u32 = about
+        .lines()
+        .find_map(|line| line.strip_prefix("Pid:")?.trim().parse().ok())
+        .ok_or_else(gone)?;
+    let of_children = std::fs::File::open(format!("/proc/{id}/ns/pid_for_children"))?;
+    // Still the same process, so the number was not another's when the file was opened.
+    // SAFETY: a descriptor of a process, and no signal: the call only answers.
+    let there = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            process.as_raw_fd(),
+            0,
+            std::ptr::null::<libc::siginfo_t>(),
+            0,
+        )
+    };
+    if there != 0 {
+        return Err(gone());
+    }
+    Ok(of_children.into())
+}
+
+/// Answers a question of a thread's registers over `socket` with `number`.
+fn answer(socket: RawFd, number: u64) -> Result<()> {
+    let mut bytes = [0u8; 12];
+    bytes[4..].copy_from_slice(&number.to_ne_bytes());
+    // SAFETY: the bytes are this frame's own.
+    let sent = unsafe {
+        libc::send(
+            socket,
+            bytes.as_ptr().cast(),
+            bytes.len(),
+            libc::MSG_NOSIGNAL,
+        )
+    };
+    if sent < 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Asks `ask` of the container's thread `thread`, as the container numbers it, and answers over
-/// `socket`: in a process made for it, whose own child is in the container's PID namespace.
-fn debug(socket: RawFd, pidfd: RawFd, thread: u32, ask: &Ask) -> Result<()> {
+/// `socket`: in a process made for it, whose own child is in the container's PID namespace
+/// `numbers`, sees its `/proc`, and takes nothing but a thread of one of its guest processes
+/// ([`crate::debug::inside`]).
+fn debug(
+    socket: RawFd,
+    process: &OwnedFd,
+    numbers: &OwnedFd,
+    thread: u32,
+    ask: &Ask,
+) -> Result<()> {
     // SAFETY: the child runs only the plain calls below on what was made before, and ends.
     let pid = unsafe { libc::fork() };
     if pid < 0 {
@@ -397,7 +456,11 @@ fn debug(socket: RawFd, pidfd: RawFd, thread: u32, ask: &Ask) -> Result<()> {
     // with 0 only once the answer is given.
     unsafe {
         let errno = || *libc::__errno_location();
-        if libc::setns(pidfd, libc::CLONE_NEWUSER | libc::CLONE_NEWPID) != 0 {
+        // A copy of this program's memory among the container's processes: none may look into it.
+        if libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) != 0
+            || libc::setns(process.as_raw_fd(), libc::CLONE_NEWUSER | libc::CLONE_NEWNS) != 0
+            || libc::setns(numbers.as_raw_fd(), libc::CLONE_NEWPID) != 0
+        {
             libc::_exit(errno());
         }
         let inside = libc::fork();
@@ -410,19 +473,11 @@ fn debug(socket: RawFd, pidfd: RawFd, thread: u32, ask: &Ask) -> Result<()> {
                 Err(why) => why.raw_os_error().unwrap_or(libc::EIO),
             });
         }
-        let answer = match crate::debug::stopped(thread, ask) {
-            Ok(answer) => answer,
-            Err(why) => libc::_exit(why.raw_os_error().unwrap_or(libc::EIO)),
-        };
-        let mut bytes = [0u8; 12];
-        bytes[4..].copy_from_slice(&answer.to_ne_bytes());
-        let sent = libc::send(
-            socket,
-            bytes.as_ptr().cast(),
-            bytes.len(),
-            libc::MSG_NOSIGNAL,
-        );
-        libc::_exit(if sent < 0 { errno() } else { 0 })
+        let done = crate::debug::inside(thread, ask).and_then(|it| answer(socket, it));
+        libc::_exit(match done {
+            Ok(()) => 0,
+            Err(why) => why.raw_os_error().unwrap_or(libc::EIO),
+        })
     }
 }
 
@@ -582,6 +637,78 @@ mod tests {
             unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) }
         };
         assert!(!peer_is_root(reading.as_raw_fd()));
+    }
+
+    /// The namespace a descriptor or a path under `/proc` is of.
+    fn namespace(path: &str) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).unwrap().ino()
+    }
+
+    #[test]
+    fn fr49_a_threads_number_is_read_in_the_containers_own_pid_namespace() {
+        // A process that makes the namespaces and stays out of the PID namespace, as a container's
+        // first process does, with the first process of that one.
+        let mut told = [0; 2];
+        // SAFETY: `told` has room for both ends.
+        assert_eq!(
+            unsafe { libc::pipe2(told.as_mut_ptr(), libc::O_CLOEXEC) },
+            0
+        );
+        // SAFETY: the child makes plain calls alone, and ends with this test's process or its signal.
+        let first = unsafe { libc::fork() };
+        assert!(first >= 0);
+        if first == 0 {
+            // SAFETY: as above.
+            unsafe {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
+                let mut made = libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWPID) == 0;
+                if made {
+                    let program = libc::fork();
+                    if program == 0 {
+                        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
+                        loop {
+                            libc::pause();
+                        }
+                    }
+                    made = program > 0;
+                }
+                libc::write(told[1], [made as u8].as_ptr().cast(), 1);
+                loop {
+                    libc::pause();
+                }
+            }
+        }
+        let mut made = 0u8;
+        // SAFETY: room for the byte asked for, and a process of this test's.
+        let pidfd = unsafe {
+            assert_eq!(
+                libc::read(told[0], std::ptr::from_mut(&mut made).cast(), 1),
+                1
+            );
+            libc::syscall(libc::SYS_pidfd_open, first, 0) as RawFd
+        };
+        assert!(pidfd >= 0);
+        // SAFETY: made just now, and this test's own.
+        let process = unsafe { OwnedFd::from_raw_fd(pidfd) };
+        let numbers = numbers(&process);
+        let seen = numbers.map(|it| namespace(&format!("/proc/self/fd/{}", it.as_raw_fd())));
+        // SAFETY: the process and the pipe are this test's own.
+        unsafe {
+            libc::kill(first, libc::SIGKILL);
+            libc::waitpid(first, std::ptr::null_mut(), 0);
+            libc::close(told[0]);
+            libc::close(told[1]);
+        }
+        let own = namespace("/proc/self/ns/pid");
+        if made == 1 {
+            assert_ne!(seen.unwrap(), own, "the host's namespace would be joined");
+        } else {
+            eprintln!("not run: this host lets no program make a user namespace");
+            assert_eq!(seen.unwrap(), own);
+        }
+        // Gone, it has none.
+        assert!(super::numbers(&process).is_err());
     }
 
     #[test]
