@@ -634,6 +634,7 @@ pub mod device;
 pub mod game_controls;
 pub mod logs;
 pub mod shell;
+pub mod version_move;
 
 /// What to ask the service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
