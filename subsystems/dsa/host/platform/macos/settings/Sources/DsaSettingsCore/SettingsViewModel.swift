@@ -36,8 +36,6 @@ public final class SettingsViewModel: ObservableObject {
     @Published public private(set) var isFetchingGoogleArm = false
     /// Whether the last reset finished, so the page can say the data is gone.
     @Published public private(set) var resetDone = false
-    /// The network as last read from `dsa network`; nil until a refresh, then the settings'.
-    @Published private var readNetwork: NetworkInfo?
     /// Whether the app runs as an administrator (root). The settings that apply to every
     /// user are taken only from one; the pages offer to change them as an administrator.
     @Published public var isAdministrator = false
@@ -431,56 +429,35 @@ public final class SettingsViewModel: ObservableObject {
 
     // MARK: Network
 
-    /// The network as last read: from `dsa network` after a refresh, else with the settings.
-    public var network: NetworkInfo? { readNetwork ?? settings?.network }
-
     /// Whether Android joins this computer's network as a device of its own. Off by default.
     public var advancedNetworking: Bool { settings?.advancedNetworking ?? false }
 
-    public var networkModeText: String {
-        switch network?.mode ?? .unknown {
-        case .nat: return text.get("Network_ModeNat")
-        case .advanced: return text.get("Network_ModeAdvanced")
+    /// What connects this Mac, or why there is nothing to say.
+    public var networkConnectionText: String {
+        switch settings?.network?.connection ?? .unknown {
+        case .wired: return text.get("Network_ConnectionWired")
+        case .wifi: return text.get("Network_ConnectionWifi")
+        case .cellular: return text.get("Network_ConnectionCellular")
+        case .none: return text.get("Network_ConnectionNone")
         case .off: return text.get("Network_ModeOff")
-        case .unknown: return text.get("Network_ModeUnknown")
+        case .unknown: return loaded ? text.get("Network_ModeUnknown") : ""
         }
     }
 
-    /// Whether Android has a network whose addresses the page can show.
-    public var hasNetworkDetails: Bool { network?.mode == .nat || network?.mode == .advanced }
-
-    private func joinOrNone(_ items: [String]?) -> String {
-        guard let items, !items.isEmpty else {
-            return text.get("Network_None")
-        }
-        return items.joined(separator: ", ")
+    /// Whether the service told a network, so its DNS servers and ports are shown.
+    public var hasNetworkDetails: Bool {
+        let connection = settings?.network?.connection ?? .unknown
+        return connection != .unknown && connection != .off
     }
 
-    public var networkAddresses: String { joinOrNone(network?.addresses) }
-    /// Who answers Android's DNS queries: this Mac's resolver, or, when that does not answer,
-    /// the network's DNS servers. A service that does not say shows the servers.
-    public var networkDns: String {
-        switch network?.dnsResolver ?? .unknown {
-        case .host: return text.get("Network_DnsHost")
-        case .network: return text.format("Network_DnsFallback", joinOrNone(network?.dnsServers))
-        case .unknown: return joinOrNone(network?.dnsServers)
-        }
+    private func joinOrNone(_ items: [String]) -> String {
+        items.isEmpty ? text.get("Network_None") : items.joined(separator: ", ")
     }
-    public var networkGateway: String {
-        let gateway = network?.gateway ?? ""
-        return gateway.isEmpty ? text.get("Network_None") : gateway
-    }
-    public var networkProblem: String { network?.problem ?? "" }
-    public var hasNetworkProblem: Bool { !(network?.problem ?? "").isEmpty }
 
-    /// Whether the switch differs from the network Android has now, which changes only when
-    /// Android starts again. A problem explains a difference of its own.
-    public var networkRestartNeeded: Bool {
-        guard let network, network.mode == .nat || network.mode == .advanced, network.problem == nil else {
-            return false
-        }
-        return advancedNetworking != (network.mode == .advanced)
-    }
+    /// The DNS servers this Mac asks, which answer Android's apps too.
+    public var networkDns: String { joinOrNone(settings?.network?.dnsServers ?? []) }
+    /// The ports Android's apps listen on.
+    public var networkPorts: String { joinOrNone((settings?.network?.listeningPorts ?? []).map(String.init)) }
 
     // MARK: Trusted certificates
 
@@ -731,16 +708,8 @@ public final class SettingsViewModel: ObservableObject {
         await change { try await service.setResizeTrace(on) }
     }
 
-    /// Reads Android's network again. A service that cannot say leaves what the settings
-    /// reported.
-    public func refreshNetwork() async {
-        readNetwork = try? await service.network()
-    }
-
     public func setAdvancedNetworking(_ on: Bool) async {
         if on == advancedNetworking && loaded { return }
-        // The settings answer carries the network as it stands, which the page shows next.
-        readNetwork = nil
         await change { try await service.setAdvancedNetworking(on) }
     }
 

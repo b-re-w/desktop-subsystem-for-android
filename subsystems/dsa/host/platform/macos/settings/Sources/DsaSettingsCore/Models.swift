@@ -122,45 +122,31 @@ public enum RenderGpuKind: Equatable, Sendable {
     case named
 }
 
-/// How Android reaches the network.
-public enum NetworkMode: Equatable, Sendable {
+/// What connects this Mac to the network, which is the network Android's apps use.
+public enum NetworkConnection: Equatable, Sendable {
     /// The service did not say.
     case unknown
-    /// Behind a NAT network of its own.
-    case nat
-    /// On this computer's network as a device of its own.
-    case advanced
-    /// Android is not running, so it has no network yet.
+    /// Android is not running.
     case off
+    /// Nothing connects this Mac now.
+    case none
+    case wired
+    case wifi
+    case cellular
 }
 
-/// Who answers Android's DNS queries.
-public enum DnsResolver: Equatable, Sendable {
-    /// The service did not say: Android is still starting, or the service is older.
-    case unknown
-    /// This Mac's resolver, so its hosts file, VPN and DNS filters apply.
-    case host
-    /// This Mac's resolver does not answer, so Android asks the network's DNS servers itself.
-    case network
-}
-
-/// Android's network as the service reports it.
+/// The network Android's apps are on, as the service reports it.
 public struct NetworkInfo: Equatable, Sendable {
-    public var mode: NetworkMode
-    public var addresses: [String]
+    public var connection: NetworkConnection
+    /// The DNS servers this Mac asks, which answer Android's apps too.
     public var dnsServers: [String]
-    public var gateway: String
-    public var problem: String?
-    public var dnsResolver: DnsResolver
+    /// The ports Android's apps listen on.
+    public var listeningPorts: [Int]
 
-    public init(mode: NetworkMode, addresses: [String] = [], dnsServers: [String] = [], gateway: String = "", problem: String? = nil,
-                dnsResolver: DnsResolver = .unknown) {
-        self.mode = mode
-        self.addresses = addresses
+    public init(connection: NetworkConnection, dnsServers: [String] = [], listeningPorts: [Int] = []) {
+        self.connection = connection
         self.dnsServers = dnsServers
-        self.gateway = gateway
-        self.problem = problem
-        self.dnsResolver = dnsResolver
+        self.listeningPorts = listeningPorts
     }
 }
 

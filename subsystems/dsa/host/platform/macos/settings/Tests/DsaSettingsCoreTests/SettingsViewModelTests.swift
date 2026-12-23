@@ -202,39 +202,44 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertTrue(cli.calls.contains(["settings", "set", "prerelease-updates", "off", "--json"]))
     }
 
-    func test_fr17_network_page_says_when_a_restart_applies_the_switch() async {
+    private func onNetwork(_ network: String) async -> SettingsViewModel {
         let (cli, service) = make()
-        cli.answer("settings --json", #"{"advanced_networking":true,"network":{"mode":"nat","addresses":["10.0.2.15"],"dns_servers":[],"gateway":"10.0.2.2"}}"#)
+        cli.answer("settings --json", "{\"network\":\(network)}")
         let settings = SettingsViewModel(service: service, text: KeyText())
         await settings.load()
-        XCTAssertEqual(settings.networkModeText, "Network_ModeNat")
-        XCTAssertEqual(settings.networkAddresses, "10.0.2.15")
-        XCTAssertEqual(settings.networkDns, "Network_None")
-        XCTAssertEqual(settings.networkGateway, "10.0.2.2")
-        XCTAssertTrue(settings.networkRestartNeeded)
-        cli.answer("network --json", #"{"mode":"advanced","addresses":["192.168.1.20"]}"#)
-        await settings.refreshNetwork()
-        XCTAssertFalse(settings.networkRestartNeeded)
-        XCTAssertEqual(settings.networkModeText, "Network_ModeAdvanced")
+        return settings
     }
 
-    func test_fr28_network_page_says_this_macs_resolver_answers_androids_names_and_when_it_does_not() async {
-        let (cli, service) = make()
-        cli.answer("settings --json", #"{"advanced_networking":false,"network":{"mode":"nat","addresses":["10.0.2.15"],"dns_servers":["10.0.2.3"],"gateway":"10.0.2.2","dns_resolver":"host"}}"#)
-        let settings = SettingsViewModel(service: service, text: DnsText())
-        await settings.load()
-        XCTAssertEqual(settings.network?.dnsResolver, .host)
-        XCTAssertEqual(settings.networkDns, "Network_DnsHost")
-        // The guest no longer reaches this Mac's resolver: Android asks the network's servers.
-        cli.answer("network --json", #"{"mode":"nat","addresses":["10.0.2.15"],"dns_servers":["10.0.2.3"],"gateway":"10.0.2.2","dns_resolver":"network"}"#)
-        await settings.refreshNetwork()
-        XCTAssertEqual(settings.network?.dnsResolver, .network)
-        XCTAssertEqual(settings.networkDns, "dns fallback: 10.0.2.3")
-        // A service that does not say who answers shows the servers.
-        cli.answer("network --json", #"{"mode":"nat","addresses":["10.0.2.15"],"dns_servers":["10.0.2.3"],"gateway":"10.0.2.2"}"#)
-        await settings.refreshNetwork()
-        XCTAssertEqual(settings.network?.dnsResolver, .unknown)
-        XCTAssertEqual(settings.networkDns, "10.0.2.3")
+    func test_fr28_the_network_page_shows_what_connects_this_mac() async {
+        for (connection, text) in [("ethernet", "Network_ConnectionWired"), ("wifi", "Network_ConnectionWifi"),
+                                   ("cellular", "Network_ConnectionCellular"), ("none", "Network_ConnectionNone")] {
+            let settings = await onNetwork("{\"mode\":\"host\",\"connection\":\"\(connection)\"}")
+            XCTAssertEqual(settings.networkConnectionText, text)
+            XCTAssertTrue(settings.hasNetworkDetails)
+        }
+    }
+
+    func test_fr28_the_network_page_shows_the_dns_servers() async {
+        let settings = await onNetwork(#"{"mode":"host","connection":"wifi","dns_servers":["192.168.0.1","2001:db8::53"]}"#)
+        XCTAssertEqual(settings.networkDns, "192.168.0.1, 2001:db8::53")
+        let none = await onNetwork(#"{"mode":"host","connection":"none","dns_servers":[]}"#)
+        XCTAssertEqual(none.networkDns, "Network_None")
+    }
+
+    func test_fr28_the_network_page_shows_the_ports_apps_listen_on() async {
+        let settings = await onNetwork(#"{"mode":"host","connection":"wifi","listening_ports":[8080,9090]}"#)
+        XCTAssertEqual(settings.networkPorts, "8080, 9090")
+        let none = await onNetwork(#"{"mode":"host","connection":"wifi","listening_ports":[]}"#)
+        XCTAssertEqual(none.networkPorts, "Network_None")
+    }
+
+    func test_fr28_without_a_network_the_page_says_why_and_shows_no_empty_rows() async {
+        let off = await onNetwork(#"{"mode":"off"}"#)
+        XCTAssertEqual(off.networkConnectionText, "Network_ModeOff")
+        XCTAssertFalse(off.hasNetworkDetails)
+        let old = await onNetwork("null")
+        XCTAssertEqual(old.networkConnectionText, "Network_ModeUnknown")
+        XCTAssertFalse(old.hasNetworkDetails)
     }
 
     func test_fr17_arm_translation_status_names_the_package() async {

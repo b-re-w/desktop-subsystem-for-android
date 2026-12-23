@@ -127,25 +127,21 @@ public final class DsaService {
             location: json.string("location"), sha256: json.string("sha256"), notAfter: json.int64("not_after"))
     }
 
-    /// The network as `dsa network --json` and the settings print it.
+    /// The network as the settings print it. A connection this app does not know, as a newer
+    /// service may name, is unknown.
     public static func readNetwork(_ json: Json) -> NetworkInfo {
-        let mode: NetworkMode
-        switch json.optionalString("mode") {
-        case "nat": mode = .nat
-        case "advanced": mode = .advanced
-        case "off": mode = .off
-        default: mode = .unknown
-        }
-        let problem = json.string("problem")
-        let dnsResolver: DnsResolver
-        switch json.optionalString("dns_resolver") {
-        case "host": dnsResolver = .host
-        case "network": dnsResolver = .network
-        default: dnsResolver = .unknown
+        let connection: NetworkConnection
+        switch (json.optionalString("mode"), json.optionalString("connection")) {
+        case ("off", _): connection = .off
+        case (_, "none"): connection = .none
+        case (_, "ethernet"): connection = .wired
+        case (_, "wifi"): connection = .wifi
+        case (_, "cellular"): connection = .cellular
+        default: connection = .unknown
         }
         return NetworkInfo(
-            mode: mode, addresses: json.strings("addresses"), dnsServers: json.strings("dns_servers"),
-            gateway: json.string("gateway"), problem: problem.isEmpty ? nil : problem, dnsResolver: dnsResolver)
+            connection: connection, dnsServers: json.strings("dns_servers"),
+            listeningPorts: json["listening_ports"].items.compactMap { $0.number?.intValue })
     }
 
     public func settings() async throws -> SettingsInfo { DsaService.readSettings(try await runJson(["settings"])) }
@@ -156,7 +152,6 @@ public final class DsaService {
 
     private func onOff(_ on: Bool) -> String { on ? "on" : "off" }
 
-    public func network() async throws -> NetworkInfo { DsaService.readNetwork(try await runJson(["network"])) }
     public func setAdvancedNetworking(_ on: Bool) async throws -> SettingsInfo { try await set("advanced-networking", onOff(on)) }
     /// Whether Android trusts the root certificates a user or an administrator added to this
     /// Mac. It applies at once, without restarting Android.
