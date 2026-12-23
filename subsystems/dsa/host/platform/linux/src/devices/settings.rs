@@ -23,12 +23,15 @@ use std::thread;
 
 use dsa_host_core::system_settings::{self, SystemSettings, SystemSettingsSource};
 use dsa_host_unix::socket_starts::SocketStarts;
+use dsa_host_unix::user_languages::AskedLanguages;
 use dsa_transport::{Closer, Connector, Stop};
 use zbus::blocking::Connection;
 use zbus::zvariant::{OwnedValue, Value};
 
 use super::dbus::proxy;
 use super::Log;
+use crate::secret_service::user_bus;
+use crate::users::Account;
 
 /// The build the follower names itself by.
 const BUILD: &str = "dsa-devices settings";
@@ -52,6 +55,63 @@ pub fn follow(connector: Box<dyn Connector>, socket: PathBuf, stop: Stop, log: L
         &log,
     );
 }
+
+/// The languages of `account`'s desktop session, which a start of their Android reads: the
+/// service's program run as them ([`of_session`]). An error while they are signed in to none.
+pub fn languages_of(account: Account) -> AskedLanguages {
+    AskedLanguages(Box::new(move || {
+        let (address, socket) = user_bus(account.uid);
+        if !socket.exists() {
+            return Err(format!("{} is not signed in to a session", account.name));
+        }
+        let mut command = Command::new("/proc/self/exe");
+        account.run_as(&mut command, None);
+        command.env("DBUS_SESSION_BUS_ADDRESS", address);
+        Ok(command)
+    }))
+}
+
+/// The settings of the desktop session whose bus `DBUS_SESSION_BUS_ADDRESS` names, for a process
+/// started outside it: the session's service manager says the variables its programs begin with.
+pub fn of_session() -> Result<SystemSettings, String> {
+    let settings = DesktopSettings::open();
+    let session = settings
+        .session
+        .as_ref()
+        .ok_or("the user's session bus cannot be reached")?;
+    let silent = |why| format!("the user's session does not say its variables: {why}");
+    let manager = proxy(
+        session,
+        "org.freedesktop.systemd1",
+        "/org/freedesktop/systemd1".into(),
+        "org.freedesktop.systemd1.Manager",
+    )
+    .map_err(silent)?;
+    let variables: Vec<String> = manager
+        .get_property("Environment")
+        .map_err(|why| silent(why.to_string()))?;
+    let var = |name: &str| variable(&variables, name);
+    Ok(settings.read_with(&var))
+}
+
+/// The value of `name` among `variables`, each `NAME=value`.
+fn variable(variables: &[String], name: &str) -> Option<String> {
+    variables
+        .iter()
+        .filter_map(|line| line.split_once('='))
+        .find(|(its, _)| *its == name)
+        .map(|(_, value)| value.to_owned())
+}
+
+/// The variables a program takes its locale from.
+const LOCALE_VARIABLES: [&str; 6] = [
+    "LC_ALL",
+    "LC_MESSAGES",
+    "LC_TIME",
+    "LANG",
+    "LANGUAGE",
+    "LOCPATH",
+];
 
 /// The desktop's settings, read when asked, with word of their changes.
 pub struct DesktopSettings {
@@ -370,10 +430,15 @@ fn time_zone() -> String {
         .unwrap_or_default()
 }
 
-/// What `locale` prints for `keywords`, one line each.
-fn locale_values(keywords: &[&str]) -> Vec<String> {
+/// What `locale` prints for `keywords`, one line each, in the locale the variables of `var` name.
+fn locale_values(var: &dyn Fn(&str) -> Option<String>, keywords: &[&str]) -> Vec<String> {
     Command::new("locale")
         .args(keywords)
+        .envs(
+            LOCALE_VARIABLES
+                .iter()
+                .filter_map(|name| Some((name, var(name)?))),
+        )
         .output()
         .ok()
         .filter(|o| o.status.success())
@@ -390,20 +455,21 @@ fn env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
-impl SystemSettingsSource for DesktopSettings {
-    fn read(&mut self) -> SystemSettings {
-        let locales = languages(&env);
+impl DesktopSettings {
+    /// The settings now, in the locale the session's variables name (`var` returns one).
+    fn read_with(&self, var: &dyn Fn(&str) -> Option<String>) -> SystemSettings {
+        let locales = languages(var);
         let first = locales.first().cloned().unwrap_or_default();
         let time_24_hour = match self
             .portal_read("org.gnome.desktop.interface", "clock-format")
             .and_then(|v| String::try_from(v).ok())
         {
             Some(format) => format == "24h",
-            None => locale_values(&["t_fmt"])
+            None => locale_values(var, &["t_fmt"])
                 .first()
                 .is_some_and(|f| is_24_hour_format(f)),
         };
-        let week = locale_values(&["first_weekday", "week-1stday"]);
+        let week = locale_values(var, &["first_weekday", "week-1stday"]);
         let first_day_of_week = match week.as_slice() {
             [first_weekday, date, ..] => first_weekday.parse().map_or(0, |fw| first_day(fw, date)),
             _ => 0,
@@ -438,7 +504,7 @@ impl SystemSettingsSource for DesktopSettings {
             .unwrap_or(100);
         SystemSettings {
             time_zone: time_zone(),
-            regional_format: regional_format(&env, &first),
+            regional_format: regional_format(var, &first),
             locales,
             time_24_hour,
             first_day_of_week,
@@ -447,6 +513,12 @@ impl SystemSettingsSource for DesktopSettings {
             text_scale_percent,
         }
         .checked()
+    }
+}
+
+impl SystemSettingsSource for DesktopSettings {
+    fn read(&mut self) -> SystemSettings {
+        self.read_with(&env)
     }
 
     /// Waits, with no time limit, for the portal's change signal, a change of
@@ -581,6 +653,25 @@ mod tests {
         // LANGUAGE does not count under the C locale.
         let var = vars(&[("LANGUAGE", "fr"), ("LANG", "C")]);
         assert!(languages(&var).is_empty());
+    }
+
+    #[test]
+    fn fr30_a_start_reads_the_languages_from_the_sessions_variables() {
+        let session = [
+            "LANG=ko_KR.UTF-8",
+            "LANGUAGE=ko:en_US",
+            "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus",
+        ]
+        .map(String::from);
+        assert_eq!(
+            variable(&session, "DBUS_SESSION_BUS_ADDRESS").as_deref(),
+            Some("unix:path=/run/user/1000/bus")
+        );
+        assert_eq!(variable(&session, "LC_ALL"), None);
+        assert_eq!(
+            languages(&|name| variable(&session, name)),
+            vec!["ko", "en-US", "ko-KR"]
+        );
     }
 
     #[test]

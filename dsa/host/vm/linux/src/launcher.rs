@@ -192,8 +192,6 @@ pub struct LinuxVmLauncher {
     console_log: PathBuf,
     plan: PlanSource,
     bootconfig: Option<BootconfigSource>,
-    /// The languages the next start begins in.
-    languages: Vec<String>,
     boot_properties: Option<BootProperties>,
     prerequisite: Option<Prerequisite>,
     networking: Option<Networking>,
@@ -277,7 +275,6 @@ impl LinuxVmLauncher {
             console_log: setup.console_log,
             plan,
             bootconfig: None,
-            languages: Vec::new(),
             boot_properties: None,
             prerequisite: None,
             networking: None,
@@ -494,7 +491,6 @@ impl LinuxVmLauncher {
             .as_mut()
             .map(|b| b(files))
             .unwrap_or_default();
-        more.push_str(&bootconfig::languages(&self.languages));
         // In the direct-mapped mode the add-on images come from their own partitions on the
         // persistent memory, while the add-on disk is mapped.
         match mapped {
@@ -878,10 +874,6 @@ impl LinuxVmLauncher {
 }
 
 impl GuestLauncher for LinuxVmLauncher {
-    fn set_languages(&mut self, languages: &[String]) {
-        self.languages = languages.to_vec();
-    }
-
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         if let Some(mut vm) = self.vm.take() {
             // A VM left from an earlier start goes first; it has no secret this session knows.

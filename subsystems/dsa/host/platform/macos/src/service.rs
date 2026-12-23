@@ -298,6 +298,7 @@ impl Planner {
                 &attached,
                 &MacFacts,
                 Some(max),
+                &crate::devices::settings::languages_at_start(),
             ) + (if zram_disk {
                 dsa_host_vm::disk::zram_backing::BOOTCONFIG_ON
             } else {
@@ -695,6 +696,7 @@ fn create_kernel_android(
                 &[],
                 &MacFacts,
                 Some(u64::from(memory_mb)),
+                &crate::devices::settings::languages_at_start(),
             )
             + &dsa_host_core::adb_keys::bootconfig(&dsa_host_core::adb_keys::key_files(
                 &user_folders().home,

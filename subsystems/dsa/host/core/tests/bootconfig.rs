@@ -59,13 +59,22 @@ fn fr32_a_boots_bootconfig_names_the_computers_memory_and_no_add_ons_when_none_a
         &[],
         &Facts(Some(16 * 1024 * 1024), None),
         Some(16 * 1024),
+        &InKorean,
     );
     assert!(
         text.contains("kernel.dsa_host_memory.total_kb = \"16777216\"\n"),
         "{text}"
     );
     assert!(!text.contains("androidboot.dsa.addon_disk"), "{text}");
-    let unknown = for_boot(&store, "user", None, &[], &Facts(None, None), None);
+    let unknown = for_boot(
+        &store,
+        "user",
+        None,
+        &[],
+        &Facts(None, None),
+        None,
+        &InKorean,
+    );
     assert!(!unknown.contains("total_kb"), "{unknown}");
 }
 
@@ -81,6 +90,7 @@ fn fr32_a_boots_bootconfig_names_the_memory_the_computer_is_installed_with() {
         &[],
         &Facts(Some(33_043_084), Some(32 * 1024 * 1024)),
         None,
+        &InKorean,
     );
     assert!(
         text.contains(
@@ -89,6 +99,38 @@ fn fr32_a_boots_bootconfig_names_the_memory_the_computer_is_installed_with() {
         ),
         "{text}"
     );
+}
+
+/// A user whose system is in Korean.
+struct InKorean;
+
+impl dsa_host_core::system_settings::UserLanguages for InKorean {
+    fn read(&self) -> Result<Vec<String>, String> {
+        Ok(vec!["ko-KR-u-fw-sun-hc-h12".into()])
+    }
+}
+
+#[test]
+fn fr30_a_start_reads_the_users_languages_and_goes_on_when_it_cannot() {
+    use dsa_host_core::bootconfig::for_boot;
+    use dsa_host_core::settings::MemorySettings;
+    use dsa_host_core::system_settings::UserLanguages;
+    struct Unreadable;
+    impl UserLanguages for Unreadable {
+        fn read(&self) -> Result<Vec<String>, String> {
+            Err("the user is not signed in".into())
+        }
+    }
+    let boot = |languages: &dyn UserLanguages| {
+        let (store, facts) = (MemorySettings::default(), Facts(None, None));
+        for_boot(&store, "user", None, &[], &facts, None, languages)
+    };
+    assert!(
+        boot(&InKorean).contains("androidboot.dsa.locales = \"ko-KR-u-fw-sun-hc-h12\"\n"),
+        "{}",
+        boot(&InKorean)
+    );
+    assert!(!boot(&Unreadable).contains("androidboot.dsa.locale"));
 }
 
 /// A host that reads its memory both ways.

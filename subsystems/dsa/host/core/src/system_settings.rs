@@ -230,6 +230,15 @@ impl SystemSettings {
     }
 }
 
+/// Reads the languages of a user's system as a start of their Android is made, so Android starts
+/// in them ([`crate::bootconfig::for_boot`]). Each host reads them where its system keeps them
+/// for that user, without waiting for a program of the user's to give them.
+pub trait UserLanguages {
+    /// The languages now, as [`SystemSettings::guest_languages`] makes them, or why they cannot
+    /// be read.
+    fn read(&self) -> Result<Vec<String>, String>;
+}
+
 /// Reads the host's system settings for [`follow`], and says when they may have changed.
 pub trait SystemSettingsSource {
     /// The settings now.

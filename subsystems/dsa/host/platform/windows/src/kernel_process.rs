@@ -165,8 +165,6 @@ pub struct KernelLauncher {
     console_log: PathBuf,
     boot_dir: PathBuf,
     slot: GuestSlot,
-    /// The languages the next start begins in.
-    languages: Vec<String>,
     running: Option<Running>,
     /// What the last finished boot's console says, for a start that failed.
     report: Option<String>,
@@ -385,7 +383,6 @@ impl KernelLauncher {
             console_log,
             boot_dir,
             slot: GuestSlot::default(),
-            languages: Vec::new(),
             running: None,
             report: None,
             started: false,
@@ -473,9 +470,7 @@ impl KernelLauncher {
                 &crate::machine_user_folder::folder_sddl(&self.user),
             )?;
         }
-        let more = checked
-            + &(self.bootconfig)(&vm)
-            + &dsa_host_core::bootconfig::languages(&self.languages);
+        let more = checked + &(self.bootconfig)(&vm);
         boot.files = Some(write_boot_initrd(
             &initrd,
             properties.as_deref(),
@@ -616,10 +611,6 @@ impl GuestLauncher for KernelLauncher {
                 Err(why)
             }
         }
-    }
-
-    fn set_languages(&mut self, languages: &[String]) {
-        self.languages = languages.to_vec();
     }
 
     fn stop(&mut self, timeout: Duration) -> Result<(), String> {
