@@ -65,13 +65,18 @@ class Registry:
         self.structs = {node.get("name") for node in root.iter("type")
                         if node.get("category") in ("struct", "union")}
         self.values: dict[str, int] = {}
+        self.results: set[str] = set()
         aliases: dict[str, str] = {}
         for group in root.iter("enums"):
             for node in group.iter("enum"):
                 self.add(node, aliases, None)
+                if group.get("name") == "VkResult":
+                    self.results.add(node.get("name"))
         for owner in list(root.iter("feature")) + list(root.iter("extension")):
             for node in owner.iter("enum"):
                 self.add(node, aliases, owner.get("number"))
+                if node.get("extends") == "VkResult":
+                    self.results.add(node.get("name"))
         for name, target in aliases.items():
             while target in aliases:
                 target = aliases[target]
@@ -325,7 +330,13 @@ def command(name: str, body: str, registry: Registry):
     fields = Parser(text, registry, name).fields()
     if [f[0] for f in fields] != [n[0] for n in names]:
         raise ValueError(f"{name}: read {[f[0] for f in fields]}, declared {[n[0] for n in names]}")
-    tail = body[body.find("CC_LIKELY(vk)"):]
+    # The calls no instance exists for yet have no driver to look up first.
+    called = body.find("CC_LIKELY(vk)")
+    if called < 0:
+        called = body.find("m_state->on_")
+    if called < 0:
+        raise ValueError(f"{name}: nothing is called")
+    tail = body[called:]
     replied = []
     writes = "commitWrite" in tail
     if writes:
@@ -411,7 +422,8 @@ def main() -> int:
             value = private.get("VK_" + name)
         if value is None:
             raise ValueError(f"the registry has no VK_{name}")
-        lines.append(f"const {name} {value}")
+        kind = "result" if "VK_" + name in registry.results else "const"
+        lines.append(f"{kind} {name} {value}")
 
     text = "\n".join(lines) + "\n"
     if "--check" in sys.argv:

@@ -2701,10 +2701,10 @@ chain 1000437000 - VkPhysicalDeviceImageCompressionControlSwapchainFeaturesEXT
 chain 1000347000 - VkPhysicalDeviceRayTracingPipelineFeaturesKHR
 chain 1000347001 - VkPhysicalDeviceRayTracingPipelinePropertiesKHR
 
-command vkCreateInstance 20000 none
+command vkCreateInstance 20000 i32
   pCreateInfo S:VkInstanceCreateInfo
   pAllocator opt S:VkAllocationCallbacks
-  pInstance handle
+  pInstance handle <
 command vkDestroyInstance 20001 none
   instance handle
   pAllocator opt S:VkAllocationCallbacks
@@ -2751,18 +2751,18 @@ command vkCreateDevice 20011 i32
 command vkDestroyDevice 20012 none
   device handle
   pAllocator opt S:VkAllocationCallbacks
-command vkEnumerateInstanceExtensionProperties 20013 none
+command vkEnumerateInstanceExtensionProperties 20013 i32
   pLayerName opt str
-  pPropertyCount opt u32
-  pProperties opt vec *(pPropertyCount) S:VkExtensionProperties
+  pPropertyCount opt u32 <
+  pProperties opt vec *(pPropertyCount) S:VkExtensionProperties <
 command vkEnumerateDeviceExtensionProperties 20014 i32
   physicalDevice handle
   pLayerName opt str
   pPropertyCount opt u32 <
   pProperties opt vec *(pPropertyCount) S:VkExtensionProperties <
-command vkEnumerateInstanceLayerProperties 20015 none
-  pPropertyCount opt u32
-  pProperties opt vec *(pPropertyCount) S:VkLayerProperties
+command vkEnumerateInstanceLayerProperties 20015 i32
+  pPropertyCount opt u32 <
+  pProperties opt vec *(pPropertyCount) S:VkLayerProperties <
 command vkEnumerateDeviceLayerProperties 20016 i32
   physicalDevice handle
   pPropertyCount opt u32 <
@@ -3361,8 +3361,8 @@ command vkCmdExecuteCommands 20136 none recorded
   commandBuffer handle
   commandBufferCount u32
   pCommandBuffers vec commandBufferCount handle
-command vkEnumerateInstanceVersion 20137 none
-  pApiVersion u32
+command vkEnumerateInstanceVersion 20137 i32
+  pApiVersion u32 <
 command vkBindBufferMemory2 20138 i32
   device handle
   bindInfoCount u32
@@ -4375,3 +4375,44 @@ command vkCmdSetRayTracingPipelineStackSizeKHR 260219604 none recorded
   commandBuffer handle
   pipelineStackSize u32
 
+const EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT 1
+const EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT 2
+const EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT 4
+const EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID 1024
+const EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT 1
+const IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT 128
+const IMAGE_CREATE_CUBE_COMPATIBLE_BIT 16
+const IMAGE_CREATE_EXTENDED_USAGE_BIT 256
+const IMAGE_CREATE_MUTABLE_FORMAT_BIT 8
+const IMAGE_CREATE_PROTECTED_BIT 2048
+const IMAGE_CREATE_SPARSE_ALIASED_BIT 4
+const IMAGE_CREATE_SPARSE_BINDING_BIT 1
+const IMAGE_CREATE_SPARSE_RESIDENCY_BIT 2
+const IMAGE_TILING_LINEAR 1
+const IMAGE_TILING_OPTIMAL 0
+const IMAGE_TYPE_1D 0
+const IMAGE_TYPE_2D 1
+const IMAGE_TYPE_3D 2
+const IMAGE_USAGE_COLOR_ATTACHMENT_BIT 16
+const IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT 32
+const IMAGE_USAGE_INPUT_ATTACHMENT_BIT 128
+const IMAGE_USAGE_SAMPLED_BIT 4
+const IMAGE_USAGE_STORAGE_BIT 8
+const IMAGE_USAGE_TRANSFER_DST_BIT 2
+const IMAGE_USAGE_TRANSFER_SRC_BIT 1
+result INCOMPLETE 5
+const MEMORY_HEAP_DEVICE_LOCAL_BIT 1
+const MEMORY_PROPERTY_DEVICE_LOCAL_BIT 1
+const MEMORY_PROPERTY_HOST_CACHED_BIT 8
+const MEMORY_PROPERTY_HOST_COHERENT_BIT 4
+const MEMORY_PROPERTY_HOST_VISIBLE_BIT 2
+const PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU 3
+const POINT_CLIPPING_BEHAVIOR_ALL_CLIP_PLANES 0
+const QUEUE_COMPUTE_BIT 2
+const QUEUE_GRAPHICS_BIT 1
+const QUEUE_TRANSFER_BIT 4
+const RESOLVE_MODE_SAMPLE_ZERO_BIT 1
+const SHADER_STAGE_COMPUTE_BIT 32
+const SUBGROUP_FEATURE_BASIC_BIT 1
+result SUCCESS 0
+const VENDOR_ID_MESA 65541
