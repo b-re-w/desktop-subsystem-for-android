@@ -23,7 +23,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
@@ -94,6 +94,9 @@ pub type DataDiskKey = Box<dyn FnMut() -> Result<Secret, String> + Send>;
 /// What Android cannot run without, which the session asks for: the user's window manager.
 pub type Prerequisite = Box<dyn FnMut() -> Option<String> + Send>;
 
+/// Runs what reads a kernel's console on a thread of its own, or says why there is none.
+type Reading = Box<dyn FnMut(Box<dyn FnOnce() + Send>) -> io::Result<()> + Send>;
+
 /// How long the last of the console may take to come once the kernel has ended.
 const CONSOLE_DRAIN: Duration = Duration::from_secs(2);
 
@@ -119,6 +122,7 @@ pub struct KernelLauncher {
     boot_dir: PathBuf,
     places: KernelPlaces,
     relay_dir: PathBuf,
+    reading: Reading,
     kernel: KernelProcess,
     running: Option<Running>,
     /// What the last finished boot's console says, for a start that failed.
@@ -217,6 +221,10 @@ impl KernelLauncher {
             boot_dir,
             places,
             relay_dir,
+            reading: Box::new(|read| {
+                let named = thread::Builder::new().name("dsa-kernel".into());
+                named.spawn(read).map(drop)
+            }),
             kernel: KernelProcess::default(),
             running: None,
             report: None,
@@ -289,7 +297,8 @@ impl KernelLauncher {
             data_disk: data_disk_key.is_some(),
         });
 
-        let container = Container::open_for(KERNEL_CONTAINER, &crate::service::local_user())
+        // The agent is the user's own program, so the sandbox is for this process's user.
+        let container = Container::open(KERNEL_CONTAINER)
             .map_err(|why| format!("the sandbox for Android could not be made: {why}"))?;
         let admit = |folder: &Path, writing: bool| {
             match writing {
@@ -341,6 +350,36 @@ impl KernelLauncher {
                 .map_err(|why| format!("the kernel's input could not be written: {why}"))?;
         }
         drop(data_disk_key);
+        // The thread that reads what the kernel prints is there before the program runs, so
+        // nothing after the program's start can fail and leave it, or its number, behind.
+        let watch = Arc::new(KernelEnd::default());
+        let (follow, followed) = mpsc::channel::<(Arc<Contained>, BootFolder)>();
+        let reader = {
+            let (watch, console, process) = (
+                Arc::clone(&watch),
+                Arc::clone(&console),
+                self.kernel.clone(),
+            );
+            move || {
+                // None comes when the program could not be started.
+                let Ok((kernel, first)) = followed.recv() else {
+                    return;
+                };
+                let mut first = Some(first);
+                let mut bytes = vec![0; 16 * 1024];
+                while let Ok(read @ 1..) = printed.read(&mut bytes) {
+                    // It prints once it has read its first files, and needs them no more.
+                    first = None;
+                    lock(&console).record(&bytes[..read]);
+                }
+                let code = kernel.wait().map_err(|why| why.to_string());
+                drop(first);
+                process.ended();
+                watch.ended(code);
+            }
+        };
+        (self.reading)(Box::new(reader))
+            .map_err(|why| format!("nothing could read the kernel's console: {why}"))?;
         self.kernel.starting();
         let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
         let kernel = match container.start_into(&self.program, &words, &input, &output) {
@@ -357,32 +396,8 @@ impl KernelLauncher {
         // The kernel's end is the only one left to write with, so reading ends when it does.
         drop((input, output));
         let kernel = Arc::new(kernel);
-        let watch = Arc::new(KernelEnd::default());
-        let reader = {
-            let (kernel, watch, console, process) = (
-                Arc::clone(&kernel),
-                Arc::clone(&watch),
-                Arc::clone(&console),
-                self.kernel.clone(),
-            );
-            let mut first = Some(first);
-            move || {
-                let mut bytes = vec![0; 16 * 1024];
-                while let Ok(read @ 1..) = printed.read(&mut bytes) {
-                    // It prints once it has read its first files, and needs them no more.
-                    first = None;
-                    lock(&console).record(&bytes[..read]);
-                }
-                let code = kernel.wait().map_err(|why| why.to_string());
-                drop(first);
-                process.ended();
-                watch.ended(code);
-            }
-        };
-        thread::Builder::new()
-            .name("dsa-kernel".into())
-            .spawn(reader)
-            .map_err(|why| format!("nothing could read the kernel's console: {why}"))?;
+        // The thread waits for this alone, so it is there to take it.
+        let _ = follow.send((Arc::clone(&kernel), first));
         Ok(Running {
             power_button: Some(power_button),
             kernel,
@@ -483,6 +498,88 @@ mod tests {
 
     fn window_manager(port: u32) -> PathBuf {
         PathBuf::from(format!("/u/vsock/{port}.sock"))
+    }
+
+    /// A launcher whose program is `bin/dsx-process-kernel` in `folder`, where nothing is one yet.
+    fn launcher(folder: &Path) -> KernelLauncher {
+        let _ = std::fs::remove_dir_all(folder);
+        for made in ["bin", "image", "disks", "boots"] {
+            std::fs::create_dir_all(folder.join(made)).unwrap();
+        }
+        let program = folder.join("bin/dsx-process-kernel");
+        std::fs::write(&program, "not a program").unwrap();
+        let (kernel, initrd) = (folder.join("image/vmlinux"), folder.join("image/initrd"));
+        std::fs::write(&kernel, "kernel").unwrap();
+        std::fs::write(&initrd, "first files").unwrap();
+        let disks = folder.join("disks");
+        KernelLauncher::new(
+            "half",
+            program,
+            folder.join("console.log"),
+            folder.join("boots"),
+            KernelPlaces {
+                agent: folder.join("agent"),
+                window_manager,
+            },
+            folder.join("relay"),
+            Box::new(move || {
+                Ok(KernelBoot {
+                    kernel: kernel.clone(),
+                    initrd: initrd.clone(),
+                    cmdline: String::new(),
+                    version: String::new(),
+                    memory_mb: 1024,
+                    processors: 2,
+                    folders: vec![KernelFolder {
+                        name: "user",
+                        path: disks.clone(),
+                        writable: true,
+                    }],
+                    bootconfig: String::new(),
+                    properties: None,
+                })
+            }),
+        )
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("dsa-kernel-{name}-{}", std::process::id()))
+    }
+
+    /// Without a thread to read its console the program is never started: the start says that
+    /// there is no thread, not that the program is none.
+    #[test]
+    fn fr2_no_kernel_is_started_that_nothing_would_read() {
+        let folder = folder("unread");
+        let mut launcher = launcher(&folder);
+        launcher.reading = Box::new(|_| Err(io::ErrorKind::WouldBlock.into()));
+        let secret = BootSecret::generate().unwrap();
+        let why = launcher.start(&secret).unwrap_err();
+        assert!(why.starts_with("nothing could read"), "{why}");
+        assert!(!launcher.can_power_off(), "no guest runs");
+        assert_eq!(std::fs::read_dir(folder.join("boots")).unwrap().count(), 0);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A start that fails as the program is to run, which is its last step, leaves no file with
+    /// the boot's secret and no running guest.
+    #[test]
+    fn fr2_a_start_that_fails_leaves_nothing_and_the_next_one_works() {
+        let folder = folder("half");
+        let mut launcher = launcher(&folder);
+        let secret = BootSecret::generate().unwrap();
+        let why = launcher.start(&secret).unwrap_err();
+        assert!(why.contains("could not be started"), "{why}");
+        assert!(!launcher.can_power_off(), "no guest runs");
+        // It would wait for a start that never ends, had this one not been taken back.
+        assert!(!launcher.kernel_process().is(std::process::id()));
+        assert_eq!(std::fs::read_dir(folder.join("boots")).unwrap().count(), 0);
+
+        std::fs::copy(std::env::current_exe().unwrap(), &launcher.program).unwrap();
+        launcher.start(&secret).unwrap();
+        assert!(launcher.can_power_off());
+        launcher.stop(Duration::from_secs(10)).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
