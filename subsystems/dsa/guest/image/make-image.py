@@ -8565,8 +8565,8 @@ def extract_tree(z, prefix, dest):
 # with speed otherwise; Settings always with speed. The odex goes next to the APK, where ART
 # takes it as the factory build's (compilation reason prebuilt), so first boot has nothing
 # left to compile for these apps. Apps the image lacks are skipped.
-# PermissionController is not here: it lives inside the permission APEX, which is signed
-# and read-only, and ART takes no odex beside an APK inside an APEX.
+# PermissionController is not here: it lives inside the permission APEX, whose apps are
+# compiled with the others of the APEXes (compile_apex_apps).
 SETTINGS_APP = "SYSTEM_EXT/priv-app/Settings/Settings.apk"
 COMPILED_APPS = [
     SETTINGS_APP,
@@ -9032,8 +9032,9 @@ def apk_manifest(apk):
 
 
 # What the image records of its APEXes when it is made, for check-image.py, which does not unpack
-# them: the files that say or are a shared library, by their path on the device ("libraries", an
-# XML file's text or null for a jar).
+# them: each module and the member that holds it ("modules"); the files that say or are a shared
+# library, by their path on the device ("libraries", an XML file's text or null for a jar); and
+# each app with code, by its path too, with its dex checksums and class loader context ("apps").
 APEX_RECORD = "META/dsa_apex.json"
 # The folders of an unpacked APEX that hold code to compile and what it is compiled with.
 APEX_KEPT_FOLDERS = ("app", "priv-app", "javalib", "etc")
@@ -9080,6 +9081,51 @@ def unpacked_apex_files(root):
     for path in sorted(apexes.glob("*/javalib/*.jar")):
         found["/" + path.relative_to(root).as_posix()] = None
     return found
+
+
+def apex_app_oat_files(location):
+    """The odex and vdex target_files members ART looks for for an APK in an APEX, by the APK's
+    path on the device. An APEX is signed as a whole, so ART looks in the system partition, where
+    the system server's jars of the APEXes have theirs."""
+    stem = f"SYSTEM/framework/oat/{COMPILED_ISA}/{location[1:].replace('/', '@')}@classes"
+    return stem + ".odex", stem + ".vdex"
+
+
+def apex_apps(root, device):
+    """The apps with code of the APEXes unpacked under `root`/apex, by their path on the device:
+    {path: {"dex": checksums, "context": class loader context}}."""
+    found = {}
+    for folder in ("app", "priv-app"):
+        for path in sorted((root / "apex").glob(f"*/{folder}/**/*.apk")):
+            data = path.read_bytes()
+            dex = apk_dex_checksums(data)
+            context = device.context(apk_manifest(data)) if dex else None
+            if context is not None:
+                found["/" + path.relative_to(root).as_posix()] = {"dex": dex, "context": context}
+    return found
+
+
+def compile_apex_apps(apps, root, out, dex2oat, extra, env, bootclasspath, boot_images, expected,
+                      compiled, sizes, rules):
+    """Compiles each app of `apps` (apex_apps) with VERIFIED_FILTER, and adds the files, their size
+    and their filesystem rules to `compiled`, `sizes` and `rules`. An APEX the user updates has
+    other dex, or a build number of its own in the app's path: ART then takes nothing from here
+    and Android compiles the new app to /data."""
+    for location, app in sorted(apps.items()):
+        members = apex_app_oat_files(location)
+        odex = out / members[0]
+        odex.parent.mkdir(parents=True, exist_ok=True)
+        run(*dex2oat_command(dex2oat, root / location[1:], location, odex, root, bootclasspath, boot_images,
+                             class_loader_contexts(app["context"], root), VERIFIED_FILTER, extra=extra,
+                             oat_location=device_path(members[0])),
+            env=dict(env, ANDROID_LOG_TAGS="*:e"))
+        check_compiled_against(odex.read_bytes(), expected, location)
+        for member in members:
+            compiled[member] = (out / member).read_bytes()
+            rules.setdefault(SYSTEM_FS_CONFIG, []).append(
+                f"{device_path(member).lstrip('/')} 0 0 644 capabilities=0x0")
+        sizes[location] = sum(len(compiled[member]) for member in members)
+        print(f"compiled {location} with {VERIFIED_FILTER}: {sizes[location] >> 10} KiB", flush=True)
 
 
 def apex_libraries(names, read):
@@ -9841,6 +9887,17 @@ def first_boot_problems(z):
             problems.append(f"{apk} has no {odex} or no vdex, so a first boot compiles it")
             continue
         problems += odex_problems(odex, z.read(odex), z.read(vdex), apk_dex_checksums(data), context)
+    modules = apex_members(names, z.read)
+    record = json.loads(z.read(APEX_RECORD)) if APEX_RECORD in names else {"modules": {}, "apps": {}}
+    if modules != record["modules"]:
+        problems.append(f"{APEX_RECORD} does not speak of the image's APEXes, so nothing says which apps "
+                        "they hold")
+    for location, app in sorted(record["apps"].items()):
+        odex, vdex = apex_app_oat_files(location)
+        if odex not in names or vdex not in names:
+            problems.append(f"{location} has no {odex} or no vdex, so a first boot compiles it")
+            continue
+        problems += odex_problems(odex, z.read(odex), z.read(vdex), app["dex"], app["context"])
     return problems
 
 
@@ -10486,7 +10543,8 @@ def compile_apps(signed, tools_zip, otatools, work, env, profiles=None, publishe
         for apex, member in apexes.items():
             unpack_apex(z, member, root / "apex" / apex, work, otatools, env)
         # The others say what shared libraries the device has too, and hold some of them.
-        for apex, member in apex_members(names, z.read).items():
+        modules = apex_members(names, z.read)
+        for apex, member in modules.items():
             folder = root / "apex" / apex
             if folder.exists():
                 continue
@@ -10603,7 +10661,12 @@ def compile_apps(signed, tools_zip, otatools, work, env, profiles=None, publishe
                 app_rules.append(f"{device_path(art_member).lstrip('/')} 0 0 644 capabilities=0x0")
             rules.setdefault(config, []).extend(app_rules)
 
+        apps = apex_apps(root, device)
+        compile_apex_apps(apps, root, out, dex2oat, extra, env, bootclasspath, boot_images, expected,
+                          compiled, sizes, rules)
         compiled[APEX_RECORD] = json.dumps({
+            "modules": modules,
+            "apps": apps,
             "libraries": {path: None if data is None else data.decode() for path, data in apex_files.items()},
         }, indent=2, sort_keys=True).encode()
         updated = signed.with_name(signed.stem + "-compiled.zip")

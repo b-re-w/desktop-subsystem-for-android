@@ -134,6 +134,7 @@ if (-not $console) {
         'zram0'                                 = 'init touched zram on the kernel process'
         # A first boot waits for each of these, and the image leaves it nothing of the kind to do.
         'cppreopts took'                        = 'the first boot copied compiled apps to /data'
+        '--compilation-reason=first-boot'       = 'the first boot compiled an app of the image'
         'is kOatContextOutOfDate'               = 'an app of the image is compiled for other shared libraries than Android loads it with'
     }
     foreach ($line in $forbidden.Keys) {

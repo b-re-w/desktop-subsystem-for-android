@@ -122,13 +122,18 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   image or set of shared libraries. The apps whose dex it edits (`EDITED_APPS`: Settings) are
   compiled with `--abort-on-hard-verifier-error`, so an edited method the verifier
   rejects stops the build instead of closing the app when it loads. PermissionController is
-  not compiled: it is inside the permission APEX, where ART takes no odex.
+  compiled with the other apps of the APEXes, below.
 - Every other app with code is compiled with `verify` when the image is made, the filter a
   first boot uses. The published build puts the odex files of these apps in the other slot's
   system partition (`system_b`, from `SYSTEM_OTHER/` in the target files), and a first boot
   copies them to `/data` with a process or more for each, while Android waits: 42 of 164
   seconds on one PC. The image leaves `SYSTEM_OTHER/` and `ro.cp_system_other_odex` out, so
   `system_b` is empty and nothing is copied.
+- The apps inside the APEXes are compiled with `verify` too, which a first boot did with 24 runs
+  of `dex2oat` while Android waited (38 s on the same PC). An APEX is signed as a whole, so
+  their odex files are in `/system/framework/oat/<isa>/`, under the app's path with `@` for `/`,
+  where ART looks for them. When an APEX is updated, its apps have other dex or another path, so
+  ART leaves these files alone and Android compiles the new apps to `/data`.
 - An odex names the shared libraries its app is loaded with, in order, and ART refuses it when
   they differ. `make-image.py` works them out from each app's manifest as PackageManager does
   (`Device`). An app the user updates runs from `/data` with an odex of its own there; the

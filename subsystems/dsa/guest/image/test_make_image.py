@@ -8208,6 +8208,67 @@ class PublishedOdexTests(unittest.TestCase):
         wrong[vdex] = fake_vdex([1])
         self.assertTrue(any("dex checksums" in p for p in make_image.first_boot_problems(self.archive(wrong))))
 
+    def test_nfr4_the_apps_of_an_apex_are_compiled_where_art_looks_for_them(self):
+        location = ("/apex/com.android.tethering/priv-app/TetheringNext@CP2A.260605.016/"
+                    "TetheringNext.apk")
+        odex, vdex = make_image.apex_app_oat_files(location)
+        self.assertEqual(odex, "SYSTEM/framework/oat/x86_64/apex@com.android.tethering@priv-app@TetheringNext@"
+                               "CP2A.260605.016@TetheringNext.apk@classes.odex")
+        self.assertEqual(vdex, odex[:-len("odex")] + "vdex")
+        apk = fake_apk(b"dex\n035\0tethering", libraries=WINDOW_LIBRARIES)
+        context = f"PCL[]{{{SharedLibraryTests.EXTENSIONS}#{SharedLibraryTests.SIDECAR}}}"
+        files = self.record(self.published(PUBLISHED_KEYCHAIN))
+        files.update(library_files())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for path, data in {location: apk, "/apex/com.android.tethering/app/Resources/Resources.apk":
+                               package_apk("no.code")}.items():
+                (root / path[1:]).parent.mkdir(parents=True, exist_ok=True)
+                (root / path[1:]).write_bytes(data)
+            apps = make_image.apex_apps(root, make_image.Device(set(files), files.__getitem__))
+        self.assertEqual(apps, {location: {"dex": make_image.apk_dex_checksums(apk), "context": context}})
+
+        # The image says what its APEXes hold, and each app of theirs has an odex Android takes.
+        member = "SYSTEM/apex/com.android.tethering.apex"
+        files[member] = _apk({"apex_manifest.pb": b"\x0a\x15com.android.tethering"})
+        problems = make_image.first_boot_problems(self.archive(files))
+        self.assertTrue(any("does not speak of the image's APEXes" in p for p in problems), problems)
+        files[make_image.APEX_RECORD] = json.dumps(
+            {"modules": {"com.android.tethering": member}, "libraries": {}, "apps": apps}).encode()
+        problems = make_image.first_boot_problems(self.archive(files))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("a first boot compiles it", problems[0])
+        files[vdex] = fake_vdex(apps[location]["dex"])
+        files[odex] = fake_odex(**{"classpath": "PCL[]", "compiler-filter": "verify"})
+        self.assertTrue(any("shared libraries" in p for p in make_image.first_boot_problems(self.archive(files))))
+        files[odex] = fake_odex(**{"classpath": context, "compiler-filter": "verify"})
+        self.assertEqual(make_image.first_boot_problems(self.archive(files)), [])
+
+    def test_nfr4_the_apps_of_the_apexes_are_verified_against_the_guests_boot_images(self):
+        location = "/apex/com.android.x/app/X/X.apk"
+        commands = []
+
+        def fake_run(*command, env=None):
+            commands.append([str(part) for part in command])
+            odex = Path(next(part for part in commands[-1] if part.startswith("--oat-file="))[len("--oat-file="):])
+            odex.write_bytes(fake_odex(**{"bootclasspath-checksums": "i;2/1:i;2/2"}))
+            odex.with_suffix(".vdex").write_bytes(b"vdex")
+
+        compiled, sizes, rules = {}, {}, {}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(make_image, "run", fake_run):
+            make_image.compile_apex_apps({location: {"dex": [1], "context": "PCL[]"}}, Path("/r"), Path(tmp), "dex2oat",
+                                         [], {}, BOOTCLASSPATH, ["/system/framework/boot.art"], "i;2/1:i;2/2",
+                                         compiled, sizes, rules)
+        members = make_image.apex_app_oat_files(location)
+        self.assertEqual(sorted(compiled), sorted(members))
+        self.assertEqual(rules, {"META/filesystem_config.txt": [
+            f"system/framework/oat/x86_64/apex@com.android.x@app@X@X.apk@classes.{kind} 0 0 644 capabilities=0x0"
+            for kind in ("odex", "vdex")]})
+        for part in ("--compiler-filter=verify", f"--dex-location={location}", "--class-loader-context=PCL[]",
+                     "--boot-image=/r/system/framework/boot.art",
+                     "--oat-location=/system/framework/oat/x86_64/apex@com.android.x@app@X@X.apk@classes.odex"):
+            self.assertIn(part, commands[0])
+
     def test_nfr4_an_app_of_every_partition_has_a_filesystem_configuration_for_its_odex(self):
         for partition in make_image.PARTITION_DIRS:
             config, rules = make_image.oat_filesystem_config(f"{partition}/app/A/A.apk")

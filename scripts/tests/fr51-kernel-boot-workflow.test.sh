@@ -51,7 +51,7 @@ fi
 # What the image needs of the kernel, read from the console log.
 for line in 'androidboot.fstab_suffix=dsa_hosted' 'Returning avb_handle with status: Success' \
     "Failed to setup verity for '/odm'" 'Failed to create bow device' 'controller cpuset is not found' \
-    'swapon_all' 'cppreopts took' 'is kOatContextOutOfDate'; do
+    'swapon_all' 'cppreopts took' '--compilation-reason=first-boot' 'is kOatContextOutOfDate'; do
   grep -Fq -- "$line" "$script" || { echo "the boot script does not look for: $line"; exit 1; }
 done
 # The logs are kept when the boot fails.
