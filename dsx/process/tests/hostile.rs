@@ -1,0 +1,321 @@
+//! A guest process that does what no host process of a guest does: it answers something else than
+//! it was asked, says that it did what it did not, or does not answer. The kernel's side ends the
+//! first two and holds up nobody else for the third.
+//!
+//! The process here is this test's own program, started again, with nothing of a guest in it. What
+//! a hostile one writes into the memory it shares, this program writes in its place.
+#![cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+
+use dsx_kernel::owners::Owner;
+use dsx_kernel::spaces::{Left, Registers, Spaces, REGISTERS};
+use dsx_memory::{Access, Changes, Pool, PAGE, VIEW};
+use dsx_process::guests::{Begins, Guests, Host, Process};
+use dsx_process::kernel::{ask_socket, Control, Watch};
+use dsx_syscall::channel::Socket;
+use dsx_syscall::{Channel, Reply, Request};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::time::Duration;
+
+const SOON: Duration = Duration::from_secs(20);
+
+/// What the started program runs: it does nothing until its input ends, with the test.
+#[test]
+#[ignore = "the other tests here start it"]
+fn stays() {
+    let _ = std::io::read_to_string(std::io::stdin());
+}
+
+fn other_process() -> Child {
+    Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "stays", "--ignored"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+/// Has `said` go over the process's control, one after the other, while the kernel's side does
+/// `asked`, and returns whether that process ended before it was let go of.
+fn ends(said: Vec<Request>, asked: impl FnOnce(&Control)) -> bool {
+    let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+    let mut child = other_process();
+    // It ends with its input, whatever becomes of the test.
+    let input = child.stdin.take();
+    let watch = Watch::start(child, &[&channel]).unwrap();
+    let control = Control::new(channel.clone(), watch.child().clone());
+    let (tell, told) = mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for request in said {
+                if channel.request(request).is_none() {
+                    break;
+                }
+            }
+        });
+        asked(&control);
+        scope.spawn(move || tell.send(watch.wait().is_ok()));
+        let ended = told.recv_timeout(Duration::from_secs(2)).is_ok();
+        drop(input);
+        if !ended {
+            told.recv_timeout(SOON).unwrap();
+        }
+        ended
+    })
+}
+
+#[test]
+fn nfr5_a_process_that_answers_something_else_is_ended() {
+    let lies = vec![Request::Spawned, Request::Renewed];
+    assert!(ends(lies, |control| assert!(!control.settle())));
+    let lies = vec![Request::Applied];
+    assert!(ends(lies, |control| assert!(!control.ask(Reply::Proxy(0)))));
+    let honest = vec![Request::Spawned, Request::Applied, Request::Spawned];
+    assert!(!ends(honest, |control| assert!(control.settle())));
+}
+
+#[test]
+fn nfr5_a_process_that_gives_no_socket_when_asked_for_one_is_ended() {
+    let kind = Socket {
+        ipv6: false,
+        datagrams: false,
+        echoes: false,
+    };
+    let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+    let mut child = other_process();
+    let _input = child.stdin.take();
+    let watch = Watch::start(child, &[&channel]).unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            channel.request(Request::Start { place: 0 });
+            channel.request(Request::Applied);
+        });
+        assert_eq!(channel.next(), Some(Request::Start { place: 0 }));
+        assert!(ask_socket(&channel, kind, watch.child()).is_err());
+    });
+    // The kernel's side holds its end of the input still, so it did not end by itself.
+    assert!(!watch.wait().unwrap().success());
+}
+
+/// A gate that is shut until somebody opens it.
+#[derive(Default)]
+struct Gate(Mutex<bool>, Condvar);
+
+impl Gate {
+    fn open(&self) {
+        *self.0.lock().unwrap() = true;
+        self.1.notify_all();
+    }
+
+    fn pass(&self) {
+        let _open = (self.1)
+            .wait_while(self.0.lock().unwrap(), |open| !*open)
+            .unwrap();
+    }
+}
+
+/// How the processes of a [`Fake`] host behave.
+#[derive(Default)]
+struct Manner {
+    /// The process whose number this is answers its control only once `answers` is open.
+    silent: AtomicU64,
+    answers: Gate,
+    /// Somebody waits for the silent one.
+    asked: Gate,
+    /// Whether the processes say they applied changes that they leave in their queue.
+    lies: AtomicBool,
+    /// The number of a process that was ended, or 0.
+    ended: AtomicU64,
+    made: AtomicU64,
+}
+
+/// A host whose processes are only their answers: each applies its queue, or acts as [`Manner`]
+/// says.
+struct Fake(Arc<Manner>);
+
+struct FakeProcess {
+    number: u64,
+    manner: Arc<Manner>,
+    channel: Arc<Channel>,
+    queue: Changes,
+    own: Mutex<Vec<u8>>,
+}
+
+impl Host for Fake {
+    type Process = FakeProcess;
+
+    fn start(
+        &self,
+        pool: &Arc<Pool>,
+        queue_at: u64,
+        queue_pages: u64,
+        _begins: Begins,
+    ) -> std::io::Result<FakeProcess> {
+        let channel = Arc::new(Channel::create(Channel::SPIN)?);
+        let theirs = channel.clone();
+        // The thread says it starts, and then that it did whatever it is told.
+        std::thread::spawn(move || {
+            let mut request = Request::Start { place: 0 };
+            while let Some(reply) = theirs.request(request) {
+                request = match reply {
+                    Reply::End => return,
+                    _ => Request::Renewed,
+                };
+            }
+        });
+        Ok(FakeProcess {
+            number: self.0.made.fetch_add(1, Ordering::SeqCst) + 1,
+            manner: self.0.clone(),
+            channel,
+            queue: Changes::new(pool.clone(), queue_at, queue_pages),
+            own: Mutex::new(vec![0; pool.len() as usize]),
+        })
+    }
+}
+
+impl Process for FakeProcess {
+    fn channel(&self) -> Arc<Channel> {
+        self.channel.clone()
+    }
+
+    fn thread(&self) -> std::io::Result<Arc<Channel>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    fn settle(&self) -> bool {
+        if self.manner.silent.load(Ordering::SeqCst) == self.number {
+            self.manner.asked.open();
+            self.manner.answers.pass();
+        }
+        if !self.manner.lies.load(Ordering::SeqCst) {
+            self.queue.take();
+        }
+        true
+    }
+
+    fn end(&self) {
+        self.manner.ended.store(self.number, Ordering::SeqCst);
+        self.channel.close();
+    }
+
+    fn stop(&self, _place: u32) {}
+
+    fn own_read(&self, at: u64, _guest: u64, into: &mut [u8]) -> std::io::Result<()> {
+        let at = at as usize;
+        into.copy_from_slice(&self.own.lock().unwrap()[at..at + into.len()]);
+        Ok(())
+    }
+
+    fn own_write(&self, at: u64, _guest: u64, bytes: &[u8]) -> std::io::Result<()> {
+        let at = at as usize;
+        self.own.lock().unwrap()[at..at + bytes.len()].copy_from_slice(bytes);
+        Ok(())
+    }
+
+    fn give_file(&self, _file: u32) -> std::io::Result<u32> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// Where the processes have their pages.
+const AT: u64 = 0x40_0000;
+
+/// A guest with one process for each of `pages`, which that process has as its own.
+fn guest(manner: &Arc<Manner>, pages: &[u64]) -> (Guests<Fake>, Vec<(u64, u64)>) {
+    let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+    pool.commit(0, VIEW).unwrap();
+    let guests = Guests::with_host(Fake(manner.clone()));
+    guests.begin(&pool);
+    let made = (0..)
+        .zip(pages)
+        .map(|(queue, &page)| {
+            let space = guests.open(queue * PAGE, 1).unwrap();
+            let thread = guests.thread_open(space).unwrap();
+            guests.owners().unwrap().set(page, Owner::New);
+            guests.map(space, AT, 1, page, Access::READ_WRITE);
+            assert_eq!(
+                guests.owners().unwrap().of(page),
+                Owner::Space { space, guest: AT }
+            );
+            (space, thread)
+        })
+        .collect();
+    (guests, made)
+}
+
+#[test]
+fn nfr5_a_process_that_does_not_answer_holds_up_no_other() {
+    const FIRST: u64 = 16 * PAGE;
+    const SECOND: u64 = 17 * PAGE;
+    let manner = Arc::new(Manner::default());
+    let (guests, made) = guest(&manner, &[FIRST, SECOND]);
+    let (silent, other) = (made[0].0, made[1].0);
+    manner.silent.store(1, Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        let guests = &guests;
+        let stuck = scope.spawn(move || guests.bring(FIRST, None));
+        manner.asked.pass();
+        let (tell, told) = mpsc::channel();
+        scope.spawn(move || {
+            // Everything that a processor of the guest asks for another process.
+            let mut word = [7u8; 8];
+            // SAFETY: eight bytes of this function's own.
+            assert!(unsafe { guests.own_bytes(SECOND, word.as_mut_ptr(), 8, true) });
+            assert!(guests.own_copy_for(18 * PAGE, SECOND, other));
+            assert!(guests.own_copy_beside(19 * PAGE, SECOND));
+            guests.owners().unwrap().set(20 * PAGE, Owner::New);
+            guests.map(other, AT + PAGE, 1, 20 * PAGE, Access::READ_WRITE);
+            guests.unmap(other, AT + PAGE, 1);
+            guests.settle(other);
+            guests.bring(SECOND, None);
+            guests.drop_pages(20 * PAGE, 1);
+            guests.pieces_gone(&[(VIEW, 1)]);
+            guests.memory();
+            // And what the kernel says of the silent one without asking it.
+            guests.unmap(silent, AT + PAGE, 1);
+            let next = guests.open(8 * PAGE, 1).unwrap();
+            assert!(guests.thread_open(next).is_some());
+            guests.close(next, true);
+            let _ = tell.send(());
+        });
+        let went = told.recv_timeout(SOON);
+        manner.answers.open();
+        stuck.join().unwrap();
+        went.expect("the others waited for a process that does not answer");
+    });
+    let owners = guests.owners().unwrap();
+    assert_eq!(owners.of(FIRST), Owner::Kernel);
+    assert_eq!(owners.of(SECOND), Owner::Kernel);
+    assert_eq!(manner.ended.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn nfr5_a_process_that_says_it_applied_what_it_did_not_is_ended() {
+    const PAGE_AT: u64 = 16 * PAGE;
+    let manner = Arc::new(Manner::default());
+    let (guests, _) = guest(&manner, &[PAGE_AT]);
+    manner.lies.store(true, Ordering::SeqCst);
+    guests.bring(PAGE_AT, None);
+    assert_eq!(manner.ended.load(Ordering::SeqCst), 1);
+    assert_eq!(guests.owners().unwrap().of(PAGE_AT), Owner::Kernel);
+}
+
+#[test]
+fn nfr5_a_thread_that_leaves_its_code_for_what_no_code_asks_ends_its_process() {
+    let manner = Arc::new(Manner::default());
+    let (guests, made) = guest(&manner, &[16 * PAGE]);
+    // Nothing waits in the queue, so the thread is let into its code at once.
+    guests.bring(16 * PAGE, None);
+    let mut registers: Registers = [0; REGISTERS];
+    let left = guests.run(0, made[0].1, &mut registers, true, &AtomicU64::new(0));
+    assert_eq!(left, Left::Gone);
+    assert_eq!(manner.ended.load(Ordering::SeqCst), 1);
+}

@@ -35,6 +35,9 @@ pub mod changes;
 pub mod code;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod file;
+#[cfg(target_os = "linux")]
+#[path = "fixed.linux.rs"]
+mod fixed;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod gather;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -63,6 +66,8 @@ pub use changes::{Changes, Taken};
 pub use code::{CodeFile, CodePages};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use file::FileMemory;
+#[cfg(target_os = "linux")]
+pub use fixed::fixed_file;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use gather::Gathered;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
