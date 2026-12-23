@@ -248,8 +248,8 @@
  * In a time namespace that began a thousand seconds later, the vDSO and the system call both say
  * so. The program says what each way to read the time took.
  *
- * Then it checks memory a driver gives: 55. the kernel puts all pages of an io_uring's entries in
- * the program's tables when they are mapped. The program reads and writes each, and they come to it
+ * Then it checks memory a driver gives: 55. the kernel puts all pages of a packet socket's ring in
+ * the program's tables when it is mapped. The program reads and writes each, and they come to it
  * many at a time: an eighth as many faults as pages at most.
  *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
@@ -368,7 +368,6 @@
 .equ	SYS_execve, 221
 .equ	SYS_mmap, 222
 .equ	SYS_mprotect, 226
-.equ	SYS_io_uring_setup, 425
 .equ	SYS_msync, 227
 .equ	SYS_madvise, 233
 .equ	SYS_perf_event_open, 241
@@ -569,11 +568,13 @@
 #define MOST_FAULTS	(INHERITED / 4)
 /* Where a process's own count of faults is in what getrusage writes. */
 #define USAGE_FAULTS	64
-/* The fifty-fifth check: the entries of the ring, the pages they take, and where they are. */
-#define RING_ENTRIES	4096
+/* The fifty-fifth check: a packet socket, how it is asked for a ring, and the ring's pages. */
+#define AF_PACKET	17
+#define SOL_PACKET	263
+#define PACKET_RX_RING	5
+#define RING_FRAME	2048
 #define RING_PAGES	64
 #define RING_SIZE	(RING_PAGES * PAGE)
-#define RING_PLACE	0x10000000
 #define MOST_RING_FAULTS	(RING_PAGES / 8)
 #define USAGE_SIZE	144
 #define READ_WRITE	3
@@ -8278,19 +8279,27 @@ render_done:
 
 	mov	w9, #55
 	str_at	w9, check_now
-	/* 55. The ring's entries, each page read and then written. */
-	mov	x0, #RING_ENTRIES
-	addr	x1, ring_about
-	call_kernel io_uring_setup
+	/* 55. The ring of a socket no packet comes to, each page read and then written. */
+	mov	x0, #AF_PACKET
+	mov	x1, #SOCK_RAW
+	mov	x2, #0
+	call_kernel socket
 	mov	w19, #120
 	tbnz	x0, #63, check_failed
 	mov	x23, x0
+	mov	x1, #SOL_PACKET
+	mov	x2, #PACKET_RX_RING
+	addr	x3, ring_about
+	mov	x4, #(ring_about_end - ring_about)
+	call_kernel setsockopt
+	mov	w19, #124
+	cbnz	w0, check_failed
 	mov	x0, #0
 	mov	x1, #RING_SIZE
 	mov	x2, #READ_WRITE
 	mov	x3, #1			/* MAP_SHARED */
 	mov	x4, x23
-	mov	x5, #RING_PLACE
+	mov	x5, #0
 	call_kernel mmap
 	mov	w19, #121
 	cmn	x0, #4095
@@ -9380,6 +9389,10 @@ at_six:
 	.skip	15
 	.byte	1
 	.long	0
+/* The fifty-fifth check's ring: a page to a block, and how many frames (struct tpacket_req). */
+ring_about:
+	.long	PAGE, RING_PAGES, RING_FRAME, RING_SIZE / RING_FRAME
+ring_about_end:
 /* The twenty-sixth check's disk, and the line of its long file that it reads. */
 number_there:
 	.ascii	"0027137\n"
@@ -10209,9 +10222,6 @@ data_step:
 	.skip	8
 failure_room:
 	.skip	128
-/* What io_uring_setup is asked, and says: struct io_uring_params. */
-ring_about:
-	.skip	120
 usage:
 	.skip	USAGE_SIZE
 seen:
