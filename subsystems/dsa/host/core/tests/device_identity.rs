@@ -280,7 +280,8 @@ fn fr17_placeholders_and_empty_values_fall_back_to_dsas_own() {
         // Android then names the device after its model.
         let report = IdentityReport::new(&DeviceIdentity::default(), Some(&build()), &c);
         assert_eq!(report.computer.device_name, "Desktop Subsystem for Android");
-        assert!(report.from_computer.is_empty());
+        // Only the PC switch, whose default always follows the host.
+        assert_eq!(report.from_computer, vec!["pc".to_string()]);
     }
     // Each field falls back on its own: a known maker on a board with placeholders.
     let c = ComputerInfo {
