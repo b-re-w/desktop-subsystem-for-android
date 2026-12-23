@@ -1111,14 +1111,15 @@ fn nfr1_a_boot_uses_the_image_disk_until_the_copy_is_made_and_checked() {
 }
 
 /// A boot that needs the copy while the background thread is making it waits for that copy and
-/// does not make it a second time once the store is free.
+/// neither makes it a second time nor reads all of it to check it again once the store is free,
+/// however long the thread takes until it goes on.
 #[test]
-fn fr14_a_boot_waiting_for_the_background_copy_does_not_make_it_again() {
+fn fr14_a_boot_waiting_for_the_background_copy_neither_makes_nor_reads_it_again() {
     let root = scratch("made-once");
     let dir = image_folder(&root.join("images"), "17.0.0-1-1");
     let lines = Arc::new(Mutex::new(Vec::<String>::new()));
-    // (the background thread is inside the store, the boot is waiting for it)
-    let release = Arc::new((Mutex::new((false, false)), Condvar::new()));
+    // (the background thread is inside the store, the boot is waiting for it, the boot is done)
+    let release = Arc::new((Mutex::new((false, false, false)), Condvar::new()));
     let images = {
         let dir = dir.clone();
         let lines = Arc::clone(&lines);
@@ -1141,6 +1142,12 @@ fn fr14_a_boot_waiting_for_the_background_copy_does_not_make_it_again() {
                     while !open.1 {
                         open = opened.wait(open).unwrap();
                     }
+                } else if line.contains("the next start of Android maps it") {
+                    // It has left the store, and does nothing more until the boot has its disk.
+                    let mut open = open.lock().unwrap();
+                    while !open.2 {
+                        open = opened.wait(open).unwrap();
+                    }
                 }
             }),
         )
@@ -1153,7 +1160,13 @@ fn fr14_a_boot_waiting_for_the_background_copy_does_not_make_it_again() {
             open = opened.wait(open).unwrap();
         }
     }
-    let (ready, _) = images.boot_disk_made("17.0.0-1-1", &dir).unwrap();
+    let made = images.boot_disk_made("17.0.0-1-1", &dir);
+    {
+        let (open, opened) = &*release;
+        open.lock().unwrap().2 = true;
+        opened.notify_all();
+    }
+    let (ready, _) = made.unwrap();
     assert!(ready.path.exists());
     let lines = lines.lock().unwrap();
     assert!(
@@ -1166,6 +1179,12 @@ fn fr14_a_boot_waiting_for_the_background_copy_does_not_make_it_again() {
         !lines.iter().any(|l| l.contains("made for this start")),
         "{lines:#?}"
     );
+    // The thread that made it checked it. Nobody else does.
+    let checks = lines
+        .iter()
+        .filter(|l| l.starts_with("direct-mapped: checking the system disk"))
+        .count();
+    assert_eq!(checks, 1, "{lines:#?}");
     drop(lines);
     images.stop();
     let _ = fs::remove_dir_all(&root);
