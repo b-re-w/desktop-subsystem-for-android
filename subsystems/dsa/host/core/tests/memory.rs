@@ -410,7 +410,7 @@ fn nfr1_the_report_dsa_memory_prints_names_every_part() {
         "20 MiB  Held, not in use: ",
         "30 MiB  Window manager (pid 10): ",
         "20 MiB  Graphics renderer (pid 13): ",
-        "24 MiB  App windows (2 processes): ",
+        "25 MiB  App windows (2 processes): ",
         "Android's own counters (42 s ago)",
         "page cache 900 MiB",
         "swap 100 of 2048 MiB used; zram holds 100 MiB in 30 MiB",
@@ -710,12 +710,12 @@ fn nfr1_the_service_logs_one_memory_line_for_each_running_android() {
     let lines = summary_lines(&OneUser(Arc::clone(&setup.session)), &host);
     assert_eq!(lines.len(), 1);
     assert!(
-        lines[0].starts_with("S-1-5-21-7: memory: host 820 MiB (vm 600,"),
+        lines[0].starts_with("S-1-5-21-7: memory: total 205 MiB, private 205 MiB,"),
         "{}",
         lines[0]
     );
     assert!(
-        lines[0].contains("guest 2048/4096 MiB used"),
+        lines[0].contains("; free 2048 MiB, 2000 back on the host"),
         "{}",
         lines[0]
     );
