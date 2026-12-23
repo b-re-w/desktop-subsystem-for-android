@@ -1,10 +1,9 @@
 //! The guest's graphics streams.
 //!
-//! Only the process that owns the VM can accept the guest's vsock connections, so the agent
-//! (`dsa-hostd`) relays each connection to the graphics ports to a Unix socket of the window
-//! manager's, `<user folder>/vsock/<port>.sock`. The window manager serves each one on a
+//! Android's kernel connects each of them to a Unix socket of the window manager's,
+//! `<user folder>/vsock/<port>.sock`. The window manager serves each one on a
 //! thread of its own through the renderer: the command stream on port 5566, the process pipe
-//! on 5567. A stream that breaks ends its own thread and nothing else; a VM that restarts
+//! on 5567. A stream that breaks ends its own thread and nothing else; Android started again
 //! simply connects again.
 
 use std::os::unix::net::UnixStream;

@@ -29,8 +29,8 @@
 //!
 //! The devices run in the user's device lender (`dsa-devices`), a launchd agent of its own in
 //! the user's login session, where macOS asks the user for the camera, the microphone and the
-//! location. [`start_guest_ports`] serves the guest's device ports, which `dsa-hostd` relays
-//! from the VM to sockets in the user's DSA folder; [`start_followers`] follows the local API
+//! location. [`start_guest_ports`] serves the guest's device ports on sockets in the user's
+//! DSA folder, which Android's kernel connects to; [`start_followers`] follows the local API
 //! for the rest. The folders belong to `dsa-hostd`, which runs as the user and serves them
 //! with the user's own rights.
 //!

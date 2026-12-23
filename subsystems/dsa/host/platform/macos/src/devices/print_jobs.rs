@@ -43,7 +43,7 @@ pub fn serve(
     log: Log,
     links: &Path,
 ) {
-    // A guest whose kernel is a program of this Mac gives each document's memory on a connection.
+    // The guest gives each document's memory on a connection.
     let documents = PrintLinks::new();
     let place = dsa_host_unix::kernel_link::place(links, device::PRINT);
     if let Err(why) =
@@ -60,28 +60,6 @@ pub fn serve(
         &run,
         &stop,
         &log,
-        print_regions().with_links(documents),
+        PrintRegions::none().with_links(documents),
     );
-}
-
-/// This user's view of the memory the service shares with the VM for print documents (macOS 27
-/// and later): a document that lies there is read where the agent wrote it. Off macOS (where
-/// this crate is only checked, never run) no memory is shared for print documents, so every
-/// document comes in pieces.
-fn print_regions() -> PrintRegions {
-    #[cfg(target_os = "macos")]
-    {
-        use dsa_host_unix::shared_region::{RegionPlace, SharedFileRegion};
-        PrintRegions::new(Arc::new(|| {
-            // SAFETY: no arguments.
-            let uid = unsafe { libc::geteuid() };
-            let region = SharedFileRegion::open(&RegionPlace::print_documents(uid))
-                .map_err(|e| format!("the service shares no memory for print documents ({e})"))?;
-            Ok(Arc::new(region) as Arc<dyn dsa_host_core::video_slots::SharedRegion>)
-        }))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        PrintRegions::none()
-    }
 }

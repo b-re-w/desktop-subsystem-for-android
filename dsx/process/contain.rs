@@ -134,7 +134,9 @@ impl Container {
 }
 
 /// Ends this process when the program that started it in a container ends, on a host that ends
-/// no program with another by itself (macOS). A program not started in a container goes on.
+/// no program with another by itself (macOS), and lets this process into and out of the folders
+/// the container is let into and out of while it runs. A program not started in a container goes
+/// on.
 #[cfg(target_os = "macos")]
 pub fn follow_starter() -> Result<()> {
     host::follow_starter()

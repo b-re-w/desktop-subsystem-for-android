@@ -596,8 +596,6 @@ dependencies = [
  "dispatch2",
  "dsa-host-core",
  "dsa-host-unix",
- "dsa-host-vm",
- "dsa-host-vm-macos",
  "dsx-base",
  "dsx-files",
  "dsx-gfx-sys",
@@ -610,7 +608,6 @@ dependencies = [
  "libc",
  "objc2",
  "objc2-foundation",
- "objc2-virtualization",
  "serde",
  "serde_json",
 ]

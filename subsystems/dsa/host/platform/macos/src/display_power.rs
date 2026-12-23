@@ -14,6 +14,30 @@ pub use dsx_hal::display_refresh::{dpi_from_mode, hz_from_mode_rate};
 #[cfg(target_os = "macos")]
 pub use dsx_hal::display_refresh::host::{fastest_display_hz, follow, main_display_dpi};
 
+/// The displays connected to the Mac, for the size Android's own display has, or `None` when
+/// macOS does not list them.
+pub fn connected_monitors() -> Option<Vec<dsa_host_core::guest_display::Monitor>> {
+    #[cfg(target_os = "macos")]
+    {
+        let displays = dsx_hal::display_refresh::host::connected_displays()?;
+        Some(
+            displays
+                .into_iter()
+                .map(|display| dsa_host_core::guest_display::Monitor {
+                    width: display.width,
+                    height: display.height,
+                    dpi: display.dpi,
+                    main: display.main,
+                })
+                .collect(),
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 /// The DPI of the Mac's main display; not a Mac, a 100% one.
 #[cfg(not(target_os = "macos"))]
 pub fn main_display_dpi() -> Option<u32> {
