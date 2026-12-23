@@ -8,9 +8,15 @@ license.workspace = true
 rust-version = "1.87"
 publish.workspace = true
 build = "build.rs"
+# tests/guest.rs is a part of the browser's test, not one itself.
+autotests = false
 
 [lib]
 path = "lib.rs"
+
+[[test]]
+name = "browser"
+path = "tests/browser.wasmJs.rs"
 
 [dependencies]
 # SPIR-V in, WGSL out: a browser takes nothing but WGSL.
@@ -40,3 +46,6 @@ web-sys = { version = "0.3", features = [
     "OffscreenCanvas",
     "console",
 ] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3"

@@ -19,6 +19,9 @@ local.properties
 *.vhdx
 bzImage
 
+# Shaders the WebGPU test compiles for itself
+dsx/hal/graphics/webgpu/tests/shaders/*.spv
+
 # macOS
 .DS_Store
 # Swift packages built without a --scratch-path
