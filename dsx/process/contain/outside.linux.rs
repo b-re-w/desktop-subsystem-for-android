@@ -313,6 +313,11 @@ fn serve_pressure(opener: OwnedFd, process: OwnedFd, group: Option<PathBuf>) -> 
                 // Nothing more now, or the kernel's process ended.
                 return got < 0 && Error::last_os_error().raw_os_error() == Some(libc::EAGAIN);
             }
+            let Some(question) = question else {
+                // SAFETY: a descriptor of this program's; the reply is made of plain values.
+                unsafe { reply(fd, -1, libc::EINVAL) };
+                continue;
+            };
             let which = question[0];
             if which == dsx_kernel::pressure::CHECK_SERVICE {
                 let service = given
@@ -355,8 +360,10 @@ fn serve_pressure(opener: OwnedFd, process: OwnedFd, group: Option<PathBuf>) -> 
 }
 
 /// One question of the kernel's process over `socket`: how many bytes came (0 at its end, less
-/// with the host's error), the bytes, and the descriptor that came with them, where one did.
-fn asked(socket: RawFd) -> (isize, [u8; QUESTION_MOST], Option<OwnedFd>) {
+/// with the host's error), the bytes, and the descriptor that came with them, where one did. No
+/// bytes where more came than any question has: whoever asks is trusted with nothing here, so no
+/// descriptor past the one may stay open in this program.
+fn asked(socket: RawFd) -> (isize, Option<[u8; QUESTION_MOST]>, Option<OwnedFd>) {
     let mut question = [0u8; QUESTION_MOST];
     let mut part = libc::iovec {
         iov_base: question.as_mut_ptr().cast(),
@@ -368,11 +375,14 @@ fn asked(socket: RawFd) -> (isize, [u8; QUESTION_MOST], Option<OwnedFd>) {
     message.msg_iov = &mut part;
     message.msg_iovlen = 1;
     message.msg_control = control.as_mut_ptr().cast();
-    message.msg_controllen = std::mem::size_of_val(&control) as _;
+    // The length of one descriptor's message, not the space it takes, which another would fit in:
+    // the host's kernel closes those that have no room.
+    // SAFETY: plain arithmetic of the header's size.
+    message.msg_controllen = unsafe { libc::CMSG_LEN(std::mem::size_of::<RawFd>() as u32) } as _;
     // SAFETY: every pointer of `message` is to this frame's own, as long as it says.
     let got = unsafe { libc::recvmsg(socket, &mut message, libc::MSG_CMSG_CLOEXEC) };
     if got <= 0 {
-        return (got, question, None);
+        return (got, None, None);
     }
     // SAFETY: the header the call filled, with its control buffer this frame's own.
     let header = unsafe { libc::CMSG_FIRSTHDR(&message) };
@@ -383,7 +393,8 @@ fn asked(socket: RawFd) -> (isize, [u8; QUESTION_MOST], Option<OwnedFd>) {
     .then(|| unsafe { std::ptr::read_unaligned(libc::CMSG_DATA(header).cast::<RawFd>()) })
     // SAFETY: the descriptor the message gave this program, which nothing else holds.
     .map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
-    (got, question, given)
+    let whole = message.msg_flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) == 0;
+    (got, whole.then_some(question), given)
 }
 
 /// The PID namespace of the container whose first process is `process`: the one of the processes
@@ -617,8 +628,8 @@ mod tests {
         }
         let (got, asked_for, given) = asked(starter.as_raw_fd());
         assert_eq!(
-            (got, asked_for[0]),
-            (1, dsx_kernel::pressure::CHECK_SERVICE)
+            (got, asked_for.map(|it| it[0])),
+            (1, Some(dsx_kernel::pressure::CHECK_SERVICE))
         );
         let given = given.expect("the connection came with the question");
         // The other end is this test's own process: the service only where it runs as root.
@@ -637,6 +648,74 @@ mod tests {
             unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) }
         };
         assert!(!peer_is_root(reading.as_raw_fd()));
+    }
+
+    #[test]
+    fn fr52_a_question_leaves_no_descriptor_open_in_the_starter() {
+        let (kernel, starter) = pair(libc::SOCK_SEQPACKET);
+        // Each descriptor sent is of this file, which nothing else in the tests has open.
+        // SAFETY: a name that ends in its zero byte; the result is checked.
+        let file = unsafe { libc::memfd_create(c"question".as_ptr(), libc::MFD_CLOEXEC) };
+        assert!(file >= 0);
+        // SAFETY: made just now, and this test's own.
+        let file = unsafe { OwnedFd::from_raw_fd(file) };
+        let open = || {
+            std::fs::read_dir("/proc/self/fd")
+                .unwrap()
+                .filter_map(|it| std::fs::read_link(it.unwrap().path()).ok())
+                .filter(|it| it.to_string_lossy().starts_with("/memfd:question"))
+                .count()
+        };
+        assert_eq!(open(), 1);
+        let send = |bytes: &[u8], count: usize| {
+            let mut part = libc::iovec {
+                iov_base: bytes.as_ptr().cast_mut().cast(),
+                iov_len: bytes.len(),
+            };
+            let mut control = [0u64; 8];
+            let length = (count * std::mem::size_of::<RawFd>()) as u32;
+            // SAFETY: a zeroed header is valid; every pointer is this frame's own, with room for
+            // the descriptors.
+            unsafe {
+                assert!(libc::CMSG_SPACE(length) as usize <= std::mem::size_of_val(&control));
+                let mut message: libc::msghdr = std::mem::zeroed();
+                message.msg_iov = &mut part;
+                message.msg_iovlen = 1;
+                message.msg_control = control.as_mut_ptr().cast();
+                message.msg_controllen = libc::CMSG_SPACE(length) as _;
+                let header = libc::CMSG_FIRSTHDR(&message);
+                (*header).cmsg_level = libc::SOL_SOCKET;
+                (*header).cmsg_type = libc::SCM_RIGHTS;
+                (*header).cmsg_len = libc::CMSG_LEN(length) as _;
+                for index in 0..count {
+                    let place = libc::CMSG_DATA(header).cast::<RawFd>().add(index);
+                    std::ptr::write_unaligned(place, file.as_raw_fd());
+                }
+                assert_eq!(
+                    libc::sendmsg(kernel.as_raw_fd(), &message, 0),
+                    bytes.len() as isize
+                );
+            }
+        };
+        let which = [dsx_kernel::pressure::CHECK_SERVICE];
+        // One is taken, and owned; more are a wrong question, and none of them stays.
+        send(&which, 1);
+        let (_, question, given) = asked(starter.as_raw_fd());
+        assert!(question.is_some() && given.is_some());
+        assert_eq!(open(), 2);
+        drop(given);
+        for count in [2, 4, 10] {
+            send(&which, count);
+            let (got, question, given) = asked(starter.as_raw_fd());
+            assert_eq!(got, 1);
+            assert!(question.is_none(), "{count} descriptors were a question");
+            drop(given);
+            assert_eq!(open(), 1, "{count} descriptors came and some stayed");
+        }
+        // So are more bytes than any question has.
+        send(&[which[0]; QUESTION_MOST + 1], 1);
+        assert!(asked(starter.as_raw_fd()).1.is_none());
+        assert_eq!(open(), 1);
     }
 
     /// The namespace a descriptor or a path under `/proc` is of.
