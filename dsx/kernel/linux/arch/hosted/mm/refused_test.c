@@ -6,7 +6,11 @@
  * out then gives none, of any size, and what it leaves behind is as its caller expects. The
  * allocator does not touch a page that was refused as it zeroes it. Free blocks whose records have
  * no memory are not given out, and come back once the host has some. An allocation that may not
- * fail ends the program that oom_score_adj says is needed least, and gets its page then.
+ * fail ends the program that oom_score_adj says is needed least, and gets its page then. Whatever it
+ * waits for says when it is done. One that does not end is given up, and the next one ends.
+ *
+ * A host that has all of the kernel's memory from the start refuses none, and the test says that it
+ * was skipped.
  */
 
 #include <linux/gfp.h>
@@ -215,7 +219,10 @@ struct program {
 	int adj;
 	pid_t pid;
 	bool there;
+	/* It does not end when it is told to, but when `let_go` is set. */
+	bool stays;
 };
+static bool let_go;
 static DECLARE_WAIT_QUEUE_HEAD(programs_wait);
 
 static int program(void *data)
@@ -247,6 +254,8 @@ static int program(void *data)
 			schedule();
 		__set_current_state(TASK_RUNNING);
 	}
+	if (it->stays)
+		wait_event(programs_wait, READ_ONCE(let_go));
 	do_exit(0);
 }
 
@@ -286,10 +295,42 @@ static void __init the_least_needed_ends(void)
 	}
 }
 
+/* A program that does not end, as one that needs a lock the allocation holds, is given up. */
+static void __init the_next_one_ends(void)
+{
+	static struct program programs[] = { { .adj = 1000, .stays = true }, { .adj = 900 } };
+	int before, overdue;
+	struct page *page;
+	unsigned int at;
+	pid_t last;
+
+	for (at = 0; at < ARRAY_SIZE(programs); at++) {
+		if (user_mode_thread(program, &programs[at], CLONE_FS | SIGCHLD) < 0) {
+			expect(false, "no program was made");
+			return;
+		}
+		wait_event(programs_wait, READ_ONCE(programs[at].there));
+	}
+	before = hosted_test_killed(&last);
+	overdue = hosted_test_overdue();
+	hosted_test_refuse(HOSTED_TEST_UNTIL_SECOND);
+	page = alloc_page(GFP_KERNEL);
+	hosted_test_refuse(HOSTED_TEST_GIVES);
+	expect(page, "an allocation found nothing after a program that did not end");
+	if (page)
+		__free_page(page);
+	expect(hosted_test_killed(&last) == before + 2, "not two programs were ended");
+	expect(last == programs[1].pid, "another program than the next one ended");
+	/* The reaper says that it took the memory. It gives the program up right after that. */
+	expect(hosted_test_overdue() - overdue <= 1, "the allocation looked again and again");
+	WRITE_ONCE(let_go, true);
+	wake_up_all(&programs_wait);
+}
+
 static int __init refused_test(void)
 {
 	if (!hosted_host->memory_ready) {
-		pr_info("hosted_refused: PASSED: this host has all memory ready\n");
+		pr_info("hosted_refused: SKIPPED: this host has all memory ready, and refuses none\n");
 		return 0;
 	}
 	hosted_test_refuse(HOSTED_TEST_REFUSES);
@@ -302,6 +343,8 @@ static int __init refused_test(void)
 	records_are_refused();
 	the_least_needed_ends();
 	hosted_test_refuse(HOSTED_TEST_GIVES);
+	expect(!hosted_test_overdue(), "nothing said that what an allocation waited for was done");
+	the_next_one_ends();
 	pr_info("hosted_refused: %s: %u of what a refusal must not do happened\n",
 		failures ? "FAILED" : "PASSED", failures);
 	return 0;
