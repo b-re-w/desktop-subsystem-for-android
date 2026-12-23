@@ -27,8 +27,9 @@ path = "bin/kernel.rs"
 [features]
 # For a kernel made to be tested: a settle that a guest process has not answered for ten
 # seconds says which process, how many of its threads were counted running, and where its
-# control thread is; the process says when its own part of a settle was slow. Never in a
-# build that ships.
+# control thread is; the process says when its own part of a settle was slow. Each guest
+# process says what its start was made of, and each of its threads (Windows) where its time
+# went. Never in a build that ships: the lines of one boot fill its console's log.
 settle-dump = []
 
 [dependencies]

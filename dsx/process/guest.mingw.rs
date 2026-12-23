@@ -6,6 +6,9 @@
 //! a thread out of its compartment, and one on the process's control channel, to start the
 //! threads the kernel asks for, and those that answer names.
 
+#[path = "spent.mingw.rs"]
+mod spent;
+
 use super::{end_with, live, word_op, Failure, EXTENDED_MOST, FAILED};
 use crate::registers;
 use crate::socket::HostSocket;
@@ -14,9 +17,10 @@ use crate::{names, proxy};
 use dsx_kernel::spaces::WORD_LOAD;
 use dsx_memory::{AddressSpace, Changes, Pool, VIEW};
 use dsx_syscall::{Channel, Compartment, Reply, Request, Stops, SyscallTrap};
+use spent::{clock, Applying, Asked, Spent, Timed};
 use std::io::BufRead;
 use std::sync::atomic::AtomicU32;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// A host thread runs a guest thread's code in the compartment and waits; what it needs of
@@ -112,6 +116,9 @@ struct Steps {
 impl Steps {
     /// Said once the kernel answered the first word, so that saying it costs the kernel nothing.
     fn say(&self, seat: Duration, processor: Duration) {
+        if !cfg!(feature = "settle-dump") {
+            return;
+        }
         let us = |step: Duration| step.as_micros();
         eprintln!(
             "guest process {}: to its first word, loader {}, start line {} us, pool {} us, \
@@ -151,9 +158,30 @@ struct Process {
     memory: Mutex<(AddressSpace, Changes)>,
     /// The kernel's memory, where it has a thread's extended state written and read.
     pool: Arc<Pool>,
+    /// What applying them was made of, in a build that says where the time goes.
+    applying: Mutex<Applying>,
 }
 
 impl Process {
+    fn applying(&self) -> MutexGuard<'_, Applying> {
+        self.applying
+            .lock()
+            .unwrap_or_else(|held| held.into_inner())
+    }
+
+    /// Says where the time of a thread that ends went.
+    fn say(&self, spent: &mut Spent) {
+        if !cfg!(feature = "settle-dump") {
+            return;
+        }
+        // Not under the other lock: a thread that applies changes takes that one inside this.
+        let pieces = {
+            let memory = self.memory.lock().unwrap_or_else(|held| held.into_inner());
+            self.pool.views().len() + memory.0.views().len()
+        };
+        spent.say(&self.applying(), pieces);
+    }
+
     /// Writes where this process shows the kernel's memory and host files to the pipe the
     /// kernel's process gave it as `pipe`, and closes it. A pipe that breaks is the kernel's to
     /// notice: the process goes on.
@@ -173,25 +201,28 @@ impl Process {
 
     /// Applies the changes the kernel queued.
     fn apply(&self) -> Result<(), Failure> {
-        #[cfg(feature = "settle-dump")]
-        let began = Instant::now();
+        let began = clock();
         let _awake = self.compartment.awake()?;
-        #[cfg(feature = "settle-dump")]
-        let woke = began.elapsed();
         let mut memory = self.memory.lock().unwrap_or_else(|held| held.into_inner());
-        #[cfg(feature = "settle-dump")]
-        let locked = began.elapsed();
         let (space, changes) = &mut *memory;
-        let applied = changes.apply(|taken| space.apply(&self.compartment, taken));
-        #[cfg(feature = "settle-dump")]
-        if began.elapsed() >= std::time::Duration::from_secs(1) {
+        if !cfg!(feature = "settle-dump") {
+            return Ok(changes.apply(|taken| space.apply(&self.compartment, taken))?);
+        }
+        let locked = clock();
+        let timed = Timed::new(&self.compartment);
+        let mut count = 0;
+        let applied = changes.apply(|taken| space.apply(&timed, taken.inspect(|_| count += 1)));
+        if let Some(began) = began.filter(|began| began.elapsed() >= Duration::from_secs(1)) {
             eprintln!(
-                "settle: process {} applied after {:?}: the compartment awake after {woke:?}, \
-                 the memory's lock after {locked:?}",
+                "settle: process {} applied {count} changes after {:?}, with the lock after {:?}",
                 std::process::id(),
-                began.elapsed()
+                began.elapsed(),
+                locked.map(|at| at - began)
             );
         }
+        let mut applying = self.applying();
+        applying.waited(began, locked);
+        applying.applied(locked, count, timed);
         Ok(applied?)
     }
 }
@@ -231,6 +262,7 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
             changes,
         )),
         pool,
+        applying: Mutex::default(),
     });
     let compartment = step.elapsed();
     let step = Instant::now();
@@ -260,11 +292,13 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
                 eprintln!("the guest process cannot run: {error}");
                 std::process::exit(FAILED)
             }
-            eprintln!(
-                "guest process {}: compartment made in {} us, while the kernel went on",
-                std::process::id(),
-                making.elapsed().as_micros()
-            );
+            if cfg!(feature = "settle-dump") {
+                eprintln!(
+                    "guest process {}: compartment made in {} us, while the kernel went on",
+                    std::process::id(),
+                    making.elapsed().as_micros()
+                );
+            }
             control_loop(&starts, &control)
         })?;
     let steps = Steps {
@@ -364,10 +398,10 @@ fn thread(
     let mut _made = None;
     loop {
         // The kernel's process is gone: there is nothing this process can do alone.
-        let kind = Spent::kind(&request);
-        let asked = Instant::now();
+        let kind = Asked::of(&request);
+        let asked = clock();
         let reply = channel.request_or_after(request, LONG, &rest);
-        spent.waited(kind, asked.elapsed());
+        spent.waited(kind, asked);
         let Some(reply) = reply else {
             return Ok(Some(FAILED));
         };
@@ -384,9 +418,9 @@ fn thread(
         };
         // Whatever comes next, the code must not run on an address space the kernel has
         // already changed.
-        let applying = Instant::now();
+        let applying = clock();
         process.apply()?;
-        spent.applied += applying.elapsed();
+        spent.applied(applying);
         match reply {
             Reply::Return(result) => registers::set_result(thread, result)?,
             Reply::Resume => {}
@@ -503,124 +537,17 @@ fn thread(
                 return Err("the kernel asked a compartment's thread to pass a call".into())
             }
             Reply::End => {
-                spent.say();
+                process.say(&mut spent);
                 return Ok(None);
             }
             Reply::Exit(status) => {
-                spent.say();
+                process.say(&mut spent);
                 return Ok(Some(status));
             }
         }
-        let running = Instant::now();
+        let running = clock();
         let exit = thread.run()?;
-        let ran = running.elapsed();
-        spent.code += ran;
-        spent.runs += 1;
-        spent.longest_run = spent.longest_run.max(ran);
+        spent.ran(running);
         request = registers::request(thread, exit)?;
-    }
-}
-
-/// Where one guest thread's time went, said when it ends, so that a boot's log shows what a
-/// short program (a shell's `cp` or `mv`) spends its life on: its own code, waiting for the
-/// kernel's answer to a system call, to a touch of memory it had no page for, or to anything
-/// else, and applying the kernel's changes to its address space.
-struct Spent {
-    started: Instant,
-    calls: (u64, Duration),
-    touches: (u64, Duration),
-    other: (u64, Duration),
-    applied: Duration,
-    code: Duration,
-    /// How many times its code ran until it stopped, and the longest of those.
-    runs: u64,
-    longest_run: Duration,
-    /// For each call number: how many, their time, and the longest one.
-    numbers: Vec<(u64, u64, Duration, Duration)>,
-}
-
-#[derive(Clone, Copy)]
-enum Asked {
-    Call(u64),
-    Touch,
-    Other,
-}
-
-impl Spent {
-    fn new() -> Self {
-        Spent {
-            started: Instant::now(),
-            calls: (0, Duration::ZERO),
-            touches: (0, Duration::ZERO),
-            other: (0, Duration::ZERO),
-            applied: Duration::ZERO,
-            code: Duration::ZERO,
-            runs: 0,
-            longest_run: Duration::ZERO,
-            numbers: Vec::new(),
-        }
-    }
-
-    fn kind(request: &Request) -> Asked {
-        match request {
-            Request::Syscall(call) | Request::Broke { call, .. } => Asked::Call(call.number),
-            Request::Memory { .. } => Asked::Touch,
-            _ => Asked::Other,
-        }
-    }
-
-    fn waited(&mut self, kind: Asked, took: Duration) {
-        let count = match kind {
-            Asked::Call(number) => {
-                match self.numbers.iter_mut().find(|n| n.0 == number) {
-                    Some(n) => {
-                        n.1 += 1;
-                        n.2 += took;
-                        n.3 = n.3.max(took);
-                    }
-                    None => self.numbers.push((number, 1, took, took)),
-                }
-                &mut self.calls
-            }
-            Asked::Touch => &mut self.touches,
-            Asked::Other => &mut self.other,
-        };
-        count.0 += 1;
-        count.1 += took;
-    }
-
-    fn say(&mut self) {
-        // The calls that took longest in all, each as number x count = time (longest one).
-        self.numbers.sort_by_key(|a| std::cmp::Reverse(a.2));
-        let longest = self
-            .numbers
-            .iter()
-            .take(4)
-            .map(|(number, count, all, one)| {
-                format!(
-                    "{number}x{count}={}us(max {}us)",
-                    all.as_micros(),
-                    one.as_micros()
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        eprintln!(
-            "guest thread of process {}: ended {} us after its start: {} calls ({} us waiting \
-             for the kernel; by call number {longest}), {} touches ({} us), {} other ({} us), {} \
-             us applying changes, {} us in its own code over {} runs (longest {} us)",
-            std::process::id(),
-            self.started.elapsed().as_micros(),
-            self.calls.0,
-            self.calls.1.as_micros(),
-            self.touches.0,
-            self.touches.1.as_micros(),
-            self.other.0,
-            self.other.1.as_micros(),
-            self.applied.as_micros(),
-            self.code.as_micros(),
-            self.runs,
-            self.longest_run.as_micros(),
-        );
     }
 }

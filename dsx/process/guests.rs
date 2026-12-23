@@ -2163,12 +2163,14 @@ impl<H: Host> Spaces for Guests<H> {
                 if let Some(starting) = started {
                     let now = std::time::Instant::now();
                     lives::started(space, now - starting);
-                    eprintln!(
-                        "guest process started in {} us: {}, first word {} us",
-                        (now - starting).as_micros(),
-                        guest.start_steps(),
-                        (now - asked).as_micros()
-                    );
+                    if cfg!(feature = "settle-dump") {
+                        eprintln!(
+                            "guest process started in {} us: {}, first word {} us",
+                            (now - starting).as_micros(),
+                            guest.start_steps(),
+                            (now - asked).as_micros()
+                        );
+                    }
                 }
                 Some(place)
             }
