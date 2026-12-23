@@ -811,6 +811,11 @@ struct hosted_host {
 	 * guest_take ended the wait. Only where some calls pass (passes).
 	 */
 	long (*futex_start)(unsigned long thread, unsigned long number, const unsigned long *arguments, unsigned long place, const unsigned long *until);
+	/*
+	 * The process of address space `space`, which no thread was opened in yet, begins registered with
+	 * the commands of membarrier() in `barriers` (bit n is command 1 << n), as its maker is.
+	 */
+	void (*space_barriers)(unsigned long space, unsigned long barriers);
 };
 
 #endif

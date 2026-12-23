@@ -2,7 +2,7 @@
 //! ([`crate::kernel::Guest`]), and maps the pieces of the kernel's memory it is given one at a
 //! time.
 
-use super::{Guests, Host};
+use super::{Begins, Guests, Host};
 use crate::kernel::Guest;
 use dsx_memory::Pool;
 use std::path::PathBuf;
@@ -22,8 +22,9 @@ impl Host for ThisHost {
         pool: &Arc<Pool>,
         queue_at: u64,
         queue_pages: u64,
-        // A compartment's process has no pages of the host's among the guest's.
-        _host_at: Option<u64>,
+        // A compartment's process has no pages of the host's among the guest's, and the guest's
+        // kernel makes its barriers.
+        _begins: Begins,
     ) -> std::io::Result<Guest> {
         Guest::start(&self.program, pool, queue_at, queue_pages)
     }

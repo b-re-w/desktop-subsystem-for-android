@@ -59,6 +59,17 @@ const NOT_SUPPORTED: i64 = -95;
 /// ESRCH negated: what a call for a thread that is gone returns.
 const GONE: i64 = -3;
 
+/// What a guest process begins with beside its memory, on a host whose processes run the guest's
+/// code in themselves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Begins {
+    /// Where the host's own pages of the process are ([`Spaces::place_host`]), when the kernel
+    /// said so before the process starts.
+    pub host_at: Option<u64>,
+    /// The commands of membarrier() it registers itself with ([`Spaces::register_barriers`]).
+    pub barriers: u64,
+}
+
 /// One host's way of running the guest's processes, and what it says of all of them.
 ///
 /// Only [`Host::start`] has to be written. Every other call has what a host with nothing to do
@@ -88,9 +99,7 @@ pub trait Host: Send + Sync + 'static {
     const OWN_SLOTS: bool = false;
 
     /// Starts the host process of a guest process over `pool`. Its queue of changes is in
-    /// `queue_pages` committed, zeroed pages of the pool from `queue_at`. `host_at` is where the
-    /// host's own pages of the process are ([`Spaces::place_host`]), on a host that has some and
-    /// was told so before the process starts.
+    /// `queue_pages` committed, zeroed pages of the pool from `queue_at`.
     ///
     /// The process's first thread says [`Request::Start`] on [`Process::channel`] once it can
     /// run, and waits for its registers. On a host whose threads have pages of the host's
@@ -100,7 +109,7 @@ pub trait Host: Send + Sync + 'static {
         pool: &Arc<Pool>,
         queue_at: u64,
         queue_pages: u64,
-        host_at: Option<u64>,
+        begins: Begins,
     ) -> std::io::Result<Self::Process>;
 
     /// The file whose page the byte `at` of `pool` is, by the handle the kernel's process has
@@ -446,6 +455,8 @@ struct Space<H: Host> {
     copied: BTreeSet<u64>,
     /// Where the host's own pages of the process are ([`Spaces::place_host`]).
     host_at: Option<u64>,
+    /// What the process begins registered with ([`Spaces::register_barriers`]).
+    barriers: u64,
     /// The host's own pages of the process and of each of its threads, by where each run begins
     /// and ends. The kernel's tables have nothing there, and what it takes away from the ranges
     /// around them stays away from them ([`Space::unmap`]).
@@ -1319,6 +1330,7 @@ impl<H: Host> Space<H> {
             guest: None,
             files: BTreeMap::new(),
             host_at: None,
+            barriers: 0,
             kept: BTreeMap::new(),
             devices: BTreeMap::new(),
             places,
@@ -2098,8 +2110,12 @@ impl<H: Host> Spaces for Guests<H> {
         let mut homed = Vec::new();
         let (guest, channel) = match &known.guest {
             None => {
+                let begins = Begins {
+                    host_at: known.host_at,
+                    barriers: known.barriers,
+                };
                 let guest = (self.host)
-                    .start(&memory, known.queue_at, known.queue_pages, known.host_at)
+                    .start(&memory, known.queue_at, known.queue_pages, begins)
                     .ok()?;
                 known.queue = Some(Changes::new(memory, known.queue_at, known.queue_pages));
                 let guest = Arc::new(guest);
@@ -2573,6 +2589,13 @@ impl<H: Host> Spaces for Guests<H> {
         self.host.host_thread_pages()
     }
 
+    fn register_barriers(&self, space: u64, barriers: u64) {
+        if let Some(space) = self.space(space) {
+            // The process starts knowing this ([`Host::start`]).
+            locked(&space).barriers = barriers;
+        }
+    }
+
     fn counter(&self) -> Option<spaces::Counter> {
         match dsx_syscall::counter::of_this_host() {
             Ok(counter) => Some(spaces::Counter {
@@ -2665,7 +2688,7 @@ mod tests {
             _pool: &Arc<Pool>,
             _queue_at: u64,
             _queue_pages: u64,
-            _host_at: Option<u64>,
+            _begins: Begins,
         ) -> std::io::Result<NoProcess> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
@@ -2727,6 +2750,40 @@ mod tests {
             own: at,
             access: Access::READ_WRITE,
         }
+    }
+
+    /// A host that keeps what a process was to begin with, and starts none.
+    #[derive(Default)]
+    struct AskedToStart(Mutex<Vec<Begins>>);
+
+    impl Host for AskedToStart {
+        type Process = NoProcess;
+
+        fn start(
+            &self,
+            _pool: &Arc<Pool>,
+            _queue_at: u64,
+            _queue_pages: u64,
+            begins: Begins,
+        ) -> std::io::Result<NoProcess> {
+            locked(&self.0).push(begins);
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    #[test]
+    fn fr49_a_forked_process_begins_with_the_barriers_its_maker_registered() {
+        let guests = Guests::with_host(AskedToStart::default());
+        let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+        assert!(guests.memory.set(pool).is_ok());
+        let maker = guests.open(0, 1).unwrap();
+        let forked = guests.open(PAGE, 1).unwrap();
+        guests.register_barriers(forked, 1 << 4);
+        for space in [maker, forked] {
+            assert_eq!(guests.thread_open(space), None);
+        }
+        let begins = locked(&guests.host.0);
+        assert_eq!((begins[0].barriers, begins[1].barriers), (0, 1 << 4));
     }
 
     #[test]
