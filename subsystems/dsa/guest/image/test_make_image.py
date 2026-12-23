@@ -795,6 +795,8 @@ class ImageLayoutTests(unittest.TestCase):
         },
         "dsa_sharemount": {
             ".is_dir": {"dir": "getattr"},
+            # Looks at a mounted folder, to see whether it is still there on the host.
+            "fs::metadata": {"dir": "getattr"},
             "fs::remove_dir": {"dir": "write remove_name rmdir"},
             "DirBuilder::new": {"dir": "search create write add_name"},
             "chown": {"dir": "setattr"},
