@@ -991,7 +991,7 @@ fn undecided_android(
         image_restart: watched_restart(),
         check_now: Default::default(),
     });
-    dsa_host_core::update::service::follow_waiting_image(&android, Duration::from_millis(50));
+    dsa_host_core::update::service::follow_waiting_image(&android);
     (android, connector, secret)
 }
 
@@ -1213,7 +1213,7 @@ fn fr14_a_trial_image_that_does_not_boot_is_still_undone_while_boots_are_followe
     .unwrap();
     let (android, done) = updating_android(&store, &["16.0.2"]);
     let android = Arc::new(android);
-    dsa_host_core::update::service::follow_waiting_image(&android, Duration::from_millis(10));
+    dsa_host_core::update::service::follow_waiting_image(&android);
     android.start();
     let notice = wait_for_notice(&android);
     assert!(
@@ -2734,7 +2734,7 @@ fn dozing_android(
         image_restart: watched_restart(),
         check_now: Default::default(),
     });
-    dsa_host_core::update::service::follow_waiting_image(&android, Duration::from_millis(50));
+    dsa_host_core::update::service::follow_waiting_image(&android);
     (android, boots, done)
 }
 
@@ -3040,7 +3040,7 @@ fn fr14_a_newer_downloaded_image_replaces_a_stalled_trial_image_and_android_rest
         image_restart: watched_restart(),
         check_now: Arc::clone(&check_now),
     });
-    dsa_host_core::update::service::follow_waiting_image(&android, Duration::from_millis(50));
+    dsa_host_core::update::service::follow_waiting_image(&android);
     android.start();
 
     // Android finishes booting from 16.0.2, but its agent never connects: the session stalls

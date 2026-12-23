@@ -26,6 +26,7 @@ use dsa_host_core::update::program_service::{
     ProgramStatus, ProgramUpdates, RunningSetup, SetupOutcome, Timing, WithProgramStatus,
 };
 use dsa_host_core::update::store::Fetch;
+use dsa_transport::Stop;
 use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
 
@@ -306,10 +307,10 @@ fn eventually(mut done: impl FnMut() -> bool) -> bool {
 /// Starts the service's loop on a thread of its own, as the service does.
 fn run_in_background(
     updates: &Arc<ProgramUpdates>,
-    stop: &Arc<AtomicBool>,
+    stop: &Stop,
     timing: Timing,
 ) -> thread::JoinHandle<()> {
-    let (updates, stop) = (Arc::clone(updates), Arc::clone(stop));
+    let (updates, stop) = (Arc::clone(updates), stop.clone());
     thread::spawn(move || updates.run(&stop, timing))
 }
 
@@ -583,7 +584,7 @@ fn fr15_turned_off_the_program_list_is_never_fetched() {
     // Turned off, the loop still runs, to notice program files that a setup run by hand
     // replaced under the service; it fetches nothing (`NeverFetch` would panic the loop)
     // and runs no setup, and it ends when the service stops it.
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Stop::new();
     let worker = run_in_background(
         &updates,
         &stop,
@@ -598,7 +599,7 @@ fn fr15_turned_off_the_program_list_is_never_fetched() {
         !worker.is_finished(),
         "the loop keeps looking for replaced program files while updates are off"
     );
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     join_within(worker, "program updates turned off in the configuration");
     assert_eq!(installer.runs(), 0);
     assert_eq!(installer.restarts(), 0);
@@ -628,9 +629,9 @@ fn fr17_turned_off_in_the_settings_the_program_list_is_not_fetched_until_turned_
     assert!(updates.install_now().is_err());
 
     // The loop keeps running while the settings have updates off, and fetches nothing.
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Stop::new();
     let worker = {
-        let (updates, stop) = (Arc::clone(&updates), Arc::clone(&stop));
+        let (updates, stop) = (Arc::clone(&updates), stop.clone());
         thread::spawn(move || {
             updates.run(
                 &stop,
@@ -647,7 +648,7 @@ fn fr17_turned_off_in_the_settings_the_program_list_is_not_fetched_until_turned_
         !worker.is_finished(),
         "the loop waits for the settings to turn updates on"
     );
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     join_within(worker, "program updates turned off in the settings");
     assert_eq!(installer.runs(), 0);
 }
@@ -681,16 +682,16 @@ fn fr15_an_update_waits_while_an_android_runs_and_installs_when_all_stop() {
     );
     assert_eq!(h.fetch.count(SETUP_URL), 1);
 
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Stop::new();
     let runner = {
-        let (updates, stop) = (Arc::clone(&updates), Arc::clone(&stop));
+        let (updates, stop) = (Arc::clone(&updates), stop.clone());
         thread::spawn(move || {
             updates.run(
                 &stop,
                 Timing {
                     first_check: Duration::from_secs(3600),
                     check_interval: Duration::from_secs(3600),
-                    retry: Duration::from_millis(20),
+                    retry: Duration::from_secs(3600),
                 },
             )
         })
@@ -706,7 +707,7 @@ fn fr15_an_update_waits_while_an_android_runs_and_installs_when_all_stop() {
     alice.stop();
     bob.stop();
     eventually(|| h.installer.runs() != 0);
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     join_within(runner, "an update waiting for every Android to stop");
     assert_eq!(
         h.installer.runs(),
@@ -1026,23 +1027,23 @@ fn fr15_program_files_newer_than_the_service_restart_it_into_them_once() {
     h.installer.files_are("0.1.1.0");
     assert!(!updates.restart_if_replaced(), "setup still runs");
     h.installer.elsewhere.store(false, Ordering::SeqCst);
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Stop::new();
     let runner = {
-        let (updates, stop) = (Arc::clone(&updates), Arc::clone(&stop));
+        let (updates, stop) = (Arc::clone(&updates), stop.clone());
         thread::spawn(move || {
             updates.run(
                 &stop,
                 Timing {
                     first_check: Duration::from_secs(3600),
                     check_interval: Duration::from_secs(3600),
-                    retry: Duration::from_millis(20),
+                    retry: Duration::from_secs(3600),
                 },
             )
         })
     };
     assert!(eventually(|| h.installer.restarts() == 1));
     thread::sleep(Duration::from_millis(200));
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     join_within(runner, "a service whose program files were replaced");
     assert_eq!(h.installer.restarts(), 1, "asked once");
 }
@@ -1128,23 +1129,23 @@ fn fr15_a_setup_file_still_in_use_after_the_update_is_removed_later() {
     let leftover = h.root.join("updates").join("0.1.1");
     std::fs::create_dir_all(&leftover).unwrap();
     std::fs::write(leftover.join("setup-0.1.1.exe"), b"setup").unwrap();
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Stop::new();
     let runner = {
-        let (new, stop) = (Arc::clone(&new), Arc::clone(&stop));
+        let (new, stop) = (Arc::clone(&new), stop.clone());
         thread::spawn(move || {
             new.run(
                 &stop,
                 Timing {
                     first_check: Duration::from_secs(3600),
                     check_interval: Duration::from_secs(3600),
-                    retry: Duration::from_millis(20),
+                    retry: Duration::from_secs(3600),
                 },
             )
         })
     };
     // The loop asks the installer each round, after which the file has gone.
     eventually(|| !leftover.exists());
-    stop.store(true, Ordering::Relaxed);
+    stop.stop();
     join_within(runner, "removing a leftover setup file");
     assert!(!leftover.exists(), "the leftover setup file is removed");
 }

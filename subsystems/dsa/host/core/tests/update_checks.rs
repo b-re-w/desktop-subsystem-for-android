@@ -13,7 +13,7 @@ use dsa_host_core::update::manifest::{FileEntry, ImageEntry, Manifest, FORMAT};
 use dsa_host_core::update::policy::InstalledImage;
 use dsa_host_core::update::service::{
     open_updates, open_updates_or_disable, Download, DownloadAnnouncer, UpdateCheck, UpdateChecker,
-    UpdateNotices, Updates, UpdatesConfig, FIRST_CHECK_DELAY, FIRST_IMAGE_RETRY, SETTINGS_RECHECK,
+    UpdateNotices, Updates, UpdatesConfig, FIRST_CHECK_DELAY, FIRST_IMAGE_RETRY,
 };
 use dsa_host_core::update::store::Fetch;
 use dsa_host_core::update::versions::{AndroidVersions, Channel};
@@ -403,7 +403,7 @@ fn fr14_an_image_in_place_is_checked_after_a_minute() {
 }
 
 #[test]
-fn fr14_turned_off_updates_are_rechecked_after_a_minute() {
+fn fr14_nfr3_turned_off_updates_are_checked_once_turned_on_and_not_on_a_clock() {
     let mut rig = rig(true);
     // The image is of the one major the release list supports, so no switch of Android version
     // is waiting; only then is the list left unread (the built-in majors are newer than the
@@ -420,12 +420,20 @@ fn fr14_turned_off_updates_are_rechecked_after_a_minute() {
         0,
         "the list is not read"
     );
-    assert_eq!(rig.checker.next_check(), due + SETTINGS_RECHECK);
+    // Nothing looks at the settings again by itself: whoever waits is told of a change.
+    assert!(rig.checker.next_check() >= due + Duration::from_secs(3600));
     assert!(!rig.checker.tick(due + Duration::from_secs(1), &fetch));
-    // Turned on again, the next look reads the list.
+    let changed = dsa_host_core::queue::Bell::new();
+    rig.checker.ring_on_change(&changed);
+    let (told, tell) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = told.send(changed.wait(&mut 0));
+    });
+    // Turned on again, the list is read at once.
     machine.image_updates = true;
     rig.settings.set_machine(machine).unwrap();
-    assert!(rig.checker.tick(due + SETTINGS_RECHECK, &fetch));
+    assert_eq!(tell.recv_timeout(Duration::from_secs(10)), Ok(true));
+    assert!(rig.checker.tick(due + Duration::from_secs(2), &fetch));
     assert!(fetch.calls.load(Ordering::Relaxed) > 0);
 }
 

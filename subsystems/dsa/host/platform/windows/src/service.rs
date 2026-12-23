@@ -50,7 +50,7 @@ use dsa_host_core::update::program_service::{
 pub use dsa_host_core::update::service::Updates;
 use dsa_host_core::update::service::{
     follow_waiting_image, open_updates_or_disable, run_update_checks, StoreVersions, UpdateCheck,
-    UpdatingAndroid, WAITING_IMAGE_CHECK,
+    UpdatingAndroid,
 };
 use dsa_host_core::update::store::ImageStore;
 use dsa_host_core::vsock_ports::device;
@@ -705,7 +705,7 @@ fn serve_android(
                 check_now: Arc::clone(&updates.check_now),
             });
             // An image downloaded while the user's Android runs is applied by restarting it.
-            follow_waiting_image(&android, WAITING_IMAGE_CHECK);
+            follow_waiting_image(&android);
             android as Arc<dyn UserAndroid>
         }
     })
@@ -981,9 +981,6 @@ pub fn serve(config: HostConfig, build: &str, stop: Stop) -> Result<(), String> 
 
 /// [`serve`] once the process is set up.
 fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), String> {
-    // The workers below read the flag between pieces of work; the local API's accept is
-    // ended by `stop_signal` itself, at once.
-    let stop = stop_signal.shared_flag();
     let sddl = config.pipe_sddl.as_deref().unwrap_or(DEFAULT_PIPE_SDDL);
     let listener = NamedPipeListener::bind(&config.pipe_name, sddl)
         .map_err(|e| format!("opening the pipe {:?}: {e}", config.pipe_name))?;
@@ -1075,10 +1072,10 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
                 Box::new(move || images.kick()) as Box<dyn Fn() + Send>
             }),
         };
-        let stop = Arc::clone(&stop);
+        let stop = stop_signal.clone();
         if let Err(error) = thread::Builder::new()
             .name("dsa-updates".into())
-            .spawn(move || run_update_checks(check, &WinHttpFetch::default(), stop))
+            .spawn(move || run_update_checks(check, &WinHttpFetch::default(), &stop))
         {
             eprintln!("{build}: starting the update check failed: {error}");
         }
@@ -1386,8 +1383,9 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         updates.follow_switch(Box::new(move || switch.machine().program_updates));
         let channel = Arc::clone(&store);
         updates.follow_channel(Box::new(move || channel.machine().release_channel()));
+        store.ring_on_machine_change(updates.bell());
         service = service.with_program_updates(updates.clone());
-        let stop = Arc::clone(&stop);
+        let stop = stop_signal.clone();
         if let Err(error) = thread::Builder::new()
             .name("dsa-program-updates".into())
             .spawn(move || {

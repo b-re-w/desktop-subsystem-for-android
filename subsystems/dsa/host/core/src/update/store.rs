@@ -311,6 +311,8 @@ pub struct ImageStore {
     /// The version of the image the package installed last brought with this DSA
     /// ([`ImageStore::knowing_package_image`]).
     package_image: Option<String>,
+    /// Rung each time the store's state was written ([`ImageStore::ring_on_change`]).
+    changed: crate::queue::Bells,
 }
 
 fn store_error(what: &str, path: &Path, error: impl std::fmt::Display) -> UpdateError {
@@ -352,6 +354,7 @@ impl ImageStore {
             build,
             installed: None,
             package_image: None,
+            changed: crate::queue::Bells::default(),
         };
         if !store.state_path().exists() {
             if !is_plain_name(&installed.version) {
@@ -537,7 +540,14 @@ impl ImageStore {
             .and_then(|()| file.sync_all())
             .map_err(|e| store_error("writing", &temporary, e))?;
         drop(file);
-        fs::rename(&temporary, &path).map_err(|e| store_error("replacing", &path, e))
+        fs::rename(&temporary, &path).map_err(|e| store_error("replacing", &path, e))?;
+        self.changed.ring();
+        Ok(())
+    }
+
+    /// Rings `bell` each time what the store holds, or which image is current, changed.
+    pub fn ring_on_change(&self, bell: &crate::queue::Bell) {
+        self.changed.add(bell.clone());
     }
 
     /// Downloads `image`, checks every file, and makes it current on trial. Refuses an

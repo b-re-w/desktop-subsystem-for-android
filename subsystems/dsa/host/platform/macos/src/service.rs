@@ -38,7 +38,7 @@ use dsa_host_core::settings::SettingsStore;
 use dsa_host_core::update::current::current_image;
 use dsa_host_core::update::service::{
     follow_waiting_image, open_updates_or_disable, run_update_checks, StoreVersions, UpdateCheck,
-    Updates, UpdatingAndroid, WAITING_IMAGE_CHECK,
+    Updates, UpdatingAndroid,
 };
 use dsa_host_core::update::store::ImageStore;
 use dsa_host_core::window_manager::{WindowManagerHost, WindowManagerKeeper};
@@ -196,7 +196,7 @@ fn serve_user(
                 check_now: Arc::clone(&updates.check_now),
             });
             // An image downloaded while the user's Android runs is applied by restarting it.
-            follow_waiting_image(&android, WAITING_IMAGE_CHECK);
+            follow_waiting_image(&android);
             android as Arc<dyn UserAndroid>
         }
     }
@@ -649,10 +649,10 @@ pub fn serve(
             build: build.to_string(),
             on_new_image: None,
         };
-        let stop = Arc::clone(&stop);
+        let stop = stop_signal.clone();
         if let Err(why) = thread::Builder::new()
             .name("dsa-updates".into())
-            .spawn(move || run_update_checks(check, &CurlFetch, stop))
+            .spawn(move || run_update_checks(check, &CurlFetch, &stop))
         {
             eprintln!("{build}: starting the update check failed: {why}");
         }
