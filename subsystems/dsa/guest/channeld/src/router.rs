@@ -86,12 +86,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
     AddonImage, AddonImagePart, AddonImageRead, ArmTranslationState, BluetoothUse, Envelope,
-    FileSharing, GappsState, GoogleDeviceId, GuestBoot, GuestDiskSpace, GuestMemory,
-    GuestSharedMemory, HostCertificates, LocationRequest, PowerHintKind, RootElevationConfig,
+    FileSharing, GappsState, GoogleDeviceId, GuestBoot, GuestMemory, GuestSharedMemory,
+    HostCertificates, LocationRequest, PowerHintKind, RootElevationConfig,
 };
 
 use crate::arm_translation::ArmTranslation;
-use crate::data_disk::DataDisk;
 use crate::gamepad::GamepadDevices;
 use crate::gapps::Gapps;
 use crate::guest_mouse::{GuestMouse, MouseCall, MouseError};
@@ -469,7 +468,6 @@ pub struct Router {
     /// The guest's mouse, which the host's mouse moves.
     guest_mouse: Option<Arc<GuestMouse>>,
     /// Hands the host's room to /data, and says how /data stands.
-    data_disk: Option<Arc<DataDisk>>,
     /// Drives the kernel's su guard for the host's root elevation config.
     root_elevation: Option<RootElevationSwitch>,
     /// The su relay, which the host's su decisions answer.
@@ -538,7 +536,6 @@ impl Router {
             gamepads: None,
             key_map_touches: None,
             guest_mouse: None,
-            data_disk: None,
             root_elevation: None,
             su_relay: None,
             diagnostics: Mutex::new(None),
@@ -733,51 +730,6 @@ impl Router {
         }
         if let Some(mouse) = &self.guest_mouse {
             mouse.release_all("lost the host");
-        }
-    }
-
-    /// Hands the host's messages about /data's space to `disk`, which answers the host itself.
-    pub fn on_data_disk(mut self, disk: Arc<DataDisk>) -> Router {
-        self.data_disk = Some(disk);
-        self
-    }
-
-    /// The guest wrote to the host's volume outside /data (zram's backing disk): the host is
-    /// told how /data stands, so it gives the room its volume has left.
-    pub fn disk_written_elsewhere(&self) {
-        if let Some(disk) = &self.data_disk {
-            disk.tell_host();
-        }
-    }
-
-    /// Android's own writes took a step of the room the host last gave /data (the
-    /// kernel's free space watch fired): the host is told how /data stands, so its answer
-    /// comes from the volume as it is now.
-    pub fn disk_free_space_taken(&self) {
-        if let Some(disk) = &self.data_disk {
-            disk.tell_host();
-        }
-    }
-
-    /// Takes the host's message about /data's space `body`, and says whether it was one. A
-    /// guest without the handler answers the host's question with why, so the host leaves its
-    /// free space as it is.
-    fn data_disk_message(&self, body: &Body) -> bool {
-        if let Some(disk) = &self.data_disk {
-            return disk.handle(body);
-        }
-        match body {
-            Body::GuestDiskSpaceQuery(_) => {
-                let _ = self.to_host.send(dsa_protocol::encode(&Envelope {
-                    body: Some(Body::GuestDiskSpace(GuestDiskSpace {
-                        error: "this guest does not size /data to the host's volume".into(),
-                        ..GuestDiskSpace::default()
-                    })),
-                }));
-                true
-            }
-            Body::GuestDiskRoom(_) => true,
-            _ => false,
         }
     }
 
@@ -1105,10 +1057,6 @@ impl Router {
                 return;
             }
             if self.gamepad_message(body) {
-                return;
-            }
-            // For the daemon alone: it hands the host's room to /data.
-            if self.data_disk_message(body) {
                 return;
             }
         }

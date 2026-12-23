@@ -70,7 +70,6 @@ mod daemon {
 
     use dsa_guest_channeld::adb_link::{self, AdbLink};
     use dsa_guest_channeld::arm_translation::{self, ArmTranslation, BootFacts};
-    use dsa_guest_channeld::data_disk::DataDisk;
     use dsa_guest_channeld::gamepad::{uinput::Uinput, GamepadDevices};
     use dsa_guest_channeld::gapps::{self, Gapps, GuestFacts};
     use dsa_guest_channeld::key_map_touch::KeyMapTouchscreen;
@@ -708,34 +707,6 @@ mod daemon {
     #[cfg(not(target_os = "android"))]
     fn name_host_memory_apps() {}
 
-    /// Waits on /data's free space watch, which the disk thread arms a step below the room
-    /// /data has after each of the host's messages, and tells the host how /data stands each time
-    /// the kernel says Android's writes went below it. The thread sleeps in poll until then:
-    /// while Android writes nothing, Doze included, it never wakes.
-    fn watch_data_free_space(router: Arc<Router>) {
-        use dsa_guest_channeld::data_disk::system::{free_watch_path, FreeWatch};
-        use dsa_guest_channeld::data_disk::DIR;
-        let watch = match free_watch_path(std::path::Path::new(DIR))
-            .and_then(|path| FreeWatch::open(&path))
-        {
-            Ok(watch) => watch,
-            Err(why) => {
-                say!(
-                    "disk: cannot wait on /data's free space watch ({why}); the host is asked \
-                     only at its own events"
-                );
-                return;
-            }
-        };
-        loop {
-            if let Err(why) = watch.wait() {
-                say!("disk: the wait on /data's free space watch ended: {why}");
-                return;
-            }
-            router.disk_free_space_taken();
-        }
-    }
-
     /// Tells the host how much memory the guest has, so it can add memory before the guest
     /// runs out and take it back once the guest no longer needs it (see `pressure`): woken by
     /// the kernel's stall trigger and by app processes exiting, and otherwise asleep. While the
@@ -1040,13 +1011,6 @@ mod daemon {
         ) {
             say!("cannot take CAP_DAC_OVERRIDE out of effect: {error}");
         }
-        // CAP_SYS_ADMIN likewise, for one call alone: the disk trim's FITRIM, once for each
-        // build, on the data disk thread.
-        if let Err(error) = dsa_guest_channeld::app_cgroups::system::lower_capability(
-            dsa_guest_channeld::app_cgroups::system::CAP_SYS_ADMIN,
-        ) {
-            say!("cannot take CAP_SYS_ADMIN out of effect: {error}");
-        }
         let secret = match std::fs::read_to_string(&options.bootconfig) {
             Ok(text) => match secret_from_bootconfig(&text) {
                 Some(secret) => secret,
@@ -1093,7 +1057,6 @@ mod daemon {
         );
         // Until the host says otherwise, su exists for no app, whatever the image holds.
         su_config.hide_all();
-        let data_disk_to_host = to_host.clone();
         // The host's key map touches on a touchscreen of their own, made now, before Android's
         // framework starts: one that came later would change every app's configuration.
         let key_map_touches = match dsa_guest_channeld::key_map_touch::uinput::make() {
@@ -1156,18 +1119,6 @@ mod daemon {
                 .on_gamepads(gamepads)
                 .on_key_map_touches(key_map_touches)
                 .on_guest_mouse(guest_mouse)
-                // /data as large as the host's volume, its free space the volume's.
-                // Its boot trims the disk once for each build, which the build's time and
-                // number name (a fingerprint can be longer than a property read returns).
-                .on_data_disk(Arc::new(DataDisk::new(
-                    Box::new(dsa_guest_channeld::data_disk::system::SystemVolume::of_system()),
-                    dsa_guest_channeld::data_disk::build_name(
-                        &read_property("ro.build.version.incremental"),
-                        &read_property("ro.build.date.utc"),
-                    ),
-                    data_disk_to_host,
-                    |line| say!("{line}"),
-                )))
                 .on_root_elevation(Arc::clone(&su_relay), move |config| {
                     su_config.apply(config);
                 }),
@@ -1220,10 +1171,6 @@ mod daemon {
         {
             let router = Arc::clone(&router);
             thread::spawn(move || report_memory_pressure(router));
-        }
-        {
-            let router = Arc::clone(&router);
-            thread::spawn(move || watch_data_free_space(router));
         }
         {
             let router = Arc::clone(&router);

@@ -10,19 +10,11 @@ service dsa_channeld /vendor/bin/dsa-channeld
     # SYS_PTRACE: the daemon reads the smaps of another user's process for the memory report.
     # SYS_RESOURCE: the kernel takes the pressure reports' stall trigger as a privileged one only
     # with it in effect. DAC_OVERRIDE: the daemon watches each app's group and its
-    # cgroup.events as the group appears, which is before libprocessgroup gives the new folder its owner and mode, while it is root's alone. /data's ext4 files in
-    # /sys/fs/ext4/<device>/ that the daemon reads and writes for the host's space (the use limit,
-    # the free space watch) are root's too, mode 0600. The daemon takes the capability out of
-    # effect when it starts and puts it in effect only around each of those opens and watches.
-    # SYS_ADMIN: once for each build, the daemon trims /data and /metadata (FITRIM), so the
-    # host's disk file gives back blocks freed before they were discarded; the kernel asks it
-    # of the trim. It too is out of effect but for that one call. The user is system, not
-    # root, so init raises these in the ambient set for the exec.
-    capabilities SYS_PTRACE SYS_RESOURCE SYS_ADMIN DAC_OVERRIDE
-    # /data's partition, read only: the daemon reads its group descriptors to leave the inode
-    # tables ext4 never wrote out of the disk use it reports to the host. init opens it, so the
-    # daemon needs no right to open a block device, only to read this one.
-    file /dev/block/by-name/userdata r
+    # cgroup.events as the group appears, which is before libprocessgroup gives the new folder its owner and mode, while it is root's alone. The
+    # daemon takes the capability out of effect when it starts and puts it in effect only around
+    # each of those watches. The user is system, not root, so init raises these in the ambient
+    # set for the exec.
+    capabilities SYS_PTRACE SYS_RESOURCE DAC_OVERRIDE
     stdio_to_kmsg
     # Every pointer event passes through here on its way to the agent; it must not wait
     # behind apps. Only the framework's display and input threads go ahead of it.
@@ -100,8 +92,7 @@ on post-fs
 # them to /data's ext4 (/sys/fs/ext4/<device>/), counted from what /data has in use then: the
 # kernel shows the volume's size and its room as /data's size and free space, refuses writes past
 # the room, and grows the file system as it fills. A disk from an older build loses its reserve
-# file in this folder then, once the limit stands in for it. The daemon keeps the numbers current
-# after each of the host's answers. It runs as the system user in the daemon's domain, with
+# file in this folder then, once the limit stands in for it. It runs as the system user in the daemon's domain, with
 # DAC_OVERRIDE for the ext4 files, which are root's.
 on post-fs-data
     mkdir /data/vendor/dsa 0770 system system
