@@ -248,6 +248,12 @@
  * In a time namespace that began a thousand seconds later, the vDSO and the system call both say
  * so. The program says what each way to read the time took.
  *
+ * Then it checks what a C library asks of each thread as it starts: 58. rseq, with which a thread
+ * gives the kernel an area to keep its processor's number in, is a call this kernel does not have,
+ * on any host, and nothing is written to the area. The number is what getcpu says instead. A host's
+ * kernel that took the area would write there whenever the thread runs again, and end the process
+ * once a fork had made the page read-only.
+ *
  * Then it checks the fences a program signals itself, as the driver of a GPU of the host's does:
  * 55. a fence is not signalled when it is made. Another process signals the second of three, and
  * the first is signalled before it, and the third is not. A number that was not given is refused.
@@ -262,6 +268,10 @@
  * reuse the first checks' statuses, a line says the check's number first. The line goes to the
  * console the kernel opened for the program, which the host process shows.
  */
+/* The fifty-eighth check: a thread's area for rseq, as glibc registers it, and where its fields are. */
+#define RSEQ_SIZE	32
+#define RSEQ_CPU	4
+#define RSEQ_SIGNATURE	0xd428bc00
 /* The requests of asm/hosted_fence.h, and SYNC_IOC_FILE_INFO with where two of its fields are. */
 #define FENCE_CREATE	0xc0104460
 #define FENCE_SIGNAL	0x40104461
@@ -350,6 +360,7 @@
 .equ	SYS_uname, 160
 .equ	SYS_getrusage, 165
 .equ	SYS_prctl, 167
+.equ	SYS_getcpu, 168
 .equ	SYS_getpid, 172
 .equ	SYS_getppid, 173
 .equ	SYS_getuid, 174
@@ -391,6 +402,7 @@
 .equ	SYS_bpf, 280
 .equ	SYS_userfaultfd, 282
 .equ	SYS_membarrier, 283
+.equ	SYS_rseq, 293
 
 /*
  * In a handler's context (struct ucontext): the saved registers of struct sigcontext, which
@@ -8283,6 +8295,36 @@ render_done:
 	mov	x2, #(time_agrees_end - time_agrees)
 	call_kernel write
 
+	mov	w9, #58
+	str_at	w9, check_now
+	/* 58. The area as glibc fills it before it asks: a processor's number that is none. */
+	addr	x0, rseq_area
+	mov	x1, #RSEQ_SIZE
+	mov	x2, #0
+	ldr	w3, =RSEQ_SIGNATURE
+	call_kernel rseq
+	mov	w19, #120
+	cmn	x0, #38			/* ENOSYS */
+	b.ne	check_failed
+	mov	w19, #121
+	addr	x9, rseq_area
+	ldr	x10, [x9, #8]
+	cbnz	x10, check_failed
+	ldr	w10, [x9]
+	cbnz	w10, check_failed
+	ldr	w10, [x9, #RSEQ_CPU]
+	cmn	w10, #1
+	b.ne	check_failed
+	/* What sched_getcpu asks when the area has no number. */
+	addr	x0, rseq_cpu
+	mov	x1, #0
+	mov	x2, #0
+	call_kernel getcpu
+	mov	w19, #122
+	cbnz	x0, check_failed
+	ldr_at	w10, rseq_cpu
+	tbnz	w10, #31, check_failed
+
 	mov	w9, #55
 	str_at	w9, check_now
 	/* 55. The device's number is in /proc/misc, as in the thirty-fifth check. */
@@ -10455,6 +10497,12 @@ own_arguments:
  */
 scan:
 	.quad	96, SCAN_AND_PROTECT, 0, 0, 0, 0, 4, 0, 0, IS_WRITTEN, 0, IS_WRITTEN
+/* The fifty-eighth check: the area as a C library hands it over (no processor yet), and getcpu's. */
+	.balign	32
+rseq_area:
+	.long	0, -1, 0, 0, 0, 0, 0, 0
+rseq_cpu:
+	.long	-1
 	.bss
 	.balign	8
 /* The fifty-fifth check: what it asks of its device, and what a sync file tells. */
