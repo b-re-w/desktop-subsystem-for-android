@@ -779,6 +779,30 @@ static void waits_beside_a_loop(void)
 	leave(took_all < SECOND / 8 ? 2 : ANSWER);
 }
 
+/*
+ * A process that runs for a fifth of a millisecond finds that its own time went on, however short
+ * that is beside the kernel's tick.
+ */
+static void check_short_runs(void)
+{
+	word round, still = 0;
+
+	for (round = 0; round < 64; round++) {
+		word had = own_time(), from = clock_now();
+
+		while (clock_now() - from < 200000)
+			call(GETPPID, 0, 0, 0, 0, 0, 0);
+		still += own_time() == had;
+	}
+	if (still > 8) {
+		put("cost: the process's own time stood still in ");
+		put_number(still, 0);
+		put(" of 64 runs of 200 microseconds");
+		say();
+		must(-1, "the time of a short run was not counted");
+	}
+}
+
 static void loops_without_a_limit(void)
 {
 	while (own_time() < SECOND / 10)
@@ -1643,6 +1667,7 @@ void begin(word *start)
 	time_pages(2000 / part);
 	check_shared();
 	check_neighbours();
+	check_short_runs();
 	/* The kernel's first program made this one, or a shell did. */
 	alone = call(GETPPID, 0, 0, 0, 0, 0, 0) == 1;
 	check_limits(alone);

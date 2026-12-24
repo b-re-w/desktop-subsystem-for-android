@@ -340,6 +340,8 @@ extern const struct hosted_host *hosted_host;
  */
 /* The timer ran out: called with interrupts off, inside irq_enter(). */
 void hosted_timer_interrupt(void);
+/* Before the first use of the scheduler's clock. */
+void hosted_clock_begins(void);
 
 /* Looks whether the processor's counter may be used (HOSTED_IRQ_CLOCK). */
 void hosted_clock_interrupt(void);
