@@ -36,6 +36,76 @@ pub(super) fn nodes() -> Vec<u32> {
     found
 }
 
+/// The nodes of NVIDIA's driver under `/dev`, with the access `/dev` gives.
+pub(super) fn others() -> Vec<(String, u32)> {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    let mut found = Vec::new();
+    for (folder, before) in [("/dev", ""), ("/dev/nvidia-caps", "nvidia-caps/")] {
+        let Ok(entries) = std::fs::read_dir(folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = format!("{before}{}", entry.file_name().to_string_lossy());
+            if crate::nvidia::number(&name).is_none() {
+                continue;
+            }
+            // The container shows each as a file of its own, so the entry's kind is asked for.
+            if let Ok(meta) = std::fs::metadata(entry.path()) {
+                if meta.file_type().is_char_device() {
+                    found.push((name, meta.permissions().mode() & 0o777));
+                }
+            }
+        }
+    }
+    found.sort_unstable();
+    found
+}
+
+pub(super) fn open_other(name: &str) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_CLOEXEC)
+        .open(format!("/dev/{name}"))
+        // A node a program may only read, as those of a divided GPU's parts are.
+        .or_else(|error| match error.raw_os_error() {
+            Some(libc::EACCES) => OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_CLOEXEC)
+                .open(format!("/dev/{name}")),
+            _ => Err(error),
+        })
+}
+
+/// What NVIDIA's driver says of itself.
+const NVIDIA: &str = "/proc/driver/nvidia";
+
+/// Its files that its libraries and tools read, by their paths under [`NVIDIA`].
+pub(super) fn notes() -> Vec<(String, String)> {
+    let mut names = vec!["version".to_owned(), "params".to_owned()];
+    if let Ok(gpus) = std::fs::read_dir(format!("{NVIDIA}/gpus")) {
+        let mut gpus: Vec<String> = gpus
+            .flatten()
+            .map(|gpu| format!("gpus/{}/information", gpu.file_name().to_string_lossy()))
+            .collect();
+        gpus.sort_unstable();
+        names.extend(gpus);
+    }
+    let caps = [
+        "capabilities/mig/config",
+        "capabilities/mig/monitor",
+        "capabilities/fabric-imex-mgmt",
+    ];
+    names.extend(caps.map(str::to_owned));
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let text = std::fs::read_to_string(format!("{NVIDIA}/{name}")).ok()?;
+            Some((name, text))
+        })
+        .collect()
+}
+
 pub(super) fn open(minor: u32) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
@@ -88,6 +158,37 @@ pub(super) fn seek(file: &File, offset: i64, whence: u32) -> io::Result<i64> {
     } else {
         Ok(at)
     }
+}
+
+/// `length` bytes of the file from `offset` on, mapped in this process.
+pub(super) fn window(file: &File, offset: u64, length: u64, write: bool) -> io::Result<*mut u8> {
+    let access = libc::PROT_READ | if write { libc::PROT_WRITE } else { 0 };
+    // SAFETY: a new mapping where the host's kernel finds room, of an open descriptor.
+    let at = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            length as usize,
+            access,
+            libc::MAP_SHARED,
+            file.as_raw_fd(),
+            offset as libc::off_t,
+        )
+    };
+    if at == libc::MAP_FAILED {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(at.cast())
+    }
+}
+
+/// Takes away what [`window`] mapped.
+///
+/// # Safety
+///
+/// `at` is what [`window`] returned for `length` bytes, and nothing uses it any more.
+pub(super) unsafe fn close_window(at: *mut u8, length: u64) {
+    // SAFETY: the caller's contract.
+    unsafe { libc::munmap(at.cast(), length as usize) };
 }
 
 pub(super) fn ready(file: &File, events: u32) -> u32 {
@@ -156,10 +257,13 @@ pub(super) fn eventfd() -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
-/// Whether `file` is a sync file, which the host's kernel names so in `/proc/self/fd`.
-pub(super) fn is_sync_file(file: &File) -> bool {
-    std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
-        .is_ok_and(|target| target.as_os_str() == "anon_inode:sync_file")
+/// Whether `file` is a sync file or a dmabuf, which the host's kernel names so in
+/// `/proc/self/fd`.
+pub(super) fn is_shared(file: &File) -> bool {
+    std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).is_ok_and(|target| {
+        let target = target.to_string_lossy();
+        target == "anon_inode:sync_file" || target.starts_with("/dmabuf:")
+    })
 }
 
 /// The files of a device that libdrm reads for its ids (`drmGetDevice2`).
@@ -248,7 +352,7 @@ pub(super) struct Waiter {
 }
 
 impl Waiter {
-    pub(super) fn new(fired: Box<dyn Fn(u64) + Send + Sync>) -> io::Result<Self> {
+    pub(super) fn new(fired: Box<dyn Fn(u64, u32) + Send + Sync>) -> io::Result<Self> {
         // SAFETY: plain calls that make new descriptors of this process's own.
         let epoll = Arc::new(unsafe {
             OwnedFd::from_raw_fd(checked(libc::epoll_create1(libc::EPOLL_CLOEXEC))?)
@@ -339,7 +443,7 @@ impl Drop for Waiter {
     }
 }
 
-fn wait(epoll: &OwnedFd, fired: &(dyn Fn(u64) + Send + Sync)) {
+fn wait(epoll: &OwnedFd, fired: &(dyn Fn(u64, u32) + Send + Sync)) {
     let mut events = [libc::epoll_event { events: 0, u64: 0 }; 32];
     loop {
         // SAFETY: room for as many events as said, of this frame's own.
@@ -362,7 +466,7 @@ fn wait(epoll: &OwnedFd, fired: &(dyn Fn(u64) + Send + Sync)) {
             if object == STOP {
                 return;
             }
-            fired(object);
+            fired(object, event.events);
         }
     }
 }

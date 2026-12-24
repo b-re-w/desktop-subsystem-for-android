@@ -267,6 +267,11 @@ static vm_fault_t pages_fault(struct vm_fault *vmf)
 		if (!has_page(file, vmf->pgoff))
 			return VM_FAULT_SIGBUS;
 		filemap_invalidate_lock_shared(mapping);
+		/* Whoever takes the folder away waits for this lock on each file after it said so. */
+		if (folder_is_gone(inode)) {
+			filemap_invalidate_unlock_shared(mapping);
+			return VM_FAULT_SIGBUS;
+		}
 		piece = piece_get(file, vmf->pgoff / PIECE_PAGES, write, &error);
 		if (piece && within < piece_pages(piece) && (!write || (piece & PIECE_WRITE))) {
 			vm_fault_t fault;

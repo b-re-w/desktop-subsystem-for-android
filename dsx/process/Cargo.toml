@@ -22,7 +22,15 @@ path = "main.rs"
 name = "dsx-process-kernel"
 path = "kernel_main.rs"
 
+# Linux only: what keeps a user's container from the host's own services, the one program that its
+# installation gives a privilege.
+[[bin]]
+name = "dsx-process-guard"
+path = "guard_main.rs"
+
 [dependencies]
+# The folders whose files a program beside the container opens.
+dsx-files.workspace = true
 dsx-kernel.workspace = true
 dsx-memory.workspace = true
 dsx-names.workspace = true

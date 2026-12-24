@@ -10,7 +10,6 @@
 //!
 //! Whoever measures the guest's memory sets the event `Local\dsx-kernel-memory-<process id>`.
 
-use dsx_kernel::links::Program;
 use dsx_process::contain::Container;
 use dsx_process::devices::{self, Names};
 use std::ffi::OsString;
@@ -100,6 +99,13 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
     given
 }
 
+/// Whether programs in the container see files of its own: they see the host's, and are kept from
+/// the user's.
+pub const OWN_FILES: bool = false;
+
+/// The container has no folder of its own for the kernel's memory.
+pub const KERNEL_MEMORY: Option<&str> = None;
+
 /// The folder the devices read in the container: the apps' window programs, for their icons.
 pub fn read_by_devices(names: &Names) -> Option<&Path> {
     names.app_programs.as_deref()
@@ -115,12 +121,8 @@ pub fn while_inside(
     run()
 }
 
-/// The container needs no word of the host's programs its own connect to.
-pub fn let_connect(
-    _container: &Container,
-    _links: &[Program],
-    _app_audio: Option<&str>,
-) -> std::io::Result<()> {
+/// Each pipe names the container it lets in itself.
+pub fn let_connect(_container: &Container, _places: &[&str]) -> std::io::Result<()> {
     Ok(())
 }
 

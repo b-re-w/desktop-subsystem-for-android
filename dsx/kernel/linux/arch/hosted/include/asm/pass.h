@@ -16,6 +16,12 @@ void hosted_pass_enter(void);
 /* Around a call this kernel carries out for the thread: what the call may change. */
 void hosted_pass_before(struct pt_regs *regs, unsigned long number);
 void hosted_pass_after(struct pt_regs *regs, unsigned long number);
+/*
+ * membarrier() with these arguments, which the host's kernel carries out, as it runs every
+ * thread: whether this kernel saw the call because it registers the process, or because
+ * something follows the thread's calls.
+ */
+long hosted_pass_barrier(const unsigned long *arguments);
 /* A task is made by `current`, with clone's `flags`. */
 void hosted_pass_clone(struct task_struct *task, unsigned long flags);
 /*
@@ -27,6 +33,10 @@ bool hosted_pass_here(struct pt_regs *regs, unsigned long number,
 		      const unsigned long *arguments, long *result);
 /* The address space ends: what it was given goes with it. */
 void hosted_pass_end(struct mm_struct *mm);
+
+struct super_block;
+/* The folder of the host that `sb` has was taken away: no process calls on its files any more. */
+void hosted_pass_forget(struct super_block *sb);
 
 struct file;
 /* Whether `file` is a file of a host folder (fs/folder.c), and the host's number for it. */
@@ -48,6 +58,23 @@ bool hosted_pass_device(struct file *file, unsigned long object, unsigned long r
  */
 long hosted_device_carry(unsigned long object, unsigned long number, unsigned long first,
 			 unsigned long second);
+
+/*
+ * Copies `count` bytes between the kernel's `kernel` and `address` of the area `vma`, where a guest
+ * process has a device's memory: to the device with `write`. The kernel has no page of such an
+ * area, so the host maps the bytes in the kernel's process for the copy (kernel/device.c). False
+ * when the area is no such one, or the bytes were not all copied. The caller holds the lock of the
+ * area's address space.
+ */
+struct vm_area_struct;
+bool hosted_device_bytes(struct vm_area_struct *vma, unsigned long address, void *kernel,
+			 unsigned long count, bool write);
+
+/*
+ * The file of the thread's descriptor `fd`, held, when it is an object of the host's GPU, whose
+ * host number goes to `object` (kernel/device.c); NULL for any other.
+ */
+struct file *hosted_device_file(int fd, unsigned long *object);
 
 /*
  * The current thread, which the host let go, asked for something again: the task waits for

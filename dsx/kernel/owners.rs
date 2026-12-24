@@ -18,6 +18,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 const NEW: u64 = u64::MAX;
 // An entry is the number of the space, 0 for none, and the address the process has the page at.
 const ENTRY: usize = 2;
+// In the second word, whose address is of a whole page: a driver of the host's may hold the page of
+// the kernel's memory ([`Owners::hold`]), in the kernel's `asm/host.h` as `HOSTED_PAGE_HELD`; and
+// the process may have the page in the kernel's memory although it is its own
+// ([`Owners::double`]).
+const HELD: u64 = 1;
+const DOUBLE: u64 = 2;
+const MARKS: u64 = HELD | DOUBLE;
 // Entries are looked through by the part, and only those parts where one was written: the host
 // gives the others no memory.
 const PART: u64 = 512;
@@ -71,7 +78,7 @@ impl Owners {
             NEW => Owner::New,
             space => Owner::Space {
                 space,
-                guest: self.word(at, 1).load(Ordering::Relaxed),
+                guest: self.word(at, 1).load(Ordering::Relaxed) & !MARKS,
             },
         }
     }
@@ -83,12 +90,40 @@ impl Owners {
             Owner::New => NEW,
             Owner::Space { space, guest } => {
                 assert!(space != 0 && space != NEW);
-                self.word(at, 1).store(guest, Ordering::Relaxed);
+                let marks = self.word(at, 1).load(Ordering::Relaxed) & MARKS;
+                self.word(at, 1).store(guest | marks, Ordering::Relaxed);
                 self.written[(at / PAGE / PART) as usize].store(true, Ordering::Relaxed);
                 space
             }
         };
         self.word(at, 0).store(space, Ordering::Release);
+    }
+
+    /// Says that a driver of the host's may hold the page at `at` of the kernel's memory, whatever
+    /// the kernel does with it: a process had it that has the driver take memory of its own by
+    /// its address. The page keeps the mark until [`Owners::let_go`].
+    pub fn hold(&self, at: u64) {
+        self.word(at, 1).fetch_or(HELD, Ordering::Release);
+    }
+
+    /// Says that a process has its own page at `at` in the kernel's memory, as it does with one it
+    /// has at two addresses.
+    pub fn double(&self, at: u64) {
+        self.word(at, 1).fetch_or(DOUBLE, Ordering::Relaxed);
+    }
+
+    /// Whether [`Owners::double`] was said of the page at `at`.
+    pub fn is_double(&self, at: u64) -> bool {
+        self.word(at, 1).load(Ordering::Relaxed) & DOUBLE != 0
+    }
+
+    /// The page at `at` is nobody's now. Whether [`Owners::hold`] was said of it: then what the
+    /// driver may still hold has to leave the kernel's memory before the page is used again.
+    pub fn let_go(&self, at: u64) -> bool {
+        let word = self.word(at, 1);
+        // Most pages have no mark, and their entries are not written.
+        word.load(Ordering::Acquire) & MARKS != 0
+            && word.fetch_and(!MARKS, Ordering::AcqRel) & HELD != 0
     }
 
     /// The pages that are in the memory of the process of `space`.

@@ -178,10 +178,11 @@ struct hosted_host {
 	 * where the file ends. file_list writes names of an open folder, from number `from` on
 	 * and as many as fit (struct hosted_name), and returns how many bytes they take: 0 after
 	 * the last. The host reads the names when `from` is 0 and keeps them until then again.
-	 * folder_space says how large the folder's disk is and what is free of it, in bytes.
+	 * folder_space says how large the disk is that a path is on and what is free of it, in
+	 * bytes.
 	 */
 	long (*folder_find)(const char *name, unsigned long length);
-	long (*folder_space)(unsigned long folder, unsigned long *total, unsigned long *free);
+	long (*folder_space)(unsigned long folder, const char *path, unsigned long length, unsigned long *total, unsigned long *free);
 	long (*file_look)(unsigned long folder, const char *path, unsigned long length, struct hosted_about *about);
 	long (*file_open)(unsigned long folder, const char *path, unsigned long length, unsigned long how, struct hosted_about *about, unsigned long *open);
 	void (*file_close)(unsigned long open);
@@ -629,6 +630,15 @@ struct hosted_host {
 	/* Moves the position in `object` as lseek. The new position, or a negative error number. */
 	long (*device_seek)(unsigned long object, long offset, unsigned long whence);
 	/*
+	 * Where the kernel's process itself has `length` bytes of the host's open file or shared object
+	 * `object` from `offset` on, to read, or with `write` to write as well: for one copy between the
+	 * kernel and a device's memory a guest process maps, which has no page of the kernel's. 0 when
+	 * the host does not map it. It is there until device_window_close, and a touch of it may fault
+	 * as a touch of any memory that may not be there does. Both may be called with any lock held.
+	 */
+	unsigned long (*device_window)(unsigned long object, unsigned long offset, unsigned long length, unsigned long write);
+	void (*device_window_close)(unsigned long address, unsigned long length);
+	/*
 	 * Which of `events` (POLLIN, POLLPRI, POLLOUT) `object` is ready for now. With `watch`, when it
 	 * is ready for none, the host also tells once when it is: it sets HOSTED_IRQ_DEVICE in the
 	 * first processor's word, and device_news says which.
@@ -811,6 +821,60 @@ struct hosted_host {
 	 * guest_take ended the wait. Only where some calls pass (passes).
 	 */
 	long (*futex_start)(unsigned long thread, unsigned long number, const unsigned long *arguments, unsigned long place, const unsigned long *until);
+	/*
+	 * The process of address space `space`, which no thread was opened in yet, begins registered with
+	 * the commands of membarrier() in `barriers` (bit n is command 1 << n), as its maker is.
+	 */
+	void (*space_barriers)(unsigned long space, unsigned long barriers);
+	/*
+	 * Gives the program that serves connection `link` the host's own descriptor of the GPU's object
+	 * `object`, with the `length` bytes at `bytes`, in one piece after everything sent before. 0, or a
+	 * negative error number: -EAGAIN while what was sent before is not on its way, after which the host
+	 * sets HOSTED_IRQ_LINK and names the connection in link_news once it is; -EOPNOTSUPP for a program
+	 * or a host that takes no descriptor.
+	 */
+	long (*link_give)(unsigned long link, unsigned long object, const void *bytes, unsigned long length);
+	/*
+	 * Memory of a guest's program that a program of the host elsewhere uses where it is. link_lend
+	 * has the program that serves connection `link` have the `count` pages at the physical addresses
+	 * in `pages`, which the guest's program has one after the other from `address` on, and which the
+	 * kernel keeps pinned. Only the program that was told the 2 words at `key` is reached with them.
+	 * 0, or a negative error number: -EOPNOTSUPP for a program or a host that borrows no memory. The
+	 * pages are the program's too from then on, until it lets go of them or ends: link_shares_gone
+	 * then gives `cookie`. When the program cannot be reached with them, link_shares_gone gives it
+	 * as well, and the connection ends.
+	 */
+	long (*link_lend)(unsigned long link, unsigned long address, const unsigned long *pages, unsigned long count, const unsigned long *key, unsigned long cookie);
+	/*
+	 * The nodes of the host's that are no render nodes and that guest processes may use, those of
+	 * NVIDIA's driver, as text of `capacity` bytes at most at `text`: a line with the driver's
+	 * major version, then for each node a line "<number> <module> <minor> <access> <name>": what
+	 * device_open takes for it, the driver's module as /proc/devices names it, its minor number
+	 * there, its access in octal, and its path under /dev. The text's length, 0 where there is no
+	 * such driver, or a negative error number.
+	 */
+	long (*device_others)(char *text, unsigned long capacity);
+	/*
+	 * What that driver says of itself in its file `index` under /proc/driver/nvidia, as text of
+	 * `capacity` bytes at most at `text`: a line with the file's path there, then the file. The
+	 * text's length, or a negative error number: -ENOENT after the last file.
+	 */
+	long (*device_note)(unsigned long index, char *text, unsigned long capacity);
+	/*
+	 * Reads (`write` 0) or writes `length` bytes at `bytes` from `address` of the process of `space`,
+	 * in a range device_map mapped there, where device_window gives nothing: a driver that has its
+	 * memory for the process that mapped it alone. 1, or 0 when the host did not.
+	 */
+	unsigned long (*device_reach)(unsigned long space, unsigned long address, void *bytes, unsigned long length, unsigned long write);
+	/*
+	 * The process of `space` has a driver of the host's use memory by its address, and the driver may
+	 * hold more of the process's memory than the kernel knows of, for longer. Said before the first
+	 * such request; what the process is given from then on counts too. The `pages` pages at the
+	 * physical address `at`, which may be none, are some it has already. The entry of each such page
+	 * of the kernel's memory says HOSTED_PAGE_HELD, and page_drop then has what the driver holds leave
+	 * the kernel's memory before it returns: the page is another one of the host's from then on.
+	 */
+	void (*device_holds)(unsigned long space, unsigned long at, unsigned long pages);
 };
 
 #endif

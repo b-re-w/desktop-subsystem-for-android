@@ -7,7 +7,7 @@ use crate::compositor::caption::{CaptionButton, CaptionHit};
 use crate::compositor::window_hosts::FromHost;
 use crate::compositor::window_mode::SwipeStep;
 use crate::ime::ImeCursor;
-use crate::input::{buttons, ContactPhase, PointerTool, WindowInput};
+use crate::input::{ContactPhase, PointerTool, WindowInput};
 use crate::key_map::MapEnd;
 use crate::keys::{keycode, KeyInput};
 use crate::pointer_lock::RawMouse;
@@ -43,6 +43,7 @@ use crate::compositor::drawn_window_menu::{
     desktop_menu_point, opens_window_menu, size_edge, MoveSize,
 };
 use crate::input::seat_keys::{self as keymap, evdev_key, guest_key};
+use crate::input::seat_pen::Pen;
 use crate::input::seat_pointer::{
     evdev_button, kept_to_corners, mouse_button, window_hit, Scroll, WindowHit,
 };
@@ -58,21 +59,13 @@ enum Repeating {
     Key(u32),
 }
 
-/// A pen's state between `zwp_tablet_tool_v2.frame`s.
+/// A pen, and the window it is over.
 #[derive(Debug, Default)]
-struct Pen {
+struct WindowPen {
     task: Option<i32>,
     /// The widget whose window the pen is over.
     widget: Option<i32>,
-    position: (f64, f64),
-    pressure: Option<f32>,
-    down: bool,
-    was_down: bool,
-    left: bool,
-    eraser: bool,
-    buttons: u32,
-    /// Degrees from upright, (toward the right, toward the user).
-    tilt: (f32, f32),
+    tool: Pen,
 }
 
 /// The seat's input state.
@@ -99,7 +92,7 @@ pub struct SeatState {
     /// A touch on a caption button of a full screen window's revealed title bar: its id, its
     /// window, the button it pressed and where it landed, in pixels of the window.
     band_touch: Option<(i32, i32, CaptionButton, (f64, f64))>,
-    pen: Pen,
+    pen: WindowPen,
     /// The locks on, as the guest names them.
     locks: u32,
     repeat_rate: i32,
@@ -137,7 +130,7 @@ impl Default for SeatState {
             enter_serial: 0,
             touches: HashMap::new(),
             band_touch: None,
-            pen: Pen::default(),
+            pen: WindowPen::default(),
             locks: 0,
             repeat_rate: 0,
             repeat_delay: 0,
@@ -902,59 +895,34 @@ impl State {
     fn pen_frame(&mut self) {
         // A pen on a widget presses it as a finger does.
         if let Some(widget_id) = self.seat_state.pen.widget {
-            let pen = &mut self.seat_state.pen;
-            let (down, was_down, position) = (pen.down, pen.was_down, pen.position);
-            pen.was_down = pen.down;
-            let left = std::mem::take(&mut pen.left);
-            if left {
-                pen.widget = None;
+            let pen = self.seat_state.pen.tool.frame();
+            if pen.left {
+                self.seat_state.pen.widget = None;
             }
-            self.widget_pen(widget_id, position, (down, was_down), left);
+            self.widget_pen(widget_id, pen.position, (pen.down, pen.was_down), pen.left);
             return;
         }
-        let pen = &mut self.seat_state.pen;
-        let Some(task_id) = pen.task else {
+        let Some(task_id) = self.seat_state.pen.task else {
             return;
         };
-        let phase = if pen.left {
-            ContactPhase::HoverExit
-        } else if pen.down && !pen.was_down {
-            ContactPhase::Down
-        } else if pen.down {
-            ContactPhase::Move
-        } else if pen.was_down {
-            ContactPhase::Up
-        } else {
-            ContactPhase::Hover
-        };
-        pen.was_down = pen.down;
-        let left = std::mem::take(&mut pen.left);
-        if left {
-            pen.task = None;
+        let pen = self.seat_state.pen.tool.frame();
+        if pen.left {
+            self.seat_state.pen.task = None;
         }
-        let position = pen.position;
-        let pressure = pen.pressure;
-        let tool = if pen.eraser {
-            PointerTool::Eraser
-        } else {
-            PointerTool::Pen
-        };
-        let pen_buttons = pen.buttons;
-        let tilt = pen.tilt;
         let Some(window) = self.windows.get(&task_id) else {
             return;
         };
-        let position = window.model.point_to_pixels(position);
+        let position = window.model.point_to_pixels(pen.position);
         self.contact(
             task_id,
             WindowInput::Contact {
-                tool,
+                tool: pen.tool,
                 pointer_id: 0,
-                phase,
+                phase: pen.phase,
                 position,
-                pressure,
-                buttons: pen_buttons,
-                tilt,
+                pressure: pen.pressure,
+                buttons: pen.buttons,
+                tilt: pen.tilt,
             },
         );
     }
@@ -1610,41 +1578,31 @@ impl Dispatch<ZwpTabletToolV2, ()> for State {
         match event {
             zwp_tablet_tool_v2::Event::Type {
                 tool_type: WEnum::Value(kind),
-            } => pen.eraser = kind == zwp_tablet_tool_v2::Type::Eraser,
+            } => pen.tool.eraser = kind == zwp_tablet_tool_v2::Type::Eraser,
             zwp_tablet_tool_v2::Event::ProximityIn { surface, .. } => {
                 pen.task = task_of(&surface);
                 pen.widget = surface.data::<WidgetSurface>().map(|widget| widget.0);
-                pen.left = false;
+                pen.tool.left = false;
             }
-            zwp_tablet_tool_v2::Event::ProximityOut => pen.left = true,
+            zwp_tablet_tool_v2::Event::ProximityOut => pen.tool.left = true,
             zwp_tablet_tool_v2::Event::Down { serial } => {
-                pen.down = true;
+                pen.tool.down = true;
                 state.serial = serial;
             }
-            zwp_tablet_tool_v2::Event::Up => pen.down = false,
-            zwp_tablet_tool_v2::Event::Motion { x, y } => pen.position = (x, y),
-            zwp_tablet_tool_v2::Event::Pressure { pressure } => {
-                pen.pressure = Some(pressure as f32 / 65535.0)
-            }
+            zwp_tablet_tool_v2::Event::Up => pen.tool.down = false,
+            zwp_tablet_tool_v2::Event::Motion { x, y } => pen.tool.position = (x, y),
+            zwp_tablet_tool_v2::Event::Pressure { pressure } => pen.tool.pressed_with(pressure),
             zwp_tablet_tool_v2::Event::Tilt { tilt_x, tilt_y } => {
-                pen.tilt = (tilt_x as f32, tilt_y as f32)
+                pen.tool.tilt = (tilt_x as f32, tilt_y as f32)
             }
             zwp_tablet_tool_v2::Event::Button {
                 button,
                 state: WEnum::Value(button_state),
                 ..
-            } => {
-                let bit = match button {
-                    evdev_button::STYLUS => buttons::STYLUS_PRIMARY,
-                    evdev_button::STYLUS2 => buttons::STYLUS_SECONDARY,
-                    _ => 0,
-                };
-                if button_state == zwp_tablet_tool_v2::ButtonState::Pressed {
-                    pen.buttons |= bit;
-                } else {
-                    pen.buttons &= !bit;
-                }
-            }
+            } => (pen.tool).button(
+                button,
+                button_state == zwp_tablet_tool_v2::ButtonState::Pressed,
+            ),
             zwp_tablet_tool_v2::Event::Frame { .. } => state.pen_frame(),
             _ => {}
         }

@@ -240,12 +240,27 @@
  * kernel lets it, and works from there. In a time namespace that began a thousand seconds later,
  * the vDSO and the system call both say so. The program says what each way to read the time took.
  *
+ * Then it checks what a C library asks of each thread as it starts: 60. rseq, with which a thread
+ * gives the kernel an area to keep its processor's number in, is a call this kernel does not have,
+ * on any host, and nothing is written to the area. The number is what getcpu says instead. A host's
+ * kernel that took the area would write there whenever the thread runs again, and end the process
+ * once a fork had made the page read-only.
+ *
  * Then it checks the fences a program signals itself, as the driver of a GPU of the host's does:
  * 55. a fence is not signalled when it is made. Another process signals the second of three, and
  * the first is signalled before it, and the third is not. A number that was not given is refused.
  * When the last process that has the timeline is killed, who waits for the third wakes up and is
  * told an error, and so it is for a timeline that is closed. A kernel without them has no such
  * device, and the check passes over it.
+ *
+ * Then it checks what the host keeps no place for: 61. the host's folder is mounted again with a
+ * folder of the guest's for records. A file there is given to root with a mode of its own, and
+ * both are there; a setuid bit is not kept. Once another file has its name, which the host put
+ * there, that one has the mode and is the mount's owner's.
+ *
+ * Then it checks that the host can take a folder back: 62. that mount is shut down while a file
+ * of it is open and in the program's memory. Reading the file and opening it again give EIO,
+ * the memory is not there any more, and the host's other mount goes on.
  *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
@@ -254,6 +269,10 @@
  * reuse the first checks' statuses, a line says the check's number first. The line goes to the
  * console the kernel opened for the program, which the host process shows.
  */
+/* The sixtieth check: a thread's area for rseq, as glibc registers it, and where its fields are. */
+#define RSEQ_SIZE	32
+#define RSEQ_CPU	4
+#define RSEQ_SIGNATURE	0x53053053
 /* The requests of asm/hosted_fence.h, and SYNC_IOC_FILE_INFO with where two of its fields are. */
 #define FENCE_CREATE	0xc0104460
 #define FENCE_SIGNAL	0x40104461
@@ -261,6 +280,8 @@
 #define FENCE_INFO_SIZE	56
 #define FENCE_STATUS	32
 #define FENCE_COUNT	40
+/* Shuts a file system down: _IOR('X', 125, __u32). */
+#define FS_IOC_SHUTDOWN	0x8004587d
 #define SIGUSR1		10
 #define SIGSEGV		11
 #define SIGALRM		14
@@ -474,6 +495,10 @@
 /* The seventeenth check: the pages a child inherits, and the most faults it may take. */
 #define INHERITED	1024
 #define MOST_FAULTS	(INHERITED / 4)
+/* How long the thirty-fourth check runs code of its own: how often, and the turns of each. */
+#define OWN_TIMES	1024
+#define OWN_TURNS	0x100000
+
 /* Where a process's own count of faults is in what getrusage writes. */
 #define USAGE_FAULTS	64
 #define USAGE_SIZE	144
@@ -2869,12 +2894,23 @@ probed_fault_after:
 	cmpq	$2, %rax
 	jne	failed
 2:
-	/* 34. */
+	/*
+	 * 34. The kernel's clock sees which code ran only when it ticks, so the program's own code
+	 * runs until a tick found it. In all its turns, about a third of a second, many ticks come.
+	 */
+	movl	$176, %ebx
+	movl	$OWN_TIMES, %ebp
+1:	movl	$OWN_TURNS, %ecx
+3:	decl	%ecx
+	jnz	3b
 	call	faults
 	movq	usage(%rip), %rax
 	orq	usage + 8(%rip), %rax
-	movl	$176, %ebx
-	jz	failed
+	jnz	4f
+	decl	%ebp
+	jnz	1b
+	jmp	failed
+4:
 
 	/*
 	 * 35. The number of the device for the host's program is in /proc/misc, one to a line
@@ -4564,6 +4600,36 @@ render_done:
 	movl	$(time_agrees_end - time_agrees), %edx
 	syscall
 
+	movl	$60, check_now(%rip)
+	/* 60. The area as glibc fills it before it asks: a processor's number that is none. */
+	movl	$334, %eax		/* rseq */
+	leaq	rseq_area(%rip), %rdi
+	movl	$RSEQ_SIZE, %esi
+	xorl	%edx, %edx
+	movl	$RSEQ_SIGNATURE, %r10d
+	syscall
+	movl	$120, %ebx
+	cmpq	$-38, %rax		/* ENOSYS */
+	jne	check_failed
+	movl	$121, %ebx
+	cmpq	$0, rseq_area + 8(%rip)
+	jne	check_failed
+	cmpl	$0, rseq_area(%rip)
+	jne	check_failed
+	cmpl	$-1, rseq_area + RSEQ_CPU(%rip)
+	jne	check_failed
+	/* What sched_getcpu asks when the area has no number. */
+	movl	$309, %eax		/* getcpu */
+	leaq	rseq_cpu(%rip), %rdi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	movl	$122, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	cmpl	$0, rseq_cpu(%rip)
+	jl	check_failed
+
 	movl	$55, check_now(%rip)
 	/* 55. The device's number is in /proc/misc, as in the thirty-fifth check. */
 	leaq	misc_path(%rip), %rdi
@@ -4760,6 +4826,175 @@ render_done:
 	movl	$(fences_line_end - fences_line), %edx
 	syscall
 fences_done:
+
+	movl	$61, check_now(%rip)
+	/* 61. What the guest says of a host's file is kept, and is not another file's. */
+	movl	$80, %ebx
+	movl	$83, %eax		/* mkdir */
+	leaq	records_dir(%rip), %rdi
+	movl	$0700, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$83, %eax		/* mkdir */
+	leaq	recorded_dir(%rip), %rdi
+	movl	$0755, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$165, %eax		/* mount */
+	leaq	records_type(%rip), %rdi
+	leaq	records_dir(%rip), %rsi
+	leaq	records_type(%rip), %rdx
+	xorl	%r10d, %r10d
+	leaq	nothing_more(%rip), %r8
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$81, %ebx
+	movl	$165, %eax		/* mount */
+	leaq	shared_name(%rip), %rdi
+	leaq	recorded_dir(%rip), %rsi
+	leaq	shared_type(%rip), %rdx
+	xorl	%r10d, %r10d
+	leaq	recorded_options(%rip), %r8
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$82, %ebx
+	movl	$85, %eax		/* creat */
+	leaq	recorded_path(%rip), %rdi
+	movl	$0644, %esi
+	syscall
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %rdi
+	movl	$3, %eax		/* close */
+	syscall
+	movl	$92, %eax		/* chown */
+	leaq	recorded_path(%rip), %rdi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$90, %eax		/* chmod */
+	leaq	recorded_path(%rip), %rdi
+	movl	$04711, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$4, %eax		/* stat */
+	leaq	recorded_path(%rip), %rdi
+	leaq	about_file(%rip), %rsi
+	syscall
+	movl	$83, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	cmpl	$0100711, about_file + STAT_MODE(%rip)
+	jne	check_failed
+	cmpl	$0, about_file + STAT_UID(%rip)
+	jne	check_failed
+	movl	$84, %ebx
+	movl	$87, %eax		/* unlink */
+	leaq	replaced_path(%rip), %rdi
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$85, %eax		/* creat */
+	leaq	replaced_path(%rip), %rdi
+	movl	$0666, %esi
+	syscall
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %rdi
+	movl	$3, %eax		/* close */
+	syscall
+	movl	$4, %eax		/* stat */
+	leaq	recorded_path(%rip), %rdi
+	leaq	about_file(%rip), %rsi
+	syscall
+	movl	$85, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	cmpl	$0100711, about_file + STAT_MODE(%rip)
+	jne	check_failed
+	cmpl	$OWNER, about_file + STAT_UID(%rip)
+	jne	check_failed
+	movl	$86, %ebx
+	movl	$87, %eax		/* unlink */
+	leaq	recorded_path(%rip), %rdi
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+
+	movl	$62, check_now(%rip)
+	/* 62. A folder that is taken away while a file of it is in use is not reached any more. */
+	movl	$87, %ebx
+	movl	$2, %eax		/* open */
+	leaq	taken_path(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r12
+	movl	$88, %ebx
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$PAGE, %esi
+	movl	$1, %edx		/* PROT_READ */
+	movl	$1, %r10d		/* MAP_SHARED */
+	movq	%r12, %r8
+	xorl	%r9d, %r9d
+	syscall
+	cmpq	$-4095, %rax
+	jae	check_failed
+	movq	%rax, %r13
+	movb	(%r13), %al
+	movl	$89, %ebx
+	movl	$2, %eax		/* open */
+	leaq	recorded_dir(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %rdi
+	movl	$16, %eax		/* ioctl */
+	movl	$FS_IOC_SHUTDOWN, %esi
+	leaq	shutdown_how(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	$90, %ebx
+	xorl	%eax, %eax		/* read */
+	movq	%r12, %rdi
+	leaq	about_file(%rip), %rsi
+	movl	$1, %edx
+	syscall
+	cmpq	$-EIO, %rax
+	jne	check_failed
+	movl	$91, %ebx
+	movl	$2, %eax		/* open */
+	leaq	taken_path(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	cmpq	$-EIO, %rax
+	jne	check_failed
+	movl	$92, %ebx
+	movl	$1, %eax		/* write, from the page that was the file's */
+	movl	$1, %edi
+	movq	%r13, %rsi
+	movl	$1, %edx
+	syscall
+	cmpq	$-EFAULT, %rax
+	jne	check_failed
+	movl	$93, %ebx
+	movl	$2, %eax		/* open */
+	leaq	word_path(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	testq	%rax, %rax
+	js	check_failed
 
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
@@ -9360,6 +9595,27 @@ shared_type:
 	.asciz	"hosted"
 shared_options:
 	.asciz	"uid=1000,gid=1000"
+/* The records of the host's files: where they are kept, and the folder mounted with them. */
+records_dir:
+	.asciz	"/records"
+records_type:
+	.asciz	"tmpfs"
+nothing_more:
+	.byte	0
+recorded_dir:
+	.asciz	"/recorded"
+recorded_options:
+	.asciz	"uid=1000,gid=1000,records=/records"
+recorded_path:
+	.asciz	"/recorded/kept.txt"
+replaced_path:
+	.asciz	"/host/kept.txt"
+taken_path:
+	.asciz	"/recorded/word.txt"
+/* How a file system is shut down: with nothing of it written first. */
+	.balign	4
+shutdown_how:
+	.long	2
 word_path:
 	.asciz	"/host/word.txt"
 absent_path:
@@ -10173,6 +10429,12 @@ own_arguments:
  */
 scan:
 	.quad	96, SCAN_AND_PROTECT, 0, 0, 0, 0, 4, 0, 0, IS_WRITTEN, 0, IS_WRITTEN
+/* The sixtieth check: the area as a C library hands it over (no processor yet), and getcpu's. */
+	.balign	32
+rseq_area:
+	.long	0, -1, 0, 0, 0, 0, 0, 0
+rseq_cpu:
+	.long	-1
 	.bss
 	.balign	8
 /* The fifty-fifth check: what it asks of its device, and what a sync file tells. */

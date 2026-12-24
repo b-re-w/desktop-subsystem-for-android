@@ -58,6 +58,11 @@ impl ServicePipe {
         })
     }
 
+    /// The stream over an end of a pipe that another program is connected to.
+    pub(crate) fn served(pipe: OwnedHandle) -> io::Result<ServicePipe> {
+        ServicePipe::new(Arc::new(pipe), Arc::new(event()?))
+    }
+
     fn stopped(&self) -> bool {
         // SAFETY: an event of this stream.
         unsafe { WaitForSingleObject(self.stop.as_raw_handle(), 0) == WAIT_OBJECT_0 }

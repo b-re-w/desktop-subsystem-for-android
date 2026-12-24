@@ -11,6 +11,8 @@
 #[cfg_attr(target_os = "linux", path = "contain.linux.rs")]
 #[cfg_attr(target_os = "macos", path = "contain.macos.rs")]
 pub(crate) mod host;
+#[cfg(target_os = "linux")]
+pub use host::KERNEL_MEMORY;
 
 use std::fs::File;
 use std::io::Result;
@@ -56,10 +58,10 @@ impl Container {
         self.0.admit(folder, host::Right::Write)
     }
 
-    /// Lets programs inside connect to the Unix sockets of the host's programs at `place` or below
-    /// it, and to no others but the host's resolver's. To be let into a folder is not to be let
-    /// connect there.
-    #[cfg(target_os = "macos")]
+    /// Lets programs inside connect to the host's program at the Unix socket `place`. To be let into
+    /// a folder is not to be let connect there on macOS, and on Linux the socket is not there at all
+    /// before. A named pipe of Windows says itself which container it lets in.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn admit_connecting(&self, place: &Path) -> Result<()> {
         self.0.admit_connecting(place)
     }

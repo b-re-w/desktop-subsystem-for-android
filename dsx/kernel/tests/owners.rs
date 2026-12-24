@@ -42,3 +42,31 @@ fn fr44_the_kernel_reads_and_writes_the_same_entries() {
         [9, 0x7000]
     );
 }
+
+/// The kernel looks at the mark as it frees a page: it stays however the page comes and goes.
+#[test]
+fn lfr8_a_page_a_driver_may_hold_is_marked_until_it_is_let_go() {
+    let owners = Owners::new(8 * PAGE);
+    let held = Owner::Space {
+        space: 9,
+        guest: 0x7000,
+    };
+    assert!(!owners.let_go(5 * PAGE));
+    owners.hold(5 * PAGE);
+    assert_eq!(owners.of(5 * PAGE), Owner::Kernel);
+    let entry = (owners.address() + 5 * 16) as *const u64;
+    // SAFETY: the second word of the sixth page's entry, while `owners` lives.
+    assert_eq!(unsafe { entry.add(1).read_volatile() } & 1, 1);
+    owners.set(5 * PAGE, held);
+    assert_eq!(
+        owners.of(5 * PAGE),
+        held,
+        "the mark is no part of the address"
+    );
+    owners.set(5 * PAGE, Owner::Kernel);
+    assert!(owners.let_go(5 * PAGE));
+    assert!(!owners.let_go(5 * PAGE), "said once");
+    owners.double(5 * PAGE);
+    assert!(owners.is_double(5 * PAGE) && !owners.let_go(5 * PAGE));
+    assert!(!owners.is_double(5 * PAGE));
+}

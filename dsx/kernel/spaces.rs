@@ -360,6 +360,31 @@ pub trait Spaces: Sync {
     /// `length` bytes from `address` any more, once [`Spaces::settle`] returned.
     fn unmap_file(&self, _space: u64, _address: u64, _length: u64) {}
 
+    /// Reads (`write` false) or writes `len` bytes at `bytes` from the address `address` of the
+    /// process of `space`, in a range where it has a device's memory ([`Spaces::map_file`]),
+    /// which the kernel has no page of and the device gives this process nothing of. `false` when
+    /// the host did not.
+    ///
+    /// # Safety
+    ///
+    /// `bytes` is valid for `len` bytes, for reading or for writing as `write` says.
+    unsafe fn device_bytes(
+        &self,
+        _space: u64,
+        _address: u64,
+        _bytes: *mut u8,
+        _len: u64,
+        _write: bool,
+    ) -> bool {
+        false
+    }
+
+    /// The process of `space` has a driver of the host's use memory by its address from now on, so
+    /// the driver may hold any page of the kernel's that the process has: the `pages` pages from
+    /// byte `at`, which it has already, and all it is given after. As such a page is free
+    /// ([`Spaces::drop_pages`]), what the driver may hold leaves the kernel's memory.
+    fn device_holds(&self, _space: u64, _at: u64, _pages: u64) {}
+
     /// The process of guest thread `thread` holds `file` among its own descriptors, where no
     /// descriptor of the guest's is, for a call the thread then makes with it
     /// ([`Spaces::call_away`]): its number there, or the error's number negated. It is there
@@ -447,6 +472,10 @@ pub trait Spaces: Sync {
         _all_threads: bool,
     ) {
     }
+
+    /// The process of `space`, which no thread was opened in yet, begins registered with the
+    /// commands of membarrier() in `barriers`: bit n is command 1 << n.
+    fn register_barriers(&self, _space: u64, _barriers: u64) {}
 
     /// How many pages of its own the host has in each guest process: where a process's own code
     /// hands its calls to the kernel (a host that [`Spaces::passes`]), that code is at addresses

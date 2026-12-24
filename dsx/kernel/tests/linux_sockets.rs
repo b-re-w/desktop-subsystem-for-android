@@ -303,16 +303,94 @@ fn fr49_a_guest_connects_to_another_computer_with_its_own_socket() {
     guest.links.close(link);
 }
 
+/// A program that takes nobody and whose queue is full, with who fills it: the host's kernel
+/// answers whoever comes next nothing, as an address that is not there does.
+fn silent() -> (TcpListener, TcpStream) {
+    let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    // SAFETY: the listener is open; Linux takes the new length of its queue, which holds one.
+    assert_eq!(unsafe { libc::listen(other.as_raw_fd(), 0) }, 0);
+    let first = TcpStream::connect(other.local_addr().unwrap()).unwrap();
+    // The first one is made as soon as Linux answered it, which is before it is in the queue: until
+    // it is there, the next one is answered too. Linux says when somebody can be taken.
+    let mut queued = libc::pollfd {
+        fd: other.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one entry, which outlives the call.
+    let ready = unsafe { libc::poll(&mut queued, 1, SOON.as_millis() as libc::c_int) };
+    assert_eq!((ready, queued.revents), (1, libc::POLLIN));
+    (other, first)
+}
+
+/// Asking for a connection that nobody answers does not wait for the answer, since the guest's
+/// thread that asks is on one of its kernel's processors. Its end comes as the host's word.
+#[test]
+fn fr49_asking_for_a_connection_nobody_answers_does_not_wait() {
+    let (other, first) = silent();
+    let to = other.local_addr().unwrap();
+    let guest = Guest::new(&[]);
+    // Nobody is taken before all of these are back.
+    let waiting: Vec<_> = (0..3)
+        .map(|_| guest.links.connect(socket(false), None, to).unwrap())
+        .collect();
+    for link in &waiting {
+        assert_eq!(guest.links.state(*link) & (MADE | ENDED), 0);
+    }
+    // One is given up, as a signal or a time limit in the guest has it: it goes at once.
+    guest.links.close(waiting[2]);
+    assert_eq!(guest.links.state(waiting[2]), ENDED | BROKEN);
+    // With room for all, the others are made when the host asks again, and the guest hears so.
+    // SAFETY: as above.
+    assert_eq!(unsafe { libc::listen(other.as_raw_fd(), 8) }, 0);
+    for link in &waiting[..2] {
+        assert_eq!(guest.wait(*link, MADE | ENDED) & (MADE | ENDED), MADE);
+        guest.links.close(*link);
+    }
+    drop(first);
+}
+
+/// A connection is made once the other side answered, and not before: the host has a word about
+/// a socket that does not connect yet as well, which is not that answer.
+#[test]
+fn fr49_a_connection_nobody_answers_is_never_made() {
+    let (silent, _first) = silent();
+    let to = silent.local_addr().unwrap();
+    let answers = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let guest = Guest::new(&[]);
+    let waiting: Vec<_> = (0..200)
+        .map(|_| guest.links.connect(socket(false), None, to).unwrap())
+        .collect();
+    // The host's words are heard in their order: what it said of those before is heard by now.
+    let last = (guest.links)
+        .connect(socket(false), None, answers.local_addr().unwrap())
+        .unwrap();
+    assert_eq!(guest.wait(last, MADE | ENDED) & (MADE | ENDED), MADE);
+    let made = waiting
+        .iter()
+        .filter(|link| guest.links.state(**link) & (MADE | ENDED) != 0)
+        .count();
+    assert_eq!(made, 0, "of 200 that nobody answered");
+    for link in waiting.into_iter().chain([last]) {
+        guest.links.close(link);
+    }
+}
+
 #[test]
 fn fr49_a_connection_nobody_answers_says_why() {
-    let gone = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let to = gone.local_addr().unwrap();
-    drop(gone);
     let guest = Guest::new(&[]);
+    // A port that is held and not listened at: one let go may be the next socket's of anybody.
+    let held = guest
+        .links
+        .bind(socket(false), (Ipv4Addr::LOCALHOST, 0).into(), false)
+        .unwrap();
+    let to = guest.links.here(held).unwrap();
     let link = guest.links.connect(socket(false), None, to).unwrap();
-    let state = guest.wait(link, ENDED);
+    let state = guest.wait(link, MADE | ENDED);
     assert_eq!(state & MADE, 0);
     assert_eq!(guest.links.error(link), libc::ECONNREFUSED);
+    guest.links.close(link);
+    guest.links.close(held);
 }
 
 #[test]
@@ -378,4 +456,76 @@ fn fr49_the_host_networks_are_read_without_waiting() {
     for (network, name) in networks.now() {
         assert!(!network.address.is_loopback(), "{name}");
     }
+}
+
+/// Receives one message of the guest's with the descriptor that came with it.
+fn receive_given(stream: &UnixStream) -> (Vec<u8>, Option<std::fs::File>) {
+    use std::os::fd::FromRawFd;
+    let mut bytes = [0u8; 256];
+    let mut control = [0u64; 8];
+    let mut part = libc::iovec {
+        iov_base: bytes.as_mut_ptr().cast(),
+        iov_len: bytes.len(),
+    };
+    // SAFETY: a message of zeros is an empty one.
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_iov = &mut part;
+    message.msg_iovlen = 1;
+    message.msg_control = control.as_mut_ptr().cast();
+    message.msg_controllen = std::mem::size_of_val(&control) as _;
+    // SAFETY: the message points at memory of this function's.
+    let got = unsafe { libc::recvmsg(stream.as_raw_fd(), &mut message, libc::MSG_CMSG_CLOEXEC) };
+    assert!(got >= 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: the system filled the control messages, and the descriptor is this process's.
+    let given = unsafe {
+        let head = libc::CMSG_FIRSTHDR(&message);
+        (!head.is_null() && (*head).cmsg_type == libc::SCM_RIGHTS).then(|| {
+            std::fs::File::from_raw_fd(libc::CMSG_DATA(head).cast::<i32>().read_unaligned())
+        })
+    };
+    (bytes[..got as usize].to_vec(), given)
+}
+
+#[test]
+fn xfr16_a_program_of_the_host_is_given_the_hosts_own_descriptor_of_a_buffer() {
+    use std::os::unix::fs::MetadataExt;
+    let folder = std::env::temp_dir().join(format!("dsx-give-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let place = folder.join("buffers");
+    let listener = UnixListener::bind(&place).unwrap();
+    let guest = Guest::new(&[Program {
+        name: "buffers".to_owned(),
+        place: place.to_string_lossy().into_owned(),
+        keeper: Keeper::User,
+    }]);
+    let link = guest.links.open(b"buffers").unwrap();
+    let (mut host, _) = listener.accept().unwrap();
+    assert_ne!(guest.wait(link, MADE | ENDED) & MADE, 0);
+
+    // Any file of this process's stands for the GPU's buffer.
+    let buffer = std::fs::File::create(folder.join("buffer")).unwrap();
+    guest.send(link, b"before");
+    guest.until(|| match guest.links.give(link, &buffer, b"what it is") {
+        Ok(()) => true,
+        Err(error) => {
+            assert_eq!(error, libc::EAGAIN);
+            false
+        }
+    });
+    guest.send(link, b"after");
+
+    let mut before = [0; 6];
+    host.read_exact(&mut before).unwrap();
+    assert_eq!(&before, b"before");
+    let (bytes, given) = receive_given(&host);
+    assert!(bytes.starts_with(b"what it is"));
+    let given = given.expect("no descriptor came").metadata().unwrap();
+    let own = buffer.metadata().unwrap();
+    assert_eq!((given.dev(), given.ino()), (own.dev(), own.ino()));
+
+    // A program that ended takes nothing more.
+    drop(host);
+    guest.wait(link, BROKEN);
+    assert_eq!(guest.links.give(link, &buffer, b"late"), Err(libc::EPIPE));
+    std::fs::remove_dir_all(&folder).unwrap();
 }

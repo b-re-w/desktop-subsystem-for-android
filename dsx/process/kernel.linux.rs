@@ -26,6 +26,7 @@ use dsx_memory::{Peer, Pool, Room, FILE_NUMBERS};
 use dsx_syscall::channel::{Frame, Names, Socket, OWN_DESCRIPTOR};
 use dsx_syscall::pass::{Descriptors, DESCRIPTORS_LEN};
 use dsx_syscall::{Call, Channel, Reply, Request};
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{Error, Result, Write};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
@@ -58,7 +59,13 @@ pub const DESCRIPTORS: RawFd = 9;
 pub const BELL: RawFd = 10;
 
 /// What a [`Start`] carries on Linux, where the handles are these fixed descriptors.
-pub fn start_line(pool_len: u64, changes_at: u64, changes_pages: u64, host_at: u64) -> Start {
+pub fn start_line(
+    pool_len: u64,
+    changes_at: u64,
+    changes_pages: u64,
+    host_at: u64,
+    barriers: u64,
+) -> Start {
     const NONE: usize = usize::MAX;
     Start {
         pool: POOL as usize,
@@ -73,6 +80,7 @@ pub fn start_line(pool_len: u64, changes_at: u64, changes_pages: u64, host_at: u
         changes_at,
         changes_pages,
         own_at: host_at,
+        barriers,
     }
 }
 
@@ -104,18 +112,8 @@ unsafe impl Sync for Table {}
 
 impl Table {
     fn new() -> Result<Self> {
-        // SAFETY: the name ends in a zero byte; the flags are plain values.
-        let file = checked(
-            unsafe { libc::memfd_create(c"descriptors".as_ptr(), libc::MFD_CLOEXEC) }
-                as libc::c_long,
-        )?;
-        // SAFETY: made just now, and this function's own.
-        let file = unsafe { OwnedFd::from_raw_fd(file as RawFd) };
-        // SAFETY: the descriptor is open; a file of zeros takes no memory.
-        checked(
-            unsafe { libc::ftruncate(file.as_raw_fd(), DESCRIPTORS_LEN as libc::off_t) }
-                as libc::c_long,
-        )?;
+        // The process has it too, and may not change the length.
+        let file = dsx_memory::fixed_file(c"descriptors", DESCRIPTORS_LEN as u64, false)?;
         // SAFETY: a new shared mapping of the file, wherever the host chooses.
         let view = unsafe {
             libc::mmap(
@@ -166,7 +164,9 @@ fn pair() -> Result<(OwnedFd, OwnedFd)> {
     Ok(unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) })
 }
 
-/// Sends `bytes`, and `fd` with them when there is one, over `socket`.
+/// Sends `bytes`, and `fd` with them when there is one, over `socket`, whose other end is a guest
+/// process's. When that has not taken what was sent before and there is no room, this does not wait
+/// for it: [`std::io::ErrorKind::WouldBlock`].
 fn send(socket: &OwnedFd, bytes: &[u8], fd: Option<RawFd>) -> Result<()> {
     let mut io = libc::iovec {
         iov_base: bytes.as_ptr().cast_mut().cast(),
@@ -192,9 +192,14 @@ fn send(socket: &OwnedFd, bytes: &[u8], fd: Option<RawFd>) -> Result<()> {
         }
     }
     // SAFETY: the message's buffers live for the call.
-    checked(
-        unsafe { libc::sendmsg(socket.as_raw_fd(), &message, libc::MSG_NOSIGNAL) } as libc::c_long,
-    )?;
+    let sent = unsafe {
+        libc::sendmsg(
+            socket.as_raw_fd(),
+            &message,
+            libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
+        )
+    };
+    checked(sent as libc::c_long)?;
     Ok(())
 }
 
@@ -237,18 +242,20 @@ struct FileNumbers {
     next: u32,
     /// Those taken back, to be given again first.
     free: Vec<u32>,
+    /// Those taken back that the process has not been told of, oldest first: there was no room.
+    untold: VecDeque<u32>,
+    /// How many messages were sent.
+    sent: u64,
 }
 
 impl Guest {
-    /// Starts `program`, the host process of a guest process, over `pool`, with the host's pages
-    /// of the process at `host_at` as `layout` says. Its queue of changes is in `changes_pages`
-    /// pages of the pool from `changes_at`. `asked` is called whenever it rings its bell or ends.
+    /// Starts `program`, the host process of a guest process, over `pool`, with what `start`
+    /// ([`start_line`]) says and the host's pages of the process as `layout` says. `asked` is
+    /// called whenever it rings its bell or ends.
     pub fn start(
         program: &Path,
         pool: &Arc<Pool>,
-        changes_at: u64,
-        changes_pages: u64,
-        host_at: u64,
+        start: Start,
         layout: Layout,
         asked: Asked,
     ) -> Result<Self> {
@@ -310,10 +317,9 @@ impl Guest {
         drop((image, trap_theirs, control_theirs, files_theirs));
         let pid = child.id() as libc::pid_t;
         let ready = Peer::of(&child).and_then(|peer| {
-            let line = start_line(pool.len(), changes_at, changes_pages, host_at).to_line();
             let mut input =
                 (child.stdin.take()).ok_or_else(|| Error::other("the new process has no input"))?;
-            input.write_all(line.as_bytes())?;
+            input.write_all(start.to_line().as_bytes())?;
             Ok(peer)
         });
         let peer = match ready {
@@ -370,11 +376,11 @@ impl Guest {
         Ok(Self {
             channel,
             pid,
-            child,
+            child: child.clone(),
             peer,
-            room: Room::new(host_at + layout.room, pool.len()),
-            host_at,
-            control: Control::new(control),
+            room: Room::new(start.own_at + layout.room, pool.len()),
+            host_at: start.own_at,
+            control: Control::new(control, child),
             trap_socket,
             control_socket,
             files_socket,
@@ -467,7 +473,7 @@ impl Guest {
     /// which takes it.
     fn hand(&self, file: RawFd, reply: Reply) -> bool {
         let _handing = locked(&self.handing);
-        send(&self.control_socket, &[0], Some(file)).is_ok() && self.control.ask(reply)
+        self.send(&self.control_socket, file).is_ok() && self.control.ask(reply)
     }
 
     /// Has the process answer names, and returns the kernel's end of the pipe they go over.
@@ -498,7 +504,11 @@ impl Guest {
 
     /// Has the process apply what is queued for it and returns when it did.
     pub fn settle(&self) -> bool {
-        self.control.settle()
+        let settled = self.control.settle();
+        if settled {
+            let _ = self.tell_taken(&mut locked(&self.file_numbers));
+        }
+        settled
     }
 
     /// The process maps pages of the kernel's process's `file` from now on
@@ -507,6 +517,7 @@ impl Guest {
     /// table and keeps no map of its own.
     pub fn give_file(&self, file: u32) -> Result<u32> {
         let mut numbers = locked(&self.file_numbers);
+        self.tell_taken(&mut numbers)?;
         let number = match numbers.free.pop() {
             Some(number) => number,
             None if numbers.next < FILE_NUMBERS => {
@@ -525,48 +536,75 @@ impl Guest {
             numbers.free.push(number);
             return Err(error);
         }
+        numbers.sent += 1;
         Ok(number)
     }
 
     /// Takes back what [`Guest::give_file`] gave as `number`.
     pub fn take_file(&self, number: u32) {
         let mut numbers = locked(&self.file_numbers);
-        let _ = send(&self.files_socket, &number.to_ne_bytes(), None);
-        numbers.free.push(number);
+        numbers.untold.push_back(number);
+        // What has no room is told once the process took what is there ([`Guest::settle`]).
+        let _ = self.tell_taken(&mut numbers);
+    }
+
+    /// Tells the process of the files that were taken back, as far as there is room. A number is
+    /// another file's only after.
+    fn tell_taken(&self, numbers: &mut FileNumbers) -> Result<()> {
+        while let Some(&number) = numbers.untold.front() {
+            send(&self.files_socket, &number.to_ne_bytes(), None)?;
+            numbers.sent += 1;
+            numbers.untold.pop_front();
+            numbers.free.push(number);
+        }
+        Ok(())
     }
 
     /// Puts `file` into the process at the guest's descriptor `fd`, or among its own with
     /// [`OWN_DESCRIPTOR`], on the thread on `thread`. Its number, or an error's number negated.
     fn take(&self, thread: &Channel, fd: u64, file: RawFd) -> i64 {
         let _passing = locked(&self.passing);
-        if let Err(error) = send(&self.trap_socket, &[0], Some(file)) {
+        if let Err(error) = self.send(&self.trap_socket, file) {
             return -i64::from(error.raw_os_error().unwrap_or(libc::EIO));
         }
         thread.reply(Reply::TakeDescriptor { number: fd });
-        done(thread)
+        self.done(thread)
+    }
+
+    /// Sends `file` over `socket`, over which one goes at a time. The process took the one before
+    /// when it answered for it, so one with no room for this did not.
+    fn send(&self, socket: &OwnedFd, file: RawFd) -> Result<()> {
+        let sent = send(socket, &[0], Some(file));
+        if matches!(&sent, Err(error) if error.kind() == std::io::ErrorKind::WouldBlock) {
+            super::end(&self.child);
+        }
+        sent
     }
 
     /// Has the thread on `thread` make `call` on the host and returns what it returned.
-    fn host(thread: &Channel, number: libc::c_long, arguments: [u64; 6]) -> i64 {
+    fn host(&self, thread: &Channel, number: libc::c_long, arguments: [u64; 6]) -> i64 {
         thread.reply(Reply::Host(Call {
             number: number as u64,
             arguments,
             next: 0,
         }));
-        done(thread)
+        self.done(thread)
+    }
+
+    /// What the thread on `thread` says it did, as the host's kernel returns it. A process whose
+    /// thread says anything else is ended.
+    fn done(&self, thread: &Channel) -> i64 {
+        match thread.next() {
+            Some(Request::Done(result)) => return result as i64,
+            Some(_) => super::end(&self.child),
+            None => {}
+        }
+        -i64::from(libc::ESRCH)
     }
 
     /// Waits for the process to end and returns how it ended.
     pub fn wait(&self) -> Result<std::process::ExitStatus> {
         locked(&self.child).wait()
-    }
-}
-
-/// What the thread on `thread` says it did, as the host's kernel returns it.
-fn done(thread: &Channel) -> i64 {
-    match thread.next() {
-        Some(Request::Done(result)) => result as i64,
-        _ => -i64::from(libc::ESRCH),
     }
 }
 
@@ -610,6 +648,14 @@ impl crate::guests::Process for Guest {
         Guest::settle(self)
     }
 
+    fn end(&self) {
+        super::end(&self.child)
+    }
+
+    fn files_sent(&self) -> u64 {
+        locked(&self.file_numbers).sent
+    }
+
     fn stop(&self, place: u32) {
         Guest::stop(self, place)
     }
@@ -622,6 +668,14 @@ impl crate::guests::Process for Guest {
         Guest::own_write(self, at, guest, bytes)
     }
 
+    fn device_read(&self, address: u64, into: &mut [u8]) -> Result<()> {
+        self.peer.read(address, into)
+    }
+
+    fn device_write(&self, address: u64, bytes: &[u8]) -> Result<()> {
+        self.peer.write(address, bytes)
+    }
+
     fn give_file(&self, file: u32) -> Result<u32> {
         Guest::give_file(self, file)
     }
@@ -631,7 +685,7 @@ impl crate::guests::Process for Guest {
     }
 
     fn socket(&self, channel: &Channel, kind: Socket) -> Result<usize> {
-        self.peer.fetch(ask_socket(channel, kind)?)
+        (self.peer).fetch(ask_socket(channel, kind, &self.child)?)
     }
 
     fn names(&self, datagrams: bool) -> Result<usize> {
@@ -694,7 +748,7 @@ impl crate::guests::Process for Guest {
                 protection |= prot;
             }
         }
-        let mapped = Self::host(
+        let mapped = self.host(
             thread,
             libc::SYS_mmap,
             [
@@ -707,7 +761,7 @@ impl crate::guests::Process for Guest {
             ],
         );
         // The mapping holds the file; the process's descriptor of it goes.
-        Self::host(thread, libc::SYS_close, [own as u64, 0, 0, 0, 0, 0]);
+        self.host(thread, libc::SYS_close, [own as u64, 0, 0, 0, 0, 0]);
         if mapped < 0 {
             return mapped;
         }
@@ -719,7 +773,7 @@ impl crate::guests::Process for Guest {
     }
 
     fn drop_own(&self, thread: &Channel, own: u64) {
-        Self::host(thread, libc::SYS_close, [own, 0, 0, 0, 0, 0]);
+        self.host(thread, libc::SYS_close, [own, 0, 0, 0, 0, 0]);
     }
 
     fn fetch_file(&self, fd: u64) -> Result<File> {
@@ -741,7 +795,7 @@ impl crate::guests::Process for Guest {
     }
 
     fn pass_close(&self, thread: &Channel, fd: u64) {
-        Self::host(thread, libc::SYS_close, [fd, 0, 0, 0, 0, 0]);
+        self.host(thread, libc::SYS_close, [fd, 0, 0, 0, 0, 0]);
     }
 
     fn pass_command(&self, fd: u64, command: u32) -> bool {
@@ -762,7 +816,7 @@ impl crate::guests::Process for Guest {
             monotonic,
             all_threads,
         });
-        done(thread);
+        self.done(thread);
     }
 
     fn thread_ended(&self, _thread: &Channel, host_at: Option<u64>) {

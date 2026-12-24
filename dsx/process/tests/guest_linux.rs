@@ -21,6 +21,7 @@ mod first_files;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 /// What the program writes before it ends.
@@ -32,16 +33,28 @@ const STATUS: u8 = 7;
 /// Where the program is loaded in the guest.
 const BASE: u64 = 0x40_0000;
 
+/// The statuses it ends with instead: it could not register itself for barriers, and the process
+/// it made could not have one.
+const NOT_REGISTERED: u8 = 8;
+const NO_BARRIER: u8 = 9;
+
+/// membarrier()'s commands: a barrier on every processor that runs the process, and what a
+/// process registers itself with first.
+const PRIVATE_EXPEDITED: u8 = 1 << 3;
+const REGISTER_PRIVATE_EXPEDITED: u8 = 1 << 4;
+
 /// The ELF number of this computer's processor.
 #[cfg(target_arch = "x86_64")]
 const MACHINE: u16 = 62;
 #[cfg(target_arch = "aarch64")]
 const MACHINE: u16 = 183;
 
-/// Code that waits, starts a thread that ends at once, waits again, makes a process that ends at
-/// once, waits for it, writes the words behind it, [`SAID`], and ends with [`STATUS`]. The kernel
-/// asks the host process's first thread for the new one after that had nothing to do for a while.
-/// As the process is made, the kernel says anew what its maker has at every address.
+/// Code that waits, starts a thread that ends at once, waits again, registers itself for barriers,
+/// makes a process that has one, waits for it, writes the words behind it, [`SAID`], and ends with
+/// [`STATUS`]. The kernel asks the host process's first thread for the new one after that had
+/// nothing to do for a while. As the process is made, the kernel says anew what its maker has at
+/// every address. The new process never registers itself: its maker did, and that is enough on
+/// Linux.
 #[cfg(target_arch = "x86_64")]
 fn code() -> Vec<u8> {
     let mut code = Vec::new();
@@ -63,12 +76,33 @@ fn code() -> Vec<u8> {
     code.extend([0x85, 0xc0, 0x75, 9]);
     code.extend([0xb8, 60, 0, 0, 0, 0x31, 0xff, 0x0f, 0x05]);
     code.extend(wait);
-    // fork(). The new process, which finds 0: exit(0). Its maker goes on past it.
-    code.extend([0xb8, 57, 0, 0, 0, 0x0f, 0x05, 0x85, 0xc0, 0x75, 9]);
-    code.extend([0xb8, 60, 0, 0, 0, 0x31, 0xff, 0x0f, 0x05]);
-    // wait4(-1, 0, 0, 0)
+    // membarrier(command, 0, 0)
+    let barrier = |command: u8| {
+        let mut call = vec![0xb8, 68, 1, 0, 0, 0xbf, command, 0, 0, 0];
+        call.extend([0x31, 0xf6, 0x31, 0xd2, 0x0f, 0x05]);
+        call
+    };
+    // exit_group(status), unless the test before it found 0
+    let end_with = |status: u8| {
+        let mut call = vec![0x74, 12, 0xb8, 231, 0, 0, 0];
+        call.extend([0xbf, status, 0, 0, 0, 0x0f, 0x05]);
+        call
+    };
+    code.extend(barrier(REGISTER_PRIVATE_EXPEDITED));
+    code.extend([0x85, 0xc0]); // test eax, eax
+    code.extend(end_with(NOT_REGISTERED));
+    // fork(). The new process, which finds 0, ends with what its barrier returned: mov edi, eax;
+    // exit(edi). Its maker goes on past it.
+    let mut child = barrier(PRIVATE_EXPEDITED);
+    child.extend([0x89, 0xc7, 0xb8, 60, 0, 0, 0, 0x0f, 0x05]);
+    code.extend([0xb8, 57, 0, 0, 0, 0x0f, 0x05, 0x85, 0xc0]);
+    code.extend([0x75, child.len() as u8]);
+    code.extend(child);
+    // wait4(-1, rsp, 0, 0)
     code.extend([0xb8, 61, 0, 0, 0, 0x48, 0xc7, 0xc7, 0xff, 0xff, 0xff, 0xff]);
-    code.extend([0x31, 0xf6, 0x31, 0xd2, 0x45, 0x31, 0xd2, 0x0f, 0x05]);
+    code.extend([0x48, 0x89, 0xe6, 0x31, 0xd2, 0x45, 0x31, 0xd2, 0x0f, 0x05]);
+    code.extend([0x83, 0x3c, 0x24, 0]); // cmp dword [rsp], 0
+    code.extend(end_with(NO_BARRIER));
     // write(1, said, length)
     code.extend([0xb8, 1, 0, 0, 0]);
     code.extend([0xbf, 1, 0, 0, 0]);
@@ -130,6 +164,17 @@ fn code() -> Vec<u8> {
     ]);
     code.extend(wait);
     code.extend([
+        // membarrier(REGISTER_PRIVATE_EXPEDITED, 0, 0)
+        put(0, REGISTER_PRIVATE_EXPEDITED.into()),
+        put(1, 0),
+        put(2, 0),
+        put(8, 283),
+        SVC,
+        // exit_group(NOT_REGISTERED), unless it returned 0: cbz x0
+        0xb400_0000 | 4 << 5,
+        put(0, NOT_REGISTERED.into()),
+        put(8, 94),
+        SVC,
         // clone(SIGCHLD, 0, 0, 0, 0): a new process, as fork() makes it.
         put(0, 17),
         put(1, 0),
@@ -138,17 +183,28 @@ fn code() -> Vec<u8> {
         put(4, 0),
         put(8, 220),
         SVC,
-        // The new process, which finds 0: exit(0). Its maker goes on past it: cbnz x0
-        0xb500_0000 | 4 << 5,
-        put(0, 0),
+        // The new process, which finds 0, ends with what its barrier returned. Its maker goes on
+        // past it: cbnz x0
+        0xb500_0000 | 8 << 5,
+        put(0, PRIVATE_EXPEDITED.into()),
+        put(1, 0),
+        put(2, 0),
+        put(8, 283),
+        SVC,
         put(8, 93),
         SVC,
-        // wait4(-1, 0, 0, 0): movn x0, #0
+        // wait4(-1, sp, 0, 0): movn x0, #0; mov x1, sp
         0x9280_0000,
-        put(1, 0),
+        0x9100_03e1,
         put(2, 0),
         put(3, 0),
         put(8, 260),
+        SVC,
+        // exit_group(NO_BARRIER), unless the status is 0: ldr w9, [sp]; cbz w9
+        0xb940_03e9,
+        0x3400_0009 | 4 << 5,
+        put(0, NO_BARRIER.into()),
+        put(8, 94),
         SVC,
         // write(1, said, length), with `adr x1` of the words behind the eight instructions
         put(0, 1),
@@ -455,6 +511,12 @@ mod number {
     pub const EXIT_GROUP: u64 = 231;
     pub const OPENAT: u64 = 257;
     pub const MKNODAT: u64 = 259;
+    pub const READ: u64 = 0;
+    pub const PREAD64: u64 = 17;
+    pub const PWRITE64: u64 = 18;
+    pub const MOUNT: u64 = 165;
+    pub const MKDIRAT: u64 = 258;
+    pub const PIPE2: u64 = 293;
 }
 #[cfg(target_arch = "aarch64")]
 mod number {
@@ -469,6 +531,12 @@ mod number {
     pub const EXIT_GROUP: u64 = 94;
     pub const OPENAT: u64 = 56;
     pub const MKNODAT: u64 = 33;
+    pub const READ: u64 = 63;
+    pub const PREAD64: u64 = 67;
+    pub const PWRITE64: u64 = 68;
+    pub const MOUNT: u64 = 40;
+    pub const MKDIRAT: u64 = 34;
+    pub const PIPE2: u64 = 59;
 }
 
 /// A program written as its steps. Each step has one result, which the next looks at.
@@ -609,7 +677,10 @@ const NOTHING_THERE: u64 = 11;
 /// process, and has both use the memory. The new one takes its map away and touches the place.
 /// The first gives its map other rights, moves it, and makes another process, which goes on with
 /// this same program: that finds the node made already, and touches the place where the map was.
-/// Then the first writes [`SAID`] and ends with [`STATUS`].
+/// Then the guest's kernel copies between the device's memory and its own: a call reads its
+/// argument there, another writes its answer there across two pages, and the program reads and
+/// writes the memory through its own `/proc/self/mem`. The first writes [`SAID`] at last and ends
+/// with [`STATUS`].
 fn device_program(minor: u64) -> Vec<u8> {
     const HERE: u64 = -100i64 as u64;
     const PAGE: u64 = 4096;
@@ -618,9 +689,13 @@ fn device_program(minor: u64) -> Vec<u8> {
     const WORD: u64 = 0x1100_0000;
     const MOVED: u64 = 0x1200_0000;
     let (node, init) = (b"/gpu\0", b"/init\0");
+    let (look, proc, mem) = (b"/look\0", b"proc\0", b"/look/self/mem\0");
     let node_at = BASE + HEADERS;
     let init_at = node_at + node.len() as u64;
-    let said_at = init_at + init.len() as u64;
+    let look_at = init_at + init.len() as u64;
+    let proc_at = look_at + look.len() as u64;
+    let mem_at = proc_at + proc.len() as u64;
+    let said_at = mem_at + mem.len() as u64;
 
     let mut steps = Steps::default();
     // A character device that everybody may read and write, of DRM's major number.
@@ -698,10 +773,35 @@ fn device_program(minor: u64) -> Vec<u8> {
     ended_there(&mut steps, 105);
     steps.read(MOVED);
     steps.expect(FILLED.into(), 107);
+    // The guest's kernel reads what is written into a pipe from the device's memory, and writes
+    // what is read from it there, over the end of a page.
+    steps.call(number::PIPE2, &[WORD + 16, 0]);
+    steps.expect(0, 108);
+    steps.call(number::WRITE, &[5, MOVED, 4]);
+    steps.expect(4, 109);
+    steps.call(number::READ, &[4, MOVED + PAGE - 2, 4]);
+    steps.expect(4, 110);
+    steps.read(MOVED + PAGE + 1);
+    steps.expect(WRITTEN[2].into(), 111);
+    // It does the same for a process that reaches memory by its address.
+    steps.call(number::MKDIRAT, &[HERE, look_at, 0o755]);
+    steps.expect(0, 112);
+    steps.call(number::MOUNT, &[proc_at, look_at, proc_at, 0, 0]);
+    steps.expect(0, 113);
+    steps.call(number::OPENAT, &[HERE, mem_at, 2, 0]);
+    steps.expect(6, 114);
+    steps.call(number::PREAD64, &[6, WORD + 32, 4, MOVED]);
+    steps.expect(4, 115);
+    steps.read(WORD + 33);
+    steps.expect(WRITTEN[0].into(), 116);
+    steps.call(number::PWRITE64, &[6, WORD + 32, 4, MOVED + 8]);
+    steps.expect(4, 117);
+    steps.read(MOVED + 10);
+    steps.expect(WRITTEN[1].into(), 118);
     steps.call(number::WRITE, &[1, said_at, SAID.len() as u64]);
     steps.call(number::EXIT_GROUP, &[STATUS.into()]);
 
-    let mut code = [&node[..], init, SAID].concat();
+    let mut code = [&node[..], init, look, proc, mem, SAID].concat();
     // An instruction of ARM64 is at a multiple of four.
     code.resize(code.len().next_multiple_of(4), 0);
     let entry = code.len() as u64;
@@ -709,12 +809,25 @@ fn device_program(minor: u64) -> Vec<u8> {
     elf(&code, entry)
 }
 
+/// The render node of the tests is one file, which a test fills as it needs it. Who holds this has
+/// it alone: the tests of this file run at once, and one that made it shorter meanwhile would take
+/// the memory away from under the other's program.
+static NODE: Mutex<()> = Mutex::new(());
+
+/// The render node, for as long as the first part is kept.
+fn node() -> (MutexGuard<'static, ()>, PathBuf) {
+    // A test that failed while it held the node left nothing the next one needs.
+    let alone = NODE.lock().unwrap_or_else(|failed| failed.into_inner());
+    let node = std::env::var_os("DSX_TEST_NODE").expect("DSX_TEST_NODE");
+    (alone, node.into())
+}
+
 /// The host's kernel maps a device's memory in a guest process, and the guest's kernel has no
 /// page of it. A file stands for the render node, which the host's kernel maps the same way.
 #[test]
 #[ignore = "needs a kernel image, a static host process and a file as a render node (.github/scripts/kernel/with-node.sh)"]
 fn fr49_a_devices_memory_outlives_a_fork_and_goes_with_its_map() {
-    let node = PathBuf::from(std::env::var_os("DSX_TEST_NODE").expect("DSX_TEST_NODE"));
+    let (_alone, node) = node();
     let name = node.file_name().unwrap().to_str().unwrap();
     let minor = name.strip_prefix("renderD").unwrap().parse().unwrap();
     let mut filled = vec![0; 8192];
@@ -727,6 +840,8 @@ fn fr49_a_devices_memory_outlives_a_fork_and_goes_with_its_map() {
     );
     let left = std::fs::read(&node).unwrap();
     assert_eq!(left[1..4], WRITTEN, "the processes used another memory");
+    assert_eq!(left[4094..4098], left[..4], "what a read wrote there");
+    assert_eq!(left[8..12], left[..4], "what was written by address");
 }
 
 /// What the file of the host says that [`memory_program`] reads, and a byte of the disk's first
@@ -866,6 +981,94 @@ fn fr49_a_passed_call_finds_the_programs_memory_and_a_wake_its_thread_wherever_t
         Some(&shared),
         "hosted_disk_writable=spare=shared/disk.img",
     );
+    assert!(
+        said.contains(&format!(
+            "Attempted to kill init! exitcode=0x{:08x}",
+            u32::from(STATUS) << 8
+        )),
+        "a step of the program did not find what it should: its status says which"
+    );
+}
+
+/// A program that opens a card of the guest kernel's own, `card`, and the host's render node of
+/// minor number `node`, by their numbers, and finds both under their names in /sys. The guest's
+/// kernel answers for the card, and the node's memory is the host's. It ends with [`STATUS`], or
+/// with the number of the step that went wrong.
+fn numbers_program(node: u64, card: u64) -> Vec<u8> {
+    const HERE: u64 = -100i64 as u64;
+    const PAGE: u64 = 4096;
+    const ABOUT: u64 = 0x1000_0000;
+    const NODE_AT: u64 = 0x1100_0000;
+    // DRM_IOCTL_VERSION, whose argument has the length of the driver's name at its byte 16.
+    const VERSION: u64 = 0xc040_6400;
+    const NAME_LENGTH: u64 = 16;
+    const READ_AND_WRITE: u64 = libc::O_RDWR as u64;
+
+    let mut data = Vec::new();
+    let mut place = |text: &str| {
+        let at = BASE + HEADERS + data.len() as u64;
+        data.extend(text.as_bytes());
+        data.push(0);
+        at
+    };
+    let (sys, sysfs) = (place("/sys"), place("sysfs"));
+    let (card_at, node_at) = (place("/card"), place("/node"));
+    let named = [
+        place(&format!("/sys/class/drm/card{card}/dev")),
+        place(&format!("/sys/class/drm/renderD{node}/dev")),
+        place(&format!("/sys/dev/char/226:{node}/uevent")),
+    ];
+
+    let mut steps = Steps::default();
+    steps.call(number::MMAP, &[ABOUT, PAGE, 3, 0x32, u64::MAX, 0]);
+    steps.expect(ABOUT, 20);
+    for (at, minor, otherwise) in [(card_at, card, 21), (node_at, node, 22)] {
+        steps.call(number::MKNODAT, &[HERE, at, 0o020_666, 226 << 8 | minor]);
+        steps.expect(0, otherwise);
+    }
+    // The first descriptor after the three the program has.
+    steps.call(number::OPENAT, &[HERE, card_at, READ_AND_WRITE, 0]);
+    steps.expect(3, 23);
+    steps.call(libc::SYS_ioctl as u64, &[3, VERSION, ABOUT]);
+    steps.expect(0, 24);
+    steps.read(ABOUT + NAME_LENGTH);
+    steps.expect("vkms".len() as u64, 25);
+    steps.call(number::OPENAT, &[HERE, node_at, READ_AND_WRITE, 0]);
+    steps.expect(4, 26);
+    steps.call(number::MMAP, &[NODE_AT, PAGE, 3, 0x11, 4, 0]);
+    steps.expect(NODE_AT, 27);
+    steps.read(NODE_AT);
+    steps.expect(FILLED.into(), 28);
+    steps.call(libc::SYS_mkdirat as u64, &[HERE, sys, 0o755]);
+    steps.expect(0, 29);
+    steps.call(libc::SYS_mount as u64, &[sysfs, sys, sysfs, 0, 0]);
+    steps.expect(0, 30);
+    for (index, path) in named.into_iter().enumerate() {
+        let index = index as u64;
+        steps.call(number::OPENAT, &[HERE, path, 0, 0]);
+        steps.expect(5 + index, 31 + index);
+    }
+    steps.call(number::EXIT_GROUP, &[STATUS.into()]);
+
+    // An instruction of ARM64 is at a multiple of four.
+    data.resize(data.len().next_multiple_of(4), 0);
+    let entry = data.len() as u64;
+    data.extend(steps.0);
+    elf(&data, entry)
+}
+
+/// A file stands for the host's render node. Named as the first card's number is, it has the
+/// number the guest's own card would get.
+#[test]
+#[ignore = "needs a kernel image, a static host process and a file as a render node (.github/scripts/kernel/with-node.sh)"]
+fn fr49_the_hosts_render_node_and_a_card_of_the_guests_have_their_own_numbers() {
+    let (_alone, node) = node();
+    let name = node.file_name().unwrap().to_str().unwrap();
+    let minor = name.strip_prefix("renderD").unwrap().parse().unwrap();
+    std::fs::write(&node, vec![FILLED; 4096]).unwrap();
+    // The first number from 0 on that is not the host's.
+    let card = u64::from(minor == 0);
+    let said = run("guest-numbers", &numbers_program(minor, card));
     assert!(
         said.contains(&format!(
             "Attempted to kill init! exitcode=0x{:08x}",

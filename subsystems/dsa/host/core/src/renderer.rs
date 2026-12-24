@@ -735,12 +735,10 @@ pub trait RendererWanted: Send + Sync {
     fn wanted(&self) -> bool;
     /// When [`wanted`](RendererWanted::wanted) may change with nothing ringing (the end of a
     /// linger); `None` when only a ring changes it.
-    fn changes_at(&self) -> Option<Instant> {
-        None
-    }
+    fn changes_at(&self) -> Option<Instant>;
     /// Rings `bell` each time [`wanted`](RendererWanted::wanted) may have changed. A closed
     /// bell is let go.
-    fn ring_on_want_change(&self, _bell: &Bell) {}
+    fn ring_on_want_change(&self, bell: &Bell);
 }
 
 /// A renderer that is always wanted: [`supervise`].
@@ -750,6 +748,12 @@ impl RendererWanted for Always {
     fn wanted(&self) -> bool {
         true
     }
+
+    fn changes_at(&self) -> Option<Instant> {
+        None
+    }
+
+    fn ring_on_want_change(&self, _bell: &Bell) {}
 }
 
 impl RendererWanted for SharedPresence {

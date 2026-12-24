@@ -33,6 +33,7 @@ use crate::spaces::{
 };
 use crate::time::{processor, set_processor, Shared, Time};
 use dsx_files::folder::{About, Errno, Folders};
+pub use dsx_files::folder::{Connect, EVERY_DRIVE};
 use dsx_memory::{Access, CodeFile, Pool, Window};
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -68,6 +69,11 @@ pub struct Options {
     /// that programs map: a multiple of [`dsx_memory::VIEW`]. They take no memory until the
     /// kernel uses them. With any, `memory` is such a multiple too.
     pub file_room: usize,
+    /// On Linux, a folder for the kernel's physical memory: a file system in memory that is this
+    /// program's alone and that has every page by itself ([`dsx_memory::Pool::for_kernel_in`]). The
+    /// guest has the host's devices whose driver takes programs' memory by its address
+    /// ([`crate::nvidia`]) only with one. `None` for memory that is in no file system.
+    pub memory_in: Option<PathBuf>,
     /// The kernel's command line.
     pub command_line: String,
     /// How many processors the kernel may have, at least 1: as many as the host has is
@@ -77,6 +83,9 @@ pub struct Options {
     pub processors: usize,
     /// The host's folders the kernel can mount: what it calls each, and where it is.
     pub folders: Vec<(String, PathBuf)>,
+    /// How the program is reached that offers more folders, which come and go while the kernel
+    /// runs: it opens their files for this process.
+    pub offered: Option<Connect>,
     /// The host's programs the guest can connect to: what it calls each, and where it answers
     /// (a named pipe's whole name on Windows).
     pub links: Vec<Program>,
@@ -470,6 +479,38 @@ fn link_share(link: u64, pieces: *const u64, count: u64, cookie: u64) -> i64 {
 }
 
 kernel_abi! {
+fn link_give(link: u64, object: u64, bytes: *const u8, length: u64) -> i64 {
+    // SAFETY: the kernel passes so many bytes of its own, which it keeps until this returns.
+    let bytes = unsafe { std::slice::from_raw_parts(bytes, length as usize) };
+    // EBADF: the host does not know the object.
+    let Some(file) = gpu().and_then(|gpu| gpu.file(object)) else {
+        return -9;
+    };
+    match links().map(|links| links.give(link, &file, bytes)) {
+        Some(Ok(())) => 0,
+        Some(Err(error)) => -i64::from(error),
+        // EOPNOTSUPP: there is nobody to give it to.
+        None => -95,
+    }
+}
+}
+
+kernel_abi! {
+fn link_lend(link: u64, address: u64, pages: *const u64, count: u64, key: *const u64, cookie: u64) -> i64 {
+    // SAFETY: the kernel passes so many words of its own, which it keeps until this returns.
+    let pages = unsafe { std::slice::from_raw_parts(pages, count as usize) };
+    // SAFETY: as above, two words.
+    let key = unsafe { key.cast::<[u64; 2]>().read() };
+    match links().map(|links| links.lend(link, address, pages, key, cookie)) {
+        Some(Ok(())) => 0,
+        Some(Err(error)) => -i64::from(error),
+        // EOPNOTSUPP: there is nobody to lend to.
+        None => -95,
+    }
+}
+}
+
+kernel_abi! {
 fn link_shares_gone(cookies: *mut u64, capacity: u64) -> u64 {
     // SAFETY: the kernel passes room of its own that nothing else uses meanwhile.
     let cookies = unsafe { std::slice::from_raw_parts_mut(cookies, capacity as usize) };
@@ -506,6 +547,21 @@ fn gather(memory: &Arc<Pool>) -> Option<crate::links::Gather> {
         let shown = dsx_memory::Gathered::new(&memory, pieces)?;
         Ok(Box::new(Gathered(shown)) as Box<dyn dsx_transport::SharedMemory>)
     }))
+}
+
+/// Says where pages the guest lends a program of the host elsewhere are, on a host whose programs
+/// can borrow them.
+#[cfg(windows)]
+fn locate(memory: &Arc<Pool>) -> Option<crate::links::Locate> {
+    let memory = Arc::clone(memory);
+    Some(Box::new(move |address, pages| {
+        Ok(dsx_memory::Lent::new(&memory, address, pages)?.to_bytes())
+    }))
+}
+
+#[cfg(not(windows))]
+fn locate(_: &Arc<Pool>) -> Option<crate::links::Locate> {
+    None
 }
 
 /// The interrupt that tells the kernel to ask for the host's addresses again. Its first processor
@@ -703,6 +759,66 @@ fn device_open(minor: u64) -> i64 {
 }
 }
 
+/// Copies `text` to the kernel's room at `to`. Its length, or -EINVAL when it is longer than
+/// `capacity`.
+///
+/// # Safety
+///
+/// `to` is room of `capacity` bytes that nothing else uses meanwhile.
+unsafe fn told(text: &str, to: *mut u8, capacity: u64) -> i64 {
+    if text.len() as u64 > capacity {
+        return -i64::from(libc_errno::EINVAL);
+    }
+    // SAFETY: the caller's contract, and the length just checked.
+    unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), to, text.len()) };
+    text.len() as i64
+}
+
+kernel_abi! {
+fn device_others(text: *mut u8, capacity: u64) -> i64 {
+    // The driver may hold a page longer than the guest's kernel knows: only where such a page can
+    // be taken out of the kernel's memory does a guest program reach it.
+    let alone = mapped().is_some_and(|mapped| mapped.memory.pages_alone());
+    match (gpu(), spaces()) {
+        // SAFETY: the kernel passes room of its own.
+        (Some(gpu), Some(spaces)) if alone && spaces.passes() => unsafe {
+            told(&gpu.others(), text, capacity)
+        },
+        _ => 0,
+    }
+}
+}
+
+kernel_abi! {
+fn device_note(index: u64, text: *mut u8, capacity: u64) -> i64 {
+    match gpu().and_then(|gpu| gpu.note(index as usize)) {
+        // SAFETY: the kernel passes room of its own.
+        Some((name, says)) => unsafe { told(&format!("{name}\n{says}"), text, capacity) },
+        None => -i64::from(libc_errno::ENOENT),
+    }
+}
+}
+
+kernel_abi! {
+fn device_reach(space: u64, address: u64, bytes: *mut u8, length: u64, write: u64) -> u64 {
+    let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) else {
+        return 0;
+    };
+    ready(bytes, length);
+    // SAFETY: the kernel passes `length` bytes of its own at `bytes`, for reading or writing as
+    // `write` says, which it does not otherwise use meanwhile.
+    u64::from(unsafe { spaces.device_bytes(space, address, bytes, length, write != 0) })
+}
+}
+
+kernel_abi! {
+fn device_holds(space: u64, at: u64, pages: u64) {
+    if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
+        spaces.device_holds(space, at, pages);
+    }
+}
+}
+
 kernel_abi! {
 fn device_close(object: u64) {
     if let Some(gpu) = gpu() {
@@ -783,6 +899,23 @@ fn device_seek(object: u64, offset: i64, whence: u64) -> i64 {
             .seek(object, offset, whence as u32)
             .unwrap_or_else(|e| errno_of(&e)),
         None => -i64::from(libc_errno::EBADF),
+    }
+}
+}
+
+kernel_abi! {
+fn device_window(object: u64, offset: u64, length: u64, write: u64) -> u64 {
+    gpu()
+        .and_then(|gpu| gpu.window(object, offset, length, write != 0).ok())
+        .map_or(0, |at| at as u64)
+}
+}
+
+kernel_abi! {
+fn device_window_close(address: u64, length: u64) {
+    if let Some(gpu) = gpu() {
+        // SAFETY: the kernel says what device_window gave it, once, and uses it no more.
+        unsafe { gpu.close_window(address as *mut u8, length) };
     }
 }
 }
@@ -877,9 +1010,9 @@ fn device_fetch(thread: u64, fd: u64) -> i64 {
         Ok(file) => file,
         Err(error) => return errno_of(&error),
     };
-    // Only a fence leaves the process: a descriptor another thread put at that number since is
+    // Only a fence or a buffer leaves the process: a descriptor another thread put at that number since is
     // the guest's own, and stays.
-    match gpu.adopt_fence(file) {
+    match gpu.adopt_made(file) {
         Ok(object) => {
             spaces.drop_own(thread, fd);
             object as i64
@@ -981,6 +1114,7 @@ fn device_facts(minor: u64, text: *mut u8, capacity: u64) -> i64 {
 /// The guest's error numbers the memory pressure and device calls answer with, which are
 /// Linux's on every host.
 mod libc_errno {
+    pub const ENOENT: i32 = 2;
     pub const EBADF: i32 = 9;
     pub const ENODEV: i32 = 19;
     pub const EINVAL: i32 = 22;
@@ -1567,9 +1701,16 @@ fn folder_find(name: *const u8, length: u64) -> i64 {
 }
 
 kernel_abi! {
-fn folder_space(folder: u64, total: *mut u64, free: *mut u64) -> i64 {
+fn folder_space(
+    folder: u64,
+    path: *const u8,
+    length: u64,
+    total: *mut u64,
+    free: *mut u64,
+) -> i64 {
     with_folders(|folders| {
-        let space = folders.space(folder as usize)?;
+        // SAFETY: the kernel passes bytes it keeps until this returns.
+        let space = folders.space(folder as usize, unsafe { given(path, length) })?;
         // SAFETY: the kernel passes two words of its own to be written.
         unsafe {
             *total = space.0;
@@ -2395,6 +2536,14 @@ fn pass_narrow(thread: u64, narrowed: *const u64, ways: u64, all_threads: u64) {
 }
 
 kernel_abi! {
+fn space_barriers(space: u64, barriers: u64) {
+    if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
+        spaces.register_barriers(space, barriers);
+    }
+}
+}
+
+kernel_abi! {
 fn space_host(space: u64, address: u64) {
     if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
         spaces.place_host(space, address);
@@ -2931,14 +3080,20 @@ fn run_from(
     let command_line =
         CString::new(options.command_line.as_str()).map_err(|_| StartError::CommandLine)?;
     let folders = Folders::new(&options.folders).map_err(StartError::Folders)?;
+    if let Some(connect) = &options.offered {
+        (folders.follow(connect.clone())).map_err(StartError::Folders)?;
+    }
 
     // The kernel's physical memory is a pool: what the kernel hands a process as a page is a
     // page of it, which that process's own view of the pool holds as well.
     // It begins where the kernel can use it: at a multiple of the kernel's largest block.
-    let memory = Arc::new(
-        Pool::for_kernel(options.memory as u64, options.file_room as u64, block)
-            .map_err(StartError::Memory)?,
-    );
+    let (len, room) = (options.memory as u64, options.file_room as u64);
+    let memory = match &options.memory_in {
+        #[cfg(target_os = "linux")]
+        Some(folder) => Pool::for_kernel_in(len, room, block, folder),
+        _ => Pool::for_kernel(len, room, block),
+    };
+    let memory = Arc::new(memory.map_err(StartError::Memory)?);
     spaces.begin(&memory);
     let (user_start, user_end) = spaces.addresses();
     addresses_left(user_end - user_start, spaces.host_pages())?;
@@ -3095,7 +3250,8 @@ fn run_from(
         let time = time.share();
         move || time.raise(0, IRQ_LINK)
     })
-    .with_served(&options.served, gather(&memory));
+    .with_served(&options.served, gather(&memory))
+    .with_loans(locate(&memory));
     let own = (options.own_addresses).map(|ask| Arc::new(crate::guard::Own::new(ask)));
     let links = match &own {
         Some(own) => links.with_guard(crate::guard::Guard::new(own.clone())),

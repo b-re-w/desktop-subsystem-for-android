@@ -93,7 +93,7 @@ pub struct MixerNames {
     /// What each app's session identity is made from beside the app's package
     /// ([`session_id`]), so a line keeps its identity across runs.
     pub session_prefix: &'static str,
-    /// The program an app's line shows the icon of, from the app's package and label; `None`
+    /// The program, or the icon file (`.ico`), that an app's line shows the icon of, from the app's package and label; `None`
     /// when the app has none, and the line shows this program's own icon.
     pub program: fn(package: &str, label: &str) -> Option<PathBuf>,
     /// The resource ID of the icon group in that program.
@@ -671,6 +671,10 @@ fn icon_path(app: &AppStream, names: &MixerNames) -> String {
     }
     let program: Option<PathBuf> = (names.program)(&app.package_name, &app.app_label);
     match program {
+        // An icon file is the icon itself.
+        Some(path) if path.is_file() && path.extension().is_some_and(|ext| ext == "ico") => {
+            path.display().to_string()
+        }
         Some(path) if path.is_file() => {
             format!("{},-{}", path.display(), names.icon_group)
         }
