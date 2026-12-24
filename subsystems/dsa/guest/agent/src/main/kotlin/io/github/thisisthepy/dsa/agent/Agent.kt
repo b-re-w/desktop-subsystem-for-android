@@ -268,8 +268,8 @@ class Agent(
     shareNotice: (String) -> Unit = {},
     appAudio: AppAudioPort = AppAudioPort.NONE,
     appVolumes: AppVolumeStore = AppVolumeStore.memory(),
-    /** Trims the apps the user cannot see. */
-    appMemory: AppMemoryPort = AppMemoryPort.NONE,
+    /** Trims the apps the user cannot see, and lets go of the agent's own graphics. */
+    private val appMemory: AppMemoryPort = AppMemoryPort.NONE,
     /** Takes the apps an earlier agent compiled with speed back, once. */
     speedUndoPort: SpeedUndoPort = SpeedUndoPort.NONE,
     /** The default display's windows, among them the apps' overlay windows the host shows. */
