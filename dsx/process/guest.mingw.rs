@@ -52,6 +52,7 @@ pub fn main(input: impl BufRead) -> i32 {
     // Keeps the initializer in the program: nothing else names it.
     std::hint::black_box(&CRT_STARTS);
     crate::crash::follow_kernel();
+    crate::crash::end_with_panics();
     let loaded = loaded_in().map(|loaded| Loaded {
         loaded,
         runtime: CRT_STARTED.get().map(|at| now.duration_since(*at)),

@@ -919,6 +919,7 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
     let bell = own(start.stops[1] as RawFd, own_from)?;
     crate::crash::host::rings(bell);
     crate::crash::follow_kernel();
+    crate::crash::end_with_panics();
     // SAFETY: plain values; nothing of this process uses them any more.
     unsafe { libc::syscall(libc::SYS_close_range, 0u32, own_from as u32 - 1, 0u32) };
 
