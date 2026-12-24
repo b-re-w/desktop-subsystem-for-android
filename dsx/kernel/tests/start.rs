@@ -1104,6 +1104,11 @@ impl Spaces for OneCall {
     fn settle(&self, _space: u64) {}
     fn forget_file(&self, _file: u32) {}
 
+    /// Its thread is never away.
+    fn ran(&self, _thread: u64) -> [u64; 2] {
+        [0; 2]
+    }
+
     fn thread_open(&self, space: u64) -> Option<u64> {
         self.saw(format!("open in {space}"));
         Some(0)

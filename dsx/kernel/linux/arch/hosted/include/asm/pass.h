@@ -83,6 +83,11 @@ struct file *hosted_device_file(int fd, unsigned long *object);
 void hosted_guest_away(void);
 /* As hosted_guest_away, but the thread is taken back only for a signal, as a call that sleeps is. */
 void hosted_guest_away_interruptible(void);
+/*
+ * The current thread ran for `own` nanoseconds in its own code and for `host` in the host's kernel
+ * while it was let go: they are counted as its time (kernel/ran.c).
+ */
+void hosted_ran_away(u64 own, u64 host);
 struct futex_vector;
 /* The same, and also once a wake found one of the `count` futexes the task is queued on. */
 void hosted_guest_away_queued(struct futex_vector *queued, unsigned int count);

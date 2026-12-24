@@ -175,15 +175,15 @@
  *
  * Then it checks the guest's data: 39. it mounts an ext4 from a third disk, and over it a file
  * system whose files hold their bytes in files of the host's folder. It adds a key and has a
- * folder encrypted with it. A file it wrote and synced the last time the kernel ran is there
- * with what it holds; the first time, it writes and syncs one, and the kernel ends without
- * unmounting anything. It writes 8 MiB to a file and reads them again, and the kernel has no
- * less free memory than before. A page it maps holds the file, and what it writes there is in
- * the file after it unmaps it. Mapped whole and read in order, the file is read from the host
- * many pages at a time: an eighth as many reads as pages at most, as /proc/self/mountstats
- * counts them. The host's file of that file holds none of what it wrote, only
- * cipher text. A file it removes leaves its host's file, empty, for the next file of the
- * number. tests/disk.sh makes the disk; a kernel that was given none passes over the check.
+ * folder encrypted with it. A file it wrote and synced the last time the kernel ran is there with
+ * what it holds; the first time, it writes and syncs one, and the kernel ends without unmounting
+ * anything. It writes 8 MiB to a file and reads them again, and the kernel has no more pages of
+ * files than before, nor fewer free ones. A page it maps holds the file, and what it writes there
+ * is in the file after it unmaps it. Mapped whole and read in order, the file is read from the
+ * host many pages at a time: an eighth as many reads as pages at most, as /proc/self/mountstats
+ * counts them. The host's file of that file holds none of what it wrote, only cipher text. A file
+ * it removes leaves its host's file, empty, for the next file of the number. tests/disk.sh makes
+ * the disk; a kernel that was given none passes over the check.
  *
  * Then it checks that the kernel's own code takes interrupts: 40. two threads on two processors
  * each have the kernel make the other pass a barrier, again and again, at the same time, so that
@@ -604,6 +604,8 @@
 /* How long the thirty-fourth check runs code of its own: how often, and the turns of each. */
 #define OWN_TIMES	1024
 #define OWN_TURNS	0x100000
+/* The microseconds of it that are counted as its own then. */
+#define OWN_LEAST	50000
 
 /* Where a process's own count of faults is in what getrusage writes. */
 #define USAGE_FAULTS	64
@@ -705,7 +707,13 @@
 #define DATA_PLAIN	0x4e49414c50585344	/* "DSXPLAIN" */
 #define DATA_MARK	0x4b52414d4b52414d	/* "MARKMARK" */
 #define DATA_CHUNKS	128
-/* Where in this file the thirty-ninth check is, for what it says when it fails there. */
+/*
+ * The most pages the kernel may have more of after the data's file is written and read, a quarter
+ * of the file: the disk's own blocks about the file, and what the kernel keeps to work with files,
+ * are far fewer.
+ */
+#define DATA_KEPT	((2 << 20) / PAGE)
+/* Where in this file a check is, for what it says when it fails there. */
 #define DATA_STEP	mov w16, #__LINE__; adrp x17, data_step; add x17, x17, :lo12:data_step; str w16, [x17]
 #define DATA_KEPT_AT	5000
 #define NUMBERS		(80 * PAGE)
@@ -3638,22 +3646,28 @@ probed_fault_after:
 	b.ne	failed
 2:
 	/*
-	 * 34. The kernel's clock sees which code ran only when it ticks, so the program's own code
-	 * runs until a tick found it. In all its turns, about a third of a second, many ticks come.
+	 * 34. The kernel's clock may see which code ran only when it ticks, so the program's own code
+	 * runs until OWN_LEAST of it was counted. In all its turns, about a third of a second, many
+	 * ticks come, and all it asks meanwhile takes far less.
 	 */
 	mov	w19, #176
 	mov	w23, #OWN_TIMES
+	bl	own_time
+	mov	x24, x0
 1:	mov	w9, #OWN_TURNS
 3:	subs	w9, w9, #1
 	b.ne	3b
-	bl	faults
-	ldr_at	x0, usage
-	ldr_at	x1, usage+8
-	orr	x0, x0, x1
-	cbnz	x0, 4f
+	bl	own_time
+	sub	x0, x0, x24
+	mov	w1, #OWN_LEAST
+	cmp	x0, x1
+	b.ge	4f
 	subs	w23, w23, #1
 	b.ne	1b
-	b	failed
+	mov	x20, x24
+	add	x21, x24, x0
+	DATA_STEP
+	b	counts_failed
 4:
 
 	/*
@@ -6554,6 +6568,17 @@ checks_38:
 	call_kernel close
 
 	/* 8 MiB written and read again, which the kernel keeps none of. */
+	mov	w19, #172
+	DATA_STEP
+	bl	file_pages
+	cmp	x0, #0
+	b.lt	data_failed
+	mov	x24, x0
+	DATA_STEP
+	bl	free_pages
+	cmp	x0, #0
+	b.lt	data_failed
+	str_at	x0, free_before
 	addr	x9, text
 	ldr	x10, =DATA_PLAIN
 	mov	x11, #(TEXT_SIZE / 8)
@@ -6581,9 +6606,6 @@ checks_38:
 	DATA_STEP
 	call_kernel fsync
 	cbnz	x0, data_failed
-	DATA_STEP
-	bl	free_memory
-	mov	x24, x0
 	mov	x23, #0
 5:	mov	x0, x22
 	addr	x1, text
@@ -6598,12 +6620,6 @@ checks_38:
 	add	x23, x23, #1
 	cmp	x23, #DATA_CHUNKS
 	b.lo	5b
-	DATA_STEP
-	bl	free_memory
-	sub	x24, x24, x0
-	mov	x9, #(2 << 20)
-	cmp	x24, x9
-	b.gt	data_failed
 	mov	x25, #TEXT_SIZE
 	addr	x1, plain
 	mov	x2, #8
@@ -6611,6 +6627,24 @@ checks_38:
 	mov	x9, #(TEXT_SIZE / 8)
 	cmp	x0, x9
 	b.ne	data_failed
+	DATA_STEP
+	bl	file_pages
+	cmp	x0, #0
+	b.lt	data_failed
+	mov	x20, x24
+	mov	x21, x0
+	sub	x0, x21, x20
+	cmp	x0, #DATA_KEPT
+	b.gt	counts_failed
+	DATA_STEP
+	bl	free_pages
+	cmp	x0, #0
+	b.lt	data_failed
+	ldr_at	x20, free_before
+	mov	x21, x0
+	sub	x0, x20, x21
+	cmp	x0, #DATA_KEPT
+	b.gt	counts_failed
 	mov	x0, #1
 	addr	x1, kept_none_line
 	ldr	x2, =(kept_none_line_end - kept_none_line)
@@ -6808,19 +6842,53 @@ data_failed:
 	b	failed
 
 /*
+ * What was counted moved too far or not far enough from x20 to x21: it says the line of this file
+ * and both numbers, then fails with the code in w19.
+ */
+counts_failed:
+	addr	x7, failure_room
+	addr	x1, counts_failure
+	ldr	x2, =(counts_failure_end - counts_failure)
+	bl	copy
+	ldr_at	w0, data_step
+	bl	hex
+	addr	x1, counts_first
+	ldr	x2, =(counts_first_end - counts_first)
+	bl	copy
+	mov	x0, x20
+	bl	hex
+	addr	x1, counts_then
+	ldr	x2, =(counts_then_end - counts_then)
+	bl	copy
+	mov	x0, x21
+	bl	hex
+	mov	w9, #'\n'
+	strb	w9, [x7], #1
+	addr	x1, failure_room
+	sub	x2, x7, x1
+	mov	x0, #1
+	call_kernel write
+	b	failed
+
+/*
  * How many times hosted_data has read from the host's files, as /proc/self/mountstats says, in
  * x0; negative when it does not say. Leaves what it read in text, and its length in x25.
  */
 data_reads:
-	stp	x29, x30, [sp, #-16]!
 	addr	x0, mountstats_path
+	addr	x14, reads_word
+	ldr	x11, =(reads_word_end - reads_word)
+/* The number after the x11 bytes at x14 in the file named at x0. */
+number_after:
+	stp	x29, x30, [sp, #-16]!
 	bl	read_whole
+	ldp	x29, x30, [sp], #16
 	b.mi	3f
+/* The same in the x25 bytes read into text already. */
+number_in_text:
 	addr	x9, text
 	add	x10, x9, x25		/* the end of what was read */
-	ldr	x11, =(reads_word_end - reads_word)
 	sub	x12, x10, x11		/* the last place the word can start */
-	addr	x14, reads_word
 1:	cmp	x9, x12
 	b.hi	3f
 	mov	x13, #0
@@ -6848,17 +6916,43 @@ data_reads:
 	add	x9, x9, #1
 	b	5b
 3:	mov	x0, #-1
-7:	ldp	x29, x30, [sp], #16
-	ret
+7:	ret
 
-/* The kernel's free memory in bytes, in x0. */
-free_memory:
-	addr	x0, usage
-	call_kernel sysinfo
-	addr	x9, usage
-	ldr	x0, [x9, #40]		/* freeram */
-	ldr	w10, [x9, #104]		/* mem_unit */
-	mul	x0, x0, x10
+/*
+ * How many pages of files the kernel keeps, those of the disks below them among them, in x0;
+ * negative when it does not say. It is the kernel's own count: the free memory that sysinfo() and
+ * /proc/meminfo say is the host's. Leaves what it read in text, and its length in x25.
+ */
+file_pages:
+	addr	x0, vmstat_path
+	addr	x14, file_pages_word
+	ldr	x11, =(file_pages_word_end - file_pages_word)
+	b	number_after
+
+/*
+ * How many pages the kernel has free, in x0; negative when it does not say. It is every page its
+ * allocator was given less every page it handed out: nr_free_pages leaves out the free pages on
+ * the processors' own lists, and those that are off the lists while the host is told of them, so
+ * it falls for a moment by as much as all of them. Leaves what it read in text, and its length in
+ * x25.
+ */
+free_pages:
+	stp	x29, x30, [sp, #-16]!
+	addr	x0, vmstat_path
+	addr	x14, taken_word
+	ldr	x11, =(taken_word_end - taken_word)
+	bl	number_after
+	cmp	x0, #0
+	b.lt	1f
+	str	x0, [sp, #-16]!
+	addr	x14, freed_word
+	ldr	x11, =(freed_word_end - freed_word)
+	bl	number_in_text
+	ldr	x9, [sp], #16
+	cmp	x0, #0
+	b.lt	1f
+	sub	x0, x0, x9
+1:	ldp	x29, x30, [sp], #16
 	ret
 
 /* The path in host_path of the host's file that holds what the file of inode x0 holds. */
@@ -6885,6 +6979,15 @@ contents_path:
 f_data_returned:
 	.ascii	" of init_arm64.S, the call there returning minus 0x"
 f_data_returned_end:
+counts_failure:
+	.ascii	"init: failed at line 0x"
+counts_failure_end:
+counts_first:
+	.ascii	" of init_arm64.S, which counted 0x"
+counts_first_end:
+counts_then:
+	.ascii	" and then 0x"
+counts_then_end:
 	.text
 /*
  * The forty-third check's event (sample_event in the data) is used as it is, with these
@@ -9685,6 +9788,18 @@ faults:
 	ldr_at	x22, usage+USAGE_FAULTS
 	ret
 
+/* The microseconds this process ran in its own code so far, to x0. */
+own_time:
+	stp	x29, x30, [sp, #-16]!
+	bl	faults
+	ldp	x29, x30, [sp], #16
+	ldr_at	x0, usage
+	ldr_at	x1, usage+8
+	mov	x2, #0x4240			/* 1000000 */
+	movk	x2, #0xf, lsl #16
+	madd	x0, x0, x2, x1
+	ret
+
 /* Where the instruction at x0 is in this program's file, or -1 when it is in none of it. */
 in_file:
 	addr	x2, __ehdr_start
@@ -10109,6 +10224,17 @@ fault_called_end:
 data_failure:
 	.ascii	"init: /data failed at line 0x"
 data_failure_end:
+vmstat_path:
+	.asciz	"/proc/vmstat"
+file_pages_word:
+	.ascii	"nr_file_pages "
+file_pages_word_end:
+taken_word:
+	.ascii	"pgalloc_normal "
+taken_word_end:
+freed_word:
+	.ascii	"pgfree "
+freed_word_end:
 reads_word:
 	.ascii	"fstype hosted_data reads "
 reads_word_end:
@@ -10784,6 +10910,8 @@ data_step:
 	.skip	8
 failure_room:
 	.skip	128
+free_before:
+	.skip	8
 usage:
 	.skip	USAGE_SIZE
 seen:

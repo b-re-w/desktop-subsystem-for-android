@@ -602,6 +602,8 @@ struct Away<P> {
     task: Option<u64>,
     /// It asked: the kernel's task waits no more, or does not begin to.
     asked: bool,
+    /// When it was let go, or its time was last asked ([`Spaces::ran`]).
+    since: std::time::Instant,
 }
 
 /// The threads that were let go, and the kernel's tasks to wake. Shared with what the host calls
@@ -662,6 +664,14 @@ impl<P: Process> Aways<P> {
     fn has(&self, guest: &Arc<P>) -> bool {
         (locked(&self.held).threads.values()).any(|away| Arc::ptr_eq(&away.guest, guest))
     }
+}
+
+/// The times one thread said it ran, no longer together than what `passed`: its process wrote them,
+/// which may be anybody's.
+fn possible([own, host]: [u64; 2], passed: std::time::Duration) -> [u64; 2] {
+    let passed = u64::try_from(passed.as_nanos()).unwrap_or(u64::MAX);
+    let own = own.min(passed);
+    [own, host.min(passed - own)]
 }
 
 /// The spaces and the threads there are. It is never locked while a process is waited for, and
@@ -835,6 +845,7 @@ impl<H: Host> Guests<H> {
                     place,
                     task: None,
                     asked: false,
+                    since: std::time::Instant::now(),
                 },
             );
             known.channel.let_go(reply);
@@ -2500,6 +2511,7 @@ impl<H: Host> Spaces for Guests<H> {
                     place,
                     task: None,
                     asked: false,
+                    since: std::time::Instant::now(),
                 },
             );
             known.channel.let_go(reply);
@@ -2546,6 +2558,16 @@ impl<H: Host> Spaces for Guests<H> {
         if let Some(away) = held.threads.get(&thread).filter(|away| !away.asked) {
             away.guest.stop(away.place);
         }
+    }
+
+    fn ran(&self, thread: u64) -> [u64; 2] {
+        let mut held = locked(&self.aways.held);
+        let Some(away) = held.threads.get_mut(&thread) else {
+            return [0; 2];
+        };
+        let passed = away.since.elapsed();
+        away.since += passed;
+        possible(away.channel.ran(), passed)
     }
 
     fn woken(&self, tasks: &mut [u64]) -> usize {
@@ -3010,6 +3032,14 @@ mod tests {
             space.queue = Some(Changes::new(pool, 0, 1));
         }
         space
+    }
+
+    #[test]
+    fn fr48_no_thread_ran_longer_than_the_time_that_passed() {
+        let passed = std::time::Duration::from_nanos(1_000);
+        assert_eq!(possible([600, 300], passed), [600, 300]);
+        assert_eq!(possible([600, 700], passed), [600, 400]);
+        assert_eq!(possible([u64::MAX, u64::MAX], passed), [1_000, 0]);
     }
 
     /// A space with its queue, on a host whose processes keep their own pages in slots.

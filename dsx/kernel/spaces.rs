@@ -252,6 +252,11 @@ pub trait Spaces: Sync {
         Waited::Asked
     }
 
+    /// The nanoseconds `thread` ran while it was away, in its own code and in the host's kernel,
+    /// since this was last asked: [`Spaces::wait`] said that it asked. No processor of the kernel's
+    /// was with it, so the kernel saw nothing of them. 0 on a host that lets no thread go.
+    fn ran(&self, thread: u64) -> [u64; 2];
+
     /// The kernel wants `thread`, which is away, back before it asks by itself: the host takes
     /// it out of its code, or out of a call the host's kernel makes for it, and it asks then.
     fn take(&self, _thread: u64) {}
@@ -717,6 +722,11 @@ impl Spaces for NoSpaces {
 
     fn thread_close(&self, _thread: u64) {}
 
+    /// No thread runs, and none is away.
+    fn ran(&self, _thread: u64) -> [u64; 2] {
+        [0; 2]
+    }
+
     fn run(
         &self,
         _processor: usize,
@@ -845,6 +855,11 @@ impl Spaces for Recorded {
     }
 
     fn thread_close(&self, _thread: u64) {}
+
+    /// No thread runs, and none is away.
+    fn ran(&self, _thread: u64) -> [u64; 2] {
+        [0; 2]
+    }
 
     fn run(
         &self,

@@ -573,6 +573,10 @@ call code_written(at: u64, length: u64)
 /// HOSTED_IRQ_GUEST in the first processor's word and guests_woken gives `task` once: 0 when it
 /// keeps `task` from now on, 2 when it kept it already.
 call guest_wait(thread: u64, task: u64) -> u64
+/// The nanoseconds guest thread `thread`, which was let go and asked, ran since the kernel last
+/// called, as the host counted them: at `times` those in its own code, then those in the host's
+/// kernel. No processor of the kernel's was with the thread, so no tick found it.
+call guest_ran(thread: u64, times: words_out)
 /// The kernel wants guest thread `thread`, which was let go, back before it asks by itself: the
 /// host takes it out of its code, or out of a call the host's kernel makes for it, and it asks.
 call guest_take(thread: u64)

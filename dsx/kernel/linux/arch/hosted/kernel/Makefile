@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 always-$(KBUILD_BUILTIN) := vmlinux.lds
 
-obj-y := setup.o process.o time.o irq.o ptrace.o stacktrace.o guest.o syscall.o syscall_table.o \
-	 pass.o pass_here.o device.o nvidia.o
+obj-y := setup.o process.o time.o irq.o ptrace.o stacktrace.o guest.o ran.o syscall.o \
+	 syscall_table.o pass.o pass_here.o device.o nvidia.o
 obj-$(CONFIG_TTY) += console.o
 obj-$(CONFIG_SMP) += smp.o
 obj-$(CONFIG_HW_RANDOM) += hwrng.o

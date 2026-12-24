@@ -14,6 +14,35 @@ const _: () = assert!(std::mem::size_of::<Slot>() <= LEN);
 /// The descriptor a channel has no use for in its handles: one file is all it needs.
 const NONE: usize = usize::MAX;
 
+/// The nanoseconds the calling thread has run until now, to the moment. It is asked with a call that
+/// needs nothing of the C library's.
+pub(crate) fn used() -> u64 {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the call writes one time.
+    unsafe {
+        libc::syscall(
+            libc::SYS_clock_gettime,
+            libc::CLOCK_THREAD_CPUTIME_ID,
+            &mut now,
+        )
+    };
+    now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
+}
+
+/// [`used`], as the host shares it out between the thread's own code and the host's kernel. The host
+/// brings this up to date when the thread stops running, at its ticks, and when [`used`] is asked.
+pub(crate) fn parts() -> [u64; 2] {
+    // SAFETY: a zeroed rusage is valid.
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: the call writes one rusage.
+    unsafe { libc::syscall(libc::SYS_getrusage, libc::RUSAGE_THREAD, &mut usage) };
+    [usage.ru_utime, usage.ru_stime]
+        .map(|time| time.tv_sec as u64 * 1_000_000_000 + time.tv_usec as u64 * 1_000)
+}
+
 pub(crate) struct Shared {
     file: libc::c_int,
     view: *mut Slot,
