@@ -253,3 +253,50 @@ fn fr49_a_thread_let_go_rings_for_each_request_however_soon_it_is_answered() {
     assert_eq!(lost, None, "this request did not ring");
     assert!(answered);
 }
+
+/// Who changes the process's memory is woken as a thread asks for what needs it, and by no other
+/// request.
+#[cfg(target_os = "linux")]
+#[test]
+fn nfr1_only_a_request_that_changes_memory_wakes_who_changes_it() {
+    use std::sync::atomic::AtomicU32;
+    static WORD: AtomicU32 = AtomicU32::new(0);
+    let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+    // SAFETY: a word of the test's own, for as long as it runs.
+    unsafe { channel.wakes(WORD.as_ptr() as u64) };
+    let kernel = {
+        let channel = channel.clone();
+        std::thread::spawn(move || {
+            while channel.next().is_some() {
+                channel.reply(Reply::Resume);
+            }
+        })
+    };
+    let waiter = std::thread::spawn(|| {
+        // SAFETY: the word is a static's. Only a wake ends the wait: nothing changes the word.
+        unsafe {
+            let none = std::ptr::null::<libc::timespec>();
+            libc::syscall(libc::SYS_futex, WORD.as_ptr(), libc::FUTEX_WAIT, 0, none)
+        }
+    });
+    // getppid(), which has nothing to do with memory.
+    let other = if cfg!(target_arch = "x86_64") {
+        110
+    } else {
+        173
+    };
+    for _ in 0..2_000 {
+        channel.request(Request::Syscall(call(other)));
+    }
+    assert!(!waiter.is_finished(), "a call without memory woke it");
+    while !waiter.is_finished() {
+        channel.request(Request::Memory {
+            address: 0x1000,
+            write: true,
+            execute: false,
+        });
+    }
+    assert_eq!(waiter.join().unwrap(), 0);
+    channel.close();
+    kernel.join().unwrap();
+}

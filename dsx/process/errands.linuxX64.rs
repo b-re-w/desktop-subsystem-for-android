@@ -2,8 +2,9 @@
 //! processor.
 
 // The page is in rbx, the turn it saw last in r12, the pipe in r13. While it carries orders out,
-// r14 counts those left and r15 is at the next. The stack pointer is 0 all along: a thread that
-// comes back from a call with another one is new, and goes on at 7.
+// r14 counts those left and r15 is at the next; while it waits awake, r15 is when it began to. The
+// stack pointer is 0 all along: a thread that comes back from a call with another one is new, and
+// goes on at 7.
 std::arch::global_asm!(
     ".pushsection .text.dsx_errands,\"ax\",@progbits",
     ".globl dsx_errands",
@@ -27,6 +28,21 @@ std::arch::global_asm!(
     "mov edx, r12d",
     "xor r10d, r10d",
     "syscall",
+    // Woken, maybe before its orders are there: it waits awake for them as long as the page says.
+    "rdtsc",
+    "shl rdx, 32",
+    "or rax, rdx",
+    "mov r15, rax",
+    "12:",
+    "cmp [rbx], r12d",
+    "jne 2b",
+    "pause",
+    "rdtsc",
+    "shl rdx, 32",
+    "or rax, rdx",
+    "sub rax, r15",
+    "cmp rax, [rbx + 16]",
+    "jb 12b",
     "jmp 2b",
     "3:",
     "mov r12d, eax",
@@ -104,6 +120,12 @@ std::arch::global_asm!(
     ".size dsx_errands, . - dsx_errands",
     ".popsection",
 );
+
+/// The processor's counter, as the thread reads it.
+pub(super) fn counter() -> u64 {
+    // SAFETY: every x86-64 processor has it, and it only reads.
+    unsafe { std::arch::x86_64::_rdtsc() }
+}
 
 /// Makes a thread with `flags` that goes straight on as `dsx_errands` of `page`, `turn` and
 /// `pipe`, and touches no stack. What the call returned here: its id, or an error's number negated.

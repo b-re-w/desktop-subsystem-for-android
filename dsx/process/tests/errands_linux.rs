@@ -83,6 +83,40 @@ fn fr49_a_thread_makes_the_calls_it_is_told_and_says_what_they_returned() {
     end(&errands);
 }
 
+/// A thread that is woken before its orders are there waits for them awake, for a moment alone, and
+/// carries them out as ever.
+#[test]
+fn nfr1_a_thread_woken_early_sleeps_again_and_takes_its_orders() {
+    let (errands, place) = started(none);
+    let wake = || {
+        // SAFETY: the word is mapped for as long as the test runs; the call only wakes.
+        unsafe {
+            let word = errands::turn_at(place) as *const u32;
+            libc::syscall(libc::SYS_futex, word, libc::FUTEX_WAKE, 1)
+        }
+    };
+    let thread = errands.call(libc::SYS_gettid, [0; 6]).unwrap();
+    let sleeps = || {
+        let stat = std::fs::read_to_string(format!("/proc/self/task/{thread}/stat")).unwrap();
+        stat.rsplit(") ").next().unwrap().starts_with('S')
+    };
+    for _ in 0..1_000 {
+        wake();
+        assert_eq!(errands.call(libc::SYS_gettid, [0; 6]).unwrap(), thread);
+    }
+    while wake() == 0 {
+        std::thread::yield_now();
+    }
+    // Far longer than it may wait awake, however busy the computer is.
+    std::thread::sleep(1_000 * errands::AWAKE);
+    assert!(
+        sleeps(),
+        "it does not wait awake for orders that never come"
+    );
+    assert_eq!(errands.call(libc::SYS_gettid, [0; 6]).unwrap(), thread);
+    end(&errands);
+}
+
 #[test]
 fn fr49_calls_that_wait_are_made_in_turn_up_to_the_first_that_fails() {
     let (errands, _) = started(none);

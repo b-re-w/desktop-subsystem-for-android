@@ -68,6 +68,9 @@ impl Shared {
 
     pub(crate) fn rings(&self, _bell: usize) {}
 
+    /// The thread that asked changes its process's memory itself here.
+    pub(crate) fn wake_mapper(&self) {}
+
     /// Sleeps until `side` is woken, or for `most` if that is shorter. Returns whether it was
     /// woken.
     pub(crate) fn sleep(&self, side: Side, most: Option<Duration>) -> bool {

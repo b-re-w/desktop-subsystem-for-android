@@ -140,6 +140,26 @@ pub enum Request {
     Stopped,
 }
 
+/// The calls that take away memory a program has or change its rights: munmap(), mprotect(),
+/// mremap() and madvise(), by the guest's numbers.
+const MEMORY_CALLS: [u64; 4] = if cfg!(target_arch = "x86_64") {
+    [11, 10, 25, 28]
+} else {
+    [215, 226, 216, 233]
+};
+
+impl Request {
+    /// Whether what the kernel answers with is nearly always a change of the process's memory, and
+    /// soon: a touch of a page that is not there, or a call that changes the memory map.
+    fn changes_memory(&self) -> bool {
+        match self {
+            Request::Memory { .. } => true,
+            Request::Syscall(call) => MEMORY_CALLS.contains(&call.number),
+            _ => false,
+        }
+    }
+}
+
 /// What a guest thread does next. Before it runs code again, it applies the changes the
 /// kernel queued for its process's address space. A frame is carried in the value, as in
 /// [`Request`].
@@ -441,6 +461,7 @@ impl Channel {
 
     fn ask(&self, request: Request, late: Option<(Duration, &dyn Fn())>) -> Option<Reply> {
         let slot = self.slot();
+        let changes_memory = request.changes_memory();
         match &request {
             Request::Start { place } => self.put(START, &[*place as u64]),
             Request::Syscall(call) => self.put_call(SYSCALL, call),
@@ -497,6 +518,9 @@ impl Channel {
         match away {
             true => self.shared.ring(),
             false => self.wake(Side::Kernel),
+        }
+        if changes_memory {
+            self.shared.wake_mapper();
         }
         if self.wait(Side::Caller, late, |state| {
             state == ANSWERED || state == CLOSED

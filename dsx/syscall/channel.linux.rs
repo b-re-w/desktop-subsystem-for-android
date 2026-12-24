@@ -9,7 +9,7 @@ use super::{Side, Slot};
 use crate::own_call::{on_descriptor, own};
 use std::io::{Error, Result};
 use std::os::fd::IntoRawFd;
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 const LEN: usize = 4096;
@@ -37,6 +37,9 @@ pub(crate) struct Shared {
     /// The process's bell, which this side rings when it asks while the kernel let its thread go
     /// ([`super::AWAY`]); -1 for none.
     bell: AtomicI32,
+    /// The word of the host thread that changes the process's memory ([`super::Channel::wakes`]); 0
+    /// for none.
+    mapper: AtomicU64,
 }
 
 // SAFETY: the view is only reached through `Slot`'s atomics, and the descriptor is of a file
@@ -80,6 +83,7 @@ impl Shared {
             file,
             view: view.cast(),
             bell: AtomicI32::new(-1),
+            mapper: AtomicU64::new(0),
         })
     }
 
@@ -94,6 +98,7 @@ impl Shared {
             file: -1,
             view: at as *mut Slot,
             bell: AtomicI32::new(-1),
+            mapper: AtomicU64::new(0),
         }
     }
 
@@ -140,6 +145,14 @@ impl Shared {
 
     pub(crate) fn rings(&self, bell: usize) {
         self.bell.store(bell as i32, Ordering::Relaxed);
+    }
+
+    pub(crate) fn wake_mapper(&self) {
+        let word = self.mapper.load(Ordering::Relaxed);
+        if word != 0 {
+            // SAFETY: the word is mapped while `self` is used; the call only wakes.
+            unsafe { own(libc::SYS_futex, [word, libc::FUTEX_WAKE as u64, 1, 0, 0, 0]) };
+        }
     }
 
     pub(crate) fn handles(&self) -> [usize; 3] {
@@ -220,6 +233,17 @@ impl super::Channel {
             shared: unsafe { Shared::mapped(at) },
             spin,
         }
+    }
+
+    /// Has the thread's side wake who waits at the address `word`, the host thread that changes the
+    /// process's memory, whenever it asks for what ends in such a change. That thread then wakes
+    /// while the kernel's side works on the answer, and not after it.
+    ///
+    /// # Safety
+    ///
+    /// `word` is an aligned word that stays mapped for as long as the channel is used.
+    pub unsafe fn wakes(&self, word: u64) {
+        self.shared.mapper.store(word, Ordering::Relaxed);
     }
 
     /// Where in the channel's page the word is that holds the id of the guest thread that has the

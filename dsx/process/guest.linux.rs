@@ -57,7 +57,7 @@ use std::ops::Range;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 /// What the placed copy of the program is started with first, then its start line.
 const PLACED: &str = "--placed";
@@ -686,6 +686,9 @@ fn register_barriers(barriers: u64) -> Result<()> {
 /// The process's bell, which every guest thread rings by this number.
 static BELL: AtomicI32 = AtomicI32::new(-1);
 
+/// The word that the thread waits on which changes the process's memory map ([`errands::turn_at`]).
+static MAPPER_WAITS_AT: AtomicU64 = AtomicU64::new(0);
+
 /// The second step: the placed copy starts what the kernel's process has the process do, and is a part
 /// of it from then on.
 fn run(start: Start) -> std::result::Result<Infallible, Failure> {
@@ -755,6 +758,7 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
         put(from, to)?;
     }
     BELL.store(bell as i32, Ordering::Relaxed);
+    MAPPER_WAITS_AT.store(errands::turn_at(mapper_at), Ordering::Relaxed);
     close(0, bell - 1)?;
 
     trap::prepare(Setup {
@@ -788,10 +792,12 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
 /// Only an order of the kernel's process makes such a thread ([`hands::Leader::start`]).
 unsafe extern "C" fn enter_thread(stack: u64) -> ! {
     let at = stack - THREAD_PAGES * PAGE;
-    // SAFETY: the run is mapped and the thread's own until it has ended, and the bell stays open.
+    // SAFETY: the run is mapped and the thread's own until it has ended, the bell stays open, and the
+    // mapper's pages stay where they are.
     unsafe {
         let channel = Channel::mapped(at + THREAD_CHANNEL, Channel::SPIN);
         channel.rings(BELL.load(Ordering::Relaxed) as usize);
+        channel.wakes(MAPPER_WAITS_AT.load(Ordering::Relaxed));
         trap::live(channel, at + THREAD_SIGNAL_STACK)
     }
 }

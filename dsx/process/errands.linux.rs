@@ -11,6 +11,10 @@
 //!   several into the page, then counts the page's first word, the turn, up by one and wakes the
 //!   thread, which waits on that word. The thread carries them out in turn, up to the first that
 //!   fails.
+//! - **A thread that is woken before its orders are there** waits awake for them, for as long as the
+//!   page says ([`AWAKE`]), and then sleeps again. A guest thread wakes it so when it asks for
+//!   something that ends in an order ([`turn_at`]): it wakes while the kernel works on the answer,
+//!   and not after. Nothing but a wake has it do that, and what it may do is only in the page.
 //! - **The answer** is what the last call it made returned. The thread says it with the lengths of
 //!   two writes to a pipe that keeps each write apart (`O_DIRECT`); the bytes themselves are the
 //!   page's, and mean nothing. So a result is in no memory between the call and the pipe. A value
@@ -35,20 +39,30 @@ mod steps;
 mod steps;
 
 use dsx_syscall::pass::Instruction;
+use dsx_syscall::Channel;
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 const PAGE: usize = 4096;
 
 /// The pages a thread reads: the orders, then the new threads' filters.
 pub const PAGES_LEN: usize = 4 * PAGE;
 
-/// Where the parts of the pages are: the turn, how many orders there are, the orders, each in 64
-/// bytes, and the messages a descriptor goes with.
+/// How long a thread that was woken waits awake for its orders: as long as a guest thread does for
+/// its answer.
+pub const AWAKE: Duration = Channel::SPIN;
+/// More than the processor's counter goes on in that time, however fast it is.
+const AWAKE_MOST: u64 = 1 << 18;
+
+/// Where the parts of the pages are: the turn, how many orders there are, how far the processor's
+/// counter goes on in [`AWAKE`], the orders, each in 64 bytes, and the messages a descriptor goes
+/// with.
 const TURN: usize = 0;
 const COUNT: usize = 8;
+const AWAKE_FOR: usize = 16;
 const ORDERS: usize = 64;
 const ORDER: usize = 64;
 /// How many orders the page holds.
@@ -115,6 +129,8 @@ pub struct Errands {
     answers: OwnedFd,
     /// Orders written and not told yet.
     waiting: Mutex<usize>,
+    /// When this was made, by the clock and by the processor's counter: what tells how fast that is.
+    made: (Instant, u64),
 }
 
 // SAFETY: the view stays mapped for as long as the value lives, and is only written under the
@@ -167,6 +183,7 @@ impl Errands {
             _file: file,
             answers,
             waiting: Mutex::new(0),
+            made: (Instant::now(), steps::counter()),
         };
         Ok((errands, theirs))
     }
@@ -199,6 +216,13 @@ impl Errands {
         self.put(COUNT, count as u64);
         // SAFETY: the word is the view's, and only this side writes it.
         let turn = unsafe { &*self.view.add(TURN).cast::<AtomicU32>() };
+        if turn.load(Ordering::Relaxed) == 0 {
+            // A process was started since this was made: long enough to tell.
+            let (clock, counter) = self.made;
+            let went = u128::from(steps::counter().wrapping_sub(counter));
+            let awake = went * AWAKE.as_nanos() / clock.elapsed().as_nanos().max(1);
+            self.put(AWAKE_FOR, awake.min(u128::from(AWAKE_MOST)) as u64);
+        }
         turn.fetch_add(1, Ordering::Release);
         // The shared kind: two processes map the word.
         // SAFETY: the word is mapped for as long as `self` lives; the call only wakes.
@@ -392,6 +416,12 @@ pub unsafe fn map(pages: &OwnedFd, place: u64, begins: Begins) -> Result<()> {
         return Err(Error::last_os_error());
     }
     Ok(())
+}
+
+/// The word that the thread waits on whose pages are at `pages_at`: who wakes the thread there has it
+/// wait awake for its orders for a moment ([`AWAKE`]).
+pub const fn turn_at(pages_at: u64) -> u64 {
+    pages_at + TURN as u64
 }
 
 /// Holds off every signal of the calling thread, and of the threads it makes from then on. The mask

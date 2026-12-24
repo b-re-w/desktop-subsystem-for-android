@@ -2,8 +2,9 @@
 //! processor. Those of x86-64 (`errands.linuxX64.rs`) say how; only the registers differ.
 
 // The page is in x19, the turn it saw last in w20, the pipe in x21. While it carries orders out,
-// x22 counts those left and x23 is at the next. The stack pointer is 0 all along: a thread that
-// comes back from a call with another one is new, and goes on at 7.
+// x22 counts those left and x23 is at the next; while it waits awake, x23 is when it began to. The
+// stack pointer is 0 all along: a thread that comes back from a call with another one is new, and
+// goes on at 7.
 std::arch::global_asm!(
     ".pushsection .text.dsx_errands,\"ax\",@progbits",
     ".globl dsx_errands",
@@ -29,6 +30,20 @@ std::arch::global_asm!(
     "mov w2, w20",
     "mov x3, #0",
     "svc #0",
+    // Woken, maybe before its orders are there: it waits awake for them as long as the page says.
+    "isb",
+    "mrs x23, cntvct_el0",
+    "12:",
+    "ldr w9, [x19]",
+    "cmp w9, w20",
+    "b.ne 2b",
+    "yield",
+    "isb",
+    "mrs x9, cntvct_el0",
+    "sub x9, x9, x23",
+    "ldr x10, [x19, #16]",
+    "cmp x9, x10",
+    "b.lo 12b",
     "b 2b",
     "3:",
     "mov w20, w9",
@@ -99,6 +114,14 @@ std::arch::global_asm!(
     ".size dsx_errands, . - dsx_errands",
     ".popsection",
 );
+
+/// The processor's counter, as the thread reads it.
+pub(super) fn counter() -> u64 {
+    let now: u64;
+    // SAFETY: Linux lets every program read it, and it changes nothing.
+    unsafe { std::arch::asm!("isb", "mrs {}, cntvct_el0", out(reg) now, options(nomem, nostack)) };
+    now
+}
 
 /// As the one of x86-64 (`errands.linuxX64.rs`).
 ///
