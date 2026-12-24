@@ -56,7 +56,7 @@ impl UpdateNotices {
     }
 
     /// Rings `bell` after each notice is set and after each trial boot of a new image is over
-    /// (whatever it decided): what tells a watch of the status about the notice.
+    /// (whatever it decided), for tests that wait for the trial's word.
     pub fn ring_on_change(&self, bell: &crate::queue::Bell) {
         self.changed.add(bell.clone());
     }
@@ -1227,9 +1227,6 @@ impl UserGuest for UpdatingAndroid {
         self.rollback.ring_on(bell);
         self.image_restart.ring_on(bell);
         self.notices.alerts().ring_on(bell);
-        // The notice itself, which the status and the version report carry: how a download goes,
-        // and why it failed.
-        self.notices.ring_on_change(bell);
     }
 
     fn watch_tasks(&self) -> Option<TaskWatch> {
@@ -2146,12 +2143,6 @@ impl UpdateChecker {
             return false;
         }
         let waiting_for_first = self.no_image();
-        // A version the user chose and waits for is tried again as soon as the first image is.
-        let chosen_waits = updates.store.switch_pending()
-            && updates
-                .store
-                .state()
-                .is_ok_and(|state| matches!(state.channel, Channel::Major(_)));
         // An image on trial that failed with no image to go back to leaves no Android that
         // starts either: only a newer image gets the user out.
         let trial_failed = updates
@@ -2169,7 +2160,6 @@ impl UpdateChecker {
             self.next = now + SETTINGS_RECHECK;
             return true;
         }
-        let mut failed = false;
         let mut announcer = DownloadAnnouncer::default();
         let mut announce =
             |download: &Download| announcer.announce(download, build, &updates.notices);
@@ -2194,18 +2184,11 @@ impl UpdateChecker {
             }
             Ok(None) => {}
             Err(error) => {
-                failed = true;
                 eprintln!("{build}: checking for updates: {error}");
                 if waiting_for_first {
                     updates.notices.set(format!(
                         "the Android image could not be downloaded yet ({error}); the service \
                          tries again in {} minutes",
-                        FIRST_IMAGE_RETRY.as_secs() / 60
-                    ));
-                } else if chosen_waits {
-                    updates.notices.set(format!(
-                        "the Android version chosen could not be downloaded yet ({error}); the \
-                         service tries again in {} minutes",
                         FIRST_IMAGE_RETRY.as_secs() / 60
                     ));
                 }
@@ -2214,7 +2197,7 @@ impl UpdateChecker {
         // A download takes minutes: the next check counts from its end.
         let after = now.max(Instant::now());
         self.next = after
-            + if self.no_image() || (failed && chosen_waits) {
+            + if self.no_image() {
                 FIRST_IMAGE_RETRY
             } else {
                 self.interval

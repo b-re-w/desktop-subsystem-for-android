@@ -468,29 +468,6 @@ fn fr14_first_image_failure_tells_when_it_retries() {
 }
 
 #[test]
-fn fr14_a_chosen_version_that_cannot_be_downloaded_is_tried_again_soon_and_told() {
-    let mut rig = rig(true);
-    rig.updates.store.follow_supported(&[16, 17]).unwrap();
-    rig.updates
-        .store
-        .choose_retrying(Channel::Major(17), false)
-        .unwrap();
-    let bell = dsa_host_core::queue::Bell::new();
-    rig.updates.notices.ring_on_change(&bell);
-    rig.updates.check_now.request();
-    assert!(rig.checker.tick(rig.base, &Counting::nothing()));
-    let notice = rig.updates.notices.get().unwrap();
-    assert!(
-        notice.contains("could not be downloaded yet") && notice.contains("in 5 minutes"),
-        "{notice}"
-    );
-    assert!(rig.checker.next_check() < rig.base + FIRST_IMAGE_RETRY * 2);
-    let mut seen = 0;
-    bell.wait_until(&mut seen, Some(Instant::now()));
-    assert_ne!(seen, 0, "a watch of the status hears of the notice");
-}
-
-#[test]
 fn fr46_the_profiles_follow_the_versions_the_store_records() {
     let rig = rig(true);
     let store = &rig.updates.store;

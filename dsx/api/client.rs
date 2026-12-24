@@ -115,17 +115,6 @@ impl<S> ClientError<S> {
         )
     }
 
-    /// Whether the service refused because only an administrator may ask for it.
-    pub fn not_allowed(&self) -> bool {
-        matches!(
-            self,
-            ClientError::Service {
-                code: ErrorCode::NotAllowed,
-                ..
-            }
-        )
-    }
-
     /// Whether the service answered that the guest is not running.
     pub fn is_not_running(&self) -> bool {
         matches!(

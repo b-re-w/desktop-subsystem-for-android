@@ -3,8 +3,7 @@
 //!
 //! `dsa shell` opens an interactive shell; `dsa shell -- <command> [args]` runs one command and
 //! exits with its exit code, its standard output and standard error kept apart, so it works in
-//! a host pipeline. `--android <major>` names the Android version a terminal profile opens; when
-//! another one runs, the user may move to it in that terminal ([`crate::version_move`]).
+//! a host pipeline. `--android <major>` names the Android version a terminal profile opens.
 //! When the terminal is a console the shell gets a terminal of its own in Android, the console
 //! goes to raw input (control characters reach Android, which makes them its signals), and each
 //! change of the window's size follows to Android as it happens.
@@ -19,8 +18,6 @@ use std::time::Duration;
 use dsa_host_core::host_api::ShellReply;
 use dsa_host_core::terminal::{self, PathPlaces, SharedFolder, Sharing, ShellSpec};
 use dsx_process::console;
-
-use crate::version_move::{self, Person};
 
 /// The exit code for a shell that never ran: the service or Android could not be reached.
 const NOT_RUN: i32 = terminal::NOT_STARTED;
@@ -97,16 +94,13 @@ fn shell(args: &ShellArgs) -> Result<i32, String> {
         Duration::from_secs(10),
     )?;
     if let Some(wanted) = args.android {
-        // Moving to another version takes the user's word, given in this terminal.
-        let mut person = version_move::TerminalPerson::here();
-        version_move::run_version(
-            &mut *connector,
-            &mut client,
-            wanted,
-            person.as_mut().map(|person| person as &mut dyn Person),
-            &mut version_move::as_administrator,
-            terminal::START_WAIT,
-        )?;
+        let report = client.android_versions().map_err(|e| e.to_string())?;
+        if report.android_major != wanted {
+            return Err(format!(
+                "your DSA runs Android {}; `dsa android use {wanted}` moves it to Android {wanted}",
+                report.android_major
+            ));
+        }
     }
     let pty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let (rows, cols) = if pty {

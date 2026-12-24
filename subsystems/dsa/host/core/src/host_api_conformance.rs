@@ -1116,7 +1116,6 @@ impl<P: Send + Sync + 'static> UserAndroid for FakeGuest<P> {
         let waiting = self.restart_pending.lock().unwrap().take();
         if let Some(version) = &waiting {
             self.restarted_into.lock().unwrap().push(version.clone());
-            self.told();
         }
         Ok(waiting)
     }
