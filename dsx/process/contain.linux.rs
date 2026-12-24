@@ -2118,6 +2118,17 @@ fn allowlist(host_network: bool) -> Vec<libc::sock_filter> {
         ret(RET_ENOSYS),
         ret(RET_ALLOW),
     ]);
+    // userfaultfd, for the faults of the program's own code alone: a guest process gives the kernel's
+    // its memory with it before the guest's code runs. A fault of the host's kernel never waits for
+    // whoever has it.
+    let user_mode_only = libc::O_CLOEXEC | dsx_memory::outside::USER_MODE_ONLY;
+    filter.extend([
+        jump(libc::BPF_JEQ, libc::SYS_userfaultfd as u32, 0, 4),
+        ld(ARG0),
+        jump(libc::BPF_JEQ, user_mode_only as u32, 0, 1),
+        ret(RET_ALLOW),
+        ret(RET_ENOSYS),
+    ]);
     // setsockopt, but not to loop multicast back (IP_MULTICAST_LOOP, IPV6_MULTICAST_LOOP).
     filter.extend([
         jump(libc::BPF_JEQ, libc::SYS_setsockopt as u32, 0, 9),
@@ -2592,6 +2603,21 @@ mod tests {
                     });
                 }
                 other => panic!("the filter has a class {other:#x}"),
+            }
+        }
+    }
+
+    #[test]
+    fn fr52_a_process_offers_its_memory_only_for_the_faults_of_its_own_code() {
+        const ALLOW: u32 = 0x7fff_0000;
+        const NONE: u32 = 0x0005_0000 | libc::ENOSYS as u32;
+        let own = libc::O_CLOEXEC as u64 | 1;
+        for host_network in [false, true] {
+            let filter = allowlist(host_network);
+            let answer = |flags| verdict(&filter, libc::SYS_userfaultfd, [flags, 0, 0, 0, 0, 0]);
+            assert_eq!(answer(own), ALLOW);
+            for flags in [0, 1, libc::O_CLOEXEC as u64, own | libc::O_NONBLOCK as u64] {
+                assert_eq!(answer(flags), NONE, "{flags:#x}");
             }
         }
     }

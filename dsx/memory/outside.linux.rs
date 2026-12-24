@@ -22,8 +22,8 @@
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
-/// `UFFD_USER_MODE_ONLY`.
-const USER_MODE_ONLY: libc::c_int = 1;
+/// `UFFD_USER_MODE_ONLY`: a fault of the host's kernel is never told, so that it waits for nobody.
+pub const USER_MODE_ONLY: libc::c_int = 1;
 
 /// The version of the host's interface (`UFFD_API`), and what is asked of it: that a page that may not be
 /// written can be told, and that a fault is a signal.
