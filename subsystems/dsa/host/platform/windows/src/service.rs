@@ -720,7 +720,9 @@ fn serve_android(
     if let Err(error) = std::thread::Builder::new()
         .name("dsa-guest-power".into())
         .spawn(move || {
-            dsa_host_core::power_hints::follow(hints, &user_name, |wanted| orders.work(wanted.into()))
+            dsa_host_core::power_hints::follow(hints, &user_name, |wanted| {
+                orders.work(wanted.into())
+            })
         })
     {
         eprintln!("{sid}: power: cannot follow Android's power hints: {error}");
