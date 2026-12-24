@@ -12,4 +12,10 @@ struct mm_struct;
 /* Lets go of the pieces of memory that held pages of `mm` alone, as it ends: see mm/own.c. */
 void hosted_own_pieces_end(struct mm_struct *mm);
 
+/*
+ * Before the current process has a driver of the host's use memory by its address: from then on
+ * a page of the process's never serves another while the driver may hold it. See mm/own.c.
+ */
+int hosted_space_held(void);
+
 #endif

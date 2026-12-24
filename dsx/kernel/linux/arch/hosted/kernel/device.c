@@ -68,6 +68,7 @@
 #include <uapi/linux/sync_file.h>
 
 #include <asm/host.h>
+#include <asm/host_device.h>
 #include <asm/host_table.h>
 #include <asm/pass.h>
 #include <asm/mmu_context.h>
@@ -227,7 +228,7 @@ static int flags_of(unsigned int command, const u8 *argument)
 }
 
 /* The object behind the guest's descriptor `fd`, held, when it is one of the host's. */
-static struct file *object_file(s32 fd)
+struct file *hosted_shared_file(int fd)
 {
 	struct file *file = fget(fd);
 
@@ -240,7 +241,7 @@ static struct file *object_file(s32 fd)
 
 struct file *hosted_device_file(int fd, unsigned long *object)
 {
-	struct file *file = object_file(fd);
+	struct file *file = hosted_shared_file(fd);
 
 	if (file)
 		*object = ((struct hosted_object *)file->private_data)->object;
@@ -252,7 +253,7 @@ struct file *hosted_device_file(int fd, unsigned long *object)
  * it reserved, written to the caller's `to`. Its descriptor, or a negative error number; the
  * object is gone then.
  */
-static int object_descriptor(unsigned long number, int flags, s32 __user *to)
+int hosted_shared_descriptor(unsigned long number, int flags, int __user *to)
 {
 	struct hosted_object *made = object_new(number);
 	struct file *file;
@@ -300,7 +301,7 @@ static long descriptor_request(struct hosted_object *object, const struct descri
 		return -EFAULT;
 	if (it->taken != NONE) {
 		memcpy(&number, argument + it->taken, sizeof(number));
-		taken = object_file(number);
+		taken = hosted_shared_file(number);
 		if (!taken)
 			return -EBADF;
 		number = ((struct hosted_object *)taken->private_data)->object;
@@ -395,7 +396,7 @@ static long fenced_request(struct hosted_object *node, unsigned int command, uns
 		if (get_user(guest, taken_at))
 			return -EFAULT;
 		/* The host's drivers say the same of a descriptor that is no fence. */
-		taken = object_file(guest);
+		taken = hosted_shared_file(guest);
 		if (!taken)
 			return -EINVAL;
 		own = hosted_host->device_give(thread,
@@ -425,7 +426,7 @@ static long fenced_request(struct hosted_object *node, unsigned int command, uns
 
 		if (number < 0) {
 			put_user(-1, made_at);
-		} else if (object_descriptor(number, O_CLOEXEC | O_RDONLY, made_at) < 0) {
+		} else if (hosted_shared_descriptor(number, O_CLOEXEC | O_RDONLY, made_at) < 0) {
 			put_user(-1, made_at);
 		}
 		/* The descriptor the guest gave is where the one made is now. */
@@ -577,7 +578,7 @@ static ssize_t node_read(struct file *file, char __user *to, size_t length, loff
 	return -ERESTARTNOINTR;
 }
 
-static __poll_t object_poll(struct file *file, poll_table *wait)
+__poll_t hosted_device_poll(struct file *file, poll_table *wait)
 {
 	struct hosted_object *object = file->private_data;
 	__poll_t events = poll_requested_events(wait) & (EPOLLIN | EPOLLOUT | EPOLLPRI);
@@ -668,8 +669,10 @@ bool hosted_device_bytes(struct vm_area_struct *vma, unsigned long address, void
 	window = hosted_host->device_window(object->object,
 					    (vma->vm_pgoff << PAGE_SHIFT) +
 					    (address - offset - vma->vm_start), length, write);
+	/* NVIDIA's driver maps some memory only in the process that asked for it. */
 	if (!window)
-		return false;
+		return hosted_host->device_reach(vma->vm_mm->context.space, address, kernel, count,
+						 write);
 	/* The device may have taken its memory away: the touch then fails, as the process's would. */
 	if (write)
 		error = hosted_try_copy((void *)(window + offset), kernel, count);
@@ -699,7 +702,7 @@ void hosted_devices_inherit(void)
 	mmap_read_unlock(mm);
 }
 
-static int object_mmap(struct file *file, struct vm_area_struct *vma)
+int hosted_device_mmap(struct file *file, struct vm_area_struct *vma)
 {
 	int error;
 
@@ -729,15 +732,20 @@ static int object_release(struct inode *inode, struct file *file)
 static const struct file_operations object_fops = {
 	.owner		= THIS_MODULE,
 	.unlocked_ioctl	= object_ioctl,
-	.poll		= object_poll,
-	.mmap		= object_mmap,
+	.poll		= hosted_device_poll,
+	.mmap		= hosted_device_mmap,
 	.llseek		= object_seek,
 	.release	= object_release,
 };
 
-static int node_open(struct inode *inode, struct file *file)
+unsigned long hosted_device_object(struct file *file)
 {
-	long number = hosted_host->device_open(iminor(inode));
+	return ((struct hosted_object *)file->private_data)->object;
+}
+
+int hosted_device_open(struct file *file, unsigned long node)
+{
+	long number = hosted_host->device_open(node);
 	struct hosted_object *object;
 
 	if (number < 0)
@@ -747,13 +755,23 @@ static int node_open(struct inode *inode, struct file *file)
 		hosted_host->device_close(number);
 		return -ENOMEM;
 	}
-	object->fenced_count = hosted_host->device_fenced(number, object->fenced, FENCED);
 	file->private_data = object;
 	return 0;
 }
 
+static int node_open(struct inode *inode, struct file *file)
+{
+	int error = hosted_device_open(file, iminor(inode));
+	struct hosted_object *object = file->private_data;
+
+	if (!error)
+		object->fenced_count = hosted_host->device_fenced(object->object, object->fenced,
+								  FENCED);
+	return error;
+}
+
 /* The node closes: the eventfds its sync objects would have signalled go with them. */
-static int node_release(struct inode *inode, struct file *file)
+int hosted_device_release(struct inode *inode, struct file *file)
 {
 	struct hosted_object *node = file->private_data, *signal, *next;
 
@@ -774,10 +792,10 @@ static const struct file_operations node_fops = {
 	.open		= node_open,
 	.read		= node_read,
 	.unlocked_ioctl	= node_ioctl,
-	.poll		= object_poll,
-	.mmap		= object_mmap,
+	.poll		= hosted_device_poll,
+	.mmap		= hosted_device_mmap,
 	.llseek		= noop_llseek,
-	.release	= node_release,
+	.release	= hosted_device_release,
 };
 
 /* Each node at dri/<name>, which any program may open, as the host's own. */

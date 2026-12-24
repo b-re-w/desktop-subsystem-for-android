@@ -15,6 +15,7 @@
 //! - [`file`]: a host file as memory, for a process that maps the file.
 //! - [`gather`]: pieces of the pool side by side in one more view, for a device of the host.
 //! - [`host_facts`]: what the host computer says about its own memory, read by each host.
+//! - [`lent`]: memory of a guest's program that a program of the host uses where it is.
 //! - `own`: the pages of a guest process that live in its own host process.
 //! - [`peer`]: a process the kernel's process started, to hand it what both share and to reach
 //!   its own pages.
@@ -43,6 +44,9 @@ pub mod gather;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod groups;
 pub mod host_facts;
+#[cfg(windows)]
+#[path = "lent.mingw.rs"]
+pub mod lent;
 #[cfg(target_os = "macos")]
 #[path = "mach.macos.rs"]
 mod mach;
@@ -70,6 +74,8 @@ pub use file::FileMemory;
 pub use fixed::fixed_file;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use gather::Gathered;
+#[cfg(windows)]
+pub use lent::{Borrowed, Lent};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use peer::Peer;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

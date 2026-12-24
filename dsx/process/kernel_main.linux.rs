@@ -184,6 +184,13 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
     given
 }
 
+/// Whether programs in the container see files of its own, so that each of the host's is shown
+/// there: a mount namespace.
+pub const OWN_FILES: bool = true;
+
+/// The folder of the container for the kernel's memory, where a device's driver uses it.
+pub const KERNEL_MEMORY: Option<&str> = Some(dsx_process::contain::KERNEL_MEMORY);
+
 /// The folder the devices read in the container: the apps' icons. The services' sockets are
 /// the container's own to show ([`Container`]).
 pub fn read_by_devices(names: &Names) -> Option<&Path> {

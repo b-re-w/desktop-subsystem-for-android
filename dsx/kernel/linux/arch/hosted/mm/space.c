@@ -26,6 +26,7 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	spin_lock_init(&mm->context.lock);
 	mm->context.forked = false;
 	mm->context.devices_due = false;
+	mm->context.held = false;
 	INIT_LIST_HEAD(&mm->context.pieces);
 	mm->context.passes = NULL;
 	mm->context.host_at = 0;
@@ -242,6 +243,38 @@ static pte_t entry_of(pmd_t *pmd, unsigned long address)
 		return hosted_huge_pte(table, address);
 	return ptep_get(pte_offset_kernel(pmd, address));
 }
+
+/* Whether the kernel holds the page of `pte` for a device or a call of the host's. */
+static bool pinned(pte_t pte)
+{
+	return !pte_special(pte) && pfn_valid(pte_pfn(pte)) &&
+	       folio_maybe_dma_pinned(page_folio(pte_page(pte)));
+}
+
+int ptep_test_and_clear_young(struct vm_area_struct *vma, unsigned long address, pte_t *ptep)
+{
+	pte_t pte = ptep_get(ptep);
+
+	if (!pte_young(pte))
+		return 0;
+	if (!pinned(pte))
+		set_pte_at(vma->vm_mm, address, ptep, pte_mkold(pte));
+	return 1;
+}
+
+#ifdef CONFIG_TRANSPARENT_HUGEPAGE
+int pmdp_test_and_clear_young(struct vm_area_struct *vma, unsigned long address, pmd_t *pmdp)
+{
+	pmd_t pmd = pmdp_get(pmdp);
+
+	if (!pmd_young(pmd))
+		return 0;
+	/* A table's own entry has no page of the process's to hold. */
+	if (!pmd_leaf(pmd) || !pinned(hosted_huge_pte(pmd, address & PMD_MASK)))
+		set_pmd_at(vma->vm_mm, address, pmdp, pmd_mkold(pmd));
+	return 1;
+}
+#endif
 
 static bool unused(pte_t pte)
 {

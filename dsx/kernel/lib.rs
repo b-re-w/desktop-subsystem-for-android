@@ -85,6 +85,7 @@ pub mod image;
 pub mod links;
 pub mod listens;
 pub mod networks;
+pub mod nvidia;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod owners;
 #[cfg(unix)]

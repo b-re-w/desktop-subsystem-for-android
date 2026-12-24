@@ -31,6 +31,15 @@ pub(crate) struct Section {
     shown: *const AtomicU64,
     // Whether this view may hold code: the maker's does.
     code: bool,
+    // Whether the host has the file in memory page by page ([`Section::create_in`]).
+    pages_alone: bool,
+}
+
+/// Whether the host puts all shared memory in large pages, over what each file system says: a
+/// setting for testing the host's kernel.
+fn large_pages_forced() -> bool {
+    std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/shmem_enabled")
+        .is_ok_and(|says| says.contains("[force]"))
 }
 
 /// `len` bytes anywhere the host chooses that read as zeros and may be written, and take memory
@@ -117,6 +126,48 @@ impl Section {
         unsafe { Self::map(file.into_raw_fd(), len, room, Some(block)) }
     }
 
+    /// As [`Section::create`], in a new file in `folder`. The file keeps its name: the host treats
+    /// memory without one by settings of its own, which may put it in large pages.
+    pub(crate) fn create_in(
+        len: u64,
+        room: u64,
+        block: u64,
+        folder: &std::path::Path,
+    ) -> Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(folder.join("pool"))?;
+        // SAFETY: the descriptor is this function's own.
+        let mut section = unsafe { Self::sized(file.into_raw_fd(), len, room, block)? };
+        // SAFETY: the call only answers.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        section.pages_alone = page as u64 == PAGE && !large_pages_forced();
+        Ok(section)
+    }
+
+    pub(crate) fn pages_alone(&self) -> bool {
+        self.pages_alone
+    }
+
+    /// # Safety
+    ///
+    /// `file` is this process's own descriptor of a new file. The result owns it.
+    unsafe fn sized(file: libc::c_int, len: u64, room: u64, block: u64) -> Result<Self> {
+        // SAFETY: the caller's contract.
+        if unsafe { libc::ftruncate(file, len as libc::off_t) } != 0 {
+            let error = Error::last_os_error();
+            // SAFETY: the descriptor is this function's to close on failure.
+            unsafe { libc::close(file) };
+            return Err(error);
+        }
+        // SAFETY: the descriptor is owned by the result.
+        unsafe { Self::map(file, len, room, Some(block)) }
+    }
+
     /// # Safety
     ///
     /// `handle` is this process's own descriptor of a pool's file of at least `len` bytes.
@@ -192,6 +243,7 @@ impl Section {
             room,
             shown,
             code: block.is_some(),
+            pages_alone: false,
         })
     }
 

@@ -834,6 +834,47 @@ struct hosted_host {
 	 * or a host that takes no descriptor.
 	 */
 	long (*link_give)(unsigned long link, unsigned long object, const void *bytes, unsigned long length);
+	/*
+	 * Memory of a guest's program that a program of the host elsewhere uses where it is. link_lend
+	 * has the program that serves connection `link` have the `count` pages at the physical addresses
+	 * in `pages`, which the guest's program has one after the other from `address` on, and which the
+	 * kernel keeps pinned. Only the program that was told the 2 words at `key` is reached with them.
+	 * 0, or a negative error number: -EOPNOTSUPP for a program or a host that borrows no memory. The
+	 * pages are the program's too from then on, until it lets go of them or ends: link_shares_gone
+	 * then gives `cookie`. When the program cannot be reached with them, link_shares_gone gives it
+	 * as well, and the connection ends.
+	 */
+	long (*link_lend)(unsigned long link, unsigned long address, const unsigned long *pages, unsigned long count, const unsigned long *key, unsigned long cookie);
+	/*
+	 * The nodes of the host's that are no render nodes and that guest processes may use, those of
+	 * NVIDIA's driver, as text of `capacity` bytes at most at `text`: a line with the driver's
+	 * major version, then for each node a line "<number> <module> <minor> <access> <name>": what
+	 * device_open takes for it, the driver's module as /proc/devices names it, its minor number
+	 * there, its access in octal, and its path under /dev. The text's length, 0 where there is no
+	 * such driver, or a negative error number.
+	 */
+	long (*device_others)(char *text, unsigned long capacity);
+	/*
+	 * What that driver says of itself in its file `index` under /proc/driver/nvidia, as text of
+	 * `capacity` bytes at most at `text`: a line with the file's path there, then the file. The
+	 * text's length, or a negative error number: -ENOENT after the last file.
+	 */
+	long (*device_note)(unsigned long index, char *text, unsigned long capacity);
+	/*
+	 * Reads (`write` 0) or writes `length` bytes at `bytes` from `address` of the process of `space`,
+	 * in a range device_map mapped there, where device_window gives nothing: a driver that has its
+	 * memory for the process that mapped it alone. 1, or 0 when the host did not.
+	 */
+	unsigned long (*device_reach)(unsigned long space, unsigned long address, void *bytes, unsigned long length, unsigned long write);
+	/*
+	 * The process of `space` has a driver of the host's use memory by its address, and the driver may
+	 * hold more of the process's memory than the kernel knows of, for longer. Said before the first
+	 * such request; what the process is given from then on counts too. The `pages` pages at the
+	 * physical address `at`, which may be none, are some it has already. The entry of each such page
+	 * of the kernel's memory says HOSTED_PAGE_HELD, and page_drop then has what the driver holds leave
+	 * the kernel's memory before it returns: the page is another one of the host's from then on.
+	 */
+	void (*device_holds)(unsigned long space, unsigned long at, unsigned long pages);
 };
 
 #endif

@@ -447,6 +447,9 @@ struct Plan {
     /// What `/proc` and `/tmp` of the container are mounted at while the root is built.
     proc_at: CString,
     tmp_at: CString,
+    /// Where the folder for the kernel's memory is ([`KERNEL_MEMORY`]), for a container that has a
+    /// device of the host's shown to it by name.
+    memory_at: Option<CString>,
     root: CString,
     /// Where the program starts: its own folder.
     folder: CString,
@@ -470,6 +473,13 @@ struct Plan {
 /// Where the new root is built: a tmpfs over the host's `/tmp`, in the container's own mount
 /// namespace, which the host's own `/tmp` never sees.
 const ROOT: &str = "/tmp";
+
+/// The folder of a container for the kernel's physical memory, where the container was let into a
+/// device ([`Container::admit_writing`]): a file system in memory of its own, as large as is asked
+/// of it, which has every page by itself. The host may have memory outside it in large pages, and
+/// does not take one page back out of a large one that the device's driver holds.
+pub const KERNEL_MEMORY: &str = "/kernel-memory";
+const MEMORY_PLACE: &std::ffi::CStr = c"/kernel-memory";
 
 /// The host's files a dynamically linked program needs, read only, where the host has them.
 const SYSTEM: &[&str] = &[
@@ -707,6 +717,10 @@ impl Plan {
                 }
             }
         };
+        let device = folders.iter().any(|(path, _)| {
+            use std::os::unix::fs::FileTypeExt;
+            std::fs::metadata(path).is_ok_and(|meta| meta.file_type().is_char_device())
+        });
         let optional = wanted.len() - folders.len() - 1;
         for (index, (path, writable)) in wanted.into_iter().enumerate() {
             let Ok(meta) = std::fs::symlink_metadata(&path) else {
@@ -746,6 +760,9 @@ impl Plan {
         }
         for path in ["/proc", "/tmp"] {
             make(Path::new(path), &mut made);
+        }
+        if device {
+            make(Path::new(KERNEL_MEMORY), &mut made);
         }
         let folders = made
             .iter()
@@ -808,6 +825,9 @@ impl Plan {
             places,
             proc_at: c_path(&root.join("proc"))?,
             tmp_at: c_path(&root.join("tmp"))?,
+            memory_at: device
+                .then(|| c_path(&root.join(KERNEL_MEMORY.trim_start_matches('/'))))
+                .transpose()?,
             root: c_path(root)?,
             folder: c_path(&own)?,
             uid_map,
@@ -1704,6 +1724,18 @@ unsafe fn build(plan: &Plan, report: i32, group: &[u8], handoff: i32) -> ! {
         {
             fail(report, Step::Root);
         }
+        if let Some(memory_at) = &plan.memory_at {
+            if libc::mount(
+                c"dsx".as_ptr(),
+                memory_at.as_ptr(),
+                c"tmpfs".as_ptr(),
+                libc::MS_NOSUID | libc::MS_NODEV,
+                c"mode=0700,size=0,huge=never".as_ptr().cast(),
+            ) != 0
+            {
+                fail(report, Step::Root);
+            }
+        }
         // The root becomes the container's, and the host's goes from the namespace.
         if libc::chdir(plan.root.as_ptr()) != 0
             || !check(libc::syscall(
@@ -1888,6 +1920,9 @@ unsafe fn rules(plan: &Plan, report: i32, group: &[u8]) {
         );
         add(c"/proc".as_ptr(), READ_FILE | READ_DIR, report);
         add(c"/tmp".as_ptr(), u64::MAX, report);
+        if plan.memory_at.is_some() {
+            add(MEMORY_PLACE.as_ptr(), u64::MAX, report);
+        }
         // The container's control group, whose pressure file the kernel's process writes its
         // trigger to: shown read only with the rest of `/sys`, written to here alone.
         if !group.is_empty() {

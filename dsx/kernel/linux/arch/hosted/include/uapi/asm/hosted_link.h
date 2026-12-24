@@ -28,6 +28,17 @@
  * descriptor of the same buffer, after everything sent before (SCM_RIGHTS over its Unix socket).
  * The guest's descriptor stays the guest's. EBADF: not a buffer of the host's GPU; EOPNOTSUPP:
  * the program of the host takes no descriptor.
+ *
+ * A program of the host that runs elsewhere can have memory of the guest's program instead: the
+ * program of the guest asks the socket to lend it a range of its own addresses
+ * (HOSTED_LINK_LEND), and the program of the host maps those very pages, at the same addresses
+ * when it has nothing there. The guest's program uses them as before. The pages stay where they
+ * are until the program of the host lets go of them or ends, also when the socket is closed or
+ * the guest's program unmaps them or ends; the two sides agree over the connection on when that
+ * is. The key is two words of chance that the guest's program told the program of the host over
+ * the connection before: the memory goes to the program that heard them and to nobody else.
+ * EOPNOTSUPP: the program of the host cannot have memory. When it can but is not reached with
+ * it, the connection ends.
  */
 #ifndef _UAPI_ASM_HOSTED_LINK_H
 #define _UAPI_ASM_HOSTED_LINK_H
@@ -50,6 +61,20 @@ struct hosted_link_gift {
 
 /* On the connected socket. Returns 0 once the buffer is on its way to the program. */
 #define HOSTED_LINK_GIVE	_IOW('H', 0xd2, struct hosted_link_gift)
+
+/* What a program of the guest lends: whole pages of its own. */
+struct hosted_link_loan {
+	__u64 address;
+	__u64 length;
+	__u64 key[2];
+	__u64 flags;	/* HOSTED_LINK_LEND_READ or 0 */
+};
+
+/* The guest's program cannot write the memory itself, and the program of the host must not. */
+#define HOSTED_LINK_LEND_READ	1
+
+/* On the connected socket. Returns 0 once the memory is on its way to the program. */
+#define HOSTED_LINK_LEND	_IOW('H', 0xd1, struct hosted_link_loan)
 
 /* The most memory a connection shares with the host. */
 #define HOSTED_LINK_SHARED_MOST	(256UL << 20)

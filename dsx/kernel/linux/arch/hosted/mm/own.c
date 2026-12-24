@@ -193,11 +193,132 @@ void arch_free_page(struct page *page, int order)
 	if (!owner)
 		return;
 	for (number = 0; number < 1UL << order; number++) {
-		if (READ_ONCE(owner[number].space)) {
+		if (READ_ONCE(owner[number].space) ||
+		    READ_ONCE(owner[number].guest) & HOSTED_PAGE_HELD) {
 			hosted_host->page_drop(at, 1UL << order);
 			return;
 		}
 	}
+}
+
+/*
+ * A process has a driver of the host's use its memory. The driver reads the addresses in the
+ * process's own memory after this kernel has looked at them, so another of the process's threads
+ * may have it take pages this kernel knows nothing of, and it may hold them for as long as the
+ * process, or one it gave its file to, wants. Every page the process has is therefore taken for
+ * one that is held, until it is free: the host then takes what is held out of the kernel's memory
+ * (page_drop, from arch_free_page()) before the page can be anybody's, and what the driver holds is
+ * no memory of the guest's any more. That is by page and not by process, so it does not matter who
+ * frees the page last: a child, another process with the same shared memory, or the page cache. A
+ * page of a file or of shared memory that is not free stays what it is, and the driver may go on
+ * using it, as it may on any Linux.
+ *
+ * A page that this process shares with the one it was forked from is given up first: written to
+ * by the other once this process has let go of it, it would stay the same page and never be free
+ * in between.
+ */
+struct holding {
+	unsigned long space;
+	/* A page that the process shares with another until one of them writes to it, or 0. */
+	unsigned long shared;
+};
+
+/* The `pages` pages at `pfn` that the process has at `address`. Nonzero ends the walk. */
+static int hold_pages(struct holding *it, unsigned long pfn, unsigned long pages,
+		      unsigned long address)
+{
+	struct page *page = pfn_to_page(pfn);
+
+	if (PageAnon(page) && !PageAnonExclusive(page)) {
+		it->shared = address;
+		return 1;
+	}
+	hosted_host->device_holds(it->space, pfn << PAGE_SHIFT, pages);
+	return 0;
+}
+
+static int hold_pte(pte_t *pte, unsigned long address, unsigned long next, struct mm_walk *walk)
+{
+	pte_t entry = ptep_get(pte);
+
+	if (!pte_present(entry) || pte_special(entry) || !pfn_valid(pte_pfn(entry)))
+		return 0;
+	return hold_pages(walk->private, pte_pfn(entry), 1, address);
+}
+
+static int hold_pmd(pmd_t *pmd, unsigned long address, unsigned long next, struct mm_walk *walk)
+{
+	spinlock_t *lock = pmd_trans_huge_lock(pmd, walk->vma);
+	int result = 0;
+
+	if (!lock)
+		return 0;
+	if (pmd_present(*pmd) && !is_huge_zero_pmd(*pmd))
+		result = hold_pages(walk->private,
+				    pmd_pfn(*pmd) + ((address & ~PMD_MASK) >> PAGE_SHIFT),
+				    (next - address) >> PAGE_SHIFT, address);
+	spin_unlock(lock);
+	/* The walk does not split it to look at its pages one by one. */
+	walk->action = ACTION_CONTINUE;
+	return result;
+}
+
+static const struct mm_walk_ops hold_walk = {
+	.pmd_entry = hold_pmd,
+	.pte_entry = hold_pte,
+	.walk_lock = PGWALK_RDLOCK,
+};
+
+static int hold_all(struct mm_struct *mm)
+{
+	struct holding it = { .space = mm->context.space };
+	unsigned long from = 0;
+	int error = mmap_read_lock_killable(mm);
+
+	if (error)
+		return error;
+	/* What the process is given from here on counts without being told of. */
+	hosted_host->device_holds(it.space, 0, 0);
+	while (walk_page_range(mm, from, TASK_SIZE, &hold_walk, &it) > 0) {
+		struct vm_area_struct *vma = vma_lookup(mm, it.shared);
+		vm_fault_t fault;
+
+		from = it.shared;
+		/* The process gets a copy, or the page itself when nobody else has it any more. */
+		fault = vma ? handle_mm_fault(vma, from, FAULT_FLAG_UNSHARE, NULL) : VM_FAULT_SIGSEGV;
+		if (fault & VM_FAULT_ERROR) {
+			error = vm_fault_to_errno(fault, 0);
+			break;
+		}
+		if (fatal_signal_pending(current)) {
+			error = -EINTR;
+			break;
+		}
+		cond_resched();
+	}
+	mmap_read_unlock(mm);
+	return error;
+}
+
+int hosted_space_held(void)
+{
+	static DEFINE_MUTEX(holding);
+	struct mm_struct *mm = current->mm;
+	int error;
+
+	if (smp_load_acquire(&mm->context.held))
+		return 0;
+	/* A thread that comes meanwhile waits: the driver is asked nothing before it is done. */
+	error = mutex_lock_killable(&holding);
+	if (error)
+		return error;
+	if (!mm->context.held) {
+		error = hold_all(mm);
+		if (!error)
+			smp_store_release(&mm->context.held, true);
+	}
+	mutex_unlock(&holding);
+	return error;
 }
 
 /*
