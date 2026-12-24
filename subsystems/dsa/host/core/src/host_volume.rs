@@ -15,8 +15,9 @@ pub const MIB: u64 = 1 << 20;
 
 /// Below so much free, Android may have something to do. It frees its caches below one and a half
 /// times the free space it calls low, which is 500 MiB at most, and the guest's ext4 keeps 128 MiB
-/// for the system.
-pub const NEAR_LOW: u64 = 1024 * MIB;
+/// for the system. Of what the volume has free the guest's kernel leaves the last 512 MiB to the
+/// host, and does not count them for Android.
+pub const NEAR_LOW: u64 = 1536 * MIB;
 
 /// How far the free space moves, near its end, before Android looks again.
 pub const STEP: u64 = 16 * MIB;
@@ -65,6 +66,9 @@ mod tests {
         assert!(volume_moved(roomy, low));
         assert!(!volume_moved(low, volume(900 * GIB, GIB / 2 - MIB)));
         assert!(volume_moved(low, volume(900 * GIB, GIB / 2 - STEP)));
+        // What the volume has free is not yet low for the host's programs, and is for Android.
+        let near = volume(900 * GIB, 5 * GIB / 4);
+        assert!(volume_moved(near, volume(900 * GIB, 5 * GIB / 4 - STEP)));
         // It has room again.
         assert!(volume_moved(low, roomy));
         // It grew.

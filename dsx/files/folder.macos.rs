@@ -170,6 +170,35 @@ pub(super) fn reserve(file: &File, at: u64, length: u64) -> Result<()> {
     file.set_len(end)
 }
 
+pub(super) fn fill(file: &File, at: u64, length: u64) -> Result<()> {
+    let end = at
+        .checked_add(length)
+        .and_then(|end| libc::off_t::try_from(end).ok())
+        .ok_or_else(|| Error::from_raw_os_error(libc::EFBIG))?;
+    let find = |from: libc::off_t, what| {
+        // SAFETY: an open file, which is read and written at places given with each call.
+        let found = unsafe { libc::lseek(file.as_raw_fd(), from, what) };
+        if found >= 0 {
+            return Ok(found.min(end));
+        }
+        match Error::last_os_error() {
+            // Nothing of the kind from there on.
+            why if why.raw_os_error() == Some(libc::ENXIO) => Ok(end),
+            why => Err(why),
+        }
+    };
+    let mut from = at as libc::off_t;
+    while from < end {
+        let hole = find(from, libc::SEEK_HOLE)?;
+        let data = find(hole, libc::SEEK_DATA)?;
+        super::write_zeros(hole as u64..data as u64, |at, zeros| {
+            file.write_all_at(zeros, at)
+        })?;
+        from = data;
+    }
+    Ok(())
+}
+
 pub(super) fn clear(file: &File, _holes: &AtomicBool, at: u64, length: u64) -> Result<()> {
     let [Ok(_), Ok(_)] = [at, length].map(libc::off_t::try_from) else {
         return Err(Error::from_raw_os_error(libc::EFBIG));

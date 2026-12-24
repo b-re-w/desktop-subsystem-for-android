@@ -7,7 +7,7 @@ use std::io;
 use std::mem;
 use std::ptr;
 
-use super::{going_on, note, FaultKind, Last};
+use super::{going_on, hosts_flags, leaves, note, FaultKind, Last};
 
 /// The last two are the end of a program that stops itself: an instruction made for that, which
 /// also fills the room between functions, and a library's abort.
@@ -128,10 +128,23 @@ extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_v
     // One that a program sent is no fault of the code it met.
     let own = signal != libc::SIGABRT && !(signal == libc::SIGTRAP && code <= 0);
     match own
-        .then(|| note(instruction, sp(context), kind, address, true))
+        .then(|| {
+            note(
+                instruction,
+                sp(context),
+                kind,
+                address,
+                flags(context),
+                true,
+            )
+        })
         .flatten()
     {
         Some(leave) => {
+            if leaves(leave) {
+                let hosts = hosts_flags(flags(context));
+                set_flags(context, hosts);
+            }
             go_on(context, leave);
             // `leave` returns to where this thread entered the kernel: its second argument.
             // Code that goes on in the kernel has nothing in that register.
@@ -261,14 +274,39 @@ fn code_at(last: &mut Last, at: u64) {
 
 const PAGE: u64 = 4096;
 
-/// Whether the host has something at the page `page`.
+/// Whether the page `page` can be read. That something is there does not say so: right above a
+/// thread's stack may be the page that keeps the next one apart, which nobody can read. The host's
+/// kernel reads it here, for which such a page is an error and no signal.
+#[cfg(target_os = "linux")]
 fn is_there(page: u64) -> bool {
-    let mut there = 0u8;
-    // SAFETY: a page is asked of, with room for the one answer.
-    unsafe { libc::mincore(page as *mut c_void, 1, (&raw mut there).cast()) == 0 }
+    let mut byte = 0u8;
+    let to = libc::iovec {
+        iov_base: (&raw mut byte).cast(),
+        iov_len: 1,
+    };
+    let from = libc::iovec {
+        iov_base: page as *mut c_void,
+        iov_len: 1,
+    };
+    // SAFETY: the host writes at most the one byte there is room for.
+    unsafe { libc::process_vm_readv(libc::getpid(), &to, 1, &from, 1, 0) == 1 }
 }
 
-/// The word of the thread's stack at `at`, if the host has a page there.
+#[cfg(target_os = "macos")]
+fn is_there(page: u64) -> bool {
+    extern "C" {
+        static mach_task_self_: u32;
+        fn mach_vm_read_overwrite(task: u32, from: u64, size: u64, to: u64, read: *mut u64) -> i32;
+    }
+    let (mut byte, mut read) = (0u8, 0u64);
+    // SAFETY: the host writes at most the one byte there is room for, and how many it did.
+    let error = unsafe {
+        mach_vm_read_overwrite(mach_task_self_, page, 1, &raw mut byte as u64, &mut read)
+    };
+    error == 0 && read == 1
+}
+
+/// The word of the thread's stack at `at`, if the page there can be read.
 fn word(at: u64) -> Option<u64> {
     if at % PAGE == 0 && !is_there(at) {
         return None;
@@ -412,6 +450,51 @@ fn sp(context: &libc::ucontext_t) -> u64 {
     return context.uc_mcontext.sp;
 }
 
+/// The processor's flags of the thread.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn flags(context: &libc::ucontext_t) -> u64 {
+    context.uc_mcontext.gregs[libc::REG_EFL as usize] as u64
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+fn flags(context: &libc::ucontext_t) -> u64 {
+    context.uc_mcontext.pstate
+}
+
+#[cfg(target_os = "macos")]
+fn flags(context: &libc::ucontext_t) -> u64 {
+    // SAFETY: as in pc.
+    unsafe { (*context.uc_mcontext).__ss.__cpsr }.into()
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn set_flags(context: &mut libc::ucontext_t, flags: u64) {
+    const NESTED: i32 = 0x4000;
+    context.uc_mcontext.gregs[libc::REG_EFL as usize] = flags as i64;
+    // The host does not take the nested task flag from the context: the thread keeps the one it
+    // has when the handler returns, and nobody's code is to have it.
+    // SAFETY: only that flag changes, which no code of the host's looks at.
+    unsafe {
+        std::arch::asm!(
+            "pushfq",
+            "and dword ptr [rsp], {others}",
+            "popfq",
+            others = const !NESTED,
+        );
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+fn set_flags(context: &mut libc::ucontext_t, flags: u64) {
+    context.uc_mcontext.pstate = flags;
+}
+
+#[cfg(target_os = "macos")]
+fn set_flags(context: &mut libc::ucontext_t, flags: u64) {
+    // SAFETY: as in pc.
+    unsafe { (*context.uc_mcontext).__ss.__cpsr = flags as u32 };
+}
+
 /// The register of a call's second argument: rsi, or x1.
 fn set_second(context: &mut libc::ucontext_t, value: u64) {
     #[cfg(target_os = "macos")]
@@ -455,5 +538,29 @@ fn go_on(context: &mut libc::ucontext_t, to: u64) {
         registers.pc = at;
         registers.sp = sp;
         registers.regs[crate::interrupt::X15] = to;
+    }
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nfr5_the_hosts_code_gets_no_flags_of_the_kernels() {
+        const OWN: u64 = 1 << 12;
+        // SAFETY: zeros are a valid context.
+        let mut context: libc::ucontext_t = unsafe { mem::zeroed() };
+        #[cfg(target_os = "macos")]
+        // SAFETY: as above.
+        let mut machine = unsafe { mem::zeroed() };
+        #[cfg(target_os = "macos")]
+        {
+            context.uc_mcontext = &raw mut machine;
+        }
+        set_flags(&mut context, 0xf000_0c00 | OWN);
+        assert_eq!(flags(&context), 0xf000_0c00 | OWN);
+        let hosts = hosts_flags(flags(&context));
+        set_flags(&mut context, hosts);
+        assert_eq!(flags(&context), OWN, "only the thread's own is left");
     }
 }

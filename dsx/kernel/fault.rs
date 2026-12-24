@@ -55,6 +55,8 @@ pub struct Fault {
     /// return that faults, the address it was to return to.
     pub stack: u64,
     pub top: Option<u64>,
+    /// The processor's flags as the instruction had them.
+    pub flags: u64,
 }
 
 impl fmt::Display for Fault {
@@ -78,7 +80,7 @@ impl fmt::Display for Fault {
         if let Some(top) = self.top {
             write!(f, " holding {top:#x}")?;
         }
-        Ok(())
+        write!(f, ", flags {:#x}", self.flags)
     }
 }
 
@@ -91,6 +93,11 @@ static MAPS_START: AtomicU64 = AtomicU64::new(0);
 static MAPS_END: AtomicU64 = AtomicU64::new(0);
 static MADE: AtomicBool = AtomicBool::new(false);
 static LEAVE: AtomicU64 = AtomicU64::new(0);
+// The first fault has the words from here on, which its thread claims with this. `KIND` comes
+// last and says that they are whole.
+static CLAIMED: AtomicBool = AtomicBool::new(false);
+static CLAIMED_FROM: AtomicU64 = AtomicU64::new(0);
+static FOLLOWED: AtomicBool = AtomicBool::new(false);
 static KIND: AtomicU32 = AtomicU32::new(0);
 static AT: AtomicU64 = AtomicU64::new(0);
 static ADDRESS: AtomicU64 = AtomicU64::new(0);
@@ -100,6 +107,7 @@ static HAS_ADDRESS: AtomicBool = AtomicBool::new(false);
 static STACK: AtomicU64 = AtomicU64::new(0);
 static TOP: AtomicU64 = AtomicU64::new(0);
 static HAS_TOP: AtomicBool = AtomicBool::new(false);
+static FLAGS: AtomicU64 = AtomicU64::new(0);
 // The code that may touch memory that is not there, and where it goes on when it did.
 static MAY_START: AtomicU64 = AtomicU64::new(0);
 static MAY_END: AtomicU64 = AtomicU64::new(0);
@@ -123,6 +131,8 @@ impl Watch {
     /// sends the thread to `leave`.
     pub(crate) fn new(image: Range<u64>, maps: Range<u64>, leave: u64) -> io::Result<Watch> {
         KIND.store(0, Ordering::Release);
+        FOLLOWED.store(false, Ordering::Release);
+        CLAIMED.store(false, Ordering::Release);
         go_on(0, 0, 0);
         LEAVE.store(leave, Ordering::Release);
         MAPS_END.store(maps.end, Ordering::Release);
@@ -140,7 +150,13 @@ impl Watch {
     }
 }
 
-/// The fault that was taken since the last [`Watch`] began, if one was.
+/// The first fault, on the thread whose it is: who hears of it finds the thread and its stack
+/// together. The thread of a fault that followed has nothing to tell.
+pub(crate) fn taken_here() -> Option<Fault> {
+    taken().filter(|_| CLAIMED_FROM.load(Ordering::Acquire) == crate::start::entered_from())
+}
+
+/// The first fault that was taken since the last [`Watch`] began, if one was.
 pub(crate) fn taken() -> Option<Fault> {
     let kind = match KIND.load(Ordering::Acquire) {
         0 => return None,
@@ -162,6 +178,7 @@ pub(crate) fn taken() -> Option<Fault> {
         top: HAS_TOP
             .load(Ordering::Acquire)
             .then(|| TOP.load(Ordering::Acquire)),
+        flags: FLAGS.load(Ordering::Acquire),
     })
 }
 
@@ -172,11 +189,35 @@ impl Drop for Watch {
     }
 }
 
+/// Whether a thread that goes on at `to` leaves the kernel, for the host's own code.
+fn leaves(to: u64) -> bool {
+    to == LEAVE.load(Ordering::Acquire)
+}
+
+/// The flags of a thread that leaves the kernel's code with `_kernels`: those that the host's own
+/// code has where a function is called. It goes on there and not in the kernel, whose flags are
+/// none of its. The host's code copies backwards with the direction flag set, and the trap flag
+/// stops it after one instruction, so that the kernel's fault is never told.
+#[cfg(target_arch = "x86_64")]
+fn hosts_flags(_kernels: u64) -> u64 {
+    // Interrupts are on, and the bit beside the first is always set.
+    0x202
+}
+
+/// As on x86-64. The kernel's code changes no other flags here than the conditions and what kind
+/// of jump came last; the rest are the thread's own from before it entered the kernel.
+#[cfg(target_arch = "aarch64")]
+fn hosts_flags(kernels: u64) -> u64 {
+    const CONDITIONS: u64 = 0xf000_0000;
+    const JUMP: u64 = 0b11 << 10;
+    kernels & !(CONDITIONS | JUMP)
+}
+
 /// Where a thread whose fault [`note`] took goes on at `to` with its stack pointer at `sp`: in
 /// the kernel's code, it goes there by the way that brings it to the interrupts that wait
 /// ([`crate::interrupt::resume`]), unless `to` leaves the kernel.
 fn going_on(to: u64, sp: u64) -> (u64, u64) {
-    if to != LEAVE.load(Ordering::Acquire) {
+    if !leaves(to) {
         if let Some(through) = crate::interrupt::resume(to, sp) {
             return through;
         }
@@ -339,14 +380,58 @@ fn kernel_code(instruction: u64) -> bool {
     within(&IMAGE_START, &IMAGE_END) || within(&MAPS_START, &MAPS_END)
 }
 
+/// A short line, on the stack of the thread that writes it: the room of [`Last`] stays free for a
+/// process that ends meanwhile.
+struct Short {
+    text: [u8; 128],
+    length: usize,
+}
+
+impl fmt::Write for Short {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let room = &mut self.text[self.length..];
+        let count = text.len().min(room.len());
+        room[..count].copy_from_slice(&text.as_bytes()[..count]);
+        self.length += count;
+        Ok(())
+    }
+}
+
+/// Says that another fault followed the first, and where. The words are others than those of
+/// [`Fault`], as this line may be out before that one and who looks for the fault's place is to
+/// find the first. It takes no lock and allocates nothing:
+/// the thread is in the host's handler of the fault.
+fn tell_followed(at: u64, made: bool) {
+    let mut line = Short {
+        text: [0; 128],
+        length: 0,
+    };
+    let _ = match made {
+        false => writeln!(
+            line,
+            "another fault of the kernel followed, at offset {at:#x} of its image"
+        ),
+        true => writeln!(
+            line,
+            "another fault followed in code the kernel made, at offset {at:#x}"
+        ),
+    };
+    host::write(&line.text[..line.length]);
+}
+
 /// Called by the host's handler. If `instruction` is the kernel's, the fault is written down
-/// and the address to continue the thread at is returned. Unless the stack is `whole`, the host
-/// wrote past its end to say so, and the kernel does not go on with what it lost there.
+/// with the processor's `flags`, and the address to continue the thread at is returned. Unless
+/// the stack is `whole`, the host wrote past its end to say so, and the kernel does not go on
+/// with what it lost there.
+///
+/// The fault of another processor that comes after the first does not take its place: the first is
+/// nearly always the cause. That one followed is said at once, once, and its thread leaves too.
 fn note(
     instruction: u64,
     stack: u64,
     mut kind: FaultKind,
     address: Option<u64>,
+    flags: u64,
     whole: bool,
 ) -> Option<u64> {
     let within = |start: &AtomicU64, end: &AtomicU64| {
@@ -368,6 +453,13 @@ fn note(
         }
         kind = FaultKind::Stack;
     }
+    if CLAIMED.swap(true, Ordering::AcqRel) {
+        if !FOLLOWED.swap(true, Ordering::AcqRel) {
+            tell_followed(at, made);
+        }
+        return Some(LEAVE.load(Ordering::Acquire));
+    }
+    CLAIMED_FROM.store(crate::start::entered_from(), Ordering::Release);
     AT.store(at, Ordering::Release);
     MADE.store(made, Ordering::Release);
     ADDRESS.store(address.unwrap_or(0), Ordering::Release);
@@ -376,6 +468,7 @@ fn note(
     STACK.store(stack, Ordering::Release);
     TOP.store(top.unwrap_or(0), Ordering::Release);
     HAS_TOP.store(top.is_some(), Ordering::Release);
+    FLAGS.store(flags, Ordering::Release);
     KIND.store(
         match kind {
             FaultKind::Access => 1,
@@ -402,9 +495,10 @@ mod tests {
             (FaultKind::HostMemory, Some(8)),
         ] {
             let _watch = Watch::new(0x1000..0x2000, 0..0, 0).unwrap();
-            note(0x1010, 0, kind, address, true);
+            note(0x1010, 0, kind, address, 0x246, true);
             let fault = taken().unwrap();
             assert_eq!((fault.kind, fault.address), (kind, address));
+            assert_eq!(fault.flags, 0x246);
         }
     }
 }

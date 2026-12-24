@@ -62,12 +62,13 @@ pub mod names {
 
     use super::languages::COUNT;
 
-    /// The product every DSA program belongs to.
-    pub const PRODUCT: &str = "Desktop Subsystem for Android";
+    /// The product every DSA program belongs to, as version resources name it. In English,
+    /// a program's name that says "for Android" carries the trademark sign.
+    pub const PRODUCT: &str = "Desktop Subsystem for Android\u{2122}";
     /// Who publishes it.
     pub const COMPANY: &str = "ThisIsThePy";
     /// The service (`dsa-hostd.exe`), as Task Manager lists it.
-    pub const SERVICE: &str = "Desktop Subsystem for Android Service";
+    pub const SERVICE: &str = "Desktop Subsystem for Android\u{2122} Service";
     /// The window manager (`dsa-wm.exe`), as Task Manager lists it.
     pub const WINDOW_MANAGER: &str = "DSA Window Manager";
     /// The window manager's name in every language, in [`super::languages::TAGS`]' order.
@@ -90,7 +91,7 @@ pub mod names {
         "Pencere yöneticisi (Android için)",
     ];
     /// The graphics renderer (`dsa-gfx.exe`), which the window manager starts.
-    pub const RENDERER: &str = "Graphics renderer for Android";
+    pub const RENDERER: &str = "Graphics renderer for Android\u{2122}";
     /// The graphics renderer's name in every language, in [`super::languages::TAGS`]' order.
     pub const RENDERER_NAMES: [&str; COUNT] = [
         RENDERER,
@@ -110,7 +111,7 @@ pub mod names {
     ];
     /// The kernel's process (`dsa-kernel.exe`), which runs Android's kernel as a program of
     /// this computer.
-    pub const KERNEL: &str = "Kernel for Android";
+    pub const KERNEL: &str = "Kernel for Android\u{2122}";
     /// Its name in every language, in [`super::languages::TAGS`]' order.
     pub const KERNEL_NAMES: [&str; COUNT] = [
         KERNEL,
@@ -130,7 +131,7 @@ pub mod names {
     ];
     /// The host process of each of Android's processes (`dsa-process.exe`), which the kernel's
     /// process starts.
-    pub const PROCESS: &str = "Process host for Android";
+    pub const PROCESS: &str = "Process host for Android\u{2122}";
     /// Its name in every language, in [`super::languages::TAGS`]' order.
     pub const PROCESS_NAMES: [&str; COUNT] = [
         PROCESS,
@@ -168,7 +169,7 @@ pub mod names {
         "DSA bildirim alanı simgesi",
     ];
     /// The command line tool (`dsa.exe`).
-    pub const CLI: &str = "Desktop Subsystem for Android command line";
+    pub const CLI: &str = "Desktop Subsystem for Android\u{2122} command line";
     /// The app window host as installed (`dsa-app-window.exe`). Each app's copy carries the
     /// app's own name instead.
     pub const APP_WINDOW: &str = "DSA app window";
@@ -203,6 +204,9 @@ pub mod shell {
     /// The kind of file a split-APK bundle (`.xapk`, `.apks`, `.apkm`) is, as Explorer's Type
     /// column shows it.
     pub const APK_BUNDLE_FILE_TYPE: u16 = 111;
+    /// The description of the firewall's rules for Android apps, as Windows Defender Firewall
+    /// shows it.
+    pub const FIREWALL_RULE_DESCRIPTION: u16 = 112;
 
     /// Every string, as its ID and its words in every language, in
     /// [`super::languages::TAGS`]' order (English first).
@@ -377,6 +381,25 @@ pub mod shell {
                 "Gói APK tách",
                 "Bundel APK terpisah",
                 "Bölünmüş APK paketi",
+            ],
+        ),
+        (
+            FIREWALL_RULE_DESCRIPTION,
+            [
+                "Decides whether Android apps can receive connections from other devices on this kind of network. You can change this rule, and an update keeps your change.",
+                "Android 앱이 이 종류의 네트워크에 있는 다른 기기의 연결을 받을 수 있는지 정합니다. 이 규칙은 바꿀 수 있고, 업데이트해도 바꾼 내용이 유지됩니다.",
+                "Android アプリがこの種類のネットワーク上の他のデバイスからの接続を受けられるかどうかを決めます。この規則は変更でき、更新後も変更は保持されます。",
+                "决定 Android 应用能否接收来自此类网络中其他设备的连接。您可以更改此规则，更新后仍会保留您的更改。",
+                "決定 Android 應用程式能否接收來自此類網路中其他裝置的連線。您可以變更此規則，更新後仍會保留您的變更。",
+                "Decide si las aplicaciones de Android pueden recibir conexiones de otros dispositivos en este tipo de red. Puede cambiar esta regla y las actualizaciones conservan el cambio.",
+                "Détermine si les applications Android peuvent recevoir des connexions d'autres appareils sur ce type de réseau. Vous pouvez modifier cette règle, et les mises à jour conservent votre modification.",
+                "Legt fest, ob Android-Apps Verbindungen von anderen Geräten in dieser Art von Netzwerk annehmen können. Sie können diese Regel ändern, und Updates behalten Ihre Änderung bei.",
+                "Decide se os apps Android podem receber conexões de outros dispositivos neste tipo de rede. Você pode alterar esta regra, e as atualizações mantêm a alteração.",
+                "Определяет, могут ли приложения Android принимать подключения от других устройств в сети этого типа. Это правило можно изменить, и обновления сохранят изменение.",
+                "Decide se le app Android possono ricevere connessioni da altri dispositivi in questo tipo di rete. È possibile modificare questa regola e gli aggiornamenti mantengono la modifica.",
+                "Quyết định ứng dụng Android có thể nhận kết nối từ các thiết bị khác trên loại mạng này hay không. Bạn có thể thay đổi quy tắc này và bản cập nhật sẽ giữ nguyên thay đổi.",
+                "Menentukan apakah aplikasi Android dapat menerima koneksi dari perangkat lain di jenis jaringan ini. Anda dapat mengubah aturan ini, dan pembaruan mempertahankan perubahan Anda.",
+                "Android uygulamalarının bu tür ağdaki diğer cihazlardan bağlantı alıp alamayacağını belirler. Bu kuralı değiştirebilirsiniz; güncellemeler değişikliğinizi korur.",
             ],
         ),
     ];
@@ -1096,7 +1119,7 @@ mod tests {
     #[test]
     fn nfr5_the_renderer_process_names_itself_in_english_and_korean() {
         // Task Manager lists dsa-gfx.exe by these, beside the window manager.
-        assert_eq!(names::RENDERER, "Graphics renderer for Android");
+        assert_eq!(names::RENDERER, "Graphics renderer for Android\u{2122}");
         assert_eq!(names::RENDERER_NAMES[1], "Android용 그래픽 렌더러");
         assert_eq!(names::RENDERER_NAMES[0], names::RENDERER);
         let renderer = VersionStrings {
@@ -1115,11 +1138,11 @@ mod tests {
             .expect("an English version block");
         assert!(contains(
             &english.data,
-            &utf16("Graphics renderer for Android")
+            &utf16("Graphics renderer for Android\u{2122}")
         ));
         assert!(contains(
             &english.data,
-            &utf16("Desktop Subsystem for Android")
+            &utf16("Desktop Subsystem for Android\u{2122}")
         ));
         let korean = resources
             .iter()
@@ -1156,6 +1179,38 @@ mod tests {
             assert!(contains(&english.data, &utf16(name)));
             assert!(contains(&english.data, &utf16(program)));
             assert!(resources.iter().any(|r| r.kind == RT_GROUP_ICON));
+        }
+    }
+
+    #[test]
+    fn nfr6_english_program_names_reach_the_version_resource_with_the_trademark_sign() {
+        for (bin, name) in [
+            ("dsa-hostd", names::SERVICE),
+            ("dsa-gfx", names::RENDERER),
+            ("dsa-kernel", names::KERNEL),
+            ("dsa-process", names::PROCESS),
+            ("dsa", names::CLI),
+        ] {
+            let resources = program_resources(
+                &VersionStrings {
+                    description: name.into(),
+                    internal_name: bin.into(),
+                    ..strings()
+                },
+                None,
+                &[],
+            );
+            let file = res_file(&resources);
+            // The whole value as the linker takes it: UTF-16 up to its NUL, the sign being
+            // the one unit 0x2122, so no code page has had a say in it.
+            for value in [name, names::PRODUCT] {
+                assert!(value.contains("for Android\u{2122}"), "{value}");
+                assert!(
+                    contains(&file, &utf16(&format!("{value}\0"))),
+                    "{bin}: {value}"
+                );
+            }
+            assert!(contains(&file, &[b'd', 0, 0x22, 0x21]), "{bin}");
         }
     }
 

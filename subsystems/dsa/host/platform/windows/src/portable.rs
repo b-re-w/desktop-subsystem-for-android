@@ -209,7 +209,7 @@ pub fn prepare(layout: &PortableLayout, old_sid: Option<&str>, sid: &str) -> Res
 /// command line, which names the settings file in `configs`. The service restarts on them
 /// when it was running.
 fn repoint(layout: &PortableLayout) -> Result<(), String> {
-    let set = |name: &str, value: String| set_dsa_value(name, &value);
+    let set = |name: &str, value: String| crate::paths::write_dsa_value(name, &value);
     set("DataFolder", format!("{}\\", folder_text(&layout.configs)))?;
     set(
         "UserDataFolder",
@@ -236,38 +236,12 @@ fn repoint(layout: &PortableLayout) -> Result<(), String> {
     let was_running = scm::stop_and_wait(scm::SERVICE_NAME, Duration::from_secs(60))?;
     scm::register_or_update_service(
         scm::SERVICE_NAME,
-        "Desktop Subsystem for Android Service",
+        dsa_exe_resources::names::SERVICE,
         &binary,
         scm::StartType::Automatic,
     )?;
     if was_running {
         scm::WindowsServiceStarter::new(scm::SERVICE_NAME, Duration::from_secs(60)).start()?;
-    }
-    Ok(())
-}
-
-fn set_dsa_value(name: &str, value: &str) -> Result<(), String> {
-    use windows_sys::Win32::System::Registry::{RegSetKeyValueW, HKEY_LOCAL_MACHINE, REG_SZ};
-    let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-    let key = wide(r"SOFTWARE\thisisthepy\DSA");
-    let value_name = wide(name);
-    let data = wide(value);
-    // SAFETY: NUL-terminated names, and string data of the byte length given.
-    let status = unsafe {
-        RegSetKeyValueW(
-            HKEY_LOCAL_MACHINE,
-            key.as_ptr(),
-            value_name.as_ptr(),
-            REG_SZ,
-            data.as_ptr().cast(),
-            (data.len() * 2) as u32,
-        )
-    };
-    if status != 0 {
-        return Err(format!(
-            "the installation's {name} cannot be recorded: {}",
-            std::io::Error::from_raw_os_error(status as i32)
-        ));
     }
     Ok(())
 }
