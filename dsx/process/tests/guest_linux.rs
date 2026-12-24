@@ -1616,6 +1616,7 @@ const TIMED: [(&str, [u32; 2]); 8] = [
     ("a change of a page's rights, and back", [2_000, 500]),
     (PROCESSES[0], [200, 20]),
     ("a thread made, until it runs", [500, 50]),
+    // One of these is last: the processor time up to the program's end cannot be read for certain.
     (PROCESSES[1], [100, 10]),
     (PROCESSES[2], [100, 10]),
 ];
@@ -2128,9 +2129,9 @@ fn measure(shared: &Path, round: u32, busy: bool) {
         })
         .collect();
     assert_eq!(times.len(), TIMED.len() * 2);
-    let spent: Vec<Duration> = (spent.iter())
-        .map(|it| it.expect("a process was gone while it was measured"))
-        .map(|(kernel, guest)| kernel + guest)
+    // The program ends right after its last mark, so there may be no reading at that one.
+    let spent: Vec<Option<Duration>> = (spent.iter())
+        .map(|it| it.map(|(kernel, guest)| kernel + guest))
         .collect();
     assert_eq!(spent.len(), TIMED.len() + 1);
     let how = if busy { ", every processor busy" } else { "" };
@@ -2139,7 +2140,10 @@ fn measure(shared: &Path, round: u32, busy: bool) {
         let each = (times[which * 2 + 1] - times[which * 2]) / count;
         println!("measured, round {round}: {what}{how}: {each} ns");
         if !PROCESSES.contains(what) {
-            let each = (spent[which + 1] - spent[which]).as_nanos() / count;
+            let at = |mark: usize| {
+                spent[mark].unwrap_or_else(|| panic!("a process was gone at the mark {mark}"))
+            };
+            let each = (at(which + 1) - at(which)).as_nanos() / count;
             println!("measured, round {round}: {what}{how}, processor time: {each} ns");
         }
     }
