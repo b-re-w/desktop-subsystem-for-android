@@ -399,6 +399,61 @@ pub fn reachable(path: &str, wait: std::time::Duration) -> Result<(), String> {
     }
 }
 
+/// What `dsa files winfsp` says: whether WinFsp, which shows Android's files at [`LOCATION`], is
+/// installed, and where WinFsp's own package is beside DSA when it is not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WinFsp {
+    pub installed: bool,
+    /// WinFsp's official package, which the installer leaves beside DSA's programs.
+    pub package: Option<std::path::PathBuf>,
+}
+
+/// The name WinFsp's package has in DSA's program folder.
+pub const WINFSP_PACKAGE: &str = "winfsp.msi";
+
+/// Whether WinFsp is installed, and where its package is.
+#[cfg(windows)]
+pub fn winfsp() -> WinFsp {
+    let package = crate::portable::install_folder()
+        .map(|folder| folder.join(WINFSP_PACKAGE))
+        .filter(|path| path.is_file());
+    WinFsp {
+        installed: dsx_files::winfsp::installed(),
+        package,
+    }
+}
+
+/// Installs WinFsp from its package beside DSA, without its windows, and waits until it is
+/// done. It needs an administrator. The service shows Android's files as soon as it is
+/// installed, since Windows tells it so.
+#[cfg(windows)]
+pub fn install_winfsp() -> Result<(), String> {
+    let found = winfsp();
+    if found.installed {
+        return Ok(());
+    }
+    let package = found
+        .package
+        .ok_or("WinFsp's package is not beside DSA's programs; install DSA again with setup.exe")?;
+    let system = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+    let status = std::process::Command::new(system.join("System32").join("msiexec.exe"))
+        .arg("/i")
+        .arg(&package)
+        .args(["/qn", "/norestart"])
+        .status()
+        .map_err(|e| format!("msiexec cannot be started: {e}"))?;
+    // 3010: installed, and Windows asks for a restart, which WinFsp does not need to work.
+    match status.code() {
+        Some(0 | 3010) => Ok(()),
+        code => Err(format!(
+            "WinFsp's package {} did not install (msiexec ended with {code:?})",
+            package.display()
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -512,60 +567,5 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("cannot be opened"), "{error}");
-    }
-}
-
-/// What `dsa files winfsp` says: whether WinFsp, which shows Android's files at [`LOCATION`], is
-/// installed, and where WinFsp's own package is beside DSA when it is not.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WinFsp {
-    pub installed: bool,
-    /// WinFsp's official package, which the installer leaves beside DSA's programs.
-    pub package: Option<std::path::PathBuf>,
-}
-
-/// The name WinFsp's package has in DSA's program folder.
-pub const WINFSP_PACKAGE: &str = "winfsp.msi";
-
-/// Whether WinFsp is installed, and where its package is.
-#[cfg(windows)]
-pub fn winfsp() -> WinFsp {
-    let package = crate::portable::install_folder()
-        .map(|folder| folder.join(WINFSP_PACKAGE))
-        .filter(|path| path.is_file());
-    WinFsp {
-        installed: dsx_files::winfsp::installed(),
-        package,
-    }
-}
-
-/// Installs WinFsp from its package beside DSA, without its windows, and waits until it is
-/// done. It needs an administrator. The service shows Android's files as soon as it is
-/// installed, since Windows tells it so.
-#[cfg(windows)]
-pub fn install_winfsp() -> Result<(), String> {
-    let found = winfsp();
-    if found.installed {
-        return Ok(());
-    }
-    let package = found
-        .package
-        .ok_or("WinFsp's package is not beside DSA's programs; install DSA again with setup.exe")?;
-    let system = std::env::var_os("SystemRoot")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
-    let status = std::process::Command::new(system.join("System32").join("msiexec.exe"))
-        .arg("/i")
-        .arg(&package)
-        .args(["/qn", "/norestart"])
-        .status()
-        .map_err(|e| format!("msiexec cannot be started: {e}"))?;
-    // 3010: installed, and Windows asks for a restart, which WinFsp does not need to work.
-    match status.code() {
-        Some(0 | 3010) => Ok(()),
-        code => Err(format!(
-            "WinFsp's package {} did not install (msiexec ended with {code:?})",
-            package.display()
-        )),
     }
 }
