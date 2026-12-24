@@ -10,6 +10,8 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <thread>
 
 // The stream connects over AF_VSOCK, which a build machine may not have; the test hands it
 // one end of a socket pair instead.
@@ -62,9 +64,96 @@ static void pr3_a_closed_connection_is_a_failed_read() {
     EXPECT(stream.readFully(buffer, 4) == nullptr);
 }
 
+// Whether the socket itself still holds something, so a read would need the kernel for it.
+static bool socket_holds_bytes(int fd) {
+    char byte;
+    return recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT) == 1;
+}
+
+static bool reads(HvSocketStream& stream, const std::string& expected) {
+    std::string got(expected.size(), '\0');
+    return stream.readFully(&got[0], got.size()) != nullptr && got == expected;
+}
+
+static void nfr4_a_waiting_reply_comes_with_its_first_field() {
+    int pair[2];
+    EXPECT(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    HvSocketStream stream(64);
+    stream.fd_ = pair[0];
+
+    EXPECT(write(pair[1], "handle01rslt", 12) == 12);
+    EXPECT(reads(stream, "handle01"));
+    EXPECT(!socket_holds_bytes(pair[0]));
+    EXPECT(reads(stream, "rslt"));
+
+    // The next reply starts clean.
+    EXPECT(write(pair[1], "abcd", 4) == 4);
+    EXPECT(reads(stream, "abcd"));
+    close(pair[1]);
+}
+
+static void pr3_a_reply_split_anywhere_is_read_whole() {
+    const std::string reply = "handle01rslt" + std::string(400, 'x') + "tail";
+    for (size_t split = 0; split <= reply.size(); ++split) {
+        int pair[2];
+        EXPECT(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+        HvSocketStream stream(64);
+        stream.fd_ = pair[0];
+        EXPECT(write(pair[1], reply.data(), split) == static_cast<ssize_t>(split));
+        // The rest comes while the reader may already wait for it.
+        std::thread rest([&] {
+            const size_t left = reply.size() - split;
+            EXPECT(write(pair[1], reply.data() + split, left) == static_cast<ssize_t>(left));
+        });
+        EXPECT(reads(stream, "handle01"));
+        EXPECT(reads(stream, "rslt"));
+        EXPECT(reads(stream, std::string(400, 'x')));
+        EXPECT(reads(stream, "tail"));
+        rest.join();
+        close(pair[1]);
+    }
+}
+
+static void pr3_a_read_takes_what_was_kept_and_then_the_rest() {
+    int pair[2];
+    EXPECT(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    HvSocketStream stream(64);
+    stream.fd_ = pair[0];
+
+    EXPECT(write(pair[1], "abcdef", 6) == 6);
+    EXPECT(reads(stream, "abcd"));
+    EXPECT(write(pair[1], "ghijkl", 6) == 6);
+    EXPECT(reads(stream, "efgh"));
+
+    // A read of whatever is there gives what was kept, and does not wait for more.
+    unsigned char buffer[16] = {};
+    size_t size = sizeof(buffer);
+    EXPECT(stream.read(buffer, &size) == buffer);
+    EXPECT(size == 4 && std::memcmp(buffer, "ijkl", 4) == 0);
+    close(pair[1]);
+}
+
+static void pr3_what_came_before_the_connection_closed_is_still_read() {
+    int pair[2];
+    EXPECT(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    HvSocketStream stream(64);
+    stream.fd_ = pair[0];
+
+    EXPECT(write(pair[1], "abcdefghij", 10) == 10);
+    close(pair[1]);
+    EXPECT(reads(stream, "abcd"));
+    EXPECT(reads(stream, "efgh"));
+    // The last field was cut in the middle.
+    EXPECT(!reads(stream, "ijkl"));
+}
+
 int main() {
     pr3_reading_nothing_succeeds();
     pr3_a_closed_connection_is_a_failed_read();
+    nfr4_a_waiting_reply_comes_with_its_first_field();
+    pr3_a_reply_split_anywhere_is_read_whole();
+    pr3_a_read_takes_what_was_kept_and_then_the_rest();
+    pr3_what_came_before_the_connection_closed_is_still_read();
     std::printf("%s\n", failures == 0 ? "ok" : "FAILED");
     return failures == 0 ? 0 : 1;
 }
