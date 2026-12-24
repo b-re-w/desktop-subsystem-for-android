@@ -109,6 +109,26 @@ static void say_unhandled(struct pt_regs *regs, int signal, unsigned long addres
 	show_regs(regs);
 }
 
+/*
+ * Said whether or not a handler takes the signal: what a handler finds may be gone when it has the
+ * thread do the same again, and then this is all there is of it.
+ */
+void hosted_say_exception(struct pt_regs *regs, int signal, unsigned long exception,
+			  unsigned long about)
+{
+	static DEFINE_RATELIMIT_STATE(often, DEFAULT_RATELIMIT_INTERVAL, DEFAULT_RATELIMIT_BURST);
+	u8 code[16];
+
+	if (!__ratelimit(&often))
+		return;
+	pr_info("hosted: %s[%d] of %d gets signal %d for the processor's exception %lx about %lx%s\n",
+		current->comm, task_pid_nr(current), task_tgid_nr(current), signal, exception,
+		about, current->ptrace ? " while it is traced" : "");
+	show_regs(regs);
+	if (!copy_from_user(code, (void __user *)instruction_pointer(regs), sizeof(code)))
+		pr_info("hosted: the code it was at is %16ph\n", code);
+}
+
 static long carry_out(long number, const unsigned long *arguments)
 {
 	if (number == __NR_membarrier && hosted_host->passes)

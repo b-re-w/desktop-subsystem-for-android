@@ -183,6 +183,13 @@ void hosted_note_memory_fault(struct thread_struct *thread, unsigned long addres
 			      unsigned int access, bool present);
 /* An exception of the processor in the thread's code, which becomes a signal or a probe's. */
 void hosted_guest_fault(struct pt_regs *regs, const struct hosted_left *left);
+/*
+ * Says what the thread was at, and the code there, as it gets `signal` for an exception that code
+ * gives only when something is wrong with it, its registers or its memory: `exception` and `about`
+ * are the processor's words of it.
+ */
+void hosted_say_exception(struct pt_regs *regs, int signal, unsigned long exception,
+			  unsigned long about);
 
 #define INIT_THREAD	{ }
 
