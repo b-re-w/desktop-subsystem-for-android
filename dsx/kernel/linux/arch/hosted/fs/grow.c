@@ -10,13 +10,39 @@
 #define pr_fmt(fmt) "hosted_data: " fmt
 
 #include <linux/blkdev.h>
+#include <linux/buffer_head.h>
 #include <linux/fs.h>
+#include <linux/pagemap.h>
+#include <linux/swap.h>
 
 #include <../fs/ext4/ext4.h>
 #include <../fs/ext4/ext4_extents.h>
 #include <../fs/ext4/ext4_jbd2.h>
 
 #include "grow.h"
+
+/*
+ * Lets go of what the disk's cache got of the groups from `first` on, which were just added. An ext4
+ * with checksums reads both bitmaps of each new group to sum them, and each copy of its descriptors
+ * is made there too: some 9 MiB for 144 GiB, and nobody uses them until something is written in
+ * those groups. Without this they stay until the kernel has no memory left. What is in use, or
+ * is written to meanwhile, stays. The journal was written out before, so the rest is on the disk.
+ */
+static void let_go(struct super_block *sb, ext4_group_t first)
+{
+	struct address_space *mapping = sb->s_bdev->bd_mapping;
+	loff_t start = ext4_group_first_block_no(sb, first) << sb->s_blocksize_bits;
+	unsigned long gone;
+
+	/* The journal writes buffers and leaves their pages marked dirty, which would keep them. */
+	if (filemap_write_and_wait_range(mapping, start, LLONG_MAX))
+		return;
+	invalidate_bh_lrus();
+	lru_add_drain_all();
+	gone = invalidate_mapping_pages(mapping, DIV_ROUND_UP(start, PAGE_SIZE), -1);
+	pr_info("the ext4 grew by %u groups: %lu pages about them left the cache, %lu of its disk stay\n",
+		EXT4_SB(sb)->s_groups_count - first, gone, mapping->nrpages);
+}
 
 int hosted_ext4_grow(struct super_block *sb, u64 bytes, bool full)
 {
@@ -48,6 +74,8 @@ int hosted_ext4_grow(struct super_block *sb, u64 bytes, bool full)
 		error = error ?: second;
 	}
 	sb_end_write(sb);
+	if (groups < sbi->s_groups_count)
+		let_go(sb, groups);
 	if (!error && groups < sbi->s_groups_count && ext4_has_group_desc_csum(sb) &&
 	    test_opt(sb, INIT_INODE_TABLE))
 		error = ext4_register_li_request(sb, groups);
