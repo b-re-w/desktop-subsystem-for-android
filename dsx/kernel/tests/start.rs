@@ -524,8 +524,12 @@ fn nfr5_who_follows_the_programs_end_hears_of_it_after_the_kernels_process_told_
     const NAME: &str =
         "nfr5_who_follows_the_programs_end_hears_of_it_after_the_kernels_process_told_where";
     const HEARD: &str = "who follows the end heard of it";
+    fn fall() {
+        // SAFETY: the process is to end by it.
+        unsafe { std::arch::asm!("ud2") };
+    }
     let _alone = alone();
-    if std::env::var_os(CHILD).is_some() {
+    if let Ok(whose) = std::env::var(CHILD) {
         #[cfg(target_os = "linux")]
         dsx_kernel::fault::others_go_to(|_| eprintln!("{HEARD}"));
         #[cfg(windows)]
@@ -540,23 +544,22 @@ fn nfr5_who_follows_the_programs_end_hears_of_it_after_the_kernels_process_told_
             // SAFETY: the function lives as long as the program.
             unsafe { SetUnhandledExceptionFilter(Some(hears)) };
         }
-        let mut output = |_: &[u8]| {
-            // A thread of the host's own.
-            let fell = std::thread::spawn(|| {
-                // SAFETY: the process is to end by it.
-                unsafe { std::arch::asm!("ud2") };
-            });
-            let _ = fell.join();
+        let mut output = |_: &[u8]| match whose.as_str() {
+            // The kernel called this.
+            "kernel" => fall(),
+            _ => std::thread::spawn(fall).join().unwrap(),
         };
         let _ = run(&sample(), &options(), &mut output);
         return;
     }
-    let (status, said) = ended_alone(NAME, CHILD, "1");
-    let told = said.find("the kernel's process cannot go on: ");
-    let heard = said.find(HEARD);
-    assert!(told.is_some() && told < heard, "{said}");
-    assert_eq!(said.matches(HEARD).count(), 1, "{said}");
-    assert!(!status.success(), "{status}: {said}");
+    for whose in ["kernel", "host"] {
+        let (status, said) = ended_alone(NAME, CHILD, whose);
+        let told = said.find("the kernel's process cannot go on: ");
+        let heard = said.find(HEARD);
+        assert!(told.is_some() && told < heard, "{whose}: {said}");
+        assert_eq!(said.matches(HEARD).count(), 1, "{whose}: {said}");
+        assert!(!status.success(), "{whose}: {status}: {said}");
+    }
 }
 
 /// The kernel's process cannot go on after a fault of the host's own code in it, and says what it
