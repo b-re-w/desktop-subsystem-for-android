@@ -137,10 +137,15 @@ static struct own *thread_pointer(void)
 #define PTRACE_SP 19
 #define PTRACE_POINTER 21
 
-static word frame_bad(const word *frame, word seed)
+/* The registers of a seed in that frame: where each is, and what it has beside the seed. */
+#define FRAME_KEPT 6
+static word frame_place(word which)
 {
-	return (frame[11] ^ (seed + 1)) | (frame[10] ^ (seed + 2)) | (frame[4] ^ (seed + 3)) |
-	       (frame[5] ^ (seed + 4)) | (frame[6] ^ (seed + 5)) | (frame[7] ^ (seed + 6));
+	return which < 1 ? 11 : which < 2 ? 10 : which + 2;
+}
+static word frame_more(word which)
+{
+	return which + 1;
 }
 
 #define WITH_REGISTERS(name, how)						\
@@ -276,14 +281,15 @@ static struct own *thread_pointer(void)
 #define TOUCH_LENGTH 4
 #define PTRACE_SP 31
 
-static word frame_bad(const word *frame, word seed)
+/* The registers of a seed in that frame: where each is, and what it has beside the seed. */
+#define FRAME_KEPT 24
+static word frame_place(word which)
 {
-	word at, bad = 0;
-
-	for (at = 6; at <= 30; at++)
-		if (at != 8)
-			bad |= frame[at] ^ (seed + at);
-	return bad;
+	return which < 2 ? which + 6 : which + 7;
+}
+static word frame_more(word which)
+{
+	return frame_place(which);
 }
 
 #define EACH "	.irp r,6,7,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30\n"
@@ -410,10 +416,9 @@ static char small_stacks[MANY][SMALL_STACK] __attribute__((aligned(PAGE)));
 static long many_numbers[MANY];
 static half read_all;
 
-/* One line, in one write: the text and two numbers. */
-static __attribute__((noreturn)) void wrong(const char *what, word one, word two)
+/* One line, in one write: the text and `count` numbers, four at most. */
+static void say(const char *what, const word *numbers_of, word count)
 {
-	const word numbers_of[2] = { one, two };
 	char line[256];
 	word at = 0, part;
 	const char *from;
@@ -421,15 +426,22 @@ static __attribute__((noreturn)) void wrong(const char *what, word one, word two
 
 	for (from = "traced: "; *from; from++)
 		line[at++] = *from;
-	for (from = what; *from && at < 200; from++)
+	for (from = what; *from && at < 180; from++)
 		line[at++] = *from;
-	for (part = 0; part < 2; part++) {
+	for (part = 0; part < count; part++) {
 		line[at++] = ' ';
 		for (digit = 60; digit >= 0; digit -= 4)
 			line[at++] = "0123456789abcdef"[numbers_of[part] >> digit & 15];
 	}
 	line[at++] = '\n';
 	call(WRITE, 1, (long)line, (long)at, 0);
+}
+
+static __attribute__((noreturn)) void wrong(const char *what, word one, word two)
+{
+	const word both[2] = { one, two };
+
+	say(what, both, 2);
 	for (;;)
 		call(EXIT_ALL, 1, 0, 0, 0);
 }
@@ -439,6 +451,32 @@ static long must(long result, const char *what)
 	if (result < 0 && result >= -4095)
 		wrong(what, (word)-result, 0);
 	return result;
+}
+
+/*
+ * The bits in which the frame's registers are not those of `seed`. It says each that is not, and
+ * what the frame has there after another call: a frame that reads as something else for a moment is
+ * right then, and one that was written wrong, or not at all, is not.
+ */
+static word frame_bad(volatile const word *frame, word seed)
+{
+	word found[FRAME_KEPT], at, bad = 0;
+
+	for (at = 0; at < FRAME_KEPT; at++) {
+		found[at] = frame[frame_place(at)];
+		bad |= found[at] ^ (seed + frame_more(at));
+	}
+	if (!bad)
+		return 0;
+	call(NUMBER, 0, 0, 0, 0);
+	for (at = 0; at < FRAME_KEPT; at++) {
+		word right = seed + frame_more(at), place = frame_place(at);
+		const word of[4] = { place, right, found[at], frame[place] };
+
+		if (found[at] != right)
+			say("in a frame, place, what is right, found, found again:", of, 4);
+	}
+	return bad;
 }
 
 static void on_fault(int signal, char *info, char *context)
@@ -452,8 +490,22 @@ static void on_fault(int signal, char *info, char *context)
 	/* The process's first thread has no pointer of its own, and touches nothing. */
 	if (own < owns || own >= owns + THREADS || !own->touching)
 		wrong("a thread touched, at address and code:", address, frame[FRAME_PC]);
-	if (address || *(int *)(info + 8) != NOT_THERE)
-		wrong("a touch of address 0 came as another:", address, *(int *)(info + 8));
+	if (address || *(int *)(info + 8) != NOT_THERE) {
+		const word was[4] = { *(int *)info, *(int *)(info + 8), address,
+				      frame[FRAME_PC] };
+
+		say("a signal's number, code and address, and the pc in its frame:", was, 4);
+		call(NUMBER, 0, 0, 0, 0);
+		{
+			const word now[4] = { *(volatile int *)info, *(volatile int *)(info + 8),
+					      *(volatile word *)(info + 16),
+					      *(volatile word *)&frame[FRAME_PC] };
+
+			say("the same again:", now, 4);
+		}
+		(void)frame_bad(frame, own->seed);
+		wrong("a touch of address 0 came as another:", address, was[1]);
+	}
 	bad = frame_bad(frame, own->seed);
 	if (bad)
 		wrong("a handler's frame has other registers, thread and bits:", own - owns, bad);
