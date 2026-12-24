@@ -83,6 +83,8 @@ pub mod guest;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 pub mod guests;
+#[cfg(any(windows, test))]
+mod held;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod hypervisor;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

@@ -406,13 +406,15 @@ fn inside(
     Ok(ended)
 }
 
-/// How long the service's question waits for the kernel to say which processes the guest has: one
-/// that runs says it at once.
+/// How long the service's question waits for the kernel to say which processes the guest has, and
+/// for these to say which pages of files they hold: those that run say it at once.
 const CENSUS_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// What the guest's memory is now, each page once: what the kernel's memory takes of the host's,
 /// what the kernel uses it for, and what each guest process on this host runs.
-fn kernel_memory(guests: &crate::guests::Guests) -> dsx_protocol::host_api::types::KernelMemory {
+fn kernel_memory(
+    guests: &'static crate::guests::Guests,
+) -> dsx_protocol::host_api::types::KernelMemory {
     use dsx_protocol::host_api::types::{GuestProcess, KernelMemory, KernelMemoryUse};
     let told = dsx_kernel::start::census(CENSUS_WAIT).unwrap_or_default();
     let hosts = guests.host_ids();
@@ -432,7 +434,9 @@ fn kernel_memory(guests: &crate::guests::Guests) -> dsx_protocol::host_api::type
             lent_kb: has.lent,
             free_kb: has.free,
         }),
-        files_in_place_kb: told.figures.map_or(0, |has| has.files_in_place),
+        // Where nobody says which pages the processes hold, those their tables have.
+        files_in_place_kb: (guests.files_held(CENSUS_WAIT).map(|bytes| bytes >> 10))
+            .unwrap_or_else(|| told.figures.map_or(0, |has| has.files_in_place)),
         processes: (told.processes.into_iter())
             .filter_map(|process| {
                 Some(GuestProcess {

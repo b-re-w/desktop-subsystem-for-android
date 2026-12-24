@@ -16,8 +16,9 @@ use crate::priority::Ahead;
 use crate::registers;
 use crate::socket::HostSocket;
 use crate::Start;
-use crate::{names, proxy};
+use crate::{held, names, proxy};
 use dsx_kernel::spaces::WORD_LOAD;
+use dsx_memory::file::Held;
 use dsx_memory::{AddressSpace, Changes, Pool, VIEW};
 use dsx_syscall::{Channel, Compartment, Reply, Request, Stops, SyscallTrap};
 use spent::{clock, Applying, Asked, Spent, Timed};
@@ -32,7 +33,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// its own stack is small and does not grow with the guest's. The threads that sleep on the
 /// line of stops and on the control channel have the same: they reach the compartment too, and
 /// the one who reaches a compartment that rests makes it again. Of 736 threads of a running
-/// Android none had used more than 56 KiB. What a thread does not use is address space and no memory.
+/// Android none had used more than 56 KiB. What a thread does not use is address space and no
+/// memory.
 const HOST_STACK: usize = 256 << 10;
 
 /// How long all threads of the process wait before it gives up its compartment, a few MiB of
@@ -293,6 +295,20 @@ impl Process {
         }
     }
 
+    /// The pages of files that the process holds.
+    fn held_files(&self) -> Vec<Held> {
+        let mut held = Vec::new();
+        let mut done = None;
+        loop {
+            // Whoever applies changes waits for a few views at most.
+            let memory = self.memory.lock().unwrap_or_else(|held| held.into_inner());
+            done = memory.0.held_files(done, &mut held);
+            if done.is_none() {
+                return held;
+            }
+        }
+    }
+
     /// Has the process hold no pages of the files it only reads, for as long as its compartment
     /// rests and `channel`, whose thread this is, has no answer.
     fn rest_files(&self, channel: &Channel) {
@@ -478,6 +494,10 @@ fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
                 proxy::answer(pipe);
                 Ok(())
             }
+            Some(Reply::Files(pipe)) => {
+                tell_files(starts, pipe);
+                Ok(())
+            }
             Some(other) => Err(format!("the kernel asked the control for {other:?}").into()),
             // The kernel's process is gone: there is nothing this process can do alone.
             None => std::process::exit(FAILED),
@@ -487,6 +507,19 @@ fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
             std::process::exit(FAILED)
         }
     }
+}
+
+/// Says over `pipe` which pages of files the process holds, on a thread that ends with it: the
+/// kernel may want the control's meanwhile. The kernel's side sees the end at once when there is
+/// no such thread.
+fn tell_files(process: &Arc<Process>, pipe: usize) {
+    // SAFETY: the kernel's process gave this process the handle, for this alone.
+    let mut pipe = unsafe { names::open(pipe) };
+    let process = process.clone();
+    let _ = std::thread::Builder::new()
+        .name("files".into())
+        .stack_size(HOST_STACK)
+        .spawn(move || held::tell(&process.held_files(), &mut pipe));
 }
 
 /// Starts the guest thread whose channel the kernel's process made these handles of.
@@ -676,6 +709,7 @@ fn thread(
             Reply::Spawn(_) => return Err("the kernel asked a thread to start another".into()),
             Reply::Names(_) => return Err("the kernel asked a thread for names".into()),
             Reply::Proxy(_) => return Err("the kernel asked a thread for a way".into()),
+            Reply::Files(_) => return Err("the kernel asked a thread what it holds".into()),
             Reply::Release(_) => return Err("the kernel asked a thread to let go of pages".into()),
             // Only a host whose kernel is Linux runs a guest's code with no compartment, where the
             // host's kernel carries out calls and holds descriptors of the guest's.

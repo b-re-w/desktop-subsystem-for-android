@@ -22,6 +22,8 @@
 //! the same.
 
 use super::{Attach, Change, Memory, Run, Runs, Source};
+#[cfg(windows)]
+use crate::file::Held;
 use crate::file::View;
 use crate::own::Own;
 use crate::refusal::is_refusal;
@@ -52,10 +54,10 @@ fn parts(file: u32, run: Run) -> impl Iterator<Item = (ViewKey, u64, u64)> {
     })
 }
 
-/// How far [`AddressSpace::rest_files`] came.
+/// How far [`AddressSpace::rest_files`] or [`AddressSpace::held_files`] came.
 #[cfg(windows)]
 #[derive(Debug, Clone, Copy)]
-pub struct RestedTo(ViewKey);
+pub struct FilesTo(ViewKey);
 
 /// The memory of the view that `key` names.
 fn shown(view: &View, key: ViewKey) -> Memory {
@@ -314,20 +316,43 @@ impl AddressSpace {
     /// A few at a time, since a view takes about 15 us and whoever applies changes waits. What a
     /// process wrote stays held: the host would write it to its disk sooner.
     #[cfg(windows)]
-    pub fn rest_files(&self, done: Option<RestedTo>) -> Option<RestedTo> {
-        const FEW: usize = 16;
-        let after = match done {
-            Some(RestedTo(key)) => Bound::Excluded(key),
-            None => Bound::Unbounded,
-        };
+    pub fn rest_files(&self, done: Option<FilesTo>) -> Option<FilesTo> {
         let mut last = None;
-        for (&key, (view, _)) in self.views.range((after, Bound::Unbounded)).take(FEW) {
+        for (key, view) in self.next_views(done) {
             if !key.2 {
                 view.rest();
             }
-            last = Some(RestedTo(key));
+            last = Some(FilesTo(key));
         }
         last
+    }
+
+    /// Adds to `held` the pages the process holds of the next few views of files, those after
+    /// `done`, and says how far it came. `None` once there are no more.
+    #[cfg(windows)]
+    pub fn held_files(&self, done: Option<FilesTo>, held: &mut Vec<Held>) -> Option<FilesTo> {
+        let few: Vec<(ViewKey, &View)> = self.next_views(done).collect();
+        let bases: Vec<*const u8> = (few.iter())
+            .map(|(_, view)| view.base().cast_const())
+            .collect();
+        for (&((file, at, _), _), pages) in few.iter().zip(crate::held::held(&bases)) {
+            if pages != 0 {
+                held.push(Held { file, at, pages });
+            }
+        }
+        few.last().map(|&(key, _)| FilesTo(key))
+    }
+
+    /// The next few views of files after `done`.
+    #[cfg(windows)]
+    fn next_views(&self, done: Option<FilesTo>) -> impl Iterator<Item = (ViewKey, &View)> {
+        let after = match done {
+            Some(FilesTo(key)) => Bound::Excluded(key),
+            None => Bound::Unbounded,
+        };
+        (self.views.range((after, Bound::Unbounded)))
+            .take(crate::held::FEW)
+            .map(|(&key, (view, _))| (key, view))
     }
 
     /// Applies the kernel's changes, in order, to the compartment `to`.

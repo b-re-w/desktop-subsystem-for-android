@@ -4820,10 +4820,10 @@ pub fn describe_settings(report: &SettingsReport) -> String {
 /// neighbour and the guest reported again.
 ///
 /// `breakdown` is what the memory page shows: `total_kb` is `private_kb` (what each process has
-/// alone, Task Manager's "Memory" column) and `shared_kb` (what processes share, each page once,
-/// null when it could not be counted) together. Beside it are `files_kb`, files this computer
-/// drops when it needs the room, and `free_kb`, what the kernel holds of `shared_kb` and does not
-/// use. `parts` has them by app, service, use and program, and adds up to the total. Each row has
+/// alone, Task Manager's "Memory" column), `shared_kb` (what processes share, each page once,
+/// null when it could not be counted) and `files_kb` (the pages of Android's files that its
+/// processes hold, each once) together. `free_kb` is what the kernel holds of `shared_kb` and does
+/// not use. `parts` has them by app, service, use and program, and adds up to the total. Each row has
 /// the word its description goes by (`about`), its `title` and `text` in English, and for an app
 /// its `package_name` and whether it is in `front`, in the `background` or `cached`.
 ///

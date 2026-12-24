@@ -2658,7 +2658,7 @@ pub struct MemoryPartUse {
 /// The memory of the caller's Android and all of DSA's programs on the host, each page once.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct MemoryBreakdown {
-    /// private_kb and shared_kb together, and the parts together.
+    /// private_kb, shared_kb and files_kb together, and the parts together.
     #[prost(uint64, tag = "1")]
     pub total_kb: u64,
     /// What each process has alone, over all the parts: what the host's own task list shows.
@@ -2668,8 +2668,8 @@ pub struct MemoryBreakdown {
     /// nobody could count it: the total is then without it.
     #[prost(uint64, optional, tag = "3")]
     pub shared_kb: ::core::option::Option<u64>,
-    /// The pages of files beside the total: the host drops them when something else needs the
-    /// room, and reads them again.
+    /// The pages of Android's files that its processes hold, each once: the host drops them when
+    /// something else needs the room, and reads them again.
     #[prost(uint64, tag = "4")]
     pub files_kb: u64,
     /// Of shared_kb, what the kernel holds and does not use.

@@ -604,6 +604,25 @@ fn nfr1_a_process_that_rests_holds_no_page_of_a_file_it_only_reads() {
     assert!(same());
     assert!(pages.iter().all(|&page| holds(page)));
 
+    let held = || {
+        let (mut held, mut done) = (Vec::new(), None);
+        loop {
+            done = space.held_files(done, &mut held);
+            if done.is_none() {
+                return held;
+            }
+        }
+    };
+    let all = held();
+    assert_eq!(
+        all.len() as u64,
+        VIEWS + 1,
+        "each view, and the one written"
+    );
+    assert!((all.iter())
+        .filter(|one| one.file == read.handle())
+        .all(|one| one.pages == u16::MAX && one.at % VIEW == 0));
+
     let mut done = None;
     let mut steps = 0;
     loop {
@@ -615,6 +634,8 @@ fn nfr1_a_process_that_rests_holds_no_page_of_a_file_it_only_reads() {
     }
     assert!(steps > 1, "a step is not all of them");
     assert_eq!(pages.iter().filter(|&&page| holds(page)).count(), 0);
+    let left: Vec<u32> = held().iter().map(|one| one.file).collect();
+    assert_eq!(left, [written.handle()]);
     assert!(holds(own), "a written page is not sent to the disk for it");
     assert!(same());
 

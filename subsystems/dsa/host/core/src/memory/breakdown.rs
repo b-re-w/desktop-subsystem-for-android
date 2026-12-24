@@ -1,11 +1,11 @@
 //! The memory of a user's Android by what it is: apps by their names, Android's own services,
 //! its kernel by what the kernel uses its memory for, and DSA's programs on the host.
 //!
-//! The total is what each process has alone and, once, what processes share. The host says the
-//! first of each process: on Windows its private working set, the column Task Manager shows.
-//! The second is the kernel's memory. Its process makes it as memory the host shares between
-//! processes, so it is in no process's private memory, also where the kernel alone uses it, and
-//! the kernel's process says how much of it takes room of the host's
+//! The total is what each process has alone and, each page once, what processes share and the pages
+//! of files they hold. The host says the first of each process: on Windows its private working
+//! set, the column Task Manager shows. The second is the kernel's memory. Its process makes it as
+//! memory the host shares between processes, so it is in no process's private memory, also where
+//! the kernel alone uses it, and the kernel's process says how much of it takes room of the host's
 //! ([`KernelMemory`]). Where the host says itself which process shows which memory
 //! (macOS), it counts what they share instead ([`Shared`]).
 //!
@@ -15,11 +15,14 @@
 //! high too by what the host moved from the RAM to its paging file, and too low by memory that only
 //! programs of the host share with each other and by the graphics driver's own.
 //!
-//! In neither number is program code: the pages of DSA's programs, of their libraries and of
-//! the host's, which every process that runs them shares with the host's cache of those files.
-//! They are files the host has anyway or drops, and no process alone keeps them. The pages of
-//! the guest's files that are on the host's disks are the same, and stand beside the total
-//! (`files_kb`).
+//! The third (`files_kb`) is the pages of Android's files on the host's disks that its processes
+//! hold. They are the host's cache of those files, which it can drop without writing them, but a
+//! page that a process holds is in use to the host like any other, so the total has it. What the
+//! host's cache keeps of them that no process holds is free to the host, and is in no number. Where
+//! nobody can say which pages the processes hold, the number is the pages their tables have.
+//!
+//! In no number is the code of DSA's own programs, of their libraries and of the host's, which
+//! every process that runs them shares with the host's cache of those files.
 
 use std::collections::BTreeMap;
 
@@ -44,7 +47,7 @@ pub struct Measured {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Shared {
     pub kb: u64,
-    /// Clean pages of files, which are beside the total.
+    /// Clean pages of files.
     pub files_kb: u64,
 }
 
@@ -474,6 +477,14 @@ pub fn breakdown(measured: &Measured, apps: &[AppName]) -> MemoryBreakdown {
     if !of_kernel.pids.is_empty() {
         kernels.push(of_kernel);
     }
+    let files_kb = (measured.shared.map(|shared| shared.files_kb))
+        .unwrap_or_else(|| kernel.map_or(0, |kernel| kernel.files_in_place_kb));
+    if files_kb > 0 {
+        of_system.push(MemoryRow {
+            size_kb: files_kb,
+            ..described("file_pages")
+        });
+    }
     let parts = [
         (MemoryPart::Apps, of_apps),
         (MemoryPart::System, of_system),
@@ -481,11 +492,10 @@ pub fn breakdown(measured: &Measured, apps: &[AppName]) -> MemoryBreakdown {
         (MemoryPart::Programs, programs.into_values().collect()),
     ];
     MemoryBreakdown {
-        total_kb: private_kb + shared_kb.unwrap_or(0),
+        total_kb: private_kb + shared_kb.unwrap_or(0) + files_kb,
         private_kb,
         shared_kb,
-        files_kb: (measured.shared.map(|shared| shared.files_kb))
-            .unwrap_or_else(|| kernel.map_or(0, |kernel| kernel.files_in_place_kb)),
+        files_kb,
         free_kb,
         parts: (parts.into_iter())
             .filter(|(_, rows)| !rows.is_empty())
@@ -558,7 +568,7 @@ pub fn report(memory: &MemoryBreakdown) -> String {
     });
     if memory.files_kb > 0 {
         text.push_str(&format!(
-            "  {} MiB of files beside it, which this computer drops when it needs the room\n",
+            "  + {} MiB of files that Android's programs hold, counted once\n",
             mib(memory.files_kb)
         ));
     }

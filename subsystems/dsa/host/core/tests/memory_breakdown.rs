@@ -98,7 +98,8 @@ fn nfr1_two_processes_that_map_the_same_pages_add_them_once() {
         }),
     };
     let memory = breakdown(&measured, &[]);
-    assert_eq!(memory.total_kb, 80 * MIB);
+    // The pages of files that the processes hold are memory in use too.
+    assert_eq!(memory.total_kb, (80 + 5) * MIB);
     assert_eq!(memory.files_kb, 5 * MIB);
 }
 
@@ -146,7 +147,11 @@ fn nfr1_the_parts_add_up_to_the_total_and_are_sorted_by_size() {
         memory.private_kb,
         (38 + 60 + 25 + 90 + 12 + 40 + 10 + 6) * MIB
     );
-    assert_eq!(memory.total_kb, memory.private_kb + 500 * MIB);
+    assert_eq!(memory.total_kb, memory.private_kb + (500 + 70) * MIB);
+    let files = (rows(&memory, MemoryPart::System).iter())
+        .find(|row| row.about == "file_pages")
+        .map(|row| row.size_kb);
+    assert_eq!(files, Some(70 * MIB), "a row says what the files take");
     assert_eq!((memory.free_kb, memory.files_kb), (25 * MIB, 70 * MIB));
     let parts: u64 = memory.parts.iter().map(|part| part.size_kb).sum();
     assert_eq!(parts, memory.total_kb);

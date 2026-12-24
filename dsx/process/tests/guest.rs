@@ -6,7 +6,7 @@
 //! running.
 #![cfg(all(windows, target_arch = "x86_64"))]
 
-use dsx_memory::{Access, Change, Pool, PAGE};
+use dsx_memory::{Access, Change, FileMemory, Pool, PAGE};
 use dsx_process::kernel::{Ends, Guest};
 use dsx_syscall::x86_64::{FRAME_FS_BASE, FRAME_RFLAGS, FRAME_RIP};
 use dsx_syscall::{Call, Compartment, Frame, Reply, Request};
@@ -474,6 +474,39 @@ fn fr28_a_guest_process_answers_names_with_the_resolver_of_the_host() {
     // The process runs on as ever.
     guest.channel.reply(Reply::Exit(3));
     assert_eq!(guest.wait().unwrap().code(), Some(3));
+}
+
+/// The process says which pages of a file it holds, by its own name for the file, and holds none of
+/// one it was only given.
+#[test]
+fn nfr1_a_guest_process_says_which_pages_of_files_it_holds() {
+    if !hypervisor() {
+        return;
+    }
+    let path = std::env::temp_dir().join(format!("dsx-guest-held-{}", std::process::id()));
+    std::fs::write(&path, vec![5; 32 * PAGE as usize]).unwrap();
+    let on_disk = std::fs::File::open(&path).unwrap();
+    let files = [0, 1].map(|_| FileMemory::of(&on_disk, false).unwrap());
+    let (guest, _second, _pool) = two_threads();
+    assert_eq!(guest.files_held().unwrap(), []);
+    let theirs = (files.each_ref()).map(|file| guest.give_file(file.handle()).unwrap());
+    assert!(guest.changes.push(Change::MapFile {
+        guest: 0x80_0000,
+        pages: 16,
+        file: theirs[0],
+        at: 16 * PAGE,
+        access: Access::READ,
+    }));
+    assert!(guest.settle());
+    let held = guest.files_held().unwrap();
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!((held[0].file, held[0].at), (theirs[0], 16 * PAGE));
+    assert_ne!(held[0].pages, 0);
+    // The process runs on as ever.
+    guest.channel.reply(Reply::Exit(3));
+    assert_eq!(guest.wait().unwrap().code(), Some(3));
+    drop((files, on_disk));
+    let _ = std::fs::remove_file(path);
 }
 
 #[test]

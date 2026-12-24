@@ -338,6 +338,10 @@ fn nfr1_a_files_page_that_was_read_is_let_go_of_and_stays_shown() {
             flags & 1 != 0
         });
         assert_eq!(held.collect::<Vec<_>>(), [0, 31]);
+        let told: Vec<_> = (pool.held_files().iter())
+            .map(|one| (one.file == file.handle(), one.at, one.pages))
+            .collect();
+        assert_eq!(told, [(true, 0, 1), (true, VIEW, 0x8000)]);
     }
     for page in 0..32 {
         assert_eq!(peek(&pool, LEN + page * PAGE), page as u8);

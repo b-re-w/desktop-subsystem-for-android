@@ -207,6 +207,11 @@ pub enum Reply {
     /// of the process, which is to close it. Sent on the process's control channel only, which then
     /// says [`Request::Spawned`] again at once.
     Proxy(usize),
+    /// Say over this pipe, one end of it as a handle of the process, which is to close it, which
+    /// pages of files the process holds. Sent on the process's control channel only, which then
+    /// says [`Request::Spawned`] again at once, and only where the kernel's process cannot learn it
+    /// from the host.
+    Files(usize),
     /// Do an atomic operation on the 4 bytes at `address` of the process, in its memory, and say
     /// [`Request::Word`]: a futex's operation (`op` 0 to 4: set, add, or, and not, exclusive or,
     /// with `operand`), or with `op` 16 a compare and exchange that writes `operand` where the
@@ -339,6 +344,7 @@ const RELEASE: u32 = 21;
 const SET_DEBUG_PAIRS: u32 = 22;
 const SET_KEYS: u32 = 23;
 const WAIT: u32 = 24;
+const FILES: u32 = 25;
 
 const IDLE: u32 = 0;
 const CALLED: u32 = 1;
@@ -573,6 +579,7 @@ impl Channel {
                 datagrams: self.word(1) != 0,
             }),
             PROXY => Reply::Proxy(self.word(0) as usize),
+            FILES => Reply::Files(self.word(0) as usize),
             RELEASE => Reply::Release(self.word(0)),
             SET_DEBUG => Reply::SetDebug(std::array::from_fn(|index| self.word(index))),
             SET_DEBUG_PAIRS => Reply::SetDebugPairs(std::array::from_fn(|index| self.word(index))),
@@ -725,6 +732,7 @@ impl Channel {
                 self.put(NAMES, &[names.pipe as u64, names.datagrams as u64]);
             }
             Reply::Proxy(pipe) => self.put(PROXY, &[*pipe as u64]),
+            Reply::Files(pipe) => self.put(FILES, &[*pipe as u64]),
             Reply::SetDebug(registers) => self.put(SET_DEBUG, &registers[..]),
             Reply::SetDebugPairs(registers) => self.put(SET_DEBUG_PAIRS, &registers[..]),
             Reply::SetKeys { keys, enabled } => {

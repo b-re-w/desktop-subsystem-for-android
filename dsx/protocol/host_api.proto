@@ -2435,15 +2435,15 @@ message MemoryPartUse {
 
 // The memory of the caller's Android and all of DSA's programs on the host, each page once.
 message MemoryBreakdown {
-  // private_kb and shared_kb together, and the parts together.
+  // private_kb, shared_kb and files_kb together, and the parts together.
   uint64 total_kb = 1;
   // What each process has alone, over all the parts: what the host's own task list shows.
   uint64 private_kb = 2;
   // What processes share, each page once, which the host's task list leaves out. Unset when
   // nobody could count it: the total is then without it.
   optional uint64 shared_kb = 3;
-  // The pages of files beside the total: the host drops them when something else needs the
-  // room, and reads them again.
+  // The pages of Android's files that its processes hold, each once: the host drops them when
+  // something else needs the room, and reads them again.
   uint64 files_kb = 4;
   // Of shared_kb, what the kernel holds and does not use.
   uint64 free_kb = 5;

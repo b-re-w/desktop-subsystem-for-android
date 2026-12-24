@@ -2419,21 +2419,22 @@ fn nfr1_dsa_memory_json_has_the_total_its_parts_and_the_balloon() {
     let breakdown = &json["breakdown"];
     assert_eq!(breakdown["private_kb"], (38 + 9) * MIB);
     assert_eq!(breakdown["shared_kb"], 600 * MIB);
-    assert_eq!(breakdown["total_kb"], 647 * MIB);
+    assert_eq!(breakdown["total_kb"], (647 + 115) * MIB);
     assert_eq!(breakdown["files_kb"], 115 * MIB);
     let parts = breakdown["parts"].as_array().unwrap();
     let named: Vec<&str> = parts
         .iter()
         .map(|part| part["part"].as_str().unwrap())
         .collect();
-    assert_eq!(named, ["kernel", "programs"]);
+    assert_eq!(named, ["system", "kernel", "programs"]);
     let sizes: u64 = parts
         .iter()
         .map(|part| part["size_kb"].as_u64().unwrap())
         .sum();
-    assert_eq!(sizes, 647 * MIB);
-    assert_eq!(parts[1]["rows"][0]["about"], "service");
-    assert_eq!(parts[1]["rows"][0]["title"], "DSA service");
+    assert_eq!(sizes, (647 + 115) * MIB);
+    assert_eq!(parts[0]["rows"][0]["about"], "file_pages");
+    assert_eq!(parts[2]["rows"][0]["about"], "service");
+    assert_eq!(parts[2]["rows"][0]["title"], "DSA service");
 }
 
 #[test]

@@ -488,6 +488,26 @@ impl Pool {
             .map(|(file, from)| (*file, from + inside))
     }
 
+    /// The pages of the files shown in the room that this process holds.
+    #[cfg(windows)]
+    pub fn held_files(&self) -> Vec<crate::file::Held> {
+        let shown: Vec<(u64, (u32, u64))> = (self.files().iter())
+            .map(|(&piece, &file)| (piece, file))
+            .collect();
+        let mut held = Vec::new();
+        for few in shown.chunks(crate::held::FEW) {
+            let bases: Vec<*const u8> = (few.iter())
+                .map(|(piece, _)| self.address(self.len + piece).cast_const())
+                .collect();
+            for (&(_, (file, at)), pages) in few.iter().zip(crate::held::held(&bases)) {
+                if pages != 0 {
+                    held.push(crate::file::Held { file, at, pages });
+                }
+            }
+        }
+        held
+    }
+
     /// Puts a page of zeros in place of the page of the room that holds the byte at `address`,
     /// after the host refused a read or a write of it: a program of the host cut short the file
     /// shown there, which this host allows while the file is mapped. The kernel then reads zeros

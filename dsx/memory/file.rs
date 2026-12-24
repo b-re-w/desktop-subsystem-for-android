@@ -63,6 +63,17 @@ impl FileMemory {
     }
 }
 
+/// The pages that a process holds of a part of a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Held {
+    /// The file, as the process calls it ([`FileMemory::handle`]).
+    pub file: u32,
+    /// Where the part of [`crate::VIEW`] bytes begins in the file.
+    pub at: u64,
+    /// Which of its pages, the first in the lowest bit.
+    pub pages: u16,
+}
+
 /// A part of a file in this process's memory: [`crate::VIEW`] bytes, or what the file has of
 /// them.
 #[cfg(any(windows, target_os = "macos"))]

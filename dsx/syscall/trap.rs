@@ -147,9 +147,13 @@ pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Reques
                 }
                 Request::Done(thread.narrow(&narrowed, all_threads))
             }
-            // Threads start, and names and proxies are answered, through the process's control
-            // channel, never through a thread's own.
-            Reply::Spawn(_) | Reply::Names(_) | Reply::Proxy(_) | Reply::Release(_) => {
+            // Threads start, and names, proxies and what the process holds are answered, through the
+            // process's control channel, never through a thread's own.
+            Reply::Spawn(_)
+            | Reply::Names(_)
+            | Reply::Proxy(_)
+            | Reply::Files(_)
+            | Reply::Release(_) => {
                 return After::Lost("the kernel asked a thread what only the process does")
             }
             Reply::End => return After::End,

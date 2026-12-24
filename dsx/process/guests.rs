@@ -53,6 +53,7 @@ use dsx_kernel::owners::{Owner, Owners};
 use dsx_kernel::spaces::{
     self, Left, Registers, Spaces, State, Told, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
 };
+use dsx_memory::file;
 use dsx_memory::slots::Places;
 use dsx_memory::{Access, Change, Changes, Pool, PAGE, VIEW};
 use dsx_syscall::channel::Socket;
@@ -60,7 +61,8 @@ use dsx_syscall::{Channel, Frame, Reply, Request};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, TryLockError};
+use std::time::Duration;
 
 /// EOPNOTSUPP negated: what a call the host does not make returns.
 const NOT_SUPPORTED: i64 = -95;
@@ -125,6 +127,16 @@ pub trait Host: Send + Sync + 'static {
     /// of it, and where in the file. `None` when that byte is no file's.
     fn file_at(_pool: &Pool, _at: u64) -> Option<(u32, u64)> {
         None
+    }
+
+    /// Whether the guest's processes say which pages of files they hold ([`Process::files_held`]):
+    /// so on a host that does not count such pages by itself.
+    const TELLS_FILES: bool = false;
+
+    /// The pages of files shown in `pool` that this process itself holds, where the guest's
+    /// processes say theirs.
+    fn files_held(_pool: &Pool) -> Vec<file::Held> {
+        Vec::new()
     }
 
     /// Where each piece of `pool` is that holds memory now: the parts a guest process is given
@@ -269,6 +281,12 @@ pub trait Process: Send + Sync + 'static {
     /// Takes back what [`Process::give_file`] gave. The process applied the changes that
     /// detach the last page of the file.
     fn take_file(&self, _file: u32) {}
+
+    /// The pages of files that the process holds, by its own names for them, on a host where the
+    /// processes say them ([`Host::TELLS_FILES`]). An error when the process is gone.
+    fn files_held(&self) -> std::io::Result<Vec<file::Held>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
 
     /// Whether the process has the piece of `pool` at `piece` as it is now.
     fn holds_piece(&self, _pool: &Pool, _piece: u64) -> bool {
@@ -891,6 +909,8 @@ pub struct Guests<H: Host = ThisHost> {
     places: OnceLock<Arc<Mutex<Places>>>,
     /// How fast the guest is to work ([`Guests::work`]). Taken after a space.
     speed: Mutex<Speed>,
+    /// Held by the thread that asks the processes which pages of files they hold.
+    asking: Mutex<()>,
 }
 
 impl<H: Host> Guests<H> {
@@ -907,6 +927,7 @@ impl<H: Host> Guests<H> {
             aways: Arc::new(Aways::new()),
             places: OnceLock::new(),
             speed: Mutex::default(),
+            asking: Mutex::default(),
         }
     }
 
@@ -1033,6 +1054,64 @@ impl<H: Host> Guests<H> {
             .map(|at| owners.away_in(at, VIEW.min(memory.len() - at)))
             .sum();
         Some(memory.taken()?.saturating_sub(away))
+    }
+
+    /// How many bytes of files the guest's processes and this one hold in the host's memory, each
+    /// page once however many hold it. `None` where the processes do not say, and when they did not
+    /// all say it within `wait`: one that is there and does not answer is not to hold up whoever
+    /// asks. While the thread that asks waits for such a one, nobody is asked again.
+    pub fn files_held(&'static self, wait: Duration) -> Option<u64> {
+        if !H::TELLS_FILES {
+            return None;
+        }
+        let (tells, told) = mpsc::sync_channel(1);
+        let asks = move || {
+            let alone = match self.asking.try_lock() {
+                Ok(alone) => alone,
+                Err(TryLockError::Poisoned(alone)) => alone.into_inner(),
+                Err(TryLockError::WouldBlock) => return,
+            };
+            let held = self.ask_files();
+            // Whoever hears of it may ask again at once.
+            drop(alone);
+            let _ = tells.send(held);
+        };
+        (std::thread::Builder::new().name("files held".into()))
+            .stack_size(256 << 10)
+            .spawn(asks)
+            .ok()?;
+        told.recv_timeout(wait).ok()?
+    }
+
+    /// Asks each process in its turn. Nothing that a guest's fault waits for is held meanwhile.
+    fn ask_files(&self) -> Option<u64> {
+        let spaces: Vec<Arc<Mutex<Space<H>>>> = self.held().spaces.values().cloned().collect();
+        let mut once = BTreeMap::<(u32, u64), u16>::new();
+        for space in spaces {
+            let Some(guest) = locked(&space).guest.clone() else {
+                continue;
+            };
+            // What a process that is gone held is not held any more.
+            let Ok(held) = guest.files_held() else {
+                continue;
+            };
+            let ours: BTreeMap<u32, u32> = (locked(&space).files.iter())
+                .map(|(&ours, &theirs)| (theirs, ours))
+                .collect();
+            for one in held {
+                if let Some(&file) = ours.get(&one.file) {
+                    *once.entry((file, one.at)).or_default() |= one.pages;
+                }
+            }
+        }
+        for one in H::files_held(self.memory.get()?) {
+            *once.entry((one.file, one.at)).or_default() |= one.pages;
+        }
+        let pages: u64 = once
+            .values()
+            .map(|pages| u64::from(pages.count_ones()))
+            .sum();
+        Some(pages * PAGE)
     }
 
     fn held(&self) -> MutexGuard<'_, Held<H>> {
@@ -3292,6 +3371,10 @@ mod tests {
     #[derive(Default)]
     struct NoProcess {
         levels: Mutex<Vec<Level>>,
+        /// What it says it holds. `None` for one that is gone.
+        holds: Option<Vec<file::Held>>,
+        /// Held while it does not answer.
+        silent: Arc<Mutex<()>>,
     }
 
     impl Host for NoHost {
@@ -3306,9 +3389,26 @@ mod tests {
         ) -> std::io::Result<NoProcess> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
+
+        const TELLS_FILES: bool = true;
+
+        fn files_held(_pool: &Pool) -> Vec<file::Held> {
+            vec![part(1, 0, 0b1001)]
+        }
+    }
+
+    /// The pages of a part of a file, as one that holds them says it.
+    fn part(file: u32, at: u64, pages: u16) -> file::Held {
+        file::Held { file, at, pages }
     }
 
     impl Process for NoProcess {
+        fn files_held(&self) -> std::io::Result<Vec<file::Held>> {
+            drop(locked(&self.silent));
+            let gone = std::io::ErrorKind::BrokenPipe;
+            self.holds.clone().ok_or_else(|| gone.into())
+        }
+
         fn channel(&self) -> Arc<Channel> {
             unreachable!("no process starts in these tests")
         }
@@ -3378,6 +3478,51 @@ mod tests {
         assert_eq!(given(), [Level::Low]);
         guests.work(Speed::Usual);
         assert_eq!(given(), [Level::Usual]);
+    }
+
+    /// Each process calls a file by a name of its own, and this process by another.
+    #[test]
+    fn nfr1_a_page_of_a_file_that_several_processes_hold_is_counted_once() {
+        let guests: &'static _ = Box::leak(Box::new(Guests::with_host(NoHost)));
+        guests.begin(&Arc::new(Pool::create(4 * VIEW).unwrap()));
+        let silent = Arc::new(Mutex::new(()));
+        let begin = |files: &[(u32, u32)], holds: Option<Vec<file::Held>>| {
+            let space = guests.space(guests.open(0, 1).unwrap()).unwrap();
+            let mut space = locked(&space);
+            space.files = files.iter().copied().collect();
+            space.guest = Some(Arc::new(NoProcess {
+                holds,
+                silent: silent.clone(),
+                ..NoProcess::default()
+            }));
+        };
+        begin(
+            &[(1, 70), (2, 71)],
+            Some(vec![part(70, 0, 0b0011), part(71, 0, 0b0001)]),
+        );
+        begin(
+            &[(1, 80)],
+            Some(vec![
+                part(80, 0, 0b0110),
+                part(80, VIEW, 0x8000),
+                // Of no file the process was given.
+                part(81, 0, 0xffff),
+            ]),
+        );
+        // One that ended holds nothing.
+        begin(&[(1, 90)], None);
+        // Of file 1 the first four pages and one of the next part, and one page of file 2.
+        let soon = Duration::from_secs(20);
+        assert_eq!(guests.files_held(soon), Some(6 * PAGE));
+        // One that does not answer holds up nobody, and is asked by one thread at most.
+        let quiet = locked(&silent);
+        assert_eq!(guests.files_held(Duration::from_millis(50)), None);
+        assert_eq!(guests.files_held(soon), None);
+        drop(quiet);
+        while guests.asking.try_lock().is_err() {
+            std::thread::yield_now();
+        }
+        assert_eq!(guests.files_held(soon), Some(6 * PAGE));
     }
 
     fn space(queue: bool) -> Space<NoHost> {

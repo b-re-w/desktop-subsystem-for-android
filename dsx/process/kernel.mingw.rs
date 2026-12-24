@@ -3,11 +3,13 @@
 //! the pool it maps, to its threads' channels and to its line of stops.
 
 use super::{ask_socket, locked, Control};
+use crate::held;
 use crate::names;
 use crate::pieces::Pieces;
 use crate::priority::Level;
 use crate::tie::Tie;
 use crate::Start;
+use dsx_memory::file::Held;
 use dsx_memory::{Changes, Peer, Pool, PAGE, VIEW};
 use dsx_syscall::channel::{Names, Socket};
 use dsx_syscall::{Channel, Reply, Stops};
@@ -468,6 +470,19 @@ impl Guest {
         Ok(ours)
     }
 
+    /// The pages of files that the process holds, by its own handles of them. It is asked on its
+    /// control channel, which is answered also while its compartment rests.
+    pub fn files_held(&self) -> Result<Vec<Held>> {
+        let (ours, theirs) = names::pair()?;
+        let pipe = self.peer.give(names::value(&theirs))?;
+        // The end comes when the process's own handle is closed, so there is no other.
+        drop(theirs);
+        if !self.control.ask(Reply::Files(pipe)) {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        held::hear(&mut std::fs::File::from(ours))
+    }
+
     /// A handle of this process's own to what the process has as `handle`.
     pub fn fetch(&self, handle: usize) -> Result<usize> {
         self.peer.fetch(handle)
@@ -533,6 +548,10 @@ impl crate::guests::Process for Guest {
 
     fn give_file(&self, file: u32) -> Result<u32> {
         Guest::give_file(self, file)
+    }
+
+    fn files_held(&self) -> Result<Vec<Held>> {
+        Guest::files_held(self)
     }
 
     fn take_file(&self, file: u32) {
