@@ -18,6 +18,7 @@ use crate::layout::{
     PAGE, SIGNAL_STACK, STACK, THREAD_CHANNEL, THREAD_PAGES, THREAD_SIGNAL_STACK, THREAD_STACK,
 };
 use dsx_memory::calls::{move_whole_or_by_page, protection, within_file, NO_ACCESS};
+use dsx_memory::outside::Outside;
 use dsx_memory::{Access, Calls, Looked, Peer, Pool, Shows};
 use dsx_syscall::channel::Socket;
 use dsx_syscall::pass::{Filters, LENT};
@@ -158,18 +159,24 @@ pub(crate) struct Mapper {
     /// This process's descriptors of the files it was given.
     files: Mutex<BTreeMap<u32, RawFd>>,
     /// What the process offered before anything of the guest's ran ([`offer`]), until it is taken.
-    offered: OnceLock<Mutex<Option<OwnedFd>>>,
+    offered: OnceLock<Mutex<Option<Outside>>>,
 }
 
 /// Has the kernel's process change the memory of the calling process by itself from now on, where the
 /// host lets it ([`dsx_memory::outside`]). The mapper's socket is the process's `socket`, over which
-/// nothing went yet. No descriptor of it stays here.
-pub(crate) fn offer(socket: &OwnedFd) -> Result<()> {
-    match dsx_memory::outside::offer() {
-        Ok(memory) => send(socket, &[0], Some(memory.as_raw_fd())),
+/// nothing went yet. No descriptor of it stays here. Whether the right to write is changed so too.
+pub(crate) fn offer(socket: &OwnedFd) -> Result<bool> {
+    let Ok(memory) = dsx_memory::outside::offer() else {
         // The mapper does all of it then.
-        Err(_) => Ok(()),
-    }
+        return Ok(false);
+    };
+    let protects = memory.protects();
+    send(
+        socket,
+        &[u8::from(protects)],
+        Some(memory.descriptor().as_raw_fd()),
+    )?;
+    Ok(protects)
 }
 
 impl Mapper {
@@ -195,11 +202,13 @@ impl Mapper {
 
     /// What the process offered ([`offer`]). It did before the thread made its first call, which this is
     /// called after.
-    fn offered(&self) -> MutexGuard<'_, Option<OwnedFd>> {
+    fn offered(&self) -> MutexGuard<'_, Option<Outside>> {
         locked(self.offered.get_or_init(|| {
             // SAFETY: the socket is this value's.
             let first = unsafe { receive(self.hand.socket.as_raw_fd(), 0, true) };
-            Mutex::new(first.and_then(|(_, memory)| memory))
+            let outside =
+                |(said, memory): ([u8; 4], Option<_>)| Some(Outside::of(memory?, said[0] != 0));
+            Mutex::new(first.and_then(outside))
         }))
     }
 
@@ -826,8 +835,7 @@ mod tests {
     /// what comes most often. Where it does not, all of it is done as before.
     #[test]
     fn nfr1_a_first_write_and_the_right_to_write_wake_no_mapper() {
-        let lets = (dsx_memory::outside::offer().and_then(dsx_memory::outside::Outside::of))
-            .map(|it| it.protects());
+        let lets = dsx_memory::outside::offer().map(|it| it.protects());
         println!("changed from outside, and the right to write: {lets:?}");
         let mut it = mapped_with(740, true);
         let own = |guest, at, access| Change::MapOwn {

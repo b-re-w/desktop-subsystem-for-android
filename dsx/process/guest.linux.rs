@@ -761,17 +761,18 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
     BELL.store(bell as i32, Ordering::Relaxed);
     MAPPER_WAITS_AT.store(errands::turn_at(mapper_at), Ordering::Relaxed);
     close(0, bell - 1)?;
-    {
+    let rights_from_outside = {
         // SAFETY: put there just now, and closed once the mapper has its own.
         let socket = unsafe { OwnedFd::from_raw_fd((own_from + hands::MAPPER_SOCKET) as RawFd) };
-        hands::offer(&ManuallyDrop::new(socket))?;
-    }
+        hands::offer(&ManuallyDrop::new(socket))?
+    };
 
     trap::prepare(Setup {
         list: List::first(),
         // Not the host's function for the time, which the guest's code runs.
         host: host_at..host_at + layout.clock,
         descriptors: table_at as *const u8,
+        rights_from_outside,
     })?;
     // Without it the host takes no filter from a guest thread.
     // SAFETY: plain values.

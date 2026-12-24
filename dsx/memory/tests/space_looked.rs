@@ -4,7 +4,7 @@
 
 mod local;
 
-use dsx_memory::outside::{offer, Outside};
+use dsx_memory::outside::offer;
 use dsx_memory::{Access, AddressSpace, Calls, Change, Looked, Pool, PoolFile, Room, Shows, PAGE};
 use std::io::{Error, Result};
 use std::os::fd::RawFd;
@@ -111,7 +111,7 @@ fn guest(looked: bool) -> Guest {
 
 /// What the host lets be done from outside: nothing (`None`), or whether the right to write too.
 fn host_lets() -> Option<bool> {
-    let lets = offer().and_then(Outside::of).map(|it| it.protects());
+    let lets = offer().map(|it| it.protects());
     println!("this host lets a process's memory be changed from outside: {lets:?}");
     lets.ok()
 }

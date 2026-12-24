@@ -20,7 +20,7 @@
 //! it, or a container that refuses the call.
 
 use std::io::{Error, ErrorKind, Result};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 
 /// `UFFD_USER_MODE_ONLY`: a fault of the host's kernel is never told, so that it waits for nobody.
 pub const USER_MODE_ONLY: libc::c_int = 1;
@@ -46,10 +46,10 @@ const COPY: u64 = request(0x03, size_of::<[u64; 5]>());
 const ZEROS: u64 = request(0x04, size_of::<[u64; 4]>());
 const PROTECT: u64 = request(0x06, size_of::<[u64; 3]>());
 
-/// Makes what the calling process's memory is changed by from outside. The caller gives the descriptor to
-/// the kernel's process and closes it before any of the guest's code runs. An error says that this host
-/// has no such thing for it.
-pub fn offer() -> Result<OwnedFd> {
+/// Makes what the calling process's memory is changed by from outside, and finds out what the host does
+/// with it. The caller gives the descriptor to the kernel's process and closes it before any of the
+/// guest's code runs. An error says that this host has no such thing for it.
+pub fn offer() -> Result<Outside> {
     let flags = libc::O_CLOEXEC | USER_MODE_ONLY;
     // SAFETY: plain values; the call only makes a descriptor.
     let made = unsafe { libc::syscall(libc::SYS_userfaultfd, flags) };
@@ -57,7 +57,18 @@ pub fn offer() -> Result<OwnedFd> {
         return Err(Error::last_os_error());
     }
     // SAFETY: made just now, and this function's own.
-    Ok(unsafe { OwnedFd::from_raw_fd(made as RawFd) })
+    let memory = unsafe { OwnedFd::from_raw_fd(made as RawFd) };
+    let start = |features| tell(&memory, START, &mut [VERSION, features, 0]);
+    let protects = match start(SIGNALS | TELLS_WRITES) {
+        Ok(()) => true,
+        // The processor's page tables have no such thing in this kernel.
+        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => {
+            start(SIGNALS)?;
+            false
+        }
+        Err(error) => return Err(error),
+    };
+    Ok(Outside::of(memory, protects))
 }
 
 /// The private memory of another process, to be changed from here.
@@ -67,19 +78,14 @@ pub struct Outside {
 }
 
 impl Outside {
-    /// For the memory of the process that made `memory` ([`offer`]).
-    pub fn of(memory: OwnedFd) -> Result<Self> {
-        let start = |features| tell(&memory, START, &mut [VERSION, features, 0]);
-        let protects = match start(SIGNALS | TELLS_WRITES) {
-            Ok(()) => true,
-            // The processor's page tables have no such thing in this kernel.
-            Err(error) if error.raw_os_error() == Some(libc::EINVAL) => {
-                start(SIGNALS)?;
-                false
-            }
-            Err(error) => return Err(error),
-        };
-        Ok(Self { memory, protects })
+    /// For the memory of the process that made `memory` and found out what it `protects` ([`offer`]).
+    pub fn of(memory: OwnedFd, protects: bool) -> Self {
+        Self { memory, protects }
+    }
+
+    /// The descriptor, for the process that made it to give away.
+    pub fn descriptor(&self) -> BorrowedFd<'_> {
+        self.memory.as_fd()
     }
 
     /// Whether the right to write can be taken and given back from here.

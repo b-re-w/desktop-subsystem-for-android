@@ -296,7 +296,7 @@ fn fr49_a_thread_let_go_rings_for_each_request_however_soon_it_is_answered() {
 }
 
 /// Who changes the process's memory is woken as a thread asks for what needs it, and by no other
-/// request.
+/// request, nor by one whose change the kernel's process makes itself.
 #[cfg(target_os = "linux")]
 #[test]
 fn nfr1_only_a_request_that_changes_memory_wakes_who_changes_it() {
@@ -330,12 +330,19 @@ fn nfr1_only_a_request_that_changes_memory_wakes_who_changes_it() {
         channel.request(Request::Syscall(call(other)));
     }
     assert!(!waiter.is_finished(), "a call without memory woke it");
+    let touch = || Request::Memory {
+        address: 0x1000,
+        write: true,
+        execute: false,
+    };
+    for _ in 0..2_000 {
+        channel.kernel_changes();
+        channel.request(touch());
+    }
+    assert!(!waiter.is_finished(), "a change of the kernel's woke it");
+    // It is said of one request alone.
     while !waiter.is_finished() {
-        channel.request(Request::Memory {
-            address: 0x1000,
-            write: true,
-            execute: false,
-        });
+        channel.request(touch());
     }
     assert_eq!(waiter.join().unwrap(), 0);
     channel.close();

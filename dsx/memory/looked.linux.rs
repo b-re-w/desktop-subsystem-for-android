@@ -21,11 +21,11 @@ use crate::space::{Along, Ranges};
 use crate::{Access, PAGE};
 use std::io::{Error, ErrorKind, Result};
 use std::ops::Range;
-use std::os::fd::{OwnedFd, RawFd};
+use std::os::fd::RawFd;
 
 /// Gives what the process offered, once and after it made a call that it was asked for. `None` when it
 /// had nothing to offer.
-pub type Offered = Box<dyn FnOnce() -> Option<OwnedFd> + Send>;
+pub type Offered = Box<dyn FnOnce() -> Option<Outside> + Send>;
 
 /// The bytes whose entries are one page of the host's page tables.
 const TABLE: u64 = 512 * PAGE;
@@ -375,7 +375,7 @@ impl Calls for Looked {
         if let Some(offered) = self.offered.take() {
             // The process says what it offers before it makes its first call.
             self.settle()?;
-            self.outside = offered().and_then(|offered| Outside::of(offered).ok());
+            self.outside = offered();
         }
         if self.outside.is_none() || !self.more {
             return Ok(None);

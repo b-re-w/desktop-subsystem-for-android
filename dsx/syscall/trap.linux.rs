@@ -76,6 +76,9 @@ pub struct Setup {
     /// The process's table of passed descriptors, [`crate::pass::DESCRIPTORS_LEN`] bytes the
     /// kernel's process writes, mapped for reading here for as long as the process lives.
     pub descriptors: *const u8,
+    /// Whether the kernel's process takes and gives back the right to write to the process's memory
+    /// itself, with no thread of the process ([`dsx_memory::outside`]).
+    pub rights_from_outside: bool,
 }
 
 // SAFETY: the table is mapped for the process's whole life and only read through atomics.
@@ -803,7 +806,14 @@ extern "C" fn on_sigsys(_signal: i32, info: *mut libc::siginfo_t, context: *mut 
         None => Some(cpu::OTHER_KIND),
     };
     match request {
-        Some(request) => run(process, trapped, request),
+        Some(request) => {
+            if process.setup.rights_from_outside
+                && matches!(&request, Request::Syscall(call) if changes_writing(call))
+            {
+                trapped.state.channel.kernel_changes();
+            }
+            run(process, trapped, request)
+        }
         None => back_to_guest(process, trapped.state),
     }
 }
@@ -887,7 +897,23 @@ extern "C" fn on_fault(signal: i32, info: *mut libc::siginfo_t, context: *mut li
         // SAFETY: the handler's own siginfo.
         None => unsafe { trapped.fault(signal, info) },
     };
+    if kernel_mends(signal, &request) {
+        trapped.state.channel.kernel_changes();
+    }
     run(process, trapped, request);
+}
+
+/// Whether the kernel's process mends the fault that `request` tells of itself: the host tells a write
+/// with SIGBUS only in memory that is changed from outside ([`dsx_memory::outside`]).
+fn kernel_mends(signal: i32, request: &Request) -> bool {
+    signal == libc::SIGBUS && matches!(request, Request::Memory { write: true, .. })
+}
+
+/// Whether `call` is one of mprotect() that changes no more than the right to write.
+fn changes_writing(call: &Call) -> bool {
+    const MPROTECT: u64 = libc::SYS_mprotect as u64;
+    let rights = call.arguments[2] as i32;
+    call.number == MPROTECT && rights & (libc::PROT_READ | libc::PROT_EXEC) == libc::PROT_READ
 }
 
 /// A fault of the host's own code, or of a thread that runs no guest code: the process says what
@@ -972,6 +998,32 @@ fn back_to_guest(process: &Process, state: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The process's own thread is woken early for what the kernel's process cannot change itself.
+    #[test]
+    fn nfr1_what_the_kernel_changes_itself_is_told_from_the_rest() {
+        let memory = |write, execute| Request::Memory {
+            address: 0x1000,
+            write,
+            execute,
+        };
+        assert!(kernel_mends(libc::SIGBUS, &memory(true, false)));
+        assert!(!kernel_mends(libc::SIGSEGV, &memory(true, false)));
+        assert!(!kernel_mends(libc::SIGBUS, &memory(false, false)));
+        assert!(!kernel_mends(libc::SIGBUS, &memory(false, true)));
+        let call = |number: i64, rights: i32| Call {
+            number: number as u64,
+            arguments: [0x1000, 0x1000, rights as u64, 0, 0, 0],
+            next: 0,
+        };
+        let (read, write, run) = (libc::PROT_READ, libc::PROT_WRITE, libc::PROT_EXEC);
+        let mprotect = libc::SYS_mprotect;
+        assert!(changes_writing(&call(mprotect, read)));
+        assert!(changes_writing(&call(mprotect, read | write)));
+        assert!(!changes_writing(&call(mprotect, read | run)));
+        assert!(!changes_writing(&call(mprotect, libc::PROT_NONE)));
+        assert!(!changes_writing(&call(libc::SYS_munmap, read)));
+    }
 
     #[test]
     fn fr49_the_host_descriptors_begin_where_the_host_still_gives_descriptors() {

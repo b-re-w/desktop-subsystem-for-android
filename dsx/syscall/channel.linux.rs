@@ -12,7 +12,7 @@ use super::{Side, Slot};
 use crate::own_call::{on_descriptor, own};
 use std::io::{Error, Result};
 use std::os::fd::{AsRawFd, BorrowedFd, IntoRawFd, OwnedFd};
-use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -153,6 +153,9 @@ pub(crate) struct Shared {
     /// The word of the host thread that changes the process's memory ([`super::Channel::wakes`]); 0
     /// for none.
     mapper: AtomicU64,
+    /// Whether that thread is left asleep at the next request that would wake it
+    /// ([`super::Channel::kernel_changes`]).
+    left_asleep: AtomicBool,
 }
 
 // SAFETY: the view is only reached through `Slot`'s atomics, and the descriptor is of a file
@@ -191,6 +194,7 @@ impl Shared {
             view,
             bell: AtomicI32::new(-1),
             mapper: AtomicU64::new(0),
+            left_asleep: AtomicBool::new(false),
         }
     }
 
@@ -249,10 +253,14 @@ impl Shared {
         self.bell.store(bell as i32, Ordering::Relaxed);
     }
 
-    /// Whether there is one to wake.
+    /// Wakes who changes the process's memory, unless the kernel's process makes this change itself.
+    /// Whether there is such a thread.
     pub(crate) fn wake_mapper(&self) -> bool {
         let word = self.mapper.load(Ordering::Relaxed);
-        if word != 0 {
+        // Only this thread reads and writes it.
+        let left = self.left_asleep.load(Ordering::Relaxed);
+        self.left_asleep.store(false, Ordering::Relaxed);
+        if word != 0 && !left {
             // SAFETY: the word is mapped while `self` is used; the call only wakes.
             unsafe { own(libc::SYS_futex, [word, libc::FUTEX_WAKE as u64, 1, 0, 0, 0]) };
         }
@@ -364,6 +372,15 @@ impl super::Channel {
     /// `word` is an aligned word that stays mapped for as long as the channel is used.
     pub unsafe fn wakes(&self, word: u64) {
         self.shared.mapper.store(word, Ordering::Relaxed);
+    }
+
+    /// The next request ends in a change that the kernel's process makes itself, as far as this side can
+    /// tell: it does not wake the thread that [`Channel::wakes`] names, which would find nothing to do.
+    /// Where that is wrong the kernel's process wakes that thread, a little later.
+    ///
+    /// [`Channel::wakes`]: super::Channel::wakes
+    pub fn kernel_changes(&self) {
+        self.shared.left_asleep.store(true, Ordering::Relaxed);
     }
 
     /// Whether the thread that has the channel uses its pages no more, this one among them: the last

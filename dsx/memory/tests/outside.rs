@@ -30,6 +30,8 @@ const END: u64 = 5;
 struct Told {
     /// The descriptor the other process offers, or its error below 0; 0 before.
     offered: AtomicI64,
+    /// Whether that changes the right to write too.
+    protects: AtomicU64,
     /// The other process has closed it once this is not 0.
     taken: AtomicU64,
     turn: AtomicU64,
@@ -116,7 +118,11 @@ unsafe fn other(told: &Told) -> ! {
     }
     let offered = offer();
     let said = match &offered {
-        Ok(it) => i64::from(it.as_raw_fd()),
+        Ok(it) => {
+            told.protects
+                .store(u64::from(it.protects()), Ordering::Relaxed);
+            i64::from(it.descriptor().as_raw_fd())
+        }
         Err(error) => -i64::from(error.raw_os_error().unwrap_or(libc::EIO)),
     };
     told.offered.store(said, Ordering::Release);
@@ -341,7 +347,7 @@ fn nfr1_a_process_meets_what_was_done_to_its_memory_from_outside() {
         assert!(!what.to_string_lossy().contains("userfaultfd"), "{what:?}");
     }
 
-    let memory = Outside::of(offered).unwrap();
+    let memory = Outside::of(offered, other.told.protects.load(Ordering::Relaxed) != 0);
     println!(
         "Linux {kernel}: pages from outside, the right to write {}",
         if memory.protects() { "too" } else { "not" }
