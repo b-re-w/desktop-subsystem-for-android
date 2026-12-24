@@ -142,6 +142,8 @@ git -C $GfxstreamDir clean -fdx
 # ANGLE fails every display.
 # Without 0058 the host does not learn where a composed frame differs from the one before it,
 # and the desktop's compositor is told the whole window changed on every frame.
+# Without 0059 the host does not learn which guest processes still have a ColorBuffer, and an idle
+# renderer that ends leaves the pictures of the apps that go on empty.
 # A patch that does not apply stops the fetch.
 $PatchDir = Join-Path $RepoRoot "patches/gfxstream"
 $Patches = @(Get-ChildItem -Path $PatchDir -Filter "0001-*.patch") +
@@ -198,7 +200,8 @@ $Patches = @(Get-ChildItem -Path $PatchDir -Filter "0001-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0055-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0056-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0057-*.patch") +
-    @(Get-ChildItem -Path $PatchDir -Filter "0058-*.patch")
+    @(Get-ChildItem -Path $PatchDir -Filter "0058-*.patch") +
+    @(Get-ChildItem -Path $PatchDir -Filter "0059-*.patch")
 foreach ($Patch in $Patches) {
     Write-Host "Applying patch: $($Patch.Name)"
     git -C $GfxstreamDir apply --recount $Patch.FullName

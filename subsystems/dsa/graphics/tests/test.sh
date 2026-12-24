@@ -160,6 +160,12 @@ mkdir -p "$out"
     "$here/trim_wake_test.cpp" -o "$out/trim_wake_test"
 "$out/trim_wake_test"
 
+# Which guest processes have something in the renderer, so an idle one does not end under them
+# (host patch 0059).
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$include" \
+    "$here/graphics_holders_test.cpp" -o "$out/graphics_holders_test"
+"$out/graphics_holders_test"
+
 # The memory heaps and types the host renderer reports to the guest (patch 0051).
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$include" \
     "$here/host_memory_view_test.cpp" -o "$out/host_memory_view_test"

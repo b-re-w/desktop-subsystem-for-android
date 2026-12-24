@@ -526,14 +526,15 @@ extern "C" DSX_GFX_EXPORT int dsx_gfx_process_pipe(dsx_stream_read_fn read_cb,
             break;
         }
         if (op == dsx::kIdentifyRequest) {
-            /* Who the process is, for the memory report. The rest of the word follows. */
+            /* Who the process is, for the memory report and the list of who has something here.
+             * The rest of the word follows. */
             dsx::ProcessIdentity identity = {};
             char* rest = reinterpret_cast<char*>(&identity) + sizeof(op);
             if (!read_bytes(read_cb, user_data, rest, sizeof(identity) - sizeof(op))) {
                 break;
             }
             identity.name[sizeof(identity.name) - 1] = '\0';
-            dsx_gfx_memory_process_identified(puid, identity.pid, identity.name);
+            dsx_gfx_memory_process_identified(puid, identity.pid, identity.uid, identity.name);
             continue;
         }
         if (op != dsx::kStagingRequest) {
