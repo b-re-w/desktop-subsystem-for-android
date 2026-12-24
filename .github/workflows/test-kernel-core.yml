@@ -374,6 +374,18 @@ jobs:
         working-directory: dsx
         run: bash ../.github/scripts/kernel/linux-guest.sh inside "$DSX_KERNEL_OUT"
 
+      # As on Windows: the guest's data is whole on a volume that is full, and the last 512 MiB of
+      # a volume are the host's.
+      - name: Keep the guest's data whole on a host's volume that is full
+        if: ${{ !cancelled() && steps.first.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh full "$DSX_KERNEL_OUT"
+
+      - name: Keep the last of the host's volume for the host
+        if: ${{ !cancelled() && steps.first.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh near "$DSX_KERNEL_OUT"
+
       # The programs and test executables that the build linked are made again by the next run
       # in seconds and are the large part of the folder; the compiled dependencies stay.
       - name: Drop what the cache does not need
@@ -766,6 +778,18 @@ jobs:
         if: ${{ !cancelled() && steps.first.outcome == 'success' }}
         working-directory: dsx
         run: bash ../.github/scripts/kernel/linux-guest.sh inside "$DSX_KERNEL_OUT"
+
+      # As on Windows: the guest's data is whole on a volume that is full, and the last 512 MiB of
+      # a volume are the host's.
+      - name: Keep the guest's data whole on a host's volume that is full
+        if: ${{ !cancelled() && steps.first.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh full "$DSX_KERNEL_OUT"
+
+      - name: Keep the last of the host's volume for the host
+        if: ${{ !cancelled() && steps.first.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh near "$DSX_KERNEL_OUT"
 
       - name: Drop what the cache does not need
         if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
