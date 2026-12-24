@@ -736,6 +736,12 @@ mod number {
     pub const EXIT_GROUP: u64 = 231;
     pub const OPENAT: u64 = 257;
     pub const MKNODAT: u64 = 259;
+    pub const READ: u64 = 0;
+    pub const PREAD64: u64 = 17;
+    pub const PWRITE64: u64 = 18;
+    pub const MOUNT: u64 = 165;
+    pub const MKDIRAT: u64 = 258;
+    pub const PIPE2: u64 = 293;
 }
 #[cfg(target_arch = "aarch64")]
 mod number {
@@ -750,6 +756,12 @@ mod number {
     pub const EXIT_GROUP: u64 = 94;
     pub const OPENAT: u64 = 56;
     pub const MKNODAT: u64 = 33;
+    pub const READ: u64 = 63;
+    pub const PREAD64: u64 = 67;
+    pub const PWRITE64: u64 = 68;
+    pub const MOUNT: u64 = 40;
+    pub const MKDIRAT: u64 = 34;
+    pub const PIPE2: u64 = 59;
 }
 
 /// A program written as its steps. Each step has one result, which the next looks at.
@@ -890,7 +902,10 @@ const NOTHING_THERE: u64 = 11;
 /// process, and has both use the memory. The new one takes its map away and touches the place.
 /// The first gives its map other rights, moves it, and makes another process, which goes on with
 /// this same program: that finds the node made already, and touches the place where the map was.
-/// Then the first writes [`SAID`] and ends with [`STATUS`].
+/// Then the guest's kernel copies between the device's memory and its own: a call reads its
+/// argument there, another writes its answer there across two pages, and the program reads and
+/// writes the memory through its own `/proc/self/mem`. The first writes [`SAID`] at last and ends
+/// with [`STATUS`].
 fn device_program(minor: u64) -> Vec<u8> {
     const HERE: u64 = -100i64 as u64;
     const PAGE: u64 = 4096;
@@ -899,9 +914,13 @@ fn device_program(minor: u64) -> Vec<u8> {
     const WORD: u64 = 0x1100_0000;
     const MOVED: u64 = 0x1200_0000;
     let (node, init) = (b"/gpu\0", b"/init\0");
+    let (look, proc, mem) = (b"/look\0", b"proc\0", b"/look/self/mem\0");
     let node_at = BASE + HEADERS;
     let init_at = node_at + node.len() as u64;
-    let said_at = init_at + init.len() as u64;
+    let look_at = init_at + init.len() as u64;
+    let proc_at = look_at + look.len() as u64;
+    let mem_at = proc_at + proc.len() as u64;
+    let said_at = mem_at + mem.len() as u64;
 
     let mut steps = Steps::default();
     // A character device that everybody may read and write, of DRM's major number.
@@ -979,10 +998,35 @@ fn device_program(minor: u64) -> Vec<u8> {
     ended_there(&mut steps, 105);
     steps.read(MOVED);
     steps.expect(FILLED.into(), 107);
+    // The guest's kernel reads what is written into a pipe from the device's memory, and writes
+    // what is read from it there, over the end of a page.
+    steps.call(number::PIPE2, &[WORD + 16, 0]);
+    steps.expect(0, 108);
+    steps.call(number::WRITE, &[5, MOVED, 4]);
+    steps.expect(4, 109);
+    steps.call(number::READ, &[4, MOVED + PAGE - 2, 4]);
+    steps.expect(4, 110);
+    steps.read(MOVED + PAGE + 1);
+    steps.expect(WRITTEN[2].into(), 111);
+    // It does the same for a process that reaches memory by its address.
+    steps.call(number::MKDIRAT, &[HERE, look_at, 0o755]);
+    steps.expect(0, 112);
+    steps.call(number::MOUNT, &[proc_at, look_at, proc_at, 0, 0]);
+    steps.expect(0, 113);
+    steps.call(number::OPENAT, &[HERE, mem_at, 2, 0]);
+    steps.expect(6, 114);
+    steps.call(number::PREAD64, &[6, WORD + 32, 4, MOVED]);
+    steps.expect(4, 115);
+    steps.read(WORD + 33);
+    steps.expect(WRITTEN[0].into(), 116);
+    steps.call(number::PWRITE64, &[6, WORD + 32, 4, MOVED + 8]);
+    steps.expect(4, 117);
+    steps.read(MOVED + 10);
+    steps.expect(WRITTEN[1].into(), 118);
     steps.call(number::WRITE, &[1, said_at, SAID.len() as u64]);
     steps.call(number::EXIT_GROUP, &[STATUS.into()]);
 
-    let mut code = [&node[..], init, SAID].concat();
+    let mut code = [&node[..], init, look, proc, mem, SAID].concat();
     // An instruction of ARM64 is at a multiple of four.
     code.resize(code.len().next_multiple_of(4), 0);
     let entry = code.len() as u64;
@@ -1008,6 +1052,8 @@ fn fr49_a_devices_memory_outlives_a_fork_and_goes_with_its_map() {
     );
     let left = std::fs::read(&node).unwrap();
     assert_eq!(left[1..4], WRITTEN, "the processes used another memory");
+    assert_eq!(left[4094..4098], left[..4], "what a read wrote there");
+    assert_eq!(left[8..12], left[..4], "what was written by address");
 }
 
 /// What the file of the host says that [`memory_program`] reads, and a byte of the disk's first
@@ -1147,6 +1193,94 @@ fn fr49_a_passed_call_finds_the_programs_memory_and_a_wake_its_thread_wherever_t
         &["--folder", &format!("shared={}", shared.display())],
         "hosted_disk_writable=spare=shared/disk.img",
     );
+    assert!(
+        said.contains(&format!(
+            "Attempted to kill init! exitcode=0x{:08x}",
+            u32::from(STATUS) << 8
+        )),
+        "a step of the program did not find what it should: its status says which"
+    );
+}
+
+/// A program that opens a card of the guest kernel's own, `card`, and the host's render node of
+/// minor number `node`, by their numbers, and finds both under their names in /sys. The guest's
+/// kernel answers for the card, and the node's memory is the host's. It ends with [`STATUS`], or
+/// with the number of the step that went wrong.
+fn numbers_program(node: u64, card: u64) -> Vec<u8> {
+    const HERE: u64 = -100i64 as u64;
+    const PAGE: u64 = 4096;
+    const ABOUT: u64 = 0x1000_0000;
+    const NODE_AT: u64 = 0x1100_0000;
+    // DRM_IOCTL_VERSION, whose argument has the length of the driver's name at its byte 16.
+    const VERSION: u64 = 0xc040_6400;
+    const NAME_LENGTH: u64 = 16;
+    const READ_AND_WRITE: u64 = libc::O_RDWR as u64;
+
+    let mut data = Vec::new();
+    let mut place = |text: &str| {
+        let at = BASE + HEADERS + data.len() as u64;
+        data.extend(text.as_bytes());
+        data.push(0);
+        at
+    };
+    let (sys, sysfs) = (place("/sys"), place("sysfs"));
+    let (card_at, node_at) = (place("/card"), place("/node"));
+    let named = [
+        place(&format!("/sys/class/drm/card{card}/dev")),
+        place(&format!("/sys/class/drm/renderD{node}/dev")),
+        place(&format!("/sys/dev/char/226:{node}/uevent")),
+    ];
+
+    let mut steps = Steps::default();
+    steps.call(number::MMAP, &[ABOUT, PAGE, 3, 0x32, u64::MAX, 0]);
+    steps.expect(ABOUT, 20);
+    for (at, minor, otherwise) in [(card_at, card, 21), (node_at, node, 22)] {
+        steps.call(number::MKNODAT, &[HERE, at, 0o020_666, 226 << 8 | minor]);
+        steps.expect(0, otherwise);
+    }
+    // The first descriptor after the three the program has.
+    steps.call(number::OPENAT, &[HERE, card_at, READ_AND_WRITE, 0]);
+    steps.expect(3, 23);
+    steps.call(libc::SYS_ioctl as u64, &[3, VERSION, ABOUT]);
+    steps.expect(0, 24);
+    steps.read(ABOUT + NAME_LENGTH);
+    steps.expect("vkms".len() as u64, 25);
+    steps.call(number::OPENAT, &[HERE, node_at, READ_AND_WRITE, 0]);
+    steps.expect(4, 26);
+    steps.call(number::MMAP, &[NODE_AT, PAGE, 3, 0x11, 4, 0]);
+    steps.expect(NODE_AT, 27);
+    steps.read(NODE_AT);
+    steps.expect(FILLED.into(), 28);
+    steps.call(libc::SYS_mkdirat as u64, &[HERE, sys, 0o755]);
+    steps.expect(0, 29);
+    steps.call(libc::SYS_mount as u64, &[sysfs, sys, sysfs, 0, 0]);
+    steps.expect(0, 30);
+    for (index, path) in named.into_iter().enumerate() {
+        let index = index as u64;
+        steps.call(number::OPENAT, &[HERE, path, 0, 0]);
+        steps.expect(5 + index, 31 + index);
+    }
+    steps.call(number::EXIT_GROUP, &[STATUS.into()]);
+
+    // An instruction of ARM64 is at a multiple of four.
+    data.resize(data.len().next_multiple_of(4), 0);
+    let entry = data.len() as u64;
+    data.extend(steps.0);
+    elf(&data, entry)
+}
+
+/// A file stands for the host's render node. Named as the first card's number is, it has the
+/// number the guest's own card would get.
+#[test]
+#[ignore = "needs a kernel image, a static host process and a file as a render node (.github/scripts/kernel/with-node.sh)"]
+fn fr49_the_hosts_render_node_and_a_card_of_the_guests_have_their_own_numbers() {
+    let node = PathBuf::from(std::env::var_os("DSX_TEST_NODE").expect("DSX_TEST_NODE"));
+    let name = node.file_name().unwrap().to_str().unwrap();
+    let minor = name.strip_prefix("renderD").unwrap().parse().unwrap();
+    std::fs::write(&node, vec![FILLED; 4096]).unwrap();
+    // The first number from 0 on that is not the host's.
+    let card = u64::from(minor == 0);
+    let said = run("guest-numbers", &numbers_program(minor, card));
     assert!(
         said.contains(&format!(
             "Attempted to kill init! exitcode=0x{:08x}",

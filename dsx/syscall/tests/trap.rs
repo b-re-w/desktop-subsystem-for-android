@@ -202,6 +202,49 @@ fn fr49_a_passed_call_runs_on_the_host_and_any_other_raises_sigsys() {
     assert_ne!(shared.get(7), 0x7eed);
 }
 
+/// The kernel's process holds the sockets a guest process made, and connects them on the guest
+/// kernel's processors. Whatever runs in the guest process, that never waits.
+#[test]
+fn nfr5_a_guest_process_cannot_have_a_shared_socket_wait() {
+    let status = in_child(|| {
+        let kind = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
+        // SAFETY: plain values.
+        let socket = unsafe { libc::socket(libc::AF_INET, kind, 0) };
+        assert!(socket >= 0);
+        let program = pass::filter(&List::first(), Processor::this().unwrap(), &HOST).unwrap();
+        pass::install(&program, false).unwrap();
+        // From here on as code that broke into the host process's own, which every call here
+        // comes from.
+        let refused = |done: i32| {
+            assert_eq!(done, -1);
+            let why = std::io::Error::last_os_error();
+            assert_eq!(why.raw_os_error(), Some(libc::EPERM));
+        };
+        // SAFETY: plain values, and room of this frame's as large as is said.
+        unsafe {
+            refused(libc::fcntl(socket, libc::F_SETFL, 0));
+            let mut off: libc::c_int = 0;
+            refused(libc::ioctl(socket, libc::FIONBIO, &mut off));
+            let long = libc::linger {
+                l_onoff: 1,
+                l_linger: 60_000,
+            };
+            refused(libc::setsockopt(
+                socket,
+                libc::SOL_SOCKET,
+                libc::SO_LINGER,
+                std::ptr::from_ref(&long).cast(),
+                std::mem::size_of_val(&long) as libc::socklen_t,
+            ));
+            let flags = libc::fcntl(socket, libc::F_GETFL);
+            assert_ne!(flags & libc::O_NONBLOCK, 0);
+            // What does not take it off is the process's own business.
+            assert_eq!(libc::fcntl(socket, libc::F_SETFL, flags), 0);
+        }
+    });
+    assert_eq!(status, 0);
+}
+
 /// Sends `descriptor` over `socket` with SCM_RIGHTS, as the kernel's process gives a guest
 /// process a host descriptor.
 fn send_descriptor(socket: i32, descriptor: i32) {

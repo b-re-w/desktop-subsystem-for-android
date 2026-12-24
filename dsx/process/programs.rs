@@ -7,7 +7,6 @@
 //! build script includes that file (`include!`) and calls it with its binary's name.
 
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 
 /// What a subsystem calls its kernel's program and the program of a guest process.
 pub struct Kernel<'a> {
@@ -32,8 +31,9 @@ impl Kernel<'_> {
     }
 }
 
-/// The kernel's process, as `program` names it: what its `main` returns.
-pub fn kernel(program: &Kernel<'_>) -> ExitCode {
+/// The kernel's process, as `program` names it. It ends the process, with all of the code that
+/// the host keeps.
+pub fn kernel(program: &Kernel<'_>) -> ! {
     #[cfg(any(
         all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
         all(
@@ -42,7 +42,7 @@ pub fn kernel(program: &Kernel<'_>) -> ExitCode {
         ),
         all(target_os = "macos", target_arch = "aarch64")
     ))]
-    return crate::kernel_main::run(program);
+    crate::ended::end(crate::kernel_main::run(program));
     #[cfg(not(any(
         all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
         all(
@@ -54,7 +54,7 @@ pub fn kernel(program: &Kernel<'_>) -> ExitCode {
     {
         let _ = program;
         eprintln!("this host has no compartments to run a guest's processes in yet");
-        ExitCode::from(2)
+        std::process::exit(2)
     }
 }
 

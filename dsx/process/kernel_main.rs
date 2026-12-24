@@ -93,7 +93,6 @@ use dsx_kernel::links::{Keeper, Program};
 use dsx_kernel::start::EVERY_DRIVE;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 
 /// What the kernel's program was started with.
 pub struct Command {
@@ -560,8 +559,8 @@ fn take_orders(guests: &crate::guests::Guests) {
     }
 }
 
-/// The whole life of the kernel's process that `program` names.
-pub fn run(program: &Kernel<'_>) -> ExitCode {
+/// The whole life of the kernel's process that `program` names: the code it is to end with.
+pub fn run(program: &Kernel<'_>) -> u32 {
     use crate::guests::Guests;
     use dsx_kernel::start::{host_refused, run_image, Connect, Ended, Options, StartError};
     use std::io::Write;
@@ -570,19 +569,19 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
     // The video decoders and the cameras may ask a child of this program what this computer has.
     if let Some(answer) = host::child_answer(&given) {
         print!("{answer}");
-        return ExitCode::SUCCESS;
+        return code::HALTED.into();
     }
     // Before any thread: each one this process makes keeps the host's settings of this one.
     host::prepare();
     let Some(command) = Command::parse(given) else {
         eprintln!("{}", usage(program.name));
-        return ExitCode::from(code::NOT_RUN);
+        return code::NOT_RUN.into();
     };
     let guest_program = match command.guest_program(program) {
         Ok(path) => path,
         Err(why) => {
             eprintln!("this program cannot find itself: {why}");
-            return ExitCode::from(code::NOT_RUN);
+            return code::NOT_RUN.into();
         }
     };
     let Command {
@@ -639,10 +638,10 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
             path.as_ref(),
             &rest,
         ) {
-            Ok(code) => ExitCode::from(code as u8),
+            Ok(code) => code,
             Err(why) => {
                 eprintln!("the kernel could not be run in the container: {why}");
-                ExitCode::from(code::NOT_RUN)
+                code::NOT_RUN.into()
             }
         };
     }
@@ -650,7 +649,7 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
     if crash_watch {
         if let Err(why) = crate::crash::follow(std::io::stdin().lock()) {
             eprintln!("what to say of a crash did not come on the input: {why}");
-            return ExitCode::from(code::NOT_RUN);
+            return code::NOT_RUN.into();
         }
     }
     let command_line = rest
@@ -668,7 +667,7 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         (Ok(file), Ok(files)) => (file, files),
         (Err(why), _) | (_, Err(why)) => {
             eprintln!("{why}");
-            return ExitCode::from(code::NOT_RUN);
+            return code::NOT_RUN.into();
         }
     };
     // The keys come first on the input, before anything typed for the console.
@@ -677,7 +676,7 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         let mut key = [0u8; dsx_kernel::start::DISK_KEY];
         if let Err(why) = std::io::stdin().lock().read_exact(&mut key) {
             eprintln!("the key of the disk {disk} did not come on the input: {why}");
-            return ExitCode::from(code::NOT_RUN);
+            return code::NOT_RUN.into();
         }
         dsx_kernel::start::give_disk_key(disk, key);
         key.fill(0);
@@ -720,8 +719,8 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         // A kernel that panicked said why on its console; its memory goes when this returns.
         on_halt: Some(|halted, stack| {
             if halted == code::PANICKED.into() {
-                let ended = halt_code(code::PANICKED, host_refused());
-                crate::crash::fall(ended.into(), 0, stack);
+                let ended = halt_code(code::PANICKED.into(), host_refused());
+                crate::crash::fall(ended, 0, stack);
             }
         }),
         last_lines,
@@ -767,28 +766,28 @@ pub fn run(program: &Kernel<'_>) -> ExitCode {
         );
     }));
     match run_image(&file, options, &mut show, guests) {
-        Ok(Ended::Halted(code)) => ExitCode::from(halt_code(code as u8, host_refused())),
+        Ok(Ended::Halted(code)) => halt_code(code as u32, host_refused()),
         Ok(Ended::Faulted(fault)) => {
             eprintln!("{fault}");
-            ExitCode::from(fault_code(&fault))
+            fault_code(&fault).into()
         }
         Err(why) => {
             eprintln!("{why}");
-            ExitCode::from(match why {
-                StartError::Image(_) => code::UNUSABLE,
-                _ => code::NOT_RUN,
-            })
+            match why {
+                StartError::Image(_) => code::UNUSABLE.into(),
+                _ => code::NOT_RUN.into(),
+            }
         }
     }
 }
 
 /// What the program ends with when the kernel halted with `halted`; `host_refused` says that the
 /// host refused what this kernel panics without.
-fn halt_code(halted: u8, host_refused: bool) -> u8 {
-    match halted {
-        code::PANICKED if host_refused => code::HOST_REFUSED,
-        halted => halted,
+fn halt_code(halted: u32, host_refused: bool) -> u32 {
+    if host_refused && halted == code::PANICKED.into() {
+        return code::HOST_REFUSED.into();
     }
+    halted
 }
 
 fn fault_code(fault: &Fault) -> u8 {
@@ -804,9 +803,10 @@ mod tests {
 
     #[test]
     fn fr14_nfr5_a_kernel_the_host_had_no_memory_for_does_not_end_as_its_own_failure() {
-        assert_eq!(halt_code(code::PANICKED, true), code::HOST_REFUSED);
-        assert_eq!(halt_code(code::PANICKED, false), code::PANICKED);
-        assert_eq!(halt_code(code::HALTED, true), code::HALTED);
+        let ends = |halted: u8, refused| halt_code(halted.into(), refused);
+        assert_eq!(ends(code::PANICKED, true), code::HOST_REFUSED.into());
+        assert_eq!(ends(code::PANICKED, false), code::PANICKED.into());
+        assert_eq!(ends(code::HALTED, true), code::HALTED.into());
         let of = |kind| {
             fault_code(&Fault {
                 kind,
