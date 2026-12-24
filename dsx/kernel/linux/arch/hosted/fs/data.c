@@ -174,6 +174,8 @@ struct data_inode {
 	bool holes;
 	/* fs-verity is being turned on. */
 	bool verity_busy;
+	/* The host's file has fs-verity's tree after the end, also in a kernel without fs-verity. */
+	bool tree;
 	/* Bytes that ext4 has room for, from the start, when the file has no holes. */
 	loff_t allocated;
 	/* The length that ext4 has. */
@@ -269,6 +271,27 @@ static int data_set(struct inode *inode, void *lower)
 	return 0;
 }
 
+/*
+ * Whether ext4 says that fs-verity's tree is after the end of `lower`: 1 or 0, or an error. No tree is
+ * only what it says there is none of: the tree of a file that is taken for a plain one is cut off.
+ */
+static int data_has_tree(struct dentry *dentry, struct inode *lower)
+{
+	struct { __le64 pos; __le32 size; __le32 unused; } place;
+	int got = __vfs_getxattr(dentry, lower, VERITY_PLACE, &place, sizeof(place));
+
+	if (got == sizeof(place))
+		return 1;
+	if (got == -ENODATA || got == -EOPNOTSUPP)
+		return 0;
+	/* One of another length is not what was written there. */
+	if (got >= 0 || got == -ERANGE)
+		got = -EUCLEAN;
+	pr_err_ratelimited("hosted_data: where the fs-verity tree of the file %lu is cannot be read, so the file is left alone: %d\n",
+			   lower->i_ino, got);
+	return got;
+}
+
 /* This file system's inode for ext4's at `lower`, held. */
 static struct inode *data_inode_get(struct super_block *sb, struct dentry *lower)
 {
@@ -291,8 +314,13 @@ static struct inode *data_inode_get(struct super_block *sb, struct dentry *lower
 	case S_IFREG: {
 		loff_t size = i_size_read(lower_inode);
 		loff_t whole = round_up(size, i_blocksize(lower_inode));
-		struct { __le64 pos; __le32 size; __le32 unused; } place;
+		int tree = data_has_tree(lower, lower_inode);
 
+		if (tree < 0) {
+			iget_failed(inode);
+			return ERR_PTR(tree);
+		}
+		di->tree = tree;
 		inode->i_op = &data_file_iops;
 		inode->i_fop = &data_file_fops;
 		inode->i_mapping->a_ops = &data_aops;
@@ -300,9 +328,7 @@ static struct inode *data_inode_get(struct super_block *sb, struct dentry *lower
 		di->durable = size;
 		di->allocated = whole;
 		di->holes = (loff_t)lower_inode->i_blocks << 9 < whole;
-		if (IS_ENABLED(CONFIG_FS_VERITY) &&
-		    __vfs_getxattr(lower, lower_inode, VERITY_PLACE, &place, sizeof(place)) ==
-			    sizeof(place))
+		if (tree)
 			inode->i_flags |= S_VERITY;
 		break;
 	}
@@ -466,7 +492,7 @@ static bool data_cut_end(struct inode *inode, unsigned long host)
 	loff_t end = round_up(i_size_read(inode), PAGE_SIZE);
 	struct hosted_about about;
 
-	if (IS_VERITY(inode) || di->verity_busy || di->host_end <= end)
+	if (di->tree || di->verity_busy || di->host_end <= end)
 		return false;
 	/* It is shorter than host_end when a write there failed, and is not made longer here. */
 	if (hosted_host->file_about(host, &about) ||
@@ -1636,6 +1662,9 @@ static int data_open(struct inode *inode, struct file *file)
 
 	if (!path.dentry)
 		return -ENOENT;
+	/* What is written past its end would go over the tree. */
+	if (S_ISREG(inode->i_mode) && DI(inode)->tree && file->f_mode & FMODE_WRITE)
+		return -EPERM;
 	lower = dentry_open(&path, flags, current_cred());
 	if (IS_ERR(lower))
 		return PTR_ERR(lower);
@@ -1779,7 +1808,7 @@ static void data_rest(struct inode *inode, unsigned long host, loff_t start, lof
 
 	/* The kernel has no buffer for larger ones, and no host that is known has them. */
 	if (one > PAGE_SIZE * DATA_PAGES || start >= end || (from <= start && to >= end) ||
-	    IS_VERITY(inode) || di->verity_busy)
+	    di->tree || di->verity_busy)
 		return;
 	pages = data_bounce(&order);
 	if (!pages)
@@ -2820,6 +2849,7 @@ static int data_end_enable_verity(struct file *filp, const void *desc, size_t de
 	if (err)
 		goto undo;
 	inode_set_flags(inode, S_VERITY, S_VERITY);
+	di->tree = true;
 	di->verity_busy = false;
 	/* fs-verity read the file through the kernel's cache to build the tree: none of it stays. */
 	invalidate_mapping_pages(inode->i_mapping, 0, -1);
@@ -2830,7 +2860,9 @@ undo:
 	di->tail_clean = false;
 	di->verity_busy = false;
 	/* What was written of the tree goes. ext4 may have the place of a whole one. */
-	if (di->host && !placed)
+	if (placed)
+		di->tree = true;
+	else if (di->host)
 		data_cut_end(inode, di->host);
 	mutex_unlock(&di->host_lock);
 	return err;
@@ -2951,6 +2983,7 @@ static struct inode *data_alloc_inode(struct super_block *sb)
 	di->verity_busy = false;
 	di->allocated = 0;
 	di->durable = 0;
+	di->tree = false;
 	atomic_set(&di->opens, 0);
 	di->writer = NULL;
 	di->appends = false;
@@ -3021,7 +3054,6 @@ static void data_cut(struct data_fs *fs, unsigned long ino, loff_t end)
 void hosted_data_left(struct inode *lower)
 {
 	struct dentry *root = lower->i_sb->s_root;
-	struct { __le64 pos; __le32 size; __le32 unused; } place;
 	struct data_fs fs = {};
 	char *contents, *slash;
 	long folder;
@@ -3044,7 +3076,7 @@ void hosted_data_left(struct inode *lower)
 	/* fs-verity's tree is after the end of the file. */
 	if (!lower->i_nlink)
 		data_cut(&fs, lower->i_ino, 0);
-	else if (__vfs_getxattr(root, lower, VERITY_PLACE, &place, sizeof(place)) != sizeof(place))
+	else if (!data_has_tree(root, lower))
 		data_cut(&fs, lower->i_ino, round_up(i_size_read(lower), PAGE_SIZE));
 free:
 	kfree(contents);

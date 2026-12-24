@@ -799,6 +799,7 @@
 #define META_DISK	0x10302		/* 259:2 */
 #define DATA_EEXIST	17
 #define DATA_ENOSPC	28
+#define DATA_EUCLEAN	117
 /* More folders than the ext4 makes where its disk has room already. */
 #define FULL_MOST	8192
 /* More than the host's volume has left for the guest, and a place no file has got to. */
@@ -7415,6 +7416,15 @@ checks_38:
 	mov	x0, x22
 	DATA_STEP
 	call_kernel close
+	/* Where the tree of this one is cannot be read: it is no file without a tree. */
+	mov	x0, #AT_FDCWD
+	addr	x1, broken_path
+	mov	x2, #0
+	mov	x3, #0
+	DATA_STEP
+	call_kernel openat
+	cmn	x0, #DATA_EUCLEAN
+	b.ne	data_failed
 data_done:
 	b	checks_40
 
@@ -12391,6 +12401,8 @@ holes_line_end:
 halves_line:
 	.ascii	"init: what files of /data let go of before and after a cut is the host's again\n"
 halves_line_end:
+broken_path:
+	.asciz	"/data/broken"
 longer_path:
 	.asciz	"/data/longer"
 tree_path:

@@ -12,7 +12,7 @@
 #
 #   first-program.sh cut <kernel out> <shared folder>: makes the host file of a file of the data that
 #     a crash left on the ext4's list as it was being cut (dsx/kernel/linux/tests/disk.sh), and of
-#     one that ext4 never had the length of
+#     one that ext4 never had the length of, and one whose tree of fs-verity cannot be found
 #   first-program.sh torn <kernel out> <shared folder>: puts the superblock of the data's disk where it
 #     belongs, as if the kernel ended as it wrote the journal of a growth out
 #   first-program.sh left <output> <shared folder>: the kernel ended with files that were removed and
@@ -35,6 +35,9 @@ cut)
   longer="$shared/contents/$(cat "$said/data.longer")"
   mkdir -p "$(dirname "$longer")"
   head -c 20480 /dev/zero | tr '\0' x > "$longer"
+  broken="$shared/contents/$(cat "$said/data.broken")"
+  mkdir -p "$(dirname "$broken")"
+  cp "$longer" "$broken"
   ;;
 torn)
   shared=$3
@@ -69,6 +72,11 @@ first)
   # nfr9_what_a_crash_left_past_a_files_length_goes_as_the_file_is_opened
   if [ "$(stat -c %s "$shared/contents/$(cat "$shared/data.longer")")" != 4096 ]; then
     echo "a file kept what a crash left after its length on the host's disk" >&2
+    exit 1
+  fi
+  # nfr9_a_file_whose_tree_cannot_be_found_is_not_cut
+  if [ "$(stat -c %s "$shared/contents/$(cat "$shared/data.broken")")" != 20480 ]; then
+    echo "a file lost what is after its length, though it may be a tree of fs-verity" >&2
     exit 1
   fi
   if ! grep -q "Attempted to kill init! exitcode=0x00000700" "$said"; then

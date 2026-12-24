@@ -690,6 +690,7 @@
 #define META_DISK	0x10302		/* 259:2 */
 #define DATA_EEXIST	17
 #define DATA_ENOSPC	28
+#define DATA_EUCLEAN	117
 /* More folders than the ext4 makes where its disk has room already. */
 #define FULL_MOST	8192
 /* More than the host's volume has left for the guest, and a place no file has got to. */
@@ -4236,6 +4237,14 @@ probed_fault_after:
 	movq	%r12, %rdi
 	DATA_STEP
 	syscall
+	/* Where the tree of this one is cannot be read: it is no file without a tree. */
+	movl	$2, %eax		/* open */
+	leaq	broken_path(%rip), %rdi
+	xorl	%esi, %esi
+	DATA_STEP
+	syscall
+	cmpq	$-DATA_EUCLEAN, %rax
+	jne	data_failed
 	jmp	data_done
 
 	/* The number in r12d of a folder, as four letters in its path. */
@@ -12194,6 +12203,8 @@ holes_line_end:
 halves_line:
 	.ascii	"init: what files of /data let go of before and after a cut is the host's again\n"
 halves_line_end:
+broken_path:
+	.asciz	"/data/broken"
 longer_path:
 	.asciz	"/data/longer"
 tree_path:
