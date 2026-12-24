@@ -92,6 +92,9 @@ adb="${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools/adb"
 [[ ! -e ~/.android/adbkey ]] || { echo "::error::adb has run already: there is a ~/.android/adbkey"; exit 1; }
 problems=()
 with_addon=0
+# Whether the Android that was started last got to running. When it did not, that is the one error:
+# what the checks below miss then only follows from it.
+android_runs=0
 sudo systemctl start dsa-hostd.service || problems+=("the service did not start")
 # It writes down what it and the desktop tell each other, for picture_of_the_window.
 WAYLAND_DEBUG=client /usr/lib/dsa/bin/dsa-compositor > "$logs/compositor.log" 2>&1 &
@@ -160,6 +163,7 @@ boot() {
     dsa settings set developer-mode on || { problems+=("developer mode was not turned on"); return; }
     follow_log logcat-stream
     dsa start --wait --timeout "$start_timeout" || { problems+=("Android did not start"); return; }
+    android_runs=1
     echo "Android was Active $((SECONDS - from)) s after the start"
     dsa status || problems+=("dsa status failed")
     follow_shown_frames
@@ -175,8 +179,10 @@ boot_with_addon() {
     dsa arm-translation install "$addon" || { problems+=("the add-on was not installed"); return; }
     dsa stop --wait || { problems+=("Android did not stop"); return; }
     follow_log logcat-stream-addon
+    android_runs=0
     dsa start --wait --timeout "$start_timeout" \
         || { problems+=("Android did not start with an add-on"); return; }
+    android_runs=1
     dsa arm-translation status || problems+=("dsa arm-translation status failed")
     follow_shown_frames
     dsa launch "$package" || problems+=("$package did not open with an add-on")
@@ -186,7 +192,7 @@ boot_with_addon() {
 if [[ ${#problems[@]} -eq 0 ]]; then boot; fi
 if [[ ${#problems[@]} -eq 0 ]]; then boot_with_addon; with_addon=1; fi
 
-dsa stop --wait || problems+=("Android did not stop")
+dsa stop --wait || [[ $android_runs -eq 0 ]] || problems+=("Android did not stop")
 "$adb" kill-server || true
 kill "${started[@]:1}" 2> /dev/null || true
 sudo systemctl stop dsa-hostd.service || true
@@ -196,7 +202,9 @@ sudo dmesg > "$logs/dmesg.txt" || true
 cp ~/.local/share/dsa/logs/*.log* "$logs/" 2> /dev/null || true
 
 console="$logs/android-console.log"
-if [[ ! -s "$console" ]]; then
+if [[ $android_runs -eq 0 ]]; then
+    echo "Android did not get to running, so nothing it said is checked"
+elif [[ ! -s "$console" ]]; then
     problems+=("the kernel wrote no console log")
 else
     while IFS=$'\t' read -r kind line meaning; do

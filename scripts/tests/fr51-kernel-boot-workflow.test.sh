@@ -95,6 +95,8 @@ grep -Fq 'for disk in /metadata /mnt/vendor/dsa-data' "$linux_script"
 # Nor may anything of an APEX be in memory twice there.
 grep -Fq 'on erofs, is in memory twice' "$linux_script"
 grep -Fq 'the kernel keeps a copy of what is read of .* of /[^ ]+/apex/[^ ]+:' "$linux_script"
+# An Android that did not start is the one error: what its logs lack then only follows from it.
+grep -Fq 'if [[ $android_runs -eq 0 ]]; then' "$linux_script"
 # The desktop is drawn, and each start passes only with a picture of the window with a page in it.
 grep -Fq -- '--renderer=pixman' "$linux_script"
 for picture in window window-with-addon; do
