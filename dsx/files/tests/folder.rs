@@ -497,17 +497,19 @@ fn nfr9_the_holes_of_a_file_are_given_room_and_the_rest_stays() {
     const PAGE: usize = 4096;
     let scratch = Scratch::new("fill");
     let folders = scratch.folders();
+    let (open, _) = folders.open(0, b"/word.txt", READ | WRITE).unwrap();
+    folders.resize(open, LONG).unwrap();
+    // The file may have holes from here on, and is one but for a page in its middle.
+    folders.clear(open, 0, LONG).unwrap();
+    assert_eq!(folders.write(open, LONG / 2, &[7; PAGE]), Ok(PAGE));
+    folders.sync(open).unwrap();
+    let path = scratch.0.join("shared/word.txt");
+    assert!(on_disk(&path) <= 256 << 10, "{}", on_disk(&path));
+    folders.close(open);
     // As the kernel has the file of a disk open: past the host's cache.
     let (open, _) = folders
         .open(0, b"/word.txt", READ | WRITE | DIRECT)
         .unwrap();
-    folders.resize(open, LONG).unwrap();
-    // The file may have holes from here on, and is one but for a page in its middle.
-    folders.clear(open, 0, LONG).unwrap();
-    assert_eq!(folders.write(open, LONG / 2, &Page([7; PAGE]).0), Ok(PAGE));
-    folders.sync(open).unwrap();
-    let path = scratch.0.join("shared/word.txt");
-    assert!(on_disk(&path) <= 256 << 10, "{}", on_disk(&path));
     folders.fill(open, 1 << 20, 2 << 20).unwrap();
     folders.sync(open).unwrap();
     let kept = on_disk(&path);
