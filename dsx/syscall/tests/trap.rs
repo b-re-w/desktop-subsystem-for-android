@@ -95,6 +95,36 @@ fn run_from(at: *mut u8) {
     assert_eq!(unsafe { libc::mprotect(at.cast(), 4096, protection) }, 0);
 }
 
+/// Has `handler` called for SIGSYS, and return to the code at `back`.
+fn handled_by(handler: extern "C" fn(i32, *mut libc::siginfo_t, *mut libc::c_void), back: u64) {
+    /// `struct sigaction` as the host's kernel takes it, which the C library's differs from.
+    #[repr(C)]
+    struct Action {
+        handler: usize,
+        flags: u64,
+        back: u64,
+        mask: u64,
+    }
+    const SA_RESTORER: u64 = 0x0400_0000;
+    let action = Action {
+        handler: handler as usize,
+        flags: libc::SA_SIGINFO as u64 | SA_RESTORER,
+        back,
+        mask: 0,
+    };
+    // SAFETY: a whole action in the kernel's layout, whose mask is eight bytes long.
+    let done = unsafe {
+        libc::syscall(
+            libc::SYS_rt_sigaction,
+            libc::SIGSYS,
+            std::ptr::from_ref(&action),
+            0u64,
+            8u64,
+        )
+    };
+    assert_eq!(done, 0);
+}
+
 /// Maps `len` bytes at exactly `at`, for the guest's code or its stack.
 fn map_at(at: u64, len: usize) -> *mut u8 {
     let protection = libc::PROT_READ | libc::PROT_WRITE;
@@ -127,13 +157,6 @@ fn fr49_a_passed_call_runs_on_the_host_and_any_other_raises_sigsys() {
                 processor::set_result(context, 0x7eed);
             }
         }
-        // SAFETY: a zeroed sigaction with a handler and SA_SIGINFO is whole.
-        unsafe {
-            let mut action: libc::sigaction = std::mem::zeroed();
-            action.sa_sigaction = on_sigsys as *const () as usize;
-            action.sa_flags = libc::SA_SIGINFO;
-            libc::sigaction(libc::SIGSYS, &action, std::ptr::null_mut());
-        }
         let code = map_at(CODE_AT, 4096);
         let calls = [FUTEX, GETPID];
         for (index, number) in calls.iter().enumerate() {
@@ -143,7 +166,13 @@ fn fr49_a_passed_call_runs_on_the_host_and_any_other_raises_sigsys() {
                 std::ptr::copy_nonoverlapping(bytes.as_ptr(), code.add(index * 64), bytes.len())
             };
         }
+        // Where the handler returns to. The C library's way back has no mark, and the filter refuses
+        // it: a guest process has a way back of its own.
+        let back = calls_code(&[(libc::SYS_rt_sigreturn as u64, [0, 0, 0, 0, 0, MARKED])]);
+        // SAFETY: as above.
+        unsafe { std::ptr::copy_nonoverlapping(back.as_ptr(), code.add(128), back.len()) };
         run_from(code);
+        handled_by(on_sigsys, CODE_AT + 128);
         let own_from = trap::own_descriptors().unwrap();
         let program = pass::filter(&List::first(), Processor::this().unwrap(), own_from).unwrap();
         let words = shared.0 as u64;
@@ -444,7 +473,8 @@ fn monotonic(later: u64) -> [u64; 2] {
 
 #[test]
 fn fr49_a_futex_call_the_guest_kernel_took_waits_in_the_hosts_queue_and_a_stop_ends_it() {
-    const WAIT_BITSET: u64 = 9;
+    // Private to the process, as every wait is that the guest's kernel has a thread make.
+    const WAIT_BITSET: u64 = libc::FUTEX_WAIT_BITSET as u64 | PRIVATE;
     const LATER: u64 = 3_600_000_000_000;
     const ROUNDS: usize = 200;
     let failed = |error: i32| (-i64::from(error)) as u64;
@@ -526,7 +556,7 @@ fn fr49_a_futex_call_the_guest_kernel_took_waits_in_the_hosts_queue_and_a_stop_e
             let there = told.number == futex && told.arguments[..3] == [word, WAIT_BITSET, 0];
             shared.set(5, u64::from(there && stack == STACK_AT + STACK_LEN as u64));
             // SAFETY: a wake changes no memory.
-            while unsafe { libc::syscall(libc::SYS_futex, word, libc::FUTEX_WAKE, 1) } != 1 {
+            while unsafe { libc::syscall(libc::SYS_futex, word, WAKE | PRIVATE, 1) } != 1 {
                 std::thread::yield_now();
             }
             shared.set(3, done());

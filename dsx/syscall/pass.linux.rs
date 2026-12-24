@@ -991,6 +991,7 @@ mod tests {
         let mut all = Vec::new();
         for first in [
             0,
+            1,
             3,
             55,
             0x1002,
