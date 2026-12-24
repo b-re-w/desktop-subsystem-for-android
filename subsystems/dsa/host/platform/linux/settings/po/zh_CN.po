@@ -534,8 +534,8 @@ msgstr "{0} 未能送达 Android。{1}"
 msgid "State"
 msgstr "状态"
 
-msgid "Desktop Subsystem for Android™ runs Android in its own lightweight virtual machine and shows each app in its own window."
-msgstr "Desktop Subsystem for Android™ 在自己的轻量级虚拟机中运行 Android，并在单独的窗口中显示每个应用。"
+msgid "Desktop Subsystem for Android™ runs Android's kernel as a program of this computer and shows each app in its own window."
+msgstr "Desktop Subsystem for Android™ 将 Android 的内核作为这台电脑的程序运行，并在各自的窗口中显示每个应用。"
 
 msgid "Android"
 msgstr "Android"
