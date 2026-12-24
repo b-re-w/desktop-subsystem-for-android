@@ -27,7 +27,8 @@
  * Then it checks what locks are made of: 10. a thread sleeps on a word until another wakes
  * it, threads on every processor change one word at once, half of the changes made by the
  * kernel, and the end of each thread is waited for, as a threads library joins one. A call on a
- * word at no address of a program's is refused.
+ * word at no address of a program's is refused, and a wait that a signal breaks off goes on as the
+ * program asked for it.
  *
  * Then it checks that a process can make another: 11. it forks, the child finds its maker's
  * registers and memory as they were, each changes the memory without the other seeing it, and
@@ -1251,6 +1252,36 @@ fault_after:
 	syscall
 	cmpq	$-EFAULT, %rax
 	jne	failed
+	/*
+	 * The timer breaks off a wait that nothing else ends, and the handler changes the word: the
+	 * wait, made again, finds that. It has to be made with all it was given: of another word it
+	 * would fail with EFAULT. The handler changes nothing until the signal finds the program at
+	 * the wait, so one that comes early is not the last. It is installed as the fifth check's.
+	 */
+	leaq	wait_handler(%rip), %rax
+	movq	%rax, action(%rip)
+	movl	$SIGALRM, %edi
+	call	act
+	movl	$172, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	leaq	often(%rip), %rsi
+	call	timer_as
+	testq	%rax, %rax
+	jnz	failed
+	movl	$202, %eax		/* futex */
+	leaq	broken_word(%rip), %rdi
+	movl	$(FUTEX_WAIT | FUTEX_PRIVATE), %esi
+	xorl	%edx, %edx
+	xorl	%r10d, %r10d
+broken_wait:
+	syscall
+	cmpq	$-EAGAIN, %rax
+	jne	failed
+	leaq	not_any_more(%rip), %rsi
+	call	timer_as
+	testq	%rax, %rax
+	jnz	failed
 	movq	threads(%rip), %r12
 	cmpq	$2, %r12
 	jae	1f
@@ -11142,9 +11173,12 @@ act:
 
 /* Has SIGALRM sent once, a fiftieth of a second from now. */
 timer:
+	leaq	soon(%rip), %rsi
+	/* Falls through. */
+/* The same when the times at rsi say. */
+timer_as:
 	movl	$38, %eax		/* setitimer */
 	xorl	%edi, %edi		/* ITIMER_REAL */
-	leaq	soon(%rip), %rsi
 	xorl	%edx, %edx
 	syscall
 	ret
@@ -11219,6 +11253,14 @@ fault_handler:
 1:	pxor	%xmm0, %xmm0
 	xorl	%r12d, %r12d
 	ret
+
+/* The tenth check's handler: the word changes once the signal finds the program at the wait. */
+wait_handler:
+	leaq	broken_wait(%rip), %rax
+	cmpq	%rax, CONTEXT_RIP(%rdx)
+	jne	1f
+	movl	$1, broken_word(%rip)
+1:	ret
 
 fault_elsewhere:
 	movq	%rdx, %r13
@@ -12459,6 +12501,11 @@ far_places:
 /* An itimerval: no interval, and 20 ms until it fires. */
 soon:
 	.quad	0, 0, 0, 20000
+/* As often, until it is stopped. */
+often:
+	.quad	0, 20000, 0, 20000
+not_any_more:
+	.quad	0, 0, 0, 0
 /* A timespec far longer than the test may take. */
 long_sleep:
 	.quad	60, 0
@@ -13234,7 +13281,12 @@ seen_regs:
 	.balign	16
 seen_fp:
 	.skip	512
-/* The tenth check: the word its first thread sleeps on, the sum, and the threads' ids. */
+/*
+ * The tenth check: the word of the wait that a signal breaks off, the word its first thread sleeps
+ * on, the sum, and the threads' ids.
+ */
+broken_word:
+	.skip	4
 gate:
 	.skip	4
 sum:

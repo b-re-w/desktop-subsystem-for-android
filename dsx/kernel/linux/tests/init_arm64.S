@@ -34,7 +34,8 @@
  * Then it checks what locks are made of: 10. a thread sleeps on a word until another wakes
  * it, threads on every processor change one word at once, half of the changes made by the
  * kernel, and the end of each thread is waited for, as a threads library joins one. A call on a
- * word at no address of a program's is refused.
+ * word at no address of a program's is refused, and a wait that a signal breaks off goes on as the
+ * program asked for it.
  *
  * Then it checks that a process can make another: 11. it forks, the child finds its maker's
  * registers and memory as they were, each changes the memory without the other seeing it, and
@@ -1438,6 +1439,33 @@ checks_6:
 	call_kernel futex
 	cmn	x0, #EFAULT
 	b.ne	failed
+	/*
+	 * The timer breaks off a wait that nothing else ends, and the handler changes the word: the
+	 * wait, made again, finds that. It has to be made with all it was given: of another word it
+	 * would fail with EFAULT. The handler changes nothing until the signal finds the program at
+	 * the wait, so one that comes early is not the last. It is installed as the fifth check's.
+	 */
+	addr	x9, wait_handler
+	str_at	x9, action
+	mov	x0, #SIGALRM
+	bl	act
+	mov	w19, #172
+	cbnz	x0, failed
+	addr	x1, often
+	bl	timer_as
+	cbnz	x0, failed
+	addr	x0, broken_word
+	mov	x1, #(FUTEX_WAIT | FUTEX_PRIVATE)
+	mov	x2, #0
+	mov	x3, #0
+	mov	x8, #SYS_futex
+broken_wait:
+	svc	#0
+	cmn	x0, #EAGAIN
+	b.ne	failed
+	addr	x1, not_any_more
+	bl	timer_as
+	cbnz	x0, failed
 	ldr_at	x22, threads
 	cmp	x22, #2
 	b.hs	1f
@@ -11051,8 +11079,11 @@ act:
 
 /* Has SIGALRM sent once, a fiftieth of a second from now. */
 timer:
-	mov	x0, #0			/* ITIMER_REAL */
 	addr	x1, soon
+	/* Falls through. */
+/* The same when the times at x1 say. */
+timer_as:
+	mov	x0, #0			/* ITIMER_REAL */
 	mov	x2, #0
 	call_kernel setitimer
 	ret
@@ -11231,6 +11262,16 @@ probed_fault_failed:
 	sub	x2, x7, x1
 	call_kernel write
 	b	failed
+
+/* The tenth check's handler: the word changes once the signal finds the program at the wait. */
+wait_handler:
+	ldr	x9, [x2, #UC_PC]
+	addr	x10, broken_wait
+	cmp	x9, x10
+	b.ne	1f
+	mov	w9, #1
+	str_at	w9, broken_word
+1:	ret
 
 /*
  * The handler of the timer in the fifth case: it notes the signal as the first handler does,
@@ -12604,6 +12645,11 @@ letter:
 /* An itimerval: no interval, and 20 ms until it fires. */
 soon:
 	.quad	0, 0, 0, 20000
+/* As often, until it is stopped. */
+often:
+	.quad	0, 20000, 0, 20000
+not_any_more:
+	.quad	0, 0, 0, 0
 /* A timespec far longer than the test may take. */
 long_sleep:
 	.quad	60, 0
@@ -13323,7 +13369,12 @@ seen_regs:
 	.balign	16
 seen_fp:
 	.skip	FP_SIZE
-/* The tenth check: the word its first thread sleeps on, the sum, and the threads' ids. */
+/*
+ * The tenth check: the word of the wait that a signal breaks off, the word its first thread sleeps
+ * on, the sum, and the threads' ids.
+ */
+broken_word:
+	.skip	4
 gate:
 	.skip	4
 sum:
