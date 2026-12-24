@@ -4,14 +4,75 @@
 
 use super::{Side, Slot};
 use std::io::{Error, Result};
+use std::os::fd::IntoRawFd;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::time::Duration;
 
-const LEN: usize = 4096;
+/// A page, and one more for the counts of a build that has them.
+const LEN: usize = if cfg!(feature = "counts") { 8192 } else { 4096 };
 const _: () = assert!(std::mem::size_of::<Slot>() <= LEN);
 
 /// The descriptor a channel has no use for in its handles: one file is all it needs.
 const NONE: usize = usize::MAX;
+
+/// The host's clock, which both processes of a channel read alike, in nanoseconds.
+#[cfg(feature = "counts")]
+pub(crate) fn now() -> u64 {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the call writes one time.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+    now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
+}
+
+/// The host's number of the calling thread.
+#[cfg(feature = "counts")]
+pub(crate) fn thread() -> u64 {
+    // SAFETY: a plain question.
+    unsafe { libc::syscall(libc::SYS_gettid) as u64 }
+}
+
+/// The host's processor that the calling thread is on. It is asked with a call and not from the
+/// C library's memory of the thread, which a guest's thread does not have.
+#[cfg(feature = "counts")]
+pub(crate) fn processor() -> usize {
+    let mut processor: libc::c_uint = 0;
+    let none = std::ptr::null_mut::<libc::c_uint>();
+    // SAFETY: the call writes one number, and nothing where it is given no place.
+    unsafe { libc::syscall(libc::SYS_getcpu, &mut processor, none, none) };
+    processor as usize
+}
+
+/// The nanoseconds the calling thread has run until now, to the moment. It is asked with a call that
+/// needs nothing of the C library's.
+pub(crate) fn used() -> u64 {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the call writes one time.
+    unsafe {
+        libc::syscall(
+            libc::SYS_clock_gettime,
+            libc::CLOCK_THREAD_CPUTIME_ID,
+            &mut now,
+        )
+    };
+    now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
+}
+
+/// [`used`], as the host shares it out between the thread's own code and the host's kernel. The host
+/// brings this up to date when the thread stops running, at its ticks, and when [`used`] is asked.
+pub(crate) fn parts() -> [u64; 2] {
+    // SAFETY: a zeroed rusage is valid.
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: the call writes one rusage.
+    unsafe { libc::syscall(libc::SYS_getrusage, libc::RUSAGE_THREAD, &mut usage) };
+    [usage.ru_utime, usage.ru_stime]
+        .map(|time| time.tv_sec as u64 * 1_000_000_000 + time.tv_usec as u64 * 1_000)
+}
 
 pub(crate) struct Shared {
     file: libc::c_int,
@@ -31,22 +92,10 @@ unsafe impl Sync for Shared {}
 
 impl Shared {
     pub(crate) fn create() -> Result<Self> {
-        // No name in any file system, and closed in a program this process starts: the other
-        // process is given a descriptor of its own.
-        // SAFETY: the name is a string that ends in a zero byte; the flags are plain values.
-        let file = unsafe { libc::memfd_create(c"channel".as_ptr(), libc::MFD_CLOEXEC) };
-        if file < 0 {
-            return Err(Error::last_os_error());
-        }
-        // SAFETY: the descriptor was made above and is this function's own.
-        if unsafe { libc::ftruncate(file, LEN as libc::off_t) } != 0 {
-            let error = Error::last_os_error();
-            // SAFETY: the descriptor is this function's to close on failure.
-            unsafe { libc::close(file) };
-            return Err(error);
-        }
+        // The other process is given a descriptor of its own, and may not change the length.
+        let file = dsx_memory::fixed_file(c"channel", LEN as u64, false)?;
         // SAFETY: the descriptor is owned by the result.
-        unsafe { Self::open([file as usize, NONE, NONE]) }
+        unsafe { Self::open([file.into_raw_fd() as usize, NONE, NONE]) }
     }
 
     /// # Safety

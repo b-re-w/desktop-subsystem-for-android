@@ -153,6 +153,9 @@ pub fn host_status(mode: &str, problem: Option<String>) -> NetworkStatus {
         // The service fills it from the session, which knows whether the guest reaches the
         // DNS port.
         dns_resolver: String::new(),
+        // Android is on a network of its own here, and the ports it listens on are not the
+        // host's.
+        ..NetworkStatus::default()
     }
 }
 

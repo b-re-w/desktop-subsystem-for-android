@@ -184,6 +184,11 @@ fn fr49_the_trap_applies_the_queue_with_nothing_from_the_allocator() {
         },
         // Something mapped over a page of its own sends that page onto the shelf.
         map(at + 11 * PAGE, 1, 20 * PAGE, Access::READ_WRITE),
+        // What a fork of the process does to its pages.
+        Change::ReadOnly {
+            guest: at + 8 * PAGE,
+            pages: 24,
+        },
         Change::Unmap {
             guest: at,
             pages: 32,

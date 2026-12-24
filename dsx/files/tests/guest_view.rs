@@ -246,6 +246,31 @@ fn fr29_a_request_for_a_starting_guests_files_waits_for_its_server() {
 }
 
 #[test]
+fn x_fr22_a_server_that_runs_on_demand_ends_when_nothing_is_open() {
+    let tree = Tree::new("demand");
+    let (ended, ends) = std::sync::mpsc::channel();
+    let guests = Guests::on_demand(Box::new(|_| true), Duration::from_secs(30));
+    let (host, guest) = UnixStream::pair().unwrap();
+    let places = tree.places();
+    std::thread::spawn(move || {
+        let _ = serve(guest, places);
+        ended.send(()).unwrap();
+    });
+    guests.offer("S-1-5-21-3", Box::new(host)).unwrap();
+    let (one, two) = (
+        guests.of("S-1-5-21-3").unwrap(),
+        guests.of("S-1-5-21-3").unwrap(),
+    );
+    drop(one);
+    guests.unused("S-1-5-21-3");
+    assert!(guests.latest().is_some());
+    drop(two);
+    guests.unused("S-1-5-21-3");
+    ends.recv().unwrap();
+    assert!(guests.latest().is_none());
+}
+
+#[test]
 fn fr29_reaching_a_stopped_guests_files_does_not_start_it() {
     let asked = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen = Arc::clone(&asked);

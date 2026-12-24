@@ -70,8 +70,13 @@ struct hosted_host {
 	 * it runs on as it stands, with the word at ax as its system call's result if it left
 	 * for a system call. When it leaves for a system call, the host writes the number at
 	 * orig_ax, the six arguments and ip, and nothing else: guest_registers writes all the
-	 * registers when the kernel needs them, and returns 0 if the thread is gone. The host
-	 * never writes orig_ax then, nor cs and ss, which are the kernel's to say.
+	 * registers when the kernel needs them, and returns 1, or 0 if the thread is gone. The host
+	 * never writes orig_ax then, nor cs and ss, which are the kernel's to say. A thread that was
+	 * let go (HOSTED_LEFT_AWAY) cannot be asked: guest_registers returns 2 when the host's kernel
+	 * carries out a call for it, and writes what it writes when a thread leaves for that call,
+	 * and the stack pointer; and 0 when the thread runs its own code. It never waits for a
+	 * thread that runs: it returns 3 while a processor runs the thread, or while another call
+	 * about the thread is not over.
 	 *
 	 * guest_run also returns, with HOSTED_LEFT_INTERRUPT, when an interrupt waits: before
 	 * the code runs if one waits already, and out of the running code when one arrives.
@@ -173,10 +178,11 @@ struct hosted_host {
 	 * where the file ends. file_list writes names of an open folder, from number `from` on
 	 * and as many as fit (struct hosted_name), and returns how many bytes they take: 0 after
 	 * the last. The host reads the names when `from` is 0 and keeps them until then again.
-	 * folder_space says how large the folder's disk is and what is free of it, in bytes.
+	 * folder_space says how large the disk is that a path is on and what is free of it, in
+	 * bytes.
 	 */
 	long (*folder_find)(const char *name, unsigned long length);
-	long (*folder_space)(unsigned long folder, unsigned long *total, unsigned long *free);
+	long (*folder_space)(unsigned long folder, const char *path, unsigned long length, unsigned long *total, unsigned long *free);
 	long (*file_look)(unsigned long folder, const char *path, unsigned long length, struct hosted_about *about);
 	long (*file_open)(unsigned long folder, const char *path, unsigned long length, unsigned long how, struct hosted_about *about, unsigned long *open);
 	void (*file_close)(unsigned long open);
@@ -277,7 +283,8 @@ struct hosted_host {
 	/*
 	 * Makes `length` bytes of an open file from byte `at` on zeros, and gives their room on
 	 * the host's disk back. The file stays as long as it is. The host gives room back in
-	 * pieces of its own size, 64 KiB at most.
+	 * pieces of its own size, 64 KiB at most. Returns that size on a host that keeps the room of a
+	 * piece until one call clears the whole of it, however many cleared parts of it, and 0 on others.
 	 */
 	long (*file_clear)(unsigned long open, unsigned long at, unsigned long length);
 	/*
@@ -288,12 +295,13 @@ struct hosted_host {
 	/*
 	 * Which parts of the kernel's memory the host has ready: a bit for each 64 KiB, or NULL on
 	 * a host that has all of it ready. memory_commit has the host make `length` bytes from
-	 * byte `at` ready, and sets their bits. The kernel does so for what it allocates. A touch
-	 * of a part that is not ready works too, but the host reports it on the stack the touch is
-	 * made on, and takes up to 12 KiB there.
+	 * byte `at` ready, and sets their bits, or returns 0 when it has no memory for some of them. The
+	 * kernel does so for what it allocates. A touch of a part that is not ready works too while the
+	 * host has memory, but the host reports it on the stack the touch is made on, and takes up to
+	 * 12 KiB there.
 	 */
 	const unsigned long *memory_ready;
-	void (*memory_commit)(unsigned long at, unsigned long length);
+	unsigned long (*memory_commit)(unsigned long at, unsigned long length);
 	/*
 	 * Connections to programs of the host. link_name puts what the guest calls program `index`,
 	 * counted from 0, in `name` and returns its length, at most `capacity`, or 0 when there is
@@ -545,16 +553,11 @@ struct hosted_host {
 	unsigned long (*pass_judge)(const unsigned long *program, unsigned long length, unsigned long *narrowed);
 	/*
 	 * Guest thread `thread`, and with `all_threads` every thread of its process, sends the calls
-	 * `narrowed` names (HOSTED_NARROWED_WORDS words, as pass_judge says them), and with `all` every
-	 * call, to this kernel from before it runs on. A thread never sends fewer than it did.
+	 * `narrowed` names (HOSTED_NARROWED_WORDS words, as pass_judge says them), and those `ways`
+	 * names (HOSTED_NARROW_*), to this kernel from before it runs on. A thread never sends fewer
+	 * than it did.
 	 */
-	void (*pass_narrow)(unsigned long thread, const unsigned long *narrowed, unsigned long all, unsigned long all_threads);
-	/*
-	 * Where guest thread `thread`'s id is cleared when the thread ends (set_tid_address and
-	 * CLONE_CHILD_CLEARTID), 0 for nowhere. The kernel clears it, and the host then wakes whoever
-	 * waits on that word in its own futex queues.
-	 */
-	void (*guest_clear_tid)(unsigned long thread, unsigned long address);
+	void (*pass_narrow)(unsigned long thread, const unsigned long *narrowed, unsigned long ways, unsigned long all_threads);
 	/*
 	 * How many pages of its own the host has in each guest process, and in it for each thread, 0
 	 * for none: where the host's kernel carries out some of a process's calls (passes), the code
@@ -628,6 +631,15 @@ struct hosted_host {
 	long (*device_map)(unsigned long thread, unsigned long address, unsigned long length, unsigned long object, unsigned long offset, unsigned long access);
 	/* Moves the position in `object` as lseek. The new position, or a negative error number. */
 	long (*device_seek)(unsigned long object, long offset, unsigned long whence);
+	/*
+	 * Where the kernel's process itself has `length` bytes of the host's open file or shared object
+	 * `object` from `offset` on, to read, or with `write` to write as well: for one copy between the
+	 * kernel and a device's memory a guest process maps, which has no page of the kernel's. 0 when
+	 * the host does not map it. It is there until device_window_close, and a touch of it may fault
+	 * as a touch of any memory that may not be there does. Both may be called with any lock held.
+	 */
+	unsigned long (*device_window)(unsigned long object, unsigned long offset, unsigned long length, unsigned long write);
+	void (*device_window_close)(unsigned long address, unsigned long length);
 	/*
 	 * Which of `events` (POLLIN, POLLPRI, POLLOUT) `object` is ready for now. With `watch`, when it
 	 * is ready for none, the host also tells once when it is: it sets HOSTED_IRQ_DEVICE in the
@@ -746,6 +758,297 @@ struct hosted_host {
 	 * memory be written and run at once, whole pages of the host's. 1, or 0 when the host could not.
 	 */
 	unsigned long (*code_free)(unsigned long at, unsigned long len);
+	/*
+	 * Whether the host takes the values of guest_debug at all. A host may let no program set
+	 * another's: its threads have no breakpoints then. The first call may wait for the host.
+	 */
+	unsigned long (*breakpoints)(void);
+	/*
+	 * Whether the calls of guest thread `thread` that the host's kernel carries out itself may be
+	 * passed tagged addresses from its next run on, for a kernel of ARM64: 1 for `on`. 1, or 0 with
+	 * the thread as it was when the thread is gone or that kernel lets no program ask for it.
+	 */
+	unsigned long (*pass_tagged)(unsigned long thread, unsigned long on);
+	/*
+	 * The process of address space `space` has nothing of a device's memory (device_map) at `address`
+	 * for `length` bytes any more. No thread of it reaches that memory once space_settle returned.
+	 * Until then the memory stays there whatever space_unmap names.
+	 */
+	void (*device_unmap)(unsigned long space, unsigned long address, unsigned long length);
+	/*
+	 * How often in a second the processor's own counter counts (x86-64's time stamp counter, ARM64's
+	 * virtual counter), where a guest thread's code reads the counter the host does: the kernel and
+	 * the guest's programs then read the time from it, and no program asks the kernel. 0 where the
+	 * host cannot vouch for that; the time is then read with `clock`.
+	 */
+	unsigned long counter_frequency;
+	/*
+	 * How many counts a guest's program waits after it read the counter, before it goes on with the
+	 * time: the counter of a process, with what its processor says it is behind, is behind the host's
+	 * by no more than that, however the host placed the two, so no other process, and no processor,
+	 * then reads an earlier time. 0 where all read one and the same.
+	 */
+	unsigned long counter_slack;
+	/*
+	 * What that counter says now, for a kernel of ARM64: the host's processes read theirs at another
+	 * offset. A kernel of x86-64 reads the counter itself.
+	 */
+	unsigned long (*counter)(void);
+	/*
+	 * Whether the counter may be used now: in the low 32 bits a number for the time since the
+	 * computer last slept, which a processor whose counter was looked at since says of itself (TSC_AUX
+	 * on x86-64), and HOSTED_COUNTER_RESTS while it may not: while the computer goes to sleep, and
+	 * after a sleep whose number was there before. The host sets HOSTED_IRQ_CLOCK in the first
+	 * processor's word when it changes.
+	 */
+	unsigned long (*counter_state)(void);
+	/*
+	 * The kernel, and with it every program, reads the time with `clock` since it saw `state`, which
+	 * has HOSTED_COUNTER_RESTS. The host holds the computer's sleep for this.
+	 */
+	void (*counter_left)(unsigned long state);
+	/*
+	 * How many bytes before the end of the host's pages of a process (host_pages) the host's own
+	 * function for the time is there, as its vDSO has it: long (*)(clockid_t, struct timespec *). It
+	 * gives the time the host's kernel answers a clock_gettime that passes with. 0 where there is
+	 * none.
+	 */
+	unsigned long host_clock;
+	/*
+	 * Guest thread `thread`, in a system call the kernel carries out, makes the futex call `number`
+	 * with the 6 `arguments` on the host itself, in the queues its passed calls wait in and wake. The
+	 * argument `place` is to point at the time `until`, 2 words, seconds and nanoseconds on the
+	 * host's clock; with `place` 6 the call is made as it is. It returns as device_start does, and
+	 * device_called says what the call returned: a negative error number, that of EINTR when
+	 * guest_take ended the wait. Only where some calls pass (passes).
+	 */
+	long (*futex_start)(unsigned long thread, unsigned long number, const unsigned long *arguments, unsigned long place, const unsigned long *until);
+	/*
+	 * The process of address space `space`, which no thread was opened in yet, begins registered with
+	 * the commands of membarrier() in `barriers` (bit n is command 1 << n), as its maker is.
+	 */
+	void (*space_barriers)(unsigned long space, unsigned long barriers);
+	/*
+	 * The kernel's memory from byte `at`, `length` bytes of whole pieces of HOSTED_SHARE_PIECE,
+	 * is not what it was any more: a program of the host that was given it keeps what is there,
+	 * and nothing of the kernel's goes there again. The host has new memory there, zeros, once the
+	 * kernel touches it again (memory_ready). Its contents are left as they are, for whoever holds
+	 * them still. The kernel calls it before the pages go back to its allocator.
+	 */
+	void (*memory_retire)(unsigned long at, unsigned long length);
+	/*
+	 * Memory for what the kernel uses at addresses of its own alone, as the records of its pages: it
+	 * is the host process's, in no piece of the kernel's memory. kernel_own makes the `length` bytes
+	 * from `address`, between vmalloc_start and vmalloc_end and where nothing is mapped, addresses of
+	 * such memory. The kernel calls it once, before it maps anything. No memory is there yet, and the
+	 * host sets nothing aside: kernel_commit has `length` bytes from `address` be there, zeros where
+	 * they were not. What is there stays there. kernel_free gives back the memory of `length` bytes that
+	 * are there, and what is in them with it: they read as zeros then, or as they were, and take memory
+	 * again once they are written. A touch of what was never there works too, with what memory_ready
+	 * says of that. Where memory_ready is NULL all of it is there from kernel_own on. Each returns 0
+	 * when the host could not.
+	 */
+	unsigned long (*kernel_own)(unsigned long address, unsigned long length);
+	unsigned long (*kernel_commit)(unsigned long address, unsigned long length);
+	unsigned long (*kernel_free)(unsigned long address, unsigned long length);
+	/*
+	 * The kernel read the `length` bytes, whole pages, of a host file that file_show showed at byte
+	 * `at` of its memory, and holds none of them for that: the host has them in its cache alone
+	 * again. They stay shown, and are the same when they are next touched.
+	 */
+	void (*file_rest)(unsigned long at, unsigned long length);
+	/*
+	 * The program that listens at `place`, a number socket_bind returned, is one of the guest's user
+	 * `user`: the host says so to who asks which ports the guest's programs listen on. The kernel
+	 * calls it before socket_listen.
+	 */
+	void (*socket_user)(unsigned long place, unsigned long user);
+	/*
+	 * The host asked what the guest's memory is (HOSTED_IRQ_CENSUS), and the kernel begins to say it:
+	 * what it said before counts no more.
+	 */
+	void (*census_begin)(void);
+	/*
+	 * A process of the guest: that of the address space `space`, number `pid`, of the user `user`, which
+	 * the kernel ends for its memory as readily as `adjustment` says (oom_score_adj), and its `name`,
+	 * `length` bytes, the first word of its command line as it is now.
+	 */
+	void (*census_process)(unsigned long space, unsigned long pid, unsigned long user, long adjustment, const char *name, unsigned long length);
+	/*
+	 * Writes to `pages` where the next pages from byte `from` on are, at most `room` of them and in
+	 * order, whose bytes are in the memory of a process (page_owners), and returns how many. With fewer
+	 * than `room` there are no more.
+	 */
+	unsigned long (*census_owned)(unsigned long from, unsigned long *pages, unsigned long room);
+	/*
+	 * That was all. `figures` is `count` words, what the kernel uses its memory for in KiB, in the order
+	 * of mm/census.c, or NULL when it could not count.
+	 */
+	void (*census_done)(const unsigned long *figures, unsigned long count);
+	/*
+	 * Address space `space` is of a process that is now `state` to the user: HOSTED_STATE_FRONT, as each
+	 * begins, HOSTED_STATE_BACKGROUND or HOSTED_STATE_CACHED. The host gives its process the priority
+	 * that goes with it. The kernel calls it once for each change, also before the process has a
+	 * thread, and holds locks meanwhile: the host only sets it.
+	 */
+	void (*space_state)(unsigned long space, unsigned long state);
+	/*
+	 * Whether the guest's programs are to rest now: 1 or 0. The host sets HOSTED_IRQ_FREEZE in the first
+	 * processor's word when it changes.
+	 */
+	unsigned long (*frozen)(void);
+	/*
+	 * The kernel is done with the `length` bytes, whole pages, of its memory at byte `at`, which
+	 * guest processes have in theirs: they are not to count as the kernel's process's. What is in
+	 * them stays, and the kernel has them again as it next touches them.
+	 */
+	void (*page_rest)(unsigned long at, unsigned long length);
+	/*
+	 * Where the memory for the programs' last lines is (struct hosted_last_lines), which the program that
+	 * started the kernel's process holds too. 0 without any.
+	 */
+	unsigned long last_lines;
+	/*
+	 * The entries at `page_owners` are there by the part, each of which speaks of 1 <<
+	 * `page_owners_shift` bytes of the kernel's memory. `page_owners_there` has a byte for each part,
+	 * 1 for one that is there. The pages that any other speaks of are the kernel's, and nobody touches
+	 * their entries, so that the host needs no memory for them. HOSTED_OWNERS_HELD is one the host had
+	 * no memory for as device_holds spoke of a page in it: each of its pages counts as held then.
+	 *
+	 * page_owners_ready has the part of the page at `at` be there, and returns 0 when the host has
+	 * no memory for it. The parts that speak of nothing but the `length` bytes from `at`, which are
+	 * free and stay so meanwhile, go in two steps: page_owners_leave has them be there no more for who
+	 * looks from then on, and returns how many it was. page_owners_free lets go of their memory, once
+	 * nobody of the kernel is at an entry that was there when it looked.
+	 */
+	unsigned long page_owners_shift;
+	const unsigned char *page_owners_there;
+	unsigned long (*page_owners_ready)(unsigned long at);
+	unsigned long (*page_owners_leave)(unsigned long at, unsigned long length);
+	void (*page_owners_free)(unsigned long at, unsigned long length);
+	/*
+	 * Whether the host would have `length` bytes more for the guest now: 0 when it has not, 1 when it
+	 * has, 2 when it has not but a guest process that the kernel let go of has not ended yet, whose
+	 * memory comes then. It finds out by asking for them, so what the host's paging file can still
+	 * grow by counts. After a refusal (memory_commit, kernel_commit, or 0 or 2 here) the host sets
+	 * HOSTED_IRQ_ROOM in the first processor's word whenever a guest process is gone.
+	 *
+	 * memory_ended says that the kernel ended the program `pid` for want of memory, whose
+	 * oom_score_adj is `adj`, and which is called the `length` bytes at `name`: the user can be told
+	 * why it closed.
+	 */
+	unsigned long (*memory_room)(unsigned long length);
+	void (*memory_ended)(unsigned long pid, long adj, const char *name, unsigned long length);
+	/*
+	 * The number of the host's group of processors that the kernel's processor `processor` runs in, below
+	 * 65536: 0 for each where the host puts its processors in no groups.
+	 */
+	unsigned int (*processor_group)(unsigned int processor);
+	/*
+	 * Gives the program that serves connection `link` the host's own descriptor of the GPU's object
+	 * `object`, with the `length` bytes at `bytes`, in one piece after everything sent before. 0, or a
+	 * negative error number: -EAGAIN while what was sent before is not on its way, after which the host
+	 * sets HOSTED_IRQ_LINK and names the connection in link_news once it is; -EOPNOTSUPP for a program
+	 * or a host that takes no descriptor.
+	 */
+	long (*link_give)(unsigned long link, unsigned long object, const void *bytes, unsigned long length);
+	/*
+	 * Memory of a guest's program that a program of the host elsewhere uses where it is. link_lend
+	 * has the program that serves connection `link` have the `count` pages at the physical addresses
+	 * in `pages`, which the guest's program has one after the other from `address` on, and which the
+	 * kernel keeps pinned. Only the program that was told the 2 words at `key` is reached with them.
+	 * 0, or a negative error number: -EOPNOTSUPP for a program or a host that borrows no memory. The
+	 * pages are the program's too from then on, until it lets go of them or ends: link_shares_gone
+	 * then gives `cookie`. When the program cannot be reached with them, link_shares_gone gives it
+	 * as well, and the connection ends.
+	 */
+	long (*link_lend)(unsigned long link, unsigned long address, const unsigned long *pages, unsigned long count, const unsigned long *key, unsigned long cookie);
+	/*
+	 * The nodes of the host's that are no render nodes and that guest processes may use, those of
+	 * NVIDIA's driver, as text of `capacity` bytes at most at `text`: a line with the driver's
+	 * major version, then for each node a line "<number> <module> <minor> <access> <name>": what
+	 * device_open takes for it, the driver's module as /proc/devices names it, its minor number
+	 * there, its access in octal, and its path under /dev. The text's length, 0 where there is no
+	 * such driver, or a negative error number.
+	 */
+	long (*device_others)(char *text, unsigned long capacity);
+	/*
+	 * What that driver says of itself in its file `index` under /proc/driver/nvidia, as text of
+	 * `capacity` bytes at most at `text`: a line with the file's path there, then the file. The
+	 * text's length, or a negative error number: -ENOENT after the last file.
+	 */
+	long (*device_note)(unsigned long index, char *text, unsigned long capacity);
+	/*
+	 * Reads (`write` 0) or writes `length` bytes at `bytes` from `address` of the process of `space`,
+	 * in a range device_map mapped there, where device_window gives nothing: a driver that has its
+	 * memory for the process that mapped it alone. 1, or 0 when the host did not.
+	 */
+	unsigned long (*device_reach)(unsigned long space, unsigned long address, void *bytes, unsigned long length, unsigned long write);
+	/*
+	 * The process of `space` has a driver of the host's use memory by its address, and the driver may
+	 * hold more of the process's memory than the kernel knows of, for longer. Said before the first
+	 * such request; what the process is given from then on counts too. The `pages` pages at the
+	 * physical address `at`, which may be none, are some it has already. The entry of each such page
+	 * of the kernel's memory says HOSTED_PAGE_HELD, and page_drop then has what the driver holds leave
+	 * the kernel's memory before it returns: the page is another one of the host's from then on.
+	 */
+	void (*device_holds)(unsigned long space, unsigned long at, unsigned long pages);
+	/*
+	 * What guest_ran would write at `times` by now for guest thread `thread`, which was let go, also
+	 * while it runs on. It takes nothing, and never says more than guest_ran does later. Both are 0 for
+	 * a thread that is not away. Only where some calls pass (passes).
+	 */
+	void (*guest_runs)(unsigned long thread, unsigned long *times);
+	/*
+	 * The process of `space` may not write what it has in the `pages` pages from `guest` any more.
+	 * Every page stays where it is, and none comes where none is. A process that forks has this for
+	 * its own pages, wherever each of them lies.
+	 */
+	void (*space_read_only)(unsigned long space, unsigned long guest, unsigned long pages);
+	/*
+	 * The nanoseconds guest thread `thread`, which was let go and asked, ran since the kernel last
+	 * called, as the host counted them: at `times` those in its own code, then those in the host's
+	 * kernel. No processor of the kernel's was with the thread, so no tick found it.
+	 */
+	void (*guest_ran)(unsigned long thread, unsigned long *times);
+	/*
+	 * The nanoseconds that the host process of guest thread `thread` ran on the host's processors
+	 * until now, all its threads together, as the host counts them: 0 when it is gone. Only where
+	 * some calls pass (passes).
+	 */
+	unsigned long (*guest_clock)(unsigned long thread);
+	/*
+	 * Has the host set HOSTED_IRQ_GUEST in the first processor's word, and guests_rung give `owner`,
+	 * once the host process of guest thread `thread` ran for `at` nanoseconds (guest_clock). It does
+	 * so once, and in place of what was asked for `owner` and that process before. With 0 for `at`
+	 * it does nothing for `owner` any more. 0, or a negative error number, and then it says nothing.
+	 * Only where some calls pass (passes).
+	 */
+	long (*guest_alarm)(unsigned long thread, unsigned long owner, unsigned long at);
+	/*
+	 * The owners guest_alarm named whose time came since the kernel last called, as many as
+	 * `capacity` at `owners`. How many; those left over come with the next call.
+	 */
+	unsigned long (*guests_rung)(unsigned long *owners, unsigned long capacity);
+	/*
+	 * Writes a byte to `held` for each of the `pages` pages of the kernel's memory from byte `at`: 1 when
+	 * the host has it in memory for the kernel's process, 0 when nobody touched it since the host gave it,
+	 * or the bytes of the page are in the memory of the process that uses it. It touches none of them.
+	 */
+	void (*memory_held)(unsigned long at, unsigned long pages, void *held);
+	/*
+	 * Keeps room on the host's disk for what an open file has none for in the `length` bytes from
+	 * byte `at` on, which are within the file. What it holds there is as before, and nobody
+	 * else may write there meanwhile.
+	 */
+	long (*file_fill)(unsigned long open, unsigned long at, unsigned long length);
+	/*
+	 * Says that `length` bytes of an open file are about to be written at byte `at`, past byte `from`,
+	 * up to which the file held something. Nothing is written between the two, and the host's disk
+	 * has no room for that part. Nobody else writes after `from` until it returns, and the file may be
+	 * longer then.
+	 */
+	long (*file_skip)(unsigned long open, unsigned long from, unsigned long at, unsigned long length);
 };
 
 #endif

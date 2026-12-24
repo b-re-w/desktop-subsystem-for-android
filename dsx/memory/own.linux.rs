@@ -40,6 +40,40 @@ pub(crate) unsafe fn map_fixed(
     Ok(())
 }
 
+/// Has the host give the `len` bytes at `address`, private memory of which only a few pages are
+/// written, a page at a time. A host set to use huge pages everywhere would otherwise give one
+/// for the first byte written, and hold all that lies around it.
+///
+/// It is advice: where the host does not take it everything works, and may take more memory,
+/// which is said once. A host with no huge pages refuses it too, and that costs nothing.
+///
+/// # Safety
+///
+/// The bytes are a mapping of the caller's.
+pub(crate) unsafe fn small_pages(address: u64, len: u64) {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    // SAFETY: the caller's contract; what is in the memory stays.
+    let done = unsafe {
+        libc::madvise(
+            address as *mut libc::c_void,
+            len as usize,
+            libc::MADV_NOHUGEPAGE,
+        )
+    };
+    if done == 0 {
+        return;
+    }
+    let why = Error::last_os_error();
+    if std::path::Path::new("/sys/kernel/mm/transparent_hugepage").exists() {
+        SAID.call_once(|| {
+            eprintln!(
+                "the host does not keep memory that is mostly empty in small pages ({why}): \
+                 one entry in use may take a whole huge page of memory"
+            );
+        });
+    }
+}
+
 /// Moves the private pages of the `len` bytes at `from` to `to`, in place of what is there,
 /// without copying them. `from` keeps an empty mapping of the same kind when `keep` says so, and
 /// has nothing there otherwise ([`unmap`]).
@@ -145,9 +179,20 @@ impl Reserved {
     /// # Safety
     ///
     /// As [`crate::own::Own::shelf`].
-    pub(crate) unsafe fn at(base: u64, len: usize) -> Result<Self> {
+    pub(crate) unsafe fn at(base: u64, len: usize, pool: &crate::PoolFile) -> Result<Self> {
         // SAFETY: the name ends in a zero byte; the flags are plain values.
-        let file = unsafe { libc::memfd_create(c"shelf".as_ptr(), libc::MFD_CLOEXEC) };
+        let made = unsafe { libc::memfd_create(c"shelf".as_ptr(), libc::MFD_CLOEXEC) };
+        if made < 0 {
+            return Err(Error::last_os_error());
+        }
+        // SAFETY: the descriptor was made above and is this function's own.
+        let made = unsafe { OwnedFd::from_raw_fd(made) };
+        // The host gives the lowest free number, which in a guest process is one of the guest's:
+        // it is closed when the process goes on with another program, and a file the guest is
+        // given may take its place. The pool's file is where the process keeps its own.
+        // SAFETY: plain values; the result is a new descriptor of this process's.
+        let file =
+            unsafe { libc::fcntl(made.as_raw_fd(), libc::F_DUPFD_CLOEXEC, pool.descriptor()) };
         if file < 0 {
             return Err(Error::last_os_error());
         }

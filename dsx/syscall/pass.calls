@@ -6,7 +6,7 @@
 # The guest's kernel checks, and the host's kernel executes. A call is here only when the guest's
 # kernel has nothing left to decide for it: it only uses what the guest's kernel already granted
 # (a descriptor it opened and checked), or only facts the host's kernel owns (its clock, its
-# scheduler, its futex queues). A call that would skip a check of the guest's (SELinux, the
+# scheduler, the queues of the futexes private to a process). A call that would skip a check of the guest's (SELinux, the
 # guest's own seccomp filters, its debugger), or change a fact the guest's kernel owns (the
 # descriptor table, the memory map, a process id), is never here; pass.rs refuses a list that
 # names one (NEVER in pass.rs).
@@ -18,7 +18,7 @@
 #
 # Lines:
 #   # ...                                 a note for this file only
-#   NAME X86_64 ARM64 ROUTE [waits] [if WHEN]
+#   NAME X86_64 ARM64 ROUTE [waits] [if WHEN] [; memory [if WHEN]] [; monotonic if WHEN]
 #                                         one call
 #
 # NAME is the call's name in the kernel's tables. X86_64 and ARM64 are its numbers on each
@@ -34,7 +34,8 @@
 # waits says the call may wait, for data or for a word to change. When the guest's kernel wants
 # the thread while the host's kernel has it in such a call, the call ends as Linux ends a call a
 # signal breaks off: it fails with EINTR under a handler that does not ask for it to be made
-# again (SA_RESTART), and is made again otherwise. Any other call is always made again.
+# again (SA_RESTART), and is made again otherwise. Such a call has the route fd or uses the program's
+# memory: the process's host code makes it, and lets the guest's kernel take the thread out of it.
 #
 # WHEN, which the filter checks before anything runs, is alternatives joined by |, each a list of
 # tests joined by &:
@@ -43,6 +44,15 @@
 #   argN == V               all 64 bits of argument N are V
 #   argN != V               all 64 bits of argument N are not V
 # A call whose WHEN does not hold goes to the guest's kernel.
+#
+# memory says when the host's kernel reads or writes the program's memory for the call. A page the
+# program has not touched yet, or one the guest's kernel has at the time, is not in the process, and
+# the host's kernel then fails the call with EFAULT. So it is the process's host code that makes the
+# call, not the filter that lets it run: one that fails so goes to the guest's kernel, which brings
+# the memory. A call by the route fd always goes that way.
+#
+# monotonic says when the call names a time on the monotonic clock: a program in a time namespace
+# of the guest's has another such clock than the host, so there the guest's kernel takes the call.
 
 # Reads and writes of an opened stream: a socket, a pipe, a device. A regular file is never
 # passed for these, because they use the file's position, which the guest's kernel keeps.
@@ -58,54 +68,65 @@ recvmmsg      299  243  fd 0 read waits
 sendmmsg      307  269  fd 0 write waits
 
 # Reads and writes at a place the call names: the file's own position is not used, so the
-# guest's kernel's stays right. -1 as the place of preadv2 and pwritev2 means the position.
+# guest's kernel's stays right. -1 as the place of preadv2 and pwritev2 means the position, and
+# RWF_APPEND (0x10) of pwritev2 the file's end, which is the guest's kernel's to say too.
 pread64       17   67   fd 0 read-at
 pwrite64      18   68   fd 0 write-at
 preadv        295  69   fd 0 read-at
 pwritev       296  70   fd 0 write-at
 preadv2       327  286  fd 0 read-at   if arg3 != 0xffffffffffffffff
-pwritev2      328  287  fd 0 write-at  if arg3 != 0xffffffffffffffff
+pwritev2      328  287  fd 0 write-at  if arg3 != 0xffffffffffffffff & arg5 & 0x10 in 0
 fsync         74   82   fd 0 sync
 fdatasync     75   83   fd 0 sync
 
 # A device's own requests, each command once the guest's kernel allowed it for that descriptor.
 ioctl         16   29   fd 0 ioctl waits
 
-# The host's futex queues: every wait and wake on a word of the process's memory, so that one
-# queue holds all of a word's waiters and a wake always finds them. Not the calls that read a
-# thread's id out of the word (the PI ones: 6, 7, 8, 11, 12 and 13), whose ids are the guest's.
-futex         202  98   host waits  if arg1 & 0x7f in 0,1,3,4,5,9,10
-futex_waitv   449  449  host waits
-futex_wake    454  454  host
-futex_wait    455  455  host waits
-futex_requeue 456  456  host
-
-# The host's own restarts. A timed wait of the host's that the guest's kernel broke off goes on
-# with the deadline the host's kernel kept for it. The guest's kernel makes its own calls again
-# itself, without this instruction, so here it is only ever the host's.
-restart_syscall 219 128 host
+# The futexes private to a process (FUTEX_PRIVATE_FLAG, 0x80): every wait and wake on one, so that
+# one queue holds all of a word's waiters and a wake always finds them. The host's kernel knows such
+# a word by the process and its address, so its queue stays the same whatever memory is there. Not
+# the calls that read a thread's id out of the word (the PI ones: 6, 7, 8, 11, 12 and 13), whose ids
+# are the guest's.
+# Every other futex is the guest's kernel's. It is known by the memory behind the word, which the
+# host's kernel would know by where its page is at the time: the guest's kernel moves pages, and a
+# wake would then miss who waits. The newer calls (futex_waitv, futex_wait, futex_wake and
+# futex_requeue) go there too, since they say in the program's memory what they are, or in more
+# than one word. The guest's kernel has the host's make those of a private word, in the same queue.
+# A wait until a time of the monotonic clock is FUTEX_WAIT_BITSET (9) without FUTEX_CLOCK_REALTIME
+# (0x100). In a time namespace the guest's kernel takes it, turns the time into the host's and has
+# the host's kernel wait after all, in the same queue.
+futex         202  98   host waits  if arg1 & 0xff in 128,129,131,132,133,137,138 ; memory if arg1 & 0xff in 128,132,133,137 ; monotonic if arg1 & 0x17f in 9 & arg3 != 0
 
 # The clocks the guest's kernel reads are the host's own: its monotonic clock and its wall clock
 # (CLOCK_REALTIME, CLOCK_MONOTONIC and their coarse forms, 0, 1, 5 and 6). The clocks of
 # processor time and the time since boot are the guest's own. Setting the wall clock never
 # passes (NEVER in pass.rs). The time zone gettimeofday also gives is the one settimeofday set in
 # the guest's kernel, so a call that asks for it goes there.
-clock_gettime 228  113  host  if arg0 in 0,1,5,6
-clock_getres  229  114  host  if arg0 in 0,1,5,6
-gettimeofday  96   169  host  if arg1 == 0
-time          201  -    host
+clock_gettime 228  113  host  if arg0 in 0,1,5,6 ; memory ; monotonic if arg0 in 1,6
+clock_getres  229  114  host  if arg0 in 0,1,5,6 ; memory
+gettimeofday  96   169  host  if arg1 == 0 ; memory
+time          201  -    host  ; memory
 
-# The host's scheduler runs every guest thread.
+# The host's scheduler runs every guest thread. rseq is not here: the host's kernel writes to a
+# registered area whenever the thread runs again, and ends the process when it cannot. The guest's
+# kernel makes an area's page read-only at a fork and takes it away at an exec, which the host's
+# kernel does not know. Nor can the guest's kernel serve it here: guest threads run with none of
+# its processors, so two with the same number may run at once. It says it has no such call.
 sched_yield   24   124  host
-getcpu        309  168  host
-rseq          334  293  host
-membarrier    324  283  host
+getcpu        309  168  host  ; memory
+
+# A barrier on every processor that runs the process (or, for the first two, that runs anything)
+# is the host's to make. The commands that register a process for one (4, 16, 64 and 256) go to
+# the guest's kernel, which has the host's carry them out: a process has what it registered until
+# it runs another program, and a process it makes by fork begins with it too. The host's kernel
+# cannot know that, as every guest process is a process of its own there.
+membarrier    324  283  host  if arg0 in 0,1,2,8,32,128,512
 
 # Which pages are in memory is the host's to say and to change, as for any of its programs.
 # Advice that changes what a page holds (MADV_DONTNEED, MADV_FREE, MADV_REMOVE and the rest) is
 # the guest's kernel's, which owns the memory map.
 madvise       28   233  host  if arg2 in 0,1,2,3,20,21
-mincore       27   232  host
+mincore       27   232  host  ; memory
 
 # The host's entropy.
-getrandom     318  278  host
+getrandom     318  278  host  ; memory

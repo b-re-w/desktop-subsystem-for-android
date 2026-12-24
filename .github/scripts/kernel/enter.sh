@@ -6,7 +6,8 @@
 # Told to start a program it does not have, the kernel goes through its whole start, looks for
 # a disk with one, has none, panics and halts with the code of a panic (2). Every processor of
 # the runner is one of the kernel's, up to 64, and told to have two it has two. With nothing
-# said it gets to starting its own /init.
+# said it gets to starting its own /init. In memory that begins at a wrong place it refuses to
+# start (astray.sh).
 set -u
 timed=$1
 enter=$2
@@ -35,6 +36,7 @@ if [ "$status" != 2 ]; then
   echo "the kernel did not end after its panic" >&2
   exit 1
 fi
+bash "$(dirname "$0")/owner-parts.sh" "$said"
 
 $timed "$enter" "$kernel" "rdinit=/none nr_cpus=2" > "$said" 2>&1 || true
 if ! grep -q "smp: Brought up 1 node, 2 CPU" "$said"; then
@@ -51,3 +53,5 @@ if ! grep -q "Run /init as init process" "$said"; then
   echo "the kernel did not get to starting its first program" >&2
   exit 1
 fi
+
+bash "$(dirname "$0")/astray.sh" "$timed" "$enter" "$kernel"

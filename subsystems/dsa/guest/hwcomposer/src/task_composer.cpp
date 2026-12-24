@@ -4,6 +4,7 @@
 #include "task_composer.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <iterator>
@@ -11,13 +12,12 @@
 #include <utility>
 #include <unordered_map>
 
-#include <fcntl.h>
-#include <poll.h>
 #include <sys/eventfd.h>
 #include <sys/system_properties.h>
 #include <unistd.h>
 
 #include "log.h"
+#include "renderer_watch.h"
 
 namespace dsa::hwc {
 
@@ -85,7 +85,7 @@ constexpr const char* kRendererDevices[] = {"/dev/host-graphics-process", "/dev/
 
 TaskComposer::TaskComposer(std::function<void()> onPresentStart)
     : mTrace(traceDetailRequested()),
-      mStopWake(eventfd(0, EFD_CLOEXEC)),
+      mAsked(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)),
       mReconnector([this] { reconnectLoop(); }),
       mPipeline(std::move(onPresentStart)) {}
 
@@ -97,10 +97,7 @@ TaskComposer::~TaskComposer() {
     }
     mReconnectWake.notify_all();
     // It may wait for the host's programs to come back instead.
-    if (mStopWake.ok()) {
-        const uint64_t one = 1;
-        (void)TEMP_FAILURE_RETRY(write(mStopWake.get(), &one, sizeof(one)));
-    }
+    askWatch(mAsked.get());
     mReconnector.join();
 }
 
@@ -111,6 +108,8 @@ void TaskComposer::hostLost() {
         mDisconnected = true;
     }
     mReconnectWake.notify_all();
+    // It may wait for a renderer that refused it instead: a frame is a reason to try once more.
+    askWatch(mAsked.get());
 }
 
 void TaskComposer::setSender(Sender send) {
@@ -317,6 +316,21 @@ void TaskComposer::uploadCpuWritten(std::vector<CpuLayer>& layers) {
 void TaskComposer::forgetLayer(int64_t id) {
     std::lock_guard<std::mutex> lock(mMutex);
     mUploads.forgetLayer(id);
+}
+
+void TaskComposer::clientConnected() {
+    // The last client's frame names its layers until it is composed.
+    mPipeline.drain();
+    std::lock_guard<std::mutex> lock(mMutex);
+    mUploads.forgetLayers();
+    for (auto& entry : mOutputs) {
+        entry.second.damage = FrameDamage{};
+    }
+}
+
+void TaskComposer::displayOff() {
+    std::lock_guard<std::mutex> lock(mMutex);
+    mHost.releaseStaging();
 }
 
 void TaskComposer::drain() { mPipeline.drain(); }
@@ -921,6 +935,29 @@ void TaskComposer::reconnectLoop() {
             continue;
         }
         wait.unlock();
+        // Opened before the connection is tried, so that it tells of all that happens after.
+        std::optional<RendererWatch> watch;
+        if (mAsked.ok()) {
+            watch = RendererWatch::open(kRendererDevices, std::size(kRendererDevices));
+        }
+        if (watch) {
+            const RendererWatch::Said said = watch->untilReady(mAsked.get());
+            if (said == RendererWatch::Said::kFailed) {
+                HWC_LOGE("cannot wait for the host's renderer to come back: %s", strerror(errno));
+                watch.reset();
+            } else if (said != RendererWatch::Said::kReady) {
+                wait.lock();
+                continue;
+            }
+            // Frames dropped until now are no reason to try twice. The composer that stops says so
+            // before it asks, so its asking is not lost here.
+            forgetAsked(mAsked.get());
+            wait.lock();
+            if (mStopping) {
+                break;
+            }
+            wait.unlock();
+        }
         // Connecting can take a while; frames go on being dropped meanwhile.
         auto connection = HostRenderer::open();
         bool reconnected = false;
@@ -933,63 +970,19 @@ void TaskComposer::reconnectLoop() {
         if (reconnected) {
             mDisconnected = false;
             refreshNow();
-        } else if (waitForRendererDevices()) {
-            wait.lock();
-            continue;
+        } else if (watch) {
+            HWC_LOGE("the host's renderer is there and cannot be connected to: tried again when it "
+                     "starts again or a frame comes");
+            if (watch->untilGone(mAsked.get()) != RendererWatch::Said::kFailed) {
+                wait.lock();
+                continue;
+            }
         }
         wait.lock();
         if (!reconnected && !mStopping) {
             // A guest in a VM: nothing says when the host's renderer listens again.
             mReconnectWake.wait_for(wait, std::chrono::seconds(1));
         }
-    }
-}
-
-bool TaskComposer::waitForRendererDevices() {
-    if (!mStopWake.ok()) {
-        return false;
-    }
-    for (;;) {
-        UniqueFd devices[std::size(kRendererDevices)];
-        for (size_t i = 0; i < std::size(kRendererDevices); i++) {
-            devices[i].reset(TEMP_FAILURE_RETRY(open(kRendererDevices[i], O_RDWR | O_CLOEXEC)));
-            if (!devices[i].ok()) {
-                // No such device: the guest is in a VM.
-                return false;
-            }
-        }
-        pollfd waits[std::size(kRendererDevices) + 1];
-        for (size_t i = 0; i < std::size(kRendererDevices); i++) {
-            waits[i] = pollfd{devices[i].get(), POLLIN, 0};
-        }
-        waits[std::size(kRendererDevices)] = pollfd{mStopWake.get(), POLLIN, 0};
-        size_t there = 0;
-        bool hungUp = false;
-        while (!hungUp && there < std::size(kRendererDevices)) {
-            if (poll(waits, std::size(waits), -1) < 0) {
-                if (errno == EINTR) {
-                    continue;
-                }
-                HWC_LOGE("cannot wait for the host's renderer to come back: %s", strerror(errno));
-                return false;
-            }
-            if (waits[std::size(kRendererDevices)].revents != 0) {
-                return true;
-            }
-            for (size_t i = 0; i < std::size(kRendererDevices); i++) {
-                if (waits[i].revents & (POLLHUP | POLLERR | POLLNVAL)) {
-                    hungUp = true;
-                } else if (waits[i].revents & POLLIN) {
-                    // There: the rest are waited for.
-                    waits[i].fd = -1;
-                    there++;
-                }
-            }
-        }
-        if (!hungUp) {
-            return true;
-        }
-        // It went away again meanwhile: what it does from now on is asked of new openings.
     }
 }
 

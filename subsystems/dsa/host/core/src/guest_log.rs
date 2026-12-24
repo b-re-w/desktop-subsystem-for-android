@@ -16,7 +16,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::mpsc::{self, Receiver, Sender, TrySendError};
-use std::time::Duration;
 
 use dsa_protocol::control::{self, envelope::Body};
 use dsa_protocol::host_api::types as wire;
@@ -598,10 +597,17 @@ pub enum DiagnosticsEvent {
     Done(Option<String>),
 }
 
+/// What takes a reader's records.
+enum Sink {
+    Queue(crate::queue::SyncSender<LogEntry>),
+    /// Called for each as it is published, so nothing is kept for it and none is lost.
+    Call(Box<dyn FnMut(&LogEntry) + Send>),
+}
+
 struct Reader {
     id: u64,
     filter: LogFilter,
-    queue: crate::queue::SyncSender<LogEntry>,
+    sink: Sink,
     /// Records this reader lost since the last one it was given.
     dropped: u64,
 }
@@ -651,15 +657,25 @@ impl LogHub {
             .cloned()
             .collect();
         let (queue, entries) = crate::queue::sync_channel(self.queue);
+        let id = self.add(filter, Sink::Queue(queue));
+        (id, history, entries)
+    }
+
+    /// Adds a reader that is given each new record as it comes, on the thread it came on: `each`
+    /// must not wait for anything. Returns its ID.
+    pub fn tap(&mut self, filter: LogFilter, each: impl FnMut(&LogEntry) + Send + 'static) -> u64 {
+        self.add(filter, Sink::Call(Box::new(each)))
+    }
+
+    fn add(&mut self, filter: LogFilter, sink: Sink) -> u64 {
         self.next_reader += 1;
-        let id = self.next_reader;
         self.readers.push(Reader {
-            id,
+            id: self.next_reader,
             filter,
-            queue,
+            sink,
             dropped: 0,
         });
-        (id, history, entries)
+        self.next_reader
     }
 
     /// Removes a reader. Returns whether it was there.
@@ -710,8 +726,15 @@ impl LogHub {
                 if !reader.filter.passes(&entry) || gone.contains(&reader.id) {
                     continue;
                 }
+                let queue = match &mut reader.sink {
+                    Sink::Queue(queue) => queue,
+                    Sink::Call(each) => {
+                        each(&entry);
+                        continue;
+                    }
+                };
                 if reader.dropped > 0 {
-                    match reader.queue.try_send(LogEntry::dropped(reader.dropped)) {
+                    match queue.try_send(LogEntry::dropped(reader.dropped)) {
                         Ok(()) => reader.dropped = 0,
                         Err(TrySendError::Full(_)) => {
                             reader.dropped += 1;
@@ -723,7 +746,7 @@ impl LogHub {
                         }
                     }
                 }
-                match reader.queue.try_send(entry.clone()) {
+                match queue.try_send(entry.clone()) {
                     Ok(()) => {}
                     Err(TrySendError::Full(_)) => reader.dropped += 1,
                     Err(TrySendError::Disconnected(_)) => gone.push(reader.id),
@@ -846,6 +869,24 @@ impl Drop for LogWatch {
     }
 }
 
+/// A reader that is given each new record as it comes, until this is dropped
+/// ([`crate::session::Session::tap_log`]).
+pub struct LogTap(Option<Box<dyn FnOnce() + Send>>);
+
+impl LogTap {
+    pub fn new(on_end: impl FnOnce() + Send + 'static) -> LogTap {
+        LogTap(Some(Box::new(on_end)))
+    }
+}
+
+impl Drop for LogTap {
+    fn drop(&mut self) {
+        if let Some(on_end) = self.0.take() {
+            on_end();
+        }
+    }
+}
+
 impl fmt::Debug for LogWatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("LogWatch")
@@ -934,23 +975,16 @@ pub fn check_archive_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// How long one wait on the log port lasts before it looks whether it should stop.
-const PORT_POLL: Duration = Duration::from_millis(200);
-
-/// Serves one authenticated connection on the log port until it ends, `stop` says so, or the
-/// guest breaks the rules: then only this connection is closed, and the error says why. Every
-/// message that checks out goes to `deliver`.
+/// Serves one authenticated connection on the log port until it ends or the guest breaks the
+/// rules: then only this connection is closed, and the error says why. Every message that
+/// checks out goes to `deliver`. It sleeps while the guest sends nothing; whoever wants it to
+/// stop closes the connection ([`Connection::closer`]).
 pub fn serve_log_connection(
     connection: &mut dyn Connection,
-    stop: &dyn Fn() -> bool,
     deliver: &mut dyn FnMut(LogPortMessage),
 ) -> Result<(), String> {
     loop {
-        if stop() {
-            connection.close();
-            return Ok(());
-        }
-        match connection.recv(Some(PORT_POLL)) {
+        match connection.recv(None) {
             Ok(frame) => match read_log_frame(&frame) {
                 Ok(message) => deliver(message),
                 Err(why) => {

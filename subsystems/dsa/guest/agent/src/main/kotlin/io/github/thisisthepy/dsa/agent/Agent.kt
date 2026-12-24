@@ -268,7 +268,7 @@ class Agent(
     shareNotice: (String) -> Unit = {},
     appAudio: AppAudioPort = AppAudioPort.NONE,
     appVolumes: AppVolumeStore = AppVolumeStore.memory(),
-    /** Trims the apps the user cannot see. */
+    /** Trims the apps the user cannot see, and lets go of the agent's own graphics. */
     private val appMemory: AppMemoryPort = AppMemoryPort.NONE,
     /** Takes the apps an earlier agent compiled with speed back, once. */
     speedUndoPort: SpeedUndoPort = SpeedUndoPort.NONE,
@@ -307,7 +307,6 @@ class Agent(
         onConnected = ::onConnected,
         intercept = ::interceptFrame,
         onLost = ::onLost,
-        onProperty = ::onProperty,
     )
     private val reporter = TaskReporter(ownPackage, apps) { frame -> channel.send(frame) }
     private val requests = HostRequests(
@@ -584,7 +583,6 @@ class Agent(
         { frame -> channel.send(frame) },
         log,
         post = { work -> scheduler.post(work) },
-        later = { delay, work -> scheduler.postDelayed(delay, work) },
     )
     private val printer = HostPrinter(
         { frame -> channel.send(frame) },
@@ -750,11 +748,9 @@ class Agent(
         playing = { appAudio.playing() },
         hasForegroundService = appProcesses::hasForegroundService,
         ownPackage = ownPackage,
-        // Both must tell, or a busy app is looked at on the clock.
         followBusy = { changed ->
-            val players = appAudio.followPlaying(changed)
-            val services = appProcesses.followForegroundServices(changed)
-            players && services
+            appAudio.followPlaying(changed)
+            appProcesses.followForegroundServices(changed)
         },
     )
     private val speedUndo = SpeedUndo(speedUndoPort, scheduler, log, clock)
@@ -817,11 +813,6 @@ class Agent(
             closedApps.configure()
             cachedProcesses?.start()
             playServices.start()
-            try {
-                appMemory.start()
-            } catch (e: Exception) {
-                log.warn("could not make sure the apps the user cannot see are compacted", e)
-            }
             try {
                 inputMethods.useHostInputMethod()
             } catch (e: Exception) {
@@ -950,8 +941,7 @@ class Agent(
         try {
             launcherApps.listen { scheduler.post(::requestAppsRefresh) }
         } catch (e: Exception) {
-            log.warn("listening to installed apps failed; trying again", e)
-            scheduler.postDelayed(RETRY_MILLIS, ::listenToApps)
+            log.warn("listening to installed apps failed; the host's list stays as it is until it connects again", e)
         }
     }
 
@@ -995,8 +985,7 @@ class Agent(
         try {
             shortcuts.listen { packageName -> scheduler.post { shortcutsChanged(packageName) } }
         } catch (e: Exception) {
-            log.warn("listening to the apps' shortcuts failed; trying again", e)
-            scheduler.postDelayed(RETRY_MILLIS, ::listenToShortcuts)
+            log.warn("listening to the apps' shortcuts failed; they are read with the list of apps alone", e)
         }
     }
 
@@ -1112,8 +1101,7 @@ class Agent(
         try {
             tasks.listen { scheduler.post(::requestRefresh) }
         } catch (e: Exception) {
-            log.warn("listening to task changes failed; trying again", e)
-            scheduler.postDelayed(RETRY_MILLIS, ::listen)
+            log.warn("listening to task changes failed; the host hears of the windows only when it connects", e)
         }
     }
 
@@ -1201,12 +1189,8 @@ class Agent(
         bluetoothUse.disconnected()
     }
 
-    /** A property the control daemon watches for the agent holds [value] now. */
-    private fun onProperty(name: String, value: String) {
-        if (name == TRIM_ANSWER) hiddenApps.trimAnswered(value)
-    }
-
     private fun onFrame(frame: ByteArray) {
+        if (inheritedTask(frame)) return
         if (input(frame)) return
         if (memoryRequest(frame)) return
         if (stopRequest(frame)) return
@@ -1215,6 +1199,29 @@ class Agent(
         if (deviceNameSync.handle(frame)) return
         if (linksOrFiles(frame)) return
         if (handleRequest(frame)) requestRefresh()
+    }
+
+    /**
+     * Takes over a task the daemon still has from an agent before this one, whose death it has
+     * not heard of. The host shows its window: that stays when the task runs still, and closes
+     * once this agent has read the tasks and it is not among them. False for any other frame.
+     */
+    private fun inheritedTask(frame: ByteArray): Boolean {
+        val envelope = try {
+            Envelope.parseFrom(frame)
+        } catch (e: InvalidProtocolBufferException) {
+            return false
+        }
+        if (envelope.bodyCase != Envelope.BodyCase.TASK_UPDATED) return false
+        val task = envelope.taskUpdated
+        if (task.hasOverlay()) {
+            overlays.inherit(task.taskId)
+            reportOverlays()
+        } else {
+            reporter.inherit(task.taskId)
+            requestRefresh()
+        }
+        return true
     }
 
     /**
@@ -1423,8 +1430,9 @@ class Agent(
 
     /**
      * What the trims of the apps the user cannot see and the way back from speed follow: which
-     * task windows the user can see, whether any window is shown, and the host's power. Each
-     * frame goes on to whatever else acts on it.
+     * task windows the user can see, whether any window is shown, and the host's power. And
+     * the processes the host's renderer waits for before it ends. Each frame goes on to
+     * whatever else acts on it.
      */
     private fun appMemoryFrame(envelope: Envelope) {
         try {
@@ -1434,6 +1442,10 @@ class Agent(
                     speedUndo.screen(envelope.screenState.on)
                 }
                 Envelope.BodyCase.TASKS_SHOWN -> hiddenApps.shown(envelope.tasksShown.taskIdsList.toSet())
+                Envelope.BodyCase.GRAPHICS_WAITS -> envelope.graphicsWaits.processIdsList.toSet().let {
+                    cachedProcesses?.waitedFor(it)
+                    appMemory.releaseOwnGraphics(it)
+                }
                 Envelope.BodyCase.POWER_STATE -> envelope.powerState.let {
                     speedUndo.power(it.acOnline, it.batteryPresent, it.powerSaver)
                 }
@@ -1848,9 +1860,6 @@ class Agent(
 
     private companion object {
         const val RETRY_MILLIS = 1000L
-
-        /** The trim script's answer, which the daemon tells as it changes. */
-        const val TRIM_ANSWER = "vendor.dsa.app.trim.done"
 
         /** How long the thread that draws widget previews waits for more before it ends. */
         const val PREVIEW_THREAD_IDLE_SECONDS = 30L

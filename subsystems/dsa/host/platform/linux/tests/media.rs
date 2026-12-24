@@ -849,6 +849,16 @@ impl VideoDecoders for PatternDecoders {
             height,
         }))
     }
+
+    fn all_closed(&self) {}
+
+    fn decoder_closed(&self) {}
+
+    fn picture_slots(
+        &self,
+    ) -> Result<std::sync::Arc<dsa_host_core::video_slots::PictureSlots>, String> {
+        Err("this test shares no memory with the guest".into())
+    }
 }
 
 impl VideoDecoder for PatternDecoder {
@@ -874,6 +884,16 @@ impl VideoDecoder for PatternDecoder {
     }
 
     fn flush(&mut self) {}
+
+    fn take_report(&mut self) -> dsa_host_core::video::DecoderReport {
+        dsa_host_core::video::DecoderReport::default()
+    }
+
+    fn use_slots(&mut self, _: std::sync::Arc<dsa_host_core::video_slots::StreamSlots>) {}
+
+    fn release(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// Serves the video port with [`PatternDecoders`] on the socket the service relays the guest's

@@ -1,5 +1,5 @@
 """Tests for the SurfaceFlinger patch that tells the composer which layers are secure
-(Android 16 0010, Android 17 0011).
+(Android 16 0011, Android 17 0012).
 
 The hwcomposer posts a frame with a secure layer to another display than one without
 (dsx/hal/graphics/include/dsx_display_id.h), and the local API's picture of such a frame is
@@ -17,7 +17,7 @@ NATIVE = HERE / "patches/frameworks/native"
 COMMITS = {"android16": "fcbde2bcff56ca1d7bec9cabf8bdca5e288bf103",
            "android17": "ae266dcb706d083868578cfedce381ef44488a07"}
 # For each Android: this patch, and the one before it.
-NUMBERS = {"android16": ("0010", "0009"), "android17": ("0011", "0010")}
+NUMBERS = {"android16": ("0011", "0010"), "android17": ("0012", "0011")}
 HWCOMPOSER = HERE.parent / "hwcomposer/src"
 
 

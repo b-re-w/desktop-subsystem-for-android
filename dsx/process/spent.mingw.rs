@@ -1,0 +1,490 @@
+//! Where a guest process's time goes on Windows, for a kernel made to be tested (the feature
+//! `settle-dump`): each process says it once, when it ends, for the threads that ended in it. A
+//! line for each thread filled the kernel's log before the guest had started. A build that ships
+//! reads no clock for it and says nothing.
+
+use dsx_memory::{Access, Attach, Memory, Step};
+use dsx_syscall::{Channel, Compartment, Request, Thread};
+use std::cell::RefCell;
+use std::io::Write;
+use std::time::{Duration, Instant};
+
+/// The time now, in a build that says where it goes.
+pub fn clock() -> Option<Instant> {
+    cfg!(feature = "settle-dump").then(Instant::now)
+}
+
+fn since(from: Option<Instant>) -> Duration {
+    from.map_or(Duration::ZERO, |from| from.elapsed())
+}
+
+/// How often something was done, and the time it took together.
+#[derive(Clone, Copy, Default)]
+struct Count(u64, Duration);
+
+impl Count {
+    fn add(&mut self, from: Option<Instant>) {
+        self.0 += 1;
+        self.1 += since(from);
+    }
+
+    fn join(&mut self, other: Count) {
+        self.0 += other.0;
+        self.1 += other.1;
+    }
+}
+
+impl std::fmt::Display for Count {
+    fn fmt(&self, to: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(to, "{} ({} us)", self.0, self.1.as_micros())
+    }
+}
+
+/// What applying the kernel's changes was made of, for all threads of a process together. What
+/// is in none of the compartment's calls is the process's own bookkeeping, its views and its
+/// pages.
+#[derive(Default)]
+pub struct Applying {
+    /// Passes that found changes, and the time in them.
+    passes: Count,
+    changes: u64,
+    /// Every pass waits for the compartment and for the one lock first.
+    waited: Count,
+    attached: Count,
+    detached: Count,
+    settled: Count,
+    released: Count,
+    /// What the host itself was asked for, by [`Step`].
+    host: [Count; STEPS],
+}
+
+/// The compartment's calls that are counted, and the kinds of [`Step`] after them.
+const CALLS: usize = 4;
+const STEPS: usize = 7;
+
+impl Applying {
+    /// A pass asked for the lock at `asked`, had it at `from`, and applied `changes` changes
+    /// through `to`. What it was made of is returned, for the thread that made it.
+    pub fn applied(
+        &mut self,
+        asked: Option<Instant>,
+        from: Option<Instant>,
+        changes: u64,
+        to: Timed<'_>,
+    ) -> Passed {
+        let locked = asked
+            .zip(from)
+            .map_or(Duration::ZERO, |(asked, from)| from - asked);
+        self.waited.join(Count(1, locked));
+        if changes == 0 {
+            return Passed::default();
+        }
+        let took = since(from);
+        self.passes.join(Count(1, took));
+        self.changes += changes;
+        let one = to.took.into_inner();
+        for (all, one) in self.host.iter_mut().zip(&one[CALLS..]) {
+            all.join(*one);
+        }
+        for (all, one) in [
+            (&mut self.attached, one[0]),
+            (&mut self.detached, one[1]),
+            (&mut self.settled, one[2]),
+            (&mut self.released, one[3]),
+        ] {
+            all.join(one);
+        }
+        Passed {
+            changes,
+            locked,
+            took,
+            calls: one,
+            slow: to.slow.into_inner(),
+            ..Passed::default()
+        }
+    }
+}
+
+/// What one pass that applied the kernel's changes was made of.
+// Read by nobody in a build that counts nothing.
+#[cfg_attr(not(feature = "settle-dump"), allow(dead_code))]
+#[derive(Default)]
+pub struct Passed {
+    changes: u64,
+    locked: Duration,
+    took: Duration,
+    calls: [Count; CALLS + STEPS],
+    slow: Count,
+    named: u64,
+    let_go: u64,
+}
+
+impl Passed {
+    /// The pass also named `named` pieces that the process has no page of, and let go of `let_go`.
+    pub fn with_pieces(self, named: u64, let_go: u64) -> Self {
+        Self {
+            named,
+            let_go,
+            ..self
+        }
+    }
+
+    /// Counts the pass for the thread of `channel`, which made it, in a build that counts.
+    pub fn tell(&self, _channel: &Channel) {
+        #[cfg(feature = "settle-dump")]
+        {
+            use dsx_syscall::channel::counts::Work;
+            if self.changes == 0 && self.named == 0 {
+                return;
+            }
+            let ns = |took: Duration| took.as_nanos() as u64;
+            let [attached, detached, settled, released, ..] = self.calls;
+            for (count, (times, took)) in self.calls[CALLS..].iter().zip([
+                (Work::Given, Work::Giving),
+                (Work::Took, Work::Taking),
+                (Work::Rested, Work::Resting),
+                (Work::Made, Work::Making),
+                (Work::Dropped, Work::Dropping),
+                (Work::Viewed, Work::Viewing),
+                (Work::Unviewed, Work::Unviewing),
+            ]) {
+                _channel.did(times, count.0);
+                _channel.did(took, ns(count.1));
+            }
+            for (work, more) in [
+                (Work::Passes, 1),
+                (Work::Changes, self.changes),
+                (Work::Applied, ns(self.took)),
+                (Work::Locked, ns(self.locked)),
+                (Work::Attached, attached.0),
+                (Work::Attaching, ns(attached.1)),
+                (Work::Detached, detached.0),
+                (Work::Detaching, ns(detached.1)),
+                (Work::Settled, settled.0),
+                (Work::Settling, ns(settled.1)),
+                (Work::Released, released.0),
+                (Work::Releasing, ns(released.1)),
+                (Work::NamedIdle, self.named),
+                (Work::LetGo, self.let_go),
+                (Work::Slow, self.slow.0),
+                (Work::Slowly, ns(self.slow.1)),
+            ] {
+                _channel.did(work, more);
+            }
+        }
+    }
+}
+
+/// Counts for the thread of `channel` that its code ran since `from`, in a build that counts.
+pub fn ran(_channel: &Channel, _thread: &Thread<'_>, _from: Option<Instant>) {
+    #[cfg(feature = "settle-dump")]
+    {
+        use dsx_syscall::channel::counts::Work;
+        _channel.did(Work::Runs, 1);
+        _channel.did(Work::Ran, since(_from).as_nanos() as u64);
+        _channel.did(Work::LeftForHost, _thread.left_for_host());
+    }
+}
+
+/// A call in a pass that took longer waited for something: no such call has that much to do.
+const SLOW: Duration = Duration::from_micros(200);
+
+/// A compartment whose calls are counted, and what is asked of the host beside it.
+pub struct Timed<'a> {
+    to: &'a Compartment,
+    took: RefCell<[Count; CALLS + STEPS]>,
+    slow: RefCell<Count>,
+}
+
+impl<'a> Timed<'a> {
+    pub fn new(to: &'a Compartment) -> Self {
+        Self {
+            to,
+            took: RefCell::default(),
+            slow: RefCell::default(),
+        }
+    }
+
+    fn count<T>(&self, which: usize, call: impl FnOnce() -> T) -> T {
+        let from = clock();
+        let answer = call();
+        let one = Count(1, since(from));
+        self.took.borrow_mut()[which].join(one);
+        if one.1 >= SLOW {
+            self.slow.borrow_mut().join(one);
+        }
+        answer
+    }
+}
+
+impl Attach for Timed<'_> {
+    type Error = <Compartment as Attach>::Error;
+
+    unsafe fn attach(
+        &self,
+        guest: u64,
+        memory: Memory,
+        at: u64,
+        len: u64,
+        access: Access,
+    ) -> Result<(), Self::Error> {
+        // SAFETY: the caller's promise is passed on.
+        self.count(0, || unsafe {
+            Attach::attach(self.to, guest, memory, at, len, access)
+        })
+    }
+
+    fn detach(&self, guest: u64, len: u64) -> Result<(), Self::Error> {
+        self.count(1, || Attach::detach(self.to, guest, len))
+    }
+
+    fn settle(&self) -> Result<(), Self::Error> {
+        self.count(2, || Attach::settle(self.to))
+    }
+
+    fn release(&self, memory: Memory) -> Result<(), Self::Error> {
+        self.count(3, || Attach::release(self.to, memory))
+    }
+
+    fn host<T>(&self, step: Step, work: impl FnOnce() -> T) -> T {
+        let which = match step {
+            Step::Give => 0,
+            Step::Take => 1,
+            Step::LetGo => 2,
+            Step::Make => 3,
+            Step::Drop => 4,
+            Step::View => 5,
+            Step::Unview => 6,
+        };
+        self.count(CALLS + which, work)
+    }
+}
+
+/// The number of clock_gettime, which is counted for each clock: a program reads most clocks
+/// without a call, so which ones still make one says who asks.
+const CLOCK_GETTIME: u64 = if cfg!(target_arch = "aarch64") {
+    113
+} else {
+    228
+};
+
+/// What a thread asked the kernel for.
+#[derive(Clone, Copy)]
+pub enum Asked {
+    /// The call's number and its first argument.
+    Call(u64, u64),
+    Touch,
+    Other,
+}
+
+impl Asked {
+    pub fn of(request: &Request) -> Self {
+        match request {
+            Request::Syscall(call) | Request::Broke { call, .. } => {
+                Asked::Call(call.number, call.arguments[0])
+            }
+            Request::Memory { .. } | Request::Refused { .. } => Asked::Touch,
+            _ => Asked::Other,
+        }
+    }
+}
+
+/// Where guest threads' time went, one's or that of all the threads that ended: their own code, waiting for the kernel's answer to a system
+/// call, to a touch of memory it had no page for, or to anything else, and applying the kernel's
+/// changes to their address space.
+pub struct Spent {
+    started: Option<Instant>,
+    /// The threads that ended, and how long they lived together.
+    ended: Count,
+    calls: Count,
+    touches: Count,
+    other: Count,
+    applied: Duration,
+    code: Duration,
+    /// How many times its code ran until it stopped, and the longest of those.
+    runs: u64,
+    longest_run: Duration,
+    /// For each call number: how many and their time, and the longest one.
+    numbers: Vec<(u64, Count, Duration)>,
+    /// For each clock read with a call: how often. A clock's number is an int, and a program's or
+    /// a thread's own clock can have a negative one.
+    clocks: Vec<(i32, u64)>,
+}
+
+impl Default for Spent {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Spent {
+    pub fn new() -> Self {
+        Spent {
+            started: clock(),
+            ended: Count::default(),
+            calls: Count::default(),
+            touches: Count::default(),
+            other: Count::default(),
+            applied: Duration::ZERO,
+            code: Duration::ZERO,
+            runs: 0,
+            longest_run: Duration::ZERO,
+            numbers: Vec::new(),
+            clocks: Vec::new(),
+        }
+    }
+
+    pub fn waited(&mut self, asked: Asked, from: Option<Instant>) {
+        if from.is_none() {
+            return;
+        }
+        let count = match asked {
+            Asked::Call(number, first) => {
+                let took = since(from);
+                self.called(number, Count(1, took), took);
+                if number == CLOCK_GETTIME {
+                    self.read(first as i32, 1);
+                }
+                &mut self.calls
+            }
+            Asked::Touch => &mut self.touches,
+            Asked::Other => &mut self.other,
+        };
+        count.add(from);
+    }
+
+    fn called(&mut self, number: u64, all: Count, longest: Duration) {
+        match self.numbers.iter_mut().find(|one| one.0 == number) {
+            Some(one) => {
+                one.1.join(all);
+                one.2 = one.2.max(longest);
+            }
+            None => self.numbers.push((number, all, longest)),
+        }
+    }
+
+    fn read(&mut self, clock: i32, times: u64) {
+        match self.clocks.iter_mut().find(|one| one.0 == clock) {
+            Some(one) => one.1 += times,
+            None => self.clocks.push((clock, times)),
+        }
+    }
+
+    /// Takes in what `one`, a thread that ends now, spent.
+    pub fn join(&mut self, one: &Spent) {
+        self.ended.add(one.started);
+        self.calls.join(one.calls);
+        self.touches.join(one.touches);
+        self.other.join(one.other);
+        self.applied += one.applied;
+        self.code += one.code;
+        self.runs += one.runs;
+        self.longest_run = self.longest_run.max(one.longest_run);
+        for (number, all, longest) in &one.numbers {
+            self.called(*number, *all, *longest);
+        }
+        for (clock, times) in &one.clocks {
+            self.read(*clock, *times);
+        }
+    }
+
+    pub fn applied(&mut self, from: Option<Instant>) {
+        self.applied += since(from);
+    }
+
+    pub fn ran(&mut self, from: Option<Instant>) {
+        let ran = since(from);
+        self.code += ran;
+        self.runs += 1;
+        self.longest_run = self.longest_run.max(ran);
+    }
+
+    /// One line, in one write: other processes write to the same console. `applying` is the
+    /// process's, and `pieces` how many pieces of memory its compartment has.
+    pub fn say(&mut self, applying: &Applying, pieces: usize) {
+        // The calls that took longest in all, each as number x count = time (longest one).
+        self.numbers.sort_by_key(|one| std::cmp::Reverse(one.1 .1));
+        let longest = (self.numbers.iter().take(8))
+            .map(|(number, all, one)| {
+                format!(
+                    "{number}x{}={}us(max {}us)",
+                    all.0,
+                    all.1.as_micros(),
+                    one.as_micros()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.clocks.sort_by_key(|one| std::cmp::Reverse(one.1));
+        let clocks = (self.clocks.iter())
+            .map(|(clock, times)| format!("{clock}x{times}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let line = format!(
+            "guest process {}: its {} ended threads lived {} us together: {} calls ({} us waiting \
+             for the kernel; by call number {longest}; clocks read [{clocks}]), {} touches ({} \
+             us), {} other ({} us), {} us applying changes, {} us in their own code over {} runs \
+             (longest {} us); {} pieces, {} changes in {} passes, waited for the lock {}, \
+             attached {}, detached {}, settled {}, released {}; pieces mapped {}, unmapped {}, \
+             let go of {}, own pages made {}, dropped {}, views made {}, gone {}\n",
+            std::process::id(),
+            self.ended.0,
+            self.ended.1.as_micros(),
+            self.calls.0,
+            self.calls.1.as_micros(),
+            self.touches.0,
+            self.touches.1.as_micros(),
+            self.other.0,
+            self.other.1.as_micros(),
+            self.applied.as_micros(),
+            self.code.as_micros(),
+            self.runs,
+            self.longest_run.as_micros(),
+            pieces,
+            applying.changes,
+            applying.passes,
+            applying.waited,
+            applying.attached,
+            applying.detached,
+            applying.settled,
+            applying.released,
+            applying.host[0],
+            applying.host[1],
+            applying.host[2],
+            applying.host[3],
+            applying.host[4],
+            applying.host[5],
+            applying.host[6],
+        );
+        // Nobody may listen any more; the process ends all the same.
+        let _ = std::io::stderr().write_all(line.as_bytes());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nfr1_a_process_counts_the_calls_and_the_clocks_of_every_thread_that_ended() {
+        let mut process = Spent::new();
+        for clocks in [[1, 3], [1, -6]] {
+            let mut thread = Spent::new();
+            for clock in clocks {
+                // As the register holds an int.
+                let clock = u64::from(clock as u32);
+                thread.waited(Asked::Call(CLOCK_GETTIME, clock), Some(Instant::now()));
+            }
+            thread.waited(Asked::Call(0, 1), Some(Instant::now()));
+            process.join(&thread);
+        }
+        process.clocks.sort();
+        assert_eq!(process.clocks, [(-6, 1), (1, 2), (3, 1)]);
+        assert_eq!((process.ended.0, process.calls.0), (2, 6));
+        let called = |number| {
+            let of = process.numbers.iter().find(|one| one.0 == number);
+            of.map(|one| one.1 .0)
+        };
+        assert_eq!((called(CLOCK_GETTIME), called(0)), (Some(4), Some(2)));
+    }
+}

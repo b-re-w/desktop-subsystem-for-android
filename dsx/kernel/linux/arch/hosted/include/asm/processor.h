@@ -76,6 +76,8 @@ struct thread_struct {
 	 */
 	struct callback_head home_work;
 	bool home_armed;
+	/* A page was held still then: the task looks again after its program ran. */
+	bool home_left;
 	/*
 	 * The pages that hold the extended state a new thread starts with, its maker's, and its
 	 * length there. 0 once the thread has it.
@@ -88,22 +90,16 @@ struct thread_struct {
 	 */
 	HOSTED_THREAD_CPU
 	/*
-	 * Where the host's kernel carries out some calls itself (kernel/pass.c). broke: the
-	 * thread was taken in such a call, which the host's kernel makes again if it is made
-	 * again. restart_here: a call of this kernel's own is made again here, as the thread
-	 * would make it with restart_syscall, which is the host's on such a host.
-	 */
-	bool broke;
-	bool restart_here;
-	/*
+	 * Where the host's kernel carries out some calls itself (kernel/pass.c).
+	 *
 	 * The calls the thread's seccomp filters may refuse, which never pass for it, a bit for
 	 * each by its number, and all when that is every call. told: the host's thread knows.
 	 */
 	unsigned long pass_narrowed[HOSTED_NARROWED_WORDS];
 	bool pass_all;
 	bool pass_told;
-	/* Where the host was told that the thread's id is cleared when it ends. */
-	unsigned long pass_tid;
+	/* The thread is in a time namespace: its calls that name a time on its clock come here. */
+	bool pass_timed;
 	/* What hosted_pass_changes said when the thread's call began. */
 	unsigned long pass_changes;
 	/* The seccomp filter the call is adding, as the thread gave it when the call began. */
@@ -123,7 +119,28 @@ struct thread_struct {
 	 * thread is gone from them (mm/host.c); NULL for none.
 	 */
 	struct mm_struct *host_mm;
+	/*
+	 * Limits on processor time (kernel/limits.c): whether the host's thread runs the program by
+	 * itself (HOSTED_AWAY), and what is kept for a process that has a limit, with its first
+	 * thread, NULL until then.
+	 */
+	int away;
+	struct hosted_limits *limits;
+	/*
+	 * The time of the host's thread while the task waits for it (kernel/ran.c): `absence` is odd
+	 * meanwhile, and another number each time. `counted` is what was counted of the time already, in
+	 * the program's own code and in the host's kernel, because somebody looked. `looked` is with the
+	 * process's first thread: what the host's clock of the process said when all of it was counted.
+	 */
+	unsigned long absence;
+	u64 counted[2];
+	u64 looked;
 };
+
+/* What `away` is: also when the thread's time is waited for as it runs. */
+#define HOSTED_HERE		0
+#define HOSTED_AWAY		1
+#define HOSTED_AWAY_OWED	2
 
 /*
  * The pages the host writes a thread's extended state into: more than any area takes. The
@@ -154,11 +171,6 @@ void hosted_syscall_enter(struct pt_regs *regs);
 void hosted_syscall_again(struct pt_regs *regs, bool restart_block);
 /* The thread did not leave for a system call. */
 void hosted_no_syscall(struct pt_regs *regs);
-/*
- * Has the thread make restart_syscall here, in place of the call a signal broke off, where the
- * host's kernel would carry it out itself (kernel/pass.c).
- */
-void hosted_syscall_here(struct pt_regs *regs);
 /*
  * The host's kernel carried out call `number` for the thread, and a signal broke it off with
  * `result`: the registers are as if the thread had made it here.

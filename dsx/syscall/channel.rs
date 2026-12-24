@@ -11,7 +11,7 @@
 //! neither side sleeps, and a call costs no trip through the host's scheduler. When they stop,
 //! both sides are asleep and nothing runs.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{fence, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
@@ -23,6 +23,10 @@ mod host;
 #[cfg(target_os = "macos")]
 #[path = "channel.macos.rs"]
 mod host;
+
+#[cfg(feature = "counts")]
+#[path = "counts.rs"]
+pub mod counts;
 
 /// How many arguments a system call carries.
 pub const ARGUMENTS: usize = 6;
@@ -73,13 +77,23 @@ pub enum Request {
     /// The code made a system call.
     Syscall(Call),
     /// The host's kernel broke off `call`, which it carried out for the code itself, when the
-    /// kernel asked to have the thread: the call returned `result` (`-ERESTARTSYS`,
-    /// `-ERESTARTNOINTR` or `-ERESTART_RESTARTBLOCK`, negated as a raw call returns it), and the
-    /// registers stand after its instruction. The kernel makes it again or ends it as Linux
-    /// does with a call a signal broke off: again, it is the host's kernel that makes it.
-    Broke { call: Call, result: u64 },
+    /// kernel asked to have the thread: the call returned `result` (`-ERESTARTSYS` or
+    /// `-ERESTART_RESTARTBLOCK`, as a raw call returns an error), and the registers stand after its
+    /// instruction. The kernel makes it again or ends it as Linux does with a call a signal broke
+    /// off: again, it is the host's kernel that makes it. With `-ERESTART_RESTARTBLOCK` the call
+    /// is a wait on a futex until `until`, in nanoseconds on the host's clock the call names, and
+    /// goes on to that moment. For any other call `until` is 0.
+    Broke { call: Call, result: u64, until: u64 },
     /// The code touched an address in a way nothing attached there allows.
     Memory {
+        address: u64,
+        write: bool,
+        execute: bool,
+    },
+    /// As [`Request::Memory`], in a process that the host has no memory for: a page of its own that
+    /// the kernel mapped is not attached for that, and this may be the touch of it. The kernel makes
+    /// room, and maps it again.
+    Refused {
         address: u64,
         write: bool,
         execute: bool,
@@ -106,7 +120,7 @@ pub enum Request {
     /// Said on a process's control channel: the process waits for the next thread to start
     /// ([`Reply::Spawn`]). The thread it started before runs, and waits on its own channel.
     Spawned,
-    /// The thread's extended state is in the pool where the kernel asked for it, `len` bytes
+    /// The thread's extended state is where the kernel asked for it, `len` bytes
     /// of an XSAVE area in the standard form, with the parts `features` names (as the bits
     /// of XCR0). `len` is 0 when the place the kernel gave does not hold the area.
     Extended { len: u64, features: u64 },
@@ -161,6 +175,11 @@ pub enum Reply {
     /// Replace the thread's extended state with the `len` bytes of a standard XSAVE area in
     /// the pool at `at`, and say [`Request::ExtendedSet`]: a signal's handler returned.
     SetExtended { at: u64, len: u64 },
+    /// As [`Reply::WantExtended`], but leave the area in the channel ([`Channel::leave_state`]):
+    /// from a kernel whose process maps only the parts of the pool that its guest reaches.
+    WantState,
+    /// As [`Reply::SetExtended`], with the first `len` bytes the kernel left in the channel.
+    SetState { len: u64 },
     /// Give the thread these debug registers, DR0 to DR3 and then DR7, from its next run on,
     /// and say [`Request::DebugSet`]: a debugger set a breakpoint or a watchpoint.
     SetDebug([u64; 5]),
@@ -197,6 +216,11 @@ pub enum Reply {
     /// of the process, which is to close it. Sent on the process's control channel only, which then
     /// says [`Request::Spawned`] again at once.
     Proxy(usize),
+    /// Say over this pipe, one end of it as a handle of the process, which is to close it, which
+    /// pages of files the process holds. Sent on the process's control channel only, which then
+    /// says [`Request::Spawned`] again at once, and only where the kernel's process cannot learn it
+    /// from the host.
+    Files(usize),
     /// Do an atomic operation on the 4 bytes at `address` of the process, in its memory, and say
     /// [`Request::Word`]: a futex's operation (`op` 0 to 4: set, add, or, and not, exclusive or,
     /// with `operand`), or with `op` 16 a compare and exchange that writes `operand` where the
@@ -218,6 +242,17 @@ pub enum Reply {
     /// kernel needs the host process to do for it, such as closing the host's descriptor of a
     /// guest descriptor that is gone. Only a host whose kernel is Linux sends it.
     Host(Call),
+    /// Make this futex call on the host from the process's own code and say [`Request::Done`]:
+    /// one the kernel took, whose word's waiters are in the host's queues. With `place` 6 it is
+    /// made as it is; otherwise its argument `place` points at a time of the process's own code,
+    /// `until`, in seconds and nanoseconds. A thread the kernel wants meanwhile
+    /// ([`crate::Stops::stop`]) leaves its wait, which has then failed with EINTR. Only a host
+    /// whose kernel is Linux sends it.
+    Wait {
+        call: Call,
+        place: u64,
+        until: [u64; 2],
+    },
     /// Take the host descriptor that comes next over the process's own socket, put it at
     /// `number`, and say [`Request::Done`]: the kernel passes a descriptor of the guest's to the
     /// host. Only a host whose kernel is Linux sends it.
@@ -225,10 +260,12 @@ pub enum Reply {
     /// Send these calls, which the list passes, to the kernel from now on, on this thread or on
     /// every thread of the process, and say [`Request::Done`]: the guest's own seccomp filter
     /// might not allow them, or a debugger follows the thread. `calls` is a bit for each call's
-    /// number, and `all` all calls. Only a host whose kernel is Linux sends it.
+    /// number, and `all` all calls. `monotonic` is those that name a time on the monotonic clock,
+    /// on this thread alone: it is in a time namespace. Only a host whose kernel is Linux sends it.
     Narrow {
         calls: [u64; NARROWED],
         all: bool,
+        monotonic: bool,
         all_threads: bool,
     },
     /// The process ends with this status, whatever its other threads are doing.
@@ -269,6 +306,14 @@ pub struct Names {
     pub datagrams: bool,
 }
 
+/// The most bytes of a thread's extended state that go through its channel: all that a thread of a
+/// compartment has. An x86-64 one's parts ([`crate::extended::USER`]) end with those of the
+/// protection keys, at byte 2696, and an ARM64 one's records are 528 bytes and, with SVE registers
+/// of up to 512 bits, 2200 more. The channel's page has the room.
+pub const STATE: usize = 2752;
+
+const WANT_STATE: u32 = 25;
+const SET_STATE: u32 = 26;
 const START: u32 = 1;
 const SYSCALL: u32 = 2;
 const MEMORY: u32 = 3;
@@ -290,6 +335,7 @@ const DONE: u32 = 18;
 const BROKE: u32 = 19;
 const EXCEPTION: u32 = 20;
 const KEYS_SET: u32 = 21;
+const REFUSED: u32 = 22;
 
 const RETURN: u32 = 1;
 const RESUME: u32 = 2;
@@ -314,6 +360,8 @@ const NARROW: u32 = 20;
 const RELEASE: u32 = 21;
 const SET_DEBUG_PAIRS: u32 = 22;
 const SET_KEYS: u32 = 23;
+const WAIT: u32 = 24;
+const FILES: u32 = 27;
 
 const IDLE: u32 = 0;
 const CALLED: u32 = 1;
@@ -326,6 +374,13 @@ const CLOSED: u32 = 4;
 /// whose side cannot ring a bell is never let go.
 pub const AWAY: u32 = 2;
 
+/// How long a thread that was let go runs, in nanoseconds, before the host is asked again how much
+/// of it was its kernel's. The host itself finds that out at its ticks, which are no closer.
+const PARTED: u64 = 1_000_000;
+
+/// What `in_host` of a [`Slot`] is for a thread that ran in the host's kernel alone.
+const WHOLE: u64 = 1 << 16;
+
 /// What both processes map. A fresh mapping is all zeroes, which is an idle channel.
 #[repr(C, align(64))]
 pub(crate) struct Slot {
@@ -335,6 +390,63 @@ pub(crate) struct Slot {
     // Which request, then which reply, and the words that belong to it.
     kind: AtomicU32,
     words: [AtomicU64; WORDS],
+    // The thread's extended state on its way to the kernel or back, touched only then.
+    state_of: [AtomicU64; STATE / 8],
+    // The call the thread has the host's kernel make, and how often it began or ended one: odd
+    // while it is in one ([`Channel::waits_in`]).
+    waits: AtomicU32,
+    waits_in: [AtomicU64; 3 + ARGUMENTS],
+    // Of a thread the kernel let go: what its clock said when it had its last answer, and what it
+    // ran since, until the kernel's side has it ([`Channel::ran`]).
+    used: AtomicU64,
+    ran: [AtomicU64; 2],
+    // How the host shared out the thread's time when it was last asked, how long the thread ran
+    // since then, and the part of the host's kernel between the last two times, of [`WHOLE`].
+    parts: [AtomicU64; 2],
+    unparted: AtomicU64,
+    in_host: AtomicU64,
+    #[cfg(feature = "counts")]
+    counts: counts::Kept,
+}
+
+impl Slot {
+    /// Counts what the calling thread, which was let go, ran since it had its last answer. How long
+    /// that is its own clock says to the moment. How much of it was the host's kernel's is what the
+    /// host says of the last [`PARTED`] or more: asking that takes longer than the clock does.
+    fn count(&self) {
+        let ran = host::used().saturating_sub(self.used.load(Ordering::Relaxed));
+        let unparted = (self.unparted.load(Ordering::Relaxed)).saturating_add(ran);
+        let asks = unparted >= PARTED;
+        self.unparted
+            .store(if asks { 0 } else { unparted }, Ordering::Relaxed);
+        if asks {
+            let now = host::parts();
+            let before = (self.parts.each_ref()).map(|part| part.load(Ordering::Relaxed));
+            for (part, now) in self.parts.iter().zip(now) {
+                part.store(now, Ordering::Relaxed);
+            }
+            if let Some(part) = part_in_host(before, now) {
+                self.in_host.store(part, Ordering::Relaxed);
+            }
+        }
+        let in_host = share(ran, self.in_host.load(Ordering::Relaxed));
+        // Whoever finds them here finds that the thread is no longer let go ([`Channel::runs`]).
+        self.ran[0].fetch_add(ran - in_host, Ordering::Release);
+        self.ran[1].fetch_add(in_host, Ordering::Release);
+    }
+}
+
+/// How much of the time between two answers of [`host::parts`] was the host's kernel's, of
+/// [`WHOLE`]. `None` when there was none between them.
+fn part_in_host(before: [u64; 2], now: [u64; 2]) -> Option<u64> {
+    let [own, host] = [0, 1].map(|at| u128::from(now[at].saturating_sub(before[at])));
+    let part = (host * u128::from(WHOLE)).checked_div(own + host)?;
+    u64::try_from(part).ok()
+}
+
+/// `part` of `ran`, which is never more than all of it: the words are in the guest's reach.
+fn share(ran: u64, part: u64) -> u64 {
+    (u128::from(ran) * u128::from(part.min(WHOLE)) / u128::from(WHOLE)) as u64
 }
 
 /// Which of the two sleepers a wake is for.
@@ -418,6 +530,33 @@ impl Channel {
         }
     }
 
+    /// Leaves `area`, a thread's extended state, for the other side: the thread before it says
+    /// [`Request::Extended`], the kernel's side before [`Reply::SetState`]. `false`, with nothing
+    /// left there, when it is longer than [`STATE`].
+    pub fn leave_state(&self, area: &[u8]) -> bool {
+        if area.len() > STATE {
+            return false;
+        }
+        for (to, from) in self.slot().state_of.iter().zip(area.chunks(8)) {
+            let mut word = [0; 8];
+            word[..from.len()].copy_from_slice(from);
+            to.store(u64::from_le_bytes(word), Ordering::Relaxed);
+        }
+        true
+    }
+
+    /// The `len` bytes the other side left ([`Channel::leave_state`]). `None` for more than there
+    /// can be: the number comes from the other process.
+    pub fn state_left(&self, len: u64) -> Option<Vec<u8>> {
+        let len = usize::try_from(len).ok().filter(|&len| len <= STATE)?;
+        let words = self.slot().state_of[..len.div_ceil(8)].iter();
+        let mut area: Vec<u8> = words
+            .flat_map(|word| word.load(Ordering::Relaxed).to_le_bytes())
+            .collect();
+        area.truncate(len);
+        Some(area)
+    }
+
     fn frame(&self) -> Frame {
         std::array::from_fn(|index| self.word(index))
     }
@@ -438,17 +577,31 @@ impl Channel {
         self.ask(request, Some((long, meanwhile)))
     }
 
+    /// Whether the wait of the last request is over: there is an answer, or the channel is
+    /// closed. For what [`Channel::request_or_after`] calls, which the answer waits for.
+    pub fn answered(&self) -> bool {
+        let state = self.slot().state.load(Ordering::SeqCst);
+        state == ANSWERED || state == CLOSED
+    }
+
     fn ask(&self, request: Request, late: Option<(Duration, &dyn Fn())>) -> Option<Reply> {
         let slot = self.slot();
+        #[cfg(feature = "counts")]
+        let asking = counts::Asking::of(&request);
         match &request {
             Request::Start { place } => self.put(START, &[*place as u64]),
             Request::Syscall(call) => self.put_call(SYSCALL, call),
-            Request::Broke { call, result } => {
-                let mut words = [0; 3 + ARGUMENTS];
+            Request::Broke {
+                call,
+                result,
+                until,
+            } => {
+                let mut words = [0; 4 + ARGUMENTS];
                 words[0] = call.number;
                 words[1..=ARGUMENTS].copy_from_slice(&call.arguments);
                 words[1 + ARGUMENTS] = call.next;
                 words[2 + ARGUMENTS] = *result;
+                words[3 + ARGUMENTS] = *until;
                 self.put(BROKE, &words);
             }
             Request::Memory {
@@ -456,6 +609,11 @@ impl Channel {
                 write,
                 execute,
             } => self.put(MEMORY, &[*address, *write as u64, *execute as u64]),
+            Request::Refused {
+                address,
+                write,
+                execute,
+            } => self.put(REFUSED, &[*address, *write as u64, *execute as u64]),
             Request::Fault { vector } => self.put(FAULT, &[*vector as u64]),
             Request::Exception { syndrome, address } => {
                 self.put(EXCEPTION, &[*syndrome, *address]);
@@ -476,15 +634,33 @@ impl Channel {
             Request::Word(None) => self.put(NO_WORD, &[]),
             Request::Done(result) => self.put(DONE, &[*result]),
         }
+        // The mark of the reply this thread had last, which nobody changes until it asks. It is
+        // taken before the request can be seen: once it is, the kernel's side may answer and let
+        // the thread go again before this returns, and that mark is for the next request.
+        let away = slot.kernel_asleep.load(Ordering::SeqCst) == AWAY;
+        if away {
+            slot.kernel_asleep.store(0, Ordering::SeqCst);
+            slot.count();
+        }
+        #[cfg(feature = "counts")]
+        slot.counts.asks();
         slot.state
             .compare_exchange(IDLE, CALLED, Ordering::SeqCst, Ordering::SeqCst)
             .ok()?;
-        self.wake(Side::Kernel);
-        if self.wait(Side::Caller, late, |state| {
+        match away {
+            true => self.shared.ring(),
+            false => self.wake(Side::Kernel),
+        }
+        let (state, _slept) = self.wait(Side::Caller, late, |state| {
             state == ANSWERED || state == CLOSED
-        }) == CLOSED
-        {
+        });
+        if state == CLOSED {
             return None;
+        }
+        #[cfg(feature = "counts")]
+        {
+            let returned = slot.kind.load(Ordering::Relaxed) == RETURN;
+            (slot.counts).has(asking, _slept, returned.then(|| self.word(0)));
         }
         let reply = match slot.kind.load(Ordering::Relaxed) {
             RETURN => Reply::Return(self.word(0)),
@@ -503,6 +679,8 @@ impl Channel {
                 at: self.word(0),
                 len: self.word(1),
             },
+            WANT_STATE => Reply::WantState,
+            SET_STATE => Reply::SetState { len: self.word(0) },
             RENEW => Reply::Renew {
                 changes_at: self.word(0),
                 changes_pages: self.word(1),
@@ -517,6 +695,7 @@ impl Channel {
                 datagrams: self.word(1) != 0,
             }),
             PROXY => Reply::Proxy(self.word(0) as usize),
+            FILES => Reply::Files(self.word(0) as usize),
             RELEASE => Reply::Release(self.word(0)),
             SET_DEBUG => Reply::SetDebug(std::array::from_fn(|index| self.word(index))),
             SET_DEBUG_PAIRS => Reply::SetDebugPairs(std::array::from_fn(|index| self.word(index))),
@@ -526,6 +705,11 @@ impl Channel {
             },
             PASS => Reply::Pass(self.read_call()),
             HOST => Reply::Host(self.read_call()),
+            WAIT => Reply::Wait {
+                call: self.read_call(),
+                place: self.word(2 + ARGUMENTS),
+                until: [self.word(3 + ARGUMENTS), self.word(4 + ARGUMENTS)],
+            },
             TAKE_DESCRIPTOR => Reply::TakeDescriptor {
                 number: self.word(0),
             },
@@ -533,6 +717,7 @@ impl Channel {
                 calls: std::array::from_fn(|index| self.word(index)),
                 all: self.word(NARROWED) & 1 != 0,
                 all_threads: self.word(NARROWED) & 2 != 0,
+                monotonic: self.word(NARROWED) & 4 != 0,
             },
             WORD => Reply::Word {
                 address: self.word(0),
@@ -543,6 +728,11 @@ impl Channel {
             // The kernel's side writes nothing else; if it did, the thread cannot go on.
             _ => return None,
         };
+        // Let go with this answer: no processor of the kernel's is with it from here on. The mark is
+        // there before the answer is seen as taken, for who looks meanwhile ([`Channel::runs`]).
+        if slot.kernel_asleep.load(Ordering::SeqCst) == AWAY {
+            slot.used.store(host::used(), Ordering::Relaxed);
+        }
         slot.state
             .compare_exchange(ANSWERED, IDLE, Ordering::SeqCst, Ordering::SeqCst)
             .ok()?;
@@ -550,14 +740,42 @@ impl Channel {
     }
 
     /// Waits for the guest thread's next request. `None` when the channel is closed.
+    ///
+    /// The request of a thread that was let go ([`Channel::let_go`]) is taken once it is there
+    /// ([`Channel::asked`]), and not waited for here: this side would sleep as one that did not let
+    /// the thread go, and the thread would neither ring nor count what it ran.
     pub fn next(&self) -> Option<Request> {
+        self.take(None)
+    }
+
+    /// [`Channel::next`] that calls `meanwhile` once if the request takes longer than `long`.
+    pub fn next_or_after(&self, long: Duration, meanwhile: &dyn Fn()) -> Option<Request> {
+        self.take(Some((long, meanwhile)))
+    }
+
+    /// Where the channel is, in words: what a side that waits on it longer than it should can
+    /// say about the other side.
+    pub fn stage(&self) -> &'static str {
+        match self.slot().state.load(Ordering::SeqCst) {
+            IDLE => "idle: the thread took the last answer and has not asked again",
+            CALLED => "called: the thread asked and the kernel's side has not taken it",
+            TAKEN => "taken: the kernel's side took the request and has not answered",
+            ANSWERED => "answered: the thread has not taken the answer yet",
+            CLOSED => "closed",
+            _ => "in no known state",
+        }
+    }
+
+    fn take(&self, late: Option<(Duration, &dyn Fn())>) -> Option<Request> {
         let slot = self.slot();
-        if self.wait(Side::Kernel, None, |state| {
+        let (state, _slept) = self.wait(Side::Kernel, late, |state| {
             state == CALLED || state == CLOSED
-        }) == CLOSED
-        {
+        });
+        if state == CLOSED {
             return None;
         }
+        #[cfg(feature = "counts")]
+        slot.counts.takes(_slept);
         // A request is taken once: until it is answered, the next wait is for the one after.
         slot.state
             .compare_exchange(CALLED, TAKEN, Ordering::SeqCst, Ordering::SeqCst)
@@ -570,9 +788,15 @@ impl Channel {
             BROKE => Request::Broke {
                 call: self.read_call(),
                 result: self.word(2 + ARGUMENTS),
+                until: self.word(3 + ARGUMENTS),
             },
             DONE => Request::Done(self.word(0)),
             MEMORY => Request::Memory {
+                address: self.word(0),
+                write: self.word(1) != 0,
+                execute: self.word(2) != 0,
+            },
+            REFUSED => Request::Refused {
                 address: self.word(0),
                 write: self.word(1) != 0,
                 execute: self.word(2) != 0,
@@ -635,6 +859,7 @@ impl Channel {
                 self.put(NAMES, &[names.pipe as u64, names.datagrams as u64]);
             }
             Reply::Proxy(pipe) => self.put(PROXY, &[*pipe as u64]),
+            Reply::Files(pipe) => self.put(FILES, &[*pipe as u64]),
             Reply::SetDebug(registers) => self.put(SET_DEBUG, &registers[..]),
             Reply::SetDebugPairs(registers) => self.put(SET_DEBUG_PAIRS, &registers[..]),
             Reply::SetKeys { keys, enabled } => {
@@ -659,24 +884,39 @@ impl Channel {
             ),
             Reply::WantExtended { at, len } => self.put(WANT_EXTENDED, &[*at, *len]),
             Reply::SetExtended { at, len } => self.put(SET_EXTENDED, &[*at, *len]),
+            Reply::WantState => self.put(WANT_STATE, &[]),
+            Reply::SetState { len } => self.put(SET_STATE, &[*len]),
             Reply::Renew {
                 changes_at,
                 changes_pages,
             } => self.put(RENEW, &[*changes_at, *changes_pages]),
             Reply::Pass(call) => self.put_call(PASS, call),
             Reply::Host(call) => self.put_call(HOST, call),
+            Reply::Wait { call, place, until } => {
+                let mut words = [0; 5 + ARGUMENTS];
+                words[0] = call.number;
+                words[1..=ARGUMENTS].copy_from_slice(&call.arguments);
+                words[1 + ARGUMENTS] = call.next;
+                words[2 + ARGUMENTS] = *place;
+                words[3 + ARGUMENTS..].copy_from_slice(until);
+                self.put(WAIT, &words);
+            }
             Reply::TakeDescriptor { number } => self.put(TAKE_DESCRIPTOR, &[*number]),
             Reply::Narrow {
                 calls,
                 all,
+                monotonic,
                 all_threads,
             } => {
                 let mut words = [0; NARROWED + 1];
                 words[..NARROWED].copy_from_slice(calls);
-                words[NARROWED] = u64::from(*all) | u64::from(*all_threads) << 1;
+                words[NARROWED] =
+                    u64::from(*all) | u64::from(*all_threads) << 1 | u64::from(*monotonic) << 2;
                 self.put(NARROW, &words);
             }
         }
+        #[cfg(feature = "counts")]
+        self.slot().counts.answers();
         if self
             .slot()
             .state
@@ -697,10 +937,101 @@ impl Channel {
         self.reply(reply);
     }
 
+    /// The nanoseconds a thread that was let go ran since this was last asked, in its own code and
+    /// in the host's kernel, as the host counted them: not what it slept, nor what it waited for
+    /// answers. For the kernel's side, once the thread asked ([`Channel::asked`]). The thread's
+    /// process wrote them, and may have written anything.
+    pub fn ran(&self) -> [u64; 2] {
+        self.slot()
+            .ran
+            .each_ref()
+            .map(|ran| ran.swap(0, Ordering::Relaxed))
+    }
+
+    /// What [`Channel::ran`] would give by now, also for a thread that was let go and runs on. It
+    /// takes nothing, and it is never more than what [`Channel::ran`] gives once the thread asked.
+    /// `now` says how many nanoseconds the thread ran since it began, not more than it did, and is
+    /// only asked for a thread that runs on. What it ran since its last answer is shared out as the
+    /// host last did.
+    pub fn runs(&self, now: impl FnOnce() -> Option<u64>) -> [u64; 2] {
+        let slot = self.slot();
+        // Before the look at whether it runs on: it counts these once it does no more.
+        let [own, host] = slot.ran.each_ref().map(|ran| ran.load(Ordering::Acquire));
+        let runs_on = || {
+            slot.state.load(Ordering::SeqCst) == IDLE
+                && slot.kernel_asleep.load(Ordering::SeqCst) == AWAY
+        };
+        if !runs_on() {
+            return [own, host];
+        }
+        let from = slot.used.load(Ordering::Acquire);
+        // It may have asked meanwhile. What it ran is counted then, or about to be.
+        let Some(now) = now().filter(|_| runs_on()) else {
+            return [own, host];
+        };
+        let more = now.saturating_sub(from);
+        let in_host = share(more, slot.in_host.load(Ordering::Relaxed));
+        [
+            own.saturating_add(more - in_host),
+            host.saturating_add(in_host),
+        ]
+    }
+
     /// Whether the thread asked for something that the kernel's side has not taken yet, or the
     /// channel is closed: [`Channel::next`] does not wait then.
     pub fn asked(&self) -> bool {
         matches!(self.slot().state.load(Ordering::SeqCst), CALLED | CLOSED)
+    }
+
+    /// The thread has the host's kernel make `call` now, in which it may wait, with its stack at
+    /// `stack`: for a kernel's side that let it go and is asked what the thread does
+    /// ([`Channel::waiting`]). A few stores before a call that may sleep.
+    pub fn waits_in(&self, call: &Call, stack: u64) {
+        let slot = self.slot();
+        let count = slot.waits.load(Ordering::Relaxed);
+        // Whoever reads one of the words below finds the count that ended the call before, too.
+        fence(Ordering::Release);
+        let [number, next, at, arguments @ ..] = &slot.waits_in;
+        number.store(call.number, Ordering::Relaxed);
+        next.store(call.next, Ordering::Relaxed);
+        at.store(stack, Ordering::Relaxed);
+        for (to, &from) in arguments.iter().zip(&call.arguments) {
+            to.store(from, Ordering::Relaxed);
+        }
+        slot.waits.store(count | 1, Ordering::Release);
+    }
+
+    /// The call of [`Channel::waits_in`] is over.
+    pub fn waits_no_more(&self) {
+        let waits = &self.slot().waits;
+        // Odd before, and even from here on.
+        waits.store(
+            waits.load(Ordering::Relaxed).wrapping_add(1),
+            Ordering::Release,
+        );
+    }
+
+    /// The call the thread is in on the host, and where its stack is. `None` when it runs its own
+    /// code or goes from one to the other. It asks the thread nothing, which hears nothing while it
+    /// was let go ([`Channel::let_go`]).
+    pub fn waiting(&self) -> Option<(Call, u64)> {
+        let slot = self.slot();
+        let count = slot.waits.load(Ordering::Acquire);
+        if count % 2 == 0 {
+            return None;
+        }
+        let words: [u64; 3 + ARGUMENTS] =
+            std::array::from_fn(|index| slot.waits_in[index].load(Ordering::Relaxed));
+        fence(Ordering::Acquire);
+        if slot.waits.load(Ordering::Relaxed) != count {
+            return None;
+        }
+        let call = Call {
+            number: words[0],
+            arguments: std::array::from_fn(|index| words[3 + index]),
+            next: words[1],
+        };
+        Some((call, words[2]))
     }
 
     /// Sends a system call and waits for its result: [`Channel::request`] for a kernel's side
@@ -735,13 +1066,12 @@ impl Channel {
         }
     }
 
-    /// Wakes `side` if it sleeps, or rings the process's bell when the kernel let the thread go
-    /// ([`AWAY`]). It costs a call into the host only then.
+    /// Wakes `side` if it sleeps. It costs a call into the host only then. Any other word there
+    /// stays ([`AWAY`]): `side` may have gone on already and said something new.
     fn wake(&self, side: Side) {
-        match self.asleep(side).swap(0, Ordering::SeqCst) {
-            1 => self.shared.wake(side),
-            AWAY => self.shared.ring(),
-            _ => {}
+        let slept = (self.asleep(side)).compare_exchange(1, 0, Ordering::SeqCst, Ordering::SeqCst);
+        if slept.is_ok() {
+            self.shared.wake(side);
         }
     }
 
@@ -756,18 +1086,30 @@ impl Channel {
         self.shared.rings(bell);
     }
 
-    /// Waits as `side` until the state is one `ready` accepts, and returns it. `late` is what to
-    /// do once if that takes longer than the time with it.
+    /// Adds `more` to what the thread did beside its requests.
+    #[cfg(feature = "counts")]
+    pub fn did(&self, work: counts::Work, more: u64) {
+        self.slot().counts.did(work, more);
+    }
+
+    /// Where the thread's time went until now, from either end.
+    #[cfg(feature = "counts")]
+    pub fn counts(&self) -> counts::Counts {
+        self.slot().counts.read()
+    }
+
+    /// Waits as `side` until the state is one `ready` accepts, and returns it, with whether it
+    /// slept for it. `late` is what to do once if that takes longer than the time with it.
     fn wait(
         &self,
         side: Side,
         mut late: Option<(Duration, &dyn Fn())>,
         ready: impl Fn(u32) -> bool,
-    ) -> u32 {
+    ) -> (u32, bool) {
         let state = &self.slot().state;
         let now = state.load(Ordering::SeqCst);
         if ready(now) {
-            return now;
+            return (now, false);
         }
         if !self.spin.is_zero() {
             let start = Instant::now();
@@ -775,7 +1117,7 @@ impl Channel {
                 for _ in 0..32 {
                     let now = state.load(Ordering::SeqCst);
                     if ready(now) {
-                        return now;
+                        return (now, false);
                     }
                     std::hint::spin_loop();
                 }
@@ -785,6 +1127,7 @@ impl Channel {
             }
         }
         let asleep = self.asleep(side);
+        let mut slept = false;
         loop {
             // The other side stores the state and then reads this flag; this side stores the
             // flag and then reads the state. One of the two always sees the other.
@@ -792,8 +1135,9 @@ impl Channel {
             let now = state.load(Ordering::SeqCst);
             if ready(now) {
                 asleep.store(0, Ordering::SeqCst);
-                return now;
+                return (now, slept);
             }
+            slept = true;
             if !self.shared.sleep(side, late.map(|(long, _)| long)) {
                 if let Some((_, meanwhile)) = late.take() {
                     meanwhile();

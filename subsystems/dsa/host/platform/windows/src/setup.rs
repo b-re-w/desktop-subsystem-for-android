@@ -103,19 +103,22 @@ pub use windows_impl::{
 #[cfg(windows)]
 mod windows_impl {
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
 
     use dsa_host_core::update::program_service::{ProgramInstaller, RunningSetup, SetupOutcome};
     use windows_sys::Win32::Foundation::{
         CloseHandle, GetLastError, ERROR_ACCESS_DENIED, FILETIME, HANDLE, STILL_ACTIVE,
-        WAIT_OBJECT_0,
+        WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
     };
     use windows_sys::Win32::System::Threading::{
         CreateProcessW, GetExitCodeProcess, GetProcessId, GetProcessTimes, OpenMutexW, OpenProcess,
-        WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
-        INFINITE, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        ReleaseMutex, WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP,
+        DETACHED_PROCESS, INFINITE, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_SYNCHRONIZE,
     };
 
     use super::{
@@ -287,6 +290,24 @@ mod windows_impl {
         ))
     }
 
+    /// Waits until the installation Windows Installer is making now has ended: it holds this
+    /// mutex until then.
+    fn wait_for_windows_installer() {
+        let name = wide("Global\\_MSIExecute");
+        // SAFETY: a NUL-terminated name; a null handle means there is no such mutex.
+        let mutex = unsafe { OpenMutexW(SYNCHRONIZE, 0, name.as_ptr()) };
+        if mutex.is_null() {
+            return;
+        }
+        // SAFETY: the handle just opened. The mutex is given back at once, so the next
+        // installation finds it free, and the handle is closed once.
+        unsafe {
+            WaitForSingleObject(mutex, INFINITE);
+            ReleaseMutex(mutex);
+            CloseHandle(mutex);
+        }
+    }
+
     /// Whether Windows Installer is installing something now: it holds this mutex for as
     /// long as an installation runs.
     pub fn windows_installer_running() -> bool {
@@ -296,9 +317,16 @@ mod windows_impl {
         if mutex.is_null() {
             return false;
         }
-        // SAFETY: the handle just opened, closed once.
-        unsafe { CloseHandle(mutex) };
-        true
+        // Windows Installer may keep the mutex open for a moment after it let go of it.
+        // SAFETY: the handle just opened, given back when it was free and closed once.
+        unsafe {
+            let running = WaitForSingleObject(mutex, 0) == WAIT_TIMEOUT;
+            if !running {
+                ReleaseMutex(mutex);
+            }
+            CloseHandle(mutex);
+            running
+        }
     }
 
     /// Starts `program` with the whole `command_line` (which names the program first) in
@@ -399,6 +427,41 @@ mod windows_impl {
 
         fn installed_version(&self) -> Option<String> {
             file_version(&self.service.as_ref()?.program)
+        }
+
+        fn follow_files(&self, changed: Arc<dyn Fn() + Send + Sync>) -> Option<Box<dyn Send>> {
+            let folder = self.service.as_ref()?.program.parent()?.to_path_buf();
+            // Whether a thread waits for an installation to end already.
+            let waiting = Arc::new(AtomicBool::new(false));
+            let watch = dsx_files::folder_watch::FolderWatch::new(vec![folder], move || {
+                changed();
+                if !windows_installer_running() || waiting.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                // Apart from the watch, which may end before the installation: setup stops
+                // the service it replaces.
+                let (told, over) = (Arc::clone(&changed), Arc::clone(&waiting));
+                let spawned = std::thread::Builder::new()
+                    .name("dsa-installation".into())
+                    .spawn(move || {
+                        wait_for_windows_installer();
+                        over.store(false, Ordering::SeqCst);
+                        told();
+                    });
+                if spawned.is_err() {
+                    waiting.store(false, Ordering::SeqCst);
+                }
+            });
+            match watch {
+                Ok(watch) => Some(Box::new(watch)),
+                Err(why) => {
+                    eprintln!(
+                        "program updates: a setup run by hand is noticed at the next start of \
+                         the service: {why}"
+                    );
+                    None
+                }
+            }
         }
 
         fn installation_running(&self) -> bool {

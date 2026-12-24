@@ -7,8 +7,8 @@ use crate::{Pool, VIEW};
 use std::io::{Error, Result};
 
 pub(super) struct View {
-    base: *mut u8,
-    len: usize,
+    pub(super) base: *mut u8,
+    pub(super) len: usize,
 }
 
 // SAFETY: the view is raw memory reached through pointers its users answer for.
@@ -41,16 +41,19 @@ impl View {
             len,
         };
         for (index, &at) in pieces.iter().enumerate() {
-            // SAFETY: one piece of the range made above; the pool's descriptor is open while
-            // this runs, and the mapping keeps the file after it is closed.
+            // A piece the pool lent is mapped from the file that holds it now.
+            let (_, file, from) = pool.sources(at, VIEW)[0];
+            let file = file.unwrap_or(pool.handle() as u32);
+            // SAFETY: one piece of the range made above; the descriptor is open while this
+            // runs, and the mapping keeps the file after it is closed.
             let mapped = unsafe {
                 libc::mmap(
                     view.base.add(index * piece).cast(),
                     piece,
                     libc::PROT_READ | libc::PROT_WRITE,
                     libc::MAP_SHARED | libc::MAP_FIXED,
-                    pool.handle() as libc::c_int,
-                    at as libc::off_t,
+                    file as libc::c_int,
+                    from as libc::off_t,
                 )
             };
             if mapped == libc::MAP_FAILED {

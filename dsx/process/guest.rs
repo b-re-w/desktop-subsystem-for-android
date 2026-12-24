@@ -11,13 +11,15 @@
 //! `guest.linux.rs`, which runs it in the process itself. Each has `main`.
 //!
 //! This file names no host's interface and is built for every host whose kernel's calls are
-//! known here (Windows and Linux); the Windows file on x86_64 and ARM64, the Linux file on
-//! x86_64.
+//! known here, on x86_64 and ARM64.
 
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "guest.mingw.rs"]
 mod host;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 #[path = "guest.linux.rs"]
 mod host;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -25,7 +27,10 @@ mod host;
 mod host;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "linux", target_arch = "x86_64"),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 pub use host::*;
@@ -40,10 +45,6 @@ pub const FAILED: i32 = 125;
 
 /// Why a guest process cannot run on.
 pub type Failure = Box<dyn std::error::Error>;
-
-/// More than any processor's extended state: an XSAVE area, or an ARM64 thread's records with
-/// SVE registers of 2048 bits. A longer one is not an area.
-pub const EXTENDED_MOST: u64 = 64 << 10;
 
 /// The whole life of a guest process's host process, from the line the kernel's process
 /// started it with on `input` to the status it ends with, which `run` gives.
@@ -61,7 +62,7 @@ pub fn live(mut input: impl BufRead, run: impl FnOnce(Start) -> Result<i32, Fail
         Ok(status) => status,
         Err(error) => {
             eprintln!("the guest process cannot run: {error}");
-            FAILED
+            crate::crash::leave(FAILED)
         }
     }
 }
@@ -80,7 +81,7 @@ pub fn end_with(ended: Result<Option<i32>, Failure>) {
         Ok(Some(status)) => std::process::exit(status),
         Err(error) => {
             eprintln!("the guest process cannot run: {error}");
-            std::process::exit(FAILED)
+            crate::crash::leave(FAILED)
         }
     }
 }
@@ -88,7 +89,9 @@ pub fn end_with(ended: Result<Option<i32>, Failure>) {
 /// A futex's operation on `word`, or a compare and exchange, and what the word held before.
 /// `None` for an operation there is none of.
 pub fn word_op(word: &AtomicU32, op: u32, operand: u32, expected: u32) -> Option<u32> {
-    use dsx_kernel::spaces::{WORD_ADD, WORD_ANDN, WORD_CMPXCHG, WORD_OR, WORD_SET, WORD_XOR};
+    use dsx_kernel::spaces::{
+        WORD_ADD, WORD_ANDN, WORD_CMPXCHG, WORD_LOAD, WORD_OR, WORD_SET, WORD_XOR,
+    };
     let order = Ordering::SeqCst;
     Some(match op {
         WORD_SET => word.swap(operand, order),
@@ -96,6 +99,7 @@ pub fn word_op(word: &AtomicU32, op: u32, operand: u32, expected: u32) -> Option
         WORD_OR => word.fetch_or(operand, order),
         WORD_ANDN => word.fetch_and(!operand, order),
         WORD_XOR => word.fetch_xor(operand, order),
+        WORD_LOAD => word.load(order),
         WORD_CMPXCHG => match word.compare_exchange(expected, operand, order, order) {
             Ok(held) | Err(held) => held,
         },
@@ -106,7 +110,9 @@ pub fn word_op(word: &AtomicU32, op: u32, operand: u32, expected: u32) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dsx_kernel::spaces::{WORD_ADD, WORD_ANDN, WORD_CMPXCHG, WORD_OR, WORD_SET, WORD_XOR};
+    use dsx_kernel::spaces::{
+        WORD_ADD, WORD_ANDN, WORD_CMPXCHG, WORD_LOAD, WORD_OR, WORD_SET, WORD_XOR,
+    };
 
     #[test]
     fn fr48_a_word_of_the_guest_changes_as_the_futex_operation_says() {
@@ -120,6 +126,7 @@ mod tests {
         // The exchange writes only where the word holds what was expected.
         assert_eq!(done(WORD_CMPXCHG, 7, 0), Some(0b1001));
         assert_eq!(done(WORD_CMPXCHG, 7, 0b1001), Some(0b1001));
+        assert_eq!(done(WORD_LOAD, 1, 0), Some(7));
         assert_eq!(done(99, 1, 0), None);
         assert_eq!(word.into_inner(), 7);
     }

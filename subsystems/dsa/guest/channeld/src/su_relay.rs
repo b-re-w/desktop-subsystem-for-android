@@ -29,7 +29,7 @@ use crate::to_host::ToHost;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -454,7 +454,20 @@ struct HelperBridge {
     latest: Mutex<Option<RootElevationConfig>>,
     #[cfg(any(target_os = "linux", target_os = "android"))]
     active: Mutex<Option<Arc<HelperLink>>>,
-    running: AtomicBool,
+    /// The watch on the helper's socket, while the bridge's thread runs: what the thread waits
+    /// on, and how it hears that `latest` changed. Changed only with `latest` held.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    watch: Mutex<Option<Arc<crate::su_watch::HelperWatch>>>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+impl HelperBridge {
+    /// Wakes the bridge's thread, if there is one, to look at `latest` again.
+    fn ring(&self) {
+        if let Some(watch) = &*self.watch.lock().unwrap_or_else(|e| e.into_inner()) {
+            watch.ring();
+        }
+    }
 }
 
 /// The daemon's connection to the helper, and whether the helper has answered a config with
@@ -554,28 +567,42 @@ impl HelperGuard {
                 latest: Mutex::new(None),
                 #[cfg(any(target_os = "linux", target_os = "android"))]
                 active: Mutex::new(None),
-                running: AtomicBool::new(false),
+                #[cfg(any(target_os = "linux", target_os = "android"))]
+                watch: Mutex::new(None),
             })),
         }
     }
 
-    /// Sends `config` to the helper, trying again until `wait` has passed while its socket is
-    /// not there yet.
+    /// Sends `config` to the helper, waiting at most `wait` for one that does not listen yet.
     fn send(&self, config: &RootElevationConfig, wait: Duration) -> std::io::Result<()> {
         let packet = encode(Body::RootElevationConfig(config.clone()));
         if let Some(bridge) = &self.bridge {
             return self.send_bridged(bridge, config, &packet, wait);
         }
+        self.send_alone(&packet, wait)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn send_alone(&self, packet: &[u8], wait: Duration) -> std::io::Result<()> {
+        use crate::su_watch::{HelperWatch, Woken};
         let until = Instant::now() + wait;
+        // Made before the first try, so a helper that begins to listen after it is heard.
+        let watch = HelperWatch::new(&self.socket)?;
         loop {
-            match send_packet(&self.socket, &packet) {
-                Ok(()) => return Ok(()),
-                Err(error) if Instant::now() < until && not_listening(&error) => {
-                    std::thread::sleep(Duration::from_millis(100));
+            match send_packet(&self.socket, packet) {
+                Err(error) if not_listening(&error) => {
+                    if watch.wait(Some(until))? == Woken::Late {
+                        return Err(error);
+                    }
                 }
-                Err(error) => return Err(error),
+                other => return other,
             }
         }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn send_alone(&self, packet: &[u8], _wait: Duration) -> std::io::Result<()> {
+        send_packet(&self.socket, packet)
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -602,18 +629,18 @@ impl HelperGuard {
             conn.shutdown();
             *bridge.active.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
-        if !bridge.running.swap(true, Ordering::AcqRel) {
-            let bridge_thread = Arc::clone(bridge);
-            let socket_path = self.socket.clone();
-            let start_wait = self.start_wait;
-            if let Err(error) = std::thread::Builder::new()
-                .name("dsa-su-bridge".into())
-                .spawn(move || run_bridge(bridge_thread, socket_path, start_wait))
-            {
-                bridge.running.store(false, Ordering::Release);
-                return Err(error);
-            }
+        let mut running = bridge.watch.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(watch) = &*running {
+            watch.ring();
+            return Ok(());
         }
+        let watch = Arc::new(crate::su_watch::HelperWatch::new(&self.socket)?);
+        let (bridge_thread, thread_watch) = (Arc::clone(bridge), Arc::clone(&watch));
+        let socket_path = self.socket.clone();
+        std::thread::Builder::new()
+            .name("dsa-su-bridge".into())
+            .spawn(move || run_bridge(bridge_thread, socket_path, thread_watch))?;
+        *running = Some(watch);
         Ok(())
     }
 
@@ -639,6 +666,7 @@ impl HelperGuard {
             let active = {
                 let mut latest = bridge.latest.lock().unwrap_or_else(|e| e.into_inner());
                 *latest = None;
+                bridge.ring();
                 bridge
                     .active
                     .lock()
@@ -663,57 +691,62 @@ impl HelperGuard {
     }
 }
 
+/// Keeps the daemon connected to the helper while root elevation is on: connects, hands over the
+/// latest config, and passes what the helper asks on to the host. While no helper listens it
+/// sleeps until one does or the config changes. Ends when root elevation goes off.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn run_bridge(bridge: Arc<HelperBridge>, socket_path: PathBuf, start_wait: Duration) {
+fn run_bridge(
+    bridge: Arc<HelperBridge>,
+    socket_path: PathBuf,
+    watch: Arc<crate::su_watch::HelperWatch>,
+) {
+    // Whether the helper that was connected last let go without taking the config. It would do
+    // the same with the same config, so the next try waits for another helper or config.
+    let mut refused = false;
     loop {
-        let conn = bridge
-            .active
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let conn = match conn {
-            Some(conn) => conn,
-            None => {
-                let path = match socket_path.to_str() {
-                    Some(path) => path,
-                    None => return,
-                };
-                match crate::su_packet::Packet::connect(path) {
-                    Ok(new_conn) => {
-                        let latest = bridge.latest.lock().unwrap_or_else(|e| e.into_inner());
-                        let Some(config) = latest.as_ref().filter(|c| c.enabled) else {
-                            bridge.running.store(false, Ordering::Release);
-                            return;
-                        };
-                        let packet = encode(Body::RootElevationConfig(config.clone()));
-                        if new_conn.send(&packet).is_err() {
-                            drop(latest);
-                            std::thread::sleep(Duration::from_millis(200));
-                            continue;
-                        }
-                        let new_conn = Arc::new(HelperLink::new(new_conn));
-                        *bridge.active.lock().unwrap_or_else(|e| e.into_inner()) =
-                            Some(Arc::clone(&new_conn));
-                        new_conn
-                    }
-                    Err(_) => {
-                        let latest = bridge.latest.lock().unwrap_or_else(|e| e.into_inner());
-                        if latest.is_none() {
-                            bridge.running.store(false, Ordering::Release);
-                            return;
-                        }
-                        drop(latest);
-                        std::thread::sleep(
-                            Duration::from_millis(200)
-                                .min(start_wait.max(Duration::from_millis(1))),
-                        );
-                        continue;
-                    }
+        let connected = if refused {
+            Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset))
+        } else {
+            connect(&socket_path)
+        };
+        let latest = bridge.latest.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(config) = latest.as_ref().filter(|c| c.enabled) else {
+            // Off: the next config that turns root elevation on starts another thread.
+            *bridge.watch.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            return;
+        };
+        let packet = encode(Body::RootElevationConfig(config.clone()));
+        let conn = match connected.and_then(|conn| conn.send(&packet).map(|()| conn)) {
+            Ok(conn) => {
+                let conn = Arc::new(HelperLink::new(conn));
+                *bridge.active.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&conn));
+                drop(latest);
+                conn
+            }
+            Err(why) => {
+                drop(latest);
+                if !refused && !not_listening(&why) {
+                    eprintln!(
+                        "dsa-channeld: could not hand the elevation helper its config: {why}"
+                    );
                 }
+                if let Err(why) = watch.wait(None) {
+                    eprintln!(
+                        "dsa-channeld: the watch on the elevation helper's socket ended ({why}); \
+                         no app gets root until the root elevation setting changes"
+                    );
+                    let _latest = bridge.latest.lock().unwrap_or_else(|e| e.into_inner());
+                    *bridge.watch.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    return;
+                }
+                refused = false;
+                continue;
             }
         };
 
+        refused = true;
         while let Ok(bytes) = conn.recv() {
+            refused = false;
             if answers_off(&bytes) {
                 // The guard hides su now; the daemon waits for this before it stops the helper.
                 conn.mark_hidden();
@@ -776,6 +809,17 @@ fn run_bridge(bridge: Arc<HelperBridge>, socket_path: PathBuf, start_wait: Durat
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn connect(path: &std::path::Path) -> std::io::Result<crate::su_packet::Packet> {
+    let path = path.to_str().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the helper's socket path is not valid UTF-8",
+        )
+    })?;
+    crate::su_packet::Packet::connect(path)
+}
+
 /// Whether `error` says nothing listens on the socket (yet).
 fn not_listening(error: &std::io::Error) -> bool {
     matches!(
@@ -812,13 +856,7 @@ impl GuardControl for HelperGuard {
 /// ([`crate::su_packet::Packet`]).
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn send_packet(path: &std::path::Path, packet: &[u8]) -> std::io::Result<()> {
-    let path = path.to_str().ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "the helper's socket path is not valid UTF-8",
-        )
-    })?;
-    crate::su_packet::Packet::connect(path)?.send(packet)
+    connect(path)?.send(packet)
 }
 
 /// Sends `packet`, a config with root elevation off, on a connection of its own to the
@@ -826,13 +864,7 @@ fn send_packet(path: &std::path::Path, packet: &[u8]) -> std::io::Result<()> {
 /// at most `wait`.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn send_off_packet(path: &std::path::Path, packet: &[u8], wait: Duration) -> std::io::Result<()> {
-    let path = path.to_str().ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "the helper's socket path is not valid UTF-8",
-        )
-    })?;
-    let link = crate::su_packet::Packet::connect(path)?;
+    let link = connect(path)?;
     link.send(packet)?;
     link.shutdown_write();
     link.set_read_timeout(wait)?;

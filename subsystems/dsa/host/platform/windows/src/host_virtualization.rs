@@ -24,9 +24,11 @@
 //! - The feature: WMI's `Win32_OptionalFeature`, Windows' own view of its optional features,
 //!   the same state DISM and "Turn Windows features on or off" show. The DISM API reads the
 //!   same state, but holds a servicing session that can wait behind Windows Update and may be
-//!   opened only once per process; `dism.exe` would be a process for one value. Virtual Machine
-//!   Platform is what DSA asks for; Hyper-V's hypervisor brings the same hypervisor, so either
-//!   one on means the feature is not the cause.
+//!   opened only once per process; `dism.exe` would be a process for one value. Windows
+//!   Hypervisor Platform is what DSA asks for: dsa-kernel.exe runs Android's processes through
+//!   its API, which no other feature brings. Hyper-V's own hypervisor, or Virtual Machine
+//!   Platform, starts the hypervisor but does not let a program use it, so neither stands in for
+//!   it.
 //! - The boot configuration: the BCD WMI provider (`BcdStore` in `root\WMI`), asked for the
 //!   boot entry the running system started from (`{current}`). The BCD registry hive
 //!   (`HKLM\BCD00000000`) holds the same entries, but its layout is not documented and it
@@ -34,14 +36,20 @@
 //!   hypervisor off (a common way to switch between Hyper-V and other hypervisors) would be
 //!   read from the wrong one. The provider resolves `{current}` itself.
 //!
+//! Windows turns a feature or the hypervisor on with its next start only, and WMI and the boot
+//! configuration say "on" already before it. What waits is Windows' own word too: DISM's state of
+//! the feature ("install pending"), and the options the running system was started with
+//! (`SystemStartOptions`), which still turn the hypervisor off after the boot configuration was
+//! changed.
+//!
 //! WMI can take seconds, so each WMI reading runs on a thread of its own with its own COM
 //! apartment and is given up after [`WMI_TIMEOUT`]; a value not read in time is unknown.
 
 use dsa_host_core::host_virtualization::{HostVirtualization, HypervisorLaunch, Reading};
 
-/// The optional features that bring the hypervisor, by their names in Windows.
-pub const HYPERVISOR_FEATURES: [&str; 2] =
-    ["VirtualMachinePlatform", "Microsoft-Hyper-V-Hypervisor"];
+/// The optional feature that lets a program use the hypervisor, by its name in Windows: Windows
+/// Hypervisor Platform, whose API dsa-kernel.exe runs Android's processes through.
+pub const HYPERVISOR_FEATURES: [&str; 1] = ["HypervisorPlatform"];
 
 /// `Win32_OptionalFeature.InstallState`: the feature is on.
 pub const FEATURE_ENABLED: u32 = 1;
@@ -85,6 +93,19 @@ pub struct RawReadings {
     /// The running boot entry's `hypervisorlaunchtype`: its value, `None` when the entry does
     /// not set it; or why it could not be read.
     pub launch_type: Result<Option<u64>, String>,
+    /// Whether the feature is turned on and waits for a restart; or why that could not be read.
+    pub feature_waits: Result<bool, String>,
+    /// Whether the running system was started with the hypervisor kept off; `None` when that
+    /// could not be read.
+    pub started_without: Option<bool>,
+}
+
+/// Whether a system started with `options` (`SystemStartOptions`, such as ` NOEXECUTE=OPTIN
+/// HYPERVISORLAUNCHTYPE=AUTO`) keeps the hypervisor off.
+pub fn options_keep_hypervisor_off(options: &str) -> bool {
+    options
+        .split_whitespace()
+        .any(|option| option.eq_ignore_ascii_case("HYPERVISORLAUNCHTYPE=OFF"))
 }
 
 /// The host's virtualization as `raw` shows it.
@@ -94,15 +115,19 @@ pub fn interpret(raw: &RawReadings) -> HostVirtualization {
         (Some(false), Some(enabled)) => Reading::Known(enabled),
         _ => Reading::Unknown,
     };
+    let feature_waits = raw.feature_waits == Ok(true);
     let vm_platform_feature = match &raw.features {
+        _ if feature_waits => Reading::Known(true),
         Err(_) => Reading::Unknown,
         Ok(found) => {
-            if found.iter().any(|(_, state)| *state == FEATURE_ENABLED) {
+            let ours = |state: &dyn Fn(u32) -> bool| {
+                found.iter().any(|(name, value)| {
+                    name.eq_ignore_ascii_case(HYPERVISOR_FEATURES[0]) && state(*value)
+                })
+            };
+            if ours(&|state| state == FEATURE_ENABLED) {
                 Reading::Known(true)
-            } else if found.iter().any(|(name, state)| {
-                name.eq_ignore_ascii_case(HYPERVISOR_FEATURES[0])
-                    && matches!(*state, FEATURE_DISABLED | FEATURE_ABSENT)
-            }) {
+            } else if ours(&|state| matches!(state, FEATURE_DISABLED | FEATURE_ABSENT)) {
                 Reading::Known(false)
             } else {
                 Reading::Unknown
@@ -115,11 +140,14 @@ pub fn interpret(raw: &RawReadings) -> HostVirtualization {
         Ok(_) => Reading::Known(HypervisorLaunch::Other),
         Err(_) => Reading::Unknown,
     };
+    let launch_waits =
+        raw.started_without == Some(true) && matches!(raw.launch_type, Ok(now) if now != Some(0));
     HostVirtualization {
         firmware_virtualization,
         vm_platform_feature,
         hypervisor_launch,
         hypervisor_running: raw.hypervisor_present == Some(true),
+        restart_pending: feature_waits || launch_waits,
     }
 }
 
@@ -159,6 +187,16 @@ pub fn log_line(raw: &RawReadings, reading: &HostVirtualization) -> String {
         Ok(None) => "not set".to_string(),
         Err(why) => format!("not read: {why}"),
     };
+    let waits = match &raw.feature_waits {
+        Ok(true) => "yes".to_string(),
+        Ok(false) => "no".to_string(),
+        Err(why) => format!("not read: {why}"),
+    };
+    let started = match raw.started_without {
+        Some(true) => "off",
+        Some(false) => "not off",
+        None => "not read",
+    };
     let found = reading.causes();
     let causes = if found.is_empty() {
         "no cause found, so the user is told all three".to_string()
@@ -176,7 +214,8 @@ pub fn log_line(raw: &RawReadings, reading: &HostVirtualization) -> String {
         "virtualization: hypervisor running (CPUID): {running}; firmware virtualization \
          (PF_VIRT_FIRMWARE_ENABLED): {firmware}; hypervisor features (Win32_OptionalFeature): \
          {features}; hypervisor launch type of the running boot entry (BCD {{current}}): \
-         {launch}; {causes}; {}",
+         {launch}; the feature waits for a restart (DISM): {waits}; hypervisor launch type this \
+         system was started with (SystemStartOptions): {started}; {causes}; {}",
         reading.tag()
     )
 }
@@ -191,28 +230,53 @@ pub fn read() -> HostVirtualization {
     reading
 }
 
-/// The reading the service took at its start, once it has finished.
+/// What waits for the reading the service takes at its start.
 #[cfg(windows)]
-static AT_START: std::sync::OnceLock<HostVirtualization> = std::sync::OnceLock::new();
+type Waiting = Box<dyn FnOnce(HostVirtualization) + Send>;
 
-/// Reads the host's virtualization on a thread of its own, for [`reading_at_start`]: the
-/// service does not wait for WMI while it starts.
+/// The reading the service took at its start, or whoever waits for it.
+#[cfg(windows)]
+static AT_START: std::sync::Mutex<Result<HostVirtualization, Vec<Waiting>>> =
+    std::sync::Mutex::new(Err(Vec::new()));
+
+#[cfg(windows)]
+fn give(reading: HostVirtualization) {
+    let mut at_start = AT_START.lock().unwrap_or_else(|e| e.into_inner());
+    let waiting = std::mem::replace(&mut *at_start, Ok(reading));
+    drop(at_start);
+    for tell in waiting.err().into_iter().flatten() {
+        tell(reading);
+    }
+}
+
+/// Reads the host's virtualization on a thread of its own, for [`when_read`]: the service does
+/// not wait for WMI while it starts.
 #[cfg(windows)]
 pub fn read_in_background() {
     if let Err(why) = std::thread::Builder::new()
         .name("dsa-virtualization".into())
         .spawn(|| {
-            let _ = AT_START.set(read());
+            give(read());
         })
     {
         eprintln!("virtualization: cannot read what keeps the hypervisor off: {why}");
+        give(HostVirtualization::unknown());
     }
 }
 
-/// The reading [`read_in_background`] took, once it has finished.
+/// Has `tell` called once with the reading [`read_in_background`] takes, as it finishes, or at
+/// once when it has.
 #[cfg(windows)]
-pub fn reading_at_start() -> Option<HostVirtualization> {
-    AT_START.get().copied()
+pub fn when_read(tell: impl FnOnce(HostVirtualization) + Send + 'static) {
+    let mut at_start = AT_START.lock().unwrap_or_else(|e| e.into_inner());
+    match &mut *at_start {
+        Ok(reading) => {
+            let reading = *reading;
+            drop(at_start);
+            tell(reading);
+        }
+        Err(waiting) => waiting.push(Box::new(tell)),
+    }
 }
 
 /// What Windows answers now for each value.
@@ -228,14 +292,54 @@ pub fn read_raw() -> RawReadings {
         unsafe { IsProcessorFeaturePresent(PF_VIRT_FIRMWARE_ENABLED) != 0 }
     });
     let deadline = std::time::Instant::now() + WMI_TIMEOUT;
-    let features = on_own_thread("dsa-vm-features", wmi::hypervisor_features);
-    let launch_type = on_own_thread("dsa-boot-config", wmi::hypervisor_launch_type);
+    let features = on_own_thread("dsa-vm-features", || {
+        wmi::in_apartment(wmi::hypervisor_features)
+    });
+    let launch_type = on_own_thread("dsa-boot-config", || {
+        wmi::in_apartment(wmi::hypervisor_launch_type)
+    });
+    let feature_waits = on_own_thread("dsa-feature-state", || {
+        crate::virtualization_fix::feature_waits_for_restart(HYPERVISOR_FEATURES[0])
+    });
     RawReadings {
         hypervisor_present,
         firmware_enabled,
         features: features(deadline),
         launch_type: launch_type(deadline),
+        feature_waits: feature_waits(deadline),
+        started_without: start_options().map(|options| options_keep_hypervisor_off(&options)),
     }
+}
+
+/// The options the boot loader started the running Windows with.
+#[cfg(windows)]
+fn start_options() -> Option<String> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
+    let (key, value) = (
+        wide(r"SYSTEM\CurrentControlSet\Control"),
+        wide("SystemStartOptions"),
+    );
+    let mut text = [0u16; 2048];
+    let mut bytes = std::mem::size_of_val(&text) as u32;
+    // SAFETY: NUL-terminated names, and a buffer of the length given.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            text.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    (read == 0).then(|| {
+        let read = &text[..bytes as usize / 2];
+        String::from_utf16_lossy(read)
+            .trim_end_matches('\0')
+            .to_string()
+    })
 }
 
 /// Sets the running boot entry's `hypervisorlaunchtype` to Auto through the BCD WMI provider
@@ -244,11 +348,13 @@ pub fn read_raw() -> RawReadings {
 /// [`WMI_TIMEOUT`].
 #[cfg(windows)]
 pub fn set_hypervisor_launch_auto() -> Result<Vec<String>, String> {
-    let answer = on_own_thread("dsa-boot-config-write", wmi::set_hypervisor_launch_auto);
+    let answer = on_own_thread("dsa-boot-config-write", || {
+        wmi::in_apartment(wmi::set_hypervisor_launch_auto)
+    });
     answer(std::time::Instant::now() + WMI_TIMEOUT)
 }
 
-/// Runs `read` on a thread named `name`, in a COM apartment of its own. Returns what waits for
+/// Runs `read` on a thread named `name`. Returns what waits for
 /// its answer until a deadline; a thread that has not answered by then is left to finish on its
 /// own, and its value is not known.
 #[cfg(windows)]
@@ -260,17 +366,17 @@ fn on_own_thread<T: Send + 'static>(
     let spawned = std::thread::Builder::new()
         .name(name.into())
         .spawn(move || {
-            let _ = send.send(wmi::in_apartment(read));
+            let _ = send.send(read());
         });
     move |deadline: std::time::Instant| {
         if let Err(why) = spawned {
-            return Err(format!("no thread to ask WMI on: {why}"));
+            return Err(format!("no thread to ask Windows on: {why}"));
         }
         answer
             .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
             .unwrap_or_else(|_| {
                 Err(format!(
-                    "WMI did not answer within {} s",
+                    "Windows did not answer within {} s",
                     WMI_TIMEOUT.as_secs()
                 ))
             })

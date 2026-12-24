@@ -23,6 +23,11 @@ struct hosted_left {
 	 * holds its number.
 	 */
 	unsigned long detail;
+	/*
+	 * HOSTED_LEFT_BROKEN with -ERESTART_RESTARTBLOCK: the moment the thread waits on a futex
+	 * until, in nanoseconds on the host's clock the call names. 0 otherwise.
+	 */
+	unsigned long until;
 };
 
 #define HOSTED_LEFT_SYSCALL	1UL
@@ -45,6 +50,14 @@ struct hosted_left {
  */
 #define HOSTED_LEFT_AWAY	7UL
 
+/*
+ * What guest_registers says: every register is there, or the call of a thread that was let go, or
+ * none, as somebody else runs the thread or asks about it.
+ */
+#define HOSTED_REGISTERS_ALL	1UL
+#define HOSTED_REGISTERS_WAITS	2UL
+#define HOSTED_REGISTERS_HELD	3UL
+
 /* What guest_wait says: the host keeps the task from now on, the thread asked, or it kept it. */
 #define HOSTED_WAIT_KEPT	0UL
 #define HOSTED_WAIT_ASKED	1UL
@@ -63,6 +76,13 @@ struct hosted_left {
 #define HOSTED_PASS_IOCTL	32UL
 
 /*
+ * What pass_narrow sends here besides the calls it names: every call, or on that thread those
+ * that name a time on the monotonic clock (reading it, and waiting on a futex until a time).
+ */
+#define HOSTED_NARROW_ALL	1UL
+#define HOSTED_NARROW_MONOTONIC	2UL
+
+/*
  * What the host says of a file. The id and the moment it was made name it while it exists. A
  * host that never gives an id twice says 0 for the moment.
  */
@@ -78,7 +98,8 @@ struct hosted_about {
 	unsigned int links;
 	/* 1 when the host lets nobody write it. */
 	unsigned int read_only;
-	unsigned int unused;
+	/* The host finds a file by other spellings of its name too. */
+	unsigned int folds;
 };
 
 #define HOSTED_FILE	1U
@@ -113,6 +134,10 @@ struct hosted_owner {
 };
 
 #define HOSTED_PAGE_NEW		(~0UL)
+/* A bit of `guest`: a driver of the host's may hold the kernel's page (device_holds). */
+#define HOSTED_PAGE_HELD	1UL
+/* What page_owners_there says of a part that is not there, of whose pages each may be held so. */
+#define HOSTED_OWNERS_HELD	3
 
 /* An address of the network: four bytes of an IPv4 address, or sixteen. */
 struct hosted_address {
@@ -185,6 +210,8 @@ struct hosted_network {
 #define HOSTED_PIECE_SHIFT	16
 
 #define HOSTED_WORD_CMPXCHG	16UL
+/* Reads the word as the process sees it, writing nothing. */
+#define HOSTED_WORD_LOAD	17UL
 
 /* The pieces memory is shared with the host in: as many bytes as the host maps at a time. */
 #define HOSTED_SHARE_PIECE	(64UL << 10)
@@ -228,6 +255,8 @@ struct hosted_network {
 #define HOSTED_ACCESS_READ	1U
 #define HOSTED_ACCESS_WRITE	2U
 #define HOSTED_ACCESS_EXECUTE	4U
+/* With them in hosted_left.detail: the host had no memory for a page of the process. */
+#define HOSTED_ACCESS_REFUSED	8U
 
 #define HOSTED_IRQ_TIMER	1UL
 /* What one processor asks of another (interrupt_send). */
@@ -250,9 +279,44 @@ struct hosted_network {
 #define HOSTED_IRQ_DEVICE	1024UL
 /* A thread that was let go asked for something (guests_woken). Only the first processor gets it. */
 #define HOSTED_IRQ_GUEST	2048UL
+/* The computer goes to sleep, or woke (counter_state). Only the first processor gets it. */
+#define HOSTED_IRQ_CLOCK	4096UL
+/* The host asks what the guest's memory is (mm/census.c). Only the first processor gets it. */
+#define HOSTED_IRQ_CENSUS	16384UL
+/* The guest's programs are to rest, or to go on (frozen). Only the first processor gets it. */
+#define HOSTED_IRQ_FREEZE	8192UL
+/* A guest process is gone, after the host refused memory. Only the first processor gets it. */
+#define HOSTED_IRQ_ROOM		32768UL
+
+/*
+ * What a process is to the user (space_state): one they notice, one that works out of sight, and
+ * one that does nothing and is only kept.
+ */
+#define HOSTED_STATE_FRONT	0UL
+#define HOSTED_STATE_BACKGROUND	1UL
+#define HOSTED_STATE_CACHED	2UL
+
+/* In counter_state: the counter is not to be used, as while the computer goes to sleep. */
+#define HOSTED_COUNTER_RESTS	(1UL << 32)
 
 /* The code the kernel halts with when it panicked. */
 #define HOSTED_HALT_PANIC	2
+/* The code it halts with when the guest asked to start again, and not to be off. */
+#define HOSTED_HALT_RESTART	7
+
+/*
+ * The last lines of a boot, in memory the program that started this kernel holds too
+ * (last_lines). Before the start: the last boot's, `console` bytes of its console and then
+ * `programs` bytes its programs wrote, and `written` is HOSTED_NONE_WRITTEN. From when the kernel
+ * took those: a ring its programs write, `written` bytes since the start.
+ */
+#define HOSTED_NONE_WRITTEN	(~0ULL)
+struct hosted_last_lines {
+	__u64 written;
+	__u32 console;
+	__u32 programs;
+	char text[(64 << 10) - 16];
+};
 
 extern const struct hosted_host *hosted_host;
 
@@ -262,6 +326,9 @@ extern const struct hosted_host *hosted_host;
  */
 /* The timer ran out: called with interrupts off, inside irq_enter(). */
 void hosted_timer_interrupt(void);
+
+/* Looks whether the processor's counter may be used (HOSTED_IRQ_CLOCK). */
+void hosted_clock_interrupt(void);
 
 /* Gives the calling processor, `cpu`, its timer. */
 void hosted_timer_start(unsigned int cpu);
@@ -307,8 +374,33 @@ static inline void hosted_pressure_interrupt(void)
 }
 #endif
 
+/* Has the host told what the guest's memory is (HOSTED_IRQ_CENSUS). */
+void hosted_census_interrupt(void);
+
+/* How many bytes of the kernel's memory programs of the host share now (net/link.c). */
+#ifdef CONFIG_NET
+unsigned long hosted_link_lent(void);
+#else
+static inline unsigned long hosted_link_lent(void)
+{
+	return 0;
+}
+#endif
+
+/* How many pages of files of the host programs have in their memory now (fs/places.c). */
+unsigned long hosted_places_mapped(void);
+
 /* Wakes those who wait on objects of the host's GPU (HOSTED_IRQ_DEVICE). */
 void hosted_device_interrupt(void);
+
+/* Has the guest's programs rest, or go on (HOSTED_IRQ_FREEZE). */
+#ifdef CONFIG_CGROUPS
+void hosted_freeze_interrupt(void);
+#else
+static inline void hosted_freeze_interrupt(void)
+{
+}
+#endif
 
 /* Wakes the tasks whose threads were let go and asked for something (HOSTED_IRQ_GUEST). */
 void hosted_guest_interrupt(void);

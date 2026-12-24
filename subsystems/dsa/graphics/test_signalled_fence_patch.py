@@ -16,9 +16,10 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH = next((HERE.parents[2] / "patches/mesa/guest").glob("0022-*.patch"))
+PATCH = next((HERE.parents[2] / "patches/mesa/guest").glob("0022-export-a-fence-as-a-sync-file-signalled-when-the-host-finishes-it.patch"))
 TRACKER = "src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp"
 KERNEL_PATCH = HERE.parents[2] / "dsa" / "kernel/patches/dsa-sync-file.patch"
+HOSTED = HERE.parents[2] / "dsx/kernel/linux/arch/hosted"
 
 
 def added(name):
@@ -118,6 +119,18 @@ class SignalledFenceTests(unittest.TestCase):
             self.assertEqual([f.split() for f in fields.splitlines()],
                              [f.lstrip("+").split() for f in kernel_fields.splitlines()])
         self.assertIn('open("/dev/dsa_sync", O_RDWR | O_CLOEXEC)', self.code)
+
+    def test_pr3_the_driver_and_the_kernel_that_is_a_host_process_agree_on_the_sync_device(self):
+        header = (HOSTED / "include/uapi/asm/hosted_fence.h").read_text(encoding="utf-8")
+        for line in ("#define DSA_SYNC_CREATE _IOWR('D', 0x60, struct dsa_sync_create)",
+                     "#define DSA_SYNC_SIGNAL _IOW('D', 0x61, struct dsa_sync_signal)"):
+            self.assertIn(line, self.code)
+            self.assertIn(line, header)
+        for struct in ("dsa_sync_create", "dsa_sync_signal"):
+            fields = [re.search(r"struct " + struct + r" \{\n(.*?)\n\};", text, re.S).group(1)
+                      for text in (self.code, header)]
+            self.assertEqual(*[[f.split() for f in text.splitlines()] for text in fields])
+        self.assertIn('.name\t= "dsa_sync",', (HOSTED / "kernel/fence.c").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

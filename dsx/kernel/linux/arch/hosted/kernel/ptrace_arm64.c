@@ -302,7 +302,11 @@ static int debug_set(struct task_struct *task, const struct user_regset *regset,
 		if (error)
 			return error;
 	}
-	return 0;
+	error = hosted_debug_try(task);
+	/* What the host has no room for is off: the debugger is not told that it is on. */
+	for (slot = 0; error && slot < slots; slot++)
+		debug_write(task, watch, slot, state.dbg_regs[slot].addr, 0);
+	return error;
 }
 
 /*

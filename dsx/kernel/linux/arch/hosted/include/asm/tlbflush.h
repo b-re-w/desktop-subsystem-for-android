@@ -11,6 +11,7 @@
 #include <linux/types.h>
 
 struct mm_struct;
+struct page;
 struct vm_area_struct;
 
 /*
@@ -29,10 +30,30 @@ bool hosted_page_unused(struct mm_struct *mm, unsigned long address);
 bool hosted_page_attached(struct mm_struct *mm, unsigned long address, unsigned int access);
 
 /*
- * The process used the page at `address`, which the tables already held: attach it, and with
- * it the pages around it that the tables hold too.
+ * The process used the page at `address`, which the tables hold now: attach it, and with it the
+ * pages around it that they hold and the process has not.
  */
 void hosted_space_around(struct vm_area_struct *vma, unsigned long address);
+/*
+ * The same for a fault in memory a driver gave the program whole when it was mapped: with the
+ * page, attaches every page of its table that the driver put there. False for other memory.
+ */
+bool hosted_space_given(struct vm_area_struct *vma, unsigned long address);
+/*
+ * The same for a page of a file that is the host's own page and never changes: with the page, maps
+ * and attaches the pages of the file around it. False for other memory.
+ */
+bool hosted_space_shown(struct vm_area_struct *vma, unsigned long address);
+
+#ifdef CONFIG_HOSTED_TEST_MAPPED_APK
+/* Compares what the process reads at the page of `address` with the kernel's page (a test). */
+void hosted_space_check_back(struct vm_area_struct *vma, unsigned long address);
+/* Says a page freed while the host was last told that a space shows it (a test). */
+void hosted_views_freed(struct page *page, int order);
+#else
+static inline void hosted_space_check_back(struct vm_area_struct *vma, unsigned long address) {}
+static inline void hosted_views_freed(struct page *page, int order) {}
+#endif
 
 void flush_tlb_all(void);
 void flush_tlb_mm(struct mm_struct *mm);

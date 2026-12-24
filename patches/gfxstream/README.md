@@ -48,6 +48,9 @@ It adds:
   guest;
 - an optional trailer on a composition request that says where the
   frame changed, which the embedder passes to the desktop's compositor;
+- a hook that tells the embedder which guest processes have a color
+  buffer open, so it never ends an idle renderer under a picture that
+  exists only there;
 - MoltenVK and ARM64 Windows builds.
 
 Each commit stands on its own and keeps the existing transports and

@@ -33,6 +33,7 @@ void hosted_fork_registers(struct thread_struct *thread, const struct kernel_clo
 	thread->fault_code = 0;
 	/* The maker's keys, which its code signed the stack with, on a host thread of its own. */
 	thread->keys_given = false;
+	thread->tagged_given = false;
 }
 
 /*
@@ -45,6 +46,8 @@ void hosted_thread_flush(struct task_struct *task)
 	task->thread.tp2_value = 0;
 	hosted_keys_new(task);
 	clear_tsk_thread_flag(task, TIF_TAGGED_ADDR);
+	/* The new program has a new host thread, which starts without them. */
+	task->thread.tagged_given = false;
 }
 
 /*

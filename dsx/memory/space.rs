@@ -26,7 +26,7 @@
 //!   given or taken, and no thread has anything to forget: the host's page tables are the
 //!   process's.
 
-pub use crate::attach::{Attach, Memory};
+pub use crate::attach::{Attach, Memory, Step};
 use crate::book::Ordered;
 use crate::{Access, PAGE, VIEW};
 use std::collections::BTreeMap;
@@ -74,6 +74,10 @@ pub enum Change {
     },
     /// Nothing is at `guest` for `pages` pages any more.
     Unmap { guest: u64, pages: u64 },
+    /// What the process has in `pages` pages from `guest` it may not write any more. Every page
+    /// stays where it is, wherever it comes from, and nothing appears where none is: it is what
+    /// a fork does to its maker, told once for a range however its pages lie in the pool.
+    ReadOnly { guest: u64, pages: u64 },
     /// The process's own pages that the kernel has at `at` move into the pool, with what is in
     /// them. Those that are attached are at `guest`, and stay so, from the pool. The pool's
     /// pages are committed. This comes before anybody but the process uses them, and before
@@ -164,7 +168,9 @@ impl Change {
             }
             Change::Drop { pages, at, own } => in_pool(at, pages) && in_pool(own, pages),
             Change::Give { at, .. } | Change::Take { at } => at % VIEW == 0 && at < pool_len,
-            Change::Unmap { guest, pages } => guest % PAGE == 0 && pages > 0 && fits(guest, pages),
+            Change::Unmap { guest, pages } | Change::ReadOnly { guest, pages } => {
+                guest % PAGE == 0 && pages > 0 && fits(guest, pages)
+            }
         }
     }
 }

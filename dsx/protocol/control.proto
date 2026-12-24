@@ -218,6 +218,10 @@ message TaskUpdated {
   // the window change size only from its corners, keeping its shape, and turn between portrait
   // and landscape. False when the agent cannot read it.
   bool non_resizeable = 42;
+  // The Linux user ID the task's app runs as (ApplicationInfo.uid), the user's part included.
+  // An app may name its processes as it likes, so the host tells an app's process by it where
+  // the name does not start with the package. 0 when the agent cannot read it.
+  uint32 uid = 43;
 }
 
 // An app overlay window: a window an app adds over other apps with the "display over other
@@ -1112,6 +1116,19 @@ message TasksShown {
   repeated int32 task_ids = 1;
 }
 
+// Host to guest, to the agent: the guest's processes the host's graphics renderer waits for.
+// While the guest rests with no window shown the host ends its renderer to give its memory
+// back, but never while an app holds pictures that exist only there. These processes hold some
+// and have no window of a task: once each is gone, or let go of what it holds, the renderer
+// ends. The agent ends those that Android keeps only as a cache, by Android's own means, and
+// leaves the others (one that plays, or runs a foreground service); for its own process it
+// lets go of what it drew with. Sent on each change, with the whole list; an empty one takes
+// the last back. The agent takes nothing to be waited for until it is told.
+message GraphicsWaits {
+  // The processes' IDs in the guest.
+  repeated uint32 process_ids = 1;
+}
+
 // Host to guest: the host computer's power. The guest's health HAL reports it as the battery,
 // and the agent follows its battery saver. Sent once after the connection opens, when the host
 // knows it, and on each change.
@@ -1241,14 +1258,11 @@ enum MemoryReportReason {
   MEMORY_REPORT_REASON_STALL = 2;
   // Tasks no longer wait on memory.
   MEMORY_REPORT_REASON_STALL_ENDED = 3;
-  // The guest reclaimed or trimmed its memory.
-  MEMORY_REPORT_REASON_RECLAIM = 4;
   // An app's processes ended.
   MEMORY_REPORT_REASON_APP_EXIT = 5;
-  // Apps that woke in the background were paged back out to zram.
-  MEMORY_REPORT_REASON_PAGEOUT = 6;
-  // Cold pages in zram were written to its backing disk.
-  MEMORY_REPORT_REASON_WRITEBACK = 7;
+  // The guest's own reclaim, pageout and zram writeback, which it no longer runs.
+  reserved 4, 6, 7;
+  reserved "MEMORY_REPORT_REASON_RECLAIM", "MEMORY_REPORT_REASON_PAGEOUT", "MEMORY_REPORT_REASON_WRITEBACK";
 }
 
 // Host to guest: whether the host computer is short of memory. While it is, the guest gives
@@ -1754,6 +1768,60 @@ message SuDecision {
   // Why it was refused, in words the person can act on, for su to print and the log to keep;
   // empty when approved.
   string reason = 3;
+}
+
+// Host to guest, to the control daemon: opens a shell for the host's terminal, as the shell
+// user, in a terminal of its own when `pty` is set. The daemon answers with ShellOutput while
+// the shell writes, and one ShellExited when it ends (or could not start).
+message ShellOpen {
+  // Chosen by the host, unique among the shells it has open in this guest.
+  uint64 shell_id = 1;
+  // The program and its arguments, run as they are without a shell in between; empty for
+  // the user's interactive shell.
+  repeated string command = 2;
+  // The terminal's size in character cells, when `pty` is set.
+  uint32 rows = 3;
+  uint32 cols = 4;
+  // True for a terminal (an interactive session); false for plain pipes, so a command's
+  // standard output and standard error stay apart and its bytes pass unchanged.
+  bool pty = 5;
+}
+
+// Host to guest: bytes the host's terminal typed or piped into a shell's standard input,
+// control characters included, which the terminal turns into signals as it would locally.
+message ShellInput {
+  uint64 shell_id = 1;
+  bytes data = 2;
+}
+
+// Host to guest: the host's terminal window changed size; the shell's terminal follows.
+message ShellResize {
+  uint64 shell_id = 1;
+  uint32 rows = 2;
+  uint32 cols = 3;
+}
+
+// Host to guest: the shell's standard input ended (`eof`), or the host's terminal went away
+// and the shell is hung up (`hang_up`).
+message ShellClose {
+  uint64 shell_id = 1;
+  bool hang_up = 2;
+}
+
+// Guest to host: what a shell wrote. `stderr` is set for its standard error, which only a
+// shell without a terminal has apart.
+message ShellOutput {
+  uint64 shell_id = 1;
+  bytes data = 2;
+  bool stderr = 3;
+}
+
+// Guest to host: a shell ended, with its exit code (128 plus the signal for one a signal
+// ended), or could not start (`error` says why, and the code is 127).
+message ShellExited {
+  uint64 shell_id = 1;
+  int32 exit_code = 2;
+  string error = 3;
 }
 
 // Guest to host, from the agent, which is Android's required package verifier: an install
@@ -4827,6 +4895,7 @@ message Envelope {
     LaunchPlacement launch_placement = 710;
     CaptionCompat caption_compat = 715;
     CaptionGeometry caption_geometry = 716;
+    GraphicsWaits graphics_waits = 717;
     GetWidgetPreviews get_widget_previews = 740;
     WidgetPreviews widget_previews = 741;
     BluetoothUse bluetooth_use = 800;
@@ -4869,5 +4938,11 @@ message Envelope {
     UserAuthRequest user_auth_request = 902;
     UserAuthResult user_auth_result = 903;
     FingerprintTouch fingerprint_touch = 904;
+    ShellOpen shell_open = 920;
+    ShellInput shell_input = 921;
+    ShellResize shell_resize = 922;
+    ShellClose shell_close = 923;
+    ShellOutput shell_output = 924;
+    ShellExited shell_exited = 925;
   }
 }

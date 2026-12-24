@@ -1,6 +1,10 @@
 {
   "images_dir": "/Library/Application Support/DSA",
   "first_image": { "version": "@IMAGE_VERSION@", "android_major": @ANDROID_MAJOR@, "build": @BUILD@ },
+  "kernel_process": {
+    "program": "/Applications/DSA.app/Contents/MacOS/dsa-kernel",
+    "kernel": "/Applications/DSA.app/Contents/Resources/kernel/vmlinux"
+  },
   "update": {
     "list_url": "@IMAGE_LIST_URL@",
     "trusted_keys": ["@TRUSTED_KEY@"],

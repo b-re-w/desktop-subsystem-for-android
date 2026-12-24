@@ -4,6 +4,73 @@
 
 #include <linux/types.h>
 
+struct mm_struct;
+
+/* The kernel's free memory, in pages (/proc/hosted_free says what each is). */
+struct hosted_reported {
+	unsigned long small;
+	unsigned long waiting;
+	unsigned long told;
+};
+
+void hosted_report_free(struct hosted_reported *free);
+
+/* Has the free pages that the processors keep for themselves join the rest (mm/lists.c). */
+void hosted_lists_give_back(void);
+/* Keeps the processors from holding many (mm/lists.c). */
+void hosted_lists_bound(void);
+
+/* Has a round of reports follow, as when a large block was freed (mm/report.c). */
+void hosted_report_round(void);
+
+/*
+ * Free pages in blocks smaller than a piece of 64 KiB (mm/census.c): how many the host was told of,
+ * and how many it was not and may still have memory for. Of these, how many are in its memory: only
+ * the census asks that.
+ */
+struct hosted_free {
+	unsigned long held;
+	unsigned long told;
+	unsigned long in_memory;
+};
+void hosted_free_count(struct hosted_free *free);
+
+/* Tells the host of the free blocks below 2^`order` pages, if that was asked for (mm/small.c). */
+void hosted_small_give_back(unsigned int order);
+#ifdef CONFIG_PAGE_REPORTING
+/* An address space is about to let go of its pages, and is gone. */
+void hosted_small_ending(struct mm_struct *mm);
+void hosted_small_ended(struct mm_struct *mm);
+#else
+static inline void hosted_small_ending(struct mm_struct *mm)
+{
+}
+
+static inline void hosted_small_ended(struct mm_struct *mm)
+{
+}
+#endif
+/*
+ * For the test of mm/small.c: how many passes there were, a round now, and one with a pass, which are
+ * over when these return.
+ */
+unsigned long hosted_small_passes(void);
+void hosted_report_round_now(void);
+void hosted_small_test(void);
+
+/*
+ * Has the free blocks that wait to be given back go to the host now (mm/report.c). False when none
+ * does. hosted_room_came() says when some went.
+ */
+#ifdef CONFIG_PAGE_REPORTING
+bool hosted_report_now(void);
+#else
+static inline bool hosted_report_now(void)
+{
+	return false;
+}
+#endif
+
 /*
  * For the test of mm/report.c, in a kernel with CONFIG_HOSTED_TEST_MEMORY: the first report of
  * 64 MiB or more keeps its blocks until an allocation waits for them, or until the test lets it
@@ -13,5 +80,8 @@ bool hosted_report_test_holding(unsigned long timeout);
 long hosted_report_test_held(void);
 bool hosted_report_test_waited(void);
 void hosted_report_test_release(void);
+/* How many free pages the processors keep, and how many one refill for each brings. */
+unsigned long hosted_lists_test_hold(unsigned long *refill);
+void hosted_lists_test_unbound(int most);
 
 #endif

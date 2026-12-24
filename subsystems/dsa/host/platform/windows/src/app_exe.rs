@@ -218,6 +218,19 @@ pub fn program_path(apps_dir: &Path, package: &str, label: &str) -> PathBuf {
         .unwrap_or(named)
 }
 
+/// The icon of the program of `package` named `label`, as Windows' volume mixer takes it: the
+/// program and its icon's resource (`path,-id`). `None` when the app has no program yet.
+pub fn mixer_icon(apps_dir: &Path, package: &str, label: &str) -> Option<String> {
+    let label = match label.trim() {
+        "" => package,
+        label => label,
+    };
+    let program = program_path(apps_dir, package, label);
+    program
+        .is_file()
+        .then(|| format!("{},-{ICON_GROUP_ID}", program.display()))
+}
+
 /// What the note in the app's folder `folder` says its program was made from.
 fn read_note(folder: &Path) -> Option<Made> {
     let text = fs::read_to_string(folder.join(NOTE_NAME)).ok()?;

@@ -243,6 +243,7 @@ public  final class Envelope extends
     LAUNCH_PLACEMENT(710),
     CAPTION_COMPAT(715),
     CAPTION_GEOMETRY(716),
+    GRAPHICS_WAITS(717),
     GET_WIDGET_PREVIEWS(740),
     WIDGET_PREVIEWS(741),
     BLUETOOTH_USE(800),
@@ -285,6 +286,12 @@ public  final class Envelope extends
     USER_AUTH_REQUEST(902),
     USER_AUTH_RESULT(903),
     FINGERPRINT_TOUCH(904),
+    SHELL_OPEN(920),
+    SHELL_INPUT(921),
+    SHELL_RESIZE(922),
+    SHELL_CLOSE(923),
+    SHELL_OUTPUT(924),
+    SHELL_EXITED(925),
     BODY_NOT_SET(0);
     private final int value;
     private BodyCase(int value) {
@@ -523,6 +530,7 @@ public  final class Envelope extends
         case 710: return LAUNCH_PLACEMENT;
         case 715: return CAPTION_COMPAT;
         case 716: return CAPTION_GEOMETRY;
+        case 717: return GRAPHICS_WAITS;
         case 740: return GET_WIDGET_PREVIEWS;
         case 741: return WIDGET_PREVIEWS;
         case 800: return BLUETOOTH_USE;
@@ -565,6 +573,12 @@ public  final class Envelope extends
         case 902: return USER_AUTH_REQUEST;
         case 903: return USER_AUTH_RESULT;
         case 904: return FINGERPRINT_TOUCH;
+        case 920: return SHELL_OPEN;
+        case 921: return SHELL_INPUT;
+        case 922: return SHELL_RESIZE;
+        case 923: return SHELL_CLOSE;
+        case 924: return SHELL_OUTPUT;
+        case 925: return SHELL_EXITED;
         case 0: return BODY_NOT_SET;
         default: return null;
       }
@@ -11736,6 +11750,56 @@ public  final class Envelope extends
     }
   }
 
+  public static final int GRAPHICS_WAITS_FIELD_NUMBER = 717;
+  /**
+   * <code>.dsa.control.v1.GraphicsWaits graphics_waits = 717;</code>
+   */
+  @java.lang.Override
+  public boolean hasGraphicsWaits() {
+    return bodyCase_ == 717;
+  }
+  /**
+   * <code>.dsa.control.v1.GraphicsWaits graphics_waits = 717;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.GraphicsWaits getGraphicsWaits() {
+    if (bodyCase_ == 717) {
+       return (io.github.thisisthepy.dsa.control.v1.GraphicsWaits) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.GraphicsWaits.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.GraphicsWaits graphics_waits = 717;</code>
+   */
+  private void setGraphicsWaits(io.github.thisisthepy.dsa.control.v1.GraphicsWaits value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 717;
+  }
+  /**
+   * <code>.dsa.control.v1.GraphicsWaits graphics_waits = 717;</code>
+   */
+  private void mergeGraphicsWaits(io.github.thisisthepy.dsa.control.v1.GraphicsWaits value) {
+    value.getClass();
+  if (bodyCase_ == 717 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.GraphicsWaits.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.GraphicsWaits.newBuilder((io.github.thisisthepy.dsa.control.v1.GraphicsWaits) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 717;
+  }
+  /**
+   * <code>.dsa.control.v1.GraphicsWaits graphics_waits = 717;</code>
+   */
+  private void clearGraphicsWaits() {
+    if (bodyCase_ == 717) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
   public static final int GET_WIDGET_PREVIEWS_FIELD_NUMBER = 740;
   /**
    * <code>.dsa.control.v1.GetWidgetPreviews get_widget_previews = 740;</code>
@@ -13831,6 +13895,306 @@ public  final class Envelope extends
    */
   private void clearFingerprintTouch() {
     if (bodyCase_ == 904) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int SHELL_OPEN_FIELD_NUMBER = 920;
+  /**
+   * <code>.dsa.control.v1.ShellOpen shell_open = 920;</code>
+   */
+  @java.lang.Override
+  public boolean hasShellOpen() {
+    return bodyCase_ == 920;
+  }
+  /**
+   * <code>.dsa.control.v1.ShellOpen shell_open = 920;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.ShellOpen getShellOpen() {
+    if (bodyCase_ == 920) {
+       return (io.github.thisisthepy.dsa.control.v1.ShellOpen) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.ShellOpen.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.ShellOpen shell_open = 920;</code>
+   */
+  private void setShellOpen(io.github.thisisthepy.dsa.control.v1.ShellOpen value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 920;
+  }
+  /**
+   * <code>.dsa.control.v1.ShellOpen shell_open = 920;</code>
+   */
+  private void mergeShellOpen(io.github.thisisthepy.dsa.control.v1.ShellOpen value) {
+    value.getClass();
+  if (bodyCase_ == 920 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.ShellOpen.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.ShellOpen.newBuilder((io.github.thisisthepy.dsa.control.v1.ShellOpen) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 920;
+  }
+  /**
+   * <code>.dsa.control.v1.ShellOpen shell_open = 920;</code>
+   */
+  private void clearShellOpen() {
+    if (bodyCase_ == 920) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int SHELL_INPUT_FIELD_NUMBER = 921;
+  /**
+   * <code>.dsa.control.v1.ShellInput shell_input = 921;</code>
+   */
+  @java.lang.Override
+  public boolean hasShellInput() {
+    return bodyCase_ == 921;
+  }
+  /**
+   * <code>.dsa.control.v1.ShellInput shell_input = 921;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.ShellInput getShellInput() {
+    if (bodyCase_ == 921) {
+       return (io.github.thisisthepy.dsa.control.v1.ShellInput) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.ShellInput.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.ShellInput shell_input = 921;</code>
+   */
+  private void setShellInput(io.github.thisisthepy.dsa.control.v1.ShellInput value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 921;
+  }
+  /**
+   * <code>.dsa.control.v1.ShellInput shell_input = 921;</code>
+   */
+  private void mergeShellInput(io.github.thisisthepy.dsa.control.v1.ShellInput value) {
+    value.getClass();
+  if (bodyCase_ == 921 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.ShellInput.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.ShellInput.newBuilder((io.github.thisisthepy.dsa.control.v1.ShellInput) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 921;
+  }
+  /**
+   * <code>.dsa.control.v1.ShellInput shell_input = 921;</code>
+   */
+  private void clearShellInput() {
+    if (bodyCase_ == 921) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int SHELL_RESIZE_FIELD_NUMBER = 922;
+  /**
+   * <code>.dsa.control.v1.ShellResize shell_resize = 922;</code>
+   */
+  @java.lang.Override
+  public boolean hasShellResize() {
+    return bodyCase_ == 922;
+  }
+  /**
+   * <code>.dsa.control.v1.ShellResize shell_resize = 922;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.ShellResize getShellResize() {
+    if (bodyCase_ == 922) {
+       return (io.github.thisisthepy.dsa.control.v1.ShellResize) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.ShellResize.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.ShellResize shell_resize = 922;</code>
+   */
+  private void setShellResize(io.github.thisisthepy.dsa.control.v1.ShellResize value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 922;
+  }
+  /**
+   * <code>.dsa.control.v1.ShellResize shell_resize = 922;</code>
+   */
+  private void mergeShellResize(io.github.thisisthepy.dsa.control.v1.ShellResize value) {
+    value.getClass();
+  if (bodyCase_ == 922 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.ShellResize.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.ShellResize.newBuilder((io.github.thisisthepy.dsa.control.v1.ShellResize) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 922;
+  }
+  /**
+   * <code>.dsa.control.v1.ShellResize shell_resize = 922;</code>
+   */
+  private void clearShellResize() {
+    if (bodyCase_ == 922) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int SHELL_CLOSE_FIELD_NUMBER = 923;
+  /**
+   * <code>.dsa.control.v1.ShellClose shell_close = 923;</code>
+   */
+  @java.lang.Override
+  public boolean hasShellClose() {
+    return bodyCase_ == 923;
+  }
+  /**
+   * <code>.dsa.control.v1.ShellClose shell_close = 923;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.ShellClose getShellClose() {
+    if (bodyCase_ == 923) {
+       return (io.github.thisisthepy.dsa.control.v1.ShellClose) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.ShellClose.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.ShellClose shell_close = 923;</code>
+   */
+  private void setShellClose(io.github.thisisthepy.dsa.control.v1.ShellClose value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 923;
+  }
+  /**
+   * <code>.dsa.control.v1.ShellClose shell_close = 923;</code>
+   */
+  private void mergeShellClose(io.github.thisisthepy.dsa.control.v1.ShellClose value) {
+    value.getClass();
+  if (bodyCase_ == 923 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.ShellClose.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.ShellClose.newBuilder((io.github.thisisthepy.dsa.control.v1.ShellClose) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 923;
+  }
+  /**
+   * <code>.dsa.control.v1.ShellClose shell_close = 923;</code>
+   */
+  private void clearShellClose() {
+    if (bodyCase_ == 923) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int SHELL_OUTPUT_FIELD_NUMBER = 924;
+  /**
+   * <code>.dsa.control.v1.ShellOutput shell_output = 924;</code>
+   */
+  @java.lang.Override
+  public boolean hasShellOutput() {
+    return bodyCase_ == 924;
+  }
+  /**
+   * <code>.dsa.control.v1.ShellOutput shell_output = 924;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.ShellOutput getShellOutput() {
+    if (bodyCase_ == 924) {
+       return (io.github.thisisthepy.dsa.control.v1.ShellOutput) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.ShellOutput.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.ShellOutput shell_output = 924;</code>
+   */
+  private void setShellOutput(io.github.thisisthepy.dsa.control.v1.ShellOutput value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 924;
+  }
+  /**
+   * <code>.dsa.control.v1.ShellOutput shell_output = 924;</code>
+   */
+  private void mergeShellOutput(io.github.thisisthepy.dsa.control.v1.ShellOutput value) {
+    value.getClass();
+  if (bodyCase_ == 924 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.ShellOutput.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.ShellOutput.newBuilder((io.github.thisisthepy.dsa.control.v1.ShellOutput) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 924;
+  }
+  /**
+   * <code>.dsa.control.v1.ShellOutput shell_output = 924;</code>
+   */
+  private void clearShellOutput() {
+    if (bodyCase_ == 924) {
+      bodyCase_ = 0;
+      body_ = null;
+    }
+  }
+
+  public static final int SHELL_EXITED_FIELD_NUMBER = 925;
+  /**
+   * <code>.dsa.control.v1.ShellExited shell_exited = 925;</code>
+   */
+  @java.lang.Override
+  public boolean hasShellExited() {
+    return bodyCase_ == 925;
+  }
+  /**
+   * <code>.dsa.control.v1.ShellExited shell_exited = 925;</code>
+   */
+  @java.lang.Override
+  public io.github.thisisthepy.dsa.control.v1.ShellExited getShellExited() {
+    if (bodyCase_ == 925) {
+       return (io.github.thisisthepy.dsa.control.v1.ShellExited) body_;
+    }
+    return io.github.thisisthepy.dsa.control.v1.ShellExited.getDefaultInstance();
+  }
+  /**
+   * <code>.dsa.control.v1.ShellExited shell_exited = 925;</code>
+   */
+  private void setShellExited(io.github.thisisthepy.dsa.control.v1.ShellExited value) {
+    value.getClass();
+  body_ = value;
+    bodyCase_ = 925;
+  }
+  /**
+   * <code>.dsa.control.v1.ShellExited shell_exited = 925;</code>
+   */
+  private void mergeShellExited(io.github.thisisthepy.dsa.control.v1.ShellExited value) {
+    value.getClass();
+  if (bodyCase_ == 925 &&
+        body_ != io.github.thisisthepy.dsa.control.v1.ShellExited.getDefaultInstance()) {
+      body_ = io.github.thisisthepy.dsa.control.v1.ShellExited.newBuilder((io.github.thisisthepy.dsa.control.v1.ShellExited) body_)
+          .mergeFrom(value).buildPartial();
+    } else {
+      body_ = value;
+    }
+    bodyCase_ = 925;
+  }
+  /**
+   * <code>.dsa.control.v1.ShellExited shell_exited = 925;</code>
+   */
+  private void clearShellExited() {
+    if (bodyCase_ == 925) {
       bodyCase_ = 0;
       body_ = null;
     }
@@ -24652,6 +25016,54 @@ public  final class Envelope extends
     }
 
     /**
+     * <code>.dsa.control.v1.GraphicsWaits graphics_waits = 717;</code>
+     */
+    @java.lang.Override
+    public boolean hasGraphicsWaits() {
+      return instance.hasGraphicsWaits();
+    }
+    /**
+     * <code>.dsa.control.v1.GraphicsWaits graphics_waits = 717;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.GraphicsWaits getGraphicsWaits() {
+      return instance.getGraphicsWaits();
+    }
+    /**
+     * <code>.dsa.control.v1.GraphicsWaits graphics_waits = 717;</code>
+     */
+    public Builder setGraphicsWaits(io.github.thisisthepy.dsa.control.v1.GraphicsWaits value) {
+      copyOnWrite();
+      instance.setGraphicsWaits(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.GraphicsWaits graphics_waits = 717;</code>
+     */
+    public Builder setGraphicsWaits(
+        io.github.thisisthepy.dsa.control.v1.GraphicsWaits.Builder builderForValue) {
+      copyOnWrite();
+      instance.setGraphicsWaits(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.GraphicsWaits graphics_waits = 717;</code>
+     */
+    public Builder mergeGraphicsWaits(io.github.thisisthepy.dsa.control.v1.GraphicsWaits value) {
+      copyOnWrite();
+      instance.mergeGraphicsWaits(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.GraphicsWaits graphics_waits = 717;</code>
+     */
+    public Builder clearGraphicsWaits() {
+      copyOnWrite();
+      instance.clearGraphicsWaits();
+      return this;
+    }
+
+    /**
      * <code>.dsa.control.v1.GetWidgetPreviews get_widget_previews = 740;</code>
      */
     @java.lang.Override
@@ -26667,6 +27079,294 @@ public  final class Envelope extends
       return this;
     }
 
+    /**
+     * <code>.dsa.control.v1.ShellOpen shell_open = 920;</code>
+     */
+    @java.lang.Override
+    public boolean hasShellOpen() {
+      return instance.hasShellOpen();
+    }
+    /**
+     * <code>.dsa.control.v1.ShellOpen shell_open = 920;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.ShellOpen getShellOpen() {
+      return instance.getShellOpen();
+    }
+    /**
+     * <code>.dsa.control.v1.ShellOpen shell_open = 920;</code>
+     */
+    public Builder setShellOpen(io.github.thisisthepy.dsa.control.v1.ShellOpen value) {
+      copyOnWrite();
+      instance.setShellOpen(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.ShellOpen shell_open = 920;</code>
+     */
+    public Builder setShellOpen(
+        io.github.thisisthepy.dsa.control.v1.ShellOpen.Builder builderForValue) {
+      copyOnWrite();
+      instance.setShellOpen(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.ShellOpen shell_open = 920;</code>
+     */
+    public Builder mergeShellOpen(io.github.thisisthepy.dsa.control.v1.ShellOpen value) {
+      copyOnWrite();
+      instance.mergeShellOpen(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.ShellOpen shell_open = 920;</code>
+     */
+    public Builder clearShellOpen() {
+      copyOnWrite();
+      instance.clearShellOpen();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.ShellInput shell_input = 921;</code>
+     */
+    @java.lang.Override
+    public boolean hasShellInput() {
+      return instance.hasShellInput();
+    }
+    /**
+     * <code>.dsa.control.v1.ShellInput shell_input = 921;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.ShellInput getShellInput() {
+      return instance.getShellInput();
+    }
+    /**
+     * <code>.dsa.control.v1.ShellInput shell_input = 921;</code>
+     */
+    public Builder setShellInput(io.github.thisisthepy.dsa.control.v1.ShellInput value) {
+      copyOnWrite();
+      instance.setShellInput(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.ShellInput shell_input = 921;</code>
+     */
+    public Builder setShellInput(
+        io.github.thisisthepy.dsa.control.v1.ShellInput.Builder builderForValue) {
+      copyOnWrite();
+      instance.setShellInput(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.ShellInput shell_input = 921;</code>
+     */
+    public Builder mergeShellInput(io.github.thisisthepy.dsa.control.v1.ShellInput value) {
+      copyOnWrite();
+      instance.mergeShellInput(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.ShellInput shell_input = 921;</code>
+     */
+    public Builder clearShellInput() {
+      copyOnWrite();
+      instance.clearShellInput();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.ShellResize shell_resize = 922;</code>
+     */
+    @java.lang.Override
+    public boolean hasShellResize() {
+      return instance.hasShellResize();
+    }
+    /**
+     * <code>.dsa.control.v1.ShellResize shell_resize = 922;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.ShellResize getShellResize() {
+      return instance.getShellResize();
+    }
+    /**
+     * <code>.dsa.control.v1.ShellResize shell_resize = 922;</code>
+     */
+    public Builder setShellResize(io.github.thisisthepy.dsa.control.v1.ShellResize value) {
+      copyOnWrite();
+      instance.setShellResize(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.ShellResize shell_resize = 922;</code>
+     */
+    public Builder setShellResize(
+        io.github.thisisthepy.dsa.control.v1.ShellResize.Builder builderForValue) {
+      copyOnWrite();
+      instance.setShellResize(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.ShellResize shell_resize = 922;</code>
+     */
+    public Builder mergeShellResize(io.github.thisisthepy.dsa.control.v1.ShellResize value) {
+      copyOnWrite();
+      instance.mergeShellResize(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.ShellResize shell_resize = 922;</code>
+     */
+    public Builder clearShellResize() {
+      copyOnWrite();
+      instance.clearShellResize();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.ShellClose shell_close = 923;</code>
+     */
+    @java.lang.Override
+    public boolean hasShellClose() {
+      return instance.hasShellClose();
+    }
+    /**
+     * <code>.dsa.control.v1.ShellClose shell_close = 923;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.ShellClose getShellClose() {
+      return instance.getShellClose();
+    }
+    /**
+     * <code>.dsa.control.v1.ShellClose shell_close = 923;</code>
+     */
+    public Builder setShellClose(io.github.thisisthepy.dsa.control.v1.ShellClose value) {
+      copyOnWrite();
+      instance.setShellClose(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.ShellClose shell_close = 923;</code>
+     */
+    public Builder setShellClose(
+        io.github.thisisthepy.dsa.control.v1.ShellClose.Builder builderForValue) {
+      copyOnWrite();
+      instance.setShellClose(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.ShellClose shell_close = 923;</code>
+     */
+    public Builder mergeShellClose(io.github.thisisthepy.dsa.control.v1.ShellClose value) {
+      copyOnWrite();
+      instance.mergeShellClose(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.ShellClose shell_close = 923;</code>
+     */
+    public Builder clearShellClose() {
+      copyOnWrite();
+      instance.clearShellClose();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.ShellOutput shell_output = 924;</code>
+     */
+    @java.lang.Override
+    public boolean hasShellOutput() {
+      return instance.hasShellOutput();
+    }
+    /**
+     * <code>.dsa.control.v1.ShellOutput shell_output = 924;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.ShellOutput getShellOutput() {
+      return instance.getShellOutput();
+    }
+    /**
+     * <code>.dsa.control.v1.ShellOutput shell_output = 924;</code>
+     */
+    public Builder setShellOutput(io.github.thisisthepy.dsa.control.v1.ShellOutput value) {
+      copyOnWrite();
+      instance.setShellOutput(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.ShellOutput shell_output = 924;</code>
+     */
+    public Builder setShellOutput(
+        io.github.thisisthepy.dsa.control.v1.ShellOutput.Builder builderForValue) {
+      copyOnWrite();
+      instance.setShellOutput(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.ShellOutput shell_output = 924;</code>
+     */
+    public Builder mergeShellOutput(io.github.thisisthepy.dsa.control.v1.ShellOutput value) {
+      copyOnWrite();
+      instance.mergeShellOutput(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.ShellOutput shell_output = 924;</code>
+     */
+    public Builder clearShellOutput() {
+      copyOnWrite();
+      instance.clearShellOutput();
+      return this;
+    }
+
+    /**
+     * <code>.dsa.control.v1.ShellExited shell_exited = 925;</code>
+     */
+    @java.lang.Override
+    public boolean hasShellExited() {
+      return instance.hasShellExited();
+    }
+    /**
+     * <code>.dsa.control.v1.ShellExited shell_exited = 925;</code>
+     */
+    @java.lang.Override
+    public io.github.thisisthepy.dsa.control.v1.ShellExited getShellExited() {
+      return instance.getShellExited();
+    }
+    /**
+     * <code>.dsa.control.v1.ShellExited shell_exited = 925;</code>
+     */
+    public Builder setShellExited(io.github.thisisthepy.dsa.control.v1.ShellExited value) {
+      copyOnWrite();
+      instance.setShellExited(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.ShellExited shell_exited = 925;</code>
+     */
+    public Builder setShellExited(
+        io.github.thisisthepy.dsa.control.v1.ShellExited.Builder builderForValue) {
+      copyOnWrite();
+      instance.setShellExited(builderForValue.build());
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.ShellExited shell_exited = 925;</code>
+     */
+    public Builder mergeShellExited(io.github.thisisthepy.dsa.control.v1.ShellExited value) {
+      copyOnWrite();
+      instance.mergeShellExited(value);
+      return this;
+    }
+    /**
+     * <code>.dsa.control.v1.ShellExited shell_exited = 925;</code>
+     */
+    public Builder clearShellExited() {
+      copyOnWrite();
+      instance.clearShellExited();
+      return this;
+    }
+
     // @@protoc_insertion_point(builder_scope:dsa.control.v1.Envelope)
   }
   @java.lang.Override
@@ -26904,6 +27604,7 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.LaunchPlacement.class,
             io.github.thisisthepy.dsa.control.v1.CaptionCompat.class,
             io.github.thisisthepy.dsa.control.v1.CaptionGeometry.class,
+            io.github.thisisthepy.dsa.control.v1.GraphicsWaits.class,
             io.github.thisisthepy.dsa.control.v1.NotificationButtonClicked.class,
             io.github.thisisthepy.dsa.control.v1.RequestTaskFrame.class,
             io.github.thisisthepy.dsa.control.v1.GetWidgetPreviews.class,
@@ -26950,9 +27651,15 @@ public  final class Envelope extends
             io.github.thisisthepy.dsa.control.v1.UserAuthRequest.class,
             io.github.thisisthepy.dsa.control.v1.UserAuthResult.class,
             io.github.thisisthepy.dsa.control.v1.FingerprintTouch.class,
+            io.github.thisisthepy.dsa.control.v1.ShellOpen.class,
+            io.github.thisisthepy.dsa.control.v1.ShellInput.class,
+            io.github.thisisthepy.dsa.control.v1.ShellResize.class,
+            io.github.thisisthepy.dsa.control.v1.ShellClose.class,
+            io.github.thisisthepy.dsa.control.v1.ShellOutput.class,
+            io.github.thisisthepy.dsa.control.v1.ShellExited.class,
           };
           java.lang.String info =
-              "\u0000\u0109\u0001\u0000\u0001\u0388\u0109\u0000\u0000\u0000\u0001<\u0000\u0002<" +
+              "\u0000\u0110\u0001\u0000\u0001\u039d\u0110\u0000\u0000\u0000\u0001<\u0000\u0002<" +
               "\u0000\u0003<\u0000\u0004<\u0000\u0005<\u0000\u0006<\u0000\u0007<\u0000\b<\u0000" +
               "\t<\u0000\n<\u0000\u000b<\u0000\f<\u0000\r<\u0000\u000e<\u0000\u000f<\u0000\u0010" +
               "<\u0000\u0011<\u0000\u0012<\u0000\u0013<\u0000\u0014<\u0000\u0015<\u0000\u0016<\u0000" +
@@ -26982,14 +27689,15 @@ public  final class Envelope extends
               "<\u0000\u0286<\u0000\u0287<\u0000\u0288<\u0000\u0289<\u0000\u028a<\u0000\u028b<\u0000" +
               "\u028c<\u0000\u028d<\u0000\u028e<\u0000\u028f<\u0000\u0290<\u0000\u0291<\u0000\u0292" +
               "<\u0000\u02a8<\u0000\u02a9<\u0000\u02aa<\u0000\u02ab<\u0000\u02ac<\u0000\u02b2<\u0000" +
-              "\u02b3<\u0000\u02c6<\u0000\u02cb<\u0000\u02cc<\u0000\u02da<\u0000\u02db<\u0000\u02e4" +
-              "<\u0000\u02e5<\u0000\u0320<\u0000\u0321<\u0000\u0322<\u0000\u0323<\u0000\u0324<\u0000" +
-              "\u0325<\u0000\u0326<\u0000\u0327<\u0000\u0328<\u0000\u0329<\u0000\u032a<\u0000\u032b" +
-              "<\u0000\u032c<\u0000\u032d<\u0000\u032e<\u0000\u032f<\u0000\u0330<\u0000\u0331<\u0000" +
-              "\u0332<\u0000\u0333<\u0000\u0334<\u0000\u0335<\u0000\u0336<\u0000\u0337<\u0000\u0338" +
-              "<\u0000\u0339<\u0000\u033a<\u0000\u033b<\u0000\u033c<\u0000\u033d<\u0000\u033e<\u0000" +
-              "\u033f<\u0000\u0340<\u0000\u0341<\u0000\u0342<\u0000\u0343<\u0000\u0344<\u0000\u0384" +
-              "<\u0000\u0385<\u0000\u0386<\u0000\u0387<\u0000\u0388<\u0000";
+              "\u02b3<\u0000\u02c6<\u0000\u02cb<\u0000\u02cc<\u0000\u02cd<\u0000\u02da<\u0000\u02db" +
+              "<\u0000\u02e4<\u0000\u02e5<\u0000\u0320<\u0000\u0321<\u0000\u0322<\u0000\u0323<\u0000" +
+              "\u0324<\u0000\u0325<\u0000\u0326<\u0000\u0327<\u0000\u0328<\u0000\u0329<\u0000\u032a" +
+              "<\u0000\u032b<\u0000\u032c<\u0000\u032d<\u0000\u032e<\u0000\u032f<\u0000\u0330<\u0000" +
+              "\u0331<\u0000\u0332<\u0000\u0333<\u0000\u0334<\u0000\u0335<\u0000\u0336<\u0000\u0337" +
+              "<\u0000\u0338<\u0000\u0339<\u0000\u033a<\u0000\u033b<\u0000\u033c<\u0000\u033d<\u0000" +
+              "\u033e<\u0000\u033f<\u0000\u0340<\u0000\u0341<\u0000\u0342<\u0000\u0343<\u0000\u0344" +
+              "<\u0000\u0384<\u0000\u0385<\u0000\u0386<\u0000\u0387<\u0000\u0388<\u0000\u0398<\u0000" +
+              "\u0399<\u0000\u039a<\u0000\u039b<\u0000\u039c<\u0000\u039d<\u0000";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

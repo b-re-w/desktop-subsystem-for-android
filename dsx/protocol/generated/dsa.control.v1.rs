@@ -201,6 +201,11 @@ pub struct TaskUpdated {
     /// and landscape. False when the agent cannot read it.
     #[prost(bool, tag = "42")]
     pub non_resizeable: bool,
+    /// The Linux user ID the task's app runs as (ApplicationInfo.uid), the user's part included.
+    /// An app may name its processes as it likes, so the host tells an app's process by it where
+    /// the name does not start with the package. 0 when the agent cannot read it.
+    #[prost(uint32, tag = "43")]
+    pub uid: u32,
 }
 /// An app overlay window: a window an app adds over other apps with the "display over other
 /// apps" permission (SYSTEM_ALERT_WINDOW), such as floating lyrics, a chat head or a screen
@@ -1110,6 +1115,20 @@ pub struct TasksShown {
     #[prost(int32, repeated, tag = "1")]
     pub task_ids: ::prost::alloc::vec::Vec<i32>,
 }
+/// Host to guest, to the agent: the guest's processes the host's graphics renderer waits for.
+/// While the guest rests with no window shown the host ends its renderer to give its memory
+/// back, but never while an app holds pictures that exist only there. These processes hold some
+/// and have no window of a task: once each is gone, or let go of what it holds, the renderer
+/// ends. The agent ends those that Android keeps only as a cache, by Android's own means, and
+/// leaves the others (one that plays, or runs a foreground service); for its own process it
+/// lets go of what it drew with. Sent on each change, with the whole list; an empty one takes
+/// the last back. The agent takes nothing to be waited for until it is told.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GraphicsWaits {
+    /// The processes' IDs in the guest.
+    #[prost(uint32, repeated, tag = "1")]
+    pub process_ids: ::prost::alloc::vec::Vec<u32>,
+}
 /// Host to guest: the host computer's power. The guest's health HAL reports it as the battery,
 /// and the agent follows its battery saver. Sent once after the connection opens, when the host
 /// knows it, and on each change.
@@ -1799,6 +1818,78 @@ pub struct SuDecision {
     /// empty when approved.
     #[prost(string, tag = "3")]
     pub reason: ::prost::alloc::string::String,
+}
+/// Host to guest, to the control daemon: opens a shell for the host's terminal, as the shell
+/// user, in a terminal of its own when `pty` is set. The daemon answers with ShellOutput while
+/// the shell writes, and one ShellExited when it ends (or could not start).
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ShellOpen {
+    /// Chosen by the host, unique among the shells it has open in this guest.
+    #[prost(uint64, tag = "1")]
+    pub shell_id: u64,
+    /// The program and its arguments, run as they are without a shell in between; empty for
+    /// the user's interactive shell.
+    #[prost(string, repeated, tag = "2")]
+    pub command: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// The terminal's size in character cells, when `pty` is set.
+    #[prost(uint32, tag = "3")]
+    pub rows: u32,
+    #[prost(uint32, tag = "4")]
+    pub cols: u32,
+    /// True for a terminal (an interactive session); false for plain pipes, so a command's
+    /// standard output and standard error stay apart and its bytes pass unchanged.
+    #[prost(bool, tag = "5")]
+    pub pty: bool,
+}
+/// Host to guest: bytes the host's terminal typed or piped into a shell's standard input,
+/// control characters included, which the terminal turns into signals as it would locally.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ShellInput {
+    #[prost(uint64, tag = "1")]
+    pub shell_id: u64,
+    #[prost(bytes = "vec", tag = "2")]
+    pub data: ::prost::alloc::vec::Vec<u8>,
+}
+/// Host to guest: the host's terminal window changed size; the shell's terminal follows.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ShellResize {
+    #[prost(uint64, tag = "1")]
+    pub shell_id: u64,
+    #[prost(uint32, tag = "2")]
+    pub rows: u32,
+    #[prost(uint32, tag = "3")]
+    pub cols: u32,
+}
+/// Host to guest: the shell's standard input ended (`eof`), or the host's terminal went away
+/// and the shell is hung up (`hang_up`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ShellClose {
+    #[prost(uint64, tag = "1")]
+    pub shell_id: u64,
+    #[prost(bool, tag = "2")]
+    pub hang_up: bool,
+}
+/// Guest to host: what a shell wrote. `stderr` is set for its standard error, which only a
+/// shell without a terminal has apart.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ShellOutput {
+    #[prost(uint64, tag = "1")]
+    pub shell_id: u64,
+    #[prost(bytes = "vec", tag = "2")]
+    pub data: ::prost::alloc::vec::Vec<u8>,
+    #[prost(bool, tag = "3")]
+    pub stderr: bool,
+}
+/// Guest to host: a shell ended, with its exit code (128 plus the signal for one a signal
+/// ended), or could not start (`error` says why, and the code is 127).
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ShellExited {
+    #[prost(uint64, tag = "1")]
+    pub shell_id: u64,
+    #[prost(int32, tag = "2")]
+    pub exit_code: i32,
+    #[prost(string, tag = "3")]
+    pub error: ::prost::alloc::string::String,
 }
 /// Guest to host, from the agent, which is Android's required package verifier: an install
 /// (by any path: a store, a browser or file app, the host, adb) waits for the host's answer,
@@ -3634,12 +3725,6 @@ pub struct AccessibilityNode {
     /// Set for a top-level node: the window it is the root of.
     #[prost(message, optional, tag = "35")]
     pub window: ::core::option::Option<NodeWindow>,
-    /// What names the node for as long as its window and it live, in every tree of the task and
-    /// whoever reads it: Android's own ID of the window and of the node in it. Another epoch or
-    /// watch gives the node the same one, and no other node ever gets it. Empty when the guest
-    /// cannot say.
-    #[prost(string, tag = "36")]
-    pub stable_id: ::prost::alloc::string::String,
 }
 /// Guest to host, from the agent: something a screen reader should say for a watched task: an
 /// app's announcement or a toast it showed. Sent only while a screen reader listens.
@@ -4943,7 +5028,7 @@ pub struct SpellingResult {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 417, 418, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 48, 407, 416, 419, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 450, 451, 452, 414, 415, 42, 47, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 834, 835, 340, 383, 341, 342, 343, 344, 290, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 716, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833, 836, 900, 901, 902, 903, 904"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 417, 418, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 48, 407, 416, 419, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 450, 451, 452, 414, 415, 42, 47, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 834, 835, 340, 383, 341, 342, 343, 344, 290, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 716, 717, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833, 836, 900, 901, 902, 903, 904, 920, 921, 922, 923, 924, 925"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -5397,6 +5482,8 @@ pub mod envelope {
         CaptionCompat(super::CaptionCompat),
         #[prost(message, tag = "716")]
         CaptionGeometry(super::CaptionGeometry),
+        #[prost(message, tag = "717")]
+        GraphicsWaits(super::GraphicsWaits),
         #[prost(message, tag = "740")]
         GetWidgetPreviews(super::GetWidgetPreviews),
         #[prost(message, tag = "741")]
@@ -5481,6 +5568,18 @@ pub mod envelope {
         UserAuthResult(super::UserAuthResult),
         #[prost(message, tag = "904")]
         FingerprintTouch(super::FingerprintTouch),
+        #[prost(message, tag = "920")]
+        ShellOpen(super::ShellOpen),
+        #[prost(message, tag = "921")]
+        ShellInput(super::ShellInput),
+        #[prost(message, tag = "922")]
+        ShellResize(super::ShellResize),
+        #[prost(message, tag = "923")]
+        ShellClose(super::ShellClose),
+        #[prost(message, tag = "924")]
+        ShellOutput(super::ShellOutput),
+        #[prost(message, tag = "925")]
+        ShellExited(super::ShellExited),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.
@@ -6077,14 +6176,8 @@ pub enum MemoryReportReason {
     Stall = 2,
     /// Tasks no longer wait on memory.
     StallEnded = 3,
-    /// The guest reclaimed or trimmed its memory.
-    Reclaim = 4,
     /// An app's processes ended.
     AppExit = 5,
-    /// Apps that woke in the background were paged back out to zram.
-    Pageout = 6,
-    /// Cold pages in zram were written to its backing disk.
-    Writeback = 7,
 }
 impl MemoryReportReason {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -6097,10 +6190,7 @@ impl MemoryReportReason {
             Self::Started => "MEMORY_REPORT_REASON_STARTED",
             Self::Stall => "MEMORY_REPORT_REASON_STALL",
             Self::StallEnded => "MEMORY_REPORT_REASON_STALL_ENDED",
-            Self::Reclaim => "MEMORY_REPORT_REASON_RECLAIM",
             Self::AppExit => "MEMORY_REPORT_REASON_APP_EXIT",
-            Self::Pageout => "MEMORY_REPORT_REASON_PAGEOUT",
-            Self::Writeback => "MEMORY_REPORT_REASON_WRITEBACK",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -6110,10 +6200,7 @@ impl MemoryReportReason {
             "MEMORY_REPORT_REASON_STARTED" => Some(Self::Started),
             "MEMORY_REPORT_REASON_STALL" => Some(Self::Stall),
             "MEMORY_REPORT_REASON_STALL_ENDED" => Some(Self::StallEnded),
-            "MEMORY_REPORT_REASON_RECLAIM" => Some(Self::Reclaim),
             "MEMORY_REPORT_REASON_APP_EXIT" => Some(Self::AppExit),
-            "MEMORY_REPORT_REASON_PAGEOUT" => Some(Self::Pageout),
-            "MEMORY_REPORT_REASON_WRITEBACK" => Some(Self::Writeback),
             _ => None,
         }
     }

@@ -30,19 +30,28 @@ public sealed class LiveRow : ObservableObject
     private string _label;
     private string _detail;
     private string _size;
+    private byte[]? _icon;
 
-    public LiveRow(string label, string detail, string size)
+    internal LiveRow(MemoryRow row)
     {
-        _label = label;
-        _detail = detail;
-        _size = size;
+        _label = row.Label;
+        _detail = row.Detail;
+        _size = row.Size;
+        _icon = row.Icon;
     }
 
     public string Label => _label;
 
     public string Detail => _detail;
 
+    public bool HasDetail => _detail.Length > 0;
+
     public string Size => _size;
+
+    /// <summary>An app's icon, null for one without.</summary>
+    public byte[]? Icon => _icon;
+
+    public bool NoIcon => _icon is null;
 
     internal void Set(MemoryRow row)
     {
@@ -55,11 +64,18 @@ public sealed class LiveRow : ObservableObject
         {
             _detail = row.Detail;
             Changed(nameof(Detail));
+            Changed(nameof(HasDetail));
         }
         if (_size != row.Size)
         {
             _size = row.Size;
             Changed(nameof(Size));
+        }
+        if (!ReferenceEquals(_icon, row.Icon))
+        {
+            _icon = row.Icon;
+            Changed(nameof(Icon));
+            Changed(nameof(NoIcon));
         }
     }
 }
@@ -93,7 +109,7 @@ public sealed class LiveRows : ReadOnlyObservableCollection<LiveRow>
             }
             else
             {
-                _rows.Add(new LiveRow(rows[i].Label, rows[i].Detail, rows[i].Size));
+                _rows.Add(new LiveRow(rows[i]));
             }
         }
         while (_rows.Count > rows.Count)

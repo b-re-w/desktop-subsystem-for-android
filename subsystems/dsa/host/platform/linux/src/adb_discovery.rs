@@ -12,13 +12,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dsa_host_core::adb_discovery::{
-    adb_server_port, mdns_instance_name, AdbAdvertise, AdbServerLink, ADB_SERVER_PORT_VARIABLE,
-    MDNS_SERVICE_TYPE,
+    adb_server_port, mdns_instance_name, AdbAdvertise, AdbServerLink, AdbServerStarts,
+    ADB_SERVER_PORT_VARIABLE, MDNS_SERVICE_TYPE,
 };
+use dsa_host_core::file_share::ShareHost;
+use dsa_host_core::queue::Bell;
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::OwnedObjectPath;
 
 use crate::devices::dbus::proxy;
+use crate::devices::file_share::UserFolders;
 
 /// How long a found adb server port is used before `/proc` is read again.
 const LOOK_AGAIN: Duration = Duration::from_secs(10);
@@ -139,6 +142,171 @@ pub fn adb_server_of(uid: u32) -> AdbServerLink {
     })
 }
 
+/// The folder adb keeps its files in, inside the user's home.
+const ADB_FOLDER: &str = ".android";
+
+/// Hears each adb server of the user `uid` start, while auto-connect waits for one: a server
+/// that has begun to listen writes where its program is to `.android/adb.<port>` in the user's
+/// home (adb's `client/main.cpp`), however it was started. The home is followed with the user's
+/// own rights: one on a network or encrypted for the user may be closed to root.
+pub fn adb_server_starts_of(uid: u32) -> AdbServerStarts {
+    Arc::new(move |bell: Bell| {
+        let home = crate::users::Account::of_uid(uid)?.home;
+        UserFolders::for_uid(uid)
+            .and_then(|user| ServerFiles::follow(user, &home, bell))
+            .map(|files| Box::new(files) as Box<dyn Send>)
+            .map_err(|error| format!("the files adb keeps in {}: {error}", home.display()))
+    })
+}
+
+/// Rings a bell each time a file adb's servers write is written in a home's `.android`, until
+/// it is dropped. The thread sleeps in between.
+struct ServerFiles {
+    wake: std::os::unix::net::UnixStream,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ServerFiles {
+    /// Follows `home` as `user`, on this thread and on the one that waits.
+    fn follow(
+        user: UserFolders,
+        home: &std::path::Path,
+        bell: Bell,
+    ) -> std::io::Result<ServerFiles> {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        // SAFETY: plain flags; the result is checked.
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: made just now, and this function's own.
+        let inotify = unsafe { OwnedFd::from_raw_fd(fd) };
+        let folder = home.join(ADB_FOLDER);
+        let written = libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_ONLYDIR;
+        // Before the folder, so that one made in between is heard of.
+        let mut home_watch = Err(std::io::ErrorKind::PermissionDenied.into());
+        let mut folder_watched = false;
+        user.as_user(&mut || {
+            let made = libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_ONLYDIR;
+            home_watch = watch(&inotify, home, made);
+            folder_watched = home_watch.is_ok() && watch(&inotify, &folder, written).is_ok();
+        })
+        .map_err(std::io::Error::other)?;
+        let mut home_watch = Some(home_watch?);
+        if folder_watched {
+            unwatch(&inotify, home_watch.take());
+        }
+        let (woken, wake) = std::os::unix::net::UnixStream::pair()?;
+        let thread = std::thread::Builder::new()
+            .name("dsa-adb-starts".into())
+            .spawn(move || loop {
+                let entry = |fd| libc::pollfd {
+                    fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                let mut waits = [entry(woken.as_raw_fd()), entry(inotify.as_raw_fd())];
+                // SAFETY: two entries of this frame's own, for descriptors this thread keeps.
+                if unsafe { libc::poll(waits.as_mut_ptr(), 2, -1) } < 0 {
+                    if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    return;
+                }
+                if waits[0].revents != 0 {
+                    return;
+                }
+                let names = read_names(&inotify);
+                if home_watch.is_some() {
+                    let mut watched = false;
+                    let acted = user.as_user(&mut || {
+                        watched = watch(&inotify, &folder, written).is_ok();
+                    });
+                    if acted.is_err() || !watched {
+                        continue;
+                    }
+                    // The folder is there now, and a server may have written in it already.
+                    unwatch(&inotify, home_watch.take());
+                    bell.ring();
+                } else if names.iter().any(|name| is_server_file(name)) {
+                    bell.ring();
+                }
+            })?;
+        Ok(ServerFiles {
+            wake,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for ServerFiles {
+    fn drop(&mut self) {
+        let _ = std::io::Write::write(&mut &self.wake, &[1]);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn watch(
+    inotify: &std::os::fd::OwnedFd,
+    folder: &std::path::Path,
+    mask: u32,
+) -> std::io::Result<i32> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(folder.as_os_str().as_bytes())?;
+    // SAFETY: an inotify descriptor and a path that ends in its zero byte.
+    let watch = unsafe { libc::inotify_add_watch(inotify.as_raw_fd(), path.as_ptr(), mask) };
+    if watch < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(watch)
+}
+
+fn unwatch(inotify: &std::os::fd::OwnedFd, watch: Option<i32>) {
+    use std::os::fd::AsRawFd;
+    if let Some(watch) = watch {
+        // SAFETY: an inotify descriptor and a watch it gave.
+        unsafe { libc::inotify_rm_watch(inotify.as_raw_fd(), watch) };
+    }
+}
+
+/// The names in every event that waits.
+fn read_names(inotify: &std::os::fd::OwnedFd) -> Vec<String> {
+    use std::os::fd::AsRawFd;
+    const HEADER: usize = std::mem::size_of::<libc::inotify_event>();
+    let mut names = Vec::new();
+    let mut buffer = [0u8; 4096];
+    loop {
+        // SAFETY: the buffer is this frame's own and as long as the length given.
+        let read = unsafe {
+            libc::read(
+                inotify.as_raw_fd(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+            )
+        };
+        if read <= 0 {
+            return names;
+        }
+        let mut events = &buffer[..read as usize];
+        while events.len() >= HEADER {
+            // The name's length is the header's last four bytes.
+            let length = u32::from_ne_bytes([events[12], events[13], events[14], events[15]]);
+            let end = (HEADER + length as usize).min(events.len());
+            names.extend(split_nul(&events[HEADER..end]).into_iter().next());
+            events = &events[end..];
+        }
+    }
+}
+
+/// Whether `name` is the file a server on some port writes: `adb.` and the port.
+fn is_server_file(name: &str) -> bool {
+    name.strip_prefix("adb.")
+        .is_some_and(|port| port.parse::<u16>().is_ok())
+}
+
 /// An entry group Avahi publishes until it is freed.
 struct Published {
     group: Proxy<'static>,
@@ -222,6 +390,41 @@ mod tests {
 
     fn args(line: &str) -> Vec<String> {
         line.split(' ').map(str::to_string).collect()
+    }
+
+    #[test]
+    fn nfr3_an_adb_server_start_is_heard_from_the_file_it_writes() {
+        let home = std::env::temp_dir().join(format!("dsa-adb-starts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let bell = Bell::new();
+        let (told, tell) = std::sync::mpsc::channel();
+        let listening = bell.clone();
+        std::thread::spawn(move || {
+            let mut seen = 0;
+            while listening.wait(&mut seen) {
+                let _ = told.send(());
+            }
+        });
+        // SAFETY: geteuid cannot fail.
+        let user = UserFolders::for_uid(unsafe { libc::geteuid() }).unwrap();
+        let files = ServerFiles::follow(user, &home, bell.clone()).unwrap();
+        // The folder adb makes the first time it runs, and then each start's own file.
+        let folder = home.join(ADB_FOLDER);
+        std::fs::create_dir(&folder).unwrap();
+        tell.recv_timeout(Duration::from_secs(10)).unwrap();
+        std::fs::write(folder.join("adbkey"), "a key").unwrap();
+        assert!(
+            tell.recv_timeout(Duration::from_millis(200)).is_err(),
+            "a key is no server"
+        );
+        for _ in 0..2 {
+            std::fs::write(folder.join("adb.5037"), "/usr/bin/adb").unwrap();
+            tell.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+        drop(files);
+        bell.close();
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

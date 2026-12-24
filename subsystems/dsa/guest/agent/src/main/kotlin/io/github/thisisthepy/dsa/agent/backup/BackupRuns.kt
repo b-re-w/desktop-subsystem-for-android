@@ -71,9 +71,9 @@ interface BackupManagerPort {
  * it put in place may have changed ([BackupManagerPort.follow]): the transport, backup or
  * automatic restore setting changed, the backup manager turned backup off, or it registered
  * the agent's transport, which is what a check that could not be done yet waits for. While
- * nothing changes nothing is checked. Only when Android's changes cannot be followed does it
- * check every [CHECK_MILLIS], and every [RETRY_MILLIS] until the backup manager has done what
- * is asked.
+ * nothing changes nothing is checked. When Android's changes cannot be followed that is an error,
+ * and it is said once: the user's choice is then put in place at start and when the user changes
+ * it, and nothing sees another app change it back.
  *
  * One run at a time: a request while one is under way is answered as an error at once.
  * Every method runs on the agent's thread; the port's callbacks come back through [post].
@@ -84,7 +84,6 @@ class BackupRuns(
     private val send: (ByteArray) -> Boolean,
     private val log: Log,
     private val post: (() -> Unit) -> Unit,
-    private val later: (Long, () -> Unit) -> Unit,
 ) {
     private var running = false
 
@@ -95,26 +94,18 @@ class BackupRuns(
     /** What the last check left in place: null before one, else whether backup was on. */
     private var inPlace: Boolean? = null
 
-    /** Each check on the clock belongs to one chain; a change of the setting starts a new one. */
-    private var chain = 0
-
-    /** Whether Android says when what a check put in place may have changed. */
-    private var following = false
-
     fun start() {
         // Without a backup manager there is nothing to keep as the user chose.
         if (port === BackupManagerPort.NONE) return
-        following = try {
-            port.follow { post { check(chain) } }
+        try {
+            if (!port.follow { post(::check) }) log.warn("$UNFOLLOWED: it does not tell of them")
         } catch (e: Exception) {
-            log.warn("could not follow Android's backup settings; they are checked every ${CHECK_MILLIS / 1000} s", e)
-            false
+            log.warn(UNFOLLOWED, e)
         }
-        check(chain)
+        check()
     }
 
-    private fun check(mine: Int) {
-        if (mine != chain) return
+    private fun check() {
         val wanted = enabled
         val ok = try {
             if (wanted) port.useHostTransport() else port.keepOff()
@@ -137,8 +128,6 @@ class BackupRuns(
                 },
             )
         }
-        // Android says when this needs checking again; without that, the clock does.
-        if (!following) later(if (ok) CHECK_MILLIS else RETRY_MILLIS) { check(mine) }
     }
 
     /** The host said whether the user has backup on: acts on it at once. */
@@ -147,8 +136,7 @@ class BackupRuns(
         enabled = on
         log.info(if (on) "the user turned backup to the host on" else "backup to the host is off")
         if (port === BackupManagerPort.NONE) return
-        chain++
-        check(chain)
+        check()
     }
 
     /** Acts on BackupSetting, BackupRun and BackupRestore. False for any other frame. */
@@ -250,8 +238,7 @@ class BackupRuns(
     }
 
     companion object {
-        const val RETRY_MILLIS = 10_000L
-        const val CHECK_MILLIS = 5 * 60_000L
+        const val UNFOLLOWED = "could not follow Android's backup settings; another app that changes them is not noticed"
         const val OFF = "backup is off; turn it on in DSA's settings app or with dsa backup on"
     }
 }

@@ -393,6 +393,29 @@ impl Store {
         self.verify_locked(version, expected, progress, stop)
     }
 
+    /// As [`verify`](Self::verify), unless `checked` says, with the store held, that this run of
+    /// the service checked the copy meanwhile: then it is not read again, and the answer is `None`.
+    /// `mark` is called for a copy that matches before anyone else gets the store.
+    pub fn verify_unless(
+        &self,
+        version: &str,
+        expected: &SystemDisk,
+        progress: &mut dyn FnMut(&Progress),
+        stop: &dyn Fn() -> bool,
+        checked: &dyn Fn() -> bool,
+        mark: &dyn Fn(),
+    ) -> Result<Option<bool>, Failure> {
+        let _run = RUNS.lock().unwrap_or_else(|e| e.into_inner());
+        if checked() && self.ready(version, expected).is_some() {
+            return Ok(None);
+        }
+        let matches = self.verify_locked(version, expected, progress, stop)?;
+        if matches {
+            mark();
+        }
+        Ok(Some(matches))
+    }
+
     fn verify_locked(
         &self,
         version: &str,
@@ -448,16 +471,84 @@ impl Store {
         progress: &mut dyn FnMut(&Progress),
         stop: &dyn Fn() -> bool,
     ) -> Result<Ready, Failure> {
+        self.produce_then(version, source, expected, keep, progress, stop, &|| {})
+    }
+
+    /// As [`produce`](Self::produce), with `mark` called once a checked copy is there, before
+    /// anyone else gets the store: whoever waited for it then knows not to read the copy again.
+    #[allow(clippy::too_many_arguments)]
+    pub fn produce_then(
+        &self,
+        version: &str,
+        source: &Path,
+        expected: &SystemDisk,
+        keep: &[String],
+        progress: &mut dyn FnMut(&Progress),
+        stop: &dyn Fn() -> bool,
+        mark: &dyn Fn(),
+    ) -> Result<Ready, Failure> {
         let _run = RUNS.lock().unwrap_or_else(|e| e.into_inner());
         self.prepare(expected)?;
         self.remove_others_locked(version);
         if let Some(ready) = self.ready(version, expected) {
+            mark();
             return Ok(ready);
         }
         let mut last = None;
         for _ in 0..2 {
             match self.attempt(version, source, expected, keep, progress, stop) {
-                Ok(ready) => return Ok(ready),
+                Ok(ready) => {
+                    mark();
+                    return Ok(ready);
+                }
+                Err(Failure::Mismatch(why)) => {
+                    self.remove(version);
+                    last = Some(why);
+                }
+                Err(other) => return Err(other),
+            }
+        }
+        Err(Failure::Mismatch(last.unwrap_or_default()))
+    }
+
+    /// Makes the copy of `version` for a boot that cannot start without it, unless it is
+    /// there by the time the store is free: `checked` says, with the store held, whether this
+    /// run of the service already checked it (another thread made it while the boot waited),
+    /// and a copy found but not checked is checked against `expected` rather than made again.
+    /// Otherwise it is made as [`Store::produce`] makes it. `mark` is called once a checked copy is
+    /// there, before anyone else gets the store.
+    #[allow(clippy::too_many_arguments)]
+    pub fn make_unless_there(
+        &self,
+        version: &str,
+        source: &Path,
+        expected: &SystemDisk,
+        keep: &[String],
+        progress: &mut dyn FnMut(&Progress),
+        stop: &dyn Fn() -> bool,
+        checked: &dyn Fn() -> bool,
+        mark: &dyn Fn(),
+    ) -> Result<(Ready, bool), Failure> {
+        let _run = RUNS.lock().unwrap_or_else(|e| e.into_inner());
+        self.prepare(expected)?;
+        if checked() {
+            if let Some(ready) = self.ready(version, expected) {
+                return Ok((ready, false));
+            }
+        }
+        if self.path(version).exists() && self.verify_locked(version, expected, progress, stop)? {
+            if let Some(ready) = self.ready(version, expected) {
+                mark();
+                return Ok((ready, false));
+            }
+        }
+        let mut last = None;
+        for _ in 0..2 {
+            match self.attempt(version, source, expected, keep, progress, stop) {
+                Ok(ready) => {
+                    mark();
+                    return Ok((ready, true));
+                }
                 Err(Failure::Mismatch(why)) => {
                     self.remove(version);
                     last = Some(why);

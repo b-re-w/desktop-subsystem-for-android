@@ -82,6 +82,7 @@ pub struct FakeGuest<P> {
     state: Mutex<SessionState>,
     /// Rung at each change of `state`.
     state_bells: crate::queue::Bells,
+    network: Mutex<Option<crate::host_api::NetworkStatus>>,
     /// Rung after it takes something a test waits for ([`FakeGuest::ring_when_told`]).
     /// Shared with the ends of its accessibility watches, which ring it from the service's
     /// thread.
@@ -100,6 +101,9 @@ pub struct FakeGuest<P> {
     pub pointers: Mutex<Vec<PointerEvent>>,
     /// How many pointer events it refused because it was not running.
     pub pointers_refused: Mutex<usize>,
+    /// Whether a start leaves it `Stalled`, as an Android whose boot outlasts the host's limit
+    /// is, until the test makes it `Active`.
+    pub starts_stalled: Mutex<bool>,
     /// The key events it was given, in order.
     pub keys: Mutex<Vec<KeyEvent>>,
     /// The text input it was given, in order.
@@ -113,6 +117,8 @@ pub struct FakeGuest<P> {
     pub shown: Mutex<Vec<bool>>,
     /// Each word on which tasks have their window shown, in order. Taken in every state too.
     pub tasks_shown: Mutex<Vec<Vec<i32>>>,
+    /// Each word on which processes the graphics renderer waits for, in order.
+    pub graphics_waits: Mutex<Vec<Vec<u32>>>,
     /// Each word on whether it may be frozen when idle, in order.
     pub freeze_when_idle: Mutex<Vec<bool>>,
     /// Each word that a window manager began (`true`) or stopped watching the tasks, in order.
@@ -253,6 +259,13 @@ impl<P: Send + Sync + 'static> FakeGuest<P> {
         }
         *now = state;
         drop(now);
+        self.state_bells.ring();
+    }
+
+    /// Has the guest be on the host's network as `network` says, and rings the watches of the
+    /// status, as a session does when the host's network changes.
+    pub fn set_network(&self, network: crate::host_api::NetworkStatus) {
+        *self.network.lock().unwrap() = Some(network);
         self.state_bells.ring();
     }
 
@@ -464,6 +477,7 @@ impl<P: Default> FakeGuest<P> {
         FakeGuest {
             state: Mutex::new(SessionState::Stopped),
             state_bells: crate::queue::Bells::default(),
+            network: Mutex::new(None),
             told_bells: Arc::default(),
             state_looks: Mutex::new(0),
             tasks: Mutex::new((TaskTable::new(), Vec::new())),
@@ -472,12 +486,14 @@ impl<P: Default> FakeGuest<P> {
             requests: Mutex::new(Vec::new()),
             pointers: Mutex::new(Vec::new()),
             pointers_refused: Mutex::new(0),
+            starts_stalled: Mutex::new(false),
             keys: Mutex::new(Vec::new()),
             text: Mutex::new(Vec::new()),
             captured: Mutex::new(Vec::new()),
             window_keys: Mutex::new(Vec::new()),
             shown: Mutex::new(Vec::new()),
             tasks_shown: Mutex::new(Vec::new()),
+            graphics_waits: Mutex::new(Vec::new()),
             freeze_when_idle: Mutex::new(Vec::new()),
             window_manager_watching: Waited::default(),
             dns_answered_by_host: Mutex::new(None),
@@ -622,7 +638,12 @@ impl<P: Send + Sync + 'static> UserGuest for FakeGuest<P> {
     }
 
     fn start(&self) {
-        self.set_state(SessionState::Active);
+        let stalls = *self.starts_stalled.lock().unwrap();
+        self.set_state(if stalls {
+            SessionState::Stalled
+        } else {
+            SessionState::Active
+        });
     }
 
     fn stop(&self) {
@@ -686,6 +707,10 @@ impl<P: Send + Sync + 'static> UserGuest for FakeGuest<P> {
 
     fn image_auto_restart(&self, on: bool) {
         self.image_auto_restart.lock().unwrap().push(on);
+    }
+
+    fn network(&self) -> Option<crate::host_api::NetworkStatus> {
+        self.network.lock().unwrap().clone()
     }
 
     fn dns_answered_by_host(&self) -> Option<bool> {
@@ -1036,6 +1061,14 @@ impl<P: Send + Sync + 'static> UserGuest for FakeGuest<P> {
             self.told();
             return Ok(());
         }
+        if let TaskRequest::GraphicsWaits { process_ids } = &request {
+            self.graphics_waits
+                .lock()
+                .unwrap()
+                .push(process_ids.clone());
+            self.told();
+            return Ok(());
+        }
         if self.state() != SessionState::Active {
             return Err(TaskRequestError::NotRunning(format!(
                 "Android is {}, not running",
@@ -1295,6 +1328,8 @@ pub struct FakeGuests<P> {
     /// another crate can still write `PlainGuests { refused, ..PlainGuests::default() }`,
     /// which a private field refuses.
     pub made: crate::queue::Bells,
+    /// The bells of [`UserGuests::ring_on_change`], given to each Android as it is made.
+    pub followers: Mutex<Vec<crate::queue::Bell>>,
 }
 
 /// One [`PlainGuest`] per user.
@@ -1347,6 +1382,10 @@ impl<P: Default + Send + Sync + 'static> UserGuests<dyn UserAndroid> for FakeGue
         let android: Arc<FakeGuest<P>> = Arc::clone(androids.entry(user.to_string()).or_default());
         drop(androids);
         if made {
+            for bell in self.followers.lock().unwrap().iter() {
+                android.ring_on_status_change(bell);
+                bell.ring();
+            }
             self.made.ring();
         }
         Ok(android)
@@ -1357,6 +1396,12 @@ impl<P: Default + Send + Sync + 'static> UserGuests<dyn UserAndroid> for FakeGue
     }
     fn stop_all(&self, timeout: Duration) -> Vec<(String, SessionState)> {
         stop_every(self.all(), timeout)
+    }
+    fn ring_on_change(&self, bell: &crate::queue::Bell) {
+        self.followers.lock().unwrap().push(bell.clone());
+        for (_, android) in self.all() {
+            android.ring_on_status_change(bell);
+        }
     }
 }
 
@@ -1516,6 +1561,10 @@ macro_rules! host_api_conformance {
         #[test]
         fn nfr2_the_shown_tasks_reach_the_callers_android_in_any_state() {
             $crate::host_api_conformance::tasks_shown_reaches_the_caller(&mut || $make);
+        }
+        #[test]
+        fn nfr1_the_processes_the_renderer_waits_for_reach_the_callers_android() {
+            $crate::host_api_conformance::graphics_waits_reach_the_caller(&mut || $make);
         }
         #[test]
         fn fr10_freezing_reaches_the_callers_android_only_while_it_runs() {
@@ -2253,6 +2302,28 @@ pub fn windows_shown_reaches_the_caller(make: MakeLocal<'_>) {
         .expect("the word while running");
     let android = androids.of(&user).unwrap();
     assert_eq!(*android.shown.lock().unwrap(), vec![false, true]);
+    assert!(android.requests.lock().unwrap().is_empty());
+}
+
+pub fn graphics_waits_reach_the_caller(make: MakeLocal<'_>) {
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(PlainGuests::default());
+    let _service = RunningService::start(listener, androids.clone());
+    let mut client = connect(&mut *connector);
+    client.start().unwrap();
+    client
+        .request(&TaskRequest::GraphicsWaits {
+            process_ids: vec![40, 41],
+        })
+        .expect("the processes waited for");
+    client
+        .set_graphics_waits(&[])
+        .expect("nothing is waited for");
+    let android = androids.of(&user).unwrap();
+    assert_eq!(
+        *android.graphics_waits.lock().unwrap(),
+        vec![vec![40, 41], vec![]]
+    );
     assert!(android.requests.lock().unwrap().is_empty());
 }
 
@@ -4331,6 +4402,7 @@ pub fn sample_app_stream(stream: &str, package: &str, volume: f32) -> AppStream 
         },
         volume,
         muted: false,
+        icon: String::new(),
     }
 }
 

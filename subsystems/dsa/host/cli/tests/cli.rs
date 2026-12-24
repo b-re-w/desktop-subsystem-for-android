@@ -428,7 +428,7 @@ fn fr14_dsa_status_says_virtualization_is_off_and_how_to_turn_it_on() {
             "VT-x",
             "AMD-V",
             "Virtualization: Enabled",
-            "Virtual Machine Platform",
+            "Windows Hypervisor Platform",
             "hypervisorlaunchtype",
             "The Android version in use is kept",
         ] {
@@ -450,13 +450,14 @@ fn fr14_dsa_status_names_only_the_causes_of_virtualization_being_off_the_host_fo
         with_reading, HostVirtualization, HypervisorLaunch, Reading,
     };
     use dsa_host_core::start_failure::host_problem;
-    // #1065: the firmware's virtualization and Virtual Machine Platform were on; the boot
+    // #1065: the firmware's virtualization and Windows Hypervisor Platform were on; the boot
     // configuration kept the hypervisor from starting.
     let reading = HostVirtualization {
         firmware_virtualization: Reading::Known(true),
         vm_platform_feature: Reading::Known(true),
         hypervisor_launch: Reading::Known(HypervisorLaunch::Off),
         hypervisor_running: false,
+        restart_pending: false,
     };
     let why = with_reading(
         "HcsCreateComputeSystem failed (HRESULT 0x80370102): Cannot create system \
@@ -476,7 +477,7 @@ fn fr14_dsa_status_names_only_the_causes_of_virtualization_being_off_the_host_fo
         first.contains("bcdedit /set hypervisorlaunchtype auto"),
         "{line}"
     );
-    for absent in ["UEFI/BIOS", "VT-x", "Virtual Machine Platform"] {
+    for absent in ["UEFI/BIOS", "VT-x", "Windows Hypervisor Platform"] {
         assert!(!first.contains(absent), "{absent:?} in {line}");
     }
     // The reading is in the details, for whoever reads the raw account.
@@ -497,7 +498,7 @@ fn fr14_dsa_status_names_only_the_causes_of_virtualization_being_off_the_host_fo
         unread["virtualization_causes"],
         serde_json::json!([
             "firmware_virtualization_off",
-            "vm_platform_feature_off",
+            "hypervisor_platform_feature_off",
             "hypervisor_launch_off"
         ])
     );
@@ -534,6 +535,7 @@ fn fr1_dsa_status_offers_the_fix_only_for_a_cause_read_as_off() {
         vm_platform_feature: Reading::Known(true),
         hypervisor_launch: Reading::Known(HypervisorLaunch::Off),
         hypervisor_running: false,
+        restart_pending: false,
     };
     let json = dsa_cli::status_json(&status(Some(issue)));
     assert_eq!(
@@ -588,7 +590,7 @@ fn fr1_dsa_virtualization_plan_shows_what_changes_and_changes_nothing() {
     assert_eq!(json["button"], "고치고 다시 시작");
     let text = json["confirm"]["text"].as_str().unwrap();
     assert!(text.contains("hypervisorlaunchtype"), "{text}");
-    assert!(!text.contains("가상 머신 플랫폼"), "{text}");
+    assert!(!text.contains("Windows 하이퍼바이저 플랫폼"), "{text}");
     let outcomes = json["outcomes"].as_array().unwrap();
     assert_eq!(outcomes.len(), 6);
     let changed = outcomes.iter().find(|o| o["name"] == "changed").unwrap();
@@ -618,7 +620,7 @@ fn fr1_dsa_virtualization_plan_shows_what_changes_and_changes_nothing() {
 fn fr1_dsa_virtualization_fix_takes_only_causes_software_can_change() {
     // What DSA Settings runs, and what setup runs.
     let fix = dsa_cli::parse(&args(
-        "virtualization fix vm_platform_feature_off hypervisor_launch_off",
+        "virtualization fix hypervisor_platform_feature_off hypervisor_launch_off",
     ))
     .unwrap();
     assert_eq!(fix.command, Cmd::VirtualizationFix);
@@ -670,6 +672,32 @@ fn fr2_dsa_start_waits_longer_than_android_may_take_to_be_called_stalled() {
     assert_eq!(stop.timeout, Duration::from_secs(120));
     let told = parse(&args("start --wait --timeout 5")).unwrap();
     assert_eq!(told.timeout, Duration::from_secs(5));
+}
+
+#[test]
+fn fr2_dsa_start_wait_goes_on_through_a_stalled_boot_until_android_is_ready() {
+    let ((listener, _, user), endpoint) = local_pair();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    // Asking for the status makes the user's Android.
+    assert!(dsa(&endpoint, "status").status.success());
+    let android = androids.of(&user).unwrap();
+    *android.starts_stalled.lock().unwrap() = true;
+    let bell = dsa_host_core::queue::Bell::new();
+    android.ring_on_status_change(&bell);
+    // A first boot past the host's limit: Stalled, then Active once it is done.
+    let booting = Arc::clone(&android);
+    let finisher = std::thread::spawn(move || {
+        let mut seen = 0;
+        while booting.state() != SessionState::Stalled {
+            assert!(bell.wait(&mut seen));
+        }
+        booting.set_state(SessionState::Active);
+    });
+    let started = dsa(&endpoint, "start --wait --timeout 30");
+    finisher.join().unwrap();
+    assert!(started.status.success(), "{}", stderr(&started));
+    assert_eq!(stdout(&started), "Android: Active");
 }
 
 #[test]
@@ -2437,7 +2465,8 @@ fn fr17_dsa_memory_json_says_what_it_knows_of_the_host_and_android() {
     let memory = json_of(&dsa(&endpoint, "memory --json"));
     assert!(memory["guest"].is_null(), "{memory}");
     assert!(memory["host"].as_array().unwrap().is_empty(), "{memory}");
-    assert_eq!(memory["host_total_kb"], 0);
+    assert_eq!(memory["breakdown"]["total_kb"], 0);
+    assert!(memory["breakdown"]["shared_kb"].is_null(), "{memory}");
 }
 
 #[test]
@@ -2465,81 +2494,83 @@ fn fr17_dsa_memory_json_carries_the_guest_breakdown_and_the_host_processes() {
             age: Duration::from_secs(12),
         }),
         host: vec![HostProcessMemory {
-            role: HostRole::Vm,
+            role: HostRole::Kernel,
             pid: 10,
             working_set_kb: 900_000,
             private_kb: 880_000,
-            mapped_kb: 300_000,
             private_working_set_kb: Some(700_000),
-            section_kb: 0,
         }],
+        ..MemorySnapshot::default()
     });
     assert_eq!(json["guest"]["mem_total_kb"], 4 * 1024 * 1024);
     assert_eq!(json["guest"]["total_pss_kb"], 500 * 1024);
     assert_eq!(json["guest"]["age_seconds"], 12);
     assert_eq!(json["guest"]["top_processes"][0]["name"], "system_server");
-    assert_eq!(json["host"][0]["role"], "vm");
-    assert_eq!(json["host_total_kb"], 900_000);
-    // The pages of the disks the VM maps directly, apart from what it holds for itself.
-    assert_eq!(json["host"][0]["mapped_kb"], 300_000);
-    assert_eq!(json["host_mapped_kb"], 300_000);
-    assert_eq!(json["host_own_kb"], 600_000);
+    assert_eq!(json["host"][0]["role"], "kernel");
+    assert_eq!(json["host"][0]["working_set_kb"], 900_000);
+    assert_eq!(json["host"][0]["private_working_set_kb"], 700_000);
 }
 
 #[test]
-fn nfr1_dsa_memory_json_has_private_working_sets_sections_and_the_balloon() {
+fn nfr1_dsa_memory_json_has_the_total_its_parts_and_the_balloon() {
+    use dsa_host_core::memory::breakdown::{KernelMemory, Measured};
     use dsa_host_core::memory::{
         GuestMemory, GuestMemoryReport, HostProcessMemory, HostRole, MemorySnapshot,
     };
-    let process = |role, pid, working_set_kb, private_working_set_kb, mapped_kb, section_kb| {
-        HostProcessMemory {
-            role,
-            pid,
-            working_set_kb,
-            private_kb: working_set_kb,
-            mapped_kb,
-            private_working_set_kb,
-            section_kb,
-        }
+    const MIB: u64 = 1024;
+    let process = |role, pid, working_set_mib: u64, alone_mib: u64| HostProcessMemory {
+        role,
+        pid,
+        working_set_kb: working_set_mib * MIB,
+        private_kb: working_set_mib * MIB,
+        private_working_set_kb: Some(alone_mib * MIB),
     };
-    let json = dsa_cli::memory_json(&MemorySnapshot {
-        guest: Some(GuestMemoryReport {
-            memory: GuestMemory {
-                ballooned_kb: 640 * 1024,
-                ..GuestMemory::default()
-            },
-            age: Duration::from_secs(1),
-        }),
-        host: vec![
-            process(
-                HostRole::Vm,
-                4,
-                2278 * 1024,
-                Some(1963 * 1024),
-                115 * 1024,
-                200 * 1024,
-            ),
-            process(HostRole::Settings, 40, 324 * 1024, Some(250 * 1024), 0, 0),
-            process(HostRole::Service, 2, 31 * 1024, None, 0, 0),
+    let guest = GuestMemoryReport {
+        memory: GuestMemory {
+            ballooned_kb: 640 * MIB,
+            ..GuestMemory::default()
+        },
+        age: Duration::from_secs(1),
+    };
+    let measured = Measured {
+        processes: vec![
+            process(HostRole::Kernel, 4, 645, 38),
+            process(HostRole::Settings, 40, 324, 250),
+            process(HostRole::Service, 2, 31, 9),
         ],
-    });
-    assert_eq!(json["guest"]["ballooned_kb"], 640 * 1024);
+        kernel: Some(KernelMemory {
+            in_use_kb: Some(600 * MIB),
+            files_in_place_kb: 115 * MIB,
+            ..KernelMemory::default()
+        }),
+        shared: None,
+    };
+    let json = dsa_cli::memory_json(&MemorySnapshot::new(Some(guest), measured, &[]));
+    assert_eq!(json["guest"]["ballooned_kb"], 640 * MIB);
     assert_eq!(json["host"][1]["role"], "settings app");
-    assert_eq!(json["host"][2]["role"], "service");
-    assert_eq!(json["host"][0]["section_kb"], 200 * 1024);
-    assert_eq!(json["host"][0]["private_working_set_kb"], 1963 * 1024);
-    assert!(json["host"][2]["private_working_set_kb"].is_null());
-    assert_eq!(json["host_total_kb"], (2278 + 324 + 31) * 1024);
-    assert_eq!(json["host_private_working_set_kb"], (1963 + 250) * 1024);
-    assert_eq!(json["host_section_kb"], 200 * 1024);
-    assert_eq!(json["host_mapped_kb"], 115 * 1024);
-    // The sections and the disk file pages are left out of what the processes hold.
-    assert_eq!(json["host_own_kb"], (2278 - 315 + 324 + 31) * 1024);
-    // The settings apps' Memory page shows the VM and the service, not the settings app, and
-    // its total is those rows: each working set without the mapped disk pages.
+    assert_eq!(json["host"][1]["private_working_set_kb"], 250 * MIB);
+    // The settings app is what looking at the memory costs, and not in the total.
     assert_eq!(json["host"][1]["on_memory_page"], false);
     assert_eq!(json["host"][2]["on_memory_page"], true);
-    assert_eq!(json["memory_page_total_kb"], (2278 - 115 + 31) * 1024);
+    let breakdown = &json["breakdown"];
+    assert_eq!(breakdown["private_kb"], (38 + 9) * MIB);
+    assert_eq!(breakdown["shared_kb"], (600 + 115) * MIB);
+    assert_eq!(breakdown["total_kb"], (647 + 115) * MIB);
+    assert_eq!(breakdown["files_kb"], 115 * MIB);
+    let parts = breakdown["parts"].as_array().unwrap();
+    let named: Vec<&str> = parts
+        .iter()
+        .map(|part| part["part"].as_str().unwrap())
+        .collect();
+    assert_eq!(named, ["system", "kernel", "programs"]);
+    let sizes: u64 = parts
+        .iter()
+        .map(|part| part["size_kb"].as_u64().unwrap())
+        .sum();
+    assert_eq!(sizes, (647 + 115) * MIB);
+    assert_eq!(parts[0]["rows"][0]["about"], "file_pages");
+    assert_eq!(parts[2]["rows"][0]["about"], "service");
+    assert_eq!(parts[2]["rows"][0]["title"], "DSA service");
 }
 
 #[test]
@@ -2572,7 +2603,7 @@ fn nfr2_dsa_memory_json_counts_zram_compressed_and_google_play_services_apart() 
             },
             age: Duration::from_secs(12),
         }),
-        host: Vec::new(),
+        ..MemorySnapshot::default()
     });
     let guest = &json["guest"];
     assert_eq!(guest["apps"]["resident_kb"], 200 * MIB);
@@ -2596,7 +2627,7 @@ fn nfr2_dsa_memory_json_counts_zram_compressed_and_google_play_services_apart() 
             },
             age: Duration::from_secs(1),
         }),
-        host: Vec::new(),
+        ..MemorySnapshot::default()
     });
     assert!(without["guest"]["google_play"].is_null());
     assert!(without["guest"]["apps"]["compressed_kb"].is_null());
@@ -2640,7 +2671,7 @@ fn nfr1_dsa_memory_says_what_it_knows_of_the_host_and_android() {
     let output = dsa(&endpoint, "memory");
     assert!(output.status.success(), "{}", stderr(&output));
     let text = stdout(&output);
-    assert!(text.starts_with("Host: 0 MiB in all"), "{text}");
+    assert!(text.starts_with("Memory in use: 0 MiB"), "{text}");
     assert!(
         text.contains("no process of this Android is running"),
         "{text}"
@@ -3200,16 +3231,44 @@ fn fr9_dsa_open_refuses_a_file_larger_than_the_limit() {
 }
 
 #[test]
-fn fr28_dsa_turns_advanced_networking_on_and_dsa_network_shows_the_address_and_dns() {
-    use dsa_cli::Change;
+fn fr28_dsa_network_shows_the_connection_the_dns_servers_and_the_listening_ports() {
+    use dsa_host_core::host_api::{
+        HostApiService, HostConnectionKind, NetworkStatus, ServiceFacts, UserGuests,
+    };
+    use dsa_host_core::settings::MemorySettings;
+    let ((listener, _, user), endpoint) = local_pair();
+    let androids = Arc::new(FakeAndroids::default());
+    androids.guest(&user).unwrap();
+    (androids.of(&user).unwrap()).set_network(NetworkStatus {
+        mode: NetworkStatus::HOST.into(),
+        dns_servers: vec!["192.168.0.1".into(), "9.9.9.9".into()],
+        connection: HostConnectionKind::Wifi,
+        listening_ports: vec![8080, 9090],
+        ..NetworkStatus::default()
+    });
+    let service = HostApiService::new(androids, "test service")
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
+        .with_settings(Arc::new(MemorySettings::default()), ServiceFacts::default());
+    let _service = RunningService::start_service(listener, service);
+    let status = json_of(&dsa(&endpoint, "network --json"));
+    assert_eq!(status["mode"], "host");
+    assert_eq!(status["connection"], "wifi");
+    assert_eq!(status["dns_servers"][1], "9.9.9.9");
+    assert_eq!(status["listening_ports"][0], 8080);
+    let text = stdout(&dsa(&endpoint, "network"));
+    for line in [
+        "Connection: Wi-Fi",
+        "DNS servers: 192.168.0.1, 9.9.9.9",
+        "Ports apps listen on: 8080, 9090",
+    ] {
+        assert!(text.contains(line), "{text}");
+    }
+}
+
+#[test]
+fn fr28_dsa_network_shows_the_address_and_who_answers_names() {
     use dsa_host_core::host_api::{HostApiService, NetworkSource, NetworkStatus, ServiceFacts};
     use dsa_host_core::settings::{MemorySettings, Settings};
-    assert_eq!(
-        parse(&args("settings set advanced-networking on"))
-            .unwrap()
-            .change,
-        Some(Change::AdvancedNetworking(true))
-    );
     assert_eq!(
         parse(&args("network --json")).unwrap().command,
         Cmd::Network
@@ -3218,18 +3277,15 @@ fn fr28_dsa_turns_advanced_networking_on_and_dsa_network_shows_the_address_and_d
     let resolver = Arc::new(Mutex::new(String::new()));
     let network: NetworkSource = Arc::new({
         let resolver = Arc::clone(&resolver);
-        move |_: &str, settings: &Settings| {
+        move |_: &str, _: &Settings| {
             Some(NetworkStatus {
-                mode: if settings.advanced_networking {
-                    NetworkStatus::ADVANCED.into()
-                } else {
-                    NetworkStatus::NAT.into()
-                },
+                mode: NetworkStatus::NAT.into(),
                 addresses: vec!["172.28.16.2".into(), "fd5a:d5a:0:1::2".into()],
                 dns_servers: vec!["172.28.16.1".into()],
                 gateway: "172.28.16.1".into(),
                 problem: None,
                 dns_resolver: resolver.lock().unwrap().clone(),
+                ..NetworkStatus::default()
             })
         }
     });
@@ -3240,7 +3296,6 @@ fn fr28_dsa_turns_advanced_networking_on_and_dsa_network_shows_the_address_and_d
     let _service = RunningService::start_service(listener, service);
 
     let settings = json_of(&dsa(&endpoint, "settings --json"));
-    assert_eq!(settings["advanced_networking"], false);
     assert_eq!(settings["network"]["mode"], "nat");
     let status = json_of(&dsa(&endpoint, "network --json"));
     assert_eq!(status["addresses"][0], "172.28.16.2");
@@ -3273,15 +3328,35 @@ fn fr28_dsa_turns_advanced_networking_on_and_dsa_network_shows_the_address_and_d
         text.contains("DNS: this computer's resolver does not answer, so Android asks 172.28.16.1"),
         "{text}"
     );
+}
 
-    let changed = json_of(&dsa(
-        &endpoint,
-        "settings set advanced-networking on --json",
-    ));
-    assert_eq!(changed["advanced_networking"], true);
-    assert_eq!(changed["network"]["mode"], "advanced");
-    let text = stdout(&dsa(&endpoint, "settings"));
-    assert!(text.contains("Advanced networking: on"), "{text}");
+/// Android is on the computer's own network, so a script that still chooses another is told why
+/// nothing is changed.
+#[test]
+fn fr28_the_network_android_is_on_is_no_setting() {
+    for value in ["on", "off", "lan"] {
+        let why = parse(&args(&format!("settings set advanced-networking {value}"))).unwrap_err();
+        assert!(why.contains("this computer's own network"), "{why}");
+    }
+    let why = parse(&args("settings set no-such-setting on")).unwrap_err();
+    assert!(!why.contains("advanced-networking"), "{why}");
+    let ((listener, _, _), endpoint) = local_pair();
+    let service = dsa_host_core::host_api::HostApiService::new(
+        Arc::new(FakeAndroids::default()),
+        "test service",
+    )
+    .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
+    .with_settings(
+        Arc::new(dsa_host_core::settings::MemorySettings::default()),
+        dsa_host_core::host_api::ServiceFacts::default(),
+    );
+    let _service = RunningService::start_service(listener, service);
+    let settings = json_of(&dsa(&endpoint, "settings --json"));
+    assert!(settings.get("advanced_networking").is_none(), "{settings}");
+    for shown in ["settings", "network"] {
+        let text = stdout(&dsa(&endpoint, shown));
+        assert!(!text.contains("Advanced networking"), "{text}");
+    }
 }
 
 #[test]

@@ -300,6 +300,24 @@ impl Platform for Fake {
         self.call(format!("sized {task_id}"));
         self.sized.push((task_id, size));
     }
+
+    fn own_host(&mut self, _package: &str) -> Option<(HostId, Self::Link)> {
+        None
+    }
+
+    fn programs_take_app_names(&self) -> bool {
+        true
+    }
+
+    fn opened_dpi(&mut self, _window: i32) -> Option<u32> {
+        None
+    }
+
+    fn knows_opening_monitor(&self) -> bool {
+        true
+    }
+
+    fn app_changed(&mut self, _app: &Self::App) {}
 }
 
 const PACKAGE: &str = "com.example.notes";
@@ -1253,6 +1271,17 @@ fn fr3_a_close_that_did_not_reach_android_opens_the_window_again() {
         "the request to end task 7 did not reach Android; its window opens again"
     ));
     assert_eq!(manager.platform().started.len(), 2);
+    assert_eq!(manager.windows(), vec![7]);
+}
+
+#[test]
+fn nfr1_a_request_from_outside_the_windows_goes_out_as_it_is() {
+    let mut manager = with_window();
+    let request = TaskRequest::GraphicsWaits {
+        process_ids: vec![40],
+    };
+    step(&mut manager, ManagerEvent::Ask(request.clone()));
+    assert_eq!(times_asked(&manager, &request), 1);
     assert_eq!(manager.windows(), vec![7]);
 }
 

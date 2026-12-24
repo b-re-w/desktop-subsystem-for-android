@@ -27,12 +27,19 @@
  *   takes in place of the guest's, and the fence it makes comes to this kernel as such a file.
  * - A sync object that signals an eventfd of the guest's (DRM_IOCTL_SYNCOBJ_EVENTFD) signals an
  *   eventfd of the host's instead, and the host tells when it did (HOSTED_IRQ_DEVICE).
- * - A map of the file or of a buffer is the host kernel's map, at the address this kernel chose.
+ * - A map of the file or of a buffer is the host kernel's map, at the address this kernel chose,
+ *   which a child made by fork has too.
+ *   Where this kernel itself reads or writes there for the process (a pipe's bytes, a debugger's
+ *   word), the host maps the bytes in the kernel's process for that one copy.
  * - poll() asks the host whether the object is ready, and has it tell once when it becomes so
  *   (HOSTED_IRQ_DEVICE): nothing looks on a timer.
  *
  * Each node's device is shown as the host describes it, under /sys/dev/char/226:<minor>/device:
  * its bus, its ids and its uevent, which libdrm reads (drmGetDevice2).
+ *
+ * This kernel may have cards of its own beside them (CONFIG_DRM), whose core takes every number of
+ * the major and the class "drm" for itself. A node of the host's then takes its one number, which is
+ * kept from the core's cards, and is a device of the core's class.
  */
 
 #include <linux/anon_inodes.h>
@@ -48,6 +55,7 @@
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/poll.h>
+#include <linux/printk.h>
 #include <linux/rcupdate.h>
 #include <linux/slab.h>
 #include <linux/string.h>
@@ -60,10 +68,19 @@
 #include <uapi/linux/sync_file.h>
 
 #include <asm/host.h>
+#include <asm/host_device.h>
 #include <asm/host_table.h>
 #include <asm/pass.h>
+#include <asm/mmu_context.h>
 #include <asm/processor.h>
 #include <asm/unistd.h>
+
+#ifdef CONFIG_DRM
+#include <drm/drm_file.h>
+
+/* The DRM core's class, NULL when the core did not start (drivers/gpu/drm/drm_internal.h). */
+extern struct class *drm_class;
+#endif
 
 /* The most requests of a node's driver that take or make fences' descriptors. */
 #define FENCED	8
@@ -95,9 +112,9 @@ static DEFINE_MUTEX(signals_lock);
 static void signals_look(struct work_struct *work);
 static DECLARE_WORK(signals_work, signals_look);
 
-/* The most render nodes the host has that are shown; their minor numbers are below 256. */
+/* The most render nodes the host has that are shown. */
 #define NODES	64
-/* DRM's major number, as drm_ioctl.h has it: this kernel has no DRM of its own. */
+/* DRM's major number, as drm_ioctl.h has it for a kernel with a DRM core. */
 #define NODE_MAJOR	226
 /* No descriptor in a request's argument. */
 #define NONE	((unsigned long)-1)
@@ -211,7 +228,7 @@ static int flags_of(unsigned int command, const u8 *argument)
 }
 
 /* The object behind the guest's descriptor `fd`, held, when it is one of the host's. */
-static struct file *object_file(s32 fd)
+struct file *hosted_shared_file(int fd)
 {
 	struct file *file = fget(fd);
 
@@ -222,12 +239,21 @@ static struct file *object_file(s32 fd)
 	return file;
 }
 
+struct file *hosted_device_file(int fd, unsigned long *object)
+{
+	struct file *file = hosted_shared_file(fd);
+
+	if (file)
+		*object = ((struct hosted_object *)file->private_data)->object;
+	return file;
+}
+
 /*
  * The object `number` the host made, as a new file of this kernel's with `flags`, at a descriptor
  * it reserved, written to the caller's `to`. Its descriptor, or a negative error number; the
  * object is gone then.
  */
-static int object_descriptor(unsigned long number, int flags, s32 __user *to)
+int hosted_shared_descriptor(unsigned long number, int flags, int __user *to)
 {
 	struct hosted_object *made = object_new(number);
 	struct file *file;
@@ -275,7 +301,7 @@ static long descriptor_request(struct hosted_object *object, const struct descri
 		return -EFAULT;
 	if (it->taken != NONE) {
 		memcpy(&number, argument + it->taken, sizeof(number));
-		taken = object_file(number);
+		taken = hosted_shared_file(number);
 		if (!taken)
 			return -EBADF;
 		number = ((struct hosted_object *)taken->private_data)->object;
@@ -370,7 +396,7 @@ static long fenced_request(struct hosted_object *node, unsigned int command, uns
 		if (get_user(guest, taken_at))
 			return -EFAULT;
 		/* The host's drivers say the same of a descriptor that is no fence. */
-		taken = object_file(guest);
+		taken = hosted_shared_file(guest);
 		if (!taken)
 			return -EINVAL;
 		own = hosted_host->device_give(thread,
@@ -400,7 +426,7 @@ static long fenced_request(struct hosted_object *node, unsigned int command, uns
 
 		if (number < 0) {
 			put_user(-1, made_at);
-		} else if (object_descriptor(number, O_CLOEXEC | O_RDONLY, made_at) < 0) {
+		} else if (hosted_shared_descriptor(number, O_CLOEXEC | O_RDONLY, made_at) < 0) {
 			put_user(-1, made_at);
 		}
 		/* The descriptor the guest gave is where the one made is now. */
@@ -535,18 +561,24 @@ static long object_ioctl(struct file *file, unsigned int command, unsigned long 
 	return request(file, command, user, HOSTED_PASS_IOCTL);
 }
 
-/* A read of the node's events passes, with its requests. */
+/*
+ * A read of the node's events passes, with its requests. The host's kernel gives one event or more
+ * at the start of `to`, whose page may not be in the process yet: then the call is here again.
+ */
 static ssize_t node_read(struct file *file, char __user *to, size_t length, loff_t *at)
 {
 	struct hosted_object *object = file->private_data;
 
+	if (length && !hosted_pass_bring((unsigned long)to, min(length, PAGE_SIZE),
+					 HOSTED_ACCESS_WRITE))
+		return -EFAULT;
 	if (!hosted_pass_device(file, object->object, HOSTED_PASS_READ | HOSTED_PASS_IOCTL, 0,
 				__NR_read))
 		return hosted_device_carry(object->object, __NR_read, (unsigned long)to, length);
 	return -ERESTARTNOINTR;
 }
 
-static __poll_t object_poll(struct file *file, poll_table *wait)
+__poll_t hosted_device_poll(struct file *file, poll_table *wait)
 {
 	struct hosted_object *object = file->private_data;
 	__poll_t events = poll_requested_events(wait) & (EPOLLIN | EPOLLOUT | EPOLLPRI);
@@ -559,27 +591,126 @@ static __poll_t object_poll(struct file *file, poll_table *wait)
 							   wait && wait->_qproc);
 }
 
-static int object_mmap(struct file *file, struct vm_area_struct *vma)
+/*
+ * The host's kernel maps the device's memory in the process: this kernel's tables have no page of
+ * it, so nothing that follows the tables (mm/space.c) says that it came, changed or went. What
+ * happens to such an area is told to the host here instead: each time it is mapped, moved or
+ * given another access, when a child made by fork first runs, and when it goes. Until then the
+ * host keeps it, whatever the tables say of the addresses around it.
+ */
+static int object_map(struct vm_area_struct *vma, unsigned long start, unsigned long end,
+		      unsigned long flags)
 {
-	struct hosted_object *object = file->private_data;
+	struct hosted_object *object = vma->vm_file->private_data;
 	unsigned long access = 0;
 	long done;
 
-	if (vma->vm_flags & VM_READ)
+	if (flags & VM_READ)
 		access |= HOSTED_ACCESS_READ;
-	if (vma->vm_flags & VM_WRITE)
+	if (flags & VM_WRITE)
 		access |= HOSTED_ACCESS_WRITE;
-	if (vma->vm_flags & VM_EXEC)
+	if (flags & VM_EXEC)
 		access |= HOSTED_ACCESS_EXECUTE;
-	/*
-	 * The host's kernel maps the device's memory there: this kernel has no page of it, and a
-	 * child made by fork does not have it, as it has no such map on the host.
-	 */
-	vm_flags_set(vma, VM_IO | VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP | VM_DONTCOPY);
-	done = hosted_host->device_map(current->thread.guest, vma->vm_start,
-				       vma->vm_end - vma->vm_start, object->object,
-				       vma->vm_pgoff << PAGE_SHIFT, access);
+	done = hosted_host->device_map(current->thread.guest, start, end - start, object->object,
+				       (vma->vm_pgoff << PAGE_SHIFT) + (start - vma->vm_start),
+				       access);
 	return done < 0 ? done : 0;
+}
+
+/* A copy of an area: for a child's process, which the host has not made yet, or a part of one. */
+static void object_vma_open(struct vm_area_struct *vma)
+{
+	if (vma->vm_mm != current->mm)
+		vma->vm_mm->context.devices_due = true;
+}
+
+/* The area goes, or the part of one that was split off for it. */
+static void object_vma_close(struct vm_area_struct *vma)
+{
+	struct mm_struct *mm = vma->vm_mm;
+
+	/* With its last user the host's process goes, or went on with another program. */
+	if (!mm->context.space || !atomic_read(&mm->mm_users))
+		return;
+	hosted_host->device_unmap(mm->context.space, vma->vm_start, vma->vm_end - vma->vm_start);
+	hosted_host->space_settle(mm->context.space);
+}
+
+static int object_vma_mprotect(struct vm_area_struct *vma, unsigned long start,
+			       unsigned long end, unsigned long flags)
+{
+	return object_map(vma, start, end, flags);
+}
+
+/* The area is a new one at another address; the old one closes. */
+static int object_vma_mremap(struct vm_area_struct *vma)
+{
+	return object_map(vma, vma->vm_start, vma->vm_end, vma->vm_flags);
+}
+
+static const struct vm_operations_struct object_vm_ops = {
+	.open		= object_vma_open,
+	.close		= object_vma_close,
+	.mprotect	= object_vma_mprotect,
+	.mremap		= object_vma_mremap,
+};
+
+bool hosted_device_bytes(struct vm_area_struct *vma, unsigned long address, void *kernel,
+			 unsigned long count, bool write)
+{
+	unsigned long offset = offset_in_page(address), length = PAGE_ALIGN(offset + count);
+	struct hosted_object *object;
+	unsigned long window;
+	int error;
+
+	if (vma->vm_ops != &object_vm_ops)
+		return false;
+	object = vma->vm_file->private_data;
+	window = hosted_host->device_window(object->object,
+					    (vma->vm_pgoff << PAGE_SHIFT) +
+					    (address - offset - vma->vm_start), length, write);
+	/* NVIDIA's driver maps some memory only in the process that asked for it. */
+	if (!window)
+		return hosted_host->device_reach(vma->vm_mm->context.space, address, kernel, count,
+						 write);
+	/* The device may have taken its memory away: the touch then fails, as the process's would. */
+	if (write)
+		error = hosted_try_copy((void *)(window + offset), kernel, count);
+	else
+		error = hosted_try_copy(kernel, (void *)(window + offset), count);
+	hosted_host->device_window_close(window, length);
+	return !error;
+}
+
+void hosted_devices_inherit(void)
+{
+	struct mm_struct *mm = current->mm;
+	struct vm_area_struct *vma;
+	VMA_ITERATOR(areas, mm, 0);
+
+	if (!mm->context.devices_due)
+		return;
+	/* The child's only thread, before any of its code. */
+	mm->context.devices_due = false;
+	mmap_read_lock(mm);
+	for_each_vma(areas, vma) {
+		if (vma->vm_ops == &object_vm_ops &&
+		    object_map(vma, vma->vm_start, vma->vm_end, vma->vm_flags))
+			pr_warn_ratelimited("hosted: a child does not have its maker's device memory at %lx\n",
+					    vma->vm_start);
+	}
+	mmap_read_unlock(mm);
+}
+
+int hosted_device_mmap(struct file *file, struct vm_area_struct *vma)
+{
+	int error;
+
+	vm_flags_set(vma, VM_IO | VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP);
+	error = object_map(vma, vma->vm_start, vma->vm_end, vma->vm_flags);
+	if (!error)
+		vma->vm_ops = &object_vm_ops;
+	return error;
 }
 
 static loff_t object_seek(struct file *file, loff_t offset, int whence)
@@ -601,15 +732,20 @@ static int object_release(struct inode *inode, struct file *file)
 static const struct file_operations object_fops = {
 	.owner		= THIS_MODULE,
 	.unlocked_ioctl	= object_ioctl,
-	.poll		= object_poll,
-	.mmap		= object_mmap,
+	.poll		= hosted_device_poll,
+	.mmap		= hosted_device_mmap,
 	.llseek		= object_seek,
 	.release	= object_release,
 };
 
-static int node_open(struct inode *inode, struct file *file)
+unsigned long hosted_device_object(struct file *file)
 {
-	long number = hosted_host->device_open(iminor(inode));
+	return ((struct hosted_object *)file->private_data)->object;
+}
+
+int hosted_device_open(struct file *file, unsigned long node)
+{
+	long number = hosted_host->device_open(node);
 	struct hosted_object *object;
 
 	if (number < 0)
@@ -619,13 +755,23 @@ static int node_open(struct inode *inode, struct file *file)
 		hosted_host->device_close(number);
 		return -ENOMEM;
 	}
-	object->fenced_count = hosted_host->device_fenced(number, object->fenced, FENCED);
 	file->private_data = object;
 	return 0;
 }
 
+static int node_open(struct inode *inode, struct file *file)
+{
+	int error = hosted_device_open(file, iminor(inode));
+	struct hosted_object *object = file->private_data;
+
+	if (!error)
+		object->fenced_count = hosted_host->device_fenced(object->object, object->fenced,
+								  FENCED);
+	return error;
+}
+
 /* The node closes: the eventfds its sync objects would have signalled go with them. */
-static int node_release(struct inode *inode, struct file *file)
+int hosted_device_release(struct inode *inode, struct file *file)
 {
 	struct hosted_object *node = file->private_data, *signal, *next;
 
@@ -646,23 +792,35 @@ static const struct file_operations node_fops = {
 	.open		= node_open,
 	.read		= node_read,
 	.unlocked_ioctl	= node_ioctl,
-	.poll		= object_poll,
-	.mmap		= object_mmap,
+	.poll		= hosted_device_poll,
+	.mmap		= hosted_device_mmap,
 	.llseek		= noop_llseek,
-	.release	= node_release,
+	.release	= hosted_device_release,
 };
 
 /* Each node at dri/<name>, which any program may open, as the host's own. */
-static char *node_name(const struct device *dev, umode_t *mode)
+static char *node_name(const struct device *dev, umode_t *mode, kuid_t *uid, kgid_t *gid)
 {
 	if (mode)
 		*mode = 0666;
 	return kasprintf(GFP_KERNEL, "dri/%s", dev_name(dev));
 }
 
+static void node_free(struct device *dev)
+{
+	kfree(dev);
+}
+
+/* Of the name the DRM core's own nodes have, which a uevent says. */
+static const struct device_type node_type = {
+	.name		= "drm_minor",
+	.devnode	= node_name,
+	.release	= node_free,
+};
+
+/* The nodes' class where no DRM core has made it. */
 static const struct class node_class = {
 	.name		= "drm",
-	.devnode	= node_name,
 };
 
 /*
@@ -942,31 +1100,113 @@ static struct device *node_parent(unsigned long minor)
 	return parent;
 }
 
-static struct cdev node_cdev;
+/* The minor numbers of the host's nodes, each kept from the cards of this kernel's own. */
+static unsigned long node_minors[NODES] __initdata;
+static unsigned int node_count __initdata;
 
-static int __init device_init(void)
+/*
+ * Keeps a number from the DRM core, which then gives it to no card, now or later. The table is there
+ * before the core starts, and the core makes no card before it did.
+ */
+static int __init number_keep(unsigned long minor)
+{
+#ifdef CONFIG_DRM
+	return xa_insert(&drm_minors_xa, minor, NULL, GFP_KERNEL);
+#else
+	return 0;
+#endif
+}
+
+/* Before any card: the DRM core and its drivers start as devices do (device_initcall). */
+static int __init numbers_init(void)
 {
 	unsigned long minors[NODES], count, i;
-	int error;
 
 	count = min_t(unsigned long, hosted_host->device_find(minors, NODES), NODES);
-	if (!count)
-		return 0;
-	error = register_chrdev_region(MKDEV(NODE_MAJOR, 0), 256, "drm");
-	if (error)
-		return error;
-	cdev_init(&node_cdev, &node_fops);
-	error = cdev_add(&node_cdev, MKDEV(NODE_MAJOR, 0), 256);
-	if (!error)
-		error = class_register(&node_class);
-	if (error) {
-		unregister_chrdev_region(MKDEV(NODE_MAJOR, 0), 256);
-		return error;
+	for (i = 0; i < count; i++) {
+		int error = minors[i] > MINORMASK ? -EINVAL : number_keep(minors[i]);
+
+		if (error)
+			pr_err("hosted: the host's render node %lu is not shown: %d\n", minors[i], error);
+		else
+			node_minors[node_count++] = minors[i];
 	}
-	for (i = 0; i < count; i++)
-		if (minors[i] < 256)
-			device_create(&node_class, node_parent(minors[i]),
-				      MKDEV(NODE_MAJOR, minors[i]), NULL, "renderD%lu", minors[i]);
 	return 0;
 }
-device_initcall(device_init);
+arch_initcall(numbers_init);
+
+/* The class "drm": the DRM core's, or this file's where there is none. */
+static const struct class * __init nodes_class(void)
+{
+	int error;
+
+#ifdef CONFIG_DRM
+	if (!IS_ERR_OR_NULL(drm_class))
+		return drm_class;
+#endif
+	error = class_register(&node_class);
+	return error ? ERR_PTR(error) : &node_class;
+}
+
+static int __init node_add(const struct class *class, unsigned long minor)
+{
+	dev_t number = MKDEV(NODE_MAJOR, minor);
+	struct device *dev;
+	struct cdev *cdev;
+	int error;
+
+	cdev = cdev_alloc();
+	if (!cdev)
+		return -ENOMEM;
+	cdev->owner = THIS_MODULE;
+	cdev->ops = &node_fops;
+	/*
+	 * The one number alone. An open goes to the narrowest range that has its number, so it comes
+	 * here and not to the DRM core, whose range is the whole major, whichever was added first.
+	 */
+	error = cdev_add(cdev, number, 1);
+	if (error) {
+		kobject_put(&cdev->kobj);
+		return error;
+	}
+	dev = kzalloc(sizeof(*dev), GFP_KERNEL);
+	if (!dev) {
+		cdev_del(cdev);
+		return -ENOMEM;
+	}
+	device_initialize(dev);
+	dev->devt = number;
+	dev->class = class;
+	dev->type = &node_type;
+	dev->parent = node_parent(minor);
+	error = dev_set_name(dev, "renderD%lu", minor);
+	if (!error)
+		error = device_add(dev);
+	if (error) {
+		put_device(dev);
+		cdev_del(cdev);
+	}
+	return error;
+}
+
+/* After the DRM core, which makes the class as it starts. */
+static int __init device_init(void)
+{
+	const struct class *class;
+	unsigned int i;
+
+	if (!node_count)
+		return 0;
+	class = nodes_class();
+	if (IS_ERR(class))
+		return PTR_ERR(class);
+	for (i = 0; i < node_count; i++) {
+		int error = node_add(class, node_minors[i]);
+
+		if (error)
+			pr_err("hosted: the host's render node %lu is not shown: %d\n", node_minors[i],
+			       error);
+	}
+	return 0;
+}
+device_initcall_sync(device_init);

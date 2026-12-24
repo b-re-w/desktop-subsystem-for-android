@@ -1,9 +1,9 @@
 """Tests for the framework patch that keeps a window's accessibility ID while it lives.
 
 A node's lasting ID is the window's accessibility ID with the view's, and the agent's
-accessibility service is on only while a host client reads an app. 0034 (services.jar) makes
+accessibility service is on only while a host client reads an app. 0035 (services.jar) makes
 AccessibilityWindowManager give a window that registers again the ID it had, held by the
-window's token and gone with it. Whether the patch applies to the pinned source, after 0033, is
+window's token and gone with it. Whether the patch applies to the pinned source, after 0034, is
 checked by .github/scripts/framework/check-patches.sh in the framework build; these tests check
 what it changes, in both Android versions."""
 
@@ -19,7 +19,7 @@ MANAGER = ("services/accessibility/java/com/android/server/accessibility/"
 
 
 def patch(android):
-    found = list((BASE / android).glob("0034-*.patch"))
+    found = list((BASE / android).glob("0035-*.patch"))
     assert len(found) == 1, android
     return found[0].read_text(encoding="utf-8").replace("\r\n", "\n")
 

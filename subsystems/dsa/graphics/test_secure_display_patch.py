@@ -1,4 +1,4 @@
-"""Tests for host patch 0059: a task window's display ID for frames without a secure layer.
+"""Tests for host patch 0062: a task window's display ID for frames without a secure layer.
 
 The hwcomposer posts a frame known to hold no secure layer to the task's display with 64 added
 (dsx/hal/graphics/include/dsx_display_id.h), so the renderer must make displays up to 127."""
@@ -10,7 +10,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 RENDERER = ROOT / "dsx/hal/graphics/renderer"
-PATCH = next((ROOT / "patches" / "gfxstream").glob("0059-*.patch"))
+PATCH = next((ROOT / "patches" / "gfxstream").glob("0062-*.patch"))
 
 
 def read(path):
@@ -45,10 +45,10 @@ class SecureDisplayPatchTests(unittest.TestCase):
         self.assertLess(present.index("if (display.shown_as != frame.shown_as)"),
                         present.index("Slot& slot = display.slots[index];"))
 
-    def test_fr45_the_fetch_applies_0059_after_0058(self):
-        self.assertIn(" 0058 0059;", read(RENDERER / "fetch.sh"))
+    def test_fr45_the_fetch_applies_0062_after_0061(self):
+        self.assertIn(" 0061 0062;", read(RENDERER / "fetch.sh"))
         fetch = read(RENDERER / "fetch.ps1")
-        self.assertLess(fetch.index('"0058-*.patch"'), fetch.index('"0059-*.patch"'))
+        self.assertLess(fetch.index('"0061-*.patch"'), fetch.index('"0062-*.patch"'))
 
 
 if __name__ == "__main__":

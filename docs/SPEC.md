@@ -782,6 +782,7 @@ WSA처럼 안드로이드 앱이 인터넷과 로컬 네트워크를 쓸 수 있
 - 게스트에는 외부로 나가는 다른 출구가 없다. 출구가 남으면 필터는 그것을 우회로로 보기 때문이다.
 - 로컬 네트워크: 앱이 LAN의 주소로 여는 연결도 같은 길로 나가므로 LAN 기기(NAS, 프린터, 공유기)에 닿는다. 기기 찾기를 위한 멀티캐스트와 브로드캐스트(mDNS, SSDP)는 앱이 보낸 것을 호스트가 LAN으로 내보내고, 받은 응답을 그 앱에 돌려준다.
 - 들어오는 연결: 앱이 소켓을 열어 들으면 그 앱의 호스트 프로세스가 같은 포트를 연다. LAN의 다른 기기와 호스트의 프로그램이 이 길로 안드로이드 앱(LocalSend, KDE Connect 같은 것)에 닿는다. 호스트 방화벽은 그 앱의 호스트 프로세스로 이 연결을 허용하거나 막는다. adb(FR-20)는 이 길을 쓰지 않고 지금처럼 loopback에만 연다.
+- Windows 방화벽: 설치할 때 게스트 프로세스의 프로그램에 들어오는 연결 규칙을 만들어, 개인 네트워크에서 오는 연결은 허용하고 공용 네트워크에서 오는 연결은 막는다(D41). 앱이 연결을 받으려 할 때 방화벽 창이 뜨지 않는다. 사용자가 바꾼 규칙은 업데이트해도 그대로 두고, DSA를 지우면 규칙도 지운다.
 - 연결 종류: 안드로이드에 보이는 연결은 호스트의 실제 연결을 그대로 따른다. 호스트가 와이파이면 와이파이(호스트의 SSID와 신호 세기), 유선이면 이더넷으로 보이고, 요금제 연결 여부도 호스트를 따른다. 앱이 `ConnectivityManager`로 연결 상태와 바뀜을 받는다.
 - 호스트가 네트워크를 잃거나 바꾸면(와이파이 변경, VPN 연결, 절전 해제) 안드로이드의 연결 상태가 따라 바뀌고, 앱은 다시 연결할 수 있다.
 - IPv6가 호스트에 있으면 앱도 IPv6로 나간다.
@@ -793,6 +794,7 @@ WSA처럼 안드로이드 앱이 인터넷과 로컬 네트워크를 쓸 수 있
 - 수용 기준: 커널 설정에 `virtio_net`, `hv_netvsc`가 없고 VPN 앱이 켜지 않은 동안 TUN 장치가 없어 네트워크 카드와 다른 출구가 없고, 앱의 TCP와 UDP 연결이 그 앱의 호스트 프로세스에서 나가며, 호스트 방화벽에서 그 프로그램을 막으면 그 앱만 연결되지 않는다. (`fr28_each_app_reaches_the_network_through_its_own_host_program`)
 - 수용 기준: `VpnService` 앱이 VPN을 켜면 맡은 앱의 패킷이 그 앱의 TUN 파일로 오고, 그 앱이 써 넣은 답이 맡은 앱에 닿는다. 맡은 앱의 통신은 호스트 소켓으로 나가지 않고, `protect()`한 소켓은 VPN 앱의 호스트 프로세스에서 나간다. VPN을 끄면 장치가 없어지고 앱은 다시 호스트 소켓으로 나간다. (`fr28_an_android_vpn_app_carries_the_apps_it_was_given`)
 - 수용 기준: 앱이 보낸 mDNS 질의가 호스트에서 LAN으로 나가고 응답이 그 앱에 돌아오며, 앱이 연 듣기 소켓에 LAN의 다른 기기가 연결된다. (`fr28_android_apps_find_and_serve_lan_devices_through_the_host`)
+- 수용 기준: 새로 설치한 Windows에서 앱이 듣기 소켓을 열어도 방화벽 창이 뜨지 않는다. 규칙은 개인 네트워크에서 허용, 공용 네트워크에서 차단이고, 사용자가 바꾼 규칙은 업데이트 뒤에도 남으며, DSA를 지우면 규칙이 남지 않는다. (`fr28_the_installer_sets_the_firewall_for_android_apps`)
 - 수용 기준: 호스트가 와이파이일 때 안드로이드가 와이파이와 같은 SSID를, 유선일 때 이더넷을 보이고, 호스트의 요금제 연결 표시를 따른다. (`fr28_android_shows_the_host_connection_type`)
 - 수용 기준: 호스트 해석기에만 있는 이름(가짜 해석기나 hosts 항목)을 안드로이드 앱이 같은 주소로 풀고, 호스트 해석기가 막은 이름은 안드로이드에서도 풀리지 않는다. (`fr28_android_resolves_names_through_the_host`)
 - 수용 기준: 호스트 저장소에 가짜 루트 인증서를 더하면 그 인증서로 서명한 서버에 안드로이드 앱이 HTTPS로 연결되고, 인증서를 빼거나 기능을 끄면 연결이 거부된다. 운영체제 기본 목록의 인증서는 가져오지 않는다. (`fr28_android_trusts_the_root_certificates_the_host_added`)
@@ -1243,11 +1245,11 @@ AI 에이전트가 Android 앱을 사람처럼 보고 다룰 수 있게 한다. 
 - 좌표는 스크린샷과 같은 좌표계를 쓴다. 에이전트가 본 그림의 좌표를 그대로 누를 수 있다.
 - Computer-use 도구가 실제 마우스·키보드로 앱 창을 다뤄도 지금처럼 동작한다. 앱 창은 Windows 창이고 입력은 이미 Android로 전달된다.
 - **DSA 로컬 API와 `dsa` 명령:** 태스크 목록, 앱 실행, 트리 읽기, 스크린샷, 탭, 끌기, 키, 텍스트, 접근성 동작. 모두 `--json`으로 결과를 준다.
-- **MCP 서버:** 같은 기능을 MCP 도구로 내놓아, AI 에이전트가 바로 쓸 수 있게 한다.
+- **MCP 서버:** 같은 기능을 MCP 도구로 내놓아, AI 에이전트가 바로 쓸 수 있게 한다. 쓸 앱은 연결할 때 앱별로 지정하고, 그 연결은 지정한 앱만 다룬다.
 - **기존 Mobile-use 도구와의 호환:** 많은 도구(Appium, uiautomator2 등)가 adb를 쓴다. DSA는 제어를 adb로 하지 않으므로(INTENT D3), adb 호환 다리는 선택 사항으로 둔다.
-- **안전:** 에이전트 접근은 소유자가 앱별로 허락한다. 허락 없는 앱의 트리와 스크린샷은 주지 않는다. 에이전트가 넣은 입력은 표시하고 기록한다. 소유자가 언제든 멈출 수 있어야 한다. `FLAG_SECURE` 화면은 찍지 않는다.
+- **허락 절차는 두지 않는다**(2026-12-23 소유자 결정). 앱별 허락의 저장, 본인 확인, 사용 표시와 기록, 멈추기 기능을 만들지 않는다. 연결을 끊으면 누르고 있던 손가락과 키를 놓는다. `FLAG_SECURE` 화면은 찍지 않는다.
 - 접근성 트리와 입력의 규칙은 코어에 두고, UIA 연결처럼 OS에 붙는 부분만 플랫폼마다 둔다(macOS는 AX).
-- 수용 기준: 최소화한 앱 창에서 CLI로 노드 트리를 받고 노드를 눌러 화면이 바뀌며, 그동안 소유자의 커서가 움직이지 않는다. 허락하지 않은 앱은 거부된다. (시험과 수동 확인)
+- 수용 기준: 최소화한 앱 창에서 CLI로 노드 트리를 받고 노드를 눌러 화면이 바뀌며, 그동안 소유자의 커서가 움직이지 않는다. MCP 연결은 지정하지 않은 앱을 다루지 않는다. (시험과 수동 확인)
 - 수용 기준: 다른 창에 가려진 앱의 스크린샷이 그 앱만 담고 크기 방식과 배율을 함께 주며, `FLAG_SECURE` 창은 검은 화면이다. 같은 노드의 id는 화면이 바뀌어도 같다. MCP 도구로 같은 동작이 된다. (시험)
 
 ### FR-46 터미널 통합 (`Draft`, 2026-12-13 소유자 결정)
@@ -1360,7 +1362,7 @@ Android의 샌드박스는 진짜 커널이 그대로 하고, Windows와의 경�
 - NTFS 검사가 FAT/exFAT 드라이브를 막는다.
 - 수용 기준: `portable.json`의 읽기와 쓰기, 상대 경로 해석, 계정 추가, 설치/업데이트/다시 가리키기 판단을 확인하는 테스트(`fr46_portable_*`)가 있고, 통과한다.
 - 수용 기준: `apps\`를 다시 쓰면 현재 계정의 앱 바로 가기만 현재 경로로 남고, 휴대용 모드의 창 관리자가 앱 설치와 제거 때 `apps\`의 바로 가기를 쓰고 지우는 테스트(`fr46_portable_apps_*`)가 있고, 통과한다.
-- 수용 기준: 다른 PC에서 이름으로 찾은 계정의 폴더와 SID가 바뀌고, `datas\<SID>\`, `configs\`, `images\`, `apps\`의 접근 목록이 위와 같으며, 키 백업이 복구 키로만 열리고 그 키로 루트 키가 복원되는 테스트(`fr46_portable_account_is_found_by_sid_then_by_name`, `fr46_portable_access_lists_name_the_account_and_let_vms_read_its_disk`, `fr46_portable_key_backup_opens_only_with_its_recovery_key`, `fr46_portable_android_does_not_start_until_the_keys_are_restored`, `fr46_portable_a_newer_dsa_is_downloaded_from_the_signed_program_list`)가 있고, 통과한다. 키 백업이 없는 계정이 다른 PC에서 실행되면 안드로이드가 시작되지 않고 이유가 보인다. (수동 확인)
+- 수용 기준: 다른 PC에서 이름으로 찾은 계정의 폴더와 SID가 바뀌고, `datas\<SID>\`, `configs\`, `images\`, `apps\`의 접근 목록이 위와 같으며, 키 백업이 복구 키로만 열리고 그 키로 루트 키가 복원되는 테스트(`fr46_portable_account_is_found_by_sid_then_by_name`, `fr53_portable_access_lists_name_the_account_and_no_one_else`, `fr46_portable_key_backup_opens_only_with_its_recovery_key`, `fr46_portable_android_does_not_start_until_the_keys_are_restored`, `fr46_portable_a_newer_dsa_is_downloaded_from_the_signed_program_list`)가 있고, 통과한다. 키 백업이 없는 계정이 다른 PC에서 실행되면 안드로이드가 시작되지 않고 이유가 보인다. (수동 확인)
 - 수용 기준: 릴리스가 `dsa-portable-<version>.zip`을 설치 파일 옆에 올린다. (릴리스 확인)
 - 수용 기준: DSA가 없는 PC의 NTFS USB 드라이브에서 `dsa-portable.exe`를 실행하면 DSA가 설치되고, 안드로이드 디스크가 `datas\<SID>\android.vhdx`에 생기며, 시작 메뉴에 앱 바로 가기가 생기지 않고 `apps\`에 생긴다. 그 드라이브를 다른 PC로 옮겨 실행하면 같은 앱과 데이터가 열린다(키 복원 뒤). (수동 확인)
 
@@ -1476,7 +1478,7 @@ hwcomposer는 SurfaceFlinger가 레이어마다 주는 바뀐 영역(`surfaceDam
 
 남은 측정: 커널 프로세스의 실제 크기(지금 VM 커널은 회수 불가 slab 77, 페이지 표 28, vmalloc 41 MiB), 호스트가 건드리지 않은 페이지를 내보내는 속도, 앱이 떠 있을 때의 값. 측정 순서는 PROJECT에 있다.
 
-- 수용 기준: 위 ART와 zygote 규칙이 이미지와 에이전트에 있다(`nfr1_art_keeps_less_free_heap_without_lowering_what_an_app_may_use`, `nfr1_zygote_does_not_preload_what_a_desktop_never_uses`, `nfr1_a_hidden_app_is_trimmed_then_compacted_once`, `nfr1_an_app_playing_audio_or_with_a_foreground_service_gets_only_ui_hidden`, `nfr1_a_covered_window_counts_as_hidden_but_does_not_let_the_guest_sleep`).
+- 수용 기준: 위 ART와 zygote 규칙이 이미지와 에이전트에 있다(`nfr1_art_keeps_less_free_heap_without_lowering_what_an_app_may_use`, `nfr1_zygote_does_not_preload_what_a_desktop_never_uses`, `nfr1_a_hidden_app_receives_ui_hidden_after_ten_seconds_and_background_after_two_minutes`, `nfr1_an_app_playing_audio_or_with_a_foreground_service_gets_only_ui_hidden`, `nfr1_a_covered_window_counts_as_hidden_but_does_not_let_the_guest_sleep`).
 - 수용 기준: 실제 PC에서 앱이 없을 때 DSA 전체의 실제 RAM이 100 MiB 미만이다. FLO를 연 상태의 값을 같은 방법으로 적는다. (수동 확인, 수치와 환경을 기록한다)
 
 ### NFR-2 메모리 반환 (`Draft`)
@@ -1723,7 +1725,7 @@ hwcomposer는 SurfaceFlinger가 레이어마다 주는 바뀐 영역(`surfaceDam
 | FR-25 | ARM 앱 번역 계층 플러그인 | `Agreed` | D32 |
 | FR-26 | 호스트 장치 | `Agreed` | D5 |
 | FR-27 | ARM64 Windows 호스트 | `Agreed` | D1, D13 |
-| FR-28 | 네트워크 | `Agreed` | D1, D5 |
+| FR-28 | 네트워크 | `Agreed` | D1, D5, D41 |
 | FR-29 | 파일 공유 | `Agreed` | D11 |
 | FR-30 | 시스템 설정 동기화와 입력 장치 | `Agreed` | D6 |
 | FR-31 | 데이터 초기화 | `Draft` | D11 |
@@ -1826,3 +1828,4 @@ hwcomposer는 SurfaceFlinger가 레이어마다 주는 바뀐 영역(`surfaceDam
 | D38 | FR-54 |
 | D39 | FR-55, FR-56 |
 | D40 | FR-50 |
+| D41 | FR-28 |

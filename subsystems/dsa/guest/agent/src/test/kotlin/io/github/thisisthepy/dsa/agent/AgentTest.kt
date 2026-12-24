@@ -17,6 +17,7 @@ import io.github.thisisthepy.dsa.control.v1.KeyEvent
 import io.github.thisisthepy.dsa.control.v1.LaunchApp
 import io.github.thisisthepy.dsa.control.v1.ResizeTask
 import io.github.thisisthepy.dsa.control.v1.SetTaskDensity
+import io.github.thisisthepy.dsa.control.v1.TaskUpdated
 import io.github.thisisthepy.dsa.agent.requests.ResizeOutcome
 import io.github.thisisthepy.dsa.control.v1.PointerAction
 import io.github.thisisthepy.dsa.control.v1.PointerEvent
@@ -76,6 +77,21 @@ class AgentTest {
 
         assertEquals(WINDOWING_MODE_FREEFORM, windowing.mode)
         assertEquals(listOf(1), taskUpdates().map { it.taskId })
+    }
+
+    @Test
+    fun fr3_an_agent_that_takes_over_ends_only_the_tasks_that_no_longer_run() {
+        // The daemon had not heard of the last agent's death, so it gives this one its tasks.
+        tasks.running = listOf(appTask(6))
+        started()
+        for (task in listOf(4, 6)) {
+            daemon.deliver(Envelope.newBuilder().setTaskUpdated(TaskUpdated.newBuilder().setTaskId(task)).build().toByteArray())
+        }
+        scheduler.runDue()
+
+        val ended = daemon.sentMessages().filter { it.hasTaskRemoved() }.map { it.taskRemoved.taskId }
+        assertEquals(listOf(4), ended)
+        assertEquals(listOf(6), taskUpdates().map { it.taskId })
     }
 
     @Test
@@ -142,6 +158,24 @@ class AgentTest {
         scheduler.advance(1000)
 
         assertEquals(listOf(1), taskUpdates(restarted).map { it.taskId })
+    }
+
+    @Test
+    fun nfr1_the_agent_lets_go_of_its_own_graphics_when_the_hosts_renderer_waits() {
+        val told = mutableListOf<Set<Int>>()
+        val memory = object : io.github.thisisthepy.dsa.agent.memory.AppMemoryPort {
+            override fun trim(packageName: String, level: io.github.thisisthepy.dsa.agent.memory.TrimLevel) = Unit
+            override fun releaseOwnGraphics(processIds: Set<Int>) {
+                told += processIds
+            }
+        }
+        locator.up = daemon
+        Agent(AGENT, tasks, actions, locator, windowing, injector, scheduler, log, appMemory = memory).start()
+        scheduler.runDue()
+        val waits = io.github.thisisthepy.dsa.control.v1.GraphicsWaits.newBuilder().addProcessIds(40).addProcessIds(41)
+        daemon.deliver(Envelope.newBuilder().setGraphicsWaits(waits).build().toByteArray())
+        scheduler.runDue()
+        assertEquals(listOf(setOf(40, 41)), told)
     }
 
     private fun launcherApp(packageName: String) =

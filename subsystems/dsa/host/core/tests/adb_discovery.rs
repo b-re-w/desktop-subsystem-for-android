@@ -499,3 +499,28 @@ fn nfr3_the_probe_port_is_one_a_starting_adb_server_connects_to() {
     assert!(emulator_scan_reaches(None, Some("70000"), 5557));
     assert!(emulator_scan_reaches(None, Some("many"), 5557));
 }
+
+#[test]
+fn nfr3_a_taken_probe_port_leaves_the_others_a_starting_adb_server_connects_to() {
+    use dsa_host_core::adb_discovery::{
+        emulator_scan_reaches, server_start_probe_ports, SERVER_START_PROBE_PORT,
+    };
+    let ports = server_start_probe_ports(None, None);
+    assert_eq!(ports[0], SERVER_START_PROBE_PORT);
+    assert_eq!(ports[1], 5559, "the next one when another program has it");
+    assert_eq!(ports[14], 5585);
+    assert_eq!(
+        ports[15], 5555,
+        "the port the first emulator uses comes last"
+    );
+    assert_eq!(ports.len(), 16);
+    assert!(ports.iter().all(|p| emulator_scan_reaches(None, None, *p)));
+    // A scan the user shortened, down to its first port, and one that is off.
+    assert_eq!(
+        server_start_probe_ports(None, Some("5560")),
+        [5557, 5559, 5555]
+    );
+    assert_eq!(server_start_probe_ports(None, Some("5555")), [5555]);
+    assert!(server_start_probe_ports(None, Some("5554")).is_empty());
+    assert!(server_start_probe_ports(Some("0"), None).is_empty());
+}

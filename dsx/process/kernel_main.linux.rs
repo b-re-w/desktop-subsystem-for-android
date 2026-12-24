@@ -8,18 +8,16 @@
 //! package name: `--app-audio` is the Unix socket of the host's service that says which app each
 //! output plays and takes the volumes the user sets, and `--app-programs` the icon theme folder
 //! the apps' icons are in. `--sensor-buffers` is the Unix socket of the host's service that lends
-//! the sensors' IIO buffers.
+//! the sensors' IIO buffers. `--listening-ports` is the Unix socket of the host's service that is
+//! told where the guest's programs listen for connections.
 //!
 //! Whoever measures the guest's memory sends this process `SIGUSR1`.
 
-use dsx_process::contain::Container;
-use dsx_process::devices::Names;
+use crate::contain::Container;
+use crate::devices::Names;
 use std::ffi::OsString;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::path::Path;
-
-/// The program of a guest process, beside this one.
-pub const GUEST_PROGRAM: &str = "dsx-process-host";
 
 /// The options that name what the devices show.
 pub const NAME_OPTIONS: &[&str] = &[
@@ -29,6 +27,8 @@ pub const NAME_OPTIONS: &[&str] = &[
     "--sound-identity",
     "--app-prefix",
     "--app-audio",
+    "--listening-ports",
+    "--kernel-memory",
     "--app-programs",
     "--sensor-buffers",
 ];
@@ -37,6 +37,7 @@ pub const NAME_OPTIONS: &[&str] = &[
 pub const NAME_USAGE: &str = "[--guest-name <name>] [--product-name <name>] \
                               [--sound-name <name>] [--sound-identity <id>] \
                               [--app-prefix <id>] [--app-audio <socket>] \
+                              [--listening-ports <socket>] [--kernel-memory <socket>] \
                               [--app-programs <folder>] [--sensor-buffers <socket>]";
 
 /// The signal that asks for the guest's memory.
@@ -47,9 +48,79 @@ pub fn child_answer(_given: &[OsString]) -> Option<String> {
     None
 }
 
-/// Keeps the signal that asks for the memory from every thread: it is read from a descriptor
+/// The bytes of a page of the guest's memory, which each change of a guest process's memory is
+/// made of.
+const GUEST_PAGE: i64 = dsx_memory::PAGE as i64;
+
+/// Why this host cannot run a guest's processes, as each is a process of the host itself: `page`
+/// is how many bytes a page of the host's memory has, `keys_off` whether a process's keys for
+/// signing pointers can be turned off, and `sealed` whether the host lets no program move the
+/// pages its kernel puts in it ([`sealed`]). `None` when it can.
+fn refused(page: i64, keys_off: bool, sealed: bool) -> Option<String> {
+    if page != GUEST_PAGE {
+        return Some(format!(
+            "this computer's kernel uses memory pages of {} KiB, and the guest's programs need \
+             pages of 4 KiB: start the computer with a kernel built for 4 KiB pages (on a \
+             Raspberry Pi 5, the line kernel=kernel8.img in config.txt does)",
+            page / 1024
+        ));
+    }
+    if !keys_off {
+        return Some(
+            "this computer's kernel does not let a program turn pointer authentication off, \
+             which the guest's processes need: Linux 5.13 or later does"
+                .to_owned(),
+        );
+    }
+    if sealed {
+        return Some(
+            "this computer's kernel seals the pages it puts in every program ([vdso] and \
+             [vvar]), and the guest's processes need their addresses: start the computer with a \
+             kernel built without CONFIG_MSEAL_SYSTEM_MAPPINGS"
+                .to_owned(),
+        );
+    }
+    None
+}
+
+/// Whether the host's kernel sealed the pages of its own that `maps`, a process's
+/// `/proc/<pid>/smaps`, shows. A guest's program may have anything at their addresses, and a
+/// sealed mapping can be neither moved nor replaced.
+fn sealed(maps: &str) -> bool {
+    let mut kernels = false;
+    for line in maps.lines() {
+        let mut words = line.split_ascii_whitespace();
+        let first = words.next().unwrap_or_default();
+        if !first.ends_with(':') {
+            // The line a mapping begins with ends with its name.
+            let name = words.last().unwrap_or_default();
+            kernels = name == "[vdso]" || name.starts_with("[vvar");
+        } else if kernels && first == "VmFlags:" && words.any(|flag| flag == "sl") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the keys for signing pointers can be turned off: an x86-64 processor has none.
+#[cfg(target_arch = "x86_64")]
+fn keys_off() -> bool {
+    true
+}
+#[cfg(target_arch = "aarch64")]
+use crate::keys::can_be_off as keys_off;
+
+/// Ends the process here, with the reason, on a host that cannot run a guest's processes, and
+/// keeps the signal that asks for the memory from every thread: it is read from a descriptor
 /// ([`tell_memory_when_asked`]), and each thread made after this keeps it blocked too.
 pub fn prepare() {
+    // SAFETY: a plain question.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    let maps = std::fs::read_to_string("/proc/self/smaps").unwrap_or_default();
+    if let Some(why) = refused(page, keys_off(), sealed(&maps)) {
+        eprintln!("{why}");
+        std::process::exit(crate::orders::code::NOT_RUN.into());
+    }
     // SAFETY: the set is this frame's, and only this thread's mask changes.
     unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
@@ -57,6 +128,16 @@ pub fn prepare() {
         libc::sigaddset(&mut set, ASKED);
         libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
     }
+}
+
+/// A connection to the host's service at `place`, in the protocol's frames.
+pub fn connect_service(place: &str) -> std::io::Result<Box<dyn dsx_transport::Connection>> {
+    crate::devices::connect_service(place)
+}
+
+/// The program of a guest process, whose threads alone are traced from outside the container.
+pub fn guests_run(program: &Path) {
+    crate::debug::guests_run(program);
 }
 
 /// The names before any option.
@@ -84,6 +165,8 @@ pub fn name_option(names: &mut Names, option: &str, value: OsString) -> Option<(
         "--sound-name" => names.sound = value,
         "--sound-identity" => names.sound_identity = value,
         "--app-prefix" => names.app_prefix = value,
+        "--listening-ports" => names.listening_ports = Some(value),
+        "--kernel-memory" => names.kernel_memory = Some(value),
         _ => names.app_audio = Some(value),
     }
     Some(())
@@ -104,6 +187,12 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
     if let Some(place) = &names.app_audio {
         given.extend(["--app-audio".to_owned(), place.clone()]);
     }
+    if let Some(place) = &names.listening_ports {
+        given.extend(["--listening-ports".to_owned(), place.clone()]);
+    }
+    if let Some(place) = &names.kernel_memory {
+        given.extend(["--kernel-memory".to_owned(), place.clone()]);
+    }
     for (option, path) in [
         ("--app-programs", &names.app_programs),
         ("--sensor-buffers", &names.sensor_buffers),
@@ -114,6 +203,13 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
     }
     given
 }
+
+/// Whether programs in the container see files of its own, so that each of the host's is shown
+/// there: a mount namespace.
+pub const OWN_FILES: bool = true;
+
+/// The folder of the container for the kernel's memory, where a device's driver uses it.
+pub const KERNEL_MEMORY: Option<&str> = Some(crate::contain::KERNEL_MEMORY);
 
 /// The folder the devices read in the container: the apps' icons. The services' sockets are
 /// the container's own to show ([`Container`]).
@@ -127,6 +223,16 @@ pub fn while_inside(
     run: impl FnOnce() -> std::io::Result<u32>,
 ) -> std::io::Result<u32> {
     run()
+}
+
+/// Lets the container's programs connect to the host's programs at `places`.
+pub fn let_connect(container: &Container, places: &[&str]) -> std::io::Result<()> {
+    (places.iter()).try_for_each(|place| container.admit_connecting(Path::new(place)))
+}
+
+/// The container has the host itself keep the guest from the host's own services.
+pub fn own_addresses() -> Option<dsx_kernel::guard::Ask> {
+    None
 }
 
 /// Calls `tell` whenever this process is sent `SIGUSR1`. The signal is read from a descriptor by
@@ -163,5 +269,46 @@ pub fn tell_memory_when_asked(tell: Box<dyn Fn() + Send>) {
         // It is heard for as long as the process lasts.
         Ok(hearing) => std::mem::forget(hearing),
         Err(why) => eprintln!("the memory of the guest cannot be asked for: {why}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fr49_a_host_that_cannot_run_a_guests_processes_is_refused_at_the_start_with_the_reason() {
+        assert_eq!(refused(4096, true, false), None);
+        for (page, shown) in [(16 << 10, "of 16 KiB"), (64 << 10, "of 64 KiB")] {
+            let why =
+                refused(page, true, false).expect("the guest's pages cannot be told apart there");
+            assert!(
+                why.contains(shown) && why.contains("kernel=kernel8.img"),
+                "{why}"
+            );
+        }
+        let why = refused(4096, false, false).expect("a fork could not go on there");
+        assert!(why.contains("5.13"), "{why}");
+        let why = refused(4096, true, true).expect("a program could not be placed there");
+        assert!(why.contains("CONFIG_MSEAL_SYSTEM_MAPPINGS"), "{why}");
+    }
+
+    #[test]
+    fn fr49_only_a_seal_on_the_hosts_own_pages_counts() {
+        let maps = |vvar: &str, heap: &str| {
+            format!(
+                "55d0c000-55d2d000 rw-p 00000000 00:00 0                  [heap]\n\
+                 Size:                132 kB\n\
+                 VmFlags: rd wr mr mw me ac{heap}\n\
+                 7ffc1000-7ffc5000 r--p 00000000 00:00 0                  [vvar]\n\
+                 VmFlags: rd mr pf io de dd{vvar}\n\
+                 7ffc7000-7ffc9000 r-xp 00000000 00:00 0                  [vdso]\n\
+                 VmFlags: rd ex mr mw me de\n"
+            )
+        };
+        assert!(!sealed(&maps("", "")));
+        assert!(sealed(&maps(" sl", "")));
+        // A program's own seal is its own matter.
+        assert!(!sealed(&maps("", " sl")));
     }
 }

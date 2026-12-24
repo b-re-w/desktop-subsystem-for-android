@@ -65,7 +65,12 @@ fn find(pipe: &mut (impl Read + Write)) -> Result<()> {
     }
     let mut head = vec![0; length];
     pipe.read_exact(&mut head)?;
-    let reached = dsx_proxy::reach_signed(&head, dsx_proxy::host::ways, &*host::signer());
+    let reached = dsx_proxy::reach_guarded(
+        &head,
+        dsx_proxy::host::ways,
+        &*host::signer(),
+        &host::refuses,
+    );
     let socket = reached.stream.as_ref().map_or(0, host::value);
     let told = u32::try_from(reached.told.len()).map_err(std::io::Error::other)?;
     pipe.write_all(

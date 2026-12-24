@@ -7,6 +7,7 @@
 // when the other side sets its bit.
 
 #include <sys/mman.h>
+#include <sys/resource.h>
 
 #include <atomic>
 #include <chrono>
@@ -73,16 +74,50 @@ TEST(pr4_the_other_side_sees_writes_through_the_shared_memory) {
     munmap(peer, 4096);
 }
 
-TEST(pr4_a_waiter_wakes_when_its_bit_is_set) {
+// How often the calling thread has gone to sleep by itself so far.
+static long sleeps() {
+    rusage used{};
+    getrusage(RUSAGE_THREAD, &used);
+    return used.ru_nvcsw;
+}
+
+TEST(nfr3_a_stream_with_no_command_sleeps_until_one_comes) {
     SharedQueue queue(4, 16, true);
-    std::atomic<uint32_t> got{0};
-    std::thread waiter([&] { got = queue.wait(kQueueNotEmpty, 2000LL * 1000 * 1000); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    std::atomic<bool> stop{false};
+    std::atomic<bool> got{false};
+    std::atomic<long> slept{0};
+    std::thread waiter([&] {
+        const long before = sleeps();
+        got = queue.waitToRead(4, stop);
+        slept = sleeps() - before;
+    });
+    // Long enough for a thread that looks again by itself to do it many times.
+    std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+    const uint32_t command = 7;
+    EXPECT_TRUE(queue.write(&command, sizeof(command)));
     queue.wake(kQueueNotEmpty);
     waiter.join();
-    EXPECT_EQ(got.load(), kQueueNotEmpty);
-    // A wait with nothing set times out.
-    EXPECT_EQ(queue.wait(kQueueNotFull, 1000 * 1000), 0u);
+    EXPECT_TRUE(got.load());
+    // Once for the command, with room for a stray wake.
+    EXPECT_TRUE(slept.load() <= 3);
+}
+
+TEST(pr4_a_waiter_sees_a_command_that_came_before_it_and_a_close) {
+    SharedQueue queue(4, 16, true);
+    std::atomic<bool> stop{false};
+    const uint32_t command = 7;
+    EXPECT_TRUE(queue.write(&command, sizeof(command)));
+    queue.wake(kQueueNotEmpty);
+    EXPECT_TRUE(queue.waitToRead(4, stop));
+    uint32_t read = 0;
+    EXPECT_EQ(queue.read(&read, sizeof(read)), sizeof(read));
+    std::atomic<bool> got{true};
+    std::thread waiter([&] { got = queue.waitToRead(4, stop); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    stop = true;
+    queue.wake(kQueueNotEmpty);
+    waiter.join();
+    EXPECT_TRUE(!got.load());
 }
 
 int main() { return dsa::test::runAll(); }

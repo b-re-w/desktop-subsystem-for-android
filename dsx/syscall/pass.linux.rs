@@ -4,19 +4,79 @@
 //! first instruction on: it lets the host's kernel carry out the calls the list sends there, and
 //! a call of the process's own host code, and has the host's kernel raise SIGSYS for every other
 //! call. A thread whose guest program adds a seccomp filter of its own, or that a debugger
-//! follows, gets one more ([`narrowing`]), which raises SIGSYS for the passed calls that must reach
-//! the guest's kernel on that thread after all. The host's kernel runs every filter a thread has,
+//! follows, or that is in a time namespace, gets one more ([`narrowing`]), which raises SIGSYS for
+//! the passed calls that must reach the guest's kernel on that thread after all. The host's kernel runs every filter a thread has,
 //! and SIGSYS wins over letting a call run.
 
 use super::{
-    arch_word, bpf, Instruction, List, Narrowed, Processor, Route, Test, NARROWED_WORDS,
-    VERDICT_ALLOW,
+    arch_word, bpf, first_argument, Instruction, List, Narrowed, Processor, Route, Test,
+    NARROWED_WORDS, VERDICT_ALLOW,
 };
 use std::io::{Error, Result};
 use std::ops::Range;
 
 /// The host's kernel raises SIGSYS on the thread, and the call does not run.
 const TRAP: u32 = 0x0003_0000;
+
+/// The word of a program's own memory that holds the answer for a call that does not pass, on the
+/// processors that need one worked out ([`answer`]).
+const ANSWER: u32 = 0;
+
+/// What a filter does first on `processor` so that [`trap`] can answer.
+///
+/// An ARM64 host's kernel looks at x0 as it goes to the handler of SIGSYS, and takes a low half
+/// that equals one of its own two results of a call to be made again for that result: it then
+/// writes -EINTR over the call's first argument (`kill` of the process group 514 is one). The
+/// answer of a filter reaches the handler with the signal, so the filter says there which of the
+/// two it was and what the argument's upper half held ([`first_argument::answer`]).
+fn answer(processor: Processor) -> &'static [Instruction] {
+    const LOAD: u16 = bpf::LD | bpf::W | bpf::ABS;
+    const IMMEDIATE: u16 = bpf::LD | bpf::IMM;
+    const EQUAL: u16 = bpf::JMP | bpf::JEQ | bpf::K;
+    const FIRST_LOW: u32 = 16;
+    const FIRST_HIGH: u32 = 20;
+    const ARM64: [Instruction; ANSWER_LEN] = [
+        Instruction::statement(LOAD, FIRST_LOW),
+        Instruction::jump(EQUAL, first_argument::TAKEN[0], 1, 0),
+        Instruction::jump(EQUAL, first_argument::TAKEN[1], 3, 10),
+        Instruction::statement(IMMEDIATE, TRAP | 1),
+        Instruction::statement(bpf::MISC | bpf::TAX, 0),
+        // On to the upper half, whatever the accumulator holds.
+        Instruction::jump(EQUAL, 0, 2, 2),
+        Instruction::statement(IMMEDIATE, TRAP | 2),
+        Instruction::statement(bpf::MISC | bpf::TAX, 0),
+        Instruction::statement(LOAD, FIRST_HIGH),
+        Instruction::statement(bpf::ALU | bpf::AND | bpf::K, first_argument::HIGH),
+        Instruction::statement(bpf::ALU | bpf::LSH | bpf::K, 1),
+        Instruction::statement(bpf::ALU | bpf::ADD | bpf::X, 0),
+        Instruction::jump(EQUAL, 0, 1, 1),
+        Instruction::statement(IMMEDIATE, TRAP),
+        Instruction::statement(bpf::ST, ANSWER),
+    ];
+    match processor {
+        Processor::X86_64 => &[],
+        Processor::Arm64 => &ARM64,
+    }
+}
+
+/// How many instructions [`answer`] has at most.
+const ANSWER_LEN: usize = 15;
+
+/// The end of a filter for a call that does not pass: SIGSYS, with what [`answer`] found.
+fn trap(processor: Processor) -> &'static [Instruction] {
+    const X86_64: [Instruction; 1] = [Instruction::statement(bpf::RET | bpf::K, TRAP)];
+    const ARM64: [Instruction; TRAP_LEN] = [
+        Instruction::statement(bpf::LD | bpf::MEM, ANSWER),
+        Instruction::statement(bpf::RET | bpf::A, 0),
+    ];
+    match processor {
+        Processor::X86_64 => &X86_64,
+        Processor::Arm64 => &ARM64,
+    }
+}
+
+/// How many instructions [`trap`] has at most.
+const TRAP_LEN: usize = 2;
 
 /// What `seccomp_data` holds, by its place.
 const NR: u32 = 0;
@@ -66,6 +126,12 @@ impl Writer {
 
     fn put(&mut self, instruction: Instruction) {
         self.ops.push(Op::Plain(instruction));
+    }
+
+    fn put_all(&mut self, instructions: &[Instruction]) {
+        for instruction in instructions {
+            self.put(*instruction);
+        }
     }
 
     fn load(&mut self, offset: u32) {
@@ -124,9 +190,61 @@ impl Writer {
     }
 }
 
-/// Lets a call made from the host process's own code through: from its pages, `host`. The filter
-/// sees the address after the call's instruction, which is in the pages or just past them.
-fn allow_host_code(writer: &mut Writer, host: &Range<u64>) {
+/// The host's kernel answers the call with EPERM, and it does not run.
+const REFUSED: u32 = 0x0005_0000 | libc::EPERM as u32;
+
+/// Refuses the calls that have a descriptor's other holders wait: those that take `O_NONBLOCK`
+/// off (`fcntl` with `F_SETFL`, and `ioctl` with `FIONBIO`, whose value a filter cannot see), and
+/// the one that has `close` wait for the other side (`setsockopt` with `SO_LINGER`).
+///
+/// A guest process makes the sockets of its connections and the kernel's process holds the same
+/// ones, with one set of flags for both. The kernel's process has them not wait, and connects,
+/// takes who came and closes them on the guest kernel's processors and on the thread that hears
+/// the host for every connection. The guest's code has no such call, but code that broke into
+/// the host process's own could make one there: a connection to an address nobody answers at
+/// would hold a processor of the guest's until the host's TCP gives up, also after the process
+/// is ended.
+fn refuse_waits(writer: &mut Writer, processor: Processor) {
+    let (fcntl, ioctl, setsockopt) = match processor {
+        Processor::X86_64 => (72, 16, 54),
+        Processor::Arm64 => (25, 29, 208),
+    };
+    let [of_fcntl, not_fcntl, flags, of_ioctl, not_ioctl, of_setsockopt, socket, refuse, on] =
+        std::array::from_fn(|_| writer.label());
+    writer.load(NR);
+    if processor == Processor::X86_64 {
+        // The same call under its number for x32.
+        writer.and(!X32);
+    }
+    writer.jump(bpf::JEQ, fcntl, of_fcntl, not_fcntl);
+    writer.here(of_fcntl);
+    writer.load(argument_low(1));
+    writer.jump(bpf::JEQ, libc::F_SETFL as u32, flags, on);
+    writer.here(flags);
+    writer.load(argument_low(2));
+    writer.jump(bpf::JSET, libc::O_NONBLOCK as u32, on, refuse);
+    writer.here(not_fcntl);
+    writer.jump(bpf::JEQ, ioctl, of_ioctl, not_ioctl);
+    writer.here(of_ioctl);
+    writer.load(argument_low(1));
+    writer.jump(bpf::JEQ, libc::FIONBIO as u32, refuse, on);
+    writer.here(not_ioctl);
+    writer.jump(bpf::JEQ, setsockopt, of_setsockopt, on);
+    writer.here(of_setsockopt);
+    writer.load(argument_low(1));
+    writer.jump(bpf::JEQ, libc::SOL_SOCKET as u32, socket, on);
+    writer.here(socket);
+    writer.load(argument_low(2));
+    writer.jump(bpf::JEQ, libc::SO_LINGER as u32, refuse, on);
+    writer.here(refuse);
+    writer.ret(REFUSED);
+    writer.here(on);
+}
+
+/// Lets a call made from the host process's own code through: from its pages, `host`, but for
+/// those of [`refuse_waits`]. The filter sees the address after the call's instruction, which is
+/// in the pages or just past them.
+fn allow_host_code(writer: &mut Writer, processor: Processor, host: &Range<u64>) {
     let allow = writer.label();
     let guest = writer.label();
     let below_end = writer.label();
@@ -134,6 +252,7 @@ fn allow_host_code(writer: &mut Writer, host: &Range<u64>) {
     writer.here(below_end);
     at_least(writer, host.end.saturating_add(1), guest, allow);
     writer.here(allow);
+    refuse_waits(writer, processor);
     writer.ret(VERDICT_ALLOW);
     writer.here(guest);
 }
@@ -207,20 +326,45 @@ fn test(writer: &mut Writer, test: &Test, pass: Label, fail: Label) {
     }
 }
 
+/// Ends with `answer` when one of the lists of tests `when` holds whole, and goes on after it when
+/// none does.
+fn when_holds(writer: &mut Writer, when: &[Vec<Test>], answer: &[Instruction]) {
+    for tests in when {
+        let holds = writer.label();
+        let alternative = writer.label();
+        for (index, one) in tests.iter().enumerate() {
+            let pass = if index + 1 == tests.len() {
+                holds
+            } else {
+                writer.label()
+            };
+            test(writer, one, pass, alternative);
+            if pass != holds {
+                writer.here(pass);
+            }
+        }
+        writer.here(holds);
+        writer.put_all(answer);
+        writer.here(alternative);
+    }
+}
+
 /// The first filter of every thread of a guest process on `processor`: the list's calls that the
-/// host's kernel carries out whatever their descriptors are, and every call made from the host
-/// process's own pages `host`, run; every other call raises SIGSYS.
+/// host's kernel carries out whatever their descriptors are, with none of the program's memory, and
+/// every call made from the host process's own pages `host`, run, but for those that would have
+/// the kernel's process wait on a descriptor both hold; every other call raises SIGSYS.
 pub fn filter(list: &List, processor: Processor, host: &Range<u64>) -> Result<Vec<Instruction>> {
     let mut writer = Writer::default();
     check_arch(&mut writer, processor);
-    allow_host_code(&mut writer, host);
+    allow_host_code(&mut writer, processor, host);
+    writer.put_all(answer(processor));
     writer.load(NR);
     if processor == Processor::X86_64 {
         let x32 = writer.label();
         let native = writer.label();
         writer.jump(bpf::JSET, X32, x32, native);
         writer.here(x32);
-        writer.ret(TRAP);
+        writer.put_all(trap(processor));
         writer.here(native);
     }
     for entry in list.entries() {
@@ -228,44 +372,43 @@ pub fn filter(list: &List, processor: Processor, host: &Range<u64>) -> Result<Ve
             // A call that passes by its descriptor is the host process's own code's to decide.
             continue;
         };
+        if entry.memory.iter().any(Vec::is_empty) {
+            // The host process's own code makes it each time.
+            continue;
+        }
         let body = writer.label();
         let next = writer.label();
         writer.jump(bpf::JEQ, number, body, next);
         writer.here(body);
+        // Those that use memory first: the host process's own code makes them.
+        when_holds(&mut writer, &entry.memory, trap(processor));
         if entry.when.is_empty() {
             writer.ret(VERDICT_ALLOW);
         } else {
-            for tests in &entry.when {
-                let allow = writer.label();
-                let alternative = writer.label();
-                for (index, one) in tests.iter().enumerate() {
-                    let pass = if index + 1 == tests.len() {
-                        allow
-                    } else {
-                        writer.label()
-                    };
-                    test(&mut writer, one, pass, alternative);
-                    if pass != allow {
-                        writer.here(pass);
-                    }
-                }
-                writer.here(allow);
-                writer.ret(VERDICT_ALLOW);
-                writer.here(alternative);
-            }
-            writer.ret(TRAP);
+            let allow = Instruction::statement(bpf::RET | bpf::K, VERDICT_ALLOW);
+            when_holds(&mut writer, &entry.when, &[allow]);
+            writer.put_all(trap(processor));
         }
         writer.here(next);
         // Every entry starts with the call's number in the accumulator: a body that loaded an
         // argument ended in a return.
     }
-    writer.ret(TRAP);
+    writer.put_all(trap(processor));
     writer.finish()
 }
 
-/// The most instructions a filter of [`narrowing`] has: the check of the host's code, the load
-/// of the call's number, two for each call it may name, and the last answer.
-pub const NARROWING_MOST: usize = 2 * AT_LEAST_MOST + 2 + 2 * NARROWED_CALLS + 1;
+/// The most instructions a filter of [`narrowing`] has: the check of the host's code, what works
+/// the answer out, the load of the call's number, a jump and the answer for each call it may
+/// name, the checks of those that name a time, and the last answer.
+pub const NARROWING_MOST: usize = 2 * AT_LEAST_MOST
+    + 2
+    + ANSWER_LEN
+    + (1 + TRAP_LEN) * NARROWED_CALLS
+    + MONOTONIC_MOST
+    + TRAP_LEN;
+
+/// Room for the checks of the calls that name a time on the monotonic clock.
+const MONOTONIC_MOST: usize = 64;
 
 /// The most instructions [`at_least`] writes.
 const AT_LEAST_MOST: usize = 5;
@@ -286,6 +429,12 @@ impl Fixed<'_> {
         self.len += 1;
     }
 
+    fn put_all(&mut self, instructions: &[Instruction]) {
+        for instruction in instructions {
+            self.put(*instruction);
+        }
+    }
+
     /// A conditional jump to the instructions at `yes` and `no`, which come after it.
     fn jump(&mut self, op: u16, k: u32, yes: usize, no: usize) {
         let next = self.len + 1;
@@ -296,6 +445,61 @@ impl Fixed<'_> {
             distance(yes),
             distance(no),
         ));
+    }
+
+    /// As the function [`test`] writes it: on to the instruction after it when `one` holds, to
+    /// the one at `fail` when not.
+    fn test(&mut self, one: &Test, fail: usize) {
+        let pass = self.len + test_len(one);
+        let load = |offset| Instruction::statement(bpf::LD | bpf::W | bpf::ABS, offset);
+        match one {
+            Test::In {
+                argument,
+                mask,
+                values,
+            } => {
+                self.put(load(argument_low(*argument)));
+                if *mask != u32::MAX {
+                    let and = bpf::ALU | bpf::AND | bpf::K;
+                    self.put(Instruction::statement(and, *mask));
+                }
+                for (index, value) in values.iter().enumerate() {
+                    let last = index + 1 == values.len();
+                    let no = if last { fail } else { self.len + 1 };
+                    self.jump(bpf::JEQ, *value, pass, no);
+                }
+            }
+            Test::Is { argument, value } => {
+                self.put(load(argument_low(*argument)));
+                self.jump(bpf::JEQ, *value as u32, self.len + 1, fail);
+                self.put(load(argument_high(*argument)));
+                self.jump(bpf::JEQ, (*value >> 32) as u32, pass, fail);
+            }
+            Test::IsNot { argument, value } => {
+                self.put(load(argument_low(*argument)));
+                self.jump(bpf::JEQ, *value as u32, self.len + 1, pass);
+                self.put(load(argument_high(*argument)));
+                self.jump(bpf::JEQ, (*value >> 32) as u32, fail, pass);
+            }
+        }
+    }
+
+    /// The call of number `number` raises SIGSYS when one of the lists of tests `when` holds
+    /// whole, and runs otherwise. The number is in the accumulator before, and still is for any
+    /// other call after.
+    fn trap_when(&mut self, number: u32, when: &[Vec<Test>], trap: &[Instruction]) {
+        let tests_len = |tests: &[Test]| tests.iter().map(test_len).sum::<usize>() + trap.len();
+        let len = when.iter().map(|tests| tests_len(tests)).sum::<usize>() + 1;
+        let body = self.len + 1;
+        self.jump(bpf::JEQ, number, body, body + len);
+        for tests in when {
+            let next = self.len + tests_len(tests);
+            for one in tests {
+                self.test(one, next);
+            }
+            self.put_all(trap);
+        }
+        self.put(Instruction::statement(bpf::RET | bpf::K, VERDICT_ALLOW));
     }
 
     /// As [`at_least`] writes it, with `yes` and `no` where the instructions it goes on to are.
@@ -315,6 +519,14 @@ impl Fixed<'_> {
     }
 }
 
+/// How many instructions [`Fixed::test`] writes for `one`.
+fn test_len(one: &Test) -> usize {
+    match one {
+        Test::In { mask, values, .. } => 1 + usize::from(*mask != u32::MAX) + values.len(),
+        Test::Is { .. } | Test::IsNot { .. } => 4,
+    }
+}
+
 /// How many instructions [`at_least`] writes for `value`.
 fn at_least_len(value: u64) -> usize {
     if value as u32 == 0 {
@@ -325,8 +537,9 @@ fn at_least_len(value: u64) -> usize {
 }
 
 /// The filter a thread gets on top of its first one when calls the list passes must reach the
-/// guest's kernel on that thread: those `narrowed` names raise SIGSYS, unless the host process's
-/// own code makes them. It is written into `into`, and is the start of it.
+/// guest's kernel on that thread: those `narrowed` names raise SIGSYS, and on a thread with a
+/// monotonic clock of its own ([`Narrowed::add_monotonic`]) those that name a time on it, unless
+/// the host process's own code makes them. It is written into `into`, and is the start of it.
 ///
 /// The trap writes it from its signal handler, so nothing here takes memory from the program's
 /// allocator.
@@ -346,15 +559,25 @@ pub fn narrowing<'a>(
     program.at_least(start, below_end, guest);
     program.at_least(end, guest, allow);
     program.put(Instruction::statement(bpf::RET | bpf::K, VERDICT_ALLOW));
+    program.put_all(answer(processor));
     program.put(Instruction::statement(bpf::LD | bpf::W | bpf::ABS, NR));
+    let trap = trap(processor);
     if narrowed.is_all() {
-        program.put(Instruction::statement(bpf::RET | bpf::K, TRAP));
+        program.put_all(trap);
     } else {
         // A list names each number once, and a narrowing no more than it has room for.
         for number in narrowed.of_list(list, processor).take(NARROWED_CALLS) {
-            let trap = program.len + 1;
-            program.jump(bpf::JEQ, number, trap, trap + 1);
-            program.put(Instruction::statement(bpf::RET | bpf::K, TRAP));
+            let here = program.len + 1;
+            program.jump(bpf::JEQ, number, here, here + trap.len());
+            program.put_all(trap);
+        }
+        for entry in (list.entries().iter()).filter(|_| narrowed.monotonic()) {
+            if let (Some(number), false) = (
+                entry.numbers[processor.column()],
+                entry.monotonic.is_empty(),
+            ) {
+                program.trap_when(number, &entry.monotonic, trap);
+            }
         }
         program.put(Instruction::statement(bpf::RET | bpf::K, VERDICT_ALLOW));
     }
@@ -449,20 +672,61 @@ mod tests {
     use super::*;
 
     /// What the filter answers a call `number` made with the address `ip` after its instruction,
-    /// arguments all 0: a plain run of the few instructions the filters here are made of.
+    /// arguments all 0.
     fn run(program: &[Instruction], processor: Processor, number: u32, ip: u64) -> u32 {
+        run_with(program, processor, number, ip, &[0; 6])
+    }
+
+    /// As [`run`], with the call's arguments: a plain run of the few instructions the filters
+    /// here are made of.
+    fn run_with(
+        program: &[Instruction],
+        processor: Processor,
+        number: u32,
+        ip: u64,
+        arguments: &[u64; 6],
+    ) -> u32 {
         let mut data = [0u32; 16];
+        for (index, argument) in arguments.iter().enumerate() {
+            data[(argument_low(index) / 4) as usize] = *argument as u32;
+            data[(argument_high(index) / 4) as usize] = (*argument >> 32) as u32;
+        }
         data[(NR / 4) as usize] = number;
         data[(ARCH / 4) as usize] = arch_word(processor);
         data[(IP_LOW / 4) as usize] = ip as u32;
         data[(IP_HIGH / 4) as usize] = (ip >> 32) as u32;
-        let (mut a, mut at) = (0u32, 0usize);
+        let (mut a, mut x, mut at) = (0u32, 0u32, 0usize);
+        let mut memory = [None; 16];
         loop {
             let instruction = program[at];
             at += 1;
             match instruction.code & 0x07 {
-                bpf::LD => a = data[(instruction.k / 4) as usize],
-                bpf::ALU => a &= instruction.k,
+                bpf::LD => {
+                    a = match instruction.code & 0xe0 {
+                        bpf::ABS => data[(instruction.k / 4) as usize],
+                        bpf::IMM => instruction.k,
+                        bpf::MEM => memory[instruction.k as usize].expect("written before"),
+                        other => panic!("no such load here: {other:#x}"),
+                    }
+                }
+                bpf::ST => memory[instruction.k as usize] = Some(a),
+                bpf::MISC => {
+                    assert_eq!(instruction.code & 0xf8, bpf::TAX);
+                    x = a;
+                }
+                bpf::ALU => {
+                    let with = if instruction.code & bpf::X != 0 {
+                        x
+                    } else {
+                        instruction.k
+                    };
+                    a = match instruction.code & 0xf0 {
+                        bpf::AND => a & with,
+                        bpf::ADD => a + with,
+                        bpf::LSH => a << with,
+                        other => panic!("no such sum here: {other:#x}"),
+                    };
+                }
                 bpf::JMP => {
                     let taken = match instruction.code & 0xf0 {
                         bpf::JEQ => a == instruction.k,
@@ -477,6 +741,7 @@ mod tests {
                         instruction.jf
                     });
                 }
+                bpf::RET if instruction.code & bpf::A != 0 => return a,
                 bpf::RET => return instruction.k,
                 other => panic!("no such instruction here: {other:#x}"),
             }
@@ -511,6 +776,86 @@ mod tests {
     }
 
     #[test]
+    fn nfr5_no_code_of_a_guest_process_has_the_kernel_wait_on_a_shared_descriptor() {
+        let host = 0x7f12_3456_7000..0x7f12_3466_7000;
+        let ip = host.start + 4;
+        let nonblock = libc::O_NONBLOCK as u64;
+        let (get, set) = (libc::F_GETFL as u64, libc::F_SETFL as u64);
+        let level = libc::SOL_SOCKET as u64;
+        // A word's upper half is not looked at by the host's kernel either.
+        let high = 1 << 32;
+        for processor in [Processor::X86_64, Processor::Arm64] {
+            let program = filter(&List::first(), processor, &host).unwrap();
+            let (fcntl, ioctl, setsockopt) = match processor {
+                Processor::X86_64 => (72, 16, 54),
+                Processor::Arm64 => (25, 29, 208),
+            };
+            for (number, second, third, answer) in [
+                (fcntl, set, 0, REFUSED),
+                (fcntl, set | high, 2, REFUSED),
+                (fcntl, set, 2 | nonblock, VERDICT_ALLOW),
+                (fcntl, get, 0, VERDICT_ALLOW),
+                (fcntl, libc::F_DUPFD_CLOEXEC as u64, 0, VERDICT_ALLOW),
+                (ioctl, libc::FIONBIO, 0x1000, REFUSED),
+                (ioctl, libc::FIONBIO | high, 0x1000, REFUSED),
+                (ioctl, libc::FIONREAD, 0x1000, VERDICT_ALLOW),
+                (setsockopt, level, libc::SO_LINGER as u64, REFUSED),
+                (setsockopt, level, libc::SO_KEEPALIVE as u64, VERDICT_ALLOW),
+                // Another level's option of the same number.
+                (setsockopt, 6, libc::SO_LINGER as u64, VERDICT_ALLOW),
+            ] {
+                let arguments = [3, second, third, 0, 0, 0];
+                let got = run_with(&program, processor, number, ip, &arguments);
+                assert_eq!(got, answer, "{processor:?}: call {number} {arguments:x?}");
+                if processor == Processor::X86_64 {
+                    let got = run_with(&program, processor, number | X32, ip, &arguments);
+                    assert_eq!(got, answer, "x32: call {number} {arguments:x?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fr49_an_arm64_filter_says_the_first_argument_the_hosts_kernel_writes_over() {
+        let host = 0x7f12_3456_7000..0x7f12_3466_7000;
+        let guest = 0x1000_0000;
+        let arm = Processor::Arm64;
+        let list = List::first();
+        let first = filter(&list, arm, &host).unwrap();
+        let mut room = [Instruction::statement(0, 0); NARROWING_MOST];
+        let all = Narrowed::from_words([0; NARROWED_WORDS], true);
+        let narrowed = narrowing(&list, arm, &host, &all, &mut room).to_vec();
+        let kill = 129;
+        let mapped = 0xffff_ffff_fdfe_u64;
+        for program in [&first[..], &narrowed[..]] {
+            for argument in [
+                0,
+                1,
+                -514i32 as u32 as u64,
+                -514i64 as u64,
+                -516i32 as u32 as u64,
+                -516i64 as u64,
+                0x7f_ffff_fdfe,
+                0xaaaa_ffff_fdfc,
+                mapped,
+                mapped - 2,
+            ] {
+                let answer = run_with(program, arm, kill, guest, &[argument, 0, 0, 0, 0, 0]);
+                assert_eq!(answer & 0xffff_0000, TRAP);
+                let seen = if first_argument::TAKEN.contains(&(argument as u32)) {
+                    // What the host's kernel leaves in x0.
+                    -4i64 as u64
+                } else {
+                    argument
+                };
+                let found = first_argument::of((answer & 0xffff) as u16, seen, |at| at == argument);
+                assert_eq!(found, argument, "{argument:#x}");
+            }
+            assert_eq!(run(program, arm, kill, host.start + 4), VERDICT_ALLOW);
+        }
+    }
+
+    #[test]
     fn fr49_host_pages_on_a_four_gib_line_are_found_as_well() {
         // Pages whose ends have 0 in their low word: the high word alone decides.
         let host = 0x7f00_0000_0000..0x7f01_0000_0000;
@@ -525,6 +870,78 @@ mod tests {
         );
         assert_eq!(run(&program, Processor::X86_64, 39, host.end + 2), TRAP);
         assert_eq!(run(&program, Processor::X86_64, 39, host.start - 2), TRAP);
+    }
+
+    #[test]
+    fn fr49_in_a_time_namespace_only_the_calls_that_name_a_time_trap() {
+        let host = 0x7f12_3456_7000..0x7f12_3466_7000;
+        let guest = 0x1000_0000;
+        let list = List::first();
+        let mut narrowed = Narrowed::NONE;
+        narrowed.add_monotonic();
+        // A pointer whose low word alone is 0 is one all the same.
+        let (time, high) = (0x7fff_1234_5678, 0x5_0000_0000);
+        for processor in [Processor::X86_64, Processor::Arm64] {
+            let (futex, gettime) = match processor {
+                Processor::X86_64 => (202, 228),
+                Processor::Arm64 => (98, 113),
+            };
+            let mut room = [Instruction::statement(0, 0); NARROWING_MOST];
+            let program = narrowing(&list, processor, &host, &narrowed, &mut room);
+            for (number, arguments, answer) in [
+                // FUTEX_WAIT_BITSET until a monotonic time, private or not.
+                (futex, [1, 9, 0, time, 0, 0], TRAP),
+                (futex, [1, 9 | 128, 0, high, 0, 0], TRAP),
+                // For ever, until a time of the wall clock, and for so long.
+                (futex, [1, 9, 0, 0, 0, 0], VERDICT_ALLOW),
+                (futex, [1, 9 | 256, 0, time, 0, 0], VERDICT_ALLOW),
+                (futex, [1, 0, 0, time, 0, 0], VERDICT_ALLOW),
+                // A wake, and a requeue, whose count is where a time would be.
+                (futex, [1, 1, 1, time, 0, 0], VERDICT_ALLOW),
+                (futex, [1, 4, 1, 1, 0, 0], VERDICT_ALLOW),
+                (gettime, [1, time, 0, 0, 0, 0], TRAP),
+                (gettime, [6, time, 0, 0, 0, 0], TRAP),
+                (gettime, [0, time, 0, 0, 0, 0], VERDICT_ALLOW),
+            ] {
+                let got = run_with(program, processor, number, guest, &arguments);
+                assert_eq!(got, answer, "{processor:?}: call {number} {arguments:?}");
+                let got = run_with(program, processor, number, host.start + 2, &arguments);
+                assert_eq!(got, VERDICT_ALLOW, "the host's own call {number}");
+            }
+        }
+    }
+
+    #[test]
+    fn fr49_a_passed_call_that_uses_memory_is_left_to_the_host_code() {
+        let host = 0x7f12_3456_7000..0x7f12_3466_7000;
+        let guest = 0x1000_0000;
+        let list = List::first();
+        for processor in [Processor::X86_64, Processor::Arm64] {
+            let (futex, gettime, getrandom, yields) = match processor {
+                Processor::X86_64 => (202, 228, 318, 24),
+                Processor::Arm64 => (98, 113, 278, 124),
+            };
+            let program = filter(&list, processor, &host).unwrap();
+            for (number, arguments, answer) in [
+                // Wakes and a move without a look at the word: only the queue.
+                (futex, [1, 1 | 128, 1, 0, 0, 0], VERDICT_ALLOW),
+                (futex, [1, 3 | 128, 1, 1, 0, 0], VERDICT_ALLOW),
+                (futex, [1, 10 | 128, 1, 0, 0, 1], VERDICT_ALLOW),
+                // The same of a futex the guest's kernel has.
+                (futex, [1, 1, 1, 0, 0, 0], TRAP),
+                // Waits, and the calls that read or change a word.
+                (futex, [1, 128, 0, 0, 0, 0], TRAP),
+                (futex, [1, 9 | 128 | 256, 0, 0, 0, 1], TRAP),
+                (futex, [1, 4 | 128, 1, 1, 0, 0], TRAP),
+                (futex, [1, 5 | 128, 1, 1, 0, 0], TRAP),
+                (gettime, [1, 2, 0, 0, 0, 0], TRAP),
+                (getrandom, [1, 2, 0, 0, 0, 0], TRAP),
+                (yields, [0; 6], VERDICT_ALLOW),
+            ] {
+                let got = run_with(&program, processor, number, guest, &arguments);
+                assert_eq!(got, answer, "{processor:?}: call {number} {arguments:?}");
+            }
+        }
     }
 
     #[test]
