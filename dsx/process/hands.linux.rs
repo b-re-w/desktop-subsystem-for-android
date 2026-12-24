@@ -27,7 +27,8 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::atomic::{fence, AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 
 /// The numbers the process has its own descriptors by, counted from the first that is its own
 /// ([`dsx_syscall::trap::own_descriptors`]).
@@ -424,7 +425,12 @@ pub(crate) struct Leader {
     own_from: u64,
     peer: Arc<Peer>,
     table: Mutex<Table>,
+    /// The bell rang since somebody last looked what became of a thread that is being made.
+    rang: AtomicBool,
 }
+
+/// What is told of a guest thread that was being made: its id, or why there is none.
+pub(crate) type Made = Box<dyn FnOnce(Result<u32>) + Send>;
 
 /// What is in the descriptor table of the guest's threads.
 #[derive(Default)]
@@ -433,14 +439,60 @@ struct Table {
     passed: BTreeMap<u64, u8>,
     /// Which of the lent numbers have a descriptor: bit n is the nth.
     lent: u64,
+    /// Who is told of the thread that is being made. Its answer is read before the next errand, so that
+    /// it is taken for no other's.
+    making: Option<Made>,
 }
 
 impl Leader {
+    /// The descriptor table, held. What became of a thread that was being made is known then.
+    fn table(&self) -> MutexGuard<'_, Table> {
+        let mut table = locked(&self.table);
+        self.settle(&mut table);
+        table
+    }
+
+    fn settle(&self, table: &mut Table) {
+        if let Some(made) = table.making.take() {
+            made(self.hand.errands.left().map(|id| id as u32));
+        }
+    }
+
+    /// Waits for what became of a thread that is being made.
+    pub(crate) fn made(&self) {
+        drop(self.table());
+    }
+
+    /// The process's bell rang: maybe a thread could not be made. It waits for nobody.
+    pub(crate) fn rung(&self) {
+        self.rang.store(true, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        self.look();
+    }
+
+    /// Looks what became of a thread that is being made, if the bell rang. Whoever has the table has
+    /// done so already, but for [`Leader::start`], which looks once it let go of it.
+    fn look(&self) {
+        while self.rang.load(Ordering::SeqCst) {
+            let mut table = match self.table.try_lock() {
+                Ok(table) => table,
+                Err(TryLockError::Poisoned(table)) => table.into_inner(),
+                Err(TryLockError::WouldBlock) => return,
+            };
+            self.rang.store(false, Ordering::SeqCst);
+            if table.making.is_some() && self.hand.errands.idle() {
+                self.settle(&mut table);
+            }
+            drop(table);
+            fence(Ordering::SeqCst);
+        }
+    }
+
     /// As [`Mapper::end`], and has a second process there that keeps the memory when this one is killed
     /// ([`Errands::part`]). It waits for nothing: the process's bell rings once [`Leader::parted`] knows.
     pub(crate) fn part(&self) {
         // Whoever has the table is not done with it yet.
-        let _table = locked(&self.table);
+        let _table = self.table();
         self.hand.errands.part(self.own_from - BELL_BELOW);
     }
 
@@ -494,7 +546,7 @@ impl Leader {
         if number >= self.guests_end() {
             return Err(failed(libc::EMFILE));
         }
-        let mut table = locked(&self.table);
+        let mut table = self.table();
         self.put(file, number)?;
         table.passed.insert(number, rights);
         Ok(())
@@ -503,7 +555,7 @@ impl Leader {
     /// Whether the guest's threads may have `rights` on the descriptor `number` from now on. One whose
     /// file is open for more is taken back first: their filter does not know the rights.
     pub(crate) fn keeps(&self, number: u64, rights: u8) -> Result<bool> {
-        let mut table = locked(&self.table);
+        let mut table = self.table();
         let Some(&open) = table.passed.get(&number) else {
             return Ok(false);
         };
@@ -517,7 +569,7 @@ impl Leader {
 
     /// Takes back what was passed as `number`, if it is there still.
     pub(crate) fn close(&self, number: u64) -> Result<()> {
-        let mut table = locked(&self.table);
+        let mut table = self.table();
         match table.passed.remove(&number) {
             Some(_) => self.take_back(number),
             None => Ok(()),
@@ -536,7 +588,7 @@ impl Leader {
     /// Lends the process `file` for a call that the kernel has one of its threads make, and returns
     /// the number it has there, until [`Leader::take_lent`].
     pub(crate) fn lend(&self, file: &File) -> Result<u64> {
-        let mut table = locked(&self.table);
+        let mut table = self.table();
         let free = u64::from(table.lent.trailing_ones());
         // The bell has the last.
         if free >= LENT - BELL_BELOW {
@@ -551,7 +603,7 @@ impl Leader {
     /// Closes `number`: a descriptor that was lent, or one that the host's kernel made for a guest
     /// thread's call.
     pub(crate) fn take_lent(&self, number: u64) -> Result<()> {
-        let mut table = locked(&self.table);
+        let mut table = self.table();
         if let Some(lent) = number.checked_sub(self.guests_end()) {
             if lent >= LENT - BELL_BELOW || table.lent & 1 << lent == 0 {
                 return Ok(());
@@ -574,7 +626,7 @@ impl Leader {
 
     /// Closes everything the guest's threads were given.
     pub(crate) fn renew(&self) -> Result<()> {
-        let mut table = locked(&self.table);
+        let mut table = self.table();
         *table = Table::default();
         let last = self.own_from - BELL_BELOW - 1;
         let every = [0, last, 0, 0, 0, 0];
@@ -582,11 +634,14 @@ impl Leader {
     }
 
     /// Maps a guest thread's run of the host's pages at `at`, the page of its channel, which is at byte
-    /// `channel` of the channels' file, and its stacks, and starts the thread there with its filters. It is one errand. Returns the thread's id.
-    pub(crate) fn start(&self, at: u64, channel: u64) -> Result<u32> {
+    /// `channel` of the channels' file, and its stacks, and starts the thread there with its filters. It is
+    /// one errand, which nobody waits for: `made` is told what became of it at once when it failed, and
+    /// else before the next errand or when somebody asks ([`Leader::made`]). An error here is that there
+    /// is nobody to make it; `made` is not told then.
+    pub(crate) fn start(&self, at: u64, channel: u64, made: Made) -> Result<()> {
         const BOTH: libc::c_int = libc::PROT_READ | libc::PROT_WRITE;
         const RUN: libc::c_int = libc::PROT_READ | libc::PROT_EXEC;
-        let _table = locked(&self.table);
+        let mut table = self.table();
         let map = |arguments| self.hand.errands.later(libc::SYS_mmap, arguments);
         let stacks = at + THREAD_SIGNAL_STACK;
         let memory = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
@@ -615,7 +670,13 @@ impl Leader {
             | libc::CLONE_SYSVSEM;
         let stack = at + THREAD_PAGES * PAGE;
         let clone = [flags as u64, stack, 0, 0, 0, 0];
-        Ok(self.hand.errands.call(libc::SYS_clone, clone)? as u32)
+        self.hand.errands.later(libc::SYS_clone, clone)?;
+        self.hand.errands.leave_quietly(self.own_from - BELL_BELOW);
+        table.making = Some(made);
+        drop(table);
+        fence(Ordering::SeqCst);
+        self.look();
+        Ok(())
     }
 }
 
@@ -646,6 +707,7 @@ impl LeaderToBe {
             own_from: self.own_from,
             peer,
             table: Mutex::default(),
+            rang: AtomicBool::new(false),
         }
     }
 }
@@ -674,7 +736,7 @@ mod tests {
     use crate::errands::{begin, hold_signals, map, turn_at, PAGES_LEN};
     use dsx_memory::calls::empty_file;
     use dsx_memory::{AddressSpace, Change, Room};
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::AtomicU32;
 
     const POOL_LEN: u64 = 64 * PAGE;
 
@@ -871,6 +933,67 @@ mod tests {
         };
         assert!(it.mapper.socket(kind).is_ok());
         it.end();
+    }
+
+    /// Nobody waits for a guest thread to be made. When it cannot be, the bell rings and that is told,
+    /// and no other errand's answer is taken for it.
+    #[test]
+    fn nfr5_a_guest_thread_that_cannot_be_made_is_told_of_and_waited_for_by_nobody() {
+        let own_from = 860;
+        let pages_at = room(PAGES_LEN as u64);
+        let filters = Filters {
+            maker: Vec::new(),
+            thread: Vec::new(),
+        };
+        let (leader, given) = LeaderToBe::new(own_from, pages_at, room(STACK), &filters).unwrap();
+        // SAFETY: plain values; the descriptors are this test's. The room is that thread's alone, and
+        // stays. Its table is a copy of this one's, and it has no file of channels.
+        let bell = unsafe {
+            let bell = libc::eventfd(0, libc::EFD_CLOEXEC);
+            let number = (own_from - BELL_BELOW) as RawFd;
+            assert!(libc::fcntl(number, libc::F_GETFD) < 0);
+            assert!(libc::dup3(bell, number, libc::O_CLOEXEC) >= 0);
+            map(&given.errands.pages, pages_at, none).unwrap();
+            let had = hold_signals();
+            begin(pages_at, given.errands.answers.as_raw_fd()).unwrap();
+            libc::pthread_sigmask(libc::SIG_SETMASK, &had, std::ptr::null_mut());
+            libc::close(number);
+            OwnedFd::from_raw_fd(bell)
+        };
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let leader = leader.of(Arc::new(Peer::of(&child).unwrap()));
+        let at = room(THREAD_PAGES * PAGE);
+        let fails = |looks: &dyn Fn()| {
+            let (tell, told) = std::sync::mpsc::channel();
+            let made: Made = Box::new(move |made| tell.send(made).unwrap());
+            leader.start(at, 0, made).unwrap();
+            looks();
+            let made = told.try_recv().expect("it is told of by then");
+            assert_eq!(made.unwrap_err().raw_os_error(), Some(libc::EBADF));
+        };
+        let rung = || {
+            let mut count = 0u64;
+            // SAFETY: eight bytes of this frame's; the call waits until the bell rings.
+            let read =
+                unsafe { libc::read(bell.as_raw_fd(), std::ptr::from_mut(&mut count).cast(), 8) };
+            assert_eq!(read, 8);
+        };
+        fails(&|| {
+            rung();
+            leader.rung();
+        });
+        // Whoever has another errand is told of its own.
+        fails(&|| leader.close(3).unwrap());
+        rung();
+        leader.rung();
+        fails(&|| leader.made());
+        let ended = leader.hand.errands.call(libc::SYS_exit, [0; 6]);
+        assert_eq!(ended.unwrap_err().kind(), ErrorKind::BrokenPipe);
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     /// Many pages are copied by few calls, whose result is looked at.

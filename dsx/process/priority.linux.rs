@@ -34,6 +34,9 @@ struct SchedAttr {
 }
 
 const UTIL_CLAMP_MAX: u64 = 0x40;
+/// A thread that this one makes begins with nothing of what puts this one before others
+/// (`SCHED_FLAG_RESET_ON_FORK`).
+const MAKES_USUAL: u64 = 0x01;
 /// All of a processor's speed, which is no bound.
 const WHOLE_SPEED: u32 = 1024;
 /// The speed that processors which save power reach by themselves.
@@ -55,13 +58,29 @@ pub(crate) fn give(pid: libc::pid_t, level: Level) -> Result<()> {
 /// Gives one thread of a process that the caller has not reaped `level`.
 pub(crate) fn give_thread(thread: libc::pid_t, level: Level) -> Result<()> {
     let (nice, speed) = wanted(level, least_nice());
-    thread_as(thread, nice, speed, USUAL)
+    thread_as(thread, nice, speed, USUAL, 0)
 }
 
 /// [`give_thread`] for one that works for the kernel's process, whose `level` it is.
 pub(crate) fn give_worker(thread: libc::pid_t, level: Level) -> Result<()> {
     let (nice, speed) = wanted(level, least_nice());
-    thread_as(thread, nice, speed, SHORT)
+    // The host lets nobody take that back who may not put a program before the others.
+    thread_as(thread, nice, speed, SHORT, MAKES_USUAL)
+}
+
+/// Has each thread that the calling one makes from now on begin without what that has before others, a
+/// short slice and a nice value below 0. The kernel's process gives it the level of its process later,
+/// once it knows of it.
+pub(crate) fn makes_usual_threads() -> Result<()> {
+    const RESET_ON_FORK: libc::c_int = 0x4000_0000;
+    // The rest of the thread's own stays.
+    let usual = libc::sched_param { sched_priority: 0 };
+    let how = libc::SCHED_OTHER | RESET_ON_FORK;
+    // SAFETY: the structure lives for the call, which is about the calling thread.
+    match unsafe { libc::syscall(libc::SYS_sched_setscheduler, 0, how, &usual) } {
+        0 => Ok(()),
+        _ => Err(Error::last_os_error()),
+    }
 }
 
 fn give_all(pid: libc::pid_t, level: Level, slice: u64) -> Result<()> {
@@ -80,7 +99,7 @@ fn give_all(pid: libc::pid_t, level: Level, slice: u64) -> Result<()> {
                 continue;
             }
             told.push(thread);
-            match thread_as(thread, nice, speed, slice) {
+            match thread_as(thread, nice, speed, slice, 0) {
                 // It ended meanwhile.
                 Err(why) if why.raw_os_error() == Some(libc::ESRCH) => {}
                 other => other?,
@@ -123,7 +142,13 @@ fn least_nice() -> i32 {
     }
 }
 
-fn thread_as(thread: libc::pid_t, nice: Option<i32>, speed: u32, slice: u64) -> Result<()> {
+fn thread_as(
+    thread: libc::pid_t,
+    nice: Option<i32>,
+    speed: u32,
+    slice: u64,
+    flags: u64,
+) -> Result<()> {
     // SAFETY: plain calls; `errno` is this thread's.
     let nice = match nice {
         Some(nice) => nice,
@@ -139,7 +164,7 @@ fn thread_as(thread: libc::pid_t, nice: Option<i32>, speed: u32, slice: u64) -> 
     let mut attributes = SchedAttr {
         size: size_of::<SchedAttr>() as u32,
         policy: libc::SCHED_OTHER as u32,
-        flags: UTIL_CLAMP_MAX,
+        flags: UTIL_CLAMP_MAX | flags,
         nice,
         priority: 0,
         runtime: slice,
@@ -157,7 +182,7 @@ fn thread_as(thread: libc::pid_t, nice: Option<i32>, speed: u32, slice: u64) -> 
         other => return other,
     }
     // A kernel built without uclamp, or before there was one, has the rest alone.
-    attributes.flags = 0;
+    attributes.flags = flags;
     attributes.size = std::mem::offset_of!(SchedAttr, util_min) as u32;
     set(thread, &attributes)
 }
@@ -199,30 +224,39 @@ mod tests {
         }
     }
 
+    /// A thread that works for the kernel makes one of the guest's, which has nothing of its maker's: also
+    /// before anybody gave it the level of its process.
     #[test]
     fn nfr1_a_thread_that_works_for_the_kernel_keeps_its_short_slice_and_a_guests_has_none() {
-        let mut child = std::process::Command::new("sleep")
-            .arg("60")
-            .spawn()
-            .unwrap();
-        let pid = child.id() as libc::pid_t;
-        let begun = slice(pid);
-        let worker = |level| {
-            give_worker(pid, level).unwrap();
-            slice(pid)
-        };
-        let short = [worker(Level::Usual), worker(Level::Low)];
-        give_thread(pid, Level::Low).unwrap();
-        let guests = slice(pid);
-        child.kill().unwrap();
-        child.wait().unwrap();
-        println!("a slice was {begun} ns, a worker's {short:?} ns, a guest thread's {guests} ns");
-        if short[0] == begun {
+        // SAFETY: plain calls about the calling thread.
+        let this = || unsafe { libc::syscall(libc::SYS_gettid) } as libc::pid_t;
+        // SAFETY: as above.
+        let nice = |thread| unsafe { libc::getpriority(libc::PRIO_PROCESS, thread as libc::id_t) };
+        let begun = (slice(this()), nice(this()));
+        let maker = std::thread::spawn(move || {
+            makes_usual_threads().unwrap();
+            let worker = |level| {
+                give_worker(this(), level).unwrap();
+                slice(this())
+            };
+            let short = [worker(Level::Usual), worker(Level::Raised)];
+            let made = std::thread::spawn(move || {
+                let begins = (slice(this()), nice(this()));
+                give_thread(this(), Level::Low).unwrap();
+                (begins, slice(this()))
+            });
+            let (begins, guests) = made.join().unwrap();
+            (short, begins, guests)
+        });
+        let (short, begins, guests) = maker.join().unwrap();
+        println!("a slice was {begun:?}, a worker's {short:?} ns, a guest thread's {begins:?}");
+        assert_eq!(begins, begun);
+        assert_eq!(guests, begun.0);
+        if short[0] == begun.0 {
             println!("this host's kernel has one length for all (before Linux 6.12)");
             return;
         }
         assert_eq!(short, [SHORT; 2]);
-        assert_eq!(guests, begun);
     }
 
     #[test]

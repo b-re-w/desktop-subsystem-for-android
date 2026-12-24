@@ -437,7 +437,7 @@ pub trait Process: Send + Sync + 'static {
 
     /// The host's pages of the thread on `thread` are at `address` ([`Spaces::place_thread_host`]).
     /// A thread that did not run yet starts then, and says [`Request::Start`].
-    fn place_thread_host(&self, _thread: &Channel, _address: u64) {}
+    fn place_thread_host(&self, _thread: &Arc<Channel>, _address: u64) {}
 
     /// As [`Spaces::pass_file`], for the thread on `thread`.
     fn pass_file(&self, _thread: &Channel, _fd: u64, _file: &std::fs::File, _rights: u8) -> i64 {
@@ -1342,7 +1342,8 @@ impl<H: Host> Guests<H> {
     ///
     /// On a host whose threads run free the kernel's processor waits for it awake for a moment and no
     /// longer: then the thread is away ([`Left::Away`]) until it says that it did, as when its code
-    /// runs, and only its own task waits for it.
+    /// runs, and only its own task waits for it. For one that begins it does not wait awake at all: the
+    /// host has yet to make it, which takes longer.
     fn tell(&self, thread: u64, known: &mut Thread<H::Process>) -> Option<Left> {
         loop {
             if known.telling.is_none() {
@@ -1350,9 +1351,13 @@ impl<H: Host> Guests<H> {
                 known.telling = Some(what);
                 known.channel.reply(reply);
             }
+            let asks = |known: &Thread<H::Process>| match known.telling {
+                Some(Telling::Start) => known.channel.asked(),
+                _ => known.channel.asks_soon(),
+            };
             let request = if !self.host.runs_free() {
                 known.channel.next()
-            } else if known.channel.asks_soon() {
+            } else if asks(known) {
                 known.asked()
             } else {
                 // Kept before its side is to ring, so its bell finds it.

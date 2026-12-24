@@ -166,7 +166,7 @@ pub struct Guest {
     /// The numbers the process has files by ([`Guest::give_file`]).
     file_numbers: Mutex<FileNumbers>,
     table: Table,
-    started: Mutex<Threads>,
+    started: Arc<Mutex<Threads>>,
     /// The channels of the process's threads, closed when it ends.
     channels: Arc<Mutex<Vec<Weak<Channel>>>>,
     /// The kernel lets go of the process: its end is no news.
@@ -272,11 +272,31 @@ impl Parting {
     }
 }
 
+/// What a thread is known by: where its channel is in this process.
+fn key(thread: &Channel) -> usize {
+    std::ptr::from_ref(thread) as usize
+}
+
+/// Whether the host's thread `id` is one of the process `pid` now.
+fn check_thread(pid: libc::pid_t, id: u32) -> Result<()> {
+    // SAFETY: plain values; no signal is sent.
+    checked(unsafe { libc::syscall(libc::SYS_tgkill, pid, id as libc::pid_t, 0) })?;
+    Ok(())
+}
+
+/// Gives the guest thread that is the host's `id` what `level` stands for. Without that it goes on as it
+/// is.
+fn give_level(id: u32, level: Level) {
+    if let Err(why) = crate::priority::give_thread(id as libc::pid_t, level) {
+        eprintln!("a thread of a guest process could not be made {level:?}: {why}");
+    }
+}
+
 /// The host threads of the guest's threads.
 #[derive(Default)]
 struct Threads {
-    /// Each by where its channel is in this process.
-    ids: BTreeMap<usize, u32>,
+    /// Each by where its channel is in this process, and `None` for one that is being made.
+    ids: BTreeMap<usize, Option<u32>>,
     /// What they have beside the host's other programs. The process's two others act for the
     /// kernel's process, and have what that has.
     level: Option<Level>,
@@ -636,11 +656,12 @@ impl Guest {
             asked: asked.clone(),
         });
         let (rung, its_memory) = (asked.clone(), memory.clone());
-        let parts = parting.clone();
+        let (parts, makes) = (parting.clone(), leader.clone());
         let bell = hear(bell, move |fd| {
             let mut count = 0u64;
             // SAFETY: eight bytes of this frame's, which an eventfd writes; it waits for nothing.
             unsafe { libc::read(fd, std::ptr::from_mut(&mut count).cast(), 8) };
+            makes.rung();
             if let Some(asked) = rung.get() {
                 asked();
             }
@@ -692,7 +713,7 @@ impl Guest {
             memory,
             file_numbers: Mutex::default(),
             table,
-            started: Mutex::default(),
+            started: Arc::default(),
             channels,
             let_go,
             parting,
@@ -764,16 +785,17 @@ impl Guest {
         Ok(channel)
     }
 
-    /// Starts the thread on `thread`, whose pages of the host's are at `address`.
-    pub fn place_thread_host(&self, thread: &Channel, address: u64) {
+    /// Starts the thread on `thread`, whose pages of the host's are at `address`. It does not wait until
+    /// that is there: the kernel hears the thread's first request, or that there is none.
+    pub fn place_thread_host(&self, thread: &Arc<Channel>, address: u64) {
         if let Err(error) = self.start_thread(thread, address) {
-            // The kernel waits for the thread's first request: it hears that there is none.
+            locked(&self.started).ids.remove(&key(thread));
             self.cannot("start a thread", &error);
             thread.close();
         }
     }
 
-    fn start_thread(&self, thread: &Channel, address: u64) -> Result<()> {
+    fn start_thread(&self, thread: &Arc<Channel>, address: u64) -> Result<()> {
         {
             let mut held = self.memory.hold();
             let space = &mut held.space;
@@ -781,26 +803,46 @@ impl Guest {
             space.make_way(address, THREAD_PAGES)?;
             space.keep(address, THREAD_PAGES * PAGE);
         }
-        let channel =
+        let place =
             (thread.place()).ok_or_else(|| Error::other("the channel is not the process's"))?;
-        let id = self.leader.start(address, channel)?;
-        self.check_thread(id)?;
-        let mut started = locked(&self.started);
-        started.ids.insert(std::ptr::from_ref(thread) as usize, id);
-        // It began with what the thread has that made it, one of those that act for the kernel.
-        if let Some(level) = started.level {
-            if let Err(why) = crate::priority::give_thread(id as libc::pid_t, level) {
-                eprintln!("a thread of a guest process could not be made {level:?}: {why}");
+        locked(&self.started).ids.insert(key(thread), None);
+        let (pid, started) = (self.pid, self.started.clone());
+        let (memory, thread) = (self.memory.clone(), thread.clone());
+        let made = move |id: Result<u32>| {
+            let mut started = locked(&started);
+            match id.and_then(|id| check_thread(pid, id).map(|()| id)) {
+                Ok(id) => {
+                    started.ids.insert(key(&thread), Some(id));
+                    // The host had it begin as any thread does, whatever the one has that made it
+                    // ([`crate::priority::makes_usual_threads`]).
+                    if let Some(level) = started.level {
+                        give_level(id, level);
+                    }
+                }
+                Err(error) => {
+                    started.ids.remove(&key(&thread));
+                    drop(started);
+                    // The kernel waits for the thread's first request: it hears that there is none.
+                    memory.cannot("start a thread", &error);
+                    thread.close();
+                }
             }
-        }
-        Ok(())
+        };
+        self.leader.start(address, place, Box::new(made))
+    }
+
+    /// The host's id of the thread on `thread`, which this waits for when the thread is being made.
+    fn id_of(&self, thread: &Channel) -> Option<u32> {
+        let known = || locked(&self.started).ids.get(&key(thread)).copied();
+        known()?.or_else(|| {
+            self.leader.made();
+            known().flatten()
+        })
     }
 
     /// Whether the host's thread `id` is one of the process's now.
     fn check_thread(&self, id: u32) -> Result<()> {
-        // SAFETY: plain values; no signal is sent.
-        checked(unsafe { libc::syscall(libc::SYS_tgkill, self.pid, id as libc::pid_t, 0) })?;
-        Ok(())
+        check_thread(self.pid, id)
     }
 
     fn cannot(&self, what: &str, error: &Error) {
@@ -960,12 +1002,7 @@ impl crate::guests::Process for Guest {
     }
 
     fn placed(&self, thread: &Channel, said: u32) -> u32 {
-        let thread = std::ptr::from_ref(thread) as usize;
-        locked(&self.started)
-            .ids
-            .get(&thread)
-            .copied()
-            .unwrap_or(said)
+        self.id_of(thread).unwrap_or(said)
     }
 
     fn frame(&self, thread: &Channel, pages: Range<u64>) -> Option<Frame> {
@@ -1012,7 +1049,8 @@ impl crate::guests::Process for Guest {
         self.answers.give_level(level);
         let mut started = locked(&self.started);
         started.level = Some(level);
-        for &id in started.ids.values() {
+        // One that is being made is given it once it is there.
+        for &id in started.ids.values().flatten() {
             // One that has ended has nothing to be given, and its number may be another's.
             if self.check_thread(id).is_ok() {
                 crate::priority::give_thread(id as libc::pid_t, level)?;
@@ -1092,7 +1130,7 @@ impl crate::guests::Process for Guest {
         let _ = locked(&self.child).kill();
     }
 
-    fn place_thread_host(&self, thread: &Channel, address: u64) {
+    fn place_thread_host(&self, thread: &Arc<Channel>, address: u64) {
         Guest::place_thread_host(self, thread, address)
     }
 
@@ -1168,7 +1206,9 @@ impl crate::guests::Process for Guest {
     }
 
     fn thread_ended(&self, thread: &Arc<Channel>, host_at: Option<u64>) {
-        (locked(&self.started).ids).remove(&(Arc::as_ptr(thread) as usize));
+        // It is told what became of a thread that is being made before it is forgotten.
+        self.id_of(thread);
+        locked(&self.started).ids.remove(&key(thread));
         if let Some(at) = host_at {
             self.memory.leaves(thread.clone(), at);
         }

@@ -793,6 +793,7 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
         libc::syscall(libc::SYS_set_tid_address, 0);
         libc::syscall(libc::SYS_set_robust_list, 0, 3 * size_of::<usize>());
     }
+    crate::priority::makes_usual_threads()?;
     // SAFETY: as above, and it comes back only when this thread took no filter.
     let refused =
         unsafe { errands::become_one(leader_at, (own_from + hands::LEADER_ANSWERS) as RawFd) };
