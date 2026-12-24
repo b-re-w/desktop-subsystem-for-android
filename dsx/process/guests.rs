@@ -3495,6 +3495,11 @@ mod tests {
             locked(&self.pieces).made(piece).is_some()
         }
 
+        // It is given pieces, so it does not have the whole pool, as a process has by itself.
+        fn holds_piece(&self, _pool: &Pool, piece: u64) -> bool {
+            self.has_any_piece(piece)
+        }
+
         fn given(&self) -> Vec<u64> {
             locked(&self.pieces).all()
         }

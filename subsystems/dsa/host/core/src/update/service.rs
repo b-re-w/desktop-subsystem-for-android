@@ -516,18 +516,26 @@ impl Boot for SessionBoot {
             }
             // What the guest cannot run without being missing says nothing about the image, so
             // the time on trial starts again once it is there.
-            // Nor does a start the host refused, which ends once the host has said why.
-            let not_the_image = || {
-                session.host_refused_start()
-                    || matches!(session.problem(), Some(BootProblem::Prerequisite(_)))
-            };
-            if not_the_image() {
+            if matches!(session.problem(), Some(BootProblem::Prerequisite(_))) {
                 deadline = Instant::now() + timeout;
             }
             let left = deadline
                 .saturating_duration_since(Instant::now())
                 .min(Duration::from_secs(1));
-            match events.recv_timeout(left) {
+            let event = match events.recv_timeout(left) {
+                // The time to boot is over, but a start that has already failed was never a
+                // boot: its stop says why, and whether the image is to blame.
+                Err(RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
+                    if session.start_failed() {
+                        events.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                    } else {
+                        // The stop is sent before the session says that the start is over.
+                        events.try_recv().map_err(|_| RecvTimeoutError::Timeout)
+                    }
+                }
+                event => event,
+            };
+            match event {
                 Ok(event) if event.state == SessionState::Active => return Ok(()),
                 Ok(event) if event.state == SessionState::Stalled => match session.problem() {
                     // Not the image's fault; the same when it moved on again in between.
@@ -542,7 +550,7 @@ impl Boot for SessionBoot {
                         .unwrap_or_else(|| "it stopped while starting".into()));
                 }
                 Ok(_) => {}
-                Err(RecvTimeoutError::Timeout) if Instant::now() < deadline || not_the_image() => {}
+                Err(RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
                 Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => {
                     return Err(format!(
                         "it did not finish booting within {} seconds",

@@ -87,6 +87,7 @@ use dsx_kernel::links::{Keeper, Program};
 use dsx_kernel::start::EVERY_DRIVE;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 /// What the kernel's program was started with.
 pub struct Command {
@@ -534,8 +535,13 @@ fn take_orders(guests: &crate::guests::Guests) {
     }
 }
 
-/// The whole life of the kernel's process that `program` names. Gives the code to end with.
-pub fn run(program: &Kernel<'_>) -> u32 {
+/// The whole life of the kernel's process that `program` names.
+pub fn run(program: &Kernel<'_>) -> ExitCode {
+    crate::ended::end(ended(program))
+}
+
+/// Runs what the arguments say, and gives the code to end with.
+fn ended(program: &Kernel<'_>) -> u32 {
     use crate::guests::Guests;
     use dsx_kernel::start::{host_refused, run_image, Connect, Ended, Options, StartError};
     use std::io::Write;
@@ -722,10 +728,10 @@ pub fn run(program: &Kernel<'_>) -> u32 {
         }
         Err(why) => {
             eprintln!("{why}");
-            match why {
-                StartError::Image(_) => code::UNUSABLE.into(),
-                _ => code::NOT_RUN.into(),
-            }
+            u32::from(match why {
+                StartError::Image(_) => code::UNUSABLE,
+                _ => code::NOT_RUN,
+            })
         }
     }
 }
@@ -733,9 +739,10 @@ pub fn run(program: &Kernel<'_>) -> u32 {
 /// What the program ends with when the kernel halted with `halted`; `host_refused` says that the
 /// host refused what this kernel panics without.
 fn halt_code(halted: u32, host_refused: bool) -> u32 {
-    match host_refused && halted == code::PANICKED.into() {
-        true => code::HOST_REFUSED.into(),
-        false => halted,
+    if host_refused && halted == code::PANICKED.into() {
+        code::HOST_REFUSED.into()
+    } else {
+        halted
     }
 }
 
@@ -752,10 +759,11 @@ mod tests {
 
     #[test]
     fn fr14_nfr5_a_kernel_the_host_had_no_memory_for_does_not_end_as_its_own_failure() {
-        let halt = |halted: u8, refused| halt_code(halted.into(), refused);
-        assert_eq!(halt(code::PANICKED, true), code::HOST_REFUSED.into());
-        assert_eq!(halt(code::PANICKED, false), code::PANICKED.into());
-        assert_eq!(halt(code::HALTED, true), code::HALTED.into());
+        let [halted, panicked, refused] =
+            [code::HALTED, code::PANICKED, code::HOST_REFUSED].map(u32::from);
+        assert_eq!(halt_code(panicked, true), refused);
+        assert_eq!(halt_code(panicked, false), panicked);
+        assert_eq!(halt_code(halted, true), halted);
         let of = |kind| {
             fault_code(&Fault {
                 kind,
