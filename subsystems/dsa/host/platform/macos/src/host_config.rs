@@ -290,14 +290,7 @@ impl HostConfigFile for MacHostConfig {
 }
 
 /// The programs of an Android whose kernel is a program of this Mac.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct KernelProcess {
-    /// `dsa-kernel`, with `dsa-process`, the program of each of Android's processes, beside it.
-    pub program: PathBuf,
-    /// The kernel it runs, which is this host's own build, never the image's.
-    pub kernel: PathBuf,
-}
+pub use dsa_host_core::host_config::InstalledKernel as KernelProcess;
 
 /// The ports of the guest the window manager (`dsa-wm`) serves: its graphics streams.
 pub const GRAPHICS_PORTS: [u32; 2] = [
