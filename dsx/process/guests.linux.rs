@@ -53,6 +53,10 @@ impl Host for ThisHost {
     // A process holds its own pages only where its guest maps them, or on its shelf.
     const OWN_UNPLACED: bool = false;
 
+    // What the kernel's process reads at a guest address where nothing is mapped is zeros, and no
+    // error: the address keeps an empty mapping.
+    const OWN_AT_GUEST: bool = true;
+
     // A process maps the whole pool, and its thread has its state in the frame of a signal.
     const STATE_IN_POOL: bool = true;
 
