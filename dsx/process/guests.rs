@@ -1689,6 +1689,8 @@ impl<H: Host> Guests<H> {
                 });
             }
         }
+        #[cfg(feature = "settle-dump")]
+        let _reached = (!coming.is_empty()).then(|| self.reached.brought());
         let asked: BTreeSet<u64> = coming.iter().map(|&(_, space)| space).collect();
         let gone: BTreeSet<u64> = (asked.into_iter())
             .filter(|&space| {

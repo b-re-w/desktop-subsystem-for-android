@@ -104,8 +104,12 @@ pub enum Work {
     SlowViews,
     SlowViewing,
     SlowViewCycles,
+    /// Their time while the process had no partition yet, which another thread of it makes as the
+    /// first pages are attached, and their time in a process that the host serves behind others.
+    SlowViewingUnmade,
+    SlowViewingLow,
 }
-const WORKS: usize = 36;
+const WORKS: usize = 38;
 
 #[repr(C)]
 struct Number {

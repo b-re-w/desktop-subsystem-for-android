@@ -116,8 +116,8 @@ pub struct Passed {
     took: Duration,
     calls: [Count; CALLS + STEPS],
     slow: Count,
-    /// The slow ones that made a view or let go of one, and their cycles on a processor.
-    slow_views: (Count, u64),
+    /// The slow ones that made a view or let go of one.
+    slow_views: SlowViews,
     named: u64,
     let_go: u64,
 }
@@ -171,9 +171,11 @@ impl Passed {
                 (Work::LetGo, self.let_go),
                 (Work::Slow, self.slow.0),
                 (Work::Slowly, ns(self.slow.1)),
-                (Work::SlowViews, self.slow_views.0 .0),
-                (Work::SlowViewing, ns(self.slow_views.0 .1)),
-                (Work::SlowViewCycles, self.slow_views.1),
+                (Work::SlowViews, self.slow_views.all.0),
+                (Work::SlowViewing, ns(self.slow_views.all.1)),
+                (Work::SlowViewCycles, self.slow_views.cycles),
+                (Work::SlowViewingUnmade, ns(self.slow_views.unmade)),
+                (Work::SlowViewingLow, ns(self.slow_views.low)),
             ] {
                 _channel.did(work, more);
             }
@@ -195,12 +197,23 @@ pub fn ran(_channel: &Channel, _thread: &Thread<'_>, _from: Option<Instant>) {
 /// A call in a pass that took longer waited for something: no such call has that much to do.
 const SLOW: Duration = Duration::from_micros(200);
 
+/// The slow calls that made a view of a file or let go of one, and what tells why.
+#[derive(Clone, Copy, Default)]
+struct SlowViews {
+    all: Count,
+    /// How many cycles the thread was on a processor for in them.
+    cycles: u64,
+    /// Their time while the process had no partition yet, and in a low process.
+    unmade: Duration,
+    low: Duration,
+}
+
 /// A compartment whose calls are counted, and what is asked of the host beside it.
 pub struct Timed<'a> {
     to: &'a Compartment,
     took: RefCell<[Count; CALLS + STEPS]>,
     slow: RefCell<Count>,
-    slow_views: RefCell<(Count, u64)>,
+    slow_views: RefCell<SlowViews>,
     /// The call that took longest, and how long.
     longest: Cell<(usize, Duration)>,
 }
@@ -250,17 +263,24 @@ impl<'a> Timed<'a> {
     }
 
     fn count<T>(&self, which: usize, call: impl FnOnce() -> T) -> T {
-        let on = (cfg!(feature = "settle-dump") && which >= VIEWS).then(cycles);
+        let on =
+            (cfg!(feature = "settle-dump") && which >= VIEWS).then(|| (self.to.rests(), cycles()));
         let from = clock();
         let answer = call();
         let one = Count(1, since(from));
         self.took.borrow_mut()[which].join(one);
         if one.1 >= SLOW {
             self.slow.borrow_mut().join(one);
-            if let Some(on) = on {
+            if let Some((unmade, on)) = on {
                 let mut views = self.slow_views.borrow_mut();
-                views.0.join(one);
-                views.1 += cycles().saturating_sub(on);
+                views.cycles += cycles().saturating_sub(on);
+                views.all.join(one);
+                if unmade {
+                    views.unmade += one.1;
+                }
+                if crate::priority::low() {
+                    views.low += one.1;
+                }
             }
         }
         if one.1 > self.longest.get().1 {
