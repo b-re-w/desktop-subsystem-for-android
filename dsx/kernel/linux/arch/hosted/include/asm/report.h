@@ -77,9 +77,12 @@ static inline bool hosted_report_now(void)
 
 /* For the test of mm/shortage.c: what the host's word asked for is done when this returns. */
 void hosted_shortage_test_wait(void);
-/* As that, of mm/let_go.c, and whether files go too. Returns whether they did before. */
-bool hosted_let_go_test_files(bool now);
+/* For the test of mm/let_go.c, while `on`: whether files go too. Returns whether they did before. */
+bool hosted_let_go_test(bool on, bool now);
+/* What the host's word or a disk at rest asked for is done when this returns. */
 void hosted_let_go_test_wait(void);
+/* As when a disk came to rest. */
+void hosted_let_go_test_rests(void);
 
 /*
  * For the test of mm/report.c, in a kernel with CONFIG_HOSTED_TEST_MEMORY: the first report of

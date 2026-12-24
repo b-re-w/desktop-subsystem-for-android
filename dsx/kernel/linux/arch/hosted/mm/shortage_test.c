@@ -7,10 +7,12 @@
  * second stay, a page that was changed stays, and the free memory goes back in the round that
  * follows at once.
  *
- * nfr2_a_guest_nobody_looks_at_drops_every_file_nothing_uses
+ * nfr2_a_guest_nobody_looks_at_drops_the_files_nothing_used_since
  *
  * Then the host says that nobody looks. A guest that keeps files keeps them. One that was started to
- * let go of them has none of these pages left, but the changed one and one that somebody holds.
+ * let go of them keeps those that were used since the last time, however often that is, and what was
+ * used by the last word goes when a disk comes to rest after it, once. The changed page stays, and
+ * so does one that somebody holds.
  */
 
 #include <linux/anon_inodes.h>
@@ -30,6 +32,8 @@
 #define PAGES	((unsigned long)(SZ_8M >> PAGE_SHIFT))
 /* The page that was changed: one of those read once. */
 #define CHANGED	(PAGES / 2)
+/* What a command reads of it: the first pages. */
+#define USED	(PAGES / 4)
 
 static const struct file_operations no_operations;
 
@@ -81,15 +85,87 @@ static unsigned long __init there(struct address_space *mapping, pgoff_t from, u
 	return found;
 }
 
+/* As when the host says that nobody looks: with interrupts off. How many pages are there then. */
+static unsigned long __init nobody_looks(struct address_space *mapping)
+{
+	local_irq_disable();
+	hosted_let_go_interrupt();
+	local_irq_enable();
+	hosted_let_go_test_wait();
+	return there(mapping, 0, 2 * PAGES);
+}
+
+static unsigned long __init disk_rests(struct address_space *mapping)
+{
+	hosted_let_go_test_rests();
+	hosted_let_go_test_wait();
+	return there(mapping, 0, 2 * PAGES);
+}
+
+static void __init use(struct address_space *mapping, unsigned long count)
+{
+	pgoff_t at;
+
+	for (at = 0; at < count; at++)
+		read_one(mapping, at);
+	for (at = 0; at < count; at++) {
+		struct folio *folio = filemap_get_folio(mapping, at);
+
+		if (IS_ERR(folio))
+			continue;
+		folio_mark_accessed(folio);
+		folio_put(folio);
+	}
+}
+
+static void __init let_go_test(struct address_space *mapping)
+{
+	unsigned long had, kept, first, again, rested, later, last, passes, told;
+	bool files = hosted_let_go_test(true, false), changed;
+	struct folio *held;
+
+	/* What a command reads: some pages that were there and some that were not. */
+	use(mapping, USED);
+	had = there(mapping, 0, 2 * PAGES);
+	kept = nobody_looks(mapping);
+
+	hosted_let_go_test(true, true);
+	hosted_report_round_now();
+	passes = hosted_small_passes();
+	nobody_looks(mapping);
+	first = there(mapping, 0, USED);
+	/* The same command again and again finds its pages, and nothing else is left. */
+	use(mapping, USED);
+	again = nobody_looks(mapping);
+	/* Then nobody does anything, and a disk comes to rest, for the first time and once more. */
+	use(mapping, USED / 2);
+	held = filemap_get_folio(mapping, USED - 1);
+	rested = disk_rests(mapping);
+	later = disk_rests(mapping);
+	last = nobody_looks(mapping);
+	changed = there(mapping, CHANGED, 1);
+	hosted_let_go_test(false, files);
+	hosted_report_round_now();
+	told = hosted_small_passes();
+	/* The changed page is among all but the first count. */
+	pr_info("hosted_let_go: %s: of %lu pages %lu stayed as the host said that nobody looks; where files go too, all %lu of %lu that were used stayed, %lu when they were used again, %lu once a disk rested with half used, %lu as it rested again, and %lu at the last word, the changed one %s (passes %lu, then %lu)\n",
+		!IS_ERR(held) && had > USED && kept == had && first == USED && again == USED + 1 &&
+				rested == USED / 2 + 2 && later == rested && last == 2 &&
+				changed && told > passes ?
+			"PASSED" : "FAILED",
+		had, kept, first, USED, again, rested, later, last, changed ? "too" : "not",
+		passes, told);
+	if (!IS_ERR(held))
+		folio_put(held);
+}
+
 static int __init shortage_test(void)
 {
-	unsigned long passes, once, again, had, changed, told, kept, left, read = 0;
+	unsigned long passes, once, again, had, changed, told, read = 0;
 	struct address_space *mapping;
-	struct folio *held;
 	struct inode *inode;
 	struct file *file;
 	pgoff_t at;
-	bool files;
 
 	file = anon_inode_create_getfile("hosted_shortage", &no_operations, NULL, O_RDWR, NULL);
 	if (IS_ERR(file))
@@ -129,38 +205,7 @@ static int __init shortage_test(void)
 			"PASSED" : "FAILED",
 		had, once, again, changed ? "too" : "not", passes, told);
 
-	files = hosted_let_go_test_files(false);
-	local_irq_disable();
-	hosted_let_go_interrupt();
-	local_irq_enable();
-	hosted_let_go_test_wait();
-	kept = there(mapping, 0, 2 * PAGES);
-	/* Whatever of the second half there is. */
-	held = NULL;
-	for (at = PAGES; at < 2 * PAGES; at++) {
-		held = filemap_get_folio(mapping, at);
-		if (!IS_ERR(held))
-			break;
-	}
-	hosted_let_go_test_files(true);
-	hosted_report_round_now();
-	passes = hosted_small_passes();
-	local_irq_disable();
-	hosted_let_go_interrupt();
-	local_irq_enable();
-	hosted_let_go_test_wait();
-	hosted_let_go_test_files(files);
-	left = there(mapping, 0, 2 * PAGES);
-	changed = there(mapping, CHANGED, 1);
-	hosted_report_round_now();
-	told = hosted_small_passes();
-	pr_info("hosted_let_go: %s: of %lu pages %lu stayed as the host said that nobody looks, and %lu where files go too, the changed one %s (passes %lu, then %lu)\n",
-		!IS_ERR_OR_NULL(held) && kept == once + again && left == 2 && changed &&
-				told > passes ?
-			"PASSED" : "FAILED",
-		once + again, kept, left, changed ? "too" : "not", passes, told);
-	if (!IS_ERR_OR_NULL(held))
-		folio_put(held);
+	let_go_test(mapping);
 	iput(inode);
 	return 0;
 }

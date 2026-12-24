@@ -194,4 +194,6 @@ LDFLAGS_vmlinux += --wrap=__isolate_free_page --wrap=__putback_isolated_page
 ifdef CONFIG_PM_WAKELOCKS
 LDFLAGS_vmlinux += --wrap=pm_wake_unlock
 endif
+# A disk that has nothing left to write came to rest (mm/let_go.c).
+LDFLAGS_vmlinux += --wrap=wb_workfn
 endif

@@ -1595,9 +1595,9 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
-          # A guest that was started to lets go of every file nothing uses once nobody looks.
+          # A guest that was started to lets go of the files nothing used since it last did.
           if ! grep -a "hosted_let_go: PASSED" "$RUNNER_TEMP/tests.txt"; then
-            echo "files stayed as nobody looked at the guest, or went from one that keeps them" >&2
+            echo "files that nothing uses stayed as nobody looked at the guest, or ones that are used went" >&2
             grep -a "hosted_let_go" "$RUNNER_TEMP/tests.txt" || true
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
