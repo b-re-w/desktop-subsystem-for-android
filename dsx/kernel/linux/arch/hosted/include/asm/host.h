@@ -63,8 +63,12 @@ struct hosted_left {
 #define HOSTED_WAIT_ASKED	1UL
 #define HOSTED_WAIT_HELD	2UL
 
-/* What space_wait waits for: the threads that pass_narrow took out of their code have left it. */
+/*
+ * What space_wait waits for: the threads that pass_narrow took out of their code have left it, or so few
+ * of those that were closed are still there that the process may have a new one.
+ */
 #define HOSTED_SPACE_OUT	0UL
+#define HOSTED_SPACE_LEFT	1UL
 
 /*
  * The calls on a passed descriptor that the host's kernel carries out (pass_file,

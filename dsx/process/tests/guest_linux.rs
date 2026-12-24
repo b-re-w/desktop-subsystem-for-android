@@ -1816,6 +1816,30 @@ fn fr49_a_filter_for_every_thread_holds_for_one_that_runs() {
     assert!(ended_well(&said), "its status says which step went wrong");
 }
 
+/// A program that makes more threads than the host lets leave at once, and waits for none of them: each
+/// ends at once. It ends with [`STATUS`].
+fn many_threads_program() -> Vec<u8> {
+    // CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD
+    const THREAD: u64 = 0x1_0f00;
+    let mut thread = Steps::default();
+    thread.call(libc::SYS_exit as u64, &[0]);
+    let mut made = Steps::default();
+    made.call(number::CLONE, &[THREAD, 0, 0, 0, 0]);
+    made.branch(0, true, &thread);
+    let mut steps = Steps::default();
+    steps.times(6000, &made);
+    steps.call(number::EXIT_GROUP, &[STATUS.into()]);
+    elf(&steps.0, 0)
+}
+
+/// More threads than leave at once is nothing that a process is ended for.
+#[test]
+#[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
+fn nfr5_a_process_that_makes_many_short_threads_goes_on() {
+    let said = run("guest-many-threads", &many_threads_program());
+    assert!(ended_well(&said), "it did not come to its end");
+}
+
 /// A program that does each of [`TIMED`] as often as `counts` says, says a [`mark`] before each and
 /// after the last, and writes the time when each began and ended into the file `times` of the host's
 /// folder.

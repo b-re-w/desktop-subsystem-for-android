@@ -201,6 +201,8 @@ struct Manner {
     /// Whether the process was stopped for good, and stands since.
     halted: AtomicBool,
     stands: AtomicBool,
+    /// Whether too many threads of the process still leave.
+    crowded: AtomicBool,
     /// How often a thread was to leave its code.
     kicked: AtomicU64,
     /// What to call when a process asked or stands.
@@ -313,6 +315,10 @@ impl Process for FakeProcess {
 
     fn halt(&self) {
         self.manner.halted.store(true, Ordering::SeqCst);
+    }
+
+    fn crowded(&self) -> bool {
+        self.manner.crowded.load(Ordering::SeqCst)
     }
 
     fn halted(&self) -> bool {
@@ -855,4 +861,29 @@ fn nfr5_a_thread_that_stays_in_its_code_keeps_only_the_task_that_narrows_it() {
     assert_eq!((guests.woken(&mut tasks), tasks[0]), (1, TASK));
     assert!(!guests.wait_space_no_more(TASK));
     assert_eq!(waits(space, TASK), Waited::Asked);
+}
+
+/// Threads that were told to end stay: the task of a new one waits until enough have left, and the process
+/// is not ended for it.
+#[test]
+fn nfr5_a_new_thread_waits_until_enough_old_ones_have_left() {
+    const TASK: u64 = 5;
+    let manner = Arc::new(Manner::default());
+    manner.free.store(true, Ordering::SeqCst);
+    let (guests, made) = guest_on::<true>(&manner, &[16 * PAGE]);
+    let space = made[0].0;
+    guests.on_wake(Box::new(|| ()));
+    let waits = || guests.wait_space(space, Until::Left, TASK);
+    assert_eq!(waits(), Waited::Asked);
+    manner.crowded.store(true, Ordering::SeqCst);
+    assert_eq!(waits(), Waited::Kept);
+    let heard = || (manner.on_asked.lock().unwrap().as_ref()).expect("somebody hears")();
+    heard();
+    let mut tasks = [0; 2];
+    assert_eq!(guests.woken(&mut tasks), 0);
+    manner.crowded.store(false, Ordering::SeqCst);
+    heard();
+    assert_eq!((guests.woken(&mut tasks), tasks[0]), (1, TASK));
+    assert_eq!(waits(), Waited::Asked);
+    assert_eq!(manner.ended.load(Ordering::SeqCst), 0);
 }

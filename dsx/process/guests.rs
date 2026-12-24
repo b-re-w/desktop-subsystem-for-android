@@ -290,6 +290,12 @@ pub trait Process: Send + Sync + 'static {
         false
     }
 
+    /// Whether so many threads that were told to end are still there that the process is to get no new one.
+    /// The news that it may is what [`Host::on_asked`] gave.
+    fn crowded(&self) -> bool {
+        false
+    }
+
     /// Asks the thread that said `place` in its [`Request::Start`] to leave its code. Its
     /// request is the news that it did.
     fn stop(&self, place: u32);
@@ -891,6 +897,7 @@ impl<P: Process> AwaysHeld<P> {
         match until {
             Until::Out => !(self.threads.values())
                 .any(|away| away.taken && !away.asked && Arc::ptr_eq(&away.guest, guest)),
+            Until::Left => !guest.crowded(),
         }
     }
 

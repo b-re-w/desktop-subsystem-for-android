@@ -729,6 +729,8 @@ pub enum Left {
 pub enum Until {
     /// Each thread that [`Spaces::pass_narrow`] took out of its code for another one has left it.
     Out,
+    /// So few of its threads that were told to end are still there that it may have a new one.
+    Left,
 }
 
 /// What [`Spaces::wait`] says of a thread that is away.

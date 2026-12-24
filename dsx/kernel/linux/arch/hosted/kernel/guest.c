@@ -429,6 +429,9 @@ static bool open_thread(struct thread_struct *thread)
 	struct hosted_refusal refusal = {};
 	bool again = false, begins;
 
+	/* A process whose threads do not go gets no more of them, and only the task of a new one waits. */
+	if (!hosted_space_wait(HOSTED_SPACE_LEFT))
+		return false;
 	for (;;) {
 		thread->guest = hosted_host->guest_open(current->mm->context.space);
 		if (thread->guest)

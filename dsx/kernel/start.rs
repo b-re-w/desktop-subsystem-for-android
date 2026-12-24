@@ -2899,11 +2899,13 @@ impl Waited {
 
 /// What the kernel's `space_wait` waits for (`HOSTED_SPACE_*`).
 const SPACE_OUT: u64 = 0;
+const SPACE_LEFT: u64 = 1;
 
 kernel_abi! {
 fn space_wait(space: u64, until: u64, task: u64) -> u64 {
     let until = match until {
         SPACE_OUT => Until::Out,
+        SPACE_LEFT => Until::Left,
         _ => return WAIT_ASKED,
     };
     match (spaces(), space.checked_sub(1)) {

@@ -215,9 +215,9 @@ struct Leaving {
     at: u64,
 }
 
-/// The most threads that were told to end and have not said that they are off their pages. A thread
-/// needs no more than a moment on a processor for that, so a process with as many keeps them on
-/// purpose, and each is a thread of the host's.
+/// The most threads that were told to end and have not said that they are off their pages while the
+/// process gets new ones: each is a thread of the host's, and a process may keep them. Until fewer are
+/// left, the kernel's task of a new one waits ([`Until::Left`](dsx_kernel::spaces::Until::Left)).
 const LEAVING_MOST: usize = 4096;
 
 /// The process's memory with what changes it, and the threads that end: their pages go when they are
@@ -228,6 +228,10 @@ struct Memory {
     mapper: Arc<Mapper>,
     held: Mutex<Held>,
     leaving: Mutex<Vec<Leaving>>,
+    /// The process has ended, and with it every thread.
+    gone: AtomicBool,
+    /// Heard once no more than [`LEAVING_MOST`] threads leave, after there were more.
+    asked: Asked,
     /// The bell rang since somebody last looked who has left.
     rang: AtomicBool,
 }
@@ -287,16 +291,14 @@ impl Memory {
 
     /// The thread on `channel`, whose pages are at `at`, was told to end.
     fn leaves(&self, channel: Arc<Channel>, at: u64) {
-        let many = {
-            let mut leaving = locked(&self.leaving);
-            leaving.push(Leaving { channel, at });
-            leaving.len() > LEAVING_MOST
-        };
-        if many {
-            self.cannot("have its threads end", &Error::other("they stay"));
-        }
+        locked(&self.leaving).push(Leaving { channel, at });
         // It may have rung before it was known here.
         self.rung();
+    }
+
+    /// Whether so many threads still leave that the process is to get no new one.
+    fn crowded(&self) -> bool {
+        !self.gone.load(Ordering::Acquire) && locked(&self.leaving).len() > LEAVING_MOST
     }
 
     /// The process's bell rang.
@@ -310,16 +312,26 @@ impl Memory {
     /// whose pages are gone. It waits for nobody: who holds the process's memory looks again when it
     /// lets go, and the bell rings when the process has done what it was told.
     fn look(&self) {
+        if self.look_who_left() {
+            if let Some(asked) = self.asked.get() {
+                asked();
+            }
+        }
+    }
+
+    /// As [`Memory::look`]. Whether the process may have new threads again.
+    fn look_who_left(&self) -> bool {
+        let mut fewer = false;
         while self.rang.load(Ordering::SeqCst) {
             let mut held = match self.held.try_lock() {
                 Ok(held) => held,
                 Err(TryLockError::Poisoned(held)) => held.into_inner(),
-                Err(TryLockError::WouldBlock) => return,
+                Err(TryLockError::WouldBlock) => return fewer,
             };
             self.rang.store(false, Ordering::SeqCst);
             if !held.taking.is_empty() {
                 if !self.mapper.idle() {
-                    return;
+                    return fewer;
                 }
                 let Held {
                     space,
@@ -335,6 +347,7 @@ impl Memory {
             let mut left = Vec::new();
             {
                 let mut leaving = locked(&self.leaving);
+                let before = leaving.len();
                 let mut next = 0;
                 while next < leaving.len() && left.len() < RUNS_MOST {
                     match leaving[next].channel.left() {
@@ -342,6 +355,7 @@ impl Memory {
                         false => next += 1,
                     }
                 }
+                fewer |= before > LEAVING_MOST && leaving.len() <= LEAVING_MOST;
             }
             if left.is_empty() {
                 continue;
@@ -351,10 +365,11 @@ impl Memory {
                 .take_threads(left.iter().map(|thread| thread.at))
             {
                 self.cannot("let go of its threads' pages", &error);
-                return;
+                return fewer;
             }
             held.taking = left;
         }
+        fewer
     }
 }
 
@@ -512,6 +527,8 @@ impl Guest {
                 over: false,
             }),
             leaving: Mutex::default(),
+            gone: AtomicBool::new(false),
+            asked: asked.clone(),
             rang: AtomicBool::new(false),
         });
         let (rung, its_memory) = (asked.clone(), memory.clone());
@@ -527,7 +544,7 @@ impl Guest {
         })?;
         let let_go = Arc::new(AtomicBool::new(false));
         let (ended, watched, expected) = (child.clone(), channels.clone(), let_go.clone());
-        let asks = asked.clone();
+        let (asks, its_memory) = (asked.clone(), memory.clone());
         let end = hear(process, move |_| {
             // A process that ends by itself takes the guest's with it, and the guest's kernel can
             // only say that it was killed: how the host's ended is said here, and what it said last.
@@ -539,6 +556,7 @@ impl Guest {
                     );
                 }
             }
+            its_memory.gone.store(true, Ordering::Release);
             // Whatever the process held is gone, and nobody waits for what its threads say any more.
             for channel in locked(&watched).iter() {
                 if let Some(channel) = channel.upgrade() {
@@ -874,6 +892,10 @@ impl crate::guests::Process for Guest {
 
     fn halt(&self) {
         Guest::halt(self)
+    }
+
+    fn crowded(&self) -> bool {
+        !self.stands() && self.memory.crowded()
     }
 
     fn halted(&self) -> bool {
