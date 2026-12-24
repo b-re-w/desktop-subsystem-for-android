@@ -133,6 +133,11 @@ mkdir -p "$out"
     "$here/graphics_memory_test.cpp" -o "$out/graphics_memory_test"
 "$out/graphics_memory_test"
 
+# A guest process's files of the device for it, over a kernel whose renderer comes and goes.
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I"$include" \
+    "$here/graphics_memory_device_test.cpp" -o "$out/graphics_memory_device_test"
+"$out/graphics_memory_device_test"
+
 # How a guest's buffer is made where its memory may be a grant of the shared graphics memory:
 # with the host-allocation handle type only where that costs it no memory type (patch 0055).
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$include" \

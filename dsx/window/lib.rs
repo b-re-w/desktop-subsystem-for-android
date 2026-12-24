@@ -34,6 +34,7 @@
 //!   subsystem says.
 //! - [`screenshot`]: the picture a screenshot of a window takes, and the name it is saved
 //!   under.
+//! - `shell_link` (Windows): the shortcuts of the start menu, written and read.
 //! - [`stack_tray`]: the rules of the subsystem's own icon in the notification area: its menu,
 //!   its tooltip, and what [Stop all] and [Start] do.
 //! - [`still_frames`]: when a stream of frames has stopped, with one timer and no cost per
@@ -90,6 +91,9 @@ pub mod records;
 #[path = "scheduling.mingw.rs"]
 pub mod scheduling;
 pub mod screenshot;
+#[cfg(windows)]
+#[path = "shell_link.mingw.rs"]
+pub mod shell_link;
 #[cfg(windows)]
 #[path = "single_instance.mingw.rs"]
 pub mod single_instance;

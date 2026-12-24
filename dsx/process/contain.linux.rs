@@ -1315,6 +1315,37 @@ unsafe fn close_others(kept: &[i32]) {
     close(from, libc::c_uint::MAX);
 }
 
+/// A copy of this process with this thread alone, made by the kernel's own call: 0 in the copy,
+/// below 0 where there is none.
+///
+/// The C library's `fork` first takes every lock of its allocator. In the container's process,
+/// itself a copy of the starter with one of its threads, a lock that another thread held at that
+/// moment is never let go.
+///
+/// # Safety
+///
+/// As [`child`].
+unsafe fn forked() -> libc::pid_t {
+    let args = CloneArgs {
+        flags: 0,
+        pidfd: 0,
+        child_tid: 0,
+        parent_tid: 0,
+        exit_signal: libc::SIGCHLD as u64,
+        stack: 0,
+        stack_size: 0,
+        tls: 0,
+    };
+    // SAFETY: `args` is a whole clone_args of its first version; the caller's contract.
+    unsafe {
+        libc::syscall(
+            libc::SYS_clone3,
+            std::ptr::from_ref(&args),
+            std::mem::size_of::<CloneArgs>(),
+        ) as libc::pid_t
+    }
+}
+
 /// The new process: it becomes the user, makes the namespaces where it did not get them from
 /// clone (`split`), and builds the container around itself, then runs the program.
 ///
@@ -1331,6 +1362,9 @@ unsafe fn close_others(kept: &[i32]) {
 /// # Safety
 ///
 /// Called in the child of `clone3` without `CLONE_VM` only. Everything it uses was made before.
+/// Until it runs a program, nothing here or in what it calls may allocate, format, log or call
+/// anything of the C library that takes a lock: any other thread of the starter may have held that
+/// lock when this copy was made, and is not in it to let go.
 unsafe fn child(
     plan: &Plan,
     kept: &[i32],
@@ -1376,9 +1410,13 @@ unsafe fn child(
             // it, so that it holds nothing of the starter's memory.
             let exe = libc::open(c"/proc/self/exe".as_ptr(), libc::O_PATH | libc::O_CLOEXEC);
             if other_user {
-                if libc::setgroups(plan.groups.len(), plan.groups.as_ptr()) != 0
-                    || libc::setresgid(plan.user.gid, plan.user.gid, plan.user.gid) != 0
-                    || libc::setresuid(plan.user.uid, plan.user.uid, plan.user.uid) != 0
+                let User { uid, gid } = plan.user;
+                let groups = &plan.groups;
+                // The kernel's own calls: the C library's would have its other threads change
+                // too, whose list another thread of the starter may have locked.
+                if libc::syscall(libc::SYS_setgroups, groups.len(), groups.as_ptr()) != 0
+                    || libc::syscall(libc::SYS_setresgid, gid, gid, gid) != 0
+                    || libc::syscall(libc::SYS_setresuid, uid, uid, uid) != 0
                 {
                     fail(report, Step::User);
                 }
@@ -1419,7 +1457,7 @@ unsafe fn child(
             if libc::unshare(libc::CLONE_NEWPID) != 0 {
                 fail(report, Step::Namespaces);
             }
-            let program = libc::fork();
+            let program = forked();
             if program < 0 {
                 fail(report, Step::Namespaces);
             }
@@ -1514,12 +1552,13 @@ unsafe fn build(plan: &Plan, report: i32, group: &[u8], handoff: i32) -> ! {
     // SAFETY: the caller's contract; every pointer is into `plan`, which lives until execve.
     unsafe {
         let none = std::ptr::null::<libc::c_char>();
-        // Nothing done here reaches the host's mounts.
+        // Nothing done here reaches the host's mounts, and a drive that the host mounts later in
+        // a folder that is shown is shown too.
         if libc::mount(
             none,
             c"/".as_ptr(),
             none,
-            libc::MS_REC | libc::MS_PRIVATE,
+            libc::MS_REC | libc::MS_SLAVE,
             std::ptr::null(),
         ) != 0
         {

@@ -28,6 +28,7 @@ class TaskReporter(
     private val send: (ByteArray) -> Boolean,
 ) {
     private val told = LinkedHashMap<Int, TaskSnapshot>()
+    private val inherited = LinkedHashSet<Int>()
     private val toldApps = HashSet<String>()
     private var stale = false
     private var display: Size? = null
@@ -53,6 +54,14 @@ class TaskReporter(
     fun reportable(task: TaskSnapshot): Boolean =
         task.kind == TaskKind.APP && !task.packageName.isNullOrEmpty() && task.packageName != ownPackage
 
+    /**
+     * An agent before this one told the host of the task, and nobody has said since whether it
+     * runs. The next [update] reports it as any task, or ends it when it is not there.
+     */
+    fun inherit(taskId: Int) {
+        if (taskId !in told) inherited += taskId
+    }
+
     fun update(tasks: List<TaskSnapshot>, display: Size? = this.display) {
         if (display != this.display) {
             this.display = display
@@ -71,6 +80,7 @@ class TaskReporter(
         for (taskId in told.keys.toList()) {
             if (taskId !in current && send(Messages.taskRemoved(taskId))) told.remove(taskId)
         }
+        inherited.removeAll { it in current || send(Messages.taskRemoved(it)) }
         var allSent = true
         for ((taskId, task) in current) {
             if (stale || told[taskId] != task) {

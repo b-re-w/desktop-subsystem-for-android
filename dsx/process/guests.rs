@@ -2205,9 +2205,11 @@ impl<H: Host> Spaces for Guests<H> {
         let Some(owners) = self.owners.get() else {
             return;
         };
-        // A bring under way decided from the page's owner what to do with the page once the
-        // process has given its bytes back, and may zero it then. The kernel may fill a page it
-        // freed with a file's bytes at once, so the page is not freed before that bring is over.
+        // The kernel hands a page out again as soon as this returns, and may fill it with a file's
+        // bytes at once, so a page on its way is waited for here: a process that ends has the pages
+        // that others still use brought back, and the last of the others may free one meanwhile. Its
+        // bytes would come over what is in it by then, or it would be zeroed then, for what its owner
+        // was when that bring began.
         let _claim = self.moves.claim(at, pages * PAGE);
         for page in 0..pages {
             let at = at + page * PAGE;

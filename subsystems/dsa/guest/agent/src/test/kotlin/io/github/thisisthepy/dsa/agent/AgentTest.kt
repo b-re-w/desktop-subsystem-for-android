@@ -17,6 +17,7 @@ import io.github.thisisthepy.dsa.control.v1.KeyEvent
 import io.github.thisisthepy.dsa.control.v1.LaunchApp
 import io.github.thisisthepy.dsa.control.v1.ResizeTask
 import io.github.thisisthepy.dsa.control.v1.SetTaskDensity
+import io.github.thisisthepy.dsa.control.v1.TaskUpdated
 import io.github.thisisthepy.dsa.agent.requests.ResizeOutcome
 import io.github.thisisthepy.dsa.control.v1.PointerAction
 import io.github.thisisthepy.dsa.control.v1.PointerEvent
@@ -76,6 +77,21 @@ class AgentTest {
 
         assertEquals(WINDOWING_MODE_FREEFORM, windowing.mode)
         assertEquals(listOf(1), taskUpdates().map { it.taskId })
+    }
+
+    @Test
+    fun fr3_an_agent_that_takes_over_ends_only_the_tasks_that_no_longer_run() {
+        // The daemon had not heard of the last agent's death, so it gives this one its tasks.
+        tasks.running = listOf(appTask(6))
+        started()
+        for (task in listOf(4, 6)) {
+            daemon.deliver(Envelope.newBuilder().setTaskUpdated(TaskUpdated.newBuilder().setTaskId(task)).build().toByteArray())
+        }
+        scheduler.runDue()
+
+        val ended = daemon.sentMessages().filter { it.hasTaskRemoved() }.map { it.taskRemoved.taskId }
+        assertEquals(listOf(4), ended)
+        assertEquals(listOf(6), taskUpdates().map { it.taskId })
     }
 
     @Test

@@ -191,6 +191,28 @@ class TaskReporterTest {
     }
 
     @Test
+    fun fr3_a_task_of_the_last_agent_is_reported_when_it_runs_and_ended_when_it_does_not() {
+        reporter.inherit(4)
+        reporter.inherit(5)
+        channelUp = false
+        reporter.update(listOf(appTask(5)))
+        channelUp = true
+        reporter.update(listOf(appTask(5)))
+
+        assertEquals(
+            listOf(Envelope.BodyCase.TASK_REMOVED, Envelope.BodyCase.TASK_UPDATED),
+            sent.map { it.bodyCase },
+        )
+        assertEquals(4, sent[0].taskRemoved.taskId)
+        assertEquals(5, sent[1].taskUpdated.taskId)
+
+        // Once each.
+        sent.clear()
+        reporter.update(listOf(appTask(5)))
+        assertEquals(emptyList<Envelope>(), sent)
+    }
+
+    @Test
     fun fr3_a_new_connection_resends_every_task_and_ends_the_tasks_gone_meanwhile() {
         reporter.update(listOf(appTask(1), appTask(2)))
         channelUp = false
