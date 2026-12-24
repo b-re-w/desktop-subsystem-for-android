@@ -905,7 +905,7 @@ fn write_zeros(
     range: std::ops::Range<u64>,
     mut write: impl FnMut(u64, &[u8]) -> io::Result<()>,
 ) -> io::Result<()> {
-    #[repr(align(65536))]
+    #[repr(align(4096))]
     struct Zeros([u8; 1 << 16]);
     static ZEROS: Zeros = Zeros([0; 1 << 16]);
     let mut at = range.start;
