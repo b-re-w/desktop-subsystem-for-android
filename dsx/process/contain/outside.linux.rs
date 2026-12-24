@@ -895,6 +895,20 @@ mod tests {
         [name, "--exact", "--nocapture", "--test-threads=1"]
     }
 
+    /// Makes `to` a copy of the program `from`, for a test to start.
+    ///
+    /// Another process writes it. The host starts no program that anybody has open to write, and
+    /// a process that another test starts just then has, until it runs its own program, every file
+    /// that this one has open.
+    fn copied(from: &std::path::Path, to: &std::path::Path) {
+        let ended = std::process::Command::new("cp")
+            .arg("--preserve=mode")
+            .args([from, to])
+            .status()
+            .unwrap();
+        assert!(ended.success(), "copying the program: {ended}");
+    }
+
     /// CI runs this as the runner's user, and as the installed service runs: root, for another
     /// user, with the privileges of the service's unit alone.
     #[test]
@@ -910,9 +924,9 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         // The kernel's program, and the one of its guest processes beside it.
         let kernel = folder.join("kernel");
-        std::fs::copy(&own, &kernel).unwrap();
+        copied(&own, &kernel);
         let guests = folder.join(GUESTS);
-        std::fs::copy(&own, &guests).unwrap();
+        copied(&own, &guests);
         let container = match std::env::var("SUDO_USER") {
             Ok(user) => crate::contain::Container::open_for("dsx-test-registers", &user),
             Err(_) => crate::contain::Container::open("dsx-test-registers"),
