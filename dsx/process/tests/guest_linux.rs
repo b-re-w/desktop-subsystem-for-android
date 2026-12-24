@@ -975,3 +975,91 @@ fn fr49_a_passed_call_finds_the_programs_memory_and_a_wake_its_thread_wherever_t
         "a step of the program did not find what it should: its status says which"
     );
 }
+
+/// A program that opens a card of the guest kernel's own, `card`, and the host's render node of
+/// minor number `node`, by their numbers, and finds both under their names in /sys. The guest's
+/// kernel answers for the card, and the node's memory is the host's. It ends with [`STATUS`], or
+/// with the number of the step that went wrong.
+fn numbers_program(node: u64, card: u64) -> Vec<u8> {
+    const HERE: u64 = -100i64 as u64;
+    const PAGE: u64 = 4096;
+    const ABOUT: u64 = 0x1000_0000;
+    const NODE_AT: u64 = 0x1100_0000;
+    // DRM_IOCTL_VERSION, whose argument has the length of the driver's name at its byte 16.
+    const VERSION: u64 = 0xc040_6400;
+    const NAME_LENGTH: u64 = 16;
+    const READ_AND_WRITE: u64 = libc::O_RDWR as u64;
+
+    let mut data = Vec::new();
+    let mut place = |text: &str| {
+        let at = BASE + HEADERS + data.len() as u64;
+        data.extend(text.as_bytes());
+        data.push(0);
+        at
+    };
+    let (sys, sysfs) = (place("/sys"), place("sysfs"));
+    let (card_at, node_at) = (place("/card"), place("/node"));
+    let named = [
+        place(&format!("/sys/class/drm/card{card}/dev")),
+        place(&format!("/sys/class/drm/renderD{node}/dev")),
+        place(&format!("/sys/dev/char/226:{node}/uevent")),
+    ];
+
+    let mut steps = Steps::default();
+    steps.call(number::MMAP, &[ABOUT, PAGE, 3, 0x32, u64::MAX, 0]);
+    steps.expect(ABOUT, 20);
+    for (at, minor, otherwise) in [(card_at, card, 21), (node_at, node, 22)] {
+        steps.call(number::MKNODAT, &[HERE, at, 0o020_666, 226 << 8 | minor]);
+        steps.expect(0, otherwise);
+    }
+    // The first descriptor after the three the program has.
+    steps.call(number::OPENAT, &[HERE, card_at, READ_AND_WRITE, 0]);
+    steps.expect(3, 23);
+    steps.call(libc::SYS_ioctl as u64, &[3, VERSION, ABOUT]);
+    steps.expect(0, 24);
+    steps.read(ABOUT + NAME_LENGTH);
+    steps.expect("vkms".len() as u64, 25);
+    steps.call(number::OPENAT, &[HERE, node_at, READ_AND_WRITE, 0]);
+    steps.expect(4, 26);
+    steps.call(number::MMAP, &[NODE_AT, PAGE, 3, 0x11, 4, 0]);
+    steps.expect(NODE_AT, 27);
+    steps.read(NODE_AT);
+    steps.expect(FILLED.into(), 28);
+    steps.call(libc::SYS_mkdirat as u64, &[HERE, sys, 0o755]);
+    steps.expect(0, 29);
+    steps.call(libc::SYS_mount as u64, &[sysfs, sys, sysfs, 0, 0]);
+    steps.expect(0, 30);
+    for (index, path) in named.into_iter().enumerate() {
+        let index = index as u64;
+        steps.call(number::OPENAT, &[HERE, path, 0, 0]);
+        steps.expect(5 + index, 31 + index);
+    }
+    steps.call(number::EXIT_GROUP, &[STATUS.into()]);
+
+    // An instruction of ARM64 is at a multiple of four.
+    data.resize(data.len().next_multiple_of(4), 0);
+    let entry = data.len() as u64;
+    data.extend(steps.0);
+    elf(&data, entry)
+}
+
+/// A file stands for the host's render node. Named as the first card's number is, it has the
+/// number the guest's own card would get.
+#[test]
+#[ignore = "needs a kernel image, a static host process and a file as a render node (.github/scripts/kernel/with-node.sh)"]
+fn fr49_the_hosts_render_node_and_a_card_of_the_guests_have_their_own_numbers() {
+    let node = PathBuf::from(std::env::var_os("DSX_TEST_NODE").expect("DSX_TEST_NODE"));
+    let name = node.file_name().unwrap().to_str().unwrap();
+    let minor = name.strip_prefix("renderD").unwrap().parse().unwrap();
+    std::fs::write(&node, vec![FILLED; 4096]).unwrap();
+    // The first number from 0 on that is not the host's.
+    let card = u64::from(minor == 0);
+    let said = run("guest-numbers", &numbers_program(minor, card));
+    assert!(
+        said.contains(&format!(
+            "Attempted to kill init! exitcode=0x{:08x}",
+            u32::from(STATUS) << 8
+        )),
+        "a step of the program did not find what it should: its status says which"
+    );
+}
