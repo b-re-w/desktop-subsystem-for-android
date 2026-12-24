@@ -28,7 +28,7 @@ use dsx_memory::calls::empty_file;
 use dsx_memory::{Access, AddressSpace, Changes, Peer, Pool, Room};
 use dsx_syscall::channel::{Channels, Frame, Socket};
 use dsx_syscall::pass::{may_be_given, opened_within, Descriptors, Instruction, DESCRIPTORS_LEN};
-use dsx_syscall::trap::{own_descriptors, registers_at, STATE_IN_PLACE};
+use dsx_syscall::trap::{own_descriptors, Waiting};
 use dsx_syscall::{Channel, Reply, Request};
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -359,6 +359,21 @@ pub struct Begin<'a> {
 }
 
 impl Guest {
+    /// Has `ask` look at the thread on `thread`, which waits and whose own pages are `pages`.
+    fn waiting<T>(
+        &self,
+        thread: &Channel,
+        pages: Range<u64>,
+        ask: impl FnOnce(&Waiting) -> T,
+    ) -> T {
+        ask(&Waiting {
+            stands: thread.stands(),
+            pages,
+            read: &|at, into| self.peer.read(at, into).is_ok(),
+            write: &|at, bytes| self.peer.write(at, bytes).is_ok(),
+        })
+    }
+
     /// Starts `program`, the host process of a guest process, as `begin` says. `asked` is called
     /// whenever it rings its bell or ends.
     pub fn start(program: &Path, begin: Begin<'_>, asked: Asked) -> Result<Self> {
@@ -779,23 +794,15 @@ impl crate::guests::Process for Guest {
     }
 
     fn frame(&self, thread: &Channel, pages: Range<u64>) -> Option<Frame> {
-        registers_at(thread.stands(), pages, |at, into| {
-            self.peer.read(at, into).is_ok()
-        })
+        self.waiting(thread, pages, |it| it.registers())
     }
 
-    fn read_thread(&self, at: u64, into: &mut [u8]) -> bool {
-        self.peer.read(at, into).is_ok()
+    fn extended(&self, thread: &Channel, pages: Range<u64>) -> Option<(Vec<u8>, u64)> {
+        self.waiting(thread, pages, |it| it.extended())
     }
 
-    fn write_extended(&self, at: u64, bytes: &[u8]) -> bool {
-        // What the host's kernel itself keeps among them stays.
-        let kept = STATE_IN_PLACE.unwrap_or(bytes.len()..bytes.len());
-        let (from, to) = (kept.start.min(bytes.len()), kept.end.min(bytes.len()));
-        let parts = [(0, &bytes[..from]), (to, &bytes[to..])];
-        (parts.into_iter())
-            .filter(|(_, part)| !part.is_empty())
-            .all(|(place, part)| self.peer.write(at + place as u64, part).is_ok())
+    fn set_extended(&self, thread: &Channel, pages: Range<u64>, state: &[u8]) -> bool {
+        self.waiting(thread, pages, |it| it.set_extended(state))
     }
 
     fn host_id(&self) -> u32 {

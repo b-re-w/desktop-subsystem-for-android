@@ -159,7 +159,8 @@ fn fr49_a_step_runs_one_instruction_wherever_it_is_and_whatever_it_is() {
                 panic!("the thread did not stop after one instruction, at {at}");
             };
             assert_eq!(syndrome >> 26, EC_STEP);
-            let mut frame = guest_thread::registers(kernel);
+            let registers = guest_thread::waiting(kernel, |it| it.registers());
+            let mut frame = registers.expect("no registers where the thread says");
             assert_eq!(frame[FRAME_PC], CODE_AT + at, "it stopped elsewhere");
             match at {
                 4 => assert_eq!(frame[1], 7),

@@ -1,12 +1,11 @@
 //! What the trap has of an x86-64 processor: `syscall`, FS and GS, the registers and the XSAVE area
 //! of a signal's frame, and the processor's exceptions as the host's kernel tells a handler.
 
-use super::Trapped;
+use super::{Trapped, Waiting};
 use crate::channel::{Call, Frame, Request};
 use crate::own_call::own;
 use crate::pass::{Processor, MARKED};
 use std::arch::{asm, global_asm};
-use std::ops::Range;
 
 /// The processor whose calls the trap takes.
 pub(super) const THIS: Processor = Processor::X86_64;
@@ -16,11 +15,6 @@ pub(super) const HANDLER_STACK: usize = super::SIGNAL_STACK;
 
 /// The host's pages of a thread hold no code: the processor steps the guest's where it is.
 pub const CODE_AT: Option<u64> = None;
-
-/// The extended state the thread names ([`crate::Request::Extended`]) is the one it goes on with:
-/// whoever writes there changes it, but for these bytes, which tell the host's kernel how to read it
-/// back.
-pub const STATE_IN_PLACE: Option<Range<usize>> = Some(SW_BYTES..FXSAVE_LEN);
 
 /// What the trap has to know of the processor, found once.
 pub(super) struct Host {
@@ -282,6 +276,47 @@ pub(super) fn frame(machine: &[u64; MACHINE], pointer: u64, gs: u64) -> Frame {
     frame
 }
 
+/// The extended state of a thread that waits, in its signal's frame as the host's kernel laid it out
+/// there: where an XSAVE area in the standard form is, its length, and the parts it holds.
+fn extended_area(it: &Waiting) -> Option<(u64, usize, u64)> {
+    const POINTER_AT: usize = std::mem::offset_of!(libc::ucontext_t, uc_mcontext)
+        + std::mem::offset_of!(libc::mcontext_t, fpregs);
+    let pointer = it.read(it.context().checked_add(POINTER_AT as u64)?, 8)?;
+    let area = u64::from_le_bytes(pointer.try_into().ok()?);
+    // The words the host's kernel leaves in the area's bytes for software: a magic word, the
+    // whole length, the parts, and the XSAVE area's own length.
+    let words = it.read(area.checked_add(SW_BYTES as u64)?, 20)?;
+    let word = |at: usize| Some(u32::from_le_bytes(words.get(at..at + 4)?.try_into().ok()?));
+    if word(0)? != FP_XSTATE_MAGIC1 {
+        // FXSAVE alone: the x87 and SSE state.
+        return Some((area, FXSAVE_LEN, 0b11));
+    }
+    let features = u64::from(word(12)?) << 32 | u64::from(word(8)?);
+    Some((area, word(16)? as usize, features))
+}
+
+/// The extended state of a thread that waits, and the parts it has ([`Waiting::extended`]).
+pub(super) fn extended(it: &Waiting, _length: Option<u16>) -> Option<(Vec<u8>, u64)> {
+    let (area, len, features) = extended_area(it)?;
+    Some((it.read(area, len)?, features))
+}
+
+/// Gives a thread that waits the extended state `state` ([`Waiting::set_extended`]), but for the
+/// bytes that tell the host's kernel how to read it back.
+pub(super) fn set_extended(it: &Waiting, state: &[u8], _length: Option<u16>) -> bool {
+    extended_area(it).is_some_and(|(area, most, _)| {
+        (FXSAVE_LEN..=most).contains(&state.len())
+            && it.write(area, &state[..SW_BYTES])
+            && (state.len() == FXSAVE_LEN
+                || it.write(area + FXSAVE_LEN as u64, &state[FXSAVE_LEN..]))
+    })
+}
+
+/// The registers of this processor have one length.
+pub fn sve_length() -> Option<u16> {
+    None
+}
+
 impl Trapped<'_> {
     fn reg(&self, which: libc::c_int) -> u64 {
         self.context.uc_mcontext.gregs[which as usize] as u64
@@ -301,32 +336,6 @@ impl Trapped<'_> {
             libc::REG_R9,
         ]
         .map(|which| self.reg(which))
-    }
-
-    /// The thread's extended state in its signal frame, as the host's kernel laid it out there:
-    /// where an XSAVE area in the standard form is, its length, and the parts it holds.
-    fn extended_area(&self) -> Option<(u64, u64, u64)> {
-        let area = self.context.uc_mcontext.fpregs.cast::<u8>();
-        if area.is_null() {
-            return None;
-        }
-        // The words the host's kernel leaves in the area's bytes for software: a magic word, the
-        // whole length, the parts, and the XSAVE area's own length.
-        // SAFETY: the frame's area is at least the 512 bytes of FXSAVE, which hold these words.
-        let (magic, features, len) = unsafe {
-            (
-                area.add(SW_BYTES).cast::<u32>().read_unaligned(),
-                area.add(SW_BYTES + 8).cast::<u64>().read_unaligned(),
-                area.add(SW_BYTES + 16).cast::<u32>().read_unaligned(),
-            )
-        };
-        let (len, features) = if magic == FP_XSTATE_MAGIC1 {
-            (u64::from(len), features)
-        } else {
-            // FXSAVE alone: the x87 and SSE state.
-            (FXSAVE_LEN as u64, 0b11)
-        };
-        Some((area as u64, len, features))
     }
 
     /// The call that raised SIGSYS, or `None` for one of another processor's kind.
@@ -381,18 +390,6 @@ impl Trapped<'_> {
             };
             self.state.kept.gs = frame[FRAME_GS];
         }
-    }
-
-    /// Where the extended state is ([`super::Thread::extended`]).
-    pub(super) fn give_extended(&mut self) -> (u64, u64, u64) {
-        self.extended_area().unwrap_or((0, 0, 0))
-    }
-
-    /// Whether the thread goes on with the `len` bytes that were written at `at`
-    /// ([`super::Thread::set_extended`]).
-    pub(super) fn take_extended(&mut self, at: u64, len: u64) -> bool {
-        self.extended_area()
-            .is_some_and(|(area, most, _)| at == area && (FXSAVE_LEN as u64..=most).contains(&len))
     }
 
     /// Keeps the registers of the code that entered the thread.

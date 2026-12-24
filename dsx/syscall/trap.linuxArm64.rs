@@ -2,16 +2,15 @@
 //! signal's frame, the processor's exceptions as the host's kernel tells a handler, and the
 //! single step, which the host's kernel does not let a program turn on for itself.
 
-use super::{read_own, Trapped, SIGNAL_STACK};
+use super::{read_own, Trapped, Waiting, SIGNAL_STACK};
 use crate::aarch64::{
-    self, abort, Records, FPSIMD_MAGIC, FPSIMD_RECORD, FRAME_PC, FRAME_PSTATE, FRAME_SP,
-    FRAME_TPIDR, PSTATE_SS, PSTATE_USER, RECORDS_MOST, SVE_HEAD, SVE_LENGTH_MOST, SVE_MAGIC,
+    self, abort, FPSIMD_MAGIC, FPSIMD_RECORD, FRAME_PC, FRAME_PSTATE, FRAME_SP, FRAME_TPIDR,
+    PSTATE_SS, PSTATE_USER, RECORDS_MOST, SVE_HEAD, SVE_LENGTH_MOST, SVE_MAGIC,
 };
 use crate::channel::{Call, Frame, Request};
 use crate::pass::{first_argument, Processor, MARKED};
 use crate::step::{step, Copied, Step, PASSED, SLOT, TAKEN};
 use std::arch::{asm, global_asm};
-use std::ops::Range;
 
 /// The processor whose calls the trap takes.
 pub(super) const THIS: Processor = Processor::Arm64;
@@ -42,15 +41,8 @@ const _: () = assert!(
 /// one that does this.
 pub const CODE_AT: Option<u64> = Some(SLOT_AT);
 
-/// The extended state the thread names ([`crate::Request::Extended`]) is a copy: the thread takes
-/// what is written there when it is told to.
-pub const STATE_IN_PLACE: Option<Range<usize>> = None;
-
-/// What the trap has to know of the processor, found once.
-pub(super) struct Host {
-    /// The length of the threads' SVE registers in bytes, where the processor has them.
-    sve: Option<u16>,
-}
+/// What the trap has to know of the processor: nothing.
+pub(super) struct Host;
 
 /// The length of the calling thread's SVE registers in bytes, `None` where the processor or the
 /// host's kernel has none. Every thread of the process has it.
@@ -67,7 +59,7 @@ pub fn sve_length() -> Option<u16> {
 
 impl Host {
     pub(super) fn new() -> Self {
-        Self { sve: sve_length() }
+        Self
     }
 
     /// The thread's own data as the running code has it: TPIDR_EL0.
@@ -216,13 +208,8 @@ const SLOT_AT: u64 = (std::mem::size_of::<super::State>() as u64).next_multiple_
 /// Where the slot's page is mapped to be written, from where it runs.
 const WRITTEN_AT: u64 = 4096;
 
-/// Behind those two pages is room for a copy of the thread's extended state, which takes memory only
-/// on a thread that was asked for it.
-const EXTENDED_AT: u64 = SLOT_AT + 2 * WRITTEN_AT;
-/// The records, and the one a kernel may leave at the end of them.
-const EXTENDED_MOST: usize = RECORDS_MOST + END_LEN;
 // The handler's stack is what is left, and has far more than it needs.
-const _: () = assert!(EXTENDED_AT as usize + EXTENDED_MOST + (128 << 10) <= HANDLER_STACK);
+const _: () = assert!((SLOT_AT + 2 * WRITTEN_AT) as usize + (128 << 10) <= HANDLER_STACK);
 
 /// Whether a thread at `at` runs an instruction of the guest's code in its slot, which is among
 /// the host's pages: what it raises is the guest's.
@@ -279,78 +266,128 @@ const END_LEN: usize = 16;
 /// stack, TPIDR2_EL0: 16 to 32 bytes each).
 const OTHERS_MOST: usize = 256;
 
-/// Calls `see` with each record of the frame whose room for records is at `reserved`: its kind,
-/// and its bytes with its head.
-///
-/// # Safety
-///
-/// `reserved` is that of a frame the host's kernel or [`lay_records`] wrote, which nothing
-/// changes meanwhile.
-unsafe fn walk<'a>(reserved: *const u8, mut see: impl FnMut(u32, &'a [u8])) {
-    let mut at = reserved;
-    let mut left = RESERVED_LEN;
-    while left >= 8 {
-        // SAFETY: records follow one another up to the one at the end, each within the room.
-        let (magic, size) = unsafe {
-            (
-                at.cast::<u32>().read_unaligned(),
-                at.add(4).cast::<u32>().read_unaligned() as usize,
-            )
-        };
-        if magic == 0 || size < 8 || size > left {
-            return;
+/// Calls `see` with each record in `room`, a frame's room for records or what comes after it: its
+/// kind, and its bytes with its head. Returns where more of them are and how long that is, when a
+/// record says so.
+fn walk<'a>(room: &'a [u8], mut see: impl FnMut(u32, &'a [u8])) -> Option<(u64, usize)> {
+    let word = |at: usize| Some(u32::from_le_bytes(room.get(at..at + 4)?.try_into().ok()?));
+    let mut at = 0;
+    loop {
+        let (magic, size) = (word(at)?, word(at + 4)? as usize);
+        if magic == 0 || size < 8 {
+            return None;
         }
+        let record = room.get(at..at + size)?;
         if magic == EXTRA_MAGIC {
-            // SAFETY: the record says where the rest is, and how long it is.
-            unsafe {
-                left = at.add(16).cast::<u32>().read_unaligned() as usize;
-                at = at.add(8).cast::<u64>().read_unaligned() as *const u8;
-            }
-            continue;
+            let rest = u64::from_le_bytes(record.get(8..16)?.try_into().ok()?);
+            return Some((rest, word(at + 16)? as usize));
         }
-        // SAFETY: the record is `size` bytes long.
-        see(magic, unsafe { std::slice::from_raw_parts(at, size) });
-        // SAFETY: as above.
-        at = unsafe { at.add(size) };
-        left -= size;
+        see(magic, record);
+        at += size;
     }
 }
 
-/// Writes the records of a frame at `reserved` anew: `fpsimd` (an `fpsimd_context`), `others` as
-/// they are, and `sve` as a `sve_context` of registers that long. The host's kernel takes a
-/// frame's records from its room in `uc_mcontext`, and when that is too small, the rest right
-/// after a record that says so.
+/// The records of a frame whose room for them is at `reserved`: `fpsimd` (an `fpsimd_context`),
+/// `others` as they are, and `sve` as a `sve_context` of registers that long. The host's kernel
+/// takes a frame's records from its room in `uc_mcontext`, and when that is too small, the rest
+/// right after a record that says so.
 ///
-/// # Safety
-///
-/// `reserved` has room for [`RESERVED_LEN`] and [`FRAME_GROWTH`] bytes that are this code's to
-/// write, and is aligned to 16 bytes. `others` is no longer than [`OTHERS_MOST`].
-unsafe fn lay_records(reserved: *mut u8, fpsimd: &[u8], others: &[u8], sve: Option<(u16, &[u8])>) {
-    let mut at = 0;
-    let mut put = |bytes: &[u8]| {
-        // SAFETY: the caller's contract: what is put below fits (HANDLER_STACK's assertion).
-        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), reserved.add(at), bytes.len()) };
-        at += bytes.len();
-        at
-    };
-    put(fpsimd);
-    let so_far = put(others);
+/// They take no more than [`RESERVED_LEN`] and [`FRAME_GROWTH`] bytes when `others` is no longer
+/// than [`OTHERS_MOST`].
+fn lay_records(reserved: u64, fpsimd: &[u8], others: &[u8], sve: Option<(u16, &[u8])>) -> Vec<u8> {
+    let mut laid = [fpsimd, others].concat();
     if let Some((length, registers)) = sve {
         let size = aarch64::sve_record_len(length);
-        if so_far + size + END_LEN > RESERVED_LEN {
-            let rest = reserved as u64 + (so_far + EXTRA_LEN + END_LEN) as u64;
+        if laid.len() + size + END_LEN > RESERVED_LEN {
+            let rest = reserved + (laid.len() + EXTRA_LEN + END_LEN) as u64;
             let mut extra = [0; EXTRA_LEN + END_LEN];
             extra[..4].copy_from_slice(&EXTRA_MAGIC.to_le_bytes());
             extra[4..8].copy_from_slice(&(EXTRA_LEN as u32).to_le_bytes());
             extra[8..16].copy_from_slice(&rest.to_le_bytes());
             extra[16..20].copy_from_slice(&((size + END_LEN) as u32).to_le_bytes());
-            put(&extra);
+            laid.extend(extra);
         }
-        put(&aarch64::sve_head(length));
-        put(registers);
-        put(&[0; 16][..size - SVE_HEAD - registers.len()]);
+        let end = laid.len() + size;
+        laid.extend(aarch64::sve_head(length));
+        laid.extend(registers);
+        laid.resize(end, 0);
     }
-    put(&[0; END_LEN]);
+    laid.extend([0; END_LEN]);
+    laid
+}
+
+/// The rooms for the records of the frame of a thread that waits: where the first is, its bytes,
+/// and those of the second when there is one.
+fn rooms(it: &Waiting) -> Option<(u64, Vec<u8>, Vec<u8>)> {
+    let at = (std::mem::offset_of!(libc::ucontext_t, uc_mcontext) + RESERVED_AT) as u64;
+    let reserved = it.context().checked_add(at)?;
+    let first = it.read(reserved, RESERVED_LEN)?;
+    let more = match walk(&first, |_, _| ()) {
+        Some((rest, len)) => it.read(rest, len)?,
+        None => Vec::new(),
+    };
+    Some((reserved, first, more))
+}
+
+/// Calls `see` with each record of `rooms`, as [`walk`].
+fn see_all<'a>(first: &'a [u8], more: &'a [u8], mut see: impl FnMut(u32, &'a [u8])) {
+    if walk(first, &mut see).is_some() {
+        // There are two rooms at most.
+        walk(more, see);
+    }
+}
+
+/// The extended state of a thread that waits, whose SVE registers are `length` bytes long where the
+/// processor has them ([`Waiting::extended`]). The records say themselves what they hold.
+///
+/// In SME's streaming mode, which the guest's kernel knows nothing of, V0 to V31 stay.
+pub(super) fn extended(it: &Waiting, length: Option<u16>) -> Option<(Vec<u8>, u64)> {
+    let (_, first, more) = rooms(it)?;
+    let (mut fpsimd, mut sve) = (None, None);
+    see_all(&first, &more, |magic, record| match magic {
+        FPSIMD_MAGIC if record.len() == FPSIMD_RECORD => fpsimd = Some(record),
+        // One with no registers is there where the thread has none in use.
+        SVE_MAGIC if record.len() > SVE_HEAD => {
+            let flags = u16::from_le_bytes([record[10], record[11]]);
+            if let (Some(length), 0) = (length, flags & SVE_FLAG_STREAMING) {
+                sve = record.get(SVE_HEAD..SVE_HEAD + aarch64::sve_registers_len(length));
+            }
+        }
+        _ => {}
+    });
+    let mut into = Box::new([0; RECORDS_MOST]);
+    let len = aarch64::write_records(fpsimd?, length, sve, &mut into)?;
+    Some((into[..len].to_vec(), 0))
+}
+
+/// Gives a thread that waits the extended state `state`, as [`extended`]
+/// ([`Waiting::set_extended`]). The records of what the guest's kernel does not keep stay as they
+/// are.
+///
+/// The host's kernel leaves the SVE registers out of a frame where the thread has none in use. When
+/// `state` has them, their record comes in here all the same: the frame is at the top of the part of
+/// the signal stack that frames go in ([`HANDLER_STACK`]), with [`FRAME_GROWTH`] bytes of the
+/// thread's own above it. What was between, the record of the caller for whoever unwinds the stack,
+/// nothing reads any more. The host's kernel takes the records as the thread goes back to its code,
+/// and has nothing of them but the frame.
+pub(super) fn set_extended(it: &Waiting, state: &[u8], length: Option<u16>) -> bool {
+    let Some(new) = aarch64::split_records(state, length) else {
+        return false;
+    };
+    let Some((reserved, first, more)) = rooms(it) else {
+        return false;
+    };
+    let mut others = Vec::new();
+    see_all(&first, &more, |magic, record| {
+        if ![FPSIMD_MAGIC, SVE_MAGIC, ESR_MAGIC, ZA_MAGIC, ZT_MAGIC].contains(&magic) {
+            others.extend_from_slice(record);
+        }
+    });
+    if others.len() > OTHERS_MOST {
+        return false;
+    }
+    let sve = length.zip(new.sve);
+    it.write(reserved, &lay_records(reserved, new.fpsimd, &others, sve))
 }
 
 /// How many registers a signal's frame has one after another (x0 to x30, sp, pc and pstate), and where
@@ -376,67 +413,6 @@ pub(super) fn frame(machine: &[u64; MACHINE], pointer: u64, step: u64) -> Frame 
 }
 
 impl Trapped<'_> {
-    /// The room for the records of the thread's frame.
-    fn reserved(&mut self) -> *mut u8 {
-        // SAFETY: within `uc_mcontext`, by the assertion at RESERVED_AT.
-        unsafe {
-            std::ptr::from_mut(&mut self.context.uc_mcontext)
-                .cast::<u8>()
-                .add(RESERVED_AT)
-        }
-    }
-
-    /// The thread's vector registers in its frame, `sve` only when it has SVE registers in use.
-    /// In SME's streaming mode, which the guest's kernel knows nothing of, V0 to V31 stay.
-    fn vectors(&mut self) -> Option<Records<'static>> {
-        let length = self.process.cpu.sve;
-        let (mut fpsimd, mut sve) = (None, None);
-        let see = |magic, record: &'static [u8]| match magic {
-            FPSIMD_MAGIC if record.len() == FPSIMD_RECORD => fpsimd = Some(record),
-            SVE_MAGIC if record.len() > SVE_HEAD => {
-                let flags = u16::from_le_bytes([record[10], record[11]]);
-                if let (Some(length), 0) = (length, flags & SVE_FLAG_STREAMING) {
-                    sve = record.get(SVE_HEAD..SVE_HEAD + aarch64::sve_registers_len(length));
-                }
-            }
-            _ => {}
-        };
-        // SAFETY: the handler's own frame, which stays until the handler returns; what is read
-        // here is not kept over a change of the records.
-        unsafe { walk(self.reserved(), see) };
-        fpsimd.map(|fpsimd| Records { fpsimd, sve })
-    }
-
-    /// Gives the frame other vector registers. The records of what the guest's kernel does not
-    /// keep stay as they are.
-    fn set_vectors(&mut self, fpsimd: &[u8], sve: Option<(u16, &[u8])>) -> bool {
-        let mut others = [0; OTHERS_MOST];
-        let mut len = 0;
-        let mut fits = true;
-        let see = |magic, record: &[u8]| {
-            if [FPSIMD_MAGIC, SVE_MAGIC, ESR_MAGIC, ZA_MAGIC, ZT_MAGIC].contains(&magic) {
-                return;
-            }
-            match others.get_mut(len..len + record.len()) {
-                Some(place) => {
-                    place.copy_from_slice(record);
-                    len += record.len();
-                }
-                None => fits = false,
-            }
-        };
-        let reserved = self.reserved();
-        // SAFETY: the handler's own frame, which nothing changes meanwhile.
-        unsafe { walk(reserved, see) };
-        if fits {
-            // SAFETY: the frame is at the top of the part of the signal stack that frames go in,
-            // with FRAME_GROWTH bytes of the thread's own above it. What was between, the record
-            // of the caller for whoever unwinds the stack, nothing reads any more.
-            unsafe { lay_records(reserved, fpsimd, &others[..len], sve) };
-        }
-        fits
-    }
-
     /// The call that raised SIGSYS, or `None` for one of another processor's kind. The thread
     /// stands after the call from here on.
     ///
@@ -520,44 +496,6 @@ impl Trapped<'_> {
         machine.pstate = frame[FRAME_PSTATE] & PSTATE_USER & !PSTATE_SS;
         self.state.guest_pointer = frame[FRAME_TPIDR];
         self.state.kept.stepping = frame[FRAME_PSTATE] & PSTATE_SS != 0;
-    }
-
-    /// The room for a copy of the extended state.
-    fn extended_room(&self) -> *mut [u8; EXTENDED_MOST] {
-        (std::ptr::from_ref(&*self.state) as u64 + EXTENDED_AT) as *mut [u8; EXTENDED_MOST]
-    }
-
-    /// Copies the extended state to its room ([`super::Thread::extended`]). An ARM64 thread's records
-    /// say themselves what they hold.
-    pub(super) fn give_extended(&mut self) -> (u64, u64, u64) {
-        let length = self.process.cpu.sve;
-        let Some(vectors) = self.vectors() else {
-            return (0, 0, 0);
-        };
-        let room = self.extended_room();
-        // SAFETY: the room is this thread's own, page aligned, and nothing else uses it now.
-        let into = unsafe { &mut *room.cast::<[u8; RECORDS_MOST]>() };
-        let written = aarch64::write_records(vectors.fpsimd, length, vectors.sve, into);
-        (room as u64, written.unwrap_or(0) as u64, 0)
-    }
-
-    /// Takes the extended state that was written to the room ([`super::Thread::set_extended`]).
-    pub(super) fn take_extended(&mut self, at: u64, len: u64) -> bool {
-        let length = self.process.cpu.sve;
-        let room = self.extended_room();
-        // SAFETY: as in `give_extended`. The kernel's process wrote it and waits for the thread now.
-        let given = unsafe { &*room };
-        let Some(given) = usize::try_from(len)
-            .ok()
-            .filter(|_| at == room as u64)
-            .and_then(|len| given.get(..len))
-        else {
-            return false;
-        };
-        match aarch64::split_records(given, length) {
-            Some(records) => self.set_vectors(records.fpsimd, length.zip(records.sve)),
-            None => false,
-        }
     }
 
     /// Keeps the registers of the code that entered the thread.
@@ -671,13 +609,21 @@ impl Trapped<'_> {
         // SAFETY: the caller's contract; every siginfo of a fault has its address.
         let (code, address) = unsafe { ((*info).si_code, (*info).si_addr() as u64) };
         let mut syndrome = None;
-        let see = |magic, record: &[u8]| {
+        let mut see = |magic, record: &[u8]| {
             if let (ESR_MAGIC, Some(bytes)) = (magic, record.get(8..16)) {
                 syndrome = bytes.try_into().ok().map(u64::from_le_bytes);
             }
         };
-        // SAFETY: the handler's own frame, which nothing changes meanwhile.
-        unsafe { walk(self.reserved(), see) };
+        // SAFETY: the handler's own frame, which nothing changes meanwhile: the room is within
+        // `uc_mcontext`, by the assertion at RESERVED_AT, and a record of the host's kernel says where
+        // more are.
+        unsafe {
+            let context = std::ptr::from_ref(&self.context.uc_mcontext).cast::<u8>();
+            let first = std::slice::from_raw_parts(context.add(RESERVED_AT), RESERVED_LEN);
+            if let Some((rest, len)) = walk(first, &mut see) {
+                walk(std::slice::from_raw_parts(rest as *const u8, len), see);
+            }
+        }
         let pc = self.context.uc_mcontext.pc;
         exception(signal, code, address, syndrome, pc, instruction)
     }
@@ -772,13 +718,34 @@ fn fill_slot(slot: u64, instructions: [u32; SLOT]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+    use std::ops::Range;
 
-    /// A frame's room for records, and what it may grow into.
-    #[repr(align(16))]
-    struct Room([u8; RESERVED_LEN + FRAME_GROWTH]);
+    /// Where a frame is, and its thread's pages around it.
+    const PAGES: Range<u64> = 0x10000..0x20000;
+    const CONTEXT: u64 = 0x14000;
+
+    fn with_memory<T>(memory: &RefCell<Vec<u8>>, ask: impl FnOnce(&Waiting) -> T) -> T {
+        let place = |at: u64, len: usize| {
+            let at = (at - PAGES.start) as usize;
+            at..at + len
+        };
+        ask(&Waiting {
+            stands: [CONTEXT, 0, 0],
+            pages: PAGES,
+            read: &|at, into| {
+                into.copy_from_slice(&memory.borrow()[place(at, into.len())]);
+                true
+            },
+            write: &|at, bytes| {
+                memory.borrow_mut()[place(at, bytes.len())].copy_from_slice(bytes);
+                true
+            },
+        })
+    }
 
     #[test]
-    fn fr49_a_frames_records_are_read_back_however_long_its_vectors_are() {
+    fn nfr5_a_frame_with_no_sve_registers_takes_them_however_long_they_are() {
         let mut fpsimd = [7; FPSIMD_RECORD];
         fpsimd[..4].copy_from_slice(&FPSIMD_MAGIC.to_le_bytes());
         fpsimd[4..8].copy_from_slice(&(FPSIMD_RECORD as u32).to_le_bytes());
@@ -787,32 +754,50 @@ mod tests {
         other[..4].copy_from_slice(&0x4650_4D52_u32.to_le_bytes());
         other[4..8].copy_from_slice(&16_u32.to_le_bytes());
         for length in [None, Some(16), Some(64), Some(128), Some(SVE_LENGTH_MOST)] {
-            let registers: Vec<u8> = (0..length.map_or(0, aarch64::sve_registers_len))
-                .map(|at| at as u8)
-                .collect();
-            let mut room = Box::new(Room([0xFF; RESERVED_LEN + FRAME_GROWTH]));
-            let at = room.0.as_mut_ptr();
-            let mut seen = Vec::new();
-            // SAFETY: the room is as long as a frame's with what it may grow into.
-            unsafe {
-                lay_records(
-                    at,
-                    &fpsimd,
-                    &other,
-                    length.map(|length| (length, &registers[..])),
-                );
-                walk(at, |magic, record| seen.push((magic, record.to_vec())));
+            // A frame as the host's kernel makes it for a thread that uses no SVE.
+            let memory = RefCell::new(vec![0xFF; (PAGES.end - PAGES.start) as usize]);
+            let at = (std::mem::offset_of!(libc::ucontext_t, uc_mcontext) + RESERVED_AT) as u64;
+            let reserved = CONTEXT + at;
+            let first = lay_records(reserved, &fpsimd, &other, None);
+            with_memory(&memory, |it| assert!(it.write(reserved, &first)));
+            let (mut state, _) = with_memory(&memory, |it| extended(it, length)).unwrap();
+            let split = aarch64::split_records(&state, length).unwrap();
+            assert_eq!(split.fpsimd, fpsimd);
+            assert_eq!(split.sve.is_some(), length.is_some());
+            // Another value in each byte of the registers.
+            state[16..FPSIMD_RECORD].fill(9);
+            let registers = length.map_or(0, aarch64::sve_registers_len);
+            for (at, byte) in state.iter_mut().skip(FPSIMD_RECORD + SVE_HEAD).enumerate() {
+                *byte = if at < registers { at as u8 } else { 0 };
             }
-            assert_eq!(seen[0], (FPSIMD_MAGIC, fpsimd.to_vec()));
+            assert!(with_memory(&memory, |it| set_extended(it, &state, length)));
+            let back = with_memory(&memory, |it| extended(it, length)).unwrap();
+            assert_eq!(back, (state, 0));
+            // The record that is not of the vectors is still there, and a second change finds all.
+            let (_, first, more) = with_memory(&memory, rooms).unwrap();
+            let mut seen = Vec::new();
+            see_all(&first, &more, |magic, record| {
+                seen.push((magic, record.to_vec()))
+            });
             assert_eq!(seen[1], (0x4650_4D52, other.to_vec()));
             assert_eq!(seen.len(), if length.is_some() { 3 } else { 2 });
-            if let Some(length) = length {
-                let (magic, record) = &seen[2];
-                assert_eq!(*magic, SVE_MAGIC);
-                assert_eq!(record.len(), aarch64::sve_record_len(length));
-                assert_eq!(record[..SVE_HEAD], aarch64::sve_head(length));
-                assert_eq!(record[SVE_HEAD..SVE_HEAD + registers.len()], registers);
-            }
+        }
+    }
+
+    #[test]
+    fn nfr5_records_that_lead_out_of_the_threads_pages_are_not_followed() {
+        let memory = RefCell::new(vec![0; (PAGES.end - PAGES.start) as usize]);
+        let at = (std::mem::offset_of!(libc::ucontext_t, uc_mcontext) + RESERVED_AT) as u64;
+        for (rest, len) in [(0x20000 - 16, 32_u32), (0, 16), (u64::MAX, 16)] {
+            let mut extra = [0; EXTRA_LEN];
+            extra[..4].copy_from_slice(&EXTRA_MAGIC.to_le_bytes());
+            extra[4..8].copy_from_slice(&(EXTRA_LEN as u32).to_le_bytes());
+            extra[8..16].copy_from_slice(&rest.to_le_bytes());
+            extra[16..20].copy_from_slice(&len.to_le_bytes());
+            with_memory(&memory, |it| {
+                assert!(it.write(CONTEXT + at, &extra));
+                assert_eq!(extended(it, None), None);
+            });
         }
     }
 

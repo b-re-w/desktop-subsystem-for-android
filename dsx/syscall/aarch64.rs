@@ -633,8 +633,7 @@ pub fn split_records(area: &[u8], sve_length: Option<u16>) -> Option<Records<'_>
 /// [`Vectors::records`] lays them out, and returns their length: `fpsimd` is the thread's
 /// `fpsimd_context` record, `sve_length` the length of its Z registers where its processor has
 /// them, and `sve` its SVE registers where it has more of them than its V registers, whose bytes
-/// are then the start of each Z register and all the rest of them zero. Takes nothing from the
-/// heap: a signal's handler may call it.
+/// are then the start of each Z register and all the rest of them zero.
 pub fn write_records(
     fpsimd: &[u8],
     sve_length: Option<u16>,

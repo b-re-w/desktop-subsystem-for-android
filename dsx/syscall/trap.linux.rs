@@ -62,8 +62,8 @@ mod cpu;
 
 #[cfg(target_arch = "aarch64")]
 pub use cpu::sve_length;
+pub use cpu::CODE_AT;
 use cpu::THIS;
-pub use cpu::{CODE_AT, STATE_IN_PLACE};
 
 /// What the host process gives the trap once, before the first guest thread runs.
 pub struct Setup {
@@ -365,30 +365,73 @@ fn read_own(at: u64, bytes: &mut [u8]) -> bool {
     unsafe { cpu::dsx_copy_own(bytes.as_mut_ptr(), at, bytes.len()) == 0 }
 }
 
-/// The registers of the code of a thread that waits for the kernel, from the signal's frame its
-/// handler has: `stands` is what the thread said of it ([`Channel::stands`]), and the frame is among
-/// the thread's own pages at `pages`. `read` reads the memory of the thread's process and says
-/// whether it could. The thread does nothing for it. `None` when no frame is there.
+/// A thread that waits for the kernel, as the kernel's process reaches it: what its code had in its
+/// processor is in the signal's frame that its handler has. The thread does nothing for what is
+/// asked here.
 ///
-/// The process may write what is read here, as it may give its registers any values.
-pub fn registers_at(
-    stands: [u64; STANDS],
-    pages: Range<u64>,
-    read: impl FnOnce(u64, &mut [u8]) -> bool,
-) -> Option<Frame> {
-    const WORD: usize = std::mem::size_of::<u64>();
-    let [context, pointer, more] = stands;
-    let mut bytes = [0u8; WORD * cpu::MACHINE];
-    let from = context.checked_add(cpu::MACHINE_AT as u64)?;
-    let end = from.checked_add(bytes.len() as u64)?;
-    if from < pages.start || end > pages.end || !read(from, &mut bytes) {
-        return None;
+/// The process may write what is read here, as it may give its registers any values. So every place
+/// that is named in it is looked at first, and nothing is read or written but among the thread's
+/// own pages.
+pub struct Waiting<'a> {
+    /// What the thread said of its frame ([`Channel::stands`]).
+    pub stands: [u64; STANDS],
+    /// Where its own pages are.
+    pub pages: Range<u64>,
+    /// Reads the memory of the thread's process, and says whether it could.
+    pub read: &'a dyn Fn(u64, &mut [u8]) -> bool,
+    /// Writes it.
+    pub write: &'a dyn Fn(u64, &[u8]) -> bool,
+}
+
+impl Waiting<'_> {
+    /// The registers of the thread's code. `None` when no frame is there.
+    pub fn registers(&self) -> Option<Frame> {
+        const WORD: usize = std::mem::size_of::<u64>();
+        let [context, pointer, more] = self.stands;
+        let from = context.checked_add(cpu::MACHINE_AT as u64)?;
+        let mut bytes = [0u8; WORD * cpu::MACHINE];
+        if !self.has(from, bytes.len()) || !(self.read)(from, &mut bytes) {
+            return None;
+        }
+        let mut words = bytes.chunks_exact(WORD);
+        let machine = std::array::from_fn(|_| {
+            (words.next().and_then(|word| word.try_into().ok())).map_or(0, u64::from_ne_bytes)
+        });
+        Some(cpu::frame(&machine, pointer, more))
     }
-    let mut words = bytes.chunks_exact(WORD);
-    let machine = std::array::from_fn(|_| {
-        (words.next().and_then(|word| word.try_into().ok())).map_or(0, u64::from_ne_bytes)
-    });
-    Some(cpu::frame(&machine, pointer, more))
+
+    /// The thread's extended state, and the parts it has (XCR0's bits), as the guest's kernel has it.
+    pub fn extended(&self) -> Option<(Vec<u8>, u64)> {
+        cpu::extended(self, cpu::sve_length())
+    }
+
+    /// Has the thread go on with the extended state `state`. Whether it does: not with one that no
+    /// thread here can have.
+    pub fn set_extended(&self, state: &[u8]) -> bool {
+        cpu::set_extended(self, state, cpu::sve_length())
+    }
+
+    fn context(&self) -> u64 {
+        self.stands[0]
+    }
+
+    /// Whether the `len` bytes from `at` are the thread's own.
+    fn has(&self, at: u64, len: usize) -> bool {
+        at >= self.pages.start
+            && (at.checked_add(len as u64)).is_some_and(|end| end <= self.pages.end)
+    }
+
+    fn read(&self, at: u64, len: usize) -> Option<Vec<u8>> {
+        if !self.has(at, len) {
+            return None;
+        }
+        let mut bytes = vec![0; len];
+        (self.read)(at, &mut bytes).then_some(bytes)
+    }
+
+    fn write(&self, at: u64, bytes: &[u8]) -> bool {
+        self.has(at, bytes.len()) && (self.write)(at, bytes)
+    }
 }
 
 /// What the handler reaches of one waiting guest thread: its frame and its state.
@@ -733,14 +776,6 @@ impl Thread for Trapped<'_> {
 
     fn word(&mut self, address: u64, op: u32, operand: u32, expected: u32) -> Option<u32> {
         (self.process.setup.word)(address, op, operand, expected)
-    }
-
-    fn extended(&mut self) -> (u64, u64, u64) {
-        self.give_extended()
-    }
-
-    fn set_extended(&mut self, at: u64, len: u64) -> bool {
-        self.take_extended(at, len)
     }
 }
 

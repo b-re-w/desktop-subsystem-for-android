@@ -252,15 +252,13 @@ pub trait Process: Send + Sync + 'static {
         None
     }
 
-    /// Reads what is at `at` among the host's own pages of a thread of the process that waits, on a
-    /// host whose threads reach none of the kernel's memory ([`Host::OUTSIDE`]).
-    fn read_thread(&self, _at: u64, _into: &mut [u8]) -> bool {
-        false
+    /// As [`Process::frame`], the thread's extended state and the parts it has.
+    fn extended(&self, _thread: &Channel, _pages: Range<u64>) -> Option<(Vec<u8>, u64)> {
+        None
     }
 
-    /// As [`Process::read_thread`], writes `bytes`, a thread's extended state, where the thread keeps
-    /// it.
-    fn write_extended(&self, _at: u64, _bytes: &[u8]) -> bool {
+    /// As [`Process::frame`], has the thread go on with the extended state `state`. Whether it does.
+    fn set_extended(&self, _thread: &Channel, _pages: Range<u64>, _state: &[u8]) -> bool {
         false
     }
 
@@ -718,17 +716,9 @@ impl<P: Process> Thread<P> {
         }
     }
 
-    /// The thread's extended state: where it keeps it among its pages of the host's until its next
-    /// reply, how long it is and the parts it has. `None` when it says a place that is not there.
-    fn keeps_extended(&self, most: u64, pages: u64) -> Option<(u64, u64, u64)> {
-        let asked = Reply::WantExtended { at: 0, len: most };
-        let (at, len, features) = self.ask(asked, |it| match it {
-            Request::Extended { at, len, features } => Some((at, len, features)),
-            _ => None,
-        })?;
-        let from = at.checked_sub(self.host_at?)?;
-        let end = from.checked_add(len)?;
-        (len <= most && end <= pages * PAGE).then_some((at, len, features))
+    /// Where the thread has its pages of the host's, of which each has `pages`.
+    fn host_run(&self, pages: u64) -> Option<Range<u64>> {
+        self.host_at.map(|at| at..at + pages * PAGE)
     }
 }
 
@@ -3008,8 +2998,8 @@ impl<H: Host> Spaces for Guests<H> {
             return Told::All;
         }
         let frame = if H::OUTSIDE {
-            let len = self.host.host_thread_pages() * PAGE;
-            (known.host_at).and_then(|at| known.guest.frame(&known.channel, at..at + len))
+            (known.host_run(self.host.host_thread_pages()))
+                .and_then(|pages| known.guest.frame(&known.channel, pages))
         } else {
             known.ask(Reply::WantFrame, |it| match it {
                 Request::Frame(frame) => Some(frame),
@@ -3031,12 +3021,10 @@ impl<H: Host> Spaces for Guests<H> {
         if H::OUTSIDE {
             let (_, known) = self.thread(thread)?;
             let known = locked(&known);
-            let pages = self.host.host_thread_pages();
-            let (theirs, len, features) = known.keeps_extended(capacity, pages)?;
-            let mut state = vec![0; len as usize];
-            let taken = len != 0
-                && known.guest.read_thread(theirs, &mut state)
-                && self.memory.get()?.write(at, &state).is_ok();
+            let pages = known.host_run(self.host.host_thread_pages())?;
+            let (state, features) = known.guest.extended(&known.channel, pages)?;
+            let len = state.len() as u64;
+            let taken = len <= capacity && self.memory.get()?.write(at, &state).is_ok();
             return taken.then_some((len, features));
         }
         if !self.reach(thread, at, capacity) {
@@ -3063,20 +3051,9 @@ impl<H: Host> Spaces for Guests<H> {
             }
             let mut state = vec![0; len as usize];
             let known = locked(&known);
-            let pages = self.host.host_thread_pages();
-            let Some((at, ..)) = (memory.read(at, &mut state).ok())
-                .and_then(|()| known.keeps_extended(pages * PAGE, pages))
-                .filter(|&(theirs, most, _)| {
-                    len <= most && known.guest.write_extended(theirs, &state)
-                })
-            else {
-                return false;
-            };
-            let taken = known.ask(Reply::SetExtended { at, len }, |it| match it {
-                Request::ExtendedSet { taken } => Some(taken),
-                _ => None,
-            });
-            return taken == Some(true);
+            let pages = known.host_run(self.host.host_thread_pages());
+            return memory.read(at, &mut state).is_ok()
+                && pages.is_some_and(|it| known.guest.set_extended(&known.channel, it, &state));
         }
         if !self.reach(thread, at, len) {
             return false;

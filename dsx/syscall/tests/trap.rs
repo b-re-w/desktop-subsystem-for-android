@@ -293,6 +293,42 @@ fn nfr5_a_guest_process_cannot_have_a_shared_socket_wait() {
     }
 }
 
+/// What a waiting thread's code had in the processor is where the thread says, and is read and
+/// written without a word to it. Nothing is read elsewhere.
+fn looked_at_from_outside(kernel: &Channel, results_at: u64) {
+    let first = processor::frame(0, STACK_AT + STACK_LEN as u64, results_at);
+    let (registers, state) = guest_thread::waiting(kernel, |it| {
+        (it.registers().unwrap(), it.extended().unwrap())
+    });
+    // The code changed neither its stack nor where its results go.
+    for (now, first) in registers.iter().zip(first).filter(|it| it.1 > 0xffff) {
+        assert_eq!(*now, first);
+    }
+    // Every processor's begins with its floating point registers, which take 512 bytes.
+    let (mut bytes, parts) = state.clone();
+    assert!(bytes.len() >= 512);
+    let last = processor::LAST_VECTOR;
+    bytes[last.clone()].fill(0x5a);
+    guest_thread::waiting(kernel, |it| {
+        assert!(it.set_extended(&bytes));
+        let (now, its) = it.extended().unwrap();
+        assert_eq!((&now[last.clone()], its), (&bytes[last], parts));
+        assert!(!it.set_extended(&bytes[..100]));
+        assert!(it.set_extended(&state.0));
+    });
+    for pages in [0..kernel.stands()[0], kernel.stands()[0] + 4096..1 << 47] {
+        let none = trap::Waiting {
+            stands: kernel.stands(),
+            pages,
+            read: &|_, _| panic!("read outside the thread's pages"),
+            write: &|_, _| panic!("wrote outside the thread's pages"),
+        };
+        assert_eq!(none.registers(), None);
+        assert_eq!(none.extended(), None);
+        assert!(!none.set_extended(&bytes));
+    }
+}
+
 #[test]
 fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
     let shared = Shared::new();
@@ -366,22 +402,7 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
                                     panic!("no answer to the narrowing");
                                 };
                                 done.push(narrow);
-                                // Its registers are where it says, and are read without a word
-                                // to it. None are read elsewhere.
-                                let first =
-                                    processor::frame(0, STACK_AT + STACK_LEN as u64, results_at);
-                                let now = guest_thread::registers(&kernel);
-                                for (now, first) in now.iter().zip(first).filter(|it| it.1 > 0xffff)
-                                {
-                                    assert_eq!(*now, first);
-                                }
-                                let stands = kernel.stands();
-                                for pages in [0..stands[0], stands[0] + 4096..1 << 47] {
-                                    let none = trap::registers_at(stands, pages, |_, _| {
-                                        panic!("read outside the thread's pages")
-                                    });
-                                    assert_eq!(none, None);
-                                }
+                                looked_at_from_outside(&kernel, results_at);
                                 kernel.reply(Reply::Return(4242));
                             }
                             READ_CALL => kernel.reply(Reply::Return(77)),
@@ -906,6 +927,8 @@ mod processor {
     use dsx_syscall::x86_64::{FRAME_FS_BASE, FRAME_RFLAGS, FRAME_RIP};
 
     pub const READ_CALL: u64 = 0;
+    /// Where the last vector register is in the extended state: XMM15 in an XSAVE area.
+    pub const LAST_VECTOR: std::ops::Range<usize> = 400..416;
     pub const GETPID: u64 = 39;
     pub const EXIT: u64 = 60;
 
@@ -995,6 +1018,8 @@ mod processor {
     use dsx_syscall::channel::{Frame, FRAME};
 
     pub const READ_CALL: u64 = 63;
+    /// Where the last vector register is in the extended state: V31 in an `fpsimd_context`.
+    pub const LAST_VECTOR: std::ops::Range<usize> = 512..528;
     pub const GETPID: u64 = 172;
     pub const EXIT: u64 = 93;
 

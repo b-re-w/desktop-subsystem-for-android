@@ -3,7 +3,7 @@
 
 use dsx_syscall::channel::Channel;
 use dsx_syscall::pass::{self, List, Processor};
-use dsx_syscall::trap::{self, CODE_AT, SIGNAL_STACK};
+use dsx_syscall::trap::{self, Waiting, CODE_AT, SIGNAL_STACK};
 use std::os::unix::thread::JoinHandleExt;
 
 /// Where the thread's channel and its signal stack are.
@@ -102,14 +102,21 @@ impl GuestThread {
     }
 }
 
-/// The registers of the thread's code while it waits for `kernel`'s answer, read where they are.
-#[allow(dead_code)] // Not every test looks at them.
-pub fn registers(kernel: &Channel) -> dsx_syscall::Frame {
-    let pages = SIGNAL_STACK_AT..SIGNAL_STACK_AT + SIGNAL_STACK as u64;
-    let read = |at, into: &mut [u8]| {
-        // SAFETY: among the pages of the thread, which waits and changes nothing there.
-        unsafe { (at as *const u8).copy_to_nonoverlapping(into.as_mut_ptr(), into.len()) };
-        true
-    };
-    trap::registers_at(kernel.stands(), pages, read).expect("no registers where the thread says")
+/// Has `ask` look at the guest thread, which waits for `kernel`'s answer, from outside its code.
+#[allow(dead_code)] // Not every test looks at one.
+pub fn waiting<T>(kernel: &Channel, ask: impl FnOnce(&Waiting) -> T) -> T {
+    ask(&Waiting {
+        stands: kernel.stands(),
+        pages: SIGNAL_STACK_AT..SIGNAL_STACK_AT + SIGNAL_STACK as u64,
+        read: &|at, into| {
+            // SAFETY: among the pages of the thread, which waits and changes nothing there.
+            unsafe { (at as *const u8).copy_to_nonoverlapping(into.as_mut_ptr(), into.len()) };
+            true
+        },
+        write: &|at, bytes| {
+            // SAFETY: as above, and nothing refers to them.
+            unsafe { (at as *mut u8).copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()) };
+            true
+        },
+    })
 }

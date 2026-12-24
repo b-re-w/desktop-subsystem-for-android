@@ -291,6 +291,14 @@ impl Process for FakeProcess {
         (thread.stands() == STANDS_AT).then_some(REGISTERS_THEN)
     }
 
+    fn extended(&self, thread: &Channel, pages: Range<u64>) -> Option<(Vec<u8>, u64)> {
+        self.frame(thread, pages).map(|_| (vec![7; 512], 3))
+    }
+
+    fn set_extended(&self, thread: &Channel, pages: Range<u64>, state: &[u8]) -> bool {
+        self.frame(thread, pages).is_some() && state == [7; 512]
+    }
+
     fn host_id(&self) -> u32 {
         self.number as u32
     }
@@ -449,6 +457,17 @@ fn nfr5_the_registers_of_a_thread_that_does_not_answer_are_read_all_the_same() {
         let mut registers: Registers = [0; REGISTERS];
         assert_eq!(guests.registers(thread, &mut registers), Told::All);
         assert_eq!(registers[SP], 7);
+    });
+}
+
+#[test]
+fn nfr5_the_extended_state_of_a_thread_that_does_not_answer_is_reached_all_the_same() {
+    of_a_silent_thread(|guests, thread| {
+        let at = 18 * PAGE;
+        assert_eq!(guests.extended(thread, at, 100), None);
+        assert_eq!(guests.extended(thread, at, PAGE), Some((512, 3)));
+        assert!(guests.set_extended(thread, at, 512));
+        assert!(!guests.set_extended(thread, at, 100));
     });
 }
 

@@ -13,8 +13,8 @@
 mod host;
 #[cfg(target_os = "linux")]
 pub use host::{
-    enter, kick_signal, live, own_descriptors, prepare, registers_at, Process, Setup, CODE_AT,
-    SIGNAL_STACK, STATE_IN_PLACE,
+    enter, kick_signal, live, own_descriptors, prepare, Process, Setup, Waiting, CODE_AT,
+    SIGNAL_STACK,
 };
 
 use crate::channel::{Call, Channel, Frame, Reply, Request, STANDS};
@@ -29,8 +29,9 @@ pub use host::sve_length;
 pub trait Thread {
     /// The call ends with `result`, as the host's kernel returns it.
     fn set_result(&mut self, result: u64);
-    /// Where the registers that the thread's code sees are in the process while the thread waits: the
-    /// kernel's process reads them there, and asks the thread nothing ([`Channel::stands_at`]).
+    /// Where the registers and the extended state of the thread's code are in the process while the
+    /// thread waits: the kernel's process reaches them there, and asks the thread nothing
+    /// ([`Channel::stands_at`]).
     fn stands(&self) -> [u64; STANDS];
     /// Runs on with exactly these registers, in the order of the processor's frame
     /// ([`crate::x86_64::FRAME`], [`crate::aarch64::FRAME`]).
@@ -46,12 +47,6 @@ pub trait Thread {
     /// Does `op` at the word at `address` of the program ([`Reply::Word`]), which the kernel's process
     /// keeps there until it has the answer.
     fn word(&mut self, address: u64, op: u32, operand: u32, expected: u32) -> Option<u32>;
-    /// Where the thread's extended state is in the process until the next reply, its length, 0 when
-    /// there is none, and the parts it has (XCR0's bits).
-    fn extended(&mut self) -> (u64, u64, u64);
-    /// Replaces the thread's extended state with the `len` bytes that were written at `at`, where
-    /// [`Thread::extended`] said it is.
-    fn set_extended(&mut self, at: u64, len: u64) -> bool;
 }
 
 /// What the thread does once the kernel is done with it.
@@ -86,13 +81,6 @@ pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Reques
                 thread.set_frame(&frame);
                 return After::Run;
             }
-            Reply::WantExtended { .. } => {
-                let (at, len, features) = thread.extended();
-                Request::Extended { at, len, features }
-            }
-            Reply::SetExtended { at, len } => Request::ExtendedSet {
-                taken: thread.set_extended(at, len),
-            },
             // A program of the host cannot give its own threads the processor's debug registers:
             // the kernel's process gives them from outside.
             Reply::SetDebug(_) | Reply::SetDebugPairs(_) => Request::DebugSet { taken: false },
@@ -125,6 +113,8 @@ pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Reques
             // The kernel's process does these itself on a host with no compartment, or has a thread
             // do them that runs none of the guest's code.
             Reply::WantFrame
+            | Reply::WantExtended { .. }
+            | Reply::SetExtended { .. }
             | Reply::Apply
             | Reply::Renew { .. }
             | Reply::Socket(_)
