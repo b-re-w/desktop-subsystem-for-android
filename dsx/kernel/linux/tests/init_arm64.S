@@ -195,6 +195,10 @@
  * file is removed, as the host has its room again. tests/disk.sh makes the disk; a kernel that was
  * given none passes over the check. That disk is as a crash leaves it while its ext4 grew: the ext4
  * has the room of all of its groups, also of those that only its journal had.
+ * Last, a program of the disk (tests/checkpoint.c) lays dm-bow under that ext4, as Android does for the
+ * first starts after an update, and changes what files hold in each way there is. Once the ext4 went
+ * back, each file holds what it did before, also when the kernel ended in the middle; and once the
+ * checkpoint is committed each holds what was written.
  *
  * Given the word "full" by the kernel's command line, it is on a host's volume that is full, and
  * ends with the thirty-ninth check, with status 8: it makes folders until it is told that there is
@@ -203,7 +207,8 @@
  * there too, with status 9. What files let go of in parts smaller than 64 KiB is the host's again
  * before that, once nothing of the 64 KiB is left. It writes a file until it is told that there is no
  * room, and is told so at once of room it asks for beyond that, while what the file has already is
- * written again.
+ * written again. Before that, a checkpoint takes all the room there is: a change that has to keep what
+ * was there is refused, nothing waits, and /data goes back to what it was.
  *
  * Then it checks that the kernel's own code takes interrupts: 40. two threads on two processors
  * each have the kernel make the other pass a barrier, again and again, at the same time, so that
@@ -820,7 +825,7 @@
 #define HOLES_WRITTEN	500
 /*
  * Files of TEXT_SIZE whose first half is a hole and whose second is cut off then, and the pages the
- * host's volume has more after that: half of them all is not enough.
+ * host's volume has more after both: half of them all is not enough.
  */
 #define CUT_FILES	64
 #define CUT_BACK	768
@@ -7527,6 +7532,30 @@ checks_38:
 	call_kernel openat
 	cmn	x0, #DATA_EUCLEAN
 	b.ne	data_failed
+	/* A checkpoint, by a program that mounts /data anew: nothing of it is open here. */
+	ldr_at	x0, data_fd
+	DATA_STEP
+	call_kernel close
+	addr	x19, checkpoint_from_disk
+	bl	forked
+	mov	w19, #9
+	DATA_STEP
+	cmp	w0, #0x700
+	b.ne	data_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, data_root
+	mov	x2, #O_DIRECTORY
+	mov	x3, #0
+	DATA_STEP
+	call_kernel openat
+	tbnz	x0, #63, data_failed
+	str_at	x0, data_fd
+	/* The ext4 forgot the key as it was unmounted. */
+	ldr	x1, =ADD_KEY
+	addr	x2, add_key
+	DATA_STEP
+	call_kernel ioctl
+	cbnz	x0, data_failed
 data_done:
 	b	checks_40
 
@@ -7802,7 +7831,11 @@ pieces_again:
 	mov	x0, x22
 	DATA_STEP
 	call_kernel close
-	/* The first half of each of these files is a hole, and then the second is cut off. */
+	/*
+	 * The first half of each of these files is a hole, and then the second is cut off. The host's volume
+	 * has the room of them all then. It is asked before the holes: a host has their room back at once
+	 * or, where it keeps 64 KiB together, with the cuts.
+	 */
 	mov	w23, #0
 1:	add	w9, w23, #'0'
 	strb_at	w9, parts_number
@@ -7822,13 +7855,6 @@ pieces_again:
 	call_kernel fsync
 	cbnz	x0, data_failed
 	mov	x0, x22
-	mov	x1, #3			/* PUNCH_HOLE | KEEP_SIZE */
-	mov	x2, #0
-	mov	x3, #(TEXT_SIZE / 2)
-	DATA_STEP
-	call_kernel fallocate
-	cbnz	x0, data_failed
-	mov	x0, x22
 	DATA_STEP
 	call_kernel close
 	add	w23, w23, #1
@@ -7843,6 +7869,31 @@ pieces_again:
 	addr	x9, text
 	ldr	x25, [x9, #24]		/* f_bfree */
 	add	x25, x25, #CUT_BACK
+	mov	w23, #0
+1:	add	w9, w23, #'0'
+	strb_at	w9, parts_number
+	mov	x0, #AT_FDCWD
+	addr	x1, parts_path
+	mov	x2, #O_RDWR
+	mov	x3, #0
+	DATA_STEP
+	call_kernel openat
+	tbnz	x0, #63, data_failed
+	mov	x22, x0
+	mov	x0, x22
+	mov	x1, #3			/* PUNCH_HOLE | KEEP_SIZE */
+	mov	x2, #0
+	mov	x3, #(TEXT_SIZE / 2)
+	DATA_STEP
+	call_kernel fallocate
+	cbnz	x0, data_failed
+	mov	x0, x22
+	DATA_STEP
+	call_kernel close
+	add	w23, w23, #1
+	cmp	w23, #CUT_FILES
+	b.lo	1b
+	call_kernel sync
 2:	sub	w23, w23, #1
 	add	w9, w23, #'0'
 	strb_at	w9, parts_number
@@ -7873,6 +7924,24 @@ pieces_again:
 	addr	x1, halves_line
 	ldr	x2, =(halves_line_end - halves_line)
 	call_kernel write
+	/* A checkpoint that finds no room, by a program that mounts /data anew. */
+	ldr_at	x0, data_fd
+	DATA_STEP
+	call_kernel close
+	addr	x19, full_checkpoint_from_disk
+	bl	forked
+	mov	w19, #9
+	DATA_STEP
+	cmp	w0, #0x700
+	b.ne	data_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, data_root
+	mov	x2, #O_DIRECTORY
+	mov	x3, #0
+	DATA_STEP
+	call_kernel openat
+	tbnz	x0, #63, data_failed
+	str_at	x0, data_fd
 	addr	x0, near_path
 	DATA_STEP
 	bl	open_new
@@ -12028,6 +12097,18 @@ cost_from_disk:
 	mov	w19, #56
 	b	failed
 
+/* The thirty-ninth check's child has /data go back to what it was before a checkpoint. */
+checkpoint_from_disk:
+	addr	x1, checkpoint_arguments
+	b	1f
+full_checkpoint_from_disk:
+	addr	x1, full_checkpoint_arguments
+1:	addr	x0, checkpoint_path
+	mov	x2, #0
+	call_kernel execve
+	mov	w19, #9
+	b	failed
+
 /* The faults this process took so far, to x22. */
 faults:
 	mov	x0, #0			/* RUSAGE_SELF */
@@ -12404,6 +12485,10 @@ image_program:
 	.asciz	"/image/init"
 cost_path:
 	.asciz	"/image/cost"
+checkpoint_path:
+	.asciz	"/image/checkpoint"
+full_word:
+	.asciz	"full"
 cost_check:
 	.asciz	"check"
 /* What the host process is given for the eighteenth check. */
@@ -13272,6 +13357,10 @@ own_arguments:
 	.quad	0, 0, 0
 cost_arguments:
 	.quad	cost_path, cost_check, 0
+checkpoint_arguments:
+	.quad	checkpoint_path, 0
+full_checkpoint_arguments:
+	.quad	checkpoint_path, full_word, 0
 
 	.balign	8
 /*

@@ -46,6 +46,22 @@
  * takes room only for what ext4 writes. How large this file system is and how much of it is
  * free are the host's disk's.
  *
+ * While a checkpoint of the ext4 lasts (dm-bow under it, after an update of Android), what a host file
+ * was is kept before each change of it, and goes back when the ext4 does (checkpoint.c). Everything
+ * that changes a host file here is one of these:
+ *
+ *  - data_put_pages() writes pages, for write(), pages that programs map, the parts of pages at the
+ *    edges of a hole and fs-verity's tree. It keeps them, and data_extend() that it calls only makes a
+ *    file longer, which goes back by its length.
+ *  - data_clear() makes zeros. Its callers keep them, but for data_rest(): there were zeros before.
+ *  - data_cut_end() and data_cut() let go of an end or of all. Those of a file that was there before the
+ *    checkpoint wait until it is over (data_release_work()), so that nothing of them is copied. So no
+ *    file gets the number of such a removed file meanwhile.
+ *  - data_host() empties what an earlier file of the number left after a crash: no file had it.
+ *
+ * What was given room (fallocate) is in the ext4 alone. The host's file of the disk under the ext4 has
+ * its pieces moved below dm-bow, which does not change what they hold, and does not grow meanwhile.
+ *
  * fs-verity keeps its tree after the end of the file in the host's file, encrypted as the file
  * is, and where it is in an extended attribute of ext4's that programs cannot reach.
  */
@@ -90,6 +106,7 @@
 #include <asm/own.h>
 #include <asm/page.h>
 
+#include "checkpoint.h"
 #include "data.h"
 #include "grow.h"
 #include "left.h"
@@ -135,6 +152,14 @@ struct data_fs {
 	spinlock_t lock;
 	struct list_head releases;
 	struct work_struct release_work;
+	/* Those of them that wait for the end of a checkpoint: release_work's own. */
+	struct list_head held;
+	/* The file system is being taken away: they wait no longer, and the host's files stay. */
+	bool closing;
+	/* What the host's files were as a checkpoint of the ext4 began: NULL when it has none. */
+	struct checkpoint *checkpoint;
+	/* A remount says that the checkpoint is committed. */
+	bool commits;
 	/* How many times the host's files were read. */
 	atomic_long_t reads;
 	/* How large the host's disk was as the ext4 last grew to it, and what grows it. */
@@ -189,6 +214,8 @@ struct data_inode {
 	 */
 	const struct cred *writer;
 	bool appends;		/* that writer opened the file to append */
+	/* The cut of its host file that waits for the end of a checkpoint: release_work's own. */
+	struct data_release *held;
 };
 
 /*
@@ -353,7 +380,7 @@ static struct inode *data_inode_get(struct super_block *sb, struct dentry *lower
 /* The path of the host file of inode number `ino`, in `room`. Returns its length. */
 static int data_path(struct data_fs *fs, unsigned long ino, char *room, size_t size)
 {
-	return snprintf(room, size, "%s/%lx/%lx", fs->contents, ino >> 12, ino);
+	return hosted_data_path(fs->contents, ino, room, size);
 }
 
 /* Opens the host file of `ino`, which `make` makes when there is none: 0 for none. */
@@ -434,6 +461,8 @@ static long data_sync_host(struct data_inode *di)
 }
 
 static bool data_cut_end(struct inode *inode, unsigned long host);
+static void data_queue(struct data_fs *fs, struct inode *gone, struct inode *inode, bool cut,
+		       loff_t end);
 
 /*
  * The host's open file of `inode`, which `make` makes when there is none: 0 when there is none
@@ -483,8 +512,8 @@ static long data_host(struct inode *inode, bool make)
 
 /*
  * Cuts the host's file of `inode` at the page of the file's end, and says whether it did. fs-verity's
- * tree is after the end, also while it is made. The caller holds the inode's lock, or is the first to
- * open the host's file, and host_lock.
+ * tree is after the end, also while it is made. A checkpoint may need what is there: then it is cut after
+ * that. The caller holds the inode's lock, or is the first to open the host's file, and host_lock.
  */
 static bool data_cut_end(struct inode *inode, unsigned long host)
 {
@@ -494,6 +523,11 @@ static bool data_cut_end(struct inode *inode, unsigned long host)
 
 	if (di->tree || di->verity_busy || di->host_end <= end)
 		return false;
+	if (!checkpoint_may_cut(FS(inode->i_sb)->checkpoint, inode->i_ino)) {
+		ihold(inode);
+		data_queue(FS(inode->i_sb), NULL, inode, false, end);
+		return false;
+	}
 	/* It is shorter than host_end when a write there failed, and is not made longer here. */
 	if (hosted_host->file_about(host, &about) ||
 	    (about.size > end && hosted_host->file_resize(host, end)))
@@ -519,7 +553,16 @@ static int data_read_pages(struct inode *inode, unsigned long host, pgoff_t inde
 static int data_put_pages(struct inode *inode, unsigned long host, loff_t pos,
 			  struct page *page, unsigned int count, bool locked);
 
-/* Has the `length` bytes from `pos` of the host's file of `inode` be zeros without room. */
+/* What the `length` bytes from `pos` of the host's file of `inode` are is kept, if a checkpoint lasts. */
+static int data_keep(struct inode *inode, unsigned long host, loff_t pos, loff_t length)
+{
+	return checkpoint_keep(FS(inode->i_sb)->checkpoint, inode->i_ino, host, pos, length);
+}
+
+/*
+ * Has the `length` bytes from `pos` of the host's file of `inode` be zeros without room. What they were is
+ * kept already, or was zeros.
+ */
 static long data_clear(struct inode *inode, unsigned long host, loff_t pos, loff_t length)
 {
 	long answer = hosted_host->file_clear(host, pos, length);
@@ -557,7 +600,8 @@ static int data_clear_tail(struct inode *inode, unsigned long host, loff_t size)
 			return answer;
 	}
 	if (di->host_end > end)
-		answer = data_clear(inode, host, end, di->host_end - end);
+		answer = data_keep(inode, host, end, di->host_end - end) ?:
+			 data_clear(inode, host, end, di->host_end - end);
 	if (!answer)
 		di->tail_clean = true;
 	return answer;
@@ -784,6 +828,9 @@ static int data_put_pages(struct inode *inode, unsigned long host, loff_t pos,
 		if (err)
 			return err;
 	}
+	err = data_keep(inode, host, pos, length);
+	if (err)
+		return err;
 	if (READ_ONCE(di->host_end) < pos + length) {
 		if (!locked)
 			mutex_lock(&di->host_lock);
@@ -1127,6 +1174,28 @@ static int data_write_range(struct inode *inode, struct page *pages, loff_t pos,
 	return err;
 }
 
+/*
+ * A write of `length` bytes at `pos` goes to the host 64 KiB at a time. What they were is kept for up to
+ * 1 MiB of them at once, so that the host's disk is waited for once. Returns up to where: each part
+ * that is written sees to its own when that is not kept here.
+ */
+static loff_t data_keep_ahead(struct inode *inode, loff_t pos, size_t length)
+{
+	struct checkpoint *checkpoint = FS(inode->i_sb)->checkpoint;
+	struct data_inode *di = DI(inode);
+	long host;
+
+	length = min_t(size_t, length, SZ_1M);
+	if (checkpoint && checkpoint_lasts(checkpoint) > 0) {
+		mutex_lock(&di->host_lock);
+		host = data_host(inode, false);
+		mutex_unlock(&di->host_lock);
+		if (host > 0)
+			checkpoint_gather(checkpoint, inode->i_ino, host, pos, length, false);
+	}
+	return pos + length;
+}
+
 /* What a change of the file's bytes does to ext4's inode: its times, and set-ids it loses. */
 static int data_modified(struct inode *inode, struct file *lower)
 {
@@ -1147,6 +1216,7 @@ static ssize_t data_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	ssize_t done = 0, err;
 	struct page *pages = NULL;
 	unsigned int order;
+	loff_t kept = 0;
 
 	inode_lock(inode);
 	err = generic_write_checks(iocb, from);
@@ -1177,6 +1247,8 @@ static ssize_t data_write_iter(struct kiocb *iocb, struct iov_iter *from)
 			err = -EFAULT;
 			break;
 		}
+		if (pos >= kept)
+			kept = data_keep_ahead(inode, pos, got + iov_iter_count(from));
 		err = data_write_range(inode, pages, pos, got, true);
 		if (err)
 			break;
@@ -1395,6 +1467,9 @@ static vm_fault_t data_page_mkwrite(struct vm_fault *vmf)
 	}
 	file_start_write(file->private_data);
 	err = data_allocate(inode, file->private_data, pos, min_t(loff_t, PAGE_SIZE, size - pos));
+	/* The page goes to the host's file later, when nobody can be told that there is no room. */
+	if (!err)
+		err = checkpoint_take(FS(inode->i_sb)->checkpoint, inode->i_ino, pos);
 	if (!err)
 		err = file_update_time(file->private_data);
 	file_end_write(file->private_data);
@@ -1510,6 +1585,43 @@ static int data_mmap(struct file *file, struct vm_area_struct *vma)
 	return 0;
 }
 
+/*
+ * What the pages that data_writepages() is about to write were is kept, those that follow each other in
+ * one, and all of it is on the host's disk at once as the first is written.
+ */
+static void data_keep_dirty(struct address_space *mapping, struct writeback_control *wbc,
+			    unsigned long host)
+{
+	struct inode *inode = mapping->host;
+	struct checkpoint *checkpoint = FS(inode->i_sb)->checkpoint;
+	pgoff_t at = wbc->range_cyclic ? 0 : wbc->range_start >> PAGE_SHIFT;
+	pgoff_t last = wbc->range_cyclic ? -1 : wbc->range_end >> PAGE_SHIFT;
+	pgoff_t first = 0, end = 0;
+	struct folio_batch batch;
+	unsigned int i;
+
+	if (!checkpoint || checkpoint_lasts(checkpoint) <= 0)
+		return;
+	folio_batch_init(&batch);
+	while (filemap_get_folios_tag(mapping, &at, last, PAGECACHE_TAG_DIRTY, &batch)) {
+		for (i = 0; i < folio_batch_count(&batch); i++) {
+			pgoff_t index = batch.folios[i]->index;
+
+			if (index != end) {
+				checkpoint_gather(checkpoint, inode->i_ino, host,
+						  (loff_t)first << PAGE_SHIFT,
+						  (loff_t)(end - first) << PAGE_SHIFT, true);
+				first = index;
+			}
+			end = index + 1;
+		}
+		folio_batch_release(&batch);
+		cond_resched();
+	}
+	checkpoint_gather(checkpoint, inode->i_ino, host, (loff_t)first << PAGE_SHIFT,
+			  (loff_t)(end - first) << PAGE_SHIFT, true);
+}
+
 static int data_writepages(struct address_space *mapping, struct writeback_control *wbc)
 {
 	struct inode *inode = mapping->host;
@@ -1529,6 +1641,7 @@ static int data_writepages(struct address_space *mapping, struct writeback_contr
 		__free_page(bytes);
 		return host;
 	}
+	data_keep_dirty(mapping, wbc, host);
 	while ((folio = writeback_iter(mapping, wbc, folio, &error))) {
 		loff_t pos = folio_pos(folio), size = i_size_read(inode);
 
@@ -1541,7 +1654,10 @@ static int data_writepages(struct address_space *mapping, struct writeback_contr
 		data_folio_bytes(folio, page_address(bytes));
 		if (size - pos < PAGE_SIZE)
 			memset(page_address(bytes) + (size - pos), 0, PAGE_SIZE - (size - pos));
-		error = data_write_pages(inode, host, pos, bytes, 1);
+		/* One that was written to since is kept now, in the room it took then. */
+		error = checkpoint_gather(FS(inode->i_sb)->checkpoint, inode->i_ino, host, pos,
+					  PAGE_SIZE, true) ?:
+			data_write_pages(inode, host, pos, bytes, 1);
 		if (error)
 			mapping_set_error(mapping, error);
 		folio_end_writeback(folio);
@@ -1728,7 +1844,8 @@ static int data_zero_range(struct inode *inode, loff_t pos, loff_t length)
 	if (host <= 0)
 		return host;
 	if (inner < outer) {
-		err = data_clear(inode, host, inner, outer - inner);
+		err = data_keep(inode, host, inner, outer - inner) ?:
+		      data_clear(inode, host, inner, outer - inner);
 		if (err)
 			return err;
 	}
@@ -2078,9 +2195,11 @@ static int data_make(struct inode *dir, struct dentry *dentry, umode_t mode, dev
 	struct data_fs *fs = FS(dir->i_sb);
 	struct inode *lower_dir, *inode;
 	struct dentry *lower;
-	int err;
+	int err, lasts;
 
-	err = data_adds(dir->i_sb);
+	/* It begins before a file is made that is not to be there when things go back. */
+	lasts = S_ISREG(mode) ? checkpoint_lasts(fs->checkpoint) : 0;
+	err = lasts < 0 ? lasts : data_adds(dir->i_sb);
 	/* A folder has a block of its own from the start. */
 	if (!err && S_ISDIR(mode))
 		err = taken_take(&fs->taken, i_blocksize(dir), data_ask_host, dir->i_sb);
@@ -2125,6 +2244,8 @@ static int data_make(struct inode *dir, struct dentry *dentry, umode_t mode, dev
 		if (!err) {
 			if (S_ISREG(inode->i_mode))
 				DI(inode)->fresh = true;
+			if (S_ISREG(inode->i_mode) && lasts)
+				checkpoint_made(fs->checkpoint, inode->i_ino);
 			data_name(dentry, lower, inode);
 		}
 	}
@@ -2172,9 +2293,10 @@ static int data_tmpfile(struct mnt_idmap *idmap, struct inode *dir, struct file 
 	int flags = (file->f_flags & (O_ACCMODE | O_APPEND)) | O_LARGEFILE;
 	struct file *lower;
 	struct inode *inode;
-	int err;
+	int err, lasts;
 
-	err = data_adds(dir->i_sb);
+	lasts = checkpoint_lasts(fs->checkpoint);
+	err = lasts < 0 ? lasts : data_adds(dir->i_sb);
 	if (err)
 		return err;
 	err = mnt_want_write(fs->lower_mnt);
@@ -2188,6 +2310,8 @@ static int data_tmpfile(struct mnt_idmap *idmap, struct inode *dir, struct file 
 	err = PTR_ERR_OR_ZERO(inode);
 	if (!err) {
 		DI(inode)->fresh = true;
+		if (lasts)
+			checkpoint_made(fs->checkpoint, inode->i_ino);
 		WRITE_ONCE(dentry->d_fsdata, dget(lower->f_path.dentry));
 		d_tmpfile(file, inode);
 		err = finish_open_simple(file, 0);
@@ -2539,7 +2663,8 @@ static int data_set_acl(struct mnt_idmap *idmap, struct dentry *dentry, struct p
 /* Whether the extended attribute `name` is this file system's own, which no program reaches. */
 static bool data_own_name(const char *name)
 {
-	return !strcmp(name, VERITY_PLACE) || !strcmp(name, CONTENTS_PLACE);
+	return !strcmp(name, VERITY_PLACE) || !strcmp(name, CONTENTS_PLACE) ||
+	       !strcmp(name, CHECKPOINT_MARK);
 }
 
 static ssize_t data_listxattr(struct dentry *dentry, char *list, size_t size)
@@ -2979,6 +3104,7 @@ static struct inode *data_alloc_inode(struct super_block *sb)
 	atomic_set(&di->opens, 0);
 	di->writer = NULL;
 	di->appends = false;
+	di->held = NULL;
 	return &di->vfs;
 }
 
@@ -3065,6 +3191,9 @@ void hosted_data_left(struct inode *lower)
 	}
 	fs.folder = folder;
 	fs.contents = slash;
+	/* The ext4 may be what it was before a checkpoint: then the host's file is to be that first. */
+	if (checkpoint_settle(lower->i_sb, folder, slash))
+		goto free;
 	/* fs-verity's tree is after the end of the file. */
 	if (!lower->i_nlink)
 		data_cut(&fs, lower->i_ino, 0);
@@ -3107,16 +3236,48 @@ static void data_trim(struct inode *inode, loff_t cut)
 	data_host_idle(inode);
 }
 
+/*
+ * Whether `one` waits until the checkpoint that lasts is over: what it lets go of was there as that
+ * began. A file whose cut waits already waits once, from its shortest length on.
+ */
+static bool data_hold(struct data_fs *fs, struct data_release *one)
+{
+	struct data_release *held;
+
+	if (checkpoint_may_cut(fs->checkpoint, (one->inode ?: one->gone)->i_ino))
+		return false;
+	held = one->inode ? DI(one->inode)->held : NULL;
+	if (!held) {
+		if (one->inode)
+			DI(one->inode)->held = one;
+		list_move_tail(&one->node, &fs->held);
+		return true;
+	}
+	held->end = min(held->end, one->end);
+	/* ext4 counts the cuts it waits for: one is enough. */
+	if (one->cut && held->cut)
+		hosted_ext4_cut_end(DI(one->inode)->lower);
+	held->cut |= one->cut;
+	iput(one->inode);
+	list_del(&one->node);
+	kfree(one);
+	return true;
+}
+
 static void data_release_work(struct work_struct *work)
 {
 	struct data_fs *fs = container_of(work, struct data_fs, release_work);
 	struct data_release *one, *next;
 	LIST_HEAD(list);
+	bool closing;
 	int err;
 
 	spin_lock(&fs->lock);
 	list_splice_init(&fs->releases, &list);
+	closing = fs->closing;
 	spin_unlock(&fs->lock);
+	if (!list_empty(&fs->held) && (closing || !checkpoint_lasts(fs->checkpoint)))
+		list_splice_init(&fs->held, &list);
 	if (list_empty(&list))
 		return;
 	/*
@@ -3127,14 +3288,21 @@ static void data_release_work(struct work_struct *work)
 	err = fs->lower_sb->s_op->sync_fs(fs->lower_sb, 1);
 	up_read(&fs->lower_sb->s_umount);
 	list_for_each_entry_safe(one, next, &list, node) {
+		bool cuts = !err;
+
+		if (closing)
+			cuts &= checkpoint_may_cut(fs->checkpoint, (one->inode ?: one->gone)->i_ino);
+		else if (data_hold(fs, one))
+			continue;
 		if (one->inode) {
-			if (!err)
+			DI(one->inode)->held = NULL;
+			if (cuts)
 				data_trim(one->inode, one->end);
 			if (one->cut)
 				hosted_ext4_cut_end(DI(one->inode)->lower);
 			iput(one->inode);
 		} else {
-			if (!err)
+			if (cuts)
 				data_cut(fs, one->gone->i_ino, 0);
 			iput(one->gone);
 		}
@@ -3230,6 +3398,7 @@ static void data_fs_free(struct data_fs *fs)
 {
 	if (!fs)
 		return;
+	checkpoint_end(fs->checkpoint);
 	if (fs->lower_mnt)
 		kern_unmount(fs->lower_mnt);
 	if (fs->creds)
@@ -3277,11 +3446,21 @@ out:
 	kfree(contents);
 }
 
+/* Takes room of the host's volume for what a checkpoint keeps. */
+static int data_take(void *sb, u64 length)
+{
+	return taken_take(&FS(sb)->taken, length, data_ask_host, sb);
+}
+
 static int data_fill_super(struct super_block *sb, struct fs_context *fc)
 {
 	struct data_fs *fs = FS(sb);
 	struct super_block *lower_sb = fs->lower_sb;
 	struct dentry *root = fs->lower_mnt->mnt_root;
+	struct checkpoint_of of = {
+		.ext4 = lower_sb, .mnt = fs->lower_mnt, .creds = fs->creds, .folder = fs->folder,
+		.contents = fs->contents, .take = data_take, .data = sb,
+	};
 	struct inode *inode;
 	int err;
 
@@ -3313,6 +3492,18 @@ static int data_fill_super(struct super_block *sb, struct fs_context *fc)
 		set_default_d_op(sb, &data_ci_dentry_ops);
 	}
 #endif
+	/* No host file is looked at before it is what the ext4 says. */
+	err = checkpoint_settle(lower_sb, fs->folder, fs->contents);
+	if (err) {
+		errorf(fc, "hosted_data: what the files hold is not what the ext4 says yet");
+		return err;
+	}
+	fs->checkpoint = checkpoint_begin(&of);
+	if (IS_ERR(fs->checkpoint)) {
+		err = PTR_ERR(fs->checkpoint);
+		fs->checkpoint = NULL;
+		return err;
+	}
 	inode = data_inode_get(sb, root);
 	if (IS_ERR(inode))
 		return PTR_ERR(inode);
@@ -3324,10 +3515,11 @@ static int data_fill_super(struct super_block *sb, struct fs_context *fc)
 	return 0;
 }
 
-enum { OPT_CONTENTS };
+enum { OPT_CONTENTS, OPT_CHECKPOINT };
 
 static const struct fs_parameter_spec data_parameters[] = {
 	fsparam_string("contents", OPT_CONTENTS),
+	fsparam_string("checkpoint", OPT_CHECKPOINT),
 	{}
 };
 
@@ -3340,6 +3532,12 @@ static int data_parse_param(struct fs_context *fc, struct fs_parameter *param)
 
 	if (option < 0)
 		return option;
+	if (option == OPT_CHECKPOINT) {
+		if (fc->purpose != FS_CONTEXT_FOR_RECONFIGURE || strcmp(param->string, "commit"))
+			return invalf(fc, "hosted_data: checkpoint is only commit, of a remount");
+		fs->commits = true;
+		return 0;
+	}
 	/* <the host's folder>/<the path in it> */
 	slash = strchr(param->string, '/');
 	if (!slash || slash == param->string)
@@ -3426,6 +3624,22 @@ put:
 	return err;
 }
 
+/*
+ * A remount with checkpoint=commit: the ext4 stays what it is now, as dm-bow was told before. What the
+ * host's files were goes, and what waits is let go of.
+ */
+static int data_reconfigure(struct fs_context *fc)
+{
+	struct data_fs *asked = fc->s_fs_info, *fs = FS(fc->root->d_sb);
+	int err;
+
+	if (!asked->commits)
+		return 0;
+	err = checkpoint_commit(fs->checkpoint);
+	queue_work(system_unbound_wq, &fs->release_work);
+	return err;
+}
+
 static void data_free_context(struct fs_context *fc)
 {
 	data_fs_free(fc->s_fs_info);
@@ -3434,6 +3648,7 @@ static void data_free_context(struct fs_context *fc)
 static const struct fs_context_operations data_context_operations = {
 	.parse_param	= data_parse_param,
 	.get_tree	= data_get_tree,
+	.reconfigure	= data_reconfigure,
 	.free		= data_free_context,
 };
 
@@ -3445,6 +3660,7 @@ static int data_init_context(struct fs_context *fc)
 		return -ENOMEM;
 	spin_lock_init(&fs->lock);
 	INIT_LIST_HEAD(&fs->releases);
+	INIT_LIST_HEAD(&fs->held);
 	INIT_WORK(&fs->release_work, data_release_work);
 	INIT_WORK(&fs->grow_work, data_grow_work);
 	fs->as_one = -1;
@@ -3457,6 +3673,19 @@ static void data_kill_sb(struct super_block *sb)
 {
 	struct data_fs *fs = FS(sb);
 
+	/*
+	 * What waits for the end of a checkpoint holds inodes, which are to go now. When dm-bow lets the
+	 * ext4 stay already, that is the end. Otherwise the host's files stay as they are: the ext4 may
+	 * go back.
+	 */
+	if (sb->s_root) {
+		checkpoint_commit(fs->checkpoint);
+		spin_lock(&fs->lock);
+		fs->closing = true;
+		spin_unlock(&fs->lock);
+		queue_work(system_unbound_wq, &fs->release_work);
+		flush_work(&fs->release_work);
+	}
 	kill_anon_super(sb);
 	data_fs_free(fs);
 }

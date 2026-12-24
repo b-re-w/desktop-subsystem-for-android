@@ -188,6 +188,10 @@
  * file is removed, as the host has its room again. tests/disk.sh makes the disk; a kernel that was
  * given none passes over the check. That disk is as a crash leaves it while its ext4 grew: the ext4
  * has the room of all of its groups, also of those that only its journal had.
+ * Last, a program of the disk (tests/checkpoint.c) lays dm-bow under that ext4, as Android does for the
+ * first starts after an update, and changes what files hold in each way there is. Once the ext4 went
+ * back, each file holds what it did before, also when the kernel ended in the middle; and once the
+ * checkpoint is committed each holds what was written.
  *
  * Given the word "full" by the kernel's command line, it is on a host's volume that is full, and
  * ends with the thirty-ninth check, with status 8: it makes folders until it is told that there is
@@ -196,7 +200,8 @@
  * there too, with status 9. What files let go of in parts smaller than 64 KiB is the host's again
  * before that, once nothing of the 64 KiB is left. It writes a file until it is told that there is no
  * room, and is told so at once of room it asks for beyond that, while what the file has already is
- * written again.
+ * written again. Before that, a checkpoint takes all the room there is: a change that has to keep what
+ * was there is refused, nothing waits, and /data goes back to what it was.
  *
  * Then it checks that the kernel's own code takes interrupts: 40. two threads on two processors
  * each have the kernel make the other pass a barrier, again and again, at the same time, so that
@@ -710,7 +715,7 @@
 #define HOLES_WRITTEN	500
 /*
  * Files of TEXT_SIZE whose first half is a hole and whose second is cut off then, and the pages the
- * host's volume has more after that: half of them all is not enough.
+ * host's volume has more after both: half of them all is not enough.
  */
 #define CUT_FILES	64
 #define CUT_BACK	768
@@ -4323,6 +4328,35 @@ probed_fault_after:
 	syscall
 	cmpq	$-DATA_EUCLEAN, %rax
 	jne	data_failed
+	/* A checkpoint, by a program that mounts /data anew: nothing of it is open here. */
+	movl	$3, %eax		/* close */
+	movq	data_fd(%rip), %rdi
+	DATA_STEP
+	syscall
+	leaq	checkpoint_from_disk(%rip), %rbx
+	DATA_STEP
+	call	forked
+	movl	$9, %ebx
+	DATA_STEP
+	cmpl	$0x700, %eax
+	jne	data_failed
+	movl	$2, %eax		/* open */
+	leaq	data_root(%rip), %rdi
+	movl	$O_DIRECTORY, %esi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	js	data_failed
+	movq	%rax, data_fd(%rip)
+	/* The ext4 forgot the key as it was unmounted. */
+	movl	$16, %eax		/* ioctl */
+	movq	data_fd(%rip), %rdi
+	movl	$ADD_KEY, %esi
+	leaq	add_key(%rip), %rdx
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
 	jmp	data_done
 
 	/* The number in r12d of a folder, as four letters in its path. */
@@ -4635,7 +4669,11 @@ pieces_again:
 	movq	%r12, %rdi
 	DATA_STEP
 	syscall
-	/* The first half of each of these files is a hole, and then the second is cut off. */
+	/*
+	 * The first half of each of these files is a hole, and then the second is cut off. The host's volume
+	 * has the room of them all then. It is asked before the holes: a host has their room back at once
+	 * or, where it keeps 64 KiB together, with the cuts.
+	 */
 	xorl	%r13d, %r13d
 1:	leal	48(%r13), %eax	/* '0' and on */
 	movb	%al, parts_number(%rip)
@@ -4653,15 +4691,6 @@ pieces_again:
 	jne	data_failed
 	movl	$74, %eax		/* fsync */
 	movq	%r12, %rdi
-	DATA_STEP
-	syscall
-	testq	%rax, %rax
-	jnz	data_failed
-	movl	$285, %eax		/* fallocate */
-	movq	%r12, %rdi
-	movl	$3, %esi		/* PUNCH_HOLE | KEEP_SIZE */
-	xorl	%edx, %edx
-	movl	$(TEXT_SIZE / 2), %r10d
 	DATA_STEP
 	syscall
 	testq	%rax, %rax
@@ -4684,6 +4713,35 @@ pieces_again:
 	jnz	data_failed
 	movq	text + 24(%rip), %r15	/* f_bfree */
 	addq	$CUT_BACK, %r15
+	xorl	%r13d, %r13d
+1:	leal	48(%r13), %eax	/* '0' and on */
+	movb	%al, parts_number(%rip)
+	movl	$2, %eax		/* open */
+	leaq	parts_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	js	data_failed
+	movq	%rax, %r12
+	movl	$285, %eax		/* fallocate */
+	movq	%r12, %rdi
+	movl	$3, %esi		/* PUNCH_HOLE | KEEP_SIZE */
+	xorl	%edx, %edx
+	movl	$(TEXT_SIZE / 2), %r10d
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	incl	%r13d
+	cmpl	$CUT_FILES, %r13d
+	jb	1b
+	movl	$162, %eax		/* sync */
+	syscall
 2:	decl	%r13d
 	leal	48(%r13), %eax	/* '0' and on */
 	movb	%al, parts_number(%rip)
@@ -4720,6 +4778,26 @@ pieces_again:
 	leaq	halves_line(%rip), %rsi
 	movl	$(halves_line_end - halves_line), %edx
 	syscall
+	/* A checkpoint that finds no room, by a program that mounts /data anew. */
+	movl	$3, %eax		/* close */
+	movq	data_fd(%rip), %rdi
+	DATA_STEP
+	syscall
+	leaq	full_checkpoint_from_disk(%rip), %rbx
+	DATA_STEP
+	call	forked
+	movl	$9, %ebx
+	DATA_STEP
+	cmpl	$0x700, %eax
+	jne	data_failed
+	movl	$2, %eax		/* open */
+	leaq	data_root(%rip), %rdi
+	movl	$O_DIRECTORY, %esi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	js	data_failed
+	movq	%rax, data_fd(%rip)
 	leaq	near_path(%rip), %rdi
 	DATA_STEP
 	call	open_new
@@ -7810,6 +7888,19 @@ cost_from_disk:
 	xorl	%edx, %edx
 	syscall
 	movl	$56, %ebx
+	jmp	failed
+
+/* The thirty-ninth check's child has /data go back to what it was before a checkpoint. */
+checkpoint_from_disk:
+	leaq	checkpoint_arguments(%rip), %rsi
+	jmp	1f
+full_checkpoint_from_disk:
+	leaq	full_checkpoint_arguments(%rip), %rsi
+1:	movl	$59, %eax		/* execve */
+	leaq	checkpoint_path(%rip), %rdi
+	xorl	%edx, %edx
+	syscall
+	movl	$9, %ebx
 	jmp	failed
 
 /* A child runs what is at rbx. How it ended goes to eax. */
@@ -12227,6 +12318,10 @@ image_program:
 	.asciz	"/image/init"
 cost_path:
 	.asciz	"/image/cost"
+checkpoint_path:
+	.asciz	"/image/checkpoint"
+full_word:
+	.asciz	"full"
 cost_check:
 	.asciz	"check"
 /* What the host process is given for the eighteenth check. */
@@ -13172,6 +13267,10 @@ own_arguments:
 	.quad	0, 0, 0
 cost_arguments:
 	.quad	cost_path, cost_check, 0
+checkpoint_arguments:
+	.quad	checkpoint_path, 0
+full_checkpoint_arguments:
+	.quad	checkpoint_path, full_word, 0
 
 	.balign	8
 /*

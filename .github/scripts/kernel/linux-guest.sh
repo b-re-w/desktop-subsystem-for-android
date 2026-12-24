@@ -297,6 +297,7 @@ near)
     "init: what a file on the disk of /data let go of in small parts is the host's again" \
     "init: what a file of /data let go of in small parts is the host's again" \
     "init: what files of /data let go of before and after a cut is the host's again" \
+    "init: what /data was before a checkpoint is there after one on a full volume" \
     "init: a file took what the host's volume had for the guest, and was refused the rest" \
     "Attempted to kill init! exitcode=0x00000900"
   left=$(free)

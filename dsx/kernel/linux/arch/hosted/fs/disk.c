@@ -57,6 +57,7 @@
 
 #include <../block/blk.h>
 
+#include "bow.h"
 #include "dax-offsets.h"
 #include "grow.h"
 #include "loop.h"
@@ -474,9 +475,11 @@ static const struct block_device_operations disk_operations = {
 
 struct room *hosted_disk_room(struct block_device *bdev)
 {
-	struct disk *disk = bdev->bd_disk->private_data;
+	struct gendisk *gendisk = bdev->bd_disk;
 
-	return bdev->bd_disk->fops == &disk_operations ? disk->room : NULL;
+	if (gendisk->fops != &disk_operations)
+		gendisk = hosted_bow_under(bdev)->bd_disk;
+	return gendisk->fops == &disk_operations ? ((struct disk *)gendisk->private_data)->room : NULL;
 }
 
 int hosted_disk_grow(struct block_device *bdev, u64 bytes)
@@ -488,7 +491,11 @@ int hosted_disk_grow(struct block_device *bdev, u64 bytes)
 	bool grew = false;
 	int error = 0;
 
-	if (!hosted_disk_room(bdev))
+	/*
+	 * Not one with dm-bow on it, whose ext4 may go back to what it was: dm-bow is as long as the disk
+	 * was when it was laid there.
+	 */
+	if (gendisk->fops != &disk_operations || !disk->room)
 		return -ENODEV;
 	mutex_lock(&growing);
 	now = get_capacity(gendisk);
