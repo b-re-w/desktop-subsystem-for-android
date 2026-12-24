@@ -640,6 +640,9 @@ struct Space<H: Host> {
     /// While the space has no process yet: pages the kernel copied for it alone, to be mapped
     /// there, which are its own as the pages of `early` are.
     copied: BTreeSet<u64>,
+    /// Pages the kernel copied that the process may not have taken out of the kernel's memory yet
+    /// ([`Guests::copy_into`]). Until it has, the kernel has nothing else there.
+    copying: BTreeSet<u64>,
     /// Where the host's own pages of the process are ([`Spaces::place_host`]).
     host_at: Option<u64>,
     /// What the process is to the user of the guest ([`Spaces::state`]).
@@ -676,6 +679,9 @@ struct Thread<P> {
     narrow: Option<Box<Narrow>>,
     /// What it asked when it was taken out of its code to be told, until the kernel hears it.
     said: Option<Request>,
+    /// The pages the kernel copied for it that its process takes out of the kernel's memory with what
+    /// is mapped next, before the thread runs on ([`Guests::own_copy`]).
+    copies: Vec<u64>,
 }
 
 /// What a thread sends to the kernel from now on ([`Spaces::pass_narrow`]).
@@ -1479,6 +1485,26 @@ impl<H: Host> Guests<H> {
         }
     }
 
+    /// Lets go of the kernel's copy of the pages at `copies`, which the process of `space` took into its
+    /// own memory or is about to ([`Guests::copy_into`]).
+    fn let_go_copies(&self, space: u64, mut copies: Vec<u64>) {
+        let Some(owners) = self.owners.get().filter(|_| !copies.is_empty()) else {
+            return;
+        };
+        // While they are claimed no other copy is made there, and one that was made meanwhile is taken
+        // with the changes that are queued. A page that the kernel freed since is its own.
+        let _claim = self.moves.claim_all(copies.iter().copied(), PAGE);
+        self.applied(space);
+        if let Some(space) = self.space(space) {
+            let mut space = locked(&space);
+            copies.iter().for_each(|at| _ = space.copying.remove(at));
+        }
+        copies.retain(
+            |&at| matches!(owners.of(at), Owner::Space { space: whose, .. } if whose == space),
+        );
+        self.let_go_homed(space, copies);
+    }
+
     /// Has the bytes of the pages at `pages` be in the kernel's memory. The caller has claimed
     /// them. `thread` waits in the kernel, if any, and is asked first.
     fn bring_pages(&self, owners: &Owners, pages: &[u64], thread: Option<u64>) {
@@ -1573,7 +1599,11 @@ impl<H: Host> Guests<H> {
     /// memory of the process of `space`, where `to` is that process's own from then on. A space
     /// with no process yet keeps `to` in mind as its own, and the kernel makes the copy in its
     /// memory. `false` when the host did not make it. The caller has claimed both for `space`.
-    fn copy_into(&self, to: u64, from: u64, space: u64) -> bool {
+    ///
+    /// A process that takes the copy out of the kernel's memory itself ([`Host::OWN_UNPLACED`]) has
+    /// done so once this returns, unless it does `later`: then the caller has the kernel's copy let go
+    /// of ([`Guests::let_go_copies`]).
+    fn copy_into(&self, to: u64, from: u64, space: u64, later: bool) -> bool {
         let (Some(owners), Some(memory)) = (self.owners.get(), self.memory.get()) else {
             return false;
         };
@@ -1629,16 +1659,25 @@ impl<H: Host> Guests<H> {
             self.ready(to, PAGE);
             // SAFETY: the page is the kernel's, committed, and nobody else has it yet.
             unsafe { std::ptr::copy_nonoverlapping(page.as_ptr(), memory.address(to), page.len()) };
-            locked(&its).change(Change::Home {
-                guest: 0,
-                pages: 1,
-                at: to,
-                own: to,
-            });
-            if !self.applied(space) {
+            {
+                let mut its = locked(&its);
+                its.change(Change::Home {
+                    guest: 0,
+                    pages: 1,
+                    at: to,
+                    own: to,
+                });
+                if later {
+                    its.copying.insert(to);
+                }
+            }
+            if !later && !self.applied(space) {
                 return false;
             }
             owners.set(to, Owner::Space { space, guest: 0 });
+            if later {
+                return true;
+            }
             let _ = memory.discard(to, PAGE);
             self.shut(to, 1, true);
             return true;
@@ -1840,6 +1879,7 @@ impl<H: Host> Space<H> {
             last_drop: None,
             early: Vec::new(),
             copied: BTreeSet::new(),
+            copying: BTreeSet::new(),
             guest: None,
             passing: false,
             gate: Arc::default(),
@@ -2384,15 +2424,29 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn own_copy(&self, to: u64, from: u64, thread: u64) -> bool {
-        let Some((space, _)) = self.thread(thread) else {
+        let Some((space, known)) = self.thread(thread) else {
             return false;
         };
-        self.own_copy_for(to, from, space)
+        // Whoever changes the process's memory from outside is asked once, for the copy and for where
+        // the kernel maps it next: the thread waits until then.
+        let later = H::OUTSIDE && !H::OWN_UNPLACED;
+        if !later {
+            return self.own_copy_for(to, from, space);
+        }
+        let made = {
+            let _claim = self.moves.claim_into(space, to, from, PAGE);
+            self.copy_into(to, from, space, true)
+        };
+        // A space with no process yet has the copy in the kernel's memory, and says so.
+        if made {
+            locked(&known).copies.push(to);
+        }
+        made
     }
 
     fn own_copy_for(&self, to: u64, from: u64, space: u64) -> bool {
         let _claim = self.moves.claim_into(space, to, from, PAGE);
-        self.copy_into(to, from, space)
+        self.copy_into(to, from, space, false)
     }
 
     fn own_copy_beside(&self, to: u64, from: u64) -> bool {
@@ -2403,7 +2457,7 @@ impl<H: Host> Spaces for Guests<H> {
             let _claim = self.moves.claim_into(space, to, from, PAGE);
             // It may have gone elsewhere before it was claimed.
             if matches!(owners.of(from), Owner::Space { space: whose, .. } if whose == space) {
-                return self.copy_into(to, from, space);
+                return self.copy_into(to, from, space, false);
             }
         }
         false
@@ -2540,6 +2594,14 @@ impl<H: Host> Spaces for Guests<H> {
         for page in 0..pages {
             let at = at + page * PAGE;
             let owner = owners.of(at);
+            if let Owner::Space { space, .. } = owner {
+                // A copy that its process still has to take: what the kernel has there next is not
+                // for that process to see.
+                let its = self.space(space);
+                if its.is_some_and(|its| locked(&its).copying.remove(&at)) {
+                    self.applied(space);
+                }
+            }
             owners.set(at, Owner::Kernel);
             if let Owner::Space { space, .. } = owner {
                 self.shut(at, 1, false);
@@ -2917,6 +2979,7 @@ impl<H: Host> Spaces for Guests<H> {
             debug: None,
             narrow: None,
             said: None,
+            copies: Vec::new(),
         };
         if self.host.host_thread_pages() == 0 {
             let asked = std::time::Instant::now();
@@ -2945,7 +3008,9 @@ impl<H: Host> Spaces for Guests<H> {
     fn thread_close(&self, thread: u64) {
         // The kernel's task closes its thread itself, so it does not wait for it meanwhile.
         let gone = self.held().threads.remove(&thread);
-        if let Some((_, known)) = gone {
+        if let Some((space, known)) = gone {
+            let copies = std::mem::take(&mut locked(&known).copies);
+            self.let_go_copies(space, copies);
             let known = locked(&known);
             // Not before the thread is held: whoever holds it asks one that was not let go.
             locked(&self.aways.held).threads.remove(&thread);
@@ -2971,11 +3036,18 @@ impl<H: Host> Spaces for Guests<H> {
         set: bool,
         waiting: &AtomicU64,
     ) -> Left {
-        let Some((space, known)) = self.thread(thread) else {
+        let Some((space, thread_known)) = self.thread(thread) else {
             return Left::Gone;
         };
         // The thread is this processor's until it is back: nobody else has a word for it.
-        let mut known = locked(&known);
+        let mut known = locked(&thread_known);
+        if !known.copies.is_empty() {
+            let copies = std::mem::take(&mut known.copies);
+            // Whoever has claimed one of the pages may be after the thread.
+            drop(known);
+            self.let_go_copies(space, copies);
+            known = locked(&thread_known);
+        }
         // A thread that never started has no code to run: the host was not told where its
         // pages of the host's are.
         let Some(place) = known.place else {

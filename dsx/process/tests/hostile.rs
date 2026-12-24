@@ -15,7 +15,7 @@
 
 use dsx_kernel::owners::Owner;
 use dsx_kernel::spaces::{Left, Registers, Spaces, Told, REGISTERS, SP};
-use dsx_memory::{Access, Changes, Pool, PAGE, VIEW};
+use dsx_memory::{Access, Change, Changes, Pool, PAGE, VIEW};
 use dsx_process::guests::{Begins, Guests, Host, Process};
 #[cfg(not(target_os = "linux"))]
 use dsx_process::kernel::Watch;
@@ -186,6 +186,11 @@ struct Manner {
     free: AtomicBool,
     /// The channel of the process made last.
     channel: Mutex<Option<Arc<Channel>>>,
+    /// The memory of the kernel that the process made last shares.
+    pool: Mutex<Option<Arc<Pool>>>,
+    /// The changes that processes applied, by each time one was asked to, and what a page that was to
+    /// come out of the kernel's memory began with then.
+    applied: Mutex<Vec<(Vec<Change>, Vec<u8>)>>,
 }
 
 /// A host whose processes are only their answers: each applies its queue, or acts as [`Manner`]
@@ -211,12 +216,14 @@ struct FakeProcess {
     manner: Arc<Manner>,
     channel: Arc<Channel>,
     queue: Changes,
+    pool: Arc<Pool>,
     own: Mutex<Vec<u8>>,
 }
 
 impl<const OUTSIDE: bool> Host for Fake<OUTSIDE> {
     type Process = FakeProcess;
     const OUTSIDE: bool = OUTSIDE;
+    const OWN_UNPLACED: bool = !OUTSIDE;
 
     fn host_thread_pages(&self) -> u64 {
         u64::from(OUTSIDE)
@@ -236,6 +243,7 @@ impl<const OUTSIDE: bool> Host for Fake<OUTSIDE> {
         let channel = Arc::new(Channel::create(Channel::SPIN)?);
         let theirs = channel.clone();
         *self.0.channel.lock().unwrap() = Some(channel.clone());
+        *self.0.pool.lock().unwrap() = Some(pool.clone());
         // The thread says it starts, and then that it did whatever it is told.
         std::thread::spawn(move || {
             let mut request = Request::Start { place: 0 };
@@ -257,6 +265,7 @@ impl<const OUTSIDE: bool> Host for Fake<OUTSIDE> {
             manner: self.0.clone(),
             channel,
             queue: Changes::new(pool.clone(), queue_at, queue_pages),
+            pool: pool.clone(),
             own: Mutex::new(vec![0; pool.len() as usize]),
         })
     }
@@ -277,7 +286,16 @@ impl Process for FakeProcess {
             self.manner.answers.pass();
         }
         if !self.manner.lies.load(Ordering::SeqCst) {
-            self.queue.take();
+            let changes = self.queue.take();
+            let mut homed = Vec::new();
+            for change in &changes {
+                if let Change::Home { at, .. } = change {
+                    let mut byte = [0];
+                    self.pool.read(*at, &mut byte).unwrap();
+                    homed.extend(byte);
+                }
+            }
+            self.manner.applied.lock().unwrap().push((changes, homed));
         }
         true
     }
@@ -469,6 +487,76 @@ fn nfr5_the_extended_state_of_a_thread_that_does_not_answer_is_reached_all_the_s
         assert!(guests.set_extended(thread, at, 512));
         assert!(!guests.set_extended(thread, at, 100));
     });
+}
+
+/// A thread waits while the kernel copies a page for it and maps the copy, on a host that changes its
+/// process's memory from outside: the process is asked once for both, and the kernel's copy is there
+/// until then and gone after.
+#[test]
+fn nfr1_a_copy_for_a_thread_comes_with_its_mapping() {
+    const OLD: u64 = 16 * PAGE;
+    const COPY: u64 = 18 * PAGE;
+    let manner = Arc::new(Manner::default());
+    let (guests, made) = guest_on::<true>(&manner, &[OLD]);
+    let (space, thread) = made[0];
+    guests.bring(OLD, None);
+    guests.place_thread_host(thread, THREAD_AT);
+    let pool = manner.pool.lock().unwrap().clone().unwrap();
+    pool.write(OLD, &[7; PAGE as usize]).unwrap();
+    manner.applied.lock().unwrap().clear();
+    assert!(guests.own_copy(COPY, OLD, thread));
+    assert_eq!(
+        guests.owners().unwrap().of(COPY),
+        Owner::Space { space, guest: 0 }
+    );
+    guests.map(space, AT, 1, COPY, Access::READ_WRITE);
+    let mut registers: Registers = [0; REGISTERS];
+    let left = guests.run(0, thread, &mut registers, true, &AtomicU64::new(0));
+    assert_eq!(left, Left::Syscall);
+    let applied = std::mem::take(&mut *manner.applied.lock().unwrap());
+    let with_some: Vec<_> = (applied.iter())
+        .filter(|(changes, _)| !changes.is_empty())
+        .collect();
+    let [(changes, homed)] = with_some[..] else {
+        panic!("the process was asked more than once: {applied:?}");
+    };
+    let maps = |it: &Change| matches!(it, Change::MapOwn { at: COPY, .. });
+    assert!(changes.iter().any(maps), "{changes:?}");
+    assert_eq!(homed, &[7]);
+    let mut left = [1];
+    pool.shut(COPY, PAGE, false).unwrap();
+    pool.read(COPY, &mut left).unwrap();
+    assert_eq!(left, [0], "the kernel's copy stays beside the process's");
+    guests.close(space, false);
+}
+
+/// The kernel frees a page it copied for a thread before the thread runs on, and has something else
+/// there then: that stays, and the process never had it.
+#[test]
+fn nfr1_what_the_kernel_puts_where_a_copy_was_stays() {
+    const OLD: u64 = 16 * PAGE;
+    const COPY: u64 = 18 * PAGE;
+    let manner = Arc::new(Manner::default());
+    let (guests, made) = guest_on::<true>(&manner, &[OLD]);
+    let (space, thread) = made[0];
+    guests.bring(OLD, None);
+    guests.place_thread_host(thread, THREAD_AT);
+    let pool = manner.pool.lock().unwrap().clone().unwrap();
+    pool.write(OLD, &[7]).unwrap();
+    assert!(guests.own_copy(COPY, OLD, thread));
+    guests.drop_pages(COPY, 1);
+    assert_eq!(guests.owners().unwrap().of(COPY), Owner::Kernel);
+    pool.write(COPY, &[9]).unwrap();
+    let mut registers: Registers = [0; REGISTERS];
+    let left = guests.run(0, thread, &mut registers, true, &AtomicU64::new(0));
+    assert_eq!(left, Left::Syscall);
+    let mut there = [0];
+    pool.read(COPY, &mut there).unwrap();
+    assert_eq!(there, [9]);
+    let applied = std::mem::take(&mut *manner.applied.lock().unwrap());
+    let homed: Vec<u8> = (applied.into_iter()).flat_map(|(_, homed)| homed).collect();
+    assert_eq!(homed, [7]);
+    guests.close(space, false);
 }
 
 /// A thread that was let go and asked, whose request is not there any more when the kernel comes for
