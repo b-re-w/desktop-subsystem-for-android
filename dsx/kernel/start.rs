@@ -2498,10 +2498,28 @@ fn space_open(queue_at: u64, queue_pages: u64) -> u64 {
 }
 
 kernel_abi! {
-fn space_close(space: u64, shared: u64) {
-    if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
-        spaces.close(space, shared != 0);
+fn space_close(space: u64, shared: u64) -> u64 {
+    match (spaces(), space.checked_sub(1)) {
+        (Some(spaces), Some(space)) => u64::from(spaces.close(space, shared != 0)),
+        // No process has anything of it.
+        _ => 1,
     }
+}
+}
+
+/// The interrupt that tells the kernel that queues of closed spaces are its own again
+/// ([`queues_free`]). Its first processor takes it.
+const IRQ_QUEUE: u64 = 65536;
+
+kernel_abi! {
+fn queues_free(queues: *mut u64, capacity: u64) -> u64 {
+    let Some(spaces) = spaces() else {
+        return 0;
+    };
+    // SAFETY: the kernel passes room of its own for `capacity` words, which nothing else uses
+    // meanwhile.
+    let queues = unsafe { std::slice::from_raw_parts_mut(queues, capacity as usize) };
+    spaces.free_queues(queues) as u64
 }
 }
 
@@ -3817,6 +3835,10 @@ fn run_from(
     spaces.on_wake(Box::new({
         let time = time.share();
         move || time.raise(0, IRQ_GUEST)
+    }));
+    spaces.on_free_queue(Box::new({
+        let time = time.share();
+        move || time.raise(0, IRQ_QUEUE)
     }));
     spaces.on_ended(Box::new({
         let time = time.share();

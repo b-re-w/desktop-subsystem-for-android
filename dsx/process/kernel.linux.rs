@@ -235,6 +235,9 @@ pub struct Guest {
     alarms: Mutex<BTreeMap<u64, Alarm>>,
     _bell: Hearing,
     _end: Hearing,
+    /// What is let go of once the process ended: this value ends it and waits for that before its
+    /// fields go.
+    kept: Mutex<Vec<Box<dyn Send + Sync>>>,
 }
 
 /// The numbers a process has the files it was given by.
@@ -397,6 +400,7 @@ impl Guest {
             alarms: Mutex::default(),
             _bell: bell,
             _end: end,
+            kept: Mutex::default(),
         })
     }
 
@@ -691,6 +695,10 @@ impl crate::guests::Process for Guest {
     #[cfg(feature = "settle-dump")]
     fn settle_noting(&self, long: std::time::Duration, note: &dyn Fn(&str)) -> bool {
         self.control.settle_noting(long, note)
+    }
+
+    fn keep(&self, held: Box<dyn Send + Sync>) {
+        locked(&self.kept).push(held);
     }
 
     fn host_id(&self) -> u32 {

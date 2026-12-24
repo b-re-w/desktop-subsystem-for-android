@@ -15,7 +15,7 @@
 
 use dsx_kernel::owners::Owner;
 use dsx_kernel::spaces::{Left, Registers, Spaces, REGISTERS};
-use dsx_memory::{Access, Changes, Pool, PAGE, VIEW};
+use dsx_memory::{Access, Change, Changes, Pool, PAGE, VIEW};
 use dsx_process::guests::{Begins, Guests, Host, Process};
 #[cfg(not(target_os = "linux"))]
 use dsx_process::kernel::Watch;
@@ -191,6 +191,12 @@ struct Manner {
     given: Gate,
     /// Whether a thread that is let into its code makes a system call there.
     calls: AtomicBool,
+    /// Whether the silent process is at the first change of its queue while it does not answer.
+    applies: AtomicBool,
+    /// What the silent process took from its queue then.
+    took: Mutex<Vec<Change>>,
+    /// Whether the processes have every piece of the kernel's memory.
+    pieces: AtomicBool,
     /// The extended state of every thread, and how much longer than it is a thread says it is.
     state: Mutex<Vec<u8>>,
     longer: AtomicU64,
@@ -206,6 +212,8 @@ struct FakeProcess {
     channel: Arc<Channel>,
     queue: Changes,
     own: Mutex<Vec<u8>>,
+    /// Goes with this value, which is as long as the process is there.
+    kept: Mutex<Vec<Box<dyn Send + Sync>>>,
 }
 
 impl Host for Fake {
@@ -264,6 +272,7 @@ impl Host for Fake {
             channel,
             queue: Changes::new(pool.clone(), queue_at, queue_pages),
             own: Mutex::new(vec![0; pool.len() as usize]),
+            kept: Mutex::default(),
         })
     }
 }
@@ -286,7 +295,18 @@ impl Process for FakeProcess {
     }
 
     fn settle(&self) -> bool {
-        if self.manner.silent.load(Ordering::SeqCst) == self.number {
+        let silent = self.manner.silent.load(Ordering::SeqCst) == self.number;
+        if silent && self.manner.applies.load(Ordering::SeqCst) {
+            // As a guest process does it: a record is read when its turn comes.
+            let took = self.queue.apply(|changes| {
+                self.manner.asked.open();
+                self.manner.answers.pass();
+                changes.collect::<Vec<_>>()
+            });
+            self.manner.took.lock().unwrap().extend(took);
+            return true;
+        }
+        if silent {
             self.manner.asked.open();
             self.manner.answers.pass();
         }
@@ -294,6 +314,18 @@ impl Process for FakeProcess {
             self.queue.take();
         }
         true
+    }
+
+    fn keep(&self, held: Box<dyn Send + Sync>) {
+        self.kept.lock().unwrap().push(held);
+    }
+
+    fn piece_gone(&self, _at: u64, _made: u64) -> bool {
+        self.manner.pieces.load(Ordering::SeqCst)
+    }
+
+    fn let_go(&self) -> bool {
+        self.manner.pieces.load(Ordering::SeqCst)
     }
 
     fn host_id(&self) -> u32 {
@@ -334,9 +366,18 @@ const AT: u64 = 0x40_0000;
 /// A guest with one process for each of `pages`, which that process has as its own.
 fn guest(manner: &Arc<Manner>, pages: &[u64]) -> (Guests<Fake>, Vec<(u64, u64)>) {
     let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+    guest_in(&pool, manner, pages)
+}
+
+/// The same, whose memory is `pool`.
+fn guest_in(
+    pool: &Arc<Pool>,
+    manner: &Arc<Manner>,
+    pages: &[u64],
+) -> (Guests<Fake>, Vec<(u64, u64)>) {
     pool.commit(0, VIEW).unwrap();
     let guests = Guests::with_host(Fake(manner.clone()));
-    guests.begin(&pool);
+    guests.begin(pool);
     let made = (0..)
         .zip(pages)
         .map(|(queue, &page)| {
@@ -400,6 +441,76 @@ fn nfr5_a_process_that_does_not_answer_holds_up_no_other() {
     assert_eq!(owners.of(FIRST), Owner::Kernel);
     assert_eq!(owners.of(SECOND), Owner::Kernel);
     assert_eq!(manner.ended.load(Ordering::SeqCst), 0);
+}
+
+/// The kernel gives memory back to the host, and a process whose queue is full is asked to apply what
+/// is there. While it is at that, the last user of its address space goes, and the kernel zeroes the
+/// queues that are its own again for the next process, as a fork does.
+#[test]
+fn nfr5_a_queue_is_the_kernels_again_only_once_its_process_ended() {
+    let manner = Arc::new(Manner::default());
+    let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+    let (guests, made) = guest_in(&pool, &manner, &[16 * PAGE, 17 * PAGE]);
+    let (busy, other) = (made[0].0, made[1].0);
+    let told = Arc::new(AtomicU64::new(0));
+    guests.on_free_queue(Box::new({
+        let told = told.clone();
+        move || {
+            told.fetch_add(1, Ordering::SeqCst);
+        }
+    }));
+    let free = || {
+        let mut queues = [u64::MAX; 4];
+        let count = guests.free_queues(&mut queues);
+        queues[..count].to_vec()
+    };
+    // More than a queue of one page has room for.
+    for page in 0..PAGE / 32 {
+        guests.unmap(busy, AT + (16 + 2 * page) * PAGE, 1);
+    }
+    manner.pieces.store(true, Ordering::SeqCst);
+    manner.applies.store(true, Ordering::SeqCst);
+    manner.silent.store(1, Ordering::SeqCst);
+    let zeros = [0; PAGE as usize];
+    std::thread::scope(|scope| {
+        let guests = &guests;
+        let gives = scope.spawn(move || guests.pieces_gone(&[(VIEW, 1)]));
+        manner.asked.pass();
+        let early = guests.close(busy, false);
+        let mut queues = free();
+        if early {
+            queues.push(0);
+        }
+        for &at in &queues {
+            pool.write(at, &zeros).unwrap();
+        }
+        manner.answers.open();
+        gives.join().unwrap();
+        assert!(
+            queues.is_empty(),
+            "the queue was the kernel's again while its process read it"
+        );
+    });
+    let took = std::mem::take(&mut *manner.took.lock().unwrap());
+    assert!(!took.is_empty());
+    let nothing = Change::Unmap { guest: 0, pages: 0 };
+    assert!(
+        !took.contains(&nothing),
+        "the process read a change that the kernel never made"
+    );
+    // Nobody holds the process any more, so it is gone, and the kernel hears of it.
+    assert_eq!(told.load(Ordering::SeqCst), 1);
+    assert_eq!(free(), [0]);
+    assert_eq!(free(), []);
+    // One that nobody else holds is gone with its space, and nothing goes into its queue after.
+    assert!(guests.close(other, false));
+    pool.write(PAGE, &zeros).unwrap();
+    guests.pieces_gone(&[(VIEW, 1)]);
+    guests.unmap(other, AT, 1);
+    let mut left = [1; PAGE as usize];
+    pool.read(PAGE, &mut left).unwrap();
+    assert_eq!(left, zeros);
+    assert_eq!(told.load(Ordering::SeqCst), 1);
 }
 
 /// A call of one process begins and ends while the host makes another process, and again while that

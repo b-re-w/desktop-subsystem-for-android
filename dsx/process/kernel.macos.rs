@@ -74,7 +74,11 @@ pub struct Watch {
     there: Arc<Mutex<Option<libc::pid_t>>>,
     child: Arc<Mutex<Child>>,
     ended: Mutex<Receiver<Result<ExitStatus>>>,
+    /// What is let go of once the process ended ([`Watch::keep`]). `None` from then on.
+    kept: Kept,
 }
+
+type Kept = Arc<Mutex<Option<Vec<Box<dyn Send + Sync>>>>>;
 
 impl Watch {
     /// Watches `child`, whose channels so far are `channels`, from a thread of its own.
@@ -92,6 +96,8 @@ impl Watch {
         let known = there.clone();
         let child = Arc::new(Mutex::new(child));
         let waited = child.clone();
+        let kept: Kept = Arc::new(Mutex::new(Some(Vec::new())));
+        let left = kept.clone();
         std::thread::Builder::new()
             .name("guest process watch".into())
             .spawn(move || {
@@ -115,6 +121,8 @@ impl Watch {
                         channel.close();
                     }
                 }
+                let gone = locked(&left).take();
+                drop(gone);
                 let _ = send.send(status);
             })?;
         Ok(Self {
@@ -122,12 +130,22 @@ impl Watch {
             there,
             child,
             ended: Mutex::new(ended),
+            kept,
         })
     }
 
     /// Does `work` with the process's number, unless it has ended.
     fn while_there(&self, work: impl FnOnce(libc::pid_t) -> Result<()>) -> Result<()> {
         locked(&self.there).map_or(Ok(()), work)
+    }
+
+    /// Keeps `held` until the process has ended, and lets go of it at once when it has.
+    pub fn keep(&self, held: Box<dyn Send + Sync>) {
+        let mut held = Some(held);
+        if let Some(kept) = &mut *locked(&self.kept) {
+            kept.extend(held.take());
+        }
+        drop(held);
     }
 
     /// The process that is watched.
@@ -542,6 +560,10 @@ impl crate::guests::Process for Guest {
 
     fn settle(&self) -> bool {
         Guest::settle(self)
+    }
+
+    fn keep(&self, held: Box<dyn Send + Sync>) {
+        self.watch.keep(held)
     }
 
     fn host_id(&self) -> u32 {

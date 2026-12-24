@@ -287,6 +287,8 @@ struct hosted_network {
 #define HOSTED_IRQ_FREEZE	8192UL
 /* A guest process is gone, after the host refused memory. Only the first processor gets it. */
 #define HOSTED_IRQ_ROOM		32768UL
+/* Queues of closed spaces are the kernel's again (queues_free). Only the first processor gets it. */
+#define HOSTED_IRQ_QUEUE	65536UL
 
 /*
  * What a process is to the user (space_state): one they notice, one that works out of sight, and
@@ -404,6 +406,9 @@ static inline void hosted_freeze_interrupt(void)
 
 /* Wakes the tasks whose threads were let go and asked for something (HOSTED_IRQ_GUEST). */
 void hosted_guest_interrupt(void);
+
+/* Takes back the queues whose processes ended (HOSTED_IRQ_QUEUE, mm/space.c). */
+void hosted_queue_interrupt(void);
 
 /* Takes the bytes the host has for the console into its terminal (HOSTED_IRQ_INPUT). */
 #ifdef CONFIG_TTY

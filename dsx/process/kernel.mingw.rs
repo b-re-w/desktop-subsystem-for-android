@@ -163,6 +163,8 @@ struct Watched {
     ended: Mutex<Option<Result<ExitStatus>>>,
     told: Condvar,
     ending: Mutex<Option<Arc<Ending>>>,
+    /// What is let go of once the process ended ([`Watch::keep`]).
+    kept: Mutex<Vec<Box<dyn Send + Sync>>>,
 }
 
 impl Watch {
@@ -181,6 +183,7 @@ impl Watch {
             ended: Mutex::new(None),
             told: Condvar::new(),
             ending: Mutex::new(None),
+            kept: Mutex::default(),
         });
         let theirs = Arc::into_raw(watched.clone()).cast_mut().cast();
         // SAFETY: the callback takes back the reference given here, once.
@@ -216,6 +219,18 @@ impl Watch {
         let mut channels = locked(&self.0.channels);
         channels.retain(|known| known.strong_count() > 0);
         channels.push(Arc::downgrade(channel));
+    }
+
+    /// Keeps `held` until the process has ended, and lets go of it at once when it has.
+    pub fn keep(&self, held: Box<dyn Send + Sync>) {
+        // As in [`Guest::counted`]: either this finds the process ended, or its end finds this.
+        let ended = locked(&self.0.ended);
+        if ended.is_none() {
+            locked(&self.0.kept).push(held);
+        } else {
+            drop(ended);
+            drop(held);
+        }
     }
 
     /// Waits for the process to end and returns how it ended.
@@ -254,13 +269,15 @@ unsafe extern "system" fn ended(
             channel.close();
         }
     }
-    // With the lock that [`Guest::counted`] looks with: either it finds the process ended, or this
-    // finds what counts it.
-    let ending = {
+    // With the lock that [`Guest::counted`] and [`Watch::keep`] look with: either they find the
+    // process ended, or this finds what they left.
+    let (ending, kept) = {
         let mut ended = locked(&watched.ended);
         *ended = Some(status);
-        locked(&watched.ending).take()
+        let kept = std::mem::take(&mut *locked(&watched.kept));
+        (locked(&watched.ending).take(), kept)
     };
+    drop(kept);
     if let Some(ending) = ending {
         ending.ended();
     }
@@ -532,6 +549,10 @@ impl crate::guests::Process for Guest {
     #[cfg(feature = "settle-dump")]
     fn settle_noting(&self, long: std::time::Duration, note: &dyn Fn(&str)) -> bool {
         self.control.settle_noting(long, note)
+    }
+
+    fn keep(&self, held: Box<dyn Send + Sync>) {
+        self.watch.keep(held)
     }
 
     fn host_id(&self) -> u32 {
