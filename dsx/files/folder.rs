@@ -735,6 +735,14 @@ impl Folders {
         (open.opener).change_open(open.file()?, &open.path, Change::Room(at, length))
     }
 
+    /// Keeps room on the disk for what an open file has none for in the `length` bytes from `at`
+    /// on, which are within the file. What it holds there is as before. Nobody else may write
+    /// there meanwhile: a host without a call for this writes the zeros that a hole reads as.
+    pub fn fill(&self, open: u64, at: u64, length: u64) -> Result<(), Errno> {
+        let open = self.known(open)?;
+        host::fill(open.file()?, at, length).map_err(number_of)
+    }
+
     /// Makes the `length` bytes from `at` on zeros and gives the host the room on its disk back.
     /// The file is as long as before. How much comes back at a time is the host's to say: what
     /// is left of it at either end is written over.
@@ -888,6 +896,25 @@ fn entries(
 /// it has there.
 pub fn every_drive() -> Vec<(String, PathBuf)> {
     host::drives()
+}
+
+/// Has `write` write zeros to all of `range`, at most 64 KiB at a time, from memory that begins at
+/// a page: a file opened direct takes no other.
+#[cfg(not(target_os = "linux"))]
+fn write_zeros(
+    range: std::ops::Range<u64>,
+    mut write: impl FnMut(u64, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    #[repr(align(4096))]
+    struct Zeros([u8; 1 << 16]);
+    static ZEROS: Zeros = Zeros([0; 1 << 16]);
+    let mut at = range.start;
+    while at < range.end {
+        let length = (range.end - at).min(ZEROS.0.len() as u64);
+        write(at, &ZEROS.0[..length as usize])?;
+        at += length;
+    }
+    Ok(())
 }
 
 fn number_of(why: io::Error) -> Errno {

@@ -63,6 +63,24 @@ copies only `setup.exe` itself, because the package is embedded in it.)
   list beside the stable one and installs the higher version. `-Channel` (`stable` or
   `prerelease`) records the channel the installer is published on; a first installation
   starts on it, and an upgrade keeps the channel the computer has.
+- Makes three rules in Windows' firewall for `dsa-process.exe`, the program every Android
+  process runs as: connections from private networks are allowed, and those from public
+  networks and from domain networks (a company's) are blocked. So Windows does not ask when an
+  app starts to listen. No other program of DSA's listens for other computers, so none has a
+  rule. The rules are named "Desktop Subsystem for Android apps (private networks)", "(public
+  networks)" and "(domain networks)", and cover every protocol and port.
+  - The package makes them once (`dsa-hostd set-firewall-rules`) and records that as
+    `FirewallRules` under `HKLM\SOFTWARE\thisisthepy\DSA`. An update or a repair changes
+    nothing after that, and does not make a rule again that the user removed. Uninstalling
+    removes every rule of the program, once it can no longer be cancelled, and installing
+    again makes them anew.
+  - Where the program already has rules, because the user answered Windows' question for an
+    earlier build, those stay and none is added.
+  - To let others in on public networks, open the rule for public networks in Windows Defender
+    Firewall with Advanced Security (Inbound Rules) and choose Allow the connection. A second
+    rule that allows it is not enough, because Windows weighs a rule that blocks above one that
+    allows. For one network that is trusted, set that network to private in Windows' settings
+    instead.
 - Keeps each user's Android disk in their own profile, as
   `%LOCALAPPDATA%\DSA\android.vhdx`, the way WSL keeps each user's distributions. The
   service creates it the first time that user starts Android, and gives the VM access to

@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use dsa_host_core::data_reset::{TemplateDataDisk, UserDataReset};
-use dsa_host_core::hosted_boot::{DATA_FILE, VERSION_EXTENSION};
+use dsa_host_core::hosted_boot::{DATA_FILE, DATA_SPARE_FILE, VERSION_EXTENSION};
 
 use crate::host_config::HostConfig;
 use crate::hosted_disks::{prepare_data_disk, user_disk_folder};
@@ -61,6 +61,7 @@ impl UserDataReset for GuardedReset {
                     version.clone(),
                     aside(&disk),
                     aside(&version),
+                    folder.join(DATA_SPARE_FILE),
                     folder.join(format!("{DATA_FILE}.new")),
                 ];
                 let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();

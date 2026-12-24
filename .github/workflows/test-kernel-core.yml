@@ -1196,6 +1196,20 @@ jobs:
         working-directory: dsx
         run: cargo test -q -p dsx-process --test reach -- --ignored --exact --nocapture fr28_programs_of_the_host_reach_a_listener_in_the_container_over_loopback
 
+      # A rule for one guest process's program holds for that program alone. The runner's firewall may
+      # be off, so it is on for this step.
+      - name: Block one guest program in the host's firewall
+        if: ${{ !cancelled() }}
+        working-directory: dsx
+        shell: pwsh
+        run: |
+          $old = Get-NetFirewallProfile
+          Set-NetFirewallProfile -All -Enabled True
+          cargo test -q -p dsx-process --test guest -- --ignored --exact --nocapture fr28_a_program_the_hosts_firewall_blocks_is_cut_off_and_no_other_is
+          $ended = $LASTEXITCODE
+          foreach ($one in $old) { Set-NetFirewallProfile -Name $one.Name -Enabled $one.Enabled }
+          exit $ended
+
       # Its input is over as it starts, so the kernel is asked to power off before it looks for a
       # program, where it would panic. Nothing of the guest's shuts down for it.
       - name: Ask the kernel to power off
@@ -1315,6 +1329,131 @@ jobs:
           cat "$RUNNER_TEMP/again.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           bash ../.github/scripts/kernel/first-program.sh again "$RUNNER_TEMP/again.txt" "$RUNNER_TEMP/ended"
+
+      # The guest's data on a volume of the host that is full. The first kernel is ended at once
+      # with its ext4's journal not written out yet, and then other files take the rest of the
+      # volume. The next one finds the journal, is told that there is no room for more, and can take
+      # things away, reads what is there and unmounts it all, as a system that powers off does,
+      # with no wait for room. Its ext4 has no error. When there is room again all is as before.
+      - name: Keep the guest's data whole on a host's volume that is full
+        working-directory: dsx
+        env:
+          ECHO_PIPE: '\\.\pipe\dsx.test.echo'
+        run: |
+          printf 'create vdisk file="%s" maximum=600 type=expandable\r\nattach vdisk\r\ncreate partition primary\r\nformat fs=ntfs quick label=dsxfull\r\nassign letter=V\r\n' "$(cygpath -w "$RUNNER_TEMP/full.vhdx")" > "$RUNNER_TEMP/volume.txt"
+          diskpart.exe //s "$(cygpath -w "$RUNNER_TEMP/volume.txt")"
+          # The other files the program uses are on another volume: it is the ext4's that is full.
+          shared="$RUNNER_TEMP/roomy"
+          mkdir -p V:/full "$shared/inner" "$shared/contents"
+          printf 'from the host\n' > "$shared/word.txt"
+          cp ../.scratch/kernel-core/out/disk.erofs "$shared/"
+          head -c 4194304 /dev/zero > "$shared/spare.img"
+          # The disk's file has holes where nothing was written, as a user's has.
+          : > V:/full/data.img
+          fsutil.exe sparse setflag 'V:\full\data.img'
+          dd if=../.scratch/kernel-core/out/data.img of=V:/full/data.img bs=64K conv=sparse,notrunc status=none
+          truncate -s "$(stat -c %s ../.scratch/kernel-core/out/data.img)" V:/full/data.img
+          export PEER_ADDRESS="$shared/peer.addr"
+          run() {
+            printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$shared" target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$shared" --folder full=V:/full --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=full/data.img hosted_disk_grows=data${1:-}"
+          }
+          # What an ext4 whose write failed says.
+          broken='Aborting journal|EXT4-fs error|EXT4-fs warning.*error|JBD2: .*(error|Error)|I/O error|Remounting filesystem read-only'
+          synced="init: a file of /data was written and synced"
+          run 2>&1 | tee "$RUNNER_TEMP/full-1.txt" | { grep -q -m 1 -F "$synced" && taskkill //F //IM dsx-process-kernel.exe; cat > /dev/null; } || true
+          cat "$RUNNER_TEMP/full-1.txt"
+          grep -q -F "$synced" "$RUNNER_TEMP/full-1.txt"
+          if [ "$(stat -c %s V:/full/data.img.spare)" -ne 16842752 ]; then
+            echo "the kernel set no room aside on the host's volume" >&2
+            exit 1
+          fi
+          filled=0
+          for size in 67108864 4194304 262144 65536 4096; do
+            while fsutil.exe file createnew "V:\\filler-$filled" "$size" > /dev/null 2>&1; do
+              filled=$((filled + 1))
+            done
+          done
+          df -k V:/
+          status=0
+          run " full" > "$RUNNER_TEMP/full-2.txt" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/full-2.txt"
+          echo "the host process ended with $status (124: it was still running after two minutes)"
+          for line in "init: what /data synced was there after the kernel ended" "the host's volume is full: what is under way is kept beside it" "init: folders made on a full volume were removed and written" "init: /data was unmounted on a full volume" "Attempted to kill init! exitcode=0x00000800"; do
+            if ! grep -q "$line" "$RUNNER_TEMP/full-2.txt"; then
+              echo "the guest's data is not as it should be on a full volume: $line" >&2
+              exit 1
+            fi
+          done
+          rm V:/filler-*
+          status=0
+          run > "$RUNNER_TEMP/full-3.txt" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/full-3.txt"
+          echo "the host process ended with $status (124: it was still running after two minutes)"
+          for line in "init: what /data synced was there after the kernel ended" "Attempted to kill init! exitcode=0x00000700"; do
+            if ! grep -q "$line" "$RUNNER_TEMP/full-3.txt"; then
+              echo "the guest's data is not whole after its volume was full: $line" >&2
+              exit 1
+            fi
+          done
+          if grep -E "$broken" "$RUNNER_TEMP"/full-[123].txt; then
+            echo "an ext4 of the guest had an error on a full volume" >&2
+            exit 1
+          fi
+
+      # The guest leaves the last 512 MiB of the host's volume to the host. This volume has 32 MiB
+      # more than that when the second kernel starts: a file of the guest's takes them, and is then
+      # told that there is no room. What the volume has free afterwards is the host's 512 MiB.
+      - name: Keep the last of the host's volume for the host
+        working-directory: dsx
+        env:
+          ECHO_PIPE: '\\.\pipe\dsx.test.echo'
+        run: |
+          printf 'create vdisk file="%s" maximum=1400 type=expandable\r\nattach vdisk\r\ncreate partition primary\r\nformat fs=ntfs quick label=dsxnear\r\nassign letter=W\r\n' "$(cygpath -w "$RUNNER_TEMP/near.vhdx")" > "$RUNNER_TEMP/near-volume.txt"
+          diskpart.exe //s "$(cygpath -w "$RUNNER_TEMP/near-volume.txt")"
+          shared=W:/near
+          mkdir -p "$shared/inner" "$shared/contents"
+          printf 'from the host\n' > "$shared/word.txt"
+          cp ../.scratch/kernel-core/out/disk.erofs "$shared/"
+          head -c 4194304 /dev/zero > "$shared/spare.img"
+          : > "$shared/data.img"
+          fsutil.exe sparse setflag 'W:\near\data.img'
+          dd if=../.scratch/kernel-core/out/data.img of="$shared/data.img" bs=64K conv=sparse,notrunc status=none
+          truncate -s "$(stat -c %s ../.scratch/kernel-core/out/data.img)" "$shared/data.img"
+          export PEER_ADDRESS="$shared/peer.addr"
+          run() {
+            printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$shared" target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$shared" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img hosted_disk_grows=data${1:-}"
+          }
+          free() {
+            df --output=avail -B1 W:/ | tail -1 | tr -d ' '
+          }
+          synced="init: a file of /data was written and synced"
+          run 2>&1 | tee "$RUNNER_TEMP/near-1.txt" | { grep -q -m 1 -F "$synced" && taskkill //F //IM dsx-process-kernel.exe; cat > /dev/null; } || true
+          cat "$RUNNER_TEMP/near-1.txt"
+          grep -q -F "$synced" "$RUNNER_TEMP/near-1.txt"
+          keeps=$((512 * 1048576))
+          fsutil.exe file createnew 'W:\filler' $(($(free) - keeps - 32 * 1048576))
+          echo "the volume has $(free) bytes free"
+          status=0
+          run " near" > "$RUNNER_TEMP/near-2.txt" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/near-2.txt"
+          echo "the host process ended with $status (124: it was still running after two minutes)"
+          for line in "init: a file took what the host's volume had for the guest, and was refused the rest" "Attempted to kill init! exitcode=0x00000900"; do
+            if ! grep -q "$line" "$RUNNER_TEMP/near-2.txt"; then
+              echo "the guest did not stop before the host's part of the volume: $line" >&2
+              exit 1
+            fi
+          done
+          left=$(free)
+          echo "the volume has $left bytes free, of which $keeps are the host's"
+          # The ext4's own blocks and the host's records of its files are a few MiB either way.
+          if [ "$left" -lt $((keeps - 8 * 1048576)) ] || [ "$left" -gt $((keeps + 8 * 1048576)) ]; then
+            echo "the guest left the host another part of the volume than it says" >&2
+            exit 1
+          fi
+          if grep -E 'Aborting journal|EXT4-fs error|I/O error|Remounting filesystem read-only' "$RUNNER_TEMP"/near-[12].txt; then
+            echo "an ext4 of the guest had an error" >&2
+            exit 1
+          fi
 
       # The same, with the kernel's process and the guest processes in the host's container,
       # which refuses them the user's files. What goes in and comes out is as before.

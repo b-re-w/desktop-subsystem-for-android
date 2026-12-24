@@ -49,6 +49,9 @@ pub const ADDONS_DISK: &str = "addons";
 pub const ADDONS_FOLDER: &str = "addons";
 /// The user's disk, in [`USER_FOLDER`].
 pub const DATA_FILE: &str = "data.img";
+/// The file beside [`DATA_FILE`] with the room the kernel sets aside there. While the volume is
+/// full it holds parts of that disk, so the two always go together.
+pub const DATA_SPARE_FILE: &str = "data.img.spare";
 /// What the guest's shared folders are reached by instead of a port: the guest mounts each
 /// with the kernel's own file system for the host's folders, by [`shared_folder`]. The port
 /// of the shared folders' file server, where a VM has one, is never 0.
@@ -218,6 +221,7 @@ pub fn erase_user_disk(folder: &std::path::Path) -> Result<(), String> {
     let disk = folder.join(DATA_FILE);
     let files = [
         disk.clone(),
+        folder.join(DATA_SPARE_FILE),
         folder.join(format!("{DATA_FILE}.new")),
         version_file(&disk),
         crate::unverified_boot::unverified_boot_record(&disk),
@@ -404,6 +408,7 @@ mod tests {
         let disk = dir.join(DATA_FILE);
         for file in [
             disk.clone(),
+            dir.join(DATA_SPARE_FILE),
             dir.join(format!("{DATA_FILE}.new")),
             version_file(&disk),
             crate::unverified_boot::unverified_boot_record(&disk),
