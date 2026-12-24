@@ -113,6 +113,7 @@ fn options() -> Options {
         memory: 1 << 20,
         map_range: 1 << 20,
         file_room: 0,
+        memory_in: None,
         command_line: "quiet loglevel=0".into(),
         processors: 1,
         folders: Vec::new(),

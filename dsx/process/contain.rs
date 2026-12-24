@@ -11,6 +11,8 @@
 #[cfg_attr(target_os = "linux", path = "contain.linux.rs")]
 #[cfg_attr(target_os = "macos", path = "contain.macos.rs")]
 pub(crate) mod host;
+#[cfg(target_os = "linux")]
+pub use host::KERNEL_MEMORY;
 
 use std::fs::File;
 use std::io::Result;

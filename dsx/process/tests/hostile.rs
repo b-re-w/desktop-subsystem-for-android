@@ -331,6 +331,41 @@ fn fr44_a_page_freed_while_its_process_closes_is_handed_out_again_only_once_it_c
     );
 }
 
+/// A page that a driver of the host's may hold is free only once its process let go of it, and
+/// whoever wants a claim on it meanwhile does not wait for that process.
+#[cfg(target_os = "linux")]
+#[test]
+fn nfr5_a_held_page_waits_for_its_process_without_a_claim() {
+    const FREED: u64 = 16 * PAGE;
+    let manner = Arc::new(Manner::default());
+    let (guests, made) = guest(&manner, &[FREED]);
+    let space = made[0].0;
+    // At a second address it is in the kernel's memory too, where the driver may hold it.
+    guests.map(space, AT + PAGE, 1, FREED, Access::READ_WRITE);
+    guests.device_holds(space, FREED, 1);
+    manner.silent.store(1, Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        let guests = &guests;
+        let (tell, told) = mpsc::channel();
+        scope.spawn(move || {
+            guests.drop_pages(FREED, 1);
+            let _ = tell.send(());
+        });
+        manner.asked.pass();
+        let (claimed, claims) = mpsc::channel();
+        scope.spawn(move || {
+            guests.bring(FREED, None);
+            let _ = claimed.send(());
+        });
+        let went = claims.recv_timeout(SOON);
+        let early = told.try_recv().is_ok();
+        manner.answers.open();
+        went.expect("a claim on the page waited for a process that does not answer");
+        assert!(!early, "the page was free while its process still had it");
+    });
+    assert_eq!(guests.owners().unwrap().of(FREED), Owner::Kernel);
+}
+
 #[test]
 fn nfr5_a_process_that_says_it_applied_what_it_did_not_is_ended() {
     const PAGE_AT: u64 = 16 * PAGE;

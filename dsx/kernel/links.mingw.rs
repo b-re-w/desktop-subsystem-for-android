@@ -11,10 +11,19 @@
 //! host's service) alone, to read, and nobody to make another of it. A program inside this
 //! process's container is not let in, since the pipe names no container.
 
-use super::{Carrier, Keeper, Link, Presence, Program};
+//!
+//! Memory that the guest's program lends a program of the host goes over a pipe of its own, one
+//! for each loan: the program listens for it at its own place with a dot and the key's two words
+//! after it, as 32 digits. This process opens that pipe, which must be the same keeper's, and
+//! writes which memory it is ([`dsx_memory::Lent`]). The program maps it and keeps the pipe open
+//! for as long as it uses the memory: the pipe's end is its word that it let go of it, and comes
+//! too when the program ends in any way.
+
+use super::{Carrier, Keeper, Link, Loan, Presence, Program};
+use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE,
@@ -76,14 +85,18 @@ pub(super) fn carry(link: &Arc<Link>, program: &Program, _: Option<&Returns>) {
 pub(super) fn over(pipe: usize) -> io::Result<Box<dyn Carrier>> {
     // SAFETY: the caller gives the pipe away, which was opened to be used so.
     let pipe = unsafe { Busy::new(pipe as HANDLE, close_pipe) }?;
-    Ok(Box::new(Pipe(pipe)))
+    Ok(Box::new(Over(pipe)))
 }
 
 unsafe extern "system" fn open(_: PTP_CALLBACK_INSTANCE, asked: *mut c_void) {
     // SAFETY: what `carry` handed over, once.
     let asked = unsafe { Box::from_raw(asked.cast::<Asked>()) };
-    match Pipe::open(&asked.place, asked.keeper) {
-        Ok(pipe) => asked.link.answered(Box::new(pipe)),
+    match open_busy(&asked.place, asked.keeper) {
+        Ok(busy) => asked.link.answered(Box::new(Pipe {
+            busy,
+            place: asked.place,
+            keeper: asked.keeper,
+        })),
         Err(_) => asked.link.refused(),
     }
 }
@@ -335,7 +348,16 @@ unsafe fn close_pipe(pipe: HANDLE) {
     unsafe { CloseHandle(pipe) };
 }
 
-struct Pipe(Busy);
+/// A pipe to a program of the host.
+struct Pipe {
+    busy: Busy,
+    /// Where the program listens, with a zero at the end, and whose it has to be.
+    place: Vec<u16>,
+    keeper: Keeper,
+}
+
+/// A pipe that somebody else gave this process.
+struct Over(Busy);
 
 /// Opens the pipe at `place` for this process's own use, as a connection of the guest's is
 /// opened: for overlapped reads and writes, and only when the pipe belongs to `keeper`.
@@ -382,11 +404,104 @@ fn opened(place: &[u16], keeper: Keeper) -> io::Result<HANDLE> {
     Ok(handle)
 }
 
-impl Pipe {
-    fn open(place: &[u16], keeper: Keeper) -> io::Result<Self> {
-        let handle = opened(place, keeper)?;
-        // SAFETY: the handle was just opened for such use, and nobody else has it.
-        unsafe { Busy::new(handle, close_pipe) }.map(Self)
+fn open_busy(place: &[u16], keeper: Keeper) -> io::Result<Busy> {
+    let handle = opened(place, keeper)?;
+    // SAFETY: the handle was just opened for such use, and nobody else has it.
+    unsafe { Busy::new(handle, close_pipe) }
+}
+
+/// A loan and the pipe it goes over.
+struct Lending {
+    pipe: Busy,
+    loan: Loan,
+    /// How much of the loan's bytes went.
+    went: AtomicUsize,
+    /// Room for the byte that never comes: a read of it ends when the program closes the pipe.
+    end: UnsafeCell<u8>,
+    /// The connection the memory was lent over, which ends when the program does not get it.
+    link: Mutex<Option<Arc<Link>>>,
+}
+
+// SAFETY: `end` is written by the host alone, for the one read there is, and never read.
+unsafe impl Sync for Lending {}
+
+/// What a thread of the pool opens the pipe of a loan with.
+struct Lends {
+    link: Arc<Link>,
+    loan: Loan,
+    place: Vec<u16>,
+    keeper: Keeper,
+}
+
+/// The connection ends: its program cannot be reached with what it waits for.
+fn unlent(link: &Link) {
+    if let Some(carrier) = link.carrier.get() {
+        carrier.cancel();
+    }
+}
+
+unsafe extern "system" fn lend(_: PTP_CALLBACK_INSTANCE, lends: *mut c_void) {
+    // SAFETY: what `Pipe::lend` handed over, once.
+    let lends = unsafe { Box::from_raw(lends.cast::<Lends>()) };
+    let Ok(pipe) = open_busy(&lends.place, lends.keeper) else {
+        return unlent(&lends.link);
+    };
+    let lending = Arc::new(Lending {
+        pipe,
+        loan: lends.loan,
+        went: AtomicUsize::new(0),
+        end: UnsafeCell::new(0),
+        link: Mutex::new(Some(lends.link)),
+    });
+    lending.go_on();
+}
+
+impl Lending {
+    /// Writes what is left, then waits for the program to close the pipe. Under way it keeps
+    /// itself: once nothing is, the loan is over.
+    fn go_on(self: &Arc<Self>) {
+        let went = self.went.load(Ordering::Acquire);
+        let left = &self.loan.bytes[went..];
+        let started = if left.is_empty() {
+            // The program has it, so the connection may outlive the loan or the other way round.
+            self.link().take();
+            // SAFETY: the byte lives as long as what is under way, which keeps this.
+            self.pipe.start(self, Self::ended, |handle, under| unsafe {
+                ReadFile(handle, self.end.get(), 1, std::ptr::null_mut(), under)
+            })
+        } else {
+            let length = u32::try_from(left.len()).unwrap_or(u32::MAX);
+            // SAFETY: the bytes live as long as what is under way, which keeps this.
+            self.pipe.start(self, Self::wrote, |handle, under| unsafe {
+                WriteFile(handle, left.as_ptr(), length, std::ptr::null_mut(), under)
+            })
+        };
+        if started.is_err() {
+            self.over();
+        }
+    }
+
+    fn link(&self) -> std::sync::MutexGuard<'_, Option<Arc<Link>>> {
+        self.link.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    fn wrote(this: &Arc<Self>, result: u32, count: usize) {
+        if result != 0 || count == 0 {
+            return this.over();
+        }
+        this.went.fetch_add(count, Ordering::AcqRel);
+        this.go_on();
+    }
+
+    fn ended(this: &Arc<Self>, _: u32, _: usize) {
+        this.over();
+    }
+
+    fn over(&self) {
+        self.pipe.abandon();
+        if let Some(link) = self.link().take() {
+            unlent(&link);
+        }
     }
 }
 
@@ -399,7 +514,7 @@ fn went(link: &Arc<Link>, result: u32, count: usize) {
     link.went(if result == 0 { count } else { 0 });
 }
 
-impl Carrier for Pipe {
+impl Carrier for Over {
     fn read(&self, link: &Arc<Link>, to: *mut u8, room: usize) -> Result<(), i32> {
         self.0.read(link, came, to, room).map_err(|_| 0)
     }
@@ -414,6 +529,49 @@ impl Carrier for Pipe {
 
     fn close(&self) {
         self.0.close();
+    }
+}
+
+impl Carrier for Pipe {
+    fn read(&self, link: &Arc<Link>, to: *mut u8, room: usize) -> Result<(), i32> {
+        self.busy.read(link, came, to, room).map_err(|_| 0)
+    }
+
+    fn write(&self, link: &Arc<Link>, from: *const u8, length: usize) -> Result<(), i32> {
+        self.busy.write(link, went, from, length).map_err(|_| 0)
+    }
+
+    fn cancel(&self) {
+        self.busy.cancel();
+    }
+
+    fn lends(&self) -> bool {
+        true
+    }
+
+    fn lend(&self, link: &Arc<Link>, loan: Loan) {
+        let key = format!(".{:016x}{:016x}", loan.key[0], loan.key[1]);
+        let place = (self.place.iter().copied())
+            .filter(|&unit| unit != 0)
+            .chain(key.encode_utf16())
+            .chain(std::iter::once(0))
+            .collect();
+        let lends = Box::into_raw(Box::new(Lends {
+            link: link.clone(),
+            loan,
+            place,
+            keeper: self.keeper,
+        }));
+        // SAFETY: the call back gets `lends` once, or never when this says so.
+        if unsafe { TrySubmitThreadpoolCallback(Some(lend), lends.cast(), std::ptr::null()) } == 0 {
+            // SAFETY: nobody else has it. Dropped, the loan is over.
+            drop(unsafe { Box::from_raw(lends) });
+            self.busy.cancel();
+        }
+    }
+
+    fn close(&self) {
+        self.busy.close();
     }
 }
 

@@ -134,6 +134,8 @@ struct hosted_owner {
 };
 
 #define HOSTED_PAGE_NEW		(~0UL)
+/* A bit of `guest`: a driver of the host's may hold the kernel's page (device_holds). */
+#define HOSTED_PAGE_HELD	1UL
 
 /* An address of the network: four bytes of an IPv4 address, or sixteen. */
 struct hosted_address {

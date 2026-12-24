@@ -668,6 +668,14 @@ impl crate::guests::Process for Guest {
         Guest::own_write(self, at, guest, bytes)
     }
 
+    fn device_read(&self, address: u64, into: &mut [u8]) -> Result<()> {
+        self.peer.read(address, into)
+    }
+
+    fn device_write(&self, address: u64, bytes: &[u8]) -> Result<()> {
+        self.peer.write(address, bytes)
+    }
+
     fn give_file(&self, file: u32) -> Result<u32> {
         Guest::give_file(self, file)
     }

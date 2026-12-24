@@ -316,6 +316,14 @@ trait Carrier: Send + Sync {
     fn served(&self) -> Option<&Arc<served::Pipe>> {
         None
     }
+    /// Whether the program, which runs elsewhere, can use memory of the guest's program where it
+    /// is ([`Carrier::lend`]).
+    fn lends(&self) -> bool {
+        false
+    }
+    /// Has the program use that memory, in the host's own time. `link` ends when the program
+    /// cannot be reached with it.
+    fn lend(&self, _link: &Arc<Link>, _loan: Loan) {}
     /// The socket it is carried by, if it is one.
     #[cfg_attr(
         not(windows),
@@ -326,6 +334,33 @@ trait Carrier: Send + Sync {
     }
     /// The other side sees the end. Nothing that was started goes on.
     fn close(&self);
+}
+
+/// Memory of the guest's program on its way to a program of the host, which has it until this is
+/// dropped: the kernel may free it then.
+#[cfg_attr(
+    not(windows),
+    expect(
+        dead_code,
+        reason = "no program outside this process borrows memory yet"
+    )
+)]
+struct Loan {
+    /// Which memory, as the program reads it.
+    bytes: Vec<u8>,
+    /// What the guest's program and the program of the host know each other by: only the program
+    /// that heard it from the guest's gets the memory.
+    key: [u64; 2],
+    links: Weak<Shared>,
+    cookie: u64,
+}
+
+impl Drop for Loan {
+    fn drop(&mut self) {
+        if let Some(links) = self.links.upgrade() {
+            links.let_go(self.cookie);
+        }
+    }
 }
 
 /// Bytes that wait, round and round in the same memory. The memory is there while bytes wait or
@@ -946,6 +981,10 @@ impl Shared {
 pub type Gather =
     Box<dyn Fn(&[u64]) -> io::Result<Box<dyn dsx_transport::SharedMemory>> + Send + Sync>;
 
+/// Says where pages of the kernel's memory, which the guest's program has one after the other from
+/// an address on, are for another process of the host's: the bytes that process reads.
+pub type Locate = Box<dyn Fn(u64, &[u64]) -> io::Result<Vec<u8>> + Send + Sync>;
+
 /// How many bytes each piece of memory the kernel shares has.
 pub const SHARED_PIECE: u64 = 64 * 1024;
 
@@ -954,6 +993,7 @@ pub struct Links {
     programs: Vec<Program>,
     served: Vec<served::Served>,
     gather: Option<Gather>,
+    locate: Option<Locate>,
     shared: Arc<Shared>,
     datagrams: Datagrams,
     /// Keeps the guest from the host's own services, where this process does.
@@ -1000,6 +1040,7 @@ impl Links {
             programs: programs.to_vec(),
             served: Vec::new(),
             gather: None,
+            locate: None,
             shared,
             datagrams: Datagrams::default(),
             guard: None,
@@ -1036,6 +1077,13 @@ impl Links {
     pub fn with_served(mut self, served: &[served::Served], gather: Option<Gather>) -> Self {
         self.served = served.to_vec();
         self.gather = gather;
+        self
+    }
+
+    /// With `locate` saying where memory is that the guest's programs lend to programs of the
+    /// host elsewhere ([`Links::lend`]).
+    pub fn with_loans(mut self, locate: Option<Locate>) -> Self {
+        self.locate = locate;
         self
     }
 
@@ -1449,6 +1497,41 @@ impl Links {
         state.writing = true;
         state.giving = true;
         Err(NOT_NOW)
+    }
+
+    /// Lends the program that serves connection `link` the pages of the kernel's memory at
+    /// `pages`, which the guest's program has one after the other from `address` on. The program
+    /// must have told of `key` where it listens: how, is `links.mingw.rs`'s to say. Until it lets
+    /// go of them ([`Links::shares_gone`], which then gives `cookie`), the pages stay as they are.
+    /// When the program cannot be reached with them, the connection ends as if the program had
+    /// ended it. Or the kernel's error number: `EOPNOTSUPP` where no program borrows memory.
+    pub fn lend(
+        &self,
+        link: u64,
+        address: u64,
+        pages: &[u64],
+        key: [u64; 2],
+        cookie: u64,
+    ) -> Result<(), i32> {
+        const NO_ADDRESS: i32 = 14;
+        let link = self.link(link).ok_or(NOT_HERE)?;
+        let carrier = (link.carrier.get())
+            .filter(|carrier| carrier.lends())
+            .ok_or(NOT_HERE)?;
+        let locate = self.locate.as_ref().ok_or(NOT_HERE)?;
+        let bytes = locate(address, pages).map_err(|_| NO_ADDRESS)?;
+        let links = Arc::downgrade(&self.shared);
+        // From here on the kernel hears of the memory when it is let go of, however this goes.
+        carrier.lend(
+            &link,
+            Loan {
+                bytes,
+                key,
+                links,
+                cookie,
+            },
+        );
+        Ok(())
     }
 
     /// Takes what the kernel knows memory by that the host has let go of, as much as fits; how
