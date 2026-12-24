@@ -3232,7 +3232,7 @@ fn tell_end() {
             told(HALTED.load(Ordering::Acquire) as u32 as i32, stack);
         }
     }
-    if let Some(fault) = crate::fault::taken() {
+    if let Some(fault) = crate::fault::taken_here() {
         let told = (ON_FAULT.lock().unwrap_or_else(|held| held.into_inner())).take();
         if let Some(told) = told {
             told(fault);

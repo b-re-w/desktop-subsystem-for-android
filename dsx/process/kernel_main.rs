@@ -918,6 +918,7 @@ mod tests {
                 address: None,
                 stack: 0,
                 top: None,
+                flags: 0,
             })
         };
         assert_eq!(of(FaultKind::HostMemory), code::HOST_REFUSED);
