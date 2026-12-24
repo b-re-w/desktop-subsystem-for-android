@@ -144,8 +144,10 @@ try {
         $ended = $crash.WaitForExit(180000)
         if (-not $ended) { Stop-Process -Id $crash.Id -Force }
         Get-Content -LiteralPath $dump | ForEach-Object { Write-Host $_ }
-        if (-not $ended -or $crash.ExitCode -ne 0) {
-            $problems.Add("Android wrote no whole tombstone of a process with 161 threads in crash_dump's 30 seconds")
+        if (-not $ended) {
+            $problems.Add('the look at the crash of a process with 161 threads did not end within three minutes')
+        } elseif ($crash.ExitCode -ne 0) {
+            $problems.Add("Android wrote no whole tombstone of a process with 161 threads in tombstoned's 10 seconds, or the look at it broke off (adb shell ended with $($crash.ExitCode))")
         }
     }
     & $dsa logcat -d -b all > (Join-Path $logs 'logcat.txt')

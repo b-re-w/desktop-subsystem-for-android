@@ -163,15 +163,15 @@ trim_through_adb() {
         || problems+=("Android did not end the trim it was asked for within two minutes")
 }
 
-# nfr5_the_crash_of_a_process_with_many_threads_leaves_a_whole_tombstone: crash_dump ends itself 30
-# seconds after its start, so a slower one loses the crash report of system_server. The shell user may
+# nfr5_the_crash_of_a_process_with_many_threads_leaves_a_whole_tombstone: tombstoned waits 10
+# seconds for a tombstone, so a slower crash_dump loses the crash report of system_server. The shell user may
 # not make system_server crash, so a program as large does it by itself (dsa-crash-probe). What
 # crash_dump did meanwhile is in crash-dump.txt.
 crash_with_many_threads() {
     timeout 60 "$adb" -s "$address" push "$crash_probe/dsa-crash-probe" "$crash_probe/tombstone.sh" \
         /data/local/tmp/ || { problems+=("the program that crashes was not copied to Android"); return; }
     timeout 180 "$adb" -s "$address" shell sh /data/local/tmp/tombstone.sh 2>&1 | tee "$logs/crash-dump.txt" \
-        || problems+=("Android wrote no whole tombstone of a process with 161 threads in crash_dump's 30 seconds")
+        || problems+=("Android wrote no whole tombstone of a process with 161 threads in tombstoned's 10 seconds, or the look at it broke off (adb shell ended with ${PIPESTATUS[0]})")
 }
 
 boot() {
