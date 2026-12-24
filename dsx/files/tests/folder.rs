@@ -535,6 +535,95 @@ fn nfr9_the_holes_of_a_file_are_given_room_and_the_rest_stays() {
     assert!(bytes.iter().enumerate().all(is_as_it_was));
 }
 
+/// A page that begins where a direct write asks for it.
+#[repr(align(4096))]
+struct Page([u8; 4096]);
+
+/// APFS has all that is near a write written as zeros when the file has no block after it.
+#[test]
+fn nfr9_what_is_written_in_a_hole_takes_its_own_room_only() {
+    const MIB: u64 = 1 << 20;
+    let scratch = Scratch::new("hole");
+    let folders = scratch.folders();
+    let (open, _) = folders
+        .open(0, b"/word.txt", READ | WRITE | DIRECT)
+        .unwrap();
+    let path = scratch.0.join("shared/word.txt");
+    let few = |what: &str| {
+        folders.sync(open).unwrap();
+        let taken = on_disk(&path);
+        assert!(taken <= 512 << 10, "{what}: {taken} bytes of the disk");
+    };
+    let put = |at: u64| {
+        let page = Page([(at / MIB) as u8; 4096]);
+        assert_eq!(folders.write(open, at, &page.0), Ok(4096));
+    };
+    folders.resize(open, 4 * MIB).unwrap();
+    // On Windows a file may have holes once a part of it is cleared.
+    folders.clear(open, 0, 4 * MIB).unwrap();
+    put(2 * MIB);
+    few("a page in a file of 4 MiB");
+    put(MIB);
+    put(3 * MIB);
+    few("one on either side of it");
+    folders.resize(open, 12 * MIB).unwrap();
+    put(8 * MIB);
+    few("one where the file grew");
+    folders.clear(open, 6 * MIB, 6 * MIB).unwrap();
+    put(9 * MIB);
+    few("one where the file was cleared to its end");
+    assert_eq!(folders.about(open).unwrap().size, 12 * MIB);
+    let mut page = Page([1; 4096]);
+    for (at, value) in [
+        (0, 0),
+        (1, 1),
+        (2, 2),
+        (3, 3),
+        (4, 0),
+        (8, 0),
+        (9, 9),
+        (11, 0),
+    ] {
+        assert_eq!(folders.read(open, at * MIB, &mut page.0), Ok(4096));
+        assert!(page.0.iter().all(|&byte| byte == value), "at {at} MiB");
+    }
+}
+
+#[test]
+fn nfr9_a_clear_past_the_end_leaves_the_file_as_long_as_it_was() {
+    const PAGE: usize = 4096;
+    let scratch = Scratch::new("past");
+    let folders = scratch.folders();
+    let (open, _) = folders
+        .open(0, b"/word.txt", READ | WRITE | DIRECT)
+        .unwrap();
+    // An end that is a page's, one within a page, and one in the page the clear begins in.
+    for (size, at) in [
+        (4 * PAGE, PAGE),
+        (3 * PAGE + 512, PAGE),
+        (PAGE + 512, PAGE),
+        (4 * PAGE, 3 * PAGE),
+    ] {
+        folders.resize(open, 0).unwrap();
+        for place in 0..size.div_ceil(PAGE) {
+            let at = (place * PAGE) as u64;
+            assert_eq!(folders.write(open, at, &Page([7; PAGE]).0), Ok(PAGE));
+        }
+        folders.resize(open, size as u64).unwrap();
+        folders.clear(open, at as u64, 64 * PAGE as u64).unwrap();
+        // Ones that begin where the file ends, and after it.
+        for from in [size.next_multiple_of(PAGE), 8 * PAGE] {
+            folders.clear(open, from as u64, 2 * PAGE as u64).unwrap();
+        }
+        folders.sync(open).unwrap();
+        assert_eq!(folders.about(open).unwrap().size, size as u64);
+        let bytes = std::fs::read(scratch.0.join("shared/word.txt")).unwrap();
+        assert_eq!(bytes.len(), size);
+        assert!(bytes[..at].iter().all(|&byte| byte == 7), "{size} {at}");
+        assert!(bytes[at..].iter().all(|&byte| byte == 0), "{size} {at}");
+    }
+}
+
 #[test]
 fn fr51_a_file_opened_direct_goes_past_the_host_cache() {
     const PAGE: usize = 4096;

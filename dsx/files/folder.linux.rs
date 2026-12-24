@@ -139,6 +139,11 @@ pub(super) fn reserve(file: &File, at: u64, length: u64) -> Result<()> {
     fallocate(0)
 }
 
+/// A file that grew has a hole there, and one stays on either side of what is written in it.
+pub(super) fn keep_holes(_file: &File, _from: u64) -> Result<()> {
+    Ok(())
+}
+
 pub(super) fn fill(file: &File, at: u64, length: u64) -> Result<()> {
     let [Ok(at), Ok(length)] = [at, length].map(libc::off_t::try_from) else {
         return Err(Error::from_raw_os_error(libc::EFBIG));
