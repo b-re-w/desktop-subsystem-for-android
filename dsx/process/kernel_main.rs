@@ -622,7 +622,10 @@ fn take_orders(guests: &'static crate::guests::Guests) {
         match Order::parse(&line) {
             Some(Order::Rest) => dsx_kernel::start::ask_freeze(true),
             Some(Order::GoOn) => dsx_kernel::start::ask_freeze(false),
-            Some(Order::LetGo) => guests.rest(),
+            Some(Order::LetGo) => {
+                dsx_kernel::start::ask_let_go();
+                guests.rest();
+            }
             Some(Order::Work(speed)) => guests.work(speed),
             None => eprintln!("an order this program does not know: {}", line.trim_end()),
         }
