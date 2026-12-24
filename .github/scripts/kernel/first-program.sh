@@ -104,6 +104,10 @@ first)
     echo "the program did not use the disk it was given" >&2
     exit 1
   fi
+  if ! grep -q "traced: threads that others stopped and let go kept their registers and memory" "$said"; then
+    echo "threads that another process stopped and let go of were not seen to go on as before" >&2
+    exit 1
+  fi
   if ! grep -q "init: the host's first files are here" "$said"; then
     echo "the program did not find the first files the host gave" >&2
     exit 1

@@ -104,8 +104,9 @@
  * long file there, reads the file, writes to its own mapping of it without changing it, has the
  * copies that makes in its own memory and none in the kernel's, runs a program from it, and says
  * what a page and such a program cost. A second program there (tests/cost.c) times the kernel's
- * answers one by one and ends well when none takes far too long. tests/disk.sh makes the disk.
- * A kernel that was given none passes over the check.
+ * answers one by one and ends well when none takes far too long, and a third (tests/traced.c) has
+ * its threads stopped, read and let go of by another process, and keeps their registers and memory.
+ * tests/disk.sh makes the disk. A kernel that was given none passes over the check.
  *
  * Then it checks the Internet's protocols: 27. it turns the guest's own network device on, and
  * reads from a connection what it wrote to the other end, once at 127.0.0.1 and once at ::1.
@@ -3350,6 +3351,12 @@ checks_24:
 	bl	say_cost
 	/* It says itself what took too long. */
 	addr	x19, cost_from_disk
+	bl	forked
+	mov	w19, #55
+	cmp	w0, #0x700
+	b.ne	failed
+	/* So does this one say what a thread that was stopped did not keep. */
+	addr	x19, traced_from_disk
 	bl	forked
 	mov	w19, #55
 	cmp	w0, #0x700
@@ -12009,6 +12016,15 @@ cost_from_disk:
 	mov	w19, #56
 	b	failed
 
+/* And one the program whose threads another process stops. */
+traced_from_disk:
+	addr	x0, traced_path
+	addr	x1, traced_arguments
+	mov	x2, #0
+	call_kernel execve
+	mov	w19, #56
+	b	failed
+
 /* The thirty-ninth check's child has /data go back to what it was before a checkpoint. */
 checkpoint_from_disk:
 	addr	x1, checkpoint_arguments
@@ -12397,6 +12413,8 @@ image_program:
 	.asciz	"/image/init"
 cost_path:
 	.asciz	"/image/cost"
+traced_path:
+	.asciz	"/image/traced"
 checkpoint_path:
 	.asciz	"/image/checkpoint"
 full_word:
@@ -13269,6 +13287,8 @@ own_arguments:
 	.quad	0, 0, 0
 cost_arguments:
 	.quad	cost_path, cost_check, 0
+traced_arguments:
+	.quad	traced_path, 0
 checkpoint_arguments:
 	.quad	checkpoint_path, 0
 full_checkpoint_arguments:
