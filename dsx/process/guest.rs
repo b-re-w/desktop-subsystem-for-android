@@ -46,10 +46,6 @@ pub const FAILED: i32 = 125;
 /// Why a guest process cannot run on.
 pub type Failure = Box<dyn std::error::Error>;
 
-/// More than any processor's extended state: an XSAVE area, or an ARM64 thread's records with
-/// SVE registers of 2048 bits. A longer one is not an area.
-pub const EXTENDED_MOST: u64 = 64 << 10;
-
 /// The whole life of a guest process's host process, from the line the kernel's process
 /// started it with on `input` to the status it ends with, which `run` gives.
 pub fn live(mut input: impl BufRead, run: impl FnOnce(Start) -> Result<i32, Failure>) -> i32 {

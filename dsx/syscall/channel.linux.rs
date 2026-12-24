@@ -8,7 +8,8 @@ use std::os::fd::IntoRawFd;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::time::Duration;
 
-const LEN: usize = 4096;
+/// A page, and one more for the counts of a build that has them.
+const LEN: usize = if cfg!(feature = "counts") { 8192 } else { 4096 };
 const _: () = assert!(std::mem::size_of::<Slot>() <= LEN);
 
 /// The descriptor a channel has no use for in its handles: one file is all it needs.

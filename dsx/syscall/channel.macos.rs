@@ -7,7 +7,8 @@ use std::io::Result;
 use std::sync::atomic::AtomicU32;
 use std::time::Duration;
 
-const LEN: usize = 4096;
+/// A page, and one more for the counts of a build that has them.
+const LEN: usize = if cfg!(feature = "counts") { 8192 } else { 4096 };
 /// Where the two sides' wake-ups are, behind the slot.
 const KERNEL: usize = LEN - 8;
 const CALLER: usize = LEN - 4;

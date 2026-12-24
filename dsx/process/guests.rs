@@ -55,7 +55,7 @@ use dsx_kernel::spaces::{
 };
 use dsx_memory::slots::Places;
 use dsx_memory::{Access, Change, Changes, Pool, PAGE, VIEW};
-use dsx_syscall::channel::Socket;
+use dsx_syscall::channel::{Socket, STATE};
 use dsx_syscall::{Channel, Frame, Reply, Request};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -106,6 +106,12 @@ pub trait Host: Send + Sync + 'static {
     /// says `true`: one page of the guest's among many of the pool's would hold a whole page of
     /// the host's.
     const OWN_SLOTS: bool = false;
+
+    /// Whether a thread writes its extended state into the pool itself, and reads it there: on a
+    /// host whose processes map the whole pool. Elsewhere it goes through the thread's channel. A
+    /// process would have to be given the piece of the pool for each signal, and to let go of it
+    /// again, and that piece holds more of the kernel's memory than the state.
+    const STATE_IN_POOL: bool = false;
 
     /// Starts the host process of a guest process over `pool`. Its queue of changes is in
     /// `queue_pages` committed, zeroed pages of the pool from `queue_at`.
@@ -1442,6 +1448,13 @@ impl<H: Host> Guests<H> {
             }
             owners.set(at, Owner::Kernel);
         }
+    }
+
+    /// `thread`, when it waits for what the kernel says. One that was let go does not: what it asks
+    /// next would be lost.
+    fn asked(&self, thread: u64) -> Option<Arc<Mutex<Thread<H::Process>>>> {
+        let (_, known) = self.thread(thread)?;
+        (!self.aways.let_go(thread)).then_some(known)
     }
 
     /// Has the process of `thread`, which waits in the kernel, have the pieces of the kernel's
@@ -3107,6 +3120,20 @@ impl<H: Host> Spaces for Guests<H> {
 
     fn extended(&self, thread: u64, at: u64, capacity: u64) -> Option<(u64, u64)> {
         self.ready(at, capacity);
+        if !H::STATE_IN_POOL {
+            let known = self.asked(thread)?;
+            let known = locked(&known);
+            let (len, features) = known.ask(Reply::WantState, |it| match it {
+                Request::Extended { len, features } => Some((len, features)),
+                _ => None,
+            })?;
+            if len == 0 || len > capacity {
+                return None;
+            }
+            let area = known.channel.state_left(len)?;
+            let written = self.memory.get()?.write(at, &area).is_ok();
+            return written.then_some((len, features));
+        }
         let taken = self.reaching(thread, at, capacity, || {
             let (_, known) = self.thread(thread)?;
             let asked = Reply::WantExtended { at, len: capacity };
@@ -3121,6 +3148,23 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn set_extended(&self, thread: u64, at: u64, len: u64) -> bool {
+        if !H::STATE_IN_POOL {
+            let (Some(known), Some(memory)) = (self.asked(thread), self.memory.get()) else {
+                return false;
+            };
+            let mut area = vec![0; len.min(STATE as u64 + 1) as usize];
+            if memory.read(at, &mut area).is_err() {
+                return false;
+            }
+            let known = locked(&known);
+            let taken = known.channel.leave_state(&area).then(|| {
+                known.ask(Reply::SetState { len }, |it| match it {
+                    Request::ExtendedSet { taken } => Some(taken),
+                    _ => None,
+                })
+            });
+            return taken.flatten() == Some(true);
+        }
         let taken = self.reaching(thread, at, len, || {
             let (_, known) = self.thread(thread)?;
             let taken = locked(&known).ask(Reply::SetExtended { at, len }, |it| match it {

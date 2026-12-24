@@ -53,6 +53,9 @@ impl Host for ThisHost {
     // A process holds its own pages only where its guest maps them, or on its shelf.
     const OWN_UNPLACED: bool = false;
 
+    // A process maps the whole pool, and its thread has its state in the frame of a signal.
+    const STATE_IN_POOL: bool = true;
+
     fn start(
         &self,
         pool: &Arc<Pool>,

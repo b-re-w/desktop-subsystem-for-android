@@ -1,6 +1,7 @@
 //! A system call's way to the kernel's side of a channel and back.
 #![cfg(any(windows, target_os = "macos", target_os = "linux"))]
 
+use dsx_syscall::channel::STATE;
 use dsx_syscall::{Call, Channel, Reply, Request, DEBUG_PAIRS, KEYS};
 use std::sync::Arc;
 use std::time::Duration;
@@ -470,4 +471,18 @@ fn nfr4_a_thread_counts_where_the_time_of_its_requests_went() {
     assert_eq!(counts.asked_on.iter().sum::<u64>(), 3);
     assert_eq!(counts.taken_on.iter().sum::<u64>(), 3);
     assert_eq!(counts.since(&counts).busy(), 0);
+}
+
+#[test]
+fn fr48_a_threads_extended_state_goes_through_its_channel_whole() {
+    let channel = Channel::create(Channel::SPIN).unwrap();
+    for len in [STATE, 2696, 1099, 528, 0] {
+        let area: Vec<u8> = (0..len).map(|at| (at * 7 + len) as u8).collect();
+        assert!(channel.leave_state(&area));
+        assert_eq!(channel.state_left(len as u64), Some(area));
+    }
+    assert!(!channel.leave_state(&[0; STATE + 1]));
+    for more in [STATE as u64 + 1, u64::MAX] {
+        assert_eq!(channel.state_left(more), None);
+    }
 }

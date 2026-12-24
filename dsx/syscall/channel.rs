@@ -120,7 +120,7 @@ pub enum Request {
     /// Said on a process's control channel: the process waits for the next thread to start
     /// ([`Reply::Spawn`]). The thread it started before runs, and waits on its own channel.
     Spawned,
-    /// The thread's extended state is in the pool where the kernel asked for it, `len` bytes
+    /// The thread's extended state is where the kernel asked for it, `len` bytes
     /// of an XSAVE area in the standard form, with the parts `features` names (as the bits
     /// of XCR0). `len` is 0 when the place the kernel gave does not hold the area.
     Extended { len: u64, features: u64 },
@@ -175,6 +175,11 @@ pub enum Reply {
     /// Replace the thread's extended state with the `len` bytes of a standard XSAVE area in
     /// the pool at `at`, and say [`Request::ExtendedSet`]: a signal's handler returned.
     SetExtended { at: u64, len: u64 },
+    /// As [`Reply::WantExtended`], but leave the area in the channel ([`Channel::leave_state`]):
+    /// from a kernel whose process maps only the parts of the pool that its guest reaches.
+    WantState,
+    /// As [`Reply::SetExtended`], with the first `len` bytes the kernel left in the channel.
+    SetState { len: u64 },
     /// Give the thread these debug registers, DR0 to DR3 and then DR7, from its next run on,
     /// and say [`Request::DebugSet`]: a debugger set a breakpoint or a watchpoint.
     SetDebug([u64; 5]),
@@ -296,6 +301,14 @@ pub struct Names {
     pub datagrams: bool,
 }
 
+/// The most bytes of a thread's extended state that go through its channel: all that a thread of a
+/// compartment has. An x86-64 one's parts ([`crate::extended::USER`]) end with those of the
+/// protection keys, at byte 2696, and an ARM64 one's records are 528 bytes and, with SVE registers
+/// of up to 512 bits, 2200 more. The channel's page has the room.
+pub const STATE: usize = 2752;
+
+const WANT_STATE: u32 = 25;
+const SET_STATE: u32 = 26;
 const START: u32 = 1;
 const SYSCALL: u32 = 2;
 const MEMORY: u32 = 3;
@@ -371,6 +384,8 @@ pub(crate) struct Slot {
     // Which request, then which reply, and the words that belong to it.
     kind: AtomicU32,
     words: [AtomicU64; WORDS],
+    // The thread's extended state on its way to the kernel or back, touched only then.
+    state_of: [AtomicU64; STATE / 8],
     // The call the thread has the host's kernel make, and how often it began or ended one: odd
     // while it is in one ([`Channel::waits_in`]).
     waits: AtomicU32,
@@ -509,6 +524,33 @@ impl Channel {
         }
     }
 
+    /// Leaves `area`, a thread's extended state, for the other side: the thread before it says
+    /// [`Request::Extended`], the kernel's side before [`Reply::SetState`]. `false`, with nothing
+    /// left there, when it is longer than [`STATE`].
+    pub fn leave_state(&self, area: &[u8]) -> bool {
+        if area.len() > STATE {
+            return false;
+        }
+        for (to, from) in self.slot().state_of.iter().zip(area.chunks(8)) {
+            let mut word = [0; 8];
+            word[..from.len()].copy_from_slice(from);
+            to.store(u64::from_le_bytes(word), Ordering::Relaxed);
+        }
+        true
+    }
+
+    /// The `len` bytes the other side left ([`Channel::leave_state`]). `None` for more than there
+    /// can be: the number comes from the other process.
+    pub fn state_left(&self, len: u64) -> Option<Vec<u8>> {
+        let len = usize::try_from(len).ok().filter(|&len| len <= STATE)?;
+        let words = self.slot().state_of[..len.div_ceil(8)].iter();
+        let mut area: Vec<u8> = words
+            .flat_map(|word| word.load(Ordering::Relaxed).to_le_bytes())
+            .collect();
+        area.truncate(len);
+        Some(area)
+    }
+
     fn frame(&self) -> Frame {
         std::array::from_fn(|index| self.word(index))
     }
@@ -624,6 +666,8 @@ impl Channel {
                 at: self.word(0),
                 len: self.word(1),
             },
+            WANT_STATE => Reply::WantState,
+            SET_STATE => Reply::SetState { len: self.word(0) },
             RENEW => Reply::Renew {
                 changes_at: self.word(0),
                 changes_pages: self.word(1),
@@ -825,6 +869,8 @@ impl Channel {
             ),
             Reply::WantExtended { at, len } => self.put(WANT_EXTENDED, &[*at, *len]),
             Reply::SetExtended { at, len } => self.put(SET_EXTENDED, &[*at, *len]),
+            Reply::WantState => self.put(WANT_STATE, &[]),
+            Reply::SetState { len } => self.put(SET_STATE, &[*len]),
             Reply::Renew {
                 changes_at,
                 changes_pages,

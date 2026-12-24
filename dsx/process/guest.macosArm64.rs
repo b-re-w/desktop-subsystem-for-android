@@ -13,7 +13,7 @@
 //! kernel is done with while every guest thread waits: the host has a piece of the pool back
 //! only when no process maps it any more.
 
-use super::{end_with, live, word_op, Failure, EXTENDED_MOST, FAILED};
+use super::{end_with, live, word_op, Failure, FAILED};
 use crate::kernel::{receive, send, FILES_SOCKET, HAND_SOCKET};
 use crate::registers;
 use crate::socket::HostSocket;
@@ -239,23 +239,22 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                 continue;
             }
             Reply::SetFrame(frame) => registers::set_frame(&mut thread, &frame)?,
-            Reply::WantExtended { at, len } => {
+            Reply::WantState => {
                 let area = thread.extended()?;
-                let _awake = compartment.awake()?;
-                // A place too small, or not in the pool, holds nothing: the kernel hears 0.
-                let fits = area.len() as u64 <= len && process.pool.write(at, &area).is_ok();
+                // One longer than the channel has room for is not told: the kernel hears 0.
+                let fits = channel.leave_state(&area);
                 request = Request::Extended {
                     len: if fits { area.len() as u64 } else { 0 },
                     features: registers::features(&thread),
                 };
                 continue;
             }
-            Reply::SetExtended { at, len } => {
-                let mut area = vec![0; len.min(EXTENDED_MOST) as usize];
+            Reply::SetState { len } => {
                 let _awake = compartment.awake()?;
-                let taken = len <= EXTENDED_MOST
-                    && process.pool.read(at, &mut area).is_ok()
-                    && thread.set_extended(&area)?;
+                let taken = match channel.state_left(len) {
+                    Some(area) => thread.set_extended(&area)?,
+                    None => false,
+                };
                 request = Request::ExtendedSet { taken };
                 continue;
             }
@@ -338,6 +337,10 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
             Reply::Names(_) => return Err("the kernel asked a thread for names".into()),
             Reply::Proxy(_) => return Err("the kernel asked a thread for a way".into()),
             Reply::Release(_) => return Err("the kernel asked a thread to let go of pages".into()),
+            // The state goes through the channel: the process may not have that part of the pool.
+            Reply::WantExtended { .. } | Reply::SetExtended { .. } => {
+                return Err("the kernel asked for the thread's state in the pool".into())
+            }
             // Only a host whose kernel is Linux runs a guest's code with no compartment, where the
             // host's kernel carries out calls and holds descriptors of the guest's.
             Reply::Pass(_)
