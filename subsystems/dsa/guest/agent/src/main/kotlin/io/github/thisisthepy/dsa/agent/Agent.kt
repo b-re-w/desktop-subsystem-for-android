@@ -1207,6 +1207,7 @@ class Agent(
     }
 
     private fun onFrame(frame: ByteArray) {
+        if (inheritedTask(frame)) return
         if (input(frame)) return
         if (memoryRequest(frame)) return
         if (stopRequest(frame)) return
@@ -1215,6 +1216,29 @@ class Agent(
         if (deviceNameSync.handle(frame)) return
         if (linksOrFiles(frame)) return
         if (handleRequest(frame)) requestRefresh()
+    }
+
+    /**
+     * Takes over a task the daemon still has from an agent before this one, whose death it has
+     * not heard of. The host shows its window: that stays when the task runs still, and closes
+     * once this agent has read the tasks and it is not among them. False for any other frame.
+     */
+    private fun inheritedTask(frame: ByteArray): Boolean {
+        val envelope = try {
+            Envelope.parseFrom(frame)
+        } catch (e: InvalidProtocolBufferException) {
+            return false
+        }
+        if (envelope.bodyCase != Envelope.BodyCase.TASK_UPDATED) return false
+        val task = envelope.taskUpdated
+        if (task.hasOverlay()) {
+            overlays.inherit(task.taskId)
+            reportOverlays()
+        } else {
+            reporter.inherit(task.taskId)
+            requestRefresh()
+        }
+        return true
     }
 
     /**
