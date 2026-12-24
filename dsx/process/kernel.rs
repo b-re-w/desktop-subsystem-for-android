@@ -77,6 +77,7 @@ impl Watch {
         ));
         let (send, ended) = mpsc::channel();
         let watched = channels.clone();
+        let number = child.id();
         let running = wait::running(&child);
         let child = Arc::new(Mutex::new(child));
         let waited = child.clone();
@@ -86,6 +87,14 @@ impl Watch {
                 // Not locked while it runs: whoever ends it needs it then.
                 wait::until_ended(running);
                 let status = locked(&waited).wait();
+                // The guest's process is killed with it, which is all that the guest's kernel can
+                // say: what the host ended it for is said here.
+                let code = status.as_ref().ok().and_then(ExitStatus::code);
+                if let Some(why) = code.and_then(|code| crate::ended::by_the_host(code as u32)) {
+                    eprintln!(
+                        "the host process {number} of a guest process was ended by the host: {why}"
+                    );
+                }
                 for channel in locked(&watched).iter() {
                     if let Some(channel) = channel.upgrade() {
                         channel.close();
