@@ -35,7 +35,7 @@ mod hop;
 #[path = "guest.linuxArm64.rs"]
 mod hop;
 
-use super::{live, word_op, Failure, FAILED};
+use super::{live, Failure, FAILED};
 use crate::clock::HostClock;
 use crate::errands::{self, PAGES_LEN};
 use crate::hands;
@@ -57,7 +57,7 @@ use std::ops::Range;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
-use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
 /// What the placed copy of the program is started with first, then its start line.
 const PLACED: &str = "--placed";
@@ -767,7 +767,6 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
         // Not the host's function for the time, which the guest's code runs.
         host: host_at..host_at + layout.clock,
         descriptors: table_at as *const u8,
-        word: at_word,
     })?;
     // Without it the host takes no filter from a guest thread.
     // SAFETY: plain values.
@@ -801,14 +800,6 @@ unsafe extern "C" fn enter_thread(stack: u64) -> ! {
         channel.wakes(MAPPER_WAITS_AT.load(Ordering::Relaxed));
         trap::live(channel, at + THREAD_SIGNAL_STACK)
     }
-}
-
-/// Does a futex's operation at the word at `address` ([`word_op`]), where the kernel's process looked
-/// that the program has a page, and keeps it there until it has the answer.
-fn at_word(address: u64, op: u32, operand: u32, expected: u32) -> Option<u32> {
-    // SAFETY: the word is aligned and mapped, as said; an atomic is valid for any bytes.
-    let word = unsafe { AtomicU32::from_ptr(address as *mut u32) };
-    word_op(word, op, operand, expected)
 }
 
 #[cfg(test)]

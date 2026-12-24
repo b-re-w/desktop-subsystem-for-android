@@ -799,20 +799,6 @@ impl crate::guests::Process for Guest {
             .unwrap_or(said)
     }
 
-    fn with_word(
-        &self,
-        address: u64,
-        write: bool,
-        ask: &mut dyn FnMut() -> Option<u32>,
-    ) -> Option<u32> {
-        // Nothing takes the page away while the thread is at the word.
-        let mut held = self.memory.hold();
-        let there = self.apply(&mut held)
-            && address % 4 == 0
-            && held.space.may(address - address % PAGE, write);
-        there.then(ask).flatten()
-    }
-
     fn frame(&self, thread: &Channel, pages: Range<u64>) -> Option<Frame> {
         self.waiting(thread, pages, |it| it.registers())
     }

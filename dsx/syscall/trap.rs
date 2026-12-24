@@ -44,9 +44,6 @@ pub trait Thread {
     fn wait(&mut self, call: &Call, place: u64, until: [u64; 2]) -> u64;
     /// Sends `narrowed` to the kernel from now on, on this thread, as [`Thread::host`] returns.
     fn narrow(&mut self, narrowed: &Narrowed) -> u64;
-    /// Does `op` at the word at `address` of the program ([`Reply::Word`]), which the kernel's process
-    /// keeps there until it has the answer.
-    fn word(&mut self, address: u64, op: u32, operand: u32, expected: u32) -> Option<u32>;
 }
 
 /// What the thread does once the kernel is done with it.
@@ -104,15 +101,10 @@ pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Reques
                 }
                 Request::Done(thread.narrow(&narrowed))
             }
-            Reply::Word {
-                address,
-                op,
-                operand,
-                expected,
-            } => Request::Word(thread.word(address, op, operand, expected)),
             // The kernel's process does these itself on a host with no compartment, or has a thread
             // do them that runs none of the guest's code.
-            Reply::WantFrame
+            Reply::Word { .. }
+            | Reply::WantFrame
             | Reply::WantExtended { .. }
             | Reply::SetExtended { .. }
             | Reply::Apply

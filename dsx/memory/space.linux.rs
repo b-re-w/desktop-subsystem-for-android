@@ -327,11 +327,6 @@ impl AddressSpace {
         self.room
     }
 
-    /// Whether the process may read, and with `write` write, the page that is mapped at `guest`.
-    pub fn may(&self, guest: u64, write: bool) -> bool {
-        (self.runs.holding(guest)).is_some_and(|(_, run)| run.access.write || !write)
-    }
-
     /// Has nothing be at the `len` bytes from `at`: an empty mapping, private, with no access and no
     /// memory behind it, which any touch faults on as on nothing.
     ///

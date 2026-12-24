@@ -14,7 +14,9 @@
 ))]
 
 use dsx_kernel::owners::Owner;
-use dsx_kernel::spaces::{Left, Registers, Spaces, Told, Waited, NARROWED_WORDS, REGISTERS, SP};
+use dsx_kernel::spaces::{
+    Left, Registers, Spaces, Told, Waited, NARROWED_WORDS, REGISTERS, SP, WORD_SET,
+};
 use dsx_memory::{Access, Change, Changes, Pool, PAGE, VIEW};
 use dsx_process::guests::{Begins, Guests, Host, Process};
 #[cfg(not(target_os = "linux"))]
@@ -536,6 +538,15 @@ fn nfr5_the_extended_state_of_a_thread_that_does_not_answer_is_reached_all_the_s
         assert_eq!(guests.extended(thread, at, PAGE), Some((512, 3)));
         assert!(guests.set_extended(thread, at, 512));
         assert!(!guests.set_extended(thread, at, 100));
+    });
+}
+
+/// The kernel asks with the lock of a futex held.
+#[test]
+fn nfr5_a_thread_that_does_not_answer_holds_up_no_futex() {
+    of_a_silent_thread(|guests, thread| {
+        let done = guests.user_word(thread, 16 * PAGE, WORD_SET, 1, 0);
+        assert_eq!(done, None, "the kernel does it itself");
     });
 }
 

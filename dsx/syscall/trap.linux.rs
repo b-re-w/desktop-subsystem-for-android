@@ -76,9 +76,6 @@ pub struct Setup {
     /// The process's table of passed descriptors, [`crate::pass::DESCRIPTORS_LEN`] bytes the
     /// kernel's process writes, mapped for reading here for as long as the process lives.
     pub descriptors: *const u8,
-    /// Does what [`crate::Reply::Word`] asks at an aligned word of the program's: its address, then
-    /// the operation, its operand and what it expects there.
-    pub word: fn(u64, u32, u32, u32) -> Option<u32>,
 }
 
 // SAFETY: the table is mapped for the process's whole life and only read through atomics.
@@ -772,10 +769,6 @@ impl Thread for Trapped<'_> {
             self.state.narrowed.add_all(narrowed);
         }
         added
-    }
-
-    fn word(&mut self, address: u64, op: u32, operand: u32, expected: u32) -> Option<u32> {
-        (self.process.setup.word)(address, op, operand, expected)
     }
 }
 

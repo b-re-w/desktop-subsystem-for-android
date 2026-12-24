@@ -401,7 +401,8 @@ call page_copy_for(to: u64, from: u64, space: u64) -> u64
 /// `thread`, which waits in the kernel: done by that thread, in the process's own memory,
 /// where a word of a page that is the process's own is. `op` is a FUTEX_OP_* with `operand`,
 /// or HOSTED_WORD_CMPXCHG, which writes `operand` where the word held `expected`. Returns
-/// what the word held before, with bit 32 set; 0 when the thread did not, and the kernel
+/// what the word held before, with bit 32 set; 0 when the thread did not, or the host asks no
+/// thread because the program's own code could keep it from answering, and the kernel
 /// brings the page and does it itself.
 call user_word(thread: u64, address: u64, op: u64, operand: u64, expected: u64) -> u64
 /// The page at `at`, whose bytes are in the kernel's memory, goes into the memory of the

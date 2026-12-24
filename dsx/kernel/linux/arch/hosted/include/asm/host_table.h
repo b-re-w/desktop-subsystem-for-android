@@ -439,7 +439,8 @@ struct hosted_host {
 	 * `thread`, which waits in the kernel: done by that thread, in the process's own memory,
 	 * where a word of a page that is the process's own is. `op` is a FUTEX_OP_* with `operand`,
 	 * or HOSTED_WORD_CMPXCHG, which writes `operand` where the word held `expected`. Returns
-	 * what the word held before, with bit 32 set; 0 when the thread did not, and the kernel
+	 * what the word held before, with bit 32 set; 0 when the thread did not, or the host asks no
+	 * thread because the program's own code could keep it from answering, and the kernel
 	 * brings the page and does it itself.
 	 */
 	unsigned long (*user_word)(unsigned long thread, unsigned long address, unsigned long op, unsigned long operand, unsigned long expected);

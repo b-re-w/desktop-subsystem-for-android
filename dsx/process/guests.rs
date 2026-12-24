@@ -241,18 +241,6 @@ pub trait Process: Send + Sync + 'static {
         said
     }
 
-    /// Asks a thread with `ask` for what it does at the word at `address` of its program, which it
-    /// reads, and with `write` writes. A host that changes the process's memory from outside has the
-    /// word stay there meanwhile, and asks nothing when it is not.
-    fn with_word(
-        &self,
-        _address: u64,
-        _write: bool,
-        ask: &mut dyn FnMut() -> Option<u32>,
-    ) -> Option<u32> {
-        ask()
-    }
-
     /// The registers of the thread on `thread`, which waits, whose pages of the host's are `pages`,
     /// on a host that reads them itself ([`Host::OUTSIDE`]): the thread does nothing for it, and
     /// nobody waits for one that does not answer. `None` when it says a place where they are not.
@@ -2607,6 +2595,11 @@ impl<H: Host> Spaces for Guests<H> {
         operand: u32,
         expected: u32,
     ) -> Option<u32> {
+        // A thread that runs in the process itself may never do it, and the caller holds locks: the
+        // kernel does it, in its own memory.
+        if H::OUTSIDE {
+            return None;
+        }
         let (space, _) = self.thread(thread)?;
         // The thread applies what is queued before it does it, so its pages are as the
         // kernel's tables say.
@@ -2621,24 +2614,20 @@ impl<H: Host> Spaces for Guests<H> {
         if let Some((_, place)) = debugged {
             known.guest.set_debug(place, &[0; DEBUG_WORDS]);
         }
-        let mut ask = || {
-            let asked = Reply::Word {
-                address,
-                op,
-                operand,
-                expected,
-            };
-            known.ask(asked, |it| match it {
-                Request::Word(held) => Some(held),
-                _ => None,
-            })?
+        let asked = Reply::Word {
+            address,
+            op,
+            operand,
+            expected,
         };
-        let write = op != spaces::WORD_LOAD;
-        let held = known.guest.with_word(address, write, &mut ask);
+        let held = known.ask(asked, |it| match it {
+            Request::Word(held) => Some(held),
+            _ => None,
+        });
         if let Some((words, place)) = debugged {
             known.guest.set_debug(place, words);
         }
-        held
+        held.flatten()
     }
 
     fn pieces_gone(&self, gone: &[(u64, u64)]) {
