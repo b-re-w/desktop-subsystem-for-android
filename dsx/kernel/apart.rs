@@ -1011,7 +1011,11 @@ mod tests {
 
             fn listen(&self, at: SocketAddr) -> u64 {
                 let place = self.bind(at).unwrap();
-                self.links.listen(place, None, 8).unwrap();
+                // One at a single address has the socket for who comes first given.
+                let given =
+                    self.links.takes_sockets_for_listens() && !self.links.is_apart(place, || None);
+                let first = given.then(|| socket(at.is_ipv6(), false));
+                self.links.listen(place, first, 8).unwrap();
                 place
             }
 
