@@ -1061,6 +1061,8 @@ fn names_program(until_nobody: bool) -> Vec<u8> {
     end.call(number::EXIT_GROUP, &[STATUS.into()]);
     let mut late = Steps::default();
     late.call(number::EXIT_GROUP, &[25]);
+    let mut refused = Steps::default();
+    refused.call(number::EXIT_GROUP, &[31]);
     let length = query.len() as u64;
     let mut once = Steps::default();
     // The error of the question before may be heard as the next is sent.
@@ -1077,9 +1079,16 @@ fn names_program(until_nobody: bool) -> Vec<u8> {
         steps.until(failed(libc::ECONNREFUSED), &once);
     } else {
         steps.0.extend(once.0);
-        // An answer (QR, RD and RA) without an error.
+        steps.branch(failed(libc::ECONNREFUSED), true, &refused);
+        // The answer to this question, by its ID.
+        steps.read(AT + 1);
+        steps.expect(1, 32);
+        // An answer (QR, RD and RA) without an error. Whether it says that it has authority (AA) is
+        // the host's resolver's to say, as systemd's does of this name.
+        let mut without = Steps::default();
+        without.expect(0x81, 29);
         steps.read(AT + 2);
-        steps.expect(0x81, 29);
+        steps.branch(0x85, false, &without);
         steps.read(AT + 3);
         steps.expect(0x80, 30);
     }
@@ -1194,9 +1203,55 @@ fn maps(pid: u32) -> Vec<Mapped> {
         .collect()
 }
 
-/// The host processes of guest processes that run for the kernel's process `kernel`: each with
-/// the line it was started with.
-fn guests_of(kernel: u32) -> Vec<(u32, dsx_process::Start)> {
+/// The file name of the program of a guest process.
+const GUEST_PROGRAM: &str = "dsx-process-host";
+
+/// The program of a guest process that is beside the kernel's program.
+fn guest_program() -> PathBuf {
+    let kernel = std::env::var_os("DSX_TEST_PROCESS_KERNEL").expect("DSX_TEST_PROCESS_KERNEL");
+    Path::new(&kernel).with_file_name(GUEST_PROGRAM)
+}
+
+/// Whether the process `pid` runs a guest process: the same program answers names too, and says so
+/// in its command line.
+fn runs_a_guest(pid: u32) -> bool {
+    let program = std::fs::read_link(format!("/proc/{pid}/exe")).unwrap_or_default();
+    let line = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    program.file_name() == Some(GUEST_PROGRAM.as_ref()) && !line.ends_with(b"\0--answers\0")
+}
+
+/// The line that the host process `pid` of a guest process was started with. The program moved
+/// itself, so what it was started with last is not in its `/proc/<pid>/cmdline`: it is at the top
+/// of the stack that it made for itself.
+fn start_of(pid: u32) -> dsx_process::Start {
+    use dsx_process::layout::{self, STACK};
+    use std::os::unix::fs::FileExt;
+    const MOST: usize = 4096;
+    let maps = maps(pid);
+    let first = (maps.iter()).find(|it| it.name.ends_with(GUEST_PROGRAM));
+    let own_at = first.expect("the process has none of its program").from;
+    let image = layout::image_len(&std::fs::read(guest_program()).unwrap()).unwrap();
+    let top = own_at + layout::up(image) + STACK;
+    let mut words = [0; MOST];
+    let memory = std::fs::File::open(format!("/proc/{pid}/mem")).unwrap();
+    (memory.read_exact_at(&mut words, top - MOST as u64)).expect("its first stack cannot be read");
+    // The first word is the highest, so the line is right below `--placed`.
+    let placed = b"\0--placed\0";
+    let end = (words.windows(placed.len()).rposition(|it| it == placed))
+        .expect("its first stack has no words of a start");
+    let from = (words[..end].iter().rposition(|&byte| byte == 0)).map_or(0, |at| at + 1);
+    let line = String::from_utf8_lossy(&words[from..end]);
+    let start = dsx_process::Start::from_line(&line);
+    let start = start.unwrap_or_else(|| panic!("{line:?} is no start line"));
+    assert_eq!(
+        start.own_at, own_at,
+        "the program is not where it was to go"
+    );
+    start
+}
+
+/// The host processes of guest processes that run for the kernel's process `kernel`.
+fn guests_of(kernel: u32) -> Vec<u32> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir("/proc").unwrap().flatten() {
         let name = entry.file_name();
@@ -1205,17 +1260,8 @@ fn guests_of(kernel: u32) -> Vec<(u32, dsx_process::Start)> {
         };
         let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
         let parent = status.lines().find_map(|line| line.strip_prefix("PPid:"));
-        if parent.and_then(|it| it.trim().parse().ok()) != Some(kernel) {
-            continue;
-        }
-        let line = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-        let mut words = line.split(|&byte| byte == 0);
-        if words.nth(1) != Some(b"--placed") {
-            continue;
-        }
-        let start = words.next().map(String::from_utf8_lossy);
-        if let Some(start) = start.and_then(|it| dsx_process::Start::from_line(&it)) {
-            found.push((pid, start));
+        if parent.and_then(|it| it.trim().parse().ok()) == Some(kernel) && runs_a_guest(pid) {
+            found.push(pid);
         }
     }
     found
@@ -1223,7 +1269,7 @@ fn guests_of(kernel: u32) -> Vec<(u32, dsx_process::Start)> {
 
 /// Runs the kernel with [`looked_at_program`] as its first program, and has `look` look at the
 /// program's host process while it sleeps.
-fn while_it_runs(name: &str, look: impl FnOnce(u32, dsx_process::Start)) {
+fn while_it_runs(name: &str, look: impl FnOnce(u32)) {
     let image = std::env::var_os("DSX_TEST_KERNEL_IMAGE").expect("DSX_TEST_KERNEL_IMAGE");
     let kernel = std::env::var_os("DSX_TEST_PROCESS_KERNEL").expect("DSX_TEST_PROCESS_KERNEL");
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -1259,10 +1305,10 @@ fn while_it_runs(name: &str, look: impl FnOnce(u32, dsx_process::Start)) {
     let guests = guests_of(pid);
     let looked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         assert!(runs, "the program did not say that it runs");
-        let [(guest, start)] = guests[..] else {
+        let [guest] = guests[..] else {
             panic!("one guest process was to run: {guests:?}");
         };
-        look(guest, start);
+        look(guest);
     }));
     let _ = run.kill();
     let _ = run.wait();
@@ -1276,7 +1322,7 @@ fn while_it_runs(name: &str, look: impl FnOnce(u32, dsx_process::Start)) {
 #[test]
 #[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
 fn fr49_a_guest_process_has_no_descriptor_of_the_kernels_memory() {
-    while_it_runs("guest-descriptors", |guest, _| {
+    while_it_runs("guest-descriptors", |guest| {
         let mut held = Vec::new();
         for entry in std::fs::read_dir(format!("/proc/{guest}/fd")).unwrap() {
             let entry = entry.unwrap();
@@ -1294,10 +1340,10 @@ fn fr49_a_guest_process_has_no_descriptor_of_the_kernels_memory() {
 fn fr49_a_guest_process_cannot_write_the_queue_of_changes_or_the_books() {
     use dsx_memory::Room;
     use dsx_process::layout::Layout;
-    while_it_runs("guest-maps", |guest, start| {
-        let program = std::env::var_os("DSX_TEST_PROCESS_KERNEL").unwrap();
-        let program = Path::new(&program).with_file_name("dsx-process-host");
-        let image = dsx_process::layout::image_len(&std::fs::read(program).unwrap()).unwrap();
+    while_it_runs("guest-maps", |guest| {
+        let start = start_of(guest);
+        let program = std::fs::read(guest_program()).unwrap();
+        let image = dsx_process::layout::image_len(&program).unwrap();
         let layout = Layout::new(image, Room::len_for(start.pool_len));
         let room = Room::new(start.own_at + layout.room, start.pool_len);
         // The shelf has the program's own pages that are at none of its addresses. They are its
@@ -1477,7 +1523,7 @@ fn nfr1_what_calls_faults_processes_and_threads_take_is_measured() {
 #[test]
 #[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
 fn nfr1_what_a_guest_process_that_waits_holds_is_measured() {
-    while_it_runs("guest-memory-held", |guest, _| {
+    while_it_runs("guest-memory-held", |guest| {
         let read = |name: &str| std::fs::read_to_string(format!("/proc/{guest}/{name}")).unwrap();
         for (name, wanted) in [
             (
