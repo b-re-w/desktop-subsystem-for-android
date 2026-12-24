@@ -71,6 +71,10 @@
 //! framework's resource, not from the global setting it once read, and with the limit only in
 //! that setting it applied 1024. Google Play services must not change that.
 //!
+//! Neither boot may run one of the published build's example programs that the image leaves out,
+//! have a service wait for one, or lose what `suspend_blocker` did: init must have taken the wake
+//! lock that keeps the guest from suspending, and the kernel must not have begun to.
+//!
 //! With the Google apps in place, the agent must keep Play services' desktop-irrelevant
 //! services off. The small build's Play services is not installed (it is not signed), so an app
 //! named as Play services that declares those services stands in for it (the Play services
@@ -2189,6 +2193,132 @@ fn alarm_storm_problems(adb: &Adb, keep: &Path, problems: &mut Vec<String>) {
     }
 }
 
+/// The published build's example programs that the image leaves out, by the name of the file.
+const EXAMPLE_PROGRAMS: &[&str] = &[
+    "pmgd",
+    "rpmb_dev.test.system",
+    "tombstone_transmit",
+    "android.hardware.motioncontext-service.default",
+    "android.hardware.security.authgraph",
+    "android.hardware.security.secretkeeper",
+    "socket_vsock_proxy",
+    "suspend_blocker",
+];
+/// The packages of the binder interfaces that went with them.
+const EXAMPLE_INTERFACES: &[&str] = &[
+    "android.hardware.motioncontext.",
+    "android.hardware.security.authgraph.",
+    "android.hardware.security.secretkeeper.",
+];
+
+/// The command lines of `ps` (one process a line) that run one of the example programs. A HAL in
+/// an APEX is named after its interface, with what kind of service it is after it.
+fn example_processes(ps: &str) -> Vec<&str> {
+    ps.lines()
+        .map(str::trim)
+        .filter(|line| {
+            let command = line.split_whitespace().next().unwrap_or_default();
+            let file = command.rsplit('/').next().unwrap_or_default();
+            EXAMPLE_PROGRAMS.iter().any(|program| {
+                file == *program
+                    || file.starts_with(&format!("{program}-service"))
+                    || command.starts_with(&format!("/apex/com.{program}/"))
+            })
+        })
+        .collect()
+}
+
+/// The lines of `log` where a service waits for an interface that went with an example program.
+fn example_waits(log: &str) -> Vec<&str> {
+    log.lines()
+        .filter(|line| {
+            line.contains("Waited one second for") || line.contains("Waiting for service")
+        })
+        .filter(|line| EXAMPLE_INTERFACES.iter().any(|name| line.contains(name)))
+        .collect()
+}
+
+/// The lines of `log` that say nothing keeps the guest from suspending: init could not take the
+/// wake lock, or the kernel began to suspend.
+fn suspend_faults(log: &str) -> Vec<&str> {
+    log.lines()
+        .filter(|line| {
+            (line.contains("Command '")
+                && line.contains("failed")
+                && line.contains("dsa-stay-awake.rc:"))
+                || line.contains("PM: suspend entry")
+        })
+        .collect()
+}
+
+#[test]
+fn nfr1_an_example_program_that_runs_or_is_waited_for_is_found() {
+    let ps = "ARGS\n/system/bin/init second_stage\n[kthreadd]\n/system/bin/tombstoned\n\
+              /system_ext/bin/rpmb_dev.system --dev x\n/system_ext/bin/rpmb_dev.test.system --dev x\n\
+              /vendor/bin/suspend_blocker\n/system/bin/pmgd\n\
+              /apex/com.android.hardware.security.secretkeeper/bin/hw/android.hardware.security.secretkeeper-service.nonsecure\n\
+              /apex/com.android.hardware.boot/bin/hw/android.hardware.boot-service.cuttlefish\n";
+    assert_eq!(
+        example_processes(ps),
+        vec![
+            "/system_ext/bin/rpmb_dev.test.system --dev x",
+            "/vendor/bin/suspend_blocker",
+            "/system/bin/pmgd",
+            "/apex/com.android.hardware.security.secretkeeper/bin/hw/android.hardware.security.secretkeeper-service.nonsecure",
+        ]
+    );
+    let log = "12-24 10:00:01.000   500   500 I ServiceManagerCppClient: Waited one second for android.hardware.security.secretkeeper.ISecretkeeper/default (is service started? Number of threads started in the threadpool: 1)\n\
+               12-24 10:00:01.000   500   500 I ServiceManagerCppClient: Waited one second for android.hardware.power.IPower/default (is service started?)\n\
+               12-24 10:00:02.000   300   300 I servicemanager: Could not find android.hardware.security.secretkeeper.ISecretkeeper/default in the VINTF manifest.\n";
+    // One interface that only is not declared holds nobody up.
+    assert_eq!(example_waits(log).len(), 1);
+}
+
+#[test]
+fn fr10_a_guest_that_could_suspend_is_found_in_the_log() {
+    let log = "[    0.9] init: Command 'write /sys/power/wake_lock dsa_stay_awake' action=init (/system/etc/init/dsa-stay-awake.rc:14) took 0ms and failed: Unable to write to file '/sys/power/wake_lock': open() failed: Permission denied\n\
+               [    1.0] init: Command 'write /proc/x 1' action=init (/system/etc/init/hw/init.rc:14) took 0ms and failed: x\n\
+               [   90.0] PM: suspend entry (s2idle)\n";
+    assert_eq!(suspend_faults(log).len(), 2);
+}
+
+/// What the running boot still has of the example programs, or lost with them.
+fn example_program_problems(adb: &Adb, dir: &Path, boot: &str, problems: &mut Vec<String>) {
+    match adb.shell("ps -A -o ARGS") {
+        // The shell must see the system's processes, or it would see none of the programs either.
+        Ok(ps) if ps.contains("servicemanager") => {
+            let _ = std::fs::write(dir.join(format!("processes-{boot}.txt")), &ps);
+            for process in example_processes(&ps) {
+                problems.push(format!(
+                    "{boot}: an example program the image leaves out runs: {process}"
+                ));
+            }
+        }
+        Ok(ps) => problems.push(format!(
+            "{boot}: ps does not list the system's processes: {}",
+            ps.trim()
+        )),
+        Err(why) => problems.push(format!("{boot}: reading the processes: {why}")),
+    }
+    match adb.shell("logcat -d -b all") {
+        Ok(log) => {
+            for line in example_waits(&log) {
+                problems.push(format!(
+                    "{boot}: a service waits for a program the image leaves out: {}",
+                    line.trim()
+                ));
+            }
+            for line in suspend_faults(&log) {
+                problems.push(format!(
+                    "{boot}: nothing keeps the guest from suspending: {}",
+                    line.trim()
+                ));
+            }
+        }
+        Err(why) => problems.push(format!("{boot}: reading the log: {why}")),
+    }
+}
+
 /// What the guest's own log of the running boot says went wrong with the overlay scripts.
 fn log_problems(adb: &Adb, dir: &Path, boot: &str, problems: &mut Vec<String>) {
     // Init's messages are in the kernel's buffer, which logd reads, with the audit messages.
@@ -2361,6 +2491,7 @@ fn fr25_fr32_the_translation_and_google_apps_images_are_laid_over_the_booted_sys
         Err(why) => problems.push(format!("reading where ARM translation stands: {why}")),
     }
     log_problems(&adb, &dir, "first boot", &mut problems);
+    example_program_problems(&adb, &dir, "first boot", &mut problems);
     cached_limit_problems(&adb, &dir, "first boot", &mut problems);
     pinned_memory_problems(&adb, &dir, "first boot", &mut problems);
     // An ARM app, after the boot's log is read: the probe clears the log to read its own start.
@@ -2515,6 +2646,7 @@ fn fr25_fr32_the_translation_and_google_apps_images_are_laid_over_the_booted_sys
     translation_problems(&adb, &dir, &table, &mut problems);
     gapps_boot_problems(&adb, &dir, &mut problems);
     log_problems(&adb, &dir, "second boot", &mut problems);
+    example_program_problems(&adb, &dir, "second boot", &mut problems);
     cached_limit_problems(&adb, &dir, "second boot", &mut problems);
     // With Google Play, which may write the device configuration the pinner also reads.
     pinned_memory_problems(&adb, &dir, "second boot", &mut problems);
@@ -2542,6 +2674,12 @@ fn fr25_fr32_the_translation_and_google_apps_images_are_laid_over_the_booted_sys
     // The console logs of both boots, which hold what the kernel refused before logd ran.
     let console = console_logs();
     let _ = std::fs::write(dir.join("android-console.txt"), &console);
+    for line in suspend_faults(&console) {
+        problems.push(format!(
+            "console log: nothing keeps the guest from suspending: {}",
+            line.trim()
+        ));
+    }
     refusal_problems(&console, "console log", &mut problems);
 
     if !problems.is_empty() {
