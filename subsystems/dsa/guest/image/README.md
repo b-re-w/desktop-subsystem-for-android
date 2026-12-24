@@ -406,6 +406,14 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   the policy before anything is installed. `check-image.py` checks both.
 - Cuttlefish's `seriallogging.rc` is removed. Its logger writes to a virtio console Hyper-V
   does not have, and init would restart it every five seconds for as long as the guest runs.
+- Eight more programs of the published build are left out, because each ran from boot to the
+  end and nothing in the guest or on the host uses it: `pmgd` and the motion context HAL (Android
+  17 only), the authgraph and secretkeeper HAL APEXes, `rpmb_dev.test.system`,
+  `tombstone_transmit`, `socket_vsock_proxy` and `suspend_blocker`. `EXAMPLE_FILES` in
+  `make-image.py` says why for each and which release has it, and a build that lacks one it
+  should have stops the image. `suspend_blocker` kept the guest from suspending;
+  `dsa-stay-awake.rc` now holds a kernel wake lock for that, which needs no program. The audio
+  parameter parser example stays: audioserver waits for it.
 - `sepolicy/memory.cil` lets the audio HAL and the software codecs share memory through
   memfds. Refused, each falls back to an ashmem device the kernel does not have, and audio
   policy never starts. It also lets the media services' memfds reach apps and each other: an audio
