@@ -218,38 +218,51 @@ impl Last {
     /// The line that says which places in code the thread's stack has from `sp` up to `end`: who
     /// called whom, among what older calls left there. `word` reads one of its words.
     ///
-    /// The kernel's calls run on the host thread's stack, where the kernel's own frame pointer is
-    /// the first thing kept: from there on it is the kernel's functions, each as it was called.
+    /// The kernel's own calls have a line of their own. Its functions keep the frame pointer of the
+    /// one that called them, and so does the host's code that it calls or that a signal has run
+    /// over it, whose stack is another one: the first such pointer leads to them.
     fn stack(&mut self, sp: u64, end: u64, word: impl Fn(u64) -> Option<u64>) {
         self.length = 0;
         let _ = self.write_str("the places in code on its stack:");
         let mut found = 0;
+        let mut before = 0;
+        let mut calls = None;
         for at in (sp.next_multiple_of(8)..end)
             .step_by(8)
             .take(WORDS as usize)
         {
             let Some(value) = word(at) else { break };
-            if crate::interrupt::kernel_code(value) || host::is_code(value) {
-                let _ = self.write_str(" ");
-                self.place(value);
-                found += 1;
+            if returns_to(value) || host::is_code(value) {
+                // Copies of one place side by side say it once.
+                if value != before {
+                    let _ = self.write_str(" ");
+                    self.place(value);
+                    found += 1;
+                }
+                before = value;
                 if found == PLACES {
                     break;
                 }
-            } else if caller(value).is_some() {
-                let mut frame = value;
-                while let Some((next, place)) = caller(frame).filter(|_| found < PLACES) {
-                    let _ = self.write_str(" ");
-                    self.place(place);
-                    found += 1;
-                    // Its callers lie further up the same stack.
-                    if next <= frame {
-                        break;
-                    }
-                    frame = next;
-                }
+            }
+            if calls.is_none() {
+                calls = [at, value].into_iter().find(|it| caller(*it).is_some());
+            }
+        }
+        self.end();
+        let Some(mut frame) = calls else { return };
+        self.length = 0;
+        let _ = self.write_str("the kernel's calls:");
+        for _ in 0..PLACES {
+            let Some((next, place)) = caller(frame) else {
+                break;
+            };
+            let _ = self.write_str(" ");
+            self.place(place);
+            // Its callers lie further up the same stack.
+            if next <= frame {
                 break;
             }
+            frame = next;
         }
         self.end();
     }
@@ -267,7 +280,16 @@ fn caller(frame: u64) -> Option<(u64, u64)> {
     crate::interrupt::stack_end(frame)?;
     let place = crate::interrupt::word(frame.checked_add(8)?)?;
     let next = crate::interrupt::word(frame)?;
-    crate::interrupt::kernel_code(place).then_some((next, place))
+    returns_to(place).then_some((next, place))
+}
+
+/// Whether `at` may be where a function of the kernel's goes back to. No call comes right before
+/// the first of the kernel's code, whose address is kept for other reasons.
+fn returns_to(at: u64) -> bool {
+    crate::interrupt::kernel_code(at)
+        && [&IMAGE_START, &MAPS_START]
+            .iter()
+            .all(|start| start.load(Ordering::Acquire) != at)
 }
 
 impl fmt::Write for Last {

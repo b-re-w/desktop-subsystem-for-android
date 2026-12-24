@@ -123,7 +123,7 @@ extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_v
             // Not the kernel's code. The signal does what it does to any process: it ends
             // it, without a word of its own.
             let address = matches!(kind, FaultKind::Access).then(touched).flatten();
-            tell(signal, code, instruction, address, sp(context));
+            tell(signal, code, instruction, address, context);
             // SAFETY: setting a signal's action back to the default.
             unsafe { libc::signal(signal, libc::SIG_DFL) };
             if matches!(signal, libc::SIGTRAP | libc::SIGABRT) {
@@ -140,9 +140,9 @@ extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_v
 /// (`SI_KERNEL`).
 const PAST: c_int = 0x80;
 
-/// Writes what a fault of the host's own code was to the standard error, and what is on the
-/// thread's stack from `sp` on.
-fn tell(signal: c_int, code: c_int, at: u64, address: Option<u64>, sp: u64) {
+/// Writes what a fault of the host's own code was to the standard error, with the registers the
+/// thread had in `context` and what is on its stack.
+fn tell(signal: c_int, code: c_int, at: u64, address: Option<u64>, context: &libc::ucontext_t) {
     let Some(mut last) = Last::words() else {
         return;
     };
@@ -156,18 +156,98 @@ fn tell(signal: c_int, code: c_int, at: u64, address: Option<u64>, sp: u64) {
         let _ = write!(last, ", for address {address:#x}");
     }
     last.end();
-    // Said on its own: if the stack cannot be read after all, the first line is out.
+    // Each said on its own: if something cannot be read after all, the lines before it are out.
+    last.length = 0;
+    state(&mut last, context);
+    code_at(&mut last, at);
+    last.end();
+    let sp = sp(context);
     let end = crate::interrupt::stack_end(sp).unwrap_or(u64::MAX - 7);
     last.stack(sp, end, word);
 }
 
+/// Writes the thread's registers: the flags among them say whether the processor was told to stop
+/// after each instruction, and the number of the exception and its error what it stopped for.
+fn state(last: &mut Last, context: &libc::ucontext_t) {
+    let _ = last.write_str("its registers:");
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    for (name, register) in [
+        ("flags", libc::REG_EFL),
+        ("exception", libc::REG_TRAPNO),
+        ("error", libc::REG_ERR),
+        ("rax", libc::REG_RAX),
+        ("rbx", libc::REG_RBX),
+        ("rcx", libc::REG_RCX),
+        ("rdx", libc::REG_RDX),
+        ("rsi", libc::REG_RSI),
+        ("rdi", libc::REG_RDI),
+        ("rbp", libc::REG_RBP),
+        ("rsp", libc::REG_RSP),
+        ("r8", libc::REG_R8),
+        ("r9", libc::REG_R9),
+        ("r10", libc::REG_R10),
+        ("r11", libc::REG_R11),
+        ("r12", libc::REG_R12),
+        ("r13", libc::REG_R13),
+        ("r14", libc::REG_R14),
+        ("r15", libc::REG_R15),
+    ] {
+        let value = context.uc_mcontext.gregs[register as usize];
+        let _ = write!(last, " {name} {value:#x}");
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        let registers = &context.uc_mcontext;
+        let _ = write!(
+            last,
+            " flags {:#x} sp {:#x} lr {:#x}",
+            registers.pstate, registers.sp, registers.regs[30]
+        );
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: as in pc.
+        let registers = unsafe { &(*context.uc_mcontext).__ss };
+        let _ = write!(
+            last,
+            " flags {:#x} sp {:#x} lr {:#x}",
+            registers.__cpsr, registers.__sp, registers.__lr
+        );
+    }
+}
+
+/// Writes the bytes of the code before `at` and those from there on, as far as they are in one
+/// page that is there.
+fn code_at(last: &mut Last, at: u64) {
+    const NEAR: u64 = 16;
+    let page = at / PAGE * PAGE;
+    if !is_there(page) {
+        return;
+    }
+    let _ = last.write_str(", the code before it");
+    for byte in at.saturating_sub(NEAR).max(page)..(at + NEAR).min(page + PAGE) {
+        if byte == at {
+            let _ = last.write_str(" and there");
+        }
+        // SAFETY: the page is there, and what ran in it can be read.
+        let _ = write!(last, " {:02x}", unsafe {
+            (byte as *const u8).read_volatile()
+        });
+    }
+}
+
+const PAGE: u64 = 4096;
+
+/// Whether the host has something at the page `page`.
+fn is_there(page: u64) -> bool {
+    let mut there = 0u8;
+    // SAFETY: a page is asked of, with room for the one answer.
+    unsafe { libc::mincore(page as *mut c_void, 1, (&raw mut there).cast()) == 0 }
+}
+
 /// The word of the thread's stack at `at`, if the host has a page there.
 fn word(at: u64) -> Option<u64> {
-    const PAGE: u64 = 4096;
-    let mut there = 0u8;
-    let page = (at / PAGE * PAGE) as *mut c_void;
-    // SAFETY: a page is asked of, with room for the one answer.
-    if at % PAGE == 0 && unsafe { libc::mincore(page, 1, (&raw mut there).cast()) } != 0 {
+    if at % PAGE == 0 && !is_there(at) {
         return None;
     }
     // SAFETY: the first word is on the stack, and each page after it was asked for.

@@ -2,6 +2,7 @@
 //! frame of the thread's stack is asked, so it does not matter that the kernel's frames
 //! have no unwind tables.
 
+use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::fmt::Write as _;
 use std::io;
@@ -186,13 +187,27 @@ pub(super) fn is_code(at: u64) -> bool {
     begins(at).is_some()
 }
 
+/// The longest path of a file on Windows, with the zero at its end: one cut short has no name of
+/// the file any more.
+const LONGEST: usize = 32 << 10;
+
+/// Room for one, which costs no memory until it is used: the thread's stack may be nearly full.
+struct Path(UnsafeCell<[u16; LONGEST]>);
+
+// SAFETY: only the one there is of `Last` uses it.
+unsafe impl Sync for Path {}
+
+static PATH: Path = Path(UnsafeCell::new([0; LONGEST]));
+
 /// Writes which file has the code at `at`, and how far into it. Whether one has.
 pub(super) fn name(last: &mut Last, at: u64) -> bool {
     let Some(base) = begins(at) else { return false };
-    let mut path = [0u16; 128];
-    // SAFETY: room of the size given. A longer path is cut short, and its beginning is written.
-    let length = unsafe { GetModuleFileNameW(base as _, path.as_mut_ptr(), path.len() as u32) };
-    let path = &path[..(length as usize).min(path.len())];
+    // SAFETY: only the one there is of `Last` uses the room, and it is as large as is said.
+    let path = unsafe {
+        let room = PATH.0.get().cast::<u16>();
+        let length = GetModuleFileNameW(base as _, room, LONGEST as u32);
+        std::slice::from_raw_parts(room, length as usize)
+    };
     let file = path.rsplit(|unit| *unit == u16::from(b'\\')).next();
     for letter in char::decode_utf16(file.unwrap_or_default().iter().copied()) {
         let _ = last.write_char(letter.unwrap_or(char::REPLACEMENT_CHARACTER));

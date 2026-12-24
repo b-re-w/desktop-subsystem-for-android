@@ -374,6 +374,17 @@ fn nfr5_a_trap_of_the_hosts_code_in_the_kernels_process_is_told_before_it_ends()
             let _ = run(&sample(), &options(), &mut output);
             return;
         }
+        Ok("step") => {
+            let mut output = |_: &[u8]| {
+                // The processor stops after the next instruction, as for a debugger.
+                // SAFETY: the process is to end by it.
+                unsafe {
+                    std::arch::asm!("pushfq", "or qword ptr [rsp], 0x100", "popfq", "nop", "nop")
+                };
+            };
+            let _ = run(&sample(), &options(), &mut output);
+            return;
+        }
         Ok(_) => {
             let mut output = |_: &[u8]| {
                 std::process::abort();
@@ -383,10 +394,24 @@ fn nfr5_a_trap_of_the_hosts_code_in_the_kernels_process_is_told_before_it_ends()
         }
         Err(_) => {}
     }
-    for (how, signal) in [("trap", libc::SIGTRAP), ("abort", libc::SIGABRT)] {
+    // An instruction that stops the program, one that the processor stops after, and an abort.
+    for (how, signal, code, registers) in [
+        ("trap", libc::SIGTRAP, "(code 128)", "exception 0x3 "),
+        ("step", libc::SIGTRAP, "(code 2)", "exception 0x1 "),
+        ("abort", libc::SIGABRT, "(code -6)", "exception "),
+    ] {
         let (status, said) = ended_alone(NAME, CHILD, how);
-        let line = format!("the kernel's process cannot go on: signal {signal} ");
+        let line = format!("the kernel's process cannot go on: signal {signal} {code} ");
         assert!(said.contains(&line), "{said}");
+        let state = said
+            .lines()
+            .find(|line| line.starts_with("its registers: flags 0x"))
+            .unwrap_or_else(|| panic!("{said}"));
+        assert!(state.contains(registers), "{said}");
+        assert!(state.contains(", the code before it "), "{said}");
+        let flags = state.split(' ').nth(3).unwrap();
+        let flags = u64::from_str_radix(&flags[2..], 16).unwrap();
+        assert_eq!(flags & 0x100 != 0, how == "step", "{said}");
         let stack = said
             .lines()
             .find(|line| line.starts_with("the places in code on its stack:"))
