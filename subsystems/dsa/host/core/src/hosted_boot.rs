@@ -98,10 +98,13 @@ const VM_ONLY_WORDS: [&str; 3] = ["console=", "8250.nr_uarts=", "earlycon"];
 ///   netfilter and one for its NAT, as long as on a computer of 2 GiB, 512 KiB each. For a
 ///   computer of more than 4 GiB they are 2 MiB each. How many connections may be there goes
 ///   by the size that is given here, and is 524288, twice as many as without it.
-const MEMORY_WORDS: [&str; 3] = [
+/// - `hosted_let_go=names`: each time the screen goes off with no window left, the kernel drops
+///   the names and inodes of files that nobody holds and nothing used since the last time.
+const MEMORY_WORDS: [&str; 4] = [
     "slab_min_objects=1",
     "loop.hw_queue_depth=32",
     "nf_conntrack.hashsize=65536",
+    "hosted_let_go=names",
 ];
 
 /// The partitions of the user's disk of `bytes` bytes, as the command line's partition list
@@ -401,6 +404,12 @@ mod tests {
             value_of(&line, "nf_conntrack.hashsize").as_deref(),
             Some("65536")
         );
+    }
+
+    #[test]
+    fn nfr1_a_hosted_boot_keeps_no_names_of_files_nobody_looks_at() {
+        let line = kernel_cmdline(IMAGE, &support(), "s.img", 8 << 30).unwrap();
+        assert_eq!(value_of(&line, "hosted_let_go").as_deref(), Some("names"));
     }
 
     #[test]
