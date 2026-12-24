@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 /*
  * Where a program's new mapping goes, as x86-64's Linux chooses it. The rest of the kernel does what
- * every processor has in common; these are the flags of mmap that x86-64 alone has:
+ * every processor has in common; x86-64 alone chooses the way the mappings grow by its own rule
+ * (arch_pick_mmap_layout), and has these flags of mmap:
  *
  * - MAP_32BIT: between 1 and 2 GiB, or nowhere. Code there is reached with addresses of 31 bits, as
  *   what makes code while it runs asks for (Android's translator of ARM apps keeps the addresses of
@@ -12,14 +13,21 @@
  * so a place that is free here is free on the host.
  */
 
+#include <linux/elf-randomize.h>
 #include <linux/err.h>
 #include <linux/hugetlb.h>
 #include <linux/mm.h>
+#include <linux/minmax.h>
 #include <linux/mman.h>
+#include <linux/personality.h>
 #include <linux/random.h>
+#include <linux/resource.h>
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
 #include <linux/sizes.h>
+
+#include <asm/elf.h>
+#include <asm/processor.h>
 
 /* A program that is placed at random has the first of these mappings anywhere in 32 MiB. */
 #define LOW_START	SZ_1G
@@ -76,4 +84,43 @@ unsigned long arch_get_unmapped_area_topdown(struct file *file, unsigned long hi
 	if (hint && at == PAGE_ALIGN(hint))
 		return at;
 	return generic_get_unmapped_area(file, 0, length, offset, flags, vm_flags);
+}
+
+unsigned long arch_randomize_brk(struct mm_struct *mm)
+{
+	return randomize_page(mm->brk, SZ_1G);
+}
+
+unsigned long arch_mmap_rnd(void)
+{
+	if (!(current->flags & PF_RANDOMIZE))
+		return 0;
+	return (get_random_long() & ((1UL << mmap_rnd_bits) - 1)) << PAGE_SHIFT;
+}
+
+/*
+ * Whether a program's mappings go down from below its stack or up from a third of the addresses. On
+ * x86-64 they go up only for a program or a system that asks for it. On other processors they do
+ * as well for a program whose stack has no limit, which is why the common code does not choose here.
+ */
+void arch_pick_mmap_layout(struct mm_struct *mm, const struct rlimit *stack)
+{
+	unsigned long random = arch_mmap_rnd();
+	unsigned long gap = stack->rlim_cur;
+	unsigned long room = stack_guard_gap;
+
+	mm->mmap_legacy_base = TASK_UNMAPPED_BASE + random;
+	if ((current->personality & ADDR_COMPAT_LAYOUT) || sysctl_legacy_va_layout) {
+		mm->mmap_base = mm->mmap_legacy_base;
+		mm_flags_clear(MMF_TOPDOWN, mm);
+		return;
+	}
+	if (current->flags & PF_RANDOMIZE)
+		room += STACK_RND_MASK << PAGE_SHIFT;
+	/* As large as the stack may grow, wherever it begins. No limit is the largest number. */
+	if (gap + room > gap)
+		gap += room;
+	gap = clamp(gap, (unsigned long)SZ_128M, STACK_TOP / 6 * 5);
+	mm->mmap_base = PAGE_ALIGN(STACK_TOP - gap - random);
+	mm_flags_set(MMF_TOPDOWN, mm);
 }

@@ -96,6 +96,10 @@ first)
     echo "the program did not use the disk it was given" >&2
     exit 1
   fi
+  if ! grep -q "places: a new program has its memory where the processor's Linux puts it" "$said"; then
+    echo "a program did not find its memory where it asked for it" >&2
+    exit 1
+  fi
   if ! grep -q "init: the host's first files are here" "$said"; then
     echo "the program did not find the first files the host gave" >&2
     exit 1

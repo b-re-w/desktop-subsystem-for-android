@@ -8,12 +8,17 @@
  * translator of ARM apps does. It is so until that gigabyte is full, around a mapping that has its
  * fixed place in the middle of it, and then there is none, while other memory still has a place.
  *
+ * Then it runs itself again with a stack that has no limit, no random places, and a personality that
+ * has what is read made executable. The new program keeps the personality but for that last part.
+ * Its memory still grows down on x86-64, and grows up from a quarter of the addresses on ARM64. A
+ * personality of 32 bits changes the machine's name on x86-64, and is refused on ARM64.
+ *
  * It uses no library, so the same file runs as a check of the kernel's first program and in a
  * guest that is up, as an ordinary user:
  *
  *   clang --target=x86_64-linux-gnu -O2 -ffreestanding -fno-stack-protector -nostdlib -static \
  *     -fuse-ld=lld -o places places.c
- *   ./places      status 7 when every place is right
+ *   ./places      by its path from the root; status 7 when every place is right
  */
 
 typedef unsigned long word;
@@ -21,6 +26,12 @@ typedef unsigned long word;
 #define PAGE 4096UL
 #define ANSWER 7
 #define ENOMEM 12
+#define EINVAL 22
+#define RLIMIT_STACK 3
+#define PER_LINUX32 8
+#define ADDR_NO_RANDOMIZE 0x0040000
+#define READ_IMPLIES_EXEC 0x0400000
+#define ASK 0xffffffffL
 
 #define PROT_READ 1
 #define PROT_WRITE 2
@@ -34,8 +45,8 @@ typedef unsigned long word;
 
 #if defined(__x86_64__)
 
-enum { WRITE = 1, MMAP = 9, MUNMAP = 11, MREMAP = 25, FTRUNCATE = 77, EXIT_ALL = 231,
-       MEMFD_CREATE = 319 };
+enum { WRITE = 1, MMAP = 9, MUNMAP = 11, MREMAP = 25, EXECVE = 59, UNAME = 63, FTRUNCATE = 77,
+       PERSONALITY = 135, EXIT_ALL = 231, PRLIMIT = 302, MEMFD_CREATE = 319 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -61,7 +72,7 @@ __asm__(
 
 #elif defined(__aarch64__)
 
-enum { WRITE = 64, EXIT_ALL = 94 };
+enum { WRITE = 64, PERSONALITY = 92, EXIT_ALL = 94, EXECVE = 221, MMAP = 222, PRLIMIT = 261 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -133,6 +144,21 @@ static long must(long result, const char *what)
 	return result;
 }
 
+static long map(long at, word length, long access, long flags, long file, const char *what)
+{
+	return must(call(MMAP, at, (long)length, access, flags, file, 0), what);
+}
+
+/* Where two pages go that name no place, one after the other. */
+static long two_pages(long *second)
+{
+	long first = map(0, PAGE, PROT_READ, MAP_OWN, -1, "a page");
+
+	/* Of another kind, so that it is not one mapping with the first. */
+	*second = map(0, PAGE, PROT_READ | PROT_WRITE, MAP_OWN, -1, "another page");
+	return first;
+}
+
 #if defined(__x86_64__)
 
 #define MAP_32BIT 0x40
@@ -148,11 +174,6 @@ static long must(long result, const char *what)
 #define LEAST_PIECES 58
 /* mov eax, 42; ret */
 #define CODE 0xc30000002ab8UL
-
-static long map(long at, word length, long access, long flags, long file, const char *what)
-{
-	return must(call(MMAP, at, (long)length, access, flags, file, 0), what);
-}
 
 static long low(word length, long access, long flags, long file, const char *what)
 {
@@ -213,7 +234,7 @@ static void check_full(void)
 	volatile word *in_the_way = (volatile word *)map(IN_THE_WAY, PAGE, PROT_READ | PROT_WRITE,
 							 MAP_OWN | MAP_FIXED, -1, "a fixed place");
 	word *grows, *grown;
-	long pieces = 0, at, last = 0;
+	long pieces = 0, at, highest = 0;
 
 	*in_the_way = ANSWER;
 	grows = (word *)low(PAGE, PROT_READ | PROT_WRITE, MAP_OWN, -1, "a page that will grow");
@@ -226,7 +247,8 @@ static void check_full(void)
 		if (at < LOW_START || at + PIECE > LOW_END ||
 		    (at < IN_THE_WAY + (long)PAGE && at + PIECE > IN_THE_WAY))
 			wrong("a piece out of its place", at);
-		last = at;
+		if (at > highest)
+			highest = at;
 	}
 	if (pieces < LEAST_PIECES)
 		wrong("the pieces of 16 MiB that fit below 2 GiB", pieces);
@@ -240,8 +262,8 @@ static void check_full(void)
 			     "a page below 2 GiB that grows");
 	if (*grown != ANSWER)
 		wrong("what a page that grew holds", (long)*grown);
-	/* What is let go of is given again. */
-	must(call(MUNMAP, last, PIECE, 0, 0, 0, 0), "munmap");
+	/* What is let go of is given again: the highest, wherever the search begins. */
+	must(call(MUNMAP, highest, PIECE, 0, 0, 0, 0), "munmap");
 	low(PIECE, 0, MAP_OWN | MAP_NORESERVE, -1, "a piece that was let go of");
 }
 
@@ -253,6 +275,27 @@ static void check_flags(void)
 	say("places: code runs below 2 GiB, and memory is there until it is full\n");
 }
 
+/* The personality the next program is to have. */
+static long next_personality(void)
+{
+	return PER_LINUX32 | ADDR_NO_RANDOMIZE;
+}
+
+static void check_layout(void)
+{
+	static struct { char part[6][65]; } name;
+	const char *machine = name.part[4], *wanted = "i686";
+	long second, first = two_pages(&second);
+
+	if (first < ABOVE || second >= first)
+		wrong("memory does not grow down when the stack has no limit", second);
+	must(call(UNAME, (long)&name, 0, 0, 0, 0, 0), "uname");
+	while (*wanted && *machine == *wanted)
+		machine++, wanted++;
+	if (*machine != *wanted)
+		wrong("the machine's name for a program of 32 bits, from", *machine);
+}
+
 #else
 
 /* ARM64 has no such flags. */
@@ -260,12 +303,62 @@ static void check_flags(void)
 {
 }
 
+static long next_personality(void)
+{
+	long answer = call(PERSONALITY, PER_LINUX32, 0, 0, 0, 0, 0);
+
+	if (answer != -EINVAL)
+		wrong("a personality of 32 bits was not refused", answer);
+	return ADDR_NO_RANDOMIZE;
+}
+
+static void check_layout(void)
+{
+	long second, first = two_pages(&second);
+	word bits = 0;
+
+	if (second <= first)
+		wrong("memory does not grow up when the stack has no limit", second);
+	/*
+	 * The addresses are a power of two, and so is a quarter of them: the highest bit of where the
+	 * memory begins has no other near it. A third of them would have the second one below it.
+	 */
+	while (first >> bits)
+		bits++;
+	if (first >> (bits - 3) != 4)
+		wrong("memory does not begin at a quarter of the addresses", first);
+}
+
 #endif
 
 void begin(word *start);
 void begin(word *start)
 {
-	(void)start;
+	static char again[] = "again", *arguments[3];
+	char *path = (char *)start[1];
+	word limit[2];
+	long wanted;
+
+	/* The program was run again. */
+	if (start[0] > 1) {
+		wanted = call(PERSONALITY, ASK, 0, 0, 0, 0, 0);
+		if (wanted & READ_IMPLIES_EXEC)
+			wrong("a new program has what it reads made executable", wanted);
+		if (!(wanted & ADDR_NO_RANDOMIZE))
+			wrong("a new program lost its personality", wanted);
+		check_layout();
+		say("places: a new program has its memory where the processor's Linux puts it\n");
+		leave(ANSWER);
+	}
 	check_flags();
-	leave(ANSWER);
+	wanted = next_personality();
+	must(call(PERSONALITY, wanted | READ_IMPLIES_EXEC, 0, 0, 0, 0, 0), "personality");
+	must(call(PRLIMIT, 0, RLIMIT_STACK, 0, (long)limit, 0, 0), "the stack's limit");
+	limit[0] = limit[1];
+	if (limit[1] != ~0UL)
+		wrong("the stack cannot be without a limit", (long)limit[1]);
+	must(call(PRLIMIT, 0, RLIMIT_STACK, (long)limit, 0, 0, 0), "a stack without a limit");
+	arguments[0] = path;
+	arguments[1] = again;
+	must(call(EXECVE, (long)path, (long)arguments, 0, 0, 0, 0), "execve");
 }
