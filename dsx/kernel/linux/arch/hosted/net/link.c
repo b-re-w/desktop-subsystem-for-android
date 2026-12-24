@@ -12,7 +12,7 @@
  *
  * A program of the host that runs in this process can also share memory with the program of the
  * guest (link_mmap): what is too large to send goes there, and neither the kernel nor a stream
- * copies it.
+ * copies it. One that runs elsewhere can have pages of the guest's program itself (link_lend).
  */
 
 #include <linux/file.h>
@@ -25,15 +25,18 @@
 #include <linux/poll.h>
 #include <linux/security.h>
 #include <linux/signal.h>
+#include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/uio.h>
 #include <linux/wait.h>
+#include <linux/workqueue.h>
 #include <linux/xarray.h>
 #include <net/sock.h>
 
 #include <asm/host.h>
 #include <asm/hosted_link.h>
+#include <asm/pass.h>
 
 #include "link.h"
 #include "names.h"
@@ -67,6 +70,41 @@ static void shared_free(struct link_shared *shared)
 		for (page = 0; page < SHARE_PAGES; page++)
 			put_page(shared->pieces[piece] + page);
 	kvfree(shared);
+}
+
+/*
+ * Pages of a program that a program of the host has as well, pinned until it lets go of them. The
+ * host knows them by the address of this with LENT set, which the address of shared memory never
+ * has.
+ */
+struct link_lent {
+	struct work_struct over;
+	unsigned long count;
+	bool dirty;		/* the program of the host may have written them */
+	struct page *pages[];
+};
+
+#define LENT	1UL
+
+/* Lets the pages go. It takes their locks, so never in an interrupt. */
+static void lent_free(struct link_lent *lent)
+{
+	unpin_user_pages_dirty_lock(lent->pages, lent->count, lent->dirty);
+	kvfree(lent);
+}
+
+static void lent_over(struct work_struct *work)
+{
+	lent_free(container_of(work, struct link_lent, over));
+}
+
+/* The host let go of what it knows by `cookie`. In an interrupt. */
+static void let_go(unsigned long cookie)
+{
+	if (cookie & LENT)
+		schedule_work(&((struct link_lent *)(cookie & ~LENT))->over);
+	else
+		shared_free((struct link_shared *)cookie);
 }
 
 /*
@@ -167,7 +205,7 @@ void hosted_link_interrupt(void)
 	do {
 		count = hosted_host->link_shares_gone(numbers, ARRAY_SIZE(numbers));
 		for (i = 0; i < count; i++)
-			shared_free((struct link_shared *)numbers[i]);
+			let_go(numbers[i]);
 	} while (count == ARRAY_SIZE(numbers));
 
 	do {
@@ -455,6 +493,137 @@ fail:
 	return error;
 }
 
+/*
+ * Gives the program of the host a buffer of the GPU with what it is told of it (asm/hosted_link.h).
+ * Both go in one piece after what was sent before, so the wait here is for all of that to be on
+ * its way: the host interrupts then, as it does when there is room to send.
+ */
+static int link_give(struct sock *sk, unsigned long link, const struct hosted_link_gift __user *user)
+{
+	DEFINE_WAIT_FUNC(wait, woken_wake_function);
+	struct hosted_link_gift gift;
+	unsigned long object;
+	struct file *file;
+	long timeo, error;
+
+	if (copy_from_user(&gift, user, sizeof(gift)))
+		return -EFAULT;
+	if (!gift.length || gift.length > sizeof(gift.bytes))
+		return -EINVAL;
+	file = hosted_device_file(gift.fd, &object);
+	if (!file)
+		return -EBADF;
+	error = hosted_packet_sends(sk, NULL, gift.length);
+	if (error)
+		goto out;
+	lock_sock(sk);
+	timeo = sock_sndtimeo(sk, sk->sk_socket->file->f_flags & O_NONBLOCK);
+	add_wait_queue(sk_sleep(sk), &wait);
+	for (;;) {
+		if (sk->sk_shutdown & SEND_SHUTDOWN) {
+			error = -EPIPE;
+			break;
+		}
+		error = hosted_host->link_give(link, object, gift.bytes, gift.length);
+		if (error != -EAGAIN || !timeo)
+			break;
+		if (signal_pending(current)) {
+			error = sock_intr_errno(timeo);
+			break;
+		}
+		release_sock(sk);
+		timeo = wait_woken(&wait, TASK_INTERRUPTIBLE, timeo);
+		lock_sock(sk);
+	}
+	remove_wait_queue(sk_sleep(sk), &wait);
+	release_sock(sk);
+out:
+	/* The host has its own hold on the buffer by now. */
+	fput(file);
+	return error;
+}
+
+/*
+ * Has the program of the host use pages of the caller's where they are (asm/hosted_link.h). They
+ * are pinned for as long as it does, which brings those that are in the memory of the caller's
+ * host process into the kernel's, the memory the host can hand to another process; they go back
+ * after the last pin (mm/own.c). The socket's lock is not taken: nothing of the socket changes.
+ */
+static int link_lend(struct link_sock *link, const struct hosted_link_loan __user *user)
+{
+	unsigned long count, done = 0, page, *at;
+	struct hosted_link_loan loan;
+	struct link_lent *lent;
+	unsigned int flags;
+	long error;
+
+	if (copy_from_user(&loan, user, sizeof(loan)))
+		return -EFAULT;
+	if (!loan.length || !PAGE_ALIGNED(loan.address | loan.length) ||
+	    loan.address + loan.length < loan.address || (loan.flags & ~HOSTED_LINK_LEND_READ))
+		return -EINVAL;
+	count = loan.length >> PAGE_SHIFT;
+	/* More than there is of memory cannot be pinned, and is not asked room for. */
+	if (count > totalram_pages())
+		return -ENOMEM;
+	lent = kvzalloc(struct_size(lent, pages, count), GFP_KERNEL_ACCOUNT);
+	at = kvmalloc_array(count, sizeof(*at), GFP_KERNEL);
+	error = -ENOMEM;
+	if (!lent || !at)
+		goto fail;
+	INIT_WORK(&lent->over, lent_over);
+	lent->dirty = !(loan.flags & HOSTED_LINK_LEND_READ);
+	flags = FOLL_LONGTERM | (lent->dirty ? FOLL_WRITE : 0);
+	while (done < count) {
+		int more = pin_user_pages_fast(loan.address + (done << PAGE_SHIFT),
+					       min_t(unsigned long, count - done, SZ_64K), flags,
+					       lent->pages + done);
+
+		if (more <= 0) {
+			error = more ?: -EFAULT;
+			goto fail;
+		}
+		done += more;
+		lent->count = done;
+		if (fatal_signal_pending(current)) {
+			error = -EINTR;
+			goto fail;
+		}
+		cond_resched();
+	}
+	for (page = 0; page < count; page++) {
+		hosted_page_here(page_address(lent->pages[page]));
+		at[page] = page_to_phys(lent->pages[page]);
+	}
+	error = hosted_host->link_lend(link->link, loan.address, at, count,
+				       (const unsigned long *)loan.key,
+				       (unsigned long)lent | LENT);
+	if (error)
+		goto fail;
+	kvfree(at);
+	return 0;
+fail:
+	kvfree(at);
+	if (lent)
+		lent_free(lent);
+	return error;
+}
+
+static int link_socket_ioctl(struct socket *sock, unsigned int command, unsigned long argument)
+{
+	struct link_sock *link = container_of(sock->sk, struct link_sock, sk);
+
+	switch (command) {
+	case HOSTED_LINK_GIVE:
+		return link_give(sock->sk, link->link,
+				 (const struct hosted_link_gift __user *)argument);
+	case HOSTED_LINK_LEND:
+		return link_lend(link, (const struct hosted_link_loan __user *)argument);
+	default:
+		return -ENOIOCTLCMD;
+	}
+}
+
 static int link_release(struct socket *sock)
 {
 	struct sock *sk = sock->sk;
@@ -483,7 +652,7 @@ static const struct proto_ops link_ops = {
 	.accept		= sock_no_accept,
 	.getname	= sock_no_getname,
 	.poll		= link_poll,
-	.ioctl		= sock_no_ioctl,
+	.ioctl		= link_socket_ioctl,
 	.listen		= sock_no_listen,
 	.shutdown	= link_shutdown,
 	.sendmsg	= link_sendmsg,

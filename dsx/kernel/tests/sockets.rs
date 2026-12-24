@@ -176,15 +176,16 @@ fn fr28_a_connection_nobody_takes_or_that_is_torn_says_so() {
     const ECONNREFUSED: i32 = 111;
     const ECONNRESET: i32 = 104;
     let guest = Guest::new();
-    let nobody = {
-        let place = TcpListener::bind("127.0.0.1:0").unwrap();
-        place.local_addr().unwrap()
-    };
+    // A port that is held and not listened at: one let go may be the next socket's of anybody.
+    let here = "127.0.0.1:0".parse().unwrap();
+    let held = guest.links.bind(socket(), here, false).unwrap();
+    let nobody = guest.links.here(held).unwrap();
     let link = guest.links.connect(socket(), None, nobody).unwrap();
     assert_eq!(guest.wait(link, MADE | ENDED) & MADE, 0);
     assert_eq!(guest.links.error(link), ECONNREFUSED);
     assert_eq!(guest.links.error(link), 0);
     guest.links.close(link);
+    guest.links.close(held);
 
     // Unread bytes have the host reset the connection when it is closed.
     let (link, other) = guest.connected();

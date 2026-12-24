@@ -4,6 +4,7 @@
 
 use super::{Side, Slot};
 use std::io::{Error, Result};
+use std::os::fd::IntoRawFd;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::time::Duration;
 
@@ -31,22 +32,10 @@ unsafe impl Sync for Shared {}
 
 impl Shared {
     pub(crate) fn create() -> Result<Self> {
-        // No name in any file system, and closed in a program this process starts: the other
-        // process is given a descriptor of its own.
-        // SAFETY: the name is a string that ends in a zero byte; the flags are plain values.
-        let file = unsafe { libc::memfd_create(c"channel".as_ptr(), libc::MFD_CLOEXEC) };
-        if file < 0 {
-            return Err(Error::last_os_error());
-        }
-        // SAFETY: the descriptor was made above and is this function's own.
-        if unsafe { libc::ftruncate(file, LEN as libc::off_t) } != 0 {
-            let error = Error::last_os_error();
-            // SAFETY: the descriptor is this function's to close on failure.
-            unsafe { libc::close(file) };
-            return Err(error);
-        }
+        // The other process is given a descriptor of its own, and may not change the length.
+        let file = dsx_memory::fixed_file(c"channel", LEN as u64, false)?;
         // SAFETY: the descriptor is owned by the result.
-        unsafe { Self::open([file as usize, NONE, NONE]) }
+        unsafe { Self::open([file.into_raw_fd() as usize, NONE, NONE]) }
     }
 
     /// # Safety

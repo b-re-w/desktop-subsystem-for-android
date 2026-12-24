@@ -98,6 +98,10 @@ static void hosted_irq_handle(unsigned long waiting, struct pt_regs *regs)
  * does when a machine's interrupt returns to the kernel: a machine's processor takes what waited
  * at the instruction that turns interrupts on. Code that has them off for nearly all of its
  * time, such as a long copy to a process's pages, is interrupted almost only here.
+ *
+ * The word is found and taken with interrupts off. With them on, the task could be preempted
+ * between the two and go on at another processor, where it would take the interrupts of the
+ * one it left: that one, waiting for its timer, would never hear of it.
  */
 void hosted_irq_deliver_pending(void)
 {
@@ -107,11 +111,17 @@ void hosted_irq_deliver_pending(void)
 	/* What a processor was doing is asked when its time is shared out. */
 	if (current->thread.broken_off && !in_interrupt())
 		regs = current_pt_regs();
-	while ((waiting = xchg(hosted_irq_mine, 0)) != 0) {
+	do {
 		hosted_irqs_on = 0;
-		hosted_irq_handle(waiting, regs);
+		barrier();
+		waiting = xchg(hosted_irq_mine, 0);
+		if (waiting)
+			hosted_irq_handle(waiting, regs);
+		barrier();
 		hosted_irqs_on = 1;
-	}
+		barrier();
+		/* Another processor's word, if the task moves here, only makes it look once more. */
+	} while (READ_ONCE(*hosted_irq_mine));
 	preempt_check_resched();
 }
 

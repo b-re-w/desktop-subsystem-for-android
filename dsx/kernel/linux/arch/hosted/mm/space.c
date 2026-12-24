@@ -26,6 +26,7 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	spin_lock_init(&mm->context.lock);
 	mm->context.forked = false;
 	mm->context.devices_due = false;
+	mm->context.held = false;
 	INIT_LIST_HEAD(&mm->context.pieces);
 	mm->context.passes = NULL;
 	mm->context.host_at = 0;
@@ -35,8 +36,15 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 		return -ENOMEM;
 	mm->context.space = hosted_host->space_open(__pa(mm->context.queue),
 						    1UL << HOSTED_QUEUE_ORDER);
-	if (mm->context.space)
+	if (mm->context.space) {
+		/*
+		 * A space made by fork is a copy of its maker's, and one for a new program is
+		 * zero, so this is what the new process is registered with.
+		 */
+		if (mm->context.barriers)
+			hosted_host->space_barriers(mm->context.space, mm->context.barriers);
 		return 0;
+	}
 	free_pages(mm->context.queue, HOSTED_QUEUE_ORDER);
 	mm->context.queue = 0;
 	return -ENOMEM;
@@ -62,12 +70,14 @@ void destroy_context(struct mm_struct *mm)
  * process has no thread on the host, and `prev` is not its own.
  *
  * Nor can it when a process that was forked from the old program may still use pages that are
- * in the host process's memory: they go when it runs the new one.
+ * in the host process's memory: they go when it runs the new one. Nor when the old program
+ * registered the process for barriers, which the host's kernel never takes back from a process:
+ * the new program has none.
  */
 void hosted_activate_mm(struct mm_struct *prev, struct mm_struct *next)
 {
 	if (current->thread.guest && prev->context.space && !prev->context.forked &&
-	    atomic_read(&prev->mm_users) == 1) {
+	    !prev->context.barriers && atomic_read(&prev->mm_users) == 1) {
 		hosted_host->space_pass(prev->context.space, next->context.space,
 					current->thread.guest);
 		/* The host process's own pages stay where they are (mm/host.c). */
@@ -233,6 +243,38 @@ static pte_t entry_of(pmd_t *pmd, unsigned long address)
 		return hosted_huge_pte(table, address);
 	return ptep_get(pte_offset_kernel(pmd, address));
 }
+
+/* Whether the kernel holds the page of `pte` for a device or a call of the host's. */
+static bool pinned(pte_t pte)
+{
+	return !pte_special(pte) && pfn_valid(pte_pfn(pte)) &&
+	       folio_maybe_dma_pinned(page_folio(pte_page(pte)));
+}
+
+int ptep_test_and_clear_young(struct vm_area_struct *vma, unsigned long address, pte_t *ptep)
+{
+	pte_t pte = ptep_get(ptep);
+
+	if (!pte_young(pte))
+		return 0;
+	if (!pinned(pte))
+		set_pte_at(vma->vm_mm, address, ptep, pte_mkold(pte));
+	return 1;
+}
+
+#ifdef CONFIG_TRANSPARENT_HUGEPAGE
+int pmdp_test_and_clear_young(struct vm_area_struct *vma, unsigned long address, pmd_t *pmdp)
+{
+	pmd_t pmd = pmdp_get(pmdp);
+
+	if (!pmd_young(pmd))
+		return 0;
+	/* A table's own entry has no page of the process's to hold. */
+	if (!pmd_leaf(pmd) || !pinned(hosted_huge_pte(pmd, address & PMD_MASK)))
+		set_pmd_at(vma->vm_mm, address, pmdp, pmd_mkold(pmd));
+	return 1;
+}
+#endif
 
 static bool unused(pte_t pte)
 {

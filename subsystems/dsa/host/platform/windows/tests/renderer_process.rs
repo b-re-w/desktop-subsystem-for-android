@@ -322,6 +322,15 @@ impl DisplaySink for Window {
             changed().ring();
         }
     }
+
+    fn pixels(&self, display_id: u32, width: u32, height: u32, rgba: &[u8]) {
+        let _ = (display_id, width, height, rgba);
+    }
+
+    fn pixel_target(&self, display_id: u32, width: u32, height: u32) -> Option<isize> {
+        let _ = (display_id, width, height);
+        None
+    }
 }
 
 /// One guest process over Hyper-V loopback, as the guest's graphics driver is after it has

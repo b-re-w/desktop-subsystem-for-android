@@ -1,5 +1,5 @@
 //! A system call's way to the kernel's side of a channel and back.
-#![cfg(any(windows, target_os = "macos"))]
+#![cfg(any(windows, target_os = "macos", target_os = "linux"))]
 
 use dsx_syscall::{Call, Channel, Reply, Request, DEBUG_PAIRS, KEYS};
 use std::sync::Arc;
@@ -194,4 +194,62 @@ fn fr48_an_arm64_threads_pointer_authentication_keys_pass_whole() {
         })
     );
     channel.close();
+}
+
+/// The kernel's side may see a request, answer it and let the thread go again while the thread is
+/// still in the middle of asking. The thread's next request has to ring all the same.
+#[cfg(target_os = "linux")]
+#[test]
+fn fr49_a_thread_let_go_rings_for_each_request_however_soon_it_is_answered() {
+    const ROUNDS: u64 = 200_000;
+    // SAFETY: plain values; the descriptor is this test's own until its end.
+    let bell = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+    assert!(bell >= 0);
+    let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+    // SAFETY: the bell is closed after the thread that asks has ended.
+    unsafe { channel.rings(bell as usize) };
+    let caller = {
+        let channel = channel.clone();
+        std::thread::spawn(move || (0..ROUNDS).all(|number| channel.call(call(number)).is_some()))
+    };
+    let mut lost = None;
+    for number in 0..ROUNDS {
+        // The first request finds nobody who let its thread go. Then every other one is taken the
+        // moment it is seen, and the one after it is waited for by the bell alone.
+        while !channel.asked() {
+            if number % 2 == 0 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let mut waits = libc::pollfd {
+                fd: bell,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one entry, which lives for the call.
+            let rung = unsafe { libc::poll(&mut waits, 1, 10_000) };
+            let mut count = 0u64;
+            // SAFETY: the eight bytes live for the call, which does not wait.
+            unsafe { libc::read(bell, std::ptr::from_mut(&mut count).cast(), 8) };
+            if rung == 0 {
+                lost = Some(number);
+                break;
+            }
+        }
+        if lost.is_some() {
+            break;
+        }
+        assert!(matches!(channel.next(), Some(Request::Syscall(_))));
+        channel.let_go(Reply::Return(number));
+    }
+    // Closed only for a caller that nobody would answer: one that has not taken its last answer
+    // yet when the channel closes is told that it closed instead.
+    if lost.is_some() {
+        channel.close();
+    }
+    let answered = caller.join().unwrap();
+    // SAFETY: nobody rings it any more.
+    unsafe { libc::close(bell) };
+    assert_eq!(lost, None, "this request did not ring");
+    assert!(answered);
 }

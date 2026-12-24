@@ -248,12 +248,27 @@
  * In a time namespace that began a thousand seconds later, the vDSO and the system call both say
  * so. The program says what each way to read the time took.
  *
+ * Then it checks what a C library asks of each thread as it starts: 60. rseq, with which a thread
+ * gives the kernel an area to keep its processor's number in, is a call this kernel does not have,
+ * on any host, and nothing is written to the area. The number is what getcpu says instead. A host's
+ * kernel that took the area would write there whenever the thread runs again, and end the process
+ * once a fork had made the page read-only.
+ *
  * Then it checks the fences a program signals itself, as the driver of a GPU of the host's does:
  * 55. a fence is not signalled when it is made. Another process signals the second of three, and
  * the first is signalled before it, and the third is not. A number that was not given is refused.
  * When the last process that has the timeline is killed, who waits for the third wakes up and is
  * told an error, and so it is for a timeline that is closed. A kernel without them has no such
  * device, and the check passes over it.
+ *
+ * Then it checks what the host keeps no place for: 61. the host's folder is mounted again with a
+ * folder of the guest's for records. A file there is given to root with a mode of its own, and
+ * both are there; a setuid bit is not kept. Once another file has its name, which the host put
+ * there, that one has the mode and is the mount's owner's.
+ *
+ * Then it checks that the host can take a folder back: 62. that mount is shut down while a file
+ * of it is open and in the program's memory. Reading the file and opening it again give EIO,
+ * the memory is not there any more, and the host's other mount goes on.
  *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
@@ -262,6 +277,10 @@
  * reuse the first checks' statuses, a line says the check's number first. The line goes to the
  * console the kernel opened for the program, which the host process shows.
  */
+/* The sixtieth check: a thread's area for rseq, as glibc registers it, and where its fields are. */
+#define RSEQ_SIZE	32
+#define RSEQ_CPU	4
+#define RSEQ_SIGNATURE	0xd428bc00
 /* The requests of asm/hosted_fence.h, and SYNC_IOC_FILE_INFO with where two of its fields are. */
 #define FENCE_CREATE	0xc0104460
 #define FENCE_SIGNAL	0x40104461
@@ -269,6 +288,8 @@
 #define FENCE_INFO_SIZE	56
 #define FENCE_STATUS	32
 #define FENCE_COUNT	40
+/* Shuts a file system down: _IOR('X', 125, __u32). */
+#define FS_IOC_SHUTDOWN	0x8004587d
 #define SIGUSR1		10
 #define SIGSEGV		11
 #define SIGALRM		14
@@ -310,6 +331,8 @@
 .equ	SYS_fallocate, 47
 .equ	SYS_faccessat, 48
 .equ	SYS_chdir, 49
+.equ	SYS_fchmodat, 53
+.equ	SYS_fchownat, 54
 .equ	SYS_openat, 56
 .equ	SYS_close, 57
 .equ	SYS_pipe2, 59
@@ -350,6 +373,7 @@
 .equ	SYS_uname, 160
 .equ	SYS_getrusage, 165
 .equ	SYS_prctl, 167
+.equ	SYS_getcpu, 168
 .equ	SYS_getpid, 172
 .equ	SYS_getppid, 173
 .equ	SYS_getuid, 174
@@ -391,6 +415,7 @@
 .equ	SYS_bpf, 280
 .equ	SYS_userfaultfd, 282
 .equ	SYS_membarrier, 283
+.equ	SYS_rseq, 293
 
 /*
  * In a handler's context (struct ucontext): the saved registers of struct sigcontext, which
@@ -576,6 +601,10 @@
 /* The seventeenth check: the pages a child inherits, and the most faults it may take. */
 #define INHERITED	1024
 #define MOST_FAULTS	(INHERITED / 4)
+/* How long the thirty-fourth check runs code of its own: how often, and the turns of each. */
+#define OWN_TIMES	1024
+#define OWN_TURNS	0x100000
+
 /* Where a process's own count of faults is in what getrusage writes. */
 #define USAGE_FAULTS	64
 #define USAGE_SIZE	144
@@ -3608,13 +3637,24 @@ probed_fault_after:
 	cmp	x0, #2
 	b.ne	failed
 2:
-	/* 34. */
+	/*
+	 * 34. The kernel's clock sees which code ran only when it ticks, so the program's own code
+	 * runs until a tick found it. In all its turns, about a third of a second, many ticks come.
+	 */
+	mov	w19, #176
+	mov	w23, #OWN_TIMES
+1:	mov	w9, #OWN_TURNS
+3:	subs	w9, w9, #1
+	b.ne	3b
 	bl	faults
 	ldr_at	x0, usage
 	ldr_at	x1, usage+8
 	orr	x0, x0, x1
-	mov	w19, #176
-	cbz	x0, failed
+	cbnz	x0, 4f
+	subs	w23, w23, #1
+	b.ne	1b
+	b	failed
+4:
 
 	/*
 	 * 35. The number of the device for the host's program is in /proc/misc, one to a line
@@ -8283,6 +8323,36 @@ render_done:
 	mov	x2, #(time_agrees_end - time_agrees)
 	call_kernel write
 
+	mov	w9, #60
+	str_at	w9, check_now
+	/* 60. The area as glibc fills it before it asks: a processor's number that is none. */
+	addr	x0, rseq_area
+	mov	x1, #RSEQ_SIZE
+	mov	x2, #0
+	ldr	w3, =RSEQ_SIGNATURE
+	call_kernel rseq
+	mov	w19, #120
+	cmn	x0, #38			/* ENOSYS */
+	b.ne	check_failed
+	mov	w19, #121
+	addr	x9, rseq_area
+	ldr	x10, [x9, #8]
+	cbnz	x10, check_failed
+	ldr	w10, [x9]
+	cbnz	w10, check_failed
+	ldr	w10, [x9, #RSEQ_CPU]
+	cmn	w10, #1
+	b.ne	check_failed
+	/* What sched_getcpu asks when the area has no number. */
+	addr	x0, rseq_cpu
+	mov	x1, #0
+	mov	x2, #0
+	call_kernel getcpu
+	mov	w19, #122
+	cbnz	x0, check_failed
+	ldr_at	w10, rseq_cpu
+	tbnz	w10, #31, check_failed
+
 	mov	w9, #55
 	str_at	w9, check_now
 	/* 55. The device's number is in /proc/misc, as in the thirty-fifth check. */
@@ -8476,6 +8546,169 @@ render_done:
 	mov	x2, #(fences_line_end - fences_line)
 	call_kernel write
 fences_done:
+
+	mov	w9, #61
+	str_at	w9, check_now
+	/* 61. What the guest says of a host's file is kept, and is not another file's. */
+	mov	w19, #80
+	mov	x0, #AT_FDCWD
+	addr	x1, records_dir
+	mov	x2, #0700
+	call_kernel mkdirat
+	cbnz	x0, check_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_dir
+	mov	x2, #0755
+	call_kernel mkdirat
+	cbnz	x0, check_failed
+	addr	x0, records_type
+	addr	x1, records_dir
+	addr	x2, records_type
+	mov	x3, #0
+	addr	x4, nothing_more
+	call_kernel mount
+	cbnz	x0, check_failed
+	mov	w19, #81
+	addr	x0, shared_name
+	addr	x1, recorded_dir
+	addr	x2, shared_type
+	mov	x3, #0
+	addr	x4, recorded_options
+	call_kernel mount
+	cbnz	x0, check_failed
+	mov	w19, #82
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_path
+	mov	x2, #0101
+	mov	x3, #0644
+	call_kernel openat
+	tbnz	x0, #63, check_failed
+	call_kernel close
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_path
+	mov	x2, #0
+	mov	x3, #0
+	mov	x4, #0
+	call_kernel fchownat
+	cbnz	x0, check_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_path
+	mov	x2, #04711
+	call_kernel fchmodat
+	cbnz	x0, check_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_path
+	addr	x2, about_file
+	mov	x3, #0
+	call_kernel newfstatat
+	mov	w19, #83
+	cbnz	x0, check_failed
+	addr	x9, about_file
+	ldr	w0, [x9, #STAT_MODE]
+	ldr	w1, =0100711
+	cmp	w0, w1
+	b.ne	check_failed
+	ldr	w0, [x9, #STAT_UID]
+	cmp	w0, #0
+	b.ne	check_failed
+	mov	w19, #84
+	mov	x0, #AT_FDCWD
+	addr	x1, replaced_path
+	mov	x2, #0
+	call_kernel unlinkat
+	cbnz	x0, check_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, replaced_path
+	mov	x2, #0101
+	mov	x3, #0666
+	call_kernel openat
+	tbnz	x0, #63, check_failed
+	call_kernel close
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_path
+	addr	x2, about_file
+	mov	x3, #0
+	call_kernel newfstatat
+	mov	w19, #85
+	cbnz	x0, check_failed
+	addr	x9, about_file
+	ldr	w0, [x9, #STAT_MODE]
+	ldr	w1, =0100711
+	cmp	w0, w1
+	b.ne	check_failed
+	ldr	w0, [x9, #STAT_UID]
+	cmp	w0, #OWNER
+	b.ne	check_failed
+	mov	w19, #86
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_path
+	mov	x2, #0
+	call_kernel unlinkat
+	cbnz	x0, check_failed
+
+	mov	w0, #62
+	addr	x1, check_now
+	str	w0, [x1]
+	/* 62. A folder that is taken away while a file of it is in use is not reached any more. */
+	mov	w19, #87
+	mov	x0, #AT_FDCWD
+	addr	x1, taken_path
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, check_failed
+	mov	x20, x0
+	mov	w19, #88
+	mov	x0, #0
+	ldr	x1, =PAGE
+	mov	x2, #1			/* PROT_READ */
+	mov	x3, #1			/* MAP_SHARED */
+	mov	x4, x20
+	mov	x5, #0
+	call_kernel mmap
+	tbnz	x0, #63, check_failed
+	mov	x21, x0
+	ldrb	w0, [x21]
+	mov	w19, #89
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_dir
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, check_failed
+	ldr	x1, =FS_IOC_SHUTDOWN
+	addr	x2, shutdown_how
+	call_kernel ioctl
+	cbnz	x0, check_failed
+	mov	w19, #90
+	mov	x0, x20
+	addr	x1, about_file
+	mov	x2, #1
+	call_kernel read
+	cmn	x0, #EIO
+	b.ne	check_failed
+	mov	w19, #91
+	mov	x0, #AT_FDCWD
+	addr	x1, taken_path
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	cmn	x0, #EIO
+	b.ne	check_failed
+	mov	w19, #92
+	mov	x0, #1
+	mov	x1, x21			/* the page that was the file's */
+	mov	x2, #1
+	call_kernel write
+	cmn	x0, #EFAULT
+	b.ne	check_failed
+	mov	w19, #93
+	mov	x0, #AT_FDCWD
+	addr	x1, word_path
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, check_failed
 
 	mov	x0, #1
 	addr	x1, line
@@ -9698,6 +9931,27 @@ shared_type:
 	.asciz	"hosted"
 shared_options:
 	.asciz	"uid=1000,gid=1000"
+/* The records of the host's files: where they are kept, and the folder mounted with them. */
+records_dir:
+	.asciz	"/records"
+records_type:
+	.asciz	"tmpfs"
+nothing_more:
+	.byte	0
+recorded_dir:
+	.asciz	"/recorded"
+recorded_options:
+	.asciz	"uid=1000,gid=1000,records=/records"
+recorded_path:
+	.asciz	"/recorded/kept.txt"
+replaced_path:
+	.asciz	"/host/kept.txt"
+taken_path:
+	.asciz	"/recorded/word.txt"
+/* How a file system is shut down: with nothing of it written first. */
+	.balign	4
+shutdown_how:
+	.long	2
 word_path:
 	.asciz	"/host/word.txt"
 absent_path:
@@ -10455,6 +10709,12 @@ own_arguments:
  */
 scan:
 	.quad	96, SCAN_AND_PROTECT, 0, 0, 0, 0, 4, 0, 0, IS_WRITTEN, 0, IS_WRITTEN
+/* The sixtieth check: the area as a C library hands it over (no processor yet), and getcpu's. */
+	.balign	32
+rseq_area:
+	.long	0, -1, 0, 0, 0, 0, 0, 0
+rseq_cpu:
+	.long	-1
 	.bss
 	.balign	8
 /* The fifty-fifth check: what it asks of its device, and what a sync file tells. */

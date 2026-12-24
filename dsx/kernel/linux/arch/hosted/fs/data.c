@@ -2551,7 +2551,7 @@ static int data_statfs(struct dentry *dentry, struct kstatfs *buf)
 	err = vfs_statfs(&lower, buf);
 	if (err)
 		return err;
-	answer = hosted_host->folder_space(fs->folder, &total, &free);
+	answer = hosted_host->folder_space(fs->folder, "/", 1, &total, &free);
 	if (answer)
 		return answer;
 	/* ext4 keeps some of its room for those it says; so much is kept of the host's too. */

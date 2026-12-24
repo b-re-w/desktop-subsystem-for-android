@@ -105,8 +105,8 @@ pub(super) fn serve(
 /// The folder of the apps' window programs, once the sound is served.
 static APP_PROGRAMS: OnceLock<Option<PathBuf>> = OnceLock::new();
 
-/// The window program of the app `package`: the program in its folder, the newest when it has
-/// more than one. `None` when it has none, and its line shows this program's icon.
+/// The window program of the app `package`, or the icon file kept for one that has none: what is
+/// in its folder, the newest when it has more than one. `None` when it has none, and its line shows this program's icon.
 fn app_program(package: &str, _label: &str) -> Option<PathBuf> {
     let folder = APP_PROGRAMS.get()?.as_deref()?.join(package);
     if !app_name(package) {
@@ -119,7 +119,7 @@ fn newest_program(folder: &Path) -> Option<PathBuf> {
     std::fs::read_dir(folder)
         .ok()?
         .filter_map(Result::ok)
-        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "exe"))
+        .filter(|entry| (entry.path().extension()).is_some_and(|ext| ext == "exe" || ext == "ico"))
         .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
         .max_by_key(|(modified, _)| *modified)
         .map(|(_, path)| path)

@@ -16,9 +16,12 @@ use std::net::{
 };
 use std::os::fd::FromRawFd;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Barrier, Mutex};
 use std::time::{Duration, Instant};
 
 const TEST: &str = "fr52_a_program_in_the_linux_container_is_refused_what_it_was_not_let_into";
+const AT_ONCE_TEST: &str = "fr49_containers_started_at_the_same_time_all_start";
 const NETWORK_TEST: &str = "fr28_the_guest_reaches_the_network_and_none_of_the_hosts_own_services";
 /// Set for the run of a test that is inside the container.
 const INSIDE: &str = "DSX_TEST_INSIDE_THE_CONTAINER";
@@ -109,9 +112,10 @@ fn makes(family: i32, kind: i32, protocol: i32) -> bool {
 
 #[test]
 fn fr52_a_program_in_the_linux_container_is_refused_what_it_was_not_let_into() {
-    if std::env::var_os(INSIDE).is_some() {
+    if is_inside() {
         return inside();
     }
+    let _bound = bound(LOCAL_LIMIT);
     let (shared, kept) = folders();
     std::fs::create_dir_all(&shared).unwrap();
     std::fs::create_dir_all(&kept).unwrap();
@@ -124,12 +128,14 @@ fn fr52_a_program_in_the_linux_container_is_refused_what_it_was_not_let_into() {
     let container = Container::open("dsx-test").unwrap();
     container.admit_writing(&shared).unwrap();
     let program = std::env::current_exe().unwrap();
+    waiting("the container to start");
     let run = container
         .start(
             &program,
             &[TEST, "--exact", "--nocapture", "--test-threads=1"],
         )
         .unwrap_or_else(|why| panic!("the container did not start: {why}"));
+    waiting("the run inside to end");
     assert_eq!(run.wait().unwrap(), 0, "the run inside failed");
     assert_eq!(
         std::fs::read(shared.join("written")).unwrap(),
@@ -306,17 +312,22 @@ fn pipe() -> (File, File) {
     unsafe { (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1])) }
 }
 
-/// What the run waits for now, said when its bound ([`bound`]) passes.
-static WAITING: std::sync::Mutex<&str> = std::sync::Mutex::new("its start");
+thread_local! {
+    /// What the test of this thread waits for now, said when its bound ([`bound`]) passes.
+    static WAITING: Arc<Mutex<&'static str>> = Arc::new(Mutex::new("its start"));
+}
 /// How long the run inside and the run outside may take, each: the test's own bound, so that a
 /// run that stops ends with what it waited for instead of holding the job. The run outside's
 /// is the shorter: it ends first, and as root it shows where the run inside waits too.
 const INSIDE_LIMIT: Duration = Duration::from_secs(150);
 const OUTSIDE_LIMIT: Duration = Duration::from_secs(90);
+/// How long a run that uses nothing of the network may take, the runs inside it included: they
+/// end with it.
+const LOCAL_LIMIT: Duration = Duration::from_secs(60);
 
 /// Says what the run waits for from now on.
 fn waiting(what: &'static str) {
-    *WAITING.lock().unwrap_or_else(|held| held.into_inner()) = what;
+    WAITING.with(|it| *it.lock().unwrap_or_else(|held| held.into_inner()) = what);
 }
 
 /// Ends the run once `limit` passes before what is returned is let go of, saying what it waited
@@ -324,12 +335,20 @@ fn waiting(what: &'static str) {
 /// kernel.
 fn bound(limit: Duration) -> std::sync::mpsc::Sender<()> {
     let (done, told) = std::sync::mpsc::channel::<()>();
+    let waiting = WAITING.with(Arc::clone);
+    let test = std::thread::current().name().unwrap_or("?").to_owned();
     std::thread::spawn(move || {
         if told.recv_timeout(limit) != Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
             return;
         }
-        let what = *WAITING.lock().unwrap_or_else(|held| held.into_inner());
-        eprintln!("the run waited more than {limit:?} for {what}; where its processes wait:");
+        let what = *waiting.lock().unwrap_or_else(|held| held.into_inner());
+        // Written to the descriptor itself: what a test prints is kept by the harness, which
+        // ends here before it shows any of it.
+        let mut said = std::io::stderr();
+        let _ = writeln!(
+            said,
+            "{test} waited more than {limit:?} for {what}; where its processes wait:"
+        );
         for process in family(std::process::id()) {
             let tasks = std::fs::read_dir(format!("/proc/{process}/task"));
             for task in tasks.into_iter().flatten().flatten() {
@@ -339,7 +358,8 @@ fn bound(limit: Duration) -> std::sync::mpsc::Sender<()> {
                         .map(|text| text.trim().to_string())
                         .unwrap_or_else(|why| format!("({why})"))
                 };
-                eprintln!(
+                let _ = writeln!(
+                    said,
                     "  process {process} thread {}: {} state {} waits in {} with call {}",
                     task.file_name().to_string_lossy(),
                     read("comm"),
@@ -398,7 +418,7 @@ fn state(stat: &str) -> &str {
 
 #[test]
 fn fr28_the_guest_reaches_the_network_and_none_of_the_hosts_own_services() {
-    if std::env::var_os(INSIDE).is_some() {
+    if is_inside() {
         return inside_network();
     }
     // The guard is attached by the host's administrator, as DSA's service is on users'
@@ -611,5 +631,107 @@ fn inside_network() {
         datagram
             .send_to(FROM_THE_GUEST, from)
             .unwrap_or_else(|why| panic!("the guest could not answer the host's {from}: {why}"));
+    }
+}
+
+/// Whether this is the run inside a container: the first process of its PID namespace.
+fn is_inside() -> bool {
+    std::process::id() == 1
+}
+
+/// A container is a copy of the program that starts it until it runs a program of its own, and
+/// so holds what another one that is started meanwhile waits on.
+#[test]
+fn fr49_containers_started_at_the_same_time_all_start() {
+    if is_inside() {
+        return;
+    }
+    const TOGETHER: usize = 4;
+    let _bound = bound(LOCAL_LIMIT);
+    let program = std::env::current_exe().unwrap();
+    let containers: Vec<Container> = (0..TOGETHER)
+        .map(|which| {
+            let name = format!("dsx-test-at-once-{which}");
+            match std::env::var("SUDO_USER") {
+                Ok(user) => Container::open_for(&name, &user).unwrap(),
+                Err(_) => Container::open(&name).unwrap(),
+            }
+        })
+        .collect();
+    waiting("the containers started at the same time to start and end");
+    let together = Barrier::new(TOGETHER);
+    std::thread::scope(|scope| {
+        for container in &containers {
+            scope.spawn(|| {
+                for _ in 0..8 {
+                    together.wait();
+                    let run = container
+                        .start(&program, &[AT_ONCE_TEST, "--exact", "--test-threads=1"])
+                        .unwrap_or_else(|why| panic!("the container did not start: {why}"));
+                    assert_eq!(run.wait().unwrap(), 0, "the run inside failed");
+                }
+            });
+        }
+    });
+}
+
+const BUSY_TEST: &str = "fr49_a_container_starts_while_other_threads_allocate_and_come_and_go";
+
+/// The container's process is a copy of the starter with the starting thread alone, so a lock of
+/// the C library that another thread held at that moment is never let go in it.
+#[test]
+fn fr49_a_container_starts_while_other_threads_allocate_and_come_and_go() {
+    if is_inside() {
+        return;
+    }
+    const STARTS: usize = 24;
+    let _bound = bound(LOCAL_LIMIT);
+    let program = std::env::current_exe().unwrap();
+    let container = match std::env::var("SUDO_USER") {
+        Ok(user) => Container::open_for("dsx-test-busy", &user).unwrap(),
+        Err(_) => Container::open("dsx-test-busy").unwrap(),
+    };
+    waiting("the containers started beside busy threads to start and end");
+    let busy = AtomicBool::new(true);
+    let ends = Ends(&busy);
+    let cores = std::thread::available_parallelism().map_or(4, |cores| cores.get().max(4));
+    std::thread::scope(|scope| {
+        // Ends the threads below also where a start fails, which the scope waits for.
+        let _ends = ends;
+        for _ in 0..cores {
+            scope.spawn(|| {
+                // Past what a thread keeps for itself and below what is mapped on its own, so
+                // each of these takes the lock of an arena.
+                for size in (8..64).map(|kib| kib * 1024).cycle() {
+                    if !busy.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let first = std::hint::black_box(Vec::<u8>::with_capacity(size));
+                    let second = std::hint::black_box(Vec::<u8>::with_capacity(size / 2));
+                    drop((first, second));
+                }
+            });
+        }
+        scope.spawn(|| {
+            // The lock of the C library's list of threads.
+            while busy.load(Ordering::Relaxed) {
+                std::thread::spawn(|| ()).join().unwrap();
+            }
+        });
+        for _ in 0..STARTS {
+            let run = container
+                .start(&program, &[BUSY_TEST, "--exact", "--test-threads=1"])
+                .unwrap_or_else(|why| panic!("the container did not start: {why}"));
+            assert_eq!(run.wait().unwrap(), 0, "the run inside failed");
+        }
+    });
+}
+
+/// Says that it is over when it is dropped.
+struct Ends<'a>(&'a AtomicBool);
+
+impl Drop for Ends<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
     }
 }

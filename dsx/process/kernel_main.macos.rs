@@ -7,7 +7,6 @@
 //!
 //! Whoever measures the guest's memory sends this process `SIGUSR1`.
 
-use dsx_kernel::links::Program;
 use dsx_process::contain::Container;
 use dsx_process::devices::Names;
 use std::ffi::OsString;
@@ -72,6 +71,13 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
     given
 }
 
+/// Whether programs in the container see files of its own: they see the host's, and are kept from
+/// the user's.
+pub const OWN_FILES: bool = false;
+
+/// The container has no folder of its own for the kernel's memory.
+pub const KERNEL_MEMORY: Option<&str> = None;
+
 /// Nothing the devices read is outside the container.
 pub fn read_by_devices(_names: &Names) -> Option<&Path> {
     None
@@ -85,16 +91,9 @@ pub fn while_inside(
     run()
 }
 
-/// Lets the container's programs connect to the host's programs at `links`, and to the one that
-/// says which app each output plays.
-pub fn let_connect(
-    container: &Container,
-    links: &[Program],
-    app_audio: Option<&str>,
-) -> std::io::Result<()> {
-    (links.iter().map(|link| link.place.as_str()))
-        .chain(app_audio)
-        .try_for_each(|place| container.admit_connecting(Path::new(place)))
+/// Lets the container's programs connect to the host's programs at `places`.
+pub fn let_connect(container: &Container, places: &[&str]) -> std::io::Result<()> {
+    (places.iter()).try_for_each(|place| container.admit_connecting(Path::new(place)))
 }
 
 /// How the host is asked for its own addresses, whose services this process keeps the guest from

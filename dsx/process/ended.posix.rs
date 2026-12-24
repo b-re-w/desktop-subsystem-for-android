@@ -3,6 +3,11 @@
 /// The codes of a process that a signal ended: Linux's signals go to 64, and macOS's to 31.
 const SIGNALS: std::ops::RangeInclusive<u32> = 129..=192;
 
+pub(super) fn end(code: u32) -> ! {
+    // What the host gives whoever waits for the process.
+    std::process::exit((code & 0xff) as i32)
+}
+
 pub(super) fn by_the_host(code: u32) -> Option<String> {
     if !SIGNALS.contains(&code) {
         return None;

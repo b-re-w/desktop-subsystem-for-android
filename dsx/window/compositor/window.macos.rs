@@ -57,29 +57,27 @@ pub trait WindowEvents {
     /// The window moved to a display of another backing scale.
     fn scale_changed(&mut self, scale: f64);
     /// The window was minimized into the Dock (`shown` false), or came back from it.
-    fn shown(&mut self, _shown: bool) {}
+    fn shown(&mut self, shown: bool);
     /// The window cannot be seen although it is open and not minimized (`covered`: other
     /// windows cover all of it, or it is on another Space), or can be seen again, as AppKit
     /// says of its occlusion state.
-    fn covered(&mut self, _covered: bool) {}
+    fn covered(&mut self, covered: bool);
     /// The user started resizing the window by its edge, or let go.
-    fn dragging(&mut self, _dragging: bool) {}
+    fn dragging(&mut self, dragging: bool);
     /// The title bar band over the window's content is `band` now (empty with a standard
     /// title bar, which sits above the content).
-    fn caption(&mut self, _band: CaptionBand) {}
+    fn caption(&mut self, band: CaptionBand);
     /// The title bar's tone or fill changed: what is drawn on it follows.
-    fn title_look(&mut self) {}
+    fn title_look(&mut self);
     /// The user clicked the title bar's back button: the task should go back.
-    fn back_pressed(&mut self) {}
+    fn back_pressed(&mut self);
     /// The window's content changed size, or whether it holds its size may have: the window
     /// takes a frame kept for that size ([`TaskWindow::view_changed`]).
-    fn view_changed(&mut self) {}
+    fn view_changed(&mut self);
     /// The user drags an edge and AppKit proposes a content of `proposed` pixels. Returns the
     /// size the window takes instead, the size of a frame it has or keeps
     /// ([`TaskWindow::size_for`]), or `None` to take the proposal.
-    fn size_for(&mut self, _proposed: (u32, u32)) -> Option<(u32, u32)> {
-        None
-    }
+    fn size_for(&mut self, proposed: (u32, u32)) -> Option<(u32, u32)>;
 }
 
 /// No title bar, no buttons, no border: the window of an app overlay window.

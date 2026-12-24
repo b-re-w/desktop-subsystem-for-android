@@ -106,10 +106,9 @@ fn run(start: Start) -> Result<i32, Failure> {
             Stops::open(start.stops)?,
         )
     };
-    // The process's own pages are one entry it makes, which the kernel's process maps to read and
-    // write them; it is answered with the pool's entries for it.
-    let own = OwnPages::new(start.pool_len)?;
-    let entries = dsx_memory::peer::meet(own.entry())?;
+    // The process's own pages go into an entry that the kernel's process made and reaches too.
+    let (entries, own) = dsx_memory::peer::meet()?;
+    let own = OwnPages::of(own, start.pool_len)?;
     let pool = Arc::new(Pool::open(entries, start.pool_len)?);
     let changes = Changes::new(pool.clone(), start.changes_at, start.changes_pages);
     let process = Arc::new(Process {
