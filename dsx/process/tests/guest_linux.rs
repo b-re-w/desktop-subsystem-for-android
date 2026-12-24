@@ -510,6 +510,12 @@ mod number {
     pub const EXIT_GROUP: u64 = 231;
     pub const OPENAT: u64 = 257;
     pub const MKNODAT: u64 = 259;
+    pub const READ: u64 = 0;
+    pub const PREAD64: u64 = 17;
+    pub const PWRITE64: u64 = 18;
+    pub const MOUNT: u64 = 165;
+    pub const MKDIRAT: u64 = 258;
+    pub const PIPE2: u64 = 293;
 }
 #[cfg(target_arch = "aarch64")]
 mod number {
@@ -524,6 +530,12 @@ mod number {
     pub const EXIT_GROUP: u64 = 94;
     pub const OPENAT: u64 = 56;
     pub const MKNODAT: u64 = 33;
+    pub const READ: u64 = 63;
+    pub const PREAD64: u64 = 67;
+    pub const PWRITE64: u64 = 68;
+    pub const MOUNT: u64 = 40;
+    pub const MKDIRAT: u64 = 34;
+    pub const PIPE2: u64 = 59;
 }
 
 /// A program written as its steps. Each step has one result, which the next looks at.
@@ -664,7 +676,10 @@ const NOTHING_THERE: u64 = 11;
 /// process, and has both use the memory. The new one takes its map away and touches the place.
 /// The first gives its map other rights, moves it, and makes another process, which goes on with
 /// this same program: that finds the node made already, and touches the place where the map was.
-/// Then the first writes [`SAID`] and ends with [`STATUS`].
+/// Then the guest's kernel copies between the device's memory and its own: a call reads its
+/// argument there, another writes its answer there across two pages, and the program reads and
+/// writes the memory through its own `/proc/self/mem`. The first writes [`SAID`] at last and ends
+/// with [`STATUS`].
 fn device_program(minor: u64) -> Vec<u8> {
     const HERE: u64 = -100i64 as u64;
     const PAGE: u64 = 4096;
@@ -673,9 +688,13 @@ fn device_program(minor: u64) -> Vec<u8> {
     const WORD: u64 = 0x1100_0000;
     const MOVED: u64 = 0x1200_0000;
     let (node, init) = (b"/gpu\0", b"/init\0");
+    let (look, proc, mem) = (b"/look\0", b"proc\0", b"/look/self/mem\0");
     let node_at = BASE + HEADERS;
     let init_at = node_at + node.len() as u64;
-    let said_at = init_at + init.len() as u64;
+    let look_at = init_at + init.len() as u64;
+    let proc_at = look_at + look.len() as u64;
+    let mem_at = proc_at + proc.len() as u64;
+    let said_at = mem_at + mem.len() as u64;
 
     let mut steps = Steps::default();
     // A character device that everybody may read and write, of DRM's major number.
@@ -753,10 +772,35 @@ fn device_program(minor: u64) -> Vec<u8> {
     ended_there(&mut steps, 105);
     steps.read(MOVED);
     steps.expect(FILLED.into(), 107);
+    // The guest's kernel reads what is written into a pipe from the device's memory, and writes
+    // what is read from it there, over the end of a page.
+    steps.call(number::PIPE2, &[WORD + 16, 0]);
+    steps.expect(0, 108);
+    steps.call(number::WRITE, &[5, MOVED, 4]);
+    steps.expect(4, 109);
+    steps.call(number::READ, &[4, MOVED + PAGE - 2, 4]);
+    steps.expect(4, 110);
+    steps.read(MOVED + PAGE + 1);
+    steps.expect(WRITTEN[2].into(), 111);
+    // It does the same for a process that reaches memory by its address.
+    steps.call(number::MKDIRAT, &[HERE, look_at, 0o755]);
+    steps.expect(0, 112);
+    steps.call(number::MOUNT, &[proc_at, look_at, proc_at, 0, 0]);
+    steps.expect(0, 113);
+    steps.call(number::OPENAT, &[HERE, mem_at, 2, 0]);
+    steps.expect(6, 114);
+    steps.call(number::PREAD64, &[6, WORD + 32, 4, MOVED]);
+    steps.expect(4, 115);
+    steps.read(WORD + 33);
+    steps.expect(WRITTEN[0].into(), 116);
+    steps.call(number::PWRITE64, &[6, WORD + 32, 4, MOVED + 8]);
+    steps.expect(4, 117);
+    steps.read(MOVED + 10);
+    steps.expect(WRITTEN[1].into(), 118);
     steps.call(number::WRITE, &[1, said_at, SAID.len() as u64]);
     steps.call(number::EXIT_GROUP, &[STATUS.into()]);
 
-    let mut code = [&node[..], init, SAID].concat();
+    let mut code = [&node[..], init, look, proc, mem, SAID].concat();
     // An instruction of ARM64 is at a multiple of four.
     code.resize(code.len().next_multiple_of(4), 0);
     let entry = code.len() as u64;
@@ -782,6 +826,8 @@ fn fr49_a_devices_memory_outlives_a_fork_and_goes_with_its_map() {
     );
     let left = std::fs::read(&node).unwrap();
     assert_eq!(left[1..4], WRITTEN, "the processes used another memory");
+    assert_eq!(left[4094..4098], left[..4], "what a read wrote there");
+    assert_eq!(left[8..12], left[..4], "what was written by address");
 }
 
 /// What the file of the host says that [`memory_program`] reads, and a byte of the disk's first

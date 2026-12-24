@@ -56,6 +56,17 @@ long hosted_device_carry(unsigned long object, unsigned long number, unsigned lo
 			 unsigned long second);
 
 /*
+ * Copies `count` bytes between the kernel's `kernel` and `address` of the area `vma`, where a guest
+ * process has a device's memory: to the device with `write`. The kernel has no page of such an
+ * area, so the host maps the bytes in the kernel's process for the copy (kernel/device.c). False
+ * when the area is no such one, or the bytes were not all copied. The caller holds the lock of the
+ * area's address space.
+ */
+struct vm_area_struct;
+bool hosted_device_bytes(struct vm_area_struct *vma, unsigned long address, void *kernel,
+			 unsigned long count, bool write);
+
+/*
  * The current thread, which the host let go, asked for something again: the task waits for
  * that holding no processor (kernel/guest.c).
  */
