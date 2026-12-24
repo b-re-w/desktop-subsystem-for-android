@@ -192,6 +192,9 @@
  * Given the word "full" by the kernel's command line, it is on a host's volume that is full, and
  * ends with the thirty-ninth check, with status 8: it makes folders until it is told that there is
  * no room, takes each away again, has all of it written to the disk, and unmounts it.
+ * With the word "near" the volume has little more left than the kernel keeps for the host: it ends
+ * there too, with status 9. It writes a file until it is told that there is no room, and is told so
+ * at once of room it asks for beyond that, while what the file has already is written again.
  *
  * Then it checks that the kernel's own code takes interrupts: 40. two threads on two processors
  * each have the kernel make the other pass a barrier, again and again, at the same time, so that
@@ -786,6 +789,9 @@
 #define DATA_ENOSPC	28
 /* More folders than the ext4 makes where its disk has room already. */
 #define FULL_MOST	8192
+/* More than the host's volume has left for the guest, and a place no file has got to. */
+#define NEAR_MOST	(256 << 20)
+#define NEAR_BEYOND	(1 << 30)
 #define ADD_KEY		0xc0506617	/* FS_IOC_ADD_ENCRYPTION_KEY */
 #define SET_POLICY	0x800c6613	/* FS_IOC_SET_ENCRYPTION_POLICY */
 #define DATA_PLAIN	0x4e49414c50585344	/* "DSXPLAIN" */
@@ -897,11 +903,11 @@
 _start:
 	/* Run again by its own sixteenth check: there is nothing to do but to end. */
 	ldr	x9, [sp]
-	str_at	x9, word_count
 	cmp	x9, #2
 	b.ne	1f
 	ldr	x9, [sp, #16]
 	ldrb	w9, [x9]
+	strb_at	w9, given_word
 	cmp	w9, #AGAIN
 	b.ne	1f
 	mov	x0, #7
@@ -6708,10 +6714,12 @@ checks_38:
 	b.ne	data_failed
 	addr	x1, survived_line
 	ldr	x2, =(survived_line_end - survived_line)
-	/* On a host's volume that is full there is another check to do. */
-	ldr_at	x9, word_count
-	cmp	x9, #2
+	/* On a host's volume that is full, or nearly, there is another check to do. */
+	ldrb_at	w9, given_word
+	cmp	w9, #'f'
 	b.eq	data_full
+	cmp	w9, #'n'
+	b.eq	data_near
 	b	3f
 2:	addr	x0, kept_path
 	DATA_STEP
@@ -7170,6 +7178,79 @@ data_full:
 	ldr	x2, =(full_end_line_end - full_end_line)
 	call_kernel write
 	mov	w19, #8
+	b	failed
+
+	/* What it synced earlier is there. A file is written until there is no room for more. */
+data_near:
+	mov	x0, #1
+	DATA_STEP
+	call_kernel write
+	mov	x0, x22			/* close */
+	DATA_STEP
+	call_kernel close
+	addr	x0, near_path
+	DATA_STEP
+	bl	open_new
+	b.mi	data_failed
+	mov	x23, #0
+1:	mov	x0, x22
+	addr	x1, text
+	mov	x2, #TEXT_SIZE
+	DATA_STEP
+	call_kernel write
+	cmn	x0, #DATA_ENOSPC
+	b.eq	2f
+	cmp	x0, #0
+	b.le	data_failed
+	add	x23, x23, x0
+	ldr	x9, =NEAR_MOST
+	cmp	x23, x9
+	b.lo	1b
+	DATA_STEP
+	b	data_failed
+2:	mov	x0, x23
+	DATA_STEP
+	cmp	x23, #TEXT_SIZE
+	b.lo	data_failed
+	/* What the file has room for takes none, however little is left. */
+	mov	x0, x22
+	mov	x1, #0
+	mov	x2, #0
+	mov	x3, #TEXT_SIZE
+	DATA_STEP
+	call_kernel fallocate
+	cbnz	x0, data_failed
+	mov	x0, x22
+	addr	x1, text
+	mov	x2, #TEXT_SIZE
+	mov	x3, #0
+	DATA_STEP
+	call_kernel pwrite64
+	cmp	x0, #TEXT_SIZE
+	b.ne	data_failed
+	/* Room beyond that is refused when it is asked for, not when it is written. */
+	mov	x0, x22
+	mov	x1, #1			/* KEEP_SIZE */
+	mov	x2, #NEAR_BEYOND
+	mov	x3, #(1 << 20)
+	DATA_STEP
+	call_kernel fallocate
+	cmn	x0, #DATA_ENOSPC
+	b.ne	data_failed
+	/* The file stays, so the host's volume shows what the guest left of it. */
+	mov	x0, x22
+	DATA_STEP
+	call_kernel fsync
+	cbnz	x0, data_failed
+	ldr_at	x0, data_fd
+	DATA_STEP
+	call_kernel syncfs
+	cbnz	x0, data_failed
+	mov	x0, #1
+	addr	x1, near_line
+	ldr	x2, =(near_line_end - near_line)
+	call_kernel write
+	mov	w19, #9
 	b	failed
 
 /*
@@ -11616,6 +11697,11 @@ full_line_end:
 full_end_line:
 	.ascii	"init: /data was unmounted on a full volume\n"
 full_end_line_end:
+near_line:
+	.ascii	"init: a file took what the host's volume had for the guest, and was refused the rest\n"
+near_line_end:
+near_path:
+	.asciz	"/data/near"
 	.data
 /* A folder the full volume has room for, by its number in letters. */
 full_path:
@@ -12293,9 +12379,9 @@ fence_info:
 check_now:
 	.skip	4
 	.balign	8
-/* How many words the program was started with. */
-word_count:
-	.skip	8
+/* What the one word the program was started with begins with, or 0. */
+given_word:
+	.skip	1
 	.balign	8
 /* The fiftieth check: what /proc/pressure/memory says. */
 pressure_room:

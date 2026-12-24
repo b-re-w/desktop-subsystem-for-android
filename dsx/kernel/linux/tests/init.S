@@ -185,6 +185,9 @@
  * Given the word "full" by the kernel's command line, it is on a host's volume that is full, and
  * ends with the thirty-ninth check, with status 8: it makes folders until it is told that there is
  * no room, takes each away again, has all of it written to the disk, and unmounts it.
+ * With the word "near" the volume has little more left than the kernel keeps for the host: it ends
+ * there too, with status 9. It writes a file until it is told that there is no room, and is told so
+ * at once of room it asks for beyond that, while what the file has already is written again.
  *
  * Then it checks that the kernel's own code takes interrupts: 40. two threads on two processors
  * each have the kernel make the other pass a barrier, again and again, at the same time, so that
@@ -679,6 +682,9 @@
 #define DATA_ENOSPC	28
 /* More folders than the ext4 makes where its disk has room already. */
 #define FULL_MOST	8192
+/* More than the host's volume has left for the guest, and a place no file has got to. */
+#define NEAR_MOST	(256 << 20)
+#define NEAR_BEYOND	(1 << 30)
 #define ADD_KEY		0xc0506617	/* FS_IOC_ADD_ENCRYPTION_KEY */
 #define SET_POLICY	0x800c6613	/* FS_IOC_SET_ENCRYPTION_POLICY */
 #define DATA_PLAIN	0x4e49414c50585344	/* "DSXPLAIN" */
@@ -720,8 +726,12 @@
 	.text
 	.globl	_start
 _start:
-	movq	(%rsp), %rax
-	movq	%rax, word_count(%rip)
+	cmpq	$2, (%rsp)
+	jne	1f
+	movq	16(%rsp), %rax
+	movb	(%rax), %al
+	movb	%al, given_word(%rip)
+1:
 	/* Run again by its own sixteenth check: there is nothing to do but to end. */
 	cmpq	$2, (%rsp)
 	jne	1f
@@ -3475,9 +3485,11 @@ probed_fault_after:
 	jne	data_failed
 	leaq	survived_line(%rip), %rsi
 	movl	$(survived_line_end - survived_line), %edx
-	/* On a host's volume that is full there is another check to do. */
-	cmpq	$2, word_count(%rip)
+	/* On a host's volume that is full, or nearly, there is another check to do. */
+	cmpb	$'f', given_word(%rip)
 	je	data_full
+	cmpb	$'n', given_word(%rip)
+	je	data_near
 	jmp	3f
 2:	leaq	kept_path(%rip), %rdi
 	DATA_STEP
@@ -3989,6 +4001,90 @@ data_full:
 	movl	$(full_end_line_end - full_end_line), %edx
 	syscall
 	movl	$8, %ebx
+	jmp	failed
+
+	/* What it synced earlier is there. A file is written until there is no room for more. */
+data_near:
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	DATA_STEP
+	syscall
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	leaq	near_path(%rip), %rdi
+	DATA_STEP
+	call	open_new
+	js	data_failed
+	xorl	%r13d, %r13d
+1:	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	DATA_STEP
+	syscall
+	cmpq	$-DATA_ENOSPC, %rax
+	je	2f
+	testq	%rax, %rax
+	jle	data_failed
+	addq	%rax, %r13
+	cmpq	$NEAR_MOST, %r13
+	jb	1b
+	DATA_STEP
+	jmp	data_failed
+2:	movq	%r13, %rax
+	DATA_STEP
+	cmpq	$TEXT_SIZE, %r13
+	jb	data_failed
+	/* What the file has room for takes none, however little is left. */
+	movl	$285, %eax		/* fallocate */
+	movq	%r12, %rdi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	movl	$TEXT_SIZE, %r10d
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$18, %eax		/* pwrite64 */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	xorl	%r10d, %r10d
+	DATA_STEP
+	syscall
+	cmpq	$TEXT_SIZE, %rax
+	jne	data_failed
+	/* Room beyond that is refused when it is asked for, not when it is written. */
+	movl	$285, %eax		/* fallocate */
+	movq	%r12, %rdi
+	movl	$1, %esi		/* KEEP_SIZE */
+	movl	$NEAR_BEYOND, %edx
+	movl	$(1 << 20), %r10d
+	DATA_STEP
+	syscall
+	cmpq	$-DATA_ENOSPC, %rax
+	jne	data_failed
+	/* The file stays, so the host's volume shows what the guest left of it. */
+	movl	$74, %eax		/* fsync */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$306, %eax		/* syncfs */
+	movq	data_fd(%rip), %rdi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	near_line(%rip), %rsi
+	movl	$(near_line_end - near_line), %edx
+	syscall
+	movl	$9, %ebx
 	jmp	failed
 
 data_done:
@@ -11390,6 +11486,11 @@ full_line_end:
 full_end_line:
 	.ascii	"init: /data was unmounted on a full volume\n"
 full_end_line_end:
+near_line:
+	.ascii	"init: a file took what the host's volume had for the guest, and was refused the rest\n"
+near_line_end:
+near_path:
+	.asciz	"/data/near"
 	.data
 /* A folder the full volume has room for, by its number in letters. */
 full_path:
@@ -12171,10 +12272,9 @@ fence_info:
 /* The check that runs now, from the fortieth on, for what check_failed says. */
 check_now:
 	.skip	4
-	.balign	8
-/* How many words the program was started with. */
-word_count:
-	.skip	8
+/* What the one word the program was started with begins with, or 0. */
+given_word:
+	.skip	1
 /* The fiftieth check: what /proc/pressure/memory says. */
 pressure_room:
 	.skip	256
