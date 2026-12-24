@@ -16,6 +16,7 @@ use std::net::{
 };
 use std::os::fd::FromRawFd;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 use std::time::{Duration, Instant};
 
@@ -672,4 +673,65 @@ fn fr49_containers_started_at_the_same_time_all_start() {
             });
         }
     });
+}
+
+const BUSY_TEST: &str = "fr49_a_container_starts_while_other_threads_allocate_and_come_and_go";
+
+/// The container's process is a copy of the starter with the starting thread alone, so a lock of
+/// the C library that another thread held at that moment is never let go in it.
+#[test]
+fn fr49_a_container_starts_while_other_threads_allocate_and_come_and_go() {
+    if is_inside() {
+        return;
+    }
+    const STARTS: usize = 24;
+    let _bound = bound(LOCAL_LIMIT);
+    let program = std::env::current_exe().unwrap();
+    let container = match std::env::var("SUDO_USER") {
+        Ok(user) => Container::open_for("dsx-test-busy", &user).unwrap(),
+        Err(_) => Container::open("dsx-test-busy").unwrap(),
+    };
+    waiting("the containers started beside busy threads to start and end");
+    let busy = AtomicBool::new(true);
+    let ends = Ends(&busy);
+    let cores = std::thread::available_parallelism().map_or(4, |cores| cores.get().max(4));
+    std::thread::scope(|scope| {
+        // Ends the threads below also where a start fails, which the scope waits for.
+        let _ends = ends;
+        for _ in 0..cores {
+            scope.spawn(|| {
+                // Past what a thread keeps for itself and below what is mapped on its own, so
+                // each of these takes the lock of an arena.
+                for size in (8..64).map(|kib| kib * 1024).cycle() {
+                    if !busy.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let first = std::hint::black_box(Vec::<u8>::with_capacity(size));
+                    let second = std::hint::black_box(Vec::<u8>::with_capacity(size / 2));
+                    drop((first, second));
+                }
+            });
+        }
+        scope.spawn(|| {
+            // The lock of the C library's list of threads.
+            while busy.load(Ordering::Relaxed) {
+                std::thread::spawn(|| ()).join().unwrap();
+            }
+        });
+        for _ in 0..STARTS {
+            let run = container
+                .start(&program, &[BUSY_TEST, "--exact", "--test-threads=1"])
+                .unwrap_or_else(|why| panic!("the container did not start: {why}"));
+            assert_eq!(run.wait().unwrap(), 0, "the run inside failed");
+        }
+    });
+}
+
+/// Says that it is over when it is dropped.
+struct Ends<'a>(&'a AtomicBool);
+
+impl Drop for Ends<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
 }

@@ -65,8 +65,14 @@ mod tests {
         let mut listener = LinkListener::bind(&place, Carries::Frames, None).unwrap();
         assert!(LinkListener::bind(&place, Carries::Frames, None).is_err());
         let closer = listener.closer();
-        let waiting = std::thread::spawn(move || listener.accept(None).map(|_| ()));
+        // Where the place is a socket, the second listener connected to see whether a program
+        // listens there, so that connection can come before the closing.
+        let waiting = std::thread::spawn(move || loop {
+            if let Err(ended) = listener.accept(None) {
+                return ended;
+            }
+        });
         closer.close();
-        assert_eq!(waiting.join().unwrap(), Err(TransportError::Closed));
+        assert_eq!(waiting.join().unwrap(), TransportError::Closed);
     }
 }
