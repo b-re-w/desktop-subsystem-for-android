@@ -1475,7 +1475,7 @@ jobs:
           read -r run artifact <<< "$found"
           echo "the renderer comes from Graphics test run $run (artifact $artifact)"
           mkdir -p .scratch/host-gfxstream
-          curl -sSfL -H "Authorization: Bearer $GH_TOKEN" -o .scratch/host-gfxstream.zip \
+          curl -sSfL --retry 5 --retry-all-errors -H "Authorization: Bearer $GH_TOKEN" -o .scratch/host-gfxstream.zip \
             "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/$artifact/zip"
           # Git Bash on windows-latest has no unzip; PowerShell's Expand-Archive is always there.
           pwsh -NoProfile -Command "\$ErrorActionPreference = 'Stop'; Expand-Archive -Force -LiteralPath .scratch/host-gfxstream.zip -DestinationPath .scratch/host-gfxstream"

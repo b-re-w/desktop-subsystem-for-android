@@ -68,6 +68,11 @@ mkdir -p "$work/bin" "$work/runs" "$work/jobs" "$work/artifacts"
 cat > "$work/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ -s "$FAILURES" ]]; then
+    head -n 1 "$FAILURES" >&2
+    sed -i 1d "$FAILURES"
+    exit 1
+fi
 [[ "$1" == api ]] || { echo "unexpected gh $*" >&2; exit 1; }
 path="$2"
 [[ "$path" == --paginate ]] && path="$3"
@@ -101,10 +106,11 @@ chmod +x "$work/bin/gh"
 
 find_renderer() {
     (cd "$repo" && PATH="$work/bin:$PATH" REPO="$repo" RUNS="$work/runs" JOBS="$work/jobs" \
-        ARTIFACTS="$work/artifacts" bash "$find_run" owner/repo host-gfxstream-windows \
+        ARTIFACTS="$work/artifacts" FAILURES="$work/failures" GH_AGAIN_AFTER="0 0" bash "$find_run" owner/repo host-gfxstream-windows \
         'Build the host graphics renderer (windows, x64)')
 }
 git -C "$repo" checkout -q "$head"
+: > "$work/failures"
 
 # Build 79's case: the newest passing run was made from the old allocator.
 printf '47642746712 %s\n' "$old" > "$work/runs/test-graphics.yml"
@@ -128,6 +134,22 @@ printf '47700000000 %s\n' "$head" > "$work/runs/checks.yml"
 echo success > "$work/jobs/47700000000"
 echo 903 > "$work/artifacts/47700000000"
 [[ "$(find_renderer)" == "47700000000 903" ]] || fail "a Checks run of the same sources was not taken first"
+
+# GitHub failing for a moment does not hide it. A server that goes on failing is said, and so is an
+# answer that says no, which is not asked for again.
+printf 'gh: Server Error (HTTP 502)\nstream error: stream ID 1; CANCEL; received from peer\n' > "$work/failures"
+[[ "$(find_renderer 2> /dev/null)" == "47700000000 903" ]] || fail "one failure of GitHub's server ended the search"
+printf 'gh: Server Error (HTTP 502)\n%.0s' 1 2 3 4 > "$work/failures"
+if find_renderer > /dev/null 2> "$work/why"; then
+    fail "a server that goes on failing was not told"
+fi
+grep -q 'HTTP 502' "$work/why" || fail "the reason is not said: $(cat "$work/why")"
+printf 'gh: Bad credentials (HTTP 401)\nleft\n' > "$work/failures"
+if find_renderer > /dev/null 2>&1; then
+    fail "a refusal was taken for an answer"
+fi
+[[ "$(cat "$work/failures")" == left ]] || fail "a refusal was asked for again"
+: > "$work/failures"
 
 # However many newer runs there are that built no renderer, it is found.
 for ((run = 0; run < 100; run++)); do
