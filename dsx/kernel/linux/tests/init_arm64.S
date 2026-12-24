@@ -175,15 +175,15 @@
  *
  * Then it checks the guest's data: 39. it mounts an ext4 from a third disk, and over it a file
  * system whose files hold their bytes in files of the host's folder. It adds a key and has a
- * folder encrypted with it. A file it wrote and synced the last time the kernel ran is there
- * with what it holds; the first time, it writes and syncs one, and the kernel ends without
- * unmounting anything. It writes 8 MiB to a file and reads them again, and the kernel has no
- * more pages of files than before. A page it maps holds the file, and what it writes there is in
- * the file after it unmaps it. Mapped whole and read in order, the file is read from the host
- * many pages at a time: an eighth as many reads as pages at most, as /proc/self/mountstats
- * counts them. The host's file of that file holds none of what it wrote, only
- * cipher text. A file it removes leaves its host's file, empty, for the next file of the
- * number. tests/disk.sh makes the disk; a kernel that was given none passes over the check.
+ * folder encrypted with it. A file it wrote and synced the last time the kernel ran is there with
+ * what it holds; the first time, it writes and syncs one, and the kernel ends without unmounting
+ * anything. It writes 8 MiB to a file and reads them again, and the kernel has no more pages of
+ * files than before, nor fewer free ones. A page it maps holds the file, and what it writes there
+ * is in the file after it unmaps it. Mapped whole and read in order, the file is read from the
+ * host many pages at a time: an eighth as many reads as pages at most, as /proc/self/mountstats
+ * counts them. The host's file of that file holds none of what it wrote, only cipher text. A file
+ * it removes leaves its host's file, empty, for the next file of the number. tests/disk.sh makes
+ * the disk; a kernel that was given none passes over the check.
  *
  * Then it checks that the kernel's own code takes interrupts: 40. two threads on two processors
  * each have the kernel make the other pass a barrier, again and again, at the same time, so that
@@ -705,6 +705,12 @@
 #define DATA_PLAIN	0x4e49414c50585344	/* "DSXPLAIN" */
 #define DATA_MARK	0x4b52414d4b52414d	/* "MARKMARK" */
 #define DATA_CHUNKS	128
+/*
+ * The most pages the kernel may have more of after the data's file is written and read, a quarter
+ * of the file: the disk's own blocks about the file, and what the kernel keeps to work with files,
+ * are far fewer.
+ */
+#define DATA_KEPT	((2 << 20) / PAGE)
 /* Where in this file the thirty-ninth check is, for what it says when it fails there. */
 #define DATA_STEP	mov w16, #__LINE__; adrp x17, data_step; add x17, x17, :lo12:data_step; str w16, [x17]
 #define DATA_KEPT_AT	5000
@@ -6560,6 +6566,11 @@ checks_38:
 	cmp	x0, #0
 	b.lt	data_failed
 	mov	x24, x0
+	DATA_STEP
+	bl	free_pages
+	cmp	x0, #0
+	b.lt	data_failed
+	str_at	x0, free_before
 	addr	x9, text
 	ldr	x10, =DATA_PLAIN
 	mov	x11, #(TEXT_SIZE / 8)
@@ -6613,7 +6624,15 @@ checks_38:
 	cmp	x0, #0
 	b.lt	data_failed
 	sub	x0, x0, x24
-	cmp	x0, #((2 << 20) / PAGE)
+	cmp	x0, #DATA_KEPT
+	b.gt	data_failed
+	DATA_STEP
+	bl	free_pages
+	cmp	x0, #0
+	b.lt	data_failed
+	ldr_at	x9, free_before
+	sub	x0, x9, x0
+	cmp	x0, #DATA_KEPT
 	b.gt	data_failed
 	mov	x0, #1
 	addr	x1, kept_none_line
@@ -6823,7 +6842,10 @@ data_reads:
 number_after:
 	stp	x29, x30, [sp, #-16]!
 	bl	read_whole
+	ldp	x29, x30, [sp], #16
 	b.mi	3f
+/* The same in the x25 bytes read into text already. */
+number_in_text:
 	addr	x9, text
 	add	x10, x9, x25		/* the end of what was read */
 	sub	x12, x10, x11		/* the last place the word can start */
@@ -6854,8 +6876,7 @@ number_after:
 	add	x9, x9, #1
 	b	5b
 3:	mov	x0, #-1
-7:	ldp	x29, x30, [sp], #16
-	ret
+7:	ret
 
 /*
  * How many pages of files the kernel keeps, those of the disks below them among them, in x0;
@@ -6867,6 +6888,32 @@ file_pages:
 	addr	x14, file_pages_word
 	ldr	x11, =(file_pages_word_end - file_pages_word)
 	b	number_after
+
+/*
+ * How many pages the kernel has free, in x0; negative when it does not say. It is every page its
+ * allocator was given less every page it handed out: nr_free_pages leaves out the free pages on
+ * the processors' own lists, and those that are off the lists while the host is told of them, so
+ * it falls for a moment by as much as all of them. Leaves what it read in text, and its length in
+ * x25.
+ */
+free_pages:
+	stp	x29, x30, [sp, #-16]!
+	addr	x0, vmstat_path
+	addr	x14, taken_word
+	ldr	x11, =(taken_word_end - taken_word)
+	bl	number_after
+	cmp	x0, #0
+	b.lt	1f
+	str	x0, [sp, #-16]!
+	addr	x14, freed_word
+	ldr	x11, =(freed_word_end - freed_word)
+	bl	number_in_text
+	ldr	x9, [sp], #16
+	cmp	x0, #0
+	b.lt	1f
+	sub	x0, x0, x9
+1:	ldp	x29, x30, [sp], #16
+	ret
 
 /* The path in host_path of the host's file that holds what the file of inode x0 holds. */
 contents_path:
@@ -10121,6 +10168,12 @@ vmstat_path:
 file_pages_word:
 	.ascii	"nr_file_pages "
 file_pages_word_end:
+taken_word:
+	.ascii	"pgalloc_normal "
+taken_word_end:
+freed_word:
+	.ascii	"pgfree "
+freed_word_end:
 reads_word:
 	.ascii	"fstype hosted_data reads "
 reads_word_end:
@@ -10796,6 +10849,8 @@ data_step:
 	.skip	8
 failure_room:
 	.skip	128
+free_before:
+	.skip	8
 usage:
 	.skip	USAGE_SIZE
 seen:

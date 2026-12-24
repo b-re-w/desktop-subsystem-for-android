@@ -168,15 +168,15 @@
  *
  * Then it checks the guest's data: 39. it mounts an ext4 from a third disk, and over it a file
  * system whose files hold their bytes in files of the host's folder. It adds a key and has a
- * folder encrypted with it. A file it wrote and synced the last time the kernel ran is there
- * with what it holds; the first time, it writes and syncs one, and the kernel ends without
- * unmounting anything. It writes 8 MiB to a file and reads them again, and the kernel has no
- * more pages of files than before. A page it maps holds the file, and what it writes there is in
- * the file after it unmaps it. Mapped whole and read in order, the file is read from the host
- * many pages at a time: an eighth as many reads as pages at most, as /proc/self/mountstats
- * counts them. The host's file of that file holds none of what it wrote, only
- * cipher text. A file it removes leaves its host's file, empty, for the next file of the
- * number. tests/disk.sh makes the disk; a kernel that was given none passes over the check.
+ * folder encrypted with it. A file it wrote and synced the last time the kernel ran is there with
+ * what it holds; the first time, it writes and syncs one, and the kernel ends without unmounting
+ * anything. It writes 8 MiB to a file and reads them again, and the kernel has no more pages of
+ * files than before, nor fewer free ones. A page it maps holds the file, and what it writes there
+ * is in the file after it unmaps it. Mapped whole and read in order, the file is read from the
+ * host many pages at a time: an eighth as many reads as pages at most, as /proc/self/mountstats
+ * counts them. The host's file of that file holds none of what it wrote, only cipher text. A file
+ * it removes leaves its host's file, empty, for the next file of the number. tests/disk.sh makes
+ * the disk; a kernel that was given none passes over the check.
  *
  * Then it checks that the kernel's own code takes interrupts: 40. two threads on two processors
  * each have the kernel make the other pass a barrier, again and again, at the same time, so that
@@ -591,6 +591,12 @@
 #define DATA_PLAIN	0x4e49414c50585344	/* "DSXPLAIN" */
 #define DATA_MARK	0x4b52414d4b52414d	/* "MARKMARK" */
 #define DATA_CHUNKS	128
+/*
+ * The most pages the kernel may have more of after the data's file is written and read, a quarter
+ * of the file: the disk's own blocks about the file, and what the kernel keeps to work with files,
+ * are far fewer.
+ */
+#define DATA_KEPT	((2 << 20) / PAGE)
 /* Where in this file the thirty-ninth check is, for what it says when it fails there. */
 #define DATA_STEP	movl	$__LINE__, data_step(%rip)
 #define DATA_KEPT_AT	5000
@@ -3343,6 +3349,11 @@ probed_fault_after:
 	testq	%rax, %rax
 	js	data_failed
 	movq	%rax, %r14
+	DATA_STEP
+	call	free_pages
+	testq	%rax, %rax
+	js	data_failed
+	movq	%rax, free_before(%rip)
 	leaq	text(%rip), %rdi
 	movabsq	$DATA_PLAIN, %rax
 	movl	$(TEXT_SIZE / 8), %ecx
@@ -3396,7 +3407,16 @@ probed_fault_after:
 	testq	%rax, %rax
 	js	data_failed
 	subq	%r14, %rax
-	cmpq	$((2 << 20) / PAGE), %rax
+	cmpq	$DATA_KEPT, %rax
+	jg	data_failed
+	DATA_STEP
+	call	free_pages
+	testq	%rax, %rax
+	js	data_failed
+	movq	%rax, %rdx
+	movq	free_before(%rip), %rax
+	subq	%rdx, %rax
+	cmpq	$DATA_KEPT, %rax
 	jg	data_failed
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
@@ -9259,6 +9279,8 @@ data_reads:
 number_after:
 	call	read_whole
 	js	3f
+/* The same in the r15 bytes read into text already. */
+number_in_text:
 	movq	%r9, %r11
 	leaq	text(%rip), %rdi
 	leaq	(%rdi,%r15), %r8
@@ -9299,6 +9321,28 @@ file_pages:
 	leaq	file_pages_word(%rip), %r10
 	movl	$(file_pages_word_end - file_pages_word), %r9d
 	jmp	number_after
+
+/*
+ * How many pages the kernel has free, in rax; negative when it does not say. It is every page its
+ * allocator was given less every page it handed out: nr_free_pages leaves out the free pages on
+ * the processors' own lists, and those that are off the lists while the host is told of them, so
+ * it falls for a moment by as much as all of them. Leaves what it read in text.
+ */
+free_pages:
+	leaq	vmstat_path(%rip), %rdi
+	leaq	taken_word(%rip), %r10
+	movl	$(taken_word_end - taken_word), %r9d
+	call	number_after
+	testq	%rax, %rax
+	js	1f
+	movq	%rax, %rdx
+	leaq	freed_word(%rip), %r10
+	movl	$(freed_word_end - freed_word), %r9d
+	call	number_in_text
+	testq	%rax, %rax
+	js	1f
+	subq	%rdx, %rax
+1:	ret
 
 /* The path in host_path of the host's file that holds what the file of inode rax holds. */
 contents_path:
@@ -9796,6 +9840,12 @@ vmstat_path:
 file_pages_word:
 	.ascii	"nr_file_pages "
 file_pages_word_end:
+taken_word:
+	.ascii	"pgalloc_normal "
+taken_word_end:
+freed_word:
+	.ascii	"pgfree "
+freed_word_end:
 reads_word:
 	.ascii	"fstype hosted_data reads "
 reads_word_end:
@@ -10515,6 +10565,8 @@ data_step:
 	.skip	8
 failure_room:
 	.skip	128
+free_before:
+	.skip	8
 usage:
 	.skip	USAGE_SIZE
 seen:
