@@ -605,15 +605,18 @@ fn left(request: Option<Request>, registers: &mut Registers, owed: &mut Owed) ->
             Left::Syscall
         }
         // The host's kernel broke off a call it made for the thread. The registers stand after
-        // the call's instruction with the call's result, as Linux's do for a call a signal broke
-        // off, and what the kernel answers with is the result, as for a call.
+        // the call's instruction with all of its arguments, and what the kernel answers with is the
+        // result, as for a call.
         Some(Request::Broke {
             call,
             result,
             until,
         }) => {
-            registers::take_call(&call, registers);
+            // The call comes after its result: ARM64 has the first argument in the result's
+            // register, and the kernel keeps it for a call that is made again before it puts the
+            // result there.
             registers[registers::RESULT] = result;
+            registers::take_call(&call, registers);
             *owed = Owed::Result;
             Left::Broken {
                 number: call.number,
@@ -4238,9 +4241,7 @@ impl<H: Host> Spaces for Guests<H> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(target_arch = "x86_64")]
     use dsx_kernel::spaces;
-    #[cfg(target_arch = "x86_64")]
     use dsx_syscall::Call;
     use std::sync::atomic::AtomicBool;
 
@@ -5338,6 +5339,33 @@ mod tests {
         let mut gone = self::space(false);
         gone.last_drop = Some(0);
         assert!(!gone.own_reachable());
+    }
+
+    #[test]
+    fn fr49_a_call_broken_off_reaches_the_kernel_with_every_argument() {
+        // The kernel makes the call again from these: a result among them would be an argument.
+        let call = Call {
+            number: 98,
+            arguments: [0x5000, 0x80, 7, 0, 0x6000, 9],
+            next: 0x4000,
+        };
+        let mut registers: Registers = [0; spaces::REGISTERS];
+        let broke = Request::Broke {
+            call,
+            result: 512u64.wrapping_neg(),
+            until: 0,
+        };
+        let left_with = left(Some(broke), &mut registers, &mut Owed::Nothing);
+        assert_eq!(
+            left_with,
+            Left::Broken {
+                number: 98,
+                result: 512u64.wrapping_neg(),
+                until: 0,
+            }
+        );
+        let arguments: Vec<u64> = spaces::ARGUMENTS.iter().map(|&at| registers[at]).collect();
+        assert_eq!(arguments, call.arguments);
     }
 
     #[test]
