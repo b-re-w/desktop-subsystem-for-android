@@ -214,6 +214,11 @@ pub(super) fn reserve(file: &File, at: u64, length: u64) -> Result<()> {
     Ok(())
 }
 
+/// A file that may have holes has one there, and one stays on either side of what is written in it.
+pub(super) fn keep_holes(_file: &File, _from: u64) -> Result<()> {
+    Ok(())
+}
+
 pub(super) fn fill(file: &File, at: u64, length: u64) -> Result<()> {
     let end = at.checked_add(length);
     let (Ok(first), Some(Ok(end))) = (i64::try_from(at), end.map(i64::try_from)) else {

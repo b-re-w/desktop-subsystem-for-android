@@ -497,19 +497,17 @@ fn nfr9_the_holes_of_a_file_are_given_room_and_the_rest_stays() {
     const PAGE: usize = 4096;
     let scratch = Scratch::new("fill");
     let folders = scratch.folders();
-    let (open, _) = folders.open(0, b"/word.txt", READ | WRITE).unwrap();
-    folders.resize(open, LONG).unwrap();
-    // The file may have holes from here on, and is one but for a page in its middle.
-    folders.clear(open, 0, LONG).unwrap();
-    assert_eq!(folders.write(open, LONG / 2, &[7; PAGE]), Ok(PAGE));
-    folders.sync(open).unwrap();
-    let path = scratch.0.join("shared/word.txt");
-    assert!(on_disk(&path) <= 256 << 10, "{}", on_disk(&path));
-    folders.close(open);
     // As the kernel has the file of a disk open: past the host's cache.
     let (open, _) = folders
         .open(0, b"/word.txt", READ | WRITE | DIRECT)
         .unwrap();
+    folders.resize(open, LONG).unwrap();
+    // The file may have holes from here on, and is one but for a page in its middle.
+    folders.clear(open, 0, LONG).unwrap();
+    assert_eq!(folders.write(open, LONG / 2, &Page([7; PAGE]).0), Ok(PAGE));
+    folders.sync(open).unwrap();
+    let path = scratch.0.join("shared/word.txt");
+    assert!(on_disk(&path) <= 256 << 10, "{}", on_disk(&path));
     folders.fill(open, 1 << 20, 2 << 20).unwrap();
     folders.sync(open).unwrap();
     let kept = on_disk(&path);
@@ -533,6 +531,60 @@ fn nfr9_the_holes_of_a_file_are_given_room_and_the_rest_stays() {
             }
     };
     assert!(bytes.iter().enumerate().all(is_as_it_was));
+}
+
+/// A page that begins where a direct write asks for it.
+#[repr(align(4096))]
+struct Page([u8; 4096]);
+
+/// APFS has all that is near a write written as zeros when the file has no block after it.
+#[test]
+fn nfr9_what_is_written_in_a_hole_takes_its_own_room_only() {
+    const MIB: u64 = 1 << 20;
+    let scratch = Scratch::new("hole");
+    let folders = scratch.folders();
+    let (open, _) = folders
+        .open(0, b"/word.txt", READ | WRITE | DIRECT)
+        .unwrap();
+    let path = scratch.0.join("shared/word.txt");
+    let few = |what: &str| {
+        folders.sync(open).unwrap();
+        let taken = on_disk(&path);
+        assert!(taken <= 512 << 10, "{what}: {taken} bytes of the disk");
+    };
+    let put = |at: u64| {
+        let page = Page([(at / MIB) as u8; 4096]);
+        assert_eq!(folders.write(open, at, &page.0), Ok(4096));
+    };
+    folders.resize(open, 4 * MIB).unwrap();
+    // On Windows a file may have holes once a part of it is cleared.
+    folders.clear(open, 0, 4 * MIB).unwrap();
+    put(2 * MIB);
+    few("a page in a file of 4 MiB");
+    put(MIB);
+    put(3 * MIB);
+    few("one on either side of it");
+    folders.resize(open, 12 * MIB).unwrap();
+    put(8 * MIB);
+    few("one where the file grew");
+    folders.clear(open, 6 * MIB, 6 * MIB).unwrap();
+    put(9 * MIB);
+    few("one where the file was cleared to its end");
+    assert_eq!(folders.about(open).unwrap().size, 12 * MIB);
+    let mut page = Page([1; 4096]);
+    for (at, value) in [
+        (0, 0),
+        (1, 1),
+        (2, 2),
+        (3, 3),
+        (4, 0),
+        (8, 0),
+        (9, 9),
+        (11, 0),
+    ] {
+        assert_eq!(folders.read(open, at * MIB, &mut page.0), Ok(4096));
+        assert!(page.0.iter().all(|&byte| byte == value), "at {at} MiB");
+    }
 }
 
 #[test]
