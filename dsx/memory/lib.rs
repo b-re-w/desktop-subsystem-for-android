@@ -49,6 +49,9 @@ pub mod host_facts;
 #[cfg(target_os = "macos")]
 #[path = "mach.macos.rs"]
 mod mach;
+#[cfg(target_os = "linux")]
+#[path = "outside.linux.rs"]
+pub mod outside;
 #[cfg(any(windows, target_os = "macos"))]
 mod own;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

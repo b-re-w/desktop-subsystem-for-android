@@ -222,6 +222,15 @@ jobs:
         working-directory: dsx
         run: cargo test -q --no-fail-fast -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-files -p dsx-syscall -p dsx-hal -p dsx-proxy
 
+      # What a host's kernel tells a thread of a page that was changed from outside is its own, and
+      # each processor's. It is printed, also where the kernel has no such thing.
+      - name: Change a process's memory from outside
+        if: ${{ !cancelled() }}
+        working-directory: dsx
+        run: |
+          uname -r
+          cargo test -q -p dsx-memory --test outside -- --nocapture
+
       # The installed service starts a container for another user with few of root's privileges.
       # What it does for the guest from outside has to work with those.
       - name: Set a guest thread's breakpoints as the service does
@@ -717,6 +726,15 @@ jobs:
       - name: Test the kernel and the packages around it
         working-directory: dsx
         run: cargo test -q --no-fail-fast -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-files -p dsx-syscall -p dsx-hal -p dsx-proxy
+
+      # What a host's kernel tells a thread of a page that was changed from outside is its own, and
+      # each processor's. It is printed, also where the kernel has no such thing.
+      - name: Change a process's memory from outside
+        if: ${{ !cancelled() }}
+        working-directory: dsx
+        run: |
+          uname -r
+          cargo test -q -p dsx-memory --test outside -- --nocapture
 
       # The installed service starts a container for another user with few of root's privileges.
       # What it does for the guest from outside has to work with those.
