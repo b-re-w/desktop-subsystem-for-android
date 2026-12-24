@@ -3257,7 +3257,7 @@ impl<H: Host> Spaces for Guests<H> {
             return;
         }
         // The others hear of it before their code runs on: it is made to wait, where it runs now.
-        let others: Vec<(u64, Arc<Mutex<Thread<H::Process>>>)> = (self.held().threads.iter())
+        let others: Vec<Known<H::Process>> = (self.held().threads.iter())
             .filter(|&(&other, &(whose, _))| other != thread && whose == space)
             .map(|(&other, (_, known))| (other, known.clone()))
             .collect();

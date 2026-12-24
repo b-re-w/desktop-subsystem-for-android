@@ -140,6 +140,90 @@ fn fr49_what_a_thread_opens_and_closes_is_in_a_descriptor_table_of_its_own() {
     end(&errands);
 }
 
+/// The orders are where the thread's process may only read, so the host's kernel cannot write the
+/// message back: the descriptor comes all the same, and its number is said beside it.
+#[test]
+fn fr49_a_descriptor_comes_to_a_thread_and_goes_from_it_by_orders_it_cannot_write() {
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::net::UnixDatagram;
+    let (ours, theirs) = UnixDatagram::pair().unwrap();
+    let socket = theirs.as_raw_fd();
+    let (errands, place) = started(none);
+    let control = room(PAGE, libc::PROT_READ | libc::PROT_WRITE);
+    let file = std::fs::File::open("/proc/self/exe").unwrap();
+    send(&ours, file.as_raw_fd());
+    let told = errands.take(socket, place, control).unwrap();
+    assert!((control..control + errands::CONTROL_LEN as u64).contains(&told));
+    // SAFETY: an `int` that the host's kernel wrote in the room above.
+    let number = unsafe { (told as *const i32).read_volatile() };
+    // The thread's table is its own: this one has no such descriptor, or another.
+    let flags = errands.call(
+        libc::SYS_fcntl,
+        [number as u64, libc::F_GETFD as u64, 0, 0, 0, 0],
+    );
+    assert_eq!(flags.unwrap(), libc::FD_CLOEXEC as u64);
+    errands.give(socket, place, number).unwrap();
+    let back = receive(&ours);
+    let same = |file: &std::fs::File| {
+        let about = file.metadata().unwrap();
+        (about.dev(), about.ino())
+    };
+    assert_eq!(same(&back), same(&file));
+    // None waits any more.
+    let none = errands.take(socket, place, control).unwrap_err();
+    assert_eq!(none.kind(), ErrorKind::WouldBlock);
+    end(&errands);
+}
+
+/// A message with room for one descriptor, at `io` and `control`.
+fn message(io: &mut libc::iovec, control: &mut [u64; 3]) -> libc::msghdr {
+    // SAFETY: a zeroed message is a valid one, and names nothing.
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_iov = io;
+    message.msg_iovlen = 1;
+    message.msg_control = control.as_mut_ptr().cast();
+    message.msg_controllen = std::mem::size_of_val(control);
+    message
+}
+
+fn send(socket: &std::os::unix::net::UnixDatagram, file: i32) {
+    let mut byte = 0u8;
+    let mut io = libc::iovec {
+        iov_base: std::ptr::from_mut(&mut byte).cast(),
+        iov_len: 1,
+    };
+    let mut control = [0u64; 3];
+    let message = message(&mut io, &mut control);
+    // SAFETY: the message's parts live for the call, and its control has room for a descriptor.
+    unsafe {
+        let header = libc::CMSG_FIRSTHDR(&message);
+        (*header).cmsg_level = libc::SOL_SOCKET;
+        (*header).cmsg_type = libc::SCM_RIGHTS;
+        (*header).cmsg_len = libc::CMSG_LEN(4) as usize;
+        libc::CMSG_DATA(header).cast::<i32>().write_unaligned(file);
+        assert_eq!(libc::sendmsg(socket.as_raw_fd(), &message, 0), 1);
+    }
+}
+
+fn receive(socket: &std::os::unix::net::UnixDatagram) -> std::fs::File {
+    use std::os::fd::FromRawFd;
+    let mut byte = 0u8;
+    let mut io = libc::iovec {
+        iov_base: std::ptr::from_mut(&mut byte).cast(),
+        iov_len: 1,
+    };
+    let mut control = [0u64; 3];
+    let mut message = message(&mut io, &mut control);
+    // SAFETY: as in `send`; the descriptor that came is this function's own.
+    unsafe {
+        let got = libc::recvmsg(socket.as_raw_fd(), &mut message, libc::MSG_CMSG_CLOEXEC);
+        assert_eq!(got, 1);
+        let header = libc::CMSG_FIRSTHDR(&message);
+        assert!(!header.is_null() && (*header).cmsg_type == libc::SCM_RIGHTS);
+        std::fs::File::from_raw_fd(libc::CMSG_DATA(header).cast::<i32>().read_unaligned())
+    }
+}
+
 /// What the new thread of the test below was answered, and its stack; the word is not 0 until it
 /// is gone.
 static ANSWERED: AtomicI64 = AtomicI64::new(0);

@@ -19,7 +19,7 @@
 use crate::answers::{Answers, Question};
 use crate::debug::{self, Ask, Words};
 use crate::errands::PAGES_LEN;
-use crate::hands::{Given, Leader, Mapper, Maps};
+use crate::hands::{Given, Leader, LeaderToBe, Mapper, Maps};
 use crate::layout::{Layout, NO_SEQUENCES, PAGE, THREAD_PAGES};
 use crate::priority::Level;
 use crate::Start;
@@ -213,7 +213,7 @@ impl Guest {
         let channel = Arc::new(Channel::create(Channel::SPIN)?);
         let own_from = own_descriptors()?;
         let (stack_at, pages_at) = (start.own_at + layout.stack, start.own_at + layout.errands);
-        let (leader, leaders) = Leader::new(own_from, pages_at, stack_at, filter)?;
+        let (leader, leaders) = LeaderToBe::new(own_from, pages_at, stack_at, filter)?;
         let mappers_at = pages_at + PAGES_LEN as u64;
         let (mapper, mappers) = Mapper::new(pool, own_from, mappers_at, stack_at)?;
         let mapper = Arc::new(mapper);
@@ -529,13 +529,15 @@ impl Guest {
         }
     }
 
-    /// What the process's leader did, as the host's kernel returns it.
-    fn returned(done: Result<()>) -> i64 {
-        done.map_or_else(|error| Self::refused(&error), |()| 0)
-    }
-
-    fn refused(error: &Error) -> i64 {
-        -i64::from(error.raw_os_error().unwrap_or(libc::EIO))
+    /// What came of having the process take a file, as the host's kernel returns it. One that says another
+    /// number than it has the file by ends.
+    fn returned(&self, done: Result<i64>) -> i64 {
+        done.unwrap_or_else(|error| {
+            if error.kind() == ErrorKind::InvalidData {
+                self.cannot("take a file", &error);
+            }
+            -i64::from(error.raw_os_error().unwrap_or(libc::EIO))
+        })
     }
 
     /// Refuses a file that no guest process may have.
@@ -726,7 +728,7 @@ impl crate::guests::Process for Guest {
             // From now on, when the descriptor is in place.
             self.table.descriptors().set(fd, rights);
         }
-        Self::returned(passed)
+        self.returned(passed.map(|()| 0))
     }
 
     fn map_file(
@@ -747,12 +749,12 @@ impl crate::guests::Process for Guest {
         let mapped = Self::check_given(file)
             .and_then(|()| space.make_way(address, length.div_ceil(PAGE)))
             .and_then(|()| (self.mapper).map_device(address, length, access, file, offset));
-        Self::returned(mapped)
+        self.returned(mapped.map(|()| 0))
     }
 
     fn hold_file(&self, _thread: &Channel, file: &File) -> i64 {
         let lent = Self::check_given(file).and_then(|()| self.leader.lend(file));
-        lent.map_or_else(|error| Self::refused(&error), |number| number as i64)
+        self.returned(lent.map(|number| number as i64))
     }
 
     fn drop_own(&self, _thread: &Channel, own: u64) {

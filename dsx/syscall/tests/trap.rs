@@ -650,6 +650,7 @@ fn nfr5_a_fault_in_the_handler_says_where_it_was() {
             host: HOST,
             // As with a mistake of the host's code: whether a read passes is looked up there.
             descriptors: NOTHING_AT as *const u8,
+            word: |_, _, _, _| None,
         })
         .unwrap();
         let guest = GuestThread::begin(&kernel);

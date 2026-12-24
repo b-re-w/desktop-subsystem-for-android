@@ -366,19 +366,6 @@ struct Table {
 }
 
 impl Leader {
-    /// As [`Mapper::new`], in the process `peer`, with what each guest thread runs under: `filter`.
-    pub(crate) fn new(
-        own_from: u64,
-        pages_at: u64,
-        stack_at: u64,
-        filter: &[dsx_syscall::pass::Instruction],
-    ) -> Result<(LeaderToBe, Given)> {
-        let control = stack_at + CONTROLS[0];
-        let (hand, given) = Hand::new(own_from + LEADER_SOCKET, pages_at, control)?;
-        hand.errands.filters(&[filter], pages_at)?;
-        Ok((LeaderToBe { hand, own_from }, given))
-    }
-
     /// The first number that no guest's descriptor has: those lent begin there.
     fn guests_end(&self) -> u64 {
         self.own_from - LENT
@@ -542,6 +529,19 @@ pub(crate) struct LeaderToBe {
 }
 
 impl LeaderToBe {
+    /// As [`Mapper::new`], with what each guest thread runs under: `filter`.
+    pub(crate) fn new(
+        own_from: u64,
+        pages_at: u64,
+        stack_at: u64,
+        filter: &[dsx_syscall::pass::Instruction],
+    ) -> Result<(Self, Given)> {
+        let control = stack_at + CONTROLS[0];
+        let (hand, given) = Hand::new(own_from + LEADER_SOCKET, pages_at, control)?;
+        hand.errands.filters(&[filter], pages_at)?;
+        Ok((Self { hand, own_from }, given))
+    }
+
     /// The leader of the process `peer`.
     pub(crate) fn of(self, peer: Arc<Peer>) -> Leader {
         Leader {

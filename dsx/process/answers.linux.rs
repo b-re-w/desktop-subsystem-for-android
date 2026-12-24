@@ -11,14 +11,12 @@
 //! ends when it has answered everything. It says so first, by taking no more questions, so one
 //! that comes then has the next program started.
 //!
-//! What is to keep the guest's code from it is the seccomp filter of the guest's threads: a call
-//! that reaches another process (`ptrace`, `kill`, `process_vm_writev`, the opening of
-//! `/proc/<pid>/mem`) goes to the guest's kernel, which knows no such process. That holds for the
-//! calls of the guest's own code. It does not hold yet for a call made from the host's pages of
-//! the guest process, which that filter still lets through whatever it is
-//! ([`dsx_syscall::pass`]). Where the host has Yama's rule on, as most distributions do, a
-//! process may trace, read or write only those it started, and the guest process did not start
-//! this one; nothing but the filter is against a signal.
+//! What keeps the guest's code from it is the seccomp filter of the guest's threads. No call that reaches
+//! another process is on its list (`ptrace`, `kill`, `tkill`, `tgkill`, `process_vm_readv`,
+//! `process_vm_writev`, `pidfd_getfd`, the opening of `/proc/<pid>/mem`), wherever in the process it is
+//! made from: it goes to the guest's kernel, which knows no such process ([`dsx_syscall::pass`]). The
+//! two threads of a guest process that have no filter run none of the guest's code
+//! ([`crate::errands`]).
 
 use crate::names;
 use crate::priority::Level;
