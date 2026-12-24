@@ -24,6 +24,7 @@
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
 #include <linux/vmstat.h>
+#include <linux/workqueue.h>
 #include <linux/xarray.h>
 
 #include <asm/host.h>
@@ -71,17 +72,59 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	return -ENOMEM;
 }
 
+/* An address space whose last user is gone, until the host has let go of it. */
+struct ending {
+	struct work_struct work;
+	unsigned long space;
+	unsigned long queue;
+	bool shared;
+};
+
+static void space_end(unsigned long space, unsigned long queue, bool shared)
+{
+	/* The host lets go of the pages before the kernel has them back. */
+	hosted_host->space_close(space, shared);
+	free_pages(queue, HOSTED_QUEUE_ORDER);
+}
+
+static void space_ends(struct work_struct *work)
+{
+	struct ending *ending = container_of(work, struct ending, work);
+
+	space_end(ending->space, ending->queue, ending->shared);
+	kfree(ending);
+}
+
+/*
+ * The last hold on the address space of a process that ended is its task's own, and goes in the
+ * switch to the task that runs next on the processor. That is often the maker, which the end just
+ * woke. The host takes long to end a process, up to many milliseconds, and nobody waits for it: so
+ * a kernel thread asks for it, and the next task runs at once.
+ *
+ * Until then the host's process is there, and the pages of its own that others share stay readable
+ * in it: whoever wants one before has it brought, as from any process that lives.
+ */
 void destroy_context(struct mm_struct *mm)
 {
+	struct ending *ending;
+
 	if (!mm->context.space)
 		return;
 	hosted_held_end(mm);
 	hosted_own_pieces_end(mm);
 	hosted_pass_end(mm);
-	/* The host lets go of the pages before the kernel has them back. */
-	hosted_host->space_close(mm->context.space, mm->context.forked);
 	views_end(mm);
-	free_pages(mm->context.queue, HOSTED_QUEUE_ORDER);
+	ending = kmalloc(sizeof(*ending), GFP_NOWAIT | __GFP_NOWARN);
+	if (ending) {
+		INIT_WORK(&ending->work, space_ends);
+		ending->space = mm->context.space;
+		ending->queue = mm->context.queue;
+		ending->shared = mm->context.forked;
+		queue_work(system_unbound_wq, &ending->work);
+	} else {
+		/* Short of memory, what the process has is wanted back now. */
+		space_end(mm->context.space, mm->context.queue, mm->context.forked);
+	}
 	mm->context.space = 0;
 	mm->context.queue = 0;
 	hosted_small_ended(mm);
