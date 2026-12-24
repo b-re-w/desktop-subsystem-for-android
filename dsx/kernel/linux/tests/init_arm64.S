@@ -179,8 +179,10 @@
  * system whose files hold their bytes in files of the host's folder. It adds a key and has a
  * folder encrypted with it. A file it wrote and synced the last time the kernel ran is there with
  * what it holds; the first time, it writes and syncs one, and the kernel ends without unmounting
- * anything. It writes 8 MiB to a file and reads them again, and the kernel has no more pages of
- * files than before, nor fewer free ones. A page it maps holds the file, and what it writes there
+ * anything. It writes 8 MiB to a file and reads them again, and the kernel has no page of it, not
+ * of the file, not of the ext4's file below it, not where the ext4 would have put it on the disk,
+ * and not in memory that is no file's. The ext4 may grow meanwhile, which reads what it adds to the
+ * disk's end. A page it maps holds the file, and what it writes there
  * is in the file after it unmaps it. Mapped whole and read in order, the file is read from the
  * host many pages at a time: an eighth as many reads as pages at most, as /proc/self/mountstats
  * counts them. The host's file of that file holds none of what it wrote, only cipher text. A file
@@ -454,6 +456,7 @@
 .equ	SYS_add_key, 217
 .equ	SYS_keyctl, 219
 .equ	SYS_clone, 220
+.equ	SYS_cachestat, 451
 .equ	SYS_execve, 221
 .equ	SYS_mmap, 222
 .equ	SYS_mprotect, 226
@@ -798,11 +801,16 @@
 #define DATA_MARK	0x4b52414d4b52414d	/* "MARKMARK" */
 #define DATA_CHUNKS	128
 /*
- * The most pages the kernel may have more of after the data's file is written and read, a quarter
- * of the file: the disk's own blocks about the file, and what the kernel keeps to work with files,
- * are far fewer.
+ * The most pages the kernel may have more of after the data's file is written and read, a quarter of
+ * the file, of the disk's first groups and of what is no file's: the ext4's own blocks about
+ * files, and what the kernel keeps to work with files and disks, are far less.
  */
 #define DATA_KEPT	((2 << 20) / PAGE)
+/*
+ * How much of the disk an ext4 uses first, 16 groups of 128 MiB: what it writes for a file of a new
+ * disk is there, and of what it reads to grow only the little about those groups is.
+ */
+#define DISK_FIRST	(2 << 30)
 /* Where in this file a check is, for what it says when it fails there. */
 #define DATA_STEP	mov w16, #__LINE__; adrp x17, data_step; add x17, x17, :lo12:data_step; str w16, [x17]
 #define DATA_KEPT_AT	5000
@@ -6759,12 +6767,12 @@ checks_38:
 	/* 8 MiB written and read again, which the kernel keeps none of. */
 	mov	w19, #172
 	DATA_STEP
-	bl	file_pages
+	bl	disk_pages
 	cmp	x0, #0
 	b.lt	data_failed
-	mov	x24, x0
+	str_at	x0, disk_before
 	DATA_STEP
-	bl	free_pages
+	bl	free_or_files
 	cmp	x0, #0
 	b.lt	data_failed
 	str_at	x0, free_before
@@ -6827,17 +6835,46 @@ checks_38:
 	mov	x9, #(TEXT_SIZE / 8)
 	cmp	x0, x9
 	b.ne	data_failed
+	/* Neither the file nor the ext4's file below it has a page in the cache. */
+	mov	x0, x22
 	DATA_STEP
-	bl	file_pages
+	bl	cached_pages
 	cmp	x0, #0
 	b.lt	data_failed
-	mov	x20, x24
+	mov	x20, #0
+	mov	x21, x0
+	b.ne	counts_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, big_below_path
+	mov	x2, #0
+	mov	x3, #0
+	DATA_STEP
+	call_kernel openat
+	tbnz	x0, #63, data_failed
+	mov	x24, x0
+	DATA_STEP
+	bl	cached_pages
+	cmp	x0, #0
+	b.lt	data_failed
+	mov	x20, #0
+	mov	x21, x0
+	b.ne	counts_failed
+	mov	x0, x24
+	DATA_STEP
+	call_kernel close
+	/* Nor has the disk's cache it, where the ext4 has room for it. */
+	DATA_STEP
+	bl	disk_pages
+	cmp	x0, #0
+	b.lt	data_failed
+	ldr_at	x20, disk_before
 	mov	x21, x0
 	sub	x0, x21, x20
 	cmp	x0, #DATA_KEPT
 	b.gt	counts_failed
+	/* Nor is it in memory that is no file's. */
 	DATA_STEP
-	bl	free_pages
+	bl	free_or_files
 	cmp	x0, #0
 	b.lt	data_failed
 	ldr_at	x20, free_before
@@ -7388,24 +7425,52 @@ number_in_text:
 7:	ret
 
 /*
- * How many pages of files the kernel keeps, those of the disks below them among them, in x0;
- * negative when it does not say. It is the kernel's own count: the free memory that sysinfo() and
- * /proc/meminfo say is the host's. Leaves what it read in text, and its length in x25.
+ * How many pages of the file open at x0 are in the kernel's cache, in x0, or the error. The file's
+ * own count, whatever the kernel does with other files and with disks meanwhile.
  */
-file_pages:
-	addr	x0, vmstat_path
-	addr	x14, file_pages_word
-	ldr	x11, =(file_pages_word_end - file_pages_word)
-	b	number_after
+cached_pages:
+	addr	x1, whole_file
+	addr	x2, in_cache
+	mov	x3, #0
+	call_kernel cachestat
+	cbnz	x0, 1f
+	ldr_at	x0, in_cache
+1:	ret
+
+/* How many pages of the first DISK_FIRST bytes of the data's disk are there, the same way. */
+disk_pages:
+	stp	x29, x30, [sp, #-16]!
+	mov	x0, #AT_FDCWD
+	addr	x1, meta_path
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, 1f
+	str	x0, [sp, #-16]!
+	mov	x9, #DISK_FIRST
+	addr	x10, whole_file
+	str	x9, [x10, #8]
+	bl	cached_pages
+	addr	x10, whole_file
+	str	xzr, [x10, #8]
+	ldr	x9, [sp]
+	str	x0, [sp]
+	mov	x0, x9
+	call_kernel close
+	ldr	x0, [sp], #16
+1:	ldp	x29, x30, [sp], #16
+	ret
 
 /*
- * How many pages the kernel has free, in x0; negative when it does not say. It is every page its
- * allocator was given less every page it handed out: nr_free_pages leaves out the free pages on
- * the processors' own lists, and those that are off the lists while the host is told of them, so
- * it falls for a moment by as much as all of them. Leaves what it read in text, and its length in
- * x25.
+ * How many pages the kernel has free or in the cache of files and disks, in x0; negative when it
+ * does not say. It falls by what the kernel has in memory for anything else, and not when a file or
+ * a disk is read. What is free is every page its allocator was given less every page it handed
+ * out: nr_free_pages leaves out the free pages on the processors' own lists, and those that are
+ * off the lists while the host is told of them, so it falls for a moment by as much as all of
+ * them. All of it is of one reading of the kernel's own counts: the free memory that sysinfo() and
+ * /proc/meminfo say is the host's. Leaves what it read in text, and its length in x25.
  */
-free_pages:
+free_or_files:
 	stp	x29, x30, [sp, #-16]!
 	addr	x0, vmstat_path
 	addr	x14, taken_word
@@ -7421,6 +7486,14 @@ free_pages:
 	cmp	x0, #0
 	b.lt	1f
 	sub	x0, x0, x9
+	str	x0, [sp, #-16]!
+	addr	x14, file_pages_word
+	ldr	x11, =(file_pages_word_end - file_pages_word)
+	bl	number_in_text
+	ldr	x9, [sp], #16
+	cmp	x0, #0
+	b.lt	1f
+	add	x0, x0, x9
 1:	ldp	x29, x30, [sp], #16
 	ret
 
@@ -11778,6 +11851,8 @@ kept_path:
 	.asciz	"/data/the-thirty-ninth-checks-folder/kept"
 big_path:
 	.asciz	"/data/the-thirty-ninth-checks-folder/big"
+big_below_path:
+	.asciz	"/meta_root/the-thirty-ninth-checks-folder/big"
 gone_data_path:
 	.asciz	"/data/the-thirty-ninth-checks-folder/gone"
 contents_dir:
@@ -12560,6 +12635,13 @@ free_before:
 	.skip	8
 usage:
 	.skip	USAGE_SIZE
+/* What cachestat() is asked of, the whole file, and its answer: the pages in the cache first. */
+whole_file:
+	.skip	16
+in_cache:
+	.skip	40
+disk_before:
+	.skip	8
 seen:
 	.long	0
 	.balign	8
