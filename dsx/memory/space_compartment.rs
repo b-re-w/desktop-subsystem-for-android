@@ -383,9 +383,14 @@ impl AddressSpace {
         to: &T,
         changes: impl IntoIterator<Item = impl Borrow<Change>>,
     ) -> Result<(), T::Error> {
+        // Pages of its own the kernel let go of, one after the other: they leave together.
+        let mut gone: Vec<(u64, u64)> = Vec::new();
         for change in changes {
             let change = *change.borrow();
             change.check(self.pool.len());
+            if !matches!(change, Change::Drop { .. }) {
+                self.drop_own(to, &mut gone)?;
+            }
             match change {
                 Change::Map {
                     guest,
@@ -455,15 +460,7 @@ impl AddressSpace {
                     at,
                     own,
                 } => self.home(to, guest, pages, at, own)?,
-                Change::Drop { pages, own: at, .. } => {
-                    // The page may be one the kernel put there and never mapped: a copy for this
-                    // process that turned out not to be needed. With no places made yet, nobody
-                    // put one there.
-                    if let Some(own) = &self.own {
-                        to.host(Step::Drop, || own.drop_pages(at, pages * PAGE))?;
-                        self.dropped = true;
-                    }
-                }
+                Change::Drop { pages, own: at, .. } => gone.push((at, at + pages * PAGE)),
                 // A process that maps the whole pool is given no piece of it (macOS).
                 #[cfg_attr(not(windows), allow(unused_variables))]
                 Change::Give { at, handle } => {
@@ -490,7 +487,32 @@ impl AddressSpace {
                 Change::ReadOnly { guest, pages } => self.read_only(to, guest, pages)?,
             }
         }
+        self.drop_own(to, &mut gone)?;
         self.settle(to)
+    }
+
+    /// Gives the host back the process's own pages at `gone`, each run by where it begins and
+    /// ends, and empties the list. The kernel frees a program's memory page by page, and one call
+    /// to the host takes as long for all the pages that lie side by side as for one.
+    fn drop_own<T: Attach>(&mut self, to: &T, gone: &mut Vec<(u64, u64)>) -> Result<(), T::Error> {
+        // A page may be one the kernel put there and never mapped: a copy for this process that
+        // turned out not to be needed. With no places made yet, nobody put one there.
+        if let (Some(own), false) = (&self.own, gone.is_empty()) {
+            gone.sort_unstable();
+            gone.dedup_by(|next, before| {
+                let beside = next.0 <= before.1;
+                if beside {
+                    before.1 = before.1.max(next.1);
+                }
+                beside
+            });
+            for &(at, end) in gone.iter() {
+                to.host(Step::Drop, || own.drop_pages(at, end - at))?;
+            }
+            self.dropped = true;
+        }
+        gone.clear();
+        Ok(())
     }
 
     /// Has every thread of the process forget what was taken away.
