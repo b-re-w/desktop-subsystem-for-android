@@ -1031,6 +1031,9 @@ struct Shared {
     problem: Mutex<Option<(BootProblem, Instant)>>,
     /// What the launcher left out of the last start, and why ([`GuestLauncher::left_out`]).
     left_out: Mutex<Option<String>>,
+    /// Whether the launcher has failed the start and its reason is still being found out
+    /// ([`Session::start_failed`]).
+    start_failed: AtomicBool,
     /// How many times the session's thread woke while the guest ran ([`Session::turns`]).
     turns: AtomicUsize,
     /// Who opens the web links the guest sends.
@@ -2115,6 +2118,7 @@ impl Session {
             vm_memory_mb: Mutex::new(None),
             problem: Mutex::new(None),
             left_out: Mutex::new(None),
+            start_failed: AtomicBool::new(false),
             turns: AtomicUsize::new(0),
             link_watchers: Mutex::new(Vec::new()),
             transfers: Mutex::new(HashMap::new()),
@@ -2740,6 +2744,14 @@ impl Session {
     /// What keeps the guest from being ready, while something does.
     pub fn problem(&self) -> Option<BootProblem> {
         self.shared.problem()
+    }
+
+    /// Whether the launcher has failed the start being made, and the session is still finding
+    /// out why: reading what keeps the hypervisor off can take the host many seconds. No guest
+    /// boots in that time, and the event of the stop, with the reason, always follows. It is
+    /// sent before this says `false` again.
+    pub fn start_failed(&self) -> bool {
+        self.shared.start_failed.load(Ordering::SeqCst)
     }
 
     /// What the launcher left out of the last start, and why ([`GuestLauncher::left_out`]).
@@ -8536,6 +8548,7 @@ impl Worker {
             .unwrap_or_else(|e| e.into_inner()) = Some(secret.clone());
         self.secret = Some(secret);
         if let Err(why) = started {
+            self.shared.start_failed.store(true, Ordering::SeqCst);
             // A computer whose virtualization is off ran nothing of the image, whatever the
             // launcher could tell about the boot. What keeps its hypervisor from running is
             // read now and goes with the reason, so the user is told only what to fix.
@@ -8579,6 +8592,7 @@ impl Worker {
             };
             self.lifecycle.stopped();
             self.apply_acts_with(Some(reason));
+            self.shared.start_failed.store(false, Ordering::SeqCst);
             return;
         }
         // The guest renders while it boots, before the agent connects, and the compositor

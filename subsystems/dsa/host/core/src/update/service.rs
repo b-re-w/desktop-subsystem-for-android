@@ -527,7 +527,20 @@ impl Boot for SessionBoot {
             let left = deadline
                 .saturating_duration_since(Instant::now())
                 .min(Duration::from_secs(1));
-            match events.recv_timeout(left) {
+            let event = match events.recv_timeout(left) {
+                // The time to boot is over, but a start that has already failed was never a
+                // boot: its stop says why, and whether the image is to blame.
+                Err(RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
+                    if session.start_failed() {
+                        events.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                    } else {
+                        // The stop is sent before the session says that the start is over.
+                        events.try_recv().map_err(|_| RecvTimeoutError::Timeout)
+                    }
+                }
+                event => event,
+            };
+            match event {
                 Ok(event) if event.state == SessionState::Active => return Ok(()),
                 Ok(event) if event.state == SessionState::Stalled => match session.problem() {
                     // Not the image's fault; the same when it moved on again in between.
