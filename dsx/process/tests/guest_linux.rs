@@ -1947,40 +1947,44 @@ fn nfr1_what_a_guest_threads_filter_takes_is_measured() {
             *it = Instruction::statement(bpf::RET | bpf::K, VERDICT_ALLOW);
         }
     }
-    let mut took: Vec<u128> = (0..300)
-        .map(|_| {
-            let program = program.clone();
-            let thread = std::thread::spawn(move || {
-                let given = libc::sock_fprog {
-                    len: program.len() as u16,
-                    filter: program.as_ptr().cast_mut().cast(),
-                };
-                // SAFETY: plain values.
-                assert_eq!(
-                    unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) },
-                    0
-                );
-                let start = std::time::Instant::now();
-                // SAFETY: the host's kernel reads the program, which lives for the call.
-                let set = unsafe {
-                    let mode = libc::SECCOMP_SET_MODE_FILTER;
-                    libc::syscall(libc::SYS_seccomp, mode, 0, &given)
-                };
-                let took = start.elapsed();
-                assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
-                took.as_nanos()
-            });
-            thread.join().unwrap()
-        })
-        .collect();
-    took.sort_unstable();
-    println!(
-        "measured, a guest thread's filter of {} instructions: median {} ns, {} to {} ns",
-        program.len(),
-        took[took.len() / 2],
-        took[0],
-        took[took.len() - 1]
-    );
+    // What taking any filter costs, however short, is told from what each instruction does.
+    let least = vec![Instruction::statement(bpf::RET | bpf::K, VERDICT_ALLOW)];
+    for program in [program, least] {
+        let mut took: Vec<u128> = (0..300)
+            .map(|_| {
+                let program = program.clone();
+                let thread = std::thread::spawn(move || {
+                    let given = libc::sock_fprog {
+                        len: program.len() as u16,
+                        filter: program.as_ptr().cast_mut().cast(),
+                    };
+                    // SAFETY: plain values.
+                    assert_eq!(
+                        unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) },
+                        0
+                    );
+                    let start = std::time::Instant::now();
+                    // SAFETY: the host's kernel reads the program, which lives for the call.
+                    let set = unsafe {
+                        let mode = libc::SECCOMP_SET_MODE_FILTER;
+                        libc::syscall(libc::SYS_seccomp, mode, 0, &given)
+                    };
+                    let took = start.elapsed();
+                    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+                    took.as_nanos()
+                });
+                thread.join().unwrap()
+            })
+            .collect();
+        took.sort_unstable();
+        println!(
+            "measured, a guest thread's filter of {} instructions: median {} ns, {} to {} ns",
+            program.len(),
+            took[took.len() / 2],
+            took[0],
+            took[took.len() - 1]
+        );
+    }
 }
 
 /// Printed: the memory a guest process has while its program waits, its own and what it shares, and

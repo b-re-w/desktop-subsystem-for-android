@@ -32,8 +32,8 @@
 //! runs every filter a thread has, and SIGSYS wins over letting a call run.
 
 use super::{
-    arch_word, bpf, first_argument, Instruction, List, Narrowed, Processor, Route, Test, IOCTL,
-    NARROWED_WORDS, READ, READ_AT, VERDICT_ALLOW, WRITE, WRITE_AT,
+    arch_word, bpf, first_argument, Entry, Instruction, List, Narrowed, Processor, Route, Test,
+    IOCTL, NARROWED_WORDS, READ, READ_AT, VERDICT_ALLOW, WRITE, WRITE_AT,
 };
 use std::fs::File;
 use std::io::{Error, Result};
@@ -351,13 +351,15 @@ fn test(writer: &mut Writer, test: &Test, pass: Label, fail: Label) {
             if *mask != u32::MAX {
                 writer.and(*mask);
             }
-            for value in values {
-                let next = writer.label();
-                writer.jump(bpf::JEQ, *value, pass, next);
-                writer.here(next);
+            for (index, value) in values.iter().enumerate() {
+                if index + 1 == values.len() {
+                    writer.jump(bpf::JEQ, *value, pass, fail);
+                } else {
+                    let next = writer.label();
+                    writer.jump(bpf::JEQ, *value, pass, next);
+                    writer.here(next);
+                }
             }
-            // None of them: both ways lead to `fail`.
-            writer.jump(bpf::JEQ, 0, fail, fail);
         }
         Test::Is { argument, value } => {
             let high = writer.label();
@@ -411,7 +413,6 @@ fn is_marked(writer: &mut Writer, argument: usize, yes: Label, no: Label) {
 /// at `own_from`. See the module.
 pub fn filter(list: &List, processor: Processor, own_from: u64) -> Result<Vec<Instruction>> {
     let own_from = u32::try_from(own_from).map_err(Error::other)?;
-    let allow = [Instruction::statement(bpf::RET | bpf::K, VERDICT_ALLOW)];
     let mut writer = Writer::default();
     check_arch(&mut writer, processor);
     writer.put_all(answer(processor));
@@ -424,94 +425,167 @@ pub fn filter(list: &List, processor: Processor, own_from: u64) -> Result<Vec<In
         writer.put_all(trap(processor));
         writer.here(native);
     }
-    // Every entry starts with the call's number in the accumulator: a body that loaded an argument
-    // ended in a return.
-    for entry in list.entries() {
-        let Some(number) = entry.numbers[processor.column()] else {
-            continue;
+    let mut bodies: Vec<(Body, Label)> = Vec::new();
+    let mut calls: Vec<(u32, Label)> = Vec::new();
+    let listed = (list.entries().iter())
+        .filter_map(|entry| Some((entry.numbers[processor.column()]?, Body::of(entry))));
+    let own = own_calls(processor).iter();
+    for (number, body) in listed.chain(own.map(|(number, limits)| (*number, Body::own(limits)))) {
+        let known = bodies.iter().find(|(other, _)| *other == body);
+        let label = known.map(|(_, label)| *label).unwrap_or_else(|| {
+            let label = writer.label();
+            bodies.push((body, label));
+            label
+        });
+        calls.push((number, label));
+    }
+    calls.sort_unstable_by_key(|(number, _)| *number);
+    let none = writer.label();
+    find(&mut writer, &calls, none);
+    writer.here(none);
+    writer.put_all(trap(processor));
+    for (body, label) in &bodies {
+        writer.here(*label);
+        body.put(&mut writer, processor, own_from);
+    }
+    writer.finish()
+}
+
+/// On to the label of the call whose number is in the accumulator, or to `none`. `calls` is in the
+/// order of the numbers, and is halved until few are left: the host's kernel goes through a filter for
+/// every number there is when a thread takes it.
+fn find(writer: &mut Writer, calls: &[(u32, Label)], none: Label) {
+    const FEW: usize = 3;
+    if calls.len() > FEW {
+        let (lower, upper) = calls.split_at(calls.len() / 2);
+        let (below, above) = (writer.label(), writer.label());
+        writer.jump(bpf::JGE, upper[0].0, above, below);
+        writer.here(below);
+        find(writer, lower, none);
+        writer.here(above);
+        return find(writer, upper, none);
+    }
+    for (index, (number, body)) in calls.iter().enumerate() {
+        if index + 1 == calls.len() {
+            writer.jump(bpf::JEQ, *number, *body, none);
+        } else {
+            let next = writer.label();
+            writer.jump(bpf::JEQ, *number, *body, next);
+            writer.here(next);
+        }
+    }
+}
+
+/// What a filter does with a call it knows, once for all the calls that are alike: each instruction
+/// costs every thread that takes the filter.
+#[derive(PartialEq, Eq)]
+enum Body<'a> {
+    /// By a descriptor, once the handler makes it.
+    Descriptor {
+        graphics: bool,
+        when: &'a [Vec<Test>],
+    },
+    /// Any other call. The handler may make it once `ours` holds, whatever it is with `None`; the
+    /// guest's code, with `theirs`, once its first tests hold and its second, those of a call that uses
+    /// memory, do not.
+    Other {
+        ours: Option<Vec<Vec<Test>>>,
+        theirs: Option<[&'a [Vec<Test>]; 2]>,
+    },
+}
+
+impl<'a> Body<'a> {
+    fn of(entry: &'a Entry) -> Self {
+        if let Route::Descriptor { right, .. } = entry.route {
+            return Body::Descriptor {
+                graphics: right == IOCTL,
+                when: &entry.when,
+            };
+        }
+        let ours = match entry.name.as_str() {
+            "futex" => Some(vec![vec![Test::In {
+                argument: 1,
+                mask: 0xff,
+                values: FUTEX_MARKED.to_vec(),
+            }]]),
+            // A barrier's other commands, those that register the process among them, are the guest's
+            // kernel's to hear of, and it has the thread make each one: what there is no such command
+            // for, the host's kernel says.
+            "membarrier" => None,
+            _ if entry.when.is_empty() => None,
+            _ => Some(entry.when.clone()),
         };
-        let (body, next) = (writer.label(), writer.label());
-        writer.jump(bpf::JEQ, number, body, next);
-        writer.here(body);
+        // Those that use memory go to the handler, which makes them.
+        let uses_memory = entry.memory.iter().any(Vec::is_empty);
+        Body::Other {
+            ours,
+            theirs: (!uses_memory).then_some([&entry.when, &entry.memory]),
+        }
+    }
+
+    /// Of a call that only the handler makes, within `limits`.
+    fn own(limits: Limits) -> Self {
+        let one = |(argument, values): &(usize, &[u32])| Test::In {
+            argument: *argument,
+            mask: u32::MAX,
+            values: values.to_vec(),
+        };
+        Body::Other {
+            ours: (!limits.is_empty()).then(|| vec![limits.iter().map(one).collect()]),
+            theirs: None,
+        }
+    }
+
+    /// Writes it. Every way through it ends in a return.
+    fn put(&self, writer: &mut Writer, processor: Processor, own_from: u32) {
+        let allow = [Instruction::statement(bpf::RET | bpf::K, VERDICT_ALLOW)];
         let (ours, theirs) = (writer.label(), writer.label());
-        match entry.route {
-            Route::Descriptor { right, .. } => {
+        match self {
+            Body::Descriptor { graphics, when } => {
                 // Which descriptors were passed is in the process's table, which only the handler
                 // can read: a call of the guest's code goes there.
-                is_marked(&mut writer, MARKED_DESCRIPTOR, ours, theirs);
+                is_marked(writer, MARKED_DESCRIPTOR, ours, theirs);
                 writer.here(ours);
                 let guests = writer.label();
                 writer.load(argument_low(MARKED_DESCRIPTOR));
                 writer.jump(bpf::JGE, own_from, theirs, guests);
                 writer.here(guests);
-                if right == IOCTL {
-                    allow_graphics(&mut writer, theirs);
-                } else if entry.when.is_empty() {
+                if *graphics {
+                    allow_graphics(writer, theirs);
+                } else if when.is_empty() {
                     writer.put_all(&allow);
                 } else {
-                    when_holds(&mut writer, &entry.when, &allow);
+                    when_holds(writer, when, &allow);
                 }
                 writer.here(theirs);
             }
-            Route::Host => {
-                is_marked(&mut writer, MARKED_LAST, ours, theirs);
+            Body::Other {
+                ours: marked,
+                theirs: guests,
+            } => {
+                is_marked(writer, MARKED_LAST, ours, theirs);
                 writer.here(ours);
-                if entry.name == "futex" {
-                    let done = Test::In {
-                        argument: 1,
-                        mask: 0xff,
-                        values: FUTEX_MARKED.to_vec(),
-                    };
-                    when_holds(&mut writer, &[vec![done]], &allow);
-                    writer.put_all(trap(processor));
-                } else if entry.when.is_empty() || entry.name == "membarrier" {
-                    // A barrier's other commands, those that register the process among them, are
-                    // the guest's kernel's to hear of, and it has the thread make each one: what
-                    // there is no such command for, the host's kernel says.
-                    writer.put_all(&allow);
-                } else {
-                    when_holds(&mut writer, &entry.when, &allow);
-                    writer.put_all(trap(processor));
-                }
-                writer.here(theirs);
-                // Those that use memory go to the handler, which makes them.
-                if !entry.memory.iter().any(Vec::is_empty) {
-                    when_holds(&mut writer, &entry.memory, trap(processor));
-                    if entry.when.is_empty() {
-                        writer.put_all(&allow);
-                    } else {
-                        when_holds(&mut writer, &entry.when, &allow);
+                match marked {
+                    None => writer.put_all(&allow),
+                    Some(when) => {
+                        when_holds(writer, when, &allow);
+                        if guests.is_some() {
+                            writer.put_all(trap(processor));
+                        }
                     }
                 }
+                writer.here(theirs);
+                if let Some([when, memory]) = guests {
+                    when_holds(writer, memory, trap(processor));
+                    if when.is_empty() {
+                        return writer.put_all(&allow);
+                    }
+                    when_holds(writer, when, &allow);
+                }
             }
         }
         writer.put_all(trap(processor));
-        writer.here(next);
     }
-    for (number, limits) in own_calls(processor) {
-        let (body, next) = (writer.label(), writer.label());
-        writer.jump(bpf::JEQ, *number, body, next);
-        writer.here(body);
-        let (ours, refused) = (writer.label(), writer.label());
-        is_marked(&mut writer, MARKED_LAST, ours, refused);
-        writer.here(ours);
-        for (argument, values) in *limits {
-            let holds = writer.label();
-            let one = Test::In {
-                argument: *argument,
-                mask: u32::MAX,
-                values: values.to_vec(),
-            };
-            test(&mut writer, &one, holds, refused);
-            writer.here(holds);
-        }
-        writer.put_all(&allow);
-        writer.here(refused);
-        writer.put_all(trap(processor));
-        writer.here(next);
-    }
-    writer.put_all(trap(processor));
-    writer.finish()
 }
 
 /// Lets ioctl() run with a request of a graphics device ([`GRAPHICS`]), and goes on to `refused`
@@ -1092,6 +1166,17 @@ mod tests {
             // Nor is a call on the list that never runs.
             let never: Vec<&u32> = fixed.iter().filter(|&&number| !runs(number)).collect();
             assert!(never.is_empty(), "{processor:?}: {never:?} never run");
+        }
+    }
+
+    /// Every guest thread takes its filter as it starts, and each instruction costs it: the host's
+    /// kernel translates them all, and goes through them for every number a call can have.
+    #[test]
+    fn nfr1_a_guest_threads_filter_is_short() {
+        for processor in BOTH {
+            let len = first(processor).len();
+            println!("{processor:?}: {len} instructions");
+            assert!(len <= 260, "{processor:?}: {len} instructions");
         }
     }
 
