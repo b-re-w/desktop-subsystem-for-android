@@ -3,24 +3,32 @@
 //! have no unwind tables.
 
 use std::ffi::c_void;
+use std::fmt::Write as _;
 use std::io;
+use std::os::windows::io::AsRawHandle;
 
 use windows_sys::Win32::Foundation::{
-    EXCEPTION_ACCESS_VIOLATION, EXCEPTION_ILLEGAL_INSTRUCTION, EXCEPTION_INT_DIVIDE_BY_ZERO,
-    EXCEPTION_INT_OVERFLOW, EXCEPTION_IN_PAGE_ERROR, EXCEPTION_PRIV_INSTRUCTION,
-    EXCEPTION_STACK_OVERFLOW,
+    EXCEPTION_ACCESS_VIOLATION, EXCEPTION_BREAKPOINT, EXCEPTION_ILLEGAL_INSTRUCTION,
+    EXCEPTION_INT_DIVIDE_BY_ZERO, EXCEPTION_INT_OVERFLOW, EXCEPTION_IN_PAGE_ERROR,
+    EXCEPTION_PRIV_INSTRUCTION, EXCEPTION_STACK_OVERFLOW,
 };
+use windows_sys::Win32::Storage::FileSystem::WriteFile;
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    AddVectoredExceptionHandler, RemoveVectoredExceptionHandler, CONTEXT, EXCEPTION_POINTERS,
+    AddVectoredExceptionHandler, RemoveVectoredExceptionHandler, RtlLookupFunctionEntry,
+    SetUnhandledExceptionFilter, CONTEXT, EXCEPTION_POINTERS, EXCEPTION_RECORD,
+    LPTOP_LEVEL_EXCEPTION_FILTER,
 };
+use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
+use windows_sys::Win32::System::Threading::GetCurrentThreadStackLimits;
 
-use super::{going_on, kernel_code, note, FaultKind};
+use super::{going_on, kernel_code, note, FaultKind, Last};
 
 const CONTINUE_EXECUTION: i32 = -1;
 const CONTINUE_SEARCH: i32 = 0;
 
 pub struct Installed {
     handler: *mut c_void,
+    before: LPTOP_LEVEL_EXCEPTION_FILTER,
 }
 
 impl Installed {
@@ -31,7 +39,9 @@ impl Installed {
         if handler.is_null() {
             return Err(io::Error::last_os_error());
         }
-        Ok(Installed { handler })
+        // SAFETY: as above.
+        let before = unsafe { SetUnhandledExceptionFilter(Some(unhandled)) };
+        Ok(Installed { handler, before })
     }
 }
 
@@ -39,6 +49,7 @@ impl Drop for Installed {
     fn drop(&mut self) {
         // SAFETY: `handler` is what AddVectoredExceptionHandler returned.
         unsafe {
+            SetUnhandledExceptionFilter(self.before);
             RemoveVectoredExceptionHandler(self.handler);
         }
     }
@@ -77,6 +88,7 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
         }
         return leave(
             note(pc(context), FaultKind::Stack, touched(), whole),
+            record,
             context,
         );
     }
@@ -87,15 +99,112 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
             (FaultKind::Instruction, None)
         }
         EXCEPTION_INT_DIVIDE_BY_ZERO | EXCEPTION_INT_OVERFLOW => (FaultKind::Arithmetic, None),
-        // Not a fault of running code: a breakpoint, a debugger's message, a language's own
-        // exception.
-        _ => return CONTINUE_SEARCH,
+        // The kernel's code has none but what fills the room between its functions.
+        EXCEPTION_BREAKPOINT if kernel_code(pc(context)) => (FaultKind::Instruction, None),
+        // Not a fault of running code: a debugger's message, a language's own exception, what a
+        // call of the host's raises.
+        _ => return leave(None, record, context),
     };
-    leave(note(pc(context), kind, address, whole), context)
+    leave(note(pc(context), kind, address, whole), record, context)
 }
 
-/// Has the thread go on at `to`, if the fault was the kernel's.
-fn leave(to: Option<u64>, context: &mut CONTEXT) -> i32 {
+/// An exception that nobody took on a thread of the host's own: the process ends by it.
+unsafe extern "system" fn unhandled(exception: *const EXCEPTION_POINTERS) -> i32 {
+    // SAFETY: as in `taken`.
+    let (record, context) =
+        unsafe { (&*(*exception).ExceptionRecord, &*(*exception).ContextRecord) };
+    // On a thread that is in the kernel it was told already (`leave`).
+    if crate::start::entered_from() == 0 {
+        tell(record, context);
+    }
+    CONTINUE_SEARCH
+}
+
+/// Whether an exception is an error of the host's own kind, and not a language's or a message.
+fn is_error(record: &EXCEPTION_RECORD) -> bool {
+    const ERROR: u32 = 0xc000_0000;
+    const SOMEBODYS: u32 = 0x2000_0000;
+    let code = record.ExceptionCode as u32;
+    code & (ERROR | SOMEBODYS) == ERROR || record.ExceptionCode == EXCEPTION_BREAKPOINT
+}
+
+/// Writes what the exception was to the standard error, and what is on the thread's stack.
+fn tell(record: &EXCEPTION_RECORD, context: &CONTEXT) {
+    let Some(mut last) = Last::words() else {
+        return;
+    };
+    last.begin();
+    let code = record.ExceptionCode as u32;
+    let _ = write!(last, "exception {code:#010x} in the host's code at ");
+    last.place(pc(context));
+    if record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record.NumberParameters >= 2 {
+        let _ = write!(last, ", for address {:#x}", record.ExceptionInformation[1]);
+    }
+    last.end();
+    let sp = sp(context);
+    let (mut low, mut high) = (0, 0);
+    // SAFETY: room for both.
+    unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
+    let end = crate::interrupt::stack_end(sp).or_else(|| {
+        (low as u64..high as u64)
+            .contains(&sp)
+            .then_some(high as u64)
+    });
+    if let Some(end) = end {
+        // SAFETY: a word of the thread's own stack, above its stack pointer.
+        last.stack(sp, end, |at| {
+            Some(unsafe { (at as *const u64).read_volatile() })
+        });
+    }
+}
+
+pub(super) fn write(line: &[u8]) {
+    let to = std::io::stderr().as_raw_handle();
+    let mut went = 0;
+    // SAFETY: the bytes live for the call.
+    unsafe {
+        WriteFile(
+            to,
+            line.as_ptr(),
+            line.len() as u32,
+            &mut went,
+            std::ptr::null_mut(),
+        )
+    };
+}
+
+/// Where the program or library begins that has the function `at` is in.
+#[allow(clippy::unnecessary_cast)] // The system has another type for it on ARM64.
+fn begins(at: u64) -> Option<u64> {
+    let mut base = 0;
+    // SAFETY: the call only looks the address up.
+    let known = unsafe { RtlLookupFunctionEntry(at as _, &mut base, std::ptr::null_mut()) };
+    (!known.is_null()).then_some(base as u64)
+}
+
+pub(super) fn is_code(at: u64) -> bool {
+    begins(at).is_some()
+}
+
+/// Writes which file has the code at `at`, and how far into it. Whether one has.
+pub(super) fn name(last: &mut Last, at: u64) -> bool {
+    let Some(base) = begins(at) else { return false };
+    let mut path = [0u16; 128];
+    // SAFETY: room of the size given. A longer path is cut short, and its beginning is written.
+    let length = unsafe { GetModuleFileNameW(base as _, path.as_mut_ptr(), path.len() as u32) };
+    let path = &path[..(length as usize).min(path.len())];
+    let file = path.rsplit(|unit| *unit == u16::from(b'\\')).next();
+    for letter in char::decode_utf16(file.unwrap_or_default().iter().copied()) {
+        let _ = last.write_char(letter.unwrap_or(char::REPLACEMENT_CHARACTER));
+    }
+    let _ = write!(last, "+{:#x}", at - base);
+    true
+}
+
+/// Has the thread go on at `to`, if the fault was the kernel's. Otherwise who had it before gets
+/// it. For a thread that is in the kernel nobody does: the host cannot go through the kernel's
+/// functions to the one that would, nor asks [`unhandled`], and ends the process.
+fn leave(to: Option<u64>, record: &EXCEPTION_RECORD, context: &mut CONTEXT) -> i32 {
     match to {
         Some(to) => {
             // The way out of the kernel returns to where this thread entered it: its second
@@ -104,7 +213,12 @@ fn leave(to: Option<u64>, context: &mut CONTEXT) -> i32 {
             go_on(context, to);
             CONTINUE_EXECUTION
         }
-        None => CONTINUE_SEARCH,
+        None => {
+            if is_error(record) && crate::start::entered_from() != 0 {
+                tell(record, context);
+            }
+            CONTINUE_SEARCH
+        }
     }
 }
 
