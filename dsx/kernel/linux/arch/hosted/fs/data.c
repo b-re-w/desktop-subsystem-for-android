@@ -90,6 +90,7 @@
 
 #include "data.h"
 #include "grow.h"
+#include "room.h"
 
 /* What the file's key is, and the call that encrypts and decrypts with it. */
 #include "../../../fs/crypto/fscrypt_private.h"
@@ -852,6 +853,18 @@ static void data_grow_work(struct work_struct *work)
 }
 
 /*
+ * Whether something may be added to what the ext4 keeps: a name, a file, an attribute, or a place
+ * of a file. On a host's volume that is full that is refused here, before the ext4 begins with it:
+ * once it began it cannot be told that there is no room. What takes things away goes on.
+ */
+static int data_adds(struct super_block *sb)
+{
+	struct room *room = hosted_disk_room(FS(sb)->lower_sb->s_bdev);
+
+	return room ? room_to_add(room) : 0;
+}
+
+/*
  * ext4 keeps room in the lower file as `mode` says. The host's disk has the room it says it has
  * (data_statfs()), so when the ext4 has none it grows to the host's disk first, and is asked again.
  */
@@ -859,8 +872,11 @@ static int data_keep_room(struct super_block *sb, struct file *lower, int mode, 
 			  loff_t length)
 {
 	struct data_fs *fs = FS(sb);
-	int err = vfs_fallocate(lower, mode, pos, length);
+	int err = data_adds(sb);
 
+	if (err)
+		return err;
+	err = vfs_fallocate(lower, mode, pos, length);
 	/* Neither the kernel's own workers nor who frees memory wait for another one here. */
 	if (err != -ENOSPC || (current->flags & (PF_MEMALLOC | PF_WQ_WORKER)))
 		return err;
@@ -1841,6 +1857,9 @@ static int data_make(struct inode *dir, struct dentry *dentry, umode_t mode, dev
 	struct dentry *lower;
 	int err;
 
+	err = data_adds(dir->i_sb);
+	if (err)
+		return err;
 	err = mnt_want_write(fs->lower_mnt);
 	if (err)
 		return err;
@@ -1929,6 +1948,9 @@ static int data_tmpfile(struct mnt_idmap *idmap, struct inode *dir, struct file 
 	struct inode *inode;
 	int err;
 
+	err = data_adds(dir->i_sb);
+	if (err)
+		return err;
 	err = mnt_want_write(fs->lower_mnt);
 	if (err)
 		return err;
@@ -1957,6 +1979,9 @@ static int data_link(struct dentry *old, struct inode *dir, struct dentry *dentr
 	struct dentry *lower;
 	int err;
 
+	err = data_adds(dir->i_sb);
+	if (err)
+		return err;
 	err = mnt_want_write(fs->lower_mnt);
 	if (err)
 		return err;
@@ -2031,6 +2056,9 @@ static int data_rename(struct mnt_idmap *idmap, struct inode *old_dir, struct de
 	struct renamedata rd = {};
 	int err;
 
+	err = data_adds(old_dir->i_sb);
+	if (err)
+		return err;
 	err = mnt_want_write(fs->lower_mnt);
 	if (err)
 		return err;
@@ -2123,6 +2151,10 @@ static int data_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct i
 	lower_attr.ia_valid &= ~(ATTR_FILE | ATTR_OPEN);
 	if (size)
 		lower_attr.ia_valid &= ~ATTR_SIZE;
+	/* Another owner may be one that quotas have no block for yet. */
+	err = lower_attr.ia_valid & (ATTR_UID | ATTR_GID) ? data_adds(inode->i_sb) : 0;
+	if (err)
+		return err;
 	err = mnt_want_write(fs->lower_mnt);
 	if (err)
 		return err;
@@ -2241,6 +2273,9 @@ static int data_set_acl(struct mnt_idmap *idmap, struct dentry *dentry, struct p
 	struct data_fs *fs = FS(dentry->d_sb);
 	int err;
 
+	err = acl ? data_adds(dentry->d_sb) : 0;
+	if (err)
+		return err;
 	err = mnt_want_write(fs->lower_mnt);
 	if (err)
 		return err;
@@ -2297,6 +2332,9 @@ static int data_fileattr_set(struct mnt_idmap *idmap, struct dentry *dentry,
 	int err;
 
 	fa->flags &= ~FS_VERITY_FL;
+	err = data_adds(dentry->d_sb);
+	if (err)
+		return err;
 	err = mnt_want_write(fs->lower_mnt);
 	if (err)
 		return err;
@@ -2383,6 +2421,9 @@ static int data_xattr_set(const struct xattr_handler *handler, struct mnt_idmap 
 
 	if (!strcmp(name, VERITY_PLACE))
 		return -EPERM;
+	err = value ? data_adds(inode->i_sb) : 0;
+	if (err)
+		return err;
 	err = mnt_want_write(fs->lower_mnt);
 	if (err)
 		return err;

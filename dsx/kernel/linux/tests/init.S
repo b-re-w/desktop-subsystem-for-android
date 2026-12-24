@@ -182,6 +182,10 @@
  * file reads as zeros once the file is removed, as the host has its room again.
  * tests/disk.sh makes the disk; a kernel that was given none passes over the check.
  *
+ * Given the word "full" by the kernel's command line, it is on a host's volume that is full, and
+ * ends with the thirty-ninth check, with status 8: it makes folders until it is told that there is
+ * no room, takes each away again, has all of it written to the disk, and unmounts it.
+ *
  * Then it checks that the kernel's own code takes interrupts: 40. two threads on two processors
  * each have the kernel make the other pass a barrier, again and again, at the same time, so that
  * each waits in the kernel for the other while the other asks it for the same. Without a second
@@ -672,6 +676,9 @@
 /* The thirty-ninth check: the disk of the guest's data, its ioctls, and what it writes. */
 #define META_DISK	0x10302		/* 259:2 */
 #define DATA_EEXIST	17
+#define DATA_ENOSPC	28
+/* More folders than the ext4 makes where its disk has room already. */
+#define FULL_MOST	8192
 #define ADD_KEY		0xc0506617	/* FS_IOC_ADD_ENCRYPTION_KEY */
 #define SET_POLICY	0x800c6613	/* FS_IOC_SET_ENCRYPTION_POLICY */
 #define DATA_PLAIN	0x4e49414c50585344	/* "DSXPLAIN" */
@@ -713,6 +720,8 @@
 	.text
 	.globl	_start
 _start:
+	movq	(%rsp), %rax
+	movq	%rax, word_count(%rip)
 	/* Run again by its own sixteenth check: there is nothing to do but to end. */
 	cmpq	$2, (%rsp)
 	jne	1f
@@ -3466,6 +3475,9 @@ probed_fault_after:
 	jne	data_failed
 	leaq	survived_line(%rip), %rsi
 	movl	$(survived_line_end - survived_line), %edx
+	/* On a host's volume that is full there is another check to do. */
+	cmpq	$2, word_count(%rip)
+	je	data_full
 	jmp	3f
 2:	leaq	kept_path(%rip), %rdi
 	DATA_STEP
@@ -3883,6 +3895,102 @@ probed_fault_after:
 	movl	$(freed_line_end - freed_line), %edx
 	DATA_STEP
 	syscall
+	jmp	data_done
+
+	/* The number in r12d of a folder, as four letters in its path. */
+full_name:
+	leaq	full_number + 3(%rip), %rdi
+	movl	%r12d, %eax
+	movl	$4, %ecx
+1:	movl	%eax, %edx
+	andl	$15, %edx
+	addl	$'a', %edx
+	movb	%dl, (%rdi)
+	decq	%rdi
+	shrl	$4, %eax
+	decl	%ecx
+	jnz	1b
+	leaq	full_path(%rip), %rdi
+	ret
+
+	/* What it synced earlier is there. Folders are made until there is no room for one. */
+data_full:
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	DATA_STEP
+	syscall
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	xorl	%r12d, %r12d
+1:	call	full_name
+	movl	$83, %eax		/* mkdir */
+	movl	$0700, %esi
+	DATA_STEP
+	syscall
+	cmpq	$-DATA_ENOSPC, %rax
+	je	2f
+	testq	%rax, %rax
+	jnz	data_failed
+	incl	%r12d
+	cmpl	$FULL_MOST, %r12d
+	jb	1b
+	DATA_STEP
+	jmp	data_failed
+	/* The first one that found no room went beside the disk. */
+2:	DATA_STEP
+	testl	%r12d, %r12d
+	jz	data_failed
+	/* Each can be taken away on the full volume. */
+3:	decl	%r12d
+	call	full_name
+	movl	$84, %eax		/* rmdir */
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	testl	%r12d, %r12d
+	jnz	3b
+	/* And the ext4 can write all it changed to its place. */
+	movl	$306, %eax		/* syncfs */
+	movq	data_fd(%rip), %rdi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	full_line(%rip), %rsi
+	movl	$(full_line_end - full_line), %edx
+	syscall
+	/* It ends as a system that powers off does, which waits for nothing on the full volume. */
+	movl	$3, %eax		/* close */
+	movq	data_fd(%rip), %rdi
+	DATA_STEP
+	syscall
+	movl	$166, %eax		/* umount2 */
+	leaq	data_root(%rip), %rdi
+	xorl	%esi, %esi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$166, %eax		/* umount2 */
+	leaq	meta_root(%rip), %rdi
+	xorl	%esi, %esi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	full_end_line(%rip), %rsi
+	movl	$(full_end_line_end - full_end_line), %edx
+	syscall
+	movl	$8, %ebx
+	jmp	failed
+
 data_done:
 	movl	$40, check_now(%rip)
 	/*
@@ -11276,6 +11384,19 @@ synced_line_end:
 survived_line:
 	.ascii	"init: what /data synced was there after the kernel ended\n"
 survived_line_end:
+full_line:
+	.ascii	"init: folders made on a full volume were removed and written\n"
+full_line_end:
+full_end_line:
+	.ascii	"init: /data was unmounted on a full volume\n"
+full_end_line_end:
+	.data
+/* A folder the full volume has room for, by its number in letters. */
+full_path:
+	.ascii	"/data/full-"
+full_number:
+	.asciz	"aaaa"
+	.section .rodata
 kept_none_line:
 	.ascii	"init: /data read 8 MiB and the kernel kept none of it\n"
 kept_none_line_end:
@@ -12050,6 +12171,10 @@ fence_info:
 /* The check that runs now, from the fortieth on, for what check_failed says. */
 check_now:
 	.skip	4
+	.balign	8
+/* How many words the program was started with. */
+word_count:
+	.skip	8
 /* The fiftieth check: what /proc/pressure/memory says. */
 pressure_room:
 	.skip	256

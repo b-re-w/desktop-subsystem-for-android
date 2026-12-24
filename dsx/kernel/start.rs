@@ -2164,6 +2164,12 @@ fn file_clear(open: u64, at: u64, length: u64) -> i64 {
 }
 }
 
+kernel_abi! {
+fn file_fill(open: u64, at: u64, length: u64) -> i64 {
+    with_folders(|folders| folders.fill(open, at, length).map(|()| 0))
+}
+}
+
 /// The pages of files the kernel in this process has, found the same way as its output.
 static SHOWN: AtomicPtr<Shown> = AtomicPtr::new(std::ptr::null_mut());
 

@@ -1029,6 +1029,12 @@ struct hosted_host {
 	 * `capacity` at `owners`. How many; those left over come with the next call.
 	 */
 	unsigned long (*guests_rung)(unsigned long *owners, unsigned long capacity);
+	/*
+	 * Keeps room on the host's disk for what an open file has none for in the `length` bytes from
+	 * byte `at` on, which are within the file. What it holds there is as before, and nobody
+	 * else may write there meanwhile.
+	 */
+	long (*file_fill)(unsigned long open, unsigned long at, unsigned long length);
 };
 
 #endif

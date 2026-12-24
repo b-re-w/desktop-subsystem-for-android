@@ -828,3 +828,7 @@ call guest_alarm(thread: u64, owner: u64, at: u64) -> i64
 /// The owners guest_alarm named whose time came since the kernel last called, as many as
 /// `capacity` at `owners`. How many; those left over come with the next call.
 call guests_rung(owners: words_out, capacity: u64) -> u64
+/// Keeps room on the host's disk for what an open file has none for in the `length` bytes from
+/// byte `at` on, which are within the file. What it holds there is as before, and nobody
+/// else may write there meanwhile.
+call file_fill(open: u64, at: u64, length: u64) -> i64
