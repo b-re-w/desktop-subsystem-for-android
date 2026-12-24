@@ -2844,6 +2844,14 @@ fn space_barriers(space: u64, barriers: u64) {
 }
 
 kernel_abi! {
+fn space_stop(space: u64) {
+    if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
+        spaces.stop(space);
+    }
+}
+}
+
+kernel_abi! {
 fn space_host(space: u64, address: u64) {
     if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
         spaces.place_host(space, address);

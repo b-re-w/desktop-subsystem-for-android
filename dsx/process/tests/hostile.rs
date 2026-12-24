@@ -198,6 +198,11 @@ struct Manner {
     /// The changes that processes applied, by each time one was asked to, and what a page that was to
     /// come out of the kernel's memory began with then.
     applied: Mutex<Vec<(Vec<Change>, Vec<u8>)>>,
+    /// Whether the process was stopped for good, and stands since.
+    halted: AtomicBool,
+    stands: AtomicBool,
+    /// What to call when a process asked or stands.
+    on_asked: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
 /// A host whose processes are only their answers: each applies its queue, or acts as [`Manner`]
@@ -238,6 +243,10 @@ impl<const OUTSIDE: bool> Host for Fake<OUTSIDE> {
 
     fn runs_free(&self) -> bool {
         self.0.free.load(Ordering::SeqCst)
+    }
+
+    fn on_asked(&self, asked: Box<dyn Fn() + Send + Sync>) {
+        *self.0.on_asked.lock().unwrap() = Some(asked);
     }
 
     fn start(
@@ -299,7 +308,22 @@ impl Process for FakeProcess {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    fn halt(&self) {
+        self.manner.halted.store(true, Ordering::SeqCst);
+    }
+
+    fn halted(&self) -> bool {
+        self.manner.halted.load(Ordering::SeqCst)
+    }
+
+    fn stands(&self) -> bool {
+        self.manner.stands.load(Ordering::SeqCst)
+    }
+
     fn settle(&self) -> bool {
+        if self.halted() {
+            return false;
+        }
         if self.manner.silent.load(Ordering::SeqCst) == self.number {
             self.manner.asked.open();
             self.manner.answers.pass();
@@ -730,4 +754,53 @@ fn nfr5_a_thread_that_leaves_its_code_for_what_no_code_asks_ends_its_process() {
     let left = guests.run(0, made[0].1, &mut registers, true, &AtomicU64::new(0));
     assert_eq!(left, Left::Gone);
     assert_eq!(manner.ended.load(Ordering::SeqCst), 1);
+}
+
+/// A thread's code runs on and asks for nothing, and the kernel has nobody run it any more: its task goes on
+/// once the process stands, and what the process had in its own memory is there to be read.
+#[test]
+fn nfr5_a_task_goes_on_without_its_thread_once_the_process_stands() {
+    const OWN: u64 = 16 * PAGE;
+    const TASK: u64 = 5;
+    let manner = Arc::new(Manner::default());
+    manner.free.store(true, Ordering::SeqCst);
+    let (guests, made) = guest_on::<true>(&manner, &[OWN]);
+    let (space, thread) = made[0];
+    let woke = Arc::new(AtomicU64::new(0));
+    let wakes = woke.clone();
+    guests.on_wake(Box::new(move || _ = wakes.fetch_add(1, Ordering::SeqCst)));
+    // SAFETY: eight bytes of this function's own.
+    assert!(unsafe { guests.own_bytes(OWN, [9u8; 8].as_mut_ptr(), 8, true) });
+
+    assert!(guests.place_thread_host(thread, THREAD_AT));
+    assert_eq!(runs(&guests, &manner, thread, true), Left::Syscall);
+    // It has its answer, and is silent from then on.
+    let mut registers: Registers = [0; REGISTERS];
+    let left = guests.run(0, thread, &mut registers, true, &AtomicU64::new(0));
+    assert_eq!(left, Left::Away);
+    assert_eq!(guests.wait(thread, TASK), Waited::Kept);
+
+    let heard = || (manner.on_asked.lock().unwrap().as_ref()).expect("somebody hears")();
+    guests.stop(space);
+    assert!(manner.halted.load(Ordering::SeqCst));
+    heard();
+    let mut tasks = [0; 2];
+    assert_eq!(guests.woken(&mut tasks), 0, "its code still runs");
+    assert_eq!(guests.wait(thread, TASK), Waited::Held);
+
+    manner.stands.store(true, Ordering::SeqCst);
+    heard();
+    assert_eq!(woke.load(Ordering::SeqCst), 1);
+    assert_eq!((guests.woken(&mut tasks), tasks[0]), (1, TASK));
+    assert_eq!(guests.wait(thread, TASK), Waited::Asked);
+    // A call that it was to make has no answer, which is no fault of its process's.
+    assert!(guests.called(thread) < 0);
+
+    guests.bring(OWN, None);
+    assert_eq!(guests.owners().unwrap().of(OWN), Owner::Kernel);
+    let mut brought = [0; 8];
+    let pool = manner.pool.lock().unwrap().clone().unwrap();
+    pool.read(OWN, &mut brought).unwrap();
+    assert_eq!(brought, [9; 8]);
+    assert_eq!(manner.ended.load(Ordering::SeqCst), 0);
 }

@@ -21,6 +21,7 @@
 #include <linux/string.h>
 #include <linux/vmstat.h>
 
+#include <asm/ending.h>
 #include <asm/host.h>
 #include <asm/mmu_context.h>
 #include <asm/own.h>
@@ -40,6 +41,8 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	mm->context.passes = NULL;
 	mm->context.host_at = 0;
 	atomic_set(&mm->context.leaving, 0);
+	atomic_set(&mm->context.lives, 0);
+	mm->context.stops = false;
 	mm->context.vdso = 0;
 	mm->context.state = HOSTED_STATE_FRONT;
 	mm->context.queue = __get_free_pages(GFP_KERNEL | __GFP_ZERO, HOSTED_QUEUE_ORDER);
@@ -93,6 +96,7 @@ void destroy_context(struct mm_struct *mm)
  */
 void hosted_activate_mm(struct mm_struct *prev, struct mm_struct *next)
 {
+	hosted_lives(current, next);
 	if (current->thread.guest && prev->context.space && !prev->context.forked &&
 	    !prev->context.barriers && atomic_read(&prev->context.leaving) <= 1 &&
 	    atomic_read(&prev->mm_users) == 1) {

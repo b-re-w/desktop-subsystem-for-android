@@ -434,3 +434,31 @@ fn fr49_a_new_thread_has_its_filters_when_its_code_begins() {
     assert!(errands.call(libc::SYS_getppid, [0; 6]).is_ok());
     end(&errands);
 }
+
+/// Its process is stopped next: what was asked is done, and nothing is asked of it that nobody would do.
+#[test]
+fn nfr5_a_thread_whose_errands_ended_is_waited_for_by_nobody() {
+    let (errands, _) = started(none);
+    let at = room(PAGE, libc::PROT_READ | libc::PROT_WRITE);
+    let first = [at, PAGE, libc::PROT_READ as u64, 0, 0, 0];
+    // SAFETY: mapped just now for this test, to read and write.
+    unsafe { (at as *mut u8).write_volatile(7) };
+    errands
+        .later(
+            libc::SYS_madvise,
+            [at, PAGE, libc::MADV_DONTNEED as u64, 0, 0, 0],
+        )
+        .unwrap();
+    errands.end();
+    // SAFETY: as above.
+    assert_eq!(unsafe { (at as *const u8).read_volatile() }, 0);
+    for error in [
+        errands.call(libc::SYS_mprotect, first).unwrap_err(),
+        errands.later(libc::SYS_mprotect, first).unwrap_err(),
+        errands.done().unwrap_err(),
+    ] {
+        assert_eq!(error.kind(), ErrorKind::BrokenPipe);
+    }
+    errands.leave(0);
+    assert!(errands.idle());
+}

@@ -114,6 +114,8 @@ struct thread_struct {
 	unsigned int pass_command;
 	/* Where the host's own pages of the thread are (mm/host.c); 0 for none. */
 	unsigned long host_pages;
+	/* The task counts among those that run the code of its address space (kernel/ending.c). */
+	unsigned int lives;
 };
 
 /*

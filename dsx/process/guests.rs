@@ -273,6 +273,23 @@ pub trait Process: Send + Sync + 'static {
     /// for nothing.
     fn end(&self);
 
+    /// The guest's kernel has nobody run the process's code any more ([`Spaces::stop`]): it is stopped
+    /// for good, with its memory there to be read and written from outside ([`Process::own_read`]) until
+    /// it is let go of. The changes that are queued come first. It is asked for nothing after that, as
+    /// one that is gone, and this does not wait until it has stopped ([`Process::stands`]).
+    fn halt(&self) {}
+
+    /// Whether [`Process::halt`] was called.
+    fn halted(&self) -> bool {
+        false
+    }
+
+    /// Whether the process has stopped since: none of its code runs. The news is what
+    /// [`Host::on_asked`] gave.
+    fn stands(&self) -> bool {
+        false
+    }
+
     /// Asks the thread that said `place` in its [`Request::Start`] to leave its code. Its
     /// request is the news that it did.
     fn stop(&self, place: u32);
@@ -726,7 +743,7 @@ impl<P: Process> Thread<P> {
     /// process is there writes its channel in ways of its own, which ends the process.
     fn asked(&self) -> Option<Request> {
         let request = self.channel.take_asked();
-        if request.is_none() && !self.channel.closed() {
+        if request.is_none() && !self.channel.closed() && !self.guest.halted() {
             self.guest.end();
         }
         request
@@ -841,6 +858,13 @@ struct Away<P> {
     told: bool,
 }
 
+impl<P: Process> Away<P> {
+    /// Whether the thread's code runs no more: it asked, or its process stands.
+    fn back(&self) -> bool {
+        self.channel.asked() || self.guest.stands()
+    }
+}
+
 /// The threads that were let go, and the kernel's tasks to wake. Shared with what the host calls
 /// when a process rings its bell, which needs nothing else.
 struct Aways<P> {
@@ -866,13 +890,14 @@ impl<P: Process> Aways<P> {
     }
 
     /// A process rang its bell: each thread of it that was let go and has asked since has its
-    /// task woken. A process that ended has its channels closed, which counts as asking.
+    /// task woken. A process that ended has its channels closed, which counts as asking, and one that has
+    /// stopped for good runs none of them any more.
     fn rung(&self) {
         let woke = {
             let mut held = locked(&self.held);
             let AwaysHeld { threads, woken } = &mut *held;
             let before = woken.len();
-            for away in (threads.values_mut()).filter(|it| !it.asked && it.channel.asked()) {
+            for away in (threads.values_mut()).filter(|it| !it.asked && it.back()) {
                 away.asked = true;
                 woken.extend(away.task.take());
             }
@@ -1584,7 +1609,7 @@ impl<H: Host> Guests<H> {
     /// Has the bytes of the pages at `pages` be in the kernel's memory. The caller has claimed
     /// them. `thread` waits in the kernel, if any, and is asked first.
     fn bring_pages(&self, owners: &Owners, pages: &[u64], thread: Option<u64>) {
-        let mut coming: Vec<(u64, u64)> = Vec::new();
+        let mut coming: Vec<(u64, u64, u64)> = Vec::new();
         // Pages that lie together for both sides, with the space that has them: they come in one
         // change, which costs little more than one page does.
         let mut runs: Vec<(u64, u64, u64, u64)> = Vec::new();
@@ -1608,7 +1633,7 @@ impl<H: Host> Guests<H> {
                         }
                         _ => runs.push((space, guest, 1, at)),
                     }
-                    coming.push((at, space));
+                    coming.push((at, space, guest));
                 }
             }
         }
@@ -1622,19 +1647,33 @@ impl<H: Host> Guests<H> {
                 });
             }
         }
-        let asked: BTreeSet<u64> = coming.iter().map(|&(_, space)| space).collect();
+        let asked: BTreeSet<u64> = coming.iter().map(|&(_, space, _)| space).collect();
         let gone: BTreeSet<u64> = (asked.into_iter())
             .filter(|&space| {
                 !thread.is_some_and(|thread| self.applied_by(thread, space)) && !self.applied(space)
             })
             .collect();
-        for (at, space) in coming {
+        for (at, space, guest) in coming {
             // What was in the memory of a process that ended by itself went with it.
-            if gone.contains(&space) {
+            if gone.contains(&space) && !self.read_out(space, at, guest) {
                 self.zero(at);
             }
             owners.set(at, Owner::Kernel);
         }
+    }
+
+    /// Copies the page at `at`, which the process of `space` has as its own and its guest at `guest`,
+    /// into the kernel's memory from outside. `false` unless the process was stopped for good, which does
+    /// that itself no more, and has the page.
+    fn read_out(&self, space: u64, at: u64, guest: u64) -> bool {
+        let process = self.process_of(space).filter(|it| it.halted());
+        let (Some(process), Some(memory)) = (process, self.memory.get()) else {
+            return false;
+        };
+        let mut page = [0; PAGE as usize];
+        (self.own_place(space, at))
+            .is_some_and(|own| process.own_read(own, guest, &mut page).is_ok())
+            && memory.write(at, &page).is_ok()
     }
 
     /// Has the process of `thread`, which waits in the kernel, have the pieces of the kernel's
@@ -3220,7 +3259,7 @@ impl<H: Host> Spaces for Guests<H> {
         let Some(away) = threads.get_mut(&thread) else {
             return spaces::Waited::Asked;
         };
-        if away.asked || away.channel.asked() {
+        if away.asked || away.back() {
             away.asked = true;
             // A task kept before the thread's bell was heard is given back, to be let go of.
             if let Some(kept) = away.task.take() {
@@ -3241,6 +3280,13 @@ impl<H: Host> Spaces for Guests<H> {
         let held = locked(&self.aways.held);
         if let Some(away) = (held.threads.get(&thread)).filter(|away| !away.asked && !away.told) {
             away.guest.stop(away.place);
+        }
+    }
+
+    fn stop(&self, space: u64) {
+        self.applied(space);
+        if let Some(guest) = self.process_of(space) {
+            guest.halt();
         }
     }
 

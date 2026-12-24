@@ -1609,21 +1609,149 @@ fn fr49_a_guest_process_cannot_write_the_queue_of_changes_or_the_books() {
 
 /// What [`timed_program`] does, and how often: with the host's processors free, and with every one
 /// of them busy.
-const TIMED: [(&str, [u32; 2]); 6] = [
+const TIMED: [(&str, [u32; 2]); 8] = [
     ("a call the guest's kernel answers", [20_000, 2_000]),
     ("a read that passes to the host's kernel", [20_000, 2_000]),
     ("a first write to a page", [2_048, 1_024]),
     ("a change of a page's rights, and back", [2_000, 500]),
-    (PROCESSES, [200, 20]),
+    (PROCESSES[0], [200, 20]),
     ("a thread made, until it runs", [500, 50]),
+    (PROCESSES[1], [100, 10]),
+    (PROCESSES[2], [100, 10]),
 ];
-/// The one whose processor time is not measured: it is in processes that have ended.
-const PROCESSES: &str = "a process made, ended and waited for";
+/// Those whose processor time is not measured: it is in processes that have ended.
+const PROCESSES: [&str; 3] = [
+    "a process made, ended and waited for",
+    "a process that ends while a thread of it runs, with 1024 pages or more",
+    "a process that ends while a thread of it runs, with a few pages",
+];
 
 /// What [`timed_program`] says before it begins with one of [`TIMED`], by its place there, and with
 /// the last number once it is done.
 fn mark(which: usize) -> String {
     format!("nfr1: now {which}\n")
+}
+
+/// Makes a thread with the flags `thread`, which writes at `here` and then runs for good without asking for
+/// anything, and ends the process once it does.
+fn ends_beside_a_thread(thread: u64, here: u64) -> Steps {
+    let mut steps = beside_a_thread(thread, here, 1);
+    steps.call(number::EXIT_GROUP, &[0]);
+    steps
+}
+
+/// Makes a task with the flags `made`, which writes `mark` at `here` and then runs for good without asking
+/// for anything, and goes on once it does.
+fn beside_a_thread(made: u64, here: u64, mark: u8) -> Steps {
+    let mut look = Steps::default();
+    look.read(here);
+    let mut runs = Steps::default();
+    runs.write(here, mark);
+    // Never what a byte holds.
+    runs.until(256, &look);
+    let mut steps = Steps::default();
+    steps.call(number::CLONE, &[made, 0, 0, 0, 0]);
+    steps.branch(0, true, &runs);
+    steps.until(mark.into(), &look);
+    steps
+}
+
+/// A program whose processes end while a thread of each runs and asks for nothing: by a kill, by a kill
+/// of a process and of the one that waits for it in its memory (vfork), by another program that takes the
+/// place of the old one, and by a fault. It ends with [`STATUS`], or with the number of the step that went
+/// wrong.
+fn ending_program() -> Vec<u8> {
+    const HERE: u64 = -100i64 as u64;
+    const PAGE: u64 = 4096;
+    const SHARED: u64 = 0x1000_0000;
+    const OWN: u64 = 0x1100_0000;
+    // CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD
+    const THREAD: u64 = 0x1_0f00;
+    // CLONE_VM | CLONE_VFORK, and SIGCHLD
+    const IN_ITS_MEMORY: u64 = 0x4111;
+    const SIGKILL: u64 = libc::SIGKILL as u64;
+    const SECOND: u64 = 7;
+    let mut data = Vec::new();
+    let mut place = |bytes: &[u8]| {
+        let at = BASE + HEADERS + data.len() as u64;
+        data.extend(bytes);
+        data.resize(data.len().next_multiple_of(8), 0);
+        at
+    };
+    let folder = place(b"/second\0");
+    let this = place(b"/init\0");
+    let nothing = place(&[0; 8]);
+
+    let mut steps = Steps::default();
+    steps.call(number::MKDIRAT, &[HERE, folder, 0o755]);
+    let mut again = Steps::default();
+    again.call(number::EXIT_GROUP, &[SECOND]);
+    steps.branch(-i64::from(libc::EEXIST) as u64, true, &again);
+    steps.expect(0, 20);
+    // To read and write at that address, with no file: shared, and private.
+    steps.call(number::MMAP, &[SHARED, PAGE, 3, 0x31, u64::MAX, 0]);
+    steps.expect(SHARED, 21);
+    steps.call(number::MMAP, &[OWN, PAGE, 3, 0x32, u64::MAX, 0]);
+    steps.expect(OWN, 22);
+    let status = OWN;
+    steps.write(status, 0);
+
+    // Its one child runs `child`.
+    let makes = |steps: &mut Steps, child: &Steps| {
+        steps.write(SHARED, 0);
+        steps.call(number::CLONE, &[17, 0, 0, 0, 0]);
+        steps.branch(0, true, child);
+    };
+    // A child ended, with `byte` at that place of its status.
+    let ended = |steps: &mut Steps, at: u64, byte: u64, step: u64| {
+        steps.call(number::WAIT4, &[u64::MAX, status, 0, 0]);
+        steps.read(status + at);
+        steps.expect(byte, step);
+    };
+    let mut there = Steps::default();
+    there.read(SHARED);
+
+    let mut child = beside_a_thread(THREAD, SHARED, 1);
+    let mut spins = Steps::default();
+    spins.read(SHARED);
+    child.until(256, &spins);
+    makes(&mut steps, &child);
+    steps.until(1, &there);
+    // Every process but the first.
+    steps.call(libc::SYS_kill as u64, &[u64::MAX, SIGKILL]);
+    steps.expect(0, 30);
+    ended(&mut steps, 0, SIGKILL, 31);
+
+    makes(&mut steps, &beside_a_thread(IN_ITS_MEMORY, SHARED, 2));
+    steps.until(2, &there);
+    steps.call(libc::SYS_kill as u64, &[u64::MAX, SIGKILL]);
+    steps.expect(0, 32);
+    // The one that waited, and the one it waited for, whichever is first.
+    ended(&mut steps, 0, SIGKILL, 33);
+    ended(&mut steps, 0, SIGKILL, 34);
+
+    let mut child = beside_a_thread(THREAD, SHARED, 3);
+    child.call(number::EXECVE, &[this, nothing, nothing]);
+    child.call(number::EXIT_GROUP, &[1]);
+    makes(&mut steps, &child);
+    ended(&mut steps, 1, SECOND, 35);
+
+    let mut child = beside_a_thread(THREAD, SHARED, 4);
+    child.write(8, 1);
+    makes(&mut steps, &child);
+    ended(&mut steps, 0, NOTHING_THERE, 36);
+
+    steps.call(number::EXIT_GROUP, &[STATUS.into()]);
+    let entry = data.len() as u64;
+    data.extend(steps.0);
+    elf(&data, entry)
+}
+
+#[test]
+#[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
+fn nfr5_a_process_ends_whatever_its_threads_do() {
+    let said = run("guest-ending", &ending_program());
+    assert!(ended_well(&said), "its status says which step went wrong");
 }
 
 /// A program that does each of [`TIMED`] as often as `counts` says, says a [`mark`] before each and
@@ -1743,7 +1871,21 @@ fn timed_program(counts: [u32; TIMED.len()]) -> Vec<u8> {
     begin(&mut steps, 5);
     steps.times(counts[5], &once);
     end(&mut steps, 5);
+
+    let mut once = Steps::default();
+    once.write(here, 0);
+    once.call(number::CLONE, &[17, 0, 0, 0, 0]);
+    once.branch(0, true, &ends_beside_a_thread(THREAD, here));
+    once.call(number::WAIT4, &[u64::MAX, other, 0, 0]);
     begin(&mut steps, 6);
+    steps.times(counts[6], &once);
+    end(&mut steps, 6);
+    steps.call(number::MUNMAP, &[FRESH, fresh]);
+    steps.expect(0, 44);
+    begin(&mut steps, 7);
+    steps.times(counts[7], &once);
+    end(&mut steps, 7);
+    begin(&mut steps, 8);
 
     let length = TIMED.len() as u64 * 2 * 16;
     steps.call(number::WRITE, &[4, taken, length]);
@@ -1910,7 +2052,7 @@ fn measure(shared: &Path, round: u32, busy: bool) {
         let count = u128::from(counts[which]);
         let each = (times[which * 2 + 1] - times[which * 2]) / count;
         println!("measured, round {round}: {what}{how}: {each} ns");
-        if *what != PROCESSES {
+        if !PROCESSES.contains(what) {
             let each = (spent[which + 1] - spent[which]).as_nanos() / count;
             println!("measured, round {round}: {what}{how}, processor time: {each} ns");
         }

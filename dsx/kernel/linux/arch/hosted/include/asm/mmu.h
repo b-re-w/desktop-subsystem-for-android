@@ -55,6 +55,12 @@ typedef struct {
 	 * and had not left them when this kernel last looked (mm/host.c).
 	 */
 	atomic_t leaving;
+	/*
+	 * How many tasks run its code or will, and whether one that does no more waits for the host to
+	 * stop the process (kernel/ending.c).
+	 */
+	atomic_t lives;
+	bool stops;
 	/* The pages of its own it had when it ended (mm/small.c), 0 until then. */
 	unsigned long had;
 	/* Where [vdso] is (vdso/vma.c). */

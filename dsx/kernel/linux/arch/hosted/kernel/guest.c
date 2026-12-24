@@ -20,6 +20,7 @@
 #include <linux/stddef.h>
 #include <linux/uaccess.h>
 
+#include <asm/ending.h>
 #include <asm/host.h>
 #include <asm/host_pages.h>
 #include <asm/hw_breakpoint.h>
@@ -235,22 +236,49 @@ static bool futex_woken(struct futex_vector *queued, unsigned int count)
 }
 
 /*
+ * Whether the SIGKILL that waits for the current task ends its group. One that does not is taken off, and
+ * `kept` says so.
+ */
+static bool group_is_over(bool *kept)
+{
+	bool over;
+
+	spin_lock_irq(&current->sighand->siglock);
+	over = hosted_group_is_over();
+	if (!over) {
+		sigdelset(&current->pending.signal, SIGKILL);
+		*kept = true;
+	}
+	spin_unlock_irq(&current->sighand->siglock);
+	return over;
+}
+
+/*
  * The host let the thread go (HOSTED_LEFT_AWAY): the task waits, holding no processor, until
  * the thread asks for something, and the loop runs it again then. When the kernel wants the
  * thread first (a signal, or work for its way back to its code), the host takes it back, and it
  * asks; the task waits for that without heeding signals, which it has seen already. `wanted` is
  * the work it takes the thread back for, and `queued` the `count` futexes a wake of which it takes
  * the thread back for too.
+ *
+ * A thread may not heed that it is wanted. A kill is heeded all the same: the task waits for the host to
+ * stop the process then (kernel/ending.c), and returns with hosted_group_is_over(). The SIGKILL that
+ * the group's own exec or dump sends its threads is none: the thread is waited for, since the new program
+ * has the old one's memory gone and the dump has its registers. It is taken off meanwhile, so that one
+ * from outside is told from it.
  */
 static void guest_away(struct thread_struct *thread, unsigned long wanted,
 		       struct futex_vector *queued, unsigned int count)
 {
-	bool taken = false;
+	bool taken = false, over = false, kept = false;
 
 	for (;;) {
 		unsigned long waited;
 
-		set_current_state(taken ? TASK_IDLE : TASK_INTERRUPTIBLE);
+		if (over)
+			set_current_state(TASK_IDLE);
+		else
+			set_current_state(taken ? TASK_KILLABLE | TASK_NOLOAD : TASK_INTERRUPTIBLE);
 		/* The host holds the task while it keeps it, for the interrupt that wakes it. */
 		get_task_struct(current);
 		waited = hosted_host->guest_wait(thread->guest, (unsigned long)current);
@@ -258,7 +286,15 @@ static void guest_away(struct thread_struct *thread, unsigned long wanted,
 			put_task_struct(current);
 		if (waited == HOSTED_WAIT_ASKED)
 			break;
-		if (!taken && ((read_thread_flags() & wanted) || futex_woken(queued, count))) {
+		if (!over && __fatal_signal_pending(current)) {
+			__set_current_state(TASK_RUNNING);
+			over = group_is_over(&kept);
+			/* Somebody else lives in the process: it goes on, and only the thread is to end. */
+			if (over && !hosted_group_ends())
+				hosted_host->guest_take(thread->guest);
+			continue;
+		}
+		if (!over && !taken && ((read_thread_flags() & wanted) || futex_woken(queued, count))) {
 			__set_current_state(TASK_RUNNING);
 			hosted_host->guest_take(thread->guest);
 			taken = true;
@@ -267,6 +303,25 @@ static void guest_away(struct thread_struct *thread, unsigned long wanted,
 		schedule();
 	}
 	__set_current_state(TASK_RUNNING);
+	if (kept) {
+		spin_lock_irq(&current->sighand->siglock);
+		sigaddset(&current->pending.signal, SIGKILL);
+		set_thread_flag(TIF_SIGPENDING);
+		spin_unlock_irq(&current->sighand->siglock);
+	}
+}
+
+/* Whether the wait for the thread ended because the task's group did: the thread is asked nothing more. */
+static bool ended_away(void)
+{
+	bool over = false;
+
+	if (fatal_signal_pending(current)) {
+		spin_lock_irq(&current->sighand->siglock);
+		over = hosted_group_is_over();
+		spin_unlock_irq(&current->sighand->siglock);
+	}
+	return over;
 }
 
 #define AWAY_SIGNALS	(_TIF_SIGPENDING | _TIF_NOTIFY_SIGNAL)
@@ -333,6 +388,8 @@ static bool thread_begins(struct thread_struct *thread)
 		if (left.reason != HOSTED_LEFT_AWAY)
 			return left.reason == HOSTED_LEFT_INTERRUPT;
 		guest_away(thread, AWAY_ALL, NULL, 0);
+		if (ended_away())
+			return false;
 	}
 }
 
@@ -385,7 +442,8 @@ void hosted_guest(void)
 		 */
 		if (!thread->guest) {
 			if (!open_thread(thread)) {
-				pr_err("hosted: the host cannot run a thread of this process\n");
+				if (!fatal_signal_pending(current))
+					pr_err("hosted: the host cannot run a thread of this process\n");
 				do_group_exit(SIGKILL);
 			}
 			hosted_devices_inherit();
@@ -472,6 +530,9 @@ run:
 			break;
 		case HOSTED_LEFT_AWAY:
 			guest_away(thread, AWAY_ALL, NULL, 0);
+			/* The signal ends the task, whatever its thread does. */
+			if (ended_away())
+				guest_signals(regs);
 			asked = true;
 			break;
 		case HOSTED_LEFT_BROKEN:

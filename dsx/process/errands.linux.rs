@@ -143,6 +143,8 @@ struct Waiting {
     orders: usize,
     /// The thread was told some whose answer nobody has read ([`Errands::leave`]).
     owed: bool,
+    /// The process is stopped, or about to be ([`Errands::end`]).
+    over: bool,
 }
 
 /// One such thread, from the side of the kernel's process.
@@ -229,6 +231,9 @@ impl Errands {
 
     /// Reads the answer that nobody waited for, if one is owed: the pages are the thread's until then.
     fn settle(&self, waiting: &mut Waiting) -> Result<()> {
+        if waiting.over {
+            return Err(ErrorKind::BrokenPipe.into());
+        }
         match std::mem::take(&mut waiting.owed) {
             true => self.answer().map(|_| ()),
             false => Ok(()),
@@ -385,6 +390,15 @@ impl Errands {
             self.wake(count, bell);
             waiting.owed = true;
         }
+    }
+
+    /// Has the thread make every call that waits, and none after them: every errand from here on fails
+    /// as those of a process that is gone do.
+    pub fn end(&self) {
+        let mut waiting = self.waiting();
+        // What fails now is not asked for again.
+        let _ = self.tell(&mut waiting);
+        waiting.over = true;
     }
 
     /// Whether the thread has done all it was told, or is gone. The next errand waits for no earlier

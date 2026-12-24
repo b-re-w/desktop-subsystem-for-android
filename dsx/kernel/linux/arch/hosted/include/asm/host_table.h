@@ -945,6 +945,13 @@ struct hosted_host {
 	 * 65536: 0 for each where the host puts its processors in no groups.
 	 */
 	unsigned int (*processor_group)(unsigned int processor);
+	/*
+	 * No task of the kernel's runs the code of address space `space` any more, and some wait for threads of
+	 * it that were let go (guest_wait): the host stops the process for good, and gives those tasks as if
+	 * their threads had asked once none of its code runs. The process's memory is there until space_close.
+	 * Only where threads are let go (HOSTED_LEFT_AWAY).
+	 */
+	void (*space_stop)(unsigned long space);
 };
 
 #endif

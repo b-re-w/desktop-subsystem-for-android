@@ -24,6 +24,7 @@
 #include <linux/uaccess.h>
 
 #include <asm/elf.h>
+#include <asm/ending.h>
 #include <asm/host.h>
 #include <asm/host_pages.h>
 #include <asm/mmu_context.h>
@@ -276,7 +277,10 @@ bool hosted_host_thread_pages(bool *begins)
  */
 void hosted_deactivate_mm(struct task_struct *task, struct mm_struct *mm)
 {
-	if (!task->thread.host_pages || !mm)
+	if (!mm)
+		return;
+	hosted_lives_no_more(task, mm);
+	if (!task->thread.host_pages)
 		return;
 	/* Whether the host process can go on with another program depends on who still leaves. */
 	if (!(task->flags & PF_EXITING))

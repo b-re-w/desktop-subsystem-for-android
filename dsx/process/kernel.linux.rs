@@ -39,7 +39,7 @@ use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{fence, AtomicBool, Ordering};
+use std::sync::atomic::{fence, AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError, Weak};
 
 /// The descriptors the host process starts with, past its input, output and error.
@@ -171,9 +171,19 @@ pub struct Guest {
     channels: Arc<Mutex<Vec<Weak<Channel>>>>,
     /// The kernel lets go of the process: its end is no news.
     let_go: Arc<AtomicBool>,
+    /// Whether it runs: [`RUNS`], [`STOPS`] or [`STANDS`].
+    stands: Arc<AtomicU8>,
+    asked: Asked,
     _bell: Hearing,
     _end: Hearing,
 }
+
+/// The process runs.
+const RUNS: u8 = 0;
+/// It was told to stop for good: it is asked for nothing any more, and its threads may still run.
+const STOPS: u8 = 1;
+/// It has stopped: none of its threads runs.
+const STANDS: u8 = 2;
 
 /// The host threads of the guest's threads.
 #[derive(Default)]
@@ -194,6 +204,9 @@ struct Held {
     taking: Vec<Leaving>,
     /// Where threads had their pages that are the kernel's again, and it has not heard so yet.
     free: Vec<u64>,
+    /// Nothing is asked of the process any more ([`STOPS`]): no change of its memory is taken from the
+    /// queue, so none is done in part.
+    over: bool,
 }
 
 /// A guest thread that was told to end, with its channel and where its pages of the host's are.
@@ -393,6 +406,7 @@ impl Guest {
             layout,
             filter,
         } = begin;
+        crate::stops::listen()?;
         let places = Channels::new()?;
         let channel = Arc::new(places.channel(Channel::SPIN)?);
         let own_from = own_descriptors()?;
@@ -495,6 +509,7 @@ impl Guest {
                 changes: Changes::new(pool.clone(), queue_at, queue_pages),
                 taking: Vec::new(),
                 free: Vec::new(),
+                over: false,
             }),
             leaving: Mutex::default(),
             rang: AtomicBool::new(false),
@@ -512,6 +527,7 @@ impl Guest {
         })?;
         let let_go = Arc::new(AtomicBool::new(false));
         let (ended, watched, expected) = (child.clone(), channels.clone(), let_go.clone());
+        let asks = asked.clone();
         let end = hear(process, move |_| {
             // A process that ends by itself takes the guest's with it, and the guest's kernel can
             // only say that it was killed: how the host's ended is said here, and what it said last.
@@ -554,6 +570,8 @@ impl Guest {
             started: Mutex::default(),
             channels,
             let_go,
+            stands: Arc::new(AtomicU8::new(RUNS)),
+            asked: asks,
             _bell: bell,
             _end: end,
         })
@@ -673,6 +691,9 @@ impl Guest {
     }
 
     fn apply(&self, held: &mut Held) -> bool {
+        if held.over {
+            return false;
+        }
         let Held { space, changes, .. } = held;
         match changes.apply(|taken| space.apply(taken)) {
             Ok(()) => true,
@@ -728,6 +749,37 @@ impl Guest {
         }
     }
 
+    /// Has the process stop for good, once it did what was asked of it. Its memory stays, to be read and
+    /// written from outside, until it is let go of. This does not wait until it stands.
+    fn halt(&self) {
+        let mut held = self.memory.hold();
+        if held.over {
+            return;
+        }
+        self.apply(&mut held);
+        held.over = true;
+        self.memory.mapper.end();
+        self.leader.end();
+        self.stands.store(STOPS, Ordering::Release);
+        drop(held);
+        let mut child = locked(&self.child);
+        // The number is another process's once somebody waited for this one's end, which is news of its
+        // own.
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        let (stands, asked) = (self.stands.clone(), self.asked.clone());
+        crate::stops::stop(
+            self.pid,
+            Box::new(move || {
+                stands.store(STANDS, Ordering::Release);
+                if let Some(asked) = asked.get() {
+                    asked();
+                }
+            }),
+        );
+    }
+
     /// Waits for the process to end and returns how it ended.
     pub fn wait(&self) -> Result<std::process::ExitStatus> {
         locked(&self.child).wait()
@@ -738,6 +790,7 @@ impl Drop for Guest {
     fn drop(&mut self) {
         // The kernel lets go of the process: it ends here, whatever its threads are doing.
         self.let_go.store(true, Ordering::Release);
+        crate::stops::forget(self.pid);
         let mut child = locked(&self.child);
         let _ = child.kill();
         let _ = child.wait();
@@ -817,6 +870,18 @@ impl crate::guests::Process for Guest {
 
     fn end(&self) {
         super::end(&self.child)
+    }
+
+    fn halt(&self) {
+        Guest::halt(self)
+    }
+
+    fn halted(&self) -> bool {
+        self.stands.load(Ordering::Acquire) != RUNS
+    }
+
+    fn stands(&self) -> bool {
+        self.stands.load(Ordering::Acquire) == STANDS
     }
 
     fn stop(&self, place: u32) {

@@ -238,6 +238,11 @@ impl Mapper {
         Ok(id as libc::pid_t)
     }
 
+    /// The thread does what it was asked and is asked for nothing more ([`Errands::end`]).
+    pub(crate) fn end(&self) {
+        self.errands().end();
+    }
+
     /// Whether everything asked of the thread is done, or the process is gone.
     pub(crate) fn idle(&self) -> bool {
         self.errands().idle()
@@ -417,6 +422,13 @@ struct Table {
 }
 
 impl Leader {
+    /// As [`Mapper::end`].
+    pub(crate) fn end(&self) {
+        // Whoever has the table is not done with it yet.
+        let _table = locked(&self.table);
+        self.hand.errands.end();
+    }
+
     /// The first number that no guest's descriptor has: those lent begin there.
     fn guests_end(&self) -> u64 {
         self.own_from - LENT
