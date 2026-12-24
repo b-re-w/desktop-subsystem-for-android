@@ -21,6 +21,7 @@ mod whp;
 
 use crate::aarch64::{self, Arm64, Left, Reg};
 use crate::partition::{self, Error, Ran};
+use crate::steps::Steps;
 use crate::SyscallTrap;
 use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
@@ -61,6 +62,8 @@ const ZCR_LONGEST: u64 = 0xF;
 /// A partition of the Windows Hypervisor Platform.
 pub struct Vm {
     handle: WHV_PARTITION_HANDLE,
+    /// What making it took, in a build that says where the time goes.
+    steps: Steps,
 }
 
 // SAFETY: the handle is the platform's, which any thread may use.
@@ -304,12 +307,21 @@ impl Vm {
         let mut handle: WHV_PARTITION_HANDLE = 0;
         // SAFETY: the calls take the handle and plain values that live across each call.
         unsafe {
-            check("WHvCreatePartition", WHvCreatePartition(&mut handle))?;
-            let made = Vm { handle };
-            made.property(WHvPartitionPropertyCodeProcessorCount, &MOST)?;
+            let steps = Steps::default();
+            steps.time("WHvCreatePartition", || {
+                check("WHvCreatePartition", WHvCreatePartition(&mut handle))
+            })?;
+            let made = Vm { handle, steps };
+            made.steps.time("processor count", || {
+                made.property(WHvPartitionPropertyCodeProcessorCount, &MOST)
+            })?;
             // Each `hvc` of the vectors leaves the partition for the host.
-            made.property(WHvPartitionPropertyCodeExtendedVmExits, &HYPERCALL_EXIT)?;
-            check("WHvSetupPartition", WHvSetupPartition(handle))?;
+            made.steps.time("exits", || {
+                made.property(WHvPartitionPropertyCodeExtendedVmExits, &HYPERCALL_EXIT)
+            })?;
+            made.steps.time("WHvSetupPartition", || {
+                check("WHvSetupPartition", WHvSetupPartition(handle))
+            })?;
             Ok(made)
         }
     }
@@ -518,14 +530,17 @@ impl Vm {
     fn run_once(&self, index: u32) -> Result<Run, Error> {
         let mut context = ExitContext::default();
         // SAFETY: the buffer is the exit context the call fills, of the size given.
-        check("WHvRunVirtualProcessor", unsafe {
-            WHvRunVirtualProcessor(
-                self.handle,
-                index,
-                (&raw mut context).cast::<c_void>(),
-                size_of::<ExitContext>() as u32,
-            )
+        self.steps.time("the first run, until the code left", || {
+            check("WHvRunVirtualProcessor", unsafe {
+                WHvRunVirtualProcessor(
+                    self.handle,
+                    index,
+                    (&raw mut context).cast::<c_void>(),
+                    size_of::<ExitContext>() as u32,
+                )
+            })
         })?;
+        self.steps.say();
         // SAFETY: each arm reads the member of the union its exit reason fills.
         Ok(unsafe {
             match context.exit_reason {
@@ -612,8 +627,12 @@ unsafe impl partition::Hypervisor for Vm {
     }
 
     fn new(_trap: SyscallTrap) -> Result<Self, Error> {
-        shape()?;
-        Vm::create()
+        // What the platform gives is asked of a partition of its own, once in each process.
+        let steps = Steps::default();
+        steps.time("asking another partition what there is", shape)?;
+        let mut made = Vm::create()?;
+        made.steps.after(steps);
+        Ok(made)
     }
 
     unsafe fn map(&self, at: u64, memory: *mut u8, len: u64, write: bool) -> Result<(), Error> {
@@ -623,8 +642,10 @@ unsafe impl partition::Hypervisor for Vm {
             flags |= WHvMapGpaRangeFlagWrite;
         }
         // SAFETY: the caller keeps the memory valid until it is detached.
-        check("WHvMapGpaRange", unsafe {
-            WHvMapGpaRange(self.handle, memory as *const c_void, at, len, flags)
+        self.steps.time("WHvMapGpaRange", || {
+            check("WHvMapGpaRange", unsafe {
+                WHvMapGpaRange(self.handle, memory as *const c_void, at, len, flags)
+            })
         })
     }
 
@@ -638,12 +659,14 @@ unsafe impl partition::Hypervisor for Vm {
     fn make(&self, index: u32) -> Result<(), Error> {
         let shape = shape()?;
         // SAFETY: the call takes plain values.
-        check("WHvCreateVirtualProcessor", unsafe {
-            WHvCreateVirtualProcessor(self.handle, index, 0)
+        self.steps.time("WHvCreateVirtualProcessor", || {
+            check("WHvCreateVirtualProcessor", unsafe {
+                WHvCreateVirtualProcessor(self.handle, index, 0)
+            })
         })?;
-        self.ready(index, shape)?;
+        (self.steps).time("its first registers", || self.ready(index, shape))?;
         if index == 0 {
-            self.set_counter()?;
+            (self.steps).time("time stamp", || self.set_counter())?;
         }
         Ok(())
     }
@@ -757,7 +780,7 @@ unsafe impl partition::Hypervisor for Vm {
                 }
             }
         }
-        self.set_words(index, &words)
+        (self.steps).time("registers", || self.set_words(index, &words))
     }
 
     fn area(&self, index: u32) -> Result<Vec<u8>, Error> {
