@@ -836,7 +836,7 @@ pub struct SharedFoldersWanted {
 }
 /// What became of each folder last wanted, on a connection that serves them
 /// (ServeSharedFolders). A folder the user does not have is left out.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct SharedFolderStates {
     #[prost(message, repeated, tag = "1")]
     pub folders: ::prost::alloc::vec::Vec<SharedFolderState>,
