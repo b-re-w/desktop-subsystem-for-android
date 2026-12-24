@@ -688,7 +688,8 @@ impl Folders {
     }
 
     /// Makes an open file `size` bytes long. A [`DIRECT`] one has holes where it grew, which stay
-    /// around what is written there: nobody else writes there before this returns.
+    /// around what is written there, and the disk has the room of what was cut off when this returns:
+    /// nobody else makes the file longer before that.
     pub fn resize(&self, open: u64, size: u64) -> Result<(), Errno> {
         let open = self.known(open)?;
         let file = open.file()?;
@@ -700,6 +701,9 @@ impl Folders {
         let Some(before) = before else {
             return Ok(());
         };
+        if size < before.len() {
+            host::cut(file, size);
+        }
         if size == 0 {
             host::emptied(file, &open.holes, &before);
         }

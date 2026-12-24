@@ -285,6 +285,9 @@ pub(super) fn skip(file: &File, _: &AtomicBool, from: u64, at: u64, length: u64)
     keep_holes(file, from)
 }
 
+/// The disk has the room of what was cut off already.
+pub(super) fn cut(_file: &File, _size: u64) {}
+
 pub(super) fn emptied(_file: &File, _holes: &AtomicBool, _before: &Metadata) {}
 
 /// Whether there was no room on the disk, or none left for the user.

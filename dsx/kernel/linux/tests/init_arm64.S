@@ -209,6 +209,9 @@
  * room, and is told so at once of room it asks for beyond that, while what the file has already is
  * written again. Before that, a checkpoint takes all the room there is: a change that has to keep what
  * was there is refused, nothing waits, and /data goes back to what it was.
+ * With the word "ended" or "left" the host ends the kernel once it said that a file was synced. It does
+ * nothing more then, however late that is: what it had done by then would be on the disk of the next
+ * kernel, such as a file with fs-verity, which cannot be emptied. With "left" it removes files first.
  *
  * Then it checks that the kernel's own code takes interrupts: 40. two threads on two processors
  * each have the kernel make the other pass a barrier, again and again, at the same time, so that
@@ -3927,6 +3930,15 @@ probed_fault_after:
 	mov	w19, #175
 	cmp	x0, #2
 	b.ne	failed
+	/*
+	 * The probe goes with its file. A process that inherits one has the kernel read the name of the
+	 * probed file again as it forks, at the address where this program has it: a later program of
+	 * another file has something else there, and its fork fails with what that leads to.
+	 */
+	ldr_at	w0, return_file
+	mov	x8, #57			/* close */
+	svc	#0
+	cbnz	x0, failed
 2:
 	/*
 	 * 34. The kernel's clock may see which code ran only when it ticks, so the program's own code
@@ -6926,7 +6938,20 @@ checks_38:
 3:	mov	x0, #1
 	DATA_STEP
 	call_kernel write
-	mov	x0, x22
+	/* The host ends the kernel here: nothing is done that the next one would find half done. */
+	ldrb_at	w9, given_word
+	cmp	w9, #'e'
+	b.eq	7f
+	cmp	w9, #'l'
+	b.ne	8f
+7:	mov	x0, #0
+	mov	x1, #0
+	mov	x2, #0
+	mov	x3, #0
+	mov	x4, #0
+	call_kernel ppoll
+	b	7b
+8:	mov	x0, x22
 	DATA_STEP
 	call_kernel close
 
