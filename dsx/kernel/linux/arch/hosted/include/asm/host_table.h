@@ -48,7 +48,9 @@ struct hosted_host {
 	 * An address space of guest processes, as the host holds it. space_open gives a new,
 	 * empty one, or 0 when the host has no room for it; space_close ends one. The kernel
 	 * gives each space `queue_pages` zeroed pages of its physical memory from byte
-	 * `queue_at`, which are the host's to use while the space lives. space_map
+	 * `queue_at`, which are the host's to use while the space lives. space_close returns 1 when
+	 * they are the kernel's again, and 0 when the process that has them has yet to end: it may
+	 * read and write them until then, and queues_free names them once it did. space_map
 	 * puts `pages` pages of the kernel's physical memory from byte `at` at the address
 	 * `guest`, in place of whatever was there, for the process to use as `access` says
 	 * (HOSTED_ACCESS_*). space_unmap leaves nothing at `guest` for `pages` pages.
@@ -57,7 +59,7 @@ struct hosted_host {
 	 * bytes are in the process's own memory (page_owners) are brought first.
 	 */
 	unsigned long (*space_open)(unsigned long queue_at, unsigned long queue_pages);
-	void (*space_close)(unsigned long space, unsigned long shared);
+	unsigned long (*space_close)(unsigned long space, unsigned long shared);
 	void (*space_map)(unsigned long space, unsigned long guest, unsigned long pages, unsigned long at, unsigned int access);
 	void (*space_unmap)(unsigned long space, unsigned long guest, unsigned long pages);
 	/*
@@ -1049,6 +1051,13 @@ struct hosted_host {
 	 * longer then.
 	 */
 	long (*file_skip)(unsigned long open, unsigned long from, unsigned long at, unsigned long length);
+	/*
+	 * The queues of spaces that space_close returned 0 for whose processes are gone since the kernel last
+	 * called, by the byte of its memory each begins at (`queue_at` of space_open), as many as `capacity`
+	 * at `queues`. How many; those left over come with the next call. The host sets HOSTED_IRQ_QUEUE in
+	 * the first processor's word when there are any.
+	 */
+	unsigned long (*queues_free)(unsigned long *queues, unsigned long capacity);
 };
 
 #endif

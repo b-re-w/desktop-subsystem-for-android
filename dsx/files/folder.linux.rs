@@ -149,6 +149,9 @@ pub(super) fn skip(_: &File, _: &AtomicBool, _from: u64, _at: u64, _length: u64)
     Ok(())
 }
 
+/// The disk has the room of what was cut off already.
+pub(super) fn cut(_file: &File, _size: u64) {}
+
 pub(super) fn emptied(_file: &File, _holes: &AtomicBool, _before: &Metadata) {}
 
 pub(super) fn fill(file: &File, at: u64, length: u64) -> Result<()> {

@@ -1346,7 +1346,7 @@ impl Spaces for OneCall {
         self.spaces.open(queue_at, queue_pages)
     }
     fn interrupt(&self, _processor: usize) {}
-    fn close(&self, space: u64, shared: bool) {
+    fn close(&self, space: u64, shared: bool) -> bool {
         self.spaces.close(space, shared)
     }
     fn map(&self, space: u64, guest: u64, pages: u64, at: u64, access: Access) {

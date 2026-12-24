@@ -4,7 +4,8 @@
  *
  * The last user of an address space lets go of it and goes on, and does not end the host's process
  * itself: that is what the next task would wait for in the switch from a process that ended. The
- * host is asked to end it all the same, once, and has the pages of its queue until then.
+ * host is asked to end it all the same, once, and has the pages of its queue until it says that the
+ * process is gone, which may be long after it was asked: the process reads and writes them until then.
  *
  * Whoever the host refuses memory meanwhile may ask for the end itself, and hears that memory is on
  * its way until the host was asked. Else another program would end for it.
@@ -27,20 +28,59 @@ static DECLARE_COMPLETION(ended);
 static unsigned long watched, queue;
 static struct task_struct *by;
 static bool queue_there;
+/* The process of the space that is watched is gone, and the kernel has not heard of it yet. */
+static bool gone;
 static atomic_t times = ATOMIC_INIT(0);
 
-static void watch_close(unsigned long space, unsigned long shared)
+static unsigned long watch_queues(unsigned long *queues, unsigned long capacity)
+{
+	if (!xchg(&gone, false))
+		return real->queues_free(queues, capacity);
+	queues[0] = __pa(queue);
+	return 1;
+}
+
+/* No process ever had the space that is watched. It is one whose process takes its time to end. */
+static unsigned long watch_close(unsigned long space, unsigned long shared)
 {
 	bool ours = space == READ_ONCE(watched);
+	unsigned long free;
 
 	if (ours) {
 		by = current;
 		queue_there = page_count(virt_to_page((void *)queue)) > 0;
+		/* The test's own hold: nobody else gets the page once the kernel let go of it. */
+		if (queue_there && !atomic_read(&times))
+			get_page(virt_to_page((void *)queue));
 		atomic_inc(&times);
 	}
-	real->space_close(space, shared);
-	if (ours)
-		complete(&ended);
+	free = real->space_close(space, shared);
+	if (!ours)
+		return free;
+	complete(&ended);
+	return 0;
+}
+
+/* The kernel has the queue until it hears that the process is gone, and lets go of it then. */
+static const char *__init end_queue(void)
+{
+	struct page *page = virt_to_page((void *)queue);
+	unsigned long until = jiffies + 60 * HZ;
+	const char *wrong = NULL;
+
+	/* Whoever asked the host is done with what it does after. */
+	while (hosted_spaces_ending() && time_before(jiffies, until))
+		schedule_timeout_uninterruptible(1);
+	if (hosted_spaces_ending())
+		wrong = "whoever asked the host to end it never came back";
+	else if (page_count(page) != 2)
+		wrong = "the pages of its queue were free while its process was still there";
+	WRITE_ONCE(gone, true);
+	hosted_queue_interrupt();
+	if (!wrong && page_count(page) != 1)
+		wrong = "the pages of its queue were not free once its process was gone";
+	put_page(page);
+	return wrong;
 }
 
 /* With `asks`, the caller is refused memory as well. */
@@ -72,7 +112,7 @@ static const char *__init end_one(bool asks)
 		return "the pages of its queue were free before the host let go of them";
 	if (atomic_read(&times) != 1)
 		return "the host was asked to end it more than once";
-	return NULL;
+	return end_queue();
 }
 
 static int __init end_test(void)
@@ -82,6 +122,7 @@ static int __init end_test(void)
 	real = hosted_host;
 	watching = *real;
 	watching.space_close = watch_close;
+	watching.queues_free = watch_queues;
 	WRITE_ONCE(hosted_host, &watching);
 	wrong = end_one(false);
 	if (!wrong)

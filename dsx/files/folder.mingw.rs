@@ -192,26 +192,41 @@ pub(super) fn reserve(file: &File, at: u64, length: u64) -> Result<()> {
     }
     // Less room than the file has would cut it.
     if end > now.AllocationSize {
-        let room = FILE_ALLOCATION_INFO {
-            AllocationSize: end,
-        };
-        // SAFETY: an open handle and a structure of the size given.
-        let done = unsafe {
-            SetFileInformationByHandle(
-                file.as_raw_handle(),
-                FileAllocationInfo,
-                (&raw const room).cast(),
-                size_of::<FILE_ALLOCATION_INFO>() as u32,
-            )
-        };
-        if done == 0 {
-            return Err(Error::last_os_error());
-        }
+        allocate(file, end)?;
     }
     if end > now.EndOfFile {
         file.set_len(end as u64)?;
     }
     Ok(())
+}
+
+/// Gives the file room for `size` bytes and no more, which also cuts one that is longer.
+fn allocate(file: &File, size: i64) -> Result<()> {
+    let room = FILE_ALLOCATION_INFO {
+        AllocationSize: size,
+    };
+    // SAFETY: an open handle and a structure of the size given.
+    let done = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileAllocationInfo,
+            (&raw const room).cast(),
+            size_of::<FILE_ALLOCATION_INFO>() as u32,
+        )
+    };
+    if done == 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// NTFS lets a file that is cut keep all the room it had for as long as anyone has it open, so
+/// that room is taken from it here. The file is as long as asked either way: when the host refuses
+/// this, the room comes back as the file is closed.
+pub(super) fn cut(file: &File, size: u64) {
+    if let Ok(size) = i64::try_from(size) {
+        let _ = allocate(file, size);
+    }
 }
 
 /// A file that may have holes has one there, and one stays on either side of what is written in it.

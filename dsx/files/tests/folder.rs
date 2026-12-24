@@ -660,6 +660,61 @@ fn nfr9_only_a_file_with_something_left_out_is_one_with_holes() {
     assert!(on_disk(&path) <= 128 << 10);
 }
 
+/// The room on the disk that is the file's, also after its end.
+#[cfg(windows)]
+fn room_of(path: &Path) -> u64 {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileStandardInfo, GetFileInformationByHandleEx, FILE_STANDARD_INFO,
+    };
+    let file = std::fs::File::open(path).unwrap();
+    let mut about = FILE_STANDARD_INFO::default();
+    // SAFETY: an open handle and a structure of the size given, which the call fills.
+    let known = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileStandardInfo,
+            (&raw mut about).cast(),
+            size_of::<FILE_STANDARD_INFO>() as u32,
+        )
+    };
+    assert_ne!(known, 0, "{}", std::io::Error::last_os_error());
+    about.AllocationSize as u64
+}
+
+#[cfg(not(windows))]
+fn room_of(path: &Path) -> u64 {
+    on_disk(path)
+}
+
+/// A program may keep a file open that it cut, and another write into the room meanwhile.
+#[test]
+fn nfr9_the_room_of_what_is_cut_off_comes_back_while_the_file_is_open() {
+    const LONG: u64 = 4 << 20;
+    let scratch = Scratch::new("cut");
+    let folders = scratch.folders();
+    let (open, _) = folders
+        .open(0, b"/word.txt", READ | WRITE | DIRECT)
+        .unwrap();
+    let path = scratch.0.join("shared/word.txt");
+    // Nothing is left of it, a page, and more than a piece.
+    for size in [0, 4096, 100 << 10] {
+        folders.resize(open, 0).unwrap();
+        for at in (0..LONG).step_by(4096) {
+            assert_eq!(folders.write(open, at, &Page([7; 4096]).0), Ok(4096));
+        }
+        folders.sync(open).unwrap();
+        assert!(room_of(&path) >= LONG);
+        folders.resize(open, size).unwrap();
+        folders.sync(open).unwrap();
+        let room = room_of(&path);
+        assert!(room <= size + (64 << 10), "{room} bytes for {size}");
+        let left = std::fs::read(&path).unwrap();
+        assert_eq!(left.len() as u64, size);
+        assert!(left.iter().all(|&byte| byte == 7));
+    }
+}
+
 #[test]
 fn nfr9_what_small_clears_leave_of_a_piece_comes_back_once_the_whole_of_it_is_cleared() {
     const PAGE: u64 = 4096;

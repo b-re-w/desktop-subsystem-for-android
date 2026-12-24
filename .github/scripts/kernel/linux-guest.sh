@@ -235,7 +235,7 @@ full)
   cp --sparse=always "$out/data.img" "$full/full/data.img"
   beside=(--folder "full=$full/full")
   plain="hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=full/data.img hosted_disk_grows=data"
-  disks=$plain
+  disks="$plain ended"
   killed_after_sync "$shared" "${said}1.txt"
   if [ "$(stat -c %s "$full/full/data.img.spare")" -ne 16842752 ]; then
     echo "the kernel set no room aside on the host's volume" >&2
@@ -285,7 +285,7 @@ near)
     df --output=avail -B1 "$near" | tail -1 | tr -d ' '
   }
   plain="$disks hosted_disk_grows=data"
-  disks=$plain
+  disks="$plain ended"
   killed_after_sync "$shared" "${said}1.txt"
   fallocate -l $(($(free) - keeps - (32 << 20))) "$near/filler"
   echo "the volume has $(free) bytes free"
@@ -297,6 +297,8 @@ near)
     "init: what a file on the disk of /data let go of in small parts is the host's again" \
     "init: what a file of /data let go of in small parts is the host's again" \
     "init: what files of /data let go of before and after a cut is the host's again" \
+    "init: what a file of /data was cut off before it was synced counts for it no more" \
+    "init: what files of /data let go of was written again at once on a full volume" \
     "init: what /data was before a checkpoint is there after one on a full volume" \
     "init: a file took what the host's volume had for the guest, and was refused the rest" \
     "Attempted to kill init! exitcode=0x00000900"
