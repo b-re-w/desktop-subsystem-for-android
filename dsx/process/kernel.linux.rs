@@ -17,12 +17,13 @@
 //! rings when it asks, and its end are heard by the loop that carries the guest's connections
 //! ([`dsx_kernel::links::hear`]).
 
-use super::{ask_socket, Control};
+use super::{ask_socket, Controls};
 use crate::alarms::{self, Alarm};
 use crate::debug::{self, Ask, Words};
 use crate::layout::{Layout, NO_SEQUENCES, PAGE};
 use crate::priority::Level;
 use crate::Start;
+use dsx_kernel::apart::Done;
 use dsx_kernel::links::{hear, Hearing};
 use dsx_memory::{Peer, Pool, Room, FILE_NUMBERS};
 use dsx_syscall::channel::{Frame, Names, Socket, OWN_DESCRIPTOR};
@@ -210,12 +211,12 @@ pub struct Guest {
     pub channel: Arc<Channel>,
     pid: libc::pid_t,
     child: Arc<Mutex<Child>>,
-    peer: Peer,
+    peer: Arc<Peer>,
     /// Where the process keeps the pages of its own that are at no guest address.
     room: Room,
     /// Where the host's pages of the process are.
     host_at: u64,
-    control: Control,
+    control: Controls,
     trap_socket: OwnedFd,
     control_socket: OwnedFd,
     files_socket: OwnedFd,
@@ -381,10 +382,10 @@ impl Guest {
             channel,
             pid,
             child: child.clone(),
-            peer,
+            peer: Arc::new(peer),
             room: Room::new(start.own_at + layout.room, pool.len()),
             host_at: start.own_at,
-            control: Control::new(control, child),
+            control: Controls::new(control, child),
             trap_socket,
             control_socket,
             files_socket,
@@ -758,8 +759,16 @@ impl crate::guests::Process for Guest {
         (self.peer).fetch(ask_socket(channel, kind, &self.child)?)
     }
 
-    fn make_socket(&self, kind: Socket) -> Result<usize> {
-        self.control.make(kind, |socket| self.peer.fetch(socket))
+    fn make_socket(&self, kind: Socket, done: Done) {
+        // The process is let go of meanwhile when the kernel has no use for it.
+        let peer = self.peer.clone();
+        self.control.later(move |control| {
+            done(control.and_then(|it| it.make(kind, |socket| peer.fetch(socket))));
+        });
+    }
+
+    fn is_there(&self) -> bool {
+        self.control.is_there()
     }
 
     fn names(&self, datagrams: bool) -> Result<usize> {

@@ -49,6 +49,7 @@ mod moves;
 use self::moves::{Claim, Moves};
 use crate::priority::{Level, Speed};
 use crate::registers::{self, from_frame, to_frame};
+use dsx_kernel::apart::{Done, Later};
 use dsx_kernel::owners::{Owner, Owners};
 use dsx_kernel::spaces::{
     self, Left, Registers, Spaces, State, Told, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
@@ -382,10 +383,16 @@ pub trait Process: Send + Sync + 'static {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
-    /// Has the process make a socket on its control channel, whatever its threads do, and returns a
-    /// handle of the kernel's process to it ([`Spaces::sockets`]).
-    fn make_socket(&self, _kind: Socket) -> std::io::Result<usize> {
-        Err(std::io::ErrorKind::Unsupported.into())
+    /// Has the process make a socket on its control channel, whatever its threads do, and gives
+    /// `done` a handle of the kernel's process to it once it did ([`Spaces::sockets`]). This waits
+    /// for neither, and what waits does not keep the process.
+    fn make_socket(&self, _kind: Socket, done: Done) {
+        done(Err(std::io::ErrorKind::Unsupported.into()));
+    }
+
+    /// Whether the process may still be asked for something. `false` once it is known to be gone.
+    fn is_there(&self) -> bool {
+        true
     }
 
     /// Has the process answer names, and returns the kernel's end of the pipe they go over
@@ -2384,20 +2391,24 @@ impl<H: Host> Spaces for Guests<H> {
         known.guest.socket(&known.channel, kind)
     }
 
-    fn sockets(&self, thread: u64, datagrams: bool) -> std::io::Result<dsx_kernel::apart::Make> {
+    fn sockets(&self, thread: u64, datagrams: bool) -> std::io::Result<Later> {
         let gone = std::io::ErrorKind::NotFound;
         let space = self.held().threads.get(&thread).map(|(space, _)| *space);
         let space = space.and_then(|space| self.space(space)).ok_or(gone)?;
-        let guest = locked(&space).guest.clone().ok_or(gone)?;
+        let guest = locked(&space).guest.clone();
+        let guest = guest.filter(|it| it.is_there()).ok_or(gone)?;
         // What makes them outlives the process where another has the socket too.
         let guest = Arc::downgrade(&guest);
-        Ok(Arc::new(move |ipv6| {
+        Ok(Arc::new(move |ipv6, done| {
             let kind = Socket {
                 ipv6,
                 datagrams,
                 echoes: false,
             };
-            guest.upgrade().ok_or(gone)?.make_socket(kind)
+            match guest.upgrade() {
+                Some(guest) => guest.make_socket(kind, done),
+                None => done(Err(gone.into())),
+            }
         }))
     }
 

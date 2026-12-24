@@ -279,7 +279,7 @@ static int send_one(struct sock *sk, const struct hosted_address *to, const void
 	if (error)
 		return error;
 	for (;;) {
-		error = hosted_host->datagram_send(link, to, bytes, length);
+		error = hosted_host->datagram_send(current->thread.guest, link, to, bytes, length);
 		if (error != -EAGAIN)
 			return error;
 		error = hosted_link_wait(sk, link, timeo, HOSTED_LINK_SPACE | HOSTED_LINK_BROKEN, 0);
@@ -404,7 +404,7 @@ static int set_peer(struct sock *sk, const struct hosted_address *to)
 	int error = 0;
 
 	if (link_of(sk) && (to || beside(sk)->connected))
-		error = hosted_host->datagram_peer(link_of(sk), to);
+		error = hosted_host->datagram_peer(current->thread.guest, link_of(sk), to);
 	if (error && to)
 		return error;
 	/* This side's address was the host's for that one other side. */

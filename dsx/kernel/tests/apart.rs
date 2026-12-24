@@ -3,7 +3,7 @@
 //! `lan.rs` has addresses that come and go.
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
-use dsx_kernel::apart::Make;
+use dsx_kernel::apart::{Done, Make};
 use dsx_kernel::datagrams::{Wanted, AGAIN};
 use dsx_kernel::links::{Links, BYTES};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
@@ -40,8 +40,12 @@ fn socket(ipv6: bool, datagrams: bool) -> usize {
     socket as usize
 }
 
-fn make(datagrams: bool) -> Option<Make> {
-    Some(Arc::new(move |ipv6| Ok(socket(ipv6, datagrams))))
+fn make(datagrams: bool) -> Option<Make<'static>> {
+    let made = move |ipv6| Ok(socket(ipv6, datagrams));
+    Some(Make {
+        now: Box::new(made),
+        later: Arc::new(move |ipv6, done: Done| done(made(ipv6))),
+    })
 }
 
 fn every(ipv6: bool, port: u16) -> SocketAddr {

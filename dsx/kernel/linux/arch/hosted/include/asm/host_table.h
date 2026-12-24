@@ -354,10 +354,13 @@ struct hosted_host {
 	 * again with NULL. datagram_send sends one, to the peer when `to` is NULL; -EAGAIN while
 	 * the host takes none. datagram_receive takes the next and returns its length, or a negative
 	 * error number. Only a call that returned -EAGAIN has the interrupt tell of the next one.
+	 *
+	 * `thread` is the guest thread that calls, whose process may be asked for sockets of the host's
+	 * meanwhile, or 0.
 	 */
 	long (*datagram_open)(unsigned long thread, const struct hosted_address *at, unsigned long wanted);
-	long (*datagram_peer)(unsigned long link, const struct hosted_address *to);
-	long (*datagram_send)(unsigned long link, const struct hosted_address *to, const void *bytes, unsigned long length);
+	long (*datagram_peer)(unsigned long thread, unsigned long link, const struct hosted_address *to);
+	long (*datagram_send)(unsigned long thread, unsigned long link, const struct hosted_address *to, const void *bytes, unsigned long length);
 	long (*datagram_receive)(unsigned long link, void *to, unsigned long room, struct hosted_address *from);
 	/*
 	 * Connections that come in. socket_bind takes the address `at` of the host for a socket of
@@ -377,15 +380,16 @@ struct hosted_host {
 	/*
 	 * The addresses of the host, those it would rather reach the internet by first: as many as
 	 * there is `room` for in `to`. Returns how many there are. The host sets HOSTED_IRQ_NETWORK
-	 * in the first processor's word when there are others. It does not wait.
+	 * in the first processor's word when there are others. It waits for no guest process. The kernel
+	 * asks sockets_wanted then.
 	 */
 	unsigned long (*networks)(struct hosted_network *to, unsigned long room);
 	/*
 	 * The socket for datagrams hears what is sent to the group at the address `group`, on the
 	 * host's network of its `scope`, or not any more with `join` 0. 0, or a negative error
-	 * number.
+	 * number. `thread` is as for datagram_peer.
 	 */
-	long (*datagram_group)(unsigned long link, const struct hosted_address *group, unsigned long join);
+	long (*datagram_group)(unsigned long thread, unsigned long link, const struct hosted_address *group, unsigned long join);
 	/*
 	 * Names are answered by the host, which is asked by the process of the guest thread
 	 * `thread`, any one there is. Returns a number as link_open does, for a connection that is
@@ -1049,6 +1053,20 @@ struct hosted_host {
 	 * longer then.
 	 */
 	long (*file_skip)(unsigned long open, unsigned long from, unsigned long at, unsigned long length);
+	/*
+	 * The sockets of the guest's for which a process is to make another of the host's, as many as
+	 * `capacity` at `links`: the computer has a new address, and the socket has a socket of the host's
+	 * for each (socket_bind, datagram_open). How many; it is called again when that was all there is
+	 * room for. The host sets HOSTED_IRQ_NETWORK when there are any after the process that was asked
+	 * ended.
+	 */
+	unsigned long (*sockets_wanted)(unsigned long *links, unsigned long capacity);
+	/*
+	 * The process of the guest thread `thread`, any one there is, makes what the socket `link` wants:
+	 * a program there has it open. This does not wait for it. 0, or -ESRCH when the process is gone and
+	 * another is to be found.
+	 */
+	long (*socket_adopt)(unsigned long thread, unsigned long link);
 };
 
 #endif

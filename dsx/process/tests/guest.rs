@@ -618,7 +618,10 @@ fn fr28_a_guest_process_makes_sockets_while_its_threads_do_something_else() {
             datagrams,
             echoes: false,
         };
-        let socket = guest.make_socket(kind).unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        let done = move |made| tell.send(made).unwrap();
+        guest.make_socket(kind, Box::new(done));
+        let socket = told.recv().unwrap().unwrap();
         // SAFETY: the handle is this process's own, and closed with what has it.
         let socket = unsafe { std::net::UdpSocket::from_raw_socket(socket as RawSocket) };
         if datagrams {

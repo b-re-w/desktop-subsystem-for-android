@@ -6,7 +6,7 @@
 //! administrator, so CI runs this test with sudo and a user's run of the tests leaves it.
 #![cfg(target_os = "linux")]
 
-use dsx_kernel::apart::Make;
+use dsx_kernel::apart::{Done, Make};
 use dsx_kernel::datagrams::{Wanted, AGAIN as NO_DATAGRAM};
 use dsx_kernel::guard::{Guard, Own};
 use dsx_kernel::links::{Group, Links, Setting, BROKEN, BYTES, ENDED, SPACE};
@@ -217,7 +217,28 @@ impl Guest {
     /// An app at a port that a program of the computer has at localhost: the app has it at each of
     /// the computer's addresses, also at one that comes later, and hears what goes to everybody.
     fn is_beside_a_program_at_localhost(&self) {
-        let make = |kind| -> Option<Make> { Some(Arc::new(move |_| Ok(socket(kind)))) };
+        let make = |kind| -> Option<Make<'static>> {
+            let made = move |_: bool| Ok(socket(kind));
+            Some(Make {
+                now: Box::new(made),
+                later: Arc::new(move |ipv6, done: Done| done(made(ipv6))),
+            })
+        };
+        // As the kernel does when it hears that the networks changed.
+        let changed = || {
+            self.links.networks_changed();
+            let mut numbers = [0; 4];
+            let count = self.links.wanted(&mut numbers);
+            for &number in &numbers[..count] {
+                let kind = |datagrams| match datagrams {
+                    true => libc::SOCK_DGRAM,
+                    false => libc::SOCK_STREAM,
+                };
+                (self.links)
+                    .adopt(number, |it| Ok(make(kind(it)).unwrap().later))
+                    .unwrap();
+            }
+        };
         let taken = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let udp = taken.local_addr().unwrap().port();
         let every = SocketAddr::from((Ipv4Addr::UNSPECIFIED, udp));
@@ -259,8 +280,7 @@ impl Guest {
         while comes(SECOND).is_none() {
             told.recv_timeout(SOON)
                 .expect("the guest is not at the new address");
-            // As the kernel does then.
-            self.links.networks_changed();
+            changed();
         }
         comes(COMPUTER).expect("the first address stays");
 
@@ -290,8 +310,7 @@ impl Guest {
         while comes(SECOND).is_none() {
             told.recv_timeout(SOON)
                 .expect("the guest is not at the address again");
-            // As the kernel does then.
-            self.links.networks_changed();
+            changed();
         }
         self.links.close(link);
         self.links.close(place);

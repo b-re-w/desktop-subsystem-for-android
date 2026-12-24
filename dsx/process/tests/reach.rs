@@ -163,7 +163,7 @@ fn fr28_a_port_the_host_has_at_localhost_is_the_containers_at_the_computers_addr
 /// What that test does inside: the guest's sockets for every address, at the port of the host's
 /// programs.
 fn beside() {
-    use dsx_kernel::apart::Make;
+    use dsx_kernel::apart::{Done, Make};
     use dsx_kernel::datagrams::{Wanted, AGAIN};
     use dsx_kernel::links::{Links, BYTES};
     use std::sync::mpsc::channel;
@@ -187,8 +187,13 @@ fn beside() {
         assert_ne!(made, winsock::INVALID_SOCKET);
         made
     }
-    let make =
-        |datagrams| -> Option<Make> { Some(Arc::new(move |ipv6| Ok(socket(ipv6, datagrams)))) };
+    let make = |datagrams| -> Option<Make<'static>> {
+        let made = move |ipv6| Ok(socket(ipv6, datagrams));
+        Some(Make {
+            now: Box::new(made),
+            later: Arc::new(move |ipv6, done: Done| done(made(ipv6))),
+        })
+    };
 
     // It has this process ready for sockets.
     let sender = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
@@ -223,7 +228,7 @@ fn beside() {
     let place = links
         .bind_with(socket(false, false), every, false, || make(false))
         .unwrap();
-    assert!(links.is_apart(place, || make(false)));
+    assert!(links.is_apart(place, || Some(make(false)?.later)));
     links.listen(place, None, 8).unwrap();
     println!("ports {port} {port}");
     std::io::stdout().flush().unwrap();

@@ -6,9 +6,11 @@
 //! by the guest's kernel itself, straight from the host, when it has been told that there is
 //! something: nothing is kept here.
 
-use crate::apart::{self, locked, Asked, At, Follower, How, Make, Need, Parts, IN_USE, NO_SOCKET};
+use crate::apart::{
+    self, locked, Asked, Asks, At, Follower, How, Later, Need, Now, Owned, Parts, Several, IN_USE,
+};
 use crate::guard::{Guard, Peers};
-use crate::links::{sockets, Setting, Shared, BROKEN, ENDED, MADE, SPACE};
+use crate::links::{Setting, Shared, BROKEN, ENDED, MADE, SPACE};
 use crate::networks::Network;
 use std::collections::{BTreeMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
@@ -330,17 +332,64 @@ struct About {
 /// One socket of the guest's for every address, with one of the host's for each ([`crate::apart`]).
 struct Apart {
     this: Weak<Self>,
-    number: u64,
-    links: Weak<Shared>,
-    at: SocketAddr,
+    asks: Asks,
     wanted: Wanted,
     guard: Option<Guard>,
-    make: Make,
-    /// Held while sockets are made. Neither `about` nor `order` is held when somebody waits for it.
+    /// Nobody waits for a process with that held, and neither `about` nor `order` is held when
+    /// somebody waits for it.
     parts: Mutex<Parts<Arc<Place>>>,
     about: Mutex<About>,
     /// The sockets at which something may have come, in the order in which the host said so.
     order: Mutex<VecDeque<Arc<Place>>>,
+}
+
+impl Several for Apart {
+    fn this(&self) -> Weak<Self> {
+        self.this.clone()
+    }
+
+    fn asks(&self) -> &Asks {
+        &self.asks
+    }
+
+    fn missing(&self, networks: &[Network]) -> Vec<At> {
+        let mut parts = locked(&self.parts);
+        if self.is_not_for_all() {
+            return Vec::new();
+        }
+        parts.keep(|_, place| !place.state().over, |_| {});
+        let missing = parts.missing(self.addresses(networks), |place| place.end());
+        self.hear(&parts);
+        missing
+    }
+
+    fn have(&self, at: &At, socket: Owned, again: &mut Vec<At>, tell: bool) -> Result<bool, i32> {
+        let mut parts = locked(&self.parts);
+        if self.is_not_for_all() || parts.has(at) {
+            return Ok(false);
+        }
+        if at.need != Need::Hears {
+            // A host may refuse an address while a socket has all of them, also one of the guest's
+            // that only hears there. That one comes last again.
+            let all = |at: &At| at.at.ip().is_unspecified();
+            again.extend(parts.iter().map(|it| it.0).filter(all));
+            parts.keep(|at, _| !all(at), |it| it.end());
+        }
+        let (place, nobody_has_all) = self.place(at, socket)?;
+        parts.push(*at, place.clone());
+        self.hear(&parts);
+        drop(parts);
+        // The host tells of what comes to one once it was asked in vain.
+        self.ready(&place);
+        if let Some(links) = self.asks.links.upgrade().filter(|_| tell) {
+            links.tell(self.asks.number);
+        }
+        Ok(nobody_has_all)
+    }
+
+    fn lacks(&self) {
+        locked(&self.about).missing = true;
+    }
 }
 
 impl Apart {
@@ -349,28 +398,27 @@ impl Apart {
         at: SocketAddr,
         wanted: Wanted,
         guard: Option<Guard>,
-        make: Make,
+        later: Later,
     ) -> Arc<Self> {
         Arc::new_cyclic(|this| Self {
             this: this.clone(),
-            number: links.number(),
-            links: Arc::downgrade(links),
-            at,
+            asks: Asks::new(links, at, wanted.ipv6_alone, wanted.how(), later),
             wanted,
             guard,
-            make,
             parts: Mutex::default(),
             about: Mutex::default(),
             order: Mutex::default(),
         })
     }
 
-    fn socket(&self, ipv6: bool) -> Result<usize, i32> {
-        (self.make)(ipv6).map_err(|_| NO_SOCKET)
+    /// One that is for one other side has the one address it reaches that from.
+    fn is_not_for_all(&self) -> bool {
+        let about = locked(&self.about);
+        about.over || about.connected.is_some()
     }
 
-    /// A socket at `at`, with all that was set of the guest's.
-    fn place(&self, at: &At) -> Result<(Arc<Place>, bool), i32> {
+    /// `socket` at `at`, with all that was set of the guest's.
+    fn place(&self, at: &At, socket: Owned) -> Result<(Arc<Place>, bool), i32> {
         let ipv6 = at.at.is_ipv6();
         let wanted = Wanted {
             exact: true,
@@ -379,9 +427,9 @@ impl Apart {
             ipv6_alone: true,
         };
         let made = Place::new(
-            self.number,
-            &self.links,
-            self.socket(ipv6)?,
+            self.asks.number,
+            &self.asks.links,
+            socket.give(),
             at.at,
             wanted,
             Some(self.this.clone()),
@@ -398,10 +446,10 @@ impl Apart {
 
     /// The addresses there are to be sockets at, on `networks`.
     fn addresses(&self, networks: &[Network]) -> Vec<At> {
-        let port = self.at.port();
-        let mut found = apart::addresses(self.at, self.wanted.ipv6_alone, networks);
+        let port = self.asks.at.port();
+        let mut found = self.asks.addresses(networks);
         let mut hears = Vec::new();
-        if apart::kinds(self.at, self.wanted.ipv6_alone).any(|ipv6| !ipv6) {
+        if self.asks.kinds().any(|ipv6| !ipv6) {
             hears = host::hears(networks, port);
         }
         if host::GROUPS_APART {
@@ -416,71 +464,29 @@ impl Apart {
         found
     }
 
-    /// Has a socket at each address there is now. With `first` the guest waits for the answer.
-    fn fill(&self, first: bool) -> Result<(), i32> {
-        let mut parts = locked(&self.parts);
-        {
-            let about = locked(&self.about);
-            // One that is for one other side has the one address it reaches that from.
-            if about.over || about.connected.is_some() {
-                return Ok(());
+    /// Has a socket at each address again: at once in a call of a program, whose process makes them
+    /// `now`.
+    fn fill(&self, now: Option<&Now>) -> Result<(), i32> {
+        match now {
+            Some(now) => apart::fill(self, now, false),
+            None => {
+                apart::follow(self, true);
+                Ok(())
             }
         }
-        let networks = match apart::networks() {
-            Ok(networks) => networks,
-            Err(error) if first => return Err(error),
-            // They stay as they are until the host says more.
-            Err(_) => return Ok(()),
-        };
-        let mut shown = [false; 2];
-        let mut new = Vec::new();
-        let wanted = self.addresses(&networks);
-        parts.keep(|_, place| !place.state().over, |_| {});
-        // A host may refuse an address while a socket has all of them, also one of the guest's that
-        // only hears there. That one comes last again.
-        let has = |at: &At| parts.iter().any(|it| it.0 == *at);
-        if !(wanted.iter()).all(|at| at.need == Need::Hears || has(at)) {
-            parts.keep(|at, _| !at.at.ip().is_unspecified(), |it| it.end());
-        }
-        let missing = parts.follow(
-            &wanted,
-            first,
-            |at| {
-                let (place, nobody_has_all) = self.place(at)?;
-                shown[usize::from(at.at.is_ipv6())] |= nobody_has_all;
-                new.push(place.clone());
-                Ok(place)
-            },
-            |place| place.end(),
-        )?;
-        if first {
-            for ipv6 in apart::kinds(self.at, self.wanted.ipv6_alone) {
-                if !shown[usize::from(ipv6)] {
-                    let make = |ipv6| self.socket(ipv6);
-                    let port = self.at.port();
-                    sockets::nobody_has_all(&make, port, ipv6, self.wanted.how())
-                        .map_err(apart::refusal)?;
-                }
-            }
-        }
-        locked(&self.about).missing = missing;
-        self.hear_once(&parts);
+    }
+
+    /// Has the sockets there are hear what is sent to many: each network's by one, and each group by
+    /// another when the one that did is gone.
+    fn hear(&self, parts: &Parts<Arc<Place>>) {
+        self.hear_once(parts);
         for it in &mut locked(&self.about).groups {
             if it.on.upgrade().is_none_or(|on| on.state().over) {
-                if let Ok(on) = self.join(&parts, it.group, it.network) {
+                if let Ok(on) = self.join(parts, it.group, it.network) {
                     it.on = on;
                 }
             }
         }
-        drop(parts);
-        // The host tells of what comes to one once it was asked in vain.
-        for place in &new {
-            self.ready(place);
-        }
-        if let Some(links) = self.links.upgrade().filter(|_| !first && !new.is_empty()) {
-            links.tell(self.number);
-        }
-        Ok(())
     }
 
     /// Where every socket on a network hears what is sent to all of it, one of them does.
@@ -502,7 +508,7 @@ impl Apart {
         group: IpAddr,
         network: u32,
     ) -> Result<Weak<Place>, i32> {
-        let at = group_at(group, network, self.at.port());
+        let at = group_at(group, network, self.asks.at.port());
         let found = match host::GROUPS_APART {
             true => (parts.iter().find(|it| it.0.at == at)).ok_or(IN_USE)?,
             false => (parts.sender(SocketAddr::new(group, at.port()), network, apart::route))
@@ -513,7 +519,7 @@ impl Apart {
         Ok(Arc::downgrade(&found.1))
     }
 
-    fn group(&self, group: IpAddr, network: u32, join: bool) -> Result<(), i32> {
+    fn group(&self, group: IpAddr, network: u32, join: bool, now: Option<&Now>) -> Result<(), i32> {
         let place = {
             let about = locked(&self.about);
             let known = (about.groups.iter()).find(|it| (it.group, it.network) == (group, network));
@@ -529,7 +535,8 @@ impl Apart {
             }
             (locked(&self.about).groups).retain(|it| (it.group, it.network) != (group, network));
             // A socket that was there for the group alone goes.
-            return self.fill(false);
+            apart::follow(self, true);
+            return Ok(());
         }
         locked(&self.about).groups.push(Joined {
             group,
@@ -537,7 +544,7 @@ impl Apart {
             on: Weak::new(),
         });
         let filled = match host::GROUPS_APART {
-            true => self.fill(false),
+            true => self.fill(now),
             false => Ok(()),
         };
         let mut parts = locked(&self.parts);
@@ -549,6 +556,8 @@ impl Apart {
         let last = about.groups.last().map(|it| it.on.clone());
         let joined = match last.filter(|on| on.strong_count() > 0) {
             Some(on) => Ok(on),
+            // It is a member once its process made the socket.
+            None if host::GROUPS_APART && now.is_none() => return Ok(()),
             None => filled.and_then(|()| self.join(&parts, group, network)),
         };
         match joined {
@@ -560,7 +569,7 @@ impl Apart {
             }
             Err(error) => {
                 about.groups.pop();
-                let port = self.at.port();
+                let port = self.asks.at.port();
                 let at = group_at(group, network, port);
                 let used =
                     (about.groups.iter()).any(|it| group_at(it.group, it.network, port) == at);
@@ -584,7 +593,11 @@ impl Apart {
         let mut before: Option<(Arc<Place>, i32)> = None;
         let mut again = false;
         if std::mem::take(&mut locked(&self.about).missing) {
-            let _ = self.fill(false);
+            apart::follow(self, true);
+        } else if self.asks.is_wanting() {
+            // The kernel found no program that has it open, or did not know a new socket yet. There
+            // is one now.
+            self.asks.want(true);
         }
         loop {
             let next = locked(&self.order).pop_front();
@@ -615,7 +628,7 @@ impl Apart {
                     if before.as_ref().is_some_and(is) || error == GONE {
                         place.end();
                         if !std::mem::replace(&mut again, true) {
-                            let _ = self.fill(false);
+                            apart::follow(self, true);
                         }
                     } else {
                         self.ready(&place);
@@ -662,7 +675,12 @@ impl Apart {
             .ok_or(UNREACHABLE)
     }
 
-    fn send(&self, to: Option<SocketAddr>, bytes: &[u8]) -> Result<(), i32> {
+    fn send(&self, to: Option<SocketAddr>, bytes: &[u8], now: Option<&Now>) -> Result<(), i32> {
+        // The program may have heard of an address that its process has not made a socket for.
+        let missing = std::mem::take(&mut locked(&self.about).missing);
+        if missing || self.asks.is_behind() {
+            self.fill(now)?;
+        }
         let connected = locked(&self.about).connected.is_some();
         let place = match to.map(canonical) {
             Some(to) if !connected => self.towards(to)?,
@@ -680,14 +698,14 @@ impl Apart {
 
     /// The one other side the socket is for, or none again. One socket is enough for that one, and
     /// the others go: nothing that comes to them is the guest's then.
-    fn peer(&self, to: Option<SocketAddr>) -> Result<(), i32> {
+    fn peer(&self, to: Option<SocketAddr>, now: Option<&Now>) -> Result<(), i32> {
         let to = to.map(canonical);
         if locked(&self.about).connected.take().is_some() {
             let one = locked(&self.parts).iter().next().map(|it| it.1.clone());
             if let Some(one) = one {
                 let _ = one.socket.peer(None);
             }
-            self.fill(false)?;
+            self.fill(now)?;
         }
         let Some(to) = to else {
             return Ok(());
@@ -727,12 +745,6 @@ impl Apart {
             place.end();
         }
         locked(&self.order).clear();
-    }
-}
-
-impl Follower for Apart {
-    fn networks_changed(&self) {
-        let _ = self.fill(false);
     }
 }
 
@@ -806,23 +818,32 @@ impl Datagrams {
         Ok(number)
     }
 
-    /// As [`Self::open`], with a socket that `make` makes at each address for `at`, which stands for
-    /// all ([`crate::apart`]).
+    /// As [`Self::open`], with a socket that `now` makes at each address for `at`, which stands for
+    /// all ([`crate::apart`]), and `later` for those that come.
     pub(crate) fn open_apart(
         &self,
         links: &Arc<Shared>,
         at: SocketAddr,
         wanted: Wanted,
-        make: Make,
+        now: &Now,
+        later: Later,
     ) -> Result<u64, i32> {
-        let apart = Apart::new(links, at, wanted, self.guard.clone(), make);
+        let apart = Apart::new(links, at, wanted, self.guard.clone(), later);
         // Before that, so that no change is missed.
         let follower: Weak<Apart> = Arc::downgrade(&apart);
         links.follow(follower);
-        apart.fill(true).inspect_err(|_| apart.end())?;
-        let number = apart.number;
+        apart::fill(&*apart, now, true).inspect_err(|_| apart.end())?;
+        let number = apart.asks.number;
         self.places().insert(number, Held::Apart(apart));
         Ok(number)
+    }
+
+    /// The socket as one with another for each address, if it is.
+    pub(crate) fn apart(&self, number: u64) -> Option<Arc<dyn Follower>> {
+        match self.place(number)? {
+            Held::Apart(apart) => Some(apart),
+            Held::One(_) => None,
+        }
     }
 
     /// Whether a socket in `state` may send to `to`.
@@ -833,7 +854,13 @@ impl Datagrams {
         }
     }
 
-    pub(crate) fn peer(&self, number: u64, to: Option<SocketAddr>) -> Result<(), i32> {
+    /// What that needs of one with a socket for each address, `now` makes.
+    pub(crate) fn peer(
+        &self,
+        number: u64,
+        to: Option<SocketAddr>,
+        now: Option<&Now>,
+    ) -> Result<(), i32> {
         match self.place(number).ok_or(GONE)? {
             Held::One(place) => {
                 let mut state = place.state();
@@ -841,7 +868,7 @@ impl Datagrams {
                 state.here = place.socket.peer(to)?;
                 Ok(())
             }
-            Held::Apart(apart) => apart.peer(to),
+            Held::Apart(apart) => apart.peer(to, now),
         }
     }
 
@@ -850,13 +877,14 @@ impl Datagrams {
         number: u64,
         to: Option<SocketAddr>,
         bytes: &[u8],
+        now: Option<&Now>,
     ) -> Result<(), i32> {
         match self.place(number).ok_or(GONE)? {
             Held::One(place) => {
                 self.check(to, &place.state())?;
                 place.send(to, bytes)
             }
-            Held::Apart(apart) => apart.send(to, bytes),
+            Held::Apart(apart) => apart.send(to, bytes, now),
         }
     }
 
@@ -878,7 +906,7 @@ impl Datagrams {
     pub(crate) fn here(&self, number: u64) -> Option<SocketAddr> {
         Some(match self.place(number)? {
             Held::One(place) => place.state().here,
-            Held::Apart(apart) => locked(&apart.about).connected.unwrap_or(apart.at),
+            Held::Apart(apart) => locked(&apart.about).connected.unwrap_or(apart.asks.at),
         })
     }
 
@@ -913,10 +941,11 @@ impl Datagrams {
         group: IpAddr,
         network: u32,
         join: bool,
+        now: Option<&Now>,
     ) -> Result<(), i32> {
         match self.place(number).ok_or(GONE)? {
             Held::One(place) => place.socket.group(group, network, join),
-            Held::Apart(apart) => apart.group(group, network, join),
+            Held::Apart(apart) => apart.group(group, network, join, now),
         }
     }
 

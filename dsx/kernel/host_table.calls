@@ -334,9 +334,12 @@ call link_set(link: u64, which: u64, value: u64)
 /// again with NULL. datagram_send sends one, to the peer when `to` is NULL; -EAGAIN while
 /// the host takes none. datagram_receive takes the next and returns its length, or a negative
 /// error number. Only a call that returned -EAGAIN has the interrupt tell of the next one.
+///
+/// `thread` is the guest thread that calls, whose process may be asked for sockets of the host's
+/// meanwhile, or 0.
 call datagram_open(thread: u64, at: address, wanted: u64) -> i64
-call datagram_peer(link: u64, to: address) -> i64
-call datagram_send(link: u64, to: address, bytes: bytes, length: u64) -> i64
+call datagram_peer(thread: u64, link: u64, to: address) -> i64
+call datagram_send(thread: u64, link: u64, to: address, bytes: bytes, length: u64) -> i64
 call datagram_receive(link: u64, to: bytes_out, room: u64, from: address_out) -> i64
 /// Connections that come in. socket_bind takes the address `at` of the host for a socket of
 /// the process as socket_connect does, with a port the host chooses when it has none, and
@@ -353,12 +356,13 @@ call socket_listen(thread: u64, place: u64, backlog: u64) -> i64
 call socket_accept(thread: u64, place: u64, from: address_out) -> i64
 /// The addresses of the host, those it would rather reach the internet by first: as many as
 /// there is `room` for in `to`. Returns how many there are. The host sets HOSTED_IRQ_NETWORK
-/// in the first processor's word when there are others. It does not wait.
+/// in the first processor's word when there are others. It waits for no guest process. The kernel
+/// asks sockets_wanted then.
 call networks(to: networks_out, room: u64) -> u64
 /// The socket for datagrams hears what is sent to the group at the address `group`, on the
 /// host's network of its `scope`, or not any more with `join` 0. 0, or a negative error
-/// number.
-call datagram_group(link: u64, group: address, join: u64) -> i64
+/// number. `thread` is as for datagram_peer.
+call datagram_group(thread: u64, link: u64, group: address, join: u64) -> i64
 /// Names are answered by the host, which is asked by the process of the guest thread
 /// `thread`, any one there is. Returns a number as link_open does, for a connection that is
 /// made already, or a negative error number. A DNS message goes over it as over TCP, behind
@@ -842,3 +846,13 @@ call file_fill(open: u64, at: u64, length: u64) -> i64
 /// has no room for that part. Nobody else writes after `from` until it returns, and the file may be
 /// longer then.
 call file_skip(open: u64, from: u64, at: u64, length: u64) -> i64
+/// The sockets of the guest's for which a process is to make another of the host's, as many as
+/// `capacity` at `links`: the computer has a new address, and the socket has a socket of the host's
+/// for each (socket_bind, datagram_open). How many; it is called again when that was all there is
+/// room for. The host sets HOSTED_IRQ_NETWORK when there are any after the process that was asked
+/// ended.
+call sockets_wanted(links: words_out, capacity: u64) -> u64
+/// The process of the guest thread `thread`, any one there is, makes what the socket `link` wants:
+/// a program there has it open. This does not wait for it. 0, or -ESRCH when the process is gone and
+/// another is to be found.
+call socket_adopt(thread: u64, link: u64) -> i64

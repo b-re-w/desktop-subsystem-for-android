@@ -149,10 +149,12 @@ pub trait Spaces: Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
-    /// What makes sockets as [`Spaces::socket`] does, of the process of `thread`, which may be any
-    /// thread, also one that runs. It makes them for as long as the process is there, on any thread
-    /// and also when no thread of the process waits.
-    fn sockets(&self, _thread: u64, _datagrams: bool) -> std::io::Result<crate::apart::Make> {
+    /// What has the process of `thread` make sockets as [`Spaces::socket`] does, and waits for none.
+    /// `thread` may be any thread, also one that runs, and the process makes them whatever its threads
+    /// do, on any thread's behalf. What is to be done with a socket is told once: with
+    /// [`std::io::ErrorKind::BrokenPipe`] or [`std::io::ErrorKind::NotFound`] when the process is
+    /// gone, which is also what this fails with then.
+    fn sockets(&self, _thread: u64, _datagrams: bool) -> std::io::Result<crate::apart::Later> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 

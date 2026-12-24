@@ -2,7 +2,7 @@
 //! runs the guest's code in a compartment, and is handed handles of its own to the pieces of
 //! the pool it maps, to its threads' channels and to its line of stops.
 
-use super::{ask_socket, locked, Control};
+use super::{ask_socket, locked, Controls};
 use crate::child::{self, Child};
 use crate::held;
 use crate::names;
@@ -10,6 +10,7 @@ use crate::pieces::Pieces;
 use crate::priority::Level;
 use crate::tie::Tie;
 use crate::Start;
+use dsx_kernel::apart::Done;
 use dsx_memory::file::Held;
 use dsx_memory::{Changes, Peer, Pool, PAGE, VIEW};
 use dsx_syscall::channel::{Names, Socket};
@@ -36,7 +37,7 @@ pub struct Guest {
     /// The process's queue of address space changes. The kernel pushes a change here and
     /// then answers the thread; the thread applies what is queued before its code runs.
     pub changes: Changes,
-    peer: Peer,
+    peer: Arc<Peer>,
     /// The host's number of the process.
     pid: u32,
     /// Where the process's own pages are: the page at byte `at` of the pool is at `own_at + at`.
@@ -49,7 +50,7 @@ pub struct Guest {
     /// the kernel's process ends, however that happens.
     _tie: Tie,
     /// The process's control channel.
-    control: Control,
+    control: Controls,
     /// The process's line of stops.
     stops: Stops,
     /// The process's end, and the channels of its threads that it closes.
@@ -320,13 +321,13 @@ impl Guest {
             steps: steps.text,
             channel,
             changes: Changes::new(pool.clone(), changes_at, changes_pages),
-            peer,
+            peer: Arc::new(peer),
             pid,
             own_at,
             pieces: Mutex::new(pieces),
             _left: None,
             _tie: tie,
-            control: Control::new(control, watch.child().clone()),
+            control: Controls::new(control, watch.child().clone()),
             stops,
             watch,
         })
@@ -637,8 +638,16 @@ impl crate::guests::Process for Guest {
         Guest::socket(self, channel, kind)
     }
 
-    fn make_socket(&self, kind: Socket) -> Result<usize> {
-        self.control.make(kind, |socket| self.peer.fetch(socket))
+    fn make_socket(&self, kind: Socket, done: Done) {
+        // The process is let go of meanwhile when the kernel has no use for it.
+        let peer = self.peer.clone();
+        self.control.later(move |control| {
+            done(control.and_then(|it| it.make(kind, |socket| peer.fetch(socket))));
+        });
+    }
+
+    fn is_there(&self) -> bool {
+        self.control.is_there()
     }
 
     fn names(&self, datagrams: bool) -> Result<usize> {

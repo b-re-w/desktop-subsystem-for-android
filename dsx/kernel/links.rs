@@ -14,7 +14,7 @@
 //! `sockets.mingw.rs`; `links.posix.rs`: a Unix socket, and `sockets.posix.rs`). A program of
 //! the host that runs in this process is reached without either ([`served`]).
 
-use crate::apart::{self, Follower, Make};
+use crate::apart::{self, Follower, Later, Make, Now};
 use crate::datagrams::{Datagrams, Wanted};
 use crate::echoes::{Asker, Came, Echoes, Request};
 use crate::guard::{Guard, Peers};
@@ -25,7 +25,7 @@ use std::io;
 use std::mem::MaybeUninit;
 use std::net::{IpAddr, SocketAddr};
 use std::ptr;
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 #[cfg(windows)]
 #[path = "links.mingw.rs"]
@@ -1068,6 +1068,10 @@ pub(crate) struct Shared {
     changed: Mutex<u64>,
     /// Who has a socket for each address of the computer's, and is to hear when those change.
     followers: Mutex<Vec<Weak<dyn Follower>>>,
+    /// Those of them for which the kernel is to find a program ([`Links::wanted`]).
+    wanted: Mutex<BTreeSet<u64>>,
+    /// Has the kernel ask for them.
+    seek: OnceLock<Box<dyn Fn() + Send + Sync>>,
     raise: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -1094,6 +1098,15 @@ impl Shared {
         let mut followers = apart::locked(&self.followers);
         followers.retain(|it| it.strong_count() > 0);
         followers.push(who);
+    }
+
+    /// The kernel is to find a program that has the socket `number` open. With `raise` it is told
+    /// so, and otherwise it asks by itself soon.
+    pub(crate) fn wants(&self, number: u64, raise: bool) {
+        apart::locked(&self.wanted).insert(number);
+        if raise {
+            self.seek.get().unwrap_or(&self.raise)();
+        }
     }
 
     fn networks_changed(&self) {
@@ -1170,6 +1183,8 @@ impl Links {
             gone: Mutex::default(),
             changed: Mutex::default(),
             followers: Mutex::default(),
+            wanted: Mutex::default(),
+            seek: OnceLock::new(),
             raise: Box::new(raise),
         });
         let presences: Vec<_> = (0..programs.len())
@@ -1254,6 +1269,13 @@ impl Links {
     pub fn with_guard(mut self, guard: Guard) -> Self {
         self.datagrams.guard = Some(guard.clone());
         self.guard = Some(guard);
+        self
+    }
+
+    /// With `seek` called, on any thread, when [`Links::wanted`] has something that the kernel does
+    /// not ask for by itself. Without it `raise` is.
+    pub fn with_seeking(self, seek: impl Fn() + Send + Sync + 'static) -> Self {
+        let _ = self.shared.seek.set(Box::new(seek));
         self
     }
 
@@ -1401,32 +1423,69 @@ impl Links {
     /// As [`Links::bind`]. When a program of the host has the port at one of the addresses that `at`
     /// stands for, the guest gets it at each of the others by itself where that may be
     /// ([`crate::apart`]), with sockets of what `make` gives, which is asked for then only.
-    pub fn bind_with(
+    pub fn bind_with<'a>(
         &self,
         socket: usize,
         at: SocketAddr,
         ipv6_alone: bool,
-        make: impl FnOnce() -> Option<Make>,
+        make: impl FnOnce() -> Option<Make<'a>>,
     ) -> Result<u64, i32> {
         self.bind(socket, at, ipv6_alone).or_else(|error| {
             let make = Some(error)
                 .filter(|it| apart::may_be(at, *it, false))
                 .and_then(|_| make());
-            (self.listens).bind_apart(&self.shared, at, ipv6_alone, make.ok_or(error)?)
+            let Make { now, later } = make.ok_or(error)?;
+            (self.listens).bind_apart(&self.shared, at, ipv6_alone, &*now, later)
         })
     }
 
-    /// Whether the place has a socket for each address. What `make` gives makes the next ones then,
+    /// Whether the place has a socket for each address. What `later` gives makes the next ones then,
     /// in place of what did before, and [`Links::listen`] and [`Links::accept`] take none.
-    pub fn is_apart(&self, place: u64, make: impl FnOnce() -> Option<Make>) -> bool {
-        self.listens.makes(place, make)
+    pub fn is_apart(&self, place: u64, later: impl FnOnce() -> Option<Later>) -> bool {
+        self.listens.makes(place, later)
     }
 
-    /// To be called each time the host's networks have changed. A guest process may be asked for
-    /// sockets meanwhile, so it is not for the thread on which the host tells of the change: the host
-    /// may tell on the same one that the process is gone.
+    /// To be called each time the host's networks have changed, before [`Links::wanted`]. It waits
+    /// for no process.
     pub fn networks_changed(&self) {
         self.shared.networks_changed();
+    }
+
+    /// Takes the numbers of sockets that lack one of the host's at some address: the kernel is to
+    /// find a program that has each open, whose process makes them ([`Links::adopt`]). How many it
+    /// put into `to`, and it is asked again when that is full.
+    pub fn wanted(&self, to: &mut [u64]) -> usize {
+        let mut wanted = apart::locked(&self.shared.wanted);
+        let mut count = 0;
+        for (to, number) in to.iter_mut().zip(std::iter::from_fn(|| wanted.pop_first())) {
+            *to = number;
+            count += 1;
+        }
+        count
+    }
+
+    /// Whether the socket `number` lacks one, and no program was found for it.
+    pub fn is_wanting(&self, number: u64) -> bool {
+        self.apart(number).is_some_and(|it| it.is_wanting())
+    }
+
+    /// The process that `later` is of makes what the socket `number` lacks, when it does: this waits
+    /// for nothing. `later` is told whether the socket is for datagrams, and is asked only when it has
+    /// a socket for each address. What it fails with is returned.
+    pub fn adopt(
+        &self,
+        number: u64,
+        later: impl FnOnce(bool) -> io::Result<Later>,
+    ) -> io::Result<()> {
+        let datagrams = self.datagrams.apart(number).is_some();
+        if let Some(it) = self.apart(number) {
+            it.adopt(later(datagrams)?);
+        }
+        Ok(())
+    }
+
+    fn apart(&self, number: u64) -> Option<Arc<dyn Follower>> {
+        (self.datagrams.apart(number)).or_else(|| self.listens.apart(number))
     }
 
     /// Whether the sockets given to [`Links::listen`] and [`Links::accept`] for `place` are to be
@@ -1451,7 +1510,18 @@ impl Links {
     /// gets the host's `socket`, which is this function's to close, or one the host makes when it
     /// takes none ([`Links::takes_sockets_for_listens`]).
     pub fn listen(&self, place: u64, socket: Option<usize>, backlog: i32) -> Result<(), i32> {
-        let listens = self.listens.listen(place, backlog);
+        self.listen_with(place, socket, backlog, None)
+    }
+
+    /// As [`Links::listen`]. What a place with a socket for each address lacks is made by `now`.
+    pub fn listen_with(
+        &self,
+        place: u64,
+        socket: Option<usize>,
+        backlog: i32,
+        now: Option<&Now>,
+    ) -> Result<(), i32> {
+        let listens = self.listens.listen(place, backlog, now);
         // Without a socket given, it is closed.
         self.listens.provide(place, socket).and(listens)
     }
@@ -1481,37 +1551,71 @@ impl Links {
     }
 
     /// As [`Links::datagrams`], and with `make` as [`Links::bind_with`].
-    pub fn datagrams_with(
+    pub fn datagrams_with<'a>(
         &self,
         socket: usize,
         at: SocketAddr,
         wanted: Wanted,
-        make: impl FnOnce() -> Option<Make>,
+        make: impl FnOnce() -> Option<Make<'a>>,
     ) -> Result<u64, i32> {
         self.datagrams(socket, at, wanted).or_else(|error| {
             let make = (Some(error).filter(|it| wanted.exact && apart::may_be(at, *it, true)))
                 .and_then(|_| make());
-            (self.datagrams).open_apart(&self.shared, at, wanted, make.ok_or(error)?)
+            let Make { now, later } = make.ok_or(error)?;
+            (self.datagrams).open_apart(&self.shared, at, wanted, &*now, later)
         })
     }
 
     /// Datagrams come from `to` alone and go there when no one else is named. `None`: from
     /// anyone again.
     pub fn peer(&self, link: u64, to: Option<SocketAddr>) -> Result<(), i32> {
-        self.datagrams.peer(link, to)
+        self.peer_with(link, to, None)
+    }
+
+    /// As [`Links::peer`], with `now` as [`Links::listen_with`].
+    pub fn peer_with(
+        &self,
+        link: u64,
+        to: Option<SocketAddr>,
+        now: Option<&Now>,
+    ) -> Result<(), i32> {
+        self.datagrams.peer(link, to, now)
     }
 
     /// Sends one datagram, or says why not as the kernel's error number:
     /// [`crate::datagrams::AGAIN`] while the host takes no more. The state says [`SPACE`] when
     /// it does.
     pub fn send(&self, link: u64, to: Option<SocketAddr>, bytes: &[u8]) -> Result<(), i32> {
-        self.datagrams.send(link, to, bytes)
+        self.send_with(link, to, bytes, None)
+    }
+
+    /// As [`Links::send`], with `now` as [`Links::listen_with`].
+    pub fn send_with(
+        &self,
+        link: u64,
+        to: Option<SocketAddr>,
+        bytes: &[u8],
+        now: Option<&Now>,
+    ) -> Result<(), i32> {
+        self.datagrams.send(link, to, bytes, now)
     }
 
     /// The socket for datagrams hears what is sent to `group` on the host's network of that number
     /// from here on, or not any more.
     pub fn group(&self, link: u64, group: IpAddr, network: u32, join: bool) -> Result<(), i32> {
-        self.datagrams.group(link, group, network, join)
+        self.group_with(link, group, network, join, None)
+    }
+
+    /// As [`Links::group`], with `now` as [`Links::listen_with`].
+    pub fn group_with(
+        &self,
+        link: u64,
+        group: IpAddr,
+        network: u32,
+        join: bool,
+        now: Option<&Now>,
+    ) -> Result<(), i32> {
+        self.datagrams.group(link, group, network, join, now)
     }
 
     /// Takes the next datagram: how long it is and whose. [`crate::datagrams::AGAIN`] when there

@@ -1,7 +1,7 @@
 //! A connection that leaves the computer, over a socket of the host's.
 #![cfg(windows)]
 
-use dsx_kernel::apart::Make;
+use dsx_kernel::apart::{Done, Make};
 use dsx_kernel::links::{KeepAlive, Links, Setting, BROKEN, BYTES, ENDED, MADE, SPACE};
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -224,7 +224,7 @@ fn fr28_a_connection_given_up_before_it_is_made_goes() {
 }
 
 mod listens {
-    use super::{own_address, socket, socket_of, Guest, Make, AF_INET, AF_INET6, SOON};
+    use super::{own_address, socket, socket_of, Done, Guest, Make, AF_INET, AF_INET6, SOON};
     use dsx_kernel::links::{BROKEN, BYTES, ENDED, MADE};
     use dsx_kernel::listens::{Listening, Told, AGAIN, WENT};
     use std::io::{Read, Write};
@@ -341,10 +341,12 @@ mod listens {
         ]
     }
 
-    fn make() -> Option<Make> {
-        Some(std::sync::Arc::new(|ipv6| {
-            Ok(socket_of(if ipv6 { AF_INET6 } else { AF_INET }))
-        }))
+    fn make() -> Option<Make<'static>> {
+        let made = move |ipv6| Ok(socket_of(if ipv6 { AF_INET6 } else { AF_INET }));
+        Some(Make {
+            now: Box::new(made),
+            later: std::sync::Arc::new(move |ipv6, done: Done| done(made(ipv6))),
+        })
     }
 
     /// Who connects to that address would reach the host's program.
@@ -369,7 +371,7 @@ mod listens {
             let port = host.local_addr().unwrap().port();
             let (socket, at) = everywhere(port)[usize::from(ipv6)];
             let place = guest.links.bind_with(socket, at, false, make).unwrap();
-            assert!(guest.links.is_apart(place, make));
+            assert!(guest.links.is_apart(place, || Some(make()?.later)));
             guest.links.listen(place, None, 8).unwrap();
             assert_eq!(guest.links.here(place), Some(at));
             // The host's program keeps what it has.
@@ -453,7 +455,7 @@ mod listens {
 }
 
 mod datagrams {
-    use super::{own_address, Guest, Make, SOON};
+    use super::{own_address, Done, Guest, Make, SOON};
     use dsx_kernel::datagrams::{Wanted, AGAIN};
     use dsx_kernel::links::{Setting, MADE, SPACE};
     use std::net::{SocketAddr, UdpSocket};
@@ -643,8 +645,12 @@ mod datagrams {
         }
     }
 
-    fn make() -> Option<Make> {
-        Some(std::sync::Arc::new(|ipv6| Ok(socket(ipv6))))
+    fn make() -> Option<Make<'static>> {
+        let made = move |ipv6| Ok(socket(ipv6));
+        Some(Make {
+            now: Box::new(made),
+            later: std::sync::Arc::new(move |ipv6, done: Done| done(made(ipv6))),
+        })
     }
 
     /// What is sent to that address would reach the host's program.

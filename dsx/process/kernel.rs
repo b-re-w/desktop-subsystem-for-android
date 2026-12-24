@@ -35,7 +35,8 @@ pub use host::*;
 use crate::child::Child;
 use dsx_syscall::channel::Socket;
 use dsx_syscall::{Channel, Reply, Request};
-use std::io::Result;
+use std::collections::VecDeque;
+use std::io::{Error, ErrorKind, Result};
 #[cfg(not(windows))]
 use std::process::Child;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -66,6 +67,85 @@ pub(crate) fn end(child: &Mutex<Child>) {
 pub struct Control {
     channel: Mutex<Arc<Channel>>,
     child: Arc<Mutex<Child>>,
+}
+
+/// What is asked on a control by nobody who waits. It gets an error when nobody can ask.
+type Job = Box<dyn FnOnce(Result<&Control>) + Send>;
+
+#[derive(Default)]
+struct Jobs {
+    waiting: VecDeque<Job>,
+    /// A thread asks for them, one after the other.
+    going: bool,
+}
+
+/// The control of a process that the kernel's side has. When it lets go of the process, the channel
+/// is closed, so whoever waits for an answer there goes on.
+pub struct Controls {
+    channel: Arc<Channel>,
+    control: Arc<Control>,
+    jobs: Arc<Mutex<Jobs>>,
+}
+
+impl std::ops::Deref for Controls {
+    type Target = Control;
+
+    fn deref(&self) -> &Control {
+        &self.control
+    }
+}
+
+impl Drop for Controls {
+    fn drop(&mut self) {
+        self.channel.close();
+    }
+}
+
+impl Controls {
+    /// As [`Control::new`].
+    pub fn new(channel: Arc<Channel>, child: Arc<Mutex<Child>>) -> Self {
+        Self {
+            channel: channel.clone(),
+            control: Arc::new(Control::new(channel, child)),
+            jobs: Arc::default(),
+        }
+    }
+
+    /// Whether the process may still be asked.
+    pub fn is_there(&self) -> bool {
+        !self.channel.is_closed()
+    }
+
+    /// Has `job` ask once those before it did, and does not wait for it. It is called once, also when
+    /// the process is gone. A thread waits for the process as long as there is something to ask,
+    /// and is not there otherwise.
+    pub fn later(&self, job: impl FnOnce(Result<&Control>) + Send + 'static) {
+        {
+            let mut jobs = locked(&self.jobs);
+            jobs.waiting.push_back(Box::new(job));
+            if std::mem::replace(&mut jobs.going, true) {
+                return;
+            }
+        }
+        let (control, jobs) = (self.control.clone(), self.jobs.clone());
+        let next = |jobs: &Mutex<Jobs>| {
+            let mut jobs = locked(jobs);
+            let next = jobs.waiting.pop_front();
+            jobs.going = next.is_some();
+            next
+        };
+        let asks = move || {
+            while let Some(job) = next(&jobs) {
+                job(Ok(&control));
+            }
+        };
+        let thread = std::thread::Builder::new().name("dsx-asks".into());
+        if thread.spawn(asks).is_err() {
+            while let Some(job) = next(&self.jobs) {
+                job(Err(ErrorKind::OutOfMemory.into()));
+            }
+        }
+    }
 }
 
 impl Control {
@@ -121,14 +201,19 @@ impl Control {
 
     /// Has the control's thread make a socket, and returns what `take` makes of the process's own
     /// handle of it, which the process closes after that. No thread of the guest has to wait for it.
+    ///
+    /// When the process is gone, or did something else, that is [`ErrorKind::BrokenPipe`], and it is
+    /// asked for nothing more.
     pub fn make<T>(&self, kind: Socket, take: impl FnOnce(usize) -> Result<T>) -> Result<T> {
         let control = locked(&self.channel);
-        if !self.says(&control, Request::Spawned) {
-            return Err(std::io::ErrorKind::BrokenPipe.into());
-        }
+        let made = (self.says(&control, Request::Spawned))
+            .then(|| made_socket(&control, kind, &self.child))
+            .flatten();
         // Without an answer there is nobody to go on.
-        let made =
-            made_socket(&control, kind, &self.child).ok_or(std::io::ErrorKind::BrokenPipe)?;
+        let Some(made) = made else {
+            control.close();
+            return Err(ErrorKind::BrokenPipe.into());
+        };
         let taken = made.and_then(take);
         control.reply(Reply::Resume);
         taken
@@ -180,14 +265,14 @@ impl Control {
 /// and returns the process's own handle of it, which it closes when it has its next reply. The
 /// thread waits again then. `child`, the process, is ended when it answers anything else.
 pub fn ask_socket(channel: &Channel, kind: Socket, child: &Mutex<Child>) -> Result<usize> {
-    made_socket(channel, kind, child).unwrap_or_else(|| Err(std::io::ErrorKind::BrokenPipe.into()))
+    made_socket(channel, kind, child).unwrap_or_else(|| Err(ErrorKind::BrokenPipe.into()))
 }
 
 /// [`ask_socket`], and `None` when the process said nothing about a socket and is gone.
 fn made_socket(channel: &Channel, kind: Socket, child: &Mutex<Child>) -> Option<Result<usize>> {
     channel.reply(Reply::Socket(kind));
     match channel.next()? {
-        Request::Socket(made) => Some(made.map_err(std::io::Error::from_raw_os_error)),
+        Request::Socket(made) => Some(made.map_err(Error::from_raw_os_error)),
         _ => {
             end(child);
             None

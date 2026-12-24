@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
+use crate::apart::{Make, Now};
 use crate::census::{self, Census};
 use crate::counter::Kept;
 use crate::datagrams::Wanted;
@@ -785,8 +786,8 @@ impl NetworkWords {
 kernel_abi! {
 /// Writes as many of the host's addresses as there is room for. How many there are.
 fn networks(to: *mut NetworkWords, room: u64) -> u64 {
-    // The kernel asks once they changed ([`IRQ_NETWORK`]), and in a task, which may wait. Its programs
-    // hear of an address once their sockets are there.
+    // The kernel asks once they changed ([`IRQ_NETWORK`]), and then for whom to find a process that
+    // makes the sockets they need now (`sockets_wanted`). Neither waits for any.
     if let Some(links) = links() {
         links.networks_changed();
     }
@@ -801,6 +802,50 @@ fn networks(to: *mut NetworkWords, room: u64) -> u64 {
     }
     found.len() as u64
 }
+}
+
+kernel_abi! {
+/// Takes the numbers of sockets for which a program is to be found, as many as there is room for.
+fn sockets_wanted(to: *mut u64, capacity: u64) -> u64 {
+    // SAFETY: the kernel passes room of its own for so many.
+    let to = unsafe { std::slice::from_raw_parts_mut(to, capacity as usize) };
+    links().map_or(0, |links| links.wanted(to) as u64)
+}
+}
+
+kernel_abi! {
+/// The process of `thread` makes the host's sockets that the socket `link` lacks.
+fn socket_adopt(thread: u64, link: u64) -> i64 {
+    const ESRCH: i64 = 3;
+    let (Some(links), Some(spaces), Some(thread)) = (links(), spaces(), thread.checked_sub(1))
+    else {
+        return -ESRCH;
+    };
+    links
+        .adopt(link, |datagrams| spaces.sockets(thread, datagrams))
+        .map_or(-ESRCH, |()| 0)
+}
+}
+
+/// Makes sockets in a call of the guest thread `thread`, by its process.
+fn now_of(thread: u64, datagrams: bool) -> impl Fn(bool) -> std::io::Result<usize> {
+    move |ipv6| {
+        let gone = std::io::ErrorKind::NotFound;
+        let thread = thread.checked_sub(1).ok_or(gone)?;
+        spaces().ok_or(gone)?.socket(thread, ipv6, datagrams)
+    }
+}
+
+/// `now`, when a guest thread makes the call and no task of the kernel's own.
+fn called<'a>(thread: u64, now: &'a Now<'a>) -> Option<&'a Now<'a>> {
+    (thread != 0).then_some(now)
+}
+
+/// How the process of `thread`, which makes a call, makes sockets in it and after it.
+fn make_of(thread: u64, datagrams: bool) -> Option<Make<'static>> {
+    let later = spaces()?.sockets(thread.checked_sub(1)?, datagrams).ok()?;
+    let now = Box::new(now_of(thread, datagrams));
+    Some(Make { now, later })
 }
 
 /// Asks for the networks as the kernel of `links` does when it is told that they changed.
@@ -1388,11 +1433,10 @@ kernel_abi! {
 fn datagram_open(thread: u64, at: *const Address, wanted: u64) -> i64 {
     // SAFETY: the kernel passes an address it keeps until this returns.
     let at = unsafe { (*at).get() };
-    let (Some(links), Some(spaces), Some(thread)) = (links(), spaces(), thread.checked_sub(1))
-    else {
+    let Some(links) = links() else {
         return NO_SOCKET;
     };
-    let Ok(socket) = spaces.socket(thread, at.is_ipv6(), true) else {
+    let Ok(socket) = now_of(thread, true)(at.is_ipv6()) else {
         return NO_SOCKET;
     };
     let wanted = Wanted {
@@ -1400,7 +1444,7 @@ fn datagram_open(thread: u64, at: *const Address, wanted: u64) -> i64 {
         shared: wanted & 2 != 0,
         ipv6_alone: wanted & 4 != 0,
     };
-    match links.datagrams_with(socket, at, wanted, || spaces.sockets(thread, true).ok()) {
+    match links.datagrams_with(socket, at, wanted, || make_of(thread, true)) {
         Ok(link) => link as i64,
         Err(error) => -i64::from(error),
     }
@@ -1408,17 +1452,21 @@ fn datagram_open(thread: u64, at: *const Address, wanted: u64) -> i64 {
 }
 
 kernel_abi! {
-fn datagram_peer(link: u64, to: *const Address) -> i64 {
+fn datagram_peer(thread: u64, link: u64, to: *const Address) -> i64 {
     // SAFETY: the kernel passes an address it keeps until this returns, or null for none.
     let to = unsafe { to.as_ref() }.map(Address::get);
     links()
-        .map_or(Ok(()), |links| links.peer(link, to))
+        .map_or(Ok(()), |links| {
+            let now = now_of(thread, true);
+            links.peer_with(link, to, called(thread, &now))
+        })
         .map_or_else(|error| -i64::from(error), |()| 0)
 }
 }
 
 kernel_abi! {
 fn datagram_send(
+    thread: u64,
     link: u64,
     to: *const Address,
     bytes: *const u8,
@@ -1433,7 +1481,10 @@ fn datagram_send(
         )
     };
     links()
-        .map_or(Ok(()), |links| links.send(link, to, bytes))
+        .map_or(Ok(()), |links| {
+            let now = now_of(thread, true);
+            links.send_with(link, to, bytes, called(thread, &now))
+        })
         .map_or_else(|error| -i64::from(error), |()| 0)
 }
 }
@@ -1455,12 +1506,13 @@ fn datagram_receive(link: u64, to: *mut u8, room: u64, from: *mut Address) -> i6
 }
 
 kernel_abi! {
-fn datagram_group(link: u64, group: *const Address, join: u64) -> i64 {
+fn datagram_group(thread: u64, link: u64, group: *const Address, join: u64) -> i64 {
     // SAFETY: the kernel passes an address it keeps until this returns.
     let group = unsafe { *group };
     links()
         .map_or(Ok(()), |links| {
-            links.group(link, group.get().ip(), group.scope, join != 0)
+            let now = now_of(thread, true);
+            links.group_with(link, group.get().ip(), group.scope, join != 0, called(thread, &now))
         })
         .map_or_else(|error| -i64::from(error), |()| 0)
 }
@@ -1470,15 +1522,13 @@ kernel_abi! {
 fn socket_bind(thread: u64, at: *const Address, ipv6_alone: u64) -> i64 {
     // SAFETY: the kernel passes an address it keeps until this returns.
     let at = unsafe { (*at).get() };
-    let (Some(links), Some(spaces), Some(thread)) = (links(), spaces(), thread.checked_sub(1))
-    else {
+    let Some(links) = links() else {
         return NO_SOCKET;
     };
-    let Ok(socket) = spaces.socket(thread, at.is_ipv6(), false) else {
+    let Ok(socket) = now_of(thread, false)(at.is_ipv6()) else {
         return NO_SOCKET;
     };
-    let more = || spaces.sockets(thread, false).ok();
-    match links.bind_with(socket, at, ipv6_alone != 0, more) {
+    match links.bind_with(socket, at, ipv6_alone != 0, || make_of(thread, false)) {
         Ok(place) => place as i64,
         Err(error) => -i64::from(error),
     }
@@ -1507,7 +1557,12 @@ fn socket_listen(thread: u64, place: u64, backlog: u64) -> i64 {
         return NO_SOCKET;
     };
     links
-        .listen(place, socket, backlog.try_into().unwrap_or(i32::MAX))
+        .listen_with(
+            place,
+            socket,
+            backlog.try_into().unwrap_or(i32::MAX),
+            Some(&now_of(thread, false)),
+        )
         .map_or_else(|error| -i64::from(error), |()| 0)
 }
 }
@@ -1655,9 +1710,16 @@ fn echo_receive(link: u64, echo: *mut Echo, to: *mut u8, room: u64) -> i64 {
 kernel_abi! {
 fn socket_accept(thread: u64, place: u64, from: *mut Address) -> i64 {
     let nobody = -i64::from(crate::listens::AGAIN);
-    let Some(links) = links().filter(|links| links.state(place) & BYTES != 0) else {
+    let Some(links) = links() else {
         return nobody;
     };
+    if links.state(place) & BYTES == 0 {
+        // The kernel found no program that had it open when it was looked for.
+        if links.is_wanting(place) {
+            socket_adopt(thread, place);
+        }
+        return nobody;
+    }
     let Some(socket) = socket_for(links, thread, place) else {
         return NO_SOCKET;
     };
@@ -3800,6 +3862,10 @@ fn run_from(
     let links = Links::new(&options.links, {
         let time = time.share();
         move || time.raise(0, IRQ_LINK)
+    })
+    .with_seeking({
+        let time = time.share();
+        move || time.raise(0, IRQ_NETWORK)
     })
     .with_served(&options.served, gather(&memory))
     .with_lending(lend(&memory))

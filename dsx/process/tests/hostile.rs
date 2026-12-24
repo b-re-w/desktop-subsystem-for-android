@@ -19,7 +19,7 @@ use dsx_memory::{Access, Changes, Pool, PAGE, VIEW};
 use dsx_process::guests::{Begins, Guests, Host, Process};
 #[cfg(not(target_os = "linux"))]
 use dsx_process::kernel::Watch;
-use dsx_process::kernel::{ask_socket, Control};
+use dsx_process::kernel::{ask_socket, Control, Controls};
 use dsx_process::priority::Level;
 use dsx_syscall::channel::Socket;
 use dsx_syscall::{Channel, Reply, Request};
@@ -176,6 +176,68 @@ fn nfr5_a_process_that_makes_no_socket_on_its_control_is_ended_or_goes_on() {
         assert!(control.make(kind, nothing_taken).is_err());
         assert_eq!(control.make(kind, |socket| Ok(socket + 1)).unwrap(), 8);
     }));
+}
+
+/// Whoever asks for one does not wait, whether the process answers or not, and nothing waits for
+/// one that never does once the kernel's side has let go of it.
+#[test]
+fn nfr5_a_process_that_makes_no_socket_holds_up_nobody_and_leaves_nothing_waiting() {
+    let kind = Socket {
+        ipv6: false,
+        datagrams: true,
+        echoes: false,
+    };
+    let of = |channel: &Arc<Channel>| {
+        let mut child = other_process();
+        let input = child.stdin.take();
+        let watch = Watch::start(child, &[channel]).unwrap();
+        (
+            Controls::new(channel.clone(), watch.child().clone()),
+            watch,
+            input,
+        )
+    };
+    let (silent, other) = (
+        Arc::new(Channel::create(Channel::SPIN).unwrap()),
+        Arc::new(Channel::create(Channel::SPIN).unwrap()),
+    );
+    let (never, first, input) = of(&silent);
+    let (answers, second, other_input) = of(&other);
+    let asks = |controls: &Controls, tell: mpsc::Sender<std::io::Result<usize>>| {
+        controls.later(move |control| {
+            let _ = tell.send(control.and_then(|it| it.make(kind, Ok)));
+        });
+    };
+    let (tell, told) = mpsc::channel();
+    asks(&never, tell.clone());
+    asks(&never, tell);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for request in [Request::Spawned, Request::Socket(Ok(7)), Request::Spawned] {
+                if other.request(request).is_none() {
+                    break;
+                }
+            }
+        });
+        let (tell, told) = mpsc::channel();
+        asks(&answers, tell);
+        assert_eq!(told.recv_timeout(SOON).unwrap().unwrap(), 7);
+        drop(answers);
+    });
+    assert!(told.try_recv().is_err());
+    assert!(never.is_there());
+    drop(never);
+    for _ in 0..2 {
+        let why = told.recv_timeout(SOON).unwrap().unwrap_err();
+        assert_eq!(why.kind(), std::io::ErrorKind::BrokenPipe);
+    }
+    // Nothing that could tell more is there.
+    let more = told.recv_timeout(SOON).map(|made| made.is_ok());
+    assert_eq!(more, Err(mpsc::RecvTimeoutError::Disconnected));
+    // The processes end with their input.
+    drop((input, other_input));
+    first.wait().unwrap();
+    second.wait().unwrap();
 }
 
 /// A gate that is shut until somebody opens it.

@@ -123,7 +123,7 @@ static int join(struct sock *sk, struct hosted_groups *groups, unsigned long lin
 		return -ENOMEM;
 	it->next = NULL;
 	it->at = *at;
-	error = link ? hosted_host->datagram_group(link, at, 1) : 0;
+	error = link ? hosted_host->datagram_group(current->thread.guest, link, at, 1) : 0;
 	if (error)
 		sock_kfree_s(sk, it, sizeof(*it));
 	else
@@ -143,7 +143,7 @@ static int leave(struct sock *sk, struct hosted_groups *groups, unsigned long li
 		*from = it->next;
 		/* A network that went took its members with it. */
 		if (link)
-			hosted_host->datagram_group(link, at, 0);
+			hosted_host->datagram_group(current->thread.guest, link, at, 0);
 		sock_kfree_s(sk, it, sizeof(*it));
 		return 0;
 	}
@@ -235,7 +235,7 @@ void hosted_groups_join(struct hosted_groups *groups, unsigned long link)
 
 	/* One whose network went since is like one on a device that went. */
 	for (it = groups->first; it; it = it->next)
-		hosted_host->datagram_group(link, &it->at, 1);
+		hosted_host->datagram_group(current->thread.guest, link, &it->at, 1);
 }
 
 /* How datagrams to groups go, in the host's words. */

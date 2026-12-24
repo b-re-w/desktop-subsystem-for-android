@@ -10,10 +10,11 @@
 //! - Memory entries are Mach ports, which the process is answered with when it meets the kernel's
 //!   process ([`dsx_memory::Peer::meet`]): the pool's entries, and the one for its own pages.
 
-use super::{ask_socket, Control};
+use super::{ask_socket, Controls};
 use crate::priority::Level;
 use crate::tie::Tie;
 use crate::Start;
+use dsx_kernel::apart::Done;
 use dsx_memory::{Changes, Peer, Pool};
 use dsx_syscall::channel::{Names, Socket};
 use dsx_syscall::{Channel, Reply, Stops};
@@ -300,9 +301,9 @@ pub struct Guest {
     files_socket: OwnedFd,
     file_numbers: Mutex<FileNumbers>,
     /// The handing socket, held while one descriptor goes over it and its request is answered.
-    hand_socket: Mutex<OwnedFd>,
+    hand_socket: Arc<Mutex<OwnedFd>>,
     _tie: Tie,
-    control: Control,
+    control: Controls,
     stops: Stops,
     watch: Watch,
 }
@@ -381,9 +382,9 @@ impl Guest {
             peer,
             files_socket,
             file_numbers: Mutex::default(),
-            hand_socket: Mutex::new(hand_socket),
+            hand_socket: Arc::new(Mutex::new(hand_socket)),
             _tie: tie,
-            control: Control::new(control, watch.child().clone()),
+            control: Controls::new(control, watch.child().clone()),
             stops,
             watch,
         })
@@ -490,23 +491,7 @@ impl Guest {
     pub fn socket(&self, channel: &Channel, kind: Socket) -> Result<usize> {
         let socket = locked(&self.hand_socket);
         ask_socket(channel, kind, self.watch.child())?;
-        self.sent(&socket)
-    }
-
-    /// Asks for a socket of the process's as [`Guest::socket`], on its control channel.
-    pub fn make_socket(&self, kind: Socket) -> Result<usize> {
-        let socket = locked(&self.hand_socket);
-        self.control.make(kind, |_| self.sent(&socket))
-    }
-
-    /// The socket that the process sent before it answered.
-    fn sent(&self, socket: &OwnedFd) -> Result<usize> {
-        let sent = receive::<1>(socket.as_raw_fd(), true).and_then(|(_, fd)| fd);
-        let Some(fd) = sent else {
-            super::end(self.watch.child());
-            return Err(Error::other("the guest process sent no socket"));
-        };
-        Ok(std::os::fd::IntoRawFd::into_raw_fd(fd) as usize)
+        sent(&socket, self.watch.child())
     }
 
     /// Has the process answer names, and returns the kernel's end of the pipe they go over.
@@ -533,6 +518,16 @@ impl Guest {
     pub fn wait(self) -> Result<ExitStatus> {
         self.watch.wait()
     }
+}
+
+/// The socket that the process `child` sent over `socket` before it answered.
+fn sent(socket: &OwnedFd, child: &Mutex<Child>) -> Result<usize> {
+    let sent = receive::<1>(socket.as_raw_fd(), true).and_then(|(_, fd)| fd);
+    let Some(fd) = sent else {
+        super::end(child);
+        return Err(Error::other("the guest process sent no socket"));
+    };
+    Ok(std::os::fd::IntoRawFd::into_raw_fd(fd) as usize)
 }
 
 /// The guest process as the host's bookkeeping of the guest's processes reaches it.
@@ -595,8 +590,19 @@ impl crate::guests::Process for Guest {
         Guest::socket(self, channel, kind)
     }
 
-    fn make_socket(&self, kind: Socket) -> Result<usize> {
-        Guest::make_socket(self, kind)
+    fn make_socket(&self, kind: Socket, done: Done) {
+        // The process is let go of meanwhile when the kernel has no use for it.
+        let (socket, child) = (self.hand_socket.clone(), self.watch.child().clone());
+        self.control.later(move |control| {
+            done(control.and_then(|it| {
+                let socket = locked(&socket);
+                it.make(kind, |_| sent(&socket, &child))
+            }));
+        });
+    }
+
+    fn is_there(&self) -> bool {
+        self.control.is_there()
     }
 
     fn names(&self, datagrams: bool) -> Result<usize> {
