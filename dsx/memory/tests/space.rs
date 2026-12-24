@@ -660,6 +660,75 @@ fn nfr1_a_process_that_rests_holds_no_page_of_a_file_it_only_reads() {
     let _ = std::fs::remove_file(path);
 }
 
+/// A program touches the pages of a file here and there. Those that lie near each other are in one
+/// view, which goes with the last of them, and each page shows the file's bytes for it.
+#[test]
+fn nfr4_pages_of_a_file_that_lie_near_each_other_share_a_view() {
+    const SHOWN: u64 = 4 * VIEW;
+    let path = std::env::temp_dir().join(format!("dsx-space-near-{}", std::process::id()));
+    // One whole view, and one that the file ends in.
+    let pages = (SHOWN + VIEW) / PAGE + 3;
+    let bytes: Vec<u8> = (0..pages)
+        .flat_map(|page| [page as u8; PAGE as usize])
+        .collect();
+    std::fs::write(&path, bytes).unwrap();
+    let on_disk = std::fs::File::open(&path).unwrap();
+    let file = FileMemory::of(&on_disk, false).unwrap();
+    let (mut space, compartment) = space();
+    let show = |page: u64, pages: u64| Change::MapFile {
+        guest: AT + page * PAGE,
+        pages,
+        file: file.handle(),
+        at: page * PAGE,
+        access: Access::READ,
+    };
+    let part = VIEW / PAGE;
+    for at in 0..SHOWN / VIEW {
+        space.apply(&compartment, [show(at * part, part)]).unwrap();
+        assert_eq!(space.file_views(), 1);
+    }
+    space
+        .apply(&compartment, [show(5 * part, 3), show(4 * part + 1, 2)])
+        .unwrap();
+    assert_eq!(space.file_views(), 2);
+    let there = (0..4 * part)
+        .chain([4 * part + 1, 4 * part + 2])
+        .chain(5 * part..pages);
+    for page in there {
+        let word = space.word(AT + page * PAGE, false).unwrap();
+        // SAFETY: the word is aligned and in a view the address space keeps.
+        let word = unsafe { word.read_volatile() };
+        assert_eq!(word, u32::from_ne_bytes([page as u8; 4]));
+    }
+    assert!(space.apply(&compartment, [show(pages, 1)]).is_err());
+    let held = || {
+        let (mut held, mut done) = (Vec::new(), None);
+        loop {
+            done = space.held_files(done, &mut held);
+            if done.is_none() {
+                return held;
+            }
+        }
+    };
+    let parts: Vec<(u64, u16)> = held().iter().map(|one| (one.at, one.pages)).collect();
+    assert_eq!(parts[..4], [0, 1, 2, 3].map(|part| (part * VIEW, u16::MAX)));
+    assert_eq!(parts[5], (5 * VIEW, 0b111), "none behind the file's end");
+
+    let unmap = |page: u64, pages: u64| Change::Unmap {
+        guest: AT + page * PAGE,
+        pages,
+    };
+    space.apply(&compartment, [unmap(0, 4 * part - 1)]).unwrap();
+    assert_eq!(space.file_views(), 2);
+    space
+        .apply(&compartment, [unmap(4 * part - 1, pages)])
+        .unwrap();
+    assert_eq!(space.file_views(), 0);
+
+    drop((space, file, on_disk));
+    let _ = std::fs::remove_file(path);
+}
+
 /// A process that forks may write none of its pages until the kernel says so again. One change
 /// says it for a range, whose pages stay attached from where they are; what it could only read, and
 /// what is beside the range, is not touched.
