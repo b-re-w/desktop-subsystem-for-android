@@ -49,15 +49,26 @@ const PART: u64 = VIEW;
 /// never taken for a view of the one made in its place.
 static MADE: AtomicU64 = AtomicU64::new(0);
 
-/// A piece in this process: its section, its number, and whether its view is there.
+/// A piece in this process, whose view is there: its section and its number.
 #[derive(Clone, Copy)]
 struct Piece {
+    // Null where the piece was given to this process ([`Section::give`]): its view keeps the
+    // section, and nothing maps the piece a second time.
     section: HANDLE,
     made: u64,
-    shown: bool,
     // A view of the kernel's image file ([`Section::show_code`]) and no piece of the pool: its
     // section is the file's, which the pool neither gives nor closes.
     file: bool,
+}
+
+impl Piece {
+    /// Closes the piece's handle, if this process has one. A view of the piece keeps its memory.
+    fn close(self) {
+        if !self.file && !self.section.is_null() {
+            // SAFETY: the handle is the pool's own, which has taken the piece out of its list.
+            unsafe { CloseHandle(self.section) };
+        }
+    }
 }
 
 pub(crate) struct Section {
@@ -217,11 +228,6 @@ impl Section {
 
     /// Takes the view of part `part` away, and makes its addresses one placeholder with the
     /// free ones around them. The caller has taken the part out of `pieces`.
-    ///
-    /// Only a view bounds a placeholder: a piece that is kept without one ([`Section::hide`])
-    /// was joined to the placeholders around it, so the free range runs from the view before
-    /// to the view after. Bounded at such a piece, the range would begin or end inside a
-    /// placeholder, which the host refuses (ERROR_INVALID_ADDRESS).
     fn unmap(&self, pieces: &BTreeMap<u64, Piece>, part: u64) -> Result<()> {
         let view = MEMORY_MAPPED_VIEW_ADDRESS {
             Value: self.at(part).cast(),
@@ -231,12 +237,10 @@ impl Section {
         if unsafe { UnmapViewOfFile2(GetCurrentProcess(), view, MEM_PRESERVE_PLACEHOLDER) } == 0 {
             return Err(Error::last_os_error());
         }
-        let from = (pieces.range(..part).rev())
-            .find(|(_, piece)| piece.shown)
-            .map_or(0, |(&other, _)| other + 1);
-        let to = (pieces.range(part..))
-            .find(|(_, piece)| piece.shown)
-            .map_or(self.len.div_ceil(PART), |(&other, _)| other);
+        let before = pieces.range(..part).next_back();
+        let from = before.map_or(0, |(&other, _)| other + 1);
+        let after = pieces.range(part..).next();
+        let to = after.map_or(self.len.div_ceil(PART), |(&other, _)| other);
         if to - from == 1 {
             return Ok(());
         }
@@ -259,12 +263,12 @@ impl Section {
     /// number. `None` when the part has none.
     pub(crate) fn piece(&self, at: u64) -> Option<(usize, u64)> {
         (self.pieces().get(&(at / PART)))
-            .filter(|piece| !piece.file)
+            .filter(|piece| !piece.file && !piece.section.is_null())
             .map(|piece| (piece.section as usize, piece.made))
     }
 
-    /// Maps the piece whose handle in this process is `handle` at the part that holds `at`. It
-    /// takes the place of what this process had there.
+    /// Maps the piece whose handle in this process is `handle` at the part that holds `at`, and
+    /// closes the handle, whatever came of it. It takes the place of what this process had there.
     ///
     /// # Safety
     ///
@@ -273,25 +277,30 @@ impl Section {
     pub(crate) unsafe fn give(&self, at: u64, handle: usize) -> Result<()> {
         let part = at / PART;
         let mut pieces = self.pieces();
-        if let Some(old) = pieces.remove(&part) {
-            if old.shown {
-                self.unmap(&pieces, part)?;
-            }
-            // SAFETY: the handle is this pool's own.
-            unsafe { CloseHandle(old.section) };
-        }
-        let piece = Piece {
+        let given = Piece {
             section: handle as HANDLE,
             made: 0,
-            shown: true,
             file: false,
         };
-        if let Err(error) = self.map(part, piece, PAGE_READWRITE) {
-            // SAFETY: the caller gave the handle to this pool.
-            unsafe { CloseHandle(piece.section) };
-            return Err(error);
-        }
-        pieces.insert(part, piece);
+        let old = match pieces.remove(&part) {
+            Some(old) => {
+                old.close();
+                self.unmap(&pieces, part)
+            }
+            None => Ok(()),
+        };
+        let mapped = old.and_then(|()| self.map(part, given, PAGE_READWRITE));
+        // The view keeps the section: a handle beside it is one more thing the host holds for
+        // each piece of each process.
+        given.close();
+        mapped?;
+        pieces.insert(
+            part,
+            Piece {
+                section: std::ptr::null_mut(),
+                ..given
+            },
+        );
         Ok(())
     }
 
@@ -310,67 +319,36 @@ impl Section {
         if let Some(ready) = &self.ready {
             ready[(part / 64) as usize].fetch_and(!(1 << (part % 64)), Ordering::Release);
         }
-        if piece.shown {
-            self.unmap(&pieces, part)?;
-        }
-        // SAFETY: the handle is this pool's own, and its view is gone.
-        unsafe { CloseHandle(piece.section) };
+        // First, so that a view that cannot be taken away leaves no handle behind.
+        piece.close();
+        self.unmap(&pieces, part)?;
         Ok(Some(piece.made))
     }
 
-    /// Has the views of the pieces this process has in the `len` bytes from `at` be there. A
-    /// part it has no piece of stays as it is.
-    pub(crate) fn show(&self, at: u64, len: u64) -> Result<()> {
-        let mut pieces = self.pieces();
-        for part in at / PART..(at + len.max(1)).div_ceil(PART) {
-            let Some(piece) = pieces.get(&part).copied().filter(|piece| !piece.shown) else {
-                continue;
-            };
-            self.map(part, piece, PAGE_READWRITE)?;
-            pieces.insert(
-                part,
-                Piece {
-                    shown: true,
-                    ..piece
-                },
-            );
-        }
-        Ok(())
+    /// Whether this process was given the piece at the part that holds `at`, and has it.
+    pub(crate) fn has_given(&self, at: u64) -> bool {
+        self.ready.is_none() && self.pieces().contains_key(&(at / PART))
     }
 
-    /// Takes away this process's view of the piece at part of `at`, and keeps the piece: nothing
-    /// is attached from it, and its view costs the host page tables for nothing until a page of
-    /// it is attached again ([`Section::show`]). Not for the maker, nor for a pinned part.
-    pub(crate) fn hide(&self, at: u64) -> Result<()> {
-        let part = at / PART;
-        if self.ready.is_some() || self.pinned().contains_key(&part) {
-            return Ok(());
+    /// Where each piece is that this process was given and has. None in the maker.
+    pub(crate) fn given(&self) -> Vec<u64> {
+        if self.ready.is_some() {
+            return Vec::new();
         }
-        let mut pieces = self.pieces();
-        let Some(piece) = pieces.get(&part).copied().filter(|piece| piece.shown) else {
-            return Ok(());
-        };
-        pieces.remove(&part);
-        let unmapped = self.unmap(&pieces, part);
-        pieces.insert(
-            part,
-            Piece {
-                shown: unmapped.is_err(),
-                ..piece
-            },
-        );
-        unmapped
+        self.pieces().keys().map(|part| part * PART).collect()
     }
 
-    /// Keeps the views of the pieces in the `len` bytes from `at` there until as many
+    /// Says that the pieces in the `len` bytes from `at` are used until as many
     /// [`Section::unpin`], whatever is attached: a queue of changes is read there.
-    pub(crate) fn pin(&self, at: u64, len: u64) -> Result<()> {
-        self.show(at, len)?;
+    pub(crate) fn pin(&self, at: u64, len: u64) {
         let mut pinned = self.pinned();
         for part in at / PART..(at + len.max(1)).div_ceil(PART) {
             *pinned.entry(part).or_default() += 1;
         }
-        Ok(())
+    }
+
+    pub(crate) fn is_pinned(&self, at: u64) -> bool {
+        self.pinned().contains_key(&(at / PART))
     }
 
     pub(crate) fn unpin(&self, at: u64, len: u64) {
@@ -519,7 +497,6 @@ impl Section {
             Piece {
                 section: std::ptr::null_mut(),
                 made: 0,
-                shown: true,
                 file: true,
             },
         );
@@ -590,9 +567,7 @@ impl Section {
     }
 
     pub(crate) fn shown_pieces(&self) -> usize {
-        (self.pieces().values())
-            .filter(|piece| piece.shown && !piece.file)
-            .count()
+        (self.pieces().values()).filter(|piece| !piece.file).count()
     }
 
     /// The host counts nothing by the page for a section, so this is what is committed.
@@ -796,7 +771,6 @@ fn make_section(len: u64, protect: u32) -> Result<Piece> {
     Ok(Piece {
         section,
         made: MADE.fetch_add(1, Ordering::Relaxed) + 1,
-        shown: true,
         file: false,
     })
 }
@@ -970,13 +944,8 @@ impl Drop for Section {
         let parts: Vec<u64> = left.keys().copied().collect();
         for part in parts {
             if let Some(piece) = left.remove(&part) {
-                if piece.shown {
-                    let _ = self.unmap(&left, part);
-                }
-                if !piece.file {
-                    // SAFETY: the handle is this value's own, and its view is gone.
-                    unsafe { CloseHandle(piece.section) };
-                }
+                piece.close();
+                let _ = self.unmap(&left, part);
             }
         }
         // SAFETY: the pool's addresses are one placeholder again, this value's own.

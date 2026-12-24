@@ -138,13 +138,20 @@ static void __init zeroes_without_a_touch(void)
 			raw_back(taken[count], MAX_PAGE_ORDER);
 }
 
-/* Blocks without records are not given out, and come back once the host has memory for them. */
-static void __init records_are_refused(void)
+/*
+ * Blocks without records are not given out, and come back once the host has memory for them. That
+ * takes blocks that nobody used yet. The test of reports takes all memory there is, after which each
+ * block has its records for good, so this comes before the tests of the last level.
+ */
+static int __init records_are_refused(void)
 {
 	struct page *page, *next;
 	unsigned long again;
 	LIST_HEAD(pages);
 
+	if (!hosted_host->memory_ready)
+		return 0;
+	hosted_test_refuse(HOSTED_TEST_REFUSES);
 	while (!hosted_records_test_withheld()) {
 		page = raw_pages(GFP_NOWAIT, pageblock_order);
 		if (!page)
@@ -163,8 +170,9 @@ static void __init records_are_refused(void)
 		raw_back(page, pageblock_order);
 	}
 	expect(!hosted_records_test_missing(), "a block has no records after the refusal");
-	hosted_test_refuse(HOSTED_TEST_REFUSES);
+	return 0;
 }
+late_initcall(records_are_refused);
 
 #ifdef CONFIG_MIGRATION
 static unsigned int put_back __initdata;
@@ -340,7 +348,6 @@ static int __init refused_test(void)
 #ifdef CONFIG_MIGRATION
 	nothing_moves_there();
 #endif
-	records_are_refused();
 	the_least_needed_ends();
 	hosted_test_refuse(HOSTED_TEST_GIVES);
 	expect(!hosted_test_overdue(), "nothing said that what an allocation waited for was done");

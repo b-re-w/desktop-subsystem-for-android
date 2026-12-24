@@ -10,6 +10,10 @@ obj-$(CONFIG_HW_RANDOM) += hwrng.o
 obj-$(CONFIG_HOSTED_MEMFD_ASHMEM) += memfd_ashmem.o
 obj-$(CONFIG_PERF_EVENTS) += callchain.o
 obj-$(CONFIG_HOSTED_FENCE) += fence.o
+ifeq ($(CONFIG_DRM)$(CONFIG_TRACING),yy)
+obj-y += drm_trace.o
+obj-$(CONFIG_HOSTED_TEST_MEMORY) += drm_trace_test.o
+endif
 
 # What the host's processor is: its registers, how a task's stack is switched and an interrupt
 # taken, its signal frames, its breakpoints, and what /proc/cpuinfo says of it.

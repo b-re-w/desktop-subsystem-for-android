@@ -93,7 +93,7 @@ pub trait Spaces: Sync {
     /// Puts a copy of the page at `from` of the kernel's memory into the page at `to`, which the
     /// kernel just took for the process of `thread` alone: in that process's memory, so `to`
     /// is its own from here on. `false` when the host did not, and the kernel copies the page
-    /// itself.
+    /// itself. `from` may be `to`: the kernel filled the page itself, and it moves there.
     fn own_copy(&self, _to: u64, _from: u64, _thread: u64) -> bool {
         false
     }

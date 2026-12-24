@@ -4,13 +4,13 @@
 
 use super::{ask_socket, locked, Control};
 use crate::names;
+use crate::pieces::Pieces;
 use crate::priority::Level;
 use crate::tie::Tie;
 use crate::Start;
 use dsx_memory::{Changes, Peer, Pool, PAGE, VIEW};
 use dsx_syscall::channel::{Names, Socket};
 use dsx_syscall::{Channel, Reply, Stops};
-use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::io::{Result, Write};
 use std::os::windows::io::{AsHandle, AsRawHandle, IntoRawHandle, OwnedHandle};
@@ -39,9 +39,8 @@ pub struct Guest {
     pid: u32,
     /// Where the process's own pages are: the page at byte `at` of the pool is at `own_at + at`.
     own_at: u64,
-    /// The pieces of the pool the process was given ([`Guest::give_piece`]): where each is, and
-    /// its number in the kernel's process ([`Pool::piece`]).
-    pieces: Mutex<BTreeMap<u64, u64>>,
+    /// The pieces of the pool the process was given ([`Guest::give_piece`]), by where each is.
+    pieces: Mutex<Pieces>,
     /// Counts the process among those the kernel let go of from when this goes until it ended.
     _left: Option<LetGo>,
     /// The process lives while this does: it ends when the kernel's side drops it, and when
@@ -310,6 +309,8 @@ impl Guest {
         steps.done("handles");
         let watch = Watch::start(child, &[&channel, &control])?;
         steps.done("watch");
+        let mut pieces = Pieces::default();
+        pieces.give(queue_piece.0, queue_piece.1);
         Ok(Self {
             steps: steps.text,
             channel,
@@ -317,7 +318,7 @@ impl Guest {
             peer,
             pid,
             own_at,
-            pieces: Mutex::new(BTreeMap::from([queue_piece])),
+            pieces: Mutex::new(pieces),
             _left: None,
             _tie: tie,
             control: Control::new(control, watch.child().clone()),
@@ -370,46 +371,26 @@ impl Guest {
 
     /// Whether the process has the piece of the pool at `at` whose number is `made`.
     pub fn has_piece(&self, at: u64, made: u64) -> bool {
-        self.pieces().get(&at) == Some(&made)
+        self.pieces().made(at) == Some(made)
     }
 
     /// Gives the process a handle of its own to the piece at `at` of the pool, whose handle here
     /// is `handle` and whose number is `made`, and returns its value there. The process maps
-    /// it when it applies the [`dsx_memory::Change::Give`] that carries it, and closes it on the
-    /// [`dsx_memory::Change::Take`] that follows when the piece goes.
+    /// it when it applies the [`dsx_memory::Change::Give`] that carries it, and closes it then:
+    /// its view keeps the piece, until the [`dsx_memory::Change::Take`] that follows when the
+    /// piece goes or the process uses it no more.
     pub fn give_piece(&self, at: u64, handle: usize, made: u64) -> Result<u64> {
         let theirs = self.peer.give(handle)?;
-        self.pieces().insert(at, made);
+        self.pieces().give(at, made);
         Ok(theirs as u64)
-    }
-
-    /// Forgets the piece at `at` if it is the one numbered `made`, and says whether it was: the
-    /// process is then to let go of it.
-    pub fn piece_gone(&self, at: u64, made: u64) -> bool {
-        let mut pieces = self.pieces();
-        if pieces.get(&at) != Some(&made) {
-            return false;
-        }
-        pieces.remove(&at);
-        true
     }
 
     /// Where each piece of the pool is that the process was given.
     pub fn given(&self) -> Vec<u64> {
-        self.pieces().keys().copied().collect()
+        self.pieces().all()
     }
 
-    /// Whether the process has a piece of the pool at `at`, whichever it is.
-    pub fn has_any_piece(&self, at: u64) -> bool {
-        self.pieces().contains_key(&at)
-    }
-
-    /// Forgets the piece at `at`, whatever it was: the process lets go of it.
-    pub fn piece_taken(&self, at: u64) {
-        self.pieces().remove(&at);
-    }
-
-    fn pieces(&self) -> std::sync::MutexGuard<'_, BTreeMap<u64, u64>> {
+    fn pieces(&self) -> std::sync::MutexGuard<'_, Pieces> {
         self.pieces.lock().unwrap_or_else(|held| held.into_inner())
     }
 
@@ -589,15 +570,35 @@ impl crate::guests::Process for Guest {
     }
 
     fn has_any_piece(&self, piece: u64) -> bool {
-        Guest::has_any_piece(self, piece)
+        self.pieces().made(piece).is_some()
     }
 
     fn piece_taken(&self, piece: u64) {
-        Guest::piece_taken(self, piece)
+        self.pieces().forget(piece)
+    }
+
+    fn piece_named(&self, piece: u64, number: u64) {
+        self.pieces().name(piece, number)
+    }
+
+    fn piece_idle(&self, piece: u64, applied: u64) -> bool {
+        self.pieces().idle(piece, applied)
+    }
+
+    fn piece_held(&self, piece: u64) {
+        self.pieces().hold(piece)
+    }
+
+    fn piece_released(&self, piece: u64) -> bool {
+        self.pieces().release(piece)
+    }
+
+    fn renewed(&self) {
+        self.pieces().renew()
     }
 
     fn piece_gone(&self, piece: u64, made: u64) -> bool {
-        Guest::piece_gone(self, piece, made)
+        self.pieces().gone(piece, made)
     }
 
     fn let_go(&self) -> bool {
