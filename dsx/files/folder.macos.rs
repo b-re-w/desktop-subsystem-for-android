@@ -205,20 +205,30 @@ pub(super) fn clear(file: &File, _holes: &AtomicBool, at: u64, length: u64) -> R
     };
     // The host frees whole blocks; the bytes around them are written as zeros.
     let block = block_of(file)?;
-    let end = at + length;
+    // The file stays as long as it is: nothing is written past its end.
+    let size = file.metadata()?.len();
+    let end = (at + length).min(size);
+    if at >= end {
+        return Ok(());
+    }
     let (first, last) = (at.next_multiple_of(block), end / block * block);
     let zeros = |from: u64, to: u64| -> Result<()> {
         let zeros = vec![0u8; (to - from) as usize];
         file.write_all_at(&zeros, from)
     };
+    if first < end && end == size {
+        zeros(at, first)?;
+        // The last block stays, for what is before it to be holes later too.
+        return match hold_end(file, first, end, block) {
+            // A full volume has no room for it, and giving room back needs none.
+            Err(why) if is_full(&why) && last == end => punch(file, first, end),
+            held => held,
+        };
+    }
     if first >= last {
         return zeros(at, end);
     }
     zeros(at, first)?;
-    if end >= file.metadata()?.len() {
-        // The last block stays, for what is before it to be holes later too.
-        return hold_end(file, first, end, block);
-    }
     zeros(last, end)?;
     punch(file, first, last)
 }
@@ -253,16 +263,14 @@ pub(super) fn keep_holes(file: &File, from: u64) -> Result<()> {
     match hold_end(file, from.next_multiple_of(block), end, block) {
         // The file is as long as was asked. A volume without holes has no use for this, and one
         // that is full has no room for it: what is written later asks for its own.
-        Err(why)
-            if matches!(
-                why.raw_os_error(),
-                Some(libc::ENOTSUP | libc::ENOSPC | libc::EDQUOT)
-            ) =>
-        {
-            Ok(())
-        }
+        Err(why) if is_full(&why) || why.raw_os_error() == Some(libc::ENOTSUP) => Ok(()),
         held => held,
     }
+}
+
+/// Whether there was no room on the disk, or none left for the user.
+fn is_full(why: &Error) -> bool {
+    matches!(why.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT))
 }
 
 /// Makes the bytes from `first`, where a block begins, to the file's `end` zeros that take no room

@@ -590,6 +590,41 @@ fn nfr9_what_is_written_in_a_hole_takes_its_own_room_only() {
 }
 
 #[test]
+fn nfr9_a_clear_past_the_end_leaves_the_file_as_long_as_it_was() {
+    const PAGE: usize = 4096;
+    let scratch = Scratch::new("past");
+    let folders = scratch.folders();
+    let (open, _) = folders
+        .open(0, b"/word.txt", READ | WRITE | DIRECT)
+        .unwrap();
+    // An end that is a page's, one within a page, and one in the page the clear begins in.
+    for (size, at) in [
+        (4 * PAGE, PAGE),
+        (3 * PAGE + 512, PAGE),
+        (PAGE + 512, PAGE),
+        (4 * PAGE, 3 * PAGE),
+    ] {
+        folders.resize(open, 0).unwrap();
+        for place in 0..size.div_ceil(PAGE) {
+            let at = (place * PAGE) as u64;
+            assert_eq!(folders.write(open, at, &Page([7; PAGE]).0), Ok(PAGE));
+        }
+        folders.resize(open, size as u64).unwrap();
+        folders.clear(open, at as u64, 64 * PAGE as u64).unwrap();
+        // Ones that begin where the file ends, and after it.
+        for from in [size.next_multiple_of(PAGE), 8 * PAGE] {
+            folders.clear(open, from as u64, 2 * PAGE as u64).unwrap();
+        }
+        folders.sync(open).unwrap();
+        assert_eq!(folders.about(open).unwrap().size, size as u64);
+        let bytes = std::fs::read(scratch.0.join("shared/word.txt")).unwrap();
+        assert_eq!(bytes.len(), size);
+        assert!(bytes[..at].iter().all(|&byte| byte == 7), "{size} {at}");
+        assert!(bytes[at..].iter().all(|&byte| byte == 0), "{size} {at}");
+    }
+}
+
+#[test]
 fn fr51_a_file_opened_direct_goes_past_the_host_cache() {
     const PAGE: usize = 4096;
     let scratch = Scratch::new("direct");
