@@ -50,6 +50,8 @@ pub fn main(input: impl BufRead) -> i32 {
     let loaded = loaded_in().map(|loaded| Loaded {
         loaded,
         runtime: CRT_STARTED.get().map(|at| now.duration_since(*at)),
+        #[cfg(feature = "settle-dump")]
+        made_of: MADE_OF.get().copied(),
     });
     live(input, |start| run(start, (now, loaded)))
 }
@@ -61,6 +63,8 @@ static CRT_STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
 extern "C" fn crt_started() {
     let _ = CRT_STARTED.set(Instant::now());
+    #[cfg(feature = "settle-dump")]
+    let _ = MADE_OF.set(MadeOf::now());
 }
 
 /// Run by the C runtime among its initializers, before `main`.
@@ -74,6 +78,91 @@ static CRT_STARTS: extern "C" fn() = crt_started;
 struct Loaded {
     loaded: Duration,
     runtime: Option<Duration>,
+    #[cfg(feature = "settle-dump")]
+    made_of: Option<MadeOf>,
+}
+
+/// What the time until the first initializer was, for a kernel made to be tested.
+#[cfg(feature = "settle-dump")]
+#[derive(Clone, Copy)]
+struct MadeOf {
+    /// From the process's creation to its first thread's: what the host did before any of the
+    /// process's own code could run.
+    before: Duration,
+    /// The cycles the thread was on a processor for since: the rest it waited.
+    cycles: u64,
+    /// The pages that were made or mapped for it, and those it read from a disk with them.
+    faults: u32,
+}
+
+#[cfg(feature = "settle-dump")]
+static MADE_OF: std::sync::OnceLock<MadeOf> = std::sync::OnceLock::new();
+
+#[cfg(feature = "settle-dump")]
+impl MadeOf {
+    /// Asked on the process's first thread.
+    fn now() -> Self {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::ProcessStatus::{
+            K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+        };
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcess, GetCurrentThread, GetProcessTimes, GetThreadTimes,
+        };
+        use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
+        // SAFETY: plain values, for which zeros are values, and calls that fill them, of this
+        // process's own pseudo handles. What a call that fails leaves is 0.
+        unsafe {
+            let mut times: [[FILETIME; 4]; 2] = std::mem::zeroed();
+            let [[made, a, b, c], [thread, d, e, f]] = &mut times;
+            GetProcessTimes(GetCurrentProcess(), made, a, b, c);
+            GetThreadTimes(GetCurrentThread(), thread, d, e, f);
+            let at =
+                |of: &FILETIME| u64::from(of.dwHighDateTime) << 32 | u64::from(of.dwLowDateTime);
+            let before = Duration::from_nanos(at(thread).saturating_sub(at(made)) * 100);
+            let mut cycles = 0;
+            QueryThreadCycleTime(GetCurrentThread(), &mut cycles);
+            let mut memory: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+            let len = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+            K32GetProcessMemoryInfo(GetCurrentProcess(), &mut memory, len);
+            Self {
+                before,
+                cycles,
+                faults: memory.PageFaultCount,
+            }
+        }
+    }
+}
+
+/// The names of the libraries in this process now, also of any that another program of the host
+/// put there.
+#[cfg(feature = "settle-dump")]
+fn libraries() -> String {
+    use windows_sys::Win32::System::ProcessStatus::{K32EnumProcessModules, K32GetModuleBaseNameW};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut modules = [std::ptr::null_mut(); 64];
+    let mut needed = 0;
+    // SAFETY: the call writes as many handles as the length says, and how many bytes it has.
+    let told = unsafe {
+        K32EnumProcessModules(
+            GetCurrentProcess(),
+            modules.as_mut_ptr(),
+            size_of_val(&modules) as u32,
+            &mut needed,
+        )
+    };
+    let count = (needed as usize / size_of::<usize>()).min(modules.len());
+    (modules.iter().take(if told == 0 { 0 } else { count }))
+        .map(|&module| {
+            let mut name = [0; 64];
+            // SAFETY: the module is this process's, and the name has as many units as said.
+            let len = unsafe {
+                K32GetModuleBaseNameW(GetCurrentProcess(), module, name.as_mut_ptr(), 64)
+            };
+            String::from_utf16_lossy(&name[..len as usize])
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// How long this process took from its creation to its own first instruction: the system's
@@ -149,6 +238,18 @@ impl Steps {
             us(seat),
             us(processor),
         );
+        #[cfg(feature = "settle-dump")]
+        if let Some(it) = self.loaded.and_then(|loaded| loaded.made_of) {
+            eprintln!(
+                "guest process {}: its loader's part: {} us before its first thread was made, then \
+                 {} thousand cycles on a processor and {} faults; its libraries: {}",
+                std::process::id(),
+                us(it.before),
+                it.cycles / 1000,
+                it.faults,
+                libraries()
+            );
+        }
     }
 }
 

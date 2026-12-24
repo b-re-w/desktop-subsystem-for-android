@@ -71,9 +71,12 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Pipes",
+    # What a start is made of, for a kernel made to be tested.
+    "Win32_System_ProcessStatus",
     "Win32_System_RemoteDesktop",
     "Win32_System_Rpc",
     "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
     "Win32_System_IO",
 ] }
 
