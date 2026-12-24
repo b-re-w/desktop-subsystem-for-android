@@ -136,6 +136,37 @@ fn nfr1_a_piece_that_is_free_as_a_whole_goes_back_with_its_commit() {
     assert_eq!(pool.committed(), 63 * VIEW);
 }
 
+/// The pieces beside one that a process has come and go in the same free addresses, on either side
+/// and in any order, and the one it has stays as it is. Given again, it has its bytes.
+#[test]
+fn fr48_the_neighbours_of_a_piece_come_and_go_without_it() {
+    let pool = Pool::create(8 * VIEW).unwrap();
+    pool.commit(0, 8 * VIEW).unwrap();
+    pool.write(3 * VIEW, b"three").unwrap();
+    let there = Pool::open(pool.len()).unwrap();
+    let three = |when: &str| {
+        let mut read = [0; 5];
+        there.read(3 * VIEW, &mut read).unwrap();
+        assert_eq!(&read, b"three", "{when}");
+    };
+    give(&pool, &there, VIEW);
+    give(&pool, &there, 3 * VIEW);
+    there.take(VIEW).unwrap();
+    assert_eq!(mapped(&there, 8), 1);
+    give(&pool, &there, 2 * VIEW);
+    give(&pool, &there, 4 * VIEW);
+    three("between two new neighbours");
+    there.take(3 * VIEW).unwrap();
+    assert_eq!(mapped(&there, 8), 2);
+    give(&pool, &there, 3 * VIEW);
+    three("given again between them");
+    there.take(4 * VIEW).unwrap();
+    there.take(2 * VIEW).unwrap();
+    three("alone again");
+    there.take(3 * VIEW).unwrap();
+    assert_eq!(mapped(&there, 8), 0);
+}
+
 /// A process that opened the pool maps the pieces it is given and nothing else of it.
 #[test]
 fn fr48_a_process_maps_only_the_pieces_of_the_pool_it_is_given() {
