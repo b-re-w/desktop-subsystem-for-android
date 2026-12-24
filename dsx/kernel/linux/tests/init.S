@@ -254,7 +254,8 @@
  * A third file has a page of zeros, which the disk leaves out: it reads as zeros, mapped and by a
  * read, a program that writes to its own copy of it changes nobody else's, and the file cannot be
  * opened to be written. The same ext4 in a file with holes from the start does all of it too, and
- * so does an EROFS there.
+ * so does an EROFS there. That EROFS is also mounted from its file itself, without a loop device,
+ * told where in it it begins, as Android mounts one in an APEX: it has the host's pages too.
  * Copies of the ext4 and the EROFS in files of /data are mounted with the host's pages too, and a
  * copy in a folder of /data that is encrypted without them. One behind dm-verity, as an updated
  * APEX is, has them as well, in a file of /data and in one of the disk that has holes, and is read
@@ -4928,6 +4929,8 @@ render_done:
 	movl	$2, %r14d
 	movl	$2, %ebp
 	call	inner_right
+	/* And without a loop device: the mount's options say where in the file it begins. */
+	call	inner_file_right
 	/* The same two in files of /data, which are the host's own as they are. */
 	leaq	data_root(%rip), %rdi
 	movl	$2, %eax		/* open */
@@ -5612,6 +5615,37 @@ inner_mount:
 	movq	%r12, %rdi
 	syscall
 	ret
+
+/* Mounts the EROFS in payload.erofs from the file itself, and checks its files' numbers. */
+inner_file_right:
+	movl	$165, %eax		/* mount */
+	leaq	erofs_path(%rip), %rdi
+	leaq	inner_dir(%rip), %rsi
+	leaq	image_type(%rip), %rdx
+	movl	$MS_RDONLY, %r10d
+	leaq	inner_begins(%rip), %r8
+	syscall
+	movl	$162, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	call	hosts_pages
+	leaq	inner_numbers(%rip), %rdi
+	call	map_numbers
+	movq	%rax, %r13
+	call	numbers_right
+	leaq	inner_again(%rip), %rdi
+	call	map_numbers
+	movq	%rax, %r15
+	call	numbers_right
+	movl	$11, %eax		/* munmap */
+	movq	%r13, %rdi
+	movl	$NUMBERS, %esi
+	syscall
+	movl	$11, %eax		/* munmap */
+	movq	%r15, %rdi
+	movl	$NUMBERS, %esi
+	syscall
+	jmp	inner_unmount
 
 /* Ends the program when not ebp mounts use the host's pages. */
 hosts_pages:
@@ -10626,6 +10660,8 @@ holes_path:
 	.asciz	"/image/holes.img"
 erofs_path:
 	.asciz	"/image/payload.erofs"
+inner_begins:
+	.asciz	"fsoffset=4096"
 data_payload_path:
 	.asciz	"/data/payload.img"
 data_erofs_path:

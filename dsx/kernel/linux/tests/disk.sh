@@ -10,7 +10,7 @@
 # it; payload.img is the same file with them written. mkfs.erofs leaves those out as well from
 # version 1.8 on, which Android 16 and 17 have (1.8.3), and keeps them before. The ext4 has a file
 # whose second page is zeros in a block of its own. A third file, payload.erofs, holds an EROFS with the
-# same files in the same way. It needs mkfs.erofs (erofs-utils), mkfs.ext4 and debugfs
+# same files in the same way, a page into it as well. It needs mkfs.erofs (erofs-utils), mkfs.ext4 and debugfs
 # (e2fsprogs), cpio and uv.
 #
 # checked.img is payload.img with the tree of hashes dm-verity checks it with behind it, and

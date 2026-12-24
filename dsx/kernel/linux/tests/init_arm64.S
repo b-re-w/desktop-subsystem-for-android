@@ -262,7 +262,8 @@
  * A third file has a page of zeros, which the disk leaves out: it reads as zeros, mapped and by a
  * read, a program that writes to its own copy of it changes nobody else's, and the file cannot be
  * opened to be written. The same ext4 in a file with holes from the start does all of it too, and
- * so does an EROFS there.
+ * so does an EROFS there. That EROFS is also mounted from its file itself, without a loop device,
+ * told where in it it begins, as Android mounts one in an APEX: it has the host's pages too.
  * Copies of the ext4 and the EROFS in files of /data are mounted with the host's pages too, and a
  * copy in a folder of /data that is encrypted without them. One behind dm-verity, as an updated
  * APEX is, has them as well, in a file of /data and in one of the disk that has holes, and is read
@@ -8627,6 +8628,8 @@ render_done:
 	mov	x24, #2
 	mov	x26, #2
 	bl	inner_right
+	/* And without a loop device: the mount's options say where in the file it begins. */
+	bl	inner_file_right
 	/* The same two in files of /data, which are the host's own as they are. */
 	mov	x0, #AT_FDCWD
 	addr	x1, data_root
@@ -9255,6 +9258,35 @@ inner_mount:
 	mov	x0, x22
 	call_kernel close
 	ret
+
+/* Mounts the EROFS in payload.erofs from the file itself, and checks its files' numbers. */
+inner_file_right:
+	stp	x29, x30, [sp, #-16]!
+	addr	x0, erofs_path
+	addr	x1, inner_dir
+	addr	x2, image_type
+	mov	x3, #MS_RDONLY
+	addr	x4, inner_begins
+	call_kernel mount
+	mov	w19, #162
+	cbnz	x0, check_failed
+	bl	hosts_pages
+	addr	x1, inner_numbers
+	bl	map_numbers
+	mov	x23, x0
+	bl	numbers_right
+	addr	x1, inner_again
+	bl	map_numbers
+	mov	x25, x0
+	bl	numbers_right
+	mov	x0, x23
+	mov	x1, #NUMBERS
+	call_kernel munmap
+	mov	x0, x25
+	mov	x1, #NUMBERS
+	call_kernel munmap
+	ldp	x29, x30, [sp], #16
+	b	inner_unmount
 
 /* Ends the program when not x26 mounts use the host's pages. */
 hosts_pages:
@@ -10852,6 +10884,8 @@ holes_path:
 	.asciz	"/image/holes.img"
 erofs_path:
 	.asciz	"/image/payload.erofs"
+inner_begins:
+	.asciz	"fsoffset=4096"
 data_payload_path:
 	.asciz	"/data/payload.img"
 data_erofs_path:

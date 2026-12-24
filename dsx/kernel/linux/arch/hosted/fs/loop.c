@@ -299,8 +299,8 @@ static bool file_is_outer(struct file *file)
 }
 
 /*
- * Whether the file system that begins at byte `offset` of `file`, an EROFS or an ext4, can have
- * its files' pages from a device: it has to say itself.
+ * Whether the file system whose first byte is byte `offset` of `file`, an EROFS or an ext4, can
+ * have its files' pages from a device: it has to say itself.
  */
 static bool can_show(struct file *file, loff_t offset, bool erofs, const char **why)
 {
@@ -308,7 +308,7 @@ static bool can_show(struct file *file, loff_t offset, bool erofs, const char **
 		struct erofs_super_block erofs;
 		struct ext4_super_block ext4;
 	} *super = kmalloc(sizeof(*super), GFP_KERNEL);
-	bool can = false;
+	bool can = false, there;
 
 	BUILD_BUG_ON(EROFS_SUPER_OFFSET != SZ_1K);
 	*why = "its first bytes could not be read";
@@ -316,16 +316,18 @@ static bool can_show(struct file *file, loff_t offset, bool erofs, const char **
 		return false;
 	offset += SZ_1K;
 	if (kernel_read(file, super, sizeof(*super), &offset) == sizeof(*super)) {
-		*why = "its blocks are not pages, or it keeps small files inside its own records";
+		there = erofs ? super->erofs.magic == cpu_to_le32(EROFS_SUPER_MAGIC_V1) :
+				super->ext4.s_magic == cpu_to_le16(EXT4_SUPER_MAGIC);
 		if (erofs)
-			can = super->erofs.magic == cpu_to_le32(EROFS_SUPER_MAGIC_V1) &&
-			      super->erofs.blkszbits == PAGE_SHIFT;
+			can = super->erofs.blkszbits == PAGE_SHIFT;
 		else
-			can = super->ext4.s_magic == cpu_to_le16(EXT4_SUPER_MAGIC) &&
-			      le32_to_cpu(super->ext4.s_log_block_size) ==
+			can = le32_to_cpu(super->ext4.s_log_block_size) ==
 				      PAGE_SHIFT - EXT4_MIN_BLOCK_LOG_SIZE &&
 			      !(super->ext4.s_feature_incompat &
 				cpu_to_le32(EXT4_FEATURE_INCOMPAT_INLINE_DATA));
+		can = can && there;
+		*why = there ? "its blocks are not pages, or it keeps small files inside its own records" :
+			       "it does not begin where its mount says";
 	}
 	kfree(super);
 	return can;
@@ -375,10 +377,11 @@ static bool shown_find(struct shown *shown, const char **why)
 
 /*
  * Has the pages of `bdev`, or of `file` with `bdev` NULL, shown to who mounts it, if they are the
- * host's. NULL when they are not, with why in `why`, which is NULL when the log says it already.
+ * host's. The file system begins at byte `begins` of that, and counts its pages from there itself.
+ * NULL when they are not the host's, with why in `why`, which is NULL when the log says it already.
  */
-static struct shown *shown_make(struct block_device *bdev, struct file *file, bool erofs,
-				const char **why)
+static struct shown *shown_make(struct block_device *bdev, struct file *file, loff_t begins,
+				bool erofs, const char **why)
 {
 	struct block_device *behind = bdev;
 	loff_t offset = 0, bytes;
@@ -418,7 +421,7 @@ static struct shown *shown_make(struct block_device *bdev, struct file *file, bo
 	/* The bytes after a file's last whole page may be beside what the file system keeps. */
 	if (!bytes || !PAGE_ALIGNED(offset) || !PAGE_ALIGNED(bytes) ||
 	    offset + bytes > round_down(i_size_read(file_inode(shown->file)), PAGE_SIZE) ||
-	    !can_show(shown->file, offset, erofs, why) || !shown_find(shown, why))
+	    !can_show(shown->file, offset + begins, erofs, why) || !shown_find(shown, why))
 		goto free;
 	*why = "there is no memory";
 	shown->dax = alloc_dax(shown, &shown_operations);
@@ -462,7 +465,7 @@ static int fill_ext4(struct super_block *sb, struct fs_context *fc)
 	int error = 0;
 
 	if (!blk_queue_dax(sb->s_bdev->bd_disk->queue))
-		shown = shown_make(sb->s_bdev, NULL, false, &why);
+		shown = shown_make(sb->s_bdev, NULL, 0, false, &why);
 	made = shown;
 	if (made)
 		error = vfs_parse_fs_string(fc, "dax", "always");
@@ -482,7 +485,8 @@ static int fill_ext4(struct super_block *sb, struct fs_context *fc)
 /*
  * As fill_ext4(), an EROFS, on a disk or in a file that is mounted itself. One in a file is not
  * asked for a disk's pages, so they are put where it looks for them. Either way it gives them back
- * as its mount ends, or fails.
+ * as its mount ends, or fails. Its options may say where in the disk or the file it begins
+ * (fsoffset), as Android's do for one in an APEX.
  */
 static int fill_erofs(struct super_block *sb, struct fs_context *fc)
 {
@@ -495,9 +499,9 @@ static int fill_erofs(struct super_block *sb, struct fs_context *fc)
 	if (sbi->opt.mount_opt & EROFS_MOUNT_DAX_NEVER)
 		why = "its options ask for that";
 	else if (!sb->s_bdev && sbi->dif0.file)
-		shown = shown_make(NULL, sbi->dif0.file, true, &why);
+		shown = shown_make(NULL, sbi->dif0.file, sbi->dif0.fsoff, true, &why);
 	else if (sb->s_bdev && !blk_queue_dax(sb->s_bdev->bd_disk->queue))
-		shown = shown_make(sb->s_bdev, NULL, true, &why);
+		shown = shown_make(sb->s_bdev, NULL, sbi->dif0.fsoff, true, &why);
 	made = shown;
 	if (made) {
 		sbi->opt.mount_opt |= EROFS_MOUNT_DAX_ALWAYS;
@@ -516,7 +520,8 @@ static int fill_erofs(struct super_block *sb, struct fs_context *fc)
 	}
 	if (!(sbi->opt.mount_opt & EROFS_MOUNT_DAX_ALWAYS))
 		say_kept(fc, "the files", made ? "it does not take the host's pages" : why);
-	else if (sbi->available_compr_algs || erofs_sb_has_zero_padding(sbi))
+	/* Not available_compr_algs, which has LZ4 for each EROFS that names no algorithms. */
+	else if (erofs_sb_has_compr_cfgs(sbi) || erofs_sb_has_zero_padding(sbi))
 		say_kept(fc, "the compressed files", "the host has no pages of what they hold");
 	return 0;
 }
