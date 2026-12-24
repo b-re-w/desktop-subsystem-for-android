@@ -686,7 +686,8 @@ message SetShownTask {
 //   5 fill: fill the one-pixel fill swapchain with `colour` (0xAARRGGBB, opaque).
 //   6 release frame: let the frame swapchain go (the window was minimized).
 //   7 release all: let every swapchain of the window go (the window closed).
-//   8 read frame: read the newest frame back.
+//   8 read frame: read the newest frame back, or, with `texture_id`, the `width` x `height`
+//     frame in that texture, which need not have been presented.
 //   9 tick: read what waits to be read (the band's copy, the frame statistics) and recover
 //     from a GPU reset.
 //   10 release splash: let the splash swapchain go (the first frame is shown).
