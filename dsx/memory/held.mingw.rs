@@ -3,7 +3,7 @@
 
 use crate::{PAGE, VIEW};
 use windows_sys::Win32::System::ProcessStatus::{
-    QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION,
+    K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -30,7 +30,7 @@ pub(crate) fn held(bases: &[*const u8]) -> [u16; FEW] {
     // SAFETY: the buffer is `asked`, of the size given, and the process is this one. The call
     // reads no address in it.
     let told = unsafe {
-        QueryWorkingSetEx(
+        K32QueryWorkingSetEx(
             GetCurrentProcess(),
             asked.as_mut_ptr().cast(),
             size_of_val(asked) as u32,

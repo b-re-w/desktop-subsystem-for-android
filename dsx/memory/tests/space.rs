@@ -6,6 +6,7 @@ use dsx_memory::{
     Access, AddressSpace, Attach, Change, Changes, FileMemory, Memory, Pool, PAGE, VIEW,
 };
 use std::cell::RefCell;
+use std::ops::Range;
 use std::sync::Arc;
 
 const AT: u64 = 0x40_0000;
@@ -13,10 +14,28 @@ const AT: u64 = 0x40_0000;
 /// A compartment that only writes down what it is asked to do.
 #[derive(Default)]
 struct Recorder {
-    pool_base: usize,
+    /// Where this process has the pool.
+    pool: Range<usize>,
     calls: RefCell<Vec<String>>,
     /// Where each memory that was released begins in the pool, and its length.
     released: RefCell<Vec<(u64, u64)>>,
+}
+
+impl Recorder {
+    fn of(pool: &Pool) -> Self {
+        let base = pool.address(0) as usize;
+        Recorder {
+            pool: base..base + pool.len() as usize,
+            ..Recorder::default()
+        }
+    }
+
+    /// Where `memory` begins in the pool. `None` for a view of a file, which the host puts anywhere
+    /// beside the pool, below it as well.
+    fn in_pool(&self, memory: &Memory) -> Option<u64> {
+        let base = memory.base as usize;
+        (self.pool.contains(&base)).then(|| (base - self.pool.start) as u64)
+    }
 }
 
 impl Attach for Recorder {
@@ -35,11 +54,15 @@ impl Attach for Recorder {
             (false, true) => "rx",
             (false, false) => "r",
         };
+        let (whose, begins) = match self.in_pool(&memory) {
+            Some(begins) => ("pool", begins),
+            None => ("file", 0),
+        };
         self.calls.borrow_mut().push(format!(
-            "attach {:#x}+{} pool {} {kind}",
+            "attach {:#x}+{} {whose} {} {kind}",
             guest,
             len / PAGE,
-            ((memory.base as usize - self.pool_base) as u64 + at) / PAGE
+            (begins + at) / PAGE
         ));
         Ok(())
     }
@@ -56,18 +79,16 @@ impl Attach for Recorder {
     }
 
     fn release(&self, memory: Memory) -> std::io::Result<()> {
-        let at = (memory.base as usize).wrapping_sub(self.pool_base) as u64;
-        self.released.borrow_mut().push((at, memory.len));
+        if let Some(at) = self.in_pool(&memory) {
+            self.released.borrow_mut().push((at, memory.len));
+        }
         Ok(())
     }
 }
 
 fn space() -> (AddressSpace, Recorder) {
     let pool = Arc::new(Pool::create(64 * PAGE).unwrap());
-    let recorder = Recorder {
-        pool_base: pool.address(0) as usize,
-        ..Recorder::default()
-    };
+    let recorder = Recorder::of(&pool);
     (AddressSpace::new(pool), recorder)
 }
 
@@ -90,10 +111,7 @@ fn fr48_a_process_attaches_only_the_pieces_of_the_pool_it_was_given() {
     pool.write(2 * VIEW - PAGE, b"one").unwrap();
     pool.write(2 * VIEW, b"two").unwrap();
     let there = Arc::new(Pool::open(pool.len()).unwrap());
-    let compartment = Recorder {
-        pool_base: there.address(0) as usize,
-        ..Recorder::default()
-    };
+    let compartment = Recorder::of(&there);
     let mut space = AddressSpace::new(there.clone());
     let give = |at: u64| Change::Give {
         at,
@@ -163,10 +181,7 @@ fn nfr1_a_process_names_the_pieces_it_has_no_page_of() {
         at,
         handle: duplicate(pool.piece(at).unwrap().0) as u64,
     };
-    let compartment = Recorder {
-        pool_base: there.address(0) as usize,
-        ..Recorder::default()
-    };
+    let compartment = Recorder::of(&there);
     // SAFETY: the handle is made for this view alone.
     unsafe { there.give(0, duplicate(pool.piece(0).unwrap().0)) }.unwrap();
     let (kernel, queue) = (
@@ -496,10 +511,7 @@ fn fr48_a_word_of_the_process_is_reached_where_the_process_has_it() {
     let pool = Pool::create(4 * VIEW).unwrap();
     pool.commit(0, 4 * VIEW).unwrap();
     let there = Arc::new(Pool::open(pool.len()).unwrap());
-    let compartment = Recorder {
-        pool_base: there.address(0) as usize,
-        ..Recorder::default()
-    };
+    let compartment = Recorder::of(&there);
     let mut space = AddressSpace::new(there.clone());
     let given = Change::Give {
         at: VIEW,
@@ -588,6 +600,11 @@ fn nfr1_a_process_that_rests_holds_no_page_of_a_file_it_only_reads() {
             ],
         )
         .unwrap();
+    assert!(
+        (compartment.calls.borrow().iter()).all(|call| call.contains(" file ")),
+        "none of it is the pool's: {:?}",
+        compartment.calls.borrow()
+    );
     let pages: Vec<*const u32> = (0..VIEWS * VIEW / PAGE)
         .map(|page| space.word(AT + page * PAGE, false).unwrap().cast_const())
         .collect();
