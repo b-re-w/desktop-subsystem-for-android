@@ -766,6 +766,85 @@ fn nfr5_a_fault_in_the_handler_says_where_it_was() {
 }
 
 /// What the tests know of the processor: its calls' numbers, its code and its registers.
+/// What the guest's kernel has a thread call in place of the program, which the program's own
+/// filter would refuse, and requests to a device that no guest process may make.
+#[test]
+fn fr49_a_call_the_guests_kernel_has_a_thread_make_leaves_the_process_alive() {
+    let failed = |error: i32| (-i64::from(error)) as u64;
+    let shared = Shared::new();
+    let status = in_child(|| {
+        let code = map_at(CODE_AT, 4096);
+        let bytes = calls_code(&[(GETPID, [0; 6]), (EXIT, [0; 6])]);
+        // SAFETY: the page is the child's own and large enough.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), code, bytes.len()) };
+        run_from(code);
+        map_at(STACK_AT, STACK_LEN);
+        let results = map_at(0x3700_0000, 4096) as u64;
+        let word = map_at(0x3800_0000, 4096) as u64;
+        let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096));
+        trap::prepare(Setup {
+            list: List::first(),
+            host: HOST,
+            descriptors: table,
+            word: |_, _, _, _| None,
+        })
+        .unwrap();
+        let kernel = Channel::create(Channel::SPIN).unwrap();
+        let guest = GuestThread::begin(&kernel);
+        let shared = shared.0 as u64;
+        let kernel = std::thread::spawn(move || {
+            let shared = Shared(shared as *mut u64);
+            let Some(Request::Start { .. }) = kernel.next() else {
+                panic!("the thread did not start");
+            };
+            let frame = processor::frame(CODE_AT, STACK_AT + STACK_LEN as u64, results);
+            kernel.reply(Reply::SetFrame(frame));
+            let Some(Request::Syscall(Call { number: GETPID, .. })) = kernel.next() else {
+                panic!("the thread made no call");
+            };
+            let membarrier = libc::SYS_membarrier as u64;
+            let ioctl = libc::SYS_ioctl as u64;
+            for (index, (number, arguments)) in [
+                // futex_wake() of a 32-bit word private to the process.
+                (454, [word, u64::from(u32::MAX), 1, 0x82, 0, 0]),
+                // To register the process, as Android's runtime does, and no command at all.
+                (membarrier, [1 << 4, 0, 0, 0, 0, 0]),
+                (membarrier, [3, 0, 0, 0, 0, 0]),
+                // GEM_OPEN, and one that no device of graphics has.
+                (ioctl, [5, 0xc010_640b, word, 0, 0, 0]),
+                (ioctl, [5, 0x5401, word, 0, 0, 0]),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                kernel.reply(Reply::Host(Call {
+                    number,
+                    arguments,
+                    next: 0,
+                }));
+                match kernel.next() {
+                    Some(Request::Done(result)) => shared.set(index, result),
+                    other => panic!("the thread said {other:?} of call {number}"),
+                }
+            }
+            kernel.reply(Reply::Return(1));
+            let Some(Request::Syscall(Call { number: EXIT, .. })) = kernel.next() else {
+                panic!("the thread did not go on");
+            };
+            kernel.reply(Reply::End);
+        });
+        kernel.join().unwrap();
+        guest.ended();
+    });
+    assert_eq!(status, 0, "the child did not run to its end");
+    // Nobody waits, or the host's kernel is from before the call (6.7).
+    assert!([0, failed(libc::ENOSYS)].contains(&shared.get(0)));
+    assert_eq!(shared.get(1), 0, "the process was not registered");
+    assert_eq!(shared.get(2), failed(libc::EINVAL));
+    assert_eq!(shared.get(3), failed(libc::EACCES));
+    assert_eq!(shared.get(4), failed(libc::ENOTTY));
+}
+
 #[cfg(target_arch = "x86_64")]
 mod processor {
     use dsx_syscall::channel::{Frame, FRAME};

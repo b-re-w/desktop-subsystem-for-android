@@ -143,7 +143,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 #[path = "pass.linux.rs"]
 mod host;
 #[cfg(target_os = "linux")]
-pub(crate) use host::add;
+pub(crate) use host::{add, refused_request};
 #[cfg(target_os = "linux")]
 pub use host::{
     filter, install, install_now, marked, may_be_given, narrowing, opened_within, Refused, LENT,

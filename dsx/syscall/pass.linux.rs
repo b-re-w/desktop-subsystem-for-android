@@ -177,12 +177,12 @@ type Limits = &'static [(usize, &'static [u32])];
 /// - arch_prctl() on x86-64: FS and GS, where the processor has no instruction for them.
 /// - exit() and exit_group().
 /// - seccomp(): one more filter for this thread alone. It can only take away.
-/// - futex_waitv(), futex_wait() and futex_requeue(): the guest's kernel has the thread wait for a
-///   futex of the program's own.
+/// - futex_waitv(), futex_wake(), futex_wait() and futex_requeue(): the guest's kernel has the
+///   thread make the program's own call on a futex that is private to the process.
 /// - prctl() on ARM64: whether the host's kernel takes this thread's tagged addresses.
 fn own_calls(processor: Processor) -> &'static [(u32, Limits)] {
     const FILTER: Limits = &[(0, &[1]), (1, &[0])];
-    const X86_64: [(u32, Limits); 10] = [
+    const X86_64: [(u32, Limits); 11] = [
         (14, &[]),
         (15, &[]),
         (60, &[]),
@@ -191,10 +191,11 @@ fn own_calls(processor: Processor) -> &'static [(u32, Limits)] {
         (231, &[]),
         (317, FILTER),
         (449, &[]),
+        (454, &[]),
         (455, &[]),
         (456, &[]),
     ];
-    const ARM64: [(u32, Limits); 10] = [
+    const ARM64: [(u32, Limits); 11] = [
         (93, &[]),
         (94, &[]),
         (132, &[]),
@@ -203,6 +204,7 @@ fn own_calls(processor: Processor) -> &'static [(u32, Limits)] {
         (167, &[(0, &[55]), (1, &[0, 1])]),
         (277, FILTER),
         (449, &[]),
+        (454, &[]),
         (455, &[]),
         (456, &[]),
     ];
@@ -462,7 +464,10 @@ pub fn filter(list: &List, processor: Processor, own_from: u64) -> Result<Vec<In
                     };
                     when_holds(&mut writer, &[vec![done]], &allow);
                     writer.put_all(trap(processor));
-                } else if entry.when.is_empty() {
+                } else if entry.when.is_empty() || entry.name == "membarrier" {
+                    // A barrier's other commands, those that register the process among them, are
+                    // the guest's kernel's to hear of, and it has the thread make each one: what
+                    // there is no such command for, the host's kernel says.
                     writer.put_all(&allow);
                 } else {
                     when_holds(&mut writer, &entry.when, &allow);
@@ -534,6 +539,25 @@ fn allow_graphics(writer: &mut Writer, refused: Label) {
     }
     writer.here(allowed);
     writer.ret(VERDICT_ALLOW);
+}
+
+/// The error number of `request` to a device, when no thread's filter lets it run
+/// ([`allow_graphics`]): what the host's kernel says of it where a guest process could make it. A
+/// render node takes no request of a screen's, and no other file one it does not know. The handler
+/// asks before it makes one, since a call that its filter refuses ends the process.
+pub(crate) fn refused_request(request: u64) -> Option<i32> {
+    // The host's kernel looks at the lower half alone.
+    let request = request as u32;
+    let number = request & 0xff;
+    if GRAPHICS.contains(&request) {
+        None
+    } else if request & 0xff00 != DRM << 8 {
+        Some(libc::ENOTTY)
+    } else {
+        (SCREEN_REQUESTS.iter())
+            .any(|(first, last)| (*first..=*last).contains(&number))
+            .then_some(libc::EACCES)
+    }
 }
 
 /// The most instructions a filter of [`narrowing`] has: the look for the mark, what works the
@@ -979,8 +1003,9 @@ mod tests {
             // exit, exit_group, sigaltstack, rt_sigprocmask, rt_sigreturn, prctl, seccomp
             Processor::Arm64 => &[93, 94, 132, 135, 139, 167, 277][..],
         });
-        // futex_waitv, futex_wait and futex_requeue, whose numbers every processor shares.
-        numbers.extend([449, 455, 456]);
+        // futex_waitv, futex_wake, futex_wait and futex_requeue, whose numbers every processor
+        // shares.
+        numbers.extend([449, 454, 455, 456]);
         numbers
     }
 
@@ -1241,6 +1266,60 @@ mod tests {
                 seccomp,
                 &all_threads
             )));
+        }
+    }
+
+    /// A call that the guest's kernel has a thread make is made in the handler, where SIGSYS ends the
+    /// process: none of them may raise it, whatever the program asked for.
+    #[test]
+    fn fr49_what_the_guests_kernel_has_a_thread_call_never_ends_the_process() {
+        for processor in BOTH {
+            let program = first(processor);
+            let runs = |number: u32, arguments: [u64; 6]| {
+                let ours = marked(false, arguments);
+                assert!(
+                    !trapped(run_with(&program, processor, number, &ours)),
+                    "{processor:?}: {number} {arguments:x?}"
+                );
+            };
+            let of = |x86_64, arm64| [x86_64, arm64][processor.column()];
+            let (futex, membarrier) = (of(202, 98), of(324, 283));
+            let (clock, getcpu, mincore) = (of(228, 113), of(309, 168), of(27, 232));
+            // futex() on a word private to the process, but for the PI ones, with either clock.
+            for operation in [0, 1, 3, 4, 5, 9, 10] {
+                for clock in [0, 0x100] {
+                    runs(futex, [0x1000, operation | 0x80 | clock, 1, 0, 0x2000, 7]);
+                }
+            }
+            for number in [449, 454, 455, 456] {
+                runs(number, [0x1000, 1, 1, 0x82, 0, 1]);
+            }
+            // Every command of a barrier, and what is none.
+            for bit in 0..64 {
+                runs(membarrier, [1 << bit, 0, 0, 0, 0, 0]);
+            }
+            for command in [0, 3, 24, u64::from(u32::MAX), u64::MAX] {
+                runs(membarrier, [command, 1, 2, 0, 0, 0]);
+            }
+            for coarse in [5, 6] {
+                runs(clock, [coarse, 0x1000, 0, 0, 0, 0]);
+            }
+            runs(getcpu, [0x1000, 0x1004, 0, 0, 0, 0]);
+            runs(mincore, [0x1000, 0x1000, 0x2000, 0, 0, 0]);
+            // Any request on a file that passed runs, or the handler knows that it would not.
+            let ioctl = of(16, 29);
+            for request in (0..=0xffff_u64)
+                .map(|low| 0xc010_0000 | low)
+                .chain(GRAPHICS.map(u64::from))
+                .flat_map(|request| [request, request | 1 << 32])
+            {
+                let ours = marked(true, [5, request, 0x1000, 0, 0, 0]);
+                assert_eq!(
+                    trapped(run_with(&program, processor, ioctl, &ours)),
+                    refused_request(request).is_some(),
+                    "{processor:?}: {request:#x}"
+                );
+            }
         }
     }
 

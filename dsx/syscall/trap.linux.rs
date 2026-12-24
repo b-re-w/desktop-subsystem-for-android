@@ -392,10 +392,21 @@ impl Trapped<'_> {
         marked(by_descriptor, call.arguments)
     }
 
+    /// What `call` returns when it is a request to a device that no filter of the thread's lets
+    /// run: it is not made then.
+    fn refused(&self, call: &Call) -> Option<u64> {
+        if call.number != libc::SYS_ioctl as u64 {
+            return None;
+        }
+        crate::pass::refused_request(call.arguments[1]).map(failed)
+    }
+
     /// Makes `made`, which is `call` as the host's kernel gets it, and with `waits` lets the kick in.
     /// As [`Trapped::open`].
     fn make(&self, call: &Call, made: &Call, waits: bool) -> (u64, bool) {
-        if waits {
+        if let Some(refused) = self.refused(call) {
+            (refused, false)
+        } else if waits {
             self.state.channel.waits_in(call, self.stack());
             let done = self.open(made);
             self.state.channel.waits_no_more();
@@ -654,6 +665,9 @@ impl Thread for Trapped<'_> {
     }
 
     fn host(&mut self, call: &Call) -> u64 {
+        if let Some(refused) = self.refused(call) {
+            return refused;
+        }
         self.state.channel.waits_in(call, self.stack());
         // SAFETY: the guest's kernel checked the call and asks the host's to carry it out.
         let result = unsafe { raw(call.number, self.marked(call)) };
