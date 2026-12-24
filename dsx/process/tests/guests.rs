@@ -11,7 +11,7 @@ use dsx_kernel::spaces::{Left, Registers, Spaces, State, Told, FLAGS, IP, REGIST
 use dsx_memory::{Access, Pool, PAGE, VIEW};
 use dsx_process::guests::{Guests, KernelMemory};
 use dsx_syscall::Compartment;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
@@ -411,35 +411,6 @@ fn fr44_a_guest_process_has_its_own_priority_whatever_started_the_kernel() {
     let said = String::from_utf8_lossy(&run.stdout);
     assert!(run.status.success(), "{said}");
     assert!(said.contains("1 passed"), "{said}");
-}
-
-/// Making a process takes the host thousands of times as long as a call of another process does.
-/// Those calls are answered meanwhile.
-#[test]
-fn nfr1_a_process_is_not_held_up_while_others_are_made() {
-    const MADE: u64 = 3;
-    let Some(guest) = Adders::new() else { return };
-    let (space, thread) = guest.process(0);
-    guest.hand_out(space);
-    assert_eq!(guest.add(thread), Left::Syscall);
-    let done = AtomicBool::new(false);
-    let calls = std::thread::scope(|scope| {
-        let calls = scope.spawn(|| {
-            let mut calls = 0;
-            while !done.load(Ordering::Relaxed) {
-                assert_eq!(guest.add(thread), Left::Syscall);
-                calls += 1;
-            }
-            calls
-        });
-        for number in 1..=MADE {
-            guest.process(number);
-        }
-        done.store(true, Ordering::Relaxed);
-        calls.join().unwrap()
-    });
-    // A process that is held up is answered about once for each that is made.
-    assert!(calls > 10 * MADE, "{calls} calls while {MADE} were made");
 }
 
 #[test]

@@ -127,7 +127,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::io::Read;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -584,7 +584,8 @@ pub trait GuestLauncher: Send + 'static {
     /// ran, and reads the crash from it; without it, from [`GuestLauncher::diagnostics`].
     fn crash_console(&mut self) -> Option<String>;
 
-    /// The runtime ID of the guest, if running (such as the VM GUID on Windows).
+    /// The runtime ID of the guest, if it runs and its host's programs reach it by one (such as
+    /// the VM GUID on Windows). `None` does not say that no guest runs.
     fn vm_id(&self) -> Option<String>;
 
     /// The regions of host memory the running guest sees as physical memory of its own, where
@@ -989,9 +990,18 @@ struct RunningGraphicsMemory {
     fixed: Option<crate::graphics_memory::DataWindow>,
 }
 
+/// The boot that runs, from its launcher's word that it started until the guest is ended.
+#[derive(Debug, Clone)]
+struct RunningBoot {
+    /// Which one it is: no two boots of this process have the same.
+    number: u64,
+    /// The guest's runtime ID, where it has one ([`GuestLauncher::vm_id`]).
+    vm_id: Option<String>,
+}
+
 struct Shared {
     status: Mutex<(SessionState, Option<StopReason>)>,
-    vm_id: Mutex<Option<String>>,
+    boot: Mutex<Option<RunningBoot>>,
     /// The running VM's graphics memory window, through which its renderer backs and drops
     /// the pieces it grants, set while the VM runs with one; and, while it runs without one
     /// that something refused, why.
@@ -1250,9 +1260,11 @@ impl RootElevationNow {
     }
 }
 
-/// Opens a stream to the guest's adbd in the VM with the given runtime ID: the platform's
-/// part of developer mode's bridge.
-pub type AdbConnect = Arc<dyn Fn(&str) -> std::io::Result<Box<dyn BridgeStream>> + Send + Sync>;
+/// Opens a stream to the running guest's adbd: the platform's part of developer mode's bridge. It
+/// is given the guest's runtime ID, on a host whose guests have one
+/// ([`GuestLauncher::vm_id`]), and is only called while a guest runs.
+pub type AdbConnect =
+    Arc<dyn Fn(Option<&str>) -> std::io::Result<Box<dyn BridgeStream>> + Send + Sync>;
 
 /// Reads the user's adb public key, in the user's own folder. `None` while there is none.
 pub type AdbKeySource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
@@ -1444,7 +1456,7 @@ impl Shared {
                 status.1 = reason.clone();
             }
             if state == SessionState::Stopped {
-                *self.vm_id.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *self.boot.lock().unwrap_or_else(|e| e.into_inner()) = None;
             }
         }
         self.changed.notify_all();
@@ -1471,23 +1483,40 @@ impl Shared {
         }
     }
 
-    /// Records the guest VM's runtime ID. A change rings the bells that follow the state: a
-    /// window manager binds its ports to the VM and hears of a new one at once.
-    fn set_vm_id(&self, vm_id: Option<String>) {
-        if vm_id.is_none() {
-            // The window goes with the VM; a renderer that asks now is refused.
-            *self
-                .graphics_memory
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = RunningGraphicsMemory::default();
-        }
-        let mut known = self.vm_id.lock().unwrap_or_else(|e| e.into_inner());
-        if *known == vm_id {
-            return;
-        }
-        *known = vm_id;
-        drop(known);
+    /// Records that a guest runs from now on, with its runtime ID where it has one, and rings the
+    /// bells that follow the state: a window manager binds its ports to a VM and hears of a new
+    /// one at once.
+    fn boot_runs(&self, vm_id: Option<String>) {
+        static BOOTS: AtomicU64 = AtomicU64::new(0);
+        let number = BOOTS.fetch_add(1, Ordering::Relaxed) + 1;
+        *self.boot.lock().unwrap_or_else(|e| e.into_inner()) = Some(RunningBoot { number, vm_id });
         self.state_bells.ring();
+    }
+
+    /// The runtime ID of the running guest, asked for again now that it connected.
+    fn boot_has_id(&self, vm_id: Option<String>) {
+        match &mut *self.boot.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(boot) if boot.vm_id != vm_id => boot.vm_id = vm_id,
+            _ => return,
+        }
+        self.state_bells.ring();
+    }
+
+    /// Records that no guest runs any more.
+    fn boot_ended(&self) {
+        // The window goes with the VM; a renderer that asks now is refused.
+        *self
+            .graphics_memory
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = RunningGraphicsMemory::default();
+        let ended = self.boot.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if ended.is_some() {
+            self.state_bells.ring();
+        }
+    }
+
+    fn running_boot(&self) -> Option<RunningBoot> {
+        self.boot.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Forgets why an earlier boot stopped, once a newer one is up and well. Shown beside a
@@ -2117,7 +2146,7 @@ impl Session {
     ) -> Session {
         let shared = Arc::new(Shared {
             status: Mutex::new((SessionState::Stopped, None)),
-            vm_id: Mutex::new(None),
+            boot: Mutex::new(None),
             graphics_memory: Mutex::new(RunningGraphicsMemory::default()),
             changed: Condvar::new(),
             subscribers: Mutex::new(Vec::new()),
@@ -2313,8 +2342,7 @@ impl Session {
         }
     }
 
-    /// Lets developer mode reach the guest's adbd through `connect`, which opens a stream to
-    /// it in the VM with the runtime ID it is given.
+    /// Lets developer mode reach the guest's adbd through `connect`, which opens a stream to it.
     pub fn set_adb_connect(&self, connect: AdbConnect) {
         *self.adb_connect.lock().unwrap_or_else(|e| e.into_inner()) = Some(connect);
     }
@@ -2354,17 +2382,14 @@ impl Session {
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
                 let guest: GuestAdb = Arc::new(move || {
-                    let vm_id = shared
-                        .vm_id
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clone()
-                        .ok_or_else(|| {
-                            std::io::Error::new(
-                                std::io::ErrorKind::NotConnected,
-                                "Android is not running",
-                            )
-                        })?;
+                    // Refused at once while no guest runs, rather than after `connect` waited for
+                    // one. Whether one runs the session knows, also of a guest without an ID.
+                    let boot = shared.running_boot().ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::NotConnected,
+                            "Android is not running",
+                        )
+                    })?;
                     // adb has its key by the time it connects. One adbd does not know yet would
                     // leave adb with a connection it keeps as unauthorized, so the key goes
                     // first, and without it the connection goes no further.
@@ -2375,7 +2400,7 @@ impl Session {
                             ))
                         })?;
                     }
-                    connect(&vm_id)
+                    connect(boot.vm_id.as_deref())
                 });
                 let opened = AdbBridge::start(port, guest).map_err(|error| {
                     format!(
@@ -2836,13 +2861,14 @@ impl Session {
         }
     }
 
-    /// The runtime ID of the guest, if running.
+    /// The runtime ID of the guest, if it runs and has one ([`GuestLauncher::vm_id`]).
     pub fn vm_id(&self) -> Option<String> {
-        self.shared
-            .vm_id
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.shared.running_boot()?.vm_id
+    }
+
+    /// The boot that runs, if one does: a number that no other boot of this process has.
+    pub fn running_boot(&self) -> Option<u64> {
+        self.shared.running_boot().map(|boot| boot.number)
     }
 
     /// Waits until the session is in `state`, for at most `timeout`. Returns whether it got
@@ -8754,7 +8780,7 @@ impl Worker {
             unavailable: self.launcher.graphics_memory_unavailable(),
             fixed: self.launcher.fixed_graphics_memory(),
         };
-        self.shared.set_vm_id(self.launcher.vm_id());
+        self.shared.boot_runs(self.launcher.vm_id());
         self.memory_generation = self.memory_generation.wrapping_add(1);
         self.memory_growth = self.launcher.memory_growth().inspect(|growth| {
             eprintln!(
@@ -8931,7 +8957,7 @@ impl Worker {
         self.shared.set_sender(Some(sender));
         self.shared.set_channel_closer(Some(closer.clone()));
         self.channel = Some(Channel { closer, took });
-        self.shared.set_vm_id(self.launcher.vm_id());
+        self.shared.boot_has_id(self.launcher.vm_id());
         // A new boot's daemon reads no log until it is asked; with readers waiting, it starts
         // with the newest records the boot has logged.
         let read = self
@@ -10136,7 +10162,7 @@ impl Worker {
         // The VM stays known to the programs that draw and play for it until it has ended: an
         // Android whose screen went away while it shuts down would start again instead.
         self.power_off(runs, limit);
-        self.shared.set_vm_id(None);
+        self.shared.boot_ended();
         // The guest writes no slot any more: the session lets the print documents' memory go,
         // so the launcher's section closes with the VM and its commit goes back.
         self.prints().set_region(None, crate::IDENTITY.guest);

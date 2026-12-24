@@ -31,6 +31,7 @@ use crate::key_map::MapEnd;
 use crate::key_map_follow::KeyMapFeed;
 use crate::program_names::names;
 use crate::records::AppPlaces;
+use crate::wm::frame_slots::{replaces, SLOTS};
 use dsx_protocol::window_host::types::{envelope::Body, Attach, FramePresented, WindowCovered};
 use dsx_protocol::window_host::{decode, encode_body};
 use dsx_transport::{Connector, FrameSender};
@@ -903,24 +904,21 @@ fn screenshot(state: &State, task_id: i32) -> Result<(), String> {
     Ok(())
 }
 
-/// How many surfaces a task's frames use at once; older ones are let go.
-const SURFACES_PER_TASK: usize = 2;
-
-/// Takes `surface` as texture `texture_id` of task `task_id`, letting go of the task's
-/// surfaces the window manager no longer uses.
+/// Takes `surface` as texture `texture_id` of task `task_id`, letting go of its task's surface the
+/// window manager made it in place of. The task's other surfaces still take frames.
 fn keep_texture(state: &mut State, task_id: i32, texture_id: u64, surface: Surface) {
-    state.textures.insert(texture_id, (task_id, surface));
-    let mut ids: Vec<u64> = state
+    // Its Mach port may have come after that of the surface that replaced it.
+    let replaced = state
         .textures
         .iter()
-        .filter(|(_, (task, _))| *task == task_id)
-        .map(|(id, _)| *id)
-        .collect();
-    ids.sort_unstable();
-    let extra = ids.len().saturating_sub(SURFACES_PER_TASK);
-    for id in &ids[..extra] {
-        state.textures.remove(id);
+        .any(|(id, (task, _))| *task == task_id && replaces(*id, texture_id));
+    if replaced {
+        return;
     }
+    state
+        .textures
+        .retain(|id, (task, _)| *task != task_id || !replaces(texture_id, *id));
+    state.textures.insert(texture_id, (task_id, surface));
 }
 
 /// From now on task `task_id`'s frames may arrive in texture `texture_id`: the surface with
@@ -958,7 +956,7 @@ fn surface_arrived(texture_id: u64, surface: Surface) {
             None => {
                 // Its FrameTexture is still on the way. Only the newest few are kept, so a
                 // surface whose announcement never comes is not held for long.
-                if state.arrived.len() >= 2 * SURFACES_PER_TASK {
+                if state.arrived.len() >= 2 * SLOTS {
                     state.arrived.clear();
                 }
                 state.arrived.insert(texture_id, surface);
@@ -1208,6 +1206,33 @@ pub fn run_window_host(host: MacHostRun) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wm::frame_slots::surface_id;
+
+    #[test]
+    fn fr58_the_window_host_keeps_every_surface_its_task_still_draws_into() {
+        let mut state = State::default();
+        let mut keep = |task_id: i32, texture_id: u64| {
+            let surface = Surface::create(16, 16, false).expect("a surface");
+            keep_texture(&mut state, task_id, texture_id, surface);
+            let mut kept: Vec<u64> = state.textures.keys().copied().collect();
+            kept.sort_unstable();
+            kept
+        };
+        let first: Vec<u64> = (0..SLOTS)
+            .map(|slot| surface_id(slot as u64 + 1, slot))
+            .collect();
+        for id in &first {
+            keep(7, *id);
+        }
+        // Another task's surface in the same slot takes nothing from this one.
+        let other = surface_id(10, 1);
+        assert_eq!(keep(8, other), [first[0], first[1], first[2], other]);
+        // A new surface for one slot takes only that slot's old one.
+        let again = surface_id(11, 1);
+        assert_eq!(keep(7, again), [first[0], first[2], other, again]);
+        // The one it replaced, coming late, is not kept.
+        assert_eq!(keep(7, first[1]), [first[0], first[2], other, again]);
+    }
 
     #[test]
     fn fr41_a_system_dialog_does_not_block_input_to_other_tasks() {
