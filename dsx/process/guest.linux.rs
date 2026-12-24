@@ -22,7 +22,7 @@
 //!
 //! A guest thread is a host thread whose pages (its channel, its handler's stack and its own
 //! stack) are the run the guest's kernel set aside for it. The kernel's process has the first thread
-//! map them and make it there. It takes its filter before anything else, and then runs the
+//! map them and make it there. It takes its filters before anything else, and then runs the
 //! guest's code ([`enter_thread`]).
 //!
 //! The program is built static and position-independent (`-C target-feature=+crt-static`): it has
@@ -792,11 +792,13 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
         libc::syscall(libc::SYS_set_tid_address, 0);
         libc::syscall(libc::SYS_set_robust_list, 0, 3 * size_of::<usize>());
     }
-    // SAFETY: as above, and nothing comes after.
-    unsafe { errands::become_one(leader_at, (own_from + hands::LEADER_ANSWERS) as RawFd) }
+    // SAFETY: as above, and it comes back only when this thread took no filter.
+    let refused =
+        unsafe { errands::become_one(leader_at, (own_from + hands::LEADER_ANSWERS) as RawFd) };
+    Err(refused.into())
 }
 
-/// Where a guest thread begins, under its filter, on a stack that ends at `stack`: the end of its run
+/// Where a guest thread begins, under its filters, on a stack that ends at `stack`: the end of its run
 /// of the host's pages, which the kernel's process had mapped.
 ///
 /// # Safety

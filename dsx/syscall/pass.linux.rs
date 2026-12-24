@@ -30,6 +30,12 @@
 //! that is in a time namespace, gets one more ([`narrowing`]), which raises SIGSYS for the calls of
 //! the guest's code that must reach the guest's kernel on that thread after all. The host's kernel
 //! runs every filter a thread has, and SIGSYS wins over letting a call run.
+//!
+//! The host's kernel translates a filter each time a thread takes one, which costs a new thread more
+//! the longer it is. A thread begins with those of the thread that makes it, for nothing. So the first
+//! filter comes in two parts ([`Filters`]): the thread that makes the guest's threads takes the long
+//! one, which lets it make the few calls that it is there for ([`MAKERS`]), and a new thread adds the
+//! short one, which decides those few as the whole filter does. Together they answer as it does.
 
 use super::{
     arch_word, bpf, first_argument, Entry, Instruction, List, Narrowed, Processor, Route, Test,
@@ -409,15 +415,64 @@ fn is_marked(writer: &mut Writer, argument: usize, yes: Label, no: Label) {
     writer.jump(bpf::JEQ, MARK, yes, no);
 }
 
+/// The calls of the thread that makes the guest's threads, by their numbers on each processor, which
+/// it makes for the kernel's process and without a mark: mmap(), clone(), recvmsg(), dup3(), close(),
+/// close_range(), prctl(), getpid() and write().
+const MAKERS: [[u32; 2]; 9] = [
+    [9, 222],
+    [56, 220],
+    [47, 212],
+    [292, 24],
+    [3, 57],
+    [436, 436],
+    [157, 167],
+    [39, 172],
+    [1, 64],
+];
+
+/// What of the first filter is written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Whole,
+    /// All but what it says of [`MAKERS`], which run.
+    Maker,
+    /// What it says of [`MAKERS`] alone. Any other call runs.
+    Thread,
+}
+
+/// The first filter ([`filter`]) in two parts, which refuse together what it refuses.
+pub struct Filters {
+    /// For the thread that makes the guest's threads, before it makes any.
+    pub maker: Vec<Instruction>,
+    /// For each thread that it makes, before that runs anything else.
+    pub thread: Vec<Instruction>,
+}
+
+/// As [`filter`], in two parts.
+pub fn filters(list: &List, processor: Processor, own_from: u64) -> Result<Filters> {
+    Ok(Filters {
+        maker: part(list, processor, own_from, Part::Maker)?,
+        thread: part(list, processor, own_from, Part::Thread)?,
+    })
+}
+
 /// The first filter of every thread of a guest process on `processor`, whose own descriptors begin
 /// at `own_from`. See the module.
 pub fn filter(list: &List, processor: Processor, own_from: u64) -> Result<Vec<Instruction>> {
+    part(list, processor, own_from, Part::Whole)
+}
+
+fn part(list: &List, processor: Processor, own_from: u64, of: Part) -> Result<Vec<Instruction>> {
     let own_from = u32::try_from(own_from).map_err(Error::other)?;
     let mut writer = Writer::default();
-    check_arch(&mut writer, processor);
+    // The maker's part refuses the calls of another kind, whatever a thread's own says of them.
+    let kinds = of != Part::Thread;
+    if kinds {
+        check_arch(&mut writer, processor);
+    }
     writer.put_all(answer(processor));
     writer.load(NR);
-    if processor == Processor::X86_64 {
+    if kinds && processor == Processor::X86_64 {
         let x32 = writer.label();
         let native = writer.label();
         writer.jump(bpf::JSET, X32, x32, native);
@@ -430,7 +485,16 @@ pub fn filter(list: &List, processor: Processor, own_from: u64) -> Result<Vec<In
     let listed = (list.entries().iter())
         .filter_map(|entry| Some((entry.numbers[processor.column()]?, Body::of(entry))));
     let own = own_calls(processor).iter();
+    let makers = MAKERS.map(|numbers| numbers[processor.column()]);
     for (number, body) in listed.chain(own.map(|(number, limits)| (*number, Body::own(limits)))) {
+        let here = match of {
+            Part::Whole => true,
+            Part::Maker => !makers.contains(&number),
+            Part::Thread => makers.contains(&number),
+        };
+        if !here {
+            continue;
+        }
         let known = bodies.iter().find(|(other, _)| *other == body);
         let label = known.map(|(_, label)| *label).unwrap_or_else(|| {
             let label = writer.label();
@@ -439,11 +503,30 @@ pub fn filter(list: &List, processor: Processor, own_from: u64) -> Result<Vec<In
         });
         calls.push((number, label));
     }
+    let (refused, runs) = (writer.label(), writer.label());
+    let none = match of {
+        Part::Whole => refused,
+        Part::Maker => {
+            calls.extend(makers.map(|number| (number, runs)));
+            refused
+        }
+        Part::Thread => {
+            for number in makers {
+                if calls.iter().all(|(known, _)| *known != number) {
+                    calls.push((number, refused));
+                }
+            }
+            runs
+        }
+    };
     calls.sort_unstable_by_key(|(number, _)| *number);
-    let none = writer.label();
     find(&mut writer, &calls, none);
-    writer.here(none);
+    writer.here(refused);
     writer.put_all(trap(processor));
+    if of != Part::Whole {
+        writer.here(runs);
+        writer.ret(VERDICT_ALLOW);
+    }
     for (body, label) in &bodies {
         writer.here(*label);
         body.put(&mut writer, processor, own_from);
@@ -1174,9 +1257,65 @@ mod tests {
     #[test]
     fn nfr1_a_guest_threads_filter_is_short() {
         for processor in BOTH {
-            let len = first(processor).len();
-            println!("{processor:?}: {len} instructions");
-            assert!(len <= 260, "{processor:?}: {len} instructions");
+            let whole = first(processor).len();
+            let Filters { maker, thread } = parts(processor);
+            let lens = [whole, maker.len(), thread.len()];
+            println!("{processor:?}: {lens:?} instructions, whole and in two parts");
+            assert!(
+                whole <= 260 && maker.len() <= 260,
+                "{processor:?}: {lens:?}"
+            );
+            assert!(thread.len() <= 50, "{processor:?}: {lens:?}");
+        }
+    }
+
+    fn parts(processor: Processor) -> Filters {
+        filters(&List::first(), processor, OWN_FROM).unwrap()
+    }
+
+    /// The host's kernel runs a thread's own filter first, then the one it began with, and goes by the
+    /// answer that allows least: of two that are alike, the first.
+    #[test]
+    fn fr49_the_two_parts_of_a_guest_threads_filter_answer_as_the_whole() {
+        for processor in BOTH {
+            let (whole, Filters { maker, thread }) = (first(processor), parts(processor));
+            let own = [OWN_FROM - 1, OWN_FROM, MARKED | OWN_FROM].map(|fd| [fd, 0, 0, 0, 0, 0]);
+            let every: Vec<_> = arguments().into_iter().chain(own).collect();
+            for number in (0..600).chain([X32, X32 | 1, X32 | 9, u32::MAX]) {
+                for arguments in &every {
+                    let answers = |program| run_with(program, processor, number, arguments);
+                    let both = match answers(&thread) {
+                        VERDICT_ALLOW => answers(&maker),
+                        refused => refused,
+                    };
+                    assert_eq!(
+                        both,
+                        answers(&whole),
+                        "{processor:?}: {number} {arguments:x?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The thread that makes the guest's threads makes its own few calls beside those of theirs, and is
+    /// refused every other.
+    #[test]
+    fn fr49_who_makes_a_guest_thread_may_do_little_more_than_it() {
+        for processor in BOTH {
+            let maker = parts(processor).maker;
+            let makers = MAKERS.map(|numbers| numbers[processor.column()]);
+            let mut fixed = fixed(processor);
+            fixed.extend(makers);
+            for number in 0..600 {
+                let runs = (arguments().iter())
+                    .any(|arguments| !trapped(run_with(&maker, processor, number, arguments)));
+                assert_eq!(runs, fixed.contains(&number), "{processor:?}: {number}");
+            }
+            let unmarked = [OWN_FROM, 0, 0, 0, 0, 0];
+            for number in makers {
+                assert!(!trapped(run_with(&maker, processor, number, &unmarked)));
+            }
         }
     }
 

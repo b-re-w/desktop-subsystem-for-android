@@ -2161,23 +2161,26 @@ fn nfr1_what_calls_faults_processes_and_threads_take_is_measured() {
     }
 }
 
-/// Printed: how long the host's kernel takes to give a new guest thread its filter. The one that is
-/// measured has the same instructions, but lets every call run, so that the thread that takes it can
-/// go on.
+/// Printed: how long the host's kernel takes to give a thread its filter, the one that makes a
+/// process's guest threads once and each of these. Those measured have the same instructions, but let
+/// every call run, so that the thread that takes one can go on.
 #[test]
 #[ignore = "it only measures"]
 fn nfr1_what_a_guest_threads_filter_takes_is_measured() {
-    use dsx_syscall::pass::{bpf, filter, Instruction, List, Processor, VERDICT_ALLOW};
+    use dsx_syscall::pass::{bpf, filters, Instruction, List, Processor, VERDICT_ALLOW};
     let own_from = dsx_syscall::trap::own_descriptors().unwrap();
-    let mut program = filter(&List::first(), Processor::this().unwrap(), own_from).unwrap();
-    for it in &mut program {
-        if it.code & 7 == bpf::RET {
-            *it = Instruction::statement(bpf::RET | bpf::K, VERDICT_ALLOW);
+    let parts = filters(&List::first(), Processor::this().unwrap(), own_from).unwrap();
+    let lets_all_run = |mut program: Vec<Instruction>| {
+        for it in &mut program {
+            if it.code & 7 == bpf::RET {
+                *it = Instruction::statement(bpf::RET | bpf::K, VERDICT_ALLOW);
+            }
         }
-    }
+        program
+    };
     // What taking any filter costs, however short, is told from what each instruction does.
     let least = vec![Instruction::statement(bpf::RET | bpf::K, VERDICT_ALLOW)];
-    for program in [program, least] {
+    for program in [lets_all_run(parts.maker), lets_all_run(parts.thread), least] {
         let mut took: Vec<u128> = (0..300)
             .map(|_| {
                 let program = program.clone();
@@ -2206,7 +2209,7 @@ fn nfr1_what_a_guest_threads_filter_takes_is_measured() {
             .collect();
         took.sort_unstable();
         println!(
-            "measured, a guest thread's filter of {} instructions: median {} ns, {} to {} ns",
+            "measured, a filter of {} instructions: median {} ns, {} to {} ns",
             program.len(),
             took[took.len() / 2],
             took[0],

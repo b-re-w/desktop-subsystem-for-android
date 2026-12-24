@@ -10,7 +10,7 @@ use crate::kernel::{start_line, Asked, Begin, Guest};
 use crate::layout::{self, Layout};
 use dsx_kernel::spaces::NARROWED_WORDS;
 use dsx_memory::{Pool, Room};
-use dsx_syscall::pass::{self, Instruction, List, Processor};
+use dsx_syscall::pass::{self, Filters, Instruction, List, Processor};
 use dsx_syscall::trap::own_descriptors;
 use std::io::{Error, Read, Result};
 use std::path::PathBuf;
@@ -30,8 +30,8 @@ pub struct ThisHost {
     image: std::result::Result<u64, String>,
     /// The calls that pass, as the processes' trap has them.
     list: List,
-    /// What each guest thread runs under, or why it could not be made.
-    filter: std::result::Result<Vec<Instruction>, String>,
+    /// What the guest threads and the one that makes them run under, or why it could not be made.
+    filters: std::result::Result<Filters, String>,
     asked: Asked,
     /// How far the host's own function for the time is before the end of the host's pages of a
     /// process, or 0.
@@ -73,13 +73,13 @@ impl Host for ThisHost {
             Error::other("the guest's kernel did not say where the host's pages of the process are")
         })?;
         let layout = Layout::new(*image, Room::len_for(pool.len()));
-        let filter = (self.filter.as_ref()).map_err(|why| Error::other(why.clone()))?;
+        let filters = (self.filters.as_ref()).map_err(|why| Error::other(why.clone()))?;
         let begin = Begin {
             pool,
             queue: (queue_at, queue_pages),
             start: start_line(pool.len(), host_at, begins.barriers),
             layout,
-            filter,
+            filters,
         };
         Guest::start(&self.program, begin, self.asked.clone())
     }
@@ -146,14 +146,14 @@ impl Guests<ThisHost> {
             )
         });
         let list = List::first();
-        let filter = own_descriptors()
-            .and_then(|own_from| pass::filter(&list, THIS, own_from))
-            .map_err(|why| format!("a guest thread's filter cannot be made: {why}"));
+        let filters = own_descriptors()
+            .and_then(|own_from| pass::filters(&list, THIS, own_from))
+            .map_err(|why| format!("a guest thread's filters cannot be made: {why}"));
         Self::with_host(ThisHost {
             program,
             image,
             list,
-            filter,
+            filters,
             asked: Arc::new(OnceLock::new()),
             clock: HostClock::find().map_or(0, |clock| clock.before_end()),
         })

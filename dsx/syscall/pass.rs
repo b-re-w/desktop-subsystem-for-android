@@ -146,8 +146,8 @@ mod host;
 pub(crate) use host::{add, refused_request};
 #[cfg(target_os = "linux")]
 pub use host::{
-    filter, install, install_now, marked, may_be_given, narrowing, opened_within, Refused, LENT,
-    MARKED, NARROWING_MOST,
+    filter, filters, install, install_now, marked, may_be_given, narrowing, opened_within, Filters,
+    Refused, LENT, MARKED, NARROWING_MOST,
 };
 
 /// The first list, as the project keeps it.

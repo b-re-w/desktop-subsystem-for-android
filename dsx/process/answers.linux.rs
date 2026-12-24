@@ -15,8 +15,7 @@
 //! another process is on its list (`ptrace`, `kill`, `tkill`, `tgkill`, `process_vm_readv`,
 //! `process_vm_writev`, `pidfd_getfd`, the opening of `/proc/<pid>/mem`), wherever in the process it is
 //! made from: it goes to the guest's kernel, which knows no such process ([`dsx_syscall::pass`]). The
-//! two threads of a guest process that have no filter run none of the guest's code
-//! ([`crate::errands`]).
+//! two threads of a guest process that may do more run none of the guest's code ([`crate::errands`]).
 
 use crate::names;
 use crate::priority::Level;

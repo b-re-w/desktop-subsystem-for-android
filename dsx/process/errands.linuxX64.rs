@@ -4,7 +4,10 @@
 // The page is in rbx, the turn it saw last in r12, the pipe in r13. While it carries orders out,
 // r14 counts those left and r15 is at the next; while it waits awake, r15 is when it began to. The
 // stack pointer is 0 all along: a thread that comes back from a call with another one is new, and
-// goes on at 7.
+// goes on at 7. The calls that are no order's have the mark in r9 by which the filter of a guest's
+// thread knows them.
+use dsx_syscall::pass::MARKED;
+
 std::arch::global_asm!(
     ".pushsection .text.dsx_errands,\"ax\",@progbits",
     ".globl dsx_errands",
@@ -27,6 +30,7 @@ std::arch::global_asm!(
     "xor esi, esi",
     "mov edx, r12d",
     "xor r10d, r10d",
+    "movabs r9, {marked}",
     "syscall",
     // Woken, maybe before its orders are there: it waits awake for them as long as the page says.
     "rdtsc",
@@ -116,6 +120,7 @@ std::arch::global_asm!(
     "mov edi, 1",
     "xor esi, esi",
     "mov rdx, r15",
+    "movabs r9, {marked}",
     "syscall",
     "test rax, rax",
     "jnz 10f",
@@ -133,15 +138,18 @@ std::arch::global_asm!(
     "10:",
     "mov eax, 231",
     "mov edi, 125",
+    "movabs r9, {marked}",
     "syscall",
     "ud2",
     "15:",
     "mov eax, 60",
     "xor edi, edi",
+    "movabs r9, {marked}",
     "syscall",
     "ud2",
     ".size dsx_errands, . - dsx_errands",
     ".popsection",
+    marked = const MARKED,
 );
 
 /// The processor's counter, as the thread reads it.

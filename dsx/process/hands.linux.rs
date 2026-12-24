@@ -20,7 +20,7 @@ use crate::layout::{
 use dsx_memory::calls::{move_whole_or_by_page, protection, within_file, NO_ACCESS};
 use dsx_memory::{Access, Calls, Looked, Peer, Pool, Shows};
 use dsx_syscall::channel::Socket;
-use dsx_syscall::pass::LENT;
+use dsx_syscall::pass::{Filters, LENT};
 use dsx_syscall::trap::CODE_AT;
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -568,8 +568,7 @@ impl Leader {
     }
 
     /// Maps a guest thread's run of the host's pages at `at`, the page of its channel, which is at byte
-    /// `channel` of the channels' file, and its stacks, and starts the thread there with the process's
-    /// first filter. It is one errand. Returns the thread's id.
+    /// `channel` of the channels' file, and its stacks, and starts the thread there with its filters. It is one errand. Returns the thread's id.
     pub(crate) fn start(&self, at: u64, channel: u64) -> Result<u32> {
         const BOTH: libc::c_int = libc::PROT_READ | libc::PROT_WRITE;
         const RUN: libc::c_int = libc::PROT_READ | libc::PROT_EXEC;
@@ -613,16 +612,16 @@ pub(crate) struct LeaderToBe {
 }
 
 impl LeaderToBe {
-    /// As [`Mapper::new`], with what each guest thread runs under: `filter`.
+    /// As [`Mapper::new`], with what the leader and each guest thread run under.
     pub(crate) fn new(
         own_from: u64,
         pages_at: u64,
         stack_at: u64,
-        filter: &[dsx_syscall::pass::Instruction],
+        filters: &Filters,
     ) -> Result<(Self, Given)> {
         let control = stack_at + CONTROLS[0];
         let (hand, given) = Hand::new(own_from + LEADER_SOCKET, pages_at, control)?;
-        hand.errands.filters(&[filter], pages_at)?;
+        (hand.errands).filters(&filters.maker, &[&filters.thread], pages_at)?;
         Ok((Self { hand, own_from }, given))
     }
 

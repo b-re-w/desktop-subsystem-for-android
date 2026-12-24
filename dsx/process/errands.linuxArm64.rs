@@ -4,7 +4,10 @@
 // The page is in x19, the turn it saw last in w20, the pipe in x21. While it carries orders out,
 // x22 counts those left and x23 is at the next; while it waits awake, x23 is when it began to. The
 // stack pointer is 0 all along: a thread that comes back from a call with another one is new, and
-// goes on at 7.
+// goes on at 7. The calls that are no order's have the mark in x5 by which the filter of a guest's
+// thread knows them.
+use dsx_syscall::pass::MARKED;
+
 std::arch::global_asm!(
     ".pushsection .text.dsx_errands,\"ax\",@progbits",
     ".globl dsx_errands",
@@ -29,6 +32,8 @@ std::arch::global_asm!(
     "mov x1, #0",
     "mov w2, w20",
     "mov x3, #0",
+    "movz x5, #{low}, lsl #32",
+    "movk x5, #{high}, lsl #48",
     "svc #0",
     // Woken, maybe before its orders are there: it waits awake for them as long as the page says.
     "isb",
@@ -110,6 +115,8 @@ std::arch::global_asm!(
     "mov x0, #1",
     "mov x1, #0",
     "mov x2, x23",
+    "movz x5, #{low}, lsl #32",
+    "movk x5, #{high}, lsl #48",
     "svc #0",
     "cbnz x0, 10f",
     "add x23, x23, #16",
@@ -125,15 +132,21 @@ std::arch::global_asm!(
     "10:",
     "mov x8, #94",
     "mov x0, #125",
+    "movz x5, #{low}, lsl #32",
+    "movk x5, #{high}, lsl #48",
     "svc #0",
     "udf #0",
     "15:",
     "mov x8, #93",
     "mov x0, #0",
+    "movz x5, #{low}, lsl #32",
+    "movk x5, #{high}, lsl #48",
     "svc #0",
     "udf #0",
     ".size dsx_errands, . - dsx_errands",
     ".popsection",
+    low = const MARKED >> 32 & 0xffff,
+    high = const MARKED >> 48,
 );
 
 /// The processor's counter, as the thread reads it.

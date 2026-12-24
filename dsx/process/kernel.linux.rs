@@ -27,7 +27,7 @@ use dsx_kernel::links::{hear, Hearing};
 use dsx_memory::calls::empty_file;
 use dsx_memory::{Access, AddressSpace, Changes, Peer, Pool, Room};
 use dsx_syscall::channel::{Channels, Frame, Socket};
-use dsx_syscall::pass::{may_be_given, opened_within, Descriptors, Instruction, DESCRIPTORS_LEN};
+use dsx_syscall::pass::{may_be_given, opened_within, Descriptors, Filters, DESCRIPTORS_LEN};
 use dsx_syscall::trap::{own_descriptors, Waiting};
 use dsx_syscall::{Channel, Request};
 use std::collections::BTreeMap;
@@ -477,9 +477,9 @@ pub struct Begin<'a> {
     pub start: Start,
     /// The host's pages of the process.
     pub layout: Layout,
-    /// What each of its guest threads runs under ([`dsx_syscall::pass::filter`]), for a process whose
-    /// own descriptors begin where [`own_descriptors`] says.
-    pub filter: &'a [Instruction],
+    /// What its guest threads and the one that makes them run under ([`dsx_syscall::pass::filters`]),
+    /// for a process whose own descriptors begin where [`own_descriptors`] says.
+    pub filters: &'a Filters,
 }
 
 impl Guest {
@@ -506,13 +506,13 @@ impl Guest {
             queue: (queue_at, queue_pages),
             start,
             layout,
-            filter,
+            filters,
         } = begin;
         let places = Channels::new()?;
         let channel = Arc::new(places.channel(Channel::SPIN)?);
         let own_from = own_descriptors()?;
         let (stack_at, pages_at) = (start.own_at + layout.stack, start.own_at + layout.errands);
-        let (leader, leaders) = LeaderToBe::new(own_from, pages_at, stack_at, filter)?;
+        let (leader, leaders) = LeaderToBe::new(own_from, pages_at, stack_at, filters)?;
         let mappers_at = pages_at + PAGES_LEN as u64;
         let (mapper, mappers) = Mapper::new(pool, own_from, mappers_at, stack_at)?;
         let mapper = Arc::new(mapper);

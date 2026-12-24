@@ -29,7 +29,10 @@
 //! - **A new thread** of the guest is made by an order too (`clone` with a stack of its own). It
 //!   begins in the same instructions, and takes the filters that are written behind the page
 //!   ([`Errands::filters`]) before it touches its stack, so it runs nothing that the guest's code
-//!   could have written before it has them.
+//!   could have written before it has them. It has the filters of the thread that makes it from its
+//!   first instruction on, so that one takes what is long in them ([`dsx_syscall::pass::filters`]). Such
+//!   a thread marks what the guest's threads may do as well when it is marked
+//!   ([`dsx_syscall::pass::marked`]).
 //!
 //! What this rests on is that only these threads may map, unmap or protect memory, or end up with
 //! more of a descriptor table than they were given: the filter of the guest's threads
@@ -94,8 +97,10 @@ const FILTERS: usize = PAGE;
 const ENTRY: usize = PAGE + 8;
 const PROGRAMS: usize = PAGE + 16;
 /// The most filters a new thread takes.
-pub const FILTERS_MOST: usize = 4;
-const INSTRUCTIONS: usize = PROGRAMS + FILTERS_MOST * PROGRAM;
+pub const FILTERS_MOST: usize = 3;
+/// What seccomp() is told of the filter of the thread that makes them, if it has one.
+const MAKERS: usize = PROGRAMS + FILTERS_MOST * PROGRAM;
+const INSTRUCTIONS: usize = MAKERS + PROGRAM;
 const PROGRAM: usize = 16;
 
 /// How a result is said: this much is added, so that an error is a small number too, and what is not
@@ -503,28 +508,38 @@ impl Errands {
     }
 
     /// Has every thread that an order makes from now on take `programs`, one after the other,
-    /// before it does anything else. None may be on its way to its filters meanwhile. `pages_at`
-    /// is where the process has the pages.
-    pub fn filters(&self, programs: &[&[Instruction]], pages_at: u64) -> Result<()> {
+    /// before it does anything else. None may be on its way to its filters meanwhile. The thread
+    /// itself takes `makers`, if that has instructions, as it becomes one that carries out orders
+    /// ([`become_one`]). `pages_at` is where the process has the pages.
+    pub fn filters(
+        &self,
+        makers: &[Instruction],
+        programs: &[&[Instruction]],
+        pages_at: u64,
+    ) -> Result<()> {
         let _still = self.waiting();
-        let whole: usize = programs.iter().map(|program| size_of_val(*program)).sum();
+        let mut told: Vec<(usize, &[Instruction])> = vec![(MAKERS, makers)];
+        for (index, program) in programs.iter().enumerate() {
+            told.push((PROGRAMS + index * PROGRAM, program));
+        }
+        let whole: usize = told.iter().map(|(_, program)| size_of_val(*program)).sum();
         if programs.len() > FILTERS_MOST || INSTRUCTIONS + whole > PAGES_LEN {
             return Err(ErrorKind::InvalidInput.into());
         }
         let mut at = INSTRUCTIONS;
-        for (index, program) in programs.iter().enumerate() {
+        for (place, program) in told {
             let len = u16::try_from(program.len()).map_err(|_| ErrorKind::InvalidInput)?;
-            self.put(PROGRAMS + index * PROGRAM, u64::from(len));
-            self.put(PROGRAMS + index * PROGRAM + 8, pages_at + at as u64);
+            self.put(place, u64::from(len));
+            self.put(place + 8, pages_at + at as u64);
             // SAFETY: the room was checked above, and an instruction is plain values.
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     program.as_ptr().cast::<u8>(),
                     self.view.add(at),
-                    size_of_val(*program),
+                    size_of_val(program),
                 );
             }
-            at += size_of_val(*program);
+            at += size_of_val(program);
         }
         self.put(FILTERS, programs.len() as u64);
         Ok(())
@@ -616,12 +631,22 @@ pub unsafe fn begin(page: u64, answers: RawFd) -> Result<libc::pid_t> {
     Ok(made as libc::pid_t)
 }
 
-/// The calling thread carries out the orders in the pages at `page` from now on.
+/// The calling thread carries out the orders in the pages at `page` from now on, under the filter that
+/// is there for it ([`Errands::filters`]). It comes back only when it could not take that.
 ///
 /// # Safety
 ///
-/// As [`begin`], and nothing waits for the thread to come back.
-pub unsafe fn become_one(page: u64, answers: RawFd) -> ! {
+/// As [`begin`], and nothing waits for the thread to come back. It may gain no privileges any more.
+pub unsafe fn become_one(page: u64, answers: RawFd) -> Error {
+    let makers = page + MAKERS as u64;
+    // SAFETY: the pages are mapped, and the kernel's process wrote this before the process was started.
+    if unsafe { (makers as *const u16).read_volatile() } != 0 {
+        let mode = libc::SECCOMP_SET_MODE_FILTER;
+        // SAFETY: the pages hold what the call reads.
+        if unsafe { libc::syscall(libc::SYS_seccomp, mode, 0, makers) } != 0 {
+            return Error::last_os_error();
+        }
+    }
     // SAFETY: the caller's contract.
     unsafe { dsx_errands(page, 0, answers as u64) }
 }

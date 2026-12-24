@@ -393,7 +393,7 @@ fn fr49_a_new_thread_has_its_filters_when_its_code_begins() {
         statement(0x06, 0x7fff_0000),
     ];
     let passes = [statement(0x06, 0x7fff_0000)];
-    errands.filters(&[&passes, &refuses], place).unwrap();
+    errands.filters(&[], &[&passes, &refuses], place).unwrap();
     let stack = room(16 * PAGE, libc::PROT_READ | libc::PROT_WRITE) + 16 * PAGE;
     let flags = libc::CLONE_VM
         | libc::CLONE_FS
