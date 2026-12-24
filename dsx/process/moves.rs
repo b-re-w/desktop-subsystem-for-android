@@ -54,6 +54,9 @@ struct Claims {
 pub(crate) struct Moves {
     claims: Mutex<Claims>,
     ended: Condvar,
+    /// Somebody waits for a claim to end now, or has what it waited for.
+    #[cfg(test)]
+    news: Condvar,
 }
 
 /// Pages nobody else moves for as long as this lives.
@@ -71,6 +74,8 @@ impl Moves {
         let mut claims = self.claims();
         while claims.held.iter().any(|(_, held)| held.meets(&what)) {
             claims.waiting += 1;
+            #[cfg(test)]
+            self.news.notify_all();
             claims = self
                 .ended
                 .wait(claims)
@@ -161,24 +166,44 @@ impl Drop for Claim<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     const PAGE: u64 = 4096;
 
     /// Whether `other` gets its claim while `first` is held, and that it does once that is let go.
+    /// Which of the two it is `other` says itself, by having its claim or by waiting for one to
+    /// end, so it does not matter how long its thread takes to run.
     fn goes_on(moves: &Moves, first: Claim<'_>, other: impl Fn(&Moves) + Send) -> bool {
+        let done = &AtomicBool::new(false);
         std::thread::scope(|scope| {
-            let (tell, told) = mpsc::channel();
             scope.spawn(move || {
                 other(moves);
-                let _ = tell.send(());
+                let _claims = moves.claims();
+                done.store(true, Ordering::Relaxed);
+                moves.news.notify_all();
             });
-            let went = told.recv_timeout(Duration::from_millis(200)).is_ok();
+            let unknown = |claims: &mut Claims| {
+                let done = done.load(Ordering::Relaxed);
+                !done && claims.waiting == 0
+            };
+            drop(moves.news.wait_while(moves.claims(), unknown).unwrap());
+            let went = done.load(Ordering::Relaxed);
             drop(first);
-            if !went {
-                told.recv_timeout(Duration::from_secs(10)).unwrap();
-            }
+            // Only a wake that never comes takes this long. The thread is woken then, as the test
+            // could not end with it asleep.
+            let (claims, late) = (moves.news)
+                .wait_timeout_while(moves.claims(), Duration::from_secs(60), |_| {
+                    !done.load(Ordering::Relaxed)
+                })
+                .unwrap();
+            let waiting = claims.waiting;
+            drop(claims);
+            moves.ended.notify_all();
+            assert!(
+                !late.timed_out(),
+                "the claim it met ended, and it did not go on: {waiting} thread(s) wait"
+            );
             went
         })
     }
