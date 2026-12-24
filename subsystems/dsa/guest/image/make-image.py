@@ -5672,6 +5672,11 @@ APP_MEMORY_FS_CONFIG = [
     "system/etc/dsa/app-compile.sh 0 0 644 capabilities=0x0",
 ]
 APP_MEMORY_POLICY_FILE = "sepolicy/app-memory.cil"
+# What tells the kernel process's /data that the checkpoint Android keeps after an update is over
+# (dsa-data.rc). It is the system's, as init lets no vendor script act on vold's property. What it
+# does is init's already: init may remount any file system, on every Android release.
+DATA_RC = "SYSTEM/etc/init/dsa-data.rc"
+DATA_FS_CONFIG = ["system/etc/init/dsa-data.rc 0 0 644 capabilities=0x0"]
 GAPPS_FS_CONFIG = [
     "system/etc/init/dsa-gapps.rc 0 0 644 capabilities=0x0",
     "system/etc/dsa/gapps-on.prop 0 0 644 capabilities=0x0",
@@ -8348,7 +8353,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                                                  + (ARM_TRANSLATION_DEFAULT_FS_CONFIG
                                                     if default_translator is not None else [])
                                                  + GAPPS_FS_CONFIG + ADDONS_FS_CONFIG + WIDEVINE_FS_CONFIG
-                                                 + APP_MEMORY_FS_CONFIG
+                                                 + APP_MEMORY_FS_CONFIG + DATA_FS_CONFIG
                                                  + (DXG_FS_CONFIG if dxg_payloads is not None else [])
                                                  + (["system/etc/init/dsa-su-guard.rc 0 0 644 capabilities=0x0",
                                                      "system/etc/init/dsa-keymint-key.rc 0 0 644 capabilities=0x0",
@@ -8464,6 +8469,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         zout.writestr(GAPPS_COMPILE_SCRIPT, (HERE / "gapps-compile.sh").read_bytes())
         zout.writestr(APP_MEMORY_RC, (HERE / "dsa-app-memory.rc").read_bytes())
         zout.writestr(APP_COMPILE_SCRIPT, (HERE / "app-compile.sh").read_bytes())
+        zout.writestr(DATA_RC, (HERE / "dsa-data.rc").read_bytes())
         for folder in added_gapps_folders:
             zout.writestr(directory_entry(folder + "/"), b"")
         if VENDOR_PROPERTY_CONTEXTS not in names:

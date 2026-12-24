@@ -3978,6 +3978,34 @@ class GuestMemoryTests(unittest.TestCase):
         commands = [line.strip() for line in rc.splitlines() if line.strip() and not line.lstrip().startswith("#")]
         self.assertFalse([c for c in commands if "zram0" in c or c.startswith("swapon_all")], commands)
 
+    def test_fr51_the_kernels_data_is_told_when_androids_checkpoint_is_committed(self):
+        # After an update Android can go back to the /data of before (checkpoint=block): the kernel
+        # keeps what the host's files were until vold says that the update stays. Only a boot whose
+        # /data is hosted_data has it to tell, and the remount keeps /data's place and flags.
+        fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text()
+        entries = [line.split() for line in make_image.hosted_fstab(fstab).splitlines()
+                   if line and not line.startswith("#")]
+        lower = next(e for e in entries if e[1] == make_image.HOSTED_DATA_LOWER)
+        data = next(e for e in entries if e[1] == "/data")
+        self.assertIn("checkpoint=block", lower[4].split(","))
+        flags = [f for f in data[3].split(",") if f in ("nosuid", "nodev", "noatime")]
+        self.assertEqual(sorted(flags), ["noatime", "nodev", "nosuid"])
+        config = {"META/filesystem_config.txt": "system/bin/sh 0 2000 755 capabilities=0x0\n"}
+        with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp), extra=config) as archive:
+            rc = archive.read(make_image.DATA_RC).decode()
+            self.assertIn("system/etc/init/dsa-data.rc 0 0 644 capabilities=0x0",
+                          archive.read("META/filesystem_config.txt").decode())
+        # vold's property is no vendor script's to act on.
+        self.assertTrue(make_image.DATA_RC.startswith("SYSTEM/"))
+        lines = [line.strip() for line in rc.splitlines() if line.strip() and not line.startswith("#")]
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0], "on property:vold.checkpoint_committed=1 && "
+                                   f"property:ro.boot.fstab_suffix={make_image.HOSTED_FSTAB_SUFFIX}")
+        command = lines[1].split()
+        self.assertEqual(command[:5], ["mount", "hosted_data", data[0], "/data", "remount"])
+        self.assertEqual(sorted(command[5:-1]), sorted(flags))
+        self.assertEqual(command[-1], "checkpoint=commit")
+
     def test_fr51_data_on_the_kernel_process_is_hosted_data_over_userdatas_ext4(self):
         # The kernel's /data keeps names and attributes in userdata's ext4 and what each file
         # holds in a host file of its own (the user's disk folder's contents), so a file's bytes
