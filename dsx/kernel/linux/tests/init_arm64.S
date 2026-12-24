@@ -657,11 +657,12 @@
 /* The one letter that tells this program it was run again. */
 #define AGAIN		'='
 /*
- * The sixteenth check's long argument, of one letter. It is longer than the 64 KiB of pages that
+ * The sixteenth check's long argument, of one sign, with which no word that the kernel hands on
+ * begins (given_word). It is longer than the 64 KiB of pages that
  * the kernel attaches together, and shorter than the longest a program may be given (128 KiB).
  */
 #define LONG_ARGUMENT	(72 << 10)
-#define LONG_LETTER	'l'
+#define LONG_LETTER	'+'
 /* And for saying where its memory is, to an open file of this number. */
 #define PLACES		'?'
 #define PLACES_FILE	100
