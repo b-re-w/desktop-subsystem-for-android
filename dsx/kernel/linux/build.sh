@@ -127,6 +127,9 @@ if [[ -n "${DSX_KERNEL_TEST_INIT:-}" ]]; then
     # The program on the test program's disk (tests/disk.sh) that times the kernel's answers.
     clang --target=$target -O2 -ffreestanding -fno-stack-protector -nostdlib -static \
         -fuse-ld=lld -o "$out/test-init/cost" "$here/tests/cost.c"
+    # And the one that says whether its memory is where it asked for it.
+    clang --target=$target -O2 -ffreestanding -fno-stack-protector -nostdlib -static \
+        -fuse-ld=lld -o "$out/test-init/places" "$here/tests/places.c"
     # And the one that has /data go back to what it was before Android's checkpoint.
     clang --target=$target -O2 -ffreestanding -fno-stack-protector -nostdlib -static \
         -fuse-ld=lld -o "$out/test-init/checkpoint" "$here/tests/checkpoint.c"

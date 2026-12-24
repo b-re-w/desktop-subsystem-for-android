@@ -97,7 +97,8 @@
  * long file there, reads the file, writes to its own mapping of it without changing it, has the
  * copies that makes in its own memory and none in the kernel's, runs a program from it, and says
  * what a page and such a program cost. A second program there (tests/cost.c) times the kernel's
- * answers one by one and ends well when none takes far too long. tests/disk.sh makes the disk.
+ * answers one by one and ends well when none takes far too long, and another (tests/places.c) says
+ * whether its memory is where it asked for it. tests/disk.sh makes the disk.
  * A kernel that was given none passes over the check.
  *
  * Then it checks the Internet's protocols: 27. it turns the guest's own network device on, and
@@ -2713,6 +2714,12 @@ broken_wait:
 	movl	$(ran_cost_end - ran_cost), %edx
 	leaq	ran_digits_end(%rip), %rdi
 	call	say_cost
+	/* It says itself what is not in its place. */
+	leaq	places_from_disk(%rip), %rbx
+	call	forked
+	movl	$55, %ebx
+	cmpl	$0x700, %eax
+	jne	failed
 	/* It says itself what took too long. */
 	leaq	cost_from_disk(%rip), %rbx
 	call	forked
@@ -7805,6 +7812,16 @@ from_disk:
 	movl	$56, %ebx
 	jmp	failed
 
+/* Another runs the program that asks for memory in certain places. */
+places_from_disk:
+	movl	$59, %eax		/* execve */
+	leaq	places_path(%rip), %rdi
+	leaq	places_arguments(%rip), %rsi
+	xorl	%edx, %edx
+	syscall
+	movl	$56, %ebx
+	jmp	failed
+
 /* Its last child runs the program that times the kernel's answers, for a tenth of the rounds. */
 cost_from_disk:
 	movl	$59, %eax		/* execve */
@@ -12221,6 +12238,8 @@ numbers_path:
 	.asciz	"/image/numbers.txt"
 image_program:
 	.asciz	"/image/init"
+places_path:
+	.asciz	"/image/places"
 cost_path:
 	.asciz	"/image/cost"
 checkpoint_path:
@@ -13170,6 +13189,8 @@ link_wait:
 	.balign	8
 own_arguments:
 	.quad	0, 0, 0
+places_arguments:
+	.quad	places_path, 0
 cost_arguments:
 	.quad	cost_path, cost_check, 0
 checkpoint_arguments:
