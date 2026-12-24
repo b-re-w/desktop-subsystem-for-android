@@ -457,3 +457,75 @@ fn fr49_the_host_networks_are_read_without_waiting() {
         assert!(!network.address.is_loopback(), "{name}");
     }
 }
+
+/// Receives one message of the guest's with the descriptor that came with it.
+fn receive_given(stream: &UnixStream) -> (Vec<u8>, Option<std::fs::File>) {
+    use std::os::fd::FromRawFd;
+    let mut bytes = [0u8; 256];
+    let mut control = [0u64; 8];
+    let mut part = libc::iovec {
+        iov_base: bytes.as_mut_ptr().cast(),
+        iov_len: bytes.len(),
+    };
+    // SAFETY: a message of zeros is an empty one.
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_iov = &mut part;
+    message.msg_iovlen = 1;
+    message.msg_control = control.as_mut_ptr().cast();
+    message.msg_controllen = std::mem::size_of_val(&control) as _;
+    // SAFETY: the message points at memory of this function's.
+    let got = unsafe { libc::recvmsg(stream.as_raw_fd(), &mut message, libc::MSG_CMSG_CLOEXEC) };
+    assert!(got >= 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: the system filled the control messages, and the descriptor is this process's.
+    let given = unsafe {
+        let head = libc::CMSG_FIRSTHDR(&message);
+        (!head.is_null() && (*head).cmsg_type == libc::SCM_RIGHTS).then(|| {
+            std::fs::File::from_raw_fd(libc::CMSG_DATA(head).cast::<i32>().read_unaligned())
+        })
+    };
+    (bytes[..got as usize].to_vec(), given)
+}
+
+#[test]
+fn xfr16_a_program_of_the_host_is_given_the_hosts_own_descriptor_of_a_buffer() {
+    use std::os::unix::fs::MetadataExt;
+    let folder = std::env::temp_dir().join(format!("dsx-give-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let place = folder.join("buffers");
+    let listener = UnixListener::bind(&place).unwrap();
+    let guest = Guest::new(&[Program {
+        name: "buffers".to_owned(),
+        place: place.to_string_lossy().into_owned(),
+        keeper: Keeper::User,
+    }]);
+    let link = guest.links.open(b"buffers").unwrap();
+    let (mut host, _) = listener.accept().unwrap();
+    assert_ne!(guest.wait(link, MADE | ENDED) & MADE, 0);
+
+    // Any file of this process's stands for the GPU's buffer.
+    let buffer = std::fs::File::create(folder.join("buffer")).unwrap();
+    guest.send(link, b"before");
+    guest.until(|| match guest.links.give(link, &buffer, b"what it is") {
+        Ok(()) => true,
+        Err(error) => {
+            assert_eq!(error, libc::EAGAIN);
+            false
+        }
+    });
+    guest.send(link, b"after");
+
+    let mut before = [0; 6];
+    host.read_exact(&mut before).unwrap();
+    assert_eq!(&before, b"before");
+    let (bytes, given) = receive_given(&host);
+    assert!(bytes.starts_with(b"what it is"));
+    let given = given.expect("no descriptor came").metadata().unwrap();
+    let own = buffer.metadata().unwrap();
+    assert_eq!((given.dev(), given.ino()), (own.dev(), own.ino()));
+
+    // A program that ended takes nothing more.
+    drop(host);
+    guest.wait(link, BROKEN);
+    assert_eq!(guest.links.give(link, &buffer, b"late"), Err(libc::EPIPE));
+    std::fs::remove_dir_all(&folder).unwrap();
+}

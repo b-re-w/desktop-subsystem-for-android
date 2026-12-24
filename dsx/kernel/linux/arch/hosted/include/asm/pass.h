@@ -71,6 +71,12 @@ bool hosted_device_bytes(struct vm_area_struct *vma, unsigned long address, void
 			 unsigned long count, bool write);
 
 /*
+ * The file of the thread's descriptor `fd`, held, when it is an object of the host's GPU, whose
+ * host number goes to `object` (kernel/device.c); NULL for any other.
+ */
+struct file *hosted_device_file(int fd, unsigned long *object);
+
+/*
  * The current thread, which the host let go, asked for something again: the task waits for
  * that holding no processor (kernel/guest.c).
  */

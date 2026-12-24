@@ -678,3 +678,9 @@ call futex_start(thread: u64, number: u64, arguments: words, place: u64, until: 
 /// The process of address space `space`, which no thread was opened in yet, begins registered with
 /// the commands of membarrier() in `barriers` (bit n is command 1 << n), as its maker is.
 call space_barriers(space: u64, barriers: u64)
+/// Gives the program that serves connection `link` the host's own descriptor of the GPU's object
+/// `object`, with the `length` bytes at `bytes`, in one piece after everything sent before. 0, or a
+/// negative error number: -EAGAIN while what was sent before is not on its way, after which the host
+/// sets HOSTED_IRQ_LINK and names the connection in link_news once it is; -EOPNOTSUPP for a program
+/// or a host that takes no descriptor.
+call link_give(link: u64, object: u64, bytes: bytes, length: u64) -> i64
