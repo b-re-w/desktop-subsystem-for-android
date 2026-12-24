@@ -39,6 +39,8 @@ cp "$1" "$files/init"
 cp "$(dirname "$1")/cost" "$files/cost"
 # And the one that checks a checkpoint of /data (checkpoint.c).
 cp "$(dirname "$1")/checkpoint" "$files/checkpoint"
+# And the one whose threads another process stops, reads and lets go of (traced.c).
+cp "$(dirname "$1")/traced" "$files/traced"
 # Lines of eight bytes, each its own number: 80 pages of them.
 seq -f '%07g' 0 40959 > "$files/numbers.txt"
 mkdir "$files/inner"

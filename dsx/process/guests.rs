@@ -109,6 +109,11 @@ pub trait Host: Send + Sync + 'static {
     /// the host's.
     const OWN_SLOTS: bool = false;
 
+    /// Whether a page of a process's own moves in its memory as its guest's map changes, so that
+    /// where it is depends on what the process has applied. The kernel's process then reads and
+    /// writes a page only while no change waits that moves it ([`Guests::at_rest`]).
+    const OWN_MOVES: bool = false;
+
     /// Whether a thread writes its extended state into the pool itself, and reads it there: on a
     /// host whose processes map the whole pool. Elsewhere it goes through the thread's channel. A
     /// process would have to be given the piece of the pool for each signal, and to let go of it
@@ -1700,6 +1705,52 @@ impl<H: Host> Guests<H> {
         space.own_reachable().then(|| space.guest.clone()).flatten()
     }
 
+    /// Has `act` read or write the page of its own that the process `guest` of `space` has at
+    /// `at` of the pool, which the kernel last mapped at `placed`. The caller has claimed it.
+    ///
+    /// Where such pages move, the process first applies the changes that move this one or what
+    /// is at `placed`, if any wait, and none is queued until `act` returns: it would find
+    /// another page there, or the zeros of an address that a page has just left.
+    fn at_rest(
+        &self,
+        space: u64,
+        guest: &Arc<H::Process>,
+        (at, placed): (u64, u64),
+        mut act: impl FnMut(&H::Process) -> bool,
+    ) -> bool {
+        if !H::OWN_MOVES {
+            return act(guest);
+        }
+        // What it has applied by the count here: its own count is in memory it can write, and
+        // would keep this waiting for as long as it likes.
+        let mut known = None;
+        loop {
+            let Some(its) = self.space(space) else {
+                return false;
+            };
+            let its = locked(&its);
+            let Some(guest) = its.guest.clone() else {
+                return false;
+            };
+            if !its.passing {
+                if !its.own_reachable() {
+                    return false;
+                }
+                if !its.moves_own(at, placed, known) {
+                    return act(&guest);
+                }
+            }
+            // Each late change takes at least one record.
+            let queued = its.queue.as_ref().map(Changes::written);
+            let queued = queued.map(|queued| queued.wrapping_add(its.late.len() as u64));
+            drop(its);
+            if !self.applied(space) {
+                return false;
+            }
+            known = queued;
+        }
+    }
+
     /// Puts a copy of the page at `from` into the page at `to` of the kernel's memory, in the
     /// memory of the process of `space`, where `to` is that process's own from then on. A space
     /// with no process yet keeps `to` in mind as its own, and the kernel makes the copy in its
@@ -1748,8 +1799,13 @@ impl<H: Host> Guests<H> {
             Owner::Space {
                 space: whose,
                 guest: placed,
-            } => (self.reachable(whose).zip(self.own_place(whose, from)))
-                .is_some_and(|(its, from)| its.own_read(from, placed, &mut page).is_ok()),
+            } => (self.reachable(whose).zip(self.own_place(whose, from))).is_some_and(
+                |(its, place)| {
+                    self.at_rest(whose, &its, (from, placed), |its| {
+                        its.own_read(place, placed, &mut page).is_ok()
+                    })
+                },
+            ),
         };
         if !read {
             return false;
@@ -2037,6 +2093,45 @@ impl<H: Host> Space<H> {
     fn behind(&self) -> bool {
         let queued = |queue: &Changes| queue.applied() != queue.written();
         !self.late.is_empty() || self.queue.as_ref().is_some_and(queued)
+    }
+
+    /// Whether a change that the process may not have applied yet moves its own page at `at` of
+    /// the pool, or something to or from `placed`, where the kernel last mapped that page (0 for
+    /// nowhere). It has applied the first `known` changes of the queue, whatever it says itself.
+    fn moves_own(&self, at: u64, placed: u64, known: Option<u64>) -> bool {
+        // The process can write into the records, so no value of one is taken to be sound.
+        let has =
+            |from: u64, pages: u64, one: u64| one.wrapping_sub(from) < pages.saturating_mul(PAGE);
+        let there = |guest: u64, pages: u64| placed != 0 && has(guest, pages, placed);
+        let moves = |change: Change| match change {
+            Change::Map { guest, pages, .. }
+            | Change::MapFile { guest, pages, .. }
+            | Change::Unmap { guest, pages } => there(guest, pages),
+            Change::MapOwn {
+                guest,
+                pages,
+                at: first,
+                ..
+            }
+            | Change::Bring {
+                guest,
+                pages,
+                at: first,
+                ..
+            }
+            | Change::Home {
+                guest,
+                pages,
+                at: first,
+                ..
+            } => there(guest, pages) || has(first, pages, at),
+            Change::Drop {
+                pages, at: first, ..
+            } => has(first, pages, at),
+            Change::ReadOnly { .. } | Change::Give { .. } | Change::Take { .. } => false,
+        };
+        (self.late.iter()).any(|&change| moves(change))
+            || (self.queue.iter()).any(|queue| queue.waiting(known).any(moves))
     }
 
     /// Queues a change behind every change before it.
@@ -2523,11 +2618,15 @@ impl<H: Host> Spaces for Guests<H> {
         if write {
             // SAFETY: the caller's contract.
             let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
-            guest.own_write(at, placed, bytes).is_ok()
+            self.at_rest(space, &guest, (page, placed), |guest| {
+                guest.own_write(at, placed, bytes).is_ok()
+            })
         } else {
             // SAFETY: the caller's contract.
             let bytes = unsafe { std::slice::from_raw_parts_mut(bytes, len) };
-            guest.own_read(at, placed, bytes).is_ok()
+            self.at_rest(space, &guest, (page, placed), |guest| {
+                guest.own_read(at, placed, bytes).is_ok()
+            })
         }
     }
 
@@ -4238,6 +4337,242 @@ mod tests {
         let guest = Arc::new(Holder::default());
         space.guest = Some(guest.clone());
         (space, guest)
+    }
+
+    /// Where a page is in a [`Mover`] when it is at no guest address.
+    const SHELF: u64 = 1 << 40;
+
+    /// A host whose processes have a page of their own at the guest's address, or on a shelf.
+    struct MoveHost;
+
+    /// Such a process: what each of its addresses shows, one byte for a page.
+    #[derive(Default)]
+    struct Mover {
+        queue: OnceLock<Changes>,
+        shows: Mutex<BTreeMap<u64, u8>>,
+        /// The pages that are between two addresses, with what is in them.
+        between: Mutex<BTreeMap<u64, u8>>,
+        /// How often it was asked to apply its changes.
+        asked: AtomicU64,
+        /// What happens after a look at the shelf, before the one at the guest's address.
+        meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
+
+    impl Mover {
+        /// The address of the page at `at`, whose guest address is `guest`.
+        fn place(&self, at: u64, guest: u64) -> Option<u64> {
+            if locked(&self.shows).contains_key(&(SHELF + at)) {
+                return Some(SHELF + at);
+            }
+            if let Some(meanwhile) = locked(&self.meanwhile).take() {
+                meanwhile();
+            }
+            locked(&self.shows).contains_key(&guest).then_some(guest)
+        }
+    }
+
+    impl Host for MoveHost {
+        type Process = Mover;
+
+        const OWN_UNPLACED: bool = false;
+        const OWN_MOVES: bool = true;
+
+        fn start(
+            &self,
+            _pool: &Arc<Pool>,
+            _queue_at: u64,
+            _queue_pages: u64,
+            _begins: Begins,
+        ) -> std::io::Result<Mover> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    impl Process for Mover {
+        fn channel(&self) -> Arc<Channel> {
+            unreachable!("no process starts in these tests")
+        }
+
+        #[cfg(feature = "settle-dump")]
+        fn channels(&self) -> Vec<Arc<Channel>> {
+            Vec::new()
+        }
+
+        fn thread(&self) -> std::io::Result<Arc<Channel>> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+
+        /// Only [`Change::MapOwn`] of a page is queued here: `own` is where the page was.
+        fn settle(&self) -> bool {
+            self.asked.fetch_add(1, Ordering::Relaxed);
+            let mut shows = locked(&self.shows);
+            for change in self.queue.get().unwrap().take() {
+                let Change::MapOwn { guest, at, own, .. } = change else {
+                    continue;
+                };
+                let left = shows.remove(&(SHELF + at));
+                let page = locked(&self.between).remove(&at).or(left);
+                let page = page.or_else(|| shows.remove(&own)).unwrap_or(0);
+                if let Some(was) = shows.insert(guest, page) {
+                    // What was there goes onto its place, which is named by its first byte.
+                    shows.insert(SHELF + u64::from(was) * PAGE, was);
+                }
+            }
+            true
+        }
+
+        fn keep(&self, _held: Box<dyn Send + Sync>) {}
+
+        fn host_id(&self) -> u32 {
+            0
+        }
+
+        fn end(&self) {}
+
+        fn stop(&self, _place: u32) {}
+
+        fn give_level(&self, _level: Level) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn own_read(&self, at: u64, guest: u64, into: &mut [u8]) -> std::io::Result<()> {
+            let place = self.place(at, guest).ok_or(std::io::ErrorKind::NotFound)?;
+            into.fill(locked(&self.shows)[&place]);
+            Ok(())
+        }
+
+        fn own_write(&self, at: u64, guest: u64, bytes: &[u8]) -> std::io::Result<()> {
+            let place = self.place(at, guest).ok_or(std::io::ErrorKind::NotFound)?;
+            locked(&self.shows).insert(place, bytes[0]);
+            Ok(())
+        }
+
+        fn give_file(&self, _file: u32) -> std::io::Result<u32> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    /// Where the guest has page `number` of the tests with a [`Mover`]. The page is at the same
+    /// number in the pool, and has that number in it.
+    fn guest_of(number: u64) -> u64 {
+        0x10_0000 + number * PAGE
+    }
+
+    /// Guest processes, of which number 1 has pages 5 and 6 of its own where [`guest_of`] says.
+    fn with_mover() -> (Guests<MoveHost>, Arc<Mutex<Space<MoveHost>>>, Arc<Mover>) {
+        let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+        pool.commit(0, VIEW).unwrap();
+        let guests = Guests::with_host(MoveHost);
+        guests.begin(&pool);
+        let mut space = Space::new(pool.clone(), 0, 1, None, Arc::default());
+        space.queue = Some(Changes::new(pool.clone(), 0, 1));
+        let guest = Arc::new(Mover::default());
+        let _ = guest.queue.set(Changes::new(pool, 0, 1));
+        space.guest = Some(guest.clone());
+        for number in [5, 6] {
+            locked(&guest.shows).insert(guest_of(number), number as u8);
+            mapped(&guests, number, guest_of(number));
+        }
+        let space = Arc::new(Mutex::new(space));
+        guests.held().spaces.insert(1, space.clone());
+        (guests, space, guest)
+    }
+
+    /// The kernel says that space 1 has page `number` of its own at `guest`.
+    fn mapped(guests: &Guests<MoveHost>, number: u64, guest: u64) {
+        let owners = guests.owners.get().unwrap();
+        assert!(owners.ready(number * PAGE));
+        owners.set(number * PAGE, Owner::Space { space: 1, guest });
+    }
+
+    /// Page `number`, which was at `was`, goes to `guest`.
+    fn moved(number: u64, was: u64, guest: u64) -> Change {
+        Change::MapOwn {
+            guest,
+            pages: 1,
+            at: number * PAGE,
+            own: was,
+            access: Access::READ_WRITE,
+        }
+    }
+
+    fn read_own(guests: &Guests<MoveHost>, number: u64) -> u8 {
+        let mut byte = [0xEE];
+        // SAFETY: one byte of this function's own.
+        assert!(unsafe { guests.own_bytes(number * PAGE, byte.as_mut_ptr(), 1, false) });
+        byte[0]
+    }
+
+    /// The kernel said that page 5 goes where page 6 is, and the process has not done it yet.
+    #[test]
+    fn fr49_what_is_written_to_a_page_that_moves_does_not_land_in_the_page_before_it() {
+        let (guests, space, guest) = with_mover();
+        locked(&space).change(moved(5, guest_of(5), guest_of(6)));
+        mapped(&guests, 5, guest_of(6));
+        let mut byte = [9];
+        // SAFETY: one byte of this test's own.
+        assert!(unsafe { guests.own_bytes(5 * PAGE, byte.as_mut_ptr(), 1, true) });
+        let shows = locked(&guest.shows);
+        assert_eq!(shows.get(&guest_of(6)), Some(&9), "the page that moved");
+        assert_eq!(shows.get(&(SHELF + 6 * PAGE)), Some(&6), "the page before");
+    }
+
+    /// Another thread has the process put page 7 in the place of page 5 while page 5 is read, as
+    /// when a parent writes a page that is copied for its child.
+    #[test]
+    fn fr49_a_page_that_is_copied_for_a_child_is_not_the_one_its_parent_writes_meanwhile() {
+        let (guests, space, guest) = with_mover();
+        let (its, process) = (space.clone(), guest.clone());
+        *locked(&guest.meanwhile) = Some(Box::new(move || {
+            // One who has to wait for the space comes after the read.
+            if let Ok(mut space) = its.try_lock() {
+                locked(&process.between).insert(7 * PAGE, 7);
+                space.change(moved(7, 0, guest_of(5)));
+                drop(space);
+                process.settle();
+            }
+        }));
+        assert_eq!(read_own(&guests, 5), 5);
+        assert!(locked(&guest.meanwhile).is_none(), "the look between");
+    }
+
+    /// Its count of what it applied is in memory it can write.
+    #[test]
+    fn nfr5_a_process_that_takes_back_what_it_applied_keeps_nobody_waiting() {
+        let (guests, space, guest) = with_mover();
+        let mut space = locked(&space);
+        space.change(moved(5, guest_of(5), guest_of(6)));
+        assert!(guest.settle());
+        assert!(!space.moves_own(5 * PAGE, guest_of(6), None));
+        // The second word of the queue is that count.
+        let memory = guests.memory.get().unwrap();
+        memory.write(8, &0u64.to_le_bytes()).unwrap();
+        assert!(space.moves_own(5 * PAGE, guest_of(6), None));
+        assert!(!space.moves_own(5 * PAGE, guest_of(6), Some(1)));
+    }
+
+    /// The process is in the middle of moving page 5 off its shelf, whose place shows zeros.
+    #[test]
+    fn fr49_a_page_that_leaves_the_shelf_does_not_read_as_zeros() {
+        let (guests, space, guest) = with_mover();
+        locked(&guest.shows).remove(&guest_of(5));
+        locked(&guest.shows).insert(SHELF + 5 * PAGE, 0);
+        locked(&guest.between).insert(5 * PAGE, 5);
+        locked(&space).change(moved(5, 0, guest_of(5)));
+        assert_eq!(read_own(&guests, 5), 5);
+    }
+
+    /// A process is asked only when what waits is of the page: every call of its guest that
+    /// writes to its memory would pay for it otherwise.
+    #[test]
+    fn fr49_a_process_is_not_asked_to_apply_what_moves_other_pages() {
+        let (guests, space, guest) = with_mover();
+        locked(&space).change(moved(6, guest_of(6), guest_of(8)));
+        assert_eq!(read_own(&guests, 5), 5);
+        assert_eq!(guest.asked.load(Ordering::Relaxed), 0);
+        mapped(&guests, 6, guest_of(8));
+        assert_eq!(read_own(&guests, 6), 6);
+        assert_eq!(guest.asked.load(Ordering::Relaxed), 1);
     }
 
     /// The kernel's page at `at`, mapped somewhere.
