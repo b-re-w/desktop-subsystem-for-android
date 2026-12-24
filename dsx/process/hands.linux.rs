@@ -856,9 +856,39 @@ mod tests {
         }
 
         fn end(self) {
-            let ended = self.mapper.errands().call(libc::SYS_exit, [0; 6]);
-            assert!(ended.is_err(), "its pipe ends with it");
+            ends(self.mapper.errands());
         }
+    }
+
+    /// How long a test waits for what happens at once, in milliseconds, before it fails.
+    const IN_VAIN: libc::c_int = 30_000;
+
+    /// Has the thread of `errands` end. Its pipe ends with it, unless another has the end that it writes:
+    /// then whoever reads the pipe would wait for good.
+    fn ends(errands: &Errands) {
+        errands.later(libc::SYS_exit, [0; 6]).unwrap();
+        errands.leave(0);
+        assert!(
+            errands.said(IN_VAIN),
+            "the thread was told to end and its pipe has not: another has the end that it writes"
+        );
+        assert_eq!(errands.left().unwrap_err().kind(), ErrorKind::BrokenPipe);
+    }
+
+    /// Waits until `bell` rings, which says `what`.
+    fn hear(bell: &OwnedFd, what: &str) {
+        let mut waits = libc::pollfd {
+            fd: bell.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one entry, which lives for the call.
+        let rang = unsafe { libc::poll(&mut waits, 1, IN_VAIN) };
+        assert_eq!(rang, 1, "the bell did not ring to say {what}");
+        let mut count = 0u64;
+        // SAFETY: eight bytes of this frame's, which an eventfd writes.
+        let read = unsafe { libc::read(waits.fd, std::ptr::from_mut(&mut count).cast(), 8) };
+        assert_eq!(read, 8);
     }
 
     fn fill(address: u64, pages: u64, byte: u8) {
@@ -1007,6 +1037,8 @@ mod tests {
             libc::close(number);
             OwnedFd::from_raw_fd(bell)
         };
+        // The pipe ends with the thread: nobody else has the end that it writes.
+        drop(given);
         let mut child = std::process::Command::new("sleep")
             .arg("60")
             .spawn()
@@ -1024,22 +1056,14 @@ mod tests {
             let page = format!("mmap({:#x}, 0x1000, 0x3, ", at + THREAD_CHANNEL);
             assert!(why.contains(&page), "{why}");
         };
-        let rung = || {
-            let mut count = 0u64;
-            // SAFETY: eight bytes of this frame's; the call waits until the bell rings.
-            let read =
-                unsafe { libc::read(bell.as_raw_fd(), std::ptr::from_mut(&mut count).cast(), 8) };
-            assert_eq!(read, 8);
-        };
         fails(&|| {
-            rung();
+            hear(&bell, "that a thread could not be made");
             leader.rung();
         });
         // Whoever has another errand is told of its own.
         fails(&|| leader.close(3).unwrap());
         fails(&|| leader.made());
-        let ended = leader.hand.errands.call(libc::SYS_exit, [0; 6]);
-        assert_eq!(ended.unwrap_err().kind(), ErrorKind::BrokenPipe);
+        ends(&leader.hand.errands);
         child.kill().unwrap();
         child.wait().unwrap();
     }

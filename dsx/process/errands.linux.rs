@@ -463,7 +463,7 @@ impl Errands {
 
     /// Whether there is an answer to read, or the pipe has ended. It waits `most` milliseconds for
     /// that, or as long as it takes for -1.
-    fn said(&self, most: libc::c_int) -> bool {
+    pub(crate) fn said(&self, most: libc::c_int) -> bool {
         let mut waits = libc::pollfd {
             fd: self.answers.as_raw_fd(),
             events: libc::POLLIN,
