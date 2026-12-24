@@ -26,7 +26,8 @@
  *
  * Then it checks what locks are made of: 10. a thread sleeps on a word until another wakes
  * it, threads on every processor change one word at once, half of the changes made by the
- * kernel, and the end of each thread is waited for, as a threads library joins one.
+ * kernel, and the end of each thread is waited for, as a threads library joins one. A call on a
+ * word at no address of a program's is refused.
  *
  * Then it checks that a process can make another: 11. it forks, the child finds its maker's
  * registers and memory as they were, each changes the memory without the other seeing it, and
@@ -468,6 +469,8 @@
 #define FUTEX_PRIVATE	128
 /* For FUTEX_WAKE_OP: add 1 to the word. */
 #define FUTEX_ADD_ONE	0x10001000
+/* An address no program can have. */
+#define NO_ADDRESS	-4096
 #define EAGAIN		11
 /* As CLONE_THREADS, and the kernel keeps the thread's id in a word until the thread ends. */
 #define CLONE_JOINABLE	(CLONE_THREADS | 0x300000)	/* PARENT_SETTID, CHILD_CLEARTID */
@@ -1225,6 +1228,28 @@ fault_after:
 	syscall
 	movl	$111, %ebx
 	cmpq	$-EAGAIN, %rax
+	jne	failed
+	/*
+	 * An address that is no program's ends the call, whatever else it names is there: the first
+	 * word of a wake that changes another, and where mincore writes nothing.
+	 */
+	movl	$202, %eax		/* futex */
+	movq	$NO_ADDRESS, %rdi
+	movl	$(FUTEX_WAKE_OP | FUTEX_PRIVATE), %esi
+	xorl	%edx, %edx
+	xorl	%r10d, %r10d
+	leaq	sum(%rip), %r8
+	movl	$FUTEX_ADD_ONE, %r9d
+	syscall
+	movl	$74, %ebx
+	cmpq	$-EFAULT, %rax
+	jne	failed
+	movl	$27, %eax		/* mincore */
+	xorl	%edi, %edi
+	xorl	%esi, %esi
+	movq	$NO_ADDRESS, %rdx
+	syscall
+	cmpq	$-EFAULT, %rax
 	jne	failed
 	movq	threads(%rip), %r12
 	cmpq	$2, %r12

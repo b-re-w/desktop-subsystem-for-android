@@ -33,7 +33,8 @@
  *
  * Then it checks what locks are made of: 10. a thread sleeps on a word until another wakes
  * it, threads on every processor change one word at once, half of the changes made by the
- * kernel, and the end of each thread is waited for, as a threads library joins one.
+ * kernel, and the end of each thread is waited for, as a threads library joins one. A call on a
+ * word at no address of a program's is refused.
  *
  * Then it checks that a process can make another: 11. it forks, the child finds its maker's
  * registers and memory as they were, each changes the memory without the other seeing it, and
@@ -468,6 +469,7 @@
 .equ	SYS_mmap, 222
 .equ	SYS_mprotect, 226
 .equ	SYS_msync, 227
+.equ	SYS_mincore, 232
 .equ	SYS_madvise, 233
 .equ	SYS_perf_event_open, 241
 .equ	SYS_accept4, 242
@@ -564,6 +566,8 @@
 #define FUTEX_PRIVATE	128
 /* For FUTEX_WAKE_OP: add 1 to the word. */
 #define FUTEX_ADD_ONE	0x10001000
+/* An address no program can have. */
+#define NO_ADDRESS	-4096
 #define EAGAIN		11
 /* As CLONE_THREADS, and the kernel keeps the thread's id in a word until the thread ends. */
 #define CLONE_JOINABLE	(CLONE_THREADS | 0x300000)	/* PARENT_SETTID, CHILD_CLEARTID */
@@ -1404,6 +1408,35 @@ checks_6:
 	call_kernel futex
 	mov	w19, #111
 	cmn	x0, #EAGAIN
+	b.ne	failed
+	/*
+	 * An address that is no program's ends the call, whatever else it names is there: the first
+	 * word of a wake that changes another, and where mincore writes nothing. So does one with a
+	 * tag, as this program did not say that it passes those (PR_TAGGED_ADDR_ENABLE).
+	 */
+	mov	x0, #NO_ADDRESS
+	mov	x1, #(FUTEX_WAKE_OP | FUTEX_PRIVATE)
+	mov	x2, #0
+	mov	x3, #0
+	addr	x4, sum
+	ldr	x5, =FUTEX_ADD_ONE
+	call_kernel futex
+	mov	w19, #74
+	cmn	x0, #EFAULT
+	b.ne	failed
+	mov	x0, #0
+	mov	x1, #0
+	mov	x2, #NO_ADDRESS
+	call_kernel mincore
+	cmn	x0, #EFAULT
+	b.ne	failed
+	addr	x0, gate
+	orr	x0, x0, #(1 << 56)
+	mov	x1, #(FUTEX_WAIT | FUTEX_PRIVATE)
+	mov	x2, #1
+	mov	x3, #0
+	call_kernel futex
+	cmn	x0, #EFAULT
 	b.ne	failed
 	ldr_at	x22, threads
 	cmp	x22, #2
