@@ -2,10 +2,10 @@
 //! processor. Those of x86-64 (`errands.linuxX64.rs`) say how; only the registers differ.
 
 // The page is in x19, the turn it saw last in w20, the pipe in x21. While it carries orders out,
-// x22 counts those left and x23 is at the next; while it waits awake, x23 is when it began to. The
-// stack pointer is 0 all along: a thread that comes back from a call with another one is new, and
-// goes on at 7. The calls that are no order's have the mark in x5 by which the filter of a guest's
-// thread knows them.
+// x22 counts those left and x23 is at the next, then at the bell to ring; while it waits awake, x23 is
+// when it began to. The stack pointer is 0 all along: a thread that comes back from a call with another
+// one is new, and goes on at 7. The calls that are no order's have the mark in x5 by which the filter of
+// a guest's thread knows them.
 use dsx_syscall::pass::MARKED;
 
 std::arch::global_asm!(
@@ -67,11 +67,15 @@ std::arch::global_asm!(
     "b.hs 5f",
     "subs x22, x22, #1",
     "b.ne 4b",
+    // Which bell to ring is read after the answer is said: whoever finds no answer yet may ask for it.
+    // One that is there for the next errand already rings once more, which is no harm.
+    "add x23, x19, #24",
+    "b 16f",
+    "5:",
+    "add x23, x19, #40",
     // The result as a length of 11 bits, and one more with the rest where that is not 0, which the
     // first says with its bit 11: an error, a small value, or 0 for a large one.
-    // Which bell to ring is read first: from the answer on, the page may be written for the next errand.
-    "5:",
-    "ldr x23, [x19, #24]",
+    "16:",
     "add x22, x0, #1024",
     "lsr x9, x22, #23",
     "cbz x9, 6f",
@@ -96,6 +100,8 @@ std::arch::global_asm!(
     "add x2, x22, #1",
     "svc #0",
     "14:",
+    "dmb ish",
+    "ldr x23, [x23]",
     "cbz x23, 2b",
     "mov x8, #64",
     "mov x0, x23",

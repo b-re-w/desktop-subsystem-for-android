@@ -229,7 +229,7 @@ impl Mapper {
     }
 
     /// Has the guest threads' runs at `runs` taken away, no more than [`RUNS_MOST`], and does not wait
-    /// for it: the process's bell rings once it is done. An empty mapping stays, which takes no memory,
+    /// for it: [`Mapper::idle`] says when it is done. An empty mapping stays, which takes no memory,
     /// until the kernel maps something there.
     pub(crate) fn take_threads(&self, runs: impl Iterator<Item = u64>) -> Result<()> {
         let flags = Shows::Nothing.flags();
@@ -237,7 +237,7 @@ impl Mapper {
             let nothing = show(at, THREAD_PAGES * PAGE, protection(NO_ACCESS), flags, None);
             self.errands().later(libc::SYS_mmap, nothing)?;
         }
-        self.errands().leave(self.own_from - BELL_BELOW);
+        self.errands().leave_quietly(self.own_from - BELL_BELOW);
         Ok(())
     }
 
@@ -255,6 +255,11 @@ impl Mapper {
     /// Whether everything asked of the thread is done, or the process is gone.
     pub(crate) fn idle(&self) -> bool {
         self.errands().idle()
+    }
+
+    /// As [`Mapper::idle`]. When it is not, the process's bell rings once it is.
+    pub(crate) fn idle_or_rings(&self) -> bool {
+        self.errands().idle_or_rings(self.own_from - BELL_BELOW)
     }
 
     /// Maps `len` bytes of `file` from `offset`, a device's memory, at `address`.

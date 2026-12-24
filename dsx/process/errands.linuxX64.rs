@@ -2,10 +2,10 @@
 //! processor.
 
 // The page is in rbx, the turn it saw last in r12, the pipe in r13. While it carries orders out,
-// r14 counts those left and r15 is at the next; while it waits awake, r15 is when it began to. The
-// stack pointer is 0 all along: a thread that comes back from a call with another one is new, and
-// goes on at 7. The calls that are no order's have the mark in r9 by which the filter of a guest's
-// thread knows them.
+// r14 counts those left and r15 is at the next, then at the bell to ring; while it waits awake, r15 is
+// when it began to. The stack pointer is 0 all along: a thread that comes back from a call with another
+// one is new, and goes on at 7. The calls that are no order's have the mark in r9 by which the filter of
+// a guest's thread knows them.
 use dsx_syscall::pass::MARKED;
 
 std::arch::global_asm!(
@@ -68,11 +68,15 @@ std::arch::global_asm!(
     "jae 5f",
     "dec r14",
     "jnz 4b",
+    // Which bell to ring is read after the answer is said: whoever finds no answer yet may ask for it.
+    // One that is there for the next errand already rings once more, which is no harm.
+    "lea r15, [rbx + 24]",
+    "jmp 16f",
+    "5:",
+    "lea r15, [rbx + 40]",
     // The result as a length of 11 bits, and one more with the rest where that is not 0, which the
     // first says with its bit 11: an error, a small value, or 0 for a large one.
-    // Which bell to ring is read first: from the answer on, the page may be written for the next errand.
-    "5:",
-    "mov r15, [rbx + 24]",
+    "16:",
     "lea r14, [rax + 1024]",
     "cmp r14, 0x7fffff",
     "jbe 6f",
@@ -100,6 +104,8 @@ std::arch::global_asm!(
     "lea edx, [r14 + 1]",
     "syscall",
     "14:",
+    "mfence",
+    "mov r15, [r15]",
     "test r15, r15",
     "jz 2b",
     "mov eax, 1",

@@ -323,6 +323,16 @@ struct Memory {
     rang: AtomicBool,
 }
 
+impl Held {
+    /// The pages of the threads that left are gone: their addresses are the kernel's.
+    fn taken(&mut self) {
+        for thread in self.taking.drain(..) {
+            self.space.let_go(thread.at);
+            self.free.push(thread.at);
+        }
+    }
+}
+
 /// The process's memory, held. Whoever lets go of it looks for the threads that left meanwhile.
 struct Holding<'a> {
     memory: &'a Memory,
@@ -345,6 +355,10 @@ impl DerefMut for Holding<'_> {
 
 impl Drop for Holding<'_> {
     fn drop(&mut self) {
+        if !self.held.taking.is_empty() {
+            // Nobody hears when those pages are gone: whoever comes by looks.
+            self.memory.rang.store(true, Ordering::SeqCst);
+        }
         // SAFETY: let go of once, here.
         unsafe { ManuallyDrop::drop(&mut self.held) };
         // Whoever found it held has said before that the bell rang: that is seen here, or this
@@ -397,7 +411,8 @@ impl Memory {
 
     /// Has the pages of the threads that left taken away, and gives the kernel the addresses of those
     /// whose pages are gone. It waits for nobody: who holds the process's memory looks again when it
-    /// lets go, and the bell rings when the process has done what it was told.
+    /// lets go, and the bell rings when the process has done what it was told if more threads wait for
+    /// that.
     fn look(&self) {
         if self.look_who_left() {
             if let Some(asked) = self.asked.get() {
@@ -417,19 +432,11 @@ impl Memory {
             };
             self.rang.store(false, Ordering::SeqCst);
             if !held.taking.is_empty() {
-                if !self.mapper.idle() {
-                    return fewer;
+                let more = || locked(&self.leaving).iter().any(|it| it.channel.left());
+                if !self.mapper.idle() && !(more() && self.mapper.idle_or_rings()) {
+                    continue;
                 }
-                let Held {
-                    space,
-                    taking,
-                    free,
-                    ..
-                } = &mut *held;
-                for thread in taking.drain(..) {
-                    space.let_go(thread.at);
-                    free.push(thread.at);
-                }
+                held.taken();
             }
             let mut left = Vec::new();
             {
@@ -455,6 +462,8 @@ impl Memory {
                 return fewer;
             }
             held.taking = left;
+            // Those there was no room for wait for the bell.
+            self.rang.store(true, Ordering::SeqCst);
         }
         fewer
     }
@@ -1166,7 +1175,11 @@ impl crate::guests::Process for Guest {
     }
 
     fn free_run(&self) -> Option<u64> {
-        self.memory.hold().free.pop()
+        let mut held = self.memory.hold();
+        if held.free.is_empty() && !held.taking.is_empty() && self.memory.mapper.idle() {
+            held.taken();
+        }
+        held.free.pop()
     }
 
     fn renewed(&self) {

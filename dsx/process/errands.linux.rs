@@ -23,7 +23,8 @@
 //!   side of a channel does before it sleeps. The pipe ends with the process, which the kernel's
 //!   process hears at once instead of an answer.
 //! - **An errand that nobody waits for** ([`Errands::leave`]) has the thread ring a bell after its
-//!   answer, which the kernel's process reads before the next errand.
+//!   answer, which the kernel's process reads before the next errand. Where only a failure is news, it
+//!   rings for that alone ([`Errands::leave_quietly`]).
 //! - **A descriptor** goes over a Unix socket. The message that the thread's recvmsg() or sendmsg()
 //!   names is in the page too ([`Errands::take`], [`Errands::give`]).
 //! - **A new thread** of the guest is made by an order too (`clone` with a stack of its own). It
@@ -49,7 +50,7 @@ use dsx_syscall::pass::Instruction;
 use dsx_syscall::Channel;
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{fence, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -65,13 +66,15 @@ pub const AWAKE: Duration = Channel::SPIN;
 const AWAKE_MOST: u64 = 1 << 18;
 
 /// Where the parts of the pages are: the turn, how many orders there are, how far the processor's
-/// counter goes on in [`AWAKE`], the bell to ring once they are carried out (0 for none) and what is
-/// written to it, the orders, each in 64 bytes, and the messages a descriptor goes with.
+/// counter goes on in [`AWAKE`], the bell to ring once they are carried out (0 for none), what is
+/// written to it, the bell to ring once one of them failed, the orders, each in 64 bytes, and the
+/// messages a descriptor goes with.
 const TURN: usize = 0;
 const COUNT: usize = 8;
 const AWAKE_FOR: usize = 16;
 const RINGS: usize = 24;
 const RING: usize = 32;
+const FAILS: usize = 40;
 const ORDERS: usize = 64;
 const ORDER: usize = 64;
 /// How many orders the page holds.
@@ -269,16 +272,18 @@ impl Errands {
         match std::mem::take(&mut waiting.orders) {
             0 => Ok(0),
             count => {
-                self.wake(count, 0);
+                self.wake(count, [0, 0]);
                 self.answer()
             }
         }
     }
 
-    /// Has the thread carry out `count` orders, and then ring `bell` unless that is 0.
-    fn wake(&self, count: usize, bell: u64) {
+    /// Has the thread carry out `count` orders, and then ring the first bell when it did all, and the
+    /// second when one failed, unless that is 0.
+    fn wake(&self, count: usize, [done, failed]: [u64; 2]) {
         self.put(COUNT, count as u64);
-        self.put(RINGS, bell);
+        self.put(RINGS, done);
+        self.put(FAILS, failed);
         // SAFETY: the word is the view's, and only this side writes it.
         let turn = unsafe { &*self.view.add(TURN).cast::<AtomicU32>() };
         if turn.load(Ordering::Relaxed) == 0 {
@@ -389,13 +394,36 @@ impl Errands {
     }
 
     /// Has the thread make every call that waits, and does not wait for it. The thread rings `bell`, a
-    /// descriptor it has, once they are made. An error of theirs is what the next errand returns.
+    /// descriptor it has, once they are made. An error of theirs is what the next errand returns. When
+    /// that comes first, the bell may stay silent.
     pub fn leave(&self, bell: u64) {
+        self.leave_with([bell; 2]);
+    }
+
+    /// As [`Errands::leave`], but the bell rings only when a call failed.
+    pub fn leave_quietly(&self, bell: u64) {
+        self.leave_with([0, bell]);
+    }
+
+    fn leave_with(&self, bells: [u64; 2]) {
         let mut waiting = self.waiting();
         let count = std::mem::take(&mut waiting.orders);
         if count > 0 {
-            self.wake(count, bell);
+            self.wake(count, bells);
             waiting.owed = true;
+        }
+    }
+
+    /// What the last call returned that was left ([`Errands::leave`]), 0 when nobody left one. It waits
+    /// for that.
+    pub fn left(&self) -> Result<u64> {
+        let mut waiting = self.waiting();
+        if waiting.over {
+            return Err(ErrorKind::BrokenPipe.into());
+        }
+        match std::mem::take(&mut waiting.owed) {
+            true => self.answer(),
+            false => Ok(0),
         }
     }
 
@@ -432,7 +460,7 @@ impl Errands {
             .try_for_each(|(call, [a, b])| self.order(&mut waiting, call, [a, b, 0, 0, 0, 0]));
         if told.is_ok() {
             let count = std::mem::take(&mut waiting.orders);
-            self.wake(count, bell);
+            self.wake(count, [bell; 2]);
             waiting.owed = true;
         }
         waiting.over = true;
@@ -453,6 +481,19 @@ impl Errands {
     /// one then.
     pub fn idle(&self) -> bool {
         !self.waiting().owed || self.said(0)
+    }
+
+    /// As [`Errands::idle`]. When it is not, the thread rings `bell` once it is, however it was left.
+    pub fn idle_or_rings(&self, bell: u64) -> bool {
+        let waiting = self.waiting();
+        if !waiting.owed {
+            return true;
+        }
+        self.put(RINGS, bell);
+        self.put(FAILS, bell);
+        // The thread answers, and then looks for its bell: either its answer is here, or it sees this.
+        fence(Ordering::SeqCst);
+        self.said(0)
     }
 
     /// Writes the `struct msghdr` at `at`, with `parts` parts at `part` and its control message at

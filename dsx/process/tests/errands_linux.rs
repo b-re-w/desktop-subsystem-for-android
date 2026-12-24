@@ -233,6 +233,27 @@ fn nfr5_an_errand_that_nobody_waits_for_rings_a_bell_when_it_is_done() {
     let failed = errands.call(libc::SYS_getpid, [0; 6]).unwrap_err();
     assert_eq!(failed.raw_os_error(), Some(libc::EBADF));
     assert_eq!(errands.call(libc::SYS_getpid, [0; 6]).unwrap(), own);
+    // Where only a failure is news, that alone rings.
+    errands.later(libc::SYS_getpid, [0; 6]).unwrap();
+    errands.leave_quietly(bell as u64);
+    assert_eq!(errands.left().unwrap(), own);
+    assert_eq!(errands.left().unwrap(), 0, "it is said once");
+    errands
+        .later(libc::SYS_close, [NOWHERE, 0, 0, 0, 0, 0])
+        .unwrap();
+    errands.leave_quietly(bell as u64);
+    rung();
+    let failed = errands.left().unwrap_err();
+    assert_eq!(failed.raw_os_error(), Some(libc::EBADF));
+    // Who finds it busy may still ask for the bell.
+    errands.later(libc::SYS_read, read).unwrap();
+    errands.leave_quietly(bell as u64);
+    assert!(!errands.idle_or_rings(bell as u64), "it waits still");
+    // SAFETY: one byte of this frame's.
+    assert_eq!(unsafe { libc::write(ends[1], [8u8].as_ptr().cast(), 1) }, 1);
+    rung();
+    assert!(errands.idle_or_rings(bell as u64));
+    assert_eq!(errands.left().unwrap(), 1);
     // Nothing that waits for no answer rings where somebody does.
     let mut waits = libc::pollfd {
         fd: bell,
