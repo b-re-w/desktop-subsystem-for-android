@@ -72,6 +72,7 @@
 #include <linux/sched.h>
 #include <linux/security.h>
 #include <linux/seq_file.h>
+#include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/splice.h>
 #include <linux/statfs.h>
@@ -143,6 +144,11 @@ struct data_fs {
 	bool full;
 	/* The room of the host's volume that files were given. */
 	struct taken taken;
+	/*
+	 * How much of a file the host keeps the room of until one call clears the whole of it, or 0. The
+	 * host says so as it clears something: -1 before that.
+	 */
+	long as_one;
 };
 
 struct data_inode {
@@ -185,13 +191,15 @@ struct data_inode {
 
 /*
  * A host file to empty, whose file `gone` of ext4's has no name any more, or one to cut after the end
- * of `inode`. `cut` says that ext4's file was cut too, and is on the list until this is done.
+ * of `inode`, which was cut at `end`. `cut` says that ext4's file was cut too, and is on the list until
+ * this is done.
  */
 struct data_release {
 	struct list_head node;
 	struct inode *gone;
 	struct inode *inode;
 	bool cut;
+	loff_t end;
 };
 
 static struct kmem_cache *data_inodes;
@@ -485,6 +493,17 @@ static int data_read_pages(struct inode *inode, unsigned long host, pgoff_t inde
 static int data_put_pages(struct inode *inode, unsigned long host, loff_t pos,
 			  struct page *page, unsigned int count, bool locked);
 
+/* Has the `length` bytes from `pos` of the host's file of `inode` be zeros without room. */
+static long data_clear(struct inode *inode, unsigned long host, loff_t pos, loff_t length)
+{
+	long answer = hosted_host->file_clear(host, pos, length);
+
+	if (answer < 0)
+		return answer;
+	WRITE_ONCE(FS(inode->i_sb)->as_one, answer);
+	return 0;
+}
+
 /*
  * The file grows past `size`: what the host's file holds after it is made zeros first, for it
  * may be what a part that was cut away or a write that ext4 never had the length of left
@@ -512,7 +531,7 @@ static int data_clear_tail(struct inode *inode, unsigned long host, loff_t size)
 			return answer;
 	}
 	if (di->host_end > end)
-		answer = min(hosted_host->file_clear(host, end, di->host_end - end), 0L);
+		answer = data_clear(inode, host, end, di->host_end - end);
 	if (!answer)
 		di->tail_clean = true;
 	return answer;
@@ -1691,7 +1710,7 @@ static int data_zero_range(struct inode *inode, loff_t pos, loff_t length)
 	if (host <= 0)
 		return host;
 	if (inner < outer) {
-		err = min(hosted_host->file_clear(host, inner, outer - inner), 0L);
+		err = data_clear(inode, host, inner, outer - inner);
 		if (err)
 			return err;
 	}
@@ -1719,6 +1738,101 @@ static int data_zero_range(struct inode *inode, loff_t pos, loff_t length)
 	return err;
 }
 
+/* Whether the bytes of the host's file from `pos` up to `end` are zeros, read with `pages`. */
+static bool data_nothing(unsigned long host, loff_t pos, loff_t end, struct page *pages,
+			 unsigned int order)
+{
+	while (pos < end) {
+		size_t length = min_t(loff_t, end - pos, PAGE_SIZE << order);
+		long got = hosted_host->file_read(host, pos, page_address(pages), length);
+
+		if (got < 0 || memchr_inv(page_address(pages), 0, got))
+			return false;
+		/* The host's file ends here. */
+		if (got < length)
+			return true;
+		pos += length;
+	}
+	return true;
+}
+
+/*
+ * The bytes from `from` up to `to` of the host's file of `inode` are zeros now, and the host may keep the
+ * room of the piece of `one` bytes at `start` until one call clears it whole. It is cleared so when all
+ * of it is zeros and nothing of it is on its way there.
+ *
+ * The caller holds the inode's lock and the mapping's invalidate lock, so nobody writes to the file and
+ * no page of it gets into the cache. Those that are there already may be written from it at any time:
+ * their locks keep that off, from before the piece is read until it is cleared. host_lock would not, as
+ * nobody holds it while pages are written.
+ */
+static void data_rest(struct inode *inode, unsigned long host, loff_t start, loff_t from, loff_t to,
+		      unsigned long one)
+{
+	struct data_inode *di = DI(inode);
+	loff_t end = min_t(loff_t, start + one, round_up(READ_ONCE(di->host_end), PAGE_SIZE));
+	loff_t near = to < end ? to : from - PAGE_SIZE;
+	struct folio *folios[DATA_PAGES];
+	unsigned int held = 0, order;
+	struct page *pages;
+	loff_t pos;
+
+	/* The kernel has no buffer for larger ones, and no host that is known has them. */
+	if (one > PAGE_SIZE * DATA_PAGES || start >= end || (from <= start && to >= end) ||
+	    IS_VERITY(inode) || di->verity_busy)
+		return;
+	pages = data_bounce(&order);
+	if (!pages)
+		return;
+	/* Mostly the rest is in use, which the page beside what was cleared says. */
+	if (!data_nothing(host, near, near + PAGE_SIZE, pages, 0))
+		goto free;
+	for (pos = start; pos < end; pos += PAGE_SIZE) {
+		struct folio *folio = filemap_lock_folio(inode->i_mapping, pos >> PAGE_SHIFT);
+
+		if (IS_ERR(folio))
+			continue;
+		folios[held++] = folio;
+		folio_wait_writeback(folio);
+		if (folio_test_dirty(folio))
+			goto unlock;
+	}
+	if (data_nothing(host, start, end, pages, order))
+		data_clear(inode, host, start, end - start);
+unlock:
+	while (held) {
+		folio_unlock(folios[--held]);
+		folio_put(folios[held]);
+	}
+free:
+	__free_pages(pages, order);
+}
+
+/* As data_rest(), of the pieces at the two ends of what a hole made zeros. */
+static void data_rest_ends(struct inode *inode, loff_t pos, loff_t end)
+{
+	struct data_inode *di = DI(inode);
+	long one = READ_ONCE(FS(inode->i_sb)->as_one), host;
+	loff_t size = i_size_read(inode), first, last;
+
+	if (one <= (long)PAGE_SIZE)
+		return;
+	pos = round_up(pos, PAGE_SIZE);
+	end = end >= size ? round_up(size, PAGE_SIZE) : round_down(end, PAGE_SIZE);
+	if (pos >= end)
+		return;
+	mutex_lock(&di->host_lock);
+	host = data_host(inode, false);
+	mutex_unlock(&di->host_lock);
+	if (host <= 0)
+		return;
+	first = round_down(pos, one);
+	last = round_down(end - 1, one);
+	data_rest(inode, host, first, pos, end, one);
+	if (last != first)
+		data_rest(inode, host, last, pos, end, one);
+}
+
 static long data_fallocate(struct file *file, int mode, loff_t offset, loff_t length)
 {
 	struct inode *inode = file_inode(file);
@@ -1739,6 +1853,8 @@ static long data_fallocate(struct file *file, int mode, loff_t offset, loff_t le
 			truncate_pagecache_range(inode, offset, end - 1);
 			err = data_zero_range(inode, offset, length);
 		}
+		if (!err)
+			data_rest_ends(inode, offset, end);
 		filemap_invalidate_unlock(mapping);
 		if (err)
 			goto out;
@@ -2203,16 +2319,18 @@ drop:
 /* -------- what is said of a file -------- */
 
 /*
- * Has a work item empty the host's file of ext4's file `gone`, or cut that of `inode`. It lets go of
- * the one that is given.
+ * Has a work item empty the host's file of ext4's file `gone`, or cut that of `inode`, which was cut at
+ * `end`. It lets go of the one that is given.
  */
-static void data_queue(struct data_fs *fs, struct inode *gone, struct inode *inode, bool cut)
+static void data_queue(struct data_fs *fs, struct inode *gone, struct inode *inode, bool cut,
+		       loff_t end)
 {
 	struct data_release *one = kmalloc(sizeof(*one), GFP_NOFS | __GFP_NOFAIL);
 
 	one->gone = gone;
 	one->inode = inode;
 	one->cut = cut;
+	one->end = end;
 	spin_lock(&fs->lock);
 	list_add_tail(&one->node, &fs->releases);
 	spin_unlock(&fs->lock);
@@ -2296,7 +2414,7 @@ static int data_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct i
 			/* The host has the room back once ext4's disk has the new length. */
 			if (new < old || cut) {
 				ihold(inode);
-				data_queue(fs, NULL, inode, cut);
+				data_queue(fs, NULL, inode, cut, new);
 			}
 		}
 		filemap_invalidate_unlock(mapping);
@@ -2880,7 +2998,7 @@ static void data_evict_inode(struct inode *inode)
 	 */
 	if (gone) {
 		hosted_ext4_let_go(lower);
-		data_queue(FS(inode->i_sb), lower, NULL, false);
+		data_queue(FS(inode->i_sb), lower, NULL, false, 0);
 	} else {
 		iput(lower);
 	}
@@ -2932,19 +3050,36 @@ free:
 	kfree(contents);
 }
 
-/* Cuts the host's file of `inode` at the page of its end. */
-static void data_trim(struct inode *inode)
+/*
+ * Cuts the host's file of `inode`, which was cut at `cut`, at the page of its end. A piece there may have
+ * been in use only after it.
+ */
+static void data_trim(struct inode *inode, loff_t cut)
 {
 	struct data_inode *di = DI(inode);
+	long one = READ_ONCE(FS(inode->i_sb)->as_one);
 	long host;
 
+	/* The host has not said it yet: 64 KiB is what a Windows host has. */
+	if (one < 0)
+		one = SZ_64K;
+	cut = round_up(cut, PAGE_SIZE);
+	/* The host's file is not closed between its cut and the look at its last piece. */
+	atomic_inc(&di->opens);
 	inode_lock(inode);
 	mutex_lock(&di->host_lock);
 	host = data_host(inode, false);
 	if (host > 0 && data_cut_end(inode, host))
 		di->tail_clean = true;
+	/* A page on its way to the host's file needs this lock to get there. */
 	mutex_unlock(&di->host_lock);
+	if (host > 0 && di->holes && cut && one > (long)PAGE_SIZE) {
+		filemap_invalidate_lock(inode->i_mapping);
+		data_rest(inode, host, round_down(cut - 1, one), cut, cut, one);
+		filemap_invalidate_unlock(inode->i_mapping);
+	}
 	inode_unlock(inode);
+	atomic_dec(&di->opens);
 	data_host_idle(inode);
 }
 
@@ -2970,7 +3105,7 @@ static void data_release_work(struct work_struct *work)
 	list_for_each_entry_safe(one, next, &list, node) {
 		if (one->inode) {
 			if (!err)
-				data_trim(one->inode);
+				data_trim(one->inode, one->end);
 			if (one->cut)
 				hosted_ext4_cut_end(DI(one->inode)->lower);
 			iput(one->inode);
@@ -3288,6 +3423,7 @@ static int data_init_context(struct fs_context *fc)
 	INIT_LIST_HEAD(&fs->releases);
 	INIT_WORK(&fs->release_work, data_release_work);
 	INIT_WORK(&fs->grow_work, data_grow_work);
+	fs->as_one = -1;
 	fc->s_fs_info = fs;
 	fc->ops = &data_context_operations;
 	return 0;

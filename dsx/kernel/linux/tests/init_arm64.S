@@ -198,8 +198,10 @@
  * ends with the thirty-ninth check, with status 8: it makes folders until it is told that there is
  * no room, takes each away again, has all of it written to the disk, and unmounts it.
  * With the word "near" the volume has little more left than the kernel keeps for the host: it ends
- * there too, with status 9. It writes a file until it is told that there is no room, and is told so
- * at once of room it asks for beyond that, while what the file has already is written again.
+ * there too, with status 9. What files let go of in parts smaller than 64 KiB is the host's again
+ * before that, once nothing of the 64 KiB is left. It writes a file until it is told that there is no
+ * room, and is told so at once of room it asks for beyond that, while what the file has already is
+ * written again.
  *
  * Then it checks that the kernel's own code takes interrupts: 40. two threads on two processors
  * each have the kernel make the other pass a barrier, again and again, at the same time, so that
@@ -347,6 +349,7 @@
 #define FENCE_COUNT	40
 /* Shuts a file system down: _IOR('X', 125, __u32). */
 #define FS_IOC_SHUTDOWN	0x8004587d
+#define SIGKILL		9
 #define SIGUSR1		10
 #define SIGSEGV		11
 #define SIGALRM		14
@@ -804,6 +807,14 @@
    the host's volume after: a piece at either end of it is shared, and it may be in two parts. */
 #define PIECES_SIZE	(1 << 20)
 #define PIECES_BACK	160
+/* How often a page is written while the rest of its 64 KiB is looked at. */
+#define HOLES_WRITTEN	500
+/*
+ * Files of TEXT_SIZE whose first half is a hole and whose second is cut off then, and the pages the
+ * host's volume has more after that: half of them all is not enough.
+ */
+#define CUT_FILES	64
+#define CUT_BACK	768
 /* How many files are left removed, and what each holds, which the host's list tells them by. */
 #define LEFT_FILES	64
 #define LEFT_SIZE	28672
@@ -7493,12 +7504,25 @@ data_near:
 	mov	x0, x22			/* close */
 	DATA_STEP
 	call_kernel close
+	/* Each page of what the files get holds something. */
+	addr	x9, text
+	mov	w10, #(TEXT_SIZE / PAGE)
+	mov	x11, #-1
+1:	str	x11, [x9, #(PAGE / 2)]
+	add	x9, x9, #PAGE
+	subs	w10, w10, #1
+	b.ne	1b
 	/*
 	 * A file on the ext4's own disk lets go of its blocks one at a time, every other one first. The
-	 * host's volume has the room of them all then, also where it keeps that of 64 KiB together.
+	 * host's volume has the room of them all then, also where it keeps that of 64 KiB together. The
+	 * same of a file of /data, whose holes the host's file of it has.
 	 */
+pieces_again:
 	addr	x0, freed_path
-	DATA_STEP
+	ldr_at	w9, pieces_round
+	cbz	w9, 1f
+	addr	x0, parts_path
+1:	DATA_STEP
 	bl	open_new
 	b.mi	data_failed
 	mov	x23, #0
@@ -7563,6 +7587,179 @@ data_near:
 	mov	x0, #1
 	addr	x1, pieces_line
 	ldr	x2, =(pieces_line_end - pieces_line)
+	ldr_at	w9, pieces_round
+	cbz	w9, 1f
+	addr	x1, holes_line
+	ldr	x2, =(holes_line_end - holes_line)
+1:	call_kernel write
+	ldr_at	w9, pieces_round
+	add	w9, w9, #1
+	str_at	w9, pieces_round
+	cmp	w9, #1
+	b.eq	pieces_again
+	/*
+	 * A child has the kernel look again and again whether such a part of a file is empty, while a
+	 * page of it is written through a mapping: what is written there stays.
+	 */
+	addr	x0, parts_path
+	DATA_STEP
+	bl	open_new
+	b.mi	data_failed
+	mov	x0, x22
+	addr	x1, text
+	mov	x2, #TEXT_SIZE
+	DATA_STEP
+	call_kernel write
+	cmp	x0, #TEXT_SIZE
+	b.ne	data_failed
+	mov	x0, x22
+	mov	x1, #3			/* PUNCH_HOLE | KEEP_SIZE */
+	mov	x2, #0
+	mov	x3, #TEXT_SIZE
+	DATA_STEP
+	call_kernel fallocate
+	cbnz	x0, data_failed
+	mov	x0, #SIGCHLD		/* fork */
+	mov	x1, #0
+	mov	x2, #0
+	mov	x3, #0
+	mov	x4, #0
+	DATA_STEP
+	call_kernel clone
+	tbnz	x0, #63, data_failed
+	cbnz	x0, 2f
+1:	mov	x0, x22
+	mov	x1, #3
+	mov	x2, #PAGE
+	mov	x3, #PAGE
+	call_kernel fallocate
+	cbz	x0, 1b
+	mov	x0, #1
+	call_kernel exit
+2:	mov	x24, x0
+	mov	x23, #HOLES_WRITTEN
+3:	mov	x0, x22
+	mov	x1, #3
+	mov	x2, #0
+	mov	x3, #PAGE
+	DATA_STEP
+	call_kernel fallocate
+	cbnz	x0, data_failed
+	mov	x1, #PAGE
+	mov	x3, #MAP_SHARED
+	DATA_STEP
+	bl	map_file
+	b.mi	data_failed
+	str	x23, [x0]
+	mov	x1, #PAGE
+	DATA_STEP
+	call_kernel munmap
+	cbnz	x0, data_failed
+	mov	x0, x22
+	addr	x1, text
+	mov	x2, #8
+	mov	x3, #0
+	DATA_STEP
+	call_kernel pread64
+	cmp	x0, #8
+	b.ne	data_failed
+	addr	x9, text
+	ldr	x0, [x9]
+	DATA_STEP
+	cmp	x0, x23
+	b.ne	data_failed
+	subs	x23, x23, #1
+	b.ne	3b
+	mov	x0, x24
+	mov	x1, #SIGKILL
+	DATA_STEP
+	call_kernel kill
+	cbnz	x0, data_failed
+	mov	x0, x24
+	addr	x1, child_status
+	mov	x2, #0
+	mov	x3, #0
+	DATA_STEP
+	call_kernel wait4
+	cmp	x0, x24
+	b.ne	data_failed
+	ldr_at	w0, child_status
+	DATA_STEP
+	cmp	w0, #SIGKILL		/* no call of its failed before */
+	b.ne	data_failed
+	mov	x0, x22
+	DATA_STEP
+	call_kernel close
+	/* The first half of each of these files is a hole, and then the second is cut off. */
+	mov	w23, #0
+1:	add	w9, w23, #'0'
+	strb_at	w9, parts_number
+	addr	x0, parts_path
+	DATA_STEP
+	bl	open_new
+	b.mi	data_failed
+	mov	x0, x22
+	addr	x1, text
+	mov	x2, #TEXT_SIZE
+	DATA_STEP
+	call_kernel write
+	cmp	x0, #TEXT_SIZE
+	b.ne	data_failed
+	mov	x0, x22
+	DATA_STEP
+	call_kernel fsync
+	cbnz	x0, data_failed
+	mov	x0, x22
+	mov	x1, #3			/* PUNCH_HOLE | KEEP_SIZE */
+	mov	x2, #0
+	mov	x3, #(TEXT_SIZE / 2)
+	DATA_STEP
+	call_kernel fallocate
+	cbnz	x0, data_failed
+	mov	x0, x22
+	DATA_STEP
+	call_kernel close
+	add	w23, w23, #1
+	cmp	w23, #CUT_FILES
+	b.lo	1b
+	call_kernel sync
+	ldr_at	x0, data_fd		/* fstatfs, which asks the host */
+	addr	x1, text
+	DATA_STEP
+	call_kernel fstatfs
+	cbnz	x0, data_failed
+	addr	x9, text
+	ldr	x25, [x9, #24]		/* f_bfree */
+	add	x25, x25, #CUT_BACK
+2:	sub	w23, w23, #1
+	add	w9, w23, #'0'
+	strb_at	w9, parts_number
+	addr	x0, parts_path
+	mov	x1, #(TEXT_SIZE / 2)
+	DATA_STEP
+	call_kernel truncate
+	cbnz	x0, data_failed
+	cbnz	w23, 2b
+	/* The host's files are cut in a thread of the kernel's, once ext4's disk has the lengths. */
+	mov	w24, #500
+4:	ldr_at	x0, data_fd
+	addr	x1, text
+	DATA_STEP
+	call_kernel fstatfs
+	cbnz	x0, data_failed
+	addr	x9, text
+	ldr	x0, [x9, #24]
+	cmp	x0, x25
+	b.hs	5f
+	subs	w24, w24, #1
+	b.eq	data_failed
+	addr	x0, short_sleep
+	mov	x1, #0
+	call_kernel nanosleep
+	b	4b
+5:	mov	x0, #1
+	addr	x1, halves_line
+	ldr	x2, =(halves_line_end - halves_line)
 	call_kernel write
 	addr	x0, near_path
 	DATA_STEP
@@ -12188,6 +12385,12 @@ near_line_end:
 pieces_line:
 	.ascii	"init: what a file on the disk of /data let go of in small parts is the host's again\n"
 pieces_line_end:
+holes_line:
+	.ascii	"init: what a file of /data let go of in small parts is the host's again\n"
+holes_line_end:
+halves_line:
+	.ascii	"init: what files of /data let go of before and after a cut is the host's again\n"
+halves_line_end:
 longer_path:
 	.asciz	"/data/longer"
 tree_path:
@@ -12202,6 +12405,14 @@ left_path:
 near_path:
 	.asciz	"/data/near"
 	.data
+/* A file of /data with holes, by the digit at its end. */
+parts_path:
+	.ascii	"/data/parts"
+parts_number:
+	.asciz	"0"
+	.balign	4
+pieces_round:
+	.long	0
 /* A folder the full volume has room for, by its number in letters. */
 full_path:
 	.ascii	"/data/full-"

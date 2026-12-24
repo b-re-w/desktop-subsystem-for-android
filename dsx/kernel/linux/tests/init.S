@@ -191,8 +191,10 @@
  * ends with the thirty-ninth check, with status 8: it makes folders until it is told that there is
  * no room, takes each away again, has all of it written to the disk, and unmounts it.
  * With the word "near" the volume has little more left than the kernel keeps for the host: it ends
- * there too, with status 9. It writes a file until it is told that there is no room, and is told so
- * at once of room it asks for beyond that, while what the file has already is written again.
+ * there too, with status 9. What files let go of in parts smaller than 64 KiB is the host's again
+ * before that, once nothing of the 64 KiB is left. It writes a file until it is told that there is no
+ * room, and is told so at once of room it asks for beyond that, while what the file has already is
+ * written again.
  *
  * Then it checks that the kernel's own code takes interrupts: 40. two threads on two processors
  * each have the kernel make the other pass a barrier, again and again, at the same time, so that
@@ -347,6 +349,7 @@
 #define FENCE_COUNT	40
 /* Shuts a file system down: _IOR('X', 125, __u32). */
 #define FS_IOC_SHUTDOWN	0x8004587d
+#define SIGKILL		9
 #define SIGUSR1		10
 #define SIGSEGV		11
 #define SIGALRM		14
@@ -695,6 +698,14 @@
    the host's volume after: a piece at either end of it is shared, and it may be in two parts. */
 #define PIECES_SIZE	(1 << 20)
 #define PIECES_BACK	160
+/* How often a page is written while the rest of its 64 KiB is looked at. */
+#define HOLES_WRITTEN	500
+/*
+ * Files of TEXT_SIZE whose first half is a hole and whose second is cut off then, and the pages the
+ * host's volume has more after that: half of them all is not enough.
+ */
+#define CUT_FILES	64
+#define CUT_BACK	768
 /* How many files are left removed, and what each holds, which the host's list tells them by. */
 #define LEFT_FILES	64
 #define LEFT_SIZE	28672
@@ -4331,12 +4342,24 @@ data_near:
 	movq	%r12, %rdi
 	DATA_STEP
 	syscall
+	/* Each page of what the files get holds something. */
+	leaq	text(%rip), %rax
+	movl	$(TEXT_SIZE / PAGE), %ecx
+1:	movq	$-1, PAGE / 2(%rax)
+	addq	$PAGE, %rax
+	decl	%ecx
+	jnz	1b
 	/*
 	 * A file on the ext4's own disk lets go of its blocks one at a time, every other one first. The
-	 * host's volume has the room of them all then, also where it keeps that of 64 KiB together.
+	 * host's volume has the room of them all then, also where it keeps that of 64 KiB together. The
+	 * same of a file of /data, whose holes the host's file of it has.
 	 */
+pieces_again:
 	leaq	freed_path(%rip), %rdi
-	DATA_STEP
+	cmpl	$0, pieces_round(%rip)
+	je	1f
+	leaq	parts_path(%rip), %rdi
+1:	DATA_STEP
 	call	open_new
 	js	data_failed
 	xorl	%r13d, %r13d
@@ -4412,6 +4435,203 @@ data_near:
 	movl	$1, %edi
 	leaq	pieces_line(%rip), %rsi
 	movl	$(pieces_line_end - pieces_line), %edx
+	cmpl	$0, pieces_round(%rip)
+	je	1f
+	leaq	holes_line(%rip), %rsi
+	movl	$(holes_line_end - holes_line), %edx
+1:	syscall
+	incl	pieces_round(%rip)
+	cmpl	$1, pieces_round(%rip)
+	je	pieces_again
+	/*
+	 * A child has the kernel look again and again whether such a part of a file is empty, while a
+	 * page of it is written through a mapping: what is written there stays.
+	 */
+	leaq	parts_path(%rip), %rdi
+	DATA_STEP
+	call	open_new
+	js	data_failed
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	DATA_STEP
+	syscall
+	cmpq	$TEXT_SIZE, %rax
+	jne	data_failed
+	movl	$285, %eax		/* fallocate */
+	movq	%r12, %rdi
+	movl	$3, %esi		/* PUNCH_HOLE | KEEP_SIZE */
+	xorl	%edx, %edx
+	movl	$TEXT_SIZE, %r10d
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$57, %eax		/* fork */
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	js	data_failed
+	jnz	2f
+1:	movl	$285, %eax		/* fallocate */
+	movq	%r12, %rdi
+	movl	$3, %esi
+	movl	$PAGE, %edx
+	movl	$PAGE, %r10d
+	syscall
+	testq	%rax, %rax
+	jz	1b
+	movl	$60, %eax		/* exit */
+	movl	$1, %edi
+	syscall
+2:	movq	%rax, %r14
+	movl	$HOLES_WRITTEN, %r13d
+3:	movl	$285, %eax		/* fallocate */
+	movq	%r12, %rdi
+	movl	$3, %esi
+	xorl	%edx, %edx
+	movl	$PAGE, %r10d
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$PAGE, %esi
+	movl	$MAP_SHARED, %r10d
+	DATA_STEP
+	call	map_file
+	js	data_failed
+	movq	%r13, (%rax)
+	movq	%rax, %rdi
+	movl	$11, %eax		/* munmap */
+	movl	$PAGE, %esi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$17, %eax		/* pread64 */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$8, %edx
+	xorl	%r10d, %r10d
+	DATA_STEP
+	syscall
+	cmpq	$8, %rax
+	jne	data_failed
+	movq	text(%rip), %rax
+	DATA_STEP
+	cmpq	%r13, %rax
+	jne	data_failed
+	decl	%r13d
+	jnz	3b
+	movl	$62, %eax		/* kill */
+	movq	%r14, %rdi
+	movl	$SIGKILL, %esi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$61, %eax		/* wait4 */
+	movq	%r14, %rdi
+	leaq	child_status(%rip), %rsi
+	xorl	%edx, %edx
+	xorl	%r10d, %r10d
+	DATA_STEP
+	syscall
+	cmpq	%r14, %rax
+	jne	data_failed
+	movl	child_status(%rip), %eax
+	DATA_STEP
+	cmpl	$SIGKILL, %eax		/* no call of its failed before */
+	jne	data_failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	/* The first half of each of these files is a hole, and then the second is cut off. */
+	xorl	%r13d, %r13d
+1:	leal	48(%r13), %eax	/* '0' and on */
+	movb	%al, parts_number(%rip)
+	leaq	parts_path(%rip), %rdi
+	DATA_STEP
+	call	open_new
+	js	data_failed
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	DATA_STEP
+	syscall
+	cmpq	$TEXT_SIZE, %rax
+	jne	data_failed
+	movl	$74, %eax		/* fsync */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$285, %eax		/* fallocate */
+	movq	%r12, %rdi
+	movl	$3, %esi		/* PUNCH_HOLE | KEEP_SIZE */
+	xorl	%edx, %edx
+	movl	$(TEXT_SIZE / 2), %r10d
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	incl	%r13d
+	cmpl	$CUT_FILES, %r13d
+	jb	1b
+	movl	$162, %eax		/* sync */
+	syscall
+	movl	$138, %eax		/* fstatfs, which asks the host */
+	movq	data_fd(%rip), %rdi
+	leaq	text(%rip), %rsi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movq	text + 24(%rip), %r15	/* f_bfree */
+	addq	$CUT_BACK, %r15
+2:	decl	%r13d
+	leal	48(%r13), %eax	/* '0' and on */
+	movb	%al, parts_number(%rip)
+	movl	$76, %eax		/* truncate */
+	leaq	parts_path(%rip), %rdi
+	movl	$(TEXT_SIZE / 2), %esi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	testl	%r13d, %r13d
+	jnz	2b
+	/* The host's files are cut in a thread of the kernel's, once ext4's disk has the lengths. */
+	movl	$500, %r14d
+4:	movl	$138, %eax		/* fstatfs */
+	movq	data_fd(%rip), %rdi
+	leaq	text(%rip), %rsi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movq	text + 24(%rip), %rax
+	cmpq	%r15, %rax
+	jae	5f
+	decl	%r14d
+	jz	data_failed
+	movl	$35, %eax		/* nanosleep */
+	leaq	short_sleep(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	jmp	4b
+5:	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	halves_line(%rip), %rsi
+	movl	$(halves_line_end - halves_line), %edx
 	syscall
 	leaq	near_path(%rip), %rdi
 	DATA_STEP
@@ -11968,6 +12188,12 @@ near_line_end:
 pieces_line:
 	.ascii	"init: what a file on the disk of /data let go of in small parts is the host's again\n"
 pieces_line_end:
+holes_line:
+	.ascii	"init: what a file of /data let go of in small parts is the host's again\n"
+holes_line_end:
+halves_line:
+	.ascii	"init: what files of /data let go of before and after a cut is the host's again\n"
+halves_line_end:
 longer_path:
 	.asciz	"/data/longer"
 tree_path:
@@ -11982,6 +12208,14 @@ left_path:
 near_path:
 	.asciz	"/data/near"
 	.data
+/* A file of /data with holes, by the digit at its end. */
+parts_path:
+	.ascii	"/data/parts"
+parts_number:
+	.asciz	"0"
+	.balign	4
+pieces_round:
+	.long	0
 /* A folder the full volume has room for, by its number in letters. */
 full_path:
 	.ascii	"/data/full-"
