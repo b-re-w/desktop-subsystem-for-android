@@ -42,6 +42,9 @@ timed() {
       echo "$(basename "$thread") $(sudo cat "$thread/comm" "$thread/wchan" "$thread/syscall" 2> /dev/null | tr '\n' ' ')"
     done
   done
+  # What they ask each other, and their registers. The rest is told without it.
+  # shellcheck disable=SC2046
+  sudo timeout 60 python3 -I -u "$here/threads.py" $(pgrep dsx-process) 2>&1 || true
   sudo pkill -KILL -x "$(basename "$kernel" | cut -c1-15)" || true
   kill "$child" 2> /dev/null || true
   wait "$child" 2> /dev/null || true
