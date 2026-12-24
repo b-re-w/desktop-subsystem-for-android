@@ -197,6 +197,23 @@ static bool no_way_here(struct sock *sk, const struct hosted_address *to)
 	return error == -ENETUNREACH;
 }
 
+/*
+ * Whether the guest itself is not at `address`, and it is none that stands for many. The kernel makes
+ * the table of its own addresses with the first one, and takes every address for a broadcast before:
+ * until then, as while the guest's loopback was never up, none is the guest's.
+ */
+static bool is_elsewhere(struct net *net, __be32 address)
+{
+	bool any;
+
+	if (ipv4_is_zeronet(address))
+		return false;
+	rcu_read_lock();
+	any = fib_get_table(net, RT_TABLE_LOCAL);
+	rcu_read_unlock();
+	return any ? inet_addr_type(net, address) == RTN_UNICAST : !ipv4_is_loopback(address);
+}
+
 bool hosted_leaves(struct sock *sk, struct sockaddr *uaddr, int length,
 		   struct hosted_address *to)
 {
@@ -249,8 +266,7 @@ bool hosted_leaves(struct sock *sk, struct sockaddr *uaddr, int length,
 	memcpy(to->bytes, &address, sizeof(address));
 	if (ipv4_is_multicast(address) || ipv4_is_lbcast(address))
 		return group_leaves(sk, 0, READ_ONCE(inet_sk(sk)->mc_index));
-	return !ipv4_is_zeronet(address) && inet_addr_type(net, address) == RTN_UNICAST &&
-	       no_way_here(sk, to);
+	return is_elsewhere(net, address) && no_way_here(sk, to);
 }
 
 bool hosted_is_for_others(struct sock *sk, struct hosted_address *at)
