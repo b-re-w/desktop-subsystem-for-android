@@ -10,18 +10,41 @@
 
 use dsx_names::wire::{self, Name, Rcode, Rdata, TYPE_A};
 use dsx_process::answers::{Answers, Question};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 /// How long anything here may take before the test says that it does not happen.
 const AT_MOST: Duration = Duration::from_secs(20);
 
+/// The apps of these tests.
+const APPS: [&str; 8] = [
+    "names-one",
+    "names-two",
+    "proxy-one",
+    "ends-one",
+    "dies-one",
+    "flood-one",
+    "flood-two",
+    "time-one",
+];
+
 /// The program of an app called `name`: a copy, so that the host tells it from the others.
+///
+/// The first test that asks makes every copy, and the others wait for that. The tests run at once,
+/// and the host starts no program that anybody has open to write: a process that one test starts
+/// has, until it runs its program, every file that another test is writing just then.
 fn program_of(name: &str) -> PathBuf {
+    static MADE: OnceLock<HashMap<&str, PathBuf>> = OnceLock::new();
+    MADE.get_or_init(|| APPS.map(|app| (app, copy_for(app))).into())[name].clone()
+}
+
+fn copy_for(name: &str) -> PathBuf {
     let program = std::env::var_os("DSX_TEST_PROCESS_HOST").map_or_else(
         || env!("CARGO_BIN_EXE_dsx-process-host").into(),
         PathBuf::from,
