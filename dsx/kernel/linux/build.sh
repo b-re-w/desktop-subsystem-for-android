@@ -10,8 +10,9 @@
 # (the default) or arm64. DSX_KERNEL_SRC names a checkout to use as it is (nothing is fetched,
 # and only arch/hosted in it is replaced). DSX_KERNEL_OUT names the output folder, by default
 # out for x86_64 and out-arm64 for arm64. DSX_KERNEL_TEST_INIT=1 puts the test program of that
-# processor (tests/init.S, tests/init_arm64.S) into the kernel as its first program, /init, and
-# the name of another such file puts that one in. DSX_KERNEL_CONFIG names a file of options
+# processor (tests/init.S, tests/init_arm64.S) into the kernel as its first program, /init, with
+# the options it needs (tests/first-program.config), and the name of another such file puts that
+# one in. DSX_KERNEL_CONFIG names a file of options
 # that one guest needs on top of the ones every guest has. DSX_KERNEL_HOST=macos builds the kernel
 # for macOS on Apple silicon (arm64 only): the patches in macos/ are applied to a checkout of its
 # own (src-macos), and macos/macos.config is added, so the other hosts' kernels stay as they are.
@@ -114,7 +115,12 @@ fi
 if [[ -n "${DSX_KERNEL_TEST_INIT:-}" ]]; then
     # A kernel carries its first files inside itself. The test kernel's are one program.
     program="$DSX_KERNEL_TEST_INIT"
-    [[ "$program" == 1 ]] && program="$here/tests/$test_init"
+    if [[ "$program" == 1 ]]; then
+        program="$here/tests/$test_init"
+        cat "$here/tests/first-program.config" >> "$out/.config"
+        make -s "${flags[@]}" olddefconfig
+        check_kept "$here/tests/first-program.config"
+    fi
     mkdir -p "$out/test-init"
     clang --target=$target -nostdlib -static -fuse-ld=lld \
         -o "$out/test-init/init" "$program"
