@@ -39,7 +39,8 @@ pub struct Figures {
     pub per_processor: u64,
     /// What programs of the host are lent.
     pub lent: u64,
-    /// Free blocks too small for the host to take back.
+    /// Free blocks too small to go back to the host by themselves, and not given back yet, as far as
+    /// they are in the host's memory: one whose bytes were in a process's own memory is not.
     pub free: u64,
     /// The pages of files of the host that programs of the guest have in place, which are none of
     /// the kernel's memory.

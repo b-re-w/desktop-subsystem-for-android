@@ -1,4 +1,4 @@
-//! Writing on at the end of a file without following a link put in its place.
+//! Reading a file, or writing on at its end, without following a link put in its place.
 //!
 //! A host may write a file, such as a log, with more rights than the user who can change the
 //! folder it is in. A link there would have the host write into any file the link names, so the
@@ -28,4 +28,9 @@ pub fn check(path: &Path) -> Result<(), String> {
 /// Opens the plain file at `path` to write on at its end, making it when nothing is there.
 pub fn append(path: &Path) -> Result<File, String> {
     host::append(path)
+}
+
+/// Opens the plain file at `path` to read it.
+pub fn read(path: &Path) -> Result<File, String> {
+    host::read(path)
 }

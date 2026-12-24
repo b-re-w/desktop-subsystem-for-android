@@ -186,14 +186,19 @@ type Limits = &'static [(usize, &'static [u32])];
 /// - futex_waitv(), futex_wake(), futex_wait() and futex_requeue(): the guest's kernel has the
 ///   thread make the program's own call on a futex that is private to the process.
 /// - prctl() on ARM64: whether the host's kernel takes this thread's tagged addresses.
+/// - getrusage() of this thread alone: how the host shares out what it ran ([`crate::channel`]).
+/// - gettid(): a process that cannot go on says which of its threads it was.
 fn own_calls(processor: Processor) -> &'static [(u32, Limits)] {
     const FILTER: Limits = &[(0, &[1]), (1, &[0])];
-    const X86_64: [(u32, Limits); 11] = [
+    const OF_THREAD: Limits = &[(0, &[libc::RUSAGE_THREAD as u32])];
+    const X86_64: [(u32, Limits); 13] = [
         (14, &[]),
         (15, &[]),
         (60, &[]),
+        (98, OF_THREAD),
         (131, &[]),
         (158, &[(0, &[0x1001, 0x1002, 0x1003, 0x1004])]),
+        (186, &[]),
         (231, &[]),
         (317, FILTER),
         (449, &[]),
@@ -201,13 +206,15 @@ fn own_calls(processor: Processor) -> &'static [(u32, Limits)] {
         (455, &[]),
         (456, &[]),
     ];
-    const ARM64: [(u32, Limits); 11] = [
+    const ARM64: [(u32, Limits); 13] = [
         (93, &[]),
         (94, &[]),
         (132, &[]),
         (135, &[]),
         (139, &[]),
+        (165, OF_THREAD),
         (167, &[(0, &[55]), (1, &[0, 1])]),
+        (178, &[]),
         (277, FILTER),
         (449, &[]),
         (454, &[]),
@@ -595,6 +602,16 @@ impl<'a> Body<'a> {
             // kernel's to hear of, and it has the thread make each one: what there is no such command
             // for, the host's kernel says.
             "membarrier" => None,
+            // What this thread ran, beside the clocks that the guest's code may ask too.
+            "clock_gettime" => {
+                let mut when = entry.when.clone();
+                when.push(vec![Test::In {
+                    argument: 0,
+                    mask: u32::MAX,
+                    values: vec![libc::CLOCK_THREAD_CPUTIME_ID as u32],
+                }]);
+                Some(when)
+            }
             _ if entry.when.is_empty() => None,
             _ => Some(entry.when.clone()),
         };
@@ -1155,10 +1172,12 @@ mod tests {
             .filter_map(|entry| entry.numbers[processor.column()])
             .collect();
         numbers.extend(match processor {
-            // rt_sigprocmask, rt_sigreturn, exit, sigaltstack, arch_prctl, exit_group, seccomp
-            Processor::X86_64 => &[14, 15, 60, 131, 158, 231, 317][..],
-            // exit, exit_group, sigaltstack, rt_sigprocmask, rt_sigreturn, prctl, seccomp
-            Processor::Arm64 => &[93, 94, 132, 135, 139, 167, 277][..],
+            // rt_sigprocmask, rt_sigreturn, exit, getrusage, sigaltstack, arch_prctl, gettid,
+            // exit_group, seccomp
+            Processor::X86_64 => &[14, 15, 60, 98, 131, 158, 186, 231, 317][..],
+            // exit, exit_group, sigaltstack, rt_sigprocmask, rt_sigreturn, getrusage, prctl, gettid,
+            // seccomp
+            Processor::Arm64 => &[93, 94, 132, 135, 139, 165, 167, 178, 277][..],
         });
         // futex_waitv, futex_wake, futex_wait and futex_requeue, whose numbers every processor
         // shares.
@@ -1528,6 +1547,10 @@ mod tests {
             for coarse in [5, 6] {
                 runs(clock, [coarse, 0x1000, 0, 0, 0, 0]);
             }
+            // The handler asks what its thread ran. The guest's code asks its own kernel that.
+            const RAN: [u64; 6] = [3, 0x1000, 0, 0, 0, 0];
+            runs(clock, RAN);
+            assert!(trapped(run_with(&program, processor, clock, &RAN)));
             runs(getcpu, [0x1000, 0x1004, 0, 0, 0, 0]);
             runs(mincore, [0x1000, 0x1000, 0x2000, 0, 0, 0]);
             // Any request on a file that passed runs, or the handler knows that it would not.

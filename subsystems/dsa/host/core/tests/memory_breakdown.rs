@@ -93,13 +93,45 @@ fn nfr1_two_processes_that_map_the_same_pages_add_them_once() {
             ..kernel(Vec::new())
         }),
         shared: Some(Shared {
-            kb: 60 * MIB,
+            kb: Some(60 * MIB),
             files_kb: 5 * MIB,
         }),
     };
     let memory = breakdown(&measured, &[]);
-    assert_eq!(memory.total_kb, 80 * MIB);
+    // The pages of files that the processes hold are memory in use too.
+    assert_eq!(memory.total_kb, (80 + 5) * MIB);
+    assert_eq!(memory.shared_kb, Some((60 + 5) * MIB));
     assert_eq!(memory.files_kb, 5 * MIB);
+}
+
+#[test]
+fn nfr1_files_nobody_could_count_are_not_shown_as_a_number() {
+    // The kernel's process says nothing of what is shared when a process did not say what it holds.
+    let measured = Measured {
+        processes: vec![process(HostRole::GuestProcess, 1, 10)],
+        kernel: Some(KernelMemory {
+            in_use_kb: None,
+            files_in_place_kb: 0,
+            ..kernel(vec![guest(1, 1000, -900, "system_server")])
+        }),
+        shared: None,
+    };
+    let memory = breakdown(&measured, &[]);
+    assert_eq!((memory.shared_kb, memory.files_kb), (None, 0));
+    assert_eq!(memory.total_kb, 10 * MIB);
+    assert!(report(&memory).contains("what processes share could not be counted"));
+    // A host that counts the files alone has the rest from the kernel's process.
+    let measured = Measured {
+        processes: Vec::new(),
+        kernel: Some(kernel(Vec::new())),
+        shared: Some(Shared {
+            kb: None,
+            files_kb: 30 * MIB,
+        }),
+    };
+    let memory = breakdown(&measured, &[]);
+    assert_eq!(memory.shared_kb, Some((100 + 30) * MIB));
+    assert_eq!(memory.total_kb, (100 + 30) * MIB);
 }
 
 #[test]
@@ -146,7 +178,11 @@ fn nfr1_the_parts_add_up_to_the_total_and_are_sorted_by_size() {
         memory.private_kb,
         (38 + 60 + 25 + 90 + 12 + 40 + 10 + 6) * MIB
     );
-    assert_eq!(memory.total_kb, memory.private_kb + 500 * MIB);
+    assert_eq!(memory.total_kb, memory.private_kb + (500 + 70) * MIB);
+    let files = (rows(&memory, MemoryPart::System).iter())
+        .find(|row| row.about == "file_pages")
+        .map(|row| row.size_kb);
+    assert_eq!(files, Some(70 * MIB), "a row says what the files take");
     assert_eq!((memory.free_kb, memory.files_kb), (25 * MIB, 70 * MIB));
     let parts: u64 = memory.parts.iter().map(|part| part.size_kb).sum();
     assert_eq!(parts, memory.total_kb);

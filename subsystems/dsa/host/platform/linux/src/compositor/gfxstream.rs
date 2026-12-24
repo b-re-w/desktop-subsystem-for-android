@@ -19,6 +19,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use dsa_host_core::memory::RendererMemory;
+use dsa_host_core::renderer::GuestHolder;
 use dsx_gfx_sys::EntryPoints;
 
 use super::frames::{Frame, GpuFrame, GpuImage, LatestFrames};
@@ -378,6 +379,11 @@ impl Renderer {
     pub fn on_device_state(&self, changed: Box<dyn Fn() + Send + Sync>) -> bool {
         self.entry.on_device_state(changed);
         true
+    }
+
+    /// The guest's processes that have something in the renderer.
+    pub fn guest_holders(&self) -> Vec<GuestHolder> {
+        self.entry.guest_holders()
     }
 
     /// Makes every Vulkan device's queue and fence calls fail as a GPU reset does, so a test

@@ -56,6 +56,7 @@ pub fn start_line(pool_len: u64, changes_at: u64, changes_pages: u64) -> Start {
         changes_pages,
         own_at: 0,
         barriers: 0,
+        platform: Vec::new(),
     }
 }
 
@@ -87,6 +88,7 @@ impl Watch {
         let watched = channels.clone();
         let pid = child.id() as libc::pid_t;
         let there = Arc::new(Mutex::new(Some(pid)));
+        let number = pid;
         let known = there.clone();
         let child = Arc::new(Mutex::new(child));
         let waited = child.clone();
@@ -100,6 +102,14 @@ impl Watch {
                     *there = None;
                     locked(&waited).wait()
                 };
+                // The guest's process is killed with it, which is all that the guest's kernel can
+                // say: what the host ended it for is said here.
+                let code = status.as_ref().ok().and_then(ExitStatus::code);
+                if let Some(why) = code.and_then(|code| crate::ended::by_the_host(code as u32)) {
+                    eprintln!(
+                        "the host process {number} of a guest process was ended by the host: {why}"
+                    );
+                }
                 for channel in locked(&watched).iter() {
                     if let Some(channel) = channel.upgrade() {
                         channel.close();
@@ -123,6 +133,14 @@ impl Watch {
     /// The process that is watched.
     pub fn child(&self) -> &Arc<Mutex<Child>> {
         &self.child
+    }
+
+    /// The channels that the kernel's side still holds.
+    #[cfg(feature = "settle-dump")]
+    pub fn channels(&self) -> Vec<Arc<Channel>> {
+        (locked(&self.channels).iter())
+            .filter_map(Weak::upgrade)
+            .collect()
     }
 
     /// Closes `channel` too when the process ends. Those the kernel's side let go of are
@@ -314,6 +332,7 @@ impl Guest {
         ];
         let mut command = Command::new(program);
         command.stdin(Stdio::piped());
+        command.envs(crate::crash::for_guests());
         // SAFETY: only calls a child may make between fork and exec: each descriptor goes to its
         // fixed number, there open to the program, and nothing else is.
         unsafe {
@@ -510,6 +529,11 @@ impl Guest {
 impl crate::guests::Process for Guest {
     fn channel(&self) -> Arc<Channel> {
         self.channel.clone()
+    }
+
+    #[cfg(feature = "settle-dump")]
+    fn channels(&self) -> Vec<Arc<Channel>> {
+        self.watch.channels()
     }
 
     fn thread(&self) -> Result<Arc<Channel>> {

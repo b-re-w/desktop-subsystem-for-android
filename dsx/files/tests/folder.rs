@@ -436,6 +436,32 @@ fn fr29_room_is_kept_for_a_file() {
 }
 
 #[test]
+fn nfr9_the_free_space_told_is_what_the_hosts_disk_has_at_each_question() {
+    const STEP: u64 = 32 << 20;
+    let scratch = Scratch::alone("free");
+    let folders = scratch.folders();
+    let shared = scratch.0.join("shared");
+    let (total, first) = folders.space(0, b"/").unwrap();
+    assert_eq!(total, host_space(&shared).0);
+    // Something else on the host takes room, with nobody told of it, until the host's own answer
+    // is another one than at first. How much of it a host counts as taken is its own to say, and
+    // other programs use the disk meanwhile, so the answer is held against the host's just before
+    // and just after it. One that was kept is never between two that both lie past it.
+    let (open, _) = folders.open(0, b"/word.txt", READ | WRITE).unwrap();
+    let mut seen = Vec::new();
+    let followed = (1..=32).any(|step| {
+        folders.reserve(open, 0, step * STEP).unwrap();
+        let before = host_space(&shared).1;
+        let told = folders.space(0, b"/").unwrap().1;
+        let after = host_space(&shared).1;
+        seen.push((before, told, after));
+        let moved = before.max(after) < first || before.min(after) > first;
+        moved && (before.min(after)..=before.max(after)).contains(&told)
+    });
+    assert!(followed, "{first} bytes were free, then {seen:?}");
+}
+
+#[test]
 fn nfr9_bytes_that_are_cleared_take_no_room_on_the_disk() {
     const LONG: u64 = 8 << 20;
     let scratch = Scratch::new("clear");
@@ -620,4 +646,32 @@ fn x_fr21_a_file_is_reached_through_its_drive() {
     folders.close(open);
     let whole = std::fs::read(&file).unwrap();
     assert!(whole.ends_with(b"and the guest\n"));
+}
+
+/// What the host itself says at this moment of the volume `folder` is on: its size and what of
+/// it is free.
+#[cfg(windows)]
+fn host_space(folder: &Path) -> (u64, u64) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let wide: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+    let (mut free, mut total) = (0, 0);
+    // SAFETY: a path with its zero, and two numbers the call fills.
+    let done =
+        unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) };
+    assert_ne!(done, 0, "{}", std::io::Error::last_os_error());
+    (total, free)
+}
+
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+fn host_space(folder: &Path) -> (u64, u64) {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(folder.as_os_str().as_bytes()).unwrap();
+    // SAFETY: the structure is plain data, and zero is a valid value of it.
+    let mut space: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: a path with its zero, and a structure the call fills.
+    assert_eq!(unsafe { libc::statvfs(path.as_ptr(), &mut space) }, 0);
+    let unit = space.f_frsize as u64;
+    (space.f_blocks as u64 * unit, space.f_bavail as u64 * unit)
 }

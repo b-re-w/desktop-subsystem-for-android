@@ -84,6 +84,7 @@ fn guest(code: &[u32], state: u64, kernel: impl FnOnce(&Channel) + Send + 'stati
             host: HOST,
             descriptors: table,
             rights_from_outside: false,
+            bell: -1,
         })
         .unwrap();
         let theirs = Channel::create(Channel::SPIN).unwrap();

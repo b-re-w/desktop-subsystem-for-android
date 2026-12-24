@@ -268,8 +268,8 @@ class Agent(
     shareNotice: (String) -> Unit = {},
     appAudio: AppAudioPort = AppAudioPort.NONE,
     appVolumes: AppVolumeStore = AppVolumeStore.memory(),
-    /** Trims the apps the user cannot see. */
-    appMemory: AppMemoryPort = AppMemoryPort.NONE,
+    /** Trims the apps the user cannot see, and lets go of the agent's own graphics. */
+    private val appMemory: AppMemoryPort = AppMemoryPort.NONE,
     /** Takes the apps an earlier agent compiled with speed back, once. */
     speedUndoPort: SpeedUndoPort = SpeedUndoPort.NONE,
     /** The default display's windows, among them the apps' overlay windows the host shows. */
@@ -1430,8 +1430,9 @@ class Agent(
 
     /**
      * What the trims of the apps the user cannot see and the way back from speed follow: which
-     * task windows the user can see, whether any window is shown, and the host's power. Each
-     * frame goes on to whatever else acts on it.
+     * task windows the user can see, whether any window is shown, and the host's power. And
+     * the processes the host's renderer waits for before it ends. Each frame goes on to
+     * whatever else acts on it.
      */
     private fun appMemoryFrame(envelope: Envelope) {
         try {
@@ -1441,6 +1442,10 @@ class Agent(
                     speedUndo.screen(envelope.screenState.on)
                 }
                 Envelope.BodyCase.TASKS_SHOWN -> hiddenApps.shown(envelope.tasksShown.taskIdsList.toSet())
+                Envelope.BodyCase.GRAPHICS_WAITS -> envelope.graphicsWaits.processIdsList.toSet().let {
+                    cachedProcesses?.waitedFor(it)
+                    appMemory.releaseOwnGraphics(it)
+                }
                 Envelope.BodyCase.POWER_STATE -> envelope.powerState.let {
                     speedUndo.power(it.acOnline, it.batteryPresent, it.powerSaver)
                 }

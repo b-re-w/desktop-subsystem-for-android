@@ -13,9 +13,8 @@ grep -Fq 'echo "args=--arm-translation .scratch/arm-translation" >> "$GITHUB_OUT
 # fault this commit had already fixed.
 grep -Fq '.github/scripts/translator/download-package.sh "android${{ matrix.android }}" .scratch/arm-translation' "$workflow"
 download="$(cd "$(dirname "$0")/../.." && pwd)/.github/scripts/translator/download-package.sh"
-grep -Fq 'subsystems/dsa/guest/arm-translation/digitalis_lock.py version "$android"' "$download"
-grep -Fq -- '--workflow translator.yml --branch "$PREBUILT_BRANCH"' "$download"
-grep -Fq 'gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$name" --dir "$folder"' "$download"
+grep -Fq 'subsystems/dsa/guest/arm-translation/digitalis_lock.py" version "$android"' "$download"
+grep -Fq 'ci/download-prebuilt.sh" translator.yml "$name" "$folder"' "$download"
 if grep -Fq 'arm-translation.zip -D' "$workflow"; then
   echo "the image test takes a released translator, not the one this commit's lock and patches make" >&2
   exit 1

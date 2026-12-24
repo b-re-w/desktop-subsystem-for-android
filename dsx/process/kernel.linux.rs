@@ -16,6 +16,7 @@
 //! rings when it asks, and its end are heard by the loop that carries the guest's connections
 //! ([`dsx_kernel::links::hear`]).
 
+use crate::alarms::{self, Alarm};
 use crate::answers::{Answers, Question};
 use crate::debug::{self, Ask, Words};
 use crate::errands::PAGES_LEN;
@@ -76,6 +77,7 @@ pub fn start_line(pool_len: u64, host_at: u64, barriers: u64) -> Start {
         changes_pages: 0,
         own_at: host_at,
         barriers,
+        platform: Vec::new(),
     }
 }
 
@@ -172,6 +174,8 @@ pub struct Guest {
     /// The kernel lets go of the process: its end is no news.
     let_go: Arc<AtomicBool>,
     parting: Arc<Parting>,
+    /// Those the kernel has set on what the process runs, by whose they are ([`Guest::alarm`]).
+    alarms: Mutex<BTreeMap<u64, Alarm>>,
     _bell: Hearing,
     _end: Hearing,
 }
@@ -577,6 +581,7 @@ impl Guest {
         command.stdin(Stdio::piped());
         let (name, value) = NO_SEQUENCES;
         command.env(name, value);
+        command.envs(crate::crash::for_guests());
         // SAFETY: only calls the host's C library allows between fork and exec.
         unsafe {
             command.pre_exec(move || {
@@ -663,6 +668,7 @@ impl Guest {
             // SAFETY: eight bytes of this frame's, which an eventfd writes; it waits for nothing.
             unsafe { libc::read(fd, std::ptr::from_mut(&mut count).cast(), 8) };
             makes.rung();
+            crate::crash::host::rung(pid as u32, count);
             if let Some(asked) = rung.get() {
                 asked();
             }
@@ -718,6 +724,7 @@ impl Guest {
             channels,
             let_go,
             parting,
+            alarms: Mutex::default(),
             _bell: bell,
             _end: end,
         })
@@ -936,6 +943,34 @@ impl Guest {
         self.parting.look();
     }
 
+    /// What `what` says of the process, as the host names it: its number is no other process's as
+    /// long as nobody waited for its end.
+    fn while_it_is<T>(&self, what: impl FnOnce(libc::pid_t) -> Result<T>) -> Result<T> {
+        let mut child = locked(&self.child);
+        match child.try_wait()? {
+            Some(_) => Err(Error::from_raw_os_error(libc::ESRCH)),
+            None => what(self.pid),
+        }
+    }
+
+    /// Has `rings` run once the process ran for `at` nanoseconds, for `owner`, whose alarm goes
+    /// with 0 for `at`.
+    fn alarm(&self, owner: u64, at: u64, rings: Arc<dyn Fn() + Send + Sync>) -> Result<()> {
+        let mut alarms = locked(&self.alarms);
+        if at == 0 {
+            alarms.remove(&owner);
+            return Ok(());
+        }
+        if let Some(alarm) = alarms.get(&owner) {
+            return alarm.set(at);
+        }
+        alarms::ready()?;
+        let alarm = self.while_it_is(|pid| Alarm::new(pid, rings))?;
+        alarm.set(at)?;
+        alarms.insert(owner, alarm);
+        Ok(())
+    }
+
     /// Waits for the process to end and returns how it ended.
     pub fn wait(&self) -> Result<std::process::ExitStatus> {
         locked(&self.child).wait()
@@ -960,6 +995,13 @@ impl Drop for Guest {
 impl crate::guests::Process for Guest {
     fn channel(&self) -> Arc<Channel> {
         (locked(&self.first).take()).expect("the channel of the first thread is asked for once")
+    }
+
+    #[cfg(feature = "settle-dump")]
+    fn channels(&self) -> Vec<Arc<Channel>> {
+        (locked(&self.channels).iter())
+            .filter_map(Weak::upgrade)
+            .collect()
     }
 
     fn thread(&self) -> Result<Arc<Channel>> {
@@ -1049,6 +1091,18 @@ impl crate::guests::Process for Guest {
         Guest::stop(self, place)
     }
 
+    fn clock(&self) -> u64 {
+        self.while_it_is(alarms::ran).unwrap_or(0)
+    }
+
+    fn thread_clock(&self, place: u32) -> Option<u64> {
+        self.while_it_is(|pid| alarms::thread_ran(pid, place)).ok()
+    }
+
+    fn alarm(&self, owner: u64, at: u64, rings: Arc<dyn Fn() + Send + Sync>) -> Result<()> {
+        Guest::alarm(self, owner, at, rings)
+    }
+
     fn give_level(&self, level: Level) -> Result<()> {
         self.answers.give_level(level);
         let mut started = locked(&self.started);
@@ -1091,6 +1145,14 @@ impl crate::guests::Process for Guest {
 
     fn own_write(&self, at: u64, guest: u64, bytes: &[u8]) -> Result<()> {
         Guest::own_write(self, at, guest, bytes)
+    }
+
+    fn device_read(&self, address: u64, into: &mut [u8]) -> Result<()> {
+        self.peer.read(address, into)
+    }
+
+    fn device_write(&self, address: u64, bytes: &[u8]) -> Result<()> {
+        self.peer.write(address, bytes)
     }
 
     fn give_file(&self, file: u32) -> Result<u32> {

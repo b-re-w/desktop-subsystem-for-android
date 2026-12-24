@@ -76,6 +76,33 @@ LDFLAGS_vmlinux += --wrap=unpin_user_page --wrap=unpin_user_pages \
 		   --wrap=unpin_user_folio --wrap=unpin_folio --wrap=unpin_folios \
 		   --wrap=sys_vmsplice
 
+# A limit on processor time is the host's to watch while it runs a process's code by itself: who sets
+# one tells kernel/limits.c.
+LDFLAGS_vmlinux += --wrap=update_rlimit_cpu --wrap=sys_setitimer --wrap=sys_timer_settime \
+		   --wrap=sys_clock_nanosleep --wrap=posix_timer_set_common \
+		   --wrap=posixtimer_deliver_signal
+
+# Whoever reads how long a task, a process or a cgroup ran, or how long the processors had nothing to
+# do, has what let-go threads ran until then counted first, in kernel/look.c.
+LDFLAGS_vmlinux += --wrap=sys_clock_gettime --wrap=sys_getrusage --wrap=sys_times \
+		   --wrap=sys_getitimer --wrap=sys_timer_gettime
+ifdef CONFIG_PROC_FS
+LDFLAGS_vmlinux += --wrap=proc_tid_stat --wrap=proc_tgid_stat --wrap=proc_sched_show_task \
+		   --wrap=single_open --wrap=single_open_size \
+		   --wrap=get_cpu_idle_time_us --wrap=get_cpu_iowait_time_us
+endif
+ifdef CONFIG_CGROUPS
+LDFLAGS_vmlinux += --wrap=cgroup_base_stat_cputime_show
+endif
+ifdef CONFIG_TASKSTATS
+LDFLAGS_vmlinux += --wrap=genl_register_family
+endif
+# Pressure is weighed by how long the processors worked: kernel/pressure.c adds what let-go threads
+# did before the kernel's monitor or a reader takes it.
+ifdef CONFIG_PSI
+LDFLAGS_vmlinux += --wrap=kthread_should_stop --wrap=wq_worker_last_func --wrap=psi_show
+endif
+
 # What a task that waits in the kernel is doing is asked of the host where its registers are not all
 # the kernel's, in kernel/ptrace.c.
 LDFLAGS_vmlinux += --wrap=task_current_syscall
@@ -87,6 +114,12 @@ LDFLAGS_vmlinux += --wrap=iov_iter_get_pages2 --wrap=iov_iter_get_pages_alloc2
 # A page the kernel filled for one process, as that process first maps it, goes into the process's
 # memory: its copy of a page of a file, or one userfaultfd brings it. In mm/own.c.
 LDFLAGS_vmlinux += --wrap=folio_add_new_anon_rmap
+
+# A hash table of BPF's with a value for each processor takes memory for the elements it has, and who
+# asks for its flags is told those it was made with, in net/bpf_maps.c.
+ifdef CONFIG_BPF_SYSCALL
+LDFLAGS_vmlinux += --wrap=htab_percpu_map_ops --wrap=sys_bpf
+endif
 
 # The trace of the graphics devices is made when its parameter is set, in kernel/drm_trace.c.
 ifeq ($(CONFIG_DRM)$(CONFIG_TRACING),yy)
@@ -104,10 +137,11 @@ ifdef CONFIG_HOSTED_DISK
 LDFLAGS_vmlinux += --wrap=dax_copy_to_iter --wrap=iomap_iter \
 		   --wrap=unmap_mapping_pages
 
-# An ext4 in a file on such a disk, mounted through a loop device, uses the host's own pages of that
-# file, in fs/loop.c.
+# An ext4 or an EROFS in a file on such a disk or of /data, mounted through a loop device or, an
+# EROFS, from the file itself, uses the host's own pages of that file, in fs/loop.c.
 ifeq ($(CONFIG_BLK_DEV_LOOP)$(CONFIG_EROFS_FS)$(CONFIG_EXT4_FS),yyy)
-LDFLAGS_vmlinux += --wrap=get_tree_bdev --wrap=fs_dax_get_by_bdev --wrap=fs_put_dax
+LDFLAGS_vmlinux += --wrap=get_tree_bdev --wrap=get_tree_bdev_flags --wrap=get_tree_nodev \
+		   --wrap=fs_dax_get_by_bdev --wrap=fs_put_dax
 endif
 endif
 

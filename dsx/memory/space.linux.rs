@@ -323,6 +323,7 @@ impl AddressSpace {
             | Change::MapFile { guest, pages, .. }
             | Change::MapOwn { guest, pages, .. }
             | Change::Unmap { guest, pages }
+            | Change::ReadOnly { guest, pages }
             | Change::Bring { guest, pages, .. }
             | Change::Home { guest, pages, .. } => (guest, pages),
             Change::Drop { .. } | Change::Give { .. } | Change::Take { .. } => return Ok(()),
@@ -444,6 +445,7 @@ impl AddressSpace {
                     ..
                 } => self.put(guest, run(pages, Source::Own, at, access))?,
                 Change::Unmap { guest, pages } => self.take(guest, pages)?,
+                Change::ReadOnly { guest, pages } => self.read_only(guest, pages)?,
                 // The shelf has a place for each page of the pool, at the page's own byte: the
                 // kernel's process of this host says `own` is `at`.
                 Change::Bring { pages, at, .. } => self.bring(pages, at)?,
@@ -527,6 +529,33 @@ impl AddressSpace {
             self.runs.add(start, run);
         }
         Ok(())
+    }
+
+    /// Has the process write nothing of what is mapped in `pages` pages from `guest`. Pages side by
+    /// side that may be used alike then take one call to the host, wherever they come from.
+    fn read_only(&mut self, guest: u64, pages: u64) -> Result<()> {
+        let mut together: Option<(u64, u64, Access)> = None;
+        let mut next = guest;
+        while let Some((start, run)) = self.runs.attached_from(guest, pages, next) {
+            next = start + run.pages * PAGE;
+            if !run.access.write {
+                continue;
+            }
+            let access = run.access.unwritten();
+            self.runs.forget_from(start, run.pages, start);
+            self.runs.add(start, Run { access, ..run });
+            match &mut together {
+                Some((_, to, same)) if *to == start && *same == access => *to = next,
+                last => {
+                    if let Some((from, to, access)) = last.replace((start, next, access)) {
+                        self.calls.protect(from, to - from, access)?;
+                    }
+                }
+            }
+        }
+        together.map_or(Ok(()), |(from, to, access)| {
+            self.calls.protect(from, to - from, access)
+        })
     }
 
     /// Moves the process's own pages that were mapped at `from` (`was`), where `run` goes at

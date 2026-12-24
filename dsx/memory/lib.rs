@@ -17,6 +17,7 @@
 //! - [`file`]: a host file as memory, for a process that maps the file.
 //! - [`gather`]: pieces of the pool side by side in one more view, for a device of the host.
 //! - [`host_facts`]: what the host computer says about its own memory, read by each host.
+//! - [`lent`]: memory of a guest's program that a program of the host uses where it is.
 //! - `own`: the pages of a guest process that live in its own host process.
 //! - `outside`: what the kernel's process on a Linux host changes in a guest process's private
 //!   memory by itself, and `looked`, the calls of an address space with it.
@@ -48,7 +49,13 @@ mod fixed;
 pub mod gather;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod groups;
+#[cfg_attr(windows, path = "held.mingw.rs")]
+#[cfg_attr(unix, path = "held.posix.rs")]
+mod held;
 pub mod host_facts;
+#[cfg(windows)]
+#[path = "lent.mingw.rs"]
+pub mod lent;
 #[cfg(target_os = "linux")]
 #[path = "looked.linux.rs"]
 mod looked;
@@ -77,7 +84,7 @@ pub mod table;
 pub mod window;
 
 pub use access::Access;
-pub use attach::{Attach, Memory};
+pub use attach::{Attach, Memory, Step};
 #[cfg(target_os = "linux")]
 pub use calls::{Calls, Shows};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -90,6 +97,8 @@ pub use file::FileMemory;
 pub use fixed::fixed_file;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use gather::Gathered;
+#[cfg(windows)]
+pub use lent::{Borrowed, Lent};
 #[cfg(target_os = "linux")]
 pub use looked::{Looked, Offered};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

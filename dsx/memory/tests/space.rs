@@ -2,8 +2,11 @@
 //! is the same memory in every view.
 #![cfg(windows)]
 
-use dsx_memory::{Access, AddressSpace, Attach, Change, Changes, Memory, Pool, PAGE, VIEW};
+use dsx_memory::{
+    Access, AddressSpace, Attach, Change, Changes, FileMemory, Memory, Pool, PAGE, VIEW,
+};
 use std::cell::RefCell;
+use std::ops::Range;
 use std::sync::Arc;
 
 const AT: u64 = 0x40_0000;
@@ -11,10 +14,28 @@ const AT: u64 = 0x40_0000;
 /// A compartment that only writes down what it is asked to do.
 #[derive(Default)]
 struct Recorder {
-    pool_base: usize,
+    /// Where this process has the pool.
+    pool: Range<usize>,
     calls: RefCell<Vec<String>>,
     /// Where each memory that was released begins in the pool, and its length.
     released: RefCell<Vec<(u64, u64)>>,
+}
+
+impl Recorder {
+    fn of(pool: &Pool) -> Self {
+        let base = pool.address(0) as usize;
+        Recorder {
+            pool: base..base + pool.len() as usize,
+            ..Recorder::default()
+        }
+    }
+
+    /// Where `memory` begins in the pool. `None` for a view of a file, which the host puts anywhere
+    /// beside the pool, below it as well.
+    fn in_pool(&self, memory: &Memory) -> Option<u64> {
+        let base = memory.base as usize;
+        (self.pool.contains(&base)).then(|| (base - self.pool.start) as u64)
+    }
 }
 
 impl Attach for Recorder {
@@ -33,11 +54,15 @@ impl Attach for Recorder {
             (false, true) => "rx",
             (false, false) => "r",
         };
+        let (whose, begins) = match self.in_pool(&memory) {
+            Some(begins) => ("pool", begins),
+            None => ("file", 0),
+        };
         self.calls.borrow_mut().push(format!(
-            "attach {:#x}+{} pool {} {kind}",
+            "attach {:#x}+{} {whose} {} {kind}",
             guest,
             len / PAGE,
-            ((memory.base as usize - self.pool_base) as u64 + at) / PAGE
+            (begins + at) / PAGE
         ));
         Ok(())
     }
@@ -54,18 +79,16 @@ impl Attach for Recorder {
     }
 
     fn release(&self, memory: Memory) -> std::io::Result<()> {
-        let at = (memory.base as usize).wrapping_sub(self.pool_base) as u64;
-        self.released.borrow_mut().push((at, memory.len));
+        if let Some(at) = self.in_pool(&memory) {
+            self.released.borrow_mut().push((at, memory.len));
+        }
         Ok(())
     }
 }
 
 fn space() -> (AddressSpace, Recorder) {
     let pool = Arc::new(Pool::create(64 * PAGE).unwrap());
-    let recorder = Recorder {
-        pool_base: pool.address(0) as usize,
-        ..Recorder::default()
-    };
+    let recorder = Recorder::of(&pool);
     (AddressSpace::new(pool), recorder)
 }
 
@@ -88,10 +111,7 @@ fn fr48_a_process_attaches_only_the_pieces_of_the_pool_it_was_given() {
     pool.write(2 * VIEW - PAGE, b"one").unwrap();
     pool.write(2 * VIEW, b"two").unwrap();
     let there = Arc::new(Pool::open(pool.len()).unwrap());
-    let compartment = Recorder {
-        pool_base: there.address(0) as usize,
-        ..Recorder::default()
-    };
+    let compartment = Recorder::of(&there);
     let mut space = AddressSpace::new(there.clone());
     let give = |at: u64| Change::Give {
         at,
@@ -161,10 +181,7 @@ fn nfr1_a_process_names_the_pieces_it_has_no_page_of() {
         at,
         handle: duplicate(pool.piece(at).unwrap().0) as u64,
     };
-    let compartment = Recorder {
-        pool_base: there.address(0) as usize,
-        ..Recorder::default()
-    };
+    let compartment = Recorder::of(&there);
     // SAFETY: the handle is made for this view alone.
     unsafe { there.give(0, duplicate(pool.piece(0).unwrap().0)) }.unwrap();
     let (kernel, queue) = (
@@ -494,10 +511,7 @@ fn fr48_a_word_of_the_process_is_reached_where_the_process_has_it() {
     let pool = Pool::create(4 * VIEW).unwrap();
     pool.commit(0, 4 * VIEW).unwrap();
     let there = Arc::new(Pool::open(pool.len()).unwrap());
-    let compartment = Recorder {
-        pool_base: there.address(0) as usize,
-        ..Recorder::default()
-    };
+    let compartment = Recorder::of(&there);
     let mut space = AddressSpace::new(there.clone());
     let given = Change::Give {
         at: VIEW,
@@ -529,4 +543,168 @@ fn fr48_a_word_of_the_process_is_reached_where_the_process_has_it() {
     pool.read(VIEW + PAGE, &mut read).unwrap();
     assert_eq!(seen, u32::from_le_bytes(read), "the same memory, read");
     assert!(space.word(AT + 2 * PAGE, false).is_none(), "not attached");
+}
+
+/// Whether the page that `address` is in is one this process holds.
+fn holds(address: *const u32) -> bool {
+    use windows_sys::Win32::System::ProcessStatus::{
+        QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: the structure is plain data, and zero is a valid value of it.
+    let mut one: PSAPI_WORKING_SET_EX_INFORMATION = unsafe { std::mem::zeroed() };
+    one.VirtualAddress = address.cast_mut().cast();
+    // SAFETY: the buffer is `one`, of the size given, and the process is this one.
+    let read = unsafe {
+        QueryWorkingSetEx(
+            GetCurrentProcess(),
+            (&raw mut one).cast(),
+            size_of_val(&one) as u32,
+        )
+    };
+    assert_ne!(read, 0);
+    // SAFETY: the call filled the attributes; bit 0 says the page is in the working set.
+    unsafe { one.VirtualAttributes.Flags & 1 != 0 }
+}
+
+/// A process that rests holds no page of a file it only reads, however many views they are in,
+/// and reads the same bytes at the same places after. What it wrote it goes on holding.
+#[test]
+fn nfr1_a_process_that_rests_holds_no_page_of_a_file_it_only_reads() {
+    const VIEWS: u64 = 40;
+    let path = std::env::temp_dir().join(format!("dsx-space-rest-{}", std::process::id()));
+    let bytes: Vec<u8> = (0..VIEWS * VIEW / PAGE)
+        .flat_map(|page| [page as u8; PAGE as usize])
+        .collect();
+    std::fs::write(&path, bytes).unwrap();
+    let on_disk = (std::fs::OpenOptions::new().read(true).write(true))
+        .open(&path)
+        .unwrap();
+    let read = FileMemory::of(&on_disk, false).unwrap();
+    let written = FileMemory::of(&on_disk, true).unwrap();
+    let (mut space, compartment) = space();
+    let shown = |guest: u64, pages: u64, file: &FileMemory, access: Access| Change::MapFile {
+        guest,
+        pages,
+        file: file.handle(),
+        at: 0,
+        access,
+    };
+    let to_write = AT + VIEWS * VIEW;
+    space
+        .apply(
+            &compartment,
+            [
+                shown(AT, VIEWS * VIEW / PAGE, &read, Access::READ),
+                shown(to_write, 1, &written, Access::READ_WRITE),
+            ],
+        )
+        .unwrap();
+    assert!(
+        (compartment.calls.borrow().iter()).all(|call| call.contains(" file ")),
+        "none of it is the pool's: {:?}",
+        compartment.calls.borrow()
+    );
+    let pages: Vec<*const u32> = (0..VIEWS * VIEW / PAGE)
+        .map(|page| space.word(AT + page * PAGE, false).unwrap().cast_const())
+        .collect();
+    let own = space.word(to_write + 4, true).unwrap();
+    let same = || {
+        pages.iter().zip(0u64..).all(|(&word, page)| {
+            // SAFETY: the word is aligned and in a view the address space keeps.
+            let word = unsafe { word.read_volatile() };
+            word == u32::from_ne_bytes([page as u8; 4])
+        })
+    };
+    // SAFETY: as above, in the view for writing.
+    unsafe { own.write_volatile(0) };
+    assert!(same());
+    assert!(pages.iter().all(|&page| holds(page)));
+
+    let held = || {
+        let (mut held, mut done) = (Vec::new(), None);
+        loop {
+            done = space.held_files(done, &mut held);
+            if done.is_none() {
+                return held;
+            }
+        }
+    };
+    let all = held();
+    assert_eq!(
+        all.len() as u64,
+        VIEWS + 1,
+        "each view, and the one written"
+    );
+    assert!((all.iter())
+        .filter(|one| one.file == read.handle())
+        .all(|one| one.pages == u16::MAX && one.at % VIEW == 0));
+
+    let mut done = None;
+    let mut steps = 0;
+    loop {
+        done = space.rest_files(done);
+        if done.is_none() {
+            break;
+        }
+        steps += 1;
+    }
+    assert!(steps > 1, "a step is not all of them");
+    assert_eq!(pages.iter().filter(|&&page| holds(page)).count(), 0);
+    let left: Vec<u32> = held().iter().map(|one| one.file).collect();
+    assert_eq!(left, [written.handle()]);
+    assert!(holds(own), "a written page is not sent to the disk for it");
+    assert!(same());
+
+    drop((space, read, written, on_disk));
+    let _ = std::fs::remove_file(path);
+}
+
+/// A process that forks may write none of its pages until the kernel says so again. One change
+/// says it for a range, whose pages stay attached from where they are; what it could only read, and
+/// what is beside the range, is not touched.
+#[test]
+fn nfr4_a_range_is_read_only_at_once_however_its_pages_lie() {
+    let (mut space, compartment) = space();
+    space
+        .apply(
+            &compartment,
+            [
+                map(AT, 2, 9, Access::READ_WRITE),
+                map(AT + 2 * PAGE, 1, 3, Access::READ_WRITE),
+                map(AT + 3 * PAGE, 1, 7, Access::READ_EXECUTE),
+                map(AT + 5 * PAGE, 1, 5, Access::READ_WRITE),
+            ],
+        )
+        .unwrap();
+    let pages = space.pages();
+    compartment.calls.borrow_mut().clear();
+    compartment.released.borrow_mut().clear();
+    // From the second page on, over the one that is not there.
+    let change = Change::ReadOnly {
+        guest: AT + PAGE,
+        pages: 4,
+    };
+    space.apply(&compartment, [change]).unwrap();
+    assert_eq!(
+        *compartment.calls.borrow(),
+        ["attach 0x401000+1 pool 10 r", "attach 0x402000+1 pool 3 r",]
+    );
+    assert!(compartment.released.borrow().is_empty());
+    assert_eq!(space.pages(), pages);
+    assert_eq!(space.lookup(AT), Some((9 * PAGE, Access::READ_WRITE)));
+    assert_eq!(space.lookup(AT + PAGE), Some((10 * PAGE, Access::READ)));
+    assert_eq!(
+        space.lookup(AT + 3 * PAGE),
+        Some((7 * PAGE, Access::READ_EXECUTE))
+    );
+    assert_eq!(space.lookup(AT + 4 * PAGE), None);
+    assert_eq!(
+        space.lookup(AT + 5 * PAGE),
+        Some((5 * PAGE, Access::READ_WRITE))
+    );
+    // Said again, nothing is left to do.
+    compartment.calls.borrow_mut().clear();
+    space.apply(&compartment, [change]).unwrap();
+    assert!(compartment.calls.borrow().is_empty());
 }

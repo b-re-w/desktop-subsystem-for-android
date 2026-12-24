@@ -4,9 +4,8 @@
 //! Android is shown no fixed limit for `/data`: the guest's kernel shows it as large as the
 //! host volume, and as free what the volume still has for it ([`room_bytes`]). The host learns
 //! that the volume moved from events, never from a look on a timer, and asks the guest then
-//! ([`SpaceFollower`]); it sends the room again only when it moved ([`room_changed`]). The
-//! session follows these rules; how a host keeps the disk file that holds `/data` small is the
-//! structure's own.
+//! ([`SpaceFollower`]); it sends the room again only when it moved ([`room_changed`]). These are
+//! the rules of a guest in a VM, whose kernel cannot ask the host itself.
 
 use std::sync::Arc;
 

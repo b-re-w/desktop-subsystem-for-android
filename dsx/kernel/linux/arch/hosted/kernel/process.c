@@ -13,6 +13,7 @@
 #include <linux/random.h>
 #include <linux/sched.h>
 #include <linux/sched/debug.h>
+#include <linux/sched/signal.h>
 #include <linux/sched/task.h>
 #include <linux/sched/task_stack.h>
 #include <linux/string.h>
@@ -142,6 +143,9 @@ void exit_thread(struct task_struct *task)
 	/* One that could not be made after all. Any other left its address space before. */
 	if (task != current && task->mm)
 		hosted_lives_no_more(task, task->mm);
+	/* With a new program, or with the last thread. */
+	if (task == current && (!(task->flags & PF_EXITING) || !atomic_read(&task->signal->live)))
+		hosted_limits_end();
 	if (task->thread.guest)
 		hosted_host->guest_close(task->thread.guest);
 	task->thread.guest = 0;

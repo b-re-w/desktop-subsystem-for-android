@@ -50,7 +50,7 @@ use dsa_host_core::update::program_service::{
 pub use dsa_host_core::update::service::Updates;
 use dsa_host_core::update::service::{
     follow_waiting_image, open_updates_or_disable, run_update_checks, StoreVersions, UpdateCheck,
-    UpdatingAndroid, WAITING_IMAGE_CHECK,
+    UpdatingAndroid,
 };
 use dsa_host_core::update::store::ImageStore;
 use dsa_host_core::vsock_ports::device;
@@ -72,6 +72,7 @@ use crate::setup::SetupInstaller;
 use crate::window_manager::UserWindowManager;
 use dsa_host_core::addon_disk::{AddonDisk, Format};
 use dsa_host_core::clock_trace::ClockTrace;
+use dsa_host_core::crash_record::Records;
 
 /// Gives back the service's free heap memory and empties its working set once each time the
 /// user's Android settles stopped (as [`Presence`] says), until the session is gone. What the
@@ -119,6 +120,19 @@ fn follow_monitors(guest: &mut KernelGuest, sid: &str) {
         None => dsa_host_core::guest_display::boot_density(None),
     };
     guest.kernel_cmdline = with_display_density(&guest.kernel_cmdline, density);
+}
+
+/// Where what stays of each boot of `sid`'s Android is kept. A dump holds what the user's apps
+/// held, so it is with their data: in the machine's folder for them, which they read and no
+/// other user, when their Android disk is in their profile, else near it.
+fn crash_folder(config: &HostConfig, sid: &str) -> Result<PathBuf, String> {
+    let user = config.user_guest(sid).map_err(|why| why.to_string())?;
+    match user.disk_in_profile {
+        true => Ok(config.machine_root().user_crash_dir(sid)),
+        false => (user.android_disk.parent())
+            .map(|folder| folder.join("crash"))
+            .ok_or_else(|| "the user's disk is in no folder".to_owned()),
+    }
 }
 
 /// The host's logs that go in `sid`'s diagnostics: the service's own (without the lines about
@@ -182,6 +196,10 @@ pub fn host_logs_of(config: &HostConfig, sid: &str) -> Vec<HostFile> {
                 });
             }
         }
+    }
+    if let Ok(folder) = crash_folder(config, sid) {
+        let records = Records::new(folder, None).files();
+        files.extend((records.into_iter()).filter(|file| plain_in_user_root(&file.path)));
     }
     if let Some(root) = &user_root {
         let logs = with_old_copy("host/dsa-wm.log", root.window_manager_log())
@@ -359,6 +377,13 @@ pub fn create_user_android(
     );
     let boot_identity = Arc::clone(&identity);
     let shares = dsa_host_core::kernel_shares::KernelShares::new();
+    let crashes = crash_folder(config, sid)?;
+    if user.disk_in_profile {
+        // Without it nothing is kept of a boot, which stops none.
+        if let Err(why) = crate::machine_user_folder::prepare(&config.machine_root(), sid) {
+            eprintln!("{sid}: what stays of Android's boots may not be kept: {why}");
+        }
+    }
     let launcher = crate::kernel_process::KernelLauncher::new(
         &user.name,
         sid,
@@ -389,6 +414,7 @@ pub fn create_user_android(
                 + dsa_host_core::adb_links::BOOTCONFIG
         }),
     )
+    .with_records(Records::new(crashes, None))
     .with_data_disk_key(data_disk_key)
     .with_graphics_cap(config.graphics_shared_memory_mb)
     .with_shares(Arc::clone(&shares));
@@ -674,23 +700,18 @@ fn serve_android(
     }
     // The guest's display refreshes as fast as the user's fastest monitor, which their session
     // records; energy saver, which comes with the power, caps it at 60 Hz.
-    let (watched, owner) = (Arc::downgrade(&session), sid.to_string());
-    if let Err(error) = std::thread::Builder::new()
-        .name("dsa-monitor-refresh".into())
-        .spawn(move || {
-            dsa_host_core::guest_refresh::follow_monitors(
-                watched,
-                || {
-                    crate::paths::user_root_of(&owner)
-                        .map(|root| root.dir().to_path_buf())
-                        .ok()
-                        .and_then(|dir| crate::monitors::recorded_refresh(&dir))
-                },
-                dsa_host_core::guest_refresh::MONITOR_POLL,
-            )
-        })
-    {
-        eprintln!("{sid}: display: cannot follow the monitors' refresh rate: {error}");
+    let followed = crate::paths::user_root_of(sid)
+        .map_err(|why| why.to_string())
+        .and_then(|root| {
+            let dir = root.dir().to_path_buf();
+            session
+                .follow_monitor_refresh(dir.clone(), move || {
+                    crate::monitors::recorded_refresh(&dir)
+                })
+                .map_err(|error| error.to_string())
+        });
+    if let Err(why) = followed {
+        eprintln!("{sid}: display: cannot follow the monitors' refresh rate: {why}");
     }
     // How fast Android works follows its power HAL's hints and the user's input: the kernel's
     // process hears each change, and has the host treat Android's processes so.
@@ -727,7 +748,7 @@ fn serve_android(
                 check_now: Arc::clone(&updates.check_now),
             });
             // An image downloaded while the user's Android runs is applied by restarting it.
-            follow_waiting_image(&android, WAITING_IMAGE_CHECK);
+            follow_waiting_image(&android);
             android as Arc<dyn UserAndroid>
         }
     })
@@ -1003,9 +1024,6 @@ pub fn serve(config: HostConfig, build: &str, stop: Stop) -> Result<(), String> 
 
 /// [`serve`] once the process is set up.
 fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), String> {
-    // The workers below read the flag between pieces of work; the local API's accept is
-    // ended by `stop_signal` itself, at once.
-    let stop = stop_signal.shared_flag();
     let sddl = config.pipe_sddl.as_deref().unwrap_or(DEFAULT_PIPE_SDDL);
     let listener = NamedPipeListener::bind(&config.pipe_name, sddl)
         .map_err(|e| format!("opening the pipe {:?}: {e}", config.pipe_name))?;
@@ -1084,23 +1102,22 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     }
     let image_updates_available = updates.is_some() && config.image_updates_available();
     let kernel_disks = start_kernel_disks(&config, updates.as_ref(), build);
+    // The system disk of a new image is made as soon as the image is there, in the background,
+    // before the next start of Android needs it.
+    if let Some(updates) = &updates {
+        kernel_disks.follow(&updates.store);
+    }
     if let (Some(updates), Some(settings)) = (&updates, config.update.clone()) {
         let check = UpdateCheck {
             settings,
             updates: updates.clone(),
             store: Arc::clone(&store),
             build: build.to_string(),
-            // A new image was downloaded and checked: the system disk the kernel boots from is
-            // made now, in the background, before the next start of Android needs it.
-            on_new_image: Some({
-                let images = Arc::clone(&kernel_disks);
-                Box::new(move || images.kick()) as Box<dyn Fn() + Send>
-            }),
         };
-        let stop = Arc::clone(&stop);
+        let stop = stop_signal.clone();
         if let Err(error) = thread::Builder::new()
             .name("dsa-updates".into())
-            .spawn(move || run_update_checks(check, &WinHttpFetch::default(), stop))
+            .spawn(move || run_update_checks(check, &WinHttpFetch::default(), &stop))
         {
             eprintln!("{build}: starting the update check failed: {error}");
         }
@@ -1408,8 +1425,9 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         updates.follow_switch(Box::new(move || switch.machine().program_updates));
         let channel = Arc::clone(&store);
         updates.follow_channel(Box::new(move || channel.machine().release_channel()));
+        store.ring_on_machine_change(updates.bell());
         service = service.with_program_updates(updates.clone());
-        let stop = Arc::clone(&stop);
+        let stop = stop_signal.clone();
         if let Err(error) = thread::Builder::new()
             .name("dsa-program-updates".into())
             .spawn(move || {

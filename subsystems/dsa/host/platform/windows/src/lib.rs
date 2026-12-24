@@ -163,6 +163,8 @@ pub mod user_registry;
 pub mod virtualization_fix;
 pub mod vm_leftovers;
 pub use dsa_host_windows_base::guest_listener;
+#[cfg(windows)]
+pub mod volume_watch;
 pub mod vulkan_driver;
 #[cfg(windows)]
 pub mod window_manager;

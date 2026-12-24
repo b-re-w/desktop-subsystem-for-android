@@ -587,21 +587,21 @@ impl RendererClient {
 
     /// Takes the guest's graphics connections in this process, where the guest's kernel is a
     /// program of this host, and gives each to the renderer. They wait here while no renderer
-    /// runs, so `presence` lets it end while Android rests, and hears of each one that comes.
+    /// runs, so `presence` has none run before Android's first one comes or while Android rests,
+    /// and hears of each one that comes.
     /// Call it once, after [`follow_kernel`](Self::follow_kernel).
     pub fn take_streams(self: &Arc<Self>, presence: Arc<SharedPresence>) {
         let Some(vm) = self.lock().vm.clone() else {
             return;
         };
+        presence.connections_wait(true);
         let follow = {
-            let (client, slot) = (Arc::downgrade(self), vm.clone());
-            let presence = Arc::clone(&presence);
+            let client = Arc::downgrade(self);
             move || {
                 // The last guest's go before the next one can connect.
                 if let Some(client) = client.upgrade() {
                     client.lock().streams.guest_ended();
                 }
-                presence.rest_without_renderer(slot.get().is_some());
             }
         };
         follow();

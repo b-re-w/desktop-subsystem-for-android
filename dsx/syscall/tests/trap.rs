@@ -366,6 +366,7 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
             host: HOST,
             descriptors: table,
             rights_from_outside: false,
+            bell: -1,
         })
         .unwrap();
         let kernel = Channel::create(Channel::SPIN).unwrap();
@@ -463,6 +464,7 @@ fn fr49_a_kick_before_a_thread_has_its_code_takes_it_to_the_kernel() {
             host: HOST,
             descriptors: table,
             rights_from_outside: false,
+            bell: -1,
         })
         .unwrap();
         let kernel = Channel::create(Channel::SPIN).unwrap();
@@ -504,6 +506,7 @@ fn nfr5_a_thread_told_to_end_rings_once_it_uses_its_pages_no_more() {
             host: HOST,
             descriptors: table,
             rights_from_outside: false,
+            bell: -1,
         })
         .unwrap();
         for _ in 0..200 {
@@ -571,6 +574,7 @@ fn fr49_a_futex_call_the_guest_kernel_took_waits_in_the_hosts_queue_and_a_stop_e
             host: HOST,
             descriptors: table,
             rights_from_outside: false,
+            bell: -1,
         })
         .unwrap();
         let kernel = Channel::create(Channel::SPIN).unwrap();
@@ -731,6 +735,7 @@ fn fr49_a_passed_call_that_finds_no_memory_or_must_end_goes_to_the_guest_kernel(
             host: HOST,
             descriptors: table,
             rights_from_outside: false,
+            bell: -1,
         })
         .unwrap();
         let kernel = Channel::create(Channel::SPIN).unwrap();
@@ -823,6 +828,7 @@ fn nfr5_a_fault_in_the_handler_says_where_it_was() {
             // As with a mistake of the host's code: whether a read passes is looked up there.
             descriptors: NOTHING_AT as *const u8,
             rights_from_outside: false,
+            bell: -1,
         })
         .unwrap();
         let guest = GuestThread::begin(&kernel);
@@ -841,7 +847,42 @@ fn nfr5_a_fault_in_the_handler_says_where_it_was() {
     );
 }
 
-/// What the tests know of the processor: its calls' numbers, its code and its registers.
+#[test]
+fn fr21_nfr5_a_guest_process_that_cannot_go_on_rings_with_its_thread_and_waits() {
+    let shared = Shared::new();
+    let status = in_child(|| {
+        let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096));
+        // SAFETY: plain values; the descriptor is this child's.
+        let bell = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) };
+        assert!(bell >= 0);
+        trap::prepare(Setup {
+            list: List::first(),
+            host: HOST,
+            descriptors: table,
+            rights_from_outside: false,
+            bell,
+        })
+        .unwrap();
+        let kernel = Channel::create(Channel::SPIN).unwrap();
+        let guest = GuestThread::begin(&kernel);
+        shared.set(0, guest.id as u64);
+        kernel.next();
+        // It has no registers to go on with.
+        kernel.reply(Reply::Resume);
+        // What the kernel's process does: it hears the bell, and has this process ended.
+        let mut count = 0u64;
+        // SAFETY: eight bytes of this frame's, which an eventfd writes; and the process ends here.
+        unsafe {
+            assert_eq!(libc::read(bell, (&raw mut count).cast(), 8), 8);
+            shared.set(1, count);
+            libc::_exit(3)
+        }
+    });
+    // It did not end itself, which it does with 125.
+    assert_eq!(status, 3);
+    assert_eq!(shared.get(1), shared.get(0) << 32);
+}
+
 /// What the guest's kernel has a thread call in place of the program, which the program's own
 /// filter would refuse, and requests to a device that no guest process may make.
 #[test]
@@ -863,6 +904,7 @@ fn fr49_a_call_the_guests_kernel_has_a_thread_make_leaves_the_process_alive() {
             host: HOST,
             descriptors: table,
             rights_from_outside: false,
+            bell: -1,
         })
         .unwrap();
         let kernel = Channel::create(Channel::SPIN).unwrap();
@@ -921,6 +963,7 @@ fn fr49_a_call_the_guests_kernel_has_a_thread_make_leaves_the_process_alive() {
     assert_eq!(shared.get(4), failed(libc::ENOTTY));
 }
 
+/// What the tests know of the processor: its calls' numbers, its code and its registers.
 #[cfg(target_arch = "x86_64")]
 mod processor {
     use dsx_syscall::channel::{Frame, FRAME};

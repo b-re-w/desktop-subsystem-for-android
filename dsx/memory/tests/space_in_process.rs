@@ -229,6 +229,46 @@ fn fr49_another_access_changes_only_the_access() {
     assert_eq!(g.space.lookup(g.at + PAGE), Some((PAGE, Access::READ)));
 }
 
+/// A process that forks may write none of its pages until the kernel says so again: those of the
+/// pool and its own, which stay where they are with what is in them. What it could only read, and
+/// what is beside the range, is as it was.
+#[test]
+fn nfr4_a_range_is_read_only_at_once_however_its_pages_lie() {
+    let mut g = guest();
+    let at = |page: u64| g.at + page * PAGE;
+    let (first, second, third, code, hole, beside) = (at(0), at(1), at(2), at(3), at(4), at(5));
+    g.space
+        .apply([
+            map(first, 1, 6 * PAGE, Access::READ_WRITE),
+            own(second, 1, 2 * PAGE),
+            map(third, 1, PAGE, Access::READ_WRITE),
+            map(code, 1, 7 * PAGE, Access::READ_EXECUTE),
+            map(beside, 1, 5 * PAGE, Access::READ_WRITE),
+        ])
+        .unwrap();
+    for (byte, page) in (1..).zip([first, second, third]) {
+        fill(page, byte);
+    }
+    g.space
+        .apply([Change::ReadOnly {
+            guest: first,
+            pages: 5,
+        }])
+        .unwrap();
+    for (byte, address, access) in [(1, first, "r--s"), (2, second, "r--p"), (3, third, "r--s")] {
+        assert_eq!(access_at(address).as_deref(), Some(access));
+        assert_eq!(read(address), page(byte));
+        assert!(!g.space.lookup(address).unwrap().1.write);
+    }
+    assert_eq!(access_at(code).as_deref(), Some("r-xs"));
+    assert_eq!(g.space.lookup(hole), None);
+    assert_eq!(access_at(beside).as_deref(), Some("rw-s"));
+    // The page is its own again to write, as it was.
+    g.space.apply([own(second, 1, 2 * PAGE)]).unwrap();
+    assert_eq!(read(second), page(2));
+    fill(second, 9);
+}
+
 #[test]
 fn fr49_a_page_of_its_own_is_private_memory_at_the_guest_address() {
     let mut g = guest();

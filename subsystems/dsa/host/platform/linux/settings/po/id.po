@@ -591,20 +591,14 @@ msgstr "Batas memori"
 msgid "In use by Android and DSA"
 msgstr "Dipakai Android dan DSA"
 
-msgid "{0} private + {1} shared, counted once"
-msgstr "{0} pribadi + {1} bersama, dihitung sekali"
+msgid "{0} private + {1} shared"
+msgstr "{0} pribadi + {1} bersama"
 
 msgid "{0} private. What processes share could not be counted."
 msgstr "{0} pribadi. Yang dipakai bersama proses tidak dapat dihitung."
 
-msgid "Private is what each process has alone. Shared is what several processes use together, counted once; a list of processes leaves it out or counts it for each."
-msgstr "Pribadi adalah milik satu proses saja. Bersama adalah yang dipakai beberapa proses, dihitung sekali; daftar proses melewatkannya atau menghitungnya di setiap proses."
-
-msgid "Files beside it"
-msgstr "File di luar jumlah"
-
-msgid "Parts of Android's files in this computer's cache. It drops them when it needs the room, so the total leaves them out."
-msgstr "Bagian file Android di cache komputer ini. Komputer membuangnya saat memerlukan ruang, jadi tidak masuk jumlah."
+msgid "Private is what each process has alone. Shared is what several processes use together; a list of processes leaves it out or counts it for each."
+msgstr "Pribadi adalah milik satu proses saja. Bersama adalah yang dipakai beberapa proses; daftar proses melewatkannya atau menghitungnya di setiap proses."
 
 msgid "Android's system"
 msgstr "Sistem Android"

@@ -239,7 +239,7 @@ void __init setup_arch(char **command_line)
 
 void machine_restart(char *command)
 {
-	hosted_halt(0);
+	hosted_halt(HOSTED_HALT_RESTART);
 }
 
 void machine_halt(void)

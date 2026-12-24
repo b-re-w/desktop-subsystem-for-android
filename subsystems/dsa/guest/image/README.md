@@ -40,6 +40,7 @@ subsystems/dsa/guest/audio/build.sh .scratch .scratch/build-audio
 (cd subsystems/dsa/guest/agent && ./kotlin do assembleRelease)
 uv run subsystems/dsa/guest/image/make-image.py --major 17 --keys .scratch/image-keys --channeld .scratch/channeld/dsa-channeld \
     --hwcomposer .scratch/build-hwcomposer/dsa-hwcomposer --audio .scratch/build-audio/dsa-audio \
+    --framework .scratch/framework \
     --agent subsystems/dsa/guest/agent/build/outputs/apk/release/dsa-agent-release-unsigned.apk
 uv run subsystems/dsa/guest/image/check-image.py subsystems/dsa/target/image/17.0.0-16373615 .scratch/image-keys
 ```
@@ -268,6 +269,11 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   `apexer` before signing, as signing itself packs it, and checks again after signing.
   `check-image.py` fails an image whose Settings lacks any of these edits, or the layouts and
   code they are made to.
+- An APEX whose payload is an erofs (Android 17's `com.android.virt`) gets an ext4 as its
+  payload, as every other APEX has: `make-image.py` packs it again with otatools. `apexer`
+  compresses the files of an erofs, and the host has no pages of what they hold, so the guest
+  would keep what it reads of them in memory a second time. An image that still has such an
+  APEX after signing is not made. The APEX takes more room on the disk for that.
 - With the input trace on (`androidboot.hardware.dsa_input_trace=1`), `dsa-trace.rc` makes every
   app's main thread log each message it takes 16 ms or more to handle, or starts 16 ms or more
   late.
@@ -294,7 +300,12 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   checks them. `sepolicy/arm-translation.cil` lets init do so. Only an x86_64 image made with
   `--arm-translation` has the default package and
   its "default" file, so a boot told to use one on any other image stays x86_64 only.
-- With `--framework` (a folder from the "Framework build" workflow), SurfaceFlinger, libhwui
+- `make-image.py` makes no image without the patched framework: an image that has the published
+  one misses every change in `../framework/patches`, and clicks land beside the host's pointer.
+  `--published-framework` makes one all the same. Only a release run with its `framework` input
+  off uses it.
+- With `--framework` (a folder from the "Framework build" workflow, which
+  `.github/scripts/framework/download-framework.sh` downloads), SurfaceFlinger, libhwui
   and libEGL are builds of the image's own source with DSA's recovery from a GPU device loss
   (`../framework/patches`). When the host's GPU resets, SurfaceFlinger and every app's renderer
   drop their GPU context, build a new one once the GPU answers, and draw every window again,

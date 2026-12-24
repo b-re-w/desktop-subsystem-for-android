@@ -379,8 +379,8 @@ fn of_guest(memory: GuestMemory, age: u64) -> MemorySnapshot {
 fn nfr1_the_log_line_says_each_part_of_the_sum_and_where_the_guests_memory_goes() {
     assert_eq!(
         snapshot().summary_line(),
-        "memory: total 525 MiB, private 225 MiB, sections in use 300 MiB, free inside sections \
-         20 MiB, files 90 MiB (apps 0, system 0, kernel 450, programs 75); guest: cache 910, \
+        "memory: total 615 MiB, private 225 MiB, sections in use 300 MiB, free inside sections \
+         20 MiB, files 90 MiB (apps 0, system 90, kernel 450, programs 75); guest: cache 910, \
          apps 700, swap 100 (zram 30), processes 440 MiB (350 resident, 90 compressed in zram), \
          Google Play services 51 MiB (15 resident, 36 compressed in zram), 42 s ago; free 2048 \
          MiB, 2000 back on the host, 9000 reported since boot"
@@ -406,9 +406,10 @@ fn nfr1_the_snapshot_crosses_the_local_api_unchanged() {
 fn nfr1_the_report_dsa_memory_prints_names_every_part() {
     let text = snapshot().to_string();
     for part in [
-        "Memory in use: 525 MiB",
-        "225 MiB private + 300 MiB shared, counted once",
-        "90 MiB of files beside it",
+        "Memory in use: 615 MiB",
+        "225 MiB private + 390 MiB shared",
+        "Android's system: 90 MiB",
+        "90 MiB  Contents of files: ",
         "Android's kernel: 450 MiB",
         "20 MiB  Held, not in use: ",
         "30 MiB  Window manager (pid 10): ",
@@ -701,6 +702,9 @@ impl UserGuests<dyn UserAndroid> for OneUser {
     }
     fn stop_all(&self, _timeout: Duration) -> Vec<(String, SessionState)> {
         Vec::new()
+    }
+    fn ring_on_change(&self, bell: &dsa_host_core::queue::Bell) {
+        self.0.ring_on_change(bell);
     }
 }
 

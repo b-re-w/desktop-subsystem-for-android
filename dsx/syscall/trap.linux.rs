@@ -79,6 +79,9 @@ pub struct Setup {
     /// Whether the kernel's process takes and gives back the right to write to the process's memory
     /// itself, with no thread of the process ([`dsx_memory::outside`]).
     pub rights_from_outside: bool,
+    /// The process's bell, where somebody writes down what a process was doing that cannot go
+    /// on: its kernel's process hears of it there, and ends it. -1 where nobody does.
+    pub bell: i32,
 }
 
 // SAFETY: the table is mapped for the process's whole life and only read through atomics.
@@ -944,6 +947,7 @@ fn host_fault(
     if let (Some(state), Ok(text)) = (state, std::str::from_utf8(&line[..len])) {
         state.channel.say_last(&[text]);
     }
+    ring_lost(process);
     end_process(LOST_STATUS)
 }
 
@@ -980,8 +984,38 @@ fn run(process: &'static Process, mut trapped: Trapped<'_>, mut request: Request
         After::Exit(status) => end_process(status),
         After::Lost(why) => {
             channel.say_last(&["the guest process cannot go on: ", why]);
+            ring_lost(process);
             end_process(LOST_STATUS)
         }
+    }
+}
+
+/// Rings the bell with this thread's number in the upper half, and waits for the kernel's process
+/// to end this one. Returns at once without a bell. The process cannot go on: no lock is let go of any
+/// more.
+fn ring_lost(process: &Process) {
+    if process.setup.bell < 0 {
+        return;
+    }
+    // SAFETY: plain values, and eight bytes of this frame's that live for the call.
+    let rung = unsafe {
+        let ring = own(libc::SYS_gettid, [0; 6]) << 32;
+        let at = std::ptr::from_ref(&ring) as u64;
+        let bell = process.setup.bell as u64;
+        on_descriptor(libc::SYS_write, [bell, at, 8, 0, 0, 0])
+    };
+    if rung as i64 != 8 {
+        return;
+    }
+    // Nobody wakes it, and only a signal ends one wait: the next begins then.
+    let nothing = 0u32;
+    let wait = (libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG) as u64;
+    loop {
+        // SAFETY: the word is this frame's, and lives for the call.
+        unsafe {
+            let at = std::ptr::from_ref(&nothing) as u64;
+            own(libc::SYS_futex, [at, wait, 0, 0, 0, 0])
+        };
     }
 }
 

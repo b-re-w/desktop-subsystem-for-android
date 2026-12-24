@@ -139,6 +139,10 @@ object ProcessRecords {
  * after it was ended waits twice as long the next time, up to [MAX_IDLE_MILLIS], so work that
  * keeps restarting does not cost a process start every few seconds.
  *
+ * A cached process the host's graphics renderer waits for ([waitedFor]) is ended as soon as it is
+ * cached, without the wait: the renderer cannot end while the process keeps pictures there, and
+ * costs more than any process start. Everything else about whether it may be ended stays.
+ *
  * Never ended: a persistent process, the system's own, the agent, Google Play services' main
  * processes ([KEPT_PROCESSES], which keep push messages arriving), a process whose packages
  * have a task (a shown or minimized window) or run a foreground service, and any process that
@@ -198,6 +202,9 @@ class CachedProcesses(
 
     /** Packages with a task, as the agent last read the tasks. */
     private var withTasks: Set<String> = emptySet()
+
+    /** The processes (by pid) the host's renderer waits for before it ends. */
+    private var waited: Set<Int> = emptySet()
 
     /** Since when each cached process (by pid) has been cached, as far as this has seen. */
     private val cached = HashMap<Int, Cached>()
@@ -317,7 +324,7 @@ class CachedProcesses(
         for (process in lastRunning) {
             if ((blocked[process.pid] ?: Long.MIN_VALUE) > now) continue
             val at = when {
-                endable(process) -> cached[process.pid]?.let { it.since + idleFor(process.name, now) }
+                endable(process) -> cached[process.pid]?.let { it.since + cachedIdleFor(process, now) }
                 serviceEndable(process) -> serving[process.pid]?.let {
                     it.since + idleFor(process.name, now, serviceIdleMillis, MAX_SERVICE_IDLE_MILLIS)
                 }
@@ -335,6 +342,15 @@ class CachedProcesses(
         lookSoon()
     }
 
+    /** The host's renderer waits for the processes [pids] now, and for no other. */
+    fun waitedFor(pids: Set<Int>) {
+        val new = pids - waited
+        waited = pids
+        if (new.isEmpty()) return
+        blocked.keys.removeAll(new)
+        lookSoon()
+    }
+
     /** Looks at the processes once, and ends those that have been cached long enough. */
     fun check() {
         // Without the host the agent does not hear of the tasks, so which processes have a
@@ -349,7 +365,7 @@ class CachedProcesses(
         }
         lastRunning = running
         follow(running, now)
-        val idleCached = running.filter { endable(it) && cachedFor(it, now) >= idleFor(it.name, now) }
+        val idleCached = running.filter { endable(it) && cachedFor(it, now) >= cachedIdleFor(it, now) }
         val idleServing = running.filter {
             serviceEndable(it) && servingFor(it, now) >= idleFor(it.name, now, serviceIdleMillis, MAX_SERVICE_IDLE_MILLIS)
         }
@@ -541,6 +557,10 @@ class CachedProcesses(
 
     private fun cachedFor(process: AppProcess, now: Long): Long =
         cached[process.pid]?.let { now - it.since } ?: 0L
+
+    /** How long [process] must stay cached before it is ended: not at all while waited for. */
+    private fun cachedIdleFor(process: AppProcess, now: Long): Long =
+        if (process.pid in waited) 0L else idleFor(process.name, now)
 
     /** How long [name] must stay cached before it is ended: longer when it keeps coming back. */
     private fun idleFor(

@@ -2,13 +2,14 @@
 //! mapped for it before it begins, as a guest process's are.
 
 use dsx_syscall::channel::Channel;
-use dsx_syscall::pass::{self, List, Processor};
+use dsx_syscall::pass::{self, List, Processor, CHANNEL_LEN};
 use dsx_syscall::trap::{self, Waiting, CODE_AT, SIGNAL_STACK};
 use std::os::unix::thread::JoinHandleExt;
 
 /// Where the thread's channel and its signal stack are.
 pub const CHANNEL_AT: u64 = 0x38ff_f000;
-pub const SIGNAL_STACK_AT: u64 = CHANNEL_AT + 4096;
+pub const SIGNAL_STACK_AT: u64 = CHANNEL_AT + CHANNEL_LEN;
+const LEN: usize = CHANNEL_LEN as usize;
 
 pub struct GuestThread {
     /// Its id, which a kick is sent to.
@@ -44,7 +45,7 @@ pub fn unmap() {
     let stack = SIGNAL_STACK.max(code);
     // SAFETY: the pages that `ringing` mapped, which nothing else of the test uses.
     assert_eq!(
-        unsafe { libc::munmap(CHANNEL_AT as *mut libc::c_void, 4096 + stack) },
+        unsafe { libc::munmap(CHANNEL_AT as *mut libc::c_void, LEN + stack) },
         0
     );
 }
@@ -60,12 +61,12 @@ impl GuestThread {
     pub fn ringing(channel: &Channel, bell: Option<libc::c_int>) -> Self {
         let file = channel.handles()[0] as libc::c_int;
         let both = libc::PROT_READ | libc::PROT_WRITE;
-        map(CHANNEL_AT, 4096, both, file, 0);
+        map(CHANNEL_AT, LEN, both, file, 0);
         map(SIGNAL_STACK_AT, SIGNAL_STACK, both, -1, 0);
         if let Some(code) = CODE_AT {
             let run = libc::PROT_READ | libc::PROT_EXEC;
-            map(SIGNAL_STACK_AT + code, 4096, run, file, 4096);
-            map(SIGNAL_STACK_AT + code + 4096, 4096, both, file, 4096);
+            map(SIGNAL_STACK_AT + code, 4096, run, file, LEN as u64);
+            map(SIGNAL_STACK_AT + code + 4096, 4096, both, file, LEN as u64);
         }
         let own_from = trap::own_descriptors().unwrap();
         let program = pass::filter(&List::first(), Processor::this().unwrap(), own_from).unwrap();

@@ -428,7 +428,7 @@ fn nfr1_the_memory_page_shows_private_and_shared_memory_counted_once() {
     assert_eq!(view::size_kb(memory.total_kb), "700 MB");
     assert_eq!(
         view::memory_split(&memory),
-        "300 MB private + 400 MB shared, counted once"
+        "300 MB private + 400 MB shared"
     );
     assert_eq!(memory.files_kb, 51200);
     // The parts are the total once more, not a sum of its own.

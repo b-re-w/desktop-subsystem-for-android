@@ -260,19 +260,13 @@
     <value>Android 未在執行，因此不會佔用這部電腦的記憶體。</value>
   </data>
   <data name="Memory_Split" xml:space="preserve">
-    <value>專用 {0} + 共用 {1}（只計一次）</value>
+    <value>專用 {0} + 共用 {1}</value>
   </data>
   <data name="Memory_SplitUnknown" xml:space="preserve">
     <value>專用 {0}。無法計算處理程序共用的記憶體。</value>
   </data>
   <data name="Memory_Meaning" xml:space="preserve">
-    <value>專用是每個處理程序單獨擁有的記憶體，也就是工作管理員顯示的數值。共用是多個處理程序一起使用的記憶體，只計一次；工作管理員會略去它。</value>
-  </data>
-  <data name="MemoryFilesCard.Header" xml:space="preserve">
-    <value>未計入的檔案</value>
-  </data>
-  <data name="MemoryFilesCard.Description" xml:space="preserve">
-    <value>這部電腦快取中的部分 Android 檔案。需要空間時電腦會捨棄它們，因此不計入總數。</value>
+    <value>專用是每個處理程序單獨擁有的記憶體，也就是工作管理員顯示的數值。共用是多個處理程序一起使用的記憶體；工作管理員會略去它。</value>
   </data>
   <data name="MemoryPart_apps" xml:space="preserve">
     <value>應用程式</value>

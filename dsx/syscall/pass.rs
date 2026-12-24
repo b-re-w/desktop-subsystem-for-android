@@ -698,6 +698,10 @@ fn parse_test(text: &str) -> Result<Test, String> {
 /// stack the thread's handler runs on. Pages nothing touched take no memory.
 pub const HOST_THREAD_PAGES: u64 = 64;
 
+/// How long the part of a channel is that both of its sides use, in bytes: a page, and one more for
+/// the counts of a build that has them.
+pub const CHANNEL_LEN: u64 = if cfg!(feature = "counts") { 8192 } else { 4096 };
+
 /// How many descriptors, from 0, may pass: the table has rights for these. On a host that lets
 /// a process have fewer than twice as many, the lower half of what it allows may pass, and the
 /// host process's own descriptors are in the upper half.

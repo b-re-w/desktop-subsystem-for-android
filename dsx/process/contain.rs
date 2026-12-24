@@ -11,6 +11,8 @@
 #[cfg_attr(target_os = "linux", path = "contain.linux.rs")]
 #[cfg_attr(target_os = "macos", path = "contain.macos.rs")]
 pub(crate) mod host;
+#[cfg(target_os = "linux")]
+pub use host::KERNEL_MEMORY;
 
 use std::fs::File;
 use std::io::Result;
@@ -171,7 +173,7 @@ pub fn share_session(name: &str) -> Result<SharedSession> {
 }
 
 /// A program running inside a container.
-pub struct Contained(host::Contained);
+pub struct Contained(pub(crate) host::Contained);
 
 impl Contained {
     /// Waits for the program to end and gives the code it ended with.

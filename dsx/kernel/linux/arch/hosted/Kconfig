@@ -211,6 +211,15 @@ config HOSTED_PROCESS_STATES
 	  changes, and gives the process's host process the priority that goes with it. Leave it
 	  out for a guest that writes oom_score_adj for other reasons.
 
+config HOSTED_LAST_LINES
+	bool "Keep the programs' last lines past the kernel's end, for the next boot"
+	depends on PSTORE=y && PSTORE_PMSG
+	help
+	  Gives the guest /dev/pmsg0, where Android's programs write each line of their log as well.
+	  The last of them stay with the program of the host that started this kernel, however it
+	  ends, and the next boot finds them, and the last of the console, in /sys/fs/pstore. It
+	  takes the 64 KiB that program gives, and nothing where it gives none.
+
 config HOSTED_TEST_BPF
 	bool "Test what runs BPF's programs as the kernel starts"
 	depends on BPF_JIT && NET
@@ -227,6 +236,14 @@ config HOSTED_TEST_MEMORY
 	  free blocks the host is being told of waits for them and gets them. Has the host refuse
 	  memory, and checks that no refused page leaves the allocator and that the program which
 	  is needed least is ended when nothing else helps. For a kernel that is made to be tested.
+
+config HOSTED_TEST_PRESSURE
+	bool "Let a program wait as for memory"
+	depends on PSI && PROC_FS
+	help
+	  Who writes to /proc/hosted_stall waits a second, counted as a wait for memory, so that a
+	  test program can check what the kernel says of its pressure. For a kernel that is made to
+	  be tested.
 
 config HOSTED_TEST_SU_GUARD
 	bool "Test that su is there only for the users the host allows"

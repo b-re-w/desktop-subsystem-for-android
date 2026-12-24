@@ -18,7 +18,7 @@
 //! | heap | [`HEAP`] | the C library's memory while the process starts, and whatever the host's kernel places where the process names no address |
 //! | clock | [`CLOCK`] | the host's own function for the time, with the pages it reads, at the end; the guest's code calls it |
 //!
-//! A thread's run: its channel's page, its handler's stack ([`SIGNAL_STACK`]) and the stack of
+//! A thread's run: its channel ([`CHANNEL_LEN`]), its handler's stack ([`SIGNAL_STACK`]) and the stack of
 //! the host thread itself ([`THREAD_STACK`]).
 //!
 //! Pages are addresses only until something is written there: what the layout sets aside costs
@@ -26,7 +26,7 @@
 //!
 //! This file names no host's interface.
 
-use dsx_syscall::pass::{DESCRIPTORS_LEN, HOST_THREAD_PAGES};
+use dsx_syscall::pass::{CHANNEL_LEN, DESCRIPTORS_LEN, HOST_THREAD_PAGES};
 
 /// The size of a page of the host, in bytes.
 pub const PAGE: u64 = 4096;
@@ -53,7 +53,7 @@ pub const THREAD_STACK: u64 = 32 * PAGE;
 
 /// How many pages of the host each guest thread has: its channel's, then its handler's stack,
 /// then its host thread's stack.
-pub const THREAD_PAGES: u64 = 1 + (SIGNAL_STACK + THREAD_STACK) / PAGE;
+pub const THREAD_PAGES: u64 = (CHANNEL_LEN + SIGNAL_STACK + THREAD_STACK) / PAGE;
 
 /// What the host process's C library is told in its environment, by name and value: to register
 /// no restartable sequence area (glibc's setting; another C library registers none). The host's
@@ -64,8 +64,8 @@ pub const NO_SEQUENCES: (&str, &str) = ("GLIBC_TUNABLES", "glibc.pthread.rseq=0"
 
 /// Where each part of a thread's run is, from the run's start.
 pub const THREAD_CHANNEL: u64 = 0;
-pub const THREAD_SIGNAL_STACK: u64 = PAGE;
-pub const THREAD_STACK_AT: u64 = PAGE + SIGNAL_STACK;
+pub const THREAD_SIGNAL_STACK: u64 = CHANNEL_LEN;
+pub const THREAD_STACK_AT: u64 = CHANNEL_LEN + SIGNAL_STACK;
 
 /// The parts of the process's run, each as its distance in bytes from the run's start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

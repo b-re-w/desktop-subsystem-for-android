@@ -2461,6 +2461,17 @@ public interface EnvelopeOrBuilder extends
   io.github.thisisthepy.dsa.control.v1.CaptionGeometry getCaptionGeometry();
 
   /**
+   * <code>.dsa.control.v1.GraphicsWaits graphics_waits = 717;</code>
+   * @return Whether the graphicsWaits field is set.
+   */
+  boolean hasGraphicsWaits();
+  /**
+   * <code>.dsa.control.v1.GraphicsWaits graphics_waits = 717;</code>
+   * @return The graphicsWaits.
+   */
+  io.github.thisisthepy.dsa.control.v1.GraphicsWaits getGraphicsWaits();
+
+  /**
    * <code>.dsa.control.v1.GetWidgetPreviews get_widget_previews = 740;</code>
    * @return Whether the getWidgetPreviews field is set.
    */

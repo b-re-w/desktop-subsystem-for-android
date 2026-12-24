@@ -59,6 +59,22 @@ trap say_why EXIT
 shown() {
   cat "$1"
   echo "the host process ended with $2 (124: it was still running after two minutes)"
+  named "$1"
+}
+
+# A fault in the kernel is told by where it is in the image, which the image's symbols name. The
+# kernel's stacks are 16 KiB and begin at a multiple of that: a stack pointer just below one is that
+# of a stack that ran over, mostly of a function that calls itself without an end.
+named() {
+  local at stack
+  at=$(grep -a -o 'image offset 0x[0-9a-f]*' "$1" | head -n 1 | cut -d' ' -f3 || true)
+  [ -n "$at" ] || return 0
+  echo "the fault is in:"
+  llvm-symbolizer --obj="$out/vmlinux" --functions --inlines "$at" || true
+  stack=$(grep -a -o 'stack pointer 0x[0-9a-f]*' "$1" | head -n 1 | cut -d' ' -f3 || true)
+  if [ -n "$stack" ] && [ $((stack & 0x3fff)) -ge $((0x3e00)) ]; then
+    echo "its stack pointer is at the end of a block of 16 KiB: the stack may have run over"
+  fi
 }
 
 # A folder of the host with a file and a folder, which the program mounts, the disk it mounts,
@@ -127,9 +143,11 @@ ended)
     exit 1
   fi
   said=$RUNNER_TEMP/again.txt status=0
+  # This one has the data's disk and its ext4 grow to the host's disk as they are used.
+  disks="$disks hosted_disk_grows=data"
   with_programs "$shared" > "$said" 2>&1 || status=$?
   shown "$said" "$status"
-  bash "$here/first-program.sh" again "$said"
+  bash "$here/first-program.sh" again "$said" "$shared"
   ;;
 inside)
   said=$RUNNER_TEMP/inside.txt shared=$RUNNER_TEMP/shared status=0

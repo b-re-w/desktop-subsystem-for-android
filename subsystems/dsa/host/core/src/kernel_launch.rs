@@ -78,6 +78,9 @@ pub struct KernelStart<'a> {
     pub names: &'a [(&'static str, String)],
     /// Whether the key of the disk Android's data is on comes first on the kernel's input.
     pub data_disk: bool,
+    /// The file for the last lines of Android's log, in the host's own form
+    /// ([`dsx_process::last_lines`]).
+    pub last_lines: Option<&'a str>,
 }
 
 /// The memory a start gives the kernel, in MiB: all the host has (`host_kb`), or the user's limit
@@ -113,6 +116,8 @@ pub fn arguments(start: &KernelStart<'_>) -> Vec<String> {
     arguments.extend([
         "--power-button".to_owned(),
         "--orders".to_owned(),
+        // It says when it ends wrongly, in the word the record gives it first on its input.
+        dsx_process::crash::OPTION.to_owned(),
         "--memory".to_owned(),
         start.memory_mb.to_string(),
     ]);
@@ -139,6 +144,9 @@ pub fn arguments(start: &KernelStart<'_>) -> Vec<String> {
     }
     if start.data_disk {
         option("--disk-key", crate::data_disk::DATA_DISK.to_owned());
+    }
+    if let Some(file) = start.last_lines {
+        option(dsx_process::last_lines::OPTION, file.to_owned());
     }
     for link in start.links {
         let kind = match link.by_service {
@@ -359,12 +367,14 @@ mod tests {
             links: &links,
             names: &names,
             data_disk: true,
+            last_lines: Some("lines"),
         });
         let expected = [
             "--guest-program",
             "/p/guest",
             "--power-button",
             "--orders",
+            "--crash-watch",
             "--memory",
             "8192",
             "--first-files",
@@ -379,6 +389,8 @@ mod tests {
             "/s/shares",
             "--disk-key",
             crate::data_disk::DATA_DISK,
+            "--last-lines",
+            "lines",
             "--service-link",
             "control=/s/control",
             "--link",
@@ -480,6 +492,7 @@ mod tests {
             links: &[],
             names: &[],
             data_disk: false,
+            last_lines: None,
         });
         let given: Vec<&str> = (arguments.windows(2))
             .filter(|pair| pair[0] == "--folder")

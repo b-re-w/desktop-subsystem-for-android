@@ -72,10 +72,6 @@ pub mod system {
     /// `CAP_DAC_OVERRIDE`: reaching a file whose mode does not let the caller reach it. The watch
     /// on a group made a moment ago ([`AppCgroups`]) uses it.
     pub const CAP_DAC_OVERRIDE: u32 = 1;
-    /// `CAP_SYS_ADMIN`: the kernel asks it of `FITRIM`, which the disk trim makes once for
-    /// each build (`crate::data_disk`). It is in effect only around that call
-    /// ([`with_capability`]).
-    pub const CAP_SYS_ADMIN: u32 = 21;
 
     const CAPABILITY_VERSION_3: u32 = 0x2008_0522;
 

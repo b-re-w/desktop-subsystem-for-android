@@ -30,6 +30,7 @@ pub use dsa_host_core::gpt;
 pub mod left_clean;
 pub mod pstore;
 pub mod raw_copy;
+pub mod room;
 pub mod space;
 pub mod zram_backing;
 

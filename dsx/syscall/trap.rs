@@ -107,12 +107,15 @@ pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Reques
             | Reply::WantFrame
             | Reply::WantExtended { .. }
             | Reply::SetExtended { .. }
+            | Reply::WantState
+            | Reply::SetState { .. }
             | Reply::Apply
             | Reply::Renew { .. }
             | Reply::Socket(_)
             | Reply::Spawn(_)
             | Reply::Names(_)
-            | Reply::Proxy(_) => {
+            | Reply::Proxy(_)
+            | Reply::Files(_) => {
                 return After::Lost("the kernel asked a thread what only the process does")
             }
             Reply::End => return After::End,

@@ -8,10 +8,20 @@
 
 /// Gives the program of a guest process `program` (its binary's name) its link arguments.
 fn link_guest_program(program: &str) {
-    /// What only some guest processes need: those that reach the network or ask for a name, or
-    /// that check who answers. Each library a process has loaded costs it pages of its own, and
+    /// What only some guest processes need: those that reach the network, ask for a name, send an
+    /// echo request or go through a proxy, or that check who answers. Each library a process has loaded costs it pages of its own, and
     /// there is a process for every one of the guest's, most of which never call these.
-    const LATER: [&str; 4] = ["ws2_32.dll", "mswsock.dll", "advapi32.dll", "dnsapi.dll"];
+    /// tests/at_start holds what may be loaded at the start instead.
+    const LATER: [&str; 8] = [
+        "ws2_32.dll",
+        "mswsock.dll",
+        "advapi32.dll",
+        "dnsapi.dll",
+        "iphlpapi.dll",
+        "winhttp.dll",
+        "secur32.dll",
+        "bcrypt.dll",
+    ];
 
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return;

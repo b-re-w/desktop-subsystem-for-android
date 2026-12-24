@@ -69,13 +69,47 @@ impl Pool {
     /// anywhere else it would take one page's bytes for another's. `block` is a power of two. It
     /// costs addresses while the pool is made, and no memory.
     pub fn for_kernel(len: u64, room: u64, block: u64) -> Result<Self> {
-        if len % crate::VIEW != 0 || room % crate::VIEW != 0 || !block.is_power_of_two() {
+        let block = Self::kernels(len, room, block)?;
+        Self::make(len, room, block)
+    }
+
+    /// As [`Pool::for_kernel`], in a file of its own in `folder`: a file system in memory that is
+    /// this program's alone and that gives a file its memory page by page (tmpfs mounted with
+    /// `huge=never`). [`Pool::pages_alone`] says so then.
+    #[cfg(target_os = "linux")]
+    pub fn for_kernel_in(
+        len: u64,
+        room: u64,
+        block: u64,
+        folder: &std::path::Path,
+    ) -> Result<Self> {
+        let block = Self::kernels(len, room, block)?;
+        let host = host::Section::create_in(len, room, block, folder)?;
+        Ok(Self::over(host, len, room))
+    }
+
+    /// Whether the host has each page of the pool in a page of its own, whatever its settings
+    /// for shared memory say. What a driver of the host's still holds of a page that was given
+    /// back ([`Pool::discard`]) is then no page of the pool's any more. Memory the host has in
+    /// larger parts is not taken out of the pool while somebody holds any page of the part.
+    pub fn pages_alone(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        let alone = self.host.pages_alone();
+        #[cfg(not(target_os = "linux"))]
+        let alone = false;
+        alone
+    }
+
+    /// What a kernel's memory of `len` bytes with `room` more begins at a multiple of.
+    fn kernels(len: u64, room: u64, block: u64) -> Result<u64> {
+        if len == 0 || len % crate::VIEW != 0 || room % crate::VIEW != 0 || !block.is_power_of_two()
+        {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
                 "a kernel's memory and its room are whole pieces, and its block a power of two",
             ));
         }
-        Self::make(len, room, block.max(crate::VIEW))
+        Ok(block.max(crate::VIEW))
     }
 
     fn make(len: u64, room: u64, block: u64) -> Result<Self> {
@@ -85,8 +119,16 @@ impl Pool {
                 "a pool is a whole number of pages",
             ));
         }
-        Ok(Self {
-            host: host::Section::create(len, room, block)?,
+        Ok(Self::over(
+            host::Section::create(len, room, block)?,
+            len,
+            room,
+        ))
+    }
+
+    fn over(host: host::Section, len: u64, room: u64) -> Self {
+        Self {
+            host,
             len,
             room,
             files: Mutex::default(),
@@ -96,7 +138,7 @@ impl Pool {
             lent: Mutex::default(),
             #[cfg(unix)]
             lending: Default::default(),
-        })
+        }
     }
 
     /// This process's handle of the pool. Another process opens the pool from a handle of its
@@ -488,6 +530,62 @@ impl Pool {
             .map(|(file, from)| (*file, from + inside))
     }
 
+    /// The pages of the files shown in the room that this process holds.
+    #[cfg(windows)]
+    pub fn held_files(&self) -> Vec<crate::file::Held> {
+        let shown: Vec<(u64, (u32, u64))> = (self.files().iter())
+            .map(|(&piece, &file)| (piece, file))
+            .collect();
+        let mut held = Vec::new();
+        for few in shown.chunks(crate::held::FEW) {
+            let bases: Vec<*const u8> = (few.iter())
+                .map(|(piece, _)| self.address(self.len + piece).cast_const())
+                .collect();
+            for (&(_, (file, at)), pages) in few.iter().zip(crate::held::held(&bases)) {
+                if pages != 0 {
+                    held.push(crate::file::Held { file, at, pages });
+                }
+            }
+        }
+        held
+    }
+
+    /// The pages of the pool that this process holds in the host's memory. One that no process
+    /// touched is not among them, nor one whose memory the host has back, though the piece it is in
+    /// is there.
+    #[cfg(windows)]
+    pub fn held_pieces(&self) -> Vec<crate::file::Held> {
+        let shown = self.host.shown();
+        let mut held = Vec::new();
+        for few in shown.chunks(crate::held::FEW) {
+            let bases: Vec<*const u8> = (few.iter())
+                .map(|&(at, _)| self.address(at).cast_const())
+                .collect();
+            for (&(at, lent), pages) in few.iter().zip(crate::held::held(&bases)) {
+                let pages = match lent {
+                    // What the program that it is lent to touched, no process of the guest holds.
+                    true => pages | self.host.committed_pages(at),
+                    false => pages,
+                };
+                if pages != 0 {
+                    let file = crate::file::POOL;
+                    held.push(crate::file::Held { file, at, pages });
+                }
+            }
+        }
+        held
+    }
+
+    /// Says for each page of the pool from `at` on whether this process holds it in the host's
+    /// memory: 1 in `held` when it does. It touches none of them.
+    pub fn pages_held(&self, at: u64, held: &mut [u8]) {
+        held.fill(0);
+        let pages = held
+            .len()
+            .min((self.len.saturating_sub(at) / PAGE) as usize);
+        crate::held::pages(self.address(at).cast_const(), &mut held[..pages]);
+    }
+
     /// Puts a page of zeros in place of the page of the room that holds the byte at `address`,
     /// after the host refused a read or a write of it: a program of the host cut short the file
     /// shown there, which this host allows while the file is mapped. The kernel then reads zeros
@@ -589,9 +687,10 @@ impl Pool {
     }
 
     /// How many bytes of the host's memory the pool takes, each once however many processes show
-    /// them: what is committed on Windows, and what the pool's file has on Linux. Only the process
-    /// that made the pool knows. `None` on macOS, which says of each process which part of which
-    /// memory it shows, so whoever counts there needs nobody to say it.
+    /// them: what the pool's file has on Linux. Only the process that made the pool knows. `None`
+    /// where the host says of each process which memory it holds, and nothing of the pool: on macOS,
+    /// where whoever counts asks the host, and on Windows, where each process says it
+    /// ([`Pool::held_pieces`]).
     pub fn taken(&self) -> Option<u64> {
         self.host.taken()
     }
@@ -749,6 +848,23 @@ impl Pool {
         }
         #[cfg(windows)]
         self.host.rest_file(at, len);
+        Ok(())
+    }
+
+    /// Has the process that made the pool no longer hold the whole pages from `at` for `len`
+    /// bytes, which other processes have: what the kernel put there for them is in their memory
+    /// alone then. The pages keep what is in them, and the kernel's process has them again when
+    /// it next touches them.
+    ///
+    /// macOS counts the pool's pages in the footprint of the kernel's process whichever process
+    /// touches them, so nothing changes there.
+    pub fn rest(&self, at: u64, len: u64) -> Result<()> {
+        self.check(at, len)?;
+        if at % PAGE != 0 || len % PAGE != 0 {
+            return Err(Error::new(ErrorKind::InvalidInput, "pages rest whole"));
+        }
+        #[cfg(any(windows, target_os = "linux"))]
+        self.host.let_go(at, len);
         Ok(())
     }
 

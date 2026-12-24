@@ -200,10 +200,8 @@ struct Stream(Arc<Busy>);
 
 impl Stream {
     /// Calls `what` with the socket, while it is open.
-    fn with(&self, what: impl FnOnce(SOCKET)) {
-        if let Some(socket) = self.0.handle() {
-            what(socket as SOCKET);
-        }
+    fn with<T>(&self, what: impl FnOnce(SOCKET) -> T) -> Option<T> {
+        self.0.with(|socket| what(socket as SOCKET))
     }
 }
 
@@ -226,21 +224,10 @@ fn reached(link: &Arc<Link>, result: u32, _: usize) {
     if result != 0 {
         return link.unreached(error_number(result));
     }
-    let Some(socket) = link.carrier.get().and_then(|carrier| carrier.socket()) else {
-        return link.unreached(error_number(win32::ERROR_OPERATION_ABORTED));
-    };
-    // Without it the host does not know the socket as one that is connected.
-    // SAFETY: the call takes no value.
-    unsafe {
-        setsockopt(
-            socket,
-            SOL_SOCKET,
-            SO_UPDATE_CONNECT_CONTEXT,
-            std::ptr::null(),
-            0,
-        )
-    };
-    link.reached(here(socket));
+    match link.carrier.get().map(|carrier| carrier.met()) {
+        Some(Ok(here)) => link.reached(here),
+        _ => link.unreached(error_number(win32::ERROR_OPERATION_ABORTED)),
+    }
 }
 
 impl Carrier for Stream {
@@ -276,15 +263,17 @@ impl Carrier for Stream {
     }
 
     fn take(&self, to: *mut u8, room: usize) -> Result<Option<usize>, i32> {
-        let socket = self.0.handle().ok_or(0)? as SOCKET;
-        // SAFETY: the memory is the link's, as large as is said.
-        match unsafe { recv(socket, to, room as i32, 0) } {
-            SOCKET_ERROR => match last_error() {
-                winsock::WSAEWOULDBLOCK => Ok(None),
-                error => Err(error_number(error as u32)),
-            },
-            count => Ok(Some(count as usize)),
-        }
+        self.with(|socket| {
+            // SAFETY: the memory is the link's, as large as is said.
+            match unsafe { recv(socket, to, room as i32, 0) } {
+                SOCKET_ERROR => match last_error() {
+                    winsock::WSAEWOULDBLOCK => Ok(None),
+                    error => Err(error_number(error as u32)),
+                },
+                count => Ok(Some(count as usize)),
+            }
+        })
+        .unwrap_or(Err(0))
     }
 
     fn write(&self, link: &Arc<Link>, from: *const u8, length: usize) -> Result<(), i32> {
@@ -301,9 +290,7 @@ impl Carrier for Stream {
 
     fn finish(&self) {
         // SAFETY: the socket is open.
-        self.with(|socket| unsafe {
-            shutdown(socket, SD_SEND);
-        });
+        self.with(|socket| unsafe { shutdown(socket, SD_SEND) });
     }
 
     fn set(&self, setting: Setting) {
@@ -332,8 +319,22 @@ impl Carrier for Stream {
         });
     }
 
-    fn socket(&self) -> Option<usize> {
-        self.0.handle().map(|socket| socket as usize)
+    fn met(&self) -> Result<Option<SocketAddr>, ()> {
+        self.with(|socket| {
+            // Without it the host does not know the socket as one that is connected.
+            // SAFETY: the call takes no value.
+            unsafe {
+                setsockopt(
+                    socket,
+                    SOL_SOCKET,
+                    SO_UPDATE_CONNECT_CONTEXT,
+                    std::ptr::null(),
+                    0,
+                )
+            };
+            here(socket)
+        })
+        .ok_or(())
     }
 
     fn close(&self) {

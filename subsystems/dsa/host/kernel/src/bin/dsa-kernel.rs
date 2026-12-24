@@ -1,7 +1,7 @@
 //! Android's kernel as a program of this computer: it enters the kernel's image and runs each of
 //! Android's processes as `dsa-process`.
 
-fn main() -> std::process::ExitCode {
+fn main() {
     dsx_process::programs::kernel(&dsx_process::programs::Kernel {
         name: "dsa-kernel",
         // The release this program belongs to, which the installer build sets.

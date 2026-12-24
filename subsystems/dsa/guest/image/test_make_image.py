@@ -66,11 +66,15 @@ class ImageLayoutTests(unittest.TestCase):
         cil = (here / "sepolicy" / "channeld.cil").read_text()
         rules = re.sub(r";[^\n]*", "", cil)
         self.assertNotIn("sys_nice", rules)
+        # Nor does it trim or read the disk itself: the kernel asks the host for /data's space.
+        self.assertNotRegex(rules, r"\(allow dsa_channeld self \(capability \([^)]*\bsys_admin\b")
+        self.assertNotIn("(allow dsa_channeld userdata_block_device", rules)
+        self.assertNotIn("(allow dsa_channeld metadata_file", rules)
         self.assertNotRegex(rules, r"\(allow dsa_channeld cgroup_v2 \(file \([^)]*\bwrite\b")
         self.assertNotIn("dac_override_allowed", rules)
         rc = (here / "dsa-channeld.rc").read_text()
         service = rc[rc.index("service dsa_channeld"):rc.index("on property:sys.boot_completed=1")]
-        self.assertIn("capabilities SYS_PTRACE SYS_RESOURCE SYS_ADMIN DAC_OVERRIDE\n", service)
+        self.assertIn("capabilities SYS_PTRACE SYS_RESOURCE DAC_OVERRIDE\n", service)
 
     def test_nfr2_channeld_watches_an_app_group_before_libprocessgroup_hands_it_over(self):
         # libprocessgroup makes each uid_<uid> and pid_<pid> group as root and gives it its owner
@@ -114,8 +118,7 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn("discard", data[3].split(","))
         self.assertIn("minixdf", data[3].split(","))
         self.assertIn("discard", metadata[3].split(","))
-        # statfs counts every block in use on both, their own metadata too: the daemon reports
-        # that as what the host's disk file must hold at least.
+        # statfs counts every block in use on both, their own metadata too.
         self.assertIn("minixdf", metadata[3].split(","))
         # The direct-mapped mode's table keeps the same options.
         mapped = make_image.direct_mapped_fstab(fstab)
@@ -142,48 +145,6 @@ class ImageLayoutTests(unittest.TestCase):
             with self.subTest(android=android):
                 self.assertIn(f"{flag}128M", data[4].split(","), f"Android {android}'s fs_mgr reserves 1% of /data")
 
-    # The types the trim names, which AOSP's platform policy has declared since Android 9 and
-    # each supported release still does: /metadata is metadata_file, /data/vendor is
-    # vendor_data_file, and an ext4 with labels is labeledfs.
-    TRIM_TYPES_BY_ANDROID = {
-        "16": {"vendor_data_file", "metadata_file", "labeledfs", "system_data_root_file"},
-        "17": {"vendor_data_file", "metadata_file", "labeledfs", "system_data_root_file"},
-    }
-
-    def test_nfr9_channeld_trims_data_and_metadata_once_for_each_build(self):
-        # FITRIM (_IOWR('X', 121, struct fstrim_range), 0xC0185879) asks CAP_SYS_ADMIN. init
-        # gives it to the daemon, which keeps it out of effect but for that call, and the
-        # policy allows the ioctl on a file on /data (the record of the last trim) and on
-        # /metadata's folder, with
-        # types that Android 16 and 17 both declare.
-        here = Path(__file__).parent
-        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
-        self.assertEqual(sorted(self.TRIM_TYPES_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
-                         "give every supported Android release its types here")
-        cil = (here / "sepolicy" / "channeld.cil").read_text()
-        rules = [
-            "(allow dsa_channeld self (capability (sys_admin)))",
-            "(allowx dsa_channeld vendor_data_file (ioctl file (0x5879)))",
-            "(allow dsa_channeld metadata_file (dir (search open read getattr ioctl)))",
-            "(allowx dsa_channeld metadata_file (ioctl dir (0x5879)))",
-            "(allow dsa_channeld labeledfs (filesystem (getattr)))",
-        ]
-        for rule in rules:
-            self.assertIn(rule, cil)
-        named = {"vendor_data_file", "metadata_file", "labeledfs"}
-        for android, types in self.TRIM_TYPES_BY_ANDROID.items():
-            with self.subTest(android=android):
-                self.assertEqual(named - types, set(), f"Android {android} does not declare them")
-        rc = (here / "dsa-channeld.rc").read_text()
-        service = rc[rc.index("service dsa_channeld"):rc.index("on property:sys.boot_completed=1")]
-        self.assertRegex(service, r"capabilities [A-Z_ ]*\bSYS_ADMIN\b")
-        source = (here.parent / "channeld" / "src" / "data_disk.rs").read_text()
-        self.assertIn("pub const FITRIM: u32 = 0xC018_5879;", source)
-        self.assertIn('pub const TRIMMED: &str = "/data/vendor/dsa/disk/trimmed";', source)
-        self.assertIn('pub const METADATA: &str = "/metadata";', source)
-        main = (here.parent / "channeld" / "src" / "main.rs").read_text()
-        self.assertIn("app_cgroups::system::CAP_SYS_ADMIN,", main)
-
     # The types the inode table work names, in each supported release's platform policy:
     # /data's partition is userdata_block_device, /dev/block and its links block_device.
     ITABLE_TYPES_BY_ANDROID = {
@@ -194,8 +155,7 @@ class ImageLayoutTests(unittest.TestCase):
     def test_nfr9_data_inode_tables_are_never_zeroed_and_older_ones_given_back(self):
         # /data's inode tables take about 3.1% of its size (512-byte inodes, one per 16 KiB). The kernel no longer zeroes
         # their unused part (noinit_itable), a helper gives back what an older disk zeroed before
-        # /data is mounted, and the daemon reads the group descriptors to leave what was never
-        # written out of the use it reports. One mount table and one rc for Android 16 and 17.
+        # /data is mounted. One mount table and one rc for Android 16 and 17.
         here = Path(__file__).parent
         supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
         self.assertEqual(sorted(self.ITABLE_TYPES_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
@@ -220,11 +180,8 @@ class ImageLayoutTests(unittest.TestCase):
             "    exec_start dsa_data_itable\n",
             rc,
         )
-        daemon = rc[rc.index("service dsa_channeld"):rc.index("on property:sys.boot_completed=1")]
-        self.assertIn("    file /dev/block/by-name/userdata r\n", daemon)
         cil = (here / "sepolicy" / "channeld.cil").read_text()
         rules = [
-            "(allow dsa_channeld userdata_block_device (blk_file (read getattr)))",
             "(allow init dsa_data_itable (process (transition siginh rlimitinh)))",
             "(allow dsa_data_itable dsa_channeld_exec (file (entrypoint read getattr map execute open)))",
             "(allow dsa_data_itable userdata_block_device (blk_file (open read write getattr ioctl)))",
@@ -235,7 +192,7 @@ class ImageLayoutTests(unittest.TestCase):
             self.assertIn(rule, cil)
         policy = re.sub(r";[^\n]*", "", cil)
         # The daemon never opens a block device, and neither domain touches the raw type.
-        self.assertFalse(re.search(r"\(allow dsa_channeld userdata_block_device \(blk_file \([^)]*\b(open|write|ioctl)\b", policy))
+        self.assertNotIn("(allow dsa_channeld userdata_block_device", policy)
         self.assertFalse(re.search(r"\(allow dsa_(channeld|data_itable) block_device \(blk_file", policy))
         named = {"userdata_block_device", "block_device", "kmsg_device", "kmsg_debug_device", "fsck"}
         for android, types in self.ITABLE_TYPES_BY_ANDROID.items():
@@ -254,20 +211,19 @@ class ImageLayoutTests(unittest.TestCase):
         main = (here.parent / "channeld" / "src" / "main.rs").read_text()
         self.assertIn("Device::open_unmounted(ext4_groups::system::USERDATA)", main)
 
-    # The types the free space watch names, in each supported release's platform policy.
-    FREE_WATCH_TYPES_BY_ANDROID = {
+    # The types /data's ext4 files are named with, in each supported release's platform policy.
+    EXT4_FILE_TYPES_BY_ANDROID = {
         "16": {"sysfs", "fs_type", "sysfs_type"},
         "17": {"sysfs", "fs_type", "sysfs_type"},
     }
 
-    def test_nfr9_channeld_waits_on_the_kernels_free_space_watch(self):
-        # The guest asks the host once Android's own writes take a step of the free space the
-        # host last gave it: the daemon writes a level to /sys/fs/ext4/<device>/free_watch and
-        # polls it. Its folder has a type of its own, so the daemon writes no other sysfs file,
+    def test_nfr9_channeld_reaches_only_the_ext4_files_of_sysfs(self):
+        # The boot's step writes the host's numbers to /sys/fs/ext4/<device>/. Its folder has a
+        # type of its own, so the daemon writes no other sysfs file,
         # and no other release labels /sys/fs/ext4 itself (features keeps its longer path).
         here = Path(__file__).parent
         supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
-        self.assertEqual(sorted(self.FREE_WATCH_TYPES_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
+        self.assertEqual(sorted(self.EXT4_FILE_TYPES_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]),
                          "give every supported Android release its types here")
         cil = (here / "sepolicy" / "channeld.cil").read_text()
         for rule in [
@@ -280,22 +236,19 @@ class ImageLayoutTests(unittest.TestCase):
             self.assertIn(rule, cil)
         policy = re.sub(r";[^\n]*", "", cil)
         self.assertFalse(re.search(r"\(allow dsa_channeld sysfs \(file \([^)]*\bwrite\b", policy))
-        self.assertEqual(make_image.genfs_label(cil, "sysfs", "/fs/ext4/sdb5/free_watch"), "dsa_sysfs_ext4")
+        self.assertEqual(make_image.genfs_label(cil, "sysfs", "/fs/ext4/sdb5/use_limit_bytes"), "dsa_sysfs_ext4")
         named = {"sysfs", "fs_type", "sysfs_type"}
-        for android, types in self.FREE_WATCH_TYPES_BY_ANDROID.items():
+        for android, types in self.EXT4_FILE_TYPES_BY_ANDROID.items():
             with self.subTest(android=android):
                 self.assertEqual(named - types, set(), f"Android {android} does not declare them")
         source = (here.parent / "channeld" / "src" / "data_disk.rs").read_text()
-        self.assertIn('pub const FREE_WATCH: &str = "free_watch";', source)
         self.assertIn('pub const SYSFS_EXT4: &str = "/sys/fs/ext4";', source)
         self.assertIn('format!("/sys/dev/block/{major}:{minor}")', source)
-        kernel = (here.parents[3] / "dsa" / "kernel" / "patches" / "ext4-free-watch.patch").read_text()
-        self.assertIn("+EXT4_ATTR_FUNC(free_watch, 0600);", kernel)
 
     def test_nfr9_channeld_hands_data_the_hosts_space(self):
         # The daemon hands the host's numbers to /data's ext4 through the files DSA's kernel adds
         # to /sys/fs/ext4/<device>/: at boot, before Android starts (dsa-channeld --data-space,
-        # in the daemon's domain as the system user), and after each of the host's answers. The
+        # in the daemon's domain as the system user). The
         # files are root's, mode 0600, so it opens them with DAC_OVERRIDE. A reserve file an
         # older build left in /data/vendor/dsa/disk goes once the limit is set; the daemon grows
         # nothing (EXT4_IOC_RESIZE_FS is only the --data-fill helper's, in its own domain and
@@ -304,7 +257,6 @@ class ImageLayoutTests(unittest.TestCase):
         cil = (here / "sepolicy" / "channeld.cil").read_text()
         policy = re.sub(r";[^\n]*", "", cil)
         self.assertRegex(policy, r"\(allow dsa_channeld self \(capability \([^)]*\bdac_override\b")
-        self.assertIn("(allow dsa_channeld labeledfs (filesystem (getattr)))", policy)
         self.assertIn("(allow dsa_channeld dsa_sysfs_ext4 (file (read write open getattr)))", policy)
         self.assertNotIn("0x6610", policy)
         rc = (here / "dsa-channeld.rc").read_text()
@@ -329,8 +281,7 @@ class ImageLayoutTests(unittest.TestCase):
                          for name in ("ext4-host-space.patch", "ext4-on-demand-grow.patch"))
         for name, mode in [("host_volume_bytes", "0600"), ("use_limit_bytes", "0600"),
                            ("grow_below_bytes", "0600"), ("grow_step_bytes", "0600"),
-                           ("used_bytes", "0444"), ("fs_free_bytes", "0444"),
-                           ("uncounted_bytes", "0444")]:
+                           ("used_bytes", "0444"), ("fs_free_bytes", "0444")]:
             with self.subTest(file=name):
                 self.assertIn(f'"{name}"', source)
                 self.assertIn(f"+EXT4_ATTR_FUNC({name}, {mode});", kernel)
@@ -587,8 +538,7 @@ class ImageLayoutTests(unittest.TestCase):
             ("sysfs_loop", "file"),
         ],
         # /data's ext4 folder, named after its block device: the files for the host's space the
-        # daemon reads and writes, and free_watch, which it writes a level to, reads and polls
-        # (data_disk.rs).
+        # boot's step reads and writes (data_disk.rs).
         "/sys/fs/ext4": [
             ("dsa_sysfs_ext4", "dir"),
             ("dsa_sysfs_ext4", "file"),
@@ -757,7 +707,7 @@ class ImageLayoutTests(unittest.TestCase):
         "/data/media/0": ["system_data_root_file", "media_userdir_file", "media_rw_data_file"],
         "/data/vendor/dsa/arm-translation": ["system_data_root_file", "vendor_data_file"],
         "/data/vendor/dsa/gapps": ["system_data_root_file", "vendor_data_file"],
-        # /data's space: the record of the last trim, and the reserve file an older build left.
+        # /data's space: the reserve file an older build left.
         "/data/vendor/dsa/disk": ["system_data_root_file", "vendor_data_file"],
         # The package manager's list, where root elevation finds each named app's uid.
         "/data/system/packages.list": ["system_data_root_file", "system_data_file"],
@@ -7159,6 +7109,75 @@ class ListBottomRoomTests(unittest.TestCase):
         self.assertIn("processor_problems(signed, args.arch,", main)
         self.assertLess(main.index("processor_problems("), main.index("add_img_to_target_files"))
 
+    @staticmethod
+    def erofs_apex(build_info, compressed=False):
+        """The virt APEX as Android 17 publishes it: its payload is an erofs."""
+        apex = io.BytesIO()
+        with zipfile.ZipFile(apex, "w") as outer:
+            outer.writestr("apex_manifest.pb", b"manifest")
+            outer.writestr("apex_build_info.pb", build_info)
+            outer.writestr("apex_payload.img", bytes(1024) + b"\xe2\xe1\xf5\xe0" + bytes(3068))
+        if not compressed:
+            return apex.getvalue()
+        capex = io.BytesIO()
+        with zipfile.ZipFile(capex, "w") as outer:
+            outer.writestr("original_apex", apex.getvalue())
+        return capex.getvalue()
+
+    def test_nfr1_an_apex_with_an_erofs_payload_gets_an_ext4_whose_files_have_the_hosts_pages(self):
+        # Fields 5 (min_sdk_version), 7 (no_hashtree), 10 (payload_fs_type) and 13
+        # (erofs_pcluster_size) of apex_build_info.pb.
+        before = b"\x2a\x0237" + b"\x38\x01" + b"\x52\x05erofs" + b"\x6a\x0532768"
+        after = b"\x2a\x0237" + b"\x38\x01" + b"\x6a\x0532768" + b"\x52\x04ext4"
+        tools = self.fake_apex_tools([])
+        packed_with = []
+
+        def run(*cmd, **kw):
+            tool = Path(str(cmd[0])).name
+            if tool == "deapexer":
+                (Path(cmd[-1]) / "bin").mkdir(parents=True)
+                (Path(cmd[-1]) / "bin/crosvm").write_bytes(b"crosvm")
+                return
+            if tool == "apexer":
+                packed_with.append(Path(cmd[cmd.index("--build_info") + 1]).read_bytes())
+            tools(*cmd, **kw)
+
+        for compressed, name in ((False, "SYSTEM/apex/com.android.virt.apex"),
+                                 (True, "SYSTEM/apex/com.android.virt.capex")):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(make_image, "run", run):
+                apex = self.erofs_apex(before, compressed)
+                edited = make_image.with_ext4_payload(apex, name, Path(tmp) / "otatools", Path(tmp))
+                self.assertEqual(packed_with.pop(), after)
+                # A second look finds nothing left to do, and the image's own check nothing wrong.
+                self.assertEqual(make_image.with_ext4_payload(edited, name, Path(tmp) / "otatools", Path(tmp)), edited)
+                self.assertEqual(packed_with, [])
+                signed = Path(tmp) / "signed.zip"
+                for data, problems in ((edited, 0), (apex, 1)):
+                    with zipfile.ZipFile(signed, "w") as z:
+                        z.writestr(name, data)
+                    self.assertEqual(len(make_image.erofs_payload_problems(signed)), problems)
+                if compressed:
+                    with zipfile.ZipFile(io.BytesIO(edited)) as outer:
+                        edited = outer.read("original_apex")
+                with zipfile.ZipFile(io.BytesIO(edited)) as outer:
+                    # Signing packs the payload again by the build information in the APEX.
+                    self.assertEqual(outer.read("apex_build_info.pb"), after)
+                    self.assertEqual(outer.getinfo("apex_payload.img").compress_type, zipfile.ZIP_STORED)
+                    with zipfile.ZipFile(io.BytesIO(outer.read("apex_payload.img"))) as payload:
+                        self.assertEqual(payload.read("bin/crosvm"), b"crosvm")
+
+    def test_nfr1_only_an_apex_with_an_erofs_payload_is_packed_again(self):
+        ext4 = self.bluetooth_apex(b"app")
+        erofs = self.erofs_apex(b"")
+        with patch.object(make_image, "run") as run:
+            self.assertEqual(make_image.with_ext4_payload(ext4, "a.apex", Path("otatools"), Path(".")), ext4)
+            # Without otatools nothing can pack it.
+            self.assertEqual(make_image.with_ext4_payload(erofs, "a.apex", None, Path(".")), erofs)
+        run.assert_not_called()
+        main = inspect.getsource(make_image.main)
+        self.assertIn("problems += erofs_payload_problems(signed)", main)
+
     def test_fr34_without_otatools_the_permission_apex_is_left_as_it_is(self):
         capex = self.permission_capex(b"controller")
         with patch.object(make_image, "run") as run:
@@ -9953,6 +9972,30 @@ class DefaultArmTranslationTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("takes no ARM translation package", result.stderr)
             self.assertFalse(any(Path(tmp).glob("17.*")), "nothing is made for the arm64 image")
+
+    def test_fr5_an_image_without_the_patched_framework_is_made_only_when_asked_for(self):
+        # An image made without --framework once booted with the published one, and the clicks in
+        # its windows landed beside the pointer.
+        script = Path(__file__).with_name("make-image.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            keys, inputs, out = (Path(tmp) / name for name in ("keys", "inputs", "out"))
+
+            def make(*args):
+                return subprocess.run(
+                    [sys.executable, str(script), "--major", "17", "--arch", "x86_64", "--keys", str(keys),
+                     "--inputs", str(inputs), "--out", str(out), *args], capture_output=True, text=True)
+
+            result = make()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("--framework is required", result.stderr)
+            self.assertFalse(out.exists(), "nothing is made without the framework")
+            result = make("--framework", tmp, "--published-framework")
+            self.assertIn("exclude each other", result.stderr)
+            self.assertFalse(out.exists())
+            # Asked for, it goes on, here as far as the build's files, which are not there.
+            result = make("--published-framework")
+            self.assertNotIn("--framework is required", result.stderr)
+            self.assertIn("FileNotFoundError", result.stderr)
 
     def test_fr25_an_image_takes_only_the_translator_this_checkout_s_lock_and_patches_make(self):
         # The image test once booted the newest release's translator, built before a fix to the

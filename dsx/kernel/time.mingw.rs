@@ -41,7 +41,7 @@ impl Drop for Owned {
 }
 
 /// What the kernel's timer thread sleeps on until the first time a processor asked for, or
-/// until a processor asks for another.
+/// until a processor asks for one before it.
 pub(super) struct Alarm {
     /// Set when a processor asked for another time, or the kernel is gone. It resets when a
     /// wait takes it, and a set made while nobody waits stays set for the next wait, so no ask
@@ -66,7 +66,7 @@ impl Alarm {
         })
     }
 
-    /// Wakes the timer thread: a processor asked for another time, or the kernel is gone.
+    /// Wakes the timer thread: a processor asked for an earlier time, or the kernel is gone.
     pub(super) fn ring(&self) {
         // SAFETY: this value's own event.
         unsafe { SetEvent(self.asked.0) };

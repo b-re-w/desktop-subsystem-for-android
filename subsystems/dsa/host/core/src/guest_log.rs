@@ -16,7 +16,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::mpsc::{self, Receiver, Sender, TrySendError};
-use std::time::Duration;
 
 use dsa_protocol::control::{self, envelope::Body};
 use dsa_protocol::host_api::types as wire;
@@ -976,23 +975,16 @@ pub fn check_archive_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// How long one wait on the log port lasts before it looks whether it should stop.
-const PORT_POLL: Duration = Duration::from_millis(200);
-
-/// Serves one authenticated connection on the log port until it ends, `stop` says so, or the
-/// guest breaks the rules: then only this connection is closed, and the error says why. Every
-/// message that checks out goes to `deliver`.
+/// Serves one authenticated connection on the log port until it ends or the guest breaks the
+/// rules: then only this connection is closed, and the error says why. Every message that
+/// checks out goes to `deliver`. It sleeps while the guest sends nothing; whoever wants it to
+/// stop closes the connection ([`Connection::closer`]).
 pub fn serve_log_connection(
     connection: &mut dyn Connection,
-    stop: &dyn Fn() -> bool,
     deliver: &mut dyn FnMut(LogPortMessage),
 ) -> Result<(), String> {
     loop {
-        if stop() {
-            connection.close();
-            return Ok(());
-        }
-        match connection.recv(Some(PORT_POLL)) {
+        match connection.recv(None) {
             Ok(frame) => match read_log_frame(&frame) {
                 Ok(message) => deliver(message),
                 Err(why) => {

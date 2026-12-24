@@ -220,7 +220,7 @@ fn report(what: &str) {
 
 fn fail(what: &str) -> ! {
     report(what);
-    std::process::exit(FAILED)
+    crate::crash::leave(FAILED)
 }
 
 /// The whole life of a guest process's host process: placing itself, as the host started it with
@@ -455,7 +455,13 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
     // The copy's C library starts again, and hears the same.
     let (name, value) = NO_SEQUENCES;
     let setting = format!("{name}={value}");
-    let environment = [setting.as_bytes()];
+    // Its kernel's process says to the copy whether somebody watches.
+    let watched = crate::crash::host::for_copy();
+    let environment: Vec<&[u8]> = [Some(setting.as_str()), watched.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(str::as_bytes)
+        .collect();
     let (first, rsp) = first_stack(stack_at + STACK, &arguments, &environment, &auxv);
 
     // The second plan, at the bottom of the copy's stack: everything outside the host's pages
@@ -705,6 +711,10 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
     put(2, own_from + hands::REPORT)?;
     REPORT.store((own_from + hands::REPORT) as i32, Ordering::Relaxed);
     std::panic::set_hook(Box::new(|panic| report(&panic.to_string())));
+    let bell = own_from - hands::BELL_BELOW;
+    put(GIVEN_BELL, bell)?;
+    crate::crash::host::rings(bell as i32);
+    crate::crash::follow_kernel();
 
     // SAFETY: the program's headers are in its first page, where it placed itself.
     let headers = unsafe { std::slice::from_raw_parts(host_at as *const u8, PAGE as usize) };
@@ -744,7 +754,6 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
     if refuses < 0 {
         return Err(Error::last_os_error().into());
     }
-    let bell = own_from - hands::BELL_BELOW;
     for (from, to) in [
         (LEADER[1], own_from + hands::LEADER_ANSWERS),
         (LEADER[2], own_from + hands::LEADER_SOCKET),
@@ -754,7 +763,6 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
         (MAPPER[2], own_from + hands::MAPPER_SOCKET),
         (POOL, own_from + hands::POOL),
         (EMPTY, own_from + hands::EMPTY),
-        (GIVEN_BELL, bell),
     ] {
         put(from, to)?;
     }
@@ -773,6 +781,7 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
         host: host_at..host_at + layout.clock,
         descriptors: table_at as *const u8,
         rights_from_outside,
+        bell: crate::crash::host::bell(),
     })?;
     // Without it the host takes no filter from a guest thread.
     // SAFETY: plain values.

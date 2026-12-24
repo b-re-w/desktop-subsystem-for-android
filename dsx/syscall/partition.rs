@@ -361,16 +361,27 @@ impl<H: Hypervisor> Compartment<H> {
                 return Ok(held);
             }
             drop(held);
-            let _waking = self.waking.lock().unwrap_or_else(|held| held.into_inner());
-            if self.rests() {
-                // Changes may come and be folded again as long as this takes. From the tables'
-                // unfolding until the partition stands they may not: it would go on with the
-                // memory the tables were in before.
-                let made = Partition::new(self.trap)?;
-                let _ways = self.ways();
-                *(self.partition.write()).unwrap_or_else(|held| held.into_inner()) = Some(made);
-            }
+            self.stand()?;
         }
+    }
+
+    /// Makes the partition again if the compartment rests. A function of its own: a partition
+    /// takes KiB of the stack while it is made, and every thread comes by
+    /// [`Compartment::standing`] each time its code runs, which would keep those KiB in its stack
+    /// for as long as it lives.
+    #[cold]
+    #[inline(never)]
+    fn stand(&self) -> Result<(), Error> {
+        let _waking = self.waking.lock().unwrap_or_else(|held| held.into_inner());
+        if self.rests() {
+            // Changes may come and be folded again as long as this takes. From the tables'
+            // unfolding until the partition stands they may not: it would go on with the
+            // memory the tables were in before.
+            let made = Partition::new(self.trap)?;
+            let _ways = self.ways();
+            *(self.partition.write()).unwrap_or_else(|held| held.into_inner()) = Some(made);
+        }
+        Ok(())
     }
 
     /// The page tables, unfolded if the compartment rested since they were last used. No
@@ -611,6 +622,8 @@ impl<H: Hypervisor> Compartment<H> {
             compartment: self,
             seat: self.seats.seat()?,
             affinity: PhantomData,
+            #[cfg(feature = "counts")]
+            left_for_host: std::cell::Cell::default(),
         })
     }
 
@@ -669,9 +682,18 @@ pub struct Thread<'a, H: Hypervisor> {
     /// Where the thread stands: on a processor, or beside them all with its registers kept.
     seat: Arc<Seat<H::Saved>>,
     affinity: PhantomData<H::Affinity>,
+    #[cfg(feature = "counts")]
+    left_for_host: std::cell::Cell<u64>,
 }
 
 impl<H: Hypervisor> Thread<'_, H> {
+    /// How often the code left the compartment since this was asked before, for something that is
+    /// answered here and that [`Thread::run`] does not tell.
+    #[cfg(feature = "counts")]
+    pub fn left_for_host(&self) -> u64 {
+        self.left_for_host.take()
+    }
+
     pub fn place(&self) -> usize {
         self.seat.place()
     }
@@ -746,7 +768,10 @@ impl<H: Hypervisor> Thread<'_, H> {
             if self.seat.take_stop() {
                 return hypervisor.stopped(held.index);
             }
-            match hypervisor.run(held.index)? {
+            let ran = hypervisor.run(held.index)?;
+            #[cfg(feature = "counts")]
+            self.left_for_host.set(self.left_for_host.get() + 1);
+            match ran {
                 Ran::Again => continue,
                 Ran::Memory { at, unless } => {
                     match self.compartment.attach_late(held.partition(), at)? {
@@ -770,6 +795,8 @@ impl<H: Hypervisor> Thread<'_, H> {
         // An entry that is there refused the code. The tables may allow more by now than the
         // processor remembers, and an exception that leaves the compartment does not have it
         // look again.
+        #[cfg(feature = "counts")]
+        self.left_for_host.set(self.left_for_host.get() - 1);
         let outdated = H::outdated(&left);
         held.processor().outdated.store(outdated, Ordering::Relaxed);
         Ok(left)

@@ -3,45 +3,17 @@
 //! The service runs as root outside the user's graphical session and cannot ask the desktop
 //! about its monitors. The window manager, which runs in that session, hears each output's
 //! current mode from the Wayland compositor, and records the fastest one's rate in the user's
-//! `tmp` folder whenever it changes ([`RefreshRecorder`]). The service reads it every few
-//! seconds while the user's Android runs ([`read_record`]) and hands it to the session, which
-//! with the power saver profile sets the rate the guest's display refreshes at. Without a
-//! record the guest keeps the rate it boots with.
+//! `tmp` folder whenever it changes ([`RefreshRecorder`]). The kernel tells the service of each
+//! new record, and the session, which with the power saver profile sets the rate the guest's
+//! display refreshes at, takes it. Without a record the guest keeps the rate it boots with.
 //!
 //! An X11 session without Wayland has no Wayland outputs to hear. There the user's device
 //! lender (`dsa-devices`), which runs in every session, reads the current mode of each output
 //! the X screen shows through RandR and records the fastest the same way ([`follow_x11`]).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use dsa_host_core::guest_refresh;
-
-/// The record's name in the user's `tmp` folder.
-const RECORD_NAME: &str = "monitor-refresh.txt";
-
-/// More than any real record.
-const MAX_RECORD_BYTES: usize = 64;
-
-/// Where the record is, in the user's `tmp` folder `tmp`.
-pub fn record_path(tmp: &Path) -> PathBuf {
-    tmp.join(RECORD_NAME)
-}
-
-/// The rate recorded in `tmp`, in hertz, when there is a record with a rate in it.
-pub fn read_record(tmp: &Path) -> Option<u32> {
-    let bytes = std::fs::read(record_path(tmp)).ok()?;
-    let text = std::str::from_utf8(bytes.get(..MAX_RECORD_BYTES.min(bytes.len()))?).ok()?;
-    guest_refresh::parse_record(text)
-}
-
-/// Writes the record whole, so the service never reads half of one.
-pub fn write_record(tmp: &Path, hz: u32) -> std::io::Result<()> {
-    dsa_host_core::file_write::replace_in_new_folder(
-        &record_path(tmp),
-        guest_refresh::record_text(hz).as_bytes(),
-        "txt.new",
-    )
-}
 
 /// A Wayland output mode's refresh rate, which `wl_output` gives in millihertz, in whole
 /// hertz: 59940 is 60. Zero or less is a rate the compositor does not know.
@@ -53,33 +25,21 @@ pub fn hz_from_millihertz(refresh: i32) -> u32 {
 }
 
 /// Keeps the record up to date from the window manager's outputs.
-pub struct RefreshRecorder {
-    tmp: Option<PathBuf>,
-    last: Option<u32>,
-}
+pub struct RefreshRecorder(guest_refresh::Recorder);
 
 impl RefreshRecorder {
     /// Records in `tmp`, the user's `tmp` folder; with none, records nothing.
     pub fn new(tmp: Option<PathBuf>) -> RefreshRecorder {
-        RefreshRecorder { tmp, last: None }
+        RefreshRecorder(guest_refresh::Recorder::new(tmp))
     }
 
     /// Records the fastest of `rates_mhz`, each output's current rate in millihertz, if it
     /// changed. Outputs whose rate is unknown leave the last record. A failure is returned
     /// once, not on every call.
     pub fn record(&mut self, rates_mhz: impl IntoIterator<Item = i32>) -> Result<(), String> {
-        let Some(hz) = guest_refresh::fastest(rates_mhz.into_iter().map(hz_from_millihertz)) else {
-            return Ok(());
-        };
-        if self.last == Some(hz) {
-            return Ok(());
-        }
-        self.last = Some(hz);
-        match &self.tmp {
-            Some(tmp) => write_record(tmp, hz)
-                .map_err(|e| format!("recording the monitors' refresh rate: {e}")),
-            None => Ok(()),
-        }
+        self.0.record(guest_refresh::fastest(
+            rates_mhz.into_iter().map(hz_from_millihertz),
+        ))
     }
 }
 
@@ -144,22 +104,15 @@ pub fn in_x11_only_session() -> bool {
     )
 }
 
-/// How often [`follow_x11`] looks for RandR's change events.
-#[cfg(target_os = "linux")]
-const X11_EVENT_POLL: std::time::Duration = std::time::Duration::from_millis(500);
-
 /// Records the fastest active X11 output's current refresh rate in the user's `tmp` folder,
 /// the record the window manager keeps in a Wayland session, until `stop` is set or the X
 /// server goes away. It reads the outputs again when RandR says the screen, a CRTC or an
-/// output changed, and every [`guest_refresh::MONITOR_POLL`] in case a change goes unsaid.
-/// Run it on a thread of its own, in an X11 session only ([`in_x11_only_session`]).
+/// output changed, and sleeps in between. Run it on a thread of its own, in an X11 session
+/// only ([`in_x11_only_session`]).
 #[cfg(target_os = "linux")]
-pub fn follow_x11(
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    log: &dyn Fn(&str),
-) -> Result<(), String> {
-    use std::sync::atomic::Ordering;
-    use std::time::Instant;
+pub fn follow_x11(stop: &dsa_transport::Stop, log: &dyn Fn(&str)) -> Result<(), String> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::UnixStream;
 
     use x11rb::connection::Connection;
     use x11rb::protocol::randr::{self, ConnectionExt as _};
@@ -181,14 +134,16 @@ pub fn follow_x11(
     let changes = randr::NotifyMask::SCREEN_CHANGE
         | randr::NotifyMask::CRTC_CHANGE
         | randr::NotifyMask::OUTPUT_CHANGE;
-    if let Err(error) = connection.randr_select_input(root, changes) {
-        log(&format!(
-            "display: RandR does not say when the outputs change, so they are read every {} s: \
-             {error}",
-            guest_refresh::MONITOR_POLL.as_secs()
-        ));
-    }
-    let _ = connection.flush();
+    connection
+        .randr_select_input(root, changes)
+        .map_err(|e| e.to_string())
+        .and_then(|cookie| cookie.check().map_err(|e| e.to_string()))
+        .map_err(|e| format!("RandR does not say when the outputs change: {e}"))?;
+    // A stop writes to the one end, which wakes the wait on the other.
+    let (woken, wake) = UnixStream::pair().map_err(|e| e.to_string())?;
+    let _stopping = stop.close_on_stop(dsa_transport::Closer::new(move || {
+        let _ = std::io::Write::write(&mut &wake, &[1]);
+    }));
 
     let read = || -> Result<Vec<i32>, String> {
         let resources = connection
@@ -229,22 +184,40 @@ pub fn follow_x11(
         dsa_host_unix::paths::current_user_tmp(dsa_host_unix::paths::Layout::Linux).ok(),
     );
     let mut changed = true;
-    let mut read_at = Instant::now();
-    while !stop.load(Ordering::Relaxed) {
-        if changed || read_at.elapsed() >= guest_refresh::MONITOR_POLL {
+    while !stop.is_stopped() {
+        if changed {
             let rates = read().map_err(|e| format!("reading the X display's outputs: {e}"))?;
             if let Err(why) = recorder.record(rates) {
                 log(&why);
             }
             changed = false;
-            read_at = Instant::now();
         }
-        std::thread::sleep(X11_EVENT_POLL);
+        // The replies above may have brought events with them: those are taken first, and only
+        // with none left does it sleep until the X server or the stop sends something.
         while let Some(_event) = connection
             .poll_for_event()
             .map_err(|e| format!("the X display went away: {e}"))?
         {
             changed = true;
+        }
+        if changed {
+            continue;
+        }
+        let entry = |fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let mut waits = [
+            entry(connection.stream().as_raw_fd()),
+            entry(woken.as_raw_fd()),
+        ];
+        // SAFETY: two entries of this frame's own, for descriptors that stay open.
+        if unsafe { libc::poll(waits.as_mut_ptr(), 2, -1) } < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::Interrupted {
+                return Err(format!("waiting for the X display: {error}"));
+            }
         }
     }
     Ok(())
@@ -253,6 +226,7 @@ pub fn follow_x11(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dsa_host_core::guest_refresh::read_record;
 
     fn empty_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("dsa-refresh-{name}-{}", std::process::id()));

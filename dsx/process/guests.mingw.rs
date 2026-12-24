@@ -4,6 +4,7 @@
 
 use super::{Begins, Guests, Host};
 use crate::kernel::{Ends, Guest};
+use dsx_memory::file::Held;
 use dsx_memory::Pool;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -42,6 +43,14 @@ impl Host for ThisHost {
 
     fn file_at(pool: &Pool, at: u64) -> Option<(u32, u64)> {
         pool.file_at(at)
+    }
+
+    const TELLS_HELD: bool = true;
+
+    fn held(pool: &Pool) -> Vec<Held> {
+        let mut held = pool.held_files();
+        held.extend(pool.held_pieces());
+        held
     }
 
     fn pieces(pool: &Pool) -> Vec<u64> {

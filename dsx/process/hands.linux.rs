@@ -21,7 +21,7 @@ use dsx_memory::calls::{move_whole_or_by_page, protection, within_file, NO_ACCES
 use dsx_memory::outside::Outside;
 use dsx_memory::{Access, Calls, Looked, Peer, Pool, Shows};
 use dsx_syscall::channel::Socket;
-use dsx_syscall::pass::{Filters, LENT};
+use dsx_syscall::pass::{Filters, CHANNEL_LEN, LENT};
 use dsx_syscall::trap::CODE_AT;
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -670,15 +670,15 @@ impl Leader {
             memory,
             None,
         ))?;
-        let page = |at, protection, from| {
+        let part = |at, len, protection, from| {
             let file = Some((self.own_from + CHANNELS, channel + from));
-            show(at, PAGE, protection, libc::MAP_SHARED, file)
+            show(at, len, protection, libc::MAP_SHARED, file)
         };
-        map(page(at + THREAD_CHANNEL, BOTH, 0))?;
+        map(part(at + THREAD_CHANNEL, CHANNEL_LEN, BOTH, 0))?;
         if let Some(code) = CODE_AT {
             // The same page of the file twice: to run, and to write.
-            map(page(stacks + code, RUN, PAGE))?;
-            map(page(stacks + code + PAGE, BOTH, PAGE))?;
+            map(part(stacks + code, PAGE, RUN, CHANNEL_LEN))?;
+            map(part(stacks + code + PAGE, PAGE, BOTH, CHANNEL_LEN))?;
         }
         let flags = libc::CLONE_VM
             | libc::CLONE_FS

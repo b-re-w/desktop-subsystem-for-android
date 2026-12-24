@@ -13,6 +13,22 @@ pub struct Memory {
     pub write: bool,
 }
 
+/// What an address space asks the host itself for, beside its compartment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// A piece of the pool is mapped in the process, or taken out of it.
+    Give,
+    Take,
+    /// Pages of the pool that are detached leave what the host holds for the process.
+    LetGo,
+    /// Pages of the process's own are made, or dropped.
+    Make,
+    Drop,
+    /// A view of a file is made, or goes.
+    View,
+    Unview,
+}
+
 /// What a compartment does for an address space.
 pub trait Attach {
     /// What a call fails with. A view of a file that the host refuses becomes one too.
@@ -43,4 +59,10 @@ pub trait Attach {
 
     /// `memory`, which nothing is attached from any more, is about to go.
     fn release(&self, memory: Memory) -> Result<(), Self::Error>;
+
+    /// Does `work`, which asks the host for `step` and the compartment for nothing. Here for who
+    /// wants to know how long each takes.
+    fn host<T>(&self, _step: Step, work: impl FnOnce() -> T) -> T {
+        work()
+    }
 }

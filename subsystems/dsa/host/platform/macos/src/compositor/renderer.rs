@@ -17,6 +17,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
+use dsa_host_core::renderer::GuestHolder;
 use dsx_gfx_sys::EntryPoints;
 
 pub use dsx_window::wm::frame_sink::FrameSink;
@@ -265,6 +266,11 @@ impl Renderer {
     pub fn on_device_state(&self, changed: Box<dyn Fn() + Send + Sync>) -> bool {
         self.entry.on_device_state(changed);
         true
+    }
+
+    /// The guest's processes that have something in the renderer.
+    pub fn guest_holders(&self) -> Vec<GuestHolder> {
+        self.entry.guest_holders()
     }
 
     /// Makes every Vulkan device's queue and fence calls fail as a GPU reset does, so a test

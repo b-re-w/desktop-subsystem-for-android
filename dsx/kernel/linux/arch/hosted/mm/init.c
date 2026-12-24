@@ -44,9 +44,12 @@ DECLARE_VM_GET_PAGE_PROT
  * memory on them. This kernel is told of all the memory the host's computer has and uses little
  * of it, so on a computer of 32 GiB they were 50 MiB that nobody else could have. They are as
  * long as on a computer of 2 GiB here, by the kernel's own rule (a bucket for each 2^scale
- * bytes). A size that the command line names, or that the caller asks for, is kept.
+ * bytes), and none is longer than 512 KiB. That is 65536 buckets each for names and for files, of
+ * which Android at rest has about 36000 and 25000, so most are found with one look as in a longer
+ * table. A size that the command line names, or that the caller asks for, is kept.
  */
 #define TABLES_FOR	SZ_2G
+#define LONGEST_TABLE	SZ_512K
 
 unsigned long hosted_tables_size __initdata;
 
@@ -65,7 +68,7 @@ void *__init __wrap_alloc_large_system_hash(const char *name, unsigned long buck
 	void *table;
 
 	if (!entries && hosted_host->memory_size > TABLES_FOR)
-		entries = max(TABLES_FOR >> scale, PAGE_SIZE / bucket);
+		entries = clamp(TABLES_FOR >> scale, PAGE_SIZE / bucket, LONGEST_TABLE / bucket);
 	table = __real_alloc_large_system_hash(name, bucket, entries, scale, flags,
 					       shift ?: &made_shift, mask, low, high);
 	hosted_tables_size += bucket << (shift ? *shift : made_shift);

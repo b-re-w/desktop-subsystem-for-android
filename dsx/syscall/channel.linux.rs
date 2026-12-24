@@ -16,13 +16,14 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const LEN: usize = 4096;
+const LEN: usize = crate::pass::CHANNEL_LEN as usize;
+const PAGE: usize = 4096;
 /// Whether a mapping of a channel's file may hold code, which only a guest process on an ARM64 host
 /// has there ([`crate::trap::CODE_AT`]).
 const RUNS: bool = cfg!(target_arch = "aarch64");
-/// How much of a file a channel has: the page both sides use, and on an ARM64 host one more that only
+/// How much of a file a channel has: what both sides use, and on an ARM64 host one more page that only
 /// the guest process maps. Neither takes memory before it is touched.
-const ROOM: u64 = if RUNS { 2 } else { 1 } * LEN as u64;
+const ROOM: u64 = (LEN + if RUNS { PAGE } else { 0 }) as u64;
 /// How many channels a file has room for: more than a process has threads. It is a length and no more.
 const CHANNELS_MOST: u64 = 1 << 16;
 
@@ -142,6 +143,83 @@ fn view(file: libc::c_int, at: u64) -> Result<*mut Slot> {
         return Err(Error::last_os_error());
     }
     Ok(view.cast())
+}
+
+/// Asks the host's kernel what `call` writes into `answer`, by a call that a guest thread's filter lets
+/// the host's code make.
+///
+/// # Safety
+///
+/// `call` writes no more than an `answer` when its first argument is `of`.
+unsafe fn asked<T>(call: libc::c_long, of: u64, answer: &mut T) {
+    let at = std::ptr::from_mut(answer) as u64;
+    // SAFETY: the caller's contract.
+    unsafe { crate::own_call::own(call, [of, at, 0, 0, 0, 0]) };
+}
+
+/// The host's clock, which both processes of a channel read alike, in nanoseconds.
+#[cfg(feature = "counts")]
+pub(crate) fn now() -> u64 {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the call writes one time.
+    unsafe {
+        asked(
+            libc::SYS_clock_gettime,
+            libc::CLOCK_MONOTONIC as u64,
+            &mut now,
+        )
+    };
+    now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
+}
+
+/// The host's number of the calling thread.
+#[cfg(feature = "counts")]
+pub(crate) fn thread() -> u64 {
+    // SAFETY: a plain question.
+    unsafe { crate::own_call::own(libc::SYS_gettid, [0; 6]) }
+}
+
+/// The host's processor that the calling thread is on. It is asked with a call and not from the
+/// C library's memory of the thread, which a guest's thread does not have.
+#[cfg(feature = "counts")]
+pub(crate) fn processor() -> usize {
+    let mut processor: libc::c_uint = 0;
+    let at = std::ptr::from_mut(&mut processor) as u64;
+    // SAFETY: the call writes one number, and nothing where it is given no place.
+    unsafe { crate::own_call::own(libc::SYS_getcpu, [at, 0, 0, 0, 0, 0]) };
+    processor as usize
+}
+
+/// The nanoseconds the calling thread has run until now, to the moment. It is asked with a call that
+/// needs nothing of the C library's.
+pub(crate) fn used() -> u64 {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the call writes one time.
+    unsafe {
+        asked(
+            libc::SYS_clock_gettime,
+            libc::CLOCK_THREAD_CPUTIME_ID as u64,
+            &mut now,
+        )
+    };
+    now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
+}
+
+/// [`used`], as the host shares it out between the thread's own code and the host's kernel. The host
+/// brings this up to date when the thread stops running, at its ticks, and when [`used`] is asked.
+pub(crate) fn parts() -> [u64; 2] {
+    // SAFETY: a zeroed rusage is valid.
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: the call writes one rusage.
+    unsafe { asked(libc::SYS_getrusage, libc::RUSAGE_THREAD as u64, &mut usage) };
+    [usage.ru_utime, usage.ru_stime]
+        .map(|time| time.tv_sec as u64 * 1_000_000_000 + time.tv_usec as u64 * 1_000)
 }
 
 pub(crate) struct Shared {

@@ -207,6 +207,9 @@ struct Manner {
     kicked: AtomicU64,
     /// What to call when a process asked or stands.
     on_asked: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// The extended state of every thread, and how much longer than it is a thread says it is.
+    state: Mutex<Vec<u8>>,
+    longer: AtomicU64,
 }
 
 /// A host whose processes are only their answers: each applies its queue, or acts as [`Manner`]
@@ -265,7 +268,8 @@ impl<const OUTSIDE: bool> Host for Fake<OUTSIDE> {
         *self.0.channel.lock().unwrap() = Some(channel.clone());
         *self.0.pool.lock().unwrap() = Some(pool.clone());
         let manner = self.0.clone();
-        // The thread says it starts, and then that it did whatever it is told.
+        // The thread says it starts, gives and takes its extended state, and says that it did
+        // whatever else it is told.
         std::thread::spawn(move || {
             if manner.late.load(Ordering::SeqCst) {
                 manner.answers.pass();
@@ -286,6 +290,20 @@ impl<const OUTSIDE: bool> Host for Fake<OUTSIDE> {
                     Reply::End => return,
                     _ if called => return,
                     _ if OUTSIDE => Request::Syscall(CALL),
+                    Reply::WantState => {
+                        let state = manner.state.lock().unwrap();
+                        assert!(theirs.leave_state(&state));
+                        let len = state.len() as u64 + manner.longer.load(Ordering::SeqCst);
+                        Request::Extended {
+                            at: 0,
+                            len,
+                            features: 3,
+                        }
+                    }
+                    Reply::SetState { len } => {
+                        *manner.state.lock().unwrap() = theirs.state_left(len).unwrap();
+                        Request::ExtendedSet { taken: true }
+                    }
                     _ => Request::Renewed,
                 };
                 called = OUTSIDE;
@@ -306,6 +324,11 @@ impl<const OUTSIDE: bool> Host for Fake<OUTSIDE> {
 impl Process for FakeProcess {
     fn channel(&self) -> Arc<Channel> {
         self.channel.clone()
+    }
+
+    #[cfg(feature = "settle-dump")]
+    fn channels(&self) -> Vec<Arc<Channel>> {
+        vec![self.channel.clone()]
     }
 
     fn thread(&self) -> std::io::Result<Arc<Channel>> {
@@ -517,6 +540,41 @@ fn fr44_a_page_freed_while_its_process_closes_is_handed_out_again_only_once_it_c
         Owner::New,
         "the page does not read as zeros any more for whoever got it"
     );
+}
+
+/// A page that a driver of the host's may hold is free only once its process let go of it, and
+/// whoever wants a claim on it meanwhile does not wait for that process.
+#[cfg(target_os = "linux")]
+#[test]
+fn nfr5_a_held_page_waits_for_its_process_without_a_claim() {
+    const FREED: u64 = 16 * PAGE;
+    let manner = Arc::new(Manner::default());
+    let (guests, made) = guest(&manner, &[FREED]);
+    let space = made[0].0;
+    // At a second address it is in the kernel's memory too, where the driver may hold it.
+    guests.map(space, AT + PAGE, 1, FREED, Access::READ_WRITE);
+    guests.device_holds(space, FREED, 1);
+    manner.silent.store(1, Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        let guests = &guests;
+        let (tell, told) = mpsc::channel();
+        scope.spawn(move || {
+            guests.drop_pages(FREED, 1);
+            let _ = tell.send(());
+        });
+        manner.asked.pass();
+        let (claimed, claims) = mpsc::channel();
+        scope.spawn(move || {
+            guests.bring(FREED, None);
+            let _ = claimed.send(());
+        });
+        let went = claims.recv_timeout(SOON);
+        let early = told.try_recv().is_ok();
+        manner.answers.open();
+        went.expect("a claim on the page waited for a process that does not answer");
+        assert!(!early, "the page was free while its process still had it");
+    });
+    assert_eq!(guests.owners().unwrap().of(FREED), Owner::Kernel);
 }
 
 #[test]
@@ -919,5 +977,38 @@ fn nfr5_a_new_thread_waits_until_enough_old_ones_have_left() {
     heard();
     assert_eq!((guests.woken(&mut tasks), tasks[0]), (1, TASK));
     assert_eq!(waits(), Waited::Asked);
+    assert_eq!(manner.ended.load(Ordering::SeqCst), 0);
+}
+
+/// A signal's frame needs the thread's extended state twice, going in and coming back. A process
+/// that was given a piece of the kernel's memory for it would have to apply that change, which the
+/// thread here answers wrongly, and would see what else the piece holds.
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn nfr4_a_threads_extended_state_changes_nothing_of_its_processs_memory() {
+    const AREA: u64 = 32 * PAGE;
+    const ROOM: u64 = 4 * PAGE;
+    let manner = Arc::new(Manner::default());
+    let state: Vec<u8> = (0..1099u32).map(|at| at as u8).collect();
+    *manner.state.lock().unwrap() = state.clone();
+    let (guests, made) = guest(&manner, &[16 * PAGE]);
+    let (_, thread) = made[0];
+
+    let told = guests.extended(thread, AREA, ROOM);
+    assert_eq!(told, Some((state.len() as u64, 3)));
+    let there = guests.set_extended(thread, AREA + 9, 900);
+    assert!(there);
+    assert_eq!(*manner.state.lock().unwrap(), state[9..909]);
+
+    assert_eq!(guests.extended(thread, AREA, 899), None, "no room for it");
+    assert!(!guests.set_extended(thread, AREA, ROOM), "longer than any");
+    manner.longer.store(ROOM, Ordering::SeqCst);
+    assert_eq!(
+        guests.extended(thread, AREA, ROOM),
+        None,
+        "it says too much"
+    );
+    manner.longer.store(u64::MAX - 900, Ordering::SeqCst);
+    assert_eq!(guests.extended(thread, AREA, u64::MAX), None);
     assert_eq!(manner.ended.load(Ordering::SeqCst), 0);
 }

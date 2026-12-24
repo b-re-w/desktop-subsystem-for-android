@@ -62,10 +62,8 @@ pub(crate) struct Beside {
 impl Beside {
     /// Begins `service` for the programs of `container`, with the rights of whom they run as.
     /// Each program that opens the pipe is answered on a thread of its own with `stack` bytes
-    /// of stack.
-    ///
-    /// Two kernels of one user may run in one container: each serves the same pipe, and any of
-    /// them answers for both, as the rights are the same user's.
+    /// of stack. Two processes of one user may begin the same service for one container: each serves
+    /// the same pipe, and any of them answers for both.
     pub(crate) fn start(
         container: &Container,
         service: &'static str,

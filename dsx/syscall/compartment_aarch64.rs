@@ -280,6 +280,13 @@ pub struct Thread<'a> {
 }
 
 impl Thread<'_> {
+    /// How often the code left the compartment since this was asked before, for something that is
+    /// answered here and that [`Thread::run`] does not tell.
+    #[cfg(feature = "counts")]
+    pub fn left_for_host(&self) -> u64 {
+        self.host.left_for_host()
+    }
+
     /// The host's part of the thread, for this package's own tests of a hypervisor.
     #[cfg(test)]
     pub(crate) fn host(&self) -> &HostThread<'_> {

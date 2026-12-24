@@ -260,19 +260,13 @@
     <value>Android 未运行，因此不占用此电脑的内存。</value>
   </data>
   <data name="Memory_Split" xml:space="preserve">
-    <value>专用 {0} + 共享 {1}（只计一次）</value>
+    <value>专用 {0} + 共享 {1}</value>
   </data>
   <data name="Memory_SplitUnknown" xml:space="preserve">
     <value>专用 {0}。无法统计进程共享的内存。</value>
   </data>
   <data name="Memory_Meaning" xml:space="preserve">
-    <value>专用是每个进程单独拥有的内存，也就是任务管理器显示的数值。共享是多个进程一起使用的内存，只计一次；任务管理器会略去它。</value>
-  </data>
-  <data name="MemoryFilesCard.Header" xml:space="preserve">
-    <value>未计入的文件</value>
-  </data>
-  <data name="MemoryFilesCard.Description" xml:space="preserve">
-    <value>这台计算机缓存中的部分 Android 文件。需要空间时计算机会丢弃它们，因此不计入总数。</value>
+    <value>专用是每个进程单独拥有的内存，也就是任务管理器显示的数值。共享是多个进程一起使用的内存；任务管理器会略去它。</value>
   </data>
   <data name="MemoryPart_apps" xml:space="preserve">
     <value>应用</value>

@@ -3,8 +3,8 @@
 //! line for each thread filled the kernel's log before the guest had started. A build that ships
 //! reads no clock for it and says nothing.
 
-use dsx_memory::{Access, Attach, Memory};
-use dsx_syscall::{Compartment, Request};
+use dsx_memory::{Access, Attach, Memory, Step};
+use dsx_syscall::{Channel, Compartment, Request, Thread};
 use std::cell::RefCell;
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -54,39 +54,146 @@ pub struct Applying {
     detached: Count,
     settled: Count,
     released: Count,
+    /// What the host itself was asked for, by [`Step`].
+    host: [Count; STEPS],
 }
 
-impl Applying {
-    /// A pass asked for the lock at `from` and had it at `to`.
-    pub fn waited(&mut self, from: Option<Instant>, to: Option<Instant>) {
-        self.waited.0 += 1;
-        self.waited.1 += from.zip(to).map_or(Duration::ZERO, |(from, to)| to - from);
-    }
+/// The compartment's calls that are counted, and the kinds of [`Step`] after them.
+const CALLS: usize = 4;
+const STEPS: usize = 7;
 
-    /// A pass that began at `from` applied `changes` changes through `to`.
-    pub fn applied(&mut self, from: Option<Instant>, changes: u64, to: Timed<'_>) {
+impl Applying {
+    /// A pass asked for the lock at `asked`, had it at `from`, and applied `changes` changes
+    /// through `to`. What it was made of is returned, for the thread that made it.
+    pub fn applied(
+        &mut self,
+        asked: Option<Instant>,
+        from: Option<Instant>,
+        changes: u64,
+        to: Timed<'_>,
+    ) -> Passed {
+        let locked = asked
+            .zip(from)
+            .map_or(Duration::ZERO, |(asked, from)| from - asked);
+        self.waited.join(Count(1, locked));
         if changes == 0 {
-            return;
+            return Passed::default();
         }
-        self.passes.add(from);
+        let took = since(from);
+        self.passes.join(Count(1, took));
         self.changes += changes;
         let one = to.took.into_inner();
+        for (all, one) in self.host.iter_mut().zip(&one[CALLS..]) {
+            all.join(*one);
+        }
         for (all, one) in [
             (&mut self.attached, one[0]),
             (&mut self.detached, one[1]),
             (&mut self.settled, one[2]),
             (&mut self.released, one[3]),
         ] {
-            all.0 += one.0;
-            all.1 += one.1;
+            all.join(one);
+        }
+        Passed {
+            changes,
+            locked,
+            took,
+            calls: one,
+            slow: to.slow.into_inner(),
+            ..Passed::default()
         }
     }
 }
 
-/// A compartment whose calls are counted.
+/// What one pass that applied the kernel's changes was made of.
+// Read by nobody in a build that counts nothing.
+#[cfg_attr(not(feature = "settle-dump"), allow(dead_code))]
+#[derive(Default)]
+pub struct Passed {
+    changes: u64,
+    locked: Duration,
+    took: Duration,
+    calls: [Count; CALLS + STEPS],
+    slow: Count,
+    named: u64,
+    let_go: u64,
+}
+
+impl Passed {
+    /// The pass also named `named` pieces that the process has no page of, and let go of `let_go`.
+    pub fn with_pieces(self, named: u64, let_go: u64) -> Self {
+        Self {
+            named,
+            let_go,
+            ..self
+        }
+    }
+
+    /// Counts the pass for the thread of `channel`, which made it, in a build that counts.
+    pub fn tell(&self, _channel: &Channel) {
+        #[cfg(feature = "settle-dump")]
+        {
+            use dsx_syscall::channel::counts::Work;
+            if self.changes == 0 && self.named == 0 {
+                return;
+            }
+            let ns = |took: Duration| took.as_nanos() as u64;
+            let [attached, detached, settled, released, ..] = self.calls;
+            for (count, (times, took)) in self.calls[CALLS..].iter().zip([
+                (Work::Given, Work::Giving),
+                (Work::Took, Work::Taking),
+                (Work::Rested, Work::Resting),
+                (Work::Made, Work::Making),
+                (Work::Dropped, Work::Dropping),
+                (Work::Viewed, Work::Viewing),
+                (Work::Unviewed, Work::Unviewing),
+            ]) {
+                _channel.did(times, count.0);
+                _channel.did(took, ns(count.1));
+            }
+            for (work, more) in [
+                (Work::Passes, 1),
+                (Work::Changes, self.changes),
+                (Work::Applied, ns(self.took)),
+                (Work::Locked, ns(self.locked)),
+                (Work::Attached, attached.0),
+                (Work::Attaching, ns(attached.1)),
+                (Work::Detached, detached.0),
+                (Work::Detaching, ns(detached.1)),
+                (Work::Settled, settled.0),
+                (Work::Settling, ns(settled.1)),
+                (Work::Released, released.0),
+                (Work::Releasing, ns(released.1)),
+                (Work::NamedIdle, self.named),
+                (Work::LetGo, self.let_go),
+                (Work::Slow, self.slow.0),
+                (Work::Slowly, ns(self.slow.1)),
+            ] {
+                _channel.did(work, more);
+            }
+        }
+    }
+}
+
+/// Counts for the thread of `channel` that its code ran since `from`, in a build that counts.
+pub fn ran(_channel: &Channel, _thread: &Thread<'_>, _from: Option<Instant>) {
+    #[cfg(feature = "settle-dump")]
+    {
+        use dsx_syscall::channel::counts::Work;
+        _channel.did(Work::Runs, 1);
+        _channel.did(Work::Ran, since(_from).as_nanos() as u64);
+        _channel.did(Work::LeftForHost, _thread.left_for_host());
+    }
+}
+
+/// A call in a pass that took longer waited for something: no such call has that much to do.
+const SLOW: Duration = Duration::from_micros(200);
+
+/// A compartment whose calls are counted, and what is asked of the host beside it.
 pub struct Timed<'a> {
     to: &'a Compartment,
-    took: RefCell<[Count; 4]>,
+    took: RefCell<[Count; CALLS + STEPS]>,
+    slow: RefCell<Count>,
 }
 
 impl<'a> Timed<'a> {
@@ -94,13 +201,18 @@ impl<'a> Timed<'a> {
         Self {
             to,
             took: RefCell::default(),
+            slow: RefCell::default(),
         }
     }
 
     fn count<T>(&self, which: usize, call: impl FnOnce() -> T) -> T {
         let from = clock();
         let answer = call();
-        self.took.borrow_mut()[which].add(from);
+        let one = Count(1, since(from));
+        self.took.borrow_mut()[which].join(one);
+        if one.1 >= SLOW {
+            self.slow.borrow_mut().join(one);
+        }
         answer
     }
 }
@@ -132,6 +244,19 @@ impl Attach for Timed<'_> {
 
     fn release(&self, memory: Memory) -> Result<(), Self::Error> {
         self.count(3, || Attach::release(self.to, memory))
+    }
+
+    fn host<T>(&self, step: Step, work: impl FnOnce() -> T) -> T {
+        let which = match step {
+            Step::Give => 0,
+            Step::Take => 1,
+            Step::LetGo => 2,
+            Step::Make => 3,
+            Step::Drop => 4,
+            Step::View => 5,
+            Step::Unview => 6,
+        };
+        self.count(CALLS + which, work)
     }
 }
 
@@ -300,7 +425,8 @@ impl Spent {
              for the kernel; by call number {longest}; clocks read [{clocks}]), {} touches ({} \
              us), {} other ({} us), {} us applying changes, {} us in their own code over {} runs \
              (longest {} us); {} pieces, {} changes in {} passes, waited for the lock {}, \
-             attached {}, detached {}, settled {}, released {}\n",
+             attached {}, detached {}, settled {}, released {}; pieces mapped {}, unmapped {}, \
+             let go of {}, own pages made {}, dropped {}, views made {}, gone {}\n",
             std::process::id(),
             self.ended.0,
             self.ended.1.as_micros(),
@@ -322,6 +448,13 @@ impl Spent {
             applying.detached,
             applying.settled,
             applying.released,
+            applying.host[0],
+            applying.host[1],
+            applying.host[2],
+            applying.host[3],
+            applying.host[4],
+            applying.host[5],
+            applying.host[6],
         );
         // Nobody may listen any more; the process ends all the same.
         let _ = std::io::stderr().write_all(line.as_bytes());

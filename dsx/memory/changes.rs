@@ -44,6 +44,8 @@ const GIVE: u64 = 1 << 13;
 const TAKE: u64 = 1 << 14;
 /// The pages go into the process's own memory ([`Change::Home`]).
 const HOME: u64 = 1 << 15;
+/// What is there is not written any more ([`Change::ReadOnly`]).
+const READ_ONLY: u64 = 1 << 16;
 
 /// Where in the process's own memory pages are, in the upper half of the flags, in pages.
 fn slot(own: u64) -> u64 {
@@ -205,6 +207,7 @@ impl Changes {
                 access,
             } => (guest, pages, at, MAP | OWN | bits(access) | slot(own)),
             Change::Unmap { guest, pages } => (guest, pages, 0, 0),
+            Change::ReadOnly { guest, pages } => (guest, pages, 0, READ_ONLY),
             Change::Bring {
                 guest,
                 pages,
@@ -400,6 +403,8 @@ impl Changes {
             Change::Give { at, handle: guest }
         } else if flags & TAKE != 0 {
             Change::Take { at }
+        } else if flags & READ_ONLY != 0 {
+            Change::ReadOnly { guest, pages }
         } else {
             Change::Unmap { guest, pages }
         }

@@ -30,6 +30,12 @@ pub fn private_kb(smaps_rollup: &str) -> Option<u64> {
     Some(clean + dirty + swap)
 }
 
+/// A process's share of the pages of files in the host's memory, from its `smaps_rollup`, in KiB: a
+/// page that several processes show is divided among them, so the shares of all are each page once.
+pub fn files_shown_kb(smaps_rollup: &str) -> u64 {
+    kb_field(smaps_rollup, "Pss_File:").unwrap_or(0)
+}
+
 /// The VM's memory from its crosvm process's `/proc/<pid>/status`, in KiB: resident and
 /// swapped out, shared with its device processes or not.
 pub fn vm_kb(status: &str) -> Option<u64> {
@@ -127,7 +133,11 @@ pub fn vm(pid: u32) -> Option<(HostProcessMemory, Shared)> {
         private_kb: vm_kb(&status).unwrap_or(working_set_kb),
         private_working_set_kb: Some(working_set_kb - files_kb),
     };
-    Some((memory, Shared { kb: 0, files_kb }))
+    let shared = Shared {
+        kb: Some(0),
+        files_kb,
+    };
+    Some((memory, shared))
 }
 
 /// The resident pages a process maps from files (`RssFile` of a `/proc/<pid>/status`), in
@@ -241,25 +251,32 @@ fn processes_of(uid: u32) -> impl Iterator<Item = (u32, PathBuf)> {
     })
 }
 
-/// The processes of `account`'s Android whose kernel is a program of this host, and of its windows.
-fn kernel_processes(account: &Account) -> Vec<HostProcessMemory> {
+/// The processes of `account`'s Android whose kernel is a program of this host, and of its windows,
+/// and how much of the host's memory the files take that they show, in KiB.
+fn kernel_processes(account: &Account) -> (Vec<HostProcessMemory>, u64) {
     let _acting = match ThreadAs::user(account) {
         Ok(acting) => acting,
         Err(why) => {
             eprintln!("{}: the memory cannot be counted: {why}", account.name);
-            return Vec::new();
+            return Default::default();
         }
     };
-    processes_of(account.uid)
+    let mut files_kb = 0;
+    let found = processes_of(account.uid)
         .filter_map(|(pid, folder)| {
             let program = std::fs::read_link(folder.join("exe")).ok();
             let cmdline = std::fs::read(folder.join("cmdline")).unwrap_or_default();
             let role = guests_role(program.as_deref(), &cmdline)
                 .or_else(|| role_of(std::fs::read_to_string(folder.join("comm")).ok()?.trim()))?;
             let rollup = std::fs::read_to_string(folder.join("smaps_rollup")).ok()?;
-            beside_the_kernels(pid, role, &rollup)
+            let its = beside_the_kernels(pid, role, &rollup)?;
+            if matches!(role, HostRole::Kernel | HostRole::GuestProcess) {
+                files_kb += files_shown_kb(&rollup);
+            }
+            Some(its)
         })
-        .collect()
+        .collect();
+    (found, files_kb)
 }
 
 /// [`HostMemory`] from `/proc`.
@@ -272,12 +289,13 @@ impl HostMemory for ProcHostMemory {
     fn measure(&self, user: &str, vm_id: Option<&str>) -> (Vec<HostProcessMemory>, Option<Shared>) {
         if self.kernel {
             let account = crate::users::uid_of(user).and_then(Account::of_uid);
-            let mut found = account
+            let (mut found, files_kb) = account
                 .map(|account| kernel_processes(&account))
                 .unwrap_or_default();
             found.sort_by_key(|process| (process.role.rank(), process.pid));
             // The kernel's process says how much of its memory takes the host's, each page once.
-            return (found, None);
+            let files = (files_kb > 0).then_some(Shared { kb: None, files_kb });
+            return (found, files);
         }
         let mut found = Vec::new();
         // A VM's process has all of its guest's memory, so nothing more is shared.

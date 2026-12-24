@@ -16,9 +16,11 @@
 #include <linux/cpumask.h>
 #include <linux/cred.h>
 #include <linux/log2.h>
+#include <linux/memory_hotplug.h>
 #include <linux/mm.h>
 #include <linux/mmzone.h>
 #include <linux/page-flags.h>
+#include <linux/pageblock-flags.h>
 #include <linux/percpu.h>
 #include <linux/pid.h>
 #include <linux/pid_namespace.h>
@@ -35,6 +37,7 @@
 #include <asm/host.h>
 #include <asm/host_table.h>
 #include <asm/hosted_link.h>
+#include <asm/report.h>
 
 /* What census_done() gets, in its order (dsx/kernel/census.rs, Figures), in KiB. */
 enum {
@@ -46,7 +49,7 @@ enum {
 	FIGURE_STACKS,		/* the threads' stacks in the kernel */
 	FIGURE_PER_CPU,
 	FIGURE_LENT,		/* memory that programs of the host share (net/link.c) */
-	FIGURE_FREE,		/* free blocks too small for the host to take back */
+	FIGURE_FREE,		/* free blocks too small to go back, in memory (mm/small.c) */
 	FIGURE_IN_PLACE,	/* pages of files of the host that programs have (fs/places.c) */
 	FIGURES
 };
@@ -145,21 +148,74 @@ static void count_owned(unsigned long *owned, unsigned long *files, unsigned lon
 	} while (count == OWNED_ROOM);
 }
 
-/* Free pages in blocks too small to be given back (mm/report.c), those a processor keeps too. */
-static unsigned long free_pages_held(void)
+/*
+ * Blocks that are smaller than a piece go back too, in a pass now and then (mm/small.c), and the
+ * mark of a block says that it did. What a processor keeps is free and held.
+ *
+ * A block that was not told of may have no memory of the host's all the same: nobody touched it, or
+ * its bytes were in the process that used it. With `there`, room for a byte for each page of a
+ * pageblock, the host is asked which pages have some.
+ *
+ * The records are read as they are, without the zone's lock: a block that is taken meanwhile makes
+ * the count wrong by that block. A large free block is one step, so this looks at the pages in use
+ * and at little else.
+ */
+static void count_free(struct hosted_free *free, unsigned char *there)
 {
+	unsigned long end = PFN_DOWN(hosted_host->memory_size), pfn, pages;
+	unsigned long asked = ULONG_MAX, block, i;
 	unsigned int order, whole = ilog2(HOSTED_SHARE_PIECE) - PAGE_SHIFT;
-	unsigned long pages = 0;
+	unsigned long kept = 0;
 	struct zone *zone;
 	int cpu;
 
-	for_each_populated_zone(zone) {
-		for (order = 0; order < whole; order++)
-			pages += READ_ONCE(zone->free_area[order].nr_free) << order;
-		for_each_online_cpu(cpu)
-			pages += READ_ONCE(per_cpu_ptr(zone->per_cpu_pageset, cpu)->count);
+	*free = (struct hosted_free){};
+	for (pfn = 0; pfn < end; pfn += pages) {
+		struct page *page = pfn_to_page(pfn);
+
+		pages = 1;
+		if (IS_ALIGNED(pfn, pageblock_nr_pages)) {
+			cond_resched();
+			/* Inside a free block, and its records may not be there. */
+			if (!pfn_to_online_page(pfn)) {
+				pages = pageblock_nr_pages;
+				continue;
+			}
+		}
+		if (!PageBuddy(page))
+			continue;
+		order = READ_ONCE(page_private(page));
+		if (order > MAX_PAGE_ORDER || !IS_ALIGNED(pfn, 1UL << order))
+			continue;
+		pages = 1UL << order;
+		if (order >= whole)
+			continue;
+		if (!PageReported(page)) {
+			free->held += pages;
+			if (!there)
+				continue;
+			block = ALIGN_DOWN(pfn, pageblock_nr_pages);
+			if (block != asked) {
+				hosted_host->memory_held(PFN_PHYS(block), pageblock_nr_pages, there);
+				asked = block;
+			}
+			for (i = 0; i < pages; i++)
+				free->in_memory += there[pfn - block + i];
+			continue;
+		}
+		free->told += pages;
 	}
-	return pages;
+	for_each_populated_zone(zone)
+		for_each_online_cpu(cpu)
+			kept += READ_ONCE(per_cpu_ptr(zone->per_cpu_pageset, cpu)->count);
+	free->held += kept;
+	/* They were used a moment ago, so they are taken to have memory. */
+	free->in_memory += kept;
+}
+
+void hosted_free_count(struct hosted_free *free)
+{
+	count_free(free, NULL);
 }
 
 static unsigned long less(unsigned long all, unsigned long part)
@@ -170,6 +226,8 @@ static unsigned long less(unsigned long all, unsigned long part)
 static void census(struct work_struct *work)
 {
 	unsigned long figures[FIGURES], files = 0, shared = 0, *owned;
+	unsigned char *there;
+	struct hosted_free free;
 	char *name = kmalloc(NAME_ROOM, GFP_KERNEL);
 
 	hosted_host->census_begin();
@@ -178,8 +236,11 @@ static void census(struct work_struct *work)
 	kfree(name);
 
 	owned = kmalloc_array(OWNED_ROOM, sizeof(*owned), GFP_KERNEL);
-	if (!owned) {
+	there = kmalloc(pageblock_nr_pages, GFP_KERNEL);
+	if (!owned || !there) {
 		/* Without them the counters say too much: the host hears of no figures. */
+		kfree(there);
+		kfree(owned);
 		hosted_host->census_done(NULL, 0);
 		return;
 	}
@@ -196,7 +257,9 @@ static void census(struct work_struct *work)
 	figures[FIGURE_STACKS] = global_node_page_state(NR_KERNEL_STACK_KB);
 	figures[FIGURE_PER_CPU] = KIB(pcpu_nr_pages());
 	figures[FIGURE_LENT] = hosted_link_lent() >> 10;
-	figures[FIGURE_FREE] = KIB(free_pages_held());
+	count_free(&free, there);
+	kfree(there);
+	figures[FIGURE_FREE] = KIB(free.in_memory);
 	figures[FIGURE_IN_PLACE] = KIB(hosted_places_mapped());
 	hosted_host->census_done(figures, FIGURES);
 }

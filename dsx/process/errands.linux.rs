@@ -433,14 +433,32 @@ impl Errands {
                             std::hint::spin_loop();
                         }
                         // Whatever ended the wait, the next read says.
-                        ErrorKind::WouldBlock => {
+                        ErrorKind::WouldBlock if !cfg!(feature = "settle-dump") => {
                             self.said(-1);
+                        }
+                        ErrorKind::WouldBlock => {
+                            if !self.said(10_000) {
+                                self.say_late();
+                            }
                         }
                         _ => return Err(error),
                     }
                 }
             }
         }
+    }
+
+    /// Says what the thread was told that it has not answered, for whoever looks why the kernel waits.
+    fn say_late(&self) {
+        let told = Failed {
+            number: self.got(ORDERS),
+            arguments: std::array::from_fn(|index| self.got(ORDERS + 8 + index * 8)),
+            error: 0,
+        };
+        eprintln!(
+            "a guest process's own thread has not answered for 10 s: told to make {} call(s), {told} first",
+            self.got(COUNT)
+        );
     }
 
     /// Whether there is an answer to read, or the pipe has ended. It waits `most` milliseconds for

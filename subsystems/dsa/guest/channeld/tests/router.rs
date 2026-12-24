@@ -10,8 +10,8 @@ use dsa_guest_channeld::router::{
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
     AgentConnected, ApkChunk, AppInfo, AuthProof, BluetoothGattValue, BluetoothUse, CaptionCompat,
-    CloseTask, DisplaySize, Envelope, GuestBoot, Hello, LaunchApp, LocationRequest, PowerHint,
-    PowerHintKind, PowerState, Rect, TaskFrames, TaskRemoved, TaskUpdated, TasksShown,
+    CloseTask, DisplaySize, Envelope, GraphicsWaits, GuestBoot, Hello, LaunchApp, LocationRequest,
+    PowerHint, PowerHintKind, PowerState, Rect, TaskFrames, TaskRemoved, TaskUpdated, TasksShown,
 };
 
 /// A client's callback that keeps what it is given, and can be made to die.
@@ -96,6 +96,16 @@ fn fr3_frames_from_the_host_reach_every_listener() {
 }
 
 #[test]
+fn nfr9_the_agent_hears_that_the_host_volume_changed_where_the_kernel_asks_the_host_itself() {
+    let (router, _host) = router();
+    let agent = Arc::new(Recorder::default());
+    router.subscribe(AGENT, agent.clone());
+    let changed = frame(Body::GuestDiskSpaceQuery(Default::default()));
+    router.from_host(&changed);
+    assert_eq!(agent.frames(), vec![changed]);
+}
+
+#[test]
 fn nfr1_the_agent_hears_which_task_windows_the_user_can_see() {
     let (router, _host) = router();
     let agent = Arc::new(Recorder::default());
@@ -113,6 +123,25 @@ fn nfr1_the_agent_hears_which_task_windows_the_user_can_see() {
     router.subscribe(COMPOSER, again.clone());
     assert_eq!(again.frames().last(), Some(&shown));
     assert_eq!(again.frames().len(), 3);
+}
+
+#[test]
+fn nfr1_an_agent_that_starts_late_hears_which_processes_the_renderer_waits_for() {
+    let (router, _host) = router();
+    let waits = frame(Body::GraphicsWaits(GraphicsWaits {
+        process_ids: vec![40],
+    }));
+    router.from_host(&waits);
+    let agent = Arc::new(Recorder::default());
+    router.subscribe(AGENT, agent.clone());
+    assert_eq!(agent.frames(), vec![waits.clone()]);
+    // A host that connects again has a renderer of its own: the last one's waits are over.
+    router.host_connected();
+    let none = frame(Body::GraphicsWaits(GraphicsWaits::default()));
+    assert_eq!(agent.frames(), vec![waits, none]);
+    let later = Arc::new(Recorder::default());
+    router.subscribe(COMPOSER, later.clone());
+    assert!(later.frames().is_empty());
 }
 
 #[test]

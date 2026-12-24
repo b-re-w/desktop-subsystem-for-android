@@ -340,9 +340,14 @@ impl UserFolders {
     pub fn addon_disk(&self) -> PathBuf {
         self.root.join("addons").join("addons.img")
     }
+    /// For the files a program of the user's cannot avoid making, such as the record of the
+    /// displays' refresh rate.
+    pub fn tmp(&self) -> PathBuf {
+        self.root.join("tmp")
+    }
     /// Each boot's initrd, with its secret, while the kernel starts.
     pub fn boot_dir(&self) -> PathBuf {
-        self.root.join("tmp")
+        self.tmp()
     }
     pub fn logs(&self) -> PathBuf {
         self.root.join("logs")

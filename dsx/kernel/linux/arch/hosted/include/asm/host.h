@@ -141,6 +141,10 @@ struct hosted_owner {
 };
 
 #define HOSTED_PAGE_NEW		(~0UL)
+/* A bit of `guest`: a driver of the host's may hold the kernel's page (device_holds). */
+#define HOSTED_PAGE_HELD	1UL
+/* What page_owners_there says of a part that is not there, of whose pages each may be held so. */
+#define HOSTED_OWNERS_HELD	3
 
 /* An address of the network: four bytes of an IPv4 address, or sixteen. */
 struct hosted_address {
@@ -304,6 +308,22 @@ struct hosted_network {
 
 /* The code the kernel halts with when it panicked. */
 #define HOSTED_HALT_PANIC	2
+/* The code it halts with when the guest asked to start again, and not to be off. */
+#define HOSTED_HALT_RESTART	7
+
+/*
+ * The last lines of a boot, in memory the program that started this kernel holds too
+ * (last_lines). Before the start: the last boot's, `console` bytes of its console and then
+ * `programs` bytes its programs wrote, and `written` is HOSTED_NONE_WRITTEN. From when the kernel
+ * took those: a ring its programs write, `written` bytes since the start.
+ */
+#define HOSTED_NONE_WRITTEN	(~0ULL)
+struct hosted_last_lines {
+	__u64 written;
+	__u32 console;
+	__u32 programs;
+	char text[(64 << 10) - 16];
+};
 
 extern const struct hosted_host *hosted_host;
 
