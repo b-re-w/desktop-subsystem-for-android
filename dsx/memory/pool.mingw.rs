@@ -59,6 +59,8 @@ struct Piece {
     // A view of the kernel's image file ([`Section::show_code`]) and no piece of the pool: its
     // section is the file's, which the pool neither gives nor closes.
     file: bool,
+    // Its section's pages are only reserved, to be lent ([`Section::reserve`]).
+    lent: bool,
 }
 
 impl Piece {
@@ -281,6 +283,7 @@ impl Section {
             section: handle as HANDLE,
             made: 0,
             file: false,
+            lent: false,
         };
         let old = match pieces.remove(&part) {
             Some(old) => {
@@ -498,6 +501,7 @@ impl Section {
                 section: std::ptr::null_mut(),
                 made: 0,
                 file: true,
+                lent: false,
             },
         );
         Ok(())
@@ -570,9 +574,48 @@ impl Section {
         (self.pieces().values()).filter(|piece| !piece.file).count()
     }
 
-    /// The host counts nothing by the page for a section, so this is what is committed.
+    /// Each piece of the pool this process shows, by where it begins, and whether it was made to be
+    /// lent. The kernel's image file is not among them: its pages are the host's cache of the file,
+    /// or this process's private copies.
+    pub(crate) fn shown(&self) -> Vec<(u64, bool)> {
+        (self.pieces().iter())
+            .filter(|(_, piece)| !piece.file)
+            .map(|(part, piece)| (part * PART, piece.lent))
+            .collect()
+    }
+
+    /// Which pages of the piece at `at` are committed, the first in the lowest bit. One that is lent
+    /// has those that a program touched, whichever.
+    pub(crate) fn committed_pages(&self, at: u64) -> u16 {
+        let mut pages = 0;
+        let mut page = 0;
+        while page < PART / PAGE {
+            // SAFETY: zeros are a value of the type, and the call fills it.
+            let mut about: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+            // SAFETY: the call only asks about an address, whatever is there.
+            let told = unsafe {
+                VirtualQuery(
+                    self.base.wrapping_add((at + page * PAGE) as usize).cast(),
+                    &mut about,
+                    size_of::<MEMORY_BASIC_INFORMATION>(),
+                )
+            };
+            let many = about.RegionSize as u64 / PAGE;
+            if told == 0 || many == 0 {
+                break;
+            }
+            let end = (page + many).min(PART / PAGE);
+            if about.State == MEM_COMMIT {
+                (page..end).for_each(|page| pages |= 1 << page);
+            }
+            page = end;
+        }
+        pages
+    }
+
+    /// The host counts nothing for a section by itself.
     pub(crate) fn taken(&self) -> Option<u64> {
-        Some(self.committed())
+        None
     }
 
     /// How many bytes are committed, for the maker.
@@ -748,7 +791,11 @@ fn make(len: u64) -> Result<Piece> {
 /// A piece whose pages are only reserved: the host sets nothing aside for one of them before it
 /// is committed in the section.
 fn make_reserved(len: u64) -> Result<Piece> {
-    make_section(len, PAGE_EXECUTE_READWRITE | SEC_RESERVE)
+    let piece = make_section(len, PAGE_EXECUTE_READWRITE | SEC_RESERVE)?;
+    Ok(Piece {
+        lent: true,
+        ..piece
+    })
 }
 
 fn make_section(len: u64, protect: u32) -> Result<Piece> {
@@ -772,6 +819,7 @@ fn make_section(len: u64, protect: u32) -> Result<Piece> {
         section,
         made: MADE.fetch_add(1, Ordering::Relaxed) + 1,
         file: false,
+        lent: false,
     })
 }
 

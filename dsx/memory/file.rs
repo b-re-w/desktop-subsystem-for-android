@@ -63,10 +63,13 @@ impl FileMemory {
     }
 }
 
-/// The pages that a process holds of a part of a file.
+/// The `file` of a [`Held`] that is of the pool and of no file: no handle is 0.
+pub const POOL: u32 = 0;
+
+/// The pages that a process holds of a part of a file, or of the pool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Held {
-    /// The file, as the process calls it ([`FileMemory::handle`]).
+    /// The file, as the process calls it ([`FileMemory::handle`]), or [`POOL`].
     pub file: u32,
     /// Where the part of [`crate::VIEW`] bytes begins in the file.
     pub at: u64,

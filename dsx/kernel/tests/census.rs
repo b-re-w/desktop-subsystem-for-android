@@ -1,6 +1,6 @@
 //! What the kernel says of the guest's memory reaches who asked for it, and nobody else.
 
-use dsx_kernel::census::{Census, Figures, Process};
+use dsx_kernel::census::{Census, Process};
 use std::time::Duration;
 
 const SOON: Duration = Duration::from_secs(10);
@@ -34,7 +34,7 @@ fn nfr1_a_process_that_runs_another_program_is_told_by_its_new_name() {
 #[test]
 fn nfr1_the_kernels_figures_are_taken_in_their_order() {
     let census = Census::new();
-    let words: Vec<u64> = (1..=11).collect();
+    let words: Vec<u64> = (1..=10).collect();
     let told = census.ask(SOON, || {
         census.begin();
         census.end(&words);
@@ -53,19 +53,7 @@ fn nfr1_the_kernels_figures_are_taken_in_their_order() {
         [figures.per_processor, figures.lent, figures.free],
         [7, 8, 9]
     );
-    assert_eq!([figures.files_in_place, figures.given_back], [10, 11]);
-}
-
-#[test]
-fn nfr1_free_pages_the_host_has_back_are_not_counted_as_the_kernels() {
-    let figures = Figures {
-        free: 5 << 10,
-        given_back: 44 << 10,
-        ..Figures::default()
-    };
-    assert_eq!(figures.in_use(283 << 10), 239 << 10);
-    // The two are counted one after the other, and a piece may go in between.
-    assert_eq!(figures.in_use(40 << 10), 0);
+    assert_eq!(figures.files_in_place, 10);
 }
 
 #[test]

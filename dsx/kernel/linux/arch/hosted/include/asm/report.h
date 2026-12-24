@@ -24,14 +24,14 @@ void hosted_lists_bound(void);
 void hosted_report_round(void);
 
 /*
- * Free pages in blocks smaller than a piece of 64 KiB (mm/census.c): how many still have the host's
- * memory, and how many the host has back although the piece they are in is still there. `told` is
- * how many the host was told of, whatever became of the piece.
+ * Free pages in blocks smaller than a piece of 64 KiB (mm/census.c): how many the host was told of,
+ * and how many it was not and may still have memory for. Of these, how many are in its memory: only
+ * the census asks that.
  */
 struct hosted_free {
 	unsigned long held;
-	unsigned long back;
 	unsigned long told;
+	unsigned long in_memory;
 };
 void hosted_free_count(struct hosted_free *free);
 

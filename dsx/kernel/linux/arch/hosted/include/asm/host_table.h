@@ -1029,6 +1029,12 @@ struct hosted_host {
 	 * a thread that is not away. Only where some calls pass (passes).
 	 */
 	void (*guest_runs)(unsigned long thread, unsigned long *times);
+	/*
+	 * Writes a byte to `held` for each of the `pages` pages of the kernel's memory from byte `at`: 1 when
+	 * the host has it in memory for the kernel's process, 0 when nobody touched it since the host gave it,
+	 * or the bytes of the page are in the memory of the process that uses it. It touches none of them.
+	 */
+	void (*memory_held)(unsigned long at, unsigned long pages, void *held);
 };
 
 #endif

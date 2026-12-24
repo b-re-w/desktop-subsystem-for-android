@@ -45,10 +45,12 @@ impl Host for ThisHost {
         pool.file_at(at)
     }
 
-    const TELLS_FILES: bool = true;
+    const TELLS_HELD: bool = true;
 
-    fn files_held(pool: &Pool) -> Vec<Held> {
-        pool.held_files()
+    fn held(pool: &Pool) -> Vec<Held> {
+        let mut held = pool.held_files();
+        held.extend(pool.held_pieces());
+        held
     }
 
     fn pieces(pool: &Pool) -> Vec<u64> {

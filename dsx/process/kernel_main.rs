@@ -488,7 +488,7 @@ fn inside(
 }
 
 /// How long the service's question waits for the kernel to say which processes the guest has, and
-/// for these to say which pages of files they hold: those that run say it at once.
+/// for these to say which pages they hold: those that run say it at once.
 const CENSUS_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// What the guest's memory is now, each page once: what the kernel's memory takes of the host's,
@@ -499,17 +499,18 @@ fn kernel_memory(
     use dsx_protocol::host_api::types::{GuestProcess, KernelMemory, KernelMemoryUse};
     let told = dsx_kernel::start::census(CENSUS_WAIT).unwrap_or_default();
     let hosts = guests.host_ids();
-    let files = guests.files_held(CENSUS_WAIT).transpose();
-    if let Err(why) = &files {
-        eprintln!("kernel memory: a guest process did not say which files it holds: {why}");
+    let held = guests.in_memory(CENSUS_WAIT).transpose();
+    if let Err(why) = &held {
+        eprintln!("kernel memory: a guest process did not say which pages it holds: {why}");
     }
-    // Without the files, what is shared is not known, and no part of it is said to be all.
-    let taken = files.is_ok().then(|| guests.taken()).flatten();
+    // Without what they hold, what is shared is not known, and no part of it is said to be all.
+    let in_use = match &held {
+        Ok(Some(held)) => Some(held.kernel),
+        Ok(None) => guests.taken(),
+        Err(_) => None,
+    };
     KernelMemory {
-        in_use_kb: taken.map(|bytes| {
-            let pieces = bytes >> 10;
-            told.figures.map_or(pieces, |has| has.in_use(pieces))
-        }),
+        in_use_kb: in_use.map(|bytes| bytes >> 10),
         used_for: told.figures.map(|has| KernelMemoryUse {
             shared_memory_kb: has.shared_memory,
             files_kb: has.files,
@@ -521,7 +522,7 @@ fn kernel_memory(
             lent_kb: has.lent,
             free_kb: has.free,
         }),
-        files_in_place_kb: files.ok().flatten().map_or(0, |bytes| bytes >> 10),
+        files_in_place_kb: held.ok().flatten().map_or(0, |held| held.files >> 10),
         processes: (told.processes.into_iter())
             .filter_map(|process| {
                 Some(GuestProcess {

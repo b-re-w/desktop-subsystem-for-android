@@ -65,9 +65,6 @@ fn nfr1_the_pages_in_the_memory_of_a_process_are_named_a_part_at_a_time() {
     assert_eq!(owners.away_from(room[1] + PAGE, &mut room), 1);
     assert_eq!(room[0], 1999 * PAGE);
     assert_eq!(owners.away_from(2000 * PAGE, &mut room), 0);
-    assert_eq!(owners.away_in(0, 16 * PAGE), PAGE);
-    assert_eq!(owners.away_in(592 * PAGE, 16 * PAGE), PAGE);
-    assert_eq!(owners.away_in(16 * PAGE, 16 * PAGE), 0);
 }
 
 /// The kernel frees all its memory once as it starts, and reads whose each page is: an entry
