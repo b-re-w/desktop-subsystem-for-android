@@ -314,8 +314,9 @@ fn nfr5_a_fault_in_the_kernels_code_is_reported_and_the_host_process_goes_on() {
     assert_eq!(
         fault.to_string(),
         format!(
-            "the kernel ran an instruction that cannot run at image offset {:#x}",
-            CODE + 2
+            "the kernel ran an instruction that cannot run at image offset {:#x}, flags {:#x}",
+            CODE + 2,
+            fault.flags
         )
     );
 
@@ -353,6 +354,49 @@ fn ended_alone(test: &str, child: &str, value: &str) -> (std::process::ExitStatu
         .unwrap();
     let said = String::from_utf8_lossy(&ended.stderr).into_owned();
     (ended.status, said)
+}
+
+/// The kernel's flags stay with the kernel's code. With its trap flag the host's code would stop
+/// again on the way out, and end the process with that in place of the fault; with its direction
+/// flag it would copy backwards.
+#[cfg(target_os = "linux")]
+#[test]
+fn nfr5_a_fault_with_flags_the_host_never_has_is_told_once_and_leaves_them_in_the_kernel() {
+    const CHILD: &str = "DSX_TEST_KERNEL_FLAGS";
+    const NAME: &str =
+        "nfr5_a_fault_with_flags_the_host_never_has_is_told_once_and_leaves_them_in_the_kernel";
+    // Nested task, overflow, direction, interrupts, trap and carry.
+    const FLAGS: u64 = 0x4f03;
+    // The processor sets this one itself for the report of a fault.
+    const RESUME: u64 = 0x1_0000;
+    const NOT_THE_HOSTS: u64 = 0x4500;
+    let _alone = alone();
+    if std::env::var_os(CHILD).is_some() {
+        // The trap flag stops the processor after the instruction that follows `popfq`: that one
+        // never ends, so its own fault is the first.
+        let code = image_of(&[
+            0x68, 0x03, 0x4f, 0x00, 0x00, // push 0x4f03
+            0x9d, // popfq
+            0x0f, 0x0b, // ud2
+        ]);
+        let ended = run(&code, &options(), &mut |_| {}).unwrap();
+        let flags: u64;
+        // SAFETY: it reads the flags.
+        unsafe { std::arch::asm!("pushfq", "pop {}", out(reg) flags) };
+        let Ended::Faulted(fault) = ended else {
+            panic!("the kernel faulted");
+        };
+        assert_eq!((fault.kind, fault.at), (FaultKind::Instruction, CODE + 6));
+        assert_eq!(fault.flags & !RESUME, FLAGS, "{fault}");
+        assert_eq!(flags & NOT_THE_HOSTS, 0, "the host's code has {flags:#x}");
+        // The host's thread is as it was.
+        let ended = run(&sample(), &options(), &mut |_| {}).unwrap();
+        assert_eq!(ended, Ended::Halted(7));
+        return;
+    }
+    let (status, said) = ended_alone(NAME, CHILD, "1");
+    assert!(status.success(), "{status}: {said}");
+    assert!(!said.contains("cannot go on"), "{said}");
 }
 
 /// A host's code that stops the program itself, as a library does that cannot go on, raises no

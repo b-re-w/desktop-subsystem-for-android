@@ -88,7 +88,13 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
             return CONTINUE_EXECUTION;
         }
         return leave(
-            note(pc(context), FaultKind::Stack, touched(), whole),
+            note(
+                pc(context),
+                FaultKind::Stack,
+                touched(),
+                flags(context),
+                whole,
+            ),
             record,
             context,
         );
@@ -106,7 +112,11 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
         // call of the host's raises.
         _ => return leave(None, record, context),
     };
-    leave(note(pc(context), kind, address, whole), record, context)
+    leave(
+        note(pc(context), kind, address, flags(context), whole),
+        record,
+        context,
+    )
 }
 
 /// An exception that nobody took on a thread of the host's own: the process ends by it.
@@ -245,6 +255,16 @@ fn pc(context: &CONTEXT) -> u64 {
 #[cfg(target_arch = "x86_64")]
 fn sp(context: &CONTEXT) -> u64 {
     context.Rsp
+}
+
+#[cfg(target_arch = "x86_64")]
+fn flags(context: &CONTEXT) -> u64 {
+    context.EFlags.into()
+}
+
+#[cfg(target_arch = "aarch64")]
+fn flags(context: &CONTEXT) -> u64 {
+    context.Cpsr.into()
 }
 
 #[cfg(target_arch = "aarch64")]

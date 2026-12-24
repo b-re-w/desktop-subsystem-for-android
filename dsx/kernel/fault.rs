@@ -46,6 +46,8 @@ pub struct Fault {
     pub made: bool,
     /// The address it touched, when the host says.
     pub address: Option<u64>,
+    /// The processor's flags as the instruction had them.
+    pub flags: u64,
 }
 
 impl fmt::Display for Fault {
@@ -64,7 +66,7 @@ impl fmt::Display for Fault {
         if let Some(address) = self.address {
             write!(f, " (address {address:#x})")?;
         }
-        Ok(())
+        write!(f, ", flags {:#x}", self.flags)
     }
 }
 
@@ -80,6 +82,7 @@ static LEAVE: AtomicU64 = AtomicU64::new(0);
 static KIND: AtomicU32 = AtomicU32::new(0);
 static AT: AtomicU64 = AtomicU64::new(0);
 static ADDRESS: AtomicU64 = AtomicU64::new(0);
+static FLAGS: AtomicU64 = AtomicU64::new(0);
 const NO_ADDRESS: u64 = u64::MAX;
 // The code that may touch memory that is not there, and where it goes on when it did.
 static MAY_START: AtomicU64 = AtomicU64::new(0);
@@ -137,6 +140,7 @@ pub(crate) fn taken() -> Option<Fault> {
         at: AT.load(Ordering::Acquire),
         made: MADE.load(Ordering::Acquire),
         address: (address != NO_ADDRESS).then_some(address),
+        flags: FLAGS.load(Ordering::Acquire),
     })
 }
 
@@ -147,11 +151,16 @@ impl Drop for Watch {
     }
 }
 
+/// Whether a thread that goes on at `to` leaves the kernel, for the host's own code.
+fn leaves(to: u64) -> bool {
+    to == LEAVE.load(Ordering::Acquire)
+}
+
 /// Where a thread whose fault [`note`] took goes on at `to` with its stack pointer at `sp`: in
 /// the kernel's code, it goes there by the way that brings it to the interrupts that wait
 /// ([`crate::interrupt::resume`]), unless `to` leaves the kernel.
 fn going_on(to: u64, sp: u64) -> (u64, u64) {
-    if to != LEAVE.load(Ordering::Acquire) {
+    if !leaves(to) {
         if let Some(through) = crate::interrupt::resume(to, sp) {
             return through;
         }
@@ -315,9 +324,15 @@ fn kernel_code(instruction: u64) -> bool {
 }
 
 /// Called by the host's handler. If `instruction` is the kernel's, the fault is written down
-/// and the address to continue the thread at is returned. Unless the stack is `whole`, the host
+/// with the processor's `flags`, and the address to continue the thread at is returned. Unless the stack is `whole`, the host
 /// wrote past its end to say so, and the kernel does not go on with what it lost there.
-fn note(instruction: u64, mut kind: FaultKind, address: Option<u64>, whole: bool) -> Option<u64> {
+fn note(
+    instruction: u64,
+    mut kind: FaultKind,
+    address: Option<u64>,
+    flags: u64,
+    whole: bool,
+) -> Option<u64> {
     let within = |start: &AtomicU64, end: &AtomicU64| {
         let start = start.load(Ordering::Acquire);
         (start..end.load(Ordering::Acquire))
@@ -340,6 +355,7 @@ fn note(instruction: u64, mut kind: FaultKind, address: Option<u64>, whole: bool
     AT.store(at, Ordering::Release);
     MADE.store(made, Ordering::Release);
     ADDRESS.store(address.unwrap_or(NO_ADDRESS), Ordering::Release);
+    FLAGS.store(flags, Ordering::Release);
     KIND.store(
         match kind {
             FaultKind::Access => 1,
