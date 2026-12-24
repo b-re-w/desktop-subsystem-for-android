@@ -157,11 +157,13 @@ impl Socket {
         })
     }
 
-    /// Has [`Place::stirred`] called once something is there, which stays there.
-    pub(super) fn watch(&self, place: &Arc<Place>) -> Result<(), i32> {
+    /// Has [`Place::stirred`] called once something is there, which stays there. Always true: the
+    /// host tells the same way of what is there already.
+    pub(super) fn watch(&self, place: &Arc<Place>) -> Result<bool, i32> {
         let place = place.clone();
         self.busy
             .when(false, Box::new(move |_| place.stirred()))
+            .map(|()| true)
             .map_err(number_of)
     }
 
