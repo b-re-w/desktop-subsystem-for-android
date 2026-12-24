@@ -416,14 +416,13 @@ impl Guest {
 
     /// Reads the bytes of the process's own memory that stand for those from byte `at` of the
     /// pool into `into`: from the page's place on the shelf, which cannot be read when the page
-    /// is not there, or else from where the guest has it. A page that is on its way between the
-    /// two is where the process left it once it applied what is queued.
+    /// is not there, or else from where the guest has it. The caller sees to it that the process
+    /// has no change to apply that moves the page or what is at `guest`, and gets none meanwhile
+    /// (`Host::OWN_MOVES`): between two of the process's calls to its host either address may
+    /// show zeros, and `guest` another page.
     pub fn own_read(&self, at: u64, guest: u64, into: &mut [u8]) -> Result<()> {
-        let read = |into: &mut [u8]| {
-            (self.own_places(at, guest).into_iter().flatten())
-                .any(|place| self.peer.read(place, into).is_ok())
-        };
-        if read(into) || (self.settle() && read(into)) {
+        let mut places = self.own_places(at, guest).into_iter().flatten();
+        if places.any(|place| self.peer.read(place, into).is_ok()) {
             return Ok(());
         }
         Err(Error::other("the process has no such page of its own"))
@@ -431,11 +430,8 @@ impl Guest {
 
     /// As [`Guest::own_read`], writing `bytes` there.
     pub fn own_write(&self, at: u64, guest: u64, bytes: &[u8]) -> Result<()> {
-        let write = || {
-            (self.own_places(at, guest).into_iter().flatten())
-                .any(|place| self.peer.write(place, bytes).is_ok())
-        };
-        if write() || (self.settle() && write()) {
+        let mut places = self.own_places(at, guest).into_iter().flatten();
+        if places.any(|place| self.peer.write(place, bytes).is_ok()) {
             return Ok(());
         }
         Err(Error::other(
