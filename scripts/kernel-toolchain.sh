@@ -234,6 +234,9 @@ check() {
                         # Each test program is one processor's: init.S is x86_64's.
                         [[ "$owner" == "$arch" || ("$owner" == all && "$arch" == x86_64) ]] &&
                             others+=("$file") ;;
+                    # A program without a library, for both.
+                    tests/*.c)
+                        others+=("$file") ;;
                 esac
             done
             # A header is checked by compiling what includes it: every file of the architecture,
@@ -261,7 +264,9 @@ check() {
         fi
         for file in "${others[@]}"; do
             say "compiling $file for $arch"
-            nice -n 19 clang "--target=$(target_of_arch "$arch")" -c -o /dev/null "$mirror/$file" 2>&1 |
+            own=()
+            [[ "$file" == *.c ]] && own=(-O2 -ffreestanding -fno-stack-protector -Wall)
+            nice -n 19 clang "--target=$(target_of_arch "$arch")" "${own[@]}" -c -o /dev/null "$mirror/$file" 2>&1 |
                 sed "s#^#[$arch] #" | tee -a "$log" || status=${PIPESTATUS[0]}
         done
         if ((${#targets[@]} + ${#others[@]} == 0)); then
