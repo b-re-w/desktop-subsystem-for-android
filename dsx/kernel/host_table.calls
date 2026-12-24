@@ -843,6 +843,10 @@ call guests_rung(owners: words_out, capacity: u64) -> u64
 /// the host has it in memory for the kernel's process, 0 when nobody touched it since the host gave it,
 /// or the bytes of the page are in the memory of the process that uses it. It touches none of them.
 call memory_held(at: u64, pages: u64, held: bytes_out)
+/// Keeps room on the host's disk for what an open file has none for in the `length` bytes from
+/// byte `at` on, which are within the file. What it holds there is as before, and nobody
+/// else may write there meanwhile.
+call file_fill(open: u64, at: u64, length: u64) -> i64
 /// No task of the kernel's runs the code of address space `space` any more, and some wait for threads of
 /// it that were let go (guest_wait): the host stops the process for good, and gives those tasks as if
 /// their threads had asked once none of its code runs. The process's memory is there until space_close.

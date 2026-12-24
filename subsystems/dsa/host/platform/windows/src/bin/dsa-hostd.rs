@@ -28,6 +28,15 @@
 //! dsa-hostd remove-hvsocket-registrations
 //!                                  removes the Hyper-V socket registrations of versions that
 //!                                  ran Android in a VM (the installer runs it every time)
+//! dsa-hostd set-firewall-rules <folder>
+//!                                  makes the firewall's rules for the program of Android's
+//!                                  processes in the program folder, unless they were made
+//!                                  before (the installer runs it every time)
+//! dsa-hostd undo-firewall-rules <folder>
+//!                                  takes them back when the installation that made them fails
+//! dsa-hostd remove-firewall-rules <folder>
+//!                                  removes every rule of that program (the uninstaller runs
+//!                                  it)
 //! dsa-hostd install-image <folder> [<config.json>]
 //!                                  installs the Android image in <folder> (a signed
 //!                                  images.json and its files) through the update checks, for
@@ -94,6 +103,9 @@ mod windows_host {
                          dsa-hostd stop-programs <folder> | dsa-hostd start-window-managers | \
                          dsa-hostd hold-service | dsa-hostd release-service [--start] | \
                          dsa-hostd restart-service | dsa-hostd remove-hvsocket-registrations | \
+                         dsa-hostd set-firewall-rules <folder> | \
+                         dsa-hostd undo-firewall-rules <folder> | \
+                         dsa-hostd remove-firewall-rules <folder> | \
                          dsa-hostd install-image <folder> [<config.json>] | \
                          dsa-hostd check-setup <folder> [<config.json>]";
 
@@ -219,6 +231,29 @@ mod windows_host {
                     eprintln!("{why}");
                 }
                 Ok(())
+            }
+            [mode, folder] if mode == "set-firewall-rules" => {
+                use dsa_host_windows::firewall_rules::{make, Made};
+                use dsa_host_windows::uninstall::installer_folder;
+                let made = make(&installer_folder(folder))?;
+                eprintln!(
+                    "{}",
+                    match made {
+                        Made::Rules => "the firewall's rules are made",
+                        Made::Before =>
+                            "the firewall's rules were made before and stay as they are",
+                        Made::Answered => "the program has rules already, which stay as they are",
+                    }
+                );
+                Ok(())
+            }
+            [mode, folder] if mode == "undo-firewall-rules" => {
+                use dsa_host_windows::uninstall::installer_folder;
+                dsa_host_windows::firewall_rules::undo(&installer_folder(folder))
+            }
+            [mode, folder] if mode == "remove-firewall-rules" => {
+                use dsa_host_windows::uninstall::installer_folder;
+                dsa_host_windows::firewall_rules::remove(&installer_folder(folder))
             }
             [mode, folder] if mode == "check-setup" => check_setup(folder, None),
             [mode, folder, config] if mode == "check-setup" => check_setup(folder, Some(config)),

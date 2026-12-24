@@ -8,6 +8,7 @@
 #include <linux/types.h>
 
 struct block_device;
+struct inode;
 struct super_block;
 
 /*
@@ -26,10 +27,20 @@ int hosted_disk_grow(struct block_device *bdev, u64 bytes);
  */
 #ifdef CONFIG_HOSTED_DISK
 int hosted_ext4_grow(struct super_block *sb, u64 bytes, bool full);
+/*
+ * How many of the `length` bytes from `pos` of the ext4's file `inode` are in blocks that the file
+ * does not have yet, in whole blocks.
+ */
+u64 hosted_ext4_lacks(struct inode *inode, loff_t pos, loff_t length);
 #else
 static inline int hosted_ext4_grow(struct super_block *sb, u64 bytes, bool full)
 {
 	return 0;
+}
+
+static inline u64 hosted_ext4_lacks(struct inode *inode, loff_t pos, loff_t length)
+{
+	return length;
 }
 #endif
 

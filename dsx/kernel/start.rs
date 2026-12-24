@@ -2177,6 +2177,12 @@ fn file_clear(open: u64, at: u64, length: u64) -> i64 {
 }
 }
 
+kernel_abi! {
+fn file_fill(open: u64, at: u64, length: u64) -> i64 {
+    with_folders(|folders| folders.fill(open, at, length).map(|()| 0))
+}
+}
+
 /// The pages of files the kernel in this process has, found the same way as its output.
 static SHOWN: AtomicPtr<Shown> = AtomicPtr::new(std::ptr::null_mut());
 
@@ -3287,7 +3293,7 @@ fn tell_end() {
             told(HALTED.load(Ordering::Acquire) as u32 as i32, stack);
         }
     }
-    if let Some(fault) = crate::fault::taken() {
+    if let Some(fault) = crate::fault::taken_here() {
         let told = (ON_FAULT.lock().unwrap_or_else(|held| held.into_inner())).take();
         if let Some(told) = told {
             told(fault);

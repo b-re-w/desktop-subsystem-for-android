@@ -23,7 +23,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadStackLimits;
 
-use super::{going_on, kernel_code, note, FaultKind, Last};
+use super::{going_on, hosts_flags, kernel_code, leaves, note, FaultKind, Last};
 
 const CONTINUE_EXECUTION: i32 = -1;
 const CONTINUE_SEARCH: i32 = 0;
@@ -98,7 +98,14 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
             return CONTINUE_EXECUTION;
         }
         return leave(
-            note(pc(context), sp(context), FaultKind::Stack, touched(), whole),
+            note(
+                pc(context),
+                sp(context),
+                FaultKind::Stack,
+                touched(),
+                flags(context),
+                whole,
+            ),
             record,
             context,
         );
@@ -126,7 +133,14 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
         _ => return leave(None, record, context),
     };
     leave(
-        note(pc(context), sp(context), kind, address, whole),
+        note(
+            pc(context),
+            sp(context),
+            kind,
+            address,
+            flags(context),
+            whole,
+        ),
         record,
         context,
     )
@@ -299,6 +313,10 @@ fn leave(to: Option<u64>, record: &EXCEPTION_RECORD, context: &mut CONTEXT) -> i
             // The way out of the kernel returns to where this thread entered it: its second
             // argument. Code that goes on in the kernel has nothing in that register.
             set_second(context, crate::start::entered_from());
+            if leaves(to) {
+                let hosts = hosts_flags(flags(context));
+                set_flags(context, hosts);
+            }
             go_on(context, to);
             CONTINUE_EXECUTION
         }
@@ -327,6 +345,8 @@ fn sp(context: &CONTEXT) -> u64 {
     context.Rsp
 }
 
+/// The processor's flags of the thread. After a single step they have no trap flag: Windows takes
+/// it out before it tells of the stop that the flag made. With an instruction that cannot run it stays.
 #[cfg(target_arch = "x86_64")]
 fn flags(context: &CONTEXT) -> u64 {
     context.EFlags.into()
@@ -345,6 +365,16 @@ fn pc(context: &CONTEXT) -> u64 {
 #[cfg(target_arch = "aarch64")]
 fn sp(context: &CONTEXT) -> u64 {
     context.Sp
+}
+
+#[cfg(target_arch = "x86_64")]
+fn set_flags(context: &mut CONTEXT, flags: u64) {
+    context.EFlags = flags as u32;
+}
+
+#[cfg(target_arch = "aarch64")]
+fn set_flags(context: &mut CONTEXT, flags: u64) {
+    context.Cpsr = flags as u32;
 }
 
 /// Gives the thread the registers of a record of the kernel's entry for interrupts.

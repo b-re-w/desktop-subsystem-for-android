@@ -1051,6 +1051,12 @@ struct hosted_host {
 	 */
 	void (*memory_held)(unsigned long at, unsigned long pages, void *held);
 	/*
+	 * Keeps room on the host's disk for what an open file has none for in the `length` bytes from
+	 * byte `at` on, which are within the file. What it holds there is as before, and nobody
+	 * else may write there meanwhile.
+	 */
+	long (*file_fill)(unsigned long open, unsigned long at, unsigned long length);
+	/*
 	 * No task of the kernel's runs the code of address space `space` any more, and some wait for threads of
 	 * it that were let go (guest_wait): the host stops the process for good, and gives those tasks as if
 	 * their threads had asked once none of its code runs. The process's memory is there until space_close.

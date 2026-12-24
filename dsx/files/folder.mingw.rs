@@ -19,10 +19,11 @@ use windows_sys::Wdk::Storage::FileSystem::{
     NTCREATEFILE_CREATE_OPTIONS,
 };
 use windows_sys::Win32::Foundation::{
-    RtlNtStatusToDosError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_INVALID_FUNCTION,
-    ERROR_INVALID_PARAMETER, ERROR_LOCK_VIOLATION, ERROR_NOT_SAME_DEVICE, ERROR_NOT_SUPPORTED,
-    ERROR_NO_MORE_FILES, ERROR_SHARING_VIOLATION, ERROR_USER_MAPPED_FILE, FILETIME, GENERIC_READ,
-    GENERIC_WRITE, INVALID_HANDLE_VALUE, OBJ_CASE_INSENSITIVE, UNICODE_STRING,
+    RtlNtStatusToDosError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_DISK_FULL,
+    ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_LOCK_VIOLATION, ERROR_MORE_DATA,
+    ERROR_NOT_SAME_DEVICE, ERROR_NOT_SUPPORTED, ERROR_NO_MORE_FILES, ERROR_SHARING_VIOLATION,
+    ERROR_USER_MAPPED_FILE, FILETIME, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+    OBJ_CASE_INSENSITIVE, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FileAllocationInfo, FileBasicInfo, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo,
@@ -38,7 +39,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, SYNCHRONIZE, VOLUME_NAME_NT, WIN32_FIND_DATAW,
 };
 use windows_sys::Win32::System::Ioctl::{
-    FILE_ZERO_DATA_INFORMATION, FSCTL_SET_SPARSE, FSCTL_SET_ZERO_DATA,
+    FILE_ALLOCATED_RANGE_BUFFER, FILE_ZERO_DATA_INFORMATION, FSCTL_QUERY_ALLOCATED_RANGES,
+    FSCTL_SET_SPARSE, FSCTL_SET_ZERO_DATA,
 };
 use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 
@@ -208,6 +210,60 @@ pub(super) fn reserve(file: &File, at: u64, length: u64) -> Result<()> {
     }
     if end > now.EndOfFile {
         file.set_len(end as u64)?;
+    }
+    Ok(())
+}
+
+pub(super) fn fill(file: &File, at: u64, length: u64) -> Result<()> {
+    let end = at.checked_add(length);
+    let (Ok(first), Some(Ok(end))) = (i64::try_from(at), end.map(i64::try_from)) else {
+        return Err(Error::from_raw_os_error(ERROR_INVALID_PARAMETER as i32));
+    };
+    let mut from = first;
+    while from < end {
+        let asked = FILE_ALLOCATED_RANGE_BUFFER {
+            FileOffset: from,
+            Length: end - from,
+        };
+        let mut next = FILE_ALLOCATED_RANGE_BUFFER::default();
+        let mut told = 0;
+        // SAFETY: an open handle that waits for what it is asked, and two structures of the
+        // sizes given, of which the call reads one and fills the other.
+        let done = unsafe {
+            DeviceIoControl(
+                file.as_raw_handle(),
+                FSCTL_QUERY_ALLOCATED_RANGES,
+                (&raw const asked).cast(),
+                size_of_val(&asked) as u32,
+                (&raw mut next).cast(),
+                size_of_val(&next) as u32,
+                &mut told,
+                std::ptr::null_mut(),
+            )
+        };
+        if done == 0 {
+            match Error::last_os_error() {
+                // There are more after the first, which are asked for next.
+                why if is(&why, ERROR_MORE_DATA) => {}
+                // A volume whose files have no holes.
+                why if is(&why, ERROR_INVALID_FUNCTION) => return Ok(()),
+                why => return Err(why),
+            }
+        }
+        let (start, past) = if told == 0 {
+            (end, end)
+        } else {
+            let past = next.FileOffset.saturating_add(next.Length);
+            (next.FileOffset.clamp(from, end), past.clamp(from, end))
+        };
+        super::write_zeros(from as u64..start as u64, |at, zeros| {
+            match file.seek_write(zeros, at)? {
+                written if written == zeros.len() => Ok(()),
+                // The disk was full after some of them.
+                _ => Err(Error::from_raw_os_error(ERROR_DISK_FULL as i32)),
+            }
+        })?;
+        from = past;
     }
     Ok(())
 }
