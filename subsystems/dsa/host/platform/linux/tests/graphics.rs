@@ -398,9 +398,12 @@ fn wait_for_frames(shown: &Followed, from: usize, count: u32) -> Result<(), Stri
         })
 }
 
-/// Whether a line of the window manager's says that a frame of a window reached the screen.
+/// Whether a line of the window manager's says that a frame of a window reached the screen. The
+/// Wayland library in Rust that it speaks with sets what an event carries apart with a comma,
+/// and the one in C does not.
 fn frame_was_shown(line: &str) -> bool {
-    line.contains("wp_presentation_feedback@") && line.contains(".presented(")
+    line.contains("wp_presentation_feedback@")
+        && (line.contains(".presented, (") || line.contains(".presented("))
 }
 
 #[test]
@@ -408,8 +411,17 @@ fn pr3_the_desktops_word_on_a_shown_frame_is_known() {
     assert!(frame_was_shown(
         "[1203519.021] wp_presentation_feedback@45.presented(0, 1203, 518000000, 16666666, 0, 72, 1)"
     ));
+    assert!(frame_was_shown(
+        "[2876506.355][rs] <- wp_presentation_feedback@18.presented, (0, 1882, 101241419, 16666666, 0, 0, 0)"
+    ));
     assert!(!frame_was_shown(
         "[1203519.021] wp_presentation_feedback@45.discarded()"
+    ));
+    assert!(!frame_was_shown(
+        "[2876506.355][rs] <- wp_presentation_feedback@18.discarded, ()"
+    ));
+    assert!(!frame_was_shown(
+        "[2876506.355][rs] <- wp_presentation_feedback@18.sync_output, (wl_output@7)"
     ));
     assert!(!frame_was_shown(
         "[1203519.021]  -> wp_presentation@9.feedback(wl_surface@31, new id wp_presentation_feedback@45)"
