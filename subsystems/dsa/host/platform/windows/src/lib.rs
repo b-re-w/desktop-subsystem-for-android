@@ -157,6 +157,7 @@ pub mod ui_language {
     pub use dsx_base::ui_language::host::*;
     pub use dsx_base::ui_language::UiLanguage;
 }
+#[cfg(windows)]
 pub mod terminal_profiles;
 pub mod uninstall;
 #[cfg(windows)]
