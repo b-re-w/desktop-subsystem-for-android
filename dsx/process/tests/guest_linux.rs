@@ -1913,6 +1913,9 @@ fn nfr1_what_calls_faults_processes_and_threads_take_is_measured() {
     let shared = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("guest-times-shared");
     std::fs::create_dir_all(&shared).unwrap();
     std::fs::write(shared.join("words.txt"), WORDS).unwrap();
+    // How long a woken thread waits for a busy processor is the host's kernel's own way.
+    let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap();
+    println!("measured on Linux {}", kernel.trim_ascii_end());
     for round in 1..=3 {
         measure(&shared, round, false);
         measure(&shared, round, true);
