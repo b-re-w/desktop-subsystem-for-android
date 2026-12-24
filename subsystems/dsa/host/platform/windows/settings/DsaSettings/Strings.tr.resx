@@ -260,19 +260,13 @@ bcdedit "hypervisorlaunchtype Off" gösteriyorsa "bcdedit /set hypervisorlauncht
     <value>Android çalışmıyor, bu nedenle bu bilgisayarda bellek kullanmıyor.</value>
   </data>
   <data name="Memory_Split" xml:space="preserve">
-    <value>{0} özel + {1} paylaşılan, bir kez sayıldı</value>
+    <value>{0} özel + {1} paylaşılan</value>
   </data>
   <data name="Memory_SplitUnknown" xml:space="preserve">
     <value>{0} özel. İşlemlerin paylaştığı bellek sayılamadı.</value>
   </data>
   <data name="Memory_Meaning" xml:space="preserve">
-    <value>Özel, her işlemin yalnız kendisinin olan bellektir; Görev Yöneticisi bunu gösterir. Paylaşılan, birkaç işlemin birlikte kullandığı bellektir ve bir kez sayılır; Görev Yöneticisi onu atlar.</value>
-  </data>
-  <data name="MemoryFilesCard.Header" xml:space="preserve">
-    <value>Ayrıca dosyalar</value>
-  </data>
-  <data name="MemoryFilesCard.Description" xml:space="preserve">
-    <value>Bu bilgisayarın önbelleğindeki Android dosyalarının parçaları. Bilgisayar yere gereksinince bunları bırakır, bu yüzden toplamda yoklar.</value>
+    <value>Özel, her işlemin yalnız kendisinin olan bellektir; Görev Yöneticisi bunu gösterir. Paylaşılan, birkaç işlemin birlikte kullandığı bellektir; Görev Yöneticisi onu atlar.</value>
   </data>
   <data name="MemoryPart_apps" xml:space="preserve">
     <value>Uygulamalar</value>

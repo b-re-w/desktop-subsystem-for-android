@@ -404,7 +404,7 @@ fn nfr1_the_report_dsa_memory_prints_names_every_part() {
     let text = snapshot().to_string();
     for part in [
         "Memory in use: 525 MiB",
-        "225 MiB private + 300 MiB shared, counted once",
+        "225 MiB private + 300 MiB shared",
         "90 MiB of files beside it",
         "Android's kernel: 450 MiB",
         "20 MiB  Held, not in use: ",

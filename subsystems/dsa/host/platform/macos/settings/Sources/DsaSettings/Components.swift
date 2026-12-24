@@ -305,10 +305,17 @@ struct ValueRow: View {
     let title: String
     var detail: String = ""
     let value: String
+    /// Small words under the value.
+    var below: String = ""
 
     var body: some View {
         LabeledContent {
-            Text(value).textSelection(.enabled).multilineTextAlignment(.trailing)
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(value).textSelection(.enabled).multilineTextAlignment(.trailing)
+                if !below.isEmpty {
+                    Text(below).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+                }
+            }
         } label: {
             RowLabel(title: title, detail: detail)
         }

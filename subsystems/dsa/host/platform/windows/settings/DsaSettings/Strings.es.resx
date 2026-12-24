@@ -260,19 +260,13 @@ Si bcdedit muestra "hypervisorlaunchtype Off", ejecute "bcdedit /set hypervisorl
     <value>Android no se está ejecutando, así que no ocupa memoria en este equipo.</value>
   </data>
   <data name="Memory_Split" xml:space="preserve">
-    <value>{0} privada + {1} compartida, contada una vez</value>
+    <value>{0} privada + {1} compartida</value>
   </data>
   <data name="Memory_SplitUnknown" xml:space="preserve">
     <value>{0} privada. No se pudo contar lo que comparten los procesos.</value>
   </data>
   <data name="Memory_Meaning" xml:space="preserve">
-    <value>Privada es la que tiene cada proceso para él solo, la que muestra el Administrador de tareas. Compartida es la que varios procesos usan juntos, contada una vez; el Administrador de tareas la omite.</value>
-  </data>
-  <data name="MemoryFilesCard.Header" xml:space="preserve">
-    <value>Archivos aparte</value>
-  </data>
-  <data name="MemoryFilesCard.Description" xml:space="preserve">
-    <value>Partes de los archivos de Android en la caché de este equipo. Las descarta cuando necesita el espacio, por eso no están en el total.</value>
+    <value>Privada es la que tiene cada proceso para él solo, la que muestra el Administrador de tareas. Compartida es la que varios procesos usan juntos; el Administrador de tareas la omite.</value>
   </data>
   <data name="MemoryPart_apps" xml:space="preserve">
     <value>Apps</value>

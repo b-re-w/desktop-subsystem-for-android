@@ -99,9 +99,6 @@ public sealed class MemoryViewModel : ObservableObject
             Format.Size(_report.PrivateKb)),
     };
 
-    public bool HasFiles => _report is { FilesKb: > 0 };
-    public string Files => Format.Size(_report?.FilesKb ?? 0);
-
     /// <summary>Whether the report says nothing of the user's Android runs: the service, which runs
     /// for the whole PC, does not count.</summary>
     public bool NotRunning => _report is { } report

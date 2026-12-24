@@ -85,21 +85,14 @@
                     <ui:CardControl.Header>
                         <StackPanel>
                             <TextBlock Text="{l:Text MemoryHostTotalCard.Header}" Style="{StaticResource CardTitle}" />
-                            <TextBlock l:Words.Text="{Binding Split, Mode=OneWay}" Style="{StaticResource CardDescription}" />
                             <TextBlock Text="{l:Text Memory_Meaning}" Style="{StaticResource CardDescription}" />
                         </StackPanel>
                     </ui:CardControl.Header>
-                    <TextBlock Text="{Binding Total, Mode=OneWay}" Style="{StaticResource CardValueSubtitle}" />
-                </ui:CardControl>
-                <ui:CardControl Icon="{ui:SymbolIcon Document24}"
-                                Visibility="{Binding HasFiles, Converter={StaticResource Visible}}">
-                    <ui:CardControl.Header>
-                        <StackPanel>
-                            <TextBlock Text="{l:Text MemoryFilesCard.Header}" Style="{StaticResource CardTitle}" />
-                            <TextBlock Text="{l:Text MemoryFilesCard.Description}" Style="{StaticResource CardDescription}" />
-                        </StackPanel>
-                    </ui:CardControl.Header>
-                    <TextBlock Text="{Binding Files, Mode=OneWay}" Style="{StaticResource CardValue}" />
+                    <StackPanel>
+                        <TextBlock Text="{Binding Total, Mode=OneWay}" Style="{StaticResource CardValueSubtitle}" />
+                        <TextBlock l:Words.Text="{Binding Split, Mode=OneWay}" Style="{StaticResource CardDescription}"
+                                   HorizontalAlignment="Right" TextAlignment="Right" />
+                    </StackPanel>
                 </ui:CardControl>
                 <!-- An empty-list message is a row of the list, like the cards it stands in for. -->
                 <ui:CardControl AutomationProperties.Name="{l:Text MemoryHostNone.Text}"

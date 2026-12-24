@@ -260,19 +260,13 @@
     <value>Android не запущен, поэтому не занимает память на этом компьютере.</value>
   </data>
   <data name="Memory_Split" xml:space="preserve">
-    <value>{0} частной + {1} общей, посчитанной один раз</value>
+    <value>{0} частной + {1} общей</value>
   </data>
   <data name="Memory_SplitUnknown" xml:space="preserve">
     <value>{0} частной. Не удалось посчитать, что процессы используют вместе.</value>
   </data>
   <data name="Memory_Meaning" xml:space="preserve">
-    <value>Частная память есть только у одного процесса, её и показывает диспетчер задач. Общей пользуются несколько процессов вместе, она посчитана один раз; диспетчер задач её не учитывает.</value>
-  </data>
-  <data name="MemoryFilesCard.Header" xml:space="preserve">
-    <value>Файлы отдельно</value>
-  </data>
-  <data name="MemoryFilesCard.Description" xml:space="preserve">
-    <value>Части файлов Android в кэше этого компьютера. Он отбрасывает их, когда нужно место, поэтому в сумму они не входят.</value>
+    <value>Частная память есть только у одного процесса, её и показывает диспетчер задач. Общей пользуются несколько процессов вместе; диспетчер задач её не учитывает.</value>
   </data>
   <data name="MemoryPart_apps" xml:space="preserve">
     <value>Приложения</value>

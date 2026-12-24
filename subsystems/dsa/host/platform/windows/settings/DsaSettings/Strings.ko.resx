@@ -260,19 +260,13 @@ bcdedit에 "hypervisorlaunchtype Off"가 보이면 관리자 권한으로 "bcded
     <value>Android가 실행 중이 아니므로 이 PC의 메모리를 쓰지 않습니다.</value>
   </data>
   <data name="Memory_Split" xml:space="preserve">
-    <value>전용 {0} + 공유 {1}(한 번만 셈)</value>
+    <value>전용 {0} + 공유 {1}</value>
   </data>
   <data name="Memory_SplitUnknown" xml:space="preserve">
     <value>전용 {0}. 프로세스가 함께 쓰는 양은 셀 수 없었습니다.</value>
   </data>
   <data name="Memory_Meaning" xml:space="preserve">
-    <value>전용은 각 프로세스가 혼자 쓰는 메모리로, 작업 관리자가 보여 주는 값입니다. 공유는 여러 프로세스가 함께 쓰는 메모리로 한 번만 세며, 작업 관리자에는 빠져 있습니다.</value>
-  </data>
-  <data name="MemoryFilesCard.Header" xml:space="preserve">
-    <value>합계에 넣지 않은 파일</value>
-  </data>
-  <data name="MemoryFilesCard.Description" xml:space="preserve">
-    <value>이 컴퓨터의 캐시에 있는 Android 파일의 일부입니다. 자리가 필요하면 컴퓨터가 바로 비우므로 합계에 넣지 않습니다.</value>
+    <value>전용은 각 프로세스가 혼자 쓰는 메모리로, 작업 관리자가 보여 주는 값입니다. 공유는 여러 프로세스가 함께 쓰는 메모리로, 작업 관리자에는 빠져 있습니다.</value>
   </data>
   <data name="MemoryPart_apps" xml:space="preserve">
     <value>앱</value>
