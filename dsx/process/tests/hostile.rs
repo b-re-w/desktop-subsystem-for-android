@@ -21,7 +21,7 @@ use dsx_process::guests::{Begins, Guests, Host, Process};
 use dsx_process::kernel::Watch;
 use dsx_process::kernel::{ask_socket, Control, Controls};
 use dsx_process::priority::Level;
-use dsx_syscall::channel::Socket;
+use dsx_syscall::channel::{Call, Socket};
 use dsx_syscall::{Channel, Reply, Request};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -270,6 +270,16 @@ struct Manner {
     /// The number of a process that was ended, or 0.
     ended: AtomicU64,
     made: AtomicU64,
+    /// The process whose number this is takes its time to be made: its host begins once `begin` is
+    /// open, and its first thread says that it starts once `speak` is.
+    slow: AtomicU64,
+    begin: Gate,
+    speak: Gate,
+    /// The host was asked for the slow one, and has given it.
+    wanted: Gate,
+    given: Gate,
+    /// Whether a thread that is let into its code makes a system call there.
+    calls: AtomicBool,
     /// The extended state of every thread, and how much longer than it is a thread says it is.
     state: Mutex<Vec<u8>>,
     longer: AtomicU64,
@@ -297,12 +307,21 @@ impl Host for Fake {
         queue_pages: u64,
         _begins: Begins,
     ) -> std::io::Result<FakeProcess> {
+        let number = self.0.made.fetch_add(1, Ordering::SeqCst) + 1;
+        let slow = self.0.slow.load(Ordering::SeqCst) == number;
+        if slow {
+            self.0.wanted.open();
+            self.0.begin.pass();
+        }
         let channel = Arc::new(Channel::create(Channel::SPIN)?);
         let theirs = channel.clone();
         let manner = self.0.clone();
         // The thread says it starts, gives and takes its extended state, and says that it did
         // whatever else it is told.
         std::thread::spawn(move || {
+            if slow {
+                manner.speak.pass();
+            }
             let mut request = Request::Start { place: 0 };
             while let Some(reply) = theirs.request(request) {
                 request = match reply {
@@ -317,12 +336,19 @@ impl Host for Fake {
                         *manner.state.lock().unwrap() = theirs.state_left(len).unwrap();
                         Request::ExtendedSet { taken: true }
                     }
+                    Reply::SetFrame(_) if manner.calls.load(Ordering::SeqCst) => {
+                        Request::Syscall(Call {
+                            number: 0,
+                            arguments: [0; 6],
+                            next: AT,
+                        })
+                    }
                     _ => Request::Renewed,
                 };
             }
         });
         Ok(FakeProcess {
-            number: self.0.made.fetch_add(1, Ordering::SeqCst) + 1,
+            number,
             manner: self.0.clone(),
             channel,
             queue: Changes::new(pool.clone(), queue_at, queue_pages),
@@ -333,6 +359,9 @@ impl Host for Fake {
 
 impl Process for FakeProcess {
     fn channel(&self) -> Arc<Channel> {
+        if self.manner.slow.load(Ordering::SeqCst) == self.number {
+            self.manner.given.open();
+        }
         self.channel.clone()
     }
 
@@ -459,6 +488,48 @@ fn nfr5_a_process_that_does_not_answer_holds_up_no_other() {
     let owners = guests.owners().unwrap();
     assert_eq!(owners.of(FIRST), Owner::Kernel);
     assert_eq!(owners.of(SECOND), Owner::Kernel);
+    assert_eq!(manner.ended.load(Ordering::SeqCst), 0);
+}
+
+/// A call of one process begins and ends while the host makes another process, and again while that
+/// one has not said its first word. Neither goes on before the call was answered, so a call that
+/// waits for either is never answered, however long it is given.
+#[test]
+fn nfr1_a_process_is_not_held_up_while_another_is_made() {
+    let manner = Arc::new(Manner::default());
+    let (guests, made) = guest(&manner, &[16 * PAGE]);
+    // Nothing waits in the queue, so the thread is let into its code at once.
+    guests.bring(16 * PAGE, None);
+    let thread = made[0].1;
+    manner.calls.store(true, Ordering::SeqCst);
+    manner.slow.store(2, Ordering::SeqCst);
+    let next = guests.open(8 * PAGE, 1).unwrap();
+    let call = || {
+        let mut registers: Registers = [0; REGISTERS];
+        guests.run(0, thread, &mut registers, true, &AtomicU64::new(0))
+    };
+    std::thread::scope(|scope| {
+        let making = scope.spawn(|| guests.thread_open(next));
+        let steps = [
+            (&manner.wanted, &manner.begin),
+            (&manner.given, &manner.speak),
+        ];
+        let answers = steps.map(|(reached, go_on)| {
+            reached.pass();
+            let (tell, told) = mpsc::channel();
+            scope.spawn(move || tell.send(call()));
+            let answer = told.recv_timeout(SOON);
+            // Also when there was none, for the test to end.
+            go_on.open();
+            answer
+        });
+        assert!(making.join().unwrap().is_some());
+        assert_eq!(
+            answers,
+            [Ok(Left::Syscall), Ok(Left::Syscall)],
+            "a call waited while the host made another process, or for its first word"
+        );
+    });
     assert_eq!(manner.ended.load(Ordering::SeqCst), 0);
 }
 

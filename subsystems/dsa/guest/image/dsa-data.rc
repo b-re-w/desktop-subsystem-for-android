@@ -1,0 +1,16 @@
+# /data on a boot whose kernel is a program of the host (fstab.dsa_hosted): the kernel's
+# hosted_data over userdata's ext4, which mounts at /mnt/vendor/dsa-data.
+#
+# After an update, Android keeps /data as it was until the update is known to start
+# (checkpoint=block): fs_mgr lays dm-bow under userdata's ext4, vold has it keep every block the
+# ext4 changes, and a start that fails gives the ext4 back. What /data's files hold is in the
+# host's files, not on that disk, and hosted_data keeps what those were for the same time. It sees
+# by itself when dm-bow begins. That the update stays is told here, once vold told dm-bow: what
+# was kept goes back to the host then, and not only at the next start. A start without a checkpoint
+# has no dm-bow, and vold sets no vold.checkpoint_committed. A remount sets the mount's flags anew, so
+# it names fstab.dsa's again.
+#
+# A system script: init lets no vendor script act on vold's property.
+
+on property:vold.checkpoint_committed=1 && property:ro.boot.fstab_suffix=dsa_hosted
+    mount hosted_data /mnt/vendor/dsa-data /data remount nosuid nodev noatime checkpoint=commit
