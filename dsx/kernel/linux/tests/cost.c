@@ -36,13 +36,15 @@ typedef unsigned int half;
 #define FUTEX_WAIT_OWN 128
 #define FUTEX_WAKE_OWN 129
 #define AT_CWD (-100)
+#define ENOENT 2
+#define DEVICE 0x2180		/* S_IFCHR, for its owner to read and write */
 
 #if defined(__x86_64__)
 
 enum { READ = 0, WRITE = 1, MMAP = 9, MPROTECT = 10, MUNMAP = 11, GETPPID = 110, CLONE = 56,
        EXECVE = 59, EXIT = 60, WAIT4 = 61, FUTEX = 202, SETAFFINITY = 203, GETAFFINITY = 204,
        CLOCK = 228, EXIT_ALL = 231, OPENAT = 257, GETPID = 39, KILL = 62, SIGACTION = 13,
-       PIPE = 293, GETRUSAGE = 98 };
+       PIPE = 293, GETRUSAGE = 98, MKNODAT = 259, UNLINKAT = 263 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -114,7 +116,7 @@ __asm__(
 enum { READ = 63, WRITE = 64, MMAP = 222, MPROTECT = 226, MUNMAP = 215, GETPPID = 173, CLONE = 220,
        EXECVE = 221, EXIT = 93, WAIT4 = 260, FUTEX = 98, SETAFFINITY = 122, GETAFFINITY = 123,
        CLOCK = 113, EXIT_ALL = 94, OPENAT = 56, GETPID = 172, KILL = 129, SIGACTION = 134,
-       PIPE = 59, GETRUSAGE = 165 };
+       PIPE = 59, GETRUSAGE = 165, MKNODAT = 33, UNLINKAT = 35 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -361,10 +363,26 @@ static void time_signals(word rounds)
 	tell("a signal of its own, handled", rounds, 2000);
 }
 
+/*
+ * Opens the kernel's own device `path`, whose number is `number`. The kernel's first program has no
+ * node for it, so one is made for as long as it takes to open it.
+ */
+static long device(const char *path, long access, long number)
+{
+	long file = call(OPENAT, AT_CWD, (long)path, access, 0, 0, 0);
+
+	if (file != -ENOENT)
+		return must(file, path);
+	must(call(MKNODAT, AT_CWD, (long)path, DEVICE, number, 0, 0), path);
+	file = must(call(OPENAT, AT_CWD, (long)path, access, 0, 0, 0), path);
+	must(call(UNLINKAT, AT_CWD, (long)path, 0, 0, 0, 0), path);
+	return file;
+}
+
 static void time_calls(word rounds)
 {
-	long zero = must(call(OPENAT, AT_CWD, (long)"/dev/zero", 0, 0, 0, 0), "/dev/zero");
-	long null = must(call(OPENAT, AT_CWD, (long)"/dev/null", 1, 0, 0, 0), "/dev/null");
+	long zero = device("/dev/zero", 0, 0x105);
+	long null = device("/dev/null", 1, 0x103);
 	word at, from;
 	char byte = 0;
 
