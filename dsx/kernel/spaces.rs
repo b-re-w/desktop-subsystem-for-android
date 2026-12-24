@@ -743,7 +743,8 @@ pub enum Left {
     /// The host's kernel broke off the call `number`, which it carried out for the thread
     /// itself, when the kernel asked to have the thread. The call returned `result` (one of
     /// Linux's codes for a call to make again, negated), and the registers stand after its
-    /// instruction. Where that code is of a wait on a futex that goes on to its end, `until` is
+    /// instruction with every argument of the call, for the kernel to keep the one whose register
+    /// the result takes. Where that code is of a wait on a futex that goes on to its end, `until` is
     /// that moment in nanoseconds on the host's clock the call names, and 0 otherwise.
     Broken {
         number: u64,
