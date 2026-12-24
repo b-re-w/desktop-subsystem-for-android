@@ -1,9 +1,9 @@
 //! A tie on Windows: a job that holds the one process and ends it when the job's last handle
 //! closes. This process holds the only handle, and Windows closes it when the process ends.
 
+use crate::child::Child;
 use std::io::{Error, Result};
 use std::os::windows::io::AsRawHandle;
-use std::process::Child;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,

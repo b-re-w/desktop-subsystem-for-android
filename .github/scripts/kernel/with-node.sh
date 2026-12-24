@@ -5,16 +5,19 @@
 # test through it.
 #
 #   with-node.sh <program> [arguments]
+#
+# DSX_NODE names the node, renderD129 without it.
 set -euo pipefail
 # The runner's sudo keeps no environment, so what the test needs is said again.
 exec sudo unshare --mount --propagation private bash -c '
   set -eu
-  user=$1 group=$2 image=$3 kernel=$4
-  shift 4
+  user=$1 group=$2 image=$3 kernel=$4 node=/dev/dri/$5
+  shift 5
   mkdir -p /dev/dri
   mount -t tmpfs -o mode=0755 tmpfs /dev/dri
-  install -o "$user" -g "$group" -m 0600 /dev/null /dev/dri/renderD129
+  install -o "$user" -g "$group" -m 0600 /dev/null "$node"
   exec setpriv --reuid="$user" --regid="$group" --init-groups --inh-caps=-all \
-    env DSX_TEST_NODE=/dev/dri/renderD129 DSX_TEST_KERNEL_IMAGE="$image" \
+    env DSX_TEST_NODE="$node" DSX_TEST_KERNEL_IMAGE="$image" \
     DSX_TEST_PROCESS_KERNEL="$kernel" "$@"
-' with-node "$(id -u)" "$(id -g)" "$DSX_TEST_KERNEL_IMAGE" "$DSX_TEST_PROCESS_KERNEL" "$@"
+' with-node "$(id -u)" "$(id -g)" "$DSX_TEST_KERNEL_IMAGE" "$DSX_TEST_PROCESS_KERNEL" \
+  "${DSX_NODE:-renderD129}" "$@"

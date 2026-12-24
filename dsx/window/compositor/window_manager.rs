@@ -292,35 +292,27 @@ pub trait Platform {
     /// For a platform whose task windows are its own, in the window manager's process, rather
     /// than another program's: the window host of `package` it has at once, as a connection
     /// and its link, which attaches as soon as it was started ([`Platform::start_host`]).
-    /// `None`, the default, when a window program was started and connects by itself.
-    fn own_host(&mut self, _package: &str) -> Option<(HostId, Self::Link)> {
-        None
-    }
+    /// `None` when a window program was started and connects by itself.
+    fn own_host(&mut self, package: &str) -> Option<(HostId, Self::Link)>;
 
     /// Whether a window program is made with its app's name and icon, so the start of one
-    /// waits a little for them when the guest has not given them yet. True by default; a
-    /// platform whose windows are its own makes no program, and its windows open at once.
-    fn programs_take_app_names(&self) -> bool {
-        true
-    }
+    /// waits a little for them when the guest has not given them yet. False on a
+    /// platform whose windows are its own: it makes no program, and its windows open at once.
+    fn programs_take_app_names(&self) -> bool;
 
     /// The DPI of the monitor `window` is on, for a window shown just now that opened at once
-    /// in the window manager's process: the window takes its size there now. `None`, the
-    /// default, when its window host reports the monitor itself ([`FromHost::Dpi`]).
-    fn opened_dpi(&mut self, _window: i32) -> Option<u32> {
-        None
-    }
+    /// in the window manager's process: the window takes its size there now. `None`
+    /// when its window host reports the monitor itself ([`FromHost::Dpi`]).
+    fn opened_dpi(&mut self, window: i32) -> Option<u32>;
 
     /// Whether the platform can tell which monitor a window opens on before it opens, so a
-    /// new task is given that monitor's density and size first. True by default; false where
+    /// new task is given that monitor's density and size first. False where
     /// the desktop places a window and says where only once it is shown (Wayland).
-    fn knows_opening_monitor(&self) -> bool {
-        true
-    }
+    fn knows_opening_monitor(&self) -> bool;
 
     /// The guest told of `app`, its name, icon or what its windows offer, before the window
     /// hosts hear of it.
-    fn app_changed(&mut self, _app: &Self::App) {}
+    fn app_changed(&mut self, app: &Self::App);
 }
 
 /// The window manager's state.

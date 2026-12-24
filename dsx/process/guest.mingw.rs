@@ -360,6 +360,9 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
     let channels = step.elapsed();
     let step = Instant::now();
     let changes = Changes::new(pool.clone(), start.changes_at, start.changes_pages);
+    if !Compartment::know(&start.platform) {
+        return Err("the kernel's process says of this computer what no compartment has".into());
+    }
     let process = Arc::new(Process {
         // The kernel waits for the first thread's word before it goes on with the guest process
         // that started this one, and that word needs no partition: the control's thread makes

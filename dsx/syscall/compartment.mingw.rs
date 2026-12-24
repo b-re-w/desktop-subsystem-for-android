@@ -7,6 +7,7 @@
 
 use crate::counter::{host as counter, Counter, Unsure};
 use crate::partition::{self, Ran};
+use crate::steps::Steps;
 use crate::x86_64::{Left, Reg, Value, TOP_TABLE, X64};
 use crate::{Error, SyscallTrap};
 use std::ffi::c_void;
@@ -40,6 +41,8 @@ pub struct Partition {
     /// sleeps, since the processors of a partition have one offset. No word: that one's counter
     /// was written since, and each is looked at by itself.
     first: Mutex<Option<(u32, Option<u32>)>>,
+    /// What making it took, in a build that says where the time goes.
+    steps: Steps,
 }
 
 // SAFETY: the handle is the platform's, which any thread may use.
@@ -176,6 +179,18 @@ impl Partition {
     /// is further from the host's than can be said, as after a sleep, is given the host's anew. The
     /// outer error is of a thread that cannot go on.
     pub(crate) fn tells(
+        &self,
+        index: u32,
+        clock: u32,
+        host: &Counter,
+    ) -> Result<Result<(u32, bool), Unsure>, Error> {
+        (self.steps).time("comparing the counters", || {
+            self.compared(index, clock, host)
+        })
+    }
+
+    /// As [`Partition::tells`].
+    fn compared(
         &self,
         index: u32,
         clock: u32,
@@ -359,28 +374,36 @@ unsafe impl partition::Hypervisor for Partition {
 
     fn new(trap: SyscallTrap) -> Result<Self, Error> {
         let mut handle: WHV_PARTITION_HANDLE = 0;
+        let steps = Steps::default();
         // SAFETY: the calls take the handle and plain values that live across each call.
         unsafe {
-            check("WHvCreatePartition", WHvCreatePartition(&mut handle))?;
+            steps.time("WHvCreatePartition", || {
+                check("WHvCreatePartition", WHvCreatePartition(&mut handle))
+            })?;
             let made = Partition {
                 handle,
                 first: Mutex::new(None),
+                steps,
             };
-            made.property(WHvPartitionPropertyCodeProcessorCount, &MOST)?;
+            made.steps.time("processor count", || {
+                made.property(WHvPartitionPropertyCodeProcessorCount, &MOST)
+            })?;
             // Every exception leaves the compartment: there is no handler inside it. Bit 2 of
             // the extended exits asks for that, for the exceptions the bitmap names. The
             // invalid opcode exception must be among them when `syscall` is left undefined.
             let mut can_exit = 0u64;
             let mut written = 0u32;
-            check(
-                "WHvGetCapability",
-                WHvGetCapability(
-                    WHvCapabilityCodeExceptionExitBitmap,
-                    (&mut can_exit as *mut u64).cast(),
-                    size_of::<u64>() as u32,
-                    &mut written,
-                ),
-            )?;
+            made.steps.time("WHvGetCapability", || {
+                check(
+                    "WHvGetCapability",
+                    WHvGetCapability(
+                        WHvCapabilityCodeExceptionExitBitmap,
+                        (&mut can_exit as *mut u64).cast(),
+                        size_of::<u64>() as u32,
+                        &mut written,
+                    ),
+                )
+            })?;
             let exceptions = can_exit & EXCEPTIONS;
             if trap == SyscallTrap::Undefined && exceptions & (1 << INVALID_OPCODE) == 0 {
                 return Err(Error {
@@ -390,9 +413,13 @@ unsafe impl partition::Hypervisor for Partition {
             }
             // Bit 0 asks for `cpuid` to leave the compartment, so the code gets the host
             // processor's own answers rather than the hypervisor's.
-            made.property(WHvPartitionPropertyCodeExtendedVmExits, &5u64)?;
-            made.property(WHvPartitionPropertyCodeExceptionExitBitmap, &exceptions)?;
-            check("WHvSetupPartition", WHvSetupPartition(handle))?;
+            made.steps.time("exits", || {
+                made.property(WHvPartitionPropertyCodeExtendedVmExits, &5u64)?;
+                made.property(WHvPartitionPropertyCodeExceptionExitBitmap, &exceptions)
+            })?;
+            made.steps.time("WHvSetupPartition", || {
+                check("WHvSetupPartition", WHvSetupPartition(handle))
+            })?;
             Ok(made)
         }
     }
@@ -404,8 +431,10 @@ unsafe impl partition::Hypervisor for Partition {
             flags |= WHvMapGpaRangeFlagWrite;
         }
         // SAFETY: the caller keeps the memory valid until it is detached.
-        check("WHvMapGpaRange", unsafe {
-            WHvMapGpaRange(self.handle, memory as *const c_void, at, len, flags)
+        self.steps.time("WHvMapGpaRange", || {
+            check("WHvMapGpaRange", unsafe {
+                WHvMapGpaRange(self.handle, memory as *const c_void, at, len, flags)
+            })
         })
     }
 
@@ -446,7 +475,7 @@ unsafe impl partition::Hypervisor for Partition {
             },
         };
         // SAFETY: the range and the buffer live across the call, which takes their sizes.
-        unsafe {
+        self.steps.time("WHvAdviseGpaRange", || unsafe {
             advise(
                 self.handle,
                 &range,
@@ -455,16 +484,18 @@ unsafe impl partition::Hypervisor for Partition {
                 (&how as *const WHV_ADVISE_GPA_RANGE_POPULATE).cast(),
                 size_of::<WHV_ADVISE_GPA_RANGE_POPULATE>() as u32,
             );
-        }
+        });
     }
 
     fn make(&self, index: u32) -> Result<(), Error> {
         // SAFETY: the call takes plain values.
-        check("WHvCreateVirtualProcessor", unsafe {
-            WHvCreateVirtualProcessor(self.handle, index, 0)
+        self.steps.time("WHvCreateVirtualProcessor", || {
+            check("WHvCreateVirtualProcessor", unsafe {
+                WHvCreateVirtualProcessor(self.handle, index, 0)
+            })
         })?;
         if index == 0 {
-            self.set_time_stamp()?;
+            (self.steps).time("time stamp", || self.set_time_stamp())?;
         }
         Ok(())
     }
@@ -497,14 +528,17 @@ unsafe impl partition::Hypervisor for Partition {
     fn run(&self, index: u32) -> Result<Ran<Left>, Error> {
         let mut context = WHV_RUN_VP_EXIT_CONTEXT::default();
         // SAFETY: the buffer is the exit context the call fills, of the size given.
-        check("WHvRunVirtualProcessor", unsafe {
-            WHvRunVirtualProcessor(
-                self.handle,
-                index,
-                (&mut context as *mut WHV_RUN_VP_EXIT_CONTEXT).cast(),
-                size_of::<WHV_RUN_VP_EXIT_CONTEXT>() as u32,
-            )
+        self.steps.time("the first run, until the code left", || {
+            check("WHvRunVirtualProcessor", unsafe {
+                WHvRunVirtualProcessor(
+                    self.handle,
+                    index,
+                    (&mut context as *mut WHV_RUN_VP_EXIT_CONTEXT).cast(),
+                    size_of::<WHV_RUN_VP_EXIT_CONTEXT>() as u32,
+                )
+            })
         })?;
+        self.steps.say();
         let at = context.VpContext.Rip;
         // SAFETY: each arm reads the member of the union its exit reason fills.
         Ok(unsafe {
@@ -654,14 +688,16 @@ unsafe impl partition::Hypervisor for Partition {
             }
         }
         // SAFETY: both arrays hold at least `registers.len()` entries.
-        check("WHvSetVirtualProcessorRegisters", unsafe {
-            WHvSetVirtualProcessorRegisters(
-                self.handle,
-                index,
-                names.as_ptr(),
-                registers.len() as u32,
-                values.0.as_ptr(),
-            )
+        self.steps.time("registers", || {
+            check("WHvSetVirtualProcessorRegisters", unsafe {
+                WHvSetVirtualProcessorRegisters(
+                    self.handle,
+                    index,
+                    names.as_ptr(),
+                    registers.len() as u32,
+                    values.0.as_ptr(),
+                )
+            })
         })
     }
 
@@ -807,6 +843,20 @@ type SetArea = unsafe extern "system" fn(
     *const c_void,
     u32,
 ) -> windows_sys::core::HRESULT;
+
+impl crate::compartment::Compartment {
+    /// What the platform gives every compartment of this computer, as numbers for a process that
+    /// is to have one: none, since an x86-64 processor says all that is needed itself.
+    pub fn platform() -> Result<Vec<u64>, Error> {
+        Ok(Vec::new())
+    }
+
+    /// Tells this process what [`Compartment::platform`](Self::platform) said in another one of
+    /// this computer. `false` when the numbers are not that.
+    pub fn know(platform: &[u64]) -> bool {
+        platform.is_empty()
+    }
+}
 
 #[cfg(test)]
 mod tests {

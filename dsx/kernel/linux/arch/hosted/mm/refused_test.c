@@ -16,6 +16,7 @@
 #include <linux/gfp.h>
 #include <linux/init.h>
 #include <linux/list.h>
+#include <linux/memblock.h>
 #include <linux/migrate.h>
 #include <linux/mm.h>
 #include <linux/mmu_context.h>
@@ -139,25 +140,53 @@ static void __init zeroes_without_a_touch(void)
 }
 
 /*
+ * Takes some of the largest free blocks off the allocator's lists and puts them back, as those do
+ * who tell the host of free memory. The lists are in another order then.
+ */
+static void __init change_the_order(void)
+{
+	struct zone *zone = page_zone(pfn_to_page(ALIGN_DOWN(max_pfn - 1, MAX_ORDER_NR_PAGES)));
+	struct page *blocks[4], *page, *next;
+	unsigned int count = 0;
+	unsigned long flags;
+
+	spin_lock_irqsave(&zone->lock, flags);
+	list_for_each_entry_safe(page, next,
+				 &zone->free_area[MAX_PAGE_ORDER].free_list[MIGRATE_MOVABLE],
+				 buddy_list) {
+		if (count == ARRAY_SIZE(blocks) || !__isolate_free_page(page, MAX_PAGE_ORDER))
+			break;
+		blocks[count++] = page;
+	}
+	while (count--)
+		__putback_isolated_page(blocks[count], MAX_PAGE_ORDER,
+					get_pageblock_migratetype(blocks[count]));
+	spin_unlock_irqrestore(&zone->lock, flags);
+}
+
+/*
  * Blocks without records are not given out, and come back once the host has memory for them. That
  * takes blocks that nobody used yet. The test of reports takes all memory there is, after which each
  * block has its records for good, so this comes before the tests of the last level.
  */
 static int __init records_are_refused(void)
 {
-	struct page *page, *next;
+	struct page *page, *next, *whole;
 	unsigned long again;
 	LIST_HEAD(pages);
 
 	if (!hosted_host->memory_ready)
 		return 0;
+	change_the_order();
+	/* Whichever block the allocator takes next, its records are there. */
+	expect(!hosted_records_test_missing(), "a block on the lists has no records");
 	hosted_test_refuse(HOSTED_TEST_REFUSES);
-	while (!hosted_records_test_withheld()) {
-		page = raw_pages(GFP_NOWAIT, pageblock_order);
-		if (!page)
-			break;
+	/* Also once a block was taken as a whole, which no split says. */
+	whole = raw_pages(GFP_NOWAIT, MAX_PAGE_ORDER);
+	expect(!hosted_records_test_missing(), "a block has no records after one was taken whole");
+	/* Until there are none: those that nobody used went away in time, and none of them is taken. */
+	while ((page = raw_pages(GFP_NOWAIT, pageblock_order)))
 		list_add(&page->lru, &pages);
-	}
 	expect(hosted_records_test_withheld(), "blocks without records were given out");
 	expect(!hosted_records_again(), "blocks came back while the host refused their records");
 	expect(!hosted_records_test_missing(), "a block in use has no records");
@@ -169,6 +198,8 @@ static int __init records_are_refused(void)
 		list_del(&page->lru);
 		raw_back(page, pageblock_order);
 	}
+	if (whole)
+		raw_back(whole, MAX_PAGE_ORDER);
 	expect(!hosted_records_test_missing(), "a block has no records after the refusal");
 	return 0;
 }

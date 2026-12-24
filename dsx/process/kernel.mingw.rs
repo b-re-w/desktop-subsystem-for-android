@@ -3,6 +3,7 @@
 //! the pool it maps, to its threads' channels and to its line of stops.
 
 use super::{ask_socket, locked, Control};
+use crate::child::{self, Child};
 use crate::names;
 use crate::pieces::Pieces;
 use crate::priority::Level;
@@ -10,21 +11,20 @@ use crate::tie::Tie;
 use crate::Start;
 use dsx_memory::{Changes, Peer, Pool, PAGE, VIEW};
 use dsx_syscall::channel::{Names, Socket};
-use dsx_syscall::{Channel, Reply, Stops};
+use dsx_syscall::{Channel, Compartment, Reply, Stops};
 use std::ffi::c_void;
+use std::fs::File;
 use std::io::{Result, Write};
 use std::os::windows::io::{AsHandle, AsRawHandle, IntoRawHandle, OwnedHandle};
-use std::os::windows::process::CommandExt;
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::ExitStatus;
 use std::ptr::null;
 use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Instant;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::Threading::{
-    CloseThreadpoolWait, CreateThreadpoolWait, SetThreadpoolWait, DETACHED_PROCESS,
-    PTP_CALLBACK_INSTANCE, PTP_WAIT,
+    CloseThreadpoolWait, CreateThreadpoolWait, SetThreadpoolWait, PTP_CALLBACK_INSTANCE, PTP_WAIT,
 };
 
 /// A guest process, from the kernel's side.
@@ -165,7 +165,8 @@ struct Watched {
 
 impl Watch {
     /// Watches `child`, whose channels so far are `channels`.
-    pub fn start(child: Child, channels: &[&Arc<Channel>]) -> Result<Self> {
+    pub fn start(child: impl Into<Child>, channels: &[&Arc<Channel>]) -> Result<Self> {
+        let child = child.into();
         let process = child.as_raw_handle() as HANDLE;
         let watched = Arc::new(Watched {
             channels: Mutex::new(
@@ -264,9 +265,9 @@ impl Guest {
     /// `changes_at`.
     ///
     /// The process is given handles of its own to the piece of the pool that holds its queue,
-    /// to its first thread's channel and to its line of stops, and inherits none. It maps no
-    /// other piece of the pool until it is given one through its queue. Its first thread then sends [`dsx_syscall::Request::Start`] and
-    /// waits for its registers.
+    /// to its first thread's channel and to its line of stops, and inherits none but its input and
+    /// outputs. It maps no other piece of the pool until it is given one through its queue. Its
+    /// first thread then sends [`dsx_syscall::Request::Start`] and waits for its registers.
     pub fn start(
         program: &Path,
         pool: &Arc<Pool>,
@@ -278,14 +279,7 @@ impl Guest {
         let control = Arc::new(Channel::create(Channel::SPIN)?);
         let stops = Stops::create()?;
         steps.done("channels");
-        // No console. With one, each guest process connects to the console host of the
-        // kernel's process in its start, before any of its own code runs, and that one host
-        // serves the connections of every guest process in turn. Its output goes to the
-        // handles it inherits, which need no console.
-        let mut child = Command::new(program)
-            .stdin(Stdio::piped())
-            .creation_flags(DETACHED_PROCESS)
-            .spawn()?;
+        let (mut child, input) = child::start(program)?;
         steps.done("host process");
         let pid = child.id();
         let line = (&*channel, &*control, &stops);
@@ -293,7 +287,7 @@ impl Guest {
         // that it could go on with alone.
         let handed = Tie::of(&child).and_then(|tie| {
             steps.done("tie");
-            hand_over(&mut child, pool, line, changes_at, changes_pages).map(|peer| (peer, tie))
+            hand_over(&child, input, pool, line, changes_at, changes_pages).map(|peer| (peer, tie))
         });
         let ((peer, own_at, queue_piece), tie) = match handed {
             Ok(handed) => handed,
@@ -635,7 +629,8 @@ fn give(peer: &Peer, channel: &Channel) -> Result<[usize; 3]> {
 
 /// Gives the new process its handles and tells it what they are.
 fn hand_over(
-    child: &mut Child,
+    child: &Child,
+    mut input: File,
     pool: &Pool,
     (channel, control, stops): (&Channel, &Channel, &Stops),
     changes_at: u64,
@@ -666,11 +661,8 @@ fn hand_over(
         changes_pages,
         own_at,
         barriers: 0,
+        platform: Compartment::platform().map_err(std::io::Error::other)?,
     };
-    let mut input = child
-        .stdin
-        .take()
-        .ok_or_else(|| std::io::Error::other("the new process has no input"))?;
     input.write_all(start.to_line().as_bytes())?;
     Ok((peer, own_at, (piece, made)))
 }
