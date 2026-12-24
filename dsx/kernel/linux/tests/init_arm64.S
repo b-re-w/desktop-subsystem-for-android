@@ -2992,7 +2992,8 @@ checks_24:
 	mov	x1, #0
 	call_kernel timerfd_create
 	mov	w19, #30
-	tbnz	x0, #63, failed
+	cmp	x0, #0
+	b.mi	failed
 	mov	x22, x0
 	mov	x1, #0
 	addr	x2, once_soon
@@ -3002,7 +3003,8 @@ checks_24:
 	mov	x0, #0
 	call_kernel epoll_create1
 	mov	w19, #36
-	tbnz	x0, #63, failed
+	cmp	x0, #0
+	b.mi	failed
 	mov	x23, x0
 	mov	x1, #1			/* EPOLL_CTL_ADD: to be read */
 	mov	x2, x22
@@ -3032,7 +3034,8 @@ checks_24:
 	mov	x1, #0
 	call_kernel memfd_create
 	mov	w19, #38
-	tbnz	x0, #63, failed
+	cmp	x0, #0
+	b.mi	failed
 	mov	x22, x0
 	mov	x1, #PAGE
 	call_kernel ftruncate
@@ -3071,7 +3074,8 @@ checks_24:
 	mov	x5, #0
 	call_kernel mmap
 	mov	w19, #43
-	tbnz	x0, #63, failed
+	cmp	x0, #0
+	b.mi	failed
 	mov	x23, x0
 	mov	w0, #'c'
 	strb	w0, [x23]
@@ -3122,7 +3126,8 @@ checks_24:
 	mov	x3, #0
 	call_kernel openat
 	mov	w19, #48
-	tbnz	x0, #63, failed
+	cmp	x0, #0
+	b.mi	failed
 	mov	x22, x0
 	mov	x1, #NUMBERS
 	mov	x3, #MAP_PRIVATE
@@ -3259,7 +3264,8 @@ checks_24:
 	mov	x2, #0
 	call_kernel socket
 	mov	w19, #57
-	tbnz	x0, #63, failed
+	cmp	x0, #0
+	b.mi	failed
 	mov	x9, x0
 	mov	x1, #SIOCSIFFLAGS
 	addr	x2, loopback
@@ -3303,7 +3309,8 @@ checks_24:
 	mov	x5, #0
 	call_kernel mmap
 	mov	w19, #75
-	tbnz	x0, #63, failed
+	cmp	x0, #0
+	b.mi	failed
 	mov	x23, x0
 	mov	w0, #1
 	str	w0, [x23]
@@ -3319,7 +3326,8 @@ checks_24:
 	call_kernel clone
 	cbz	x0, not_yet
 	mov	w19, #75
-	tbnz	x0, #63, failed
+	cmp	x0, #0
+	b.mi	failed
 	mov	x24, x0
 	mov	w0, #2
 	str	w0, [x23]
@@ -3350,7 +3358,8 @@ checks_24:
 	call_kernel openat
 	cmn	x0, #ENXIO
 	b.eq	1f
-	tbnz	x0, #63, failed
+	cmp	x0, #0
+	b.mi	failed
 	mov	x22, x0
 	addr	x1, spare_word
 	ldr	x2, =(spare_word_end - spare_word)
@@ -3392,7 +3401,8 @@ checks_24:
 	mov	x5, #0
 	call_kernel mmap
 	mov	w19, #79
-	tbnz	x0, #63, failed
+	cmp	x0, #0
+	b.mi	failed
 	mov	x24, x0
 	mov	x25, #LARGE_FIRST
 5:	mov	x9, #0
@@ -3420,7 +3430,8 @@ checks_24:
 	mov	x3, #0
 	call_kernel openat
 	mov	w19, #80
-	tbnz	x0, #63, failed
+	cmp	x0, #0
+	b.mi	failed
 	mov	x26, x0
 	mov	x25, #LARGE_FIRST
 7:	mov	x0, x26
