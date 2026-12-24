@@ -13,7 +13,7 @@ use dsx_process::answers::{Answers, Question};
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::os::fd::FromRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -59,6 +59,12 @@ fn soon(mut happens: impl FnMut() -> bool) -> bool {
 /// Has `answers` answer `question`, over a pipe that is read from for [`AT_MOST`].
 fn ask(answers: &Answers, question: Question) -> std::io::Result<File> {
     let pipe = File::from(answers.ask(question)?);
+    wait_at_most(&pipe);
+    Ok(pipe)
+}
+
+/// Has whoever waits on `socket`, to read from it or for a connection, wait for [`AT_MOST`].
+fn wait_at_most(socket: &impl AsRawFd) {
     let wait = libc::timeval {
         tv_sec: AT_MOST.as_secs() as libc::time_t,
         tv_usec: 0,
@@ -66,7 +72,7 @@ fn ask(answers: &Answers, question: Question) -> std::io::Result<File> {
     // SAFETY: a value of the size given, for a socket of this test's.
     let set = unsafe {
         libc::setsockopt(
-            std::os::fd::AsRawFd::as_raw_fd(&pipe),
+            socket.as_raw_fd(),
             libc::SOL_SOCKET,
             libc::SO_RCVTIMEO,
             std::ptr::from_ref(&wait).cast(),
@@ -74,7 +80,6 @@ fn ask(answers: &Answers, question: Question) -> std::io::Result<File> {
         )
     };
     assert_eq!(set, 0);
-    Ok(pipe)
 }
 
 /// Asks for the address of `localhost` over `pipe`, which every host knows.
@@ -116,22 +121,40 @@ fn fr28_a_name_is_asked_by_the_program_of_the_app_that_asks() {
 
 #[test]
 fn fr28_the_way_through_a_proxy_is_made_by_the_program_of_the_app_that_asks() {
-    // No program outside keeps the settings, and the environment names no proxy.
+    let there = TcpListener::bind("127.0.0.1:0").unwrap();
+    wait_at_most(&there);
+    // No program outside keeps the settings, and the environment names this test as the proxy.
+    // The destination is another computer: one on this computer itself is refused, as that is
+    // the guest to the guest's programs.
     std::env::set_var("DSX_PROXY_SETTINGS", "/nowhere");
-    for name in ["http_proxy", "https_proxy", "all_proxy"] {
+    for name in ["http_proxy", "https_proxy", "all_proxy", "no_proxy"] {
         std::env::remove_var(name);
         std::env::remove_var(name.to_uppercase());
     }
+    let proxy = format!("http://{}", there.local_addr().unwrap());
+    std::env::set_var("https_proxy", proxy);
     let program = program_of("proxy-one");
     let answers = Answers::new(program.clone());
-    let there = TcpListener::bind("127.0.0.1:0").unwrap();
-    let at = there.local_addr().unwrap();
 
     let mut pipe = ask(&answers, Question::Proxy).unwrap();
-    let head = format!("CONNECT {at} HTTP/1.1\r\nHost: {at}\r\n\r\n");
+    let to = "192.0.2.1:443";
+    let head = format!("CONNECT {to} HTTP/1.1\r\nHost: {to}\r\n\r\n");
     let length = u32::try_from(head.len()).unwrap().to_le_bytes();
     pipe.write_all(&[&length, head.as_bytes()].concat())
         .unwrap();
+    let (mut other, from) = there.accept().expect("the proxy was not connected to");
+    wait_at_most(&other);
+    let mut asked = Vec::new();
+    while !asked.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        other
+            .read_exact(&mut byte)
+            .expect("the proxy was not asked for the destination");
+        asked.extend(byte);
+    }
+    let asked = String::from_utf8(asked).unwrap();
+    assert!(asked.starts_with(&format!("CONNECT {to} ")), "{asked}");
+    other.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
     let mut numbers = [0; 12];
     pipe.read_exact(&mut numbers).unwrap();
     let handle = u64::from_le_bytes(numbers[..8].try_into().unwrap());
@@ -148,7 +171,6 @@ fn fr28_the_way_through_a_proxy_is_made_by_the_program_of_the_app_that_asks() {
     let made = answers.fetch(handle as usize).unwrap();
     // SAFETY: fetched just now, and this test's own.
     let mut made = unsafe { TcpStream::from_raw_fd(made as i32) };
-    let (mut other, from) = there.accept().unwrap();
     assert_eq!(made.local_addr().unwrap(), from);
     // It is this process's own once who made it is gone.
     drop(pipe);
@@ -156,7 +178,9 @@ fn fr28_the_way_through_a_proxy_is_made_by_the_program_of_the_app_that_asks() {
     assert!(answers.fetch(handle as usize).is_err());
     made.write_all(b"on").unwrap();
     let mut came = [0; 2];
-    other.read_exact(&mut came).unwrap();
+    other
+        .read_exact(&mut came)
+        .expect("what was said over the app's socket did not come");
     assert_eq!(&came, b"on");
 }
 
