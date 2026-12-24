@@ -22,6 +22,9 @@
 # without large and small letters told apart, and quotas of owners and projects. Its file takes
 # room only for what ext4 writes. It is encrypted with the key (32 bytes) as the kernel encrypts
 # its writable disk "data" when the host gives that key, which needs uv.
+#
+# It is as a crash leaves it: a file of 100 bytes is on the ext4's list of what is not done, as one that
+# was being cut is. <the data's disk without its ending>.cut has the path of its host file.
 set -euo pipefail
 
 files="$(mktemp -d)"
@@ -72,6 +75,16 @@ printf 'from the host\n' > "$files/first.txt"
 if [ $# -ge 4 ]; then
   rm -f "$4"
   truncate -s 128M "$4"
-  mkfs.ext4 -q -F -b 4096 -O encrypt,verity,casefold,project,quota -E encoding=utf8 "$4"
+  # Android's have no file for that list (mke2fs.conf): it begins in the superblock.
+  mkfs.ext4 -q -F -b 4096 -O encrypt,verity,casefold,project,quota,^orphan_file -E encoding=utf8 "$4"
+  head -c 100 /dev/zero > "$files/cut"
+  printf 'write %s cut\nea_set / trusted.dsx.contents shared/contents\n' "$files/cut" | debugfs -w -f /dev/stdin "$4" > /dev/null
+  # The quotas count the file. e2fsck ends with 1 when it corrected something.
+  e2fsck -fy "$4" > /dev/null || [ $? -eq 1 ]
+  number="$(debugfs -R 'stat /cut' "$4" 2>/dev/null | sed -n 's/^Inode: *\([0-9]*\).*/\1/p')"
+  [ "$number" -gt 0 ]
+  debugfs -w -R "ssv last_orphan $number" "$4" > /dev/null
+  debugfs -R 'stats' "$4" 2>/dev/null | grep -q "First orphan inode: *$number\$"
+  printf '%x/%x' "$((number >> 12))" "$number" > "${4%.img}.cut"
   uv run "$(dirname "$0")/encrypt-disk.py" "$4" data "$5"
 fi

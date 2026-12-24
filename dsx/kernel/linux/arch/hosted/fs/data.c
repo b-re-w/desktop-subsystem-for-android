@@ -36,7 +36,9 @@
  * synced or its inode is written. A host file is emptied for the next file only once ext4's
  * removal of its file is on ext4's disk, and the part of a host file that a shorter length let
  * go is given back to the host once that length is there: until then, the file a program had a
- * moment before a crash is the one it finds after.
+ * moment before a crash is the one it finds after. ext4 keeps such a file on its own list of what a
+ * crash leaves undone until the host's file is done with too, so what the host's file holds is given
+ * back after a crash as well, as the ext4 is mounted (left.c).
  *
  * ext4 keeps room on its disk for what each file holds (unwritten blocks that are never
  * written), so the room that each owner and each project of quotas uses is counted as on a
@@ -76,7 +78,6 @@
 #include <linux/string.h>
 #include <linux/swap.h>
 #include <linux/uio.h>
-#include <linux/wait.h>
 #include <linux/workqueue.h>
 #include <linux/writeback.h>
 #include <linux/xarray.h>
@@ -90,6 +91,7 @@
 
 #include "data.h"
 #include "grow.h"
+#include "left.h"
 #include "room.h"
 
 /* What the file's key is, and the call that encrypts and decrypts with it. */
@@ -107,6 +109,8 @@
 #define PATH_ROOM	(CONTENTS_MAX + 40)
 /* Where fs-verity's descriptor is in the host's file: an attribute nobody else may use. */
 #define VERITY_PLACE	XATTR_TRUSTED_PREFIX "dsx.verity"
+/* Where the host's files are, on the root of the ext4, as `contents` has it: another such attribute. */
+#define CONTENTS_PLACE	XATTR_TRUSTED_PREFIX "dsx.contents"
 /* How many faults that read may find no page read ahead before faults read only their page. */
 #define DATA_LOTSAMISS	100
 /*
@@ -135,9 +139,6 @@ struct data_fs {
 	spinlock_t lock;
 	struct list_head releases;
 	struct work_struct release_work;
-	/* The numbers whose host file is waiting to be emptied, which a new file waits for. */
-	struct xarray pending;
-	wait_queue_head_t released;
 	/* How many times the host's files were read. */
 	atomic_long_t reads;
 	/* How large the host's disk was as the ext4 last grew to it, and what grows it. */
@@ -188,11 +189,15 @@ struct data_inode {
 	bool appends;		/* that writer opened the file to append */
 };
 
-/* A host file to empty (`inode` NULL), or to cut after the end of `inode`. */
+/*
+ * A host file to empty, whose file `gone` of ext4's has no name any more, or one to cut after the end
+ * of `inode`. `cut` says that ext4's file was cut too, and is on the list until this is done.
+ */
 struct data_release {
 	struct list_head node;
-	unsigned long ino;
+	struct inode *gone;
 	struct inode *inode;
+	bool cut;
 };
 
 static struct kmem_cache *data_inodes;
@@ -413,8 +418,6 @@ static long data_host(struct inode *inode, bool make)
 
 	if (di->host)
 		return di->host;
-	/* What a removed file of the same number held goes first. */
-	wait_event(fs->released, !xa_load(&fs->pending, inode->i_ino));
 	open = data_open_host(fs, inode->i_ino, &about, make,
 			      HOSTED_READ | HOSTED_WRITE | HOSTED_DIRECT);
 	if (open <= 0)
@@ -1784,6 +1787,13 @@ static long data_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	long err;
 
 	switch (cmd) {
+	case FS_IOC_REMOVE_ENCRYPTION_KEY:
+	case FS_IOC_REMOVE_ENCRYPTION_KEY_ALL_USERS:
+		/* Removed files whose host files are not empty yet would count as in use. */
+		flush_work(&FS(file_inode(file)->i_sb)->release_work);
+		break;
+	}
+	switch (cmd) {
 	case FS_IOC_ENABLE_VERITY:
 		return fsverity_ioctl_enable(file, (const void __user *)arg);
 	case FS_IOC_MEASURE_VERITY:
@@ -2175,15 +2185,17 @@ drop:
 
 /* -------- what is said of a file -------- */
 
-/* Has the host's file be no longer than the page of the end: a work item does it. */
-static void data_queue(struct data_fs *fs, unsigned long ino, struct inode *inode)
+/*
+ * Has a work item empty the host's file of ext4's file `gone`, or cut that of `inode`. It lets go of
+ * the one that is given.
+ */
+static void data_queue(struct data_fs *fs, struct inode *gone, struct inode *inode, bool cut)
 {
 	struct data_release *one = kmalloc(sizeof(*one), GFP_NOFS | __GFP_NOFAIL);
 
-	one->ino = ino;
+	one->gone = gone;
 	one->inode = inode;
-	if (!inode)
-		xa_store(&fs->pending, ino, xa_mk_value(1), GFP_NOFS | __GFP_NOFAIL);
+	one->cut = cut;
 	spin_lock(&fs->lock);
 	list_add_tail(&one->node, &fs->releases);
 	spin_unlock(&fs->lock);
@@ -2201,6 +2213,7 @@ static int data_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct i
 	struct dentry *lower = data_lower(dentry);
 	struct iattr lower_attr = *attr;
 	bool size = attr->ia_valid & ATTR_SIZE && S_ISREG(inode->i_mode);
+	bool cut = false;
 	loff_t old = i_size_read(inode), new = attr->ia_size;
 	long host = 0;
 	int err;
@@ -2243,8 +2256,14 @@ static int data_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct i
 			err = data_sync_host(di);
 		if (!err && host && new > old)
 			err = data_clear_tail(inode, host, old);
+		/* From ext4's shorter length on, a crash is to leave a word of the host's file. */
+		cut = !err && new < i_size_read(di->lower);
+		if (cut)
+			hosted_ext4_cut_begin(di->lower);
 		if (!err)
 			err = data_lower_size(inode, new, current_cred(), false);
+		if (err && cut)
+			hosted_ext4_cut_end(di->lower);
 		if (!err) {
 			di->durable = new;
 			if (new < old)
@@ -2256,9 +2275,9 @@ static int data_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct i
 		if (!err) {
 			i_size_write(inode, new);
 			/* The host has the room back once ext4's disk has the new length. */
-			if (new < old) {
+			if (new < old || cut) {
 				ihold(inode);
-				data_queue(fs, inode->i_ino, inode);
+				data_queue(fs, NULL, inode, cut);
 			}
 		}
 		filemap_invalidate_unlock(mapping);
@@ -2355,6 +2374,12 @@ static int data_set_acl(struct mnt_idmap *idmap, struct dentry *dentry, struct p
 	return err;
 }
 
+/* Whether the extended attribute `name` is this file system's own, which no program reaches. */
+static bool data_own_name(const char *name)
+{
+	return !strcmp(name, VERITY_PLACE) || !strcmp(name, CONTENTS_PLACE);
+}
+
 static ssize_t data_listxattr(struct dentry *dentry, char *list, size_t size)
 {
 	struct dentry *lower = data_lower(dentry);
@@ -2367,11 +2392,11 @@ static ssize_t data_listxattr(struct dentry *dentry, char *list, size_t size)
 	length = lower_inode->i_op->listxattr(lower, list, size);
 	if (length <= 0 || !size)
 		return length;
-	/* Where fs-verity's descriptor is, which is this file system's own. */
+	/* Those that are this file system's own. */
 	for (name = list; name < list + length;) {
 		size_t one = strnlen(name, list + length - name) + 1;
 
-		if (!strcmp(name, VERITY_PLACE)) {
+		if (data_own_name(name)) {
 			memmove(name, name + one, list + length - name - one);
 			length -= one;
 			continue;
@@ -2457,14 +2482,14 @@ static const struct inode_operations data_special_iops = {
 	.set_acl	= data_set_acl,
 };
 
-/* Every extended attribute is ext4's, but the one that says where fs-verity's descriptor is. */
+/* Every extended attribute is ext4's, but those that are this file system's own. */
 static int data_xattr_get(const struct xattr_handler *handler, struct dentry *dentry,
 			  struct inode *inode, const char *name, void *value, size_t size)
 {
 	struct dentry *lower = dentry ? data_lower(dentry) : NULL;
 	int err;
 
-	if (!strcmp(name, VERITY_PLACE))
+	if (data_own_name(name))
 		return -ENODATA;
 	if (lower)
 		return __vfs_getxattr(lower, DI(inode)->lower, name, value, size);
@@ -2484,7 +2509,7 @@ static int data_xattr_set(const struct xattr_handler *handler, struct mnt_idmap 
 	struct dentry *lower = data_lower(dentry);
 	int err;
 
-	if (!strcmp(name, VERITY_PLACE))
+	if (data_own_name(name))
 		return -EPERM;
 	err = value ? data_adds(inode->i_sb) : 0;
 	if (err)
@@ -2810,23 +2835,31 @@ static int data_write_inode(struct inode *inode, struct writeback_control *wbc)
 static void data_evict_inode(struct inode *inode)
 {
 	struct data_inode *di = DI(inode);
-	bool gone = S_ISREG(inode->i_mode) && di->lower && !di->lower->i_nlink;
+	struct inode *lower = di->lower;
+	bool gone = S_ISREG(inode->i_mode) && lower && !lower->i_nlink;
 
 	truncate_inode_pages_final(&inode->i_data);
 	clear_inode(inode);
 	data_close_host(di);
-	iput(di->lower);
 	di->lower = NULL;
 	if (di->writer)
 		put_cred(di->writer);
 	di->writer = NULL;
-	/* Its host file is emptied for the next file, once ext4's disk has the file gone. */
-	if (gone)
-		data_queue(FS(inode->i_sb), inode->i_ino, NULL);
+	/*
+	 * Its host file is emptied for the next file, once ext4's disk has the name gone. ext4's inode
+	 * is held until then: after a crash it is on the ext4's list, and no other file has the
+	 * number while its host file is not empty. Its blocks are no quota's any more.
+	 */
+	if (gone) {
+		hosted_ext4_let_go(lower);
+		data_queue(FS(inode->i_sb), lower, NULL, false);
+	} else {
+		iput(lower);
+	}
 }
 
-/* Empties the host file of a removed file, which the next file of the number uses. */
-static void data_empty(struct data_fs *fs, unsigned long ino)
+/* Cuts the host file of `ino`, which nobody has open, at byte `end` when it is longer. */
+static void data_cut(struct data_fs *fs, unsigned long ino, loff_t end)
 {
 	struct hosted_about about;
 	long open = data_open_host(fs, ino, &about, false,
@@ -2834,9 +2867,41 @@ static void data_empty(struct data_fs *fs, unsigned long ino)
 
 	if (open <= 0)
 		return;
-	if (about.size)
-		hosted_host->file_resize(open, 0);
+	if (about.size > end)
+		hosted_host->file_resize(open, end);
 	hosted_host->file_close(open);
+}
+
+void hosted_data_left(struct inode *lower)
+{
+	struct dentry *root = lower->i_sb->s_root;
+	struct { __le64 pos; __le32 size; __le32 unused; } place;
+	struct data_fs fs = {};
+	char *contents, *slash;
+	long folder;
+	int length = __vfs_getxattr(root, d_inode(root), CONTENTS_PLACE, NULL, 0);
+
+	/* What this ext4's files hold is on its own disk. */
+	if (length <= 0)
+		return;
+	contents = kzalloc(length + 1, GFP_NOFS | __GFP_NOFAIL);
+	length = __vfs_getxattr(root, d_inode(root), CONTENTS_PLACE, contents, length);
+	slash = length > 0 ? strchr(contents, '/') : NULL;
+	folder = slash ? hosted_host->folder_find(contents, slash - contents) : -ENOENT;
+	if (folder < 0) {
+		pr_err_ratelimited("hosted_data: the host's file of the file %lu, which a crash left, stays: the host has no folder \"%s\": %ld\n",
+				   lower->i_ino, contents, folder);
+		goto free;
+	}
+	fs.folder = folder;
+	fs.contents = slash;
+	/* fs-verity's tree is after the end of the file. */
+	if (!lower->i_nlink)
+		data_cut(&fs, lower->i_ino, 0);
+	else if (__vfs_getxattr(root, lower, VERITY_PLACE, &place, sizeof(place)) != sizeof(place))
+		data_cut(&fs, lower->i_ino, round_up(i_size_read(lower), PAGE_SIZE));
+free:
+	kfree(contents);
 }
 
 /* Cuts the host's file of `inode` at the page of its end. */
@@ -2865,24 +2930,31 @@ static void data_release_work(struct work_struct *work)
 	struct data_fs *fs = container_of(work, struct data_fs, release_work);
 	struct data_release *one, *next;
 	LIST_HEAD(list);
+	int err;
 
 	spin_lock(&fs->lock);
 	list_splice_init(&fs->releases, &list);
 	spin_unlock(&fs->lock);
 	if (list_empty(&list))
 		return;
-	/* What ext4 let go of is on its disk before the host's file lets go of it. */
+	/*
+	 * What ext4 let go of is on its disk before the host's file lets go of it. When it does not get
+	 * there, the file is as it was after the next mount, and so is what it holds.
+	 */
 	down_read(&fs->lower_sb->s_umount);
-	fs->lower_sb->s_op->sync_fs(fs->lower_sb, 1);
+	err = fs->lower_sb->s_op->sync_fs(fs->lower_sb, 1);
 	up_read(&fs->lower_sb->s_umount);
 	list_for_each_entry_safe(one, next, &list, node) {
 		if (one->inode) {
-			data_trim(one->inode);
+			if (!err)
+				data_trim(one->inode);
+			if (one->cut)
+				hosted_ext4_cut_end(DI(one->inode)->lower);
 			iput(one->inode);
 		} else {
-			data_empty(fs, one->ino);
-			xa_erase(&fs->pending, one->ino);
-			wake_up_all(&fs->released);
+			if (!err)
+				data_cut(fs, one->gone->i_ino, 0);
+			iput(one->gone);
 		}
 		kfree(one);
 	}
@@ -2980,11 +3052,47 @@ static void data_fs_free(struct data_fs *fs)
 		kern_unmount(fs->lower_mnt);
 	if (fs->creds)
 		put_cred(fs->creds);
-	xa_destroy(&fs->pending);
 	kfree(fs->devname);
 	kfree(fs->folder_name);
 	kfree(fs->contents);
 	kfree(fs);
+}
+
+/*
+ * Says on the ext4 where the host's files are: it is mounted before this file system, and has to have
+ * them emptied then that a crash left (hosted_data_left()). It is there before any file is removed, so
+ * it is on ext4's disk before any removal is.
+ */
+static void data_say_contents(struct super_block *sb)
+{
+	struct data_fs *fs = FS(sb);
+	struct dentry *root = fs->lower_sb->s_root;
+	char *said = NULL, *contents = kasprintf(GFP_KERNEL, "%s%s", fs->folder_name, fs->contents);
+	int length, err = -ENOMEM;
+
+	if (contents)
+		said = kzalloc(strlen(contents) + 1, GFP_KERNEL);
+	if (!said)
+		goto out;
+	length = strlen(contents);
+	err = 0;
+	if (__vfs_getxattr(root, d_inode(root), CONTENTS_PLACE, said, length) == length &&
+	    !memcmp(said, contents, length))
+		goto out;
+	err = data_adds(sb) ?: mnt_want_write(fs->lower_mnt);
+	if (err)
+		goto out;
+	inode_lock(d_inode(root));
+	err = __vfs_setxattr_noperm(&nop_mnt_idmap, root, CONTENTS_PLACE, contents, length, 0);
+	inode_unlock(d_inode(root));
+	mnt_drop_write(fs->lower_mnt);
+out:
+	/* An ext4 that is only read has nothing removed. */
+	if (err && err != -EROFS)
+		pr_err("hosted_data: the ext4 does not know where the host's files are, and one that a crash leaves would keep its room: %d\n",
+		       err);
+	kfree(said);
+	kfree(contents);
 }
 
 static int data_fill_super(struct super_block *sb, struct fs_context *fc)
@@ -3030,6 +3138,7 @@ static int data_fill_super(struct super_block *sb, struct fs_context *fc)
 	if (!sb->s_root)
 		return -ENOMEM;
 	sb->s_root->d_fsdata = dget(root);
+	data_say_contents(sb);
 	return 0;
 }
 
@@ -3156,8 +3265,6 @@ static int data_init_context(struct fs_context *fc)
 	INIT_LIST_HEAD(&fs->releases);
 	INIT_WORK(&fs->release_work, data_release_work);
 	INIT_WORK(&fs->grow_work, data_grow_work);
-	xa_init(&fs->pending);
-	init_waitqueue_head(&fs->released);
 	fc->s_fs_info = fs;
 	fc->ops = &data_context_operations;
 	return 0;

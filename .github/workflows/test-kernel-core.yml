@@ -158,6 +158,7 @@ jobs:
             .scratch/kernel-core/out/disk.erofs
             .scratch/kernel-core/out/first.cpio
             .scratch/kernel-core/out/data.img
+            .scratch/kernel-core/out/data.cut
           if-no-files-found: error
           retention-days: 3
 
@@ -490,6 +491,7 @@ jobs:
             .scratch/kernel-core/out-arm64/disk.erofs
             .scratch/kernel-core/out-arm64/first.cpio
             .scratch/kernel-core/out-arm64/data.img
+            .scratch/kernel-core/out-arm64/data.cut
           if-no-files-found: error
           retention-days: 3
 
@@ -614,6 +616,7 @@ jobs:
             .scratch/kernel-core/out-arm64-macos/disk.erofs
             .scratch/kernel-core/out-arm64-macos/first.cpio
             .scratch/kernel-core/out-arm64-macos/data.img
+            .scratch/kernel-core/out-arm64-macos/data.cut
           if-no-files-found: error
           retention-days: 3
 
@@ -848,6 +851,9 @@ jobs:
           # "contents". The run in the container below finds what this one synced there.
           cp ../.scratch/kernel-core/out-arm64/data.img "$RUNNER_TEMP/shared/"
           mkdir -p "$RUNNER_TEMP/shared/contents"
+          # One of its files was being cut when an earlier kernel ended: its host file is longer.
+          cp ../.scratch/kernel-core/out-arm64/data.cut "$RUNNER_TEMP/shared/"
+          bash ../.github/scripts/kernel/first-program.sh cut ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/shared"
           # The same once more, for the run the host ends at once below.
           cp -r "$RUNNER_TEMP/shared" "$RUNNER_TEMP/ended"
           status=0
@@ -1256,6 +1262,9 @@ jobs:
           # "contents". The run in the container below finds what this one synced there.
           cp ../.scratch/kernel-core/out/data.img "$RUNNER_TEMP/shared/"
           mkdir -p "$RUNNER_TEMP/shared/contents"
+          # One of its files was being cut when an earlier kernel ended: its host file is longer.
+          cp ../.scratch/kernel-core/out/data.cut "$RUNNER_TEMP/shared/"
+          bash ../.github/scripts/kernel/first-program.sh cut ../.scratch/kernel-core/out "$RUNNER_TEMP/shared"
           # The same once more, for the run the host ends at once below.
           cp -r "$RUNNER_TEMP/shared" "$RUNNER_TEMP/ended"
           # When the step fails, what used the host's processors since the kernel started.
@@ -1295,6 +1304,7 @@ jobs:
       # The host ends the kernel's process at once, as a crash or a power cut of the host's
       # own would, right after the guest said its fsync returned. The kernel started next
       # finds the file with what was synced: ext4 says it is there, and its host file holds it.
+      # Files that were removed and still open then hold nothing on the host's disk after.
       - name: End the kernel at once after a sync, and start it again
         working-directory: dsx
         env:
@@ -1311,7 +1321,7 @@ jobs:
           synced="init: a file of /data was written and synced"
           # What the kernel prints is read as it comes. At the line, its process is ended with
           # TerminateProcess: nothing of it runs after.
-          run 2>&1 | tee "$RUNNER_TEMP/ended.txt" | { grep -q -m 1 -F "$synced" && taskkill //F //IM dsx-process-kernel.exe; cat > /dev/null; } || true
+          run " left" 2>&1 | tee "$RUNNER_TEMP/ended.txt" | { grep -q -m 1 -F "$synced" && taskkill //F //IM dsx-process-kernel.exe; cat > /dev/null; } || true
           cat "$RUNNER_TEMP/ended.txt"
           if ! grep -q -F "$synced" "$RUNNER_TEMP/ended.txt"; then
             echo "the guest did not get to syncing its file before it was ended" >&2
@@ -1321,6 +1331,7 @@ jobs:
             echo "the kernel ended by itself before the host ended it" >&2
             exit 1
           fi
+          bash ../.github/scripts/kernel/first-program.sh left "$RUNNER_TEMP/ended.txt" "$RUNNER_TEMP/ended"
           status=0
           # This one has the data's disk and its ext4 grow to the host's disk as they are used. A
           # file with holes takes no room for what is added.

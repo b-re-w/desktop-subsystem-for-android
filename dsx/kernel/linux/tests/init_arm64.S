@@ -795,6 +795,9 @@
    the host's volume after: a piece at either end of it is shared, and it may be in two parts. */
 #define PIECES_SIZE	(1 << 20)
 #define PIECES_BACK	160
+/* How many files are left removed, and what each holds, which the host's list tells them by. */
+#define LEFT_FILES	64
+#define LEFT_SIZE	28672
 #define NEAR_BEYOND	(1 << 30)
 #define ADD_KEY		0xc0506617	/* FS_IOC_ADD_ENCRYPTION_KEY */
 #define SET_POLICY	0x800c6613	/* FS_IOC_SET_ENCRYPTION_POLICY */
@@ -6734,7 +6737,42 @@ checks_38:
 	cmp	w9, #'n'
 	b.eq	data_near
 	b	3f
-2:	addr	x0, kept_path
+	/*
+	 * Files that are removed when the host ends the kernel, half of them still open. Their host
+	 * files are as long as they were then, and empty once the kernel ran again.
+	 */
+2:	ldrb_at	w9, given_word
+	cmp	w9, #'l'
+	b.ne	5f
+	mov	w23, #LEFT_FILES
+4:	addr	x0, left_path
+	DATA_STEP
+	bl	open_new
+	b.mi	data_failed
+	mov	x0, x22
+	addr	x1, text
+	mov	x2, #LEFT_SIZE
+	DATA_STEP
+	call_kernel write
+	mov	x9, #LEFT_SIZE
+	cmp	x0, x9
+	b.ne	data_failed
+	mov	x0, x22
+	DATA_STEP
+	call_kernel fsync
+	cbnz	x0, data_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, left_path
+	mov	x2, #0
+	DATA_STEP
+	call_kernel unlinkat
+	cbnz	x0, data_failed
+	tbz	w23, #0, 6f
+	mov	x0, x22
+	call_kernel close
+6:	subs	w23, w23, #1
+	b.ne	4b
+5:	addr	x0, kept_path
 	DATA_STEP
 	bl	open_new
 	b.mi	data_failed
@@ -11879,6 +11917,8 @@ near_line_end:
 pieces_line:
 	.ascii	"init: what a file on the disk of /data let go of in small parts is the host's again\n"
 pieces_line_end:
+left_path:
+	.asciz	"/data/left"
 near_path:
 	.asciz	"/data/near"
 	.data

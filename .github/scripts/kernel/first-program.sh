@@ -7,13 +7,45 @@
 #   first-program.sh again <output> <shared folder>: the run after one that the host ended at once,
 #     whose kernel was told to let the data's disk grow (hosted_disk_grows)
 #   first-program.sh inside <output>: a run in the host's container, on the folder of the first
+#
+# and what a kernel that the host ends leaves, before `first` and before `again`:
+#
+#   first-program.sh cut <kernel out> <shared folder>: makes the host file of a file of the data that
+#     a crash left on the ext4's list as it was being cut (dsx/kernel/linux/tests/disk.sh)
+#   first-program.sh left <output> <shared folder>: the kernel ended with files that were removed and
+#     still open, whose host files are full
 set -eu
 run=$1
 said=$2
 
+# How many host files hold what each removed file of init.S does (LEFT_SIZE).
+removed() {
+  find "$1/contents" -type f -size 28672c | wc -l
+}
+
 case $run in
+cut)
+  shared=$3
+  cut="$shared/contents/$(cat "$said/data.cut")"
+  mkdir -p "$(dirname "$cut")"
+  head -c 28672 /dev/zero | tr '\0' x > "$cut"
+  ;;
+left)
+  shared=$3
+  # Half of the 64 were open, so nothing could give their room back.
+  if [ "$(removed "$shared")" -lt 32 ]; then
+    echo "$(removed "$shared") host files of removed files are full after the host ended the kernel, not the 32 that were open" >&2
+    exit 1
+  fi
+  echo "$(removed "$shared") host files of removed files were left full"
+  ;;
 first)
   shared=$3
+  # nfr9_a_cut_that_a_crash_left_is_made_as_the_data_is_mounted
+  if [ "$(stat -c %s "$shared/contents/$(cat "$shared/data.cut")")" != 4096 ]; then
+    echo "a file that was being cut when the kernel ended kept its room on the host's disk" >&2
+    exit 1
+  fi
   if ! grep -q "Attempted to kill init! exitcode=0x00000700" "$said"; then
     echo "the kernel's first program did not run to its end in a guest process" >&2
     exit 1
@@ -175,6 +207,11 @@ first)
   ;;
 again)
   shared=$3
+  # nfr9_what_removed_files_held_at_a_crash_goes_as_the_data_is_mounted
+  if [ "$(removed "$shared")" -ne 0 ]; then
+    echo "$(removed "$shared") files that were removed when the host ended the kernel kept their room on the host's disk" >&2
+    exit 1
+  fi
   for line in "init: what /data synced was there after the kernel ended" "Attempted to kill init! exitcode=0x00000700"; do
     if ! grep -q "$line" "$said"; then
       echo "what the guest synced before the host ended its kernel is not as it was: $line" >&2
@@ -196,7 +233,7 @@ inside)
   done
   ;;
 *)
-  echo "usage: first-program.sh first|again|inside <output> [shared folder]" >&2
+  echo "usage: first-program.sh first|again|left|inside <output> [shared folder], or cut <kernel out> <shared folder>" >&2
   exit 2
   ;;
 esac

@@ -86,6 +86,8 @@ folder() {
   printf 'from the host\n' > "$1/word.txt"
   cp "$out/disk.erofs" "$out/data.img" "$1/"
   head -c 4194304 /dev/zero > "$1/spare.img"
+  cp "$out/data.cut" "$1/"
+  bash "$here/first-program.sh" cut "$out" "$1"
 }
 
 # The program reads a line from its console, after the key of the data's disk.
@@ -129,6 +131,8 @@ ended)
   folder "$shared"
   # What the kernel prints is read as it comes. At the line, its process is killed: nothing of it
   # runs after.
+  plain=$disks
+  disks="$disks left"
   with_programs "$shared" 2>&1 | tee "$said" | {
     grep -q -m 1 -F "$synced" && pkill -KILL -x "$(basename "$kernel" | cut -c1-15)"
     cat > /dev/null
@@ -142,9 +146,10 @@ ended)
     echo "the kernel ended by itself before the host ended it" >&2
     exit 1
   fi
+  bash "$here/first-program.sh" left "$said" "$shared"
   said=$RUNNER_TEMP/again.txt status=0
   # This one has the data's disk and its ext4 grow to the host's disk as they are used.
-  disks="$disks hosted_disk_grows=data"
+  disks="$plain hosted_disk_grows=data"
   with_programs "$shared" > "$said" 2>&1 || status=$?
   shown "$said" "$status"
   bash "$here/first-program.sh" again "$said" "$shared"

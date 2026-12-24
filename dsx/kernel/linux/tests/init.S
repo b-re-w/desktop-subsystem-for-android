@@ -688,6 +688,9 @@
    the host's volume after: a piece at either end of it is shared, and it may be in two parts. */
 #define PIECES_SIZE	(1 << 20)
 #define PIECES_BACK	160
+/* How many files are left removed, and what each holds, which the host's list tells them by. */
+#define LEFT_FILES	64
+#define LEFT_SIZE	28672
 #define NEAR_BEYOND	(1 << 30)
 #define ADD_KEY		0xc0506617	/* FS_IOC_ADD_ENCRYPTION_KEY */
 #define SET_POLICY	0x800c6613	/* FS_IOC_SET_ENCRYPTION_POLICY */
@@ -3504,7 +3507,45 @@ probed_fault_after:
 	cmpb	$'n', given_word(%rip)
 	je	data_near
 	jmp	3f
-2:	leaq	kept_path(%rip), %rdi
+	/*
+	 * Files that are removed when the host ends the kernel, half of them still open. Their host
+	 * files are as long as they were then, and empty once the kernel ran again.
+	 */
+2:	cmpb	$'l', given_word(%rip)
+	jne	5f
+	movl	$LEFT_FILES, %r13d
+4:	leaq	left_path(%rip), %rdi
+	DATA_STEP
+	call	open_new
+	js	data_failed
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$LEFT_SIZE, %edx
+	DATA_STEP
+	syscall
+	cmpq	$LEFT_SIZE, %rax
+	jne	data_failed
+	movl	$74, %eax		/* fsync */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$87, %eax		/* unlink */
+	leaq	left_path(%rip), %rdi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	testl	$1, %r13d
+	jz	6f
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+6:	decl	%r13d
+	jnz	4b
+5:	leaq	kept_path(%rip), %rdi
 	DATA_STEP
 	call	open_new
 	js	data_failed
@@ -11648,6 +11689,8 @@ near_line_end:
 pieces_line:
 	.ascii	"init: what a file on the disk of /data let go of in small parts is the host's again\n"
 pieces_line_end:
+left_path:
+	.asciz	"/data/left"
 near_path:
 	.asciz	"/data/near"
 	.data

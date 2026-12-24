@@ -118,7 +118,9 @@ its own time; a page a program maps is in that program's memory, and the kernel 
 fault reads ahead as the kernel does for a mapped file, into the faulting program's memory as well,
 and `/proc/self/mountstats` says how many times the host's files were read. The
 bytes written reach the host's disk before ext4's length points at them, and the host's file of a
-removed file is emptied, for the next file of its number, once ext4's disk has the removal.
+removed file is emptied, for the next file of its number, once ext4's disk has the removal. After a
+crash between the two, the ext4's own list of what is not done names the files, and their host files
+are emptied, or cut, as the ext4 is mounted (`fs/left.c`).
 How large `/data` is and how much is free are the host's disk's. The ext4 is mounted without
 `inlinecrypt`, and a guest's policy names the file system `hosted_data` with `fs_use_xattr`.
 
