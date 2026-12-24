@@ -1449,6 +1449,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # The pages that a journal wrote go with its commit.
+          if ! grep -a "hosted_journal: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "what a journal wrote stayed in memory, or something else went" >&2
+            grep -a "hosted_journal" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # The processors of one group of the host share a cache, which worker threads are kept by.
           if ! grep -a "hosted_groups: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "the processors do not share caches as the host groups them" >&2

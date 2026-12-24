@@ -2,6 +2,10 @@
 obj-y := folder.o pages.o places.o records.o
 obj-$(CONFIG_HOSTED_DISK) += disk.o pieces.o
 obj-$(CONFIG_HOSTED_DATA) += data.o
+ifeq ($(CONFIG_JBD2),y)
+obj-y += journal.o
+obj-$(CONFIG_HOSTED_TEST_MEMORY) += journal_test.o
+endif
 ifeq ($(CONFIG_HOSTED_DISK)$(CONFIG_HOSTED_DATA),yy)
 obj-y += grow.o
 endif
