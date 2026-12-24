@@ -178,7 +178,7 @@
  * folder encrypted with it. A file it wrote and synced the last time the kernel ran is there
  * with what it holds; the first time, it writes and syncs one, and the kernel ends without
  * unmounting anything. It writes 8 MiB to a file and reads them again, and the kernel has no
- * less free memory than before. A page it maps holds the file, and what it writes there is in
+ * more pages of files than before. A page it maps holds the file, and what it writes there is in
  * the file after it unmaps it. Mapped whole and read in order, the file is read from the host
  * many pages at a time: an eighth as many reads as pages at most, as /proc/self/mountstats
  * counts them. The host's file of that file holds none of what it wrote, only
@@ -6554,6 +6554,12 @@ checks_38:
 	call_kernel close
 
 	/* 8 MiB written and read again, which the kernel keeps none of. */
+	mov	w19, #172
+	DATA_STEP
+	bl	file_pages
+	cmp	x0, #0
+	b.lt	data_failed
+	mov	x24, x0
 	addr	x9, text
 	ldr	x10, =DATA_PLAIN
 	mov	x11, #(TEXT_SIZE / 8)
@@ -6581,9 +6587,6 @@ checks_38:
 	DATA_STEP
 	call_kernel fsync
 	cbnz	x0, data_failed
-	DATA_STEP
-	bl	free_memory
-	mov	x24, x0
 	mov	x23, #0
 5:	mov	x0, x22
 	addr	x1, text
@@ -6598,12 +6601,6 @@ checks_38:
 	add	x23, x23, #1
 	cmp	x23, #DATA_CHUNKS
 	b.lo	5b
-	DATA_STEP
-	bl	free_memory
-	sub	x24, x24, x0
-	mov	x9, #(2 << 20)
-	cmp	x24, x9
-	b.gt	data_failed
 	mov	x25, #TEXT_SIZE
 	addr	x1, plain
 	mov	x2, #8
@@ -6611,6 +6608,13 @@ checks_38:
 	mov	x9, #(TEXT_SIZE / 8)
 	cmp	x0, x9
 	b.ne	data_failed
+	DATA_STEP
+	bl	file_pages
+	cmp	x0, #0
+	b.lt	data_failed
+	sub	x0, x0, x24
+	cmp	x0, #((2 << 20) / PAGE)
+	b.gt	data_failed
 	mov	x0, #1
 	addr	x1, kept_none_line
 	ldr	x2, =(kept_none_line_end - kept_none_line)
@@ -6812,15 +6816,17 @@ data_failed:
  * x0; negative when it does not say. Leaves what it read in text, and its length in x25.
  */
 data_reads:
-	stp	x29, x30, [sp, #-16]!
 	addr	x0, mountstats_path
+	addr	x14, reads_word
+	ldr	x11, =(reads_word_end - reads_word)
+/* The number after the x11 bytes at x14 in the file named at x0. */
+number_after:
+	stp	x29, x30, [sp, #-16]!
 	bl	read_whole
 	b.mi	3f
 	addr	x9, text
 	add	x10, x9, x25		/* the end of what was read */
-	ldr	x11, =(reads_word_end - reads_word)
 	sub	x12, x10, x11		/* the last place the word can start */
-	addr	x14, reads_word
 1:	cmp	x9, x12
 	b.hi	3f
 	mov	x13, #0
@@ -6851,15 +6857,16 @@ data_reads:
 7:	ldp	x29, x30, [sp], #16
 	ret
 
-/* The kernel's free memory in bytes, in x0. */
-free_memory:
-	addr	x0, usage
-	call_kernel sysinfo
-	addr	x9, usage
-	ldr	x0, [x9, #40]		/* freeram */
-	ldr	w10, [x9, #104]		/* mem_unit */
-	mul	x0, x0, x10
-	ret
+/*
+ * How many pages of files the kernel keeps, those of the disks below them among them, in x0;
+ * negative when it does not say. It is the kernel's own count: the free memory that sysinfo() and
+ * /proc/meminfo say is the host's. Leaves what it read in text, and its length in x25.
+ */
+file_pages:
+	addr	x0, vmstat_path
+	addr	x14, file_pages_word
+	ldr	x11, =(file_pages_word_end - file_pages_word)
+	b	number_after
 
 /* The path in host_path of the host's file that holds what the file of inode x0 holds. */
 contents_path:
@@ -10109,6 +10116,11 @@ fault_called_end:
 data_failure:
 	.ascii	"init: /data failed at line 0x"
 data_failure_end:
+vmstat_path:
+	.asciz	"/proc/vmstat"
+file_pages_word:
+	.ascii	"nr_file_pages "
+file_pages_word_end:
 reads_word:
 	.ascii	"fstype hosted_data reads "
 reads_word_end:

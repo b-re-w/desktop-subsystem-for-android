@@ -171,7 +171,7 @@
  * folder encrypted with it. A file it wrote and synced the last time the kernel ran is there
  * with what it holds; the first time, it writes and syncs one, and the kernel ends without
  * unmounting anything. It writes 8 MiB to a file and reads them again, and the kernel has no
- * less free memory than before. A page it maps holds the file, and what it writes there is in
+ * more pages of files than before. A page it maps holds the file, and what it writes there is in
  * the file after it unmaps it. Mapped whole and read in order, the file is read from the host
  * many pages at a time: an eighth as many reads as pages at most, as /proc/self/mountstats
  * counts them. The host's file of that file holds none of what it wrote, only
@@ -3337,6 +3337,12 @@ probed_fault_after:
 	syscall
 
 	/* 8 MiB written and read again, which the kernel keeps none of. */
+	movl	$172, %ebx
+	DATA_STEP
+	call	file_pages
+	testq	%rax, %rax
+	js	data_failed
+	movq	%rax, %r14
 	leaq	text(%rip), %rdi
 	movabsq	$DATA_PLAIN, %rax
 	movl	$(TEXT_SIZE / 8), %ecx
@@ -3364,9 +3370,6 @@ probed_fault_after:
 	syscall
 	testq	%rax, %rax
 	jnz	data_failed
-	DATA_STEP
-	call	free_memory
-	movq	%rax, %r14
 	xorl	%r13d, %r13d
 5:	movl	$17, %eax		/* pread64 */
 	movq	%r12, %rdi
@@ -3382,17 +3385,19 @@ probed_fault_after:
 	incl	%r13d
 	cmpl	$DATA_CHUNKS, %r13d
 	jb	5b
-	DATA_STEP
-	call	free_memory
-	subq	%rax, %r14
-	cmpq	$(2 << 20), %r14
-	jg	data_failed
 	movl	$TEXT_SIZE, %r15d
 	leaq	plain(%rip), %rsi
 	movl	$8, %edx
 	call	count
 	cmpq	$(TEXT_SIZE / 8), %rax
 	jne	data_failed
+	DATA_STEP
+	call	file_pages
+	testq	%rax, %rax
+	js	data_failed
+	subq	%r14, %rax
+	cmpq	$((2 << 20) / PAGE), %rax
+	jg	data_failed
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	kept_none_line(%rip), %rsi
@@ -9248,16 +9253,21 @@ read_whole:
  */
 data_reads:
 	leaq	mountstats_path(%rip), %rdi
+	leaq	reads_word(%rip), %r10
+	movl	$(reads_word_end - reads_word), %r9d
+/* The number after the r9 bytes at r10 in the file named at rdi. */
+number_after:
 	call	read_whole
 	js	3f
+	movq	%r9, %r11
 	leaq	text(%rip), %rdi
 	leaq	(%rdi,%r15), %r8
-	subq	$(reads_word_end - reads_word), %r8
+	subq	%r11, %r8
 1:	cmpq	%r8, %rdi
 	ja	3f
 	movq	%rdi, %r9
-	leaq	reads_word(%rip), %rsi
-	movl	$(reads_word_end - reads_word), %ecx
+	movq	%r10, %rsi
+	movq	%r11, %rcx
 	repe cmpsb
 	je	2f
 	leaq	1(%r9), %rdi
@@ -9279,15 +9289,16 @@ data_reads:
 3:	movq	$-1, %rax
 	ret
 
-/* The kernel's free memory in bytes, in rax. */
-free_memory:
-	movl	$99, %eax		/* sysinfo */
-	leaq	usage(%rip), %rdi
-	syscall
-	movq	usage + 40(%rip), %rax	/* freeram */
-	movl	usage + 104(%rip), %ecx	/* mem_unit */
-	imulq	%rcx, %rax
-	ret
+/*
+ * How many pages of files the kernel keeps, those of the disks below them among them, in rax;
+ * negative when it does not say. It is the kernel's own count: the free memory that sysinfo() and
+ * /proc/meminfo say is the host's. Leaves what it read in text.
+ */
+file_pages:
+	leaq	vmstat_path(%rip), %rdi
+	leaq	file_pages_word(%rip), %r10
+	movl	$(file_pages_word_end - file_pages_word), %r9d
+	jmp	number_after
 
 /* The path in host_path of the host's file that holds what the file of inode rax holds. */
 contents_path:
@@ -9780,6 +9791,11 @@ data_failure_end:
 data_returned:
 	.ascii	" of init.S, the call there returning minus 0x"
 data_returned_end:
+vmstat_path:
+	.asciz	"/proc/vmstat"
+file_pages_word:
+	.ascii	"nr_file_pages "
+file_pages_word_end:
 reads_word:
 	.ascii	"fstype hosted_data reads "
 reads_word_end:
