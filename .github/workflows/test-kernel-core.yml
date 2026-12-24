@@ -327,6 +327,7 @@ jobs:
             cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
             fr49_a_guest_program_runs_in_its_own_host_process_on_linux \
             fr21_what_guest_programs_wrote_last_outlives_the_kernel_and_the_next_boot_has_it \
+            fr28_a_guest_program_listens_at_a_port_the_host_has_at_localhost \
             fr49_a_passed_call_finds_the_programs_memory_and_a_wake_its_thread_wherever_the_page_is \
             fr49_a_guest_program_on_linux_reads_the_hosts_time_without_a_call
           # The memory of a device, which only the host's kernel maps, for a process and its child.
@@ -721,6 +722,7 @@ jobs:
             cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
             fr49_a_guest_program_runs_in_its_own_host_process_on_linux \
             fr21_what_guest_programs_wrote_last_outlives_the_kernel_and_the_next_boot_has_it \
+            fr28_a_guest_program_listens_at_a_port_the_host_has_at_localhost \
             fr49_a_passed_call_finds_the_programs_memory_and_a_wake_its_thread_wherever_the_page_is
           # The memory of a device, which only the host's kernel maps, for a process and its child.
           DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \
@@ -1210,6 +1212,13 @@ jobs:
       - name: Reach a listener in the container from the host
         working-directory: dsx
         run: cargo test -q -p dsx-process --test reach -- --ignored --exact --nocapture fr28_programs_of_the_host_reach_a_listener_in_the_container_over_loopback
+
+      # The kernel's process has a port at the computer's addresses while a program of the host has it
+      # at localhost, also from inside the container.
+      - name: Listen in the container beside a program at localhost
+        if: ${{ !cancelled() }}
+        working-directory: dsx
+        run: cargo test -q -p dsx-process --test reach -- --ignored --exact --nocapture fr28_a_port_the_host_has_at_localhost_is_the_containers_at_the_computers_address
 
       # A rule for one guest process's program holds for that program alone. The runner's firewall may
       # be off, so it is on for this step.

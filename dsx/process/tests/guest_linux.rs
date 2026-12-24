@@ -1296,6 +1296,96 @@ fn fr49_a_passed_call_finds_the_programs_memory_and_a_wake_its_thread_wherever_t
     );
 }
 
+/// An address and a port as the guest's kernel takes them (`struct sockaddr_in`).
+fn socket_address(at: std::net::SocketAddrV4) -> [u8; 16] {
+    let mut bytes = [0; 16];
+    bytes[..2].copy_from_slice(&(libc::AF_INET as u16).to_le_bytes());
+    bytes[2..4].copy_from_slice(&at.port().to_be_bytes());
+    bytes[4..8].copy_from_slice(&at.ip().octets());
+    bytes
+}
+
+/// A program that listens and takes datagrams at every address of `port`, connects to `caller` to
+/// say so, and writes [`SAID`] to who comes. It ends with [`STATUS`], or with the number of the step
+/// that went wrong.
+fn listening_program(port: u16, caller: std::net::SocketAddrV4) -> Vec<u8> {
+    let every = std::net::SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, port);
+    let (every_at, caller_at) = (BASE + HEADERS, BASE + HEADERS + 16);
+    let said_at = caller_at + 16;
+    let mut data = [socket_address(every), socket_address(caller)].concat();
+    data.extend(SAID);
+    let (inet, stream) = (libc::AF_INET as u64, libc::SOCK_STREAM as u64);
+
+    let mut steps = Steps::default();
+    // The first descriptor after the three the program has.
+    steps.call(libc::SYS_socket as u64, &[inet, stream, 0]);
+    steps.expect(3, 20);
+    steps.call(libc::SYS_bind as u64, &[3, every_at, 16]);
+    steps.expect(0, 21);
+    steps.call(libc::SYS_listen as u64, &[3, 1]);
+    steps.expect(0, 22);
+    steps.call(libc::SYS_socket as u64, &[inet, libc::SOCK_DGRAM as u64, 0]);
+    steps.expect(4, 23);
+    steps.call(libc::SYS_bind as u64, &[4, every_at, 16]);
+    steps.expect(0, 24);
+    steps.call(libc::SYS_socket as u64, &[inet, stream, 0]);
+    steps.expect(5, 25);
+    steps.call(libc::SYS_connect as u64, &[5, caller_at, 16]);
+    steps.expect(0, 26);
+    steps.call(libc::SYS_accept4 as u64, &[3, 0, 0, 0]);
+    steps.expect(6, 27);
+    steps.call(number::WRITE, &[6, said_at, SAID.len() as u64]);
+    steps.expect(SAID.len() as u64, 28);
+    steps.call(number::EXIT_GROUP, &[STATUS.into()]);
+
+    // An instruction of ARM64 is at a multiple of four.
+    data.resize(data.len().next_multiple_of(4), 0);
+    let entry = data.len() as u64;
+    data.extend(steps.0);
+    elf(&data, entry)
+}
+
+/// Its own process makes the sockets for each address, while the thread that listens waits.
+#[test]
+#[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
+fn fr28_a_guest_program_listens_at_a_port_the_host_has_at_localhost() {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
+    // Choosing the address sends nothing.
+    let own = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+    own.connect("192.0.2.1:9").unwrap();
+    let IpAddr::V4(own) = own.local_addr().unwrap().ip() else {
+        panic!("an address of IPv4 was asked for");
+    };
+    let (host, _datagrams) = (0..1000)
+        .find_map(|_| {
+            let host = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let datagrams = UdpSocket::bind(host.local_addr().unwrap()).ok()?;
+            Some((host, datagrams))
+        })
+        .expect("the host gives no port for both");
+    let port = host.local_addr().unwrap().port();
+    let caller = TcpListener::bind((own, 0)).unwrap();
+    let caller_at = SocketAddrV4::new(own, caller.local_addr().unwrap().port());
+    let (tell, heard) = std::sync::mpsc::channel();
+    // It waits for the guest, and ends with the test when the guest never comes.
+    std::thread::spawn(move || {
+        let _guest = caller.accept();
+        let mut said = Vec::new();
+        let came = TcpStream::connect((own, port)).and_then(|mut it| it.read_to_end(&mut said));
+        let _ = tell.send(came.map(|_| said));
+    });
+    let said = run("guest-listens", &listening_program(port, caller_at));
+    assert!(
+        said.contains(&format!(
+            "Attempted to kill init! exitcode=0x{:08x}",
+            u32::from(STATUS) << 8
+        )),
+        "a step of the program did not find what it should: its status says which"
+    );
+    let heard = heard.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(heard.unwrap(), SAID);
+}
+
 /// A program that opens a card of the guest kernel's own, `card`, and the host's render node of
 /// minor number `node`, by their numbers, and finds both under their names in /sys. The guest's
 /// kernel answers for the card, and the node's memory is the host's. It ends with [`STATUS`], or
