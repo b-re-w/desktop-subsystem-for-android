@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
-# Checks that built Linux packages carry what Android runs with, by the files in each package and
-# not by the folder they were made from:
+# Checks that built Linux packages carry every program an installed DSA starts and what Android runs
+# with, by the files in each package and not by the folder they were made from:
 #
 #   check-linux-package-kernel.sh --arch amd64|arm64 <package.deb|package.rpm>...
 #
+#   - every program of DSA's (packaging/programs), and each one a unit or a desktop file starts
 #   - dsa-kernel, which runs Android's kernel as a program of the computer, and dsa-process beside
 #     it, the program of each of Android's processes, both executable and for the processor
 #   - dsa-process loads no library: Android's processes have none of the computer's
 #   - the kernel, for the processor
 #   - the service's configuration and the package's own record, which name exactly those files
 #
-# A package that lacks one of them installs, and then starts no Android.
+# A package that lacks one of them installs, and then starts no Android or not all of DSA.
 set -euo pipefail
+
+programs="$(dirname "$0")/../../../subsystems/dsa/host/platform/linux/packaging/programs"
 
 die() {
     echo "check-linux-package-kernel: $*" >&2
@@ -40,12 +43,26 @@ for package in "$@"; do
     number=$((number + 1))
     files="$scratch/$number"
     mkdir "$files"
-    # Only DSA's own folders: the Android image in the package is gigabytes.
+    # Only DSA's own folders and what starts its programs: the Android image in the package is
+    # gigabytes.
     case "$package" in
-        *.deb) dpkg-deb --fsys-tarfile "$package" | tar -x -C "$files" ./usr/lib/dsa ./etc/dsa ;;
-        *.rpm) rpm2cpio "$package" | (cd "$files" && cpio -idm --quiet './usr/lib/dsa/*' './etc/dsa/*') ;;
+        *.deb) dpkg-deb --fsys-tarfile "$package" | tar -x -C "$files" ./usr/bin \
+            ./usr/lib/dsa ./usr/lib/systemd ./usr/share/applications ./etc/dsa ;;
+        *.rpm) rpm2cpio "$package" | (cd "$files" && cpio -idm --quiet './usr/bin/*' \
+            './usr/lib/dsa/*' './usr/lib/systemd/*' './usr/share/applications/*' './etc/dsa/*') ;;
         *) die "$name is neither a .deb nor an .rpm" ;;
     esac
+
+    while read -r started; do
+        [[ -x "$files/usr/lib/dsa/bin/$started" ]] \
+            || die "$name has no $started, which an installed DSA starts"
+    done < "$programs"
+    # /usr/bin/dsa is a link to the program in DSA's own folder.
+    while read -r started; do
+        [[ "$started" == /* ]] || started="/usr/lib/dsa/bin/$started"
+        [[ -x "$files$started" ]] || die "$name starts $started, which it does not have"
+    done < <(sed -nE 's/^(ExecStart|Exec)=([^ ]+).*/\2/p' "$files"/usr/lib/systemd/*/*.service \
+        "$files"/usr/share/applications/*.desktop)
 
     program=/usr/lib/dsa/bin/dsa-kernel
     process=/usr/lib/dsa/bin/dsa-process

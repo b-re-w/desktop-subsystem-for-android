@@ -73,8 +73,9 @@
 #   /usr/share/doc/<package> the licences, crosvm's crate list and passt's source
 #
 # --hosted-kernel is the kernel Android runs with: the vmlinux .github/actions/hosted-kernel builds
-# for the packages' processor. The folder of --bin-dir holds dsa-kernel and dsa-process beside the
-# other programs. A package without any of the three could not start Android, so it is not made.
+# for the packages' processor. The folder of --bin-dir holds every program an installed DSA starts,
+# which the file programs beside this script lists. A package without the kernel or one of them is
+# not made.
 # The configuration names them (kernel_process). An upgrade keeps a configuration the user
 # edited, which an older package may have written for the VM, so installed-package.json, which
 # every package replaces, names them too and the service follows it.
@@ -180,11 +181,14 @@ esac
 if [[ -z "$kernel" && "$placeholder_kernel" -eq 0 ]]; then
     die "name the VM's kernel with --kernel (or --placeholder-kernel for a package test)"
 fi
-[[ -x "$bin_dir/dsa" ]] || die "$bin_dir has no dsa"
-for program in dsa-kernel dsa-process; do
-    [[ -x "$bin_dir/$program" ]] \
-        || die "$bin_dir has no $program, and Android cannot start without it (cargo build -p dsa-host-kernel)"
-done
+# Every program of DSA's that the package's units and desktop files start, or that one of them
+# starts beside itself: without one, the package would install and a part of DSA not run.
+# dsx-process-guard is not one of them. It attaches the guard of the container Android runs in for
+# a service without the privilege to, and DSA's service has it (CAP_NET_ADMIN and CAP_BPF in
+# dsa-hostd.service), so nothing would ever start it.
+while read -r program; do
+    [[ -x "$bin_dir/$program" ]] || die "$bin_dir has no $program, which an installed DSA starts"
+done < "$here/programs"
 [[ -s "$hosted_kernel" ]] || die "name the kernel Android runs with, a vmlinux, with --hosted-kernel"
 if [[ "$no_repo" -eq 1 ]]; then
     [[ -z "$repo_key" ]] || die "--repo-key and --no-repo exclude each other"
@@ -238,9 +242,6 @@ fi
 install -m 0755 "$vm_programs/crosvm" "$vm_programs/passt" "$stage/usr/lib/dsa/bin/"
 programs+=(crosvm passt)
 echo "programs: ${programs[*]}"
-has_program() {
-    [[ -x "$stage/usr/lib/dsa/bin/$1" ]]
-}
 
 # The kernel Android runs with, the VM's kernel and the Android image.
 install -d "$stage/usr/lib/dsa/kernel" "$stage/usr/lib/dsa/vm"
@@ -297,28 +298,14 @@ jq -e '.first_image and .kernel_process' "$stage/usr/lib/dsa/installed-package.j
 install -d "$stage/usr/lib/systemd/system" "$stage/usr/lib/systemd/user" \
     "$stage/usr/lib/systemd/system-preset" "$stage/usr/lib/systemd/user-preset" \
     "$stage/usr/lib/udev/rules.d" "$stage/usr/lib/modules-load.d"
-system_units=()
-user_units=()
-if has_program dsa-linux-hostd; then
-    install -m 0644 "$here/systemd/dsa-hostd.service" "$stage/usr/lib/systemd/system/"
-    install -m 0644 "$here/systemd/90-dsa.preset" "$stage/usr/lib/systemd/system-preset/"
-    system_units+=(dsa-hostd.service)
-fi
-if has_program dsa-devices; then
-    install -m 0644 "$here/systemd/dsa-devices.service" "$stage/usr/lib/systemd/user/"
-    install -m 0644 "$here/systemd/90-dsa-user.preset" "$stage/usr/lib/systemd/user-preset/"
-    user_units+=(dsa-devices.service)
-fi
-if has_program dsa-compositor; then
-    install -m 0644 "$here/systemd/dsa-compositor.service" "$stage/usr/lib/systemd/user/"
-    install -m 0644 "$here/systemd/90-dsa-user.preset" "$stage/usr/lib/systemd/user-preset/"
-    user_units+=(dsa-compositor.service)
-fi
-if has_program dsa-tray; then
-    install -m 0644 "$here/systemd/dsa-tray.service" "$stage/usr/lib/systemd/user/"
-    install -m 0644 "$here/systemd/90-dsa-user.preset" "$stage/usr/lib/systemd/user-preset/"
-    user_units+=(dsa-tray.service)
-fi
+system_units=(dsa-hostd.service)
+user_units=(dsa-devices.service dsa-compositor.service dsa-tray.service)
+install -m 0644 "$here/systemd/dsa-hostd.service" "$stage/usr/lib/systemd/system/"
+install -m 0644 "$here/systemd/90-dsa.preset" "$stage/usr/lib/systemd/system-preset/"
+for unit in "${user_units[@]}"; do
+    install -m 0644 "$here/systemd/$unit" "$stage/usr/lib/systemd/user/"
+done
+install -m 0644 "$here/systemd/90-dsa-user.preset" "$stage/usr/lib/systemd/user-preset/"
 install -m 0644 "$here/udev/70-dsa.rules" "$stage/usr/lib/udev/rules.d/"
 install -m 0644 "$here/udev/dsa-modules.conf" "$stage/usr/lib/modules-load.d/dsa.conf"
 
@@ -348,38 +335,36 @@ install -m 0644 "$settings_dir/data/icons/hicolor/scalable/status/"*.svg \
     "$stage/usr/share/icons/hicolor/scalable/status/"
 
 # DSA Settings: its desktop entry, its AppStream entry and its translations.
-if has_program dsa-settings; then
-    install -m 0644 "$settings_dir/data/io.github.thisisthepy.DSA.Settings.desktop" \
-        "$stage/usr/share/applications/"
-    install -d "$stage/usr/share/metainfo"
-    sed -e "s|@VERSION@|$package_version|g" -e "s|@DATE@|$(date -u +%Y-%m-%d)|g" \
-        "$settings_dir/data/io.github.thisisthepy.DSA.Settings.metainfo.xml" \
-        > "$stage/usr/share/metainfo/io.github.thisisthepy.DSA.Settings.metainfo.xml"
-    chmod 0644 "$stage/usr/share/metainfo/io.github.thisisthepy.DSA.Settings.metainfo.xml"
-    command -v msgfmt >/dev/null || die "msgfmt (gettext) is needed to build the translations"
-    while read -r language; do
-        [[ -n "$language" ]] || continue
-        [[ -f "$settings_dir/po/$language.po" ]] || die "po/LINGUAS lists $language, which has no po/$language.po"
-        install -d "$stage/usr/share/locale/$language/LC_MESSAGES"
-        msgfmt --check -o "$stage/usr/share/locale/$language/LC_MESSAGES/dsa-settings.mo" \
-            "$settings_dir/po/$language.po"
-        chmod 0644 "$stage/usr/share/locale/$language/LC_MESSAGES/dsa-settings.mo"
-    done < "$settings_dir/po/LINGUAS"
-    # The regions gettext does not find a translation for on its own: it tries the locale's
-    # language and region (zh_HK), then the language alone (zh), so a region that reads
-    # another region's translation gets a link to it. Hong Kong and Macao read Traditional
-    # Chinese, Singapore Simplified, and every Portuguese region (pt_PT finds pt) Brazilian
-    # Portuguese.
-    for alias in zh_HK:zh_TW zh_MO:zh_TW zh_SG:zh_CN pt:pt_BR; do
-        region="${alias%%:*}"
-        source="${alias#*:}"
-        [[ -f "$stage/usr/share/locale/$source/LC_MESSAGES/dsa-settings.mo" ]] \
-            || die "po/LINGUAS does not list $source, which $region reads"
-        install -d "$stage/usr/share/locale/$region/LC_MESSAGES"
-        ln -sfn "../../$source/LC_MESSAGES/dsa-settings.mo" \
-            "$stage/usr/share/locale/$region/LC_MESSAGES/dsa-settings.mo"
-    done
-fi
+install -m 0644 "$settings_dir/data/io.github.thisisthepy.DSA.Settings.desktop" \
+    "$stage/usr/share/applications/"
+install -d "$stage/usr/share/metainfo"
+sed -e "s|@VERSION@|$package_version|g" -e "s|@DATE@|$(date -u +%Y-%m-%d)|g" \
+    "$settings_dir/data/io.github.thisisthepy.DSA.Settings.metainfo.xml" \
+    > "$stage/usr/share/metainfo/io.github.thisisthepy.DSA.Settings.metainfo.xml"
+chmod 0644 "$stage/usr/share/metainfo/io.github.thisisthepy.DSA.Settings.metainfo.xml"
+command -v msgfmt >/dev/null || die "msgfmt (gettext) is needed to build the translations"
+while read -r language; do
+    [[ -n "$language" ]] || continue
+    [[ -f "$settings_dir/po/$language.po" ]] || die "po/LINGUAS lists $language, which has no po/$language.po"
+    install -d "$stage/usr/share/locale/$language/LC_MESSAGES"
+    msgfmt --check -o "$stage/usr/share/locale/$language/LC_MESSAGES/dsa-settings.mo" \
+        "$settings_dir/po/$language.po"
+    chmod 0644 "$stage/usr/share/locale/$language/LC_MESSAGES/dsa-settings.mo"
+done < "$settings_dir/po/LINGUAS"
+# The regions gettext does not find a translation for on its own: it tries the locale's
+# language and region (zh_HK), then the language alone (zh), so a region that reads
+# another region's translation gets a link to it. Hong Kong and Macao read Traditional
+# Chinese, Singapore Simplified, and every Portuguese region (pt_PT finds pt) Brazilian
+# Portuguese.
+for alias in zh_HK:zh_TW zh_MO:zh_TW zh_SG:zh_CN pt:pt_BR; do
+    region="${alias%%:*}"
+    source="${alias#*:}"
+    [[ -f "$stage/usr/share/locale/$source/LC_MESSAGES/dsa-settings.mo" ]] \
+        || die "po/LINGUAS does not list $source, which $region reads"
+    install -d "$stage/usr/share/locale/$region/LC_MESSAGES"
+    ln -sfn "../../$source/LC_MESSAGES/dsa-settings.mo" \
+        "$stage/usr/share/locale/$region/LC_MESSAGES/dsa-settings.mo"
+done
 
 # What the software center shows for the package.
 install -d "$stage/usr/share/metainfo"
