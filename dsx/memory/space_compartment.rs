@@ -31,6 +31,8 @@ use crate::{Pool, PAGE, VIEW};
 use std::borrow::Borrow;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(windows)]
+use std::ops::Bound;
 use std::sync::Arc;
 
 /// Which view of a file: the file, where the view begins in it, and whether it may be written.
@@ -49,6 +51,11 @@ fn parts(file: u32, run: Run) -> impl Iterator<Item = (ViewKey, u64, u64)> {
         here
     })
 }
+
+/// How far [`AddressSpace::rest_files`] came.
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy)]
+pub struct RestedTo(ViewKey);
 
 /// The memory of the view that `key` names.
 fn shown(view: &View, key: ViewKey) -> Memory {
@@ -293,6 +300,34 @@ impl AddressSpace {
     /// How many views of files this process has.
     pub fn file_views(&self) -> usize {
         self.views.len()
+    }
+
+    /// Has the process hold no pages of the next few views of files it only reads, those after
+    /// `done`, and says how far it came. `None` once there are no more.
+    ///
+    /// Such a page is in the host's cache of the file with or without this process, and to the
+    /// host it is memory in use for as long as a process holds it. A process comes to hold more
+    /// than it touches: pages are taken up in the compartment as they are attached, with those
+    /// around them. Holding them again costs the touch of a page nothing that can be measured
+    /// next to what it costs in a compartment that was just made, so this is for one that rests.
+    ///
+    /// A few at a time, since a view takes about 15 us and whoever applies changes waits. What a
+    /// process wrote stays held: the host would write it to its disk sooner.
+    #[cfg(windows)]
+    pub fn rest_files(&self, done: Option<RestedTo>) -> Option<RestedTo> {
+        const FEW: usize = 16;
+        let after = match done {
+            Some(RestedTo(key)) => Bound::Excluded(key),
+            None => Bound::Unbounded,
+        };
+        let mut last = None;
+        for (&key, (view, _)) in self.views.range((after, Bound::Unbounded)).take(FEW) {
+            if !key.2 {
+                view.rest();
+            }
+            last = Some(RestedTo(key));
+        }
+        last
     }
 
     /// Applies the kernel's changes, in order, to the compartment `to`.

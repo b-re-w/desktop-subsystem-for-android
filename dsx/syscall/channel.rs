@@ -467,6 +467,13 @@ impl Channel {
         self.ask(request, Some((long, meanwhile)))
     }
 
+    /// Whether the wait of the last request is over: there is an answer, or the channel is
+    /// closed. For what [`Channel::request_or_after`] calls, which the answer waits for.
+    pub fn answered(&self) -> bool {
+        let state = self.slot().state.load(Ordering::SeqCst);
+        state == ANSWERED || state == CLOSED
+    }
+
     fn ask(&self, request: Request, late: Option<(Duration, &dyn Fn())>) -> Option<Reply> {
         let slot = self.slot();
         match &request {

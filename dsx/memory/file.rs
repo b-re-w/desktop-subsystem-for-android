@@ -86,6 +86,13 @@ impl View {
         self.0.len().div_ceil(crate::PAGE) * crate::PAGE
     }
 
+    /// Has this process hold none of the view's pages. They stay shown and in the host's cache of
+    /// the file, where the next touch finds them.
+    #[cfg(windows)]
+    pub(crate) fn rest(&self) {
+        self.0.rest();
+    }
+
     /// How many bytes of this process's memory it is: whole pages of the host's, which may go on
     /// past [`View::len`] where the host's page is larger than the guest's.
     pub(crate) fn span(&self) -> u64 {

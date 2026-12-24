@@ -293,6 +293,19 @@ impl Process {
         }
     }
 
+    /// Has the process hold no pages of the files it only reads, for as long as its compartment
+    /// rests and `channel`, whose thread this is, has no answer.
+    fn rest_files(&self, channel: &Channel) {
+        let mut done = None;
+        while self.compartment.rests() && !channel.answered() {
+            let memory = self.memory.lock().unwrap_or_else(|held| held.into_inner());
+            done = memory.0.rest_files(done);
+            if done.is_none() {
+                return;
+            }
+        }
+    }
+
     /// Applies the changes the kernel queued, for code that runs or is about to.
     fn apply(&self) -> Result<(), Failure> {
         let began = clock();
@@ -510,7 +523,10 @@ fn thread(
     let rest = || {
         match compartment.rest(LONG * 9 / 10) {
             // The partition's blocks are free now, and no thread of the process works.
-            Ok(true) => heap::give_back(),
+            Ok(true) => {
+                heap::give_back();
+                process.rest_files(&channel);
+            }
             Ok(false) => {}
             // It is as it was: the process only keeps more than it has to.
             Err(error) => eprintln!("the guest process cannot rest: {error}"),

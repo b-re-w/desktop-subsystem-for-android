@@ -2,7 +2,9 @@
 //! is the same memory in every view.
 #![cfg(windows)]
 
-use dsx_memory::{Access, AddressSpace, Attach, Change, Changes, Memory, Pool, PAGE, VIEW};
+use dsx_memory::{
+    Access, AddressSpace, Attach, Change, Changes, FileMemory, Memory, Pool, PAGE, VIEW,
+};
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -529,4 +531,93 @@ fn fr48_a_word_of_the_process_is_reached_where_the_process_has_it() {
     pool.read(VIEW + PAGE, &mut read).unwrap();
     assert_eq!(seen, u32::from_le_bytes(read), "the same memory, read");
     assert!(space.word(AT + 2 * PAGE, false).is_none(), "not attached");
+}
+
+/// Whether the page that `address` is in is one this process holds.
+fn holds(address: *const u32) -> bool {
+    use windows_sys::Win32::System::ProcessStatus::{
+        QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: the structure is plain data, and zero is a valid value of it.
+    let mut one: PSAPI_WORKING_SET_EX_INFORMATION = unsafe { std::mem::zeroed() };
+    one.VirtualAddress = address.cast_mut().cast();
+    // SAFETY: the buffer is `one`, of the size given, and the process is this one.
+    let read = unsafe {
+        QueryWorkingSetEx(
+            GetCurrentProcess(),
+            (&raw mut one).cast(),
+            size_of_val(&one) as u32,
+        )
+    };
+    assert_ne!(read, 0);
+    // SAFETY: the call filled the attributes; bit 0 says the page is in the working set.
+    unsafe { one.VirtualAttributes.Flags & 1 != 0 }
+}
+
+/// A process that rests holds no page of a file it only reads, however many views they are in,
+/// and reads the same bytes at the same places after. What it wrote it goes on holding.
+#[test]
+fn nfr1_a_process_that_rests_holds_no_page_of_a_file_it_only_reads() {
+    const VIEWS: u64 = 40;
+    let path = std::env::temp_dir().join(format!("dsx-space-rest-{}", std::process::id()));
+    let bytes: Vec<u8> = (0..VIEWS * VIEW / PAGE)
+        .flat_map(|page| [page as u8; PAGE as usize])
+        .collect();
+    std::fs::write(&path, bytes).unwrap();
+    let on_disk = (std::fs::OpenOptions::new().read(true).write(true))
+        .open(&path)
+        .unwrap();
+    let read = FileMemory::of(&on_disk, false).unwrap();
+    let written = FileMemory::of(&on_disk, true).unwrap();
+    let (mut space, compartment) = space();
+    let shown = |guest: u64, pages: u64, file: &FileMemory, access: Access| Change::MapFile {
+        guest,
+        pages,
+        file: file.handle(),
+        at: 0,
+        access,
+    };
+    let to_write = AT + VIEWS * VIEW;
+    space
+        .apply(
+            &compartment,
+            [
+                shown(AT, VIEWS * VIEW / PAGE, &read, Access::READ),
+                shown(to_write, 1, &written, Access::READ_WRITE),
+            ],
+        )
+        .unwrap();
+    let pages: Vec<*const u32> = (0..VIEWS * VIEW / PAGE)
+        .map(|page| space.word(AT + page * PAGE, false).unwrap().cast_const())
+        .collect();
+    let own = space.word(to_write + 4, true).unwrap();
+    let same = || {
+        pages.iter().zip(0u64..).all(|(&word, page)| {
+            // SAFETY: the word is aligned and in a view the address space keeps.
+            let word = unsafe { word.read_volatile() };
+            word == u32::from_ne_bytes([page as u8; 4])
+        })
+    };
+    // SAFETY: as above, in the view for writing.
+    unsafe { own.write_volatile(0) };
+    assert!(same());
+    assert!(pages.iter().all(|&page| holds(page)));
+
+    let mut done = None;
+    let mut steps = 0;
+    loop {
+        done = space.rest_files(done);
+        if done.is_none() {
+            break;
+        }
+        steps += 1;
+    }
+    assert!(steps > 1, "a step is not all of them");
+    assert_eq!(pages.iter().filter(|&&page| holds(page)).count(), 0);
+    assert!(holds(own), "a written page is not sent to the disk for it");
+    assert!(same());
+
+    drop((space, read, written, on_disk));
+    let _ = std::fs::remove_file(path);
 }

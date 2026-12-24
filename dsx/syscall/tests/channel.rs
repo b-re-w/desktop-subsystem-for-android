@@ -131,7 +131,7 @@ fn nfr1_a_long_wait_is_told_of_once_and_goes_on() {
     let there = channel.clone();
     let (told, hears) = std::sync::mpsc::channel();
     let caller = std::thread::spawn(move || {
-        let told = || told.send(()).unwrap();
+        let told = || told.send(there.answered()).unwrap();
         let quick = Duration::from_secs(60);
         let first = there.request_or_after(Request::Syscall(call(1)), quick, &told);
         assert!(matches!(first, Some(Reply::Return(2))));
@@ -141,8 +141,10 @@ fn nfr1_a_long_wait_is_told_of_once_and_goes_on() {
     channel.next().expect("a call");
     channel.answer(2);
     channel.next().expect("another call");
-    hears.recv().expect("told of the long wait");
+    let answered = hears.recv().expect("told of the long wait");
+    assert!(!answered, "it is told while it waits");
     std::thread::sleep(Duration::from_millis(50));
+    assert!(!channel.answered());
     channel.answer(3);
     assert!(matches!(caller.join().unwrap(), Some(Reply::Return(3))));
     assert!(hears.recv().is_err(), "told of more than one long wait");
