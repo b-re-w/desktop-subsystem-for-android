@@ -36,6 +36,10 @@
  *
  * Each node's device is shown as the host describes it, under /sys/dev/char/226:<minor>/device:
  * its bus, its ids and its uevent, which libdrm reads (drmGetDevice2).
+ *
+ * This kernel may have cards of its own beside them (CONFIG_DRM), whose core takes every number of
+ * the major and the class "drm" for itself. A node of the host's then takes its one number, which is
+ * kept from the core's cards, and is a device of the core's class.
  */
 
 #include <linux/anon_inodes.h>
@@ -70,6 +74,13 @@
 #include <asm/processor.h>
 #include <asm/unistd.h>
 
+#ifdef CONFIG_DRM
+#include <drm/drm_file.h>
+
+/* The DRM core's class, NULL when the core did not start (drivers/gpu/drm/drm_internal.h). */
+extern struct class *drm_class;
+#endif
+
 /* The most requests of a node's driver that take or make fences' descriptors. */
 #define FENCED	8
 
@@ -100,9 +111,9 @@ static DEFINE_MUTEX(signals_lock);
 static void signals_look(struct work_struct *work);
 static DECLARE_WORK(signals_work, signals_look);
 
-/* The most render nodes the host has that are shown; their minor numbers are below 256. */
+/* The most render nodes the host has that are shown. */
 #define NODES	64
-/* DRM's major number, as drm_ioctl.h has it: this kernel has no DRM of its own. */
+/* DRM's major number, as drm_ioctl.h has it for a kernel with a DRM core. */
 #define NODE_MAJOR	226
 /* No descriptor in a request's argument. */
 #define NONE	((unsigned long)-1)
@@ -761,16 +772,28 @@ static const struct file_operations node_fops = {
 };
 
 /* Each node at dri/<name>, which any program may open, as the host's own. */
-static char *node_name(const struct device *dev, umode_t *mode)
+static char *node_name(const struct device *dev, umode_t *mode, kuid_t *uid, kgid_t *gid)
 {
 	if (mode)
 		*mode = 0666;
 	return kasprintf(GFP_KERNEL, "dri/%s", dev_name(dev));
 }
 
+static void node_free(struct device *dev)
+{
+	kfree(dev);
+}
+
+/* Of the name the DRM core's own nodes have, which a uevent says. */
+static const struct device_type node_type = {
+	.name		= "drm_minor",
+	.devnode	= node_name,
+	.release	= node_free,
+};
+
+/* The nodes' class where no DRM core has made it. */
 static const struct class node_class = {
 	.name		= "drm",
-	.devnode	= node_name,
 };
 
 /*
@@ -1050,31 +1073,113 @@ static struct device *node_parent(unsigned long minor)
 	return parent;
 }
 
-static struct cdev node_cdev;
+/* The minor numbers of the host's nodes, each kept from the cards of this kernel's own. */
+static unsigned long node_minors[NODES] __initdata;
+static unsigned int node_count __initdata;
 
-static int __init device_init(void)
+/*
+ * Keeps a number from the DRM core, which then gives it to no card, now or later. The table is there
+ * before the core starts, and the core makes no card before it did.
+ */
+static int __init number_keep(unsigned long minor)
+{
+#ifdef CONFIG_DRM
+	return xa_insert(&drm_minors_xa, minor, NULL, GFP_KERNEL);
+#else
+	return 0;
+#endif
+}
+
+/* Before any card: the DRM core and its drivers start as devices do (device_initcall). */
+static int __init numbers_init(void)
 {
 	unsigned long minors[NODES], count, i;
-	int error;
 
 	count = min_t(unsigned long, hosted_host->device_find(minors, NODES), NODES);
-	if (!count)
-		return 0;
-	error = register_chrdev_region(MKDEV(NODE_MAJOR, 0), 256, "drm");
-	if (error)
-		return error;
-	cdev_init(&node_cdev, &node_fops);
-	error = cdev_add(&node_cdev, MKDEV(NODE_MAJOR, 0), 256);
-	if (!error)
-		error = class_register(&node_class);
-	if (error) {
-		unregister_chrdev_region(MKDEV(NODE_MAJOR, 0), 256);
-		return error;
+	for (i = 0; i < count; i++) {
+		int error = minors[i] > MINORMASK ? -EINVAL : number_keep(minors[i]);
+
+		if (error)
+			pr_err("hosted: the host's render node %lu is not shown: %d\n", minors[i], error);
+		else
+			node_minors[node_count++] = minors[i];
 	}
-	for (i = 0; i < count; i++)
-		if (minors[i] < 256)
-			device_create(&node_class, node_parent(minors[i]),
-				      MKDEV(NODE_MAJOR, minors[i]), NULL, "renderD%lu", minors[i]);
 	return 0;
 }
-device_initcall(device_init);
+arch_initcall(numbers_init);
+
+/* The class "drm": the DRM core's, or this file's where there is none. */
+static const struct class * __init nodes_class(void)
+{
+	int error;
+
+#ifdef CONFIG_DRM
+	if (!IS_ERR_OR_NULL(drm_class))
+		return drm_class;
+#endif
+	error = class_register(&node_class);
+	return error ? ERR_PTR(error) : &node_class;
+}
+
+static int __init node_add(const struct class *class, unsigned long minor)
+{
+	dev_t number = MKDEV(NODE_MAJOR, minor);
+	struct device *dev;
+	struct cdev *cdev;
+	int error;
+
+	cdev = cdev_alloc();
+	if (!cdev)
+		return -ENOMEM;
+	cdev->owner = THIS_MODULE;
+	cdev->ops = &node_fops;
+	/*
+	 * The one number alone. An open goes to the narrowest range that has its number, so it comes
+	 * here and not to the DRM core, whose range is the whole major, whichever was added first.
+	 */
+	error = cdev_add(cdev, number, 1);
+	if (error) {
+		kobject_put(&cdev->kobj);
+		return error;
+	}
+	dev = kzalloc(sizeof(*dev), GFP_KERNEL);
+	if (!dev) {
+		cdev_del(cdev);
+		return -ENOMEM;
+	}
+	device_initialize(dev);
+	dev->devt = number;
+	dev->class = class;
+	dev->type = &node_type;
+	dev->parent = node_parent(minor);
+	error = dev_set_name(dev, "renderD%lu", minor);
+	if (!error)
+		error = device_add(dev);
+	if (error) {
+		put_device(dev);
+		cdev_del(cdev);
+	}
+	return error;
+}
+
+/* After the DRM core, which makes the class as it starts. */
+static int __init device_init(void)
+{
+	const struct class *class;
+	unsigned int i;
+
+	if (!node_count)
+		return 0;
+	class = nodes_class();
+	if (IS_ERR(class))
+		return PTR_ERR(class);
+	for (i = 0; i < node_count; i++) {
+		int error = node_add(class, node_minors[i]);
+
+		if (error)
+			pr_err("hosted: the host's render node %lu is not shown: %d\n", node_minors[i],
+			       error);
+	}
+	return 0;
+}
+device_initcall_sync(device_init);
