@@ -122,7 +122,7 @@ enum Place {
 }
 
 /// A value that goes on page by page with the run it is of.
-trait Along: Copy {
+pub(crate) trait Along: Copy {
     fn along(self, bytes: u64) -> Self;
 }
 
@@ -130,6 +130,10 @@ impl Along for u64 {
     fn along(self, bytes: u64) -> Self {
         self + bytes
     }
+}
+
+impl Along for () {
+    fn along(self, _bytes: u64) -> Self {}
 }
 
 impl Along for Place {
@@ -149,7 +153,7 @@ impl Along for Place {
 /// What is in the pages a change names is had one part at a time, each from where the last
 /// ended (`*_from`), so that the caller can change the runs between two parts and nothing is
 /// collected for it.
-struct Ranges<V: Copy>(BTreeMap<u64, (u64, V)>);
+pub(crate) struct Ranges<V: Copy>(BTreeMap<u64, (u64, V)>);
 
 impl<V: Copy> Default for Ranges<V> {
     fn default() -> Self {
@@ -159,7 +163,7 @@ impl<V: Copy> Default for Ranges<V> {
 
 impl<V: Along> Ranges<V> {
     /// The run that holds the page at `at`, or else the first after it that begins before `end`.
-    fn first_in(&self, at: u64, end: u64) -> Option<(u64, u64, V)> {
+    pub(crate) fn first_in(&self, at: u64, end: u64) -> Option<(u64, u64, V)> {
         if at >= end {
             return None;
         }
@@ -184,7 +188,12 @@ impl<V: Along> Ranges<V> {
 
     /// The first part of the pages in `pages` pages from `at`, at or after `from`: of a run, with
     /// its value, or of none, with `None`.
-    fn part_from(&self, at: u64, pages: u64, from: u64) -> Option<(u64, u64, Option<V>)> {
+    pub(crate) fn part_from(
+        &self,
+        at: u64,
+        pages: u64,
+        from: u64,
+    ) -> Option<(u64, u64, Option<V>)> {
         let end = at + pages * PAGE;
         let from = from.max(at);
         if from >= end {
@@ -215,7 +224,7 @@ impl<V: Along> Ranges<V> {
     }
 
     /// Takes away what is in `pages` pages from `at`.
-    fn cut(&mut self, at: u64, pages: u64) {
+    pub(crate) fn cut(&mut self, at: u64, pages: u64) {
         let mut next = at;
         while let Some((lo, count, _)) = self.cut_from(at, pages, next) {
             next = lo + count * PAGE;
@@ -223,16 +232,36 @@ impl<V: Along> Ranges<V> {
     }
 
     /// Has `pages` pages from `at` be `value` and on, whatever they were.
-    fn put(&mut self, at: u64, pages: u64, value: V) {
+    pub(crate) fn put(&mut self, at: u64, pages: u64, value: V) {
         self.cut(at, pages);
         self.0.insert(at, (pages, value));
     }
 
     /// Every run, by where it starts.
-    fn all(&self) -> impl Iterator<Item = (u64, u64, V)> + '_ {
+    pub(crate) fn all(&self) -> impl Iterator<Item = (u64, u64, V)> + '_ {
         (self.0.iter()).map(|(&start, &(count, value))| (start, count, value))
     }
+
+    /// Where the last run before `at`, which none holds, ends, and where the first after it begins.
+    pub(crate) fn beside(&self, at: u64) -> (u64, u64) {
+        beside(&self.0, at, |(count, _)| count * PAGE)
+    }
 }
+
+/// Where the last run of `map` before `at` ends, and where the first after it begins: 0 and the last
+/// address for none. `len` is how many bytes a run has.
+fn beside<V: Copy>(map: &BTreeMap<u64, V>, at: u64, len: impl Fn(V) -> u64) -> (u64, u64) {
+    (
+        floor(map, at).map_or(0, |(start, run)| start + len(run)),
+        ceiling(map, at).map_or(u64::MAX, |(start, _)| start),
+    )
+}
+
+/// How many bytes are looked after at once ([`Calls::look_after`]), from a multiple of it, where
+/// nothing else is there: about what an allocator takes at a time or more. They are addresses only.
+const LOOKED: u64 = 32 << 20;
+/// The least that is: for fewer, the process is asked for each page as it comes.
+const LOOKED_LEAST: u64 = 16 * PAGE;
 
 /// What is mapped at a guest process's addresses, and from where.
 pub struct AddressSpace {
@@ -247,6 +276,8 @@ pub struct AddressSpace {
     parked: Ranges<u64>,
     // The host's own pages of the process, by where each run begins, with its bytes.
     kept: BTreeMap<u64, u64>,
+    // By guest address, what the process may have mapped itself (`AddressSpace::make_way`).
+    apart: Ranges<()>,
 }
 
 impl AddressSpace {
@@ -264,6 +295,7 @@ impl AddressSpace {
             owned: Ranges::default(),
             parked: Ranges::default(),
             kept: BTreeMap::new(),
+            apart: Ranges::default(),
         };
         // The scratch area takes no memory until it is filled.
         space.unmap(room.scratch(), SCRATCH)?;
@@ -279,7 +311,9 @@ impl AddressSpace {
 
     /// The host's own pages from `at` ([`AddressSpace::keep`]) are none any more.
     pub fn let_go(&mut self, at: u64) {
-        self.kept.remove(&at);
+        if let Some(len) = self.kept.remove(&at) {
+            self.apart.cut(at, len.div_ceil(PAGE));
+        }
     }
 
     /// Refuses `change` when it names an address where one of the host's own pages is.
@@ -427,6 +461,7 @@ impl AddressSpace {
     /// Lets go of everything: nothing of the guest is mapped any more, and the process's own
     /// pages are gone. The room stays the address space's.
     pub fn clear(&mut self) -> Result<()> {
+        self.calls.leave_all()?;
         for (start, run) in std::mem::take(&mut self.runs).all() {
             self.unmap(start, run.pages * PAGE)?;
         }
@@ -449,6 +484,8 @@ impl AddressSpace {
     pub fn make_way(&mut self, guest: u64, pages: u64) -> Result<()> {
         self.check_kept(&Change::Unmap { guest, pages })?;
         self.shelve_parked(guest, pages, |_, _| false)?;
+        self.calls.leave_alone(guest, pages * PAGE)?;
+        self.apart.put(guest, pages, ());
         self.calls.finish()
     }
 
@@ -475,6 +512,7 @@ impl AddressSpace {
                 self.clear_own(start, run, from, was)?;
             }
             self.shelve_parked(start, run.pages, |guest, at| stays(start, run, guest, at))?;
+            self.apart.cut(start, run.pages);
             match run.from {
                 Source::Pool | Source::File(_) if same => {
                     self.calls.protect(start, len, run.access)?
@@ -544,7 +582,10 @@ impl AddressSpace {
             next = at + pages * PAGE;
             let (to, len) = (start + (at - run.at), pages * PAGE);
             match place {
-                None => self.calls.map(to, len, run.access, Shows::Fresh)?,
+                None => {
+                    self.look_after(start, run.pages * PAGE, to, len)?;
+                    self.calls.map(to, len, run.access, Shows::Fresh)?
+                }
                 Some(Place::Guest { guest, parked }) if guest == to => {
                     self.calls.protect(to, len, run.access)?;
                     if parked {
@@ -590,6 +631,34 @@ impl AddressSpace {
         Ok(())
     }
 
+    /// Has the addresses around the `len` bytes from `to` looked after, where nothing is, as fresh pages
+    /// go there. They are part of the `whole` bytes from `start` that something is mapped at now.
+    fn look_after(&mut self, start: u64, whole: u64, to: u64, len: u64) -> Result<()> {
+        let Some((mut from, mut end)) = self.calls.unlooked(to)? else {
+            return Ok(());
+        };
+        // What goes to the rest of the whole may be there already, and is written down after.
+        from = from.max(if to > start { to } else { to - to % LOOKED });
+        end = end.min(if to + len < start + whole {
+            to + len
+        } else {
+            (to + len).next_multiple_of(LOOKED)
+        });
+        for (before, after) in [
+            self.runs.beside(to),
+            self.parked.beside(to),
+            self.apart.beside(to),
+            beside(&self.kept, to, |len| len),
+        ] {
+            from = from.max(before);
+            end = end.min(after);
+        }
+        if end - from < LOOKED_LEAST {
+            return Ok(());
+        }
+        self.calls.look_after(from, end - from)
+    }
+
     /// Moves the process's own pages from `at`, which are mapped at `guest`, into the pool at
     /// their place there, mapped from the pool at `guest` as they were and on the shelf.
     fn hold_in_pool(&mut self, at: u64, pages: u64, guest: u64) -> Result<()> {
@@ -612,6 +681,7 @@ impl AddressSpace {
         // memory, `Spaces::map_file`, which the kernel names once it is to go) goes too: every
         // part that no run holds and that holds no parked page of the process's own.
         let end = guest + pages * PAGE;
+        self.apart.cut(guest, pages);
         let mut next = guest;
         loop {
             let found = self.runs.attached_from(guest, pages, next);

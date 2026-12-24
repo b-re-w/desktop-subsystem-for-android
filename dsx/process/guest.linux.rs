@@ -761,6 +761,11 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
     BELL.store(bell as i32, Ordering::Relaxed);
     MAPPER_WAITS_AT.store(errands::turn_at(mapper_at), Ordering::Relaxed);
     close(0, bell - 1)?;
+    {
+        // SAFETY: put there just now, and closed once the mapper has its own.
+        let socket = unsafe { OwnedFd::from_raw_fd((own_from + hands::MAPPER_SOCKET) as RawFd) };
+        hands::offer(&ManuallyDrop::new(socket))?;
+    }
 
     trap::prepare(Setup {
         list: List::first(),

@@ -65,6 +65,9 @@ pub trait Calls: Send {
     /// could land there.
     fn move_pages(&mut self, from: u64, len: u64, to: u64) -> Result<()>;
 
+    /// Has the process's private pages at `address` go, with what is in them. The mapping stays.
+    fn empty(&mut self, address: u64, len: u64) -> Result<()>;
+
     /// Copies the process's bytes at `from` into the pool at `at`.
     fn save(&mut self, from: u64, len: u64, at: u64) -> Result<()>;
 
@@ -82,6 +85,29 @@ pub trait Calls: Send {
 
     /// Returns once every call asked for was made.
     fn finish(&mut self) -> Result<()>;
+
+    /// Whether a fresh page at `at` would come with less asked of the process if the addresses around
+    /// it were looked after ([`Calls::look_after`]): between which addresses they can be, as far as
+    /// this knows.
+    fn unlooked(&mut self, _at: u64) -> Result<Option<(u64, u64)>> {
+        Ok(None)
+    }
+
+    /// The `len` bytes from `at`, where nothing is, are likely to have fresh pages: what those need of
+    /// the process is done for all of them now. Nothing is there after it still.
+    fn look_after(&mut self, _at: u64, _len: u64) -> Result<()> {
+        Ok(())
+    }
+
+    /// Something is mapped at the `len` bytes from `at` next that these calls do not map.
+    fn leave_alone(&mut self, _at: u64, _len: u64) -> Result<()> {
+        Ok(())
+    }
+
+    /// Has nothing be at all the addresses that were looked after, and none be from now on.
+    fn leave_all(&mut self) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// What the guest's code may do with a page, as the host's mappings say it.

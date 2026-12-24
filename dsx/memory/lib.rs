@@ -18,6 +18,8 @@
 //! - [`gather`]: pieces of the pool side by side in one more view, for a device of the host.
 //! - [`host_facts`]: what the host computer says about its own memory, read by each host.
 //! - `own`: the pages of a guest process that live in its own host process.
+//! - `outside`: what the kernel's process on a Linux host changes in a guest process's private
+//!   memory by itself, and `looked`, the calls of an address space with it.
 //! - [`peer`]: a process the kernel's process started, to hand it what both share and to reach
 //!   its own pages.
 //! - [`pool`]: the pool, and a process's view of it.
@@ -47,6 +49,9 @@ pub mod gather;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod groups;
 pub mod host_facts;
+#[cfg(target_os = "linux")]
+#[path = "looked.linux.rs"]
+mod looked;
 #[cfg(target_os = "macos")]
 #[path = "mach.macos.rs"]
 mod mach;
@@ -85,6 +90,8 @@ pub use file::FileMemory;
 pub use fixed::fixed_file;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use gather::Gathered;
+#[cfg(target_os = "linux")]
+pub use looked::{Looked, Offered};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use peer::Peer;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

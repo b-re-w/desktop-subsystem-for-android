@@ -1,0 +1,416 @@
+//! An address space whose process lets its private memory be changed from outside: what the guest finds
+//! is what it finds without that, and the process is asked for less.
+#![cfg(target_os = "linux")]
+
+mod local;
+
+use dsx_memory::outside::{offer, Outside};
+use dsx_memory::{Access, AddressSpace, Calls, Change, Looked, Pool, PoolFile, Room, Shows, PAGE};
+use std::io::{Error, Result};
+use std::os::fd::RawFd;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
+const POOL: u64 = 48 * PAGE;
+const GUEST: u64 = 96 * PAGE;
+
+/// Addresses of this process that take no memory, for the test alone.
+fn reserve(len: u64) -> u64 {
+    let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+    let none = std::ptr::null_mut();
+    // SAFETY: a new mapping anywhere the host chooses; nothing of this process is touched.
+    let at = unsafe { libc::mmap(none, len as usize, libc::PROT_NONE, flags, -1, 0) };
+    assert_ne!(at, libc::MAP_FAILED);
+    at as u64
+}
+
+/// The calls of the process, counted.
+struct Counted {
+    inner: local::Local,
+    count: Arc<AtomicU32>,
+}
+
+impl Counted {
+    fn one(&mut self) -> &mut local::Local {
+        self.count.fetch_add(1, Ordering::Relaxed);
+        &mut self.inner
+    }
+}
+
+impl Calls for Counted {
+    fn map(&mut self, address: u64, len: u64, access: Access, shows: Shows) -> Result<()> {
+        self.one().map(address, len, access, shows)
+    }
+    fn protect(&mut self, address: u64, len: u64, access: Access) -> Result<()> {
+        self.one().protect(address, len, access)
+    }
+    fn move_pages(&mut self, from: u64, len: u64, to: u64) -> Result<()> {
+        self.one().move_pages(from, len, to)
+    }
+    fn empty(&mut self, address: u64, len: u64) -> Result<()> {
+        self.one().empty(address, len)
+    }
+    fn save(&mut self, from: u64, len: u64, at: u64) -> Result<()> {
+        self.one().save(from, len, at)
+    }
+    fn load(&mut self, at: u64, len: u64, to: u64) -> Result<()> {
+        self.one().load(at, len, to)
+    }
+    fn zero(&mut self, at: u64, len: u64) -> Result<()> {
+        self.inner.zero(at, len)
+    }
+    fn give_file(&mut self, number: u32, file: RawFd) -> Result<()> {
+        self.one().give_file(number, file)
+    }
+    fn take_file(&mut self, number: u32) -> Result<()> {
+        self.one().take_file(number)
+    }
+    fn finish(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
+struct Guest {
+    pool: Arc<Pool>,
+    space: AddressSpace,
+    count: Arc<AtomicU32>,
+    at: u64,
+}
+
+/// A guest whose memory is changed from outside where the host lets it, if `looked`.
+fn guest(looked: bool) -> Guest {
+    let pool = Arc::new(Pool::create(POOL).unwrap());
+    // SAFETY: a plain call; the copy is the guest's own descriptor of the pool's file.
+    let copy = unsafe { libc::dup(pool.handle() as libc::c_int) };
+    assert!(copy >= 0);
+    // SAFETY: the descriptor was made above and nothing else uses it.
+    let file = Arc::new(unsafe { PoolFile::open(copy as usize, POOL) });
+    let room = Room::new(reserve(Room::len_for(POOL)), POOL);
+    let at = reserve(GUEST);
+    let count = Arc::new(AtomicU32::new(0));
+    let calls = Box::new(Counted {
+        // SAFETY: the room and the guest's addresses were set aside above for this alone.
+        inner: unsafe { local::Local::new(file) }.unwrap(),
+        count: count.clone(),
+    });
+    let calls: Box<dyn Calls> = match looked {
+        true => Box::new(Looked::new(
+            calls,
+            at..at + GUEST,
+            Box::new(|| offer().ok()),
+        )),
+        false => calls,
+    };
+    Guest {
+        pool,
+        space: AddressSpace::new(calls, room).unwrap(),
+        count,
+        at,
+    }
+}
+
+/// What the host lets be done from outside: nothing (`None`), or whether the right to write too.
+fn host_lets() -> Option<bool> {
+    let lets = offer().and_then(Outside::of).map(|it| it.protects());
+    println!("this host lets a process's memory be changed from outside: {lets:?}");
+    lets.ok()
+}
+
+impl Guest {
+    fn page(&self, index: u64) -> u64 {
+        self.at + index * PAGE
+    }
+
+    /// How many calls the process was asked for, to apply `changes`.
+    fn asks(&mut self, changes: &[Change]) -> u32 {
+        let before = self.count.load(Ordering::Relaxed);
+        self.space.apply(changes).unwrap();
+        self.count.load(Ordering::Relaxed) - before
+    }
+
+    /// The first bytes of the page at `at`, as the guest's code would find them. It is asked of the
+    /// host, for which the page's rights are as for the code.
+    fn read(&self, at: u64) -> Option<[u8; 8]> {
+        let mut bytes = [0; 8];
+        copy(false, at, bytes.as_mut_ptr()).ok().map(|()| bytes)
+    }
+
+    /// Writes there as the guest's code would, if it may.
+    fn write(&self, at: u64, mut bytes: [u8; 8]) -> bool {
+        copy(true, at, bytes.as_mut_ptr()).is_ok()
+    }
+}
+
+/// Copies eight bytes between `here` and `at`, in this process, with the rights that its pages have.
+fn copy(write: bool, at: u64, here: *mut u8) -> Result<()> {
+    let part = |at: *mut libc::c_void| libc::iovec {
+        iov_base: at,
+        iov_len: 8,
+    };
+    let (ours, theirs) = (part(here.cast()), part(at as *mut libc::c_void));
+    // SAFETY: `here` has eight bytes, and `at` is the test's guest's.
+    let done = unsafe {
+        let pid = libc::getpid();
+        match write {
+            true => libc::process_vm_writev(pid, &ours, 1, &theirs, 1, 0),
+            false => libc::process_vm_readv(pid, &ours, 1, &theirs, 1, 0),
+        }
+    };
+    match done {
+        8 => Ok(()),
+        _ => Err(Error::last_os_error()),
+    }
+}
+
+fn own(guest: u64, pages: u64, at: u64, access: Access) -> Change {
+    Change::MapOwn {
+        guest,
+        pages,
+        at,
+        own: at,
+        access,
+    }
+}
+
+const BOTH: Access = Access::READ_WRITE;
+
+/// Fresh pages come, may not be written for a while and may again, and the process is asked for nothing.
+#[test]
+fn nfr1_fresh_pages_come_without_the_process() {
+    let Some(protects) = host_lets() else {
+        return;
+    };
+    let mut g = guest(true);
+    let (first, second) = (g.page(3), g.page(4));
+    g.asks(&[own(first, 1, 0, BOTH)]);
+    assert_eq!(g.read(first), Some([0; 8]));
+    assert!(g.write(first, [7; 8]));
+    assert_eq!(g.read(second), None, "nothing is there yet");
+    assert_eq!(g.asks(&[own(second, 1, PAGE, BOTH)]), 0);
+    assert_eq!(g.asks(&[own(g.page(8), 5, 8 * PAGE, BOTH)]), 0);
+    assert!(g.write(g.page(12), [9; 8]));
+    if protects {
+        assert_eq!(g.asks(&[own(first, 1, 0, Access::READ)]), 0);
+        assert!(!g.write(first, [1; 8]));
+        assert_eq!(g.read(first), Some([7; 8]));
+        assert_eq!(g.asks(&[own(first, 1, 0, BOTH)]), 0);
+        assert!(g.write(first, [8; 8]));
+        // One that comes to be read only is never writable in between.
+        assert_eq!(g.asks(&[own(g.page(20), 1, 20 * PAGE, Access::READ)]), 0);
+        assert!(!g.write(g.page(20), [1; 8]));
+    }
+    // A page that went makes room for a fresh one.
+    let drop = Change::Drop {
+        pages: 1,
+        at: PAGE,
+        own: PAGE,
+    };
+    assert!(g.write(second, [3; 8]));
+    assert_eq!(g.asks(&[drop]), 1);
+    assert_eq!(g.read(second), None);
+    assert_eq!(g.asks(&[own(second, 1, 30 * PAGE, BOTH)]), 0);
+    assert_eq!(g.read(second), Some([0; 8]));
+}
+
+/// Something that the process maps itself stays, whatever comes beside it.
+#[test]
+fn fr49_what_the_process_mapped_itself_is_left_alone() {
+    let mut g = guest(true);
+    let theirs = g.page(40);
+    g.space.apply([own(g.page(41), 1, 0, BOTH)]).unwrap();
+    for _ in 0..2 {
+        g.space.make_way(theirs, 1).unwrap();
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED;
+        let both = libc::PROT_READ | libc::PROT_WRITE;
+        let len = PAGE as usize;
+        // SAFETY: the page is the test's guest's.
+        let made = unsafe { libc::mmap(theirs as *mut _, len, both, flags, -1, 0) };
+        assert_eq!(made as u64, theirs);
+        assert!(g.write(theirs, [5; 8]));
+        g.space.apply([own(g.page(39), 1, PAGE, BOTH)]).unwrap();
+        g.space.apply([own(g.page(20), 1, 2 * PAGE, BOTH)]).unwrap();
+        assert_eq!(g.read(theirs), Some([5; 8]));
+        // The next program has the addresses, and this one's are gone.
+        g.space
+            .apply([Change::Unmap {
+                guest: theirs,
+                pages: 1,
+            }])
+            .unwrap();
+        assert_eq!(g.read(theirs), None);
+        g.space.clear().unwrap();
+        for index in 0..GUEST / PAGE {
+            assert_eq!(g.read(g.page(index)), None);
+        }
+    }
+}
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, end: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % end
+    }
+}
+
+/// Where the kernel has each page of the pool: what it is, and at which of the guest's pages.
+#[derive(Clone, Default)]
+struct Known {
+    own: bool,
+    at: Vec<u64>,
+}
+
+/// Changes as the kernel makes them, one after another: what the guest's code finds and may do is the
+/// same whether its memory is changed from outside or by a thread of the process.
+#[test]
+fn fr49_a_guest_finds_the_same_however_its_memory_is_changed() {
+    host_lets();
+    let accesses = [
+        BOTH,
+        BOTH,
+        BOTH,
+        Access::READ,
+        Access {
+            execute: true,
+            ..Access::READ
+        },
+        Access {
+            execute: true,
+            ..BOTH
+        },
+    ];
+    for seed in 1..=6 {
+        let mut random = Random(seed * 0x9e37_79b9_7f4a_7c15);
+        let mut both = [guest(false), guest(true)];
+        let pages = GUEST / PAGE;
+        let mut known = vec![Known::default(); (POOL / PAGE) as usize];
+        for step in 0..600u64 {
+            let page = random.below(POOL / PAGE);
+            let to = random.below(pages);
+            let access = accesses[random.below(accesses.len() as u64) as usize];
+            let what = random.below(10);
+            // Several pages side by side, each as the first.
+            let count = match random.below(4) {
+                0 => 1 + random.below(6),
+                _ => 1,
+            };
+            let count = count.min(POOL / PAGE - page).min(pages - to);
+            let run = page as usize..(page + count) as usize;
+            let mut unmaps = Vec::new();
+            let is_own = known[page as usize].own;
+            let alike = known[run.clone()].iter().all(|it| it.own == is_own);
+            if !alike {
+                continue;
+            }
+            let mapped_over = |known: &mut Vec<Known>| {
+                for it in known.iter_mut() {
+                    it.at.retain(|at| !(to..to + count).contains(at));
+                }
+            };
+            let change = |guest: u64| match what {
+                0..=4 => Some(match is_own || what < 4 {
+                    true => own(guest, count, page * PAGE, access),
+                    false => Change::Map {
+                        guest,
+                        pages: count,
+                        at: page * PAGE,
+                        access,
+                    },
+                }),
+                5 | 6 => Some(Change::Unmap {
+                    guest,
+                    pages: count,
+                }),
+                7 if is_own => Some(Change::Bring {
+                    guest: 0,
+                    pages: count,
+                    at: page * PAGE,
+                    own: page * PAGE,
+                }),
+                8 if !is_own => Some(Change::Home {
+                    guest,
+                    pages: count,
+                    at: page * PAGE,
+                    own: page * PAGE,
+                }),
+                9 if is_own => Some(Change::Drop {
+                    pages: count,
+                    at: page * PAGE,
+                    own: page * PAGE,
+                }),
+                _ => None,
+            };
+            if change(0).is_none() {
+                continue;
+            }
+            match what {
+                0..=4 => {
+                    let becomes_own = is_own || what < 4;
+                    // The kernel makes a page the process's own while nobody else has it.
+                    if becomes_own && !is_own {
+                        for it in &mut known[run.clone()] {
+                            unmaps.append(&mut it.at);
+                        }
+                    }
+                    mapped_over(&mut known);
+                    for (index, it) in known[run].iter_mut().enumerate() {
+                        it.own = becomes_own;
+                        it.at.push(to + index as u64);
+                    }
+                }
+                5 | 6 => mapped_over(&mut known),
+                7 => known[run].iter_mut().for_each(|it| it.own = false),
+                8 => {
+                    for (index, it) in known[run].iter_mut().enumerate() {
+                        // One place is left at most, and it is the one that is named.
+                        let named = to + index as u64;
+                        unmaps.extend(it.at.iter().filter(|&&at| at != named));
+                        it.at.retain(|&at| at == named);
+                        it.own = true;
+                    }
+                }
+                _ => {
+                    for it in &mut known[run] {
+                        unmaps.append(&mut it.at);
+                        it.own = false;
+                    }
+                }
+            }
+            let mut found = Vec::new();
+            for g in &mut both {
+                let mut changes: Vec<Change> = (unmaps.iter())
+                    .map(|&at| Change::Unmap {
+                        guest: g.page(at),
+                        pages: 1,
+                    })
+                    .collect();
+                changes.extend(change(g.page(to)));
+                g.space.apply(&changes).unwrap();
+                let pages = (0..pages).map(|index| {
+                    let at = g.page(index);
+                    let had = g.read(at);
+                    let bytes = had.unwrap_or_default();
+                    // What is written is told from every other write.
+                    let mark = [(step % 251) as u8, index as u8, seed as u8, 1, 1, 1, 1, 1];
+                    let written = g.write(at, if index % 5 == step % 5 { mark } else { bytes });
+                    (had, written, g.space.lookup(at).map(|it| it.1))
+                });
+                let pages: Vec<_> = pages.collect();
+                let mut pool = vec![0; POOL as usize];
+                g.pool.read(0, &mut pool).unwrap();
+                found.push((pages, pool));
+            }
+            let looked = found.pop().unwrap();
+            let asked = found.pop().unwrap();
+            for (index, (one, other)) in asked.0.iter().zip(&looked.0).enumerate() {
+                assert_eq!(one, other, "page {index} at step {step} of {seed}");
+            }
+            assert!(asked.1 == looked.1, "the pool at step {step} of {seed}");
+        }
+        let counts = both.map(|g| g.count.load(Ordering::Relaxed));
+        println!("calls asked of the process: {counts:?}");
+    }
+}

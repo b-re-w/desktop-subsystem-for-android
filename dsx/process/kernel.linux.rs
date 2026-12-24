@@ -19,7 +19,7 @@
 use crate::answers::{Answers, Question};
 use crate::debug::{self, Ask, Words};
 use crate::errands::PAGES_LEN;
-use crate::hands::{Given, Leader, LeaderToBe, Mapper, Maps, RUNS_MOST};
+use crate::hands::{Given, Leader, LeaderToBe, Mapper, RUNS_MOST};
 use crate::layout::{Layout, NO_SEQUENCES, PAGE, THREAD_PAGES};
 use crate::priority::Level;
 use crate::Start;
@@ -467,7 +467,7 @@ impl Guest {
                 (child.stdin.take()).ok_or_else(|| Error::other("the new process has no input"))?;
             input.write_all(start.to_line().as_bytes())?;
             let room = Room::new(start.own_at + layout.room, pool.len());
-            let mut space = AddressSpace::new(Box::new(Maps(mapper.clone())), room)?;
+            let mut space = AddressSpace::new(mapper.calls(), room)?;
             space.keep(start.own_at, layout.len);
             Ok((Arc::new(peer), space, room))
         });

@@ -18,7 +18,7 @@ use crate::layout::{
     PAGE, SIGNAL_STACK, STACK, THREAD_CHANNEL, THREAD_PAGES, THREAD_SIGNAL_STACK, THREAD_STACK,
 };
 use dsx_memory::calls::{move_whole_or_by_page, protection, within_file, NO_ACCESS};
-use dsx_memory::{Access, Calls, Peer, Pool, Shows};
+use dsx_memory::{Access, Calls, Looked, Peer, Pool, Shows};
 use dsx_syscall::channel::Socket;
 use dsx_syscall::pass::LENT;
 use dsx_syscall::trap::CODE_AT;
@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// The numbers the process has its own descriptors by, counted from the first that is its own
 /// ([`dsx_syscall::trap::own_descriptors`]).
@@ -157,6 +157,19 @@ pub(crate) struct Mapper {
     pool: Arc<Pool>,
     /// This process's descriptors of the files it was given.
     files: Mutex<BTreeMap<u32, RawFd>>,
+    /// What the process offered before anything of the guest's ran ([`offer`]), until it is taken.
+    offered: OnceLock<Mutex<Option<OwnedFd>>>,
+}
+
+/// Has the kernel's process change the memory of the calling process by itself from now on, where the
+/// host lets it ([`dsx_memory::outside`]). The mapper's socket is the process's `socket`, over which
+/// nothing went yet. No descriptor of it stays here.
+pub(crate) fn offer(socket: &OwnedFd) -> Result<()> {
+    match dsx_memory::outside::offer() {
+        Ok(memory) => send(socket, &[0], Some(memory.as_raw_fd())),
+        // The mapper does all of it then.
+        Err(_) => Ok(()),
+    }
 }
 
 impl Mapper {
@@ -175,8 +188,31 @@ impl Mapper {
             own_from,
             pool: pool.clone(),
             files: Mutex::default(),
+            offered: OnceLock::new(),
         };
         Ok((mapper, given))
+    }
+
+    /// What the process offered ([`offer`]). It did before the thread made its first call, which this is
+    /// called after.
+    fn offered(&self) -> MutexGuard<'_, Option<OwnedFd>> {
+        locked(self.offered.get_or_init(|| {
+            // SAFETY: the socket is this value's.
+            let first = unsafe { receive(self.hand.socket.as_raw_fd(), 0, true) };
+            Mutex::new(first.and_then(|(_, memory)| memory))
+        }))
+    }
+
+    /// What the process's address space has its calls made by: this, and the kernel's process itself for
+    /// what the process lets it do from outside.
+    pub(crate) fn calls(self: &Arc<Self>) -> Box<dyn Calls> {
+        let (from, to) = crate::registers::addresses();
+        let it = self.clone();
+        Box::new(Looked::new(
+            Box::new(Maps(self.clone())),
+            from..to,
+            Box::new(move || it.offered().take()),
+        ))
     }
 
     fn errands(&self) -> &Errands {
@@ -242,6 +278,8 @@ impl Mapper {
         let way = way | libc::SOCK_CLOEXEC;
         let asked = [family as u64, way as u64, protocol as u64, 0, 0, 0];
         let made = self.errands().call(libc::SYS_socket, asked)?;
+        // What came over the socket before this one does.
+        drop(self.offered());
         let hand = &self.hand;
         let sent = (hand.errands).give(hand.theirs, hand.pages_at, made as RawFd);
         hand.close(made)?;
@@ -314,6 +352,12 @@ impl Calls for Maps {
             let moved = errands.call(libc::SYS_mremap, moves(from, len, to));
             moved.map(|_| ())
         })
+    }
+
+    fn empty(&mut self, address: u64, len: u64) -> Result<()> {
+        let how = libc::MADV_DONTNEED as u64;
+        let errands = self.0.errands();
+        errands.later(libc::SYS_madvise, [address, len, how, 0, 0, 0])
     }
 
     fn save(&mut self, from: u64, len: u64, at: u64) -> Result<()> {
@@ -635,16 +679,26 @@ mod tests {
         pages_at: u64,
     }
 
-    /// The mapper's descriptors are counted from `own_from`, which no other test's are.
+    /// The mapper's descriptors are counted from `own_from`, which no other test's are. This process's
+    /// memory is not changed from outside.
     fn mapped(own_from: u64) -> Mapped {
+        mapped_with(own_from, false)
+    }
+
+    /// As [`mapped`], and `offers` says whether the memory is changed from outside where the host lets it.
+    fn mapped_with(own_from: u64, offers: bool) -> Mapped {
         let pool = Arc::new(Pool::create(POOL_LEN).unwrap());
         pool.commit(0, POOL_LEN).unwrap();
         let pages_at = room(PAGES_LEN as u64);
         let (mapper, given) = Mapper::new(&pool, own_from, pages_at, room(STACK)).unwrap();
+        if offers {
+            offer(&given.socket).unwrap();
+        }
         let empty = empty_file().unwrap();
         let theirs = [
             (pool.handle() as RawFd, own_from + POOL),
             (empty.as_raw_fd(), own_from + EMPTY),
+            (given.socket.as_raw_fd(), own_from + MAPPER_SOCKET),
         ];
         // SAFETY: the room is that thread's alone, and stays. Its descriptor table is a copy of this
         // one's, which lets go of the numbers right after. This thread's signals are let in again.
@@ -663,12 +717,19 @@ mod tests {
         }
         let mapper = Arc::new(mapper);
         let own = Room::new(room(Room::len_for(POOL_LEN)), POOL_LEN);
-        let space = AddressSpace::new(Box::new(Maps(mapper.clone())), own).unwrap();
+        let at = room(POOL_LEN);
+        let it = mapper.clone();
+        let calls = Looked::new(
+            Box::new(Maps(mapper.clone())),
+            at..at + POOL_LEN,
+            Box::new(move || it.offered().take()),
+        );
+        let space = AddressSpace::new(Box::new(calls), own).unwrap();
         Mapped {
             pool,
             mapper,
             space,
-            at: room(POOL_LEN),
+            at,
             pages_at,
         }
     }
@@ -741,6 +802,44 @@ mod tests {
         it.pool.read(8 * PAGE, &mut pooled).unwrap();
         assert_eq!(pooled, vec![9; 3 * PAGE as usize]);
         assert_eq!(first_and_last(more, 3), [9, 9]);
+        it.end();
+    }
+
+    /// Where the host lets the process's memory be changed from outside, its mapper is left asleep for
+    /// what comes most often. Where it does not, all of it is done as before.
+    #[test]
+    fn nfr1_a_first_write_and_the_right_to_write_wake_no_mapper() {
+        let lets = (dsx_memory::outside::offer().and_then(dsx_memory::outside::Outside::of))
+            .map(|it| it.protects());
+        println!("changed from outside, and the right to write: {lets:?}");
+        let mut it = mapped_with(740, true);
+        let own = |guest, at, access| Change::MapOwn {
+            guest,
+            pages: 1,
+            at,
+            own: at,
+            access,
+        };
+        let at = it.at;
+        it.wakes(&[own(at, 0, Access::READ_WRITE)]);
+        fill(at, 1, 6);
+        let next = it.wakes(&[own(at + PAGE, PAGE, Access::READ_WRITE)]);
+        fill(at + PAGE, 1, 7);
+        let read = it.wakes(&[own(at, 0, Access::READ)]);
+        assert_eq!(first_and_last(at, 1), [6, 6]);
+        let write = it.wakes(&[own(at, 0, Access::READ_WRITE)]);
+        fill(at, 1, 8);
+        assert_eq!(first_and_last(at, 2), [8, 7]);
+        let outside = u32::from(lets.is_err());
+        let rights = u32::from(!matches!(lets, Ok(true)));
+        assert_eq!([next, read, write], [outside, rights, rights]);
+        // A socket comes over the way the memory was offered, whichever is first.
+        let kind = Socket {
+            ipv6: false,
+            datagrams: true,
+            echoes: false,
+        };
+        assert!(it.mapper.socket(kind).is_ok());
         it.end();
     }
 

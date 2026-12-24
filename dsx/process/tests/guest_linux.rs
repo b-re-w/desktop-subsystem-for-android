@@ -1542,15 +1542,26 @@ fn while_runs(name: &str, program: &[u8], look: impl FnOnce(u32)) {
 #[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
 fn fr49_a_guest_process_has_no_descriptor_of_the_kernels_memory() {
     while_it_runs("guest-descriptors", |guest| {
-        let mut held = Vec::new();
-        for entry in std::fs::read_dir(format!("/proc/{guest}/fd")).unwrap() {
-            let entry = entry.unwrap();
-            let what = std::fs::read_link(entry.path()).unwrap();
-            held.push(format!("{:?} {}", entry.file_name(), what.display()));
+        let held = |folder: String| -> Vec<String> {
+            let entries = std::fs::read_dir(folder).unwrap().map(Result::unwrap);
+            let what = entries.map(|entry| {
+                let what = std::fs::read_link(entry.path()).unwrap();
+                format!("{:?} {}", entry.file_name(), what.display())
+            });
+            what.collect()
+        };
+        let all = held(format!("/proc/{guest}/fd"));
+        println!("the guest process's descriptors: {all:#?}");
+        let pool = all.iter().filter(|it| it.contains("memfd:pool"));
+        assert_eq!(pool.count(), 0, "the kernel's memory is among {all:?}");
+        // The thread that maps has a table of its own, and none has what the process's memory is
+        // changed by from outside.
+        for thread in std::fs::read_dir(format!("/proc/{guest}/task")).unwrap() {
+            let thread = thread.unwrap().file_name();
+            let all = held(format!("/proc/{guest}/task/{}/fd", thread.display()));
+            let changes = all.iter().filter(|it| it.contains("userfaultfd"));
+            assert_eq!(changes.count(), 0, "it is among {all:?} of {thread:?}");
         }
-        println!("the guest process's descriptors: {held:#?}");
-        let pool = held.iter().filter(|it| it.contains("memfd:pool"));
-        assert_eq!(pool.count(), 0, "the kernel's memory is among {held:?}");
     });
 }
 

@@ -247,6 +247,16 @@ impl Runs {
         Some((run.at + (page - start), run.access))
     }
 
+    /// Where the last run before `at`, which none holds, ends, and where the first after it begins:
+    /// 0 and the last address for none.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn beside(&self, at: u64) -> (u64, u64) {
+        (
+            floor(&self.0, at).map_or(0, |(start, run)| start + run.pages * PAGE),
+            ceiling(&self.0, at).map_or(u64::MAX, |(start, _)| start),
+        )
+    }
+
     /// How many pages are attached.
     pub(crate) fn pages(&self) -> u64 {
         self.all().map(|(_, run)| run.pages).sum()

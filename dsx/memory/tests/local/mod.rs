@@ -92,6 +92,12 @@ impl Calls for Local {
         })
     }
 
+    fn empty(&mut self, address: u64, len: u64) -> Result<()> {
+        let address = address as *mut libc::c_void;
+        // SAFETY: the contract of `Local::new`.
+        checked(unsafe { libc::madvise(address, len as usize, libc::MADV_DONTNEED) })
+    }
+
     fn save(&mut self, from: u64, len: u64, at: u64) -> Result<()> {
         // Through the kernel, as another thread of the test may write the bytes meanwhile.
         let mut bytes = vec![0; len as usize];
